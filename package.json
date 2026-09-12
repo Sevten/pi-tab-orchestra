@@ -1,0 +1,17 @@
+{
+	"name": "pi-project-switcher",
+	"version": "0.1.0",
+	"description": "Switch projects/sessions mid-conversation in pi, with dispatch contracts and breadcrumb-based returns",
+	"type": "module",
+	"main": "index.ts",
+	"scripts": {
+		"test": "node --test test/"
+	},
+	"pi": {
+		"extensions": ["./index.ts"]
+	},
+	"devDependencies": {
+		"@earendil-works/pi-coding-agent": "*",
+		"typebox": "*"
+	}
+}
