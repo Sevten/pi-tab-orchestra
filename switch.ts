@@ -7,7 +7,7 @@
  */
 
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { writeFileSync } from "node:fs";
+import { unlinkSync, writeFileSync } from "node:fs";
 import {
 	buildKickoff,
 	contractReturn,
@@ -17,6 +17,7 @@ import {
 } from "./templates.ts";
 import {
 	findLastEnter,
+	isPrunableRelay,
 	resolveChain,
 	writeEnter,
 	writeLeave,
@@ -209,6 +210,7 @@ export async function executeReturn(
 	ctx: PipelineCtx,
 	report: string,
 	to: "immediate" | "root",
+	opts?: { prune?: boolean },
 ): Promise<ReturnOutcome> {
 	const entries = ctx.sessionManager.getEntries() as never[];
 	const enter = findLastEnter(entries as never[]);
@@ -221,6 +223,12 @@ export async function executeReturn(
 	}
 
 	let targetFile = enter.from.file;
+	let pruned: string[] = [];
+	// The departed session itself is the most common relay: it was dispatched,
+	// relayed work onward, and holds nothing else. Delete it after switching
+	// away (its content snapshot is `entries`, taken before the switch).
+	const selfFile = ctx.sessionManager.getSessionFile();
+	const selfIsRelay = isPrunableRelay(entries as never[]);
 	if (to === "root") {
 		const chain = await resolveChain(entries as never[], async (file) => {
 			const sm = SessionManager.open(file);
@@ -228,13 +236,39 @@ export async function executeReturn(
 		});
 		const root = chain[chain.length - 1];
 		if (root) targetFile = root.file;
+
+		// Prune relay-only intermediate origins (never the root, never the
+		// current session). A relay session only contains the injected kickoff,
+		// relay tool calls, and boilerplate — nothing worth keeping.
+		if (opts?.prune && chain.length > 1) {
+			for (const link of chain.slice(0, -1)) {
+				try {
+					const sm = SessionManager.open(link.file);
+					if (isPrunableRelay(sm.getEntries() as never[])) {
+						unlinkSync(link.file);
+						pruned.push(link.file);
+					}
+				} catch {
+					// unreadable or already gone: skip
+				}
+			}
+		}
 	}
 
 	// Leave breadcrumb in the departing (dispatched) session.
 	writeLeave(ctx.sessionManager, { cwd: enter.from.cwd, file: targetFile });
 
+	let prunedSelf = false;
 	const result = await ctx.switchSession(targetFile, {
 		withSession: async (nctx: { sendUserMessage(c: string): Promise<unknown> }) => {
+			if (opts?.prune && selfFile && selfIsRelay) {
+				try {
+					unlinkSync(selfFile);
+					prunedSelf = true;
+				} catch {
+					// unreadable or already gone: keep it
+				}
+			}
 			await nctx.sendUserMessage(report);
 		},
 	});
@@ -242,5 +276,7 @@ export async function executeReturn(
 	if (result.cancelled) {
 		return { ok: false, message: "return cancelled (session_before_switch veto)" };
 	}
-	return { ok: true, message: `returned to ${targetFile}` };
+	const prunedCount = pruned.length + (prunedSelf ? 1 : 0);
+	const pruneNote = prunedCount ? ` (pruned ${prunedCount} relay-only session(s))` : "";
+	return { ok: true, message: `returned to ${targetFile}${pruneNote}` };
 }

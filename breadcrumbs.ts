@@ -83,6 +83,54 @@ export function writeLeave(
 }
 
 /* ------------------------------------------------------------------ */
+/* Lineage pruning                                                     */
+/* ------------------------------------------------------------------ */
+
+/** Tools that count as real work; any use makes a dispatched session worth keeping. */
+const RELAY_ONLY_TOOLS = new Set(["switch_project", "return_project", "list_sessions"]);
+
+/** Index of the last enter marker, or -1. */
+function lastEnterIndex(entries: EntryLike[]): number {
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const e = entries[i];
+		if (e.type === "custom" && e.customType === BREADCRUMB_ENTER) return i;
+	}
+	return -1;
+}
+
+/**
+ * True when a dispatched session did nothing beyond relaying: after its
+ * enter marker it has at most one user message (the injected kickoff) and
+ * the model only used relay tools (no writes, no shell, no research).
+ * Such intermediate sessions are safe to delete on return-to-root.
+ */
+export function isPrunableRelay(entries: EntryLike[]): boolean {
+	const idx = lastEnterIndex(entries);
+	if (idx < 0) return false;
+	let userMessages = 0;
+	for (let i = idx + 1; i < entries.length; i++) {
+		const e = entries[i];
+		if (e.type !== "message") continue;
+		const msg = e.message as
+			| { role?: string; content?: { type?: string; name?: string }[] }
+			| undefined;
+		if (!msg) continue;
+		if (msg.role === "user") {
+			userMessages++;
+			if (userMessages > 1) return false;
+		}
+		if (msg.role === "assistant" && Array.isArray(msg.content)) {
+			for (const c of msg.content) {
+				if (c?.type === "toolCall" && !RELAY_ONLY_TOOLS.has(String(c.name))) {
+					return false;
+				}
+			}
+		}
+	}
+	return true;
+}
+
+/* ------------------------------------------------------------------ */
 /* Chain resolution (root return)                                      */
 /* ------------------------------------------------------------------ */
 

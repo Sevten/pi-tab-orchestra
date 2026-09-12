@@ -459,6 +459,8 @@ C 完成后 `return_project` 默认 immediate 弹回 B；B 整合数据后继续
 2. **clean 模式必须手动落盘**：`SessionManager.create()` 惰性持久化（首次出现 assistant 消息才写盘），而 `ctx.switchSession` 会立即打开目标文件；文件缺失时运行时会回退用当前进程 cwd 生成 header，导致新会话挂在错误项目下。解法：用公开的 session 格式（session-format.md）自己写 header+条目（`flag: "wx"`）
 3. **扩展必须用户级安装**：项目级 `.pi/settings.json` 配置的扩展在切换后不可用（目标项目没配置它），return_project 工具与命令会消失。跨项目使用需将包加入用户级 settings 的 packages
 4. **carry 无此问题**：`forkFrom` 同步写盘；adopt 目标文件本就存在
+5. **切换后旧 ctx 完全不可用**：`ctx.switchSession` 成功后，命令 handler 的后续代码里访问 ctx 的**任何属性**（包括 `ctx.cwd`）都会抛 stale 错误（由 runner 的 assertActive 实现），错误被 runner 吾掉。因此所有 ctx 数据必须在切换前捕获；成功路径不得再碰 ctx；失败/取消路径（未发生替换）ctx 仍活跃，可用于通知。冷却历史因此也不能存内存闭包——改为 `~/.pi/agent/pi-project-switcher-history.json` 持久化
+6. **`ctx.ui.select` 接受字符串数组**（非 {value,label} 对象），返回选中字符串；`SessionInfo` 的文件字段是 `file` 不是 `path`
 
 ## 10. 代码结构
 
@@ -487,11 +489,11 @@ pi-project-switcher/
 
 ### 剩余工作（按建议优先级）
 
-1. **手动命令交互**：`/switch-project` 无参数时的 interactive picker；adopt 的手动路径；`/return-project` Esc 应取消而非提交兜底文案
-2. **veto 通知**：工具返回值已发出后切换被 `session_before_switch` 否决时，模型不知道切换失败；需 after_switch 事件或状态修正机制
-3. **冷却确认实测**：TUI 中 A↔B 快速往返的 confirm 弹窗、非交互模式（`pi -p`/JSON）拒绝路径均未验证
-4. **链式派遣实测**：A→B→C 三层链与 `to: "root"` 在真实 pi 中未跑过（单测已覆盖环检测/深度限制）
-5. **谱系清理 `pruneLineage`**（v1.x 可选项）：切换后清理本扩展产生的、已无新内容的中间会话
+1. ~~手动命令交互~~ **已完成**：`/switch-project` 无参数时 interactive picker（adopt 现有会话或 clean 新会话）；`/return-project` Esc 取消不再提交兜底文案
+2. ~~veto 通知~~ **已完成**：切换失败/被否决/冷却拒绝时，通过 `pi.sendUserMessage`（全局 API，不 stale）向模型发 FAILED 说明，模型明确知道切换未发生
+3. ~~冷却确认实测~~ **已完成**：冷却历史持久化到 `~/.pi/agent/pi-project-switcher-history.json`（内存闭包跨 switchSession 不存活）；TUI 弹窗确认/拒绝均实测；拒绝后模型收到 FAILED 通知
+4. ~~链式派遣实测~~ **已完成**：A→B（adopt relay）→C 三层链实测；`/return-project --prune` 回 root 并删除 relay-only 中间会话（保留有实际工作的会话）实测
+5. **谱系清理 `pruneLineage`**（v1.x 可选项）：已实现 prune 核心逻辑（relay-only 判定 + 自删除 + 链上中间节点清理）；剩余：模型侧 return_project 工具暂无 prune 参数（刻意保持工具简洁，用户手动 `--prune` 可用）
 6. **观察项**（刻意延后）：compact 后契约提醒（`before_agent_start` 附加提醒）；report 自动附 diff 摘要
 7. **发布**：npm 包名待定（bare vs scoped）；README 随发版统一整理
 

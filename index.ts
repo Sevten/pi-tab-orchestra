@@ -21,8 +21,8 @@ import {
 	isCoolingDown,
 	pairKey,
 	reportIssues,
-	type SwitchRecord,
 } from "./guards.ts";
+import { recentSwitches, recordSwitchRecord } from "./history.ts";
 import { listSessions, resolveAdoptTarget } from "./discovery.ts";
 import {
 	buildContract,
@@ -38,7 +38,6 @@ export default function (pi: ExtensionAPI) {
 	/** One pending switch at a time; queued from a tool, drained by a command. */
 	let pendingPlan: SwitchPlan | null = null;
 	let pendingOriginCwd = "";
-	const switchHistory: SwitchRecord[] = [];
 
 	type CommandCtx = Parameters<
 		Parameters<typeof pi.registerCommand>[1]["handler"]
@@ -68,24 +67,47 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	function guardCooldown(ctx: CommandCtx, plan: SwitchPlan): boolean {
-		const now = Date.now();
-		if (isCoolingDown(ctx.cwd, plan.targetCwd, switchHistory, now, COOLDOWN_MS)) {
-			if (ctx.hasUI) {
-				const ok = ctx.ui.confirm(
+	async function checkCooldown(
+		fromCwd: string,
+		plan: SwitchPlan,
+		ui: { confirm?: (title: string, message: string) => Promise<boolean> | boolean } | undefined,
+	): Promise<boolean> {
+		if (!isCoolingDown(fromCwd, plan.targetCwd, recentSwitches(COOLDOWN_MS), Date.now(), COOLDOWN_MS)) {
+			return true;
+		}
+		if (ui?.confirm) {
+			return Boolean(
+				await ui.confirm(
 					"Cooling down",
 					`A switch between these projects happened within the last ${
 						COOLDOWN_MS / 60000
 					} minutes. Switch again?`,
-				);
-				if (!ok) return false;
-			} else if (plan.reason === undefined) {
-				// Non-interactive rapid bounce with no stated reason: refuse.
-				return false;
-			}
+				),
+			);
 		}
-		switchHistory.push({ pairKey: pairKey(ctx.cwd, plan.targetCwd), at: now });
-		return true;
+		// Non-interactive rapid bounce: refuse unless the caller stated a reason.
+		return plan.reason !== undefined;
+	}
+
+	function recordSwitch(from: string, to: string): void {
+		recordSwitchRecord({ pairKey: pairKey(from, to), at: Date.now() }, COOLDOWN_MS);
+	}
+
+	/**
+	 * A failed or vetoed switch must reach the model: the tool result already
+	 * said "Switch queued", so without this note the model would assume the
+	 * switch happened. Queued as a plain user message; it starts a new turn.
+	 */
+	function notifySwitchFailure(ctx: CommandCtx, message: string): void {
+		try {
+			ctx.ui.notify?.(message, "error");
+		} catch {
+			// stale ctx: user notification unavailable, the message below still reaches the model
+		}
+		pi.sendUserMessage(
+			`[pi-project-switcher] The queued switch FAILED: ${message}\nDo not assume the switch happened — stay in this session and decide how to proceed.`,
+			{ deliverAs: "followUp" },
+		);
 	}
 
 	/* -------------------------------------------------------------- */
@@ -358,6 +380,11 @@ export default function (pi: ExtensionAPI) {
 					isReturn?: boolean;
 					returnPayload?: { report: string; to: "immediate" | "root" };
 				};
+				// Capture everything needed from ctx BEFORE the switch: after a
+				// successful ctx.switchSession the command ctx goes stale and any
+				// accessor (even ctx.cwd) throws. On failure/cancellation no
+				// replacement happened, so ctx stays valid for notifications.
+				const originCwd = ctx.cwd;
 				try {
 					let outcome;
 					if (extended.isReturn && extended.returnPayload) {
@@ -367,70 +394,149 @@ export default function (pi: ExtensionAPI) {
 							extended.returnPayload.to,
 						);
 					} else {
-						if (!guardCooldown(ctx, plan)) {
-							ctx.ui.notify?.("Switch blocked by cooldown", "warn");
+						const maySwitch = await checkCooldown(originCwd, plan, ctx.ui);
+						if (!maySwitch) {
+							notifySwitchFailure(ctx, "blocked by cooldown (rapid A<->B bounce); user declined or non-interactive mode");
 							return;
 						}
+						// Record the attempt before switching: after a successful
+						// switch this ctx is stale and must not be touched again.
+						recordSwitch(originCwd, plan.targetCwd);
 						outcome = await executeSwitch(pctx, plan);
 					}
 					if (!outcome.ok) {
-						ctx.ui.notify?.(`Switch failed: ${outcome.message}`, "error");
+						notifySwitchFailure(ctx, outcome.message);
 					}
 				} catch (err) {
-					ctx.ui.notify?.(
-						`Switch failed: ${err instanceof Error ? err.message : String(err)}`,
-						"error",
+					notifySwitchFailure(
+						ctx,
+						err instanceof Error ? err.message : String(err),
 					);
 				}
 				return;
 			}
 
-			// Manual path: /switch-project <path> [name]
+			// Manual path. No argument: interactive picker (adopt an existing
+			// session of the current project, or start clean in another project).
 			const parts = args.trim().split(/\s+/).filter(Boolean);
 			const target = parts[0];
-			if (!target || !ctx.hasUI) {
+
+			if (!target) {
+				if (!ctx.hasUI) {
+					ctx.ui.notify?.(
+						"Usage: /switch-project <absolute-path> [session-name] (a picker is available in interactive mode)",
+						"warn",
+					);
+					return;
+				}
+				const sessions = await listSessions(ctx.cwd);
+				const adoptable = sessions.slice(0, 8);
+				const options = [
+					...adoptable.map(
+						(s) =>
+							`adopt — ${s.name ?? "(unnamed)"}: ${(s.firstMessage ?? "").slice(0, 60)}`,
+					),
+					"clean — new session in another project",
+				];
+				const picked = await ctx.ui.select("Switch to…", options);
+				if (!picked) return;
+				if (picked.startsWith("adopt")) {
+					const pickedFile = adoptable[options.indexOf(picked)]?.file;
+					if (!pickedFile) return;
+					const kickoff = await ctx.ui.input(
+						"Kickoff message for the adopted session",
+					);
+					if (kickoff === undefined) return;
+					if (kickoff.trim() === "") {
+						ctx.ui.notify?.("Kickoff message is required for adopt", "warn");
+						return;
+					}
+					await runManualSwitch(ctx, {
+						mode: "adopt",
+						targetCwd: ctx.cwd,
+						adoptFile: pickedFile,
+						kickoff,
+						onComplete: "stay",
+					});
+				} else {
+					const path = await ctx.ui.input(
+						"Absolute path of the target project",
+					);
+					if (path === undefined || path.trim() === "") return;
+					await manualCleanSwitch(ctx, path.trim(), parts[1]);
+				}
+				return;
+			}
+
+			if (!ctx.hasUI) {
 				ctx.ui.notify?.(
 					"Usage: /switch-project <absolute-path> [session-name]",
 					"warn",
 				);
 				return;
 			}
-			const dirInfo = requireDirInfo(target);
-			const check = checkTargetPath({
-				path: target,
-				existsAsDir: dirInfo.existsAsDir,
-				dirEntries: dirInfo.dirEntries,
-				currentCwd: ctx.cwd,
-			});
-			if (!check.ok) {
-				ctx.ui.notify?.(check.error, "error");
-				return;
-			}
-			const briefing = await ctx.ui.input(
-				"Task brief for the new session (briefing)",
-			);
-			if (!briefing) return;
-			const plan: SwitchPlan = {
-				mode: "clean",
-				targetCwd: target,
-				briefing,
-				onComplete: "stay",
-				...(parts[1] ? { name: parts[1] } : {}),
-			};
-			const pctx = toPipelineCtx(ctx);
-			const outcome = await executeSwitch(pctx, plan);
-			if (!outcome.ok) ctx.ui.notify?.(`Switch failed: ${outcome.message}`, "error");
+			await manualCleanSwitch(ctx, target, parts[1]);
 		},
 	});
 
+	/** Validate + prompt + execute a clean switch from the manual path. */
+	async function manualCleanSwitch(ctx: CommandCtx, target: string, name?: string) {
+		const dirInfo = requireDirInfo(target);
+		const check = checkTargetPath({
+			path: target,
+			existsAsDir: dirInfo.existsAsDir,
+			dirEntries: dirInfo.dirEntries,
+			currentCwd: ctx.cwd,
+		});
+		if (!check.ok) {
+			ctx.ui.notify?.(check.error, "error");
+			return;
+		}
+		const briefing = await ctx.ui.input(
+			"Task brief for the new session (briefing)",
+		);
+		if (briefing === undefined) return; // user cancelled
+		if (briefing.trim() === "") {
+			ctx.ui.notify?.("Briefing is required for clean mode", "warn");
+			return;
+		}
+		await runManualSwitch(ctx, {
+			mode: "clean",
+			targetCwd: target,
+			briefing,
+			onComplete: "stay",
+			...(name ? { name } : {}),
+		});
+	}
+
+	/** Cooldown check + record + execute, shared by all manual entry points. */
+	async function runManualSwitch(ctx: CommandCtx, plan: SwitchPlan) {
+		const maySwitch = await checkCooldown(ctx.cwd, plan, ctx.ui);
+		if (!maySwitch) {
+			ctx.ui.notify?.("Switch blocked by cooldown (rapid A<->B bounce)", "warn");
+			return;
+		}
+		// Record the attempt before switching: ctx goes stale on success.
+		recordSwitch(ctx.cwd, plan.targetCwd);
+		const outcome = await executeSwitch(toPipelineCtx(ctx), plan);
+		if (!outcome.ok) {
+			ctx.ui.notify?.(`Switch failed: ${outcome.message}`, "error");
+		}
+	}
+
 	pi.registerCommand("return-project", {
-		description: "Return to the dispatching session with a report",
-		handler: async (_args, ctx) => {
+		description:
+			"Return to the dispatching session with a report (--prune to also delete relay-only intermediate sessions on root returns)",
+		handler: async (args, ctx) => {
 			const pctx = toPipelineCtx(ctx);
+			const prune = args.trim().split(/\s+/).includes("--prune");
+			const typed = await ctx.ui.input("Return report");
+			if (typed === undefined) return; // user cancelled
 			const report =
-				(await ctx.ui.input("Return report")) ??
-				"[RETURN REPORT | complete]\nOutcome: manual return requested by the user.\nChanges: see session transcript.\nOpen items: none stated.";
-			const outcome = await executeReturn(pctx, report, "immediate");
+				typed.trim() === ""
+					? "[RETURN REPORT | complete]\nOutcome: manual return requested by the user.\nChanges: see session transcript.\nOpen items: none stated."
+					: typed;
+			const outcome = await executeReturn(pctx, report, prune ? "root" : "immediate", { prune });
 			if (!outcome.ok) ctx.ui.notify?.(outcome.message, "error");
 		},
 	});
