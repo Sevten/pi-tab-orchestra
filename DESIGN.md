@@ -480,9 +480,20 @@ pi-project-switcher/
 
 ## 11. 路线图
 
-- **v1**：#1 carry、#2 clean、#3 adopt、#7 回程（return_project + 完成契约）、面包屑、护栏、`list_sessions`、手动命令；模板文案以 §7.2 为准
-- **v1.x**：谱系清理（pruneLineage）、白名单设置、冷却确认、e2e 测试
-- **远期**：委托/子代理（A 保持活跃的并行派生）；多目标并行 kick
+### v1 已完成（e2e 验证）
+
+- 三种模式（carry/clean/adopt）+ `return_project` + 完成契约 + 面包屑 + 护栏 + `list_sessions` + 手动命令
+- 实测通过：clean+stay、clean+return（自动回程闭环）、adopt+return、carry 全量历史；stay 契约对模型的约束力得到验证
+
+### 剩余工作（按建议优先级）
+
+1. **手动命令交互**：`/switch-project` 无参数时的 interactive picker；adopt 的手动路径；`/return-project` Esc 应取消而非提交兜底文案
+2. **veto 通知**：工具返回值已发出后切换被 `session_before_switch` 否决时，模型不知道切换失败；需 after_switch 事件或状态修正机制
+3. **冷却确认实测**：TUI 中 A↔B 快速往返的 confirm 弹窗、非交互模式（`pi -p`/JSON）拒绝路径均未验证
+4. **链式派遣实测**：A→B→C 三层链与 `to: "root"` 在真实 pi 中未跑过（单测已覆盖环检测/深度限制）
+5. **谱系清理 `pruneLineage`**（v1.x 可选项）：切换后清理本扩展产生的、已无新内容的中间会话
+6. **观察项**（刻意延后）：compact 后契约提醒（`before_agent_start` 附加提醒）；report 自动附 diff 摘要
+7. **发布**：npm 包名待定（bare vs scoped）；README 随发版统一整理
 
 ## 12. 参考实现致谢
 
