@@ -315,10 +315,13 @@ export default function (pi: ExtensionAPI) {
 			const alive = await tmux.listWindows();
 			const tabs = registry.reconcile(alive);
 			if (!ctx.hasUI) {
-				const unmanaged = unmanagedPiWindows(alive, tabs.map((t) => t.windowId));
+				const selfId = await tmux.currentWindowId();
+				const unmanaged = unmanagedPiWindows(alive, tabs.map((t) => t.windowId), selfId);
+				const self = selfId ? alive.find((w) => w.windowId === selfId) : undefined;
 				const lines = [
+					...(self ? [`${self.windowId}  ${self.name}  ${self.currentPath}  (this window)`] : []),
 					...tabs.map((t) => `${t.windowId}  ${t.label}  ${t.project}`),
-					...unmanaged.map((w) => `${w.windowId}  ${w.name}  (unmanaged)`),
+					...unmanaged.map((w) => `${w.windowId}  ${w.name}  ${w.currentPath}  (unmanaged)`),
 				];
 				ctx.ui.notify?.(lines.length ? lines.join("\n") : "No live tabs.", "info");
 				return;
@@ -328,17 +331,38 @@ export default function (pi: ExtensionAPI) {
 				const mins = Math.round((Date.now() - Date.parse(iso)) / 60000);
 				return mins < 60 ? `${mins}m` : `${Math.round(mins / 60)}h`;
 			};
-			// Manually started pi windows: alive in tmux, absent from the registry. Listed
-			// read-only so /tabs is the full picture; swap/close stay managed-only.
-			const unmanaged = unmanagedPiWindows(alive, tabs.map((t) => t.windowId));
+			// The origin window (this pi) is resolved via $TMUX_PANE, never guessed
+			// from process names — nested-tmux / wrapper-launch layouts stay covered.
+			const selfId = await tmux.currentWindowId();
+			const self = selfId ? alive.find((w) => w.windowId === selfId && !w.dead) : undefined;
+			const unmanaged = unmanagedPiWindows(alive, tabs.map((t) => t.windowId), selfId);
+			type Entry = { windowId: string; label: string; isTab: boolean };
+			const entries: Entry[] = [];
+			if (self) {
+				entries.push({
+					windowId: self.windowId,
+					label: `${self.name || "this window"} — ${self.currentPath} · this window`,
+					isTab: false,
+				});
+			}
+			for (const t of tabs) {
+				entries.push({
+					windowId: t.windowId,
+					label: `${t.label} — ${projectName(t.project)} · ${age(t.createdAt)} ago${
+						t.windowId === selfId ? " · this window" : ""
+					}${t.manual ? " · manual" : ""}`,
+					isTab: true,
+				});
+			}
+			for (const w of unmanaged) {
+				entries.push({
+					windowId: w.windowId,
+					label: `${w.name} — ${w.currentPath} · unmanaged (started outside the dispatcher)`,
+					isTab: false,
+				});
+			}
 			const options = [
-				...tabs.map(
-					(t) => `${t.label} — ${projectName(t.project)} · ${age(t.createdAt)} ago${t.manual ? " · manual" : ""}`,
-				),
-				...unmanaged.map(
-					(w) =>
-					`${w.name} — ${w.currentPath} · ${w.active ? "this window" : "unmanaged (started outside the dispatcher)"}`,
-				),
+				...entries.map((e) => e.label),
 				"new — open another project in a new tab",
 				"cancel",
 			];
@@ -352,18 +376,16 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 
-			const idx = options.indexOf(picked);
-			const tab = tabs[idx];
-			if (!tab) {
-				// Not a managed tab — the only unmanaged/new/cancel pick that reaches here
-				// is an unmanaged window selection: focus it read-only.
-				const win = unmanaged[idx - tabs.length];
-				if (win) {
-					const ok = await tmux.focusTab(win.windowId);
-					ctx.ui.notify?.(ok ? `switched to ${win.name}` : "tmux select-window failed", ok ? "info" : "error");
-				}
+			const entry = entries[options.indexOf(picked)];
+			if (!entry) return;
+
+			// The origin window and unmanaged windows are read-only: focus only.
+			if (!entry.isTab) {
+				const ok = await tmux.focusTab(entry.windowId);
+				ctx.ui.notify?.(ok ? `switched` : "tmux select-window failed", ok ? "info" : "error");
 				return;
 			}
+			const tab = tabs.find((t) => t.windowId === entry.windowId)!;
 
 			const action = await ctx.ui.select(`Tab ${tab.label}`, [
 				"focus — switch this window to it",
@@ -373,11 +395,13 @@ export default function (pi: ExtensionAPI) {
 			]);
 			if (!action || action === "back") return;
 
-			if (action.startsWith("focus")) {
+						if (action.startsWith("focus")) {
 				const ok = await tmux.focusTab(tab.windowId);
 				ctx.ui.notify?.(ok ? `switched to ${tab.label}` : "tmux select-window failed", ok ? "info" : "error");
 			} else if (action.startsWith("swap")) {
-				const self = alive.find((w) => w.active);
+				const self =
+					(selfId ? alive.find((w) => w.windowId === selfId) : undefined) ??
+					alive.find((w) => w.active);
 				if (!self) {
 					ctx.ui.notify?.("cannot find the current window for swap", "error");
 					return;

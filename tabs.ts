@@ -67,6 +67,9 @@ export function makeTmux(runner: TmuxRunner = execTmux) {
 		listWindows(): Promise<WindowInfo[]> {
 			return listWindows(run);
 		},
+		currentWindowId(): Promise<string | undefined> {
+			return currentWindowId(run);
+		},
 		spawnTab(opts: SpawnOptions): Promise<SpawnResult> {
 			return spawnTab(run, opts);
 		},
@@ -147,6 +150,7 @@ async function listWindows(
 export function unmanagedPiWindows(
 	alive: WindowInfo[],
 	managedWindowIds: Iterable<string>,
+	excludeWindowId?: string,
 ): WindowInfo[] {
 	const managed = new Set(managedWindowIds);
 	// pi may appear as "pi" or "node" depending on how it was launched
@@ -155,8 +159,26 @@ export function unmanagedPiWindows(
 		(w) =>
 			!w.dead &&
 			(w.currentCommand === "pi" || w.currentCommand === "node") &&
-			!managed.has(w.windowId),
+			!managed.has(w.windowId) &&
+			w.windowId !== excludeWindowId,
 	);
+}
+
+/** Resolve the window that THIS process lives in, via the pane id tmux exports
+ *  into every pane child ($TMUX_PANE). Deterministic — no process-name guessing,
+ *  immune to nested-tmux / wrapper-launch layouts. */
+export async function currentWindowId(
+	run: (args: string[]) => Promise<{ ok: boolean; stdout: string; stderr: string }>,
+	env: Record<string, string | undefined> = process.env,
+): Promise<string | undefined> {
+	const pane = env.TMUX_PANE;
+	const args =
+		pane && pane.startsWith("%")
+			? ["display-message", "-p", "-t", pane, "#{window_id}"]
+			: ["display-message", "-p", "#{window_id}"];
+	const r = await run(args);
+	const id = r.ok ? r.stdout.trim() : "";
+	return id.startsWith("@") ? id : undefined;
 }
 
 /* ------------------------------------------------------------------ */

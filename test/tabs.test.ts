@@ -7,6 +7,7 @@ import {
 	parseListWindows,
 	sanitizeLabel,
 	unmanagedPiWindows,
+	currentWindowId,
 	shQuote,
 } from "../tabs.ts";
 
@@ -85,6 +86,29 @@ test("unmanagedPiWindows: pi/node windows without a record, active one included"
 	const out = unmanagedPiWindows(alive, ["@2"]);
 	// @1: unmanaged pi; @3: the active origin window itself (pi may report as node)
 	assert.deepEqual(out.map((w) => w.windowId), ["@1", "@3"]);
+	// once the origin is resolved via $TMUX_PANE it is excluded from guessing
+	assert.deepEqual(unmanagedPiWindows(alive, ["@2"], "@3").map((w) => w.windowId), ["@1"]);
+});
+
+test("currentWindowId: resolves via $TMUX_PANE, falls back to active client", async () => {
+	const mk = (stdout: string) => async (args: string[]) => ({ ok: true, stdout, stderr: "" });
+	const withPane = mk("@7\n");
+	assert.equal(await currentWindowId(withPane, { TMUX_PANE: "%5" }), "@7");
+	// no TMUX_PANE: bare display-message (current client)
+	const seen: string[][] = [];
+	await currentWindowId(
+		async (args) => {
+				seen.push(args);
+				return { ok: true, stdout: "@2\n", stderr: "" };
+		},
+		{},
+	);
+	assert.deepEqual(seen, [["display-message", "-p", "#{window_id}"]]);
+	// failure -> undefined
+	assert.equal(
+		await currentWindowId(async () => ({ ok: false, stdout: "", stderr: "no client" }), { TMUX_PANE: "%5" }),
+		undefined,
+	);
 });
 
 test("parseListWindows: skips malformed lines", () => {
