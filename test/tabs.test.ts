@@ -6,6 +6,7 @@ import {
 	insideTmux,
 	parseListWindows,
 	sanitizeLabel,
+	unmanagedPiWindows,
 	shQuote,
 } from "../tabs.ts";
 
@@ -71,6 +72,19 @@ test("parseListWindows: tab-separated fields", () => {
 		currentCommand: "node",
 		currentPath: "/opt/p",
 	});
+});
+
+test("unmanagedPiWindows: pi/node windows without a record, active one included", () => {
+	const alive = [
+		{ windowId: "@0", paneId: "%1", index: 0, name: "fish", dead: false, active: true, currentCommand: "fish", currentPath: "/h" },
+		{ windowId: "@1", paneId: "%2", index: 1, name: "pi-skill-repo", dead: false, active: false, currentCommand: "pi", currentPath: "/opt/a" },
+		{ windowId: "@2", paneId: "%3", index: 2, name: "managed", dead: false, active: false, currentCommand: "pi", currentPath: "/opt/b" },
+		{ windowId: "@3", paneId: "%4", index: 3, name: "origin", dead: false, active: true, currentCommand: "node", currentPath: "/opt/c" },
+		{ windowId: "@4", paneId: "%5", index: 4, name: "dead", dead: true, active: false, currentCommand: "pi", currentPath: "/opt/d" },
+	];
+	const out = unmanagedPiWindows(alive, ["@2"]);
+	// @1: unmanaged pi; @3: the active origin window itself (pi may report as node)
+	assert.deepEqual(out.map((w) => w.windowId), ["@1", "@3"]);
 });
 
 test("parseListWindows: skips malformed lines", () => {

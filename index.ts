@@ -17,7 +17,7 @@ import {
 } from "./templates.ts";
 import { checkTargetPath, reportIssues } from "./guards.ts";
 import { listSessions, resolveAdoptTarget } from "./discovery.ts";
-import { insideTmux, makeTmux, TAB_ENV_VAR } from "./tabs.ts";
+import { insideTmux, makeTmux, TAB_ENV_VAR, unmanagedPiWindows } from "./tabs.ts";
 import { openRegistry } from "./ownership.ts";
 import { MAILBOX_DIR, startPolling } from "./mailbox.ts";
 import {
@@ -152,7 +152,8 @@ export default function (pi: ExtensionAPI) {
 			}
 			const alive = await tmux.listWindows();
 			const tabs = registry.reconcile(alive);
-			if (tabs.length === 0) {
+			const unmanaged = unmanagedPiWindows(alive, tabs.map((t) => t.windowId));
+			if (tabs.length === 0 && unmanaged.length === 0) {
 				return textResult("No live tabs.");
 			}
 			const lines = tabs.map((t) => ({
@@ -164,7 +165,14 @@ export default function (pi: ExtensionAPI) {
 				reportContract: Boolean(t.originSessionId),
 				createdAt: t.createdAt,
 			}));
-			return textResult(JSON.stringify(lines, null, 2));
+			// Manual pi windows are visible for situational awareness (focus via /tabs),
+			// but they are not dispatch targets: no record, no contract, no ownership.
+			const unmanagedNote = unmanaged.length
+				? `\n(+${unmanaged.length} unmanaged pi window(s): ${unmanaged.map((w) => `${w.windowId} ${w.name}`).join(", ")} — visible in /tabs, focus-only)`
+				: "";
+			return textResult(
+				(lines.length ? JSON.stringify(lines, null, 2) : "No managed tabs.") + unmanagedNote,
+			);
 		},
 	});
 
@@ -307,12 +315,12 @@ export default function (pi: ExtensionAPI) {
 			const alive = await tmux.listWindows();
 			const tabs = registry.reconcile(alive);
 			if (!ctx.hasUI) {
-				ctx.ui.notify?.(
-					tabs.length
-						? tabs.map((t) => `${t.windowId}  ${t.label}  ${t.project}`).join("\n")
-						: "No live tabs.",
-					"info",
-				);
+				const unmanaged = unmanagedPiWindows(alive, tabs.map((t) => t.windowId));
+				const lines = [
+					...tabs.map((t) => `${t.windowId}  ${t.label}  ${t.project}`),
+					...unmanaged.map((w) => `${w.windowId}  ${w.name}  (unmanaged)`),
+				];
+				ctx.ui.notify?.(lines.length ? lines.join("\n") : "No live tabs.", "info");
 				return;
 			}
 
@@ -320,9 +328,16 @@ export default function (pi: ExtensionAPI) {
 				const mins = Math.round((Date.now() - Date.parse(iso)) / 60000);
 				return mins < 60 ? `${mins}m` : `${Math.round(mins / 60)}h`;
 			};
+			// Manually started pi windows: alive in tmux, absent from the registry. Listed
+			// read-only so /tabs is the full picture; swap/close stay managed-only.
+			const unmanaged = unmanagedPiWindows(alive, tabs.map((t) => t.windowId));
 			const options = [
 				...tabs.map(
 					(t) => `${t.label} — ${projectName(t.project)} · ${age(t.createdAt)} ago${t.manual ? " · manual" : ""}`,
+				),
+				...unmanaged.map(
+					(w) =>
+					`${w.name} — ${w.currentPath} · ${w.active ? "this window" : "unmanaged (started outside the dispatcher)"}`,
 				),
 				"new — open another project in a new tab",
 				"cancel",
@@ -339,7 +354,16 @@ export default function (pi: ExtensionAPI) {
 
 			const idx = options.indexOf(picked);
 			const tab = tabs[idx];
-			if (!tab) return;
+			if (!tab) {
+				// Not a managed tab — the only unmanaged/new/cancel pick that reaches here
+				// is an unmanaged window selection: focus it read-only.
+				const win = unmanaged[idx - tabs.length];
+				if (win) {
+					const ok = await tmux.focusTab(win.windowId);
+					ctx.ui.notify?.(ok ? `switched to ${win.name}` : "tmux select-window failed", ok ? "info" : "error");
+				}
+				return;
+			}
 
 			const action = await ctx.ui.select(`Tab ${tab.label}`, [
 				"focus — switch this window to it",

@@ -137,6 +137,29 @@ async function listWindows(
 }
 
 /* ------------------------------------------------------------------ */
+/* unmanaged pi windows                                                */
+/* ------------------------------------------------------------------ */
+
+/** The pi windows that the dispatcher knows nothing about (started by hand, no
+ * registry record). They are listed read-only in /tabs: focusing is safe for
+ * any window, but swap/close need the ownership a registry record proves.
+ * The active window (the caller itself) is excluded — it is never a target. */
+export function unmanagedPiWindows(
+	alive: WindowInfo[],
+	managedWindowIds: Iterable<string>,
+): WindowInfo[] {
+	const managed = new Set(managedWindowIds);
+	// pi may appear as "pi" or "node" depending on how it was launched
+	// (script wrapper vs installed binary); both count as a pi window.
+	return alive.filter(
+		(w) =>
+			!w.dead &&
+			(w.currentCommand === "pi" || w.currentCommand === "node") &&
+			!managed.has(w.windowId),
+	);
+}
+
+/* ------------------------------------------------------------------ */
 /* spawn                                                               */
 /* ------------------------------------------------------------------ */
 
