@@ -1,97 +1,41 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isPrunableRelay, resolveChain, type EntryLike } from "../breadcrumbs.ts";
+import { findLastEnter, findLastLeave, writeEnter, writeLeave, type EntryLike } from "../breadcrumbs.ts";
 
 const ENTER = "project-switch-enter";
+const LEAVE = "project-switch-leave";
 
-function msg(role: string, content: unknown): EntryLike {
-	return { type: "message", message: { role, content } } as never;
-}
-
-function relayEntries(): EntryLike[] {
-	return [
-		{ type: "session" },
-		{
-			type: "custom",
-			customType: ENTER,
-			data: { from: { cwd: "/a", file: "/a.jsonl" }, at: "t" },
-		},
-		msg("user", [{ type: "text", text: "kickoff + contract" }]),
-		msg("assistant", [
-			{ type: "toolCall", id: "1", name: "switch_project", arguments: {} },
-		]),
-		{ type: "message", message: { role: "toolResult", content: [] } },
-		msg("assistant", [{ type: "text", text: "Switch queued." }]),
-		{ type: "custom", customType: "project-switch-leave", data: {} },
-	];
-}
-
-test("isPrunableRelay: pure relay session is prunable", () => {
-	assert.equal(isPrunableRelay(relayEntries()), true);
+test("findLastEnter: returns the latest enter marker data", () => {
+	const entries = [
+		{ type: "custom", customType: ENTER, data: { from: { cwd: "/a" }, at: "t1" } },
+		{ type: "message" },
+		{ type: "custom", customType: ENTER, data: { from: { cwd: "/b" }, at: "t2" } },
+	] as EntryLike[];
+	assert.equal(findLastEnter(entries)?.from.cwd, "/b");
 });
 
-test("isPrunableRelay: no enter marker is never prunable", () => {
-	assert.equal(isPrunableRelay([{ type: "session" }]), false);
+test("findLastEnter: null when absent", () => {
+	assert.equal(findLastEnter([{ type: "message" }] as EntryLike[]), null);
 });
 
-test("isPrunableRelay: work tool call blocks pruning", () => {
-	const e = relayEntries();
-	(e[3].message as { content: unknown[] }).content = [
-		{ type: "toolCall", id: "1", name: "bash", arguments: {} },
-	];
-	assert.equal(isPrunableRelay(e), false);
+test("findLastLeave: finds marker, ignores enter", () => {
+	const entries = [
+		{ type: "custom", customType: ENTER, data: {} },
+		{ type: "custom", customType: LEAVE, data: { to: { cwd: "/x" }, at: "t", reason: "r" } },
+	] as EntryLike[];
+	const leave = findLastLeave(entries);
+	assert.equal(leave?.to.cwd, "/x");
+	assert.equal(leave?.reason, "r");
 });
 
-test("isPrunableRelay: extra user message blocks pruning", () => {
-	const e = relayEntries();
-	e.splice(2, 0, msg("user", [{ type: "text", text: "actually also do X" }]));
-	assert.equal(isPrunableRelay(e), false);
-});
-
-test("isPrunableRelay: empty session with only enter marker is prunable", () => {
-	assert.equal(
-		isPrunableRelay([
-			{ type: "session" },
-			{ type: "custom", customType: ENTER, data: { from: {} } },
-		]),
-		true,
-	);
-});
-
-test("resolveChain: walks origins oldest-first with cycle guard", async () => {
-	const files: Record<string, EntryLike[]> = {
-		"/c.jsonl": [
-			{
-				type: "custom",
-				customType: ENTER,
-				data: { from: { cwd: "/b", file: "/b.jsonl" } },
-			},
-		],
-		"/b.jsonl": [
-			{
-				type: "custom",
-				customType: ENTER,
-				data: { from: { cwd: "/a", file: "/a.jsonl" } },
-			},
-		],
-		"/a.jsonl": [
-			// cycle: points back into the chain
-			{
-				type: "custom",
-				customType: ENTER,
-				data: { from: { cwd: "/c", file: "/c.jsonl" } },
-			},
-		],
-	};
-	const chain = await resolveChain(
-		[
-			{
-				type: "custom",
-				customType: ENTER,
-				data: { from: { cwd: "/c", file: "/c.jsonl" } },
-			},
-		],
-		async (f) => files[f] ?? [],
-	);
-	assert.deepEqual(chain.map((l) => l.file), ["/c.jsonl", "/b.jsonl", "/a.jsonl"]);
+test("write markers append via the given sink", () => {
+	const appended: { type: string; data?: unknown }[] = [];
+	const sink = { appendCustomEntry: (type: string, data?: unknown) => appended.push({ type, data }) };
+	writeEnter(sink, { cwd: "/a", sessionId: "s1", file: "/a.jsonl" });
+	writeLeave(sink, { cwd: "/b" }, "why");
+	assert.equal(appended.length, 2);
+	assert.equal(appended[0].type, ENTER);
+	assert.deepEqual((appended[0].data as { from: { cwd: string } }).from, { cwd: "/a", sessionId: "s1", file: "/a.jsonl" });
+	assert.equal(appended[1].type, LEAVE);
+	assert.equal((appended[1].data as { reason?: string }).reason, "why");
 });

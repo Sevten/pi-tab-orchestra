@@ -1,58 +1,92 @@
 /**
- * pi-project-switcher — switch projects/sessions mid-conversation and keep
- * working, with dispatch contracts and breadcrumb-based returns.
- * See DESIGN.md for the full design.
+ * pi-project-switcher — manage multiple pi processes (tabs) in one tmux
+ * window set: manual create/switch/close, agent dispatch with contracts,
+ * and mailbox-based report returns. See DESIGN-v2.md.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { readdirSync, statSync } from "node:fs";
 import {
 	defaultOnComplete,
 	LIST_SESSIONS_DESCRIPTION,
+	LIST_TABS_DESCRIPTION,
 	RETURN_PROJECT_DESCRIPTION,
 	SWITCH_PROJECT_DESCRIPTION,
-	SWITCH_QUEUED_RESULT,
 	type SwitchMode,
 } from "./templates.ts";
-import {
-	checkTargetPath,
-	isCoolingDown,
-	pairKey,
-	reportIssues,
-} from "./guards.ts";
-import { recentSwitches, recordSwitchRecord } from "./history.ts";
+import { checkTargetPath, reportIssues } from "./guards.ts";
 import { listSessions, resolveAdoptTarget } from "./discovery.ts";
+import { insideTmux, makeTmux, TAB_ENV_VAR } from "./tabs.ts";
+import { openRegistry } from "./ownership.ts";
+import { MAILBOX_DIR, startPolling } from "./mailbox.ts";
 import {
-	buildContract,
-	executeReturn,
-	executeSwitch,
-	type PipelineCtx,
-	type SwitchPlan,
-} from "./switch.ts";
+	dispatchToTab,
+	parseTabMarker,
+	projectName,
+	resolveMode,
+	returnFromTab,
+	writeTabEnterBreadcrumb,
+	type DispatchPlan,
+} from "./dispatch.ts";
 
-const COOLDOWN_MS = 5 * 60 * 1000;
+const MAX_TABS = 8;
+
+/** Uniform tool result: text content + the required empty details field. */
+function textResult(text: string): { content: { type: "text"; text: string }[]; details: undefined } {
+	return { content: [{ type: "text", text }], details: undefined };
+}
 
 export default function (pi: ExtensionAPI) {
-	/** One pending switch at a time; queued from a tool, drained by a command. */
-	let pendingPlan: SwitchPlan | null = null;
-	let pendingOriginCwd = "";
+	const tmux = makeTmux();
+	const registry = openRegistry();
+
+	/** This process's session identity, captured on session_start. */
+	let mySessionId = "";
+	let mySessionFile = "";
+
+	/* -------------------------------------------------------------- */
+	/* Tab-side startup: enter breadcrumb from the env marker          */
+	/* -------------------------------------------------------------- */
+
+	pi.on("session_start", async (event, ctx) => {
+		mySessionId = ctx.sessionManager.getSessionId();
+		mySessionFile = ctx.sessionManager.getSessionFile() ?? "";
+		if (event.reason !== "startup") return;
+
+		const marker = parseTabMarker(process.env[TAB_ENV_VAR]);
+		if (!marker) return;
+		writeTabEnterBreadcrumb(
+			{ appendEntry: (t, d) => pi.appendEntry(t, d) },
+			marker,
+			() => ctx.sessionManager.getEntries() as never[],
+		);
+	});
+
+	/* -------------------------------------------------------------- */
+	/* Origin-side: mailbox polling                                    */
+	/* -------------------------------------------------------------- */
+
+	startPolling({
+		dir: MAILBOX_DIR,
+		getSessionId: () => mySessionId || undefined,
+		onMail(mail) {
+			// followUp queues until the current turn ends — origin streaming
+			// is never interrupted (DESIGN-v2 §4.3).
+			pi.sendUserMessage(
+				`[report from tab ${mail.from.label} (${mail.from.project})]\n\n${mail.report}`,
+				{ deliverAs: "followUp" },
+			);
+		},
+	});
+
+	/* -------------------------------------------------------------- */
+	/* Shared helpers                                                  */
+	/* -------------------------------------------------------------- */
 
 	type CommandCtx = Parameters<
 		Parameters<typeof pi.registerCommand>[1]["handler"]
 	>[1];
-
-	function toPipelineCtx(ctx: CommandCtx): PipelineCtx {
-		return {
-			cwd: ctx.cwd,
-			sessionManager: ctx.sessionManager,
-			switchSession: (path, options) =>
-				ctx.switchSession(path, options as never),
-			ui: ctx.ui as never,
-			waitForIdle: () => ctx.waitForIdle(),
-		};
-	}
 
 	function requireDirInfo(path: string): {
 		existsAsDir: boolean;
@@ -67,46 +101,22 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	async function checkCooldown(
-		fromCwd: string,
-		plan: SwitchPlan,
-		ui: { confirm?: (title: string, message: string) => Promise<boolean> | boolean } | undefined,
-	): Promise<boolean> {
-		if (!isCoolingDown(fromCwd, plan.targetCwd, recentSwitches(COOLDOWN_MS), Date.now(), COOLDOWN_MS)) {
-			return true;
-		}
-		if (ui?.confirm) {
-			return Boolean(
-				await ui.confirm(
-					"Cooling down",
-					`A switch between these projects happened within the last ${
-						COOLDOWN_MS / 60000
-					} minutes. Switch again?`,
-				),
-			);
-		}
-		// Non-interactive rapid bounce: refuse unless the caller stated a reason.
-		return plan.reason !== undefined;
+	function tmuxUnavailableMessage(): string {
+		return "pi must run inside tmux for tab features; start pi from a tmux session (e.g. `tmux new-session pi`)";
 	}
 
-	function recordSwitch(from: string, to: string): void {
-		recordSwitchRecord({ pairKey: pairKey(from, to), at: Date.now() }, COOLDOWN_MS);
-	}
-
-	/**
-	 * A failed or vetoed switch must reach the model: the tool result already
-	 * said "Switch queued", so without this note the model would assume the
-	 * switch happened. Queued as a plain user message; it starts a new turn.
-	 */
-	function notifySwitchFailure(ctx: CommandCtx, message: string): void {
-		try {
-			ctx.ui.notify?.(message, "error");
-		} catch {
-			// stale ctx: user notification unavailable, the message below still reaches the model
-		}
-		pi.sendUserMessage(
-			`[pi-project-switcher] The queued switch FAILED: ${message}\nDo not assume the switch happened — stay in this session and decide how to proceed.`,
-			{ deliverAs: "followUp" },
+	/** Validated dispatch common to the tool and the manual command. */
+	async function runDispatch(
+		plan: DispatchPlan,
+		origin: { cwd: string; sessionId: string; file?: string },
+		opts?: { manual?: boolean },
+	): Promise<{ ok: boolean; message: string; windowId?: string }> {
+		if (!insideTmux()) return { ok: false, message: tmuxUnavailableMessage() };
+		const alive = await tmux.listWindows();
+		const tabs = registry.reconcile(alive);
+		return dispatchToTab(
+			{ tmux, registry, tabs, origin, maxTabs: MAX_TABS, ...(opts?.manual ? { manual: true } : {}) },
+			plan,
 		);
 	}
 
@@ -123,37 +133,55 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_id, params) {
 			const sessions = await listSessions(params.path);
-			if (sessions.length === 0) {
-				return {
-					content: [
-						{ type: "text", text: `No persisted sessions under ${params.path}.` },
-					],
-				};
+			return textResult(
+				sessions.length === 0
+					? `No persisted sessions under ${params.path}.`
+					: JSON.stringify(sessions, null, 2),
+			);
+		},
+	});
+
+	pi.registerTool({
+		name: "list_tabs",
+		label: "List background tabs",
+		description: LIST_TABS_DESCRIPTION,
+		parameters: Type.Object({}),
+		async execute() {
+			if (!insideTmux()) {
+				return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			}
-			return {
-				content: [{ type: "text", text: JSON.stringify(sessions, null, 2) }],
-			};
+			const alive = await tmux.listWindows();
+			const tabs = registry.reconcile(alive);
+			if (tabs.length === 0) {
+				return textResult("No live tabs.");
+			}
+			const lines = tabs.map((t) => ({
+				windowId: t.windowId,
+				label: t.label,
+				project: t.project,
+				sessionFile: t.sessionFile,
+				manual: Boolean(t.manual),
+				reportContract: Boolean(t.originSessionId),
+				createdAt: t.createdAt,
+			}));
+			return textResult(JSON.stringify(lines, null, 2));
 		},
 	});
 
 	pi.registerTool({
 		name: "switch_project",
-		label: "Switch project",
+		label: "Dispatch to project tab",
 		description: SWITCH_PROJECT_DESCRIPTION,
 		parameters: Type.Object({
-			path: Type.Optional(
-				Type.String({
-					description:
-						'Absolute path of the target project directory. Omit to switch within the current project. Must already exist and look like a project (e.g. contains .git, AGENTS.md/CLAUDE.md, package.json, or .pi).',
-				}),
-			),
+			path: Type.String({
+				description:
+					'Absolute path of the target project directory. Must already exist and look like a project (e.g. contains .git, AGENTS.md/CLAUDE.md, package.json, or .pi).',
+			}),
 			mode: Type.Optional(
 				Type.String({ description: '"auto" | "adopt" | "clean" | "carry". Default "auto".' }),
 			),
 			sessionId: Type.Optional(
-				Type.String({
-					description: "Required for adopt. Pick from list_sessions output.",
-				}),
+				Type.String({ description: "Required for adopt. Pick from list_sessions output." }),
 			),
 			briefing: Type.Optional(
 				Type.String({
@@ -167,91 +195,59 @@ export default function (pi: ExtensionAPI) {
 				}),
 			),
 			onComplete: Type.Optional(
-				Type.String({
-					description: '"return" | "stay". Dispatch policy; defaults per mode.',
-				}),
+				Type.String({ description: '"return" | "stay". Dispatch policy; defaults per mode.' }),
 			),
 			name: Type.Optional(
-				Type.String({ description: "Optional display name for a newly created session." }),
+				Type.String({ description: "Optional display name for the tab and its session." }),
 			),
 			reason: Type.Optional(
 				Type.String({ description: "Optional one-line justification, recorded in the audit trail." }),
 			),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
-			if (pendingPlan) {
-				return {
-					content: [
-						{
-							type: "text",
-							text: "Error: a switch is already queued for this turn. Wait for it to execute before requesting another.",
-						},
-					],
-				};
+			if (!ctx.sessionManager.getSessionId()) {
+				return textResult("Error: current session has no id; cannot dispatch.");
 			}
 
-			const targetCwd = params.path ?? ctx.cwd;
-			const mode: SwitchMode = (params.mode as SwitchMode) ?? "auto";
-			const concreteMode: "adopt" | "clean" | "carry" =
-				mode === "adopt" || mode === "clean" || mode === "carry"
-					? mode
-					: params.sessionId
-						? "adopt"
-						: "clean";
-
-			// Guards (DESIGN.md §6).
-			const dirInfo = requireDirInfo(targetCwd);
+			// Guards (DESIGN-v2 §7).
+			const dirInfo = requireDirInfo(params.path);
 			const check = checkTargetPath({
-				path: targetCwd,
+				path: params.path,
 				existsAsDir: dirInfo.existsAsDir,
 				dirEntries: dirInfo.dirEntries,
 				currentCwd: ctx.cwd,
 			});
-			if (!check.ok) {
-				return { content: [{ type: "text", text: `Error: ${check.error}` }] };
-			}
+			if (!check.ok) return textResult(`Error: ${check.error}`);
 
-			// Mode-specific requirements.
+			const concreteMode = resolveMode(params.mode as SwitchMode | undefined, Boolean(params.sessionId));
+
 			if (concreteMode === "adopt" && !params.sessionId) {
-				return {
-					content: [
-						{ type: "text", text: "Error: adopt mode requires sessionId (from list_sessions)." },
-					],
-				};
+				return textResult("Error: adopt mode requires sessionId (from list_sessions).");
 			}
 			if (concreteMode === "clean" && !params.briefing) {
-				return {
-					content: [
-						{ type: "text", text: "Error: clean mode requires a self-contained briefing." },
-					],
-				};
+				return textResult("Error: clean mode requires a self-contained briefing.");
 			}
 			if (concreteMode === "adopt" && !params.kickoff) {
-				return {
-					content: [
-						{ type: "text", text: "Error: adopt mode requires a kickoff message." },
-					],
-				};
+				return textResult("Error: adopt mode requires a kickoff message.");
 			}
 
 			let adoptFile: string | undefined;
 			if (concreteMode === "adopt" && params.sessionId) {
-				const resolved = await resolveAdoptTarget(targetCwd, params.sessionId);
+				const resolved = await resolveAdoptTarget(params.path, params.sessionId);
 				if (!resolved.ok) {
-					return { content: [{ type: "text", text: `Error: ${resolved.error}` }] };
+					return textResult(`Error: ${resolved.error}`);
 				}
 				adoptFile = resolved.file;
 			}
 
-			// Resolve dispatch policy.
 			const onComplete =
 				params.onComplete === "return" || params.onComplete === "stay"
 					? params.onComplete
 					: defaultOnComplete(concreteMode);
 
-			const plan: SwitchPlan = {
+			const plan: DispatchPlan = {
 				mode: concreteMode,
-				targetCwd,
+				targetCwd: params.path,
 				...(adoptFile ? { adoptFile } : {}),
 				...(params.kickoff ? { kickoff: params.kickoff } : {}),
 				...(params.briefing ? { briefing: params.briefing } : {}),
@@ -260,172 +256,137 @@ export default function (pi: ExtensionAPI) {
 				...(params.reason ? { reason: params.reason } : {}),
 			};
 
-			// Target session mtime freshness check (DESIGN.md §9).
-			if (adoptFile) {
-				try {
-					if (Date.now() - statSync(adoptFile).mtimeMs < 3000) {
-						return {
-							content: [
-								{
-									type: "text",
-									text: "Error: the target session file was modified within the last seconds — it may be open in another pi instance. Refusing to switch.",
-								},
-							],
-						};
-					}
-				} catch {
-					return {
-						content: [{ type: "text", text: "Error: target session file is not readable." }],
-					};
-				}
-			}
-
-			pendingPlan = plan;
-			pendingOriginCwd = ctx.cwd;
-
-			// Queue the actual switch after this turn ends (documented pattern).
-			pi.sendUserMessage("/switch-project --execute-pending", {
-				deliverAs: "followUp",
-				expandPromptTemplates: true,
+			const outcome = await runDispatch(plan, {
+				cwd: ctx.cwd,
+				sessionId: ctx.sessionManager.getSessionId(),
+				file: ctx.sessionManager.getSessionFile(),
 			});
 
-			const originName = ctx.cwd.replace(/\/+$/, "").split("/").pop() || "/";
-			const contract = buildContract(plan, originName);
-			return {
-				content: [
-					{
-						type: "text",
-						text: `${SWITCH_QUEUED_RESULT}\n\nDispatch contract appended to the kickoff:\n${contract}`,
-					},
-				],
-			};
+			const contractNote = outcome.ok
+				? `\nThe dispatch contract was appended to the injected message. You may continue your work here; use /tabs to switch focus.`
+				: "";
+			return textResult(outcome.message + contractNote);
 		},
 	});
 
 	pi.registerTool({
 		name: "return_project",
-		label: "Return to dispatching session",
+		label: "Mail report to dispatching session",
 		description: RETURN_PROJECT_DESCRIPTION,
 		parameters: Type.Object({
 			report: Type.String({ description: "Report following the [RETURN REPORT | ...] skeleton." }),
-			to: Type.Optional(
-				Type.String({
-					description: '"immediate" (default) | "root".',
-				}),
-			),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			const issues = reportIssues(params.report);
-			const warning = issues.length
-				? `\n\nNote for next time: ${issues.join(" ")}`
-				: "";
+			const warning = issues.length ? `\n\nNote for next time: ${issues.join(" ")}` : "";
 
-			if (pendingPlan) {
-				return {
-					content: [
-						{
-							type: "text",
-							text: "Error: a switch is already queued; return_project cannot run in the same turn as switch_project.",
-						},
-					],
-				};
-			}
-
-			pendingPlan = {
-				mode: "clean",
-				targetCwd: ctx.cwd,
-				onComplete: "stay",
-				reason: `return: ${params.to ?? "immediate"}`,
-				briefing: undefined,
-				kickoff: undefined,
-				adoptFile: undefined,
-			} as SwitchPlan;
-			// Mark as a return, not a switch.
-			(pendingPlan as SwitchPlan & { isReturn?: boolean }).isReturn = true;
-			(pendingPlan as SwitchPlan & { returnPayload?: { report: string; to: "immediate" | "root" } })
-				.returnPayload = {
-				report: params.report,
-				to: params.to === "root" ? "root" : "immediate",
-			};
-
-			pi.sendUserMessage("/switch-project --execute-pending", {
-				deliverAs: "followUp",
-				expandPromptTemplates: true,
-			});
-
-			return {
-				content: [
-					{ type: "text", text: `${SWITCH_QUEUED_RESULT}${warning}` },
-				],
-			};
+			const outcome = await returnFromTab(
+				{
+					appendEntry: (t, d) => pi.appendEntry(t, d),
+					tabCwd: ctx.cwd,
+					tabMeta: parseTabMarker(process.env[TAB_ENV_VAR]),
+				},
+				() => ctx.sessionManager.getEntries() as never[],
+				params.report,
+			);
+			return textResult(outcome.ok ? outcome.message + warning : `Error: ${outcome.message}`);
 		},
 	});
 
 	/* -------------------------------------------------------------- */
-	/* Commands                                                        */
+	/* Commands (manual, bare operations — nothing is injected)         */
 	/* -------------------------------------------------------------- */
 
-	pi.registerCommand("switch-project", {
-		description:
-			"Switch session to another project directory or another session (interactive picker when no argument)",
-		handler: async (args, ctx) => {
-			if (args.trim() === "--execute-pending") {
-				const plan = pendingPlan;
-				pendingPlan = null;
-				if (!plan) return;
-
-				await ctx.waitForIdle();
-				const pctx = toPipelineCtx(ctx);
-				const extended = plan as SwitchPlan & {
-					isReturn?: boolean;
-					returnPayload?: { report: string; to: "immediate" | "root" };
-				};
-				// Capture everything needed from ctx BEFORE the switch: after a
-				// successful ctx.switchSession the command ctx goes stale and any
-				// accessor (even ctx.cwd) throws. On failure/cancellation no
-				// replacement happened, so ctx stays valid for notifications.
-				const originCwd = ctx.cwd;
-				try {
-					let outcome;
-					if (extended.isReturn && extended.returnPayload) {
-						outcome = await executeReturn(
-							pctx,
-							extended.returnPayload.report,
-							extended.returnPayload.to,
-						);
-					} else {
-						const maySwitch = await checkCooldown(originCwd, plan, ctx.ui);
-						if (!maySwitch) {
-							notifySwitchFailure(ctx, "blocked by cooldown (rapid A<->B bounce); user declined or non-interactive mode");
-							return;
-						}
-						// Record the attempt before switching: after a successful
-						// switch this ctx is stale and must not be touched again.
-						recordSwitch(originCwd, plan.targetCwd);
-						outcome = await executeSwitch(pctx, plan);
-					}
-					if (!outcome.ok) {
-						notifySwitchFailure(ctx, outcome.message);
-					}
-				} catch (err) {
-					notifySwitchFailure(
-						ctx,
-						err instanceof Error ? err.message : String(err),
-					);
-				}
+	pi.registerCommand("tabs", {
+		description: "Manage background pi tabs: switch focus, swap, close, or open a new one",
+		handler: async (_args, ctx) => {
+			if (!insideTmux()) {
+				ctx.ui.notify?.(tmuxUnavailableMessage(), "error");
+				return;
+			}
+			const alive = await tmux.listWindows();
+			const tabs = registry.reconcile(alive);
+			if (!ctx.hasUI) {
+				ctx.ui.notify?.(
+					tabs.length
+						? tabs.map((t) => `${t.windowId}  ${t.label}  ${t.project}`).join("\n")
+						: "No live tabs.",
+					"info",
+				);
 				return;
 			}
 
-			// Manual path. No argument: interactive picker (adopt an existing
-			// session of the current project, or start clean in another project).
+			const age = (iso: string) => {
+				const mins = Math.round((Date.now() - Date.parse(iso)) / 60000);
+				return mins < 60 ? `${mins}m` : `${Math.round(mins / 60)}h`;
+			};
+			const options = [
+				...tabs.map(
+					(t) => `${t.label} — ${projectName(t.project)} · ${age(t.createdAt)} ago${t.manual ? " · manual" : ""}`,
+				),
+				"new — open another project in a new tab",
+				"cancel",
+			];
+			const picked = await ctx.ui.select("Tabs", options);
+			if (!picked || picked === "cancel") return;
+
+			if (picked.startsWith("new")) {
+				const path = await ctx.ui.input("Absolute path of the target project");
+				if (path === undefined || path.trim() === "") return;
+				await manualOpen(ctx, path.trim());
+				return;
+			}
+
+			const idx = options.indexOf(picked);
+			const tab = tabs[idx];
+			if (!tab) return;
+
+			const action = await ctx.ui.select(`Tab ${tab.label}`, [
+				"focus — switch this window to it",
+				"swap — trade places with it (current work keeps running)",
+				"close — /quit the tab, then remove the window",
+				"back",
+			]);
+			if (!action || action === "back") return;
+
+			if (action.startsWith("focus")) {
+				const ok = await tmux.focusTab(tab.windowId);
+				ctx.ui.notify?.(ok ? `switched to ${tab.label}` : "tmux select-window failed", ok ? "info" : "error");
+			} else if (action.startsWith("swap")) {
+				const self = alive.find((w) => w.active);
+				if (!self) {
+					ctx.ui.notify?.("cannot find the current window for swap", "error");
+					return;
+				}
+				const ok = await tmux.swapTabs(self.windowId, tab.windowId);
+				ctx.ui.notify?.(ok ? `swapped with ${tab.label}` : "tmux swap-window failed", ok ? "info" : "error");
+			} else if (action.startsWith("close")) {
+				// Graceful: ask pi to quit itself; fall back to kill-window.
+				// Registry cleanup happens on the next reconcile (dead window drop).
+				const sent = await tmux.sendText(tab.windowId, "/quit");
+				if (sent) {
+					ctx.ui.notify?.(`asked ${tab.label} to quit`, "info");
+				} else {
+					const killed = await tmux.killTab(tab.windowId);
+					if (killed) registry.remove(tab.windowId);
+					ctx.ui.notify?.(killed ? `closed ${tab.label}` : "failed to close tab", killed ? "info" : "error");
+				}
+			}
+		},
+	});
+
+	pi.registerCommand("switch-project", {
+		description:
+			"Open a project (or another session of this project) in a new background tab — bare: nothing is injected (interactive picker when no argument)",
+		handler: async (args, ctx) => {
 			const parts = args.trim().split(/\s+/).filter(Boolean);
 			const target = parts[0];
 
 			if (!target) {
 				if (!ctx.hasUI) {
 					ctx.ui.notify?.(
-						"Usage: /switch-project <absolute-path> [session-name] (a picker is available in interactive mode)",
-						"warn",
+						"Usage: /switch-project <absolute-path> [name] (a picker is available in interactive mode)",
+						"warning",
 					);
 					return;
 				}
@@ -433,54 +394,40 @@ export default function (pi: ExtensionAPI) {
 				const adoptable = sessions.slice(0, 8);
 				const options = [
 					...adoptable.map(
-						(s) =>
-							`adopt — ${s.name ?? "(unnamed)"}: ${(s.firstMessage ?? "").slice(0, 60)}`,
+						(s) => `adopt — ${s.name ?? "(unnamed)"}: ${(s.firstMessage ?? "").slice(0, 60)}`,
 					),
-					"clean — new session in another project",
+					"clean — new tab in another project",
+					"cancel",
 				];
-				const picked = await ctx.ui.select("Switch to…", options);
-				if (!picked) return;
+				const picked = await ctx.ui.select("Open in a new tab…", options);
+				if (!picked || picked === "cancel") return;
 				if (picked.startsWith("adopt")) {
 					const pickedFile = adoptable[options.indexOf(picked)]?.file;
 					if (!pickedFile) return;
-					const kickoff = await ctx.ui.input(
-						"Kickoff message for the adopted session",
-					);
-					if (kickoff === undefined) return;
-					if (kickoff.trim() === "") {
-						ctx.ui.notify?.("Kickoff message is required for adopt", "warn");
-						return;
-					}
-					await runManualSwitch(ctx, {
-						mode: "adopt",
-						targetCwd: ctx.cwd,
-						adoptFile: pickedFile,
-						kickoff,
-						onComplete: "stay",
-					});
+					await manualOpen(ctx, ctx.cwd, pickedFile, parts[1]);
 				} else {
-					const path = await ctx.ui.input(
-						"Absolute path of the target project",
-					);
+					const path = await ctx.ui.input("Absolute path of the target project");
 					if (path === undefined || path.trim() === "") return;
-					await manualCleanSwitch(ctx, path.trim(), parts[1]);
+					await manualOpen(ctx, path.trim());
 				}
 				return;
 			}
 
-			if (!ctx.hasUI) {
-				ctx.ui.notify?.(
-					"Usage: /switch-project <absolute-path> [session-name]",
-					"warn",
-				);
-				return;
-			}
-			await manualCleanSwitch(ctx, target, parts[1]);
+			await manualOpen(ctx, target, undefined, parts[1]);
 		},
 	});
 
-	/** Validate + prompt + execute a clean switch from the manual path. */
-	async function manualCleanSwitch(ctx: CommandCtx, target: string, name?: string) {
+	/**
+	 * Manual open: validate + spawn a bare tab (clean or adopt). No briefing,
+	 * no contract, no breadcrumbs — the user is present and types the task
+	 * after switching focus.
+	 */
+	async function manualOpen(
+		ctx: CommandCtx,
+		target: string,
+		adoptFile?: string,
+		name?: string,
+	) {
 		const dirInfo = requireDirInfo(target);
 		const check = checkTargetPath({
 			path: target,
@@ -492,52 +439,70 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.notify?.(check.error, "error");
 			return;
 		}
-		const briefing = await ctx.ui.input(
-			"Task brief for the new session (briefing)",
-		);
-		if (briefing === undefined) return; // user cancelled
-		if (briefing.trim() === "") {
-			ctx.ui.notify?.("Briefing is required for clean mode", "warn");
-			return;
-		}
-		await runManualSwitch(ctx, {
-			mode: "clean",
+
+		const plan: DispatchPlan = {
+			mode: adoptFile ? "adopt" : "clean",
 			targetCwd: target,
-			briefing,
+			...(adoptFile ? { adoptFile } : {}),
 			onComplete: "stay",
 			...(name ? { name } : {}),
-		});
-	}
+		};
 
-	/** Cooldown check + record + execute, shared by all manual entry points. */
-	async function runManualSwitch(ctx: CommandCtx, plan: SwitchPlan) {
-		const maySwitch = await checkCooldown(ctx.cwd, plan, ctx.ui);
-		if (!maySwitch) {
-			ctx.ui.notify?.("Switch blocked by cooldown (rapid A<->B bounce)", "warn");
-			return;
-		}
-		// Record the attempt before switching: ctx goes stale on success.
-		recordSwitch(ctx.cwd, plan.targetCwd);
-		const outcome = await executeSwitch(toPipelineCtx(ctx), plan);
-		if (!outcome.ok) {
-			ctx.ui.notify?.(`Switch failed: ${outcome.message}`, "error");
+		const outcome = await runDispatch(
+			plan,
+			{
+				cwd: ctx.cwd,
+				sessionId: ctx.sessionManager.getSessionId(),
+				file: ctx.sessionManager.getSessionFile(),
+			},
+			{ manual: true },
+		);
+		if (outcome.ok) {
+			ctx.ui.notify?.(`${outcome.message} — use /tabs to switch to it`, "info");
+		} else {
+			ctx.ui.notify?.(`open failed: ${outcome.message}`, "error");
 		}
 	}
 
 	pi.registerCommand("return-project", {
-		description:
-			"Return to the dispatching session with a report (--prune to also delete relay-only intermediate sessions on root returns)",
+		description: "Mail a report back to the dispatching session (--close also /quits this tab)",
 		handler: async (args, ctx) => {
-			const pctx = toPipelineCtx(ctx);
-			const prune = args.trim().split(/\s+/).includes("--prune");
-			const typed = await ctx.ui.input("Return report");
+			const close = args.trim().split(/\s+/).includes("--close");
+			// Optional report: a manual return needs no message — the origin
+			// session's user is present and will converse directly. Empty = no mail.
+			const typed = ctx.hasUI && ctx.ui.input
+				? await ctx.ui.input("Return report (empty = just record the return)")
+				: "";
 			if (typed === undefined) return; // user cancelled
-			const report =
-				typed.trim() === ""
-					? "[RETURN REPORT | complete]\nOutcome: manual return requested by the user.\nChanges: see session transcript.\nOpen items: none stated."
-					: typed;
-			const outcome = await executeReturn(pctx, report, prune ? "root" : "immediate", { prune });
-			if (!outcome.ok) ctx.ui.notify?.(outcome.message, "error");
+			const report = typed.trim();
+			if (!report) {
+				ctx.ui.notify?.("no report given: nothing mailed", "info");
+			} else {
+				const outcome = await returnFromTab(
+					{
+						appendEntry: (t, d) => pi.appendEntry(t, d),
+						tabCwd: ctx.cwd,
+						tabMeta: parseTabMarker(process.env[TAB_ENV_VAR]),
+					},
+					() => ctx.sessionManager.getEntries() as never[],
+					report,
+				);
+				if (!outcome.ok) {
+					ctx.ui.notify?.(outcome.message, "error");
+					return;
+				}
+				ctx.ui.notify?.(outcome.message, "info");
+			}
+			if (close) {
+				// Graceful self-shutdown: /quit via our own pane.
+				const pane = process.env.TMUX_PANE;
+			if (!pane) {
+					ctx.ui.notify?.("not inside a tmux pane; close the window manually", "warning");
+					return;
+				}
+				const sent = await tmux.sendText(pane, "/quit");
+				if (!sent) ctx.ui.notify?.("could not send /quit to this pane; close the window manually", "warning");
+			}
 		},
 	});
 

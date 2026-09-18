@@ -1,0 +1,282 @@
+/**
+ * tmux orchestration layer (DESIGN-v2.md §4.1/§6).
+ *
+ * Command builders are pure functions returning tmux CLI arg arrays so they
+ * can be unit-tested without a tmux server. The executor is a thin
+ * child_process wrapper; window ids (@N) are the stable addressing scheme —
+ * labels are display-only and may be renamed by the user.
+ */
+
+import { execFile } from "node:child_process";
+
+export const TAB_ENV_VAR = "PI_PROJECT_SWITCHER_TAB";
+
+/** Information tmux can tell us about a window. */
+export interface WindowInfo {
+	windowId: string;
+	paneId: string;
+	index: number;
+	name: string;
+	dead: boolean;
+	active: boolean;
+	currentCommand: string;
+	currentPath: string;
+}
+
+export function insideTmux(env: Record<string, string | undefined> = process.env): boolean {
+	return Boolean(env.TMUX);
+}
+
+/* ------------------------------------------------------------------ */
+/* Executor                                                            */
+/* ------------------------------------------------------------------ */
+
+export interface TmuxRunner {
+	(args: string[]): Promise<{ code: number; stdout: string; stderr: string }>;
+}
+
+/** Default runner: run tmux CLI. Errors are returned, not thrown (code != 0). */
+export const execTmux: TmuxRunner = (args) =>
+	new Promise((resolve) => {
+		execFile(
+			"tmux",
+			args,
+			{ timeout: 10_000, maxBuffer: 4 * 1024 * 1024 },
+			(err, stdout, stderr) => {
+				if (err && typeof err.code !== "number") {
+					// Spawn failure (ENOENT etc.): report as code 127-style failure.
+					resolve({ code: 127, stdout: String(stdout ?? ""), stderr: String(err.message) });
+					return;
+				}
+				resolve({
+					code: err ? Number(err.code ?? 1) : 0,
+					stdout: String(stdout ?? ""),
+					stderr: String(stderr ?? ""),
+				});
+			},
+		);
+	});
+
+export function makeTmux(runner: TmuxRunner = execTmux) {
+	async function run(args: string[]): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+		const r = await runner(args);
+		return { ok: r.code === 0, stdout: r.stdout, stderr: r.stderr };
+	}
+
+	return {
+		listWindows(): Promise<WindowInfo[]> {
+			return listWindows(run);
+		},
+		spawnTab(opts: SpawnOptions): Promise<SpawnResult> {
+			return spawnTab(run, opts);
+		},
+		focusTab(windowId: string): Promise<boolean> {
+			return run(["select-window", "-t", windowId]).then((r) => r.ok);
+		},
+		swapTabs(current: string, target: string): Promise<boolean> {
+			return run(["swap-window", "-s", current, "-t", target]).then((r) => r.ok);
+		},
+		killTab(windowId: string): Promise<boolean> {
+			return run(["kill-window", "-t", windowId]).then((r) => r.ok);
+		},
+		readPane(windowId: string): Promise<string> {
+			return run(["capture-pane", "-p", "-t", windowId]).then((r) => r.stdout);
+		},
+		/** Paste multiline text (bracketed paste keeps newlines literal in the
+		 *  TUI composer) and then submit with Enter. */
+		async sendText(windowId: string, text: string, submit = true): Promise<boolean> {
+			// set-buffer takes the text as an argv entry (no shell), so newlines
+			// and quotes are safe. paste-buffer feeds the pane as a bracketed
+			// paste: the TUI keeps newlines literal instead of submitting.
+			const set = await run(["set-buffer", "--", text]);
+			if (!set.ok) return false;
+			const paste = await run(["paste-buffer", "-t", windowId]);
+			if (!paste.ok) return false;
+			if (!submit) return true;
+			const enter = await run(["send-keys", "-t", windowId, "Enter"]);
+			return enter.ok;
+		},
+		waitForPiReady(windowId: string, timeoutMs = 60_000): Promise<ReadyOutcome> {
+			return waitForPiReady(run, windowId, timeoutMs);
+		},
+	};
+}
+
+export type Tmux = ReturnType<typeof makeTmux>;
+
+/* ------------------------------------------------------------------ */
+/* list-windows                                                        */
+/* ------------------------------------------------------------------ */
+
+const LIST_FORMAT = "#{window_id}\t#{pane_id}\t#{window_index}\t#{window_name}\t#{pane_dead}\t#{window_active}\t#{pane_current_command}\t#{pane_current_path}";
+
+export function parseListWindows(output: string): WindowInfo[] {
+	const out: WindowInfo[] = [];
+	for (const line of output.split("\n")) {
+		const cols = line.split("\t");
+		if (cols.length < 8) continue;
+		out.push({
+			windowId: cols[0],
+			paneId: cols[1],
+			index: Number(cols[2]),
+			name: cols[3],
+			dead: cols[4] === "1",
+			active: cols[5] === "1",
+			currentCommand: cols[6],
+			currentPath: cols[7],
+		});
+	}
+	return out;
+}
+
+async function listWindows(
+	run: (args: string[]) => Promise<{ ok: boolean; stdout: string; stderr: string }>,
+): Promise<WindowInfo[]> {
+	const r = await run(["list-windows", "-a", "-F", LIST_FORMAT]);
+	return r.ok ? parseListWindows(r.stdout) : [];
+}
+
+/* ------------------------------------------------------------------ */
+/* spawn                                                               */
+/* ------------------------------------------------------------------ */
+
+export interface SpawnOptions {
+	/** Working directory of the new tab (the target project). */
+	cwd: string;
+	/** Window label (display only; sanitized to [A-Za-z0-9._-]). */
+	label: string;
+	/** pi arguments, e.g. ["--session", file]. Paths must be single-quote-free. */
+	piArgs: string[];
+	/** Optional extra env as shell "KEY='json'" assignments (single-quote-free). */
+	envJson?: Record<string, string>;
+}
+
+export interface SpawnResult {
+	ok: boolean;
+	windowId?: string;
+	paneId?: string;
+	message: string;
+}
+
+/** Shell-quotes a value with single quotes; rejects values containing quotes. */
+export function shQuote(value: string): string {
+	if (value.includes("'")) throw new Error(`refusing to shell-quote a value containing ': ${value}`);
+	return `'${value}'`;
+}
+
+/** Safe display label: [A-Za-z0-9._-], anything else collapsed to "-". */
+export function sanitizeLabel(label: string): string {
+	const cleaned = label.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+	return cleaned || "tab";
+}
+
+/** Build the shell command tmux will run in the new window. Pure. */
+export function buildWindowCommand(opts: SpawnOptions): string {
+	const envAssignments = Object.entries(opts.envJson ?? {}).map(
+		([k, v]) => `${k}=${shQuote(v)}`,
+	);
+	const piCmd = ["pi", ...opts.piArgs.map(shQuote)].join(" ");
+	return [...envAssignments, `exec ${piCmd}`].join(" ");
+}
+
+/** Build tmux new-window args: flags first, shell command last (tmux treats
+ *  everything after the first non-flag token as the window command). */
+export function buildNewWindowArgs(opts: SpawnOptions): string[] {
+	return [
+		"new-window",
+		"-c",
+		opts.cwd,
+		"-n",
+		sanitizeLabel(opts.label),
+		"-P",
+		"-F",
+		"#{window_id}\t#{pane_id}",
+		buildWindowCommand(opts),
+	];
+}
+
+async function spawnTab(
+	run: (args: string[]) => Promise<{ ok: boolean; stdout: string; stderr: string }>,
+	opts: SpawnOptions,
+): Promise<SpawnResult> {
+	const r = await run(buildNewWindowArgs(opts));
+	if (!r.ok) {
+		return { ok: false, message: `tmux new-window failed: ${r.stderr.trim() || r.stdout.trim()}` };
+	}
+	const [windowId, paneId] = r.stdout.trim().split("\t");
+	if (!windowId) {
+		return { ok: false, message: "tmux new-window returned no window id" };
+	}
+	return { ok: true, windowId, paneId, message: `spawned ${windowId}` };
+}
+
+/* ------------------------------------------------------------------ */
+/* readiness detection before injecting text                           */
+/* ------------------------------------------------------------------ */
+
+export interface ReadyOutcome {
+	ok: boolean;
+	reason: string;
+}
+
+/** Shell stages the window goes through before pi takes the foreground. */
+const SHELL_COMMANDS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh"]);
+
+/**
+ * Modal screens that would swallow (or worse, act on) injected text.
+ * Trust: "Project trust" (trust-selector.ts title). Keep in sync if pi
+ * renames them.
+ */
+export const BLOCKER_MARKERS = ["Project trust"];
+
+/**
+ * Wait until the pane is running pi (not the shell, not dead) and no modal
+ * trust dialog is visible, then settle briefly for the TUI to finish
+ * drawing. Must be resolved BEFORE any paste-buffer/send-keys: text pasted
+ * into a selector modal could confirm a dialog.
+ */
+export async function waitForPiReady(
+	run: (args: string[]) => Promise<{ ok: boolean; stdout: string; stderr: string }>,
+	windowId: string,
+	timeoutMs: number,
+	settleMs = 1200,
+): Promise<ReadyOutcome> {
+	const deadline = Date.now() + timeoutMs;
+	let sawPi = false;
+	let sawPiAt = 0;
+
+	while (Date.now() < deadline) {
+		const r = await run(["list-windows", "-a", "-F", LIST_FORMAT]);
+		if (!r.ok) return { ok: false, reason: `tmux list-windows failed: ${r.stderr.trim()}` };
+		const win = parseListWindows(r.stdout).find((w) => w.windowId === windowId);
+		if (!win) return { ok: false, reason: `window ${windowId} disappeared` };
+		if (win.dead) return { ok: false, reason: "pane died before becoming ready" };
+
+		if (!sawPi && !SHELL_COMMANDS.has(win.currentCommand)) {
+			sawPi = true;
+			sawPiAt = Date.now();
+		}
+
+		if (sawPi) {
+			const cap = await run(["capture-pane", "-p", "-t", windowId]);
+			const text = cap.ok ? cap.stdout : "";
+			const blocked = BLOCKER_MARKERS.find((m) => text.includes(m));
+			if (blocked) {
+				sawPi = false; // a dialog replaced the composer; wait for it to clear
+			} else if (Date.now() - sawPiAt >= settleMs) {
+				return { ok: true, reason: "ready" };
+			}
+		}
+		await sleep(250);
+	}
+	return {
+		ok: false,
+		reason: sawPi
+			? "timed out waiting for the pi UI to settle"
+			: `timed out waiting for pi to start (still showing a dialog or shell); open the tab with /tabs and check it`,
+	};
+}
+
+export function sleep(ms: number): Promise<void> {
+	return new Promise((r) => setTimeout(r, ms));
+}

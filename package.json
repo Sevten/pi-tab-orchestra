@@ -1,17 +1,20 @@
 {
 	"name": "pi-project-switcher",
-	"version": "0.1.0",
-	"description": "Switch projects/sessions mid-conversation in pi, with dispatch contracts and breadcrumb-based returns",
+	"version": "0.2.0",
+	"description": "Manage multiple pi processes as tmux tabs: manual open/switch/close, agent dispatch with contracts, mailbox report returns",
 	"type": "module",
 	"main": "index.ts",
 	"scripts": {
-		"test": "node --test test/"
+		"test": "node --test test/*.test.ts"
 	},
 	"pi": {
-		"extensions": ["./index.ts"]
+		"extensions": [
+			"./index.ts"
+		]
 	},
 	"devDependencies": {
 		"@earendil-works/pi-coding-agent": "*",
-		"typebox": "*"
+		"typebox": "*",
+		"typescript": "^7.0.2"
 	}
 }

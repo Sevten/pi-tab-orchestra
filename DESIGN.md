@@ -1,5 +1,7 @@
 # pi-project-switcher 设计文档
 
+> 本文是 v1 存档：描述已实现的进程内会话派遣形态（switchSession）。该形态已被 v2 tab 架构取代，现行设计见 DESIGN-v2.md；契约/面包屑/汇报格式两版一致。
+
 pi 扩展：允许 Agent（或用户）在对话中途切换项目/会话，带着合适的上下文继续工作。
 
 ## 1. 背景与动机
@@ -50,7 +52,9 @@ pi 将 cwd 与会话绑定：启动时按目录加载 AGENTS.md、项目设置�
 
 不可能模式：全量历史 → 已有会话（无合并机制）。工具 schema 中明确此边界，模型遇到该需求时降级为 adopt + 更充实的 kickoff。
 
-### kickoff / briefing 的信息要求
+### kickoff / briefing 的信息要求（工具路径）
+
+briefing/kickoff 的必要性来自「切换后谁来触发下一回合」：Agent 自主切换后，目标会话必须收到一条 user 消息才能开回合，且目标会话不知道任务是什么——所以携带信息是工具路径的结构性需求。手动路径不适用本节（用户在场，切换后本就等待用户输入，见 §5 裸切换）。
 
 - **carry**：极简 kickoff（"已切换到 B，请基于以上对话继续"），历史即交接
 - **clean**：briefing 必填且必须自包含（结论、文件路径、下一步），由模型在切换前、仍在 A 上下文中时写好
@@ -118,7 +122,13 @@ return_project({
 
 ### 命令（用户手动）
 
-`/switch-project <path>`、`/return-project` 与 `/sessions <path>`——复用同一 handler 与校验，交互模式下可选 `ctx.ui.confirm` 确认。
+`/switch-project <path>`、`/return-project` 与 `/sessions <path>`——复用同一校验与管道（护栏、冷却、面包屑），但**不携带信息**：
+
+- **手动路径是裸切换**：`/switch-project <path>`（或无参数 picker 选 adopt/clean）只切换目录与会话，不注入 briefing/kickoff/契约，切换后新会话直接等待用户输入——与原生 `/resume` 同一心智。briefing/kickoff/契约是工具路径的结构性需求（Agent 自主切换后无人触发新回合、目标会话缺任务上下文），对在场的用户只是仪式
+- 新会话命名：裸切换以目标项目名命名；工具派遣仍为「{来源项目} dispatch」
+- `/return-project` 汇报可选：填写则作为 user 消息注入来源会话；留空 = 纯回程，不注入任何消息
+- 面包屑仍无条件写入：手动进入的会话改主意后仍可 `/return-project` 回程
+- 附带收益：裸切换无需 UI 弹窗，非交互模式下 `/switch-project <path>` 也可用
 
 ### 5.1 工具注册文案（英文定稿，即 registerTool 的 description/参数描述）
 
@@ -489,7 +499,7 @@ pi-project-switcher/
 
 ### 剩余工作（按建议优先级）
 
-1. ~~手动命令交互~~ **已完成**：`/switch-project` 无参数时 interactive picker（adopt 现有会话或 clean 新会话）；`/return-project` Esc 取消不再提交兜底文案
+1. ~~手动命令交互~~ **已完成**：`/switch-project` 无参数时 interactive picker（adopt 现有会话或 clean 新会话）；手动路径为裸切换，不再强制输入 briefing/kickoff（见 §5）；`/return-project` 汇报可选，留空 = 裸回程不注入消息
 2. ~~veto 通知~~ **已完成**：切换失败/被否决/冷却拒绝时，通过 `pi.sendUserMessage`（全局 API，不 stale）向模型发 FAILED 说明，模型明确知道切换未发生
 3. ~~冷却确认实测~~ **已完成**：冷却历史持久化到 `~/.pi/agent/pi-project-switcher-history.json`（内存闭包跨 switchSession 不存活）；TUI 弹窗确认/拒绝均实测；拒绝后模型收到 FAILED 通知
 4. ~~链式派遣实测~~ **已完成**：A→B（adopt relay）→C 三层链实测；`/return-project --prune` 回 root 并删除 relay-only 中间会话（保留有实际工作的会话）实测

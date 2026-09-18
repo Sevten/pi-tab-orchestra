@@ -1,0 +1,122 @@
+/**
+ * Tab ownership registry (DESIGN-v2.md §6).
+ *
+ * tmux is the source of truth for liveness; this registry is bookkeeping:
+ * which windows we spawned, and which session file each holds. One session
+ * file may be held by at most one live tab — two pi processes writing the
+ * same file is the one hard corruption risk of multi-process tabs.
+ */
+
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { WindowInfo } from "./tabs.ts";
+
+export interface TabRecord {
+	windowId: string;
+	/** Display label at spawn time (user may have renamed the window since). */
+	label: string;
+	/** Project directory the tab works in. */
+	project: string;
+	/** Session file the tab opened, if any. */
+	sessionFile?: string;
+	/** True when the tab was opened by the user (manual), not dispatched. */
+	manual?: boolean;
+	/** Session id of the dispatching origin, for report routing. */
+	originSessionId?: string;
+	createdAt: string;
+}
+
+const REGISTRY_PATH = join(
+	homedir(),
+	".pi",
+	"agent",
+	"pi-project-switcher",
+	"tabs.json",
+);
+
+export function registryPath(): string {
+	return REGISTRY_PATH;
+}
+
+/* ------------------------------------------------------------------ */
+/* Load / save (atomic)                                                */
+/* ------------------------------------------------------------------ */
+
+function loadFrom(path: string): TabRecord[] {
+	try {
+		if (!existsSync(path)) return [];
+		const parsed = JSON.parse(readFileSync(path, "utf8")) as { tabs?: TabRecord[] };
+		return Array.isArray(parsed.tabs) ? parsed.tabs.filter((t) => t && typeof t.windowId === "string") : [];
+	} catch {
+		return []; // corrupt file: start fresh rather than block tab features
+	}
+}
+
+function saveTo(path: string, tabs: TabRecord[]): void {
+	const dir = join(path, "..");
+	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+	const tmp = `${path}.${process.pid}.tmp`;
+	writeFileSync(tmp, JSON.stringify({ tabs }, null, "\t"));
+	renameSync(tmp, path);
+}
+
+/** Registry bound to a file path; default is the user-level path. */
+export function openRegistry(path = REGISTRY_PATH) {
+	return {
+		load(): TabRecord[] {
+			return loadFrom(path);
+		},
+		save(tabs: TabRecord[]): void {
+			saveTo(path, tabs);
+		},
+		/**
+		 * Drop records whose window no longer exists on the tmux server and
+		 * persist. Returns the reconciled list. Callers pass the authoritative
+		 * list-windows output.
+		 */
+		reconcile(alive: WindowInfo[]): TabRecord[] {
+			const aliveIds = new Set(alive.map((w) => w.windowId));
+			const stale = loadFrom(path).filter((t) => aliveIds.has(t.windowId));
+			// Only write when something actually changed (poll-friendly).
+			const current = loadFrom(path);
+			if (current.length !== stale.length) saveTo(path, stale);
+			return stale;
+		},
+		upsert(record: TabRecord): TabRecord[] {
+			const tabs = loadFrom(path).filter((t) => t.windowId !== record.windowId);
+			tabs.push(record);
+			saveTo(path, tabs);
+			return tabs;
+		},
+		remove(windowId: string): TabRecord[] {
+			const tabs = loadFrom(path).filter((t) => t.windowId !== windowId);
+			saveTo(path, tabs);
+			return tabs;
+		},
+	};
+}
+
+export type TabRegistry = ReturnType<typeof openRegistry>;
+
+/* ------------------------------------------------------------------ */
+/* Conflict detection (pure)                                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Which live tab holds this session file, if any. A dispatch targeting an
+ * already-held session must be refused (single-writer rule).
+ */
+export function holderOfSessionFile(
+	tabs: TabRecord[],
+	sessionFile: string | undefined,
+): TabRecord | undefined {
+	if (!sessionFile) return undefined;
+	return tabs.find((t) => t.sessionFile === sessionFile);
+}
+
+/** Records for windows that no longer appear in `alive`. Pure helper. */
+export function deadRecords(tabs: TabRecord[], alive: WindowInfo[]): TabRecord[] {
+	const aliveIds = new Set(alive.map((w) => w.windowId));
+	return tabs.filter((t) => !aliveIds.has(t.windowId));
+}

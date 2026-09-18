@@ -1,0 +1,70 @@
+/**
+ * Manual e2e for the tab-side wiring: dispatch a tab with the env marker
+ * (no kickoff, no model call) and verify the extension inside that pi
+ * writes the enter breadcrumb into the session file at session_start.
+ * Run: node scripts/e2e-marker.ts
+ */
+
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, symlinkSync, existsSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { homedir } from "node:os";
+import { makeTmux, TAB_ENV_VAR } from "../tabs.ts";
+
+const REPO = process.cwd();
+const GLOBAL_EXT = join(homedir(), ".pi", "agent", "extensions", "pi-project-switcher");
+const TMP = mkdtempSync(join(tmpdir(), "pps-marker-"));
+
+async function main() {
+	// 1. Temporarily install the extension user-level (real usage shape).
+	if (!existsSync(GLOBAL_EXT)) symlinkSync(REPO, GLOBAL_EXT);
+	try {
+		// 2. Fresh session file (clean-mode prep).
+		const sm = SessionManager.create(REPO);
+		sm.appendSessionInfo("e2e marker tab");
+		const file = sm.getSessionFile() as string;
+		const lines = [JSON.stringify(sm.getHeader()), ...sm.getEntries().map((e) => JSON.stringify(e))];
+		writeFileSync(file, lines.join("\n") + "\n", { flag: "wx" });
+
+		// 3. Spawn with the dispatch env marker.
+		const tmux = makeTmux();
+		const marker = JSON.stringify({
+			v: 1,
+			origin: { cwd: "/tmp", sessionId: "fake-origin-sid", file: "/tmp/origin.jsonl" },
+			label: "e2e-marker",
+			mailbox: TMP,
+		});
+		const spawn = await tmux.spawnTab({
+			cwd: REPO,
+			label: "e2e marker",
+			piArgs: ["--session", file],
+			envJson: { [TAB_ENV_VAR]: marker },
+		});
+		console.log("spawn:", spawn.ok, spawn.windowId);
+		if (!spawn.ok || !spawn.windowId) throw new Error("spawn failed");
+
+		const ready = await tmux.waitForPiReady(spawn.windowId, 30_000);
+		console.log("ready:", ready.ok, ready.reason);
+		if (!ready.ok) throw new Error("not ready");
+
+		// 4. session_start runs during boot; give appendEntry a moment to flush.
+		await new Promise((r) => setTimeout(r, 2500));
+		const content = readFileSync(file, "utf8");
+		const hit = content.includes("project-switch-enter") && content.includes("fake-origin-sid");
+		console.log("enter breadcrumb in tab session file:", hit);
+		if (!hit) console.log("file content:", content.slice(0, 2000));
+
+		await tmux.killTab(spawn.windowId);
+		if (!hit) throw new Error("enter breadcrumb missing");
+		console.log("E2E-MARKER-OK");
+	} finally {
+		if (existsSync(GLOBAL_EXT)) unlinkSync(GLOBAL_EXT);
+		rmSync(TMP, { recursive: true, force: true });
+	}
+}
+
+main().catch((err) => {
+	console.error("E2E-FAILED:", err);
+	process.exitCode = 1;
+});

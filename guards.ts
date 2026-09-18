@@ -63,40 +63,6 @@ export function checkTargetPath(input: PathCheckInput): PathCheckResult {
 }
 
 /* ------------------------------------------------------------------ */
-/* Cooldown: reject rapid A<->B round trips                           */
-/* ------------------------------------------------------------------ */
-
-export interface SwitchRecord {
-	/** Ordered "from\nto" key. */
-	pairKey: string;
-	at: number;
-}
-
-export function pairKey(from: string, to: string): string {
-	return `${from.replace(/\/+$/, "") || "/"}\n${to.replace(/\/+$/, "") || "/"}`;
-}
-
-/**
- * Returns true when the pending switch reverses a switch made within the
- * cooldown window (rapid A->B->A bouncing).
- */
-export function isCoolingDown(
-	from: string,
-	to: string,
-	history: SwitchRecord[],
-	now: number,
-	windowMs: number,
-): boolean {
-	const current = pairKey(from, to);
-	const reverse = pairKey(to, from);
-	return history.some(
-		(h) =>
-			(h.pairKey === reverse || h.pairKey === current) &&
-			now - h.at < windowMs,
-	);
-}
-
-/* ------------------------------------------------------------------ */
 /* Report validation                                                   */
 /* ------------------------------------------------------------------ */
 
