@@ -1,6 +1,6 @@
 # pi-project-switcher
 
-在一个 tmux 窗口集里管理多个 pi 进程（tab）：手动开/切/关，或让 Agent 把任务派遣到后台 tab，完成后自动汇报回来。设计见 DESIGN-v2.md。
+在一个 tmux 窗口集里管理多个 pi 进程（tab）：手动开/切/关，或让 Agent 把任务派遣到后台 tab，完成后自动汇报回来。设计见 DESIGN-v2.md（tab 形态）；结构化控制通道（状态/中途干预/过程观察，待实现）见 DESIGN-v3.md；收藏项目一键启动（/fav，待实现）见 DESIGN-favorites.md。
 
 ## 安装
 
@@ -19,6 +19,7 @@ alias pi='tmux new-session -A -s pi-main pi'
 | `/tabs` | 列出所有 tab：focus 切换焦点 / swap 交换前后台 / close 关闭 / new 新开。手动启动的 pi 窗口也会列出（标注 unmanaged），可 focus，不可 swap/close |
 | `/switch-project <路径>` | 在别的项目开一个新 tab（落地即等待你输入） |
 | `/switch-project` | picker：当前项目的旧会话 adopt 成 tab，或去别的项目开新 tab |
+| `/switch-here <路径>` | 把当前会话迁到目标项目并**原地切换**：不新开 tab、不退出 pi，保持 tmux 窗口布局 |
 | `/return-project [--close]` | （在 tab 里）给派遣来源发一份报告；`--close` 发完退出 |
 | `/quit` | pi 原生命令，退出即关闭本 tab |
 

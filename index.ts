@@ -6,7 +6,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, statSync, realpathSync } from "node:fs";
 import {
 	defaultOnComplete,
 	LIST_SESSIONS_DESCRIPTION,
@@ -29,6 +29,7 @@ import {
 	writeTabEnterBreadcrumb,
 	type DispatchPlan,
 } from "./dispatch.ts";
+import { migrateSessionFile, validateSwitchInput } from "./inplace.ts";
 
 const MAX_TABS = 8;
 
@@ -462,6 +463,52 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			await manualOpen(ctx, target, undefined, parts[1]);
+		},
+	});
+
+	pi.registerCommand("switch-here", {
+		description:
+			"Move the current session to another project and switch to it in place (same process, same tmux pane — layout-preserving)",
+		handler: async (args, ctx) => {
+			const target = args.trim().split(/\s+/)[0];
+			if (!target) {
+				ctx.ui.notify?.("Usage: /switch-here <absolute-project-path>", "warning");
+				return;
+			}
+			if (target === ctx.cwd) {
+				ctx.ui.notify?.("Already in that project", "info");
+				return;
+			}
+			try {
+				realpathSync(target);
+			} catch {
+				ctx.ui.notify?.(`Target directory does not exist: ${target}`, "error");
+				return;
+			}
+			const sessionFile =
+				ctx.sessionManager.getSessionFile() ?? mySessionFile ?? undefined;
+			const invalid = validateSwitchInput(target, sessionFile);
+			if (invalid) {
+				ctx.ui.notify?.(invalid.error, "error");
+				return;
+			}
+			await ctx.waitForIdle();
+			const migrated = migrateSessionFile(sessionFile as string, target);
+			if (!migrated.ok) {
+				ctx.ui.notify?.(`Migration failed: ${migrated.error}`, "error");
+				return;
+			}
+			const result = await ctx.switchSession(migrated.newPath, {
+				withSession: async (replacementCtx) => {
+					replacementCtx.ui.notify?.(
+						`Session moved to ${target}; switched in place`,
+						"info",
+					);
+				},
+			});
+			if (result.cancelled) {
+				ctx.ui.notify?.("Switch cancelled by an extension", "warning");
+			}
 		},
 	});
 
