@@ -4,7 +4,7 @@
  * and mailbox-based report returns. See DESIGN-v2.md.
  */
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { readdirSync, statSync, realpathSync } from "node:fs";
 import {
@@ -306,6 +306,42 @@ export default function (pi: ExtensionAPI) {
 	/* Commands (manual, bare operations — nothing is injected)         */
 	/* -------------------------------------------------------------- */
 
+	pi.registerTool({
+		name: "switch_here",
+		label: "Switch this session to another project (in place)",
+		description:
+			"Move the CURRENT session to another project and switch to it in place: same pi process, same tmux pane, no new tab. The switch executes right after the current turn ends (queued as a follow-up command). Only for moving the current conversation; to dispatch a separate task to another project, use switch_project instead.",
+		promptSnippet:
+			"switch_here: move the current session+conversation to another project directory and continue there in place (no new tab).",
+		parameters: Type.Object({
+			path: Type.String({
+				description:
+					"Absolute path of the target project directory. Must already exist and look like a project (e.g. contains .git, AGENTS.md/CLAUDE.md, package.json, or .pi).",
+			}),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			const target = params.path;
+			if (!target || !target.startsWith("/")) {
+				return textResult("Error: path must be absolute.");
+			}
+			try {
+				realpathSync(target);
+			} catch {
+				return textResult(`Error: target directory does not exist: ${target}`);
+			}
+			if (target === ctx.cwd) {
+				return textResult("Already in that project; nothing to do.");
+			}
+			pi.sendUserMessage(`/switch-here ${target}`, {
+				expandPromptTemplates: true,
+				deliverAs: "followUp",
+			});
+			return textResult(
+				`Switch queued: after this turn ends, the session will move to ${target} and continue there in place (same process, same tmux pane). Do not start new work in the old project afterwards.`,
+			);
+		},
+	});
+
 	pi.registerCommand("tabs", {
 		description: "Manage background pi tabs: switch focus, swap, close, or open a new one",
 		handler: async (_args, ctx) => {
@@ -466,6 +502,44 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	/** Shared in-place switch: migrate session, then switchSession (command ctx only). */
+	async function doSwitchHere(ctx: ExtensionCommandContext, target: string): Promise<void> {
+		if (target === ctx.cwd) {
+			ctx.ui.notify?.("Already in that project", "info");
+			return;
+		}
+		try {
+			realpathSync(target);
+		} catch {
+			ctx.ui.notify?.(`Target directory does not exist: ${target}`, "error");
+			return;
+		}
+		const sessionFile =
+			ctx.sessionManager.getSessionFile() ?? mySessionFile ?? undefined;
+		const invalid = validateSwitchInput(target, sessionFile);
+		if (invalid) {
+			ctx.ui.notify?.(invalid.error, "error");
+			return;
+		}
+		await ctx.waitForIdle();
+		const migrated = migrateSessionFile(sessionFile as string, target);
+		if (!migrated.ok) {
+			ctx.ui.notify?.(`Migration failed: ${migrated.error}`, "error");
+			return;
+		}
+		const result = await ctx.switchSession(migrated.newPath, {
+			withSession: async (replacementCtx) => {
+				replacementCtx.ui.notify?.(
+					`Session moved to ${target}; switched in place`,
+					"info",
+				);
+			},
+		});
+		if (result.cancelled) {
+			ctx.ui.notify?.("Switch cancelled by an extension", "warning");
+		}
+	}
+
 	pi.registerCommand("switch-here", {
 		description:
 			"Move the current session to another project and switch to it in place (same process, same tmux pane — layout-preserving)",
@@ -475,40 +549,7 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify?.("Usage: /switch-here <absolute-project-path>", "warning");
 				return;
 			}
-			if (target === ctx.cwd) {
-				ctx.ui.notify?.("Already in that project", "info");
-				return;
-			}
-			try {
-				realpathSync(target);
-			} catch {
-				ctx.ui.notify?.(`Target directory does not exist: ${target}`, "error");
-				return;
-			}
-			const sessionFile =
-				ctx.sessionManager.getSessionFile() ?? mySessionFile ?? undefined;
-			const invalid = validateSwitchInput(target, sessionFile);
-			if (invalid) {
-				ctx.ui.notify?.(invalid.error, "error");
-				return;
-			}
-			await ctx.waitForIdle();
-			const migrated = migrateSessionFile(sessionFile as string, target);
-			if (!migrated.ok) {
-				ctx.ui.notify?.(`Migration failed: ${migrated.error}`, "error");
-				return;
-			}
-			const result = await ctx.switchSession(migrated.newPath, {
-				withSession: async (replacementCtx) => {
-					replacementCtx.ui.notify?.(
-						`Session moved to ${target}; switched in place`,
-						"info",
-					);
-				},
-			});
-			if (result.cancelled) {
-				ctx.ui.notify?.("Switch cancelled by an extension", "warning");
-			}
+			await doSwitchHere(ctx, target);
 		},
 	});
 
