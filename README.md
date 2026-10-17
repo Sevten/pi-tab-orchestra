@@ -1,6 +1,6 @@
 # pi-project-switcher
 
-在一个 tmux 窗口集里管理多个 pi 进程（tab）：手动开/切/关，或让 Agent 把任务派遣到后台 tab，完成后自动汇报回来。设计见 DESIGN-v2.md（tab 形态）；结构化控制通道（状态/中途干预/过程观察，待实现）见 DESIGN-v3.md；收藏项目一键启动（/fav，待实现）见 DESIGN-favorites.md。
+在一个 tmux 窗口集里管理多个 pi 进程（tab）：手动开/切/关，或让 Agent 把任务派遣到后台 tab，完成后自动汇报回来。设计文档正本在项目枢纽 `/opt/workspace/projects/pi-project-switcher/docs/`：现行设计 `DESIGN-v2.md`（tab 形态）；结构化控制通道（状态/中途干预/过程观察，待实现）`DESIGN-v3.md`；收藏项目一键启动（/fav，待实现）`DESIGN-favorites.md`；v1 存档 `DESIGN.md`。
 
 ## 安装
 
