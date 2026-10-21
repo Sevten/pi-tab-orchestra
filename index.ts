@@ -30,6 +30,13 @@ import {
 	type DispatchPlan,
 } from "./dispatch.ts";
 import { migrateSessionFile, validateSwitchInput } from "./inplace.ts";
+import {
+	formatReport,
+	locateSessionFile,
+	migrateSessions,
+	sessionsRootFor,
+	type MigrateOptions,
+} from "./migrate.ts";
 
 const MAX_TABS = 8;
 
@@ -303,6 +310,81 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	/* -------------------------------------------------------------- */
+	/* Session migration (batch, non-live files)                        */
+	/* -------------------------------------------------------------- */
+
+	function runMigrate(opts: Omit<MigrateOptions, "sessionsRoot">): string {
+		try {
+			const report = migrateSessions({ ...opts, sessionsRoot: sessionsRootFor(mySessionFile) });
+			return formatReport(report);
+		} catch (err) {
+			return `Error: ${err instanceof Error ? err.message : String(err)}`;
+		}
+	}
+
+	pi.registerTool({
+		name: "migrate_sessions",
+		label: "Migrate session history to another project",
+		description:
+			"Move session history files from one or more legacy session directories into the target project's session directory, rewriting header cwd and parentSession links. Accepts a project path or an encoded dir name (--…--); sources may be a list for projects with renamed/legacy dirs. With sessionId, migrates just that one session (no source needed). The live session file is never moved: if it is in a source dir it is left for /switch-here; if it already lives in the target dir its header is fixed in place. Idempotent — files already in the target dir are only header-fixed. Use dryRun for a preflight report. This only re-homes history files; to move THIS conversation's process to another project, use switch_here.",
+		promptSnippet:
+			"migrate_sessions: move session history files (all or one) into another project's session dir, fixing headers and fork links.",
+		parameters: Type.Object({
+			target: Type.String({
+				description: "Absolute path of the target project directory. Must already exist.",
+			}),
+			source: Type.Optional(
+				Type.Union([Type.String(), Type.Array(Type.String())], {
+					description: "Source project path(s) or encoded session dir name(s) (--…--). Omit when migrating a single session by id.",
+				}),
+			),
+			sessionId: Type.Optional(
+				Type.String({
+					description: "Single-session mode: migrate only this session id (from list_sessions).",
+				}),
+			),
+			dryRun: Type.Optional(
+				Type.Boolean({
+					description: "Preflight only: report what would move, fork-link warnings, and the live-file plan without touching anything.",
+				}),
+			),
+		}),
+		async execute(_id, params, _signal, _onUpdate, _ctx) {
+			if (!params.target || !params.target.startsWith("/")) {
+				return textResult("Error: target must be an absolute project path.");
+			}
+			try {
+				realpathSync(params.target);
+			} catch {
+				return textResult(`Error: target directory does not exist: ${params.target}`);
+			}
+			if (!params.sessionId && (!params.source || (Array.isArray(params.source) && params.source.length === 0))) {
+				return textResult("Error: give source project path(s)/dir name(s), or a sessionId for single-session mode.");
+			}
+			let onlyFile: string | undefined;
+			if (params.sessionId) {
+				const hit = locateSessionFile(params.sessionId, sessionsRootFor(mySessionFile));
+				if (!hit) return textResult(`Error: no session file found for id ${params.sessionId}.`);
+				onlyFile = hit.split("/").pop();
+			}
+			const sources = params.source
+				? Array.isArray(params.source)
+					? params.source
+					: [params.source]
+				: [];
+			return textResult(
+				runMigrate({
+					targetProject: params.target,
+					sources,
+					activeSessionFile: mySessionFile || undefined,
+					onlyFile,
+					dryRun: params.dryRun,
+				}),
+			);
+		},
+	});
+
+	/* -------------------------------------------------------------- */
 	/* Commands (manual, bare operations — nothing is injected)         */
 	/* -------------------------------------------------------------- */
 
@@ -539,6 +621,48 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.notify?.("Switch cancelled by an extension", "warning");
 		}
 	}
+
+	pi.registerCommand("migrate-sessions", {
+		description:
+			"Move session history files into a target project's session dir (fixes headers + fork links). Usage: /migrate-sessions <target> [source...] [--session <id>] [--dry-run]",
+		handler: async (args, ctx) => {
+			const tokens = args.trim().split(/\s+/).filter(Boolean);
+			const flags: string[] = [];
+			const rest: string[] = [];
+			for (let i = 0; i < tokens.length; i++) {
+				if (tokens[i] === "--dry-run") flags.push("--dry-run");
+				else if (tokens[i] === "--session") flags.push(`--session ${tokens[++i] ?? ""}`);
+				else rest.push(tokens[i]);
+			}
+			const [target, ...sources] = rest;
+			if (!target) {
+				ctx.ui.notify?.(
+					"Usage: /migrate-sessions <target> [source...] [--session <id>] [--dry-run]",
+					"warning",
+				);
+				return;
+			}
+			let onlyFile: string | undefined;
+			const sessionFlag = flags.find((f) => f.startsWith("--session"));
+			if (sessionFlag) {
+				const sid = sessionFlag.split(" ")[1] ?? "";
+				const hit = locateSessionFile(sid, sessionsRootFor(mySessionFile));
+				if (!hit) {
+					ctx.ui.notify?.(`No session file found for id ${sid}`, "error");
+					return;
+				}
+				onlyFile = hit.split("/").pop();
+			}
+			const out = runMigrate({
+				targetProject: target,
+				sources,
+				activeSessionFile: mySessionFile || undefined,
+				onlyFile,
+				dryRun: flags.includes("--dry-run"),
+			});
+			ctx.ui.notify?.(out, "info");
+		},
+	});
 
 	pi.registerCommand("switch-here", {
 		description:
