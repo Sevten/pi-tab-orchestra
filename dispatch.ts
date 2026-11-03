@@ -14,6 +14,7 @@ import {
 	contractReturn,
 	contractStay,
 	defaultOnComplete,
+	repoStateLine,
 	type OnComplete,
 	type SwitchMode,
 } from "./templates.ts";
@@ -27,11 +28,10 @@ import { TAB_ENV_VAR, type Tmux } from "./tabs.ts";
 import type { TabRegistry, TabRecord } from "./ownership.ts";
 import { MAILBOX_DIR, writeMail } from "./mailbox.ts";
 import {
-	captureBaseline,
+	captureRepoState,
 	collectEvidence,
 	execGit,
 	type Evidence,
-	type GitBaseline,
 	type GitRunner,
 } from "./evidence.ts";
 
@@ -68,6 +68,7 @@ export function buildContract(plan: DispatchPlan, originProject: string): string
 export function buildDispatchMessage(
 	plan: DispatchPlan,
 	originProject: string,
+	repoState: { head: string; dirty: string[] } | null = null,
 ): string {
 	const body =
 		plan.mode === "adopt"
@@ -76,7 +77,7 @@ export function buildDispatchMessage(
 				? (plan.briefing ?? "")
 				: `Switched to ${plan.targetCwd}. The conversation above is the research-phase context; continue with the implementation.`;
 	if (!body.trim()) return "";
-	return buildKickoff(body, buildContract(plan, originProject));
+	return buildKickoff(body, buildContract(plan, originProject), repoStateLine(repoState));
 }
 
 export function projectName(cwd: string): string {
@@ -213,9 +214,10 @@ export async function dispatchToTab(
 		};
 	}
 
-	// P1 evidence baseline: mechanical git facts of the target project before
-	// the tab starts working. Non-git projects record null (honest absence).
-	const baseline = await captureBaseline(deps.git ?? execGit, plan.targetCwd);
+	// Handoff repo state, human-style: stated in the briefing itself (the
+	// manager saying "repo is at X, two uncommitted files — don't touch them"),
+	// not kept in a hidden ledger. Non-git projects simply get no line.
+	const repoState = await captureRepoState(deps.git ?? execGit, plan.targetCwd);
 
 	// Env marker: the tab-side extension reads it at session_start to write
 	// the enter breadcrumb and route return_project through the mailbox.
@@ -231,7 +233,6 @@ export async function dispatchToTab(
 					},
 					label: prepared.label,
 					mailbox: deps.mailboxDir ?? MAILBOX_DIR,
-					...(baseline ? { baseline } : {}),
 				})
 			: undefined;
 
@@ -253,7 +254,6 @@ export async function dispatchToTab(
 		project: plan.targetCwd,
 		sessionFile: prepared.file,
 		...(deps.manual ? { manual: true } : {}),
-		...(baseline ? { baseline } : {}),
 		...(!deps.manual && marker && deps.origin.sessionId ? { originSessionId: deps.origin.sessionId } : {}),
 		createdAt: new Date().toISOString(),
 	});
@@ -268,7 +268,7 @@ export async function dispatchToTab(
 		};
 	}
 
-	const message = buildDispatchMessage(plan, projectName(deps.origin.cwd));
+	const message = buildDispatchMessage(plan, projectName(deps.origin.cwd), repoState);
 	if (message) {
 		const sent = await deps.tmux.sendText(spawn.windowId, message);
 		if (!sent) {
@@ -313,8 +313,6 @@ export interface TabMarker {
 	origin: { cwd: string; sessionId: string; file?: string };
 	label: string;
 	mailbox: string;
-	/** P1 dispatch baseline, replayed into the enter breadcrumb. */
-	baseline?: GitBaseline;
 }
 
 export function parseTabMarker(raw: string | undefined): TabMarker | null {
@@ -368,11 +366,10 @@ export async function returnFromTab(
 		"return",
 	);
 
-	// P1 evidence: mechanical git facts at report time, diffed against the
-	// dispatch baseline (enter breadcrumb first, env marker fallback).
-	// Always written, null for non-git projects — absence is stated, not silent.
-	const baseline = enter?.baseline ?? deps.tabMeta?.baseline ?? null;
-	const evidence = await collectEvidence(deps.git ?? execGit, deps.tabCwd, baseline);
+	// P1 evidence: mechanical git state at report time (human-style: the
+	// report's "here is the diff" companion, machine-collected). Always
+	// written, null for non-git projects — absence is stated, not silent.
+	const evidence = await collectEvidence(deps.git ?? execGit, deps.tabCwd);
 
 	writeMail(deps.tabMeta?.mailbox ?? deps.mailboxDir ?? MAILBOX_DIR, {
 		originSessionId: origin.sessionId,
@@ -414,7 +411,6 @@ export function writeTabEnterBreadcrumb(
 			sessionId: marker.origin.sessionId,
 			...(marker.origin.file ? { file: marker.origin.file } : {}),
 		},
-		marker.baseline,
 	);
 	return true;
 }

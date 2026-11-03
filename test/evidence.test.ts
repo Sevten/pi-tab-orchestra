@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-	captureBaseline,
+	captureRepoState,
 	collectEvidence,
 	formatEvidence,
 	parseHead,
 	parseStatus,
 	type GitRunner,
 } from "../evidence.ts";
+import { repoStateLine } from "../templates.ts";
 
 const HEAD = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0";
-const HEAD2 = "f6e5d4c3b2a1908f7e6d5c4b3a29180f7e6d5c4b";
 
 /** Fake runner keyed by joined args; null/undefined value → command failure. */
 function fakeGit(map: Record<string, string | null>): GitRunner {
@@ -37,93 +37,72 @@ test("parseStatus: trims porcelain lines, drops empties", () => {
 	assert.deepEqual(parseStatus(undefined), []);
 });
 
-/* captureBaseline ------------------------------------------------------ */
+/* captureRepoState (handoff line) -------------------------------------- */
 
-test("captureBaseline: records head, dirty lines, timestamp", async () => {
-	const b = await captureBaseline(
+test("captureRepoState: records head + dirty lines", async () => {
+	const s = await captureRepoState(
 		fakeGit({
 			"rev-parse HEAD": `${HEAD}\n`,
 			"status --porcelain": " M a.ts\n?? b.ts\n",
 		}),
 		"/proj",
-		() => "T0",
 	);
-	assert.deepEqual(b, { head: HEAD, dirty: ["M a.ts", "?? b.ts"], at: "T0" });
+	assert.deepEqual(s, { head: HEAD, dirty: ["M a.ts", "?? b.ts"] });
 });
 
-test("captureBaseline: clean tree → empty dirty", async () => {
-	const b = await captureBaseline(
+test("captureRepoState: clean tree → empty dirty", async () => {
+	const s = await captureRepoState(
 		fakeGit({ "rev-parse HEAD": HEAD, "status --porcelain": "" }),
 		"/proj",
 	);
-	assert.deepEqual(b?.dirty, []);
+	assert.deepEqual(s?.dirty, []);
 });
 
-test("captureBaseline: non-git project → null (honest absence)", async () => {
-	assert.equal(await captureBaseline(fakeGit({ "status --porcelain": " M a" }), "/proj"), null);
+test("captureRepoState: non-git / failures → null (no line, no false clean)", async () => {
+	assert.equal(await captureRepoState(fakeGit({ "status --porcelain": " M a" }), "/p"), null);
+	assert.equal(await captureRepoState(fakeGit({ "rev-parse HEAD": HEAD }), "/p"), null);
+	assert.equal(await captureRepoState(fakeGit({}), "/p"), null);
 });
 
-test("captureBaseline: head ok but status failed → null (no false clean)", async () => {
-	assert.equal(await captureBaseline(fakeGit({ "rev-parse HEAD": HEAD }), "/proj"), null);
+/* repoStateLine (the human channel) ------------------------------------ */
+
+test("repoStateLine: clean tree", () => {
+	assert.match(
+		repoStateLine({ head: HEAD, dirty: [] }),
+		new RegExp(`---- Repo state at handoff: HEAD ${HEAD}, clean tree\\.`),
+	);
 });
 
-/* collectEvidence ------------------------------------------------------ */
+test("repoStateLine: dirty tree warns not to touch unrelated work", () => {
+	const line = repoStateLine({ head: HEAD, dirty: ["M x.ts", "?? y.md"] });
+	assert.match(line, /HEAD a1b2c3d4/);
+	assert.match(line, /2 uncommitted files \(M x\.ts; \?\? y\.md\)/);
+	assert.match(line, /avoid touching unrelated uncommitted work/);
+});
 
-test("collectEvidence: diff vs baseline + current state", async () => {
+test("repoStateLine: non-git → empty string (nothing stated)", () => {
+	assert.equal(repoStateLine(null), "");
+});
+
+/* collectEvidence (return mail) ---------------------------------------- */
+
+test("collectEvidence: head + dirty at report time", async () => {
 	const ev = await collectEvidence(
-		fakeGit({
-			"rev-parse HEAD": `${HEAD2}\n`,
-			"status --porcelain": "",
-			[`diff --stat ${HEAD}`]: " a.ts | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)",
-		}),
+		fakeGit({ "rev-parse HEAD": HEAD, "status --porcelain": " M a.ts\n" }),
 		"/proj",
-		{ head: HEAD, dirty: ["M z.ts"], at: "T0" },
 		() => "T1",
 	);
-	assert.equal(ev?.head, HEAD2);
-	assert.deepEqual(ev?.dirty, []);
-	assert.match(ev?.diffStat ?? "", /a\.ts/);
-	assert.equal(ev?.baseline?.head, HEAD);
-	assert.equal(ev?.at, "T1");
+	assert.deepEqual(ev, { head: HEAD, dirty: ["M a.ts"], at: "T1" });
 });
 
-test("collectEvidence: no baseline → diffStat null, head still recorded", async () => {
-	const ev = await collectEvidence(
-		fakeGit({ "rev-parse HEAD": HEAD, "status --porcelain": "" }),
-		"/proj",
-		null,
-	);
+test("collectEvidence: non-git → null", async () => {
+	assert.equal(await collectEvidence(fakeGit({}), "/proj"), null);
+});
+
+test("collectEvidence: status failure → dirty null, head kept (no false clean)", async () => {
+	const ev = await collectEvidence(fakeGit({ "rev-parse HEAD": HEAD }), "/proj");
 	assert.equal(ev?.head, HEAD);
-	assert.equal(ev?.baseline, null);
-	assert.equal(ev?.diffStat, null);
-});
-
-test("collectEvidence: no changes since baseline → diffStat empty string", async () => {
-	const ev = await collectEvidence(
-		fakeGit({
-			"rev-parse HEAD": HEAD,
-			"status --porcelain": "",
-			[`diff --stat ${HEAD}`]: "",
-		}),
-		"/proj",
-		{ head: HEAD, dirty: [], at: "T0" },
-	);
-	assert.equal(ev?.diffStat, "");
-});
-
-test("collectEvidence: non-git at both ends → null", async () => {
-	assert.equal(await collectEvidence(fakeGit({}), "/proj", null), null);
-});
-
-test("collectEvidence: baseline kept when git gone at report time (honest)", async () => {
-	const ev = await collectEvidence(fakeGit({}), "/proj", {
-		head: HEAD,
-		dirty: [],
-		at: "T0",
-	});
-	assert.equal(ev?.head, null);
-	assert.equal(ev?.baseline?.head, HEAD);
-	assert.equal(ev?.diffStat, null);
+	assert.equal(ev?.dirty, null);
 });
 
 /* formatEvidence ------------------------------------------------------- */
@@ -133,28 +112,17 @@ test("formatEvidence: null → explicit none note", () => {
 	assert.match(formatEvidence(null), /not a git repository/i);
 });
 
-test("formatEvidence: full block with baseline, head, diff", () => {
-	const txt = formatEvidence({
-		baseline: { head: HEAD, dirty: ["M z.ts"], at: "T0" },
-		head: HEAD2,
-		dirty: [],
-		diffStat: " a.ts | 2 +-\n 1 file changed",
-		at: "T1",
-	});
-	assert.match(txt, /baseline a1b2c3d4.*T0.*dirty 1 files/);
-	assert.match(txt, /head now f6e5d4c3.*clean/);
-	assert.match(txt, /diff vs baseline:\n a\.ts \| 2/);
-});
-
-test("formatEvidence: degraded pieces stated, not guessed", () => {
-	const txt = formatEvidence({
-		baseline: null,
-		head: HEAD,
-		dirty: null,
-		diffStat: null,
-		at: "T1",
-	});
-	assert.match(txt, /baseline: none recorded/);
-	assert.match(txt, /status unavailable/);
-	assert.match(txt, /diff vs baseline: unavailable/);
+test("formatEvidence: clean / dirty / degraded states", () => {
+	assert.equal(
+		formatEvidence({ head: HEAD, dirty: [], at: "T" }),
+		`[evidence] head now ${HEAD}, clean`,
+	);
+	assert.match(
+		formatEvidence({ head: HEAD, dirty: ["M a.ts"], at: "T" }),
+		/dirty 1 files/,
+	);
+	assert.match(
+		formatEvidence({ head: HEAD, dirty: null, at: "T" }),
+		/status unavailable/,
+	);
 });

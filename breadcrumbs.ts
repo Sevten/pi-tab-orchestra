@@ -15,7 +15,6 @@
  */
 
 import { BREADCRUMB_ENTER, BREADCRUMB_LEAVE } from "./templates.ts";
-import type { GitBaseline } from "./evidence.ts";
 
 export interface BreadcrumbRef {
 	cwd: string;
@@ -27,8 +26,6 @@ export interface BreadcrumbRef {
 export interface EnterMarker {
 	from: BreadcrumbRef;
 	at: string;
-	/** P1 dispatch baseline carried from the env marker (DESIGN-final §7). */
-	baseline?: GitBaseline;
 }
 
 export interface LeaveMarker {
@@ -67,13 +64,8 @@ export function findLastLeave(entries: EntryLike[]): LeaveMarker | null {
 export function writeEnter(
 	sm: { appendCustomEntry: (type: string, data?: unknown) => unknown },
 	from: BreadcrumbRef,
-	baseline?: GitBaseline,
 ): void {
-	const marker: EnterMarker = {
-		from,
-		at: new Date().toISOString(),
-		...(baseline ? { baseline } : {}),
-	};
+	const marker: EnterMarker = { from, at: new Date().toISOString() };
 	sm.appendCustomEntry(BREADCRUMB_ENTER, marker);
 }
 

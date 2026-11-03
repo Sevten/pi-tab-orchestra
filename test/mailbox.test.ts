@@ -131,32 +131,18 @@ test("formatReportMessage: evidence block appended, none noted, legacy untouched
 		formatReportMessage({ ...base, evidence: null }),
 		/\[evidence\] none/i,
 	);
-	// evidence present: baseline/head/diff lines beside the report
+	// evidence present: head/dirty line beside the report
 	const withEv = formatReportMessage({
 		...base,
-		evidence: {
-			baseline: { head: "a1b2c3d4", dirty: [], at: "T0" },
-			head: "c3d4e5f6",
-			dirty: ["M x.ts"],
-			diffStat: " x.ts | 1 +",
-			at: "T1",
-		},
+		evidence: { head: "c3d4e5f6", dirty: ["M x.ts"], at: "T1" },
 	});
-	assert.match(withEv, /\n\nr\n\n\[evidence\] baseline a1b2c3d4/); // narrative first, evidence after
-	assert.match(withEv, /\[evidence\] baseline a1b2c3d4/);
-	assert.match(withEv, /diff vs baseline:/);
+	assert.match(withEv, /\n\nr\n\n\[evidence\] head now c3d4e5f6, dirty 1 files/); // narrative first
 });
 
 test("mail evidence roundtrips through disk", () => {
 	const dir = mkdtempSync("/tmp/pps-mbev-");
 	try {
-		const evidence = {
-			baseline: { head: "a1b2c3d4", dirty: ["M z"], at: "T0" },
-			head: "c3d4e5f6",
-			dirty: null,
-			diffStat: null,
-			at: "T1",
-		};
+		const evidence = { head: "c3d4e5f6", dirty: null, at: "T1" };
 		writeMail(dir, {
 			originSessionId: "sess-ev",
 			from: { label: "l", project: "p" },

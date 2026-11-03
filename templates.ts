@@ -33,7 +33,7 @@ export function contractReturn(
 ): string {
 	return `---- Dispatch contract: This task was dispatched from a session in project "${originProject}". Completion criteria: ${
 		criteria ?? DEFAULT_COMPLETION_CRITERIA
-	}. On completion, call return_project with a report; if blocked on a user decision, likewise return and state the blocker. If you lack information, ask the user in this session first — do not return just to retrieve information. The report must include: outcome, changed files, commit hash, open items.`;
+	}. On completion, call return_project with a report; if blocked on a user decision, likewise return and state the blocker. If you lack information, ask the user in this session first — do not return just to retrieve information. The report must include: outcome, changed files, commit hash, open items; if returning with uncommitted work, also include the output of \`git diff --stat\`.`;
 }
 
 /** Contract appended to the kickoff/briefing when onComplete = "stay". */
@@ -48,9 +48,21 @@ Changes: <file list, commit hash>
 Open items: <"none" if empty>
 (deviation only) Reason for deviating: <why the default policy was overridden>`;
 
+/** Handoff repo-state line (human-style dispatch context): mechanical facts
+ * stated in the briefing itself — no hidden ledger. Returns "" for non-git
+ * projects (nothing to state). */
+export function repoStateLine(state: { head: string; dirty: string[] } | null): string {
+	if (!state) return "";
+	const dirtyPart = state.dirty.length
+		? `${state.dirty.length} uncommitted file${state.dirty.length > 1 ? "s" : ""} (${state.dirty.join("; ")}); avoid touching unrelated uncommitted work`
+		: "clean tree";
+	return `---- Repo state at handoff: HEAD ${state.head}, ${dirtyPart}. Commit your work so changes are attributable.`;
+}
+
 /** Full kickoff message injected into the target session. */
-export function buildKickoff(body: string, contract: string): string {
-	return `${body}\n\n${contract}`;
+export function buildKickoff(body: string, contract: string, stateLine = ""): string {
+	const head = stateLine ? `${stateLine}\n\n` : "";
+	return `${head}${body}\n\n${contract}`;
 }
 
 /* ------------------------------------------------------------------ */

@@ -100,26 +100,6 @@ test("writeTabEnterBreadcrumb: writes once, skips if already entered", () => {
 	assert.equal(findLastEnter(entries)?.from.sessionId, "s1");
 });
 
-test("writeTabEnterBreadcrumb: carries the dispatch baseline into the enter marker", () => {
-	const marker = {
-		v: 1,
-		origin: { cwd: "/a", sessionId: "s1" },
-		label: "l",
-		mailbox: "/m",
-		baseline: { head: "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0", dirty: [], at: "T0" },
-	};
-	const entries: EntryLike[] = [];
-	writeTabEnterBreadcrumb(
-		{ appendEntry: (t, d) => entries.push({ type: "custom", customType: t, data: d }) },
-		marker,
-		() => entries,
-	);
-	assert.equal(
-		findLastEnter(entries)?.baseline?.head,
-		"a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
-	);
-});
-
 /* return pipeline ----------------------------------------------------- */
 
 test("returnFromTab: no breadcrumb and no marker → error", async () => {
@@ -198,27 +178,22 @@ test("returnFromTab: env marker used when no breadcrumb present", async () => {
 const B = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0";
 const NOW = "f6e5d4c3b2a1908f7e6d5c4b3a29180f7e6d5c4b";
 
-test("returnFromTab: attaches evidence diffed against the dispatch baseline", async () => {
+test("returnFromTab: attaches mechanical evidence to the mail", async () => {
 	const dir = await import("node:fs/promises").then((fs) => fs.mkdtemp("/tmp/pps-ev1-"));
 	try {
+		const NOW = "f6e5d4c3b2a1908f7e6d5c4b3a29180f7e6d5c4b";
 		const git: GitRunner = async (args) => {
-			const key = args.join(" ");
 			const out: Record<string, string> = {
 				"rev-parse HEAD": `${NOW}\n`,
-				"status --porcelain": "",
-				[`diff --stat ${B}`]: " a.ts | 2 +-\n 1 file changed",
+				"status --porcelain": " M a.ts\n",
 			};
-			return { code: 0, stdout: out[key] ?? "" };
+			return { code: 0, stdout: out[args.join(" ")] ?? "" };
 		};
 		const entries: EntryLike[] = [
 			{
 				type: "custom",
 				customType: "project-switch-enter",
-				data: {
-					from: { cwd: "/a", sessionId: "origin-s1", file: "/a/f.jsonl" },
-					at: "t",
-					baseline: { head: B, dirty: [], at: "T0" },
-				},
+				data: { from: { cwd: "/a", sessionId: "origin-s1", file: "/a/f.jsonl" }, at: "t" },
 			},
 		];
 		const outcome = await returnFromTab(
@@ -236,8 +211,9 @@ test("returnFromTab: attaches evidence diffed against the dispatch baseline", as
 		const { listMailFor } = await import("../mailbox.ts");
 		const mail = listMailFor(dir, "origin-s1")[0];
 		assert.equal(mail.evidence?.head, NOW);
-		assert.equal(mail.evidence?.baseline?.head, B);
-		assert.match(mail.evidence?.diffStat ?? "", /a\.ts/);
+		assert.deepEqual(mail.evidence?.dirty, ["M a.ts"]);
+		// no hidden ledger fields on the mail
+		assert.equal("baseline" in (mail.evidence ?? {}), false);
 	} finally {
 		await import("node:fs/promises").then((fs) => fs.rm(dir, { recursive: true, force: true }));
 	}
@@ -272,7 +248,7 @@ test("defaultOnComplete re-export stays consistent", () => {
 	assert.equal(defaultOnComplete("adopt"), "return");
 });
 
-test("dispatchToTab: baseline recorded in marker and registry", async () => {
+test("dispatchToTab: handoff state in the briefing, no hidden ledger", async () => {
 	const fs = await import("node:fs/promises");
 	const { openRegistry } = await import("../ownership.ts");
 	const dir = await fs.mkdtemp("/tmp/pps-disp-");
@@ -283,13 +259,17 @@ test("dispatchToTab: baseline recorded in marker and registry", async () => {
 				? { code: 0, stdout: `${HEAD}\n` }
 				: { code: 0, stdout: " M w.ts\n" };
 		let envJson: Record<string, string> | undefined;
+		let sentText: string | undefined;
 		const tmux = {
 			spawnTab: async (opts: { envJson?: Record<string, string> }) => {
 				envJson = opts.envJson;
 				return { ok: true, windowId: "@5", paneId: "%9", message: "" };
 			},
 			waitForPiReady: async () => ({ ok: true, reason: "ready" }),
-			sendText: async () => true,
+			sendText: async (_w: string, text: string) => {
+				sentText = text;
+				return true;
+			},
 		};
 		const registry = openRegistry(`${dir}/tabs.json`);
 		const outcome = await dispatchToTab(
@@ -304,14 +284,28 @@ test("dispatchToTab: baseline recorded in marker and registry", async () => {
 			plan({ targetCwd: "/proj/b", onComplete: "return", briefing: "do it" }),
 		);
 		assert.equal(outcome.ok, true);
-		// env marker carries the baseline for tab-side enter breadcrumb + evidence
+		// visible channel: the briefing states the repo handoff line
+		assert.match(sentText ?? "", new RegExp(`Repo state at handoff: HEAD ${HEAD}`));
+		assert.match(sentText ?? "", /1 uncommitted file/);
+		// no hidden ledger: marker and registry carry no baseline
 		const marker = JSON.parse(envJson?.PI_PROJECT_SWITCHER_TAB ?? "{}");
-		assert.equal(marker.baseline?.head, HEAD);
-		assert.deepEqual(marker.baseline?.dirty, ["M w.ts"]);
-		// registry entry carries it too (survives marker loss)
-		const rec = registry.load()[0];
-		assert.equal(rec.baseline?.head, HEAD);
+		assert.equal("baseline" in marker, false);
+		const rec = registry.load()[0] as Record<string, unknown>;
+		assert.equal("baseline" in rec, false);
 	} finally {
 		await fs.rm(dir, { recursive: true, force: true });
 	}
+});
+
+test("buildDispatchMessage: repo state line prefixes the body when provided", () => {
+	const msg = buildDispatchMessage(
+		plan({ targetCwd: "/proj/b", briefing: "fix it" }),
+		"origin",
+		{ head: "a1b2c3d4e5f6", dirty: [] },
+	);
+	assert.match(msg, /^---- Repo state at handoff: HEAD a1b2c3d4e5f6, clean tree\./);
+	assert.match(msg, /fix it/);
+	// no state (non-git) → unchanged shape
+	const plain = buildDispatchMessage(plan({ targetCwd: "/proj/b", briefing: "fix it" }), "origin", null);
+	assert.match(plain, /^fix it/);
 });
