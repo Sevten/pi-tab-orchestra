@@ -102,7 +102,46 @@ export function makeTmux(runner: TmuxRunner = execTmux) {
 		waitForPiReady(windowId: string, timeoutMs = 60_000): Promise<ReadyOutcome> {
 			return waitForPiReady(run, windowId, timeoutMs);
 		},
+		windowAlive(windowId: string): Promise<boolean> {
+			return windowAlive(run, windowId);
+		},
+		/** Single-shot screen classification for kickoff fallback decisions. */
+		probeScreenState(windowId: string): Promise<ScreenState> {
+			return probeScreenState(run, windowId);
+		},
 	};
+}
+
+export type ScreenState = "ready" | "blocked" | "unknown" | "gone";
+
+/** One-shot window check: does the tmux window still exist and live? */
+export async function windowAlive(
+	run: (args: string[]) => Promise<{ ok: boolean; stdout: string; stderr: string }>,
+	windowId: string,
+): Promise<boolean> {
+	const r = await run(["list-windows", "-a", "-F", LIST_FORMAT]);
+	if (!r.ok) return false;
+	const win = parseListWindows(r.stdout).find((w) => w.windowId === windowId);
+	return !!win && !win.dead;
+}
+
+/**
+ * Single-shot screen classification (no polling) for kickoff fallback
+ * decisions (B1): ready = pi foreground and no modal dialog; blocked =
+ * a dialog that would swallow injected text; unknown = shell/blank/error.
+ */
+export async function probeScreenState(
+	run: (args: string[]) => Promise<{ ok: boolean; stdout: string; stderr: string }>,
+	windowId: string,
+): Promise<ScreenState> {
+	const r = await run(["list-windows", "-a", "-F", LIST_FORMAT]);
+	if (!r.ok) return "unknown";
+	const win = parseListWindows(r.stdout).find((w) => w.windowId === windowId);
+	if (!win || win.dead) return "gone";
+	if (SHELL_COMMANDS.has(win.currentCommand)) return "unknown";
+	const cap = await run(["capture-pane", "-p", "-t", windowId]);
+	const text = cap.ok ? cap.stdout : "";
+	return BLOCKER_MARKERS.some((m) => text.includes(m)) ? "blocked" : "ready";
 }
 
 export type Tmux = ReturnType<typeof makeTmux>;

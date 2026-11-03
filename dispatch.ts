@@ -28,6 +28,11 @@ import { TAB_ENV_VAR, type Tmux } from "./tabs.ts";
 import type { TabRegistry, TabRecord } from "./ownership.ts";
 import { MAILBOX_DIR, writeMail } from "./mailbox.ts";
 import {
+	buildKickoffEnv,
+	KICKOFF_ENV_VAR,
+	writeKickoffMail,
+} from "./kickoff.ts";
+import {
 	captureRepoState,
 	collectEvidence,
 	execGit,
@@ -188,6 +193,15 @@ export interface DispatchDeps {
 	maxTabs: number;
 	/** Git runner for the P1 evidence baseline; defaults to real git. */
 	git?: GitRunner;
+	/** B1: called right after a kickoff mail is deposited — the caller starts
+	 *  the background watcher. Not awaited; never blocks dispatch. */
+	onKickoff?: (info: {
+		nonce: string;
+		message: string;
+		windowId: string;
+		label: string;
+		mailboxDir: string;
+	}) => void;
 	/** True for user-opened tabs: no env marker, no report routing. */
 	manual?: boolean;
 }
@@ -236,11 +250,24 @@ export async function dispatchToTab(
 				})
 			: undefined;
 
+	// B1 unified path: the kickoff is mailed, not pasted — spawn returns in
+	// milliseconds and the origin's turn is never blocked on readiness.
+	const message = buildDispatchMessage(plan, projectName(deps.origin.cwd), repoState);
+	const mailboxDir = deps.mailboxDir ?? MAILBOX_DIR;
+	const kickoff = message ? buildKickoffEnv(mailboxDir) : null;
+
 	const spawn = await deps.tmux.spawnTab({
 		cwd: plan.targetCwd,
 		label: prepared.label,
 		piArgs: ["--session", prepared.file],
-		...(marker ? { envJson: { [TAB_ENV_VAR]: marker } } : {}),
+		...(marker || kickoff
+			? {
+					envJson: {
+						...(marker ? { [TAB_ENV_VAR]: marker } : {}),
+						...(kickoff ? { [KICKOFF_ENV_VAR]: JSON.stringify(kickoff.env) } : {}),
+					},
+				}
+			: {}),
 	});
 	if (!spawn.ok || !spawn.windowId) {
 		return { ok: false, message: spawn.message };
@@ -258,33 +285,28 @@ export async function dispatchToTab(
 		createdAt: new Date().toISOString(),
 	});
 
-	const ready = await deps.tmux.waitForPiReady(spawn.windowId);
-	if (!ready.ok) {
-		return {
-			ok: false,
-			message: `tab window opened but not ready: ${ready.reason}. The briefing was NOT injected — open the tab via /tabs, resolve what is blocking, then re-dispatch or type the task yourself.`,
+	// Deposit the kickoff mail (tab claims it at session_start) and hand the
+	// watching job to the caller — then return immediately.
+	if (kickoff) {
+		writeKickoffMail(kickoff.env.mailbox, {
+			nonce: kickoff.nonce,
+			label: prepared.label,
+			message,
+			at: new Date().toISOString(),
+		});
+		deps.onKickoff?.({
+			nonce: kickoff.nonce,
+			message,
 			windowId: spawn.windowId,
 			label: prepared.label,
-		};
-	}
-
-	const message = buildDispatchMessage(plan, projectName(deps.origin.cwd), repoState);
-	if (message) {
-		const sent = await deps.tmux.sendText(spawn.windowId, message);
-		if (!sent) {
-			return {
-				ok: false,
-				message: `failed to inject the briefing into tab ${spawn.windowId} (tmux send failed). Open the tab via /tabs and type the task manually; the window is alive.`,
-				windowId: spawn.windowId,
-				label: prepared.label,
-			};
-		}
+			mailboxDir: kickoff.env.mailbox,
+		});
 	}
 
 	return {
 		ok: true,
 		message: message
-			? `tab "${prepared.label}" (${spawn.windowId}) dispatched in ${plan.targetCwd} with the contract appended`
+			? `tab "${prepared.label}" (${spawn.windowId}) dispatched in ${plan.targetCwd}; the kickoff was mailed and will be self-picked once the tab's pi is ready (a watcher reports if it is not picked up or the window dies)`
 			: `tab "${prepared.label}" (${spawn.windowId}) opened in ${plan.targetCwd}`,
 		windowId: spawn.windowId,
 		label: prepared.label,

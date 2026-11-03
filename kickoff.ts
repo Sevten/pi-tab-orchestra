@@ -1,0 +1,180 @@
+/**
+ * Kickoff delivery via mailbox self-pickup (DESIGN-final §7 B1, unified path).
+ *
+ * Every dispatch (return or stay contract) mails the kickoff instead of
+ * blocking the origin's turn on readiness: spawn → mail → return in
+ * milliseconds. The tab-side extension claims the mail at session_start and
+ * injects it as the session's first message.
+ *
+ * A background watcher covers the cases where nobody claims the mail:
+ *   claimed                     → done (silent success)
+ *   window died                 → honest failure notification
+ *   timeout + screen ready      → legacy paste fallback (old extension),
+ *                                 then discard the mail
+ *   timeout + dialog on screen  → ask the user to look (trust prompt)
+ *   timeout + still shell/blank → ask the user to look
+ *
+ * The watcher runs in the extension's event loop — it never occupies an
+ * origin turn; notifications travel as followUp.
+ */
+
+import { randomBytes } from "node:crypto";
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+
+export const KICKOFF_ENV_VAR = "PI_PROJECT_SWITCHER_KICKOFF";
+
+export interface KickoffEnv {
+	nonce: string;
+	mailbox: string;
+}
+
+export function buildKickoffEnv(
+	mailbox: string,
+	nonce = randomBytes(8).toString("hex"),
+): { env: KickoffEnv; nonce: string } {
+	return { env: { nonce, mailbox }, nonce };
+}
+
+export function parseKickoffEnv(raw: string | undefined): KickoffEnv | null {
+	if (!raw) return null;
+	try {
+		const p = JSON.parse(raw) as KickoffEnv;
+		if (p?.nonce && p?.mailbox) return p;
+	} catch {
+		// malformed: treat as absent
+	}
+	return null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Mail files                                                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Kickoff mails are `kick-<nonce>.json` in the mailbox dir. The `kick-`
+ * prefix can never collide with origin-addressed report mails (those are
+ * `<sessionId>-<ts>-<hex>.json` and session ids are hex without dashes).
+ */
+export interface KickoffMail {
+	nonce: string;
+	label: string;
+	message: string;
+	at: string;
+}
+
+function kickoffMailPath(dir: string, nonce: string): string {
+	return join(dir, `kick-${nonce.replace(/[^A-Za-z0-9._-]+/g, "_")}.json`);
+}
+
+export function writeKickoffMail(dir: string, mail: KickoffMail): void {
+	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+	writeFileSync(kickoffMailPath(dir, mail.nonce), JSON.stringify(mail, null, "\t"));
+}
+
+/** Tab side: claim = read + delete — the message is delivered exactly once. */
+export function claimKickoffMail(dir: string, nonce: string): string | null {
+	const path = kickoffMailPath(dir, nonce);
+	try {
+		const mail = JSON.parse(readFileSync(path, "utf8")) as KickoffMail;
+		unlinkSync(path);
+		return typeof mail.message === "string" ? mail.message : null;
+	} catch {
+		return null;
+	}
+}
+
+export function kickoffMailPending(dir: string, nonce: string): boolean {
+	return existsSync(kickoffMailPath(dir, nonce));
+}
+
+/** Fallback path only: drop an unclaimed mail after pasting its message. */
+export function discardKickoffMail(dir: string, nonce: string): void {
+	try {
+		unlinkSync(kickoffMailPath(dir, nonce));
+	} catch {
+		// already gone — idempotent
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* Watcher (origin side, background)                                   */
+/* ------------------------------------------------------------------ */
+
+export interface WatcherDeps {
+	windowId: string;
+	label: string;
+	nonce: string;
+	mailboxDir: string;
+	message: string;
+	/** Mail still waiting to be claimed. */
+	pending(): boolean;
+	/** Drop the unclaimed mail (fallback path). */
+	discard(): void;
+	windowAlive(): Promise<boolean>;
+	probeScreen(): Promise<"ready" | "blocked" | "unknown" | "gone">;
+	/** Legacy injection via tmux paste (old extension on the tab side). */
+	paste(message: string): Promise<boolean>;
+	/** followUp into the origin session. */
+	notify(text: string): void;
+	timeoutMs?: number;
+	intervalMs?: number;
+	sleep?: (ms: number) => Promise<void>;
+}
+
+export async function watchKickoff(deps: WatcherDeps): Promise<void> {
+	const timeout = deps.timeoutMs ?? 90_000;
+	const interval = deps.intervalMs ?? 15_000;
+	const sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+	const start = Date.now();
+
+	const died = () =>
+		deps.notify(
+			`[kickoff] tab ${deps.label} (${deps.windowId}) died before taking its kickoff; the task never started.`,
+		);
+
+	while (true) {
+		if (!deps.pending()) return; // claimed — silent success
+		if (!(await deps.windowAlive())) return died();
+		if (Date.now() - start >= timeout) break;
+		await sleep(interval);
+	}
+
+	if (!deps.pending()) return; // claimed during the final probe race
+	if (!(await deps.windowAlive())) return died();
+
+	const screen = await deps.probeScreen();
+	if (screen === "gone") return died();
+
+	if (screen === "ready") {
+		const ok = await deps.paste(deps.message);
+		if (ok) {
+			deps.discard();
+			deps.notify(
+				`[kickoff] tab ${deps.label} (${deps.windowId}) did not self-pick its kickoff (old extension?) — the briefing was pasted as a fallback; it is working now.`,
+			);
+		} else {
+			deps.notify(
+				`[kickoff] tab ${deps.label} (${deps.windowId}) did not self-pick and the fallback paste failed — open it via /tabs and type the task manually.`,
+			);
+		}
+		return;
+	}
+
+	if (screen === "blocked") {
+		deps.notify(
+			`[kickoff] tab ${deps.label} (${deps.windowId}) appears stuck on a dialog (trust prompt?) — clear it via /tabs; if the task never starts, re-dispatch or type it manually.`,
+		);
+		return;
+	}
+
+	deps.notify(
+		`[kickoff] tab ${deps.label} (${deps.windowId}) has not become ready ${Math.round(timeout / 1000)}s after dispatch — take a look via /tabs; re-dispatch if it never starts.`,
+	);
+}

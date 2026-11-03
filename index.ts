@@ -21,6 +21,14 @@ import { insideTmux, makeTmux, TAB_ENV_VAR, unmanagedPiWindows } from "./tabs.ts
 import { openRegistry } from "./ownership.ts";
 import { MAILBOX_DIR, formatReportMessage, startPolling } from "./mailbox.ts";
 import {
+	claimKickoffMail,
+	KICKOFF_ENV_VAR,
+	discardKickoffMail,
+	kickoffMailPending,
+	parseKickoffEnv,
+	watchKickoff,
+} from "./kickoff.ts";
+import {
 	dispatchToTab,
 	parseTabMarker,
 	projectName,
@@ -61,6 +69,17 @@ export default function (pi: ExtensionAPI) {
 		mySessionId = ctx.sessionManager.getSessionId();
 		mySessionFile = ctx.sessionManager.getSessionFile() ?? "";
 		if (event.reason !== "startup") return;
+
+		// B1: claim the mailed kickoff and inject it as the first message.
+		// Runs in the tab's own process; the mail is deleted on claim
+		// (delivered exactly once).
+		const kickoffEnv = parseKickoffEnv(process.env[KICKOFF_ENV_VAR]);
+		if (kickoffEnv) {
+			const kickoffMessage = claimKickoffMail(kickoffEnv.mailbox, kickoffEnv.nonce);
+			if (kickoffMessage) {
+				pi.sendUserMessage(kickoffMessage, { deliverAs: "followUp" });
+			}
+		}
 
 		const marker = parseTabMarker(process.env[TAB_ENV_VAR]);
 		if (!marker) return;
@@ -120,7 +139,27 @@ export default function (pi: ExtensionAPI) {
 		const alive = await tmux.listWindows();
 		const tabs = registry.reconcile(alive);
 		return dispatchToTab(
-			{ tmux, registry, tabs, origin, maxTabs: MAX_TABS, ...(opts?.manual ? { manual: true } : {}) },
+			{
+				tmux,
+				registry,
+				tabs,
+				origin,
+				maxTabs: MAX_TABS,
+				...(opts?.manual ? { manual: true } : {}),
+				// B1: the watcher runs in the extension's event loop; its only
+				// turn-cost is a followUp when something needs attention.
+				onKickoff: (info) => {
+					void watchKickoff({
+						...info,
+						pending: () => kickoffMailPending(info.mailboxDir, info.nonce),
+						discard: () => discardKickoffMail(info.mailboxDir, info.nonce),
+						windowAlive: () => tmux.windowAlive(info.windowId),
+						probeScreen: () => tmux.probeScreenState(info.windowId),
+						paste: (text) => tmux.sendText(info.windowId, text),
+						notify: (text) => pi.sendUserMessage(text, { deliverAs: "followUp" }),
+					});
+				},
+			},
 			plan,
 		);
 	}

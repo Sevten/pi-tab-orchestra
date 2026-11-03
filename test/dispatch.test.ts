@@ -248,9 +248,10 @@ test("defaultOnComplete re-export stays consistent", () => {
 	assert.equal(defaultOnComplete("adopt"), "return");
 });
 
-test("dispatchToTab: handoff state in the briefing, no hidden ledger", async () => {
+test("dispatchToTab: kickoff mailed, no blocking injection, no hidden ledger", async () => {
 	const fs = await import("node:fs/promises");
 	const { openRegistry } = await import("../ownership.ts");
+	const { kickoffMailPending, claimKickoffMail, KICKOFF_ENV_VAR } = await import("../kickoff.ts");
 	const dir = await fs.mkdtemp("/tmp/pps-disp-");
 	try {
 		const HEAD = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0";
@@ -259,17 +260,18 @@ test("dispatchToTab: handoff state in the briefing, no hidden ledger", async () 
 				? { code: 0, stdout: `${HEAD}\n` }
 				: { code: 0, stdout: " M w.ts\n" };
 		let envJson: Record<string, string> | undefined;
-		let sentText: string | undefined;
+		let readyCalled = false;
+		let watched: { nonce: string; windowId: string } | undefined;
 		const tmux = {
 			spawnTab: async (opts: { envJson?: Record<string, string> }) => {
 				envJson = opts.envJson;
 				return { ok: true, windowId: "@5", paneId: "%9", message: "" };
 			},
-			waitForPiReady: async () => ({ ok: true, reason: "ready" }),
-			sendText: async (_w: string, text: string) => {
-				sentText = text;
-				return true;
+			waitForPiReady: async () => {
+				readyCalled = true;
+				return { ok: true, reason: "ready" };
 			},
+			sendText: async () => true,
 		};
 		const registry = openRegistry(`${dir}/tabs.json`);
 		const outcome = await dispatchToTab(
@@ -280,18 +282,26 @@ test("dispatchToTab: handoff state in the briefing, no hidden ledger", async () 
 				origin: { cwd: "/a", sessionId: "origin-s1", file: "/a/f.jsonl" },
 				maxTabs: 5,
 				git,
+				mailboxDir: dir,
+				onKickoff: (info) => (watched = info),
 			},
 			plan({ targetCwd: "/proj/b", onComplete: "return", briefing: "do it" }),
 		);
 		assert.equal(outcome.ok, true);
-		// visible channel: the briefing states the repo handoff line
-		assert.match(sentText ?? "", new RegExp(`Repo state at handoff: HEAD ${HEAD}`));
-		assert.match(sentText ?? "", /1 uncommitted file/);
-		// no hidden ledger: marker and registry carry no baseline
-		const marker = JSON.parse(envJson?.PI_PROJECT_SWITCHER_TAB ?? "{}");
-		assert.equal("baseline" in marker, false);
-		const rec = registry.load()[0] as Record<string, unknown>;
-		assert.equal("baseline" in rec, false);
+		// sync path never waits for readiness — the turn returns immediately
+		assert.equal(readyCalled, false);
+		// kickoff mail deposited; env carries the pickup key for the tab
+		const env = JSON.parse(envJson?.[KICKOFF_ENV_VAR] ?? "{}");
+		assert.ok(env.nonce, "kickoff env present");
+		assert.equal(kickoffMailPending(dir, env.nonce), true);
+		const claimed = claimKickoffMail(dir, env.nonce);
+		assert.match(claimed ?? "", new RegExp(`Repo state at handoff: HEAD ${HEAD}`));
+		assert.match(claimed ?? "", /do it/);
+		assert.equal(claimKickoffMail(dir, env.nonce), null); // exactly once
+		// watcher handed to the caller; registry has no baseline ledger
+		assert.equal(watched?.nonce, env.nonce);
+		assert.equal(watched?.windowId, "@5");
+		assert.equal("baseline" in (registry.load()[0] as Record<string, unknown>), false);
 	} finally {
 		await fs.rm(dir, { recursive: true, force: true });
 	}
