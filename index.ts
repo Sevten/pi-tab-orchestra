@@ -19,7 +19,7 @@ import { checkTargetPath, reportIssues } from "./guards.ts";
 import { listSessions, resolveAdoptTarget } from "./discovery.ts";
 import { insideTmux, makeTmux, TAB_ENV_VAR, unmanagedPiWindows } from "./tabs.ts";
 import { openRegistry } from "./ownership.ts";
-import { MAILBOX_DIR, startPolling } from "./mailbox.ts";
+import { MAILBOX_DIR, formatReportMessage, startPolling } from "./mailbox.ts";
 import {
 	dispatchToTab,
 	parseTabMarker,
@@ -81,10 +81,7 @@ export default function (pi: ExtensionAPI) {
 		onMail(mail) {
 			// followUp queues until the current turn ends — origin streaming
 			// is never interrupted (DESIGN-v2 §4.3).
-			pi.sendUserMessage(
-				`[report from tab ${mail.from.label} (${mail.from.project})]\n\n${mail.report}`,
-				{ deliverAs: "followUp" },
-			);
+			pi.sendUserMessage(formatReportMessage(mail), { deliverAs: "followUp" });
 		},
 	});
 

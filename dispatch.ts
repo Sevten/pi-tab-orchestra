@@ -26,6 +26,14 @@ import {
 import { TAB_ENV_VAR, type Tmux } from "./tabs.ts";
 import type { TabRegistry, TabRecord } from "./ownership.ts";
 import { MAILBOX_DIR, writeMail } from "./mailbox.ts";
+import {
+	captureBaseline,
+	collectEvidence,
+	execGit,
+	type Evidence,
+	type GitBaseline,
+	type GitRunner,
+} from "./evidence.ts";
 
 export interface DispatchPlan {
 	mode: "adopt" | "clean" | "carry";
@@ -177,6 +185,8 @@ export interface DispatchDeps {
 	origin: { cwd: string; sessionId: string; file?: string };
 	/** Hard cap on managed tabs (DESIGN-v2 §7). */
 	maxTabs: number;
+	/** Git runner for the P1 evidence baseline; defaults to real git. */
+	git?: GitRunner;
 	/** True for user-opened tabs: no env marker, no report routing. */
 	manual?: boolean;
 }
@@ -203,6 +213,10 @@ export async function dispatchToTab(
 		};
 	}
 
+	// P1 evidence baseline: mechanical git facts of the target project before
+	// the tab starts working. Non-git projects record null (honest absence).
+	const baseline = await captureBaseline(deps.git ?? execGit, plan.targetCwd);
+
 	// Env marker: the tab-side extension reads it at session_start to write
 	// the enter breadcrumb and route return_project through the mailbox.
 	// Manual tabs and stay-contract dispatches carry no marker.
@@ -217,6 +231,7 @@ export async function dispatchToTab(
 					},
 					label: prepared.label,
 					mailbox: deps.mailboxDir ?? MAILBOX_DIR,
+					...(baseline ? { baseline } : {}),
 				})
 			: undefined;
 
@@ -238,6 +253,7 @@ export async function dispatchToTab(
 		project: plan.targetCwd,
 		sessionFile: prepared.file,
 		...(deps.manual ? { manual: true } : {}),
+		...(baseline ? { baseline } : {}),
 		...(!deps.manual && marker && deps.origin.sessionId ? { originSessionId: deps.origin.sessionId } : {}),
 		createdAt: new Date().toISOString(),
 	});
@@ -287,6 +303,8 @@ export interface ReturnDeps {
 	mailboxDir?: string;
 	/** Filled by the caller from the tab env marker. */
 	tabMeta: TabMarker | null;
+	/** Git runner for P1 evidence collection; defaults to real git. */
+	git?: GitRunner;
 }
 
 /** Parsed PI_PROJECT_SWITCHER_TAB env marker. */
@@ -295,6 +313,8 @@ export interface TabMarker {
 	origin: { cwd: string; sessionId: string; file?: string };
 	label: string;
 	mailbox: string;
+	/** P1 dispatch baseline, replayed into the enter breadcrumb. */
+	baseline?: GitBaseline;
 }
 
 export function parseTabMarker(raw: string | undefined): TabMarker | null {
@@ -348,6 +368,12 @@ export async function returnFromTab(
 		"return",
 	);
 
+	// P1 evidence: mechanical git facts at report time, diffed against the
+	// dispatch baseline (enter breadcrumb first, env marker fallback).
+	// Always written, null for non-git projects — absence is stated, not silent.
+	const baseline = enter?.baseline ?? deps.tabMeta?.baseline ?? null;
+	const evidence = await collectEvidence(deps.git ?? execGit, deps.tabCwd, baseline);
+
 	writeMail(deps.tabMeta?.mailbox ?? deps.mailboxDir ?? MAILBOX_DIR, {
 		originSessionId: origin.sessionId,
 		from: {
@@ -355,6 +381,7 @@ export async function returnFromTab(
 			project: projectName(deps.tabCwd),
 		},
 		report,
+		evidence,
 		at: new Date().toISOString(),
 	});
 
@@ -387,6 +414,7 @@ export function writeTabEnterBreadcrumb(
 			sessionId: marker.origin.sessionId,
 			...(marker.origin.file ? { file: marker.origin.file } : {}),
 		},
+		marker.baseline,
 	);
 	return true;
 }

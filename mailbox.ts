@@ -21,6 +21,7 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
+import { formatEvidence, type Evidence } from "./evidence.ts";
 
 export const MAILBOX_DIR = join(
 	homedir(),
@@ -156,7 +157,9 @@ export function startPolling(opts: PollingOptions): PollingHandle {
 	};
 }
 
-/** Format an injected message from a mail. */
+/** Format an injected message from a mail: report narrative + P1 evidence block. */
 export function formatReportMessage(mail: Mail): string {
-	return `[report from tab ${mail.from.label} (${mail.from.project})]\n\n${mail.report}`;
+	const evidence =
+		mail.evidence === undefined ? "" : `\n\n${formatEvidence(mail.evidence)}`;
+	return `[report from tab ${mail.from.label} (${mail.from.project})]\n\n${mail.report}${evidence}`;
 }
