@@ -1,0 +1,306 @@
+/**
+ * Status snapshots (DESIGN-final §3.3.4, P2).
+ *
+ * Every pi session (user-level extension → all local sessions) publishes its
+ * own status file — a status board needs no dispatch identity. Observability
+ * is decoupled from management: `tab_status` shows everyone; steer/abort/
+ * reporting still require a dispatch identity.
+ *
+ * Writers throttle: state mutates in-memory on events, files flush on turn
+ * boundaries (and coalesced timers), tool traces capped at 3 entries.
+ */
+
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+export const SNAPSHOT_VERSION = 1;
+
+/** State root: same dir family as the registry and the mailbox. */
+export const STATE_ROOT = join(homedir(), ".pi", "agent", "pi-project-switcher");
+
+export type Phase = "idle" | "streaming" | "settling";
+
+export interface ToolTrace {
+	tool: string;
+	summary: string;
+	at: string;
+	ok: boolean;
+}
+
+export interface StatusSnapshot {
+	v: number;
+	sessionId: string;
+	label: string;
+	project: string;
+	dispatched: boolean;
+	phase: Phase;
+	turnCount: number;
+	startedAt: string;
+	lastEventAt: string;
+	lastAgentEndAt: string | null;
+	lastTools: ToolTrace[];
+	failStreak: number;
+	usage: {
+		turns: number;
+		inputTokens: number;
+		outputTokens: number;
+		cacheReadTokens: number;
+		costUsd: number;
+		contextLevel: number | null;
+	};
+}
+
+export function ctlDir(root = STATE_ROOT): string {
+	return join(root, "ctl");
+}
+
+export function snapshotPath(sessionId: string, root = STATE_ROOT): string {
+	return join(ctlDir(root), `${sanitizeName(sessionId)}.status.json`);
+}
+
+function sanitizeName(name: string): string {
+	return name.replace(/[^A-Za-z0-9._-]+/g, "_");
+}
+
+/* ------------------------------------------------------------------ */
+/* State machine (pure; injected clock for tests)                      */
+/* ------------------------------------------------------------------ */
+
+const MAX_TRACES = 3;
+
+export interface SnapshotOpts {
+	sessionId: string;
+	label: string;
+	project: string;
+	dispatched: boolean;
+	now: () => string;
+}
+
+export class SnapshotState {
+	private phase: Phase = "idle";
+	private turnCount = 0;
+	private lastTools: ToolTrace[] = [];
+	private failStreak = 0;
+	private lastAgentEndAt: string | null = null;
+	private dirty = true;
+	private readonly startedAt: string;
+
+	readonly opts: SnapshotOpts;
+
+	constructor(opts: SnapshotOpts) {
+		this.opts = opts;
+		this.startedAt = opts.now();
+	}
+
+	onTurnStart(): void {
+		this.turnCount += 1;
+		this.dirty = true;
+	}
+
+	onAgentStart(): void {
+		this.phase = "streaming";
+		this.dirty = true;
+	}
+
+	/** agent_end: the loop ended but pi may still continue (retries, queues). */
+	onAgentEnd(): void {
+		this.phase = "settling";
+		this.lastAgentEndAt = this.opts.now();
+		this.dirty = true;
+	}
+
+	/** agent_settled: pi will not continue automatically. */
+	onSettled(): void {
+		this.phase = "idle";
+		this.dirty = true;
+	}
+
+	onToolEnd(toolName: string, summary: string, isError: boolean): void {
+		this.lastTools = [
+			...this.lastTools.slice(-(MAX_TRACES - 1)),
+			{ tool: toolName, summary, at: this.opts.now(), ok: !isError },
+		];
+		this.failStreak = isError ? this.failStreak + 1 : 0;
+		this.dirty = true;
+	}
+
+	/** message_end of an assistant message: accumulate usage; contextLevel
+	 *  comes from ctx.getContextUsage().percent (0–100) or null. */
+	onUsage(
+		u: { input?: number; output?: number; cacheRead?: number; cost?: number },
+		contextPercent: number | null,
+	): void {
+		this.usageTurns += 1;
+		this.usageTokens.input += u.input ?? 0;
+		this.usageTokens.output += u.output ?? 0;
+		this.usageTokens.cacheRead += u.cacheRead ?? 0;
+		this.usageTokens.cost += u.cost ?? 0;
+		if (contextPercent !== null) this.contextPercent = contextPercent; // keep last known
+		this.dirty = true;
+	}
+
+	private usageTurns = 0;
+	private usageTokens = { input: 0, output: 0, cacheRead: 0, cost: 0 };
+	private contextPercent: number | null = null;
+
+	/** Whether state changed since the last render. */
+	isDirty(): boolean {
+		return this.dirty;
+	}
+
+	render(): StatusSnapshot {
+		this.dirty = false;
+		return {
+			v: SNAPSHOT_VERSION,
+			sessionId: this.opts.sessionId,
+			label: this.opts.label,
+			project: this.opts.project,
+			dispatched: this.opts.dispatched,
+			phase: this.phase,
+			turnCount: this.turnCount,
+			startedAt: this.startedAt,
+			lastEventAt: this.opts.now(),
+			lastAgentEndAt: this.lastAgentEndAt,
+			lastTools: [...this.lastTools],
+			failStreak: this.failStreak,
+			usage: {
+				turns: this.usageTurns,
+				inputTokens: this.usageTokens.input,
+				outputTokens: this.usageTokens.output,
+				cacheReadTokens: this.usageTokens.cacheRead,
+				costUsd: Math.round(this.usageTokens.cost * 1e6) / 1e6,
+				contextLevel: this.contextPercent === null ? null : Math.round(this.contextPercent) / 100,
+			},
+		};
+	}
+}
+
+/** Short human digest of a tool call for the lastTools trace. */
+export function summarizeToolArgs(toolName: string, args: unknown): string {
+	let core = "";
+	if (typeof args === "string") core = args;
+	else if (args && typeof args === "object") {
+		const a = args as Record<string, unknown>;
+		core = String(a.command ?? a.path ?? a.file_path ?? a.url ?? a.query ?? a.pattern ?? "");
+		if (!core) {
+			const first = Object.values(a).find((v) => typeof v === "string");
+			core = first ? String(first) : "";
+		}
+	}
+	core = core.replace(/\s+/g, " ").trim();
+	return core ? `${toolName}: ${core}` : toolName;
+}
+
+/* ------------------------------------------------------------------ */
+/* File IO                                                             */
+/* ------------------------------------------------------------------ */
+
+export function writeSnapshotFile(root: string, snap: StatusSnapshot): void {
+	const dir = ctlDir(root);
+	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+	writeFileSync(snapshotPath(snap.sessionId, root), JSON.stringify(snap, null, "\t"));
+}
+
+/** Missing/legacy/corrupt file → null (treat as absent, never crash). */
+export function readSnapshotFile(root: string, sessionId: string): StatusSnapshot | null {
+	try {
+		const p = snapshotPath(sessionId, root);
+		if (!existsSync(p)) return null;
+		const snap = JSON.parse(readFileSync(p, "utf8")) as StatusSnapshot;
+		if (snap?.v !== SNAPSHOT_VERSION || !snap.sessionId) return null;
+		return snap;
+	} catch {
+		return null;
+	}
+}
+
+export function listSnapshotSessionIds(root: string): string[] {
+	const dir = ctlDir(root);
+	if (!existsSync(dir)) return [];
+	return readdirSync(dir)
+		.filter((f) => f.endsWith(".status.json"))
+		.map((f) => f.replace(/\.status\.json$/, ""));
+}
+
+/** Remove snapshot files of sessions that are gone (registry reconcile time). */
+export function removeSnapshotFile(root: string, sessionId: string): void {
+	try {
+		unlinkSync(snapshotPath(sessionId, root));
+	} catch {
+		// absent — idempotent
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* tab_status presentation (pure)                                      */
+/* ------------------------------------------------------------------ */
+
+export interface TabStatusTier {
+	sessionId: string;
+	label: string;
+	project: string;
+	windowId?: string;
+	snapshot: StatusSnapshot | null;
+	contract?: "return" | "stay" | "manual";
+}
+
+export interface TabStatusView {
+	managed: TabStatusTier[];
+	selfPublished: TabStatusTier[];
+	unmanagedWindows: { windowId: string; name: string; project: string }[];
+	now: number;
+}
+
+function ageMinutes(iso: string, now: number): number {
+	const t = Date.parse(iso);
+	return Number.isNaN(t) ? Number.POSITIVE_INFINITY : Math.max(0, Math.round((now - t) / 60_000));
+}
+
+function phaseAndAge(snap: StatusSnapshot | null, now: number): string {
+	if (!snap) return "no snapshot";
+	const age = ageMinutes(snap.lastEventAt, now);
+	const ageTxt = age >= 60 ? `${Math.floor(age / 60)}h` : `${age}m`;
+	const parts = [`${snap.phase}`, `${snap.turnCount} turns`, `age ${ageTxt}`];
+	if (snap.usage.contextLevel !== null) parts.push(`ctx ${(snap.usage.contextLevel * 100).toFixed(0)}%`);
+	if (snap.usage.costUsd > 0) parts.push(`$${snap.usage.costUsd.toFixed(2)}`);
+	if (snap.failStreak > 0) parts.push(`⚠fail×${snap.failStreak}`);
+	if (snap.lastTools.length)
+		parts.push(`last: ${snap.lastTools[snap.lastTools.length - 1].summary.slice(0, 60)}`);
+	return parts.join(" · ");
+}
+
+export function formatTabStatus(view: TabStatusView): string {
+	const lines: string[] = [];
+
+	if (view.managed.length === 0 && view.selfPublished.length === 0 && view.unmanagedWindows.length === 0) {
+		return "No live tabs or pi sessions.";
+	}
+
+	if (view.managed.length) {
+		lines.push("Managed tabs:");
+		for (const t of view.managed) {
+			const contract = t.contract ? ` [${t.contract}]` : "";
+			lines.push(`  ${t.windowId ?? "?"} ${t.label}${contract} (${t.project})`);
+			lines.push(`    ${phaseAndAge(t.snapshot, view.now)}`);
+		}
+	}
+
+	if (view.selfPublished.length) {
+		lines.push("Other pi sessions (self-published, not dispatched):");
+		for (const t of view.selfPublished) {
+			lines.push(`  ${t.label} (${t.project})`);
+			lines.push(`    ${phaseAndAge(t.snapshot, view.now)}`);
+		}
+	}
+
+	if (view.unmanagedWindows.length) {
+		lines.push(
+			`Unmanaged pi windows (no snapshot): ${view.unmanagedWindows
+				.map((w) => `${w.windowId} ${w.name}`)
+				.join(", ")}`,
+		);
+	}
+
+	return lines.join("\n");
+}

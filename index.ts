@@ -29,6 +29,17 @@ import {
 	watchKickoff,
 } from "./kickoff.ts";
 import {
+	SnapshotState,
+	STATE_ROOT,
+	formatTabStatus,
+	listSnapshotSessionIds,
+	readSnapshotFile,
+	summarizeToolArgs,
+	writeSnapshotFile,
+	type StatusSnapshot,
+} from "./snapshot.ts";
+import { basename } from "node:path";
+import {
 	dispatchToTab,
 	parseTabMarker,
 	projectName,
@@ -62,6 +73,40 @@ export default function (pi: ExtensionAPI) {
 	let mySessionFile = "";
 
 	/* -------------------------------------------------------------- */
+	/* Status snapshot: every session self-publishes (P2)               */
+	/* -------------------------------------------------------------- */
+
+	let snapState: SnapshotState | null = null;
+	let snapTimer: ReturnType<typeof setTimeout> | undefined;
+
+	const flushSnapshot = () => {
+		if (snapTimer) {
+			clearTimeout(snapTimer);
+			snapTimer = undefined;
+		}
+		if (snapState?.isDirty() && mySessionId) {
+			writeSnapshotFile(STATE_ROOT, snapState.render());
+		}
+	};
+	const scheduleSnapshot = () => {
+		if (!snapTimer) snapTimer = setTimeout(flushSnapshot, 750);
+	};
+
+	const snap = () => {
+		if (!snapState && mySessionId) {
+			const marker = parseTabMarker(process.env[TAB_ENV_VAR]);
+			snapState = new SnapshotState({
+				sessionId: mySessionId,
+				label: marker?.label ?? basename(process.cwd()),
+				project: process.cwd(),
+				dispatched: Boolean(marker),
+				now: () => new Date().toISOString(),
+			});
+		}
+		return snapState;
+	};
+
+	/* -------------------------------------------------------------- */
 	/* Tab-side startup: enter breadcrumb from the env marker          */
 	/* -------------------------------------------------------------- */
 
@@ -81,6 +126,12 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 
+		// P2: publish our first status snapshot (idle board) — every session
+		// does this, dispatched or not.
+		flushSnapshot();
+		snap();
+		flushSnapshot();
+
 		const marker = parseTabMarker(process.env[TAB_ENV_VAR]);
 		if (!marker) return;
 		writeTabEnterBreadcrumb(
@@ -88,6 +139,35 @@ export default function (pi: ExtensionAPI) {
 			marker,
 			() => ctx.sessionManager.getEntries() as never[],
 		);
+	});
+
+	pi.on("turn_start", () => snap()?.onTurnStart());
+	pi.on("agent_start", () => snap()?.onAgentStart());
+	pi.on("agent_end", () => {
+		snap()?.onAgentEnd();
+		flushSnapshot(); // turn boundary: always flush
+	});
+	pi.on("agent_settled", () => {
+		snap()?.onSettled();
+		flushSnapshot();
+	});
+	pi.on("tool_execution_end", (event) => {
+		snap()?.onToolEnd(event.toolName, summarizeToolArgs(event.toolName, event.args), event.isError);
+		scheduleSnapshot();
+	});
+	pi.on("message_end", (event, ctx) => {
+		const m = event.message as { role?: string; usage?: { input?: number; output?: number; cacheRead?: number; cost?: number } };
+		if (m?.role !== "assistant" || !m.usage) return;
+		const pct = ctx.getContextUsage()?.percent ?? null;
+		snap()?.onUsage(m.usage, pct);
+		scheduleSnapshot();
+	});
+
+	pi.on("session_shutdown", () => {
+		if (snapState) {
+			snapState.onSettled();
+			flushSnapshot();
+		}
 	});
 
 	/* -------------------------------------------------------------- */
@@ -217,6 +297,64 @@ export default function (pi: ExtensionAPI) {
 			return textResult(
 				(lines.length ? JSON.stringify(lines, null, 2) : "No managed tabs.") + unmanagedNote,
 			);
+		},
+	});
+
+	pi.registerTool({
+		name: "tab_status",
+		label: "Tab status board",
+			description:
+			"Status overview of all background tabs and pi sessions on this machine. " +
+			"Three tiers: managed tabs (dispatched, with contract info), other self-published " +
+			"pi sessions, and unmanaged windows (one line each). Pull-only: never disturbs a tab.",
+		parameters: Type.Object({}),
+		async execute() {
+			if (!insideTmux()) {
+				return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			}
+			const alive = await tmux.listWindows();
+			const tabs = registry.reconcile(alive);
+			const managedWindowIds = new Set(tabs.map((t) => t.windowId));
+			const now = Date.now();
+
+			const managed = tabs.map((t) => {
+				const sessionId = t.sessionFile
+					? basename(t.sessionFile).replace(/\.jsonl$/, "")
+					: undefined;
+				return {
+					sessionId: sessionId ?? "",
+					label: t.label,
+					project: t.project,
+					windowId: t.windowId,
+					snapshot: sessionId ? readSnapshotFile(STATE_ROOT, sessionId) : null,
+					contract: t.manual
+						? ("manual" as const)
+						: t.originSessionId
+							? ("return" as const)
+							: ("stay" as const),
+				};
+			});
+
+			const managedIds = new Set(managed.map((t) => t.sessionId));
+			const selfPublished = listSnapshotSessionIds(STATE_ROOT)
+				.filter((id) => !managedIds.has(id) && id !== mySessionId)
+				.map((id) => {
+					const snapshot = readSnapshotFile(STATE_ROOT, id);
+					return {
+						sessionId: id,
+						label: snapshot?.label ?? id,
+						project: snapshot?.project ?? "unknown",
+						snapshot,
+					};
+				});
+
+			const unmanaged = unmanagedPiWindows(alive, managedWindowIds).map((w) => ({
+				windowId: w.windowId,
+				name: w.name,
+				project: w.currentPath ?? "",
+			}));
+
+			return textResult(formatTabStatus({ managed, selfPublished, unmanagedWindows: unmanaged, now }));
 		},
 	});
 
