@@ -63,6 +63,19 @@ tab_history({windowId, view: "tree"})            # 分支地图：/tree 分叉�
 - 结果尾部报 `totalRounds` 和增量游标（下次 `fromTurn: N+1` 携带同一 `branchLeaf`）；
 - 三级截断预算兜底（单行 500 字符 / 单轮 500 行 20KB / 全局 2000 行 50KB），截断必标注，token 开销可预期。
 
+## 过程干预（tab_steer / tab_abort，ctl socket）
+
+tab 侧扩展启动即在 `~/.pi/agent/pi-project-switcher/ctl/<sessionId>.sock` 开 unix socket（协议对齐 pi RPC 的子集），origin 侧两个工具经它干预：
+
+```
+tab_steer({windowId, message})   # 打断当前回合注入纠偏消息（自动加 [steer from dispatcher] 前缀）
+tab_abort({windowId})            # 中止当前回合与积压消息；进程与窗口不动（abort ≠ close）
+```
+
+- 只对受管 tab（registry 有账）开放——看免费，管凭身份；socket 目录 0700，本机同用户即边界；
+- `tab_status` 实时优先：先问 socket getState（含 isIdle），打不通降级快照文件；
+- 打不通 = tab 不在控制面，如实报错（无旧版兼容负担）。
+
 ## 注意
 
 - pi 必须运行在 tmux 内，否则 tab 功能不可用（会明确报错，无降级）

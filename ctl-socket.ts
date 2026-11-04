@@ -1,0 +1,203 @@
+/**
+ * ctl-socket — P4 控制面：tab 侧 unix domain socket server + origin 侧轻客户端。
+ *
+ * 设计（DESIGN-final §3.3.4，▲已决 2026-11-04）：
+ * - 协议对齐 pi RPC（rpc-types）：请求 {id?, type: 命令, ...参数}，
+ *   响应 {type:"response", command, success, data?|error}；白名单 getState/steer/abort。
+ * - 无 hello（版本并入 getState 响应）；无 send（注入走 B1 邮件，socket 只管干预）；
+ * - 管理闸门在 origin 工具层（registry 有账的受管 tab），传输层只靠 ctl/ 目录 0700；
+ * - 无降级矩阵：打不通 = tab 不在控制面，如实报错（无旧版扩展需要兼容）；
+ * - 原则 15：一问一答毫秒级，客户端 2s 超时。
+ */
+
+import { connect, createServer, type Server, type Socket } from "node:net";
+import { chmodSync, existsSync, rmSync } from "node:fs";
+import { dirname } from "node:path";
+
+export const CTL_PROTOCOL_VERSION = 1;
+
+/** 白名单命令（协议对齐 pi rpc-types 的形状；子集见上） */
+export type CtlRequest =
+	| { id?: string; type: "getState" }
+	| { id?: string; type: "steer"; message: string }
+	| { id?: string; type: "abort" };
+
+export interface CtlError {
+	code: "E_UNKNOWN_COMMAND" | "E_BAD_REQUEST" | "E_INTERNAL" | "E_TIMEOUT" | "E_CONNECT";
+	message: string;
+}
+
+export interface CtlResponse {
+	id?: string;
+	type: "response";
+	command: string;
+	success: boolean;
+	data?: Record<string, unknown>;
+	error?: CtlError;
+}
+
+/** tab 侧能力注入：index.ts 把 pi 扩展 API 翻译成这三个函数 */
+export interface CtlDeps {
+	/** 实时状态（含协议版本 v） */
+	getState(): Record<string, unknown>;
+	/** 打断纠偏：消息已由调用方（origin 工具）加来源前缀 */
+	steer(message: string): void;
+	/** 中止当前回合：进程与窗口不动 */
+	abort(): void;
+}
+
+/** 纯函数：处理一行请求 → 一行响应（单测直接打这里） */
+export function handleCtlRequest(line: string, deps: CtlDeps): string {
+	const respond = (r: CtlResponse): string => JSON.stringify(r);
+	let req: CtlRequest;
+	try {
+		const parsed: unknown = JSON.parse(line);
+		if (typeof parsed !== "object" || parsed === null || typeof (parsed as { type?: unknown }).type !== "string") {
+			return respond({
+				type: "response",
+				command: "?",
+				success: false,
+				error: { code: "E_BAD_REQUEST", message: "request must be an object with a string `type`" },
+			});
+		}
+		req = parsed as CtlRequest;
+	} catch {
+		return respond({
+			type: "response",
+			command: "?",
+			success: false,
+			error: { code: "E_BAD_REQUEST", message: `invalid JSON: ${line.slice(0, 120)}` },
+		});
+	}
+
+	const echo = (r: Omit<CtlResponse, "id" | "type">): string =>
+		respond({ ...r, ...(req.id != null ? { id: req.id } : {}) });
+
+	try {
+		switch (req.type) {
+			case "getState":
+				return echo({ command: "getState", success: true, data: deps.getState() });
+			case "steer":
+				if (typeof req.message !== "string" || !req.message.trim()) {
+					return echo({
+						command: "steer",
+						success: false,
+						error: { code: "E_BAD_REQUEST", message: "steer requires a non-empty `message`" },
+					});
+				}
+				deps.steer(req.message);
+				return echo({ command: "steer", success: true, data: { accepted: true } });
+			case "abort":
+				deps.abort();
+				return echo({ command: "abort", success: true, data: { accepted: true } });
+			default:
+				return echo({
+					command: String(req.type),
+					success: false,
+					error: {
+						code: "E_UNKNOWN_COMMAND",
+						message: `command "${String(req.type)}" not in whitelist (getState/steer/abort)`,
+					},
+				});
+		}
+	} catch (err) {
+		return echo({
+			command: String(req.type),
+			success: false,
+			error: { code: "E_INTERNAL", message: err instanceof Error ? err.message : String(err) },
+		});
+	}
+}
+
+/** tab 侧 server：unix socket，newline-JSON 分帧，一问一答 */
+export class CtlServer {
+	private server: Server | null = null;
+	private readonly socketPath: string;
+	private readonly deps: CtlDeps;
+
+	constructor(socketPath: string, deps: CtlDeps) {
+		this.socketPath = socketPath;
+		this.deps = deps;
+	}
+
+	start(): void {
+		this.stop(); // 幂等：换会话重开时先关旧的
+		if (existsSync(this.socketPath)) rmSync(this.socketPath); // 陈旧 socket 文件
+		this.server = createServer((socket: Socket) => {
+			let buf = "";
+			socket.on("data", (chunk) => {
+				buf += chunk.toString("utf8");
+				let nl: number;
+				while ((nl = buf.indexOf("\n")) >= 0) {
+					const line = buf.slice(0, nl).trim();
+					buf = buf.slice(nl + 1);
+					if (!line) continue;
+					socket.write(`${handleCtlRequest(line, this.deps)}\n`);
+				}
+			});
+		});
+		this.server.listen(this.socketPath);
+		// 传输层边界：本机同用户（ctl/ 目录 0700 之上的再加一道文件级收紧）
+		try {
+			chmodSync(this.socketPath, 0o600);
+			chmodSync(dirname(this.socketPath), 0o700);
+		} catch {
+			/* 不因权限收紧失败而拒绝服务：目录边界已由创建时保证 */
+		}
+	}
+
+	stop(): void {
+		if (this.server) {
+			this.server.close();
+			for (const s of this.server.listeners("connection") as never[]) {
+				/* no-op：close() 即足够，遗留连接随进程退出 */
+			}
+			this.server = null;
+		}
+		if (existsSync(this.socketPath)) rmSync(this.socketPath, { force: true });
+	}
+}
+
+/** origin 侧轻客户端：拨号 → 发一条 → 收一条 → 挂断；2s 超时 */
+export function callCtl(
+	socketPath: string,
+	req: CtlRequest,
+	timeoutMs = 2000,
+): Promise<CtlResponse> {
+	return new Promise((resolve, reject) => {
+		const socket = connect(socketPath);
+		let buf = "";
+		let settled = false;
+		const finish = (fn: () => void) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			socket.destroy();
+			fn();
+		};
+		const timer = setTimeout(
+			() => finish(() => reject(new Error(`ctl timeout after ${timeoutMs}ms`))),
+			timeoutMs,
+		);
+		socket.on("connect", () => {
+			socket.write(`${JSON.stringify(req)}\n`);
+		});
+		socket.on("data", (chunk) => {
+			buf += chunk.toString("utf8");
+			const nl = buf.indexOf("\n");
+			if (nl >= 0) {
+				const line = buf.slice(0, nl).trim();
+				if (line) {
+					try {
+						const resp = JSON.parse(line) as CtlResponse;
+						finish(() => resolve(resp));
+					} catch (err) {
+						finish(() => reject(err instanceof Error ? err : new Error(String(err))));
+					}
+				}
+			}
+		});
+		socket.on("error", (err) => finish(() => reject(err)));
+		socket.on("close", () => finish(() => reject(new Error("ctl socket closed before response"))));
+	});
+}

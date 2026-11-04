@@ -55,6 +55,10 @@ export function ctlDir(root = STATE_ROOT): string {
 	return join(root, "ctl");
 }
 
+export function ctlSocketPath(sessionId: string, root = STATE_ROOT): string {
+	return join(ctlDir(root), `${sanitizeName(sessionId)}.sock`);
+}
+
 export function snapshotPath(sessionId: string, root = STATE_ROOT): string {
 	return join(ctlDir(root), `${sanitizeName(sessionId)}.status.json`);
 }

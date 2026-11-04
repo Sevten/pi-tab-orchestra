@@ -9,6 +9,8 @@ import { Type } from "typebox";
 import { readdirSync, statSync, realpathSync } from "node:fs";
 import {
 	defaultOnComplete,
+	TAB_ABORT_DESCRIPTION,
+	TAB_STEER_DESCRIPTION,
 	LIST_SESSIONS_DESCRIPTION,
 	LIST_TABS_DESCRIPTION,
 	RETURN_PROJECT_DESCRIPTION,
@@ -21,6 +23,7 @@ import { insideTmux, makeTmux, TAB_ENV_VAR, unmanagedPiWindows } from "./tabs.ts
 import { openRegistry } from "./ownership.ts";
 import { MAILBOX_DIR, formatReportMessage, startPolling } from "./mailbox.ts";
 import { renderHistory, readSessionReading, countActiveTurnsFile } from "./session-reader.ts";
+import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "./ctl-socket.ts";
 import type { HistoryView } from "./session-reader.ts";
 import {
 	claimKickoffMail,
@@ -33,6 +36,7 @@ import {
 import {
 	SnapshotState,
 	STATE_ROOT,
+	ctlSocketPath,
 	formatTabStatus,
 	listSnapshotSessionIds,
 	readSnapshotFile,
@@ -114,9 +118,27 @@ export default function (pi: ExtensionAPI) {
 	/* Tab-side startup: enter breadcrumb from the env marker          */
 	/* -------------------------------------------------------------- */
 
+	let ctlServer: { stop(): void } | null = null;
+
 	pi.on("session_start", async (event, ctx) => {
 		mySessionId = ctx.sessionManager.getSessionId();
 		mySessionFile = ctx.sessionManager.getSessionFile() ?? "";
+		// P4: ctl socket——本会话的控制面（startup/resume/new 皆重开，路径随 sessionId）
+		ctlServer?.stop();
+		if (mySessionId) {
+			ctlServer = new CtlServer(ctlSocketPath(mySessionId), {
+				getState: () => ({
+					v: CTL_PROTOCOL_VERSION,
+					isIdle: ctx.isIdle(),
+					...(snap()?.render() ?? { sessionId: mySessionId }),
+				}),
+				steer: (message) => {
+					void pi.sendUserMessage(message, { deliverAs: "steer" });
+				},
+				abort: () => ctx.abort(),
+			});
+			ctlServer.start();
+		}
 		if (event.reason !== "startup") return;
 
 		// B1: claim the mailed kickoff and inject it as the first message.
@@ -168,6 +190,8 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", () => {
+		ctlServer?.stop();
+		ctlServer = null;
 		if (snapState) {
 			snapState.onSettled();
 			flushSnapshot();
@@ -378,6 +402,65 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	/** 管理闸门（工具层）：受管 tab + 有会话记录才放行 steer/abort —— "看免费，管凭身份" */
+	const resolveManagedSocket = (tabs: { windowId: string; label?: string; sessionFile?: string }[], windowId: string) => {
+		const tab = tabs.find((t) => t.windowId === windowId);
+		if (!tab) return { error: `Error: window ${windowId} is not a managed tab (unknown or gone); steering/aborting unmanaged windows is not allowed.` } as const;
+		if (!tab.sessionFile) return { error: `Error: tab ${tab.label ?? windowId} has no session file recorded.` } as const;
+		return { sessionId: basename(tab.sessionFile).replace(/\.jsonl$/, ""), label: tab.label ?? windowId } as const;
+	};
+
+	const unreachableHint = (label: string, what: string) =>
+		`Error: ${label}'s control plane is unreachable (no ctl socket / not answering). It may be a dead process or not a pi-project-switcher tab. Report this honestly; ${what} requires the tab to be alive.`;
+
+	pi.registerTool({
+		name: "tab_steer",
+		label: "Steer tab mid-run",
+		description: TAB_STEER_DESCRIPTION,
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_status)." }),
+			message: Type.String({ description: "The steering message; delivered into the tab's current turn." }),
+		}),
+		async execute(_id, params) {
+			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			const registry = openRegistry();
+			const tabs = registry.reconcile(await makeTmux().listWindows());
+			const resolved = resolveManagedSocket(tabs, params.windowId);
+			if ("error" in resolved) return textResult(resolved.error);
+			const prefixed = `[steer from dispatcher ${basename(process.cwd())}] ${params.message}`;
+			try {
+				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "steer", message: prefixed });
+			if (!resp.success) return textResult(`Error: steer rejected by ${resolved.label}: ${resp.error?.message ?? "unknown"}`);
+			return textResult(`Steered ${resolved.label}: message delivered into its current turn (it will see the [steer from dispatcher] marker).`);
+		} catch (err) {
+			return textResult(unreachableHint(resolved.label, "steering") + ` (${err instanceof Error ? err.message : String(err)})`);
+		}
+		},
+	});
+
+	pi.registerTool({
+		name: "tab_abort",
+		label: "Abort tab's current run",
+		description: TAB_ABORT_DESCRIPTION,
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_status)." }),
+		}),
+		async execute(_id, params) {
+			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			const registry = openRegistry();
+			const tabs = registry.reconcile(await makeTmux().listWindows());
+			const resolved = resolveManagedSocket(tabs, params.windowId);
+			if ("error" in resolved) return textResult(resolved.error);
+			try {
+				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "abort" });
+				if (!resp.success) return textResult(`Error: abort rejected by ${resolved.label}: ${resp.error?.message ?? "unknown"}`);
+			return textResult(`Aborted ${resolved.label}'s current run. Process and window are alive; the user can still switch to it (/tabs) and continue.`);
+			} catch (err) {
+				return textResult(unreachableHint(resolved.label, "aborting") + ` (${err instanceof Error ? err.message : String(err)})`);
+			}
+		},
+	});
+
 	pi.registerTool({
 		name: "tab_status",
 		label: "Tab status board",
@@ -395,23 +478,37 @@ export default function (pi: ExtensionAPI) {
 			const managedWindowIds = new Set(tabs.map((t) => t.windowId));
 			const now = Date.now();
 
-			const managed = tabs.map((t) => {
-				const sessionId = t.sessionFile
-					? basename(t.sessionFile).replace(/\.jsonl$/, "")
-					: undefined;
-				return {
-					sessionId: sessionId ?? "",
-					label: t.label,
-					project: t.project,
-					windowId: t.windowId,
-					snapshot: sessionId ? readSnapshotFile(STATE_ROOT, sessionId) : null,
-					contract: t.manual
-						? ("manual" as const)
-						: t.originSessionId
-							? ("return" as const)
-							: ("stay" as const),
-				};
-			});
+			// P4：实时优先——ctl socket getState 问一答一（含 isIdle），打不通降级快照文件
+			const managed = await Promise.all(
+				tabs.map(async (t) => {
+					const sessionId = t.sessionFile
+						? basename(t.sessionFile).replace(/\.jsonl$/, "")
+						: undefined;
+					let snapshot = sessionId ? readSnapshotFile(STATE_ROOT, sessionId) : null;
+					if (sessionId) {
+						try {
+							const resp = await callCtl(ctlSocketPath(sessionId), { type: "getState" }, 750);
+							if (resp.success && resp.data) {
+								snapshot = { ...snapshot, ...(resp.data as object) } as typeof snapshot;
+							}
+						} catch {
+							/* 不在控制面：快照文件兜底（stale 如实展示 lastEventAt） */
+						}
+					}
+					return {
+						sessionId: sessionId ?? "",
+						label: t.label,
+						project: t.project,
+						windowId: t.windowId,
+						snapshot,
+						contract: t.manual
+							? ("manual" as const)
+							: t.originSessionId
+								? ("return" as const)
+								: ("stay" as const),
+					};
+				}),
+			);
 
 			const managedIds = new Set(managed.map((t) => t.sessionId));
 			const selfPublished = listSnapshotSessionIds(STATE_ROOT)

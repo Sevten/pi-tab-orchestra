@@ -92,6 +92,10 @@ kickoff/briefing: relay the user's instruction (in the user's language) plus any
 
 Multiple tabs may be dispatched in parallel within limits; list_tabs shows current ones.`;
 
+export const TAB_STEER_DESCRIPTION = `Steer a managed background tab mid-run over its ctl socket: inject a message the tab's agent sees in its current turn (like interrupting a colleague with a correction). The message is prefixed with a [steer from dispatcher] source marker so humans and models can tell machine instructions from human input. Only works on managed tabs (in the registry); if the tab's control plane is unreachable, report that honestly instead of retrying blindly.`;
+
+export const TAB_ABORT_DESCRIPTION = `Abort a managed background tab's current run over its ctl socket: stop the in-flight turn and clear queued messages. The process and window stay alive — the user can still switch to it and continue talking (abort is not close; closing tabs is a user action). Only works on managed tabs.`;
+
 export const RETURN_PROJECT_DESCRIPTION = `Mail a report from this dispatched tab back to the session that dispatched this work; it is injected there as a follow-up user message (delivered when that session's current turn ends). Only valid in a tab dispatched via switch_project — the origin is resolved from the session's breadcrumb.
 
 report must follow the skeleton: ${REPORT_SKELETON}
