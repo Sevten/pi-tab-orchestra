@@ -66,6 +66,8 @@ export interface HistoryOptions {
 	toTurn?: number;
 	tail?: number;
 	branchLeaf?: string;
+	/** 内容锚定过滤：只保留命中的轮（大小写不敏感，匹配消息文本/工具调用/工具结果） */
+	q?: string;
 }
 
 // ---- 截断预算（可注入覆盖，测试用） ----
@@ -329,7 +331,7 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 		for (const b of reading.branches) {
 			const snippet = clipMessage(b.lastText).split("\n").slice(-1)[0]?.slice(0, 120) ?? "";
 			lines.push(
-				`  @${b.leafId.slice(0, 12)}${b.isCurrent ? "（当前）" : ""} ${b.turnCount} 轮 · ${snippet}`,
+				`  @${b.leafId}${b.isCurrent ? "（当前）" : ""} ${b.turnCount} 轮 · ${snippet}`,
 			);
 		}
 		return { text: lines.join("\n"), droppedRange: null, truncated: false };
@@ -348,7 +350,7 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 			}
 		}
 		return {
-			text: [...head, last ?? "（尚无 assistant 回复）", `— 当前共 ${reading.totalRounds} 轮（branchLeaf=${reading.branchLeaf?.slice(0, 12) ?? "?"}）`].join("\n"),
+			text: [...head, last ?? "（尚无 assistant 回复）", `— 当前共 ${reading.totalRounds} 轮（branchLeaf=${reading.branchLeaf ?? "?"}）`].join("\n"),
 			droppedRange: null,
 			truncated: last !== null && last.length > BUDGET.message,
 		};
@@ -366,6 +368,27 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 			truncated: false,
 		};
 	}
+	let matchNote: string | null = null;
+	if (opts.q) {
+		const needle = opts.q.toLowerCase();
+		const hit = (t: TurnRecord) =>
+			t.messages.some((m) => {
+				const corpus = [m.text, m.toolName ?? ""];
+				for (const c of m.toolCalls ?? []) corpus.push(c.name, c.args);
+				return corpus.join("\n").toLowerCase().includes(needle);
+			});
+		const before = sliced.length;
+		sliced = sliced.filter(hit);
+		matchNote = `（q="${opts.q}"：${before} 轮中命中 ${sliced.length} 轮）`;
+		if (sliced.length === 0) {
+			return {
+				text: [...head, matchNote, "（无命中；可放宽范围或换关键词）"].join("\n"),
+				droppedRange: null,
+				truncated: false,
+			};
+		}
+	}
+
 	if (opts.tail != null && sliced.length > opts.tail) {
 		const oldest = sliced[0].turn;
 		const newestKept = sliced[sliced.length - opts.tail].turn;
@@ -389,8 +412,9 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 	}
 
 	const out = [...head];
+	if (matchNote) out.push(matchNote);
 	if (droppedRange) out.push(`（第 ${droppedRange[0]}–${droppedRange[1]} 轮因体积省略）`);
 	out.push(...blocks);
-	out.push(`— 当前共 ${reading.totalRounds} 轮（branchLeaf=${reading.branchLeaf?.slice(0, 12) ?? "?"}）；增量游标：下次 fromTurn=${reading.totalRounds + 1} 携带本 branchLeaf`);
+	out.push(`— 当前共 ${reading.totalRounds} 轮（branchLeaf=${reading.branchLeaf ?? "?"}）；增量游标：下次 fromTurn=${reading.totalRounds + 1} 携带本 branchLeaf`);
 	return { text: out.join("\n"), droppedRange, truncated };
 }

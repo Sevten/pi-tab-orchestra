@@ -57,7 +57,8 @@ tab_history({windowId, view: "full", ...})       # 过程级：含工具调用�
 tab_history({windowId, view: "tree"})            # 分支地图：/tree 分叉出的各条线
 ```
 
-- 轮次 = 所读路径上的顶层 user 消息，从 1 起；`fromTurn/toTurn` 范围查询（含两端），`tail` 只留最新 N 轮（默认 20）；
+- 轮次 = 所读路径上的顶层 user 消息，从 1 起（轮号是机器坐标：footer 报告 `totalRounds` 与增量游标"下次 fromTurn=N+1 携带 branchLeaf"，照抄即可）；`fromTurn/toTurn` 范围查询（含两端），`tail` 只留最新 N 轮（默认 20）；
+- 内容找位置用 `q`（仅 messages/full）：只留命中轮并报命中数，如 `q: "Error"` 定位报错上下文；
 - 会话里 `/tree` 分叉过：`view: "tree"` 列出全部分支（轮数/末条摘要/分叉点），`branchLeaf` 选定任意分支回放；
 - 结果尾部报 `totalRounds` 和增量游标（下次 `fromTurn: N+1` 携带同一 `branchLeaf`）；
 - 三级截断预算兜底（单行 500 字符 / 单轮 500 行 20KB / 全局 2000 行 50KB），截断必标注，token 开销可预期。

@@ -221,3 +221,86 @@ test("空会话与未知视图输入不崩溃", () => {
 	const out = renderHistory(r, { view: "messages" }).text;
 	assert.ok(out.includes("尚无轮次记录"));
 });
+
+test("q 内容过滤：只留命中轮并报命中数；零命中诚实说", () => {
+	const f = fixture();
+	for (let i = 1; i <= 4; i++) {
+		f.add("user", `问题${i}`);
+		f.add("assistant", i === 2 ? `出现了 Error: EACCES` : `正常回答${i}`);
+	}
+	const r = loadReading(contentOf(f.lines));
+	const hit = renderHistory(r, { view: "messages", q: "error" }).text; // 大小写不敏感
+	assert.ok(hit.includes("命中 1 轮"));
+	assert.ok(hit.includes("EACCES"));
+	assert.ok(!hit.includes("正常回答1"));
+	const miss = renderHistory(r, { view: "messages", q: "不存在的词" }).text;
+	assert.ok(miss.includes("命中 0 轮"));
+	assert.ok(miss.includes("无命中"));
+});
+
+test("q 与范围组合：先裁范围再过滤", () => {
+	const f = fixture();
+	for (let i = 1; i <= 6; i++) {
+		f.add("user", `问题${i}`);
+		f.add("assistant", i % 2 === 0 ? `关键字命中${i}` : `普通${i}`);
+	}
+	const r = loadReading(contentOf(f.lines));
+	const out = renderHistory(r, { view: "messages", fromTurn: 1, toTurn: 3, q: "关键字" }).text;
+	assert.ok(out.includes("3 轮中命中 1 轮")); // 范围内只有轮 2 命中
+	assert.ok(out.includes("命中2"));
+	assert.ok(!out.includes("命中4"));
+});
+
+test("q 匹配工具调用与结果（full 视图找报错场景）", () => {
+	const f = fixture();
+	f.add("user", "跑测试");
+	const lines = f.lines;
+	let parent = (lines.at(-1) as { id: string }).id;
+	lines.push({
+		type: "message",
+		id: `e${++seq}`,
+		parentId: parent,
+		timestamp: "tx",
+		message: {
+			role: "assistant",
+			content: [{ type: "toolCall", id: "tc9", name: "bash", arguments: { command: "npm test" } }],
+		},
+	});
+	parent = `e${seq}`;
+	lines.push({
+		type: "message",
+		id: `e${++seq}`,
+		parentId: parent,
+		timestamp: "ty",
+		message: {
+			role: "toolResult",
+			toolCallId: "tc9",
+			toolName: "bash",
+			content: [{ type: "text", text: "AssertionError: expected 3 to equal 4" }],
+			isError: true,
+		},
+	});
+	const out = renderHistory(loadReading(contentOf(lines)), { view: "full", q: "assertionerror" }).text;
+	assert.ok(out.includes("命中 1 轮"));
+	assert.ok(out.includes("AssertionError"));
+});
+
+test("tree 视图与 footer 输出完整 leaf id（可原样回传）", () => {
+	const f = fixture();
+	f.add("user", "问题");
+	const forkPoint = (f.lines.at(-1) as { id: string }).id;
+	f.add("assistant", "主线");
+	const bLeaf = `leaf-branch-${"x".repeat(20)}`;
+	f.lines.push({
+		type: "message",
+		id: bLeaf,
+		parentId: forkPoint,
+		timestamp: "tz",
+		message: { role: "assistant", content: [{ type: "text", text: "岔线" }] },
+	});
+	const r = loadReading(contentOf(f.lines), bLeaf);
+	const tree = renderHistory(r, { view: "tree" }).text;
+	assert.ok(tree.includes(`@${bLeaf}`));
+	const footer = renderHistory(r, { view: "messages" }).text;
+	assert.ok(footer.includes(`branchLeaf=${bLeaf}`));
+});

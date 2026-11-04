@@ -309,12 +309,15 @@ export default function (pi: ExtensionAPI) {
 		label: "Tab history replay",
 		description:
 			"Read a managed tab's session history from its append-only session file (pull-only, zero " +
-			"cooperation needed). Views: 'summary' (last assistant reply), 'messages' (user/assistant " +
-			"dialogue), 'full' (also tool calls and results), 'tree' (list all /tree branches). " +
-			"Range queries via fromTurn/toTurn (inclusive, 1-based turns along the read branch); " +
-			"tail keeps the newest N turns of the range. Result footer reports totalRounds and the " +
-			"incremental cursor (next fromTurn + branchLeaf). Default branch = active path; " +
-			"branchLeaf selects another branch from the tree view.",
+			"cooperation needed). A turn = one user message plus everything until the next user message " +
+			"(the injected kickoff/steer counts as a turn start). Views: 'summary' (last assistant reply), " +
+			"'messages' (user/assistant dialogue), 'full' (also tool calls and results), 'tree' (list all " +
+			"/tree branches with turn counts and last-message snippets). Content search: pass 'q' with " +
+			"messages/full to keep only turns mentioning it (e.g. q='Error' to locate a failure). " +
+			"Range via fromTurn/toTurn (inclusive, 1-based, machine coordinates from the result footer — " +
+			"the footer always reports totalRounds and the incremental cursor: next fromTurn + branchLeaf; " +
+			"copy those, don't guess numbers). tail keeps the newest N turns of the selection (default 20). " +
+			"Default branch = active path; branchLeaf selects another branch from the tree view.",
 		parameters: Type.Object({
 			windowId: Type.String({ description: "tmux window id of the tab (from tab_status or /tabs)." }),
 			view: Type.Optional(
@@ -325,6 +328,11 @@ export default function (pi: ExtensionAPI) {
 			tail: Type.Optional(Type.Number({ description: "Keep only the newest N turns of the range (default 20)." })),
 			branchLeaf: Type.Optional(
 				Type.String({ description: "Entry id of a branch leaf (from tree view) to replay that branch." }),
+			),
+			q: Type.Optional(
+				Type.String({
+					description: "Content filter for messages/full: keep only turns mentioning this text (case-insensitive).",
+				}),
 			),
 		}),
 		async execute(_id, params) {
@@ -348,6 +356,9 @@ export default function (pi: ExtensionAPI) {
 				params.view === "messages" || params.view === "full" || params.view === "tree"
 					? params.view
 					: "summary";
+			if (params.q && view !== "messages" && view !== "full") {
+				return textResult('Error: "q" content filter only applies to view "messages" or "full".');
+			}
 			try {
 				const reading = readSessionReading(tab.sessionFile, params.branchLeaf);
 				const tail = params.tail ?? (view === "summary" || view === "tree" ? undefined : 20);
@@ -356,6 +367,7 @@ export default function (pi: ExtensionAPI) {
 					...(params.fromTurn != null ? { fromTurn: params.fromTurn } : {}),
 					...(params.toTurn != null ? { toTurn: params.toTurn } : {}),
 					...(tail != null ? { tail } : {}),
+					...(params.q ? { q: params.q } : {}),
 				});
 				return textResult(out.text);
 			} catch (err) {
