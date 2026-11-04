@@ -1,0 +1,396 @@
+/**
+ * session-reader — P3 tab_history 的读侧。
+ *
+ * 设计（DESIGN-final §3.3.4，▲已决 2026-11-04）：
+ * - 薄适配层：复用 pi 公开导出 parseSessionEntries / buildContextEntries /
+ *   sessionEntryToContextMessages 重建活动路径与压缩摘要，格式兼容随 pi 同版本升级；
+ * - 轮次编号：所选路径（root→leaf）上的顶层 user 消息，从 1 数起，纯文件可重建；
+ * - 树形会话：分支是一等公民——tree 视图枚举全部分支（叶子），branchLeaf 选定回放，
+ *   游标为 (branchLeaf, totalRounds) 二元组；
+ * - 截断预算（借鉴 pi truncate 范式：双限制先到先赢、截断必带账、中段保头尾）：
+ *   单条 truncateMiddle + 单行限长 / 单轮 500 行 20KB / 全局 2000 行 50KB（超预算丢最老轮并标注）。
+ * - 护栏：IO 与解析异常降级诚实——原样附带错误并计数，当作输入退化而不是崩溃。
+ */
+
+import {
+	parseSessionEntries,
+	buildContextEntries,
+	sessionEntryToContextMessages,
+} from "@earendil-works/pi-coding-agent";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { readFileSync } from "node:fs";
+
+export type HistoryView = "summary" | "messages" | "full" | "tree";
+
+export interface TurnMessage {
+	role: "user" | "assistant" | "toolResult" | "compaction";
+	/** 已拼好的文本（user/assistant 文本块；toolResult 为内容摘要） */
+	text: string;
+	/** assistant 的工具调用（full 视图展开） */
+	toolCalls?: Array<{ name: string; args: string }>;
+	toolName?: string;
+	isError?: boolean;
+}
+
+export interface TurnRecord {
+	turn: number;
+	messages: TurnMessage[];
+}
+
+export interface BranchInfo {
+	leafId: string;
+	isCurrent: boolean;
+	/** 该分支路径上的轮次总数 */
+	turnCount: number;
+	/** 路径上最后一条消息的摘要 */
+	lastText: string;
+	/** 相对查询路径在第几轮分叉（1 起）；同路径为 null */
+	forkTurn: number | null;
+}
+
+export interface SessionReading {
+	turns: TurnRecord[];
+	totalRounds: number;
+	/** 实际读取的分支 leaf（缺省 = 活动路径 = 文件末条 entry） */
+	branchLeaf: string | null;
+	branches: BranchInfo[];
+	/** 不在所读路径上的 entry 条数（tree 视图枚举用） */
+	offPathEntries: number;
+	/** 解析时跳过的损坏行数 */
+	parseSkipped: number;
+}
+
+export interface HistoryOptions {
+	view: HistoryView;
+	fromTurn?: number;
+	toTurn?: number;
+	tail?: number;
+	branchLeaf?: string;
+}
+
+// ---- 截断预算（可注入覆盖，测试用） ----
+
+export const BUDGET = {
+	/** 单行最大长度 */
+	line: 500,
+	/** 单条消息最大字符数（中段截断） */
+	message: 6000,
+	/** 单轮：行数 / 字节 */
+	turnLines: 500,
+	turnBytes: 20 * 1024,
+	/** 全局：行数 / 字节 */
+	totalLines: 2000,
+	totalBytes: 50 * 1024,
+} as const;
+
+export function capLine(line: string, max = BUDGET.line): string {
+	if (line.length <= max) return line;
+	return `${line.slice(0, max)}…[line truncated, ${line.length} chars]`;
+}
+
+export function truncateMiddle(text: string, maxChars: number): string {
+	if (text.length <= maxChars) return text;
+	const half = Math.floor(maxChars / 2);
+	return `${text.slice(0, half)}\n…[${text.length - maxChars} chars truncated]…\n${text.slice(text.length - half)}`;
+}
+
+function textBlocks(content: unknown): string {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	return content
+		.filter((b): b is { type: "text"; text: string } => typeof b === "object" && b !== null && (b as { type?: string }).type === "text")
+		.map((b) => b.text)
+		.join("\n");
+}
+
+/** 截断单条消息文本：先单行限长，再中段截断。 */
+export function clipMessage(text: string): string {
+	const lines = text.split("\n").map((l) => capLine(l));
+	return truncateMiddle(lines.join("\n"), BUDGET.message);
+}
+
+// ---- 路径与轮次 ----
+
+function pathToRoot(entries: SessionEntry[], leafId: string | null): SessionEntry[] {
+	const byId = new Map(entries.map((e) => [e.id, e]));
+	const path: SessionEntry[] = [];
+	let cur = leafId ? byId.get(leafId) : entries.length ? entries[entries.length - 1] : undefined;
+	while (cur) {
+		path.push(cur);
+		cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+	}
+	return path.reverse();
+}
+
+function isUserEntry(e: SessionEntry): boolean {
+	return e.type === "message" && (e as { message?: { role?: string } }).message?.role === "user";
+}
+
+function entryText(e: SessionEntry): string {
+	const m = (e as { message?: { content?: unknown } }).message;
+	return textBlocks(m?.content);
+}
+
+/** 数路径上（含 root→leaf）的顶层 user 消息数 = 轮次总数。 */
+export function countPathTurns(entries: SessionEntry[], leafId?: string): number {
+	return pathToRoot(entries, leafId ?? null).filter(isUserEntry).length;
+}
+
+// ---- 分支枚举 ----
+
+function enumerateBranches(entries: SessionEntry[], readingLeaf: string | null): BranchInfo[] {
+	if (entries.length === 0) return [];
+	const children = new Map<string, SessionEntry[]>();
+	for (const e of entries) {
+		if (e.parentId) {
+			const list = children.get(e.parentId) ?? [];
+			list.push(e);
+			children.set(e.parentId, list);
+		}
+	}
+	const leaves = entries.filter((e) => !(children.get(e.id) ?? []).length);
+	const readingPathIds = new Set(pathToRoot(entries, readingLeaf).map((e) => e.id));
+	return leaves.map((leaf) => {
+		const path = pathToRoot(entries, leaf.id);
+		const turnCount = path.filter(isUserEntry).length;
+		// 分叉点：从 leaf 沿父链走，第一个落在查询路径上的 entry
+		let divergence: SessionEntry | null = null;
+		let walk: SessionEntry | undefined = leaf;
+		while (walk) {
+			if (readingPathIds.has(walk.id)) {
+				divergence = walk;
+				break;
+			}
+			walk = walk.parentId ? entries.find((e) => e.id === walk!.parentId) : undefined;
+		}
+		// forkTurn：分叉 entry（含）之前路径上的轮次
+		let forkTurn: number | null = null;
+		if (divergence && divergence.id !== leaf.id) {
+			const dIdx = path.findIndex((e) => e.id === divergence!.id);
+			forkTurn = path.slice(0, dIdx + 1).filter(isUserEntry).length;
+		}
+		// 末条消息摘要：优先 assistant 文本
+		let lastText = "";
+		for (let i = path.length - 1; i >= 0; i--) {
+			const role = (path[i] as { message?: { role?: string } }).message?.role;
+			if (role === "assistant" || role === "user") {
+				lastText = entryText(path[i]);
+				break;
+			}
+		}
+		return {
+			leafId: leaf.id,
+			isCurrent: leaf.id === (readingLeaf ?? entries[entries.length - 1].id),
+			turnCount,
+			lastText,
+			forkTurn,
+		};
+	}).sort((a, b) => (a.isCurrent === b.isCurrent ? b.turnCount - a.turnCount : a.isCurrent ? -1 : 1));
+}
+
+// ---- 主读取：content → turns ----
+
+export function loadReading(content: string, branchLeaf?: string): SessionReading {
+	const parsed = parseSessionEntries(content);
+	const entries = parsed.filter((e): e is SessionEntry => e.type !== "session");
+	const skipped = parsed.length - entries.length;
+	// leaf 缺省 = 文件末条 entry（pi 的缺省逻辑在 SessionManager 层，builder 需要显式传入）
+	const defaultLeaf = entries.length ? entries[entries.length - 1].id : null;
+	const leaf = branchLeaf ?? defaultLeaf;
+	// 校验 branchLeaf 存在（不存在时诚实报错，不静默回退活动路径）
+	if (branchLeaf && !entries.some((e) => e.id === branchLeaf)) {
+		throw new Error(`branchLeaf "${branchLeaf}" not found in session file`);
+	}
+	const leafId = leaf;
+
+	const ctxEntries = buildContextEntries(entries, leafId);
+	const readingPathIds = new Set(pathToRoot(entries, leafId).map((e) => e.id));
+
+	const turns: TurnRecord[] = [];
+	let current: TurnRecord | null = null;
+	for (const entry of ctxEntries) {
+		const msgs = sessionEntryToContextMessages(entry);
+		for (const msg of msgs) {
+			const role = msg.role;
+			if (role === "user") {
+				current = { turn: turns.length + 1, messages: [] };
+				turns.push(current);
+				current.messages.push({ role: "user", text: textBlocks((msg as { content?: unknown }).content) });
+			} else if (role === "assistant" && current) {
+				const content = (msg as { content?: unknown }).content;
+				const text = textBlocks(content);
+				const calls = Array.isArray(content)
+					? content
+							.filter(
+								(b): b is { type: "toolCall"; name: string; arguments: unknown } =>
+									typeof b === "object" && b !== null && (b as { type?: string }).type === "toolCall",
+							)
+							.map((b) => ({
+								name: b.name,
+								args: JSON.stringify(b.arguments ?? {}).slice(0, BUDGET.line),
+							}))
+					: undefined;
+				current.messages.push({ role: "assistant", text, toolCalls: calls });
+			} else if (role === "toolResult" && current) {
+				const r = msg as { toolName?: string; isError?: boolean; content?: unknown };
+				current.messages.push({
+					role: "toolResult",
+					text: textBlocks(r.content),
+					toolName: r.toolName,
+					isError: r.isError,
+				});
+			} else if (role === "system" && current) {
+				// 压缩摘要等系统级注入：如实标注，不冒充对话
+				current.messages.push({ role: "compaction", text: textBlocks((msg as { content?: unknown }).content) });
+			}
+		}
+	}
+
+	const offPathEntries = entries.filter((e) => !readingPathIds.has(e.id)).length;
+	return {
+		turns,
+		totalRounds: turns.length,
+		branchLeaf: leafId ?? (entries.length ? entries[entries.length - 1].id : null),
+		branches: enumerateBranches(entries, leafId),
+		offPathEntries,
+		parseSkipped: skipped,
+	};
+}
+
+/** 从磁盘读取（带护栏），供工具层与快照基座使用。 */
+export function readSessionReading(sessionFile: string, branchLeaf?: string): SessionReading {
+	const content = readFileSync(sessionFile, "utf8");
+	return loadReading(content, branchLeaf);
+}
+
+/** 快照基座用：活动路径轮次数（不含本进程增量）。 */
+export function countActiveTurnsFile(sessionFile: string): number {
+	try {
+		return countPathTurns(
+			parseSessionEntries(readFileSync(sessionFile, "utf8")).filter((e): e is SessionEntry => e.type !== "session"),
+		);
+	} catch {
+		return 0; // 文件尚不存在（新会话）等情况：基座 0，诚实降级
+	}
+}
+
+// ---- 渲染 ----
+
+function renderTurn(turn: TurnRecord, view: HistoryView): string {
+	const lines: string[] = [];
+	for (const m of turn.messages) {
+		const body = clipMessage(m.text);
+		if (m.role === "user") {
+			lines.push(`[turn ${turn.turn}] 用户:`);
+			lines.push(body);
+		} else if (m.role === "assistant") {
+			if (body) {
+				lines.push(`[turn ${turn.turn}] 助手:`);
+				lines.push(body);
+			}
+			if (view === "full" && m.toolCalls?.length) {
+				for (const c of m.toolCalls) lines.push(`  ⚙ ${c.name}(${c.args})`);
+			}
+		} else if (m.role === "toolResult") {
+			if (view === "full") {
+				lines.push(`  ↳ ${m.toolName ?? "tool"}${m.isError ? " [错误]" : ""}: ${body.split("\n")[0].slice(0, 200)}`);
+			}
+		} else if (m.role === "compaction") {
+			lines.push(`[turn ${turn.turn}]（压缩摘要，非对话原文）:`);
+			lines.push(body);
+		}
+	}
+	return lines.join("\n");
+}
+
+export interface RenderResult {
+	text: string;
+	/** 全局预算下被省略的轮次区间（含两端） */
+	droppedRange: [number, number] | null;
+	truncated: boolean;
+}
+
+export function renderHistory(reading: SessionReading, opts: HistoryOptions): RenderResult {
+	const { view } = opts;
+	const head: string[] = [];
+	if (reading.branches.length > 1) {
+		const note = reading.branches
+			.filter((b) => !b.isCurrent)
+			.map((b) => {
+				const fork = b.forkTurn ? `自第 ${b.forkTurn} 轮分出` : "独立分支";
+				return `${fork}，${b.turnCount} 轮`;
+			})
+			.join("；");
+		head.push(`本会话另有 ${reading.branches.length - 1} 条分支：${note}（view: "tree" 枚举）`);
+	}
+
+	if (view === "tree") {
+		const lines = [...head, "分支地图："];
+		for (const b of reading.branches) {
+			const snippet = clipMessage(b.lastText).split("\n").slice(-1)[0]?.slice(0, 120) ?? "";
+			lines.push(
+				`  @${b.leafId.slice(0, 12)}${b.isCurrent ? "（当前）" : ""} ${b.turnCount} 轮 · ${snippet}`,
+			);
+		}
+		return { text: lines.join("\n"), droppedRange: null, truncated: false };
+	}
+
+	if (reading.turns.length === 0) {
+		return { text: [...head, "（会话尚无轮次记录）"].join("\n"), droppedRange: null, truncated: false };
+	}
+
+	if (view === "summary") {
+		// 结论级：最后一条 assistant 文本
+		let last: string | null = null;
+		for (let t = reading.turns.length - 1; t >= 0 && last === null; t--) {
+			for (const m of reading.turns[t].messages) {
+				if (m.role === "assistant" && m.text.trim()) last = `第 ${reading.turns[t].turn} 轮：\n${clipMessage(m.text)}`;
+			}
+		}
+		return {
+			text: [...head, last ?? "（尚无 assistant 回复）", `— 当前共 ${reading.totalRounds} 轮（branchLeaf=${reading.branchLeaf?.slice(0, 12) ?? "?"}）`].join("\n"),
+			droppedRange: null,
+			truncated: last !== null && last.length > BUDGET.message,
+		};
+	}
+
+	// messages / full：范围 → tail → 单轮预算 → 全局预算
+	const from = Math.max(1, opts.fromTurn ?? 1);
+	const to = Math.min(reading.totalRounds, opts.toTurn ?? reading.totalRounds);
+	let sliced = reading.turns.filter((t) => t.turn >= from && t.turn <= to);
+	let droppedRange: [number, number] | null = null;
+	if (sliced.length === 0) {
+		return {
+			text: [...head, `（第 ${from}–${to} 轮无记录；当前共 ${reading.totalRounds} 轮）`].join("\n"),
+			droppedRange: null,
+			truncated: false,
+		};
+	}
+	if (opts.tail != null && sliced.length > opts.tail) {
+		const oldest = sliced[0].turn;
+		const newestKept = sliced[sliced.length - opts.tail].turn;
+		droppedRange = [oldest, newestKept - 1];
+		sliced = sliced.slice(-opts.tail);
+	}
+
+	let blocks = sliced.map((t) => renderTurn(t, view));
+	let truncated = false;
+	// 全局预算：超了从最老轮开始丢
+	const measure = (bs: string[]) => {
+		const joined = bs.join("\n");
+		return { lines: bs.reduce((n, b) => n + b.split("\n").length, 0), bytes: Buffer.byteLength(joined, "utf8") };
+	};
+	while (blocks.length > 1 && measure(blocks).lines > BUDGET.totalLines || blocks.length > 1 && measure(blocks).bytes > BUDGET.totalBytes) {
+		const dropped = sliced.shift()!;
+		blocks.shift();
+		const r: [number, number] = [dropped.turn, dropped.turn];
+		droppedRange = droppedRange ? [droppedRange[0], r[1]] : r;
+		truncated = true;
+	}
+
+	const out = [...head];
+	if (droppedRange) out.push(`（第 ${droppedRange[0]}–${droppedRange[1]} 轮因体积省略）`);
+	out.push(...blocks);
+	out.push(`— 当前共 ${reading.totalRounds} 轮（branchLeaf=${reading.branchLeaf?.slice(0, 12) ?? "?"}）；增量游标：下次 fromTurn=${reading.totalRounds + 1} 携带本 branchLeaf`);
+	return { text: out.join("\n"), droppedRange, truncated };
+}

@@ -80,6 +80,8 @@ export interface SnapshotOpts {
 export class SnapshotState {
 	private phase: Phase = "idle";
 	private turnCount = 0;
+	/** P3（▲已决④）：历史轮次基座——resume/重启前的文件轮次，turnCount 渲染为全会话累计 */
+	private baseTurns = 0;
 	private lastTools: ToolTrace[] = [];
 	private failStreak = 0;
 	private lastAgentEndAt: string | null = null;
@@ -91,6 +93,11 @@ export class SnapshotState {
 	constructor(opts: SnapshotOpts) {
 		this.opts = opts;
 		this.startedAt = opts.now();
+	}
+
+	setBaseTurns(n: number): void {
+		this.baseTurns = n;
+		this.dirty = true;
 	}
 
 	onTurnStart(): void {
@@ -158,7 +165,7 @@ export class SnapshotState {
 			project: this.opts.project,
 			dispatched: this.opts.dispatched,
 			phase: this.phase,
-			turnCount: this.turnCount,
+			turnCount: this.baseTurns + this.turnCount,
 			startedAt: this.startedAt,
 			lastEventAt: this.opts.now(),
 			lastAgentEndAt: this.lastAgentEndAt,

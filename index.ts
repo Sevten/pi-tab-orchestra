@@ -20,6 +20,8 @@ import { listSessions, resolveAdoptTarget } from "./discovery.ts";
 import { insideTmux, makeTmux, TAB_ENV_VAR, unmanagedPiWindows } from "./tabs.ts";
 import { openRegistry } from "./ownership.ts";
 import { MAILBOX_DIR, formatReportMessage, startPolling } from "./mailbox.ts";
+import { renderHistory, readSessionReading, countActiveTurnsFile } from "./session-reader.ts";
+import type { HistoryView } from "./session-reader.ts";
 import {
 	claimKickoffMail,
 	KICKOFF_ENV_VAR,
@@ -102,6 +104,8 @@ export default function (pi: ExtensionAPI) {
 				dispatched: Boolean(marker),
 				now: () => new Date().toISOString(),
 			});
+			// P3（▲已决④）：turnCount = 文件历史基座 + 本进程增量 = 全会话累计轮次
+			if (mySessionFile) snapState.setBaseTurns(countActiveTurnsFile(mySessionFile));
 		}
 		return snapState;
 	};
@@ -297,6 +301,68 @@ export default function (pi: ExtensionAPI) {
 			return textResult(
 				(lines.length ? JSON.stringify(lines, null, 2) : "No managed tabs.") + unmanagedNote,
 			);
+		},
+	});
+
+	pi.registerTool({
+		name: "tab_history",
+		label: "Tab history replay",
+		description:
+			"Read a managed tab's session history from its append-only session file (pull-only, zero " +
+			"cooperation needed). Views: 'summary' (last assistant reply), 'messages' (user/assistant " +
+			"dialogue), 'full' (also tool calls and results), 'tree' (list all /tree branches). " +
+			"Range queries via fromTurn/toTurn (inclusive, 1-based turns along the read branch); " +
+			"tail keeps the newest N turns of the range. Result footer reports totalRounds and the " +
+			"incremental cursor (next fromTurn + branchLeaf). Default branch = active path; " +
+			"branchLeaf selects another branch from the tree view.",
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the tab (from tab_status or /tabs)." }),
+			view: Type.Optional(
+				Type.String({ description: '"summary" | "messages" | "full" | "tree". Default "summary".' }),
+			),
+			fromTurn: Type.Optional(Type.Number({ description: "First turn to include (inclusive, 1-based)." })),
+			toTurn: Type.Optional(Type.Number({ description: "Last turn to include (inclusive)." })),
+			tail: Type.Optional(Type.Number({ description: "Keep only the newest N turns of the range (default 20)." })),
+			branchLeaf: Type.Optional(
+				Type.String({ description: "Entry id of a branch leaf (from tree view) to replay that branch." }),
+			),
+		}),
+		async execute(_id, params) {
+			if (!insideTmux()) {
+				return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			}
+			const registry = openRegistry();
+			const alive = await makeTmux().listWindows();
+			const tabs = registry.reconcile(alive);
+			const tab = tabs.find((t) => t.windowId === params.windowId);
+			if (!tab) {
+				return textResult(
+					`Error: window ${params.windowId} is not a managed tab (unknown or gone). ` +
+						"tab_history reads managed tabs' session files; unmanaged windows have no session record here.",
+				);
+			}
+			if (!tab.sessionFile) {
+				return textResult(`Error: tab ${tab.label ?? tab.windowId} has no session file recorded.`);
+			}
+			const view: HistoryView =
+				params.view === "messages" || params.view === "full" || params.view === "tree"
+					? params.view
+					: "summary";
+			try {
+				const reading = readSessionReading(tab.sessionFile, params.branchLeaf);
+				const tail = params.tail ?? (view === "summary" || view === "tree" ? undefined : 20);
+				const out = renderHistory(reading, {
+					view,
+					...(params.fromTurn != null ? { fromTurn: params.fromTurn } : {}),
+					...(params.toTurn != null ? { toTurn: params.toTurn } : {}),
+					...(tail != null ? { tail } : {}),
+				});
+				return textResult(out.text);
+			} catch (err) {
+				return textResult(
+					`Error reading session file for tab ${tab.label ?? tab.windowId}: ${err instanceof Error ? err.message : String(err)}`,
+				);
+			}
 		},
 	});
 
