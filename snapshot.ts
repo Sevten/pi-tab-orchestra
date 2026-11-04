@@ -12,7 +12,7 @@
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 export const SNAPSHOT_VERSION = 1;
 
@@ -53,6 +53,19 @@ export interface StatusSnapshot {
 
 export function ctlDir(root = STATE_ROOT): string {
 	return join(root, "ctl");
+}
+
+/**
+ * 由会话文件路径派生 sessionId（首验 2026-11-05 修正）：
+ * pi 真实文件名 = <时间戳>_<uuid>.jsonl，而 tab 进程 getSessionId() 只返回 uuid——
+ * 快照/socket 文件名都是 uuid，故必须剥掉时间戳前缀，否则路径对不上
+ * （快照查空、socket 路径超 108 字符上限 connect EINVAL）。
+ */
+export function sessionIdFromSessionFile(sessionFile: string): string {
+	const base = basename(sessionFile).replace(/\.jsonl$/, "");
+	const underscore = base.indexOf("_");
+	const looksTimestamped = /^\d{4}-\d{2}-\d{2}T[\d-]+Z_/.test(base);
+	return looksTimestamped && underscore > 0 ? base.slice(underscore + 1) : base;
 }
 
 export function ctlSocketPath(sessionId: string, root = STATE_ROOT): string {

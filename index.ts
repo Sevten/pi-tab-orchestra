@@ -37,6 +37,7 @@ import {
 	SnapshotState,
 	STATE_ROOT,
 	ctlSocketPath,
+	sessionIdFromSessionFile,
 	formatTabStatus,
 	listSnapshotSessionIds,
 	readSnapshotFile,
@@ -407,7 +408,7 @@ export default function (pi: ExtensionAPI) {
 		const tab = tabs.find((t) => t.windowId === windowId);
 		if (!tab) return { error: `Error: window ${windowId} is not a managed tab (unknown or gone); steering/aborting unmanaged windows is not allowed.` } as const;
 		if (!tab.sessionFile) return { error: `Error: tab ${tab.label ?? windowId} has no session file recorded.` } as const;
-		return { sessionId: basename(tab.sessionFile).replace(/\.jsonl$/, ""), label: tab.label ?? windowId } as const;
+		return { sessionId: sessionIdFromSessionFile(tab.sessionFile), label: tab.label ?? windowId } as const;
 	};
 
 	const unreachableHint = (label: string, what: string) =>
@@ -481,15 +482,15 @@ export default function (pi: ExtensionAPI) {
 			// P4：实时优先——ctl socket getState 问一答一（含 isIdle），打不通降级快照文件
 			const managed = await Promise.all(
 				tabs.map(async (t) => {
-					const sessionId = t.sessionFile
-						? basename(t.sessionFile).replace(/\.jsonl$/, "")
-						: undefined;
+					const sessionId = t.sessionFile ? sessionIdFromSessionFile(t.sessionFile) : undefined;
 					let snapshot = sessionId ? readSnapshotFile(STATE_ROOT, sessionId) : null;
 					if (sessionId) {
 						try {
 							const resp = await callCtl(ctlSocketPath(sessionId), { type: "getState" }, 750);
 							if (resp.success && resp.data) {
-								snapshot = { ...snapshot, ...(resp.data as object) } as typeof snapshot;
+								// 只并实时字段：协议版本 v 不得覆盖快照版本（首验 2026-11-05 踩坑）
+								const { v: _v, isIdle: _isIdle, ...live } = resp.data as Record<string, unknown>;
+								snapshot = { ...snapshot, ...live } as typeof snapshot;
 							}
 						} catch {
 							/* 不在控制面：快照文件兜底（stale 如实展示 lastEventAt） */

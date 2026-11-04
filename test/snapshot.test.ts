@@ -156,3 +156,12 @@ test("formatTabStatus: three tiers and empty state", () => {
 		/No live tabs/,
 	);
 });
+
+test("sessionIdFromSessionFile：剥时间戳前缀、容无前缀文件名（首验 2026-11-05 修正）", async () => {
+	const { sessionIdFromSessionFile } = await import("../snapshot.ts");
+	assert.equal(
+		sessionIdFromSessionFile("/home/x/sessions/--p--/2026-11-04T16-05-37-648Z_01a1a74f-0af0-74ca-b1af-041d394eee35.jsonl"),
+		"01a1a74f-0af0-74ca-b1af-041d394eee35",
+	);
+	assert.equal(sessionIdFromSessionFile("/home/x/sessions/--p--/plain-id.jsonl"), "plain-id");
+});
