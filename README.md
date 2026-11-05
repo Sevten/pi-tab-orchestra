@@ -92,6 +92,12 @@ switch_project({..., toolPolicy: { denyRules: [{tool:"bash", pattern:"rm -rf"}] 
 - 边界写进任务书（模型知情，被拦即懂换路）；同回合第 3 次 block 起提示模型收束；
 - 策略与面包屑同存 session（/resume 仍生效）；快照透出 policy 摘要，tab_status 可见。
 
+## origin 回合预算（场地开关）
+
+对 origin 自己“该派没派”的机械兜底：同一回合内统计长动作工具调用（默认 bash/edit/write，轻只读不计），软阈值（默认 3）在该次工具结果尾部附提醒（考虑 switch_project 派遣），硬阈值（默认 6）block 并提示派遣或向用户说明；同回合连续被拦 3 次自动放行并如实提示（防死锁）。回合边界同 P6（新输入即新回合，计数清零）。
+
+启用是场地级的，不配不开：项目目录放 `.pi/origin-budget.json`（如 `{"softThreshold":3,"hardThreshold":6}`，字段均可缺省），或用 env `PI_PROJECT_SWITCHER_ORIGIN_BUDGET`（JSON，整体覆盖文件）。被派遣的 tab 不启用（tab 受 toolPolicy 约束）。
+
 ## 注意
 
 - pi 必须运行在 tmux 内，否则 tab 功能不可用（会明确报错，无降级）

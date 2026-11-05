@@ -6,7 +6,7 @@
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { readdirSync, statSync, realpathSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, realpathSync } from "node:fs";
 import {
 	defaultOnComplete,
 	TAB_ABORT_DESCRIPTION,
@@ -25,6 +25,12 @@ import { MAILBOX_DIR, formatReportMessage, startPolling } from "./mailbox.ts";
 import { renderHistory, readSessionReading, countActiveTurnsFile } from "./session-reader.ts";
 import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "./ctl-socket.ts";
 import { PolicyEnforcer, validatePolicy, type ToolPolicy } from "./policy.ts";
+import {
+	OriginBudget,
+	ORIGIN_BUDGET_CONFIG_FILE,
+	ORIGIN_BUDGET_ENV_VAR,
+	resolveOriginBudget,
+} from "./origin-budget.ts";
 import { POLICY_ENV_VAR, type EntryLike } from "./dispatch.ts";
 import type { HistoryView } from "./session-reader.ts";
 import {
@@ -124,6 +130,8 @@ export default function (pi: ExtensionAPI) {
 
 	let ctlServer: { stop(): void } | null = null;
 	let policyEnforcer: PolicyEnforcer | null = null;
+	/** origin 回合预算（§7 Backlog）：反向约束 origin 自身的长动作回合，场地开关启用才存在 */
+	let originBudget: OriginBudget | null = null;
 
 	/** P6: policy 与面包屑同存 session（custom entry），/resume 后仍生效 */
 	const POLICY_ENTRY = "PI_TAB_POLICY";
@@ -161,6 +169,25 @@ export default function (pi: ExtensionAPI) {
 				abort: () => ctx.abort(),
 			});
 			ctlServer.start();
+		}
+		// origin 回合预算：场地开关——项目级 .pi/origin-budget.json 为正本，env 整体覆盖。
+		// 场地属性不绑会话：startup/resume/switch 都重读（/resume 后仍生效）。
+		// 被派遣的 tab 不启用（tab 受 P6 toolPolicy 约束，预算管的是 origin 自己）。
+		if (!parseTabMarker(process.env[TAB_ENV_VAR])) {
+			let fileRaw: string | undefined;
+			try {
+				fileRaw = readFileSync(ORIGIN_BUDGET_CONFIG_FILE, "utf8");
+			} catch {
+				/* 无配置文件 = 场地未启用，正常 */
+			}
+			const budget = resolveOriginBudget({
+				envRaw: process.env[ORIGIN_BUDGET_ENV_VAR],
+				fileRaw,
+			});
+			for (const w of budget.warnings) console.error(`[pi-project-switcher] ${w}`);
+			originBudget = budget.config ? new OriginBudget(budget.config) : null;
+		} else {
+			originBudget = null;
 		}
 		if (event.reason !== "startup") return;
 
@@ -208,12 +235,33 @@ export default function (pi: ExtensionAPI) {
 	pi.on("input", (event) => {
 		// P6 回合归属制：interactive=人开车（不受限），extension/rpc=派遣指令（受限）
 		policyEnforcer?.onTurnSource(event.source);
+		// origin 回合预算：回合边界同 P6（input = 新回合起点），计数清零
+		originBudget?.onInput();
 	});
 	pi.on("tool_call", (event) => {
-		if (!policyEnforcer) return;
-		const d = policyEnforcer.onToolCall(event.toolName, (event as { input?: unknown }).input);
-		if (!d || !d.block) return;
-		return { block: true, reason: `${d.reason} [origin instruction turn]`, ...(d.terminate ? { terminate: true } : {}) };
+		if (policyEnforcer) {
+			const d = policyEnforcer.onToolCall(event.toolName, (event as { input?: unknown }).input);
+			if (d?.block) return { block: true, reason: `${d.reason} [origin instruction turn]`, ...(d.terminate ? { terminate: true } : {}) };
+		}
+		if (originBudget) {
+			const b = originBudget.onToolCall(event.toolName, {
+				nested: Boolean((event as { parentToolCallId?: unknown }).parentToolCallId),
+			});
+			if (b?.kind === "block") return { block: true, reason: `${b.reason} [origin turn budget]` };
+		}
+	});
+	pi.on("tool_result", (event) => {
+		// origin 回合预算软提醒：追加到该次工具结果尾部（不拦截，只提醒）
+		if (!originBudget) return;
+		const note = originBudget.onToolResult(event.toolName);
+		if (!note) return;
+		return {
+			content: [...event.content, { type: "text" as const, text: note }],
+			// 保留 structuredContent（本地类型版本可能未声明该字段，故取而转之）
+			...((event as { structuredContent?: unknown }).structuredContent !== undefined
+				? { structuredContent: (event as { structuredContent?: unknown }).structuredContent }
+				: {}),
+		};
 	});
 	pi.on("turn_start", () => snap()?.onTurnStart());
 	pi.on("agent_start", () => snap()?.onAgentStart());
