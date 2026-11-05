@@ -76,6 +76,22 @@ tab_abort({windowId})            # 中止当前回合与积压消息；进程与
 - `tab_status` 实时优先：先问 socket getState（含 isIdle），打不通降级快照文件；
 - 打不通 = tab 不在控制面，如实报错（无旧版兼容负担）。
 
+## 派遣硬约束 toolPolicy（P6）
+
+派遣时可声明机器强制的任务边界（随任务书交给 tab，tab 侧 tool_call 事件拦截，越界 block 并把 reason 回给模型）：
+
+```
+switch_project({..., toolPolicy: { readonly: true }})                    # 只读派遣
+switch_project({..., toolPolicy: { allow: ["bash"] }})                   # 白名单
+switch_project({..., toolPolicy: { denyRules: [{tool:"bash", pattern:"rm -rf"}] }})  # 禁危险命令
+```
+
+- 组合语义（最严者赢）：denyRules 一票否决 → allow 白名单优先于 readonly → 缺省不受限；
+- readonly 白名单：read/grep/find/ls + 只读观察工具 + return_project（硬豁免，blocked 也要能回报）；**不含 bash**——要 bash 显式 allow；
+- **回合归属制**：真人接管打字（interactive）触发的回合不受限；origin 注入指令（steer/kickoff）触发的回合受限——同会话内接管/交还零仪式双向切换；
+- 边界写进任务书（模型知情，被拦即懂换路）；同回合第 3 次 block 起提示模型收束；
+- 策略与面包屑同存 session（/resume 仍生效）；快照透出 policy 摘要，tab_status 可见。
+
 ## 注意
 
 - pi 必须运行在 tmux 内，否则 tab 功能不可用（会明确报错，无降级）

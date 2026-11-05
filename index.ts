@@ -24,6 +24,8 @@ import { openRegistry } from "./ownership.ts";
 import { MAILBOX_DIR, formatReportMessage, startPolling } from "./mailbox.ts";
 import { renderHistory, readSessionReading, countActiveTurnsFile } from "./session-reader.ts";
 import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "./ctl-socket.ts";
+import { PolicyEnforcer, validatePolicy, type ToolPolicy } from "./policy.ts";
+import { POLICY_ENV_VAR, type EntryLike } from "./dispatch.ts";
 import type { HistoryView } from "./session-reader.ts";
 import {
 	claimKickoffMail,
@@ -107,6 +109,7 @@ export default function (pi: ExtensionAPI) {
 				label: marker?.label ?? basename(process.cwd()),
 				project: process.cwd(),
 				dispatched: Boolean(marker),
+				...(policyEnforcer ? { policy: policyEnforcer.summary } : {}),
 				now: () => new Date().toISOString(),
 			});
 			// P3（▲已决④）：turnCount = 文件历史基座 + 本进程增量 = 全会话累计轮次
@@ -120,6 +123,25 @@ export default function (pi: ExtensionAPI) {
 	/* -------------------------------------------------------------- */
 
 	let ctlServer: { stop(): void } | null = null;
+	let policyEnforcer: PolicyEnforcer | null = null;
+
+	/** P6: policy 与面包屑同存 session（custom entry），/resume 后仍生效 */
+	const POLICY_ENTRY = "PI_TAB_POLICY";
+	const findPolicyIn = (entries: EntryLike[]): ToolPolicy | null => {
+		for (let i = entries.length - 1; i >= 0; i--) {
+			const e = entries[i];
+			if (e.type === "custom" && e.customType === POLICY_ENTRY) return (e.data as ToolPolicy) ?? null;
+		}
+		return null;
+	};
+	const installPolicy = (policy: ToolPolicy, ctx2: { appendEntry(t: string, d?: unknown): void; sessionManager: { getEntries(): unknown[] } }) => {
+		if (validatePolicy(policy)) return; // 非法策略如实弃用（派遣侧已验，双保险）
+		const existing = findPolicyIn(ctx2.sessionManager.getEntries() as EntryLike[]);
+		if (JSON.stringify(existing) !== JSON.stringify(policy)) {
+			ctx2.appendEntry(POLICY_ENTRY, policy);
+		}
+		policyEnforcer = new PolicyEnforcer(policy);
+	};
 
 	pi.on("session_start", async (event, ctx) => {
 		mySessionId = ctx.sessionManager.getSessionId();
@@ -141,6 +163,21 @@ export default function (pi: ExtensionAPI) {
 			ctlServer.start();
 		}
 		if (event.reason !== "startup") return;
+
+		// P6: toolPolicy——env 优先（新派遣），无 env 则从 session 恢复（/resume）
+		const policyRaw = process.env[POLICY_ENV_VAR];
+		if (policyRaw) {
+			try {
+				const parsed = JSON.parse(policyRaw) as ToolPolicy;
+				if (!validatePolicy(parsed)) installPolicy(parsed, ctx);
+				else console.error("[pi-project-switcher] invalid toolPolicy in env, ignored");
+			} catch {
+				console.error("[pi-project-switcher] unparseable toolPolicy in env, ignored");
+			}
+		} else {
+			const fromSession = findPolicyIn(ctx.sessionManager.getEntries() as EntryLike[]);
+			if (fromSession && !validatePolicy(fromSession)) policyEnforcer = new PolicyEnforcer(fromSession);
+		}
 
 		// B1: claim the mailed kickoff and inject it as the first message.
 		// Runs in the tab's own process; the mail is deleted on claim
@@ -168,6 +205,16 @@ export default function (pi: ExtensionAPI) {
 		);
 	});
 
+	pi.on("input", (event) => {
+		// P6 回合归属制：interactive=人开车（不受限），extension/rpc=派遣指令（受限）
+		policyEnforcer?.onTurnSource(event.source);
+	});
+	pi.on("tool_call", (event) => {
+		if (!policyEnforcer) return;
+		const d = policyEnforcer.onToolCall(event.toolName, (event as { input?: unknown }).input);
+		if (!d || !d.block) return;
+		return { block: true, reason: `${d.reason} [origin instruction turn]`, ...(d.terminate ? { terminate: true } : {}) };
+	});
 	pi.on("turn_start", () => snap()?.onTurnStart());
 	pi.on("agent_start", () => snap()?.onAgentStart());
 	pi.on("agent_end", () => {
@@ -569,6 +616,20 @@ export default function (pi: ExtensionAPI) {
 			reason: Type.Optional(
 				Type.String({ description: "Optional one-line justification, recorded in the audit trail." }),
 			),
+			toolPolicy: Type.Optional(
+				Type.Object({
+					readonly: Type.Optional(Type.Boolean({ description: "Read-only dispatch: only read/grep/find/ls plus reporting tools; no bash." })),
+					allow: Type.Optional(Type.Array(Type.String(), { description: "Explicit tool whitelist." })),
+					denyRules: Type.Optional(
+						Type.Array(
+							Type.Object({
+								tool: Type.String({ description: '"bash" or "powershell"' }),
+								pattern: Type.String({ description: "Substring that blocks the command (case-sensitive)." }),
+							}),
+						),
+					),
+				}, { description: "Machine-enforced task boundary for the tab. Combination: denyRules veto unconditionally; if allow is present only whitelisted tools run; else readonly applies." }),
+			),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!ctx.sessionManager.getSessionId()) {
@@ -611,6 +672,13 @@ export default function (pi: ExtensionAPI) {
 					? params.onComplete
 					: defaultOnComplete(concreteMode);
 
+			let toolPolicy: ToolPolicy | undefined;
+			if (params.toolPolicy) {
+				const invalid = validatePolicy(params.toolPolicy as ToolPolicy);
+				if (invalid) return textResult(`Error: invalid toolPolicy — ${invalid}`);
+				toolPolicy = params.toolPolicy as ToolPolicy;
+			}
+
 			const plan: DispatchPlan = {
 				mode: concreteMode,
 				targetCwd: params.path,
@@ -620,6 +688,7 @@ export default function (pi: ExtensionAPI) {
 				onComplete,
 				...(params.name ? { name: params.name } : {}),
 				...(params.reason ? { reason: params.reason } : {}),
+				...(toolPolicy ? { toolPolicy } : {}),
 			};
 
 			const outcome = await runDispatch(plan, {

@@ -24,7 +24,12 @@ import {
 	writeLeave,
 	type EntryLike,
 } from "./breadcrumbs.ts";
+export type { EntryLike };
 import { TAB_ENV_VAR, type Tmux } from "./tabs.ts";
+import { policyClause, type ToolPolicy } from "./policy.ts";
+
+/** P6: policy 走独立 env——不绑 return 契约（stay 派遣同样受限） */
+export const POLICY_ENV_VAR = "PI_PROJECT_SWITCHER_POLICY";
 import type { TabRegistry, TabRecord } from "./ownership.ts";
 import { MAILBOX_DIR, writeMail } from "./mailbox.ts";
 import {
@@ -49,6 +54,7 @@ export interface DispatchPlan {
 	onComplete: OnComplete;
 	name?: string;
 	reason?: string;
+	toolPolicy?: ToolPolicy;
 }
 
 export interface DispatchOutcome {
@@ -82,7 +88,11 @@ export function buildDispatchMessage(
 				? (plan.briefing ?? "")
 				: `Switched to ${plan.targetCwd}. The conversation above is the research-phase context; continue with the implementation.`;
 	if (!body.trim()) return "";
-	return buildKickoff(body, buildContract(plan, originProject), repoStateLine(repoState));
+	return buildKickoff(
+		body,
+		buildContract(plan, originProject) + policyClause(plan.toolPolicy),
+		repoStateLine(repoState),
+	);
 }
 
 export function projectName(cwd: string): string {
@@ -256,15 +266,17 @@ export async function dispatchToTab(
 	const mailboxDir = deps.mailboxDir ?? MAILBOX_DIR;
 	const kickoff = message ? buildKickoffEnv(mailboxDir) : null;
 
+	const policyEnv = plan.toolPolicy ? JSON.stringify(plan.toolPolicy) : undefined;
 	const spawn = await deps.tmux.spawnTab({
 		cwd: plan.targetCwd,
 		label: prepared.label,
 		piArgs: ["--session", prepared.file],
-		...(marker || kickoff
+		...(marker || kickoff || policyEnv
 			? {
 					envJson: {
 						...(marker ? { [TAB_ENV_VAR]: marker } : {}),
 						...(kickoff ? { [KICKOFF_ENV_VAR]: JSON.stringify(kickoff.env) } : {}),
+						...(policyEnv ? { [POLICY_ENV_VAR]: policyEnv } : {}),
 					},
 				}
 			: {}),

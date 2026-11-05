@@ -34,6 +34,8 @@ export interface StatusSnapshot {
 	label: string;
 	project: string;
 	dispatched: boolean;
+	/** P6: 策略自然语言摘要（active）或缺省——状态板可见 */
+	policy?: string;
 	phase: Phase;
 	turnCount: number;
 	startedAt: string;
@@ -91,6 +93,8 @@ export interface SnapshotOpts {
 	label: string;
 	project: string;
 	dispatched: boolean;
+	/** P6: policy 摘要（来自 PolicyEnforcer.summary） */
+	policy?: string;
 	now: () => string;
 }
 
@@ -181,6 +185,7 @@ export class SnapshotState {
 			label: this.opts.label,
 			project: this.opts.project,
 			dispatched: this.opts.dispatched,
+			...(this.opts.policy ? { policy: this.opts.policy } : {}),
 			phase: this.phase,
 			turnCount: this.baseTurns + this.turnCount,
 			startedAt: this.startedAt,
@@ -286,6 +291,7 @@ function phaseAndAge(snap: StatusSnapshot | null, now: number): string {
 	const age = ageMinutes(snap.lastEventAt, now);
 	const ageTxt = age >= 60 ? `${Math.floor(age / 60)}h` : `${age}m`;
 	const parts = [`${snap.phase}`, `${snap.turnCount} turns`, `age ${ageTxt}`];
+	if (snap.policy) parts.push(`policy: ${snap.policy}`);
 	if (snap.usage.contextLevel !== null) parts.push(`ctx ${(snap.usage.contextLevel * 100).toFixed(0)}%`);
 	if (snap.usage.costUsd > 0) parts.push(`$${snap.usage.costUsd.toFixed(2)}`);
 	if (snap.failStreak > 0) parts.push(`⚠fail×${snap.failStreak}`);
