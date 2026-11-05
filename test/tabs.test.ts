@@ -39,12 +39,14 @@ test("buildWindowCommand: env assignments then exec pi, all single-quoted", () =
 	assert.equal(cmd, `PI_PROJECT_SWITCHER_TAB='{"v":1}' exec pi '--session' '/p/s.jsonl'`);
 });
 
-test("buildNewWindowArgs: -c cwd, -n sanitized label, command last", () => {
+test("buildNewWindowArgs: -d detached, -c cwd, -n sanitized label, command last", () => {
 	const args = buildNewWindowArgs({ cwd: "/p", label: "Web App", piArgs: ["--session", "/p/s.jsonl"] });
+	// -d: never steal the user's foreground window on dispatch (§3.3.1 ⑧).
 	// Command must be the LAST arg: tmux treats everything after the first
 	// non-flag token as the window command.
 	assert.deepEqual(args, [
 		"new-window",
+		"-d",
 		"-c",
 		"/p",
 		"-n",

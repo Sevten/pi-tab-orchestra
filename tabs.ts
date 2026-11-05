@@ -264,10 +264,14 @@ export function buildWindowCommand(opts: SpawnOptions): string {
 }
 
 /** Build tmux new-window args: flags first, shell command last (tmux treats
- *  everything after the first non-flag token as the window command). */
+ *  everything after the first non-flag token as the window command).
+ *  -d keeps the new window detached: dispatch must not steal the user's
+ *  foreground (DESIGN-final.md §3.3.1 step ⑧, "派遣方零打扰"). -P -F still
+ *  prints window_id/pane_id for spawnTab to parse. */
 export function buildNewWindowArgs(opts: SpawnOptions): string[] {
 	return [
 		"new-window",
+		"-d",
 		"-c",
 		opts.cwd,
 		"-n",
