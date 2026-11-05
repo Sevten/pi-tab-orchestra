@@ -42,8 +42,8 @@ export const READONLY_TOOLS = new Set([
 	"tab_history",
 ]);
 
-/** 硬豁免：回报通道永不被拦（blocked 也得能报 blocked） */
-const ALWAYS_ALLOWED = new Set(["return_project"]);
+/** 硬豁免：回报/提问通道永不被拦（blocked 也得能报 blocked、缺事实也得能问人） */
+const ALWAYS_ALLOWED = new Set(["return_project", "ask_user"]);
 
 /** denyRules 的匹配域：命令即副作用的工具 */
 const COMMAND_TOOLS = new Set(["bash", "powershell"]);

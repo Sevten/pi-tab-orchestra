@@ -31,15 +31,68 @@ export const MAILBOX_DIR = join(
 	"mailbox",
 );
 
+/** 整体覆盖邮箱目录（场地隔离/集成测试用；per-dispatch 目录另走 tab env 标记）。 */
+export const MAILBOX_DIR_ENV_VAR = "PI_PROJECT_SWITCHER_MAILBOX";
+/** 轮询间隔覆盖（毫秒）；非法值回退默认 3s。 */
+export const MAILBOX_INTERVAL_ENV_VAR = "PI_PROJECT_SWITCHER_MAILBOX_INTERVAL_MS";
+
+/** Question channel payload (tab→origin 提问；答案经 ctl steer 回 tab）。 */
+export interface QuestionPayload {
+	/** 问题正文。 */
+	text: string;
+	/** 提问 tab 的会话 id —— origin 回程 ctl socket 的寻址依据。 */
+	tabSessionId: string;
+}
+
+/** tab 空闲自退留痕（tab→origin：告知“我走了”，含 sessionId 与退出时间）。 */
+export interface TombstonePayload {
+	/** 自退 tab 的会话 id（origin 侧据此清理它的挂起问题）。 */
+	sessionId: string;
+	/** 退出时间（ISO）。 */
+	exitedAt: string;
+	/** 生效的空闲阈值（分钟）。 */
+	idleMinutes: number;
+}
+
 export interface Mail {
 	/** Unique id (also the file basename without .json). */
 	id: string;
+	/** Mail channel; absent = report (the original, and still the default). */
+	kind?: "report" | "question" | "tombstone";
 	/** Session id of the origin — the mailbox "address". */
 	originSessionId: string;
 	/** Sending tab identification, for the injected prefix line. */
 	from: { label: string; project: string };
-	report: string;
+	/** Report body (kind = report). */
+	report?: string;
+	/** Question body (kind = question). */
+	question?: QuestionPayload;
+	/** Self-exit notice body (kind = tombstone). */
+	tombstone?: TombstonePayload;
+	/** P1 git-state companion of a report (mechanically collected). */
+	evidence?: Evidence | null;
 	at: string;
+}
+
+/** Is this mail body complete enough to deliver? Malformed files are dropped. */
+function isDeliverable(parsed: Mail | null | undefined): boolean {
+	if (!parsed || typeof parsed.originSessionId !== "string") return false;
+	if (parsed.kind === "question") {
+		return (
+			typeof parsed.question?.text === "string" &&
+			Boolean(parsed.question.text.trim()) &&
+			typeof parsed.question.tabSessionId === "string" &&
+			Boolean(parsed.question.tabSessionId)
+		);
+	}
+	if (parsed.kind === "tombstone") {
+		return (
+			typeof parsed.tombstone?.sessionId === "string" &&
+			Boolean(parsed.tombstone.sessionId) &&
+			typeof parsed.tombstone.exitedAt === "string"
+		);
+	}
+	return typeof parsed.report === "string";
 }
 
 function sanitizeId(id: string): string {
@@ -70,7 +123,7 @@ export function listMailFor(dir: string, sessionId: string): Mail[] {
 		if (!name.startsWith(prefix) || !name.endsWith(".json")) continue;
 		try {
 			const parsed = JSON.parse(readFileSync(join(dir, name), "utf8")) as Mail;
-			if (parsed && parsed.report && parsed.originSessionId === sessionId) {
+			if (parsed.originSessionId === sessionId && isDeliverable(parsed)) {
 				out.push(parsed);
 			}
 		} catch {
@@ -88,7 +141,13 @@ export function deleteMail(dir: string, id: string): void {
 	}
 }
 
-/** Drop mail older than ttl. Called opportunistically during polling. */
+/**
+ * Drop mail older than ttl. Called opportunistically during polling.
+ * Questions never expire: a question is a standing request for a user
+ * decision, and dropping it would silently strand the tab (the tab-side
+ * contract is "wait for the steer", not "retry"). Reports still expire —
+ * a stale report is informational.
+ */
 export function cleanExpired(dir: string, ttlMs: number, now = Date.now()): number {
 	if (!existsSync(dir)) return 0;
 	let removed = 0;
@@ -96,15 +155,24 @@ export function cleanExpired(dir: string, ttlMs: number, now = Date.now()): numb
 		if (!name.endsWith(".json")) continue;
 		const path = join(dir, name);
 		try {
-			if (now - statSync(path).mtimeMs > ttlMs) {
-				unlinkSync(path);
-				removed++;
-			}
+			if (now - statSync(path).mtimeMs <= ttlMs) continue;
+			if (isQuestionMail(path)) continue;
+			unlinkSync(path);
+			removed++;
 		} catch {
 			// vanished meanwhile
 		}
 	}
 	return removed;
+}
+
+function isQuestionMail(path: string): boolean {
+	try {
+		const parsed = JSON.parse(readFileSync(path, "utf8")) as Mail;
+		return parsed?.kind === "question";
+	} catch {
+		return false; // unreadable: let it be collected
+	}
 }
 
 /* ------------------------------------------------------------------ */
@@ -161,5 +229,5 @@ export function startPolling(opts: PollingOptions): PollingHandle {
 export function formatReportMessage(mail: Mail): string {
 	const evidence =
 		mail.evidence === undefined ? "" : `\n\n${formatEvidence(mail.evidence)}`;
-	return `[report from tab ${mail.from.label} (${mail.from.project})]\n\n${mail.report}${evidence}`;
+	return `[report from tab ${mail.from.label} (${mail.from.project})]\n\n${mail.report ?? ""}${evidence}`;
 }

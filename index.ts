@@ -4,13 +4,15 @@
  * and mailbox-based report returns. See DESIGN-v2.md.
  */
 
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, InputEventResult } from "@earendil-works/pi-coding-agent";
+import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { readFileSync, readdirSync, statSync, realpathSync } from "node:fs";
 import {
 	defaultOnComplete,
 	TAB_ABORT_DESCRIPTION,
 	TAB_STEER_DESCRIPTION,
+	ASK_USER_DESCRIPTION,
 	LIST_SESSIONS_DESCRIPTION,
 	LIST_TABS_DESCRIPTION,
 	RETURN_PROJECT_DESCRIPTION,
@@ -21,7 +23,25 @@ import { checkTargetPath, reportIssues } from "./guards.ts";
 import { listSessions, resolveAdoptTarget } from "./discovery.ts";
 import { insideTmux, makeTmux, TAB_ENV_VAR, unmanagedPiWindows } from "./tabs.ts";
 import { openRegistry } from "./ownership.ts";
-import { MAILBOX_DIR, formatReportMessage, startPolling } from "./mailbox.ts";
+import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, formatReportMessage, startPolling, type Mail } from "./mailbox.ts";
+import {
+	answerForTab,
+	askOrigin,
+	MSG_QUESTION,
+	MSG_RELAY,
+	MSG_TOMBSTONE,
+	questionCardText,
+	QuestionBoard,
+	receiptText,
+	rebuildPending,
+	routeInput,
+	STATUS_KEY,
+	tombstoneCardText,
+	type PendingQuestion,
+	type QuestionDetails,
+	type RelayDetails,
+	type TombstoneDetails,
+} from "./questions.ts";
 import { renderHistory, readSessionReading, countActiveTurnsFile } from "./session-reader.ts";
 import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "./ctl-socket.ts";
 import { PolicyEnforcer, validatePolicy, type ToolPolicy } from "./policy.ts";
@@ -53,7 +73,16 @@ import {
 	writeSnapshotFile,
 	type StatusSnapshot,
 } from "./snapshot.ts";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
+import {
+	IDLE_CONFIG_FILE,
+	IDLE_ENV_VAR,
+	IDLE_TICK_MS,
+	IdleWatchdog,
+	resolveIdleConfig,
+	writeTombstoneMail,
+} from "./idle-exit.ts";
+import { findLastEnter } from "./breadcrumbs.ts";
 import {
 	dispatchToTab,
 	parseTabMarker,
@@ -83,9 +112,261 @@ export default function (pi: ExtensionAPI) {
 	const tmux = makeTmux();
 	const registry = openRegistry();
 
+	/**
+	 * 本进程的邮箱目录与轮询间隔。env 可整体覆盖（场地隔离与集成测试用）；
+	 * 被派遣 tab 的 per-dispatch 目录仍优先走 env 标记里的 `mailbox`。
+	 */
+	const mailboxDir = process.env[MAILBOX_DIR_ENV_VAR] || MAILBOX_DIR;
+	const intervalRaw = Number(process.env[MAILBOX_INTERVAL_ENV_VAR] ?? "");
+	const mailboxIntervalMs = Number.isFinite(intervalRaw) && intervalRaw > 0 ? intervalRaw : undefined;
+
 	/** This process's session identity, captured on session_start. */
 	let mySessionId = "";
 	let mySessionFile = "";
+
+	/* -------------------------------------------------------------- */
+	/* Idle self-exit (tab side, DESIGN-final §3.3.3 ④)                */
+	/* -------------------------------------------------------------- */
+
+	/** 空闲自退看门狗：只在被派遣的 tab 里存；装表 ≠ 启动，return_project 才 arm。 */
+	let idleWatchdog: IdleWatchdog | null = null;
+	let idleTimer: ReturnType<typeof setInterval> | undefined;
+	const IDLE_STATUS_KEY = "tab-idle";
+
+	const refreshIdleStatus = () => {
+		try {
+			const left = idleWatchdog?.remainingMinutes ?? null;
+			lastCtx?.ui?.setStatus?.(
+				IDLE_STATUS_KEY,
+				left == null ? undefined : `⏾ 空闲 ${left} 分钟后自退（任何输入重置）`,
+			);
+		} catch {
+			/* 无 UI 模式：不影响计时 */
+		}
+	};
+
+	/**
+	 * 到期自退：先留痕再退（/quit 之后就没机会写文件了）。留痕 = 给 origin 投
+	 * 一封 tombstone 邮件（零 token 卡片，含 sessionId 与退出时间）。
+	 */
+	const selfExitTab = (ctx: ExtensionContext, idleMinutes: number) => {
+		const meta = parseTabMarker(process.env[TAB_ENV_VAR]);
+		const enter = findLastEnter(ctx.sessionManager.getEntries() as never[]);
+		const originSessionId = enter?.from.sessionId ?? meta?.origin.sessionId ?? "";
+		const mailed = writeTombstoneMail({
+			originSessionId,
+			tabSessionId: mySessionId,
+			tabLabel: meta?.label ?? basename(process.cwd()),
+			tabProject: projectName(process.cwd()),
+			idleMinutes,
+			...(meta ? { mailboxDir: meta.mailbox } : {}),
+		});
+		const pane = process.env.TMUX_PANE;
+		if (!pane) {
+			// 不在 tmux 里（接管/调试场景）：不杀自己，只如实说
+			try {
+				ctx.ui.notify?.(
+					`idle timeout reached but this tab is not inside a tmux pane; staying alive${mailed ? " (tombstone mailed)" : ""}`,
+					"warning",
+				);
+			} catch {
+				/* 无 UI：留痕已投，就这样 */
+			}
+			return;
+		}
+		void tmux.sendText(pane, "/quit");
+	};
+
+	/** return_project 成功后启动/重置计时；返回追加到工具结果里的告知文案。 */
+	const armIdleExit = (): string => {
+		if (!idleWatchdog || !idleWatchdog.enabled) return "";
+		idleWatchdog.arm();
+		refreshIdleStatus();
+		return `\n\nIdle timer armed: this tab will quit itself after ${idleWatchdog.remainingMinutes ?? 0} minutes without new messages (a tombstone is mailed to the dispatching session when it does). Any message keeps it alive; config: ${IDLE_ENV_VAR} or ${IDLE_CONFIG_FILE} ({"idleTimeoutMinutes": N}), 0 disables.`;
+	};
+
+	/* -------------------------------------------------------------- */
+	/* Q&A channel: tab → user → tab, zero tokens on the steward side  */
+	/* -------------------------------------------------------------- */
+
+	/** 挂起问题看板（本会话的状；重启由会话卡片重建，问题不过期）。 */
+	const board = new QuestionBoard();
+	/**
+	 * 最近一次事件上下文。mailbox 轮询跑在定时器里，拿不到 handler 的 ctx，
+	 * 但呈现卡片/状态栏需要 UI——session_start 与 input 都会刷新它（会话
+	 * 切换也会重发 session_start，不会拿着旧会话的 ctx 不放）。
+	 */
+	let lastCtx: ExtensionContext | undefined;
+
+	const refreshQuestionStatus = () => {
+		try {
+			lastCtx?.ui?.setStatus?.(STATUS_KEY, board.statusText());
+		} catch {
+			/* 无 UI 模式（json/print）：状态栏不存在，不影响路由 */
+		}
+	};
+
+	/* 卡片渲染：问题卡与送达回执。content 同时是 LLM 上下文里的文本（自带
+	 * 一行抬头），渲染时把抬头换成带样式的表头，不重复展示。 */
+	const cardBody = (content: string, header: string): string =>
+		content.startsWith(header) ? content.slice(header.length).replace(/^\n+/, "") : content;
+
+	pi.registerMessageRenderer<QuestionDetails>(MSG_QUESTION, (message, { outputPad }, theme) => {
+		const d = message.details;
+		const raw = typeof message.content === "string" ? message.content : "";
+		const head = theme.fg(
+			"warning",
+			`🙋 tab 提问 @${d?.n ?? "?"} · ${d?.tabLabel ?? "?"} (${d?.tabProject ?? "?"})`,
+		);
+		const body = d ? cardBody(raw, `[tab 提问 @${d.n} · ${d.tabLabel} (${d.tabProject})]`) : raw;
+		const hint = theme.fg(
+			"dim",
+			`↳ 直接输入即回答 @${d?.n ?? "N"} · @me 留给管家 · @N 答其他条`,
+		);
+		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
+		box.addChild(new Text(`${head}\n${body}\n${hint}`, 0, 0));
+		return box;
+	});
+
+	pi.registerMessageRenderer<RelayDetails>(MSG_RELAY, (message, { outputPad }, theme) => {
+		const d = message.details;
+		const raw = typeof message.content === "string" ? message.content : "";
+		const head = d?.delivered
+			? theme.fg("success", `✓ 已送达 @${d.n}（${d.tabLabel}）`)
+			: theme.fg("error", `✗ 送达失败 @${d?.n ?? "?"}（${d?.tabLabel ?? "?"}）：${d?.error ?? "未知错误"}`);
+		const body = d
+			? cardBody(
+				raw,
+				`${d.delivered ? "已送达" : "送达失败"} @${d.n}（${d.tabLabel}）${d.delivered ? "" : `：${d.error ?? "未知错误"}`}`,
+			)
+			: raw;
+		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
+		box.addChild(new Text(`${head}\n${body}`, 0, 0));
+		return box;
+	});
+
+	pi.registerMessageRenderer<TombstoneDetails>(MSG_TOMBSTONE, (message, { outputPad }, theme) => {
+		const d = message.details;
+		const head = theme.fg(
+			"muted",
+			`⚰ tab 自退 ${d?.tabLabel ?? "?"} (${d?.tabProject ?? "?"}) · 空闲 ${d?.idleMinutes ?? "?"}min 无追问 @ ${d?.exitedAt ?? "?"}`,
+		);
+		const note =
+			d && d.droppedQuestions > 0
+				? theme.fg("dim", `↳ 带走 ${d.droppedQuestions} 条未答问题`)
+				: theme.fg("dim", "↳ 窗口已关；要继续就在原项目重开一个会话");
+		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
+		box.addChild(new Text(`${head}\n${note}`, 0, 0));
+		return box;
+	});
+
+	/**
+	 * 收信（origin 侧）：把 tab 的问题呈现为卡片 + 状态栏挂起提示。
+	 * triggerTurn:false 是硬要求——管家正在跑回合时，sendMessage 默认会把卡片
+	 * steer 进那个回合（白送 token 还干扰推理）；显式 false 后 pi 会把它
+	 * 攒到回合末尾再落盘，既不扰民也不丢。
+	 */
+	const receiveQuestion = (mail: Mail) => {
+		const payload = mail.question;
+		if (!payload) return;
+		const q = board.add({
+			mailId: mail.id,
+			tabSessionId: payload.tabSessionId,
+			tabLabel: mail.from.label,
+			tabProject: mail.from.project,
+			text: payload.text,
+			at: mail.at,
+		});
+		const details: QuestionDetails = {
+			n: q.n,
+			mailId: q.mailId,
+			tabSessionId: q.tabSessionId,
+			tabLabel: q.tabLabel,
+			tabProject: q.tabProject,
+			text: q.text,
+			at: q.at,
+		};
+		pi.sendMessage(
+			{ customType: MSG_QUESTION, content: questionCardText(q), display: true, details },
+			{ triggerTurn: false },
+		);
+		refreshQuestionStatus();
+		try {
+			lastCtx?.ui?.notify?.(
+				`tab ${q.tabLabel} 有问题待答（@${q.n}）：${q.text.replace(/\s+/g, " ").slice(0, 100)}`,
+				"warning",
+			);
+		} catch {
+			/* 无 UI 模式：卡片已落盘，通知可缺 */
+		}
+	};
+
+	/** 回程：经 ctl steer 把答案送进提问的 tab（保持 [steer from dispatcher] 语义）。 */	const deliverAnswer = async (
+		q: PendingQuestion,
+		answer: string,
+	): Promise<{ ok: boolean; error?: string }> => {
+		const message = answerForTab(q, answer, projectName(process.cwd()));
+		try {
+			const resp = await callCtl(ctlSocketPath(q.tabSessionId), { type: "steer", message }, 4000);
+			if (!resp.success) return { ok: false, error: resp.error?.message ?? "unknown" };
+			return { ok: true };
+		} catch (err) {
+			return { ok: false, error: err instanceof Error ? err.message : String(err) };
+		}
+	};
+
+	/**
+	 * 真人输入路由（仅 interactive 来路；扩展自己注入的消息绝不拦截，否则自投
+	 * 自收死循环）。返回 undefined = 放行给管家 LLM 正常处理。
+	 */
+	const routeInteractiveInput = async (
+		text: string,
+		ctx: ExtensionContext,
+	): Promise<InputEventResult | undefined> => {
+		const r = routeInput(text, board);
+		switch (r.kind) {
+			case "passthrough":
+				return undefined;
+			case "notice":
+				ctx.ui.notify?.(r.message, "warning");
+				return { action: "handled" };
+			case "select":
+				board.setDefault(r.target.n);
+				refreshQuestionStatus();
+				ctx.ui.notify?.(`默认目标 → @${r.target.n}（${r.target.tabLabel}）；直接输入即回答`, "info");
+				return { action: "handled" };
+			case "mine":
+				// 剥前缀后正常起回合（这是用户主动要管家做的事，该花 token 花 token）
+				return { action: "transform", text: r.text };
+			case "answer": {
+				const res = await deliverAnswer(r.target, r.text);
+				const details: RelayDetails = {
+					n: r.target.n,
+					tabSessionId: r.target.tabSessionId,
+					tabLabel: r.target.tabLabel,
+					answer: r.text,
+					at: new Date().toISOString(),
+					delivered: res.ok,
+					...(res.error ? { error: res.error } : {}),
+				};
+				pi.sendMessage(
+					{ customType: MSG_RELAY, content: receiptText(details), display: true, details },
+					{ triggerTurn: false },
+				);
+				if (res.ok) {
+					board.remove(r.target.n);
+					refreshQuestionStatus();
+				} else {
+					// 送达失败不吞答案：问题仍挂起，用户可直接重发同一句
+					ctx.ui.notify?.(
+						`@${r.target.n} 送达失败：${res.error}（问题仍挂起，可重发这句）`,
+						"error",
+					);
+				}
+				return { action: "handled" };
+			}
+		}
+	};
 
 	/* -------------------------------------------------------------- */
 	/* Status snapshot: every session self-publishes (P2)               */
@@ -154,6 +435,12 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (event, ctx) => {
 		mySessionId = ctx.sessionManager.getSessionId();
 		mySessionFile = ctx.sessionManager.getSessionFile() ?? "";
+		lastCtx = ctx;
+		// 问答通道：挂起问题从会话里的卡片重建（问题不过期、不丢失；/resume、
+		// /resume 到别的会话、fork 都重建，看板始与当前会话一致）。
+		board.clear();
+		for (const q of rebuildPending(ctx.sessionManager.getEntries() as unknown[])) board.seed(q);
+		refreshQuestionStatus();
 		// P4: ctl socket——本会话的控制面（startup/resume/new 皆重开，路径随 sessionId）
 		ctlServer?.stop();
 		if (mySessionId) {
@@ -188,6 +475,37 @@ export default function (pi: ExtensionAPI) {
 			originBudget = budget.config ? new OriginBudget(budget.config) : null;
 		} else {
 			originBudget = null;
+		}
+		// 空闲计时自杀（§3.3.3 ④）：只在被派遣的 tab 里装表；场地属性不绑会话，
+		// startup/resume 都重读。装表 ≠ 启动：return_project 才 arm。
+		idleWatchdog?.stop();
+		if (idleTimer) {
+			clearInterval(idleTimer);
+			idleTimer = undefined;
+		}
+		idleWatchdog = null;
+		if (parseTabMarker(process.env[TAB_ENV_VAR])) {
+			let idleFileRaw: string | undefined;
+			try {
+				idleFileRaw = readFileSync(join(process.cwd(), IDLE_CONFIG_FILE), "utf8");
+			} catch {
+				/* 无配置文件 = 用默认 30min，正常 */
+			}
+			const idleCfg = resolveIdleConfig({ envRaw: process.env[IDLE_ENV_VAR], fileRaw: idleFileRaw });
+			for (const w of idleCfg.warnings) console.error(`[pi-project-switcher] ${w}`);
+			if (idleCfg.minutes > 0) {
+				idleWatchdog = new IdleWatchdog({
+					minutes: idleCfg.minutes,
+					onExpire: () => selfExitTab(ctx, idleCfg.minutes),
+				});
+				idleTimer = setInterval(() => {
+					if (!idleWatchdog?.isArmed) return;
+					// check() 自己判忙闲：正在跑回合的 tab 不会被杀
+					if (idleWatchdog.check(ctx.isIdle())) return;
+					refreshIdleStatus();
+				}, IDLE_TICK_MS);
+				idleTimer.unref?.();
+			}
 		}
 		if (event.reason !== "startup") return;
 
@@ -232,7 +550,17 @@ export default function (pi: ExtensionAPI) {
 		);
 	});
 
-	pi.on("input", (event) => {
+	pi.on("input", async (event, ctx) => {
+		lastCtx = ctx;
+		// 问答通道：有挂起问题时，真人输入默认是“答案”而不是给管家的提示。
+		// 扩展注入的消息（source=extension）绝不拦截——那是报告/kickoff/steer 的通道。
+		if (event.source === "interactive") {
+			const routed = await routeInteractiveInput(event.text, ctx);
+			if (routed) return routed;
+		}
+		// 任何来路的消息（人打/注入）都算活动：自退计时重置
+		idleWatchdog?.touch();
+		refreshIdleStatus();
 		// P6 回合归属制：interactive=人开车（不受限），extension/rpc=派遣指令（受限）
 		policyEnforcer?.onTurnSource(event.source);
 		// origin 回合预算：回合边界同 P6（input = 新回合起点），计数清零
@@ -270,6 +598,9 @@ export default function (pi: ExtensionAPI) {
 		flushSnapshot(); // turn boundary: always flush
 	});
 	pi.on("agent_settled", () => {
+		// 刚跑完一回合 = 刚干完活，自退计时重新起算（“验收后无追问才关”）
+		idleWatchdog?.touch();
+		refreshIdleStatus();
 		snap()?.onSettled();
 		flushSnapshot();
 	});
@@ -288,20 +619,64 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", () => {
 		ctlServer?.stop();
 		ctlServer = null;
+		if (idleTimer) {
+			clearInterval(idleTimer);
+			idleTimer = undefined;
+		}
+		idleWatchdog?.stop();
 		if (snapState) {
 			snapState.onSettled();
 			flushSnapshot();
 		}
 	});
 
+	/** tab 自退留痕（origin 侧）：零 token 卡片 + 抹掉它带不走的挂起问题。 */
+	const receiveTombstone = (mail: Mail) => {
+		const t = mail.tombstone;
+		if (!t) return;
+		const dropped = board.removeByTabSession(t.sessionId);
+		const details: TombstoneDetails = {
+			sessionId: t.sessionId,
+			tabLabel: mail.from.label,
+			tabProject: mail.from.project,
+			exitedAt: t.exitedAt,
+			idleMinutes: t.idleMinutes,
+			droppedQuestions: dropped,
+		};
+		pi.sendMessage(
+			{ customType: MSG_TOMBSTONE, content: tombstoneCardText(details), display: true, details },
+			{ triggerTurn: false },
+		);
+		refreshQuestionStatus();
+		try {
+			lastCtx?.ui?.notify?.(
+				`tab ${mail.from.label} 空闲 ${t.idleMinutes} 分钟已自退${dropped ? `（带走 ${dropped} 条未答问题）` : ""}`,
+				"info",
+			);
+		} catch {
+			/* 无 UI 模式：卡片已落盘 */
+		}
+	};
+
 	/* -------------------------------------------------------------- */
 	/* Origin-side: mailbox polling                                    */
 	/* -------------------------------------------------------------- */
 
 	startPolling({
-		dir: MAILBOX_DIR,
+		dir: mailboxDir,
+		...(mailboxIntervalMs ? { intervalMs: mailboxIntervalMs } : {}),
 		getSessionId: () => mySessionId || undefined,
 		onMail(mail) {
+			// 问答通道：问题不注入 LLM 上下文（不起回合），而是落为卡片。
+			if (mail.kind === "question") {
+				receiveQuestion(mail);
+				return;
+			}
+			// tab 空闲自退留痕：卡片告知 + 抹掉它带不走的挂起问题。
+			if (mail.kind === "tombstone") {
+				receiveTombstone(mail);
+				return;
+			}
 			// followUp queues until the current turn ends — origin streaming
 			// is never interrupted (DESIGN-v2 §4.3).
 			pi.sendUserMessage(formatReportMessage(mail), { deliverAs: "followUp" });
@@ -558,6 +933,30 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerTool({
+		name: "ask_user",
+		label: "Ask the user via the steward session",
+		description: ASK_USER_DESCRIPTION,
+		parameters: Type.Object({
+			question: Type.String({
+				description: "The question for the user. One decision per call; state the options and the trade-off.",
+			}),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			const outcome = askOrigin(
+				{
+					question: params.question,
+					tabSessionId: ctx.sessionManager.getSessionId(),
+					tabCwd: ctx.cwd,
+					tabMeta: parseTabMarker(process.env[TAB_ENV_VAR]),
+					mailboxDir,
+				},
+				() => ctx.sessionManager.getEntries() as never[],
+			);
+			return textResult(outcome.ok ? outcome.message : `Error: ${outcome.message}`);
+		},
+	});
+
+	pi.registerTool({
 		name: "tab_status",
 		label: "Tab status board",
 			description:
@@ -772,7 +1171,9 @@ export default function (pi: ExtensionAPI) {
 				() => ctx.sessionManager.getEntries() as never[],
 				params.report,
 			);
-			return textResult(outcome.ok ? outcome.message + warning : `Error: ${outcome.message}`);
+			return textResult(
+				outcome.ok ? outcome.message + warning + armIdleExit() : `Error: ${outcome.message}`,
+			);
 		},
 	});
 
@@ -1218,7 +1619,8 @@ export default function (pi: ExtensionAPI) {
 					ctx.ui.notify?.(outcome.message, "error");
 					return;
 				}
-				ctx.ui.notify?.(outcome.message, "info");
+				const idleNote = armIdleExit();
+				ctx.ui.notify?.(outcome.message + (idleNote ? idleNote.replace(/^\n+/, "") : ""), "info");
 			}
 			if (close) {
 				// Graceful self-shutdown: /quit via our own pane.

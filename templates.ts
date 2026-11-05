@@ -33,12 +33,12 @@ export function contractReturn(
 ): string {
 	return `---- Dispatch contract: This task was dispatched from a session in project "${originProject}". Completion criteria: ${
 		criteria ?? DEFAULT_COMPLETION_CRITERIA
-	}. On completion, call return_project with a report; if blocked on a user decision, likewise return and state the blocker. If you lack information, ask the user in this session first — do not return just to retrieve information. The report must include: outcome, changed files, commit hash, open items; if returning with uncommitted work, also include the output of \`git diff --stat\`.`;
+	}. On completion, call return_project with a report; if blocked on a user decision, likewise return and state the blocker. If you lack information, ask the user with ask_user — the question reaches them in the dispatching session and the answer comes back here as a [steer from dispatcher] message (ask in this session instead only if the user is working here directly); do not return just to retrieve information. The report must include: outcome, changed files, commit hash, open items; if returning with uncommitted work, also include the output of \`git diff --stat\`.`;
 }
 
 /** Contract appended to the kickoff/briefing when onComplete = "stay". */
 export function contractStay(): string {
-	return `---- Dispatch contract: This task runs in this session. When finished, stay in this session and wait for user instructions; do not call return_project. If a report is needed, output it directly in this session.`;
+	return `---- Dispatch contract: This task runs in this session. When finished, stay in this session and wait for user instructions; do not call return_project. If a report is needed, output it directly in this session. If you need a decision from the user who dispatched this work, call ask_user: the question reaches the dispatching session and the answer comes back here as a [steer from dispatcher] message.`;
 }
 
 /** Report skeleton shown in the return_project tool description. */
@@ -95,6 +95,12 @@ Multiple tabs may be dispatched in parallel within limits; list_tabs shows curre
 export const TAB_STEER_DESCRIPTION = `Steer a managed background tab mid-run over its ctl socket: inject a message the tab's agent sees in its current turn (like interrupting a colleague with a correction). The message is prefixed with a [steer from dispatcher] source marker so humans and models can tell machine instructions from human input. Only works on managed tabs (in the registry); if the tab's control plane is unreachable, report that honestly instead of retrying blindly.`;
 
 export const TAB_ABORT_DESCRIPTION = `Abort a managed background tab's current run over its ctl socket: stop the in-flight turn and clear queued messages. The process and window stay alive — the user can still switch to it and continue talking (abort is not close; closing tabs is a user action). Only works on managed tabs.`;
+
+export const ASK_USER_DESCRIPTION = `Ask the user a question through the session that dispatched this work, without giving up control: the question is delivered there as a card (it does not trigger their agent), and the answer comes back to this session as a [steer from dispatcher] message. Only valid in a tab dispatched via switch_project (the origin is resolved from the session's breadcrumb).
+
+Non-blocking by design: after calling it, end this turn or keep working on something that does not depend on the answer — never poll or wait for it in the same turn. Use it for facts only the user has or decisions you cannot make yourself; use return_project when the whole task is blocked or done.
+
+Ask one decision per call; a multiple-choice framing ("A or B?", with the trade-off) gets faster answers.`;
 
 export const RETURN_PROJECT_DESCRIPTION = `Mail a report from this dispatched tab back to the session that dispatched this work; it is injected there as a follow-up user message (delivered when that session's current turn ends). Only valid in a tab dispatched via switch_project — the origin is resolved from the session's breadcrumb.
 

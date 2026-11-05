@@ -98,6 +98,24 @@ switch_project({..., toolPolicy: { denyRules: [{tool:"bash", pattern:"rm -rf"}] 
 
 启用是场地级的，不配不开：项目目录放 `.pi/origin-budget.json`（如 `{"softThreshold":3,"hardThreshold":6}`，字段均可缺省），或用 env `PI_PROJECT_SWITCHER_ORIGIN_BUDGET`（JSON，整体覆盖文件）。被派遣的 tab 不启用（tab 受 toolPolicy 约束）。
 
+## 问答直通（tab ⇄ 用户，零 token）
+
+被派遣的 tab 缺事实/要决策时，调 `ask_user` 工具把问题投到管家会话，不必为此 return：
+
+- **tab 侧**：问题经 mailbox 投递（durable，管家不在也能等），工具立即返回并提示"先结束本回合或继续不依赖答案的工作"；答案稍后以 `[steer from dispatcher]` 消息回到 tab 会话。
+- **管家侧**：问题以卡片出现在对话流（`@N` 编号 + tab 标识），**不触发管家 LLM 回合**；状态栏常显挂起问题（"下一条 → @1 api-abc · @me 留给管家"）。问题不过期、不丢失（pi 重启 / /resume 后从会话卡片自动重建挂起状态）。
+- **回答路由**（仅真人输入，扩展注入的消息永不拦截）：有多条挂起时，普通输入默认回答**最新一条**；`@N <内容>` 回指定条；只输入 `@N` 仅切换默认目标；`@me <内容>` 剥前缀留给管家 LLM；无挂起问题时完全放行。送达成功在对话流回一张"已送达 @N"回执卡片，全程零 token；tab 打不通时回执"送达失败"且问题仍挂起，可直接重发。
+- tab 侧的 `ask_user` 与 `return_project` 同属硬豁免（readonly 派遣也拦不住——缺事实也得能问人）；return/stay 契约文案已改为"缺事实先 ask_user"。
+- 测试：`npm test`（含 extension-wiring 集成测试）；真机全链路冒烟：`node scripts/smoke-qchannel-tui.mjs`（双真 pi + tmux，需已配模型）。
+
+## tab 空闲计时自杀（回报后自动退出）
+
+语义 = "回报验收后一段时间无追问再关"（DESIGN-final §3.3.3 ④）：`return_project` 之后（及此后每次收到 steer/注入消息后）启动空闲计时器，期间任何消息/回合活动即重置；到期未动则给自己所在 tmux 窗口发 `/quit`，退出前先给 origin mailbox 投一封 tombstone 邮件（含 sessionId 与退出时间）——管家侧以零 token 卡片呈现，并顺手清掉该 tab 的挂起问题。仅被派遣的 tab 装表，return 才启动；`/return-project --close` 立即退出仍保留。
+
+配置（就近优先，`0` = 禁用，默认 30 分钟）：env `PI_PROJECT_SWITCHER_TAB_IDLE_MINUTES` > tab 项目目录 `.pi/tab-idle.json` `{"idleTimeoutMinutes": N}`。tab 状态栏会显示剩余倒计时。
+
+邮箱目录/轮询间隔可用 env `PI_PROJECT_SWITCHER_MAILBOX` / `PI_PROJECT_SWITCHER_MAILBOX_INTERVAL_MS` 整体覆盖（场地隔离/测试用）。
+
 ## 注意
 
 - pi 必须运行在 tmux 内，否则 tab 功能不可用（会明确报错，无降级）

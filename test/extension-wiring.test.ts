@@ -1,0 +1,355 @@
+/**
+ * Wiring test: the extension's real handlers against a fake pi API.
+ *
+ * This is where the zero-token claim is checked mechanically: a question
+ * arriving over the mailbox must produce a card (pi.sendMessage with
+ * triggerTurn:false) and must NOT produce any pi.sendUserMessage call (that is
+ * the only thing in this extension that can start a steward turn), and an
+ * answer typed by the user must come back as {action:"handled"} — pi consumes
+ * the input and never reaches the model.
+ *
+ * The answer's trip back to the tab is real too: a CtlServer stands in for the
+ * tab's control plane on the real socket path, and the mailbox is a temp dir
+ * (PI_PROJECT_SWITCHER_MAILBOX) so the test never touches the user's mailbox.
+ */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import createExtension from "../index.ts";
+import { CtlServer } from "../ctl-socket.ts";
+import { ctlSocketPath, snapshotPath, STATE_ROOT } from "../snapshot.ts";
+import { MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, writeMail, type Mail } from "../mailbox.ts";
+import { MSG_QUESTION, MSG_RELAY, MSG_TOMBSTONE, STATUS_KEY } from "../questions.ts";
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const rand = () => randomBytes(4).toString("hex");
+
+interface SentMessage {
+	customType: string;
+	content: string;
+	details: Record<string, unknown> | undefined;
+	options: { triggerTurn?: boolean } | undefined;
+}
+
+interface Steward {
+	originId: string;
+	tabId: string;
+	tab2Id: string;
+	mailbox: string;
+	/** What the tab's ctl socket received. */
+	steers: string[];
+	/** ...and the second tab's, for multi-question routing checks. */
+	steers2: string[];
+	sent: SentMessage[];
+	userMessages: string[];
+	statuses: Map<string, string | undefined>;
+	notifications: string[];
+	renderers: Set<string>;
+	/** Mail as the tab would send it (then wait for the poller to pick it up). */
+	mail(body: Omit<Mail, "id">): Promise<void>;
+	input(text: string, source?: "interactive" | "rpc" | "extension"): Promise<unknown>;
+}
+
+async function withSteward(fn: (s: Steward) => Promise<void>): Promise<void> {
+	const mailbox = mkdtempSync(join(tmpdir(), "pps-wire-mailbox-"));
+	const originId = `pps-wire-origin-${rand()}`;
+	const tabId = `pps-wire-tab-${rand()}`;
+	const steers: string[] = [];
+	const sent: SentMessage[] = [];
+	const userMessages: string[] = [];
+	const statuses = new Map<string, string | undefined>();
+	const notifications: string[] = [];
+	const renderers = new Set<string>();
+	const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
+
+	// The extension reads these at load time, so set them before calling it.
+	process.env[MAILBOX_DIR_ENV_VAR] = mailbox;
+	process.env[MAILBOX_INTERVAL_ENV_VAR] = "40";
+
+	// Stand-in for the tab's control plane, on the real socket path.
+	const tabCtl = new CtlServer(ctlSocketPath(tabId), {
+		getState: () => ({ v: 1, isIdle: true }),
+		steer: (message) => steers.push(message),
+		abort: () => {},
+	});
+	tabCtl.start();
+	// Second tab, for tests where two tabs ask at once.
+	const tab2Id = `${tabId}-2`;
+	const steers2: string[] = [];
+	const tabCtl2 = new CtlServer(ctlSocketPath(tab2Id), {
+		getState: () => ({ v: 1, isIdle: true }),
+		steer: (message) => steers2.push(message),
+		abort: () => {},
+	});
+	tabCtl2.start();
+
+	const api = {
+		on(event: string, handler: (event: unknown, ctx: unknown) => unknown) {
+			const list = handlers.get(event) ?? [];
+			list.push(handler);
+			handlers.set(event, list);
+		},
+		registerTool() {},
+		registerCommand() {},
+		registerFlag() {},
+		registerShortcut() {},
+		registerMessageRenderer(type: string) {
+			renderers.add(type);
+		},
+		registerEntryRenderer() {},
+		registerMarkdownTransformer() {},
+		registerToolRenderer() {},
+		sendMessage(message: { customType: string; content: string; details?: unknown }, options?: { triggerTurn?: boolean }) {
+			sent.push({ customType: message.customType, content: message.content, details: message.details as never, options });
+		},
+		sendUserMessage(content: string | unknown[], options?: unknown) {
+			userMessages.push(`${typeof content === "string" ? content : JSON.stringify(content)}|${JSON.stringify(options ?? null)}`);
+		},
+		appendEntry() {},
+		setSessionName() {},
+		getSessionName: () => undefined,
+		getActiveTools: () => [],
+		getAllTools: () => [],
+		getModel: () => undefined,
+		getFlag: () => undefined,
+	};
+
+	const entries: unknown[] = [];
+	const ctx = {
+		sessionManager: {
+			getSessionId: () => originId,
+			getSessionFile: () => `/tmp/${originId}.jsonl`,
+			getEntries: () => entries,
+		},
+		ui: {
+			setStatus: (key: string, text: string | undefined) => {
+				statuses.set(key, text);
+			},
+			notify: (message: string) => {
+				notifications.push(message);
+			},
+			theme: { fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t },
+		},
+		isIdle: () => true,
+		cwd: process.cwd(),
+		mode: "rpc",
+		hasUI: true,
+		abort() {},
+		getContextUsage: () => ({ percent: 1 }),
+	};
+
+	const fire = async (event: string, payload: unknown) => {
+		let result: unknown;
+		for (const handler of handlers.get(event) ?? []) {
+			result = await handler(payload, ctx);
+		}
+		return result;
+	};
+
+	(createExtension as unknown as (a: ExtensionAPI) => void)(api as unknown as ExtensionAPI);
+
+	const steward: Steward = {
+		originId,
+		tabId,
+		tab2Id,
+		mailbox,
+		steers,
+		steers2,
+		sent,
+		userMessages,
+		statuses,
+		notifications,
+		renderers,
+		async mail(body) {
+			writeMail(mailbox, body);
+			await sleep(150); // poller interval is 40ms
+		},
+		async input(text, source = "interactive") {
+			return fire("input", { type: "input", text, source });
+		},
+	};
+
+	let failure: unknown;
+	try {
+		await fire("session_start", { type: "session_start", reason: "startup" });
+		await fn(steward);
+	} catch (err) {
+		failure = err;
+	} finally {
+		// Always shut the extension down: its ctl server would otherwise keep
+		// the event loop (and the test process) alive after a failed test.
+		try {
+			await fire("session_shutdown", { type: "session_shutdown", reason: "quit" });
+		} catch {
+			/* best effort */
+		}
+		tabCtl.stop();
+		tabCtl2.stop();
+		rmSync(mailbox, { recursive: true, force: true });
+		rmSync(snapshotPath(STATE_ROOT, originId), { force: true });
+		rmSync(ctlSocketPath(originId), { force: true });
+		delete process.env[MAILBOX_DIR_ENV_VAR];
+		delete process.env[MAILBOX_INTERVAL_ENV_VAR];
+	}
+	if (failure) throw failure;
+}
+
+const questionFrom = (s: Steward, text: string, label = "api-abc", tabSessionId = s.tabId): Omit<Mail, "id"> => ({
+	kind: "question",
+	originSessionId: s.originId,
+	from: { label, project: label.split("-")[0] },
+	question: { text, tabSessionId },
+	at: new Date().toISOString(),
+});
+
+test("the card renderers are registered", async () => {
+	await withSteward(async (s) => {
+		assert.ok(s.renderers.has(MSG_QUESTION), "question card");
+		assert.ok(s.renderers.has(MSG_RELAY), "receipt card");
+		assert.ok(s.renderers.has(MSG_TOMBSTONE), "tombstone card");
+	});
+});
+
+test("question → card with triggerTurn:false, nothing injected, status bar armed", async () => {
+	await withSteward(async (s) => {
+		await s.mail(questionFrom(s, "A or B?"));
+
+		const cards = s.sent.filter((m) => m.customType === MSG_QUESTION);
+		assert.equal(cards.length, 1);
+		assert.deepEqual(cards[0].options, { triggerTurn: false }, "must never steer the steward's running turn");
+		assert.match(cards[0].content, /\[tab 提问 @1 · api-abc \(api\)\]/);
+		assert.match(cards[0].content, /A or B\?/);
+		assert.equal(cards[0].details?.n, 1);
+		assert.equal(s.userMessages.length, 0, "a question must not inject anything into the LLM");
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /下一条 → @1 api-abc/);
+	});
+});
+
+test("plain input answers the pending question: handled + ctl steer + receipt, zero LLM", async () => {
+	await withSteward(async (s) => {
+		await s.mail(questionFrom(s, "A or B?"));
+
+		assert.deepEqual(await s.input("用 A，理由是运维熟"), { action: "handled" });
+		assert.equal(s.steers.length, 1);
+		assert.match(s.steers[0], /^\[steer from dispatcher /);
+		assert.match(s.steers[0], /回答你的问题「A or B\?」：用 A，理由是运维熟$/);
+
+		const receipts = s.sent.filter((m) => m.customType === MSG_RELAY);
+		assert.equal(receipts.length, 1);
+		assert.match(receipts[0].content, /^已送达 @1（api-abc）/);
+		assert.equal(receipts[0].details?.delivered, true);
+
+		// zero token: nothing was ever injected as a user message
+		assert.equal(s.userMessages.length, 0);
+		// resolved: the status bar stops advertising it
+		assert.equal(s.statuses.get(STATUS_KEY), undefined);
+		// empty board again: input is released untouched
+		assert.equal(await s.input("普通消息给管家"), undefined);
+	});
+});
+
+test("@me is stripped for the steward; @N targets one question; default is the newest", async () => {
+	await withSteward(async (s) => {
+		await s.mail(questionFrom(s, "first?"));
+		await s.mail(questionFrom(s, "second?", "tts-9f8e", s.tab2Id));
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /2 条待答/);
+
+		// default = newest (@2), which lives in the second tab
+		assert.deepEqual(await s.input("answer for newest"), { action: "handled" });
+		// @me keeps the text for the steward, prefix stripped (transform, not handled)
+		assert.deepEqual(await s.input("@me 顺便看下 CI"), { action: "transform", text: "顺便看下 CI" });
+		// @1 targets the older question explicitly
+		assert.deepEqual(await s.input("@1 answer for first"), { action: "handled" });
+
+		assert.equal(s.steers.length, 1);
+		assert.match(s.steers[0], /answer for first$/);
+		assert.equal(s.steers2.length, 1);
+		assert.match(s.steers2[0], /answer for newest$/);
+		assert.match(s.steers2[0], /回答你的问题「second\?」/);
+		assert.equal(s.userMessages.length, 0);
+	});
+});
+
+test("@N alone only switches the default target; unknown @N is a notice, never a passthrough", async () => {
+	await withSteward(async (s) => {
+		await s.mail(questionFrom(s, "first?"));
+		await s.mail(questionFrom(s, "second?", "tts-9f8e", `${s.tabId}-2`));
+
+		assert.deepEqual(await s.input("@1"), { action: "handled" });
+		assert.equal(s.steers.length, 0, "selecting is not answering");
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /下一条 → @1/);
+		assert.deepEqual(await s.input("now this goes to @1"), { action: "handled" });
+		assert.match(s.steers[0], /now this goes to @1$/);
+
+		await s.mail(questionFrom(s, "third?", "tts-9f8e", s.tab2Id));
+		assert.deepEqual(await s.input("@9 hello"), { action: "handled" });
+		assert.equal(s.steers.length, 1, "an invalid target must not deliver anything");
+		assert.match(s.notifications[s.notifications.length - 1] ?? "", /没有挂起的 @9/);
+	});
+});
+
+test("extension-injected input is never intercepted (no self-delivery loop)", async () => {
+	await withSteward(async (s) => {
+		await s.mail(questionFrom(s, "A or B?"));
+		// the same text would be consumed if a human typed it
+		assert.equal(await s.input("用 A", "extension"), undefined);
+		assert.equal(s.steers.length, 0);
+		assert.equal(s.userMessages.length, 0);
+	});
+});
+
+test("reports still flow as follow-up user messages (regression: report path intact)", async () => {
+	await withSteward(async (s) => {
+		await s.mail({
+			originSessionId: s.originId,
+			from: { label: "api-abc", project: "api" },
+			report: "[RETURN REPORT | complete]\nOutcome: done",
+			at: new Date().toISOString(),
+		});
+		assert.equal(s.userMessages.length, 1);
+		assert.match(s.userMessages[0], /report from tab api-abc/);
+		assert.match(s.userMessages[0], /"deliverAs":"followUp"/);
+		assert.equal(s.sent.length, 0, "reports are not cards");
+	});
+});
+
+test("tombstone card clears the dead tab's pending questions", async () => {
+	await withSteward(async (s) => {
+		await s.mail(questionFrom(s, "A or B?"));
+		await s.mail({
+			kind: "tombstone",
+			originSessionId: s.originId,
+			from: { label: "api-abc", project: "api" },
+			tombstone: { sessionId: s.tabId, exitedAt: new Date().toISOString(), idleMinutes: 30 },
+			at: new Date().toISOString(),
+		});
+
+		const cards = s.sent.filter((m) => m.customType === MSG_TOMBSTONE);
+		assert.equal(cards.length, 1);
+		assert.equal(cards[0].details?.droppedQuestions, 1);
+		assert.match(cards[0].content, /带走 1 条未答问题/);
+		assert.equal(s.statuses.get(STATUS_KEY), undefined, "no advertising for a dead tab");
+		assert.equal(await s.input("hello"), undefined);
+		assert.equal(s.steers.length, 0);
+	});
+});
+
+test("answer to a dead tab is reported honestly and the question stays pending", async () => {
+	await withSteward(async (s) => {
+		await s.mail(questionFrom(s, "A or B?"));
+		// pull the tab's control plane out from under the answer
+		rmSync(ctlSocketPath(s.tabId), { force: true });
+
+		assert.deepEqual(await s.input("用 A"), { action: "handled" });
+		const receipts = s.sent.filter((m) => m.customType === MSG_RELAY);
+		assert.equal(receipts.length, 1);
+		assert.equal(receipts[0].details?.delivered, false);
+		// still pending: the user can just resend the same sentence
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /下一条 → @1/);
+	});
+});
