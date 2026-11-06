@@ -604,6 +604,11 @@ export default function (pi: ExtensionAPI) {
 		snap()?.onSettled();
 		flushSnapshot();
 	});
+	pi.on("tool_execution_start", (event) => {
+		// P-watchdog：当前在跑命令入快照（watchdog ③“单命令超长”信号源）
+		snap()?.onToolStart(event.toolName, summarizeToolArgs(event.toolName, event.args));
+		scheduleSnapshot();
+	});
 	pi.on("tool_execution_end", (event) => {
 		snap()?.onToolEnd(event.toolName, summarizeToolArgs(event.toolName, event.args), event.isError);
 		scheduleSnapshot();

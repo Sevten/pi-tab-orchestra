@@ -28,6 +28,13 @@ export interface ToolTrace {
 	ok: boolean;
 }
 
+/** 当前正在运行的工具调用（watchdog ③"单命令超长"信号源；旧快照无此字段）。 */
+export interface CurrentTool {
+	tool: string;
+	summary: string;
+	startedAt: string;
+}
+
 export interface StatusSnapshot {
 	v: number;
 	sessionId: string;
@@ -42,6 +49,8 @@ export interface StatusSnapshot {
 	lastEventAt: string;
 	lastAgentEndAt: string | null;
 	lastTools: ToolTrace[];
+	/** 当前在跑命令（P-watchdog；旧快照缺此字段，读取方需兼容缺失）。 */
+	currentTool?: CurrentTool;
 	failStreak: number;
 	usage: {
 		turns: number;
@@ -104,6 +113,7 @@ export class SnapshotState {
 	/** P3（▲已决④）：历史轮次基座——resume/重启前的文件轮次，turnCount 渲染为全会话累计 */
 	private baseTurns = 0;
 	private lastTools: ToolTrace[] = [];
+	private currentTool: CurrentTool | null = null;
 	private failStreak = 0;
 	private lastAgentEndAt: string | null = null;
 	private dirty = true;
@@ -144,7 +154,14 @@ export class SnapshotState {
 		this.dirty = true;
 	}
 
+	/** tool_execution_start：记录当前在跑的命令（结束即清）。 */
+	onToolStart(toolName: string, summary: string): void {
+		this.currentTool = { tool: toolName, summary, startedAt: this.opts.now() };
+		this.dirty = true;
+	}
+
 	onToolEnd(toolName: string, summary: string, isError: boolean): void {
+		this.currentTool = null;
 		this.lastTools = [
 			...this.lastTools.slice(-(MAX_TRACES - 1)),
 			{ tool: toolName, summary, at: this.opts.now(), ok: !isError },
@@ -192,6 +209,7 @@ export class SnapshotState {
 			lastEventAt: this.opts.now(),
 			lastAgentEndAt: this.lastAgentEndAt,
 			lastTools: [...this.lastTools],
+			...(this.currentTool ? { currentTool: { ...this.currentTool } } : {}),
 			failStreak: this.failStreak,
 			usage: {
 				turns: this.usageTurns,
