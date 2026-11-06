@@ -165,7 +165,7 @@ export default function (pi: ExtensionAPI) {
 		if (!pane) {
 			// 不在 tmux 里（接管/调试场景）：不杀自己，只如实说
 			try {
-				ctx.ui.notify?.(
+				notifyQuiet(ctx, 
 					`idle timeout reached but this tab is not inside a tmux pane; staying alive${mailed ? " (tombstone mailed)" : ""}`,
 					"warning",
 				);
@@ -286,19 +286,18 @@ export default function (pi: ExtensionAPI) {
 			text: q.text,
 			at: q.at,
 		};
-		pi.sendMessage(
-			{ customType: MSG_QUESTION, content: questionCardText(q), display: true, details },
-			{ triggerTurn: false },
+		piSend(() =>
+			pi.sendMessage(
+				{ customType: MSG_QUESTION, content: questionCardText(q), display: true, details },
+				{ triggerTurn: false },
+			),
 		);
 		refreshQuestionStatus();
-		try {
-			lastCtx?.ui?.notify?.(
-				`tab ${q.tabLabel} 有问题待答（@${q.n}）：${q.text.replace(/\s+/g, " ").slice(0, 100)}`,
-				"warning",
-			);
-		} catch {
-			/* 无 UI 模式：卡片已落盘，通知可缺 */
-		}
+		notifyQuiet(
+			lastCtx,
+			`tab ${q.tabLabel} 有问题待答（@${q.n}）：${q.text.replace(/\s+/g, " ").slice(0, 100)}`,
+			"warning",
+		);
 	};
 
 	/** 回程：经 ctl steer 把答案送进提问的 tab（保持 [steer from dispatcher] 语义）。 */	const deliverAnswer = async (
@@ -328,12 +327,12 @@ export default function (pi: ExtensionAPI) {
 			case "passthrough":
 				return undefined;
 			case "notice":
-				ctx.ui.notify?.(r.message, "warning");
+				notifyQuiet(ctx, r.message, "warning");
 				return { action: "handled" };
 			case "select":
 				board.setDefault(r.target.n);
 				refreshQuestionStatus();
-				ctx.ui.notify?.(`默认目标 → @${r.target.n}（${r.target.tabLabel}）；直接输入即回答`, "info");
+				notifyQuiet(ctx, `默认目标 → @${r.target.n}（${r.target.tabLabel}）；直接输入即回答`, "info");
 				return { action: "handled" };
 			case "mine":
 				// 剥前缀后正常起回合（这是用户主动要管家做的事，该花 token 花 token）
@@ -349,16 +348,18 @@ export default function (pi: ExtensionAPI) {
 					delivered: res.ok,
 					...(res.error ? { error: res.error } : {}),
 				};
-				pi.sendMessage(
-					{ customType: MSG_RELAY, content: receiptText(details), display: true, details },
-					{ triggerTurn: false },
+				piSend(() =>
+					pi.sendMessage(
+						{ customType: MSG_RELAY, content: receiptText(details), display: true, details },
+						{ triggerTurn: false },
+					),
 				);
 				if (res.ok) {
 					board.remove(r.target.n);
 					refreshQuestionStatus();
 				} else {
 					// 送达失败不吞答案：问题仍挂起，用户可直接重发同一句
-					ctx.ui.notify?.(
+					notifyQuiet(ctx, 
 						`@${r.target.n} 送达失败：${res.error}（问题仍挂起，可重发这句）`,
 						"error",
 					);
@@ -451,7 +452,7 @@ export default function (pi: ExtensionAPI) {
 					...(snap()?.render() ?? { sessionId: mySessionId }),
 				}),
 				steer: (message) => {
-					void pi.sendUserMessage(message, { deliverAs: "steer" });
+					piSend(() => void pi.sendUserMessage(message, { deliverAs: "steer" }));
 				},
 				abort: () => ctx.abort(),
 			});
@@ -531,7 +532,7 @@ export default function (pi: ExtensionAPI) {
 		if (kickoffEnv) {
 			const kickoffMessage = claimKickoffMail(kickoffEnv.mailbox, kickoffEnv.nonce);
 			if (kickoffMessage) {
-				pi.sendUserMessage(kickoffMessage, { deliverAs: "followUp" });
+				piSend(() => pi.sendUserMessage(kickoffMessage, { deliverAs: "followUp" }));
 			}
 		}
 
@@ -648,19 +649,18 @@ export default function (pi: ExtensionAPI) {
 			idleMinutes: t.idleMinutes,
 			droppedQuestions: dropped,
 		};
-		pi.sendMessage(
-			{ customType: MSG_TOMBSTONE, content: tombstoneCardText(details), display: true, details },
-			{ triggerTurn: false },
+		piSend(() =>
+			pi.sendMessage(
+				{ customType: MSG_TOMBSTONE, content: tombstoneCardText(details), display: true, details },
+				{ triggerTurn: false },
+			),
 		);
 		refreshQuestionStatus();
-		try {
-			lastCtx?.ui?.notify?.(
-				`tab ${mail.from.label} 空闲 ${t.idleMinutes} 分钟已自退${dropped ? `（带走 ${dropped} 条未答问题）` : ""}`,
-				"info",
-			);
-		} catch {
-			/* 无 UI 模式：卡片已落盘 */
-		}
+		notifyQuiet(
+			lastCtx ?? {},
+			`tab ${mail.from.label} 空闲 ${t.idleMinutes} 分钟已自退${dropped ? `（带走 ${dropped} 条未答问题）` : ""}`,
+			"info",
+		);
 	};
 
 	/* -------------------------------------------------------------- */
@@ -684,7 +684,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			// followUp queues until the current turn ends — origin streaming
 			// is never interrupted (DESIGN-v2 §4.3).
-			pi.sendUserMessage(formatReportMessage(mail), { deliverAs: "followUp" });
+			piSend(() => pi.sendUserMessage(formatReportMessage(mail), { deliverAs: "followUp" }));
 		},
 	});
 
@@ -695,6 +695,26 @@ export default function (pi: ExtensionAPI) {
 	type CommandCtx = Parameters<
 		Parameters<typeof pi.registerCommand>[1]["handler"]
 	>[1];
+
+	// stale-ctx 防护（回归：会话替换/重载后旧运行时已失效，捕获的 pi/ctx 的
+	// 任何访问都抛 "This extension ctx is stale..."）：
+	// - piSend：pi 写路径（sendMessage/sendUserMessage/appendEntry）统一兜底，
+	//   失效即静默放弃（新运行时自行接管）；
+	// - notifyQuiet：命令/事件出口的 ui.notify 兜底，同语义。
+	const piSend = (fn: () => void): void => {
+		try {
+			fn();
+		} catch {
+			/* ctx stale after session replacement/reload：静默放弃 */
+		}
+	};
+	const notifyQuiet = (ctx: unknown, text: string, level?: string): void => {
+		try {
+			(ctx as { ui?: { notify?: (t: string, l?: string) => void } }).ui?.notify?.(text, level);
+		} catch {
+			/* ctx stale：静默放弃 */
+		}
+	};
 
 	function requireDirInfo(path: string): {
 		existsAsDir: boolean;
@@ -740,7 +760,7 @@ export default function (pi: ExtensionAPI) {
 						windowAlive: () => tmux.windowAlive(info.windowId),
 						probeScreen: () => tmux.probeScreenState(info.windowId),
 						paste: (text) => tmux.sendText(info.windowId, text),
-						notify: (text) => pi.sendUserMessage(text, { deliverAs: "followUp" }),
+						notify: (text) => piSend(() => pi.sendUserMessage(text, { deliverAs: "followUp" })),
 					});
 				},
 			},
@@ -1169,7 +1189,7 @@ export default function (pi: ExtensionAPI) {
 
 			const outcome = await returnFromTab(
 				{
-					appendEntry: (t, d) => pi.appendEntry(t, d),
+					appendEntry: (t, d) => piSend(() => pi.appendEntry(t, d)),
 					tabCwd: ctx.cwd,
 					tabMeta: parseTabMarker(process.env[TAB_ENV_VAR]),
 				},
@@ -1287,10 +1307,12 @@ export default function (pi: ExtensionAPI) {
 			if (target === ctx.cwd) {
 				return textResult("Already in that project; nothing to do.");
 			}
-			pi.sendUserMessage(`/switch-here ${target}`, {
-				expandPromptTemplates: true,
-				deliverAs: "followUp",
-			});
+			piSend(() =>
+				pi.sendUserMessage(`/switch-here ${target}`, {
+					expandPromptTemplates: true,
+					deliverAs: "followUp",
+				}),
+			);
 			return textResult(
 				`Switch queued: after this turn ends, the session will move to ${target} and continue there in place (same process, same tmux pane). Do not start new work in the old project afterwards.`,
 			);
@@ -1301,7 +1323,7 @@ export default function (pi: ExtensionAPI) {
 		description: "Manage background pi tabs: switch focus, swap, close, or open a new one",
 		handler: async (_args, ctx) => {
 			if (!insideTmux()) {
-				ctx.ui.notify?.(tmuxUnavailableMessage(), "error");
+				notifyQuiet(ctx, tmuxUnavailableMessage(), "error");
 				return;
 			}
 			const alive = await tmux.listWindows();
@@ -1315,7 +1337,7 @@ export default function (pi: ExtensionAPI) {
 					...tabs.map((t) => `${t.windowId}  ${t.label}  ${t.project}`),
 					...unmanaged.map((w) => `${w.windowId}  ${w.name}  ${w.currentPath}  (unmanaged)`),
 				];
-				ctx.ui.notify?.(lines.length ? lines.join("\n") : "No live tabs.", "info");
+				notifyQuiet(ctx, lines.length ? lines.join("\n") : "No live tabs.", "info");
 				return;
 			}
 
@@ -1374,7 +1396,7 @@ export default function (pi: ExtensionAPI) {
 			// The origin window and unmanaged windows are read-only: focus only.
 			if (!entry.isTab) {
 				const ok = await tmux.focusTab(entry.windowId);
-				ctx.ui.notify?.(ok ? `switched` : "tmux select-window failed", ok ? "info" : "error");
+				notifyQuiet(ctx, ok ? `switched` : "tmux select-window failed", ok ? "info" : "error");
 				return;
 			}
 			const tab = tabs.find((t) => t.windowId === entry.windowId)!;
@@ -1389,27 +1411,27 @@ export default function (pi: ExtensionAPI) {
 
 						if (action.startsWith("focus")) {
 				const ok = await tmux.focusTab(tab.windowId);
-				ctx.ui.notify?.(ok ? `switched to ${tab.label}` : "tmux select-window failed", ok ? "info" : "error");
+				notifyQuiet(ctx, ok ? `switched to ${tab.label}` : "tmux select-window failed", ok ? "info" : "error");
 			} else if (action.startsWith("swap")) {
 				const self =
 					(selfId ? alive.find((w) => w.windowId === selfId) : undefined) ??
 					alive.find((w) => w.active);
 				if (!self) {
-					ctx.ui.notify?.("cannot find the current window for swap", "error");
+					notifyQuiet(ctx, "cannot find the current window for swap", "error");
 					return;
 				}
 				const ok = await tmux.swapTabs(self.windowId, tab.windowId);
-				ctx.ui.notify?.(ok ? `swapped with ${tab.label}` : "tmux swap-window failed", ok ? "info" : "error");
+				notifyQuiet(ctx, ok ? `swapped with ${tab.label}` : "tmux swap-window failed", ok ? "info" : "error");
 			} else if (action.startsWith("close")) {
 				// Graceful: ask pi to quit itself; fall back to kill-window.
 				// Registry cleanup happens on the next reconcile (dead window drop).
 				const sent = await tmux.sendText(tab.windowId, "/quit");
 				if (sent) {
-					ctx.ui.notify?.(`asked ${tab.label} to quit`, "info");
+					notifyQuiet(ctx, `asked ${tab.label} to quit`, "info");
 				} else {
 					const killed = await tmux.killTab(tab.windowId);
 					if (killed) registry.remove(tab.windowId);
-					ctx.ui.notify?.(killed ? `closed ${tab.label}` : "failed to close tab", killed ? "info" : "error");
+					notifyQuiet(ctx, killed ? `closed ${tab.label}` : "failed to close tab", killed ? "info" : "error");
 				}
 			}
 		},
@@ -1424,7 +1446,7 @@ export default function (pi: ExtensionAPI) {
 
 			if (!target) {
 				if (!ctx.hasUI) {
-					ctx.ui.notify?.(
+					notifyQuiet(ctx, 
 						"Usage: /switch-project <absolute-path> [name] (a picker is available in interactive mode)",
 						"warning",
 					);
@@ -1460,26 +1482,26 @@ export default function (pi: ExtensionAPI) {
 	/** Shared in-place switch: migrate session, then switchSession (command ctx only). */
 	async function doSwitchHere(ctx: ExtensionCommandContext, target: string): Promise<void> {
 		if (target === ctx.cwd) {
-			ctx.ui.notify?.("Already in that project", "info");
+			notifyQuiet(ctx, "Already in that project", "info");
 			return;
 		}
 		try {
 			realpathSync(target);
 		} catch {
-			ctx.ui.notify?.(`Target directory does not exist: ${target}`, "error");
+			notifyQuiet(ctx, `Target directory does not exist: ${target}`, "error");
 			return;
 		}
 		const sessionFile =
 			ctx.sessionManager.getSessionFile() ?? mySessionFile ?? undefined;
 		const invalid = validateSwitchInput(target, sessionFile);
 		if (invalid) {
-			ctx.ui.notify?.(invalid.error, "error");
+			notifyQuiet(ctx, invalid.error, "error");
 			return;
 		}
 		await ctx.waitForIdle();
 		const migrated = migrateSessionFile(sessionFile as string, target);
 		if (!migrated.ok) {
-			ctx.ui.notify?.(`Migration failed: ${migrated.error}`, "error");
+			notifyQuiet(ctx, `Migration failed: ${migrated.error}`, "error");
 			return;
 		}
 		const result = await ctx.switchSession(migrated.newPath, {
@@ -1491,7 +1513,7 @@ export default function (pi: ExtensionAPI) {
 			},
 		});
 		if (result.cancelled) {
-			ctx.ui.notify?.("Switch cancelled by an extension", "warning");
+			notifyQuiet(ctx, "Switch cancelled by an extension", "warning");
 		}
 	}
 
@@ -1509,7 +1531,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			const [target, ...sources] = rest;
 			if (!target) {
-				ctx.ui.notify?.(
+				notifyQuiet(ctx, 
 					"Usage: /migrate-sessions <target> [source...] [--session <id>] [--dry-run]",
 					"warning",
 				);
@@ -1521,7 +1543,7 @@ export default function (pi: ExtensionAPI) {
 				const sid = sessionFlag.split(" ")[1] ?? "";
 				const hit = locateSessionFile(sid, sessionsRootFor(mySessionFile));
 				if (!hit) {
-					ctx.ui.notify?.(`No session file found for id ${sid}`, "error");
+					notifyQuiet(ctx, `No session file found for id ${sid}`, "error");
 					return;
 				}
 				onlyFile = hit.split("/").pop();
@@ -1533,7 +1555,7 @@ export default function (pi: ExtensionAPI) {
 				onlyFile,
 				dryRun: flags.includes("--dry-run"),
 			});
-			ctx.ui.notify?.(out, "info");
+			notifyQuiet(ctx, out, "info");
 		},
 	});
 
@@ -1543,7 +1565,7 @@ export default function (pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			const target = args.trim().split(/\s+/)[0];
 			if (!target) {
-				ctx.ui.notify?.("Usage: /switch-here <absolute-project-path>", "warning");
+				notifyQuiet(ctx, "Usage: /switch-here <absolute-project-path>", "warning");
 				return;
 			}
 			await doSwitchHere(ctx, target);
@@ -1569,7 +1591,7 @@ export default function (pi: ExtensionAPI) {
 			currentCwd: ctx.cwd,
 		});
 		if (!check.ok) {
-			ctx.ui.notify?.(check.error, "error");
+			notifyQuiet(ctx, check.error, "error");
 			return;
 		}
 
@@ -1591,9 +1613,9 @@ export default function (pi: ExtensionAPI) {
 			{ manual: true },
 		);
 		if (outcome.ok) {
-			ctx.ui.notify?.(`${outcome.message} — use /tabs to switch to it`, "info");
+			notifyQuiet(ctx, `${outcome.message} — use /tabs to switch to it`, "info");
 		} else {
-			ctx.ui.notify?.(`open failed: ${outcome.message}`, "error");
+			notifyQuiet(ctx, `open failed: ${outcome.message}`, "error");
 		}
 	}
 
@@ -1609,11 +1631,11 @@ export default function (pi: ExtensionAPI) {
 			if (typed === undefined) return; // user cancelled
 			const report = typed.trim();
 			if (!report) {
-				ctx.ui.notify?.("no report given: nothing mailed", "info");
+				notifyQuiet(ctx, "no report given: nothing mailed", "info");
 			} else {
 				const outcome = await returnFromTab(
 					{
-						appendEntry: (t, d) => pi.appendEntry(t, d),
+						appendEntry: (t, d) => piSend(() => pi.appendEntry(t, d)),
 						tabCwd: ctx.cwd,
 						tabMeta: parseTabMarker(process.env[TAB_ENV_VAR]),
 					},
@@ -1621,21 +1643,21 @@ export default function (pi: ExtensionAPI) {
 					report,
 				);
 				if (!outcome.ok) {
-					ctx.ui.notify?.(outcome.message, "error");
+					notifyQuiet(ctx, outcome.message, "error");
 					return;
 				}
 				const idleNote = armIdleExit();
-				ctx.ui.notify?.(outcome.message + (idleNote ? idleNote.replace(/^\n+/, "") : ""), "info");
+				notifyQuiet(ctx, outcome.message + (idleNote ? idleNote.replace(/^\n+/, "") : ""), "info");
 			}
 			if (close) {
 				// Graceful self-shutdown: /quit via our own pane.
 				const pane = process.env.TMUX_PANE;
 			if (!pane) {
-					ctx.ui.notify?.("not inside a tmux pane; close the window manually", "warning");
+					notifyQuiet(ctx, "not inside a tmux pane; close the window manually", "warning");
 					return;
 				}
 				const sent = await tmux.sendText(pane, "/quit");
-				if (!sent) ctx.ui.notify?.("could not send /quit to this pane; close the window manually", "warning");
+				if (!sent) notifyQuiet(ctx, "could not send /quit to this pane; close the window manually", "warning");
 			}
 		},
 	});
@@ -1646,11 +1668,11 @@ export default function (pi: ExtensionAPI) {
 			const target = args.trim() || ctx.cwd;
 			const sessions = await listSessions(target);
 			if (sessions.length === 0) {
-				ctx.ui.notify?.(`No sessions under ${target}`, "info");
+				notifyQuiet(ctx, `No sessions under ${target}`, "info");
 				return;
 			}
 			for (const s of sessions) {
-				ctx.ui.notify?.(
+				notifyQuiet(ctx, 
 					`${s.name ? `${s.name} — ` : ""}${s.firstMessage} (${s.messageCount} msgs, ${s.modified})`,
 					"info",
 				);

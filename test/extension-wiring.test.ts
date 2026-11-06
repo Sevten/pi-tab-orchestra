@@ -55,7 +55,10 @@ interface Steward {
 	input(text: string, source?: "interactive" | "rpc" | "extension"): Promise<unknown>;
 }
 
-async function withSteward(fn: (s: Steward) => Promise<void>): Promise<void> {
+async function withSteward(
+	fn: (s: Steward) => Promise<void>,
+	setup?: (api: Record<string, unknown>, ctx: Record<string, unknown>) => void,
+): Promise<void> {
 	const mailbox = mkdtempSync(join(tmpdir(), "pps-wire-mailbox-"));
 	const originId = `pps-wire-origin-${rand()}`;
 	const tabId = `pps-wire-tab-${rand()}`;
@@ -151,6 +154,7 @@ async function withSteward(fn: (s: Steward) => Promise<void>): Promise<void> {
 		return result;
 	};
 
+	setup?.(api as unknown as Record<string, unknown>, ctx as unknown as Record<string, unknown>);
 	(createExtension as unknown as (a: ExtensionAPI) => void)(api as unknown as ExtensionAPI);
 
 	const steward: Steward = {
@@ -351,5 +355,71 @@ test("answer to a dead tab is reported honestly and the question stays pending",
 		assert.equal(receipts[0].details?.delivered, false);
 		// still pending: the user can just resend the same sentence
 		assert.match(s.statuses.get(STATUS_KEY) ?? "", /下一条 → @1/);
+	});
+});
+
+/* -------------------- stale ctx 回归（index.ts 系路径） -------------------- */
+
+const STALE = "This extension ctx is stale after session replacement or reload.";
+
+test("stale ctx 回归：answer 路径在 await 回程后触碰失效 pi/ctx 也不抛错（handled 照常返回）", async () => {
+	let breakUi = false; // 模拟：answer 的 4s ctl 回程期间会话被替换，旧 ctx/pi 失效
+	await withSteward(async (s) => {
+		await s.mail({
+			kind: "question",
+			originSessionId: s.originId,
+			from: { label: `tab-${rand()}`, project: "pps-smoke" },
+			question: { text: "A or B?", tabSessionId: s.tabId },
+			at: new Date().toISOString(),
+		});
+		breakUi = true; // 此刻起旧运行时视为失效（模拟 await 窗口内的会话替换）
+		const handled = await s.input("my answer is A"); // 触发 answer 路径：await 后触碰失效出口
+		assert.equal((handled as { action?: string }).action, "handled");
+		assert.ok(breakUi, "前提成立：notify 确实抛过 stale");
+	}, (api, ctx) => {
+		const realSend = api.sendMessage as (m: unknown, o?: unknown) => void;
+		api.sendMessage = (m: unknown, o?: unknown) => {
+			if (breakUi) throw new Error(STALE); // pi.sendMessage：旧运行时已失效
+			realSend(m, o);
+		};
+		const ui = ctx.ui as { notify: (m: string) => void };
+		const realNotify = ui.notify;
+		ui.notify = (m: string) => {
+			if (breakUi) throw new Error(STALE); // ctx.ui.notify：guard getter 抛 stale
+			realNotify(m);
+		};
+	});
+});
+
+test("stale ctx 回归：report 投递路径 sendUserMessage 抛 stale → 轮询器存活、后续问题照常落卡", async () => {
+	let broke = false;
+	await withSteward(async (s) => {
+		// 先投一封 report：sendUserMessage 此时抛 stale（旧实现会在 poller tick 里反复炸）
+		await s.mail({
+			originSessionId: s.originId,
+			from: { label: `tab-${rand()}`, project: "pps-smoke" },
+			report: "[RETURN REPORT | complete] Outcome: ok",
+			at: new Date().toISOString(),
+		});
+		// 紧接着的 question 必须照常处理（轮询器未被破坏、去重不误伤）
+		await s.mail({
+			kind: "question",
+			originSessionId: s.originId,
+			from: { label: `tab-${rand()}`, project: "pps-smoke" },
+			question: { text: "still alive?", tabSessionId: s.tabId },
+			at: new Date().toISOString(),
+		});
+		const card = s.sent.find((m) => m.customType === MSG_QUESTION && m.content.includes("still alive?"));
+		assert.ok(card, "poller 必须在 stale 抛错后继续处理后续邮件");
+		assert.ok(broke, "前提成立：sendUserMessage 确实抛过 stale");
+	}, (api) => {
+		const real = api.sendUserMessage as (c: string, o?: unknown) => void;
+		api.sendUserMessage = (c: string, o?: unknown) => {
+			if (typeof c === "string" && c.startsWith("[report from tab")) {
+				broke = true;
+				throw new Error(STALE); // 模拟会话替换后旧运行时失效
+			}
+			real(c, o);
+		};
 	});
 });
