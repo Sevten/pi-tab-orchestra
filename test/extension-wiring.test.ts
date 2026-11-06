@@ -71,6 +71,9 @@ async function withSteward(
 	const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
 
 	// The extension reads these at load time, so set them before calling it.
+	// STATE_ROOT isolation: snapshots/ctl sockets must never pollute the real state root.
+	const stateRoot = mkdtempSync(join(tmpdir(), "pps-wire-state-"));
+	process.env.STATE_ROOT_ENV_VAR = stateRoot;
 	process.env[MAILBOX_DIR_ENV_VAR] = mailbox;
 	process.env[MAILBOX_INTERVAL_ENV_VAR] = "40";
 
@@ -197,6 +200,8 @@ async function withSteward(
 		rmSync(mailbox, { recursive: true, force: true });
 		rmSync(snapshotPath(STATE_ROOT, originId), { force: true });
 		rmSync(ctlSocketPath(originId), { force: true });
+		rmSync(stateRoot, { recursive: true, force: true });
+		delete process.env.STATE_ROOT_ENV_VAR;
 		delete process.env[MAILBOX_DIR_ENV_VAR];
 		delete process.env[MAILBOX_INTERVAL_ENV_VAR];
 	}

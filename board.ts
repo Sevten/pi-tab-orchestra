@@ -142,12 +142,12 @@ function currentSnapshots(): { label: string; project: string; phase: string; la
 /** 命令出口：逐行 notify；ctx 在等待期间失效（stale）时静默放弃，不抛错。 */
 function notifyQuiet(uiOrCtx: ExtensionContext["ui"] | ExtensionContext, text: string, level: Parameters<ExtensionContext["ui"]["notify"]> extends [string, infer L, ...rest: unknown[]] ? L : string = "info"): void {
 	const ui = (uiOrCtx as { ui?: ExtensionContext["ui"] }).ui ?? (uiOrCtx as ExtensionContext["ui"]);
-	for (const line of text.split("\n")) {
-		try {
-			(ui?.notify as ((line: string, level?: string) => void) | undefined)?.(line, level);
-		} catch {
-			return; // ctx stale after session replacement/reload：放弃剩余输出
-		}
+	try {
+		// 必须整段一次 notify：pi TUI 的 showStatus 对连续 notify 是原地替换
+		// 同一行（lastStatusText 复用），逐行输出最终只剩最后一行可见。
+		(ui?.notify as ((text: string, level?: string) => void) | undefined)?.(text, level);
+	} catch {
+		// ctx stale after session replacement/reload：放弃输出
 	}
 }
 
@@ -163,7 +163,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 			now: now.getTime(),
 			// 快照新鲜度对齐近窗：dispatched 但闲置（如等拍板）的在跑 tab 不得
 			// 因 30min 无事件被滤掉；超过近窗（默认 24h）仍无事件视为残留
-			freshCutoffMs: allHistory ? Number.POSITIVE_INFINITY : resolveRecentWindowMs(process.env),
+			// 快照新鲜度两个视图一致（近窗）；--all 的"全史"指台账历史，
+			// 不把全部历史快照（含冒烟残留）都渲染成"在跑"
+			freshCutoffMs: resolveRecentWindowMs(process.env),
 		});
 		saveLedger(lastSessionId ?? "unknown", ledger);
 		// 老化分层（压缩卡/活看板卡同规则）：在跑+近窗+带挂账全文，更早折叠；

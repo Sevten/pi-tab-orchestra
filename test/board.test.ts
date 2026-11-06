@@ -656,6 +656,8 @@ test("回归：会话条目被压缩清空后，跨会话台账合并兜底（/b
 		await handlers.get("session_start")!({}, ctx);
 		const notified: string[] = [];
 		await commands.get("board")!.handler("", { ...ctx, ui: { notify: (t: string) => notified.push(t) } });
+		// TUI showStatus 对连续 notify 原地替换单行：必须整段一次 notify
+		assert.equal(notified.length, 1, "/board 必须单次 notify 输出整段看板");
 		const text = notified.join("\n");
 		// 近窗全文 + 挂账豁免全文 + 折叠行共存于同一输出
 		assert.match(text, /done-1 \(a\) — 已回执 · ok/);

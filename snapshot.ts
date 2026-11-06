@@ -17,7 +17,13 @@ import { basename, join } from "node:path";
 export const SNAPSHOT_VERSION = 1;
 
 /** State root: same dir family as the registry and the mailbox. */
-export const STATE_ROOT = join(homedir(), ".pi", "agent", "pi-project-switcher");
+/** 状态根 env 覆盖（测试隔离用）：避免测试把快照/ctl 残留写进真实 STATE_ROOT。 */
+export const STATE_ROOT_ENV_VAR = "PI_PROJECT_SWITCHER_STATE_ROOT";
+
+export const STATE_ROOT = (() => {
+	const override = process.env[STATE_ROOT_ENV_VAR];
+	return override && override.trim() ? override : join(homedir(), ".pi", "agent", "pi-project-switcher");
+})();
 
 export type Phase = "idle" | "streaming" | "settling";
 
