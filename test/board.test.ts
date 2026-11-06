@@ -172,17 +172,19 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		await commands.get("board")!.handler("", { ...ctx, ui: { notify: (t: string) => notified.push(t) } });
 		assert.ok(notified.some((l) => l.includes("api-9")));
 		assert.equal(sent.length, 1); // 命令路径不 sendMessage
-		// fromExtension（unified 卡已含看板段）：session_compact 不再重复注入
+		// 活看板：session_compact 一律重新注入在架卡（fromExtension 也不例外；
+		// 旧卡经 context_edit 原地刷新，压缩后换新卡）
 		await handlers.get("session_compact")!({ fromExtension: true }, ctx);
-		assert.equal(sent.length, 1);
+		assert.equal(sent.length, 2);
 		// unified 兑底：无模型（ctx.model 缺失）时 session_before_compact 返回纯看板卡
 		const compact = await handlers.get("session_before_compact")!(
 			{ preparation: { messagesToSummarize: [], firstKeptEntryId: "e1", tokensBefore: 100, settings: { reserveTokens: 4096 } }, branchEntries: entries, signal: undefined },
 			ctx,
 		) as unknown as { compaction?: { summary?: string } };
 		const summary = compact.compaction?.summary ?? "";
+		// 活看板拆分：压缩摘要只含骨架段（无模型→仅标记头），明细段由活看板卡承载
 		assert.ok(summary.startsWith("[压缩看板]"));
-		assert.ok(summary.includes("api-9 (api) — 已回执 · ok"));
+		assert.ok(!summary.includes("api-9 (api) — 已回执 · ok"));
 	} finally {
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
@@ -363,3 +365,130 @@ test("回归③：session_compact 时捕获的 pi 已失效（sendMessage 抛 st
 function commands(h: ReturnType<typeof makeHarness>): Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }> {
 	return h.commands;
 }
+
+/* -------------------- 活看板（原地刷新）+ TTL 对齐维护 -------------------- */
+
+import { maintenanceDue, refreshNeeded, resolveBoardTickMs, resolveCompactIdleMin } from "../board-core.ts";
+
+const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+interface LiveHarness {
+	dir: string;
+	sent: { customType: string; content: string }[];
+	handlers: Map<string, (event: unknown, ctx: unknown) => Promise<unknown> | unknown>;
+	entries: unknown[];
+}
+
+function makeLiveHarness(): LiveHarness {
+	const dir = mkdtempSync(join(tmpdir(), "pps-board-live-"));
+	const sent: { customType: string; content: string }[] = [];
+	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown> | unknown>();
+	const harness: LiveHarness = {
+		dir,
+		sent,
+		handlers,
+		entries: [],
+	};
+	const fakePi = {
+		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown> | unknown) => {
+			handlers.set(event, handler);
+		},
+		sendMessage: (msg: { customType: string; content: string }) => {
+			sent.push({ customType: msg.customType, content: msg.content });
+			// 模拟 pi 落盘：卡片条目带 id 进会话
+			harness.entries = [...harness.entries, { id: `card-${sent.length}`, type: "custom_message", customType: msg.customType, content: msg.content }];
+		},
+		registerMessageRenderer: () => {},
+		registerCommand: () => {},
+	};
+	(harness as { fakePi?: unknown }).fakePi = fakePi;
+	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
+	process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
+	process.env.PI_PPS_BOARD_TICK_MS = "250";
+	process.env.PI_PPS_COMPACT_IDLE_MIN = "0.001"; // 维护窗：空闲 ~60ms 即触发
+	return harness;
+}
+
+function cleanupLive(h: LiveHarness): void {
+	delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+	delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
+	delete process.env.PI_PPS_BOARD_TICK_MS;
+	delete process.env.PI_PPS_COMPACT_IDLE_MIN;
+	rmSync(h.dir, { recursive: true, force: true });
+}
+
+function liveCtx(h: LiveHarness, compactCalls: number[]): unknown {
+	return {
+		sessionManager: { getSessionId: () => "sess-live-1", getEntries: () => h.entries },
+		ui: { notify: () => {} },
+		compact: () => compactCalls.push(1),
+	};
+}
+
+test("活看板：tab 状态变化 → ticker 检出 → turn_end 原地 context_edit（零 LLM）", async () => {
+	const h = makeLiveHarness();
+	try {
+		const mod = await import("../board.ts");
+		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
+		const ctx = liveCtx(h, []);
+		await h.handlers.get("session_start")!({}, ctx);
+		// 压缩 → 注入在架卡（明细段载体）
+		await h.handlers.get("session_compact")!({}, ctx);
+		assert.equal(h.sent.length, 1);
+		// turn_end：无状态变化 → 不改写（活跃期/无变化零打扰）
+		const r0 = await h.handlers.get("turn_end")!({}, ctx);
+		assert.equal(r0, undefined);
+		// tab 状态变化：新回执进会话 → ticker 检出 pendingRefresh
+		h.entries = [...h.entries, { type: "message", message: { role: "user", content: "[report from tab web-2 (web)]\n\nOutcome: done" } }];
+		await sleepMs(600); // tick=250ms，最大滞后一个 tick
+		// turn_end：原地刷新 = context_edit 指向在架卡片 id；不 continue（零 LLM）
+		const r1 = (await h.handlers.get("turn_end")!({}, ctx)) as { entries?: { type: string; targetId: string; replacement: { content: string } }[] };
+		assert.ok(r1?.entries?.length === 1);
+		assert.equal(r1.entries[0].type, "context_edit");
+		assert.equal(r1.entries[0].targetId, "card-1");
+		assert.match(r1.entries[0].replacement.content, /web-2 \(web\) — 已回执 · done/);
+		// 刷新后再 turn_end：内容已同步，不再改写
+		const r2 = await h.handlers.get("turn_end")!({}, ctx);
+		assert.equal(r2, undefined);
+	} finally {
+		cleanupLive(h);
+	}
+});
+
+test("TTL 对齐维护：空闲≈阈值触发一次真压缩；活跃期绝不触发；活动重置冷却", async () => {
+	const h = makeLiveHarness();
+	try {
+		const mod = await import("../board.ts");
+		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
+		const compactCalls: number[] = [];
+		const ctx = liveCtx(h, compactCalls);
+		await h.handlers.get("session_start")!({}, ctx);
+		await sleepMs(400); // 空闲超阈（0.001min≈60ms）→ ticker 触发恰好一次
+		assert.equal(compactCalls.length, 1);
+		await sleepMs(400); // 仍空闲：本窗已请求过，不重复
+		assert.equal(compactCalls.length, 1);
+		// 活动重置：input → 冷却解除；再空闲超阈 → 又一次
+		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
+		await sleepMs(400);
+		assert.equal(compactCalls.length, 2);
+	} finally {
+		cleanupLive(h);
+	}
+});
+
+test("活跃期不改写：刚活动完（未超阈）不触发维护压缩", async () => {
+	const h = makeLiveHarness();
+	try {
+		assert.equal(maintenanceDue(Date.now() - 1000, Date.now(), 25, false), false);
+		assert.equal(maintenanceDue(Date.now() - 26 * 60000, Date.now(), 25, false), true);
+		assert.equal(maintenanceDue(Date.now() - 26 * 60000, Date.now(), 25, true), false); // 本窗已请求
+		assert.equal(refreshNeeded("a", "a"), false);
+		assert.equal(refreshNeeded("a", "b"), true);
+		assert.ok(resolveBoardTickMs({ PI_PPS_BOARD_TICK_MS: "500" }) === 500);
+		assert.ok(resolveBoardTickMs({}) >= 250);
+		assert.equal(resolveCompactIdleMin({ PI_PPS_COMPACT_IDLE_MIN: "10" }), 10);
+		assert.equal(resolveCompactIdleMin({}), 25);
+	} finally {
+		cleanupLive(h);
+	}
+});

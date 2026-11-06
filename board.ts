@@ -28,6 +28,12 @@ import { basename, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { convertToLlm, generateSummaryWithUsage } from "@earendil-works/pi-coding-agent";
 import {
+	BOARD_TICK_ENV_VAR,
+	COMPACT_IDLE_ENV_VAR,
+	maintenanceDue,
+	refreshNeeded,
+	resolveBoardTickMs,
+	resolveCompactIdleMin,
 	UNIFIED_MARKER,
 	buildUnifiedCard,
 	extractTabRecords,
@@ -127,25 +133,131 @@ export default function boardExtension(pi: ExtensionAPI) {
 
 	let lastSessionId: string | undefined;
 
-	pi.on("session_start", (_event, ctx) => {
-		lastSessionId = ctx.sessionManager.getSessionId();
-	});
+	/* ------------------------------------------------------------ */
+	/* 活看板：原地刷新 + TTL 对齐维护                                */
+	/* ------------------------------------------------------------ */
 
-	// 压缩成功后补看板卡片：此时 compaction 条目已落盘，看板必然在压缩后的
-	// 上下文里。零 LLM：纯字符串拼接，不发起也不打断任何回合。
-	// fromExtension（unified 卡已含看板段）时跳过，避免重复。
-	pi.on("session_compact", (event, ctx) => {
-		if (event?.fromExtension === true) return;
-		lastSessionId = ctx.sessionManager.getSessionId();
+	/** 在架活看板卡（自定义消息条目 id + 当前内容）；明细段唯一载体。 */
+	let liveCard: { id: string; text: string } | null = null;
+	/** ticker 检出的待刷新内容（下一个 turn_end 边界原地写入）。 */
+	let pendingRefresh: string | null = null;
+	/** 最近活动时刻（活跃期绝不碰前缀）。 */
+	let lastActivityMs = Date.now();
+	/** 本空闲窗是否已请求过维护压缩。 */
+	let compactRequested = false;
+	/** 弱引用当前会话操作面（ticker 用；stale 全兜底）。 */
+	let sessionRef: {
+		getSessionId(): string;
+		getEntries(): unknown[];
+		compact(options?: unknown): void;
+	} | null = null;
+	let ticker: ReturnType<typeof setInterval> | undefined;
+
+	const rememberCard = (ctx: ExtensionContext): void => {
+		try {
+			const entries = ctx.sessionManager.getEntries() as { id?: string; type?: string; customType?: string }[];
+			for (let i = entries.length - 1; i >= 0; i--) {
+				const e = entries[i];
+				if (e?.type === "custom_message" && e.customType === MSG_BOARD && typeof e.id === "string") {
+					liveCard = { id: e.id, text: typeof (e as { content?: unknown }).content === "string" ? (e as { content: string }).content : "" };
+					return;
+				}
+			}
+			liveCard = null;
+		} catch {
+			/* stale：放弃 */
+		}
+	};
+
+	/** 压缩后注入活看板卡（明细段唯一载体、可原地刷新）。 */
+	const injectLiveCard = (ctx: ExtensionContext): void => {
 		const text = buildBoard(ctx.sessionManager.getEntries());
 		try {
 			pi.sendMessage(
-				{ customType: MSG_BOARD, content: text, display: true, details: { at: new Date().toISOString() } },
+				{ customType: MSG_BOARD, content: text, display: true, details: { at: new Date().toISOString(), live: true } },
 				{ triggerTurn: false },
 			);
 		} catch {
-			// 会话替换/重载后本运行时已失效：静默放弃注入（新运行时自行接管）
+			return; // stale：放弃注入（新运行时自行接管）
 		}
+		liveCard = null;
+		pendingRefresh = null;
+		rememberCard(ctx);
+	};
+
+	/** ticker：检出 tab 状态变化（仅变化才动）+ TTL 对齐维护窗判定。 */
+	const tick = (): void => {
+		const ctx = sessionRef;
+		if (!ctx) return;
+		try {
+			// 活看板：明细段与现势不同 → 标记待刷新（最大滞后一个 tick +
+			// 一个 turn_end 边界；写入经 context_edit，零 LLM）
+			const fresh = buildBoard(ctx.getEntries());
+			if (liveCard && refreshNeeded(liveCard.text, fresh)) pendingRefresh = fresh;
+			// TTL 对齐维护：空闲≈阈值时发起一次真压缩（unified 管线），摘要
+			// 调用吃缓存尾热；活跃期绝不触发，本空闲窗只触发一次。
+			if (maintenanceDue(lastActivityMs, Date.now(), resolveCompactIdleMin(process.env), compactRequested)) {
+				compactRequested = true;
+				ctx.compact(); // 编程式真压缩 → session_before_compact unified 管线
+			}
+		} catch {
+			/* stale / 无 compact 能力：静默 */
+		}
+	};
+
+	pi.on("session_start", (_event, ctx) => {
+		lastSessionId = ctx.sessionManager.getSessionId();
+		lastActivityMs = Date.now();
+		compactRequested = false;
+		liveCard = null;
+		pendingRefresh = null;
+		sessionRef = {
+			getSessionId: () => ctx.sessionManager.getSessionId(),
+			getEntries: () => ctx.sessionManager.getEntries(),
+			compact: (options?: unknown) => ctx.compact(options as never),
+		};
+		if (!ticker) {
+			ticker = setInterval(tick, resolveBoardTickMs(process.env));
+			ticker.unref?.();
+		}
+	});
+
+	// 活动信号：输入/回合结束即刷新活动时刻，并解除本窗维护锁
+	const markActivity = (): void => {
+		lastActivityMs = Date.now();
+		compactRequested = false;
+	};
+	pi.on("input", () => markActivity());
+
+	// turn_end 边界：待刷新内容经 context_edit 原地写入在架卡片
+	// （append-only edit：原条目不动，投影层改其内容；零 LLM、不 continue）。
+	(pi.on as unknown as (
+		event: "turn_end",
+		handler: (e: unknown, ctx: ExtensionContext) => Promise<{ entries: unknown[] } | undefined> | { entries: unknown[] } | undefined,
+	) => void)("turn_end", (_event, ctx) => {
+		markActivity();
+		if (!pendingRefresh) return undefined;
+		rememberCard(ctx);
+		const target = liveCard?.id;
+		if (!target) {
+			pendingRefresh = null;
+			return undefined;
+		}
+		const content = pendingRefresh;
+		pendingRefresh = null;
+		liveCard = { id: target, text: content };
+		return {
+			entries: [{ type: "context_edit", targetId: target, replacement: { content } }],
+		};
+	});
+
+	// 压缩成功后注入“活看板”卡（零 LLM、triggerTurn:false）：自定义消息条目
+	// 属 ContextEditableContent，可被后续 context_edit 原地刷新；unified 摘要
+	// 自身只含骨架段，因此上下文中看板明细恰此一张。mailbox 注入管道（行动
+	// 层）不受影响——本卡是显示层。
+	pi.on("session_compact", (_event, ctx) => {
+		lastSessionId = ctx.sessionManager.getSessionId();
+		injectLiveCard(ctx);
 	});
 
 	/* ------------------------------------------------------------ */
@@ -154,9 +266,11 @@ export default function boardExtension(pi: ExtensionAPI) {
 
 
 	/**
-	 * unified 管线：骨架四段由受控 LLM 调用填槽（累积式，继承上一张卡），
-	 * tab 明细段由 board 渲染器零 LLM 供给；拼接为单一文本作为唯一压缩摘要
-	 * （内置自由摘要整体跳过）。LLM 失败时降级为纯看板卡（零 LLM 兑底）。
+	 * unified 管线：骨架四段由受控 LLM 调用填槽（累积式，继承上一张卡）。
+	 * 摘要落盘只含骨架段——明细段唯一载体是压缩后注入的活看板卡（自定义
+	 * 消息条目，可被 context_edit 原地刷新；compaction 条目本身不是
+	 * ContextEditableContent，无法原地刷新）。LLM 失败时骨架段为空，压缩
+	 * 照常完成（活看板卡兜底明细）。
 	 */
 	// 结构化事件类型（与新旧版 pi 的 SessionBeforeCompactEvent 均兼容；本仓
 	// node_modules 是 0.85.1 旧类型，不导出该事件类型，故本地声明 + 注册处收窄）
@@ -175,10 +289,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 	const buildUnified = async (
 		event: CompactEvent,
 		ctx: ExtensionContext,
-	): Promise<{ summary: string; usage?: unknown }> => {
-		const boardText = buildBoard(event.branchEntries);
+	): Promise<{ skeleton: string; usage?: unknown }> => {
+		buildBoard(event.branchEntries); // 顺带合并台账（活看板卡注入时取现势）
 		const model = ctx.model;
-		if (!model) return { summary: buildUnifiedCard("", boardText) }; // 无模型：纯看板兑底
+		if (!model) return { skeleton: "" }; // 无模型：骨架空，明细由活看板卡兜底
 		try {
 			const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
 			const apiKey = auth && typeof auth === "object" && "ok" in auth && auth.ok ? auth.apiKey : undefined;
@@ -199,10 +313,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 				undefined,
 				ctx.sessionManager.getSessionId(),
 			);
-			return { summary: buildUnifiedCard(text, boardText), usage };
+			return { skeleton: text, usage };
 		} catch {
-			// LLM 不可用/失败：降级为纯看板卡（零 LLM 兑底），压缩照常完成
-			return { summary: buildUnifiedCard("", boardText) };
+			// LLM 不可用/失败：骨架空，压缩照常完成（活看板卡兜底明细）
+			return { skeleton: "" };
 		}
 	};
 
@@ -211,14 +325,14 @@ export default function boardExtension(pi: ExtensionAPI) {
 		handler: (e: CompactEvent, ctx: ExtensionContext) => Promise<{ compaction: Record<string, unknown> }>,
 	) => void)("session_before_compact", async (event, ctx) => {
 		lastSessionId = ctx.sessionManager.getSessionId();
-		const { summary, usage } = await buildUnified(event, ctx);
+		const { skeleton, usage } = await buildUnified(event, ctx);
 		return {
 			compaction: {
-				summary,
+				summary: buildUnifiedCard(skeleton, ""), // 只含骨架段；明细段=活看板卡
 				firstKeptEntryId: event.preparation.firstKeptEntryId,
 				tokensBefore: event.preparation.tokensBefore,
 				...(usage ? { usage } : {}),
-				details: { unified: true, at: new Date().toISOString() },
+				details: { unified: true, skeletonOnly: true, at: new Date().toISOString() },
 			},
 		};
 	});

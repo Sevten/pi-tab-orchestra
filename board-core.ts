@@ -321,3 +321,42 @@ export function buildUnifiedCard(skeletonText: string, boardText: string): strin
 	const top = clampSkeleton(skeletonText);
 	return [UNIFIED_MARKER, top, boardText].filter((s) => s.trim()).join("\n");
 }
+
+/* ------------------------------------------------------------------ */
+/* 活看板（原地刷新）+ TTL 对齐维护                                    */
+/* ------------------------------------------------------------------ */
+
+/** 活看板 tick 周期 env（毫秒）。 */
+export const BOARD_TICK_ENV_VAR = "PI_PPS_BOARD_TICK_MS";
+export const BOARD_TICK_DEFAULT_MS = 30_000;
+/** TTL 对齐维护：空闲触发阈值 env（分钟，按 provider 保守配）。 */
+export const COMPACT_IDLE_ENV_VAR = "PI_PPS_COMPACT_IDLE_MIN";
+export const COMPACT_IDLE_DEFAULT_MIN = 25;
+
+export function resolveBoardTickMs(env: Record<string, string | undefined> = process.env): number {
+	const n = Number(env[BOARD_TICK_ENV_VAR]);
+	return Number.isFinite(n) && n >= 250 ? n : BOARD_TICK_DEFAULT_MS;
+}
+
+export function resolveCompactIdleMin(env: Record<string, string | undefined> = process.env): number {
+	const n = Number(env[COMPACT_IDLE_ENV_VAR]);
+	return Number.isFinite(n) && n > 0 ? n : COMPACT_IDLE_DEFAULT_MIN;
+}
+
+/**
+ * TTL 对齐维护判定：空闲时长 ≥ 阈值且本空闲窗尚未触发过 → 发起一次
+ * unified 压缩（吃缓存尾热）。活跃期（lastActivity 距 now 小于阈值）绝不
+ * 触发——前缀只在冷缓存时机被改写。
+ */
+export function maintenanceDue(lastActivityMs: number, nowMs: number, idleMin: number, alreadyRequested: boolean): boolean {
+	if (alreadyRequested) return false;
+	const idle = (nowMs - lastActivityMs) / 60000;
+	return Number.isFinite(idle) && idle >= idleMin;
+}
+
+/**
+ * 活看板刷新判定：与在架卡片内容不同才需要动（仅状态变化才改写）。
+ */
+export function refreshNeeded(liveCardText: string | undefined, freshText: string): boolean {
+	return liveCardText !== freshText;
+}
