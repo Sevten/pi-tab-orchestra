@@ -101,6 +101,17 @@ function currentSnapshots(): { label: string; project: string; phase: string; la
 	return out;
 }
 
+/** 命令出口：逐行 notify；ctx 在等待期间失效（stale）时静默放弃，不抛错。 */
+function notifyQuiet(ui: ExtensionContext["ui"], text: string): void {
+	for (const line of text.split("\n")) {
+		try {
+			ui.notify?.(line, "info");
+		} catch {
+			return; // ctx stale after session replacement/reload：放弃剩余输出
+		}
+	}
+}
+
 export default function boardExtension(pi: ExtensionAPI) {
 	/** 提取 + 台账合并（TTL 清理）+ 渲染；三条路径的公共管线。 */
 	const buildBoard = (entries: unknown[]): string => {
@@ -127,10 +138,14 @@ export default function boardExtension(pi: ExtensionAPI) {
 		if (event?.fromExtension === true) return;
 		lastSessionId = ctx.sessionManager.getSessionId();
 		const text = buildBoard(ctx.sessionManager.getEntries());
-		pi.sendMessage(
-			{ customType: MSG_BOARD, content: text, display: true, details: { at: new Date().toISOString() } },
-			{ triggerTurn: false },
-		);
+		try {
+			pi.sendMessage(
+				{ customType: MSG_BOARD, content: text, display: true, details: { at: new Date().toISOString() } },
+				{ triggerTurn: false },
+			);
+		} catch {
+			// 会话替换/重载后本运行时已失效：静默放弃注入（新运行时自行接管）
+		}
 	});
 
 	/* ------------------------------------------------------------ */
@@ -213,15 +228,21 @@ export default function boardExtension(pi: ExtensionAPI) {
 	pi.registerCommand("unified", {
 		description: "Render the unified compaction card (LLM-filled skeleton sections + deterministic tab board) for the current conversation",
 		handler: async (_args, ctx) => {
+			// stale 修复（回归：await 后访问 ctx 抛 "ctx is stale after session
+			// replacement or reload"）：所有 ctx 读取收敛到首个 await 之前；
+			// await 之后只做纯计算，唯一 UI 出口经 notifyQuiet 兜 stale。
 			lastSessionId = ctx.sessionManager.getSessionId();
-			const boardText = buildBoard(ctx.sessionManager.getEntries());
+			const entries = ctx.sessionManager.getEntries();
 			const model = ctx.model;
+			const registry = ctx.modelRegistry;
+			const ui = ctx.ui;
+			const boardText = buildBoard(entries);
 			let skeleton = "";
 			if (model) {
 				try {
-					const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
+					const auth = await registry.getApiKeyAndHeaders(model);
 					const apiKey = auth && typeof auth === "object" && "ok" in auth && auth.ok ? auth.apiKey : undefined;
-					const messages = ctx.sessionManager.getEntries()
+					const messages = entries
 						.map((e) => (e as { type?: string }).type === "message" ? (e as unknown as { message: unknown }).message : null)
 						.filter((m): m is NonNullable<typeof m> => Boolean(m));
 					const { text } = await generateSummaryWithUsage(
@@ -239,7 +260,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 				}
 			}
 			const card = buildUnifiedCard(skeleton, boardText);
-			for (const line of card.split("\n")) ctx.ui.notify?.(line, "info");
+			notifyQuiet(ui, card);
 		},
 	});
 
@@ -254,8 +275,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 		description: "Render the deterministic tab lifecycle board (dispatch/receipt/self-exit)",
 		handler: async (_args, ctx) => {
 			lastSessionId = ctx.sessionManager.getSessionId();
+			const ui = ctx.ui;
 			const text = buildBoard(ctx.sessionManager.getEntries());
-			for (const line of text.split("\n")) ctx.ui.notify?.(line, "info");
+			notifyQuiet(ui, text);
 		},
 	});
 }

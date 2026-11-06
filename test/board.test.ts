@@ -179,9 +179,10 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		const compact = await handlers.get("session_before_compact")!(
 			{ preparation: { messagesToSummarize: [], firstKeptEntryId: "e1", tokensBefore: 100, settings: { reserveTokens: 4096 } }, branchEntries: entries, signal: undefined },
 			ctx,
-		) as { compaction?: { summary?: string } };
-		assert.ok(compact.compaction?.summary?.startsWith("[压缩看板]"));
-		assert.ok(compact.compaction.summary.includes("api-9 (api) — 已回执 · ok"));
+		) as unknown as { compaction?: { summary?: string } };
+		const summary = compact.compaction?.summary ?? "";
+		assert.ok(summary.startsWith("[压缩看板]"));
+		assert.ok(summary.includes("api-9 (api) — 已回执 · ok"));
 	} finally {
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
@@ -269,3 +270,96 @@ test("previousSkeleton：unified 摘要取骨架段，自由摘要返回 undefin
 	assert.equal(previousSkeleton("自由 LLM 摘要文本"), undefined);
 	assert.equal(previousSkeleton(undefined), undefined);
 });
+
+/* -------------------- stale ctx 回归（会话替换/重载后调命令） -------------------- */
+
+const STALE_ERR = "This extension ctx is stale after session replacement or reload.";
+
+function makeHarness(dir: string) {
+	const sent: unknown[] = [];
+	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown> | unknown>();
+	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
+	const fakePi = {
+		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown> | unknown) => {
+			handlers.set(event, handler);
+		},
+		sendMessage: (msg: unknown) => {
+			sent.push(msg);
+		},
+		registerMessageRenderer: () => {},
+		registerCommand: (name: string, def: { handler: (args: string, ctx: unknown) => Promise<void> }) => {
+			commands.set(name, def);
+		},
+	};
+	const entries = [{ type: "message", message: { role: "user", content: "[report from tab api-9 (api)]\n\nOutcome: ok" } }];
+	const ctx = {
+		sessionManager: { getSessionId: () => "sess-origin-1", getEntries: () => entries },
+		ui: { notify: (_t: string) => {} },
+	};
+	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
+	process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
+	return { sent, handlers, commands, fakePi, ctx, entries };
+}
+
+test("回归①：会话替换后 ctx.ui 失效（notify 抛 stale）→ /unified 不抛错", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-board-stale-"));
+	try {
+		const mod = await import("../board.ts");
+		const h = makeHarness(dir);
+		(mod as { default: (pi: unknown) => void }).default(h.fakePi);
+		// 模拟会话替换：重载后的 ctx 上 ui.notify 抛 stale 错误
+		const staleCtx = {
+			...h.ctx,
+			ui: {
+				notify: () => {
+					throw new Error(STALE_ERR);
+				},
+			},
+		};
+		await commands(h).get("unified")!.handler("", staleCtx); // 不得抛
+	} finally {
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("回归②：/board 同路径——ui 失效不抛错", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-board-stale-"));
+	try {
+		const mod = await import("../board.ts");
+		const h = makeHarness(dir);
+		(mod as { default: (pi: unknown) => void }).default(h.fakePi);
+		const staleCtx = { ...h.ctx, ui: { notify: () => { throw new Error(STALE_ERR); } } };
+		await commands(h).get("board")!.handler("", staleCtx);
+	} finally {
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("回归③：session_compact 时捕获的 pi 已失效（sendMessage 抛 stale）→ 事件路径不抛错", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-board-stale-"));
+	try {
+		const mod = await import("../board.ts");
+		const h = makeHarness(dir);
+		const stalePi = {
+			...h.fakePi,
+			sendMessage: () => {
+				throw new Error(STALE_ERR);
+			},
+		};
+		(mod as { default: (pi: unknown) => void }).default(stalePi);
+		await h.handlers.get("session_start")!({}, h.ctx);
+		await h.handlers.get("session_compact")!({}, h.ctx); // 不得抛
+	} finally {
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+function commands(h: ReturnType<typeof makeHarness>): Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }> {
+	return h.commands;
+}
