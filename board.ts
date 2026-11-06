@@ -108,10 +108,11 @@ function currentSnapshots(): { label: string; project: string; phase: string; la
 }
 
 /** 命令出口：逐行 notify；ctx 在等待期间失效（stale）时静默放弃，不抛错。 */
-function notifyQuiet(ui: ExtensionContext["ui"], text: string): void {
+function notifyQuiet(uiOrCtx: ExtensionContext["ui"] | ExtensionContext, text: string, level: Parameters<ExtensionContext["ui"]["notify"]> extends [string, infer L, ...rest: unknown[]] ? L : string = "info"): void {
+	const ui = (uiOrCtx as { ui?: ExtensionContext["ui"] }).ui ?? (uiOrCtx as ExtensionContext["ui"]);
 	for (const line of text.split("\n")) {
 		try {
-			ui.notify?.(line, "info");
+			(ui?.notify as ((line: string, level?: string) => void) | undefined)?.(line, level);
 		} catch {
 			return; // ctx stale after session replacement/reload：放弃剩余输出
 		}
@@ -145,6 +146,26 @@ export default function boardExtension(pi: ExtensionAPI) {
 	let lastActivityMs = Date.now();
 	/** 本空闲窗是否已请求过维护压缩。 */
 	let compactRequested = false;
+	/**
+	 * unified 拦截标志：仅扩展自己发起的压缩（/unified、TTL 维护）置位；
+	 * session_before_compact 见标志才返回 unified 摘要并清除。原生 /compact
+	 * 与自动溢出压缩无标志 → 不拦截，走内置自由摘要（压缩后照旧追加活看板卡）。
+	 * 带时间戳：发起后压缩迟迟未发生的边界下，标志过期自动失效，不劫持原生压缩。
+	 */
+	let unifiedNextCompactAt = 0;
+	const UNIFIED_FLAG_TTL_MS = 5 * 60 * 1000;
+	const requestUnified = (): boolean => {
+		unifiedNextCompactAt = Date.now();
+		return true;
+	};
+	const consumeUnified = (): boolean => {
+		if (unifiedNextCompactAt && Date.now() - unifiedNextCompactAt <= UNIFIED_FLAG_TTL_MS) {
+			unifiedNextCompactAt = 0;
+			return true;
+		}
+		unifiedNextCompactAt = 0;
+		return false;
+	};
 	/** 弱引用当前会话操作面（ticker 用；stale 全兜底）。 */
 	let sessionRef: {
 		getSessionId(): string;
@@ -198,6 +219,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			// 调用吃缓存尾热；活跃期绝不触发，本空闲窗只触发一次。
 			if (maintenanceDue(lastActivityMs, Date.now(), resolveCompactIdleMin(process.env), compactRequested)) {
 				compactRequested = true;
+				requestUnified();
 				ctx.compact(); // 编程式真压缩 → session_before_compact unified 管线
 			}
 		} catch {
@@ -209,6 +231,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		lastSessionId = ctx.sessionManager.getSessionId();
 		lastActivityMs = Date.now();
 		compactRequested = false;
+		unifiedNextCompactAt = 0;
 		liveCard = null;
 		pendingRefresh = null;
 		sessionRef = {
@@ -322,8 +345,12 @@ export default function boardExtension(pi: ExtensionAPI) {
 
 	(pi.on as unknown as (
 		event: "session_before_compact",
-		handler: (e: CompactEvent, ctx: ExtensionContext) => Promise<{ compaction: Record<string, unknown> }>,
+		handler: (e: CompactEvent, ctx: ExtensionContext) => Promise<{ compaction: Record<string, unknown> } | undefined>,
 	) => void)("session_before_compact", async (event, ctx) => {
+		// 来源区分：仅扩展发起（/unified、TTL 维护置位）才拦截为 unified 摘要；
+		// 原生 /compact、自动阈值/溢出压缩一律不拦截（内置自由摘要照常，
+		// 压缩后由 session_compact 追加活看板卡兜底）。
+		if (!consumeUnified()) return undefined;
 		lastSessionId = ctx.sessionManager.getSessionId();
 		const { skeleton, usage } = await buildUnified(event, ctx);
 		return {
@@ -339,12 +366,28 @@ export default function boardExtension(pi: ExtensionAPI) {
 
 	// 手动独立命令：对当前会话跑一次 unified 管线并展示（不写入上下文）；
 	// /compact 保留为内置自由摘要兑底。
+	// /unified：直接发起真压缩（ctx.compact → session_before_compact unified
+	// 管线落盘），压缩后上下文 = 骨架摘要 + 活看板卡，上下文骤降即时可见。
+	// 与 /compact 的关系：/compact 是内置自由摘要兜底（不走 unified 管线），
+	// 二者并存、语义不同，不做别名。预览（原行为）降级为 /unified --preview。
 	pi.registerCommand("unified", {
-		description: "Render the unified compaction card (LLM-filled skeleton sections + deterministic tab board) for the current conversation",
-		handler: async (_args, ctx) => {
-			// stale 修复（回归：await 后访问 ctx 抛 "ctx is stale after session
-			// replacement or reload"）：所有 ctx 读取收敛到首个 await 之前；
-			// await 之后只做纯计算，唯一 UI 出口经 notifyQuiet 兜 stale。
+		description:
+			"Run a real compaction through the unified pipeline (skeleton summary + live tab board land in context). Use --preview to only render the card without touching context.",
+		handler: async (args, ctx) => {
+			// stale 纪律：ctx 读取收敛到 await 前，出口全部兜底。
+			const preview = args.trim().split(/\s+/).includes("--preview");
+			if (!preview) {
+				try {
+					requestUnified();
+					ctx.compact(); // 真压缩：结果（骨架摘要+活看板卡）经压缩事件落盘
+					notifyQuiet(ctx, "已发起 unified 压缩：完成后上下文 = 骨架摘要 + 活看板卡（/board 可随时看现势）。", "info");
+				} catch {
+					unifiedNextCompactAt = 0; // 发起失败：撤销拦截标志，不劫持原生压缩
+					notifyQuiet(ctx, "unified 压缩发起失败（ctx 可能已失效）", "error");
+				}
+				return;
+			}
+			// --preview：旧 notify 预览，不改上下文
 			lastSessionId = ctx.sessionManager.getSessionId();
 			const entries = ctx.sessionManager.getEntries();
 			const model = ctx.model;

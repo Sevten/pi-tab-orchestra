@@ -176,15 +176,12 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		// 旧卡经 context_edit 原地刷新，压缩后换新卡）
 		await handlers.get("session_compact")!({ fromExtension: true }, ctx);
 		assert.equal(sent.length, 2);
-		// unified 兑底：无模型（ctx.model 缺失）时 session_before_compact 返回纯看板卡
-		const compact = await handlers.get("session_before_compact")!(
+		// 来源区分（纠偏）：无标志的压缩（原生 /compact、自动溢出）不拦截
+		const native = await handlers.get("session_before_compact")!(
 			{ preparation: { messagesToSummarize: [], firstKeptEntryId: "e1", tokensBefore: 100, settings: { reserveTokens: 4096 } }, branchEntries: entries, signal: undefined },
 			ctx,
-		) as unknown as { compaction?: { summary?: string } };
-		const summary = compact.compaction?.summary ?? "";
-		// 活看板拆分：压缩摘要只含骨架段（无模型→仅标记头），明细段由活看板卡承载
-		assert.ok(summary.startsWith("[压缩看板]"));
-		assert.ok(!summary.includes("api-9 (api) — 已回执 · ok"));
+		);
+		assert.equal(native, undefined);
 	} finally {
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
@@ -490,5 +487,75 @@ test("活跃期不改写：刚活动完（未超阈）不触发维护压缩", as
 		assert.equal(resolveCompactIdleMin({}), 25);
 	} finally {
 		cleanupLive(h);
+	}
+});
+
+/* -------------------- /unified 语义升级 + 来源区分 -------------------- */
+
+test("来源区分三路径：/unified→unified 摘要；原生压缩→不拦截；TTL 维护→unified 摘要", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-board-sem-"));
+	const sent: { customType: string; content: string }[] = [];
+	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown> | unknown>();
+	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
+	let compactCalls = 0;
+	const fakePi = {
+		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown> | unknown) => {
+			handlers.set(event, handler);
+		},
+		sendMessage: (msg: { customType: string; content: string }) => {
+			sent.push({ customType: msg.customType, content: msg.content });
+		},
+		registerMessageRenderer: () => {},
+		registerCommand: (name: string, def: { handler: (args: string, ctx: unknown) => Promise<void> }) => {
+			commands.set(name, def);
+		},
+	};
+	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
+	process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
+	process.env.PI_PPS_BOARD_TICK_MS = "250"; // 必须在首个 session_start 前生效（ticker 周期届时定格）
+	try {
+		const mod = await import("../board.ts");
+		(mod as { default: (pi: unknown) => void }).default(fakePi);
+		const entries = [{ type: "message", message: { role: "user", content: "[report from tab api-9 (api)]\n\nOutcome: ok" } }];
+		const ctx = {
+			sessionManager: { getSessionId: () => "sess-sem-1", getEntries: () => entries },
+			ui: { notify: () => {} },
+			compact: () => {
+				compactCalls += 1;
+			},
+		};
+		await handlers.get("session_start")!({}, ctx);
+		const beforeCompact = async () =>
+			(await handlers.get("session_before_compact")!(
+				{ preparation: { messagesToSummarize: [], firstKeptEntryId: "e1", tokensBefore: 100, settings: { reserveTokens: 4096 } }, branchEntries: entries, signal: undefined },
+				ctx,
+			)) as unknown as { compaction?: { summary?: string; details?: { unified?: boolean } } } | undefined;
+
+		// 路径1：原生压缩（/compact、自动溢出）——不拦截，内置摘要照常
+		assert.equal(await beforeCompact(), undefined);
+
+		// 路径2：/unified → 置标志 + ctx.compact；紧随的压缩被拦截为 unified 摘要
+		await commands.get("unified")!.handler("", ctx);
+		assert.equal(compactCalls, 1);
+		const u1 = await beforeCompact();
+		assert.ok(u1?.compaction);
+		assert.equal(u1.compaction?.details?.unified, true);
+		// 拦截一次后标志清除：后续原生压缩不再被劫持
+		assert.equal(await beforeCompact(), undefined);
+
+		// 路径3：TTL 维护 → 空闲超阈自动发起 → 同样拦截为 unified
+		process.env.PI_PPS_COMPACT_IDLE_MIN = "0.001";
+		// 重置活动时刻（让空闲从现在起算），阈值已在 tick 内实时读取
+		await handlers.get("session_start")!({}, ctx);
+		await sleepMs(400);
+		assert.ok(compactCalls >= 2, "TTL 维护应已发起压缩");
+		const u2 = await beforeCompact();
+		assert.ok(u2?.compaction?.details?.unified);
+	} finally {
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
+		delete process.env.PI_PPS_COMPACT_IDLE_MIN;
+		delete process.env.PI_PPS_BOARD_TICK_MS;
+		rmSync(dir, { recursive: true, force: true });
 	}
 });
