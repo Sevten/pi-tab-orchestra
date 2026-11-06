@@ -77,12 +77,15 @@ test("extractTabRecords: defensive，坏条目忽略", () => {
 });
 
 test("mergeSnapshots: 快照里的新 tab 以 running 占位，已有记录不动", () => {
+	const now = Date.parse("2026-01-10T12:00:00Z");
+	const fresh = "2026-01-10T11:50:00Z";
 	const records = mergeSnapshots(
 		[{ label: "a-1", project: "a", status: "reported", lastAt: "t" }],
 		[
-			{ label: "a-1", project: "a", phase: "idle" },
-			{ label: "b-2", project: "b", phase: "streaming" },
+			{ label: "a-1", project: "a", phase: "idle", lastEventAt: fresh },
+			{ label: "b-2", project: "b", phase: "streaming", lastEventAt: fresh },
 		],
+		{ now, freshCutoffMs: 30 * 60 * 1000 },
 	);
 	assert.equal(records.length, 2);
 	assert.equal(records.find((r) => r.label === "b-2")?.status, "running");
@@ -169,9 +172,100 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		await commands.get("board")!.handler("", { ...ctx, ui: { notify: (t: string) => notified.push(t) } });
 		assert.ok(notified.some((l) => l.includes("api-9")));
 		assert.equal(sent.length, 1); // 命令路径不 sendMessage
+		// fromExtension（unified 卡已含看板段）：session_compact 不再重复注入
+		await handlers.get("session_compact")!({ fromExtension: true }, ctx);
+		assert.equal(sent.length, 1);
+		// unified 兑底：无模型（ctx.model 缺失）时 session_before_compact 返回纯看板卡
+		const compact = await handlers.get("session_before_compact")!(
+			{ preparation: { messagesToSummarize: [], firstKeptEntryId: "e1", tokensBefore: 100, settings: { reserveTokens: 4096 } }, branchEntries: entries, signal: undefined },
+			ctx,
+		) as { compaction?: { summary?: string } };
+		assert.ok(compact.compaction?.summary?.startsWith("[压缩看板]"));
+		assert.ok(compact.compaction.summary.includes("api-9 (api) — 已回执 · ok"));
 	} finally {
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+/* -------------------- unified 压缩看板 -------------------- */
+
+import {
+	UNIFIED_MARKER,
+	buildUnifiedCard,
+	clampSkeleton,
+	previousSkeleton,
+	skeletonInstructions,
+} from "../board-core.ts";
+
+test("bug①修复：mergeSnapshots 新鲜度过滤——陈旧快照不记在跑", () => {
+	const now = Date.parse("2026-01-10T12:00:00Z");
+	const records = mergeSnapshots(
+		[],
+		[
+			{ label: "stale-1", project: "a", phase: "idle", lastEventAt: "2026-01-10T00:00:00Z" }, // 12h 前：残留
+			{ label: "fresh-1", project: "b", phase: "streaming", lastEventAt: "2026-01-10T11:50:00Z" }, // 10min 前：新鲜
+			{ label: "nofield-1", project: "c", phase: "idle" }, // 无时间字段：保守跳过
+		],
+		{ now, freshCutoffMs: 30 * 60 * 1000 },
+	);
+	assert.deepEqual(records.map((r) => r.label), ["fresh-1"]);
+});
+
+test("bug②修复：已自退 tab 不再计未答问题（tombstone 归并撤销）", () => {
+	const entries = [
+		custom("tab-question", { n: 1, mailId: "m1", tabSessionId: "s1", tabLabel: "gone-1", tabProject: "g", text: "?", at: "2026-01-01T01:00:00Z" }),
+		custom("tab-tombstone", { sessionId: "s1", tabLabel: "gone-1", tabProject: "g", exitedAt: "2026-01-01T02:00:00Z", idleMinutes: 30, droppedQuestions: 1 }),
+	];
+	const records = extractTabRecords(entries);
+	const rec = records.find((r) => r.label === "gone-1");
+	assert.ok(rec);
+	assert.equal(rec.status, "exited");
+	assert.ok(!rec.pendingQuestions);
+});
+
+test("clampSkeleton：空段省略、单行截断、线索段封顶 8 条", () => {
+	const lines = Array.from({ length: 12 }, (_, i) => `线索${i}`).join("\n");
+	const long = "x".repeat(300);
+	const text = clampSkeleton(
+		["【挂账】", `【决定】${long}`, "【线索】", lines, "正文杂讯"].join("\n"),
+	);
+	const out = text.split("\n");
+	assert.equal(out[0], "【决定】");
+	assert.ok(out[1].length <= 200 && out[1].endsWith("…"));
+	const clueIdx = out.findIndex((l) => l === "【线索】");
+	assert.equal(clueIdx, 2);
+	assert.equal(out.length - clueIdx - 1, 8); // 封顶 8 条
+	assert.ok(!text.includes("【挂账】")); // 空段整段省略
+	assert.ok(!text.includes("正文杂讯")); // 非段文本丢弃
+});
+
+test("buildUnifiedCard：标记头 + 骨架段 + tab 明细段拼接", () => {
+	const card = buildUnifiedCard("【决定】用 unified 卡（压缩呈现统一）", "[tab 看板] 共 1 个 tab：已回执 1\napi-9 (api) — 已回执 · ok");
+	assert.ok(card.startsWith(UNIFIED_MARKER));
+	assert.ok(card.includes("【决定】"));
+	assert.ok(card.includes("用 unified 卡（压缩呈现统一）"));
+	assert.ok(card.includes("[tab 看板] 共 1 个 tab"));
+});
+
+test("二次压缩继承：skeletonInstructions 把上一张卡作为累积基线写进 prompt", () => {
+	const prevCard = `${UNIFIED_MARKER}\n【挂账】修 AUTH-1（对话无进展）\n【决定】用 pnpm（快）`;
+	const withPrev = skeletonInstructions(prevCard);
+	assert.ok(withPrev.includes("累积基线"));
+	assert.ok(withPrev.includes("已撤销"));
+	assert.ok(withPrev.includes("修 AUTH-1"));
+	const without = skeletonInstructions(undefined);
+	assert.ok(!without.includes("累积基线"));
+});
+
+test("previousSkeleton：unified 摘要取骨架段，自由摘要返回 undefined", () => {
+	const unified = `${UNIFIED_MARKER}\n【决定】a\n[tab 看板] 共 1 个 tab`;
+	assert.equal(previousSkeleton(unified), "【决定】a");
+	// 无看板段（如 LLM 失败降级卡）：剥掉标记头后即骨架段，同样可作累积基线
+	assert.equal(previousSkeleton(`${UNIFIED_MARKER}\n【决定】a`), "【决定】a");
+	// 只有标记头（无任何骨架段）：无可继承
+	assert.equal(previousSkeleton(UNIFIED_MARKER), undefined);
+	assert.equal(previousSkeleton("自由 LLM 摘要文本"), undefined);
+	assert.equal(previousSkeleton(undefined), undefined);
 });

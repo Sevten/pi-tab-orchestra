@@ -149,8 +149,11 @@ export function extractTabRecords(entries: unknown[]): TabRecord[] {
 		}
 	}
 
-	// 未答问题数：tab-question 减去已送达的 tab-relay（按提问编号 n 配对，同 rebuildPending 思路）
+	// 未答问题数：tab-question 减去已送达的 tab-relay（按提问编号 n 配对，
+	// 同 rebuildPending 思路）；tab 已自退则问题已随 tombstone 撤销
+	// （board.removeByTabSession），不再计未答（DESIGN 压缩骨架节已知待修②）
 	for (const [label, ns] of questions) {
+		if (byLabel.get(label)?.status === "exited") continue;
 		const pending = [...ns].filter((n) => !relays.has(n)).length;
 		if (pending > 0) {
 			const rec = byLabel.get(label);
@@ -175,12 +178,24 @@ function userText(content: unknown): string {
 /* 台账合并 + TTL                                                      */
 /* ------------------------------------------------------------------ */
 
-/** 把快照（在跑的 tab）合并进记录：快照有、台账没有 → running 占位。 */
-export function mergeSnapshots(records: TabRecord[], snapshots: { label: string; project: string; phase: string }[]): TabRecord[] {
+/**
+ * 把快照（在跑的 tab）合并进记录：快照有、台账没有 → running 占位。
+ * 新鲜度过滤（DESIGN 压缩骨架节已知待修①）：lastEventAt 早于 freshCutoffMs
+ * 的快照视为残留（/tmp 冒烟场地等），不记“在跑”；台账已有记录的 tab
+ * 以台账为准，快照不复活。
+ */
+export function mergeSnapshots(
+	records: TabRecord[],
+	snapshots: { label: string; project: string; phase: string; lastEventAt?: string }[],
+	opts?: { now?: number; freshCutoffMs?: number },
+): TabRecord[] {
+	const now = opts?.now ?? Date.now();
+	const freshMs = opts?.freshCutoffMs ?? 30 * 60 * 1000;
 	const out = [...records];
 	for (const s of snapshots) {
-		const hit = out.find((r) => r.label === s.label);
-		if (hit) continue;
+		if (out.some((r) => r.label === s.label)) continue;
+		const at = Date.parse(s.lastEventAt ?? "");
+		if (!Number.isFinite(at) || now - at > freshMs) continue; // 无时间戳=未知来源，保守跳过
 		out.push({ label: s.label, project: s.project, status: "running", lastAt: "" });
 	}
 	return out;
@@ -239,4 +254,70 @@ export function renderBoard(records: TabRecord[], opts?: { now?: string }): stri
 
 function oneLine(s: string): string {
 	return s.replace(/\s+/g, " ").trim().slice(0, 120);
+}
+
+/* ------------------------------------------------------------------ */
+/* unified 压缩看板（DESIGN-final.md 压缩骨架节·拍板更新）              */
+/* ------------------------------------------------------------------ */
+
+/** unified 卡片抬头标记：既是渲染头，也是“上一张卡”识别锚。 */
+export const UNIFIED_MARKER = "[压缩看板]";
+
+/** 从上次压缩摘要中识别 unified 卡的骨架段（供累积继承；非 unified 原文跳过）。 */
+export function previousSkeleton(previousSummary: string | undefined): string | undefined {
+	if (!previousSummary?.startsWith(UNIFIED_MARKER)) return undefined;
+	const end = previousSummary.indexOf("[tab 看板]");
+	const body = (end > 0 ? previousSummary.slice(0, end) : previousSummary).trim();
+	// 剥掉标记头行（继承基线只要骨架段）；剥完为空 → 无骨架段可继承
+	const stripped = body.startsWith(UNIFIED_MARKER) ? body.slice(UNIFIED_MARKER.length).trim() : body;
+	return stripped || undefined;
+}
+
+/**
+ * 填槽 prompt：骨架四段（挂账/决定/偏好/线索），累积式——继承上一张卡仍
+ * 有效条目 + 追加新增 + 标注撤销（每次压缩产出全量合并卡，非增量）。
+ * 有界双保险之一：字数约束写进 prompt（渲染端 clamp 兜底）。
+ */
+export function skeletonInstructions(previousCard?: string): string {
+	const prev = previousCard?.trim()
+		? `\n\n## 上一张压缩看板（累积基线）\n继承其仍有效条目；已完成的标注“（已完成）”，已撤销的标注“（已撤销）”；再追加本次新增。输出全量合并后的卡，不是增量。\n---\n${previousCard.trim()}\n---`
+		: "";
+	return `你在为一次上下文压缩填写固定骨架的看板。严格按以下四段输出，段序固定；某段没有内容就整段省略（不要输出空段标题）。每条一行；这是全量合并卡，不是本次增量。
+
+【挂账】未完成事项清单（对账心态：BACKLOG.md 有而对话无进展的标“（对话无进展）”，对话有而 BACKLOG 缺的标“（BACKLOG 缺）”）。每条 ≤60 字。
+【决定】已拍板的决定，每条 = 决定 + 一句理由 +（若适用）commit/文件指针。每条 ≤80 字。
+【偏好】本次会话新表达的用户偏好与纪律，每条 ≤60 字；应写入 AGENTS.md 的条目末尾加“→AGENTS”（只标记，不自动写入）。
+【线索】未落盘的对话细节线索，只留指针级一句话（谁/哪条分支/什么主题），最多 8 条，每条 ≤60 字，详情靠会话 JSONL grep 兜底。
+
+不要输出任何其他内容（无开场白、无结尾、无 markdown 代码块）。${prev}`;
+}
+
+/**
+ * 有界双保险之二：渲染端截断——空段整段省略、单行 clamp、线索段封顶 8 条。
+ */
+export function clampSkeleton(text: string): string {
+	const out: string[] = [];
+	for (const section of text.split(/(?=【)/)) {
+		const lines = section.split("\n").map((l) => l.trim()).filter((l) => l);
+		if (lines.length === 0) continue;
+		// 段头可能与首条同线（“【决定】决定1”）：拆开，内容并入条目
+		const headMatch = lines[0].match(/^(【[^】]*】)\s*(.*)$/);
+		if (!headMatch) continue;
+		const head = headMatch[1];
+		const body = (headMatch[2] ? [headMatch[2], ...lines.slice(1)] : lines.slice(1)).map((l) => clampLine(l));
+		if (!head.startsWith("【") || body.length === 0) continue; // 非段文本或空段：省略
+		const capped = head.startsWith("【线索】") ? body.slice(0, 8) : body;
+		out.push([head, ...capped].join("\n"));
+	}
+	return out.join("\n");
+}
+
+function clampLine(line: string, max = 200): string {
+	return line.length > max ? line.slice(0, max - 1) + "…" : line;
+}
+
+/** 组装 unified 卡：标记头 + 骨架四段（LLM 填槽，clamp 后）+ tab 明细段（零 LLM 渲染器）。 */
+export function buildUnifiedCard(skeletonText: string, boardText: string): string {
+	const top = clampSkeleton(skeletonText);
+	return [UNIFIED_MARKER, top, boardText].filter((s) => s.trim()).join("\n");
 }
