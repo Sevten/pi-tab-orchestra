@@ -9,7 +9,8 @@
 	},
 	"pi": {
 		"extensions": [
-			"./index.ts"
+			"./index.ts",
+			"./board.ts"
 		]
 	},
 	"devDependencies": {
