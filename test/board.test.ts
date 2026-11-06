@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -608,4 +608,80 @@ test("时间未知者保守不老化；env 解析（同现有命名风格）", (
 	assert.equal(resolveRecentWindowMs({ PI_PPS_BOARD_RECENT_H: "12" }), 12 * H);
 	assert.equal(resolveRecentWindowMs({}), 24 * H);
 	assert.equal(resolveRecentWindowMs({ [BOARD_RECENT_ENV_VAR]: "abc" }), 24 * H);
+});
+
+/* -------------------- 跨会话台账种子 + 闲置在跑快照（bug 报告回归） -------------------- */
+
+import { readdirSync } from "node:fs";
+
+test("回归：会话条目被压缩清空后，跨会话台账合并兜底（/board 不再只剩折叠行）", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-board-seed-"));
+	try {
+		// 场地：真实用户场景——本会话台账为空（新会话/压缩清条目），
+		// 其他会话的台账持有历史 tab（含近窗、挂账豁免、超窗三类）
+		process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
+		process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
+		process.env.PI_PPS_BOARD_TICK_MS = "600000";
+		process.env.PI_PPS_COMPACT_IDLE_MIN = "9999";
+		const now = new Date();
+		const recent = new Date(Date.now() - 3600000).toISOString(); // 近窗
+		const old = new Date(Date.now() - 48 * 3600000).toISOString(); // 超窗
+		writeFileSync(join(dir, "other-session.json"), JSON.stringify({
+			v: 1, updatedAt: now.toISOString(),
+			tabs: {
+				"done-1": { label: "done-1", project: "a", status: "reported", outcome: "ok", lastAt: recent },
+				"debt-1": { label: "debt-1", project: "a", status: "reported", outcome: "ok", openItems: "等拍板", lastAt: old },
+				"old-1": { label: "old-1", project: "a", status: "exited", exitedAt: old, lastAt: old },
+			},
+		}));
+		writeFileSync(join(dir, "sess-current.json"), JSON.stringify({ v: 1, updatedAt: now.toISOString(), tabs: {} }));
+
+		const sent: { customType: string; content: string }[] = [];
+		const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown> | unknown>();
+		const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
+		const fakePi = {
+			on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown> | unknown) => {
+				handlers.set(event, handler);
+			},
+			sendMessage: (msg: { customType: string; content: string }) => sent.push(msg),
+			registerMessageRenderer: () => {},
+			registerCommand: (name: string, def: { handler: (args: string, ctx: unknown) => Promise<void> }) => commands.set(name, def),
+		};
+		const mod = await import("../board.ts");
+		(mod as { default: (pi: unknown) => void }).default(fakePi);
+		const ctx = {
+			sessionManager: { getSessionId: () => "sess-current", getEntries: () => [] }, // 条目已被压缩清空
+			ui: { notify: (_t: string) => {} },
+		};
+		await handlers.get("session_start")!({}, ctx);
+		const notified: string[] = [];
+		await commands.get("board")!.handler("", { ...ctx, ui: { notify: (t: string) => notified.push(t) } });
+		const text = notified.join("\n");
+		// 近窗全文 + 挂账豁免全文 + 折叠行共存于同一输出
+		assert.match(text, /done-1 \(a\) — 已回执 · ok/);
+		assert.match(text, /debt-1 \(a\) — 已回执/);
+		assert.match(text, /挂账: 等拍板/);
+		assert.match(text, /另有 1 个已结束 tab/);
+		assert.ok(!text.includes("old-1 ("));
+	} finally {
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
+		delete process.env.PI_PPS_BOARD_TICK_MS;
+		delete process.env.PI_PPS_COMPACT_IDLE_MIN;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("回归：dispatched 但闲置（如等拍板）的在跑快照不因 30min 无事件被滤掉", async () => {
+	const now = Date.now();
+	const win = 24 * 3600000;
+	const records = mergeSnapshots(
+		[],
+		[
+			{ label: "waiting-1", project: "a", phase: "idle", lastEventAt: new Date(now - 2 * 3600000).toISOString() }, // 闲置 2h：在跑
+			{ label: "residue-1", project: "tmp", phase: "idle", lastEventAt: new Date(now - 48 * 3600000).toISOString() }, // 48h：残留，滤掉
+		],
+		{ now, freshCutoffMs: win },
+	);
+	assert.deepEqual(records.map((r) => r.label), ["waiting-1"]);
 });

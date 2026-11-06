@@ -23,7 +23,7 @@
  */
 
 import { Box, Text } from "@earendil-works/pi-tui";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { convertToLlm, generateSummaryWithUsage } from "@earendil-works/pi-coding-agent";
@@ -76,14 +76,44 @@ function ledgerPath(sessionId: string): string {
 	return join(ledgerDir(), `${sessionId.replace(/[^A-Za-z0-9._-]+/g, "_")}.json`);
 }
 
+/**
+ * 跨会话合并读取：当前会话台账 + 台账目录内全部其他会话的台账按 tab label
+ * 合并（updatedAt 新者胜）。根因修复：台账按 sessionId 分文件，换会话/新会话
+ * 或压缩清空条目后，本会话文件为空 → 历史数据"断裂"（用户实测 /board 只剩
+ * 折叠行、--all 只剩一条在跑）。tab 生命周期真相是机器全局的，读取合并全局、
+ * 写入仍落当前会话文件（真源结构不变）。
+ */
 function loadLedger(sessionId: string): BoardLedger {
+	const merged = emptyLedger(new Date().toISOString());
+	const readOne = (path: string, prefer: boolean): void => {
+		try {
+			const parsed = JSON.parse(readFileSync(path, "utf8")) as BoardLedger;
+			if (parsed?.v !== 1 || !parsed.tabs || typeof parsed.tabs !== "object") return;
+			for (const [label, rec] of Object.entries(parsed.tabs)) {
+				const existing = merged.tabs[label];
+				if (!prefer || !existing || Date.parse(parsed.updatedAt ?? "") >= Date.parse(existing.lastAt ?? "")) {
+					if (!existing || prefer) merged.tabs[label] = rec;
+				}
+			}
+			if (Date.parse(parsed.updatedAt ?? "") > Date.parse(merged.updatedAt)) merged.updatedAt = parsed.updatedAt;
+		} catch {
+			/* 坏文件跳过 */
+		}
+	};
+	// 当前会话文件优先（同 label 冲突时以它为准），其余文件补充
+	readOne(ledgerPath(sessionId), true);
+	const dir = ledgerDir();
 	try {
-		const parsed = JSON.parse(readFileSync(ledgerPath(sessionId), "utf8")) as BoardLedger;
-		if (parsed?.v === 1 && parsed.tabs && typeof parsed.tabs === "object") return parsed;
+		for (const name of readdirSync(dir)) {
+			if (!name.endsWith(".json")) continue;
+			const sid = name.replace(/\.json$/, "");
+			if (sid === sessionId) continue;
+			readOne(join(dir, name), false);
+		}
 	} catch {
-		/* 无台账/坏文件：从空开始 */
+		/* 目录不可读：只剩当前文件 */
 	}
-	return emptyLedger(new Date().toISOString());
+	return merged;
 }
 
 function saveLedger(sessionId: string, ledger: BoardLedger): void {
@@ -129,7 +159,12 @@ export default function boardExtension(pi: ExtensionAPI) {
 		let ledger = loadLedger(lastSessionId ?? "unknown");
 		ledger = pruneLedger(ledger, ttlMs(), now.getTime());
 		mergeIntoLedger(ledger, records, now.toISOString());
-		const merged = mergeSnapshots(Object.values(ledger.tabs), currentSnapshots());
+		const merged = mergeSnapshots(Object.values(ledger.tabs), currentSnapshots(), {
+			now: now.getTime(),
+			// 快照新鲜度对齐近窗：dispatched 但闲置（如等拍板）的在跑 tab 不得
+			// 因 30min 无事件被滤掉；超过近窗（默认 24h）仍无事件视为残留
+			freshCutoffMs: allHistory ? Number.POSITIVE_INFINITY : resolveRecentWindowMs(process.env),
+		});
 		saveLedger(lastSessionId ?? "unknown", ledger);
 		// 老化分层（压缩卡/活看板卡同规则）：在跑+近窗+带挂账全文，更早折叠；
 		// 真源（台账）全量保留，/board --all 查全史。
