@@ -559,3 +559,53 @@ test("来源区分三路径：/unified→unified 摘要；原生压缩→不拦�
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+/* -------------------- 看板老化（分层呈现，真源不动） -------------------- */
+
+import { BOARD_RECENT_ENV_VAR, isAged, resolveRecentWindowMs } from "../board-core.ts";
+
+const H = 3600000;
+const ago = (h: number, base: number) => new Date(base - h * H).toISOString();
+
+test("老化边界：在跑/近窗内全文，超窗已结束入折叠池", () => {
+	const now = Date.parse("2026-01-10T12:00:00Z");
+	const win = 24 * H;
+	const running = { label: "r-1", project: "p", status: "running" as const, lastAt: "" };
+	const fresh = { label: "f-1", project: "p", status: "reported" as const, outcome: "ok", lastAt: ago(23, now) };
+	const old = { label: "o-1", project: "p", status: "exited" as const, exitedAt: ago(48, now), lastAt: ago(48, now) };
+	assert.equal(isAged(running, now, win), false);
+	assert.equal(isAged(fresh, now, win), false);
+	assert.equal(isAged(old, now, win), true);
+	const text = renderBoard([running, fresh, old], { nowMs: now, recentWindowMs: win });
+	const lines = text.split("\n");
+	assert.ok(lines.some((l) => l.startsWith("r-1 (p) — 在跑")));
+	assert.ok(lines.some((l) => l.startsWith("f-1 (p) — 已回执 · ok")));
+	assert.ok(!lines.some((l) => l.startsWith("o-1 (")));
+	assert.match(text, /另有 1 个已结束 tab.*最早 2026-01-08.*\/board --all/);
+	// 全史：不老化（台账真源不动，/board --all 查看）
+	const full = renderBoard([running, fresh, old], {});
+	assert.ok(full.split("\n").some((l) => l.startsWith("o-1 (")));
+});
+
+test("挂账豁免：带 openItems/未答问题者超窗也全文常驻，挂账清空才入老化池", () => {
+	const now = Date.parse("2026-01-10T12:00:00Z");
+	const win = 24 * H;
+	const withDebt = { label: "d-1", project: "p", status: "reported" as const, openItems: "等待用户确认", lastAt: ago(72, now) };
+	const withQ = { label: "q-1", project: "p", status: "exited" as const, pendingQuestions: 1, lastAt: ago(72, now) };
+	const noDebt = { label: "n-1", project: "p", status: "reported" as const, openItems: "", lastAt: ago(72, now) };
+	assert.equal(isAged(withDebt, now, win), false);
+	assert.equal(isAged(withQ, now, win), false);
+	assert.equal(isAged(noDebt, now, win), true);
+	const text = renderBoard([withDebt, withQ, noDebt], { nowMs: now, recentWindowMs: win });
+	assert.match(text, /d-1 \(p\) — 已回执/);
+	assert.match(text, /q-1 \(p\) — 已自退/);
+	assert.ok(!text.includes("n-1 ("));
+});
+
+test("时间未知者保守不老化；env 解析（同现有命名风格）", () => {
+	const now = Date.parse("2026-01-10T12:00:00Z");
+	assert.equal(isAged({ label: "u-1", project: "p", status: "reported" as const, lastAt: "" }, now, 24 * H), false);
+	assert.equal(resolveRecentWindowMs({ PI_PPS_BOARD_RECENT_H: "12" }), 12 * H);
+	assert.equal(resolveRecentWindowMs({}), 24 * H);
+	assert.equal(resolveRecentWindowMs({ [BOARD_RECENT_ENV_VAR]: "abc" }), 24 * H);
+});

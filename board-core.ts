@@ -136,7 +136,12 @@ export function extractTabRecords(entries: unknown[]): TabRecord[] {
 		if (e?.type === "message" && e.message?.role === "user") {
 			const text = userText(e.message.content);
 			if (!text) continue;
-			const parsed = parseReportMessage(text);
+			// 老化需要事件时间：条目 timestamp > 消息内 timestamp > 空（空则保守不老化）
+			const ts =
+				(raw as { timestamp?: string }).timestamp ??
+				(e.message as { timestamp?: string }).timestamp ??
+				"";
+			const parsed = parseReportMessage(text, ts);
 			if (parsed) {
 				touch(parsed.label, {
 					project: parsed.project,
@@ -232,23 +237,70 @@ const STATUS_TEXT: Record<TabStatus, string> = {
 	exited: "已自退",
 };
 
-/** 渲染看板文本：顶部统计行 + 每 tab 一行。 */
-export function renderBoard(records: TabRecord[], opts?: { now?: string }): string {
+/** 老化近窗 env（小时）：结束 tab 超窗折叠，默认 24h。 */
+export const BOARD_RECENT_ENV_VAR = "PI_PPS_BOARD_RECENT_H";
+export const BOARD_RECENT_DEFAULT_H = 24;
+
+export function resolveRecentWindowMs(env: Record<string, string | undefined> = process.env): number {
+	const n = Number(env[BOARD_RECENT_ENV_VAR]);
+	return Number.isFinite(n) && n > 0 ? n * 3600000 : BOARD_RECENT_DEFAULT_H * 3600000;
+}
+
+/**
+ * 老化判定：已结束（回执/自退）且无挂账、无未答问题、时间可解析且早于近窗
+ * → 入折叠池。在跑 tab、带挂账/未答者（监督线索不丢）、时间未知者（保守）
+ * 永不老化。
+ */
+export function isAged(r: TabRecord, nowMs: number, recentWindowMs: number): boolean {
+	if (r.status === "running") return false;
+	if (r.openItems || r.pendingQuestions) return false;
+	const t = Date.parse(r.lastAt);
+	if (!Number.isFinite(t)) return false;
+	return nowMs - t > recentWindowMs;
+}
+
+/** 渲染看板文本：顶部统计行 + 每 tab 一行。
+ *  老化分层（opts.nowMs/recentWindowMs 提供时启用）：在跑 + 近窗内结束 +
+ *  带挂账/未答者全文常驻；更早的已结束 tab 折叠为一行统计（计数+最早日期，
+ *  全史查看 /board --all）。台账真源不动。 */
+export function renderBoard(
+	records: TabRecord[],
+	opts?: { now?: string; nowMs?: number; recentWindowMs?: number },
+): string {
 	const counts = { running: 0, reported: 0, exited: 0 } as Record<TabStatus, number>;
 	for (const r of records) counts[r.status]++;
 	const header =
 		`[tab 看板] 共 ${records.length} 个 tab：在跑 ${counts.running} · 已回执 ${counts.reported} · 已自退 ${counts.exited}` +
 		(opts?.now ? ` · @ ${opts.now}` : "");
 	if (records.length === 0) return `${header}\n（本会话没有 tab 记录）`;
-	const lines = records.map((r) => {
+	const nowMs = opts?.nowMs;
+	const win = opts?.recentWindowMs;
+	const lines: string[] = [];
+	const aged: TabRecord[] = [];
+	for (const r of records) {
+		if (nowMs !== undefined && win !== undefined && isAged(r, nowMs, win)) {
+			aged.push(r);
+			continue;
+		}
 		const bits: string[] = [`${r.label} (${r.project || "?"}) — ${STATUS_TEXT[r.status]}`];
 		if (r.status === "reported") bits.push(r.outcome || "（回执无 Outcome 行）");
 		if (r.status === "exited" && r.exitedAt) bits.push(`退于 ${r.exitedAt}`);
 		if (r.changes) bits.push(`改动: ${oneLine(r.changes)}`);
 		if (r.openItems) bits.push(`挂账: ${oneLine(r.openItems)}`);
 		if (r.pendingQuestions) bits.push(`未答问题×${r.pendingQuestions}`);
-		return bits.join(" · ");
-	});
+		lines.push(bits.join(" · "));
+	}
+	if (aged.length > 0) {
+		const earliest = aged
+			.map((r) => Date.parse(r.lastAt))
+			.filter((t) => Number.isFinite(t))
+			.reduce((a, b) => Math.min(a, b), Number.POSITIVE_INFINITY);
+		const date = Number.isFinite(earliest) ? new Date(earliest).toISOString().slice(0, 10) : "?";
+		const withDebt = aged.filter((r) => r.openItems || r.pendingQuestions).length; // 恒为 0，防御
+		lines.push(
+			`…另有 ${aged.length} 个已结束 tab 早已近窗（最早 ${date}）已折叠${withDebt ? `（${withDebt} 个带挂账，异常）` : ""}；全史查看 /board --all`,
+		);
+	}
 	return `${header}\n${lines.join("\n")}`;
 }
 

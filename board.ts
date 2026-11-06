@@ -28,6 +28,8 @@ import { basename, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { convertToLlm, generateSummaryWithUsage } from "@earendil-works/pi-coding-agent";
 import {
+	BOARD_RECENT_ENV_VAR,
+	resolveRecentWindowMs,
 	BOARD_TICK_ENV_VAR,
 	COMPACT_IDLE_ENV_VAR,
 	maintenanceDue,
@@ -120,8 +122,8 @@ function notifyQuiet(uiOrCtx: ExtensionContext["ui"] | ExtensionContext, text: s
 }
 
 export default function boardExtension(pi: ExtensionAPI) {
-	/** 提取 + 台账合并（TTL 清理）+ 渲染；三条路径的公共管线。 */
-	const buildBoard = (entries: unknown[]): string => {
+	/** 提取 + 台账合并（TTL 清理）+ 渲染；各路径的公共管线。allHistory=全史（/board --all）。 */
+	const buildBoard = (entries: unknown[], allHistory = false): string => {
 		const now = new Date();
 		const records: TabRecord[] = extractTabRecords(entries);
 		let ledger = loadLedger(lastSessionId ?? "unknown");
@@ -129,7 +131,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 		mergeIntoLedger(ledger, records, now.toISOString());
 		const merged = mergeSnapshots(Object.values(ledger.tabs), currentSnapshots());
 		saveLedger(lastSessionId ?? "unknown", ledger);
-		return renderBoard(merged, { now: now.toISOString() });
+		// 老化分层（压缩卡/活看板卡同规则）：在跑+近窗+带挂账全文，更早折叠；
+		// 真源（台账）全量保留，/board --all 查全史。
+		const aging = allHistory ? {} : { nowMs: now.getTime(), recentWindowMs: resolveRecentWindowMs(process.env) };
+		return renderBoard(merged, { now: now.toISOString(), ...aging });
 	};
 
 	let lastSessionId: string | undefined;
@@ -430,10 +435,11 @@ export default function boardExtension(pi: ExtensionAPI) {
 
 	pi.registerCommand("board", {
 		description: "Render the deterministic tab lifecycle board (dispatch/receipt/self-exit)",
-		handler: async (_args, ctx) => {
+		handler: async (args, ctx) => {
 			lastSessionId = ctx.sessionManager.getSessionId();
 			const ui = ctx.ui;
-			const text = buildBoard(ctx.sessionManager.getEntries());
+			const all = args.trim().split(/\s+/).includes("--all");
+			const text = buildBoard(ctx.sessionManager.getEntries(), all);
 			notifyQuiet(ui, text);
 		},
 	});
