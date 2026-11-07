@@ -721,3 +721,103 @@ test("parseReportMessage：占位 Open items 落库归一化为空；真挂账�
 	assert.equal(mk("none")?.openItems, undefined);
 	assert.equal(mk("6 条建议待拍板")?.openItems, "6 条建议待拍板");
 });
+
+/* -------------------- 维护压缩失败重试（冷却锁不静默卡死） -------------------- */
+
+test("维护压缩：ctx.compact 拒绝时冷却锁在重试窗后解锁（不再整窗卡死）", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-board-compact-"));
+	try {
+		process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
+		process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
+		process.env.PI_PPS_BOARD_TICK_MS = "250"; // 钳位下限 250ms
+		process.env.PI_PPS_COMPACT_IDLE_MIN = "0.01"; // 600ms 空闲即触发
+		process.env.PI_PPS_COMPACT_RETRY_MIN = "0.01"; // 600ms 重试窗
+		const handlers = new Map<string, (e: unknown, ctx: unknown) => Promise<unknown> | unknown>();
+		let compactCalls = 0;
+		const fakePi = {
+			on: (event: string, h: (e: unknown, ctx: unknown) => Promise<unknown> | unknown) => handlers.set(event, h),
+			sendMessage: () => {},
+			registerMessageRenderer: () => {},
+			registerCommand: () => {},
+		};
+		const mod = await import("../board.ts");
+		(mod as { default: (pi: unknown) => void }).default(fakePi);
+		const ctx = {
+			sessionManager: { getSessionId: () => "sess-c", getEntries: () => [] },
+			ui: { notify: () => {} },
+			compact: () => {
+				compactCalls++;
+				throw new Error("Already compacted"); // 内核同步拒绝路径
+			},
+		};
+		await handlers.get("session_start")!({}, ctx);
+		const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+		await sleep(2500); // 600ms 触发 + 首次失败 + 600ms 重试窗 + tick 250ms
+		assert.ok(compactCalls >= 2, `失败后应重试（实际 ${compactCalls} 次）`);
+	} finally {
+		for (const k of ["PI_PROJECT_SWITCHER_BOARD_DIR", "PI_PROJECT_SWITCHER_BOARD_TTL_MS", "PI_PPS_BOARD_TICK_MS", "PI_PPS_COMPACT_IDLE_MIN", "PI_PPS_COMPACT_RETRY_MIN"]) delete process.env[k];
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+/* -------------------- 用户输入侧看板透明显示（display-only 实证+回归） -------------------- */
+
+test("input 侧看板：notify 只走 UI（不 sendMessage、不动会话条目），默认摘要含统计+在跑行", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-board-input-"));
+	try {
+		process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
+		process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
+		process.env.PI_PPS_COMPACT_IDLE_MIN = "9999";
+		const now = new Date();
+		writeFileSync(join(dir, "sess-input.json"), JSON.stringify({
+			v: 1, updatedAt: now.toISOString(),
+			tabs: {
+				"run-1": { label: "run-1", project: "a", status: "running", lastAt: now.toISOString() },
+				"done-1": { label: "done-1", project: "a", status: "reported", outcome: "ok", lastAt: now.toISOString() },
+			},
+		}));
+		const handlers = new Map<string, (e: unknown, ctx: unknown) => Promise<unknown> | unknown>();
+		let sentCount = 0;
+		const fakePi = {
+			on: (event: string, h: (e: unknown, ctx: unknown) => Promise<unknown> | unknown) => handlers.set(event, h),
+			sendMessage: () => {
+				sentCount++;
+			},
+			registerMessageRenderer: () => {},
+			registerCommand: () => {},
+		};
+		const mod = await import("../board.ts");
+		(mod as { default: (pi: unknown) => void }).default(fakePi);
+		const entries: unknown[] = [];
+		const notified: string[] = [];
+		const ctx = {
+			sessionManager: { getSessionId: () => "sess-input", getEntries: () => entries },
+			ui: { notify: (t: string) => notified.push(t) },
+		};
+		await handlers.get("session_start")!({}, ctx);
+		notified.length = 0;
+		await handlers.get("input")!({}, ctx);
+		// 机械断言：notify 路径零上下文副作用——不 sendMessage、会话条目不动
+		assert.equal(sentCount, 0, "input 侧看板不得 sendMessage（模型上下文不重复注入）");
+		assert.equal(entries.length, 0, "input 侧看板不得新增会话条目（display-only）");
+		assert.equal(notified.length, 1);
+		const text = notified[0];
+		// 注：真实 STATE_ROOT 的在途快照（本开发 tab 等）也会并入，故只断言
+		// 本测试台账的条目与统计行形状
+		assert.match(text, /共 \d+ 个 tab：在跑 \d+/);
+		assert.match(text, /run-1 \(a\) — 在跑/);
+		assert.ok(!text.includes("done-1 ("), "摘要模式不含已回执行");
+		// full 模式
+		process.env.PI_PPS_INPUT_BOARD = "full";
+		await handlers.get("input")!({}, ctx);
+		assert.ok(notified.at(-1)!.includes("done-1 ("));
+		// off 模式
+		process.env.PI_PPS_INPUT_BOARD = "off";
+		const before = notified.length;
+		await handlers.get("input")!({}, ctx);
+		assert.equal(notified.length, before);
+	} finally {
+		for (const k of ["PI_PROJECT_SWITCHER_BOARD_DIR", "PI_PROJECT_SWITCHER_BOARD_TTL_MS", "PI_PPS_COMPACT_IDLE_MIN", "PI_PPS_INPUT_BOARD"]) delete process.env[k];
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

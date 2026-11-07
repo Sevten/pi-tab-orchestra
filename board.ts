@@ -33,6 +33,7 @@ import {
 	BOARD_TICK_ENV_VAR,
 	COMPACT_IDLE_ENV_VAR,
 	maintenanceDue,
+	resolveCompactRetryMs,
 	refreshNeeded,
 	resolveBoardTickMs,
 	resolveCompactIdleMin,
@@ -213,6 +214,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 		getSessionId(): string;
 		getEntries(): unknown[];
 		compact(options?: unknown): void;
+		/** compact 的 promise 形态：catch 内核同步拒绝（维护重试语义依赖）。 */
+		compactP(): Promise<unknown>;
 	} | null = null;
 	let ticker: ReturnType<typeof setInterval> | undefined;
 
@@ -260,9 +263,21 @@ export default function boardExtension(pi: ExtensionAPI) {
 			// TTL 对齐维护：空闲≈阈值时发起一次真压缩（unified 管线），摘要
 			// 调用吃缓存尾热；活跃期绝不触发，本空闲窗只触发一次。
 			if (maintenanceDue(lastActivityMs, Date.now(), resolveCompactIdleMin(process.env), compactRequested)) {
-				compactRequested = true;
+				compactRequested = true; // 先锁（防在途重复点火）
 				requestUnified();
-				ctx.compact(); // 编程式真压缩 → session_before_compact unified 管线
+				// 编程式真压缩 → session_before_compact unified 管线。
+				// 必须 catch：pi 内核 compact 会同步拒绝（"Already compacted"/
+				// "Nothing to compact (session too small)"/无模型/handler 异常），
+				// 不接住则冷却锁永不释放，整个空闲窗静默卡死无重试。
+				void ctx.compactP().then(() => {
+					compactRequested = true;
+				}).catch(() => {
+					// 失败（内核同步拒绝）：保持冷却锁，重试窗（默认 10min）后
+					// 解锁重试——既不静默卡死整窗，也不按 30s tick 连打失败压缩
+					setTimeout(() => {
+						compactRequested = false;
+					}, resolveCompactRetryMs(process.env)).unref?.();
+				});
 			}
 		} catch {
 			/* stale / 无 compact 能力：静默 */
@@ -280,6 +295,13 @@ export default function boardExtension(pi: ExtensionAPI) {
 			getSessionId: () => ctx.sessionManager.getSessionId(),
 			getEntries: () => ctx.sessionManager.getEntries(),
 			compact: (options?: unknown) => ctx.compact(options as never),
+			compactP: () => {
+				try {
+					return Promise.resolve((ctx.compact as unknown as (o?: unknown) => unknown)());
+				} catch (e) {
+					return Promise.reject(e); // 内核同步抛出（如 compact 能力缺失）
+				}
+			},
 		};
 		if (!ticker) {
 			ticker = setInterval(tick, resolveBoardTickMs(process.env));
@@ -292,7 +314,27 @@ export default function boardExtension(pi: ExtensionAPI) {
 		lastActivityMs = Date.now();
 		compactRequested = false;
 	};
-	pi.on("input", () => markActivity());
+
+	/** 用户输入侧看板透明显示：off | summary（默认，统计行+在跑行）| full。 */
+	const inputBoardText = (ctx: ExtensionContext): string | null => {
+		const mode = (process.env.PI_PPS_INPUT_BOARD ?? "summary").trim().toLowerCase();
+		if (mode === "off") return null;
+		const lines = buildBoard(ctx.sessionManager.getEntries()).split("\n");
+		if (mode === "full") return lines.join("\n");
+		return [lines[0], ...lines.slice(1).filter((l) => l.includes("— 在跑"))].join("\n");
+	};
+	pi.on("input", (_event, ctx) => {
+		markActivity();
+		// 纯人读投影：ui.notify 为 display-only（不落 session、不进模型上下文，
+		// 已实证 interactive-mode showStatus 仅写 TUI 组件）；模型侧看板仍是
+		// 活看板卡，不重复注入。
+		try {
+			const text = inputBoardText(ctx);
+			if (text) notifyQuiet(ctx, text);
+		} catch {
+			/* stale：放弃显示 */
+		}
+	});
 
 	// turn_end 边界：待刷新内容经 context_edit 原地写入在架卡片
 	// （append-only edit：原条目不动，投影层改其内容；零 LLM、不 continue）。

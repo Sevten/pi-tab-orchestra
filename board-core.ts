@@ -247,6 +247,15 @@ const STATUS_TEXT: Record<TabStatus, string> = {
 export const BOARD_RECENT_ENV_VAR = "PI_PPS_BOARD_RECENT_H";
 export const BOARD_RECENT_DEFAULT_H = 24;
 
+/** 维护压缩失败重试窗 env（分钟），默认 10。 */
+export const COMPACT_RETRY_ENV_VAR = "PI_PPS_COMPACT_RETRY_MIN";
+export const COMPACT_RETRY_DEFAULT_MIN = 10;
+
+export function resolveCompactRetryMs(env: Record<string, string | undefined> = process.env): number {
+	const n = Number(env[COMPACT_RETRY_ENV_VAR]);
+	return Number.isFinite(n) && n >= 0 ? n * 60000 : COMPACT_RETRY_DEFAULT_MIN * 60000;
+}
+
 export function resolveRecentWindowMs(env: Record<string, string | undefined> = process.env): number {
 	const n = Number(env[BOARD_RECENT_ENV_VAR]);
 	return Number.isFinite(n) && n > 0 ? n * 3600000 : BOARD_RECENT_DEFAULT_H * 3600000;
