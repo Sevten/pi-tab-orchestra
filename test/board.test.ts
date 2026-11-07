@@ -41,7 +41,8 @@ test("parseReportMessage: 抬头 + 骨架小节", () => {
 	assert.equal(r.project, "api");
 	assert.equal(r.outcome, "看板已上线并 push");
 	assert.equal(r.changes, "board.ts, board-core.ts");
-	assert.equal(r.openItems, "none");
+	// 占位文本归一化："none"不算挂账，落库为空
+	assert.equal(r.openItems, undefined);
 	assert.equal(r.lastAt, "2026-01-01T00:00:00Z");
 });
 
@@ -686,4 +687,37 @@ test("回归：dispatched 但闲置（如等拍板）的在跑快照不因 30min
 		{ now, freshCutoffMs: win },
 	);
 	assert.deepEqual(records.map((r) => r.label), ["waiting-1"]);
+});
+
+/* -------------------- 挂账豁免占位文本误伤（hubs-git-init 回归） -------------------- */
+
+test("老化：占位挂账文本（\"无。备注：…\"）不豁免，真挂账（如 product-doc 建议清单）继续豁免", () => {
+	const now = Date.now();
+	const old = now - 48 * 3600000; // 出 24h 窗
+	const win = 24 * 3600000;
+	// "无。备注：…"字面非空 → 修复前被误豁免常驻全文；修复后应老化入折叠池
+	const hubsGitInit = { label: "hubs-git-init", project: "a", status: "exited", openItems: "无。备注：bare 仓与枢纽软链详见 NOTES", lastAt: new Date(old).toISOString() } as TabRecord;
+	assert.equal(isAged(hubsGitInit, now, win), true);
+	// 其余占位变体
+	for (const ph of ["none", "无", "无。", "None", "N/A", "无挂账", "没有挂账。备注：略"]) {
+		assert.equal(isAged({ label: "x", project: "a", status: "reported", openItems: ph, lastAt: new Date(old).toISOString() } as TabRecord, now, win), true, ph);
+	}
+	// 真挂账（product-doc 的 6 条建议）必须继续豁免
+	const realDebt = { label: "product-doc", project: "a", status: "reported", openItems: "6 条建议待拍板：①… ②…", lastAt: new Date(old).toISOString() } as TabRecord;
+	assert.equal(isAged(realDebt, now, win), false);
+	// 未答问题计数照旧豁免
+	assert.equal(isAged({ label: "y", project: "a", status: "reported", pendingQuestions: 2, lastAt: new Date(old).toISOString() } as TabRecord, now, win), false);
+});
+
+test("parseReportMessage：占位 Open items 落库归一化为空；真挂账原样保留", () => {
+	const mk = (items: string) => parseReportMessage([
+		"[report from tab t-1 (p)]",
+		"",
+		"[RETURN REPORT | complete]",
+		"Outcome: ok",
+		`Open items: ${items}`,
+	].join("\n"), "2026-01-01T00:00:00Z");
+	assert.equal(mk("无。备注：已同步上游")?.openItems, undefined);
+	assert.equal(mk("none")?.openItems, undefined);
+	assert.equal(mk("6 条建议待拍板")?.openItems, "6 条建议待拍板");
 });

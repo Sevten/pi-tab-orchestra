@@ -72,7 +72,7 @@ export function parseReportMessage(text: string, fallbackAt = ""): Omit<TabRecor
 		project: m[2],
 		outcome: grabSection(body, "Outcome") ?? undefined,
 		changes: grabSection(body, "Changes") ?? undefined,
-		openItems: grabSection(body, "Open items") ?? undefined,
+		openItems: openItemsOf(body),
 		lastAt: fallbackAt,
 	};
 }
@@ -81,6 +81,12 @@ export function parseReportMessage(text: string, fallbackAt = ""): Omit<TabRecor
 function grabSection(body: string, name: string): string | null {
 	const m = body.match(new RegExp(`^${name}\\s*[:：][ \\t]*(.+)$`, "m"));
 	return m ? m[1].trim() : null;
+}
+
+/** Open items 提取 + 占位归一化："无/none/无。备注：…"类归一化为空（不算挂账）。 */
+function openItemsOf(body: string): string | undefined {
+	const v = grabSection(body, "Open items");
+	return v && !PLACEHOLDER_DEBT_RE.test(v.trim()) ? v : undefined;
 }
 
 /* ------------------------------------------------------------------ */
@@ -247,13 +253,25 @@ export function resolveRecentWindowMs(env: Record<string, string | undefined> = 
 }
 
 /**
+ * 占位文本判定：「无/none/无挂账」类（可带句读、可带"备注：…"尾注）不算真挂账。
+ * 误伤案例：hubs-git-init 的 openItems="无。备注：…"字面非空，被豁免永久常驻；
+ * 真挂账（如"6 条建议"）不匹配此模式，照常豁免。
+ */
+const PLACEHOLDER_DEBT_RE = /^(?:无挂账|没有挂账|无|没有|none|n\/a)\s*[。．.;，,！!？?]?\s*(?:备注[:：]?.*)?$/i;
+
+export function isPlaceholderDebt(v: string | undefined | null): boolean {
+	if (!v) return true;
+	return PLACEHOLDER_DEBT_RE.test(v.trim());
+}
+
+/**
  * 老化判定：已结束（回执/自退）且无挂账、无未答问题、时间可解析且早于近窗
  * → 入折叠池。在跑 tab、带挂账/未答者（监督线索不丢）、时间未知者（保守）
- * 永不老化。
+ * 永不老化。挂账/未答为占位文本（"无"类）视同空，不豁免。
  */
 export function isAged(r: TabRecord, nowMs: number, recentWindowMs: number): boolean {
 	if (r.status === "running") return false;
-	if (r.openItems || r.pendingQuestions) return false;
+	if (!isPlaceholderDebt(r.openItems) || (r.pendingQuestions ?? 0) > 0) return false;
 	const t = Date.parse(r.lastAt);
 	if (!Number.isFinite(t)) return false;
 	return nowMs - t > recentWindowMs;
@@ -286,7 +304,7 @@ export function renderBoard(
 		if (r.status === "reported") bits.push(r.outcome || "（回执无 Outcome 行）");
 		if (r.status === "exited" && r.exitedAt) bits.push(`退于 ${r.exitedAt}`);
 		if (r.changes) bits.push(`改动: ${oneLine(r.changes)}`);
-		if (r.openItems) bits.push(`挂账: ${oneLine(r.openItems)}`);
+		if (!isPlaceholderDebt(r.openItems)) bits.push(`挂账: ${oneLine(r.openItems!)}`);
 		if (r.pendingQuestions) bits.push(`未答问题×${r.pendingQuestions}`);
 		lines.push(bits.join(" · "));
 	}
@@ -296,7 +314,7 @@ export function renderBoard(
 			.filter((t) => Number.isFinite(t))
 			.reduce((a, b) => Math.min(a, b), Number.POSITIVE_INFINITY);
 		const date = Number.isFinite(earliest) ? new Date(earliest).toISOString().slice(0, 10) : "?";
-		const withDebt = aged.filter((r) => r.openItems || r.pendingQuestions).length; // 恒为 0，防御
+		const withDebt = aged.filter((r) => !isPlaceholderDebt(r.openItems) || (r.pendingQuestions ?? 0) > 0).length;
 		lines.push(
 			`…另有 ${aged.length} 个已结束 tab 早已近窗（最早 ${date}）已折叠${withDebt ? `（${withDebt} 个带挂账，异常）` : ""}；全史查看 /board --all`,
 		);
