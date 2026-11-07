@@ -116,6 +116,14 @@ switch_project({..., toolPolicy: { denyRules: [{tool:"bash", pattern:"rm -rf"}] 
 
 邮箱目录/轮询间隔可用 env `PI_PROJECT_SWITCHER_MAILBOX` / `PI_PROJECT_SWITCHER_MAILBOX_INTERVAL_MS` 整体覆盖（场地隔离/测试用）。
 
+## watchdog（P9：tab 异常看门狗，扩展常驻）
+
+非派遣会话（origin 侧）启动即常驻扫描台账（board）+ 状态快照，确定性判定 6 种异常信号：unanswered-question（未答 ask_user 超时）、silent（活动相位事件静默）、long-command（单命令超长）、overdue（超时未回执）、silent-idle（干完活在发呆不 return）、err-burst（连续工具失败）。告警经 mailbox 以 `[watchdog]` followUp 唤醒对应 origin（零 LLM，只陈述事实不处置）。
+
+节流：per-signal 冷却（默认 60min）+ 全局最小唤醒间隔（5min）+ `~/.pi/agent/pi-project-switcher/watchdog.json` `{"enabled": false}` 一键关（tick 即时生效）。阈值优先级：env `PI_PPS_WD_*` > watchdog.json > 默认。
+
+阈值反馈闭环：每次告警落 `watchdog/events.json`（邮件行内带 event id）；用 `watchdog_events` 工具把每条标注为 `real`（真问题）或 `false-alarm`（虚惊），攒阈值校准数据。取舍：pi 未运行时 watchdog 不工作（知情接受，下个会话首扫补报）。
+
 ## 注意
 
 - pi 必须运行在 tmux 内，否则 tab 功能不可用（会明确报错，无降级）

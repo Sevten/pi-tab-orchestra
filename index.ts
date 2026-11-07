@@ -93,6 +93,7 @@ import {
 	type DispatchPlan,
 } from "./dispatch.ts";
 import { migrateSessionFile, validateSwitchInput } from "./inplace.ts";
+import { annotateEventOnDisk, loadEvents, resolveWatchdogStateRoot, startWatchdog, type WatchdogHandle } from "./watchdog.ts";
 import {
 	formatReport,
 	locateSessionFile,
@@ -414,6 +415,8 @@ export default function (pi: ExtensionAPI) {
 	let policyEnforcer: PolicyEnforcer | null = null;
 	/** origin 回合预算（§7 Backlog）：反向约束 origin 自身的长动作回合，场地开关启用才存在 */
 	let originBudget: OriginBudget | null = null;
+	/** P9 watchdog（扩展常驻，origin 侧）：与邮箱轮询同级的 setInterval。 */
+	let watchdogHandle: WatchdogHandle | null = null;
 
 	/** P6: policy 与面包屑同存 session（custom entry），/resume 后仍生效 */
 	const POLICY_ENTRY = "PI_TAB_POLICY";
@@ -476,6 +479,17 @@ export default function (pi: ExtensionAPI) {
 			originBudget = budget.config ? new OriginBudget(budget.config) : null;
 		} else {
 			originBudget = null;
+		}
+		// P9 watchdog（▲已决 2026-11-08：扩展常驻形态）：非派遣会话（origin 侧）
+		// 常驻扫描台账+快照，异常信号经既有邮箱管道唤醒。被派遣 tab 不参与
+		// （被观察对象；多 origin 共享磁盘冷却状态去重）。
+		watchdogHandle?.stop();
+		watchdogHandle = null;
+		if (!parseTabMarker(process.env[TAB_ENV_VAR])) {
+			watchdogHandle = startWatchdog({
+				mailboxDir,
+				log: (m) => console.error(`[pi-project-switcher watchdog] ${m}`),
+			});
 		}
 		// 空闲计时自杀（§3.3.3 ④）：只在被派遣的 tab 里装表；场地属性不绑会话，
 		// startup/resume 都重读。装表 ≠ 启动：return_project 才 arm。
@@ -625,6 +639,8 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", () => {
 		ctlServer?.stop();
 		ctlServer = null;
+		watchdogHandle?.stop();
+		watchdogHandle = null;
 		if (idleTimer) {
 			clearInterval(idleTimer);
 			idleTimer = undefined;
@@ -680,6 +696,12 @@ export default function (pi: ExtensionAPI) {
 			// tab 空闲自退留痕：卡片告知 + 抹掉它带不走的挂起问题。
 			if (mail.kind === "tombstone") {
 				receiveTombstone(mail);
+				return;
+			}
+			// P9 watchdog 告警：正文自带 [watchdog] 抬头与 event id，直接注入
+			// （不走 [report from tab] 前缀，避免被台账误认为 tab 回执）。
+			if (mail.kind === "watchdog") {
+				piSend(() => pi.sendUserMessage(mail.report ?? "", { deliverAs: "followUp" }));
 				return;
 			}
 			// followUp queues until the current turn ends — origin streaming
@@ -1280,6 +1302,46 @@ export default function (pi: ExtensionAPI) {
 					onlyFile,
 					dryRun: params.dryRun,
 				}),
+			);
+		},
+	});
+
+	pi.registerTool({
+		name: "watchdog_events",
+		label: "Watchdog alert feedback",
+		description:
+			"List recent watchdog alert events and annotate each as a real problem or a false alarm. " +
+			"Every [watchdog] wake-up mail cites event ids like {event wd-...}: after handling them, " +
+			"annotate each with verdict 'real' or 'false-alarm'. This feedback log (watchdog-events.json) " +
+			"is the data source for calibrating watchdog thresholds; unannotated events are noise candidates.",
+		parameters: Type.Object({
+			tail: Type.Optional(Type.Number({ description: "List only the newest N events (default 20)." })),
+			annotateId: Type.Optional(
+				Type.String({ description: "Event id to annotate (from a [watchdog] mail or a previous listing)." }),
+			),
+			verdict: Type.Optional(
+				Type.String({ description: '"real" (true problem) or "false-alarm". Required with annotateId.' }),
+			),
+		}),
+		async execute(_id, params) {
+			const root = resolveWatchdogStateRoot();
+			let note = "";
+			if (params.annotateId) {
+				if (params.verdict !== "real" && params.verdict !== "false-alarm") {
+					return textResult('Error: verdict must be "real" or "false-alarm".');
+				}
+				const changed = annotateEventOnDisk(root, params.annotateId, params.verdict);
+				note = changed
+					? `\nAnnotated ${params.annotateId} as ${params.verdict}.`
+					: `\nNo change: ${params.annotateId} not found or already annotated.`;
+			}
+			const events = loadEvents(root).slice(-(params.tail ?? 20)).reverse();
+			const lines = events.map(
+				(e) =>
+					`${e.verdict ? `[${e.verdict}]` : "[pending]"} ${e.id} ${e.kind} ${e.tabLabel} (${e.tabProject}) @${e.at} — ${e.detail}`,
+			);
+			return textResult(
+				(lines.length ? lines.join("\n") : "No watchdog events recorded yet.") + note,
 			);
 		},
 	});

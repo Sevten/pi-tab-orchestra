@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	annotateEvent,
+	appendEvents,
 	evaluateSignals,
 	findOriginInEntries,
 	formatAlert,
@@ -14,7 +16,16 @@ import {
 
 const NOW = Date.parse("2026-01-10T12:00:00Z");
 const min = (n: number) => new Date(NOW - n * 60000).toISOString();
-const TH = { questionMin: 30, silentMin: 45, cmdMin: 10, cooldownMin: 60 };
+const TH = {
+	questionMin: 30,
+	silentMin: 45,
+	cmdMin: 10,
+	overdueMin: 60,
+	idleMin: 30,
+	errBurst: 3,
+	cooldownMin: 60,
+	globalCooldownMin: 5,
+};
 
 function snap(over: Partial<SnapshotView>): SnapshotView {
 	return {
@@ -33,6 +44,8 @@ test("阈值 env 覆盖 + 非法回退默认", () => {
 	assert.equal(resolveThresholds({ PI_PPS_WD_CMD_MIN: "20" }).cmdMin, 20);
 	assert.equal(resolveThresholds({ PI_PPS_WD_CMD_MIN: "-3" }).cmdMin, 10);
 	assert.equal(resolveThresholds({ PI_PPS_WD_CMD_MIN: "abc" }).cmdMin, 10);
+	assert.equal(resolveThresholds({ PI_PPS_WD_OVERDUE_MIN: "90" }).overdueMin, 90);
+	assert.equal(resolveThresholds({ PI_PPS_WD_ERR_BURST: "5" }).errBurst, 5);
 });
 
 test("信号①：台账挂起未答问题超时 → 告警，origin=台账文件名", () => {
@@ -74,19 +87,78 @@ test("信号①：未超阈 / 已自退 / 零未答 不告警", () => {
 	assert.equal(signals.length, 0);
 });
 
-test("信号②：dispatched 静默超阈告警；未派遣/未超阈/非 dispatched 不告警", () => {
+test("信号②⑤相位分工：streaming 静默报 silent，idle 静默报 silent-idle，不重叠；未派遣/未超阈不告警", () => {
 	const signals = evaluateSignals(
 		[],
 		[
-			snap({ sessionId: "t1", lastEventAt: min(50) }), // 静默 50min ≥ 45
+			snap({ sessionId: "t1", lastEventAt: min(50) }), // streaming 静默 50min ≥ 45
 			snap({ sessionId: "t2", lastEventAt: min(10) }), // 未超阈
 			snap({ sessionId: "t3", dispatched: false, lastEventAt: min(500) }), // 非派遣
+			snap({ sessionId: "t4", phase: "idle", lastEventAt: min(50) }), // idle 相位：归 silent-idle
+		],
+		TH,
+		NOW,
+	);
+	assert.deepEqual(
+		signals.map((s) => `${s.tabSessionId}:${s.kind}`).sort(),
+		["t1:silent", "t4:silent-idle"],
+	);
+});
+
+test("信号⑤：silent-idle——idle 相位静默超独立阈值；阈值内不报", () => {
+	const signals = evaluateSignals(
+		[],
+		[
+			snap({ sessionId: "t1", phase: "idle", lastEventAt: min(35) }), // 35 ≥ idleMin 30
+			snap({ sessionId: "t2", phase: "idle", lastEventAt: min(20) }), // 阈值内
 		],
 		TH,
 		NOW,
 	);
 	assert.equal(signals.length, 1);
-	assert.equal(signals[0].kind, "silent");
+	assert.equal(signals[0].kind, "silent-idle");
+	assert.equal(signals[0].tabSessionId, "t1");
+	assert.match(signals[0].detail, /疑似忘记 return/);
+});
+
+test("信号④：overdue——台账 running 超时未回执；reported/exited/阈值内不报", () => {
+	const signals = evaluateSignals(
+		[
+			{
+				originSessionId: "origin-1",
+				updatedAt: min(5),
+				tabs: {
+					"slow-1": { label: "slow-1", project: "p", status: "running", lastAt: min(90) }, // 90 ≥ 60
+					"ok-1": { label: "ok-1", project: "p", status: "running", lastAt: min(10) }, // 阈值内
+					"done-1": { label: "done-1", project: "p", status: "reported", lastAt: min(300) }, // 已回执
+					"gone-1": { label: "gone-1", project: "p", status: "exited", lastAt: min(300) }, // 已自退
+				},
+			},
+		],
+		[],
+		TH,
+		NOW,
+	);
+	assert.equal(signals.length, 1);
+	assert.equal(signals[0].kind, "overdue");
+	assert.equal(signals[0].originSessionId, "origin-1");
+	assert.equal(signals[0].tabLabel, "slow-1");
+	assert.match(signals[0].detail, /疑似契约违约/);
+});
+
+test("信号⑥：err-burst——failStreak ≥ N；旧快照缺字段按 0 不误报", () => {
+	const signals = evaluateSignals(
+		[],
+		[
+			snap({ sessionId: "t1", failStreak: 3, lastEventAt: min(1) }),
+			snap({ sessionId: "t2", failStreak: 2, lastEventAt: min(1) }), // 未达阈值
+			snap({ sessionId: "t3", lastEventAt: min(1) }), // 旧快照无 failStreak
+		],
+		TH,
+		NOW,
+	);
+	assert.equal(signals.length, 1);
+	assert.equal(signals[0].kind, "err-burst");
 	assert.equal(signals[0].tabSessionId, "t1");
 });
 
@@ -142,6 +214,38 @@ test("findOriginInEntries：取最近 enter 面包屑；无面包屑返回 null"
 	assert.equal(findOriginInEntries([]), null);
 });
 
+test("全局冷却闸（护栏 18）：全局静默窗内整批压下，过窗恢复；关掉则不启用", () => {
+	const mk = (): WatchSignal => ({
+		kind: "silent",
+		originSessionId: "o1",
+		tabSessionId: "t1",
+		tabLabel: "api-1",
+		tabProject: "api",
+		detail: "x",
+		at: min(99),
+	});
+	const first = pruneAndFilter(emptyWatchdogState(), [mk()], 60 * 60000, NOW, 5 * 60000);
+	assert.equal(first.alerts.length, 1);
+	// 全局窗内：另一个新 tab 的新信号也压下（不更新 per-signal 时间戳）
+	const blocked = pruneAndFilter(
+		first.state,
+		[{ ...mk(), tabSessionId: "t9", tabLabel: "web-9" }],
+		60 * 60000,
+		NOW + 3 * 60000,
+		5 * 60000,
+	);
+	assert.equal(blocked.alerts.length, 0);
+	// 过全局窗后恢复（且 per-signal 冷却未被提前消耗）
+	const later = pruneAndFilter(
+		blocked.state,
+		[{ ...mk(), tabSessionId: "t9", tabLabel: "web-9" }],
+		60 * 60000,
+		NOW + 6 * 60000,
+		5 * 60000,
+	);
+	assert.equal(later.alerts.length, 1);
+});
+
 test("formatAlert：多信号合并一封、含处置免责", () => {
 	const text = formatAlert("proj", [
 		{ kind: "silent", originSessionId: "o", tabSessionId: "t", tabLabel: "a", tabProject: "p", detail: "静默 50 分钟", at: "" },
@@ -151,4 +255,34 @@ test("formatAlert：多信号合并一封、含处置免责", () => {
 	assert.match(text, /\[silent\] 静默 50 分钟/);
 	assert.match(text, /\[long-command\] 命令 12 分钟/);
 	assert.match(text, /未做任何处置/);
+	assert.match(text, /watchdog_events 工具/);
+});
+
+test("反馈记录：appendEvents 带 id 入账；annotate 幂等且可改判", () => {
+	const sig: WatchSignal = {
+		kind: "silent",
+		originSessionId: "o1",
+		tabSessionId: "t1",
+		tabLabel: "a",
+		tabProject: "p",
+		detail: "静默 50 分钟",
+		at: min(50),
+	};
+	const { events, created } = appendEvents([], [sig], (i) => `wd-1-${i}`);
+	assert.equal(created.length, 1);
+	assert.equal(created[0].id, "wd-1-0");
+	assert.equal(events.length, 1);
+	assert.equal(events[0].verdict, undefined);
+	const marked = annotateEvent(events, "wd-1-0", "real", "2026-01-10T13:00:00Z");
+	assert.equal(marked[0].verdict, "real");
+	assert.equal(marked[0].verdictAt, "2026-01-10T13:00:00Z");
+	// 幂等：同值重标不变（引用相等）
+	assert.equal(annotateEvent(marked, "wd-1-0", "real"), marked);
+	// 改判更新 verdictAt
+	const flipped = annotateEvent(marked, "wd-1-0", "false-alarm", "2026-01-10T14:00:00Z");
+	assert.equal(flipped[0].verdict, "false-alarm");
+	// 容量上限：只保留最新 maxEvents 条
+	const many = Array.from({ length: 205 }, (_, i) => ({ ...sig, at: min(i) }));
+	const capped = appendEvents([], many, (i) => `wd-x-${i}`, 200);
+	assert.equal(capped.events.length, 200);
 });

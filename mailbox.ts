@@ -59,7 +59,7 @@ export interface Mail {
 	/** Unique id (also the file basename without .json). */
 	id: string;
 	/** Mail channel; absent = report (the original, and still the default). */
-	kind?: "report" | "question" | "tombstone";
+	kind?: "report" | "question" | "tombstone" | "watchdog";
 	/** Session id of the origin — the mailbox "address". */
 	originSessionId: string;
 	/** Sending tab identification, for the injected prefix line. */
@@ -92,6 +92,9 @@ function isDeliverable(parsed: Mail | null | undefined): boolean {
 			Boolean(parsed.tombstone.sessionId) &&
 			typeof parsed.tombstone.exitedAt === "string"
 		);
+	}
+	if (parsed.kind === "watchdog") {
+		return typeof parsed.report === "string" && Boolean(parsed.report.trim());
 	}
 	return typeof parsed.report === "string";
 }

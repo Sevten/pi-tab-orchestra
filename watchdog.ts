@@ -1,0 +1,386 @@
+/**
+ * watchdog — 扩展常驻的 tab 异常看门狗调度器（DESIGN-final §7 Phase 9，
+ * ▲已决 2026-11-08：形态定为扩展常驻 setInterval，外部脚本/cron 形态退役）。
+ *
+ * 与邮箱轮询同级的 setInterval，随 pps 扩展生命周期启停；只在**非派遣**
+ * 会话（origin 侧）启动——被派遣 tab 的进程不参与轮询（它是被观察对象，
+ * 也省一份 IO；多 origin 并存时共享磁盘冷却状态天然去重）。
+ *
+ * 取舍（用户知情接受）：pi 未运行时 watchdog 不工作。异常恰好发生在全部
+ * pi 进程都不在的窗口，只能等下一个会话启动后的首扫补报（冷却状态在
+ * 磁盘，不会重复报）。
+ *
+ * 零 LLM、确定性；只读快照/台账/会话文件，写路径仅两条：向 origin 的
+ * mailbox 投递 [watchdog] 唤醒邮件（kind="watchdog"，经既有邮箱管道注入
+ * 为 followUp）+ watchdog-events.json 反馈记录。
+ */
+
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { writeMail } from "./mailbox.ts";
+import {
+	annotateEvent,
+	appendEvents,
+	evaluateSignals,
+	findOriginInEntries,
+	formatAlert,
+	pruneAndFilter,
+	type LedgerTabView,
+	type SnapshotView,
+	type Verdict,
+	type WatchdogEvent,
+	type WatchdogState,
+	type WatchdogThresholds,
+} from "./watchdog-core.ts";
+
+/** 轮询周期（毫秒）：tick 只读磁盘，默认 60s。 */
+export const WD_INTERVAL_ENV_VAR = "PI_PPS_WD_INTERVAL_MS";
+/** 状态根覆盖（测试/场地隔离）。 */
+export const WD_STATE_ROOT_ENV_VAR = "PI_PPS_WD_STATE_ROOT";
+/** 一键关（watchdog.json 的 env 对偶）："0"/"off"/"false" 关。 */
+export const WD_ENABLED_ENV_VAR = "PI_PPS_WD_ENABLED";
+
+export const DEFAULT_WD_INTERVAL_MS = 60_000;
+
+/** 状态根解析（env 覆盖；工具与调度器同源）。 */
+export function resolveWatchdogStateRoot(): string {
+	return (
+		process.env[WD_STATE_ROOT_ENV_VAR]?.trim() ||
+		join(homedir(), ".pi", "agent", "pi-project-switcher")
+	);
+}
+
+/** watchdog.json：{"enabled": false} 一键关；其余键同阈值 env（驼峰）。 */
+export interface WatchdogFileConfig {
+	enabled?: boolean;
+	questionMin?: number;
+	silentMin?: number;
+	cmdMin?: number;
+	overdueMin?: number;
+	idleMin?: number;
+	errBurst?: number;
+	cooldownMin?: number;
+	globalCooldownMin?: number;
+}
+
+export interface WatchdogRunConfig {
+	enabled: boolean;
+	thresholds: WatchdogThresholds;
+}
+
+/** 配置解析（纯函数）：env 覆盖文件，文件覆盖默认；坏值回退默认。 */
+export function resolveWatchdogConfig(
+	env: Record<string, string | undefined>,
+	fileRaw?: string,
+): WatchdogRunConfig {
+	let file: WatchdogFileConfig = {};
+	if (fileRaw?.trim()) {
+		try {
+			const parsed = JSON.parse(fileRaw) as WatchdogFileConfig;
+			if (parsed && typeof parsed === "object") file = parsed;
+		} catch {
+			/* 坏文件按无文件处理 */
+		}
+	}
+	// 优先级：env > watchdog.json > 内置默认（与既有 env 覆盖口径一致）
+	const envNum = (v: string | undefined): number | undefined => {
+		const n = Number(v);
+		return Number.isFinite(n) && n > 0 ? n : undefined;
+	};
+	const fileNum = (v: unknown): number | undefined =>
+		typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
+	const pick = (envVal: number | undefined, fileVal: number | undefined, def: number): number =>
+		envVal ?? fileVal ?? def;
+	const envEnabled = env[WD_ENABLED_ENV_VAR]?.trim().toLowerCase();
+	const enabled =
+		envEnabled !== undefined && envEnabled !== ""
+			? !["0", "off", "false"].includes(envEnabled)
+			: file.enabled !== false;
+	return {
+		enabled,
+		thresholds: {
+			questionMin: pick(envNum(env.PI_PPS_WD_QUESTION_MIN), fileNum(file.questionMin), 30),
+			silentMin: pick(envNum(env.PI_PPS_WD_SILENT_MIN), fileNum(file.silentMin), 45),
+			cmdMin: pick(envNum(env.PI_PPS_WD_CMD_MIN), fileNum(file.cmdMin), 10),
+			overdueMin: pick(envNum(env.PI_PPS_WD_OVERDUE_MIN), fileNum(file.overdueMin), 60),
+			idleMin: pick(envNum(env.PI_PPS_WD_IDLE_MIN), fileNum(file.idleMin), 30),
+			errBurst: pick(envNum(env.PI_PPS_WD_ERR_BURST), fileNum(file.errBurst), 3),
+			cooldownMin: pick(envNum(env.PI_PPS_WD_COOLDOWN_MIN), fileNum(file.cooldownMin), 60),
+			globalCooldownMin: pick(envNum(env.PI_PPS_WD_GLOBAL_COOLDOWN_MIN), fileNum(file.globalCooldownMin), 5),
+		},
+	};
+}
+
+/* ------------------------------------------------------------------ */
+/* 磁盘扫描（从退役的 scripts/watchdog-run.ts 收编）                    */
+/* ------------------------------------------------------------------ */
+
+export function scanLedgers(
+	root: string,
+): { originSessionId: string; updatedAt: string; tabs: Record<string, LedgerTabView> }[] {
+	const dir = join(root, "board");
+	if (!existsSync(dir)) return [];
+	const out: { originSessionId: string; updatedAt: string; tabs: Record<string, LedgerTabView> }[] = [];
+	for (const name of readdirSync(dir)) {
+		if (!name.endsWith(".json")) continue;
+		try {
+			const parsed = JSON.parse(readFileSync(join(dir, name), "utf8")) as {
+				updatedAt?: string;
+				tabs?: Record<string, LedgerTabView>;
+			};
+			if (!parsed?.tabs || typeof parsed.tabs !== "object") continue;
+			out.push({
+				originSessionId: name.replace(/\.json$/, ""),
+				updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
+				tabs: parsed.tabs,
+			});
+		} catch {
+			/* 坏台账跳过 */
+		}
+	}
+	return out;
+}
+
+function isCurrentTool(v: unknown): v is { tool: string; summary: string; startedAt: string } {
+	const t = v as { tool?: unknown; summary?: unknown; startedAt?: unknown } | null;
+	return Boolean(t) && typeof (t as { tool?: unknown })?.tool === "string" && typeof (t as { startedAt?: unknown })?.startedAt === "string";
+}
+
+export function scanSnapshots(root: string): SnapshotView[] {
+	const dir = join(root, "ctl");
+	if (!existsSync(dir)) return [];
+	const out: SnapshotView[] = [];
+	for (const name of readdirSync(dir)) {
+		if (!name.endsWith(".status.json")) continue;
+		try {
+			const s = JSON.parse(readFileSync(join(dir, name), "utf8")) as Record<string, unknown>;
+			if (typeof s.sessionId !== "string" || typeof s.label !== "string") continue;
+			out.push({
+				sessionId: s.sessionId,
+				label: s.label,
+				project: typeof s.project === "string" ? s.project : "?",
+				dispatched: s.dispatched === true,
+				phase: typeof s.phase === "string" ? s.phase : "?",
+				lastEventAt: typeof s.lastEventAt === "string" ? s.lastEventAt : undefined,
+				currentTool: isCurrentTool(s.currentTool) ? s.currentTool : undefined,
+				failStreak: typeof s.failStreak === "number" && Number.isFinite(s.failStreak) ? s.failStreak : 0,
+			});
+		} catch {
+			/* 坏快照跳过 */
+		}
+	}
+	return out;
+}
+
+/**
+ * origin 地址解析：在 sessions 根下找 `<...>_<sessionId>.jsonl`，读尾部
+ * （面包屑在 session_start 落盘，尾部足够）找 enter 面包屑。非派遣 tab
+ * 返回 null——正常 tab 零打扰。
+ */
+export function resolveOrigin(tabSessionId: string, sessionsRoot = join(homedir(), ".pi", "agent", "sessions")): {
+	originSessionId: string;
+} | null {
+	if (!existsSync(sessionsRoot)) return null;
+	for (const dir of readdirSync(sessionsRoot)) {
+		const sub = join(sessionsRoot, dir);
+		let names: string[];
+		try {
+			if (!statSync(sub).isDirectory()) continue;
+			names = readdirSync(sub);
+		} catch {
+			continue;
+		}
+		const hit = names.find((n) => n.endsWith(`_${tabSessionId}.jsonl`));
+		if (!hit) continue;
+		try {
+			const full = join(sub, hit);
+			const size = statSync(full).size;
+			const start = Math.max(0, size - 512 * 1024); // 尾部 512KB 足够覆盖面包屑
+			const buf = readFileSync(full);
+			const text = buf.subarray(start).toString("utf8");
+			const lines = text.split("\n").slice(text.startsWith("{") ? 0 : 1); // 掐头防半行
+			const entries = lines
+				.filter((l) => l.trim().startsWith("{"))
+				.map((l) => JSON.parse(l) as unknown);
+			return findOriginInEntries(entries);
+		} catch {
+			return null;
+		}
+	}
+	return null;
+}
+
+/* ------------------------------------------------------------------ */
+/* 状态与反馈记录（落盘）                                              */
+/* ------------------------------------------------------------------ */
+
+const wdDir = (root: string) => join(root, "watchdog");
+const statePath = (root: string) => join(wdDir(root), "state.json");
+const eventsPath = (root: string) => join(wdDir(root), "events.json");
+const configPath = (root: string) => join(root, "watchdog.json");
+
+function loadState(root: string): WatchdogState {
+	try {
+		const parsed = JSON.parse(readFileSync(statePath(root), "utf8")) as WatchdogState;
+		if (parsed && typeof parsed.lastAlertAt === "object") return parsed;
+	} catch {
+		/* 无状态/坏文件：从空开始 */
+	}
+	return { lastAlertAt: {} };
+}
+
+export function loadEvents(root: string): WatchdogEvent[] {
+	try {
+		const parsed = JSON.parse(readFileSync(eventsPath(root), "utf8")) as unknown;
+		if (Array.isArray(parsed)) return parsed.filter((e) => e && typeof (e as WatchdogEvent).id === "string");
+	} catch {
+		/* 无记录：空 */
+	}
+	return [];
+}
+
+function saveEvents(root: string, events: WatchdogEvent[]): void {
+	mkdirSync(wdDir(root), { recursive: true });
+	writeFileSync(eventsPath(root), JSON.stringify(events, null, "\t"));
+}
+
+/** origin 侧标注接口（watchdog_events 工具用）：返回是否改动了文件。 */
+export function annotateEventOnDisk(root: string, id: string, verdict: Verdict): boolean {
+	const events = loadEvents(root);
+	const next = annotateEvent(events, id, verdict);
+	if (next === events) return false;
+	saveEvents(root, next);
+	return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* tick（单次扫描；导出供测试）                                        */
+/* ------------------------------------------------------------------ */
+
+export interface WatchdogTickDeps {
+	stateRoot: string;
+	mailboxDir: string;
+	sessionsRoot?: string;
+	config?: WatchdogRunConfig;
+	now?: () => number;
+	log?: (msg: string) => void;
+}
+
+/** 单次扫描：评信号 → 冷却过滤 → 分 origin 投 [watchdog] 邮件 + 记 events。 */
+export function runWatchdogTick(deps: WatchdogTickDeps): void {
+	const now = (deps.now ?? Date.now)();
+	const log = deps.log ?? (() => {});
+	let fileRaw: string | undefined;
+	try {
+		fileRaw = readFileSync(configPath(deps.stateRoot), "utf8");
+	} catch {
+		/* 无 watchdog.json：默认启用，正常 */
+	}
+	const config = deps.config ?? resolveWatchdogConfig(process.env, fileRaw);
+	if (!config.enabled) return; // 一键关：零打扰
+
+	const signals = evaluateSignals(
+		scanLedgers(deps.stateRoot),
+		scanSnapshots(deps.stateRoot),
+		config.thresholds,
+		now,
+	);
+	if (signals.length === 0) return;
+
+	// 快照信号补 origin 地址（台账信号自带）；解析不到的不告警（无收件人）
+	const resolved = signals.filter((s) => {
+		if (s.originSessionId) return true;
+		const origin = resolveOrigin(s.tabSessionId, deps.sessionsRoot);
+		if (!origin) {
+			log(`skip ${s.kind}:${s.tabLabel}: no dispatch breadcrumb (origin unknown)`);
+			return false;
+		}
+		s.originSessionId = origin.originSessionId;
+		return true;
+	});
+	if (resolved.length === 0) return;
+
+	const { alerts, state } = pruneAndFilter(
+		loadState(deps.stateRoot),
+		resolved,
+		config.thresholds.cooldownMin * 60000,
+		now,
+		config.thresholds.globalCooldownMin * 60000,
+	);
+	if (alerts.length === 0) return;
+
+	// 阈值反馈记录：先记 events（拿到 id），邮件行内引用
+	const stamp = new Date(now).toISOString().replace(/[^0-9]/g, "");
+	const { events, created } = appendEvents(loadEvents(deps.stateRoot), alerts, (i) => `wd-${stamp}-${i}`);
+	const idOf = new Map(created.map((e, i) => [i, e.id]));
+	const withIds = alerts.map((s, i) => ({ ...s, eventId: idOf.get(i) }));
+
+	// 按 origin 分组：一个 origin 一封邮件（一轮最多打扰一次）
+	const byOrigin = new Map<string, typeof withIds>();
+	for (const a of withIds) {
+		const list = byOrigin.get(a.originSessionId) ?? [];
+		list.push(a);
+		byOrigin.set(a.originSessionId, list);
+	}
+	for (const [originSessionId, list] of byOrigin) {
+		writeMail(deps.mailboxDir, {
+			kind: "watchdog",
+			originSessionId,
+			from: { label: "watchdog", project: "pps-watchdog" },
+			report: formatAlert("(见各 tab 行)", list),
+			at: new Date(now).toISOString(),
+		});
+		log(`mailed ${list.length} signal(s) -> ${originSessionId}`);
+	}
+
+	mkdirSync(wdDir(deps.stateRoot), { recursive: true });
+	writeFileSync(statePath(deps.stateRoot), JSON.stringify(state, null, "\t"));
+	saveEvents(deps.stateRoot, events);
+}
+
+/* ------------------------------------------------------------------ */
+/* 常驻调度（扩展接线）                                                */
+/* ------------------------------------------------------------------ */
+
+export interface WatchdogHandle {
+	stop(): void;
+}
+
+/**
+ * 扩展常驻调度：session_start 起扫、session_shutdown 停。tick 异常静默
+ * （下个 tick 重来）；interval 可 env 覆盖。
+ */
+export function startWatchdog(opts: {
+	stateRoot?: string;
+	mailboxDir: string;
+	sessionsRoot?: string;
+	intervalMs?: number;
+	log?: (msg: string) => void;
+}): WatchdogHandle {
+	const stateRoot = opts.stateRoot || process.env[WD_STATE_ROOT_ENV_VAR] || join(homedir(), ".pi", "agent", "pi-project-switcher");
+	const raw = Number(process.env[WD_INTERVAL_ENV_VAR] ?? "");
+	const intervalMs =
+		opts.intervalMs ?? (Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_WD_INTERVAL_MS);
+	const tick = (): void => {
+		try {
+			runWatchdogTick({
+				stateRoot,
+				mailboxDir: opts.mailboxDir,
+				...(opts.sessionsRoot ? { sessionsRoot: opts.sessionsRoot } : {}),
+				...(opts.log ? { log: opts.log } : {}),
+			});
+		} catch (err) {
+			(opts.log ?? (() => {}))(`tick failed: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	};
+	// 启动即首扫（补 pi 不在窗口内攒下的异常；磁盘冷却状态防重复）
+	tick();
+	const timer: ReturnType<typeof setInterval> = setInterval(tick, intervalMs);
+	timer.unref?.();
+	return {
+		stop(): void {
+			clearInterval(timer);
+		},
+	};
+}

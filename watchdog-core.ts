@@ -3,12 +3,22 @@
  * 自愈回路"）。零 LLM、确定性；唯一写路径是投递 mailbox 唤醒邮件（运行器
  * 脚本做，本模块只判定）。
  *
- * 三类信号（优先零估算信号，报警=通知 origin 判断，不自动处置）：
+ * 五类信号（优先零估算信号，报警=通知 origin 判断，不自动处置）：
  * ① 挂起未答 ask_user 超时——台账（board ledger）pendingQuestions>0 且
  *    事件时间超阈；origin 地址 = 台账文件名（即 origin sessionId）。
- * ② dispatched 但事件静默超阈——快照 dispatched=true 且 lastEventAt 超阈。
+ * ② dispatched 但事件静默超阈（活动相位）——快照 dispatched=true、
+ *    phase != idle 且 lastEventAt 超阈（idle 相位归 silent-idle，不重叠）。
  * ③ 单命令运行超长——快照 currentTool.startedAt 超阈（新增字段；旧快照
  *    缺字段则信号不可得，跳过不误报）。
+ * ④ overdue 超时未回执——台账（P7 board 生命周期台账）tab 仍 running 且
+ *    lastAt 超阈：疑似契约违约（不 return）或死亡无痕（无 tombstone）。
+ * ⑤ silent-idle 长时间静默——快照 dispatched 且 phase=idle、lastEventAt
+ *    超阈（独立阈值、更短）：干完活在发呆，疑似忘记 return 契约。
+ * ⑥ err-burst 连续失败——快照 failStreak ≥ N：疑似死磕错误路线。
+ * 未采纳候选（取舍理由见 DESIGN-final §7 Phase 9 实施记录）：stagnant/
+ * unresponsive（与②同数据源同语义）、budget（台账无预算字段）、
+ * deep-check/scope-drift（非纯机械，违背零 LLM 口径）、origin-long-turn
+ * （设计文档明示 backlog，不改变 P9 范围）。
  *
  * 去重冷却：同 (origin, tab, 信号) 在冷却窗内只报一次（状态文件由运行器
  * 持久化、本模块纯更新）。
@@ -25,8 +35,16 @@ export interface WatchdogThresholds {
 	silentMin: number;
 	/** ③ 单命令运行（分钟）。 */
 	cmdMin: number;
+	/** ④ 超时未回执：台账 running 距 lastAt（分钟）。 */
+	overdueMin: number;
+	/** ⑤ dispatched 且 idle 的静默（分钟），独立阈值（通常短于 silentMin）。 */
+	idleMin: number;
+	/** ⑥ 连续工具失败次数（failStreak ≥ N 即告警）。 */
+	errBurst: number;
 	/** 冷却窗（分钟）：同信号重复告警的最小间隔。 */
 	cooldownMin: number;
+	/** 全局最小唤醒间隔（分钟，护栏 18）：任一告警后的全局静默窗。 */
+	globalCooldownMin: number;
 }
 
 export function resolveThresholds(env: Record<string, string | undefined> = process.env): WatchdogThresholds {
@@ -38,7 +56,11 @@ export function resolveThresholds(env: Record<string, string | undefined> = proc
 		questionMin: num("PI_PPS_WD_QUESTION_MIN", 30),
 		silentMin: num("PI_PPS_WD_SILENT_MIN", 45),
 		cmdMin: num("PI_PPS_WD_CMD_MIN", 10),
+		overdueMin: num("PI_PPS_WD_OVERDUE_MIN", 60),
+		idleMin: num("PI_PPS_WD_IDLE_MIN", 30),
+		errBurst: num("PI_PPS_WD_ERR_BURST", 3),
 		cooldownMin: num("PI_PPS_WD_COOLDOWN_MIN", 60),
+		globalCooldownMin: num("PI_PPS_WD_GLOBAL_COOLDOWN_MIN", 5),
 	};
 }
 
@@ -65,9 +87,17 @@ export interface SnapshotView {
 	lastEventAt?: string;
 	/** 新增字段；旧快照缺失 → 信号③不可得，跳过。 */
 	currentTool?: { tool: string; summary: string; startedAt: string };
+	/** 连续失败次数；旧快照缺失按 0。 */
+	failStreak?: number;
 }
 
-export type SignalKind = "unanswered-question" | "silent" | "long-command";
+export type SignalKind =
+	| "unanswered-question"
+	| "silent"
+	| "long-command"
+	| "overdue"
+	| "silent-idle"
+	| "err-burst";
 
 export interface WatchSignal {
 	kind: SignalKind;
@@ -106,31 +136,46 @@ export function evaluateSignals(
 ): WatchSignal[] {
 	const out: WatchSignal[] = [];
 
-	// ① 挂起未答 ask_user（台账：origin 地址现成）
+	// ① 挂起未答 ask_user + ④ 超时未回执（台账：origin 地址现成）
 	for (const ledger of ledgers) {
 		for (const tab of Object.values(ledger.tabs)) {
-			if (!tab.pendingQuestions || tab.pendingQuestions <= 0) continue;
 			if (tab.status === "exited") continue; // 自退 tab 的问题已撤销（bug② 同源语义）
 			const age = ageMin(tab.lastAt ?? ledger.updatedAt, now);
-			if (!Number.isFinite(age) || age < th.questionMin) continue;
-			out.push({
-				kind: "unanswered-question",
-				originSessionId: ledger.originSessionId,
-				tabSessionId: "",
-				tabLabel: tab.label,
-				tabProject: tab.project ?? "?",
-				detail: `${tab.label} 有 ${tab.pendingQuestions} 条挂起未答的 ask_user 已超 ${Math.round(age)} 分钟（阈值 ${th.questionMin}），用户可能不在场`,
-				at: tab.lastAt ?? ledger.updatedAt,
-			});
+			if (Number.isFinite(age)) {
+				// ① 挂起未答 ask_user
+				if (tab.pendingQuestions && tab.pendingQuestions > 0 && age >= th.questionMin) {
+					out.push({
+						kind: "unanswered-question",
+						originSessionId: ledger.originSessionId,
+						tabSessionId: "",
+						tabLabel: tab.label,
+						tabProject: tab.project ?? "?",
+						detail: `${tab.label} 有 ${tab.pendingQuestions} 条挂起未答的 ask_user 已超 ${Math.round(age)} 分钟（阈值 ${th.questionMin}），用户可能不在场`,
+						at: tab.lastAt ?? ledger.updatedAt,
+					});
+				}
+				// ④ overdue：台账视角的契约违约（含死亡无痕——无回执无自退）
+				if (tab.status === "running" && age >= th.overdueMin) {
+					out.push({
+						kind: "overdue",
+						originSessionId: ledger.originSessionId,
+						tabSessionId: "",
+						tabLabel: tab.label,
+						tabProject: tab.project ?? "?",
+						detail: `${tab.label}（${tab.project ?? "?"}）已派遣 ${Math.round(age)} 分钟仍无回执/自退（台账 running，阈值 ${th.overdueMin}），疑似契约违约或异常死亡`,
+						at: tab.lastAt ?? ledger.updatedAt,
+					});
+				}
+			}
 		}
 	}
 
-	// ②③ 快照信号
+	// ②③⑤⑥ 快照信号
 	for (const snap of snapshots) {
 		if (!snap.dispatched) continue;
 		const silentAge = ageMin(snap.lastEventAt, now);
-		// ② 事件静默：无回执/无自退/状态无变化
-		if (Number.isFinite(silentAge) && silentAge >= th.silentMin) {
+		// ② 事件静默（活动相位：streaming/settling 无事件 = 疑似挂死/死循环）
+		if (snap.phase !== "idle" && Number.isFinite(silentAge) && silentAge >= th.silentMin) {
 			out.push({
 				kind: "silent",
 				originSessionId: "",
@@ -138,6 +183,31 @@ export function evaluateSignals(
 				tabLabel: snap.label,
 				tabProject: snap.project,
 				detail: `${snap.label} (${snap.project}) 已 dispatched 但 ${Math.round(silentAge)} 分钟无任何事件（阈值 ${th.silentMin}；phase=${snap.phase}）`,
+				at: snap.lastEventAt ?? "",
+			});
+		}
+		// ⑤ silent-idle：idle 相位长时间静默——干完活在发呆，疑似忘记 return
+		if (snap.phase === "idle" && Number.isFinite(silentAge) && silentAge >= th.idleMin) {
+			out.push({
+				kind: "silent-idle",
+				originSessionId: "",
+				tabSessionId: snap.sessionId,
+				tabLabel: snap.label,
+				tabProject: snap.project,
+				detail: `${snap.label} (${snap.project}) 已 idle ${Math.round(silentAge)} 分钟未回报（阈值 ${th.idleMin}），疑似忘记 return 契约`,
+				at: snap.lastEventAt ?? "",
+			});
+		}
+		// ⑥ err-burst：连续工具失败 ≥ N——疑似死磕错误路线
+		const streak = snap.failStreak ?? 0;
+		if (streak >= th.errBurst) {
+			out.push({
+				kind: "err-burst",
+				originSessionId: "",
+				tabSessionId: snap.sessionId,
+				tabLabel: snap.label,
+				tabProject: snap.project,
+				detail: `${snap.label} (${snap.project}) 已连续 ${streak} 次工具失败（阈值 ${th.errBurst}），疑似死磕错误路线`,
 				at: snap.lastEventAt ?? "",
 			});
 		}
@@ -168,6 +238,8 @@ export function evaluateSignals(
 export interface WatchdogState {
 	/** key = `${kind}:${originSessionId}:${tabSessionId || tabLabel}` → 上次告警时间。 */
 	lastAlertAt: Record<string, string>;
+	/** 全局最近一次告警时间（护栏 18 全局最小唤醒间隔）。 */
+	lastGlobalAlertAt?: string;
 }
 
 export function emptyWatchdogState(): WatchdogState {
@@ -178,13 +250,24 @@ export function signalKey(s: WatchSignal): string {
 	return `${s.kind}:${s.originSessionId}:${s.tabSessionId || s.tabLabel}`;
 }
 
-/** 冷却过滤 + 状态更新（返回本次应投递的信号与更新后的状态）。 */
+/**
+ * 冷却过滤 + 状态更新（返回本次应投递的信号与更新后的状态）。
+ * globalCooldownMs > 0 时启用护栏 18 全局闸：静默窗内整批压下（不更新
+ * per-signal 时间戳，信号不丢——下个 tick 自然重评）。
+ */
 export function pruneAndFilter(
 	state: WatchdogState,
 	signals: WatchSignal[],
 	cooldownMs: number,
 	now: number,
+	globalCooldownMs = 0,
 ): { alerts: WatchSignal[]; state: WatchdogState } {
+	if (globalCooldownMs > 0) {
+		const lastGlobal = Date.parse(state.lastGlobalAlertAt ?? "");
+		if (Number.isFinite(lastGlobal) && now - lastGlobal < globalCooldownMs) {
+			return { alerts: [], state };
+		}
+	}
 	const alerts: WatchSignal[] = [];
 	const next: WatchdogState = { lastAlertAt: { ...state.lastAlertAt } };
 	for (const s of signals) {
@@ -194,6 +277,7 @@ export function pruneAndFilter(
 		next.lastAlertAt[key] = new Date(now).toISOString();
 		alerts.push(s);
 	}
+	if (alerts.length > 0) next.lastGlobalAlertAt = new Date(now).toISOString();
 	return { alerts, state: next };
 }
 
@@ -219,10 +303,63 @@ export function findOriginInEntries(entries: unknown[]): { originSessionId: stri
 }
 
 /** 唤醒邮件正文（经既有 mailbox 管道注入为 followUp，origin 收到即起回合）。 */
-export function formatAlert(originProject: string, signals: WatchSignal[]): string {
-	const lines = signals.map((s) => `- [${s.kind}] ${s.detail}`);
+export function formatAlert(originProject: string, signals: (WatchSignal & { eventId?: string })[]): string {
+	const lines = signals.map((s) => `- [${s.kind}]${s.eventId ? ` {event ${s.eventId}}` : ""} ${s.detail}`);
 	return [
 		`[watchdog] ${originProject} 的 tab 出现 ${signals.length} 个异常信号（确定性轮询，未做任何处置，请判断）：`,
 		...lines,
+		"（处理完请用 watchdog_events 工具把每条 event 标注为 real（真问题）或 false-alarm（虚惊），供阈值校准）",
 	].join("\n");
+}
+
+/* ------------------------------------------------------------------ */
+/* 阈值反馈记录（watchdog-events.json；纯逻辑，落盘在 watchdog.ts）      */
+/* ------------------------------------------------------------------ */
+
+export type Verdict = "real" | "false-alarm";
+
+export interface WatchdogEvent {
+	id: string;
+	kind: SignalKind;
+	originSessionId: string;
+	tabLabel: string;
+	tabProject: string;
+	detail: string;
+	/** 告警时间（ISO）。 */
+	at: string;
+	/** origin 判定：真问题 / 虚惊（未标注为空，攒调参数据）。 */
+	verdict?: Verdict;
+	verdictAt?: string;
+}
+
+/** 追加事件（保留最新 maxEvents 条；返回新数组与带 id 的新事件）。 */
+export function appendEvents(
+	events: WatchdogEvent[],
+	signals: WatchSignal[],
+	mkId: (i: number) => string,
+	maxEvents = 200,
+): { events: WatchdogEvent[]; created: WatchdogEvent[] } {
+	const created = signals.map((s, i) => ({
+		id: mkId(i),
+		kind: s.kind,
+		originSessionId: s.originSessionId,
+		tabLabel: s.tabLabel,
+		tabProject: s.tabProject,
+		detail: s.detail,
+		at: s.at || new Date().toISOString(),
+	}));
+	return { events: [...events, ...created].slice(-maxEvents), created };
+}
+
+/** 标注判定（幂等：同值重标不变；改判更新 verdictAt）。 */
+export function annotateEvent(
+	events: WatchdogEvent[],
+	id: string,
+	verdict: Verdict,
+	at = new Date().toISOString(),
+): WatchdogEvent[] {
+	// 幂等：无可变条目时返回原数组（引用相等，落盘方据此免写）
+	const hit = events.find((e) => e.id === id);
+	if (!hit || (hit.verdict === verdict && hit.verdictAt)) return events;
+	return events.map((e) => (e.id === id ? { ...e, verdict, verdictAt: at } : e));
 }
