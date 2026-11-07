@@ -156,3 +156,25 @@ test("mail evidence roundtrips through disk", () => {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+/* ---------------- kick 邮件短 TTL（§5 backlog：watcher 放弃后残留） ----- */
+
+test("cleanExpired: kick 邮件按更短的 kickTtlMs 老化，报告仍按长 TTL", async () => {
+	const fs = await import("node:fs/promises");
+	const { writeKickoffMail } = await import("../kickoff.ts");
+	const dir = await fs.mkdtemp("/tmp/pps-mbt-");
+	try {
+		// 2h 前的 kick：长 TTL（7d）不动它，短 kickTtl（1h）清它
+		writeKickoffMail(dir, { nonce: "k1", label: "a", message: "m", at: "t" });
+		await fs.utimes(`${dir}/kick-k1.json`, new Date(Date.now() - 2 * 3600 * 1000), new Date(Date.now() - 2 * 3600 * 1000));
+		// 2h 前的报告：不清理
+		writeMail(dir, { originSessionId: "o1", from: { label: "t", project: "p" }, report: "r", at: "t" }, Date.now() - 2 * 3600 * 1000);
+
+		assert.equal(cleanExpired(dir, 7 * 24 * 3600 * 1000, Date.now(), 3600 * 1000), 1);
+		const names = await fs.readdir(dir);
+		assert.ok(!names.some((n) => n.startsWith("kick-")));
+		assert.equal(names.filter((n) => n.startsWith("o1-")).length, 1);
+	} finally {
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});

@@ -161,15 +161,14 @@ export function extractTabRecords(entries: unknown[]): TabRecord[] {
 	}
 
 	// 未答问题数：tab-question 减去已送达的 tab-relay（按提问编号 n 配对，
-	// 同 rebuildPending 思路）；tab 已自退则问题已随 tombstone 撤销
-	// （board.removeByTabSession），不再计未答（DESIGN 压缩骨架节已知待修②）
+	// 同 rebuildPending 思路）。修复（2026-11-08）：本会话出现过该 tab 提问的，
+	// 一律显式写回计数（含 0）——旧版只在 pending>0 时写，台账里已答/已自退
+	// tab 的旧计数永远覆盖不掉，看板永久显示"未答×1"（实证：board-dev）。
+	// tab 已自退则问题已随 tombstone 撤销（board.removeByTabSession），归零。
 	for (const [label, ns] of questions) {
-		if (byLabel.get(label)?.status === "exited") continue;
-		const pending = [...ns].filter((n) => !relays.has(n)).length;
-		if (pending > 0) {
-			const rec = byLabel.get(label);
-			if (rec) rec.pendingQuestions = pending;
-		}
+		const rec = byLabel.get(label);
+		if (!rec) continue;
+		rec.pendingQuestions = rec.status === "exited" ? 0 : [...ns].filter((n) => !relays.has(n)).length;
 	}
 	return [...byLabel.values()];
 }
@@ -333,6 +332,117 @@ export function renderBoard(
 
 function oneLine(s: string): string {
 	return s.replace(/\s+/g, " ").trim().slice(0, 120);
+}
+
+/* ------------------------------------------------------------------ */
+/* portfolio 只读工具（DESIGN-final §7 Phase 7）                      */
+/* ------------------------------------------------------------------ */
+
+/** 台账事件时间线的一条：机械提取自会话条目，零 LLM。 */
+export interface TabTimelineEvent {
+	/** 事件归属 tab（展示标签）。 */
+	label: string;
+	at: string;
+	kind: "question" | "answered" | "report" | "exited";
+	/** 一行摘要（问题/答案/回执结论/自退原因）。 */
+	text: string;
+}
+
+/** 从会话条目提取事件时间线（与 extractTabRecords 同源的防御性解析）。 */
+export function extractTabEvents(entries: unknown[]): TabTimelineEvent[] {
+	const out: TabTimelineEvent[] = [];
+	for (const raw of entries) {
+		const e = raw as { type?: string; customType?: string; details?: unknown; message?: { role?: string; content?: unknown } };
+		if (e?.type === "custom_message") {
+			const d = e.details as Record<string, unknown> | undefined;
+			if (e.customType === "tab-question" && d && typeof d.tabLabel === "string") {
+				out.push({
+					label: d.tabLabel,
+					at: typeof d.at === "string" ? d.at : "",
+					kind: "question",
+					text: oneLine(String(d.text ?? "")),
+				});
+			} else if (e.customType === "tab-relay" && d && d.delivered === true && typeof d.tabLabel === "string") {
+				out.push({
+					label: d.tabLabel,
+					at: typeof d.at === "string" ? d.at : "",
+					kind: "answered",
+					text: oneLine(String(d.answer ?? "")),
+				});
+			} else if (e.customType === "tab-tombstone" && d && typeof d.tabLabel === "string") {
+				out.push({
+					label: d.tabLabel,
+					at: typeof d.exitedAt === "string" ? d.exitedAt : "",
+					kind: "exited",
+					text: `空闲 ${typeof d.idleMinutes === "number" ? d.idleMinutes : "?"}min 无追问自退`,
+				});
+			}
+			continue;
+		}
+		if (e?.type === "message" && e.message?.role === "user") {
+			const parsed = parseReportMessage(userText(e.message.content));
+			if (parsed) {
+				out.push({
+					label: parsed.label,
+					at: parsed.lastAt,
+					kind: "report",
+					text: parsed.outcome ?? "（回执无 Outcome 行）",
+				});
+			}
+		}
+	}
+	return out;
+}
+
+/** portfolio 条目：TabRecord 全量字段 + 该 tab 的事件时间线。 */
+export interface PortfolioTab {
+	label: string;
+	project: string;
+	status: TabStatus;
+	lastAt?: string;
+	exitedAt?: string;
+	outcome?: string;
+	changes?: string;
+	openItems?: string;
+	pendingQuestions?: number;
+	timeline: TabTimelineEvent[];
+}
+
+/** 组装结构化台账视图：统计 + 每 tab 全字段 + 时间线（事件按条目序）。 */
+export function portfolioView(
+	records: TabRecord[],
+	events: TabTimelineEvent[],
+	now?: string,
+): { generatedAt: string; summary: Record<TabStatus, number> & { total: number; pendingQuestions: number }; tabs: PortfolioTab[] } {
+	const buckets = new Map<string, TabTimelineEvent[]>();
+	for (const ev of events) {
+		const list = buckets.get(ev.label) ?? [];
+		list.push(ev);
+		buckets.set(ev.label, list);
+	}
+	const counts = { running: 0, reported: 0, exited: 0 } as Record<TabStatus, number>;
+	let pending = 0;
+	const tabs: PortfolioTab[] = records.map((r) => {
+		counts[r.status]++;
+		pending += r.pendingQuestions ?? 0;
+		return {
+			label: r.label,
+			project: r.project,
+			status: r.status,
+			...(r.lastAt ? { lastAt: r.lastAt } : {}),
+			...(r.exitedAt ? { exitedAt: r.exitedAt } : {}),
+			...(r.outcome ? { outcome: r.outcome } : {}),
+			...(r.changes ? { changes: r.changes } : {}),
+			...(r.openItems ? { openItems: r.openItems } : {}),
+			...(r.pendingQuestions ? { pendingQuestions: r.pendingQuestions } : {}),
+			timeline: buckets.get(r.label) ?? [],
+		};
+	});
+	return {
+		generatedAt: now ?? new Date().toISOString(),
+		summary: { total: records.length, running: counts.running, reported: counts.reported, exited: counts.exited, pendingQuestions: pending },
+		tabs,
+	};
 }
 
 /* ------------------------------------------------------------------ */

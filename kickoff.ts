@@ -22,7 +22,9 @@ import { randomBytes } from "node:crypto";
 import {
 	existsSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
+	statSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -104,6 +106,41 @@ export function discardKickoffMail(dir: string, nonce: string): void {
 }
 
 /* ------------------------------------------------------------------ */
+/* 残留老化（§5 首验 backlog：watcher 放弃后的 kick 邮件堆积）        */
+/* ------------------------------------------------------------------ */
+
+/** kick 邮件老化 TTL env（毫秒）。 */
+export const KICK_TTL_ENV_VAR = "PI_PROJECT_SWITCHER_KICK_TTL_MS";
+/** 默认 24h：kick 只在派遣后的就绪窗内有效（watcher 超时 90s），24h 后必是残留。 */
+export const DEFAULT_KICK_TTL_MS = 24 * 3600 * 1000;
+
+export function resolveKickTtlMs(env: Record<string, string | undefined> = process.env): number {
+	const n = Number(env[KICK_TTL_ENV_VAR]);
+	return Number.isFinite(n) && n > 0 ? n : DEFAULT_KICK_TTL_MS;
+}
+
+/**
+ * 清理过期 kick 邮件（kick-<nonce>.json，mtime 早于 ttl）。独立于报告邮件的
+ * 7 天 TTL：kick 是单次派遣的取件凭证，watcher 放弃/窗口死亡后即成残留；
+ * 24h 老化既容忍跨夜排查，又保证有界。返回删除数。
+ */
+export function cleanStaleKickMails(dir: string, ttlMs: number, now = Date.now()): number {
+	if (!existsSync(dir)) return 0;
+	let removed = 0;
+	for (const name of readdirSync(dir)) {
+		if (!name.startsWith("kick-") || !name.endsWith(".json")) continue;
+		try {
+			if (now - statSync(join(dir, name)).mtimeMs <= ttlMs) continue;
+			unlinkSync(join(dir, name));
+			removed++;
+		} catch {
+			// vanished meanwhile
+		}
+	}
+	return removed;
+}
+
+/* ------------------------------------------------------------------ */
 /* Watcher (origin side, background)                                   */
 /* ------------------------------------------------------------------ */
 
@@ -134,10 +171,13 @@ export async function watchKickoff(deps: WatcherDeps): Promise<void> {
 	const sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
 	const start = Date.now();
 
-	const died = () =>
-		deps.notify(
+	const died = () => {
+		// 窗口已死：取件凭证永远无人认领，立即清掉（不再等 TTL 老化）。
+		deps.discard();
+		return deps.notify(
 			`[kickoff] tab ${deps.label} (${deps.windowId}) died before taking its kickoff; the task never started.`,
 		);
+	};
 
 	while (true) {
 		if (!deps.pending()) return; // claimed — silent success

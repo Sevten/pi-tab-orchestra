@@ -90,6 +90,8 @@ The contract is a default, not a cage: if the newest user instruction or your fi
 
 kickoff/briefing: relay the user's instruction (in the user's language) plus any context from this conversation that the target session lacks. briefing must be self-contained: goal, constraints, file paths, definition of done.
 
+Same-repo concurrency (guard 20): if another live tab already holds the target repo, the dispatch is rejected unless you pass branch="<branch-or-worktree declaration>" stating the isolation; prefer dispatching a branch/worktree path instead.
+
 Multiple tabs may be dispatched in parallel within limits; list_tabs shows current ones.`;
 
 export const TAB_STEER_DESCRIPTION = `Steer a managed background tab mid-run over its ctl socket: inject a message the tab's agent sees in its current turn (like interrupting a colleague with a correction). The message is prefixed with a [steer from dispatcher] source marker so humans and models can tell machine instructions from human input. Only works on managed tabs (in the registry); if the tab's control plane is unreachable, report that honestly instead of retrying blindly.`;

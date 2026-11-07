@@ -23,6 +23,7 @@
  */
 
 import { Box, Text } from "@earendil-works/pi-tui";
+import { Type } from "typebox";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -43,6 +44,8 @@ import {
 	mergeIntoLedger,
 	mergeSnapshots,
 	previousSkeleton,
+	portfolioView,
+	extractTabEvents,
 	pruneLedger,
 	renderBoard,
 	skeletonInstructions,
@@ -60,6 +63,11 @@ export const BOARD_DIR_ENV_VAR = "PI_PROJECT_SWITCHER_BOARD_DIR";
 /** 台账 TTL（毫秒）：环境变量可覆盖，默认 14 天。 */
 export const BOARD_TTL_ENV_VAR = "PI_PROJECT_SWITCHER_BOARD_TTL_MS";
 const DEFAULT_TTL_MS = 14 * 24 * 3600 * 1000;
+
+/** 工具结果统一形状：文本 content + 必需的空 details。 */
+function textResult(text: string): { content: { type: "text"; text: string }[]; details: undefined } {
+	return { content: [{ type: "text", text }], details: undefined };
+}
 
 function ttlMs(): number {
 	const raw = process.env[BOARD_TTL_ENV_VAR];
@@ -153,21 +161,28 @@ function notifyQuiet(uiOrCtx: ExtensionContext["ui"] | ExtensionContext, text: s
 }
 
 export default function boardExtension(pi: ExtensionAPI) {
-	/** 提取 + 台账合并（TTL 清理）+ 渲染；各路径的公共管线。allHistory=全史（/board --all）。 */
-	const buildBoard = (entries: unknown[], allHistory = false): string => {
+	/** 提取 + 台账合并（TTL 清理）+ 快照合并的公共数据管线。persist=true 时写回当前会话台账（渲染路径）；portfolio 只读不写。 */
+	const collect = (entries: unknown[]): { ledger: BoardLedger; records: TabRecord[] } => {
 		const now = new Date();
 		const records: TabRecord[] = extractTabRecords(entries);
 		let ledger = loadLedger(lastSessionId ?? "unknown");
 		ledger = pruneLedger(ledger, ttlMs(), now.getTime());
 		mergeIntoLedger(ledger, records, now.toISOString());
+		// 快照新鲜度对齐近窗：dispatched 但闲置（如等拍板）的在跑 tab 不得
+		// 因 30min 无事件被滤掉；超过近窗（默认 24h）仍无事件视为残留
+		// 快照新鲜度两个视图一致（近窗）；--all 的"全史"指台账历史，
+		// 不把全部历史快照（含冒烟残留）都渲染成"在跑"
 		const merged = mergeSnapshots(Object.values(ledger.tabs), currentSnapshots(), {
 			now: now.getTime(),
-			// 快照新鲜度对齐近窗：dispatched 但闲置（如等拍板）的在跑 tab 不得
-			// 因 30min 无事件被滤掉；超过近窗（默认 24h）仍无事件视为残留
-			// 快照新鲜度两个视图一致（近窗）；--all 的"全史"指台账历史，
-			// 不把全部历史快照（含冒烟残留）都渲染成"在跑"
 			freshCutoffMs: resolveRecentWindowMs(process.env),
 		});
+		return { ledger, records: merged };
+	};
+
+	/** 提取 + 台账合并（TTL 清理）+ 渲染；各路径的公共管线。allHistory=全史（/board --all）。 */
+	const buildBoard = (entries: unknown[], allHistory = false): string => {
+		const now = new Date();
+		const { ledger, records: merged } = collect(entries);
 		saveLedger(lastSessionId ?? "unknown", ledger);
 		// 老化分层（压缩卡/活看板卡同规则）：在跑+近窗+带挂账全文，更早折叠；
 		// 真源（台账）全量保留，/board --all 查全史。
@@ -520,6 +535,43 @@ export default function boardExtension(pi: ExtensionAPI) {
 			const all = args.trim().split(/\s+/).includes("--all");
 			const text = buildBoard(ctx.sessionManager.getEntries(), all);
 			notifyQuiet(ui, text);
+		},
+	});
+
+	/* ------------------------------------------------------------ */
+	/* portfolio 只读工具（DESIGN §7 Phase 7：任务台账结构化查询）      */
+	/* ------------------------------------------------------------ */
+	// 场地兼容：老测试桩/降级环境可能没有 registerTool —— 有才注册（只读工具，缺了不影响看板）
+	if (typeof pi.registerTool === "function")
+		pi.registerTool({
+			name: "portfolio",
+		label: "Task portfolio ledger (read-only)",
+		description:
+			"Read-only structured view of the deterministic tab lifecycle ledger (§7 Phase 7): every dispatched tab incl. exited ones, " +
+			"with per-tab status (running/reported/exited), report outcome & changes (commit), open items, pending questions, and an event " +
+			"timeline (question/answered/report/exited). Zero-LLM; rebuilt from session entries + persisted board ledgers + live snapshots, " +
+			"so it survives restarts and context compaction. Pass tab=<label> to narrow to one tab (exact or prefix match); omit for all.",
+		parameters: Type.Object({
+			tab: Type.Optional(Type.String({ description: "Optional tab label filter (exact or prefix match)." })),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			try {
+				lastSessionId = ctx.sessionManager.getSessionId();
+				const entries = ctx.sessionManager.getEntries();
+				const { records } = collect(entries); // 只读：不落盘台账
+				const filter = params.tab?.trim();
+				const selected = filter
+					? records.filter((r) => r.label === filter || r.label.startsWith(filter))
+					: records;
+				const view = portfolioView(selected, extractTabEvents(entries), new Date().toISOString());
+				if (filter && selected.length === 0) {
+					const known = records.map((r) => r.label).join(", ") || "(none)";
+					return textResult(`No tab matches "${filter}". Known labels: ${known}`);
+				}
+				return textResult(JSON.stringify(view, null, 2));
+			} catch (err) {
+				return textResult(`Error building portfolio: ${err instanceof Error ? err.message : String(err)}`);
+			}
 		},
 	});
 }

@@ -27,6 +27,7 @@ import {
 export type { EntryLike };
 import { TAB_ENV_VAR, type Tmux } from "./tabs.ts";
 import { policyClause, type ToolPolicy } from "./policy.ts";
+import { projectHolder } from "./guards.ts";
 
 /** P6: policy 走独立 env——不绑 return 契约（stay 派遣同样受限） */
 export const POLICY_ENV_VAR = "PI_PROJECT_SWITCHER_POLICY";
@@ -55,6 +56,8 @@ export interface DispatchPlan {
 	name?: string;
 	reason?: string;
 	toolPolicy?: ToolPolicy;
+	/** 护栏 20：同仓并发时的显式 branch/worktree 隔离声明（记录入 registry）。 */
+	branch?: string;
 }
 
 export interface DispatchOutcome {
@@ -214,6 +217,8 @@ export interface DispatchDeps {
 	}) => void;
 	/** True for user-opened tabs: no env marker, no report routing. */
 	manual?: boolean;
+	/** 护栏 20 同仓并发防护钩子（注入便于单测；缺省直接用 guards.projectHolder）。 */
+	holderOf?: typeof projectHolder;
 }
 
 export async function dispatchToTab(
@@ -236,6 +241,22 @@ export async function dispatchToTab(
 			ok: false,
 			message: `session ${prepared.file} is already open in tab "${holder.label}" (${holder.windowId}); focus it with /tabs instead of opening a second writer`,
 		};
+	}
+
+	// 护栏 20（同仓并发防护）：目标仓已被另一存活 tab 持有 → 拒绝，除非带显式
+	// branch/worktree 隔离声明（记入 registry，机械判定零 LLM）。手动开窗是用户
+	// 本人在场的选择，不拦。
+	if (!deps.manual) {
+		const repoHolder = (deps.holderOf ?? projectHolder)(deps.tabs, plan.targetCwd);
+		if (repoHolder && !plan.branch?.trim()) {
+			return {
+				ok: false,
+				message:
+					`repo ${plan.targetCwd} is already held by live tab "${repoHolder.label}" (${repoHolder.windowId}); ` +
+					"two tabs writing the same repo is a real corruption risk. Dispatch a branch/worktree path instead, " +
+					'or re-dispatch with branch: "<branch-or-worktree declaration>" to state the isolation explicitly (it is recorded in the registry).',
+			};
+		}
 	}
 
 	// Handoff repo state, human-style: stated in the briefing itself (the
@@ -294,6 +315,7 @@ export async function dispatchToTab(
 		sessionFile: prepared.file,
 		...(deps.manual ? { manual: true } : {}),
 		...(!deps.manual && marker && deps.origin.sessionId ? { originSessionId: deps.origin.sessionId } : {}),
+		...(plan.branch?.trim() ? { branch: plan.branch.trim() } : {}),
 		createdAt: new Date().toISOString(),
 	});
 
@@ -317,9 +339,11 @@ export async function dispatchToTab(
 
 	return {
 		ok: true,
-		message: message
-			? `tab "${prepared.label}" (${spawn.windowId}) dispatched in ${plan.targetCwd}; the kickoff was mailed and will be self-picked once the tab's pi is ready (a watcher reports if it is not picked up or the window dies)`
-			: `tab "${prepared.label}" (${spawn.windowId}) opened in ${plan.targetCwd}`,
+		message:
+			(message
+				? `tab "${prepared.label}" (${spawn.windowId}) dispatched in ${plan.targetCwd}; the kickoff was mailed and will be self-picked once the tab's pi is ready (a watcher reports if it is not picked up or the window dies)`
+				: `tab "${prepared.label}" (${spawn.windowId}) opened in ${plan.targetCwd}`) +
+			(plan.branch?.trim() ? `; concurrent-repo declaration recorded: ${plan.branch.trim()}` : ""),
 		windowId: spawn.windowId,
 		label: prepared.label,
 	};

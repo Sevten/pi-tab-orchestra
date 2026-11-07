@@ -22,6 +22,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { formatEvidence, type Evidence } from "./evidence.ts";
+import { resolveKickTtlMs } from "./kickoff.ts";
 
 export const MAILBOX_DIR = join(
 	homedir(),
@@ -146,16 +147,25 @@ export function deleteMail(dir: string, id: string): void {
  * Questions never expire: a question is a standing request for a user
  * decision, and dropping it would silently strand the tab (the tab-side
  * contract is "wait for the steer", not "retry"). Reports still expire —
- * a stale report is informational.
+ * a stale report is informational. Kick mails (kick-*.json, single-dispatch
+ * pickup tickets) age on the shorter kickTtlMs (§5 backlog: watcher-abandoned
+ * kick mail accumulation) — default handled by the caller via kickoff.ts.
  */
-export function cleanExpired(dir: string, ttlMs: number, now = Date.now()): number {
+export function cleanExpired(
+	dir: string,
+	ttlMs: number,
+	now = Date.now(),
+	kickTtlMs?: number,
+): number {
 	if (!existsSync(dir)) return 0;
+	const kickTtl = kickTtlMs ?? ttlMs;
 	let removed = 0;
 	for (const name of readdirSync(dir)) {
 		if (!name.endsWith(".json")) continue;
 		const path = join(dir, name);
 		try {
-			if (now - statSync(path).mtimeMs <= ttlMs) continue;
+			const ttl = name.startsWith("kick-") ? kickTtl : ttlMs;
+			if (now - statSync(path).mtimeMs <= ttl) continue;
 			if (isQuestionMail(path)) continue;
 			unlinkSync(path);
 			removed++;
@@ -183,6 +193,8 @@ export interface PollingOptions {
 	dir?: string;
 	intervalMs?: number;
 	ttlMs?: number;
+	/** Kick 邮件的老化 TTL（默认取 kickoff.resolveKickTtlMs 的 env 解析）。 */
+	kickTtlMs?: number;
 	/** Current session id; consulted fresh on every tick. */
 	getSessionId(): string | undefined;
 	onMail(mail: Mail): void;
@@ -198,6 +210,7 @@ export function startPolling(opts: PollingOptions): PollingHandle {
 	const dir = opts.dir ?? MAILBOX_DIR;
 	const interval = opts.intervalMs ?? 3000;
 	const ttl = opts.ttlMs ?? 7 * 24 * 3600 * 1000;
+	const kickTtl = opts.kickTtlMs ?? resolveKickTtlMs();
 	const setTimer = opts.setTimer ?? setInterval;
 
 	const tick = () => {
@@ -208,7 +221,7 @@ export function startPolling(opts: PollingOptions): PollingHandle {
 				opts.onMail(mail);
 				deleteMail(dir, mail.id);
 			}
-			cleanExpired(dir, ttl);
+			cleanExpired(dir, ttl, Date.now(), kickTtl);
 		} catch {
 			// mailbox dir missing / transient error: try again next tick
 		}

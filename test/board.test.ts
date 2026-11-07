@@ -821,3 +821,76 @@ test("input 侧看板：notify 只走 UI（不 sendMessage、不动会话条目�
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+/* ---------------- pendingQuestions 扣减修复（2026-11-08） --------------- */
+
+test("pendingQuestions 扣减：已答问题显式归零，台账残留被覆盖清除", () => {
+	const entries = [
+		custom("tab-question", { n: 1, mailId: "m1", tabSessionId: "s1", tabLabel: "board-dev", tabProject: "pps", text: "选 A 还是 B？", at: "2026-01-01T01:00:00Z" }),
+		custom("tab-relay", { n: 1, tabSessionId: "s1", tabLabel: "board-dev", answer: "选 A", at: "2026-01-01T01:05:00Z", delivered: true }),
+	];
+	const records = extractTabRecords(entries);
+	const rec = records.find((r) => r.label === "board-dev");
+	assert.ok(rec);
+	assert.equal(rec.pendingQuestions, 0); // 显式 0（旧版不写 → 台账残留 1 永远盖不掉）
+	// 台账里已有残留 1：合并新记录后必须被 0 覆盖
+	const ledger = emptyLedger("2026-01-01T02:00:00Z");
+	ledger.tabs["board-dev"] = { label: "board-dev", project: "pps", status: "reported", lastAt: "t", pendingQuestions: 1 };
+	mergeIntoLedger(ledger, records, "2026-01-01T02:00:00Z");
+	assert.equal(ledger.tabs["board-dev"].pendingQuestions, 0);
+	// 渲染不再显示"未答问题"，也不再被 isAged 视作监督线索
+	const text = renderBoard(records, {});
+	assert.ok(!text.includes("未答问题"));
+});
+
+test("pendingQuestions 扣减：tombstone 后归零，不固化成永久残留", () => {
+	const entries = [
+		custom("tab-question", { n: 1, mailId: "m1", tabSessionId: "s1", tabLabel: "board-dev", tabProject: "pps", text: "?", at: "2026-01-01T01:00:00Z" }),
+		custom("tab-tombstone", { sessionId: "s1", tabLabel: "board-dev", tabProject: "pps", exitedAt: "2026-01-01T02:00:00Z", idleMinutes: 30, droppedQuestions: 1 }),
+	];
+	const records = extractTabRecords(entries);
+	const rec = records.find((r) => r.label === "board-dev");
+	assert.ok(rec);
+	assert.equal(rec.status, "exited");
+	assert.equal(rec.pendingQuestions, 0); // 旧版不写 → 台账残留永久"未答×1"
+});
+
+test("pendingQuestions：送达失败回执不扣减，仍挂起", () => {
+	const entries = [
+		custom("tab-question", { n: 1, mailId: "m1", tabSessionId: "s1", tabLabel: "api-1", tabProject: "api", text: "?", at: "t" }),
+		custom("tab-relay", { n: 1, tabSessionId: "s1", tabLabel: "api-1", answer: "x", at: "t", delivered: false, error: "unreachable" }),
+	];
+	const records = extractTabRecords(entries);
+	assert.equal(records.find((r) => r.label === "api-1")?.pendingQuestions, 1);
+});
+
+/* ---------------- portfolio 只读工具（§7 Phase 7） ---------------------- */
+
+test("extractTabEvents + portfolioView：结构化台账含时间线与统计", async () => {
+	const { extractTabEvents, portfolioView } = await import("../board-core.ts");
+	const entries = [
+		custom("tab-question", { n: 1, mailId: "m1", tabSessionId: "s1", tabLabel: "api-1", tabProject: "api", text: "缺事实：用哪个分支？", at: "2026-01-01T01:00:00Z" }),
+		custom("tab-relay", { n: 1, tabSessionId: "s1", tabLabel: "api-1", answer: "用 feature/x", at: "2026-01-01T01:05:00Z", delivered: true }),
+		{ type: "message", message: { role: "user", content: "[report from tab api-1 (api)]\n\n[RETURN REPORT | complete]\nOutcome: done\nChanges: a.ts @abc1234\nOpen items: 2 条建议待评估" }, timestamp: "2026-01-01T03:00:00Z" },
+		custom("tab-tombstone", { sessionId: "s2", tabLabel: "web-2", tabProject: "web", exitedAt: "2026-01-02T00:00:00Z", idleMinutes: 30, droppedQuestions: 0 }),
+	];
+	const records = extractTabRecords(entries);
+	const events = extractTabEvents(entries);
+	const view = portfolioView(records, events, "2026-01-03T00:00:00Z");
+	assert.equal(view.generatedAt, "2026-01-03T00:00:00Z");
+	assert.equal(view.summary.total, 2);
+	assert.equal(view.summary.reported, 1);
+	assert.equal(view.summary.exited, 1);
+	assert.equal(view.summary.pendingQuestions, 0);
+	const api = view.tabs.find((t) => t.label === "api-1");
+	assert.ok(api);
+	assert.equal(api.outcome, "done");
+	assert.equal(api.changes, "a.ts @abc1234");
+	assert.equal(api.openItems, "2 条建议待评估");
+	assert.deepEqual(api.timeline.map((e) => e.kind), ["question", "answered", "report"]);
+	assert.match(api.timeline[0].text, /缺事实/);
+	const web = view.tabs.find((t) => t.label === "web-2");
+	assert.ok(web);
+	assert.equal(web.timeline[0].kind, "exited");
+	assert.match(web.timeline[0].text, /30min/);
+});

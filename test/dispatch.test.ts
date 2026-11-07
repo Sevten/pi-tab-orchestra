@@ -12,6 +12,7 @@ import {
 	type DispatchPlan,
 } from "../dispatch.ts";
 import { findLastEnter, type EntryLike } from "../breadcrumbs.ts";
+import { openRegistry } from "../ownership.ts";
 import { defaultOnComplete } from "../templates.ts";
 import type { GitRunner } from "../evidence.ts";
 
@@ -318,4 +319,100 @@ test("buildDispatchMessage: repo state line prefixes the body when provided", ()
 	// no state (non-git) → unchanged shape
 	const plain = buildDispatchMessage(plan({ targetCwd: "/proj/b", briefing: "fix it" }), "origin", null);
 	assert.match(plain, /^fix it/);
+});
+
+/* 护栏 20：同仓并发防护 ------------------------------------------------ */
+
+test("guards.projectHolder: 路径归一后机械判定（零 LLM）", async () => {
+	const { projectHolder } = await import("../guards.ts");
+	const tabs = [
+		{ windowId: "@1", label: "a-1", project: "/proj/a/" },
+		{ windowId: "@2", label: "b-2", project: "/proj/b" },
+	];
+	assert.equal(projectHolder(tabs, "/proj/a")?.windowId, "@1"); // 尾斜杠归一
+	assert.equal(projectHolder(tabs, "/proj/b/")?.label, "b-2");
+	assert.equal(projectHolder(tabs, "/proj/c"), undefined);
+	assert.equal(projectHolder([], "/proj/a"), undefined);
+});
+
+function dispDeps(dir: string, tabs: unknown[], manual?: boolean, registry?: import("../ownership.ts").TabRegistry) {
+	return {
+		tmux: {
+			spawnTab: async () => ({ ok: true, windowId: "@9", paneId: "%9", message: "" }),
+			sendText: async () => true,
+		} as never,
+		registry: registry ?? openRegistry(`${dir}/tabs.json`),
+		tabs: tabs as never,
+		origin: { cwd: "/a", sessionId: "origin-s1" },
+		maxTabs: 5,
+		git: noGit,
+		mailboxDir: dir,
+		...(manual ? { manual: true } : {}),
+	};
+}
+
+test("dispatchToTab: 同仓已被存活 tab 持有 → 拒绝并提示分支声明", async () => {
+	const fs = await import("node:fs/promises");
+	const dir = await fs.mkdtemp("/tmp/pps-guard20-");
+	try {
+		const { dispatchToTab } = await import("../dispatch.ts");
+		const { openRegistry } = await import("../ownership.ts");
+		const registry = openRegistry(`${dir}/holder.json`);
+		registry.upsert({ windowId: "@3", label: "a-holder", project: "/proj/b", createdAt: "t" });
+		const deps = dispDeps(dir, registry.load());
+		const outcome = await dispatchToTab(deps as never, plan({ targetCwd: "/proj/b" }));
+		assert.equal(outcome.ok, false);
+		assert.match(outcome.message, /a-holder/);
+		assert.match(outcome.message, /branch/);
+		// 未派出去：无新窗口、registry 未增条目
+		assert.equal(registry.load().length, 1);
+	} finally {
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("dispatchToTab: 带 branch 声明 → 放行且声明记入 registry", async () => {
+	const fs = await import("node:fs/promises");
+	const dir = await fs.mkdtemp("/tmp/pps-guard20b-");
+	try {
+		const { dispatchToTab } = await import("../dispatch.ts");
+		const { openRegistry } = await import("../ownership.ts");
+		const registry = openRegistry(`${dir}/holder.json`);
+		registry.upsert({ windowId: "@3", label: "a-holder", project: "/proj/b", createdAt: "t" });
+		const deps = dispDeps(dir, registry.load(), false, registry);
+		const outcome = await dispatchToTab(
+			deps as never,
+			plan({ targetCwd: "/proj/b", branch: "worktree /tmp/wt-b" }),
+		);
+		assert.equal(outcome.ok, true);
+		assert.match(outcome.message, /worktree \/tmp\/wt-b/);
+		const rec = registry.load().find((t) => t.windowId === "@9");
+		assert.equal(rec?.branch, "worktree /tmp/wt-b");
+	} finally {
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("dispatchToTab: 不同仓/手动开窗不受护栏 20 影响", async () => {
+	const fs = await import("node:fs/promises");
+	const dir = await fs.mkdtemp("/tmp/pps-guard20c-");
+	try {
+		const { dispatchToTab } = await import("../dispatch.ts");
+		const { openRegistry } = await import("../ownership.ts");
+		const registry = openRegistry(`${dir}/holder.json`);
+		registry.upsert({ windowId: "@3", label: "a-holder", project: "/proj/b", createdAt: "t" });
+		// 不同仓：正常
+		let outcome = await dispatchToTab(dispDeps(dir, registry.load()) as never, plan({ targetCwd: "/proj/c" }));
+		assert.equal(outcome.ok, true);
+		// 手动开窗同仓：用户本人在场，不拦
+		const registry2 = openRegistry(`${dir}/holder2.json`);
+		registry2.upsert({ windowId: "@3", label: "a-holder", project: "/proj/b", createdAt: "t" });
+		outcome = await dispatchToTab(
+			dispDeps(dir, registry2.load(), true, registry2) as never,
+			plan({ targetCwd: "/proj/b", briefing: undefined }),
+		);
+		assert.equal(outcome.ok, true);
+	} finally {
+		await fs.rm(dir, { recursive: true, force: true });
+	}
 });

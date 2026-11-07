@@ -152,3 +152,50 @@ test("probeScreenState: classifies ready / blocked / unknown / gone", async () =
 	assert.equal(await probeScreenState(dead, "@5"), "gone");
 	assert.equal(await probeScreenState(fakeRun("", ""), "@5"), "gone"); // empty list
 });
+
+/* ---------------- kick 邮件残留老化（§5 首验 backlog） ------------------ */
+
+test("cleanStaleKickMails: 只清过期 kick 邮件，报告/新 kick 不动", async () => {
+	const fs = await import("node:fs/promises");
+	const { writeKickoffMail, cleanStaleKickMails, resolveKickTtlMs } = await import("../kickoff.ts");
+	const { writeMail } = await import("../mailbox.ts");
+	const dir = await fs.mkdtemp("/tmp/pps-kickttl-");
+	try {
+		// 旧 kick（25h 前，mtime 由 utimes 设定）
+		writeKickoffMail(dir, { nonce: "old1", label: "a", message: "m", at: "t" });
+		const oldPath = `${dir}/kick-old1.json`;
+		await fs.utimes(oldPath, new Date(Date.now() - 25 * 3600 * 1000), new Date(Date.now() - 25 * 3600 * 1000));
+		// 新 kick（刚写，watcher 放弃场景，仍在 TTL 内）
+		writeKickoffMail(dir, { nonce: "new1", label: "b", message: "m", at: "t" });
+		// 旧报告邮件（不该被 kick 清理碰）
+		writeMail(dir, { originSessionId: "o1", from: { label: "t", project: "p" }, report: "r", at: "t" }, Date.now() - 25 * 3600 * 1000);
+
+		const removed = cleanStaleKickMails(dir, resolveKickTtlMs());
+		assert.equal(removed, 1); // 只清旧 kick
+		const names = (await fs.readdir(dir)).sort();
+		assert.ok(names.includes("kick-new1.json"));
+		assert.ok(!names.some((n) => n.startsWith("kick-old1")));
+		assert.equal(names.filter((n) => n.startsWith("o1-")).length, 1); // 报告不动
+	} finally {
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("resolveKickTtlMs: env 覆盖，非法回退默认 24h", async () => {
+	const { resolveKickTtlMs, DEFAULT_KICK_TTL_MS, KICK_TTL_ENV_VAR } = await import("../kickoff.ts");
+	assert.equal(resolveKickTtlMs({ [KICK_TTL_ENV_VAR]: "60000" }), 60000);
+	assert.equal(resolveKickTtlMs({}), DEFAULT_KICK_TTL_MS);
+	assert.equal(resolveKickTtlMs({ [KICK_TTL_ENV_VAR]: "bogus" }), DEFAULT_KICK_TTL_MS);
+});
+
+test("watcher: 窗口死亡时清掉无人可认领的 kick 邮件", async () => {
+	let discarded = false;
+	const { deps } = makeDeps({
+		windowAlive: async () => false,
+		discard: () => {
+			discarded = true;
+		},
+	});
+	await watchKickoff(deps);
+	assert.equal(discarded, true); // 不再等 24h TTL
+});

@@ -24,6 +24,8 @@ export interface TabRecord {
 	manual?: boolean;
 	/** Session id of the dispatching origin, for report routing. */
 	originSessionId?: string;
+	/** 护栏 20：同仓并发时的显式 branch/worktree 隔离声明（可选，向后兼容）。 */
+	branch?: string;
 	createdAt: string;
 }
 

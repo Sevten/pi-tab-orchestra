@@ -19,7 +19,7 @@ import {
 	SWITCH_PROJECT_DESCRIPTION,
 	type SwitchMode,
 } from "./templates.ts";
-import { checkTargetPath, reportIssues } from "./guards.ts";
+import { checkTargetPath, projectHolder, reportIssues } from "./guards.ts";
 import { listSessions, resolveAdoptTarget } from "./discovery.ts";
 import { insideTmux, makeTmux, TAB_ENV_VAR, unmanagedPiWindows } from "./tabs.ts";
 import { openRegistry } from "./ownership.ts";
@@ -1088,6 +1088,12 @@ export default function (pi: ExtensionAPI) {
 			reason: Type.Optional(
 				Type.String({ description: "Optional one-line justification, recorded in the audit trail." }),
 			),
+			branch: Type.Optional(
+				Type.String({
+					description:
+					"Explicit branch/worktree isolation declaration, required only when another live tab already holds the same repo (guard 20): state the branch or worktree this tab will work in; recorded in the registry.",
+				}),
+			),
 			toolPolicy: Type.Optional(
 				Type.Object({
 					readonly: Type.Optional(Type.Boolean({ description: "Read-only dispatch: only read/grep/find/ls plus reporting tools; no bash." })),
@@ -1160,6 +1166,7 @@ export default function (pi: ExtensionAPI) {
 				onComplete,
 				...(params.name ? { name: params.name } : {}),
 				...(params.reason ? { reason: params.reason } : {}),
+				...(params.branch ? { branch: params.branch } : {}),
 				...(toolPolicy ? { toolPolicy } : {}),
 			};
 

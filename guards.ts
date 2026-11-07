@@ -63,6 +63,29 @@ export function checkTargetPath(input: PathCheckInput): PathCheckResult {
 }
 
 /* ------------------------------------------------------------------ */
+/* 同仓并发防护（护栏 20，DESIGN §3.3.5-20 / §7 Phase 7）              */
+/* ------------------------------------------------------------------ */
+
+export interface HolderLike {
+	windowId: string;
+	label?: string;
+	project?: string;
+}
+
+/** 路径归一（去尾斜杠）后比对；机械判定，零 LLM。 */
+function sameDir(a: string, b: string): boolean {
+	return (a.replace(/\/+$/, "") || "/") === (b.replace(/\/+$/, "") || "/");
+}
+
+/**
+ * 哪个存活 tab 正持有目标项目仓（按 project 目录判定）。dispatch 前检查：
+ * 命中且无显式 branch/worktree 声明 → 拒绝（两个 tab 同改一个仓是真实事故面）。
+ */
+export function projectHolder(tabs: HolderLike[], targetCwd: string): HolderLike | undefined {
+	return tabs.find((t) => typeof t.project === "string" && sameDir(t.project, targetCwd));
+}
+
+/* ------------------------------------------------------------------ */
 /* Report validation                                                   */
 /* ------------------------------------------------------------------ */
 
