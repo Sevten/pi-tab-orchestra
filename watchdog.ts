@@ -17,8 +17,9 @@
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { writeMail } from "./mailbox.ts";
+import { sessionIdFromSessionFile } from "./snapshot.ts";
 import {
 	annotateEvent,
 	appendEvents,
@@ -155,8 +156,8 @@ export function scanSnapshots(root: string): SnapshotView[] {
 		if (!name.endsWith(".status.json")) continue;
 		try {
 			const s = JSON.parse(readFileSync(join(dir, name), "utf8")) as Record<string, unknown>;
-			if (typeof s.sessionId !== "string" || typeof s.label !== "string") continue;
-			out.push({
+		if (typeof s.sessionId !== "string" || typeof s.label !== "string") continue;
+		out.push({
 				sessionId: s.sessionId,
 				label: s.label,
 				project: typeof s.project === "string" ? s.project : "?",
@@ -173,6 +174,84 @@ export function scanSnapshots(root: string): SnapshotView[] {
 	return out;
 }
 
+/* ------------------------------------------------------------------ */
+/* 身份过滤（2026-11-08 首轮校准：13 事件 0 真问题的根因修复）          */
+/* ------------------------------------------------------------------ */
+
+/** registry（tabs.json）记录的 watchdog 视图。 */
+export interface RegistryTabView {
+	windowId: string;
+	label: string;
+	project?: string;
+	sessionFile?: string;
+	/** 派遣身份（origin 地址）；手动开窗无。 */
+	originSessionId?: string;
+	/** 已回执/自退 → 不再计“在写/在跑”。 */
+	releasedAt?: string;
+}
+
+export function scanRegistryTabs(root: string): RegistryTabView[] {
+	try {
+		const parsed = JSON.parse(readFileSync(join(root, "tabs.json"), "utf8")) as { tabs?: RegistryTabView[] };
+		return Array.isArray(parsed.tabs)
+			? parsed.tabs.filter((t) => t && typeof t.windowId === "string" && typeof t.label === "string")
+			: [];
+	} catch {
+		return [];
+	}
+}
+
+/** 派遣中（存活 ∧ 未交付）的 tab：sessionId → 完整记录。 */
+export function liveDispatchedTabs(registry: RegistryTabView[]): Map<string, RegistryTabView & { sessionId: string; originSessionId: string }> {
+	const out = new Map<string, RegistryTabView & { sessionId: string; originSessionId: string }>();
+	for (const t of registry) {
+		if (!t.sessionFile || !t.originSessionId || t.releasedAt) continue; // 手动/已交付：不在监控集
+		const sessionId = sessionIdFromSessionFile(t.sessionFile);
+		out.set(sessionId, { ...t, sessionId, originSessionId: t.originSessionId });
+	}
+	return out;
+}
+
+/**
+ * 身份/相位过滤（目标态：无派遣身份的会话根本不进扫描集，而非打了再过滤）：
+ * - 快照信号只保留「registry 内派遣中」会话（存活 ∧ 未回执/自退），并把
+ *   origin 地址从 registry 直接带入——不再逐会话解析面包屑，也不再有
+ *   “no dispatch breadcrumb” 噪声日志；
+ * - 台账信号只保留 registry 内派遣中 tab（已交付/已自退/窗口已死的记录
+ *   不再欠回报，overdue 不再误触）。
+ */
+export function filterToDispatched(
+	registry: RegistryTabView[],
+	ledgers: { originSessionId: string; updatedAt: string; tabs: Record<string, LedgerTabView> }[],
+	snapshots: SnapshotView[],
+): {
+	ledgers: { originSessionId: string; updatedAt: string; tabs: Record<string, LedgerTabView> }[];
+	snapshots: SnapshotView[];
+	/** sessionId → origin 地址（来自 registry，不再解析面包屑）。 */
+	origins: Map<string, string>;
+} {
+	const live = liveDispatchedTabs(registry);
+	const liveLabels = new Set([...live.values()].map((t) => t.label));
+	const origins = new Map<string, string>();
+	for (const [sessionId, t] of live) origins.set(sessionId, t.originSessionId);
+	return {
+		ledgers: ledgers.map((l) => ({
+			...l,
+			tabs: Object.fromEntries(Object.entries(l.tabs).filter(([label]) => liveLabels.has(label))),
+		})),
+		snapshots: snapshots.filter((s) => {
+			if (!live.has(s.sessionId)) return false; // 自发/已退/窗口已死：不进扫描集
+			if (!s.dispatched) return false;
+			return true;
+		}),
+		origins,
+	};
+}
+
+/*
+ * 【已退役 2026-11-08】origin 地址解析（逐会话文件找 enter 面包屑）不再在
+ * tick 路径使用：registry 自带 origin 地址，且旧路径会对每个无面包屑会话
+ * 打 "no dispatch breadcrumb" 日志（实测噪声源）。保留函数供旧测试考古。
 /**
  * origin 地址解析：在 sessions 根下找 `<...>_<sessionId>.jsonl`，读尾部
  * （面包屑在 session_start 落盘，尾部足够）找 enter 面包屑。非派遣 tab
@@ -280,25 +359,25 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	const config = deps.config ?? resolveWatchdogConfig(process.env, fileRaw);
 	if (!config.enabled) return; // 一键关：零打扰
 
-	const signals = evaluateSignals(
-		scanLedgers(deps.stateRoot),
-		scanSnapshots(deps.stateRoot),
-		config.thresholds,
-		now,
-	);
-	if (signals.length === 0) return;
-
-	// 快照信号补 origin 地址（台账信号自带）；解析不到的不告警（无收件人）
-	const resolved = signals.filter((s) => {
-		if (s.originSessionId) return true;
-		const origin = resolveOrigin(s.tabSessionId, deps.sessionsRoot);
-		if (!origin) {
-			log(`skip ${s.kind}:${s.tabLabel}: no dispatch breadcrumb (origin unknown)`);
-			return false;
+	const signals = (() => {
+		// 身份/相位过滤（目标态）：无派遣身份的会话根本不进扫描集。
+		const { ledgers, snapshots, origins } = filterToDispatched(
+			scanRegistryTabs(deps.stateRoot),
+			scanLedgers(deps.stateRoot),
+			scanSnapshots(deps.stateRoot),
+		);
+		const out = evaluateSignals(ledgers, snapshots, config.thresholds, now);
+		// origin 地址由 registry 直接供（不再逐会话解析面包屑）
+		for (const s of out) {
+			if (!s.originSessionId) {
+				const origin = origins.get(s.tabSessionId);
+				if (origin) s.originSessionId = origin;
+			}
 		}
-		s.originSessionId = origin.originSessionId;
-		return true;
-	});
+		return out.filter((s) => s.originSessionId); // 无收件人不告警（理论上已不会发生）
+	})();
+	if (signals.length === 0) return;
+	const resolved = signals;
 	if (resolved.length === 0) return;
 
 	const { alerts, state } = pruneAndFilter(
@@ -367,7 +446,6 @@ export function startWatchdog(opts: {
 			runWatchdogTick({
 				stateRoot,
 				mailboxDir: opts.mailboxDir,
-				...(opts.sessionsRoot ? { sessionsRoot: opts.sessionsRoot } : {}),
 				...(opts.log ? { log: opts.log } : {}),
 			});
 		} catch (err) {

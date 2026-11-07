@@ -52,7 +52,12 @@ function seedSnapshot(root: string, sessionId: string, over: Record<string, unkn
 	);
 }
 
-/** 假 sessions 根：给快照信号补 origin 面包屑。 */
+/** registry 种子：身份过滤后只有「registry 内派遣中」tab 进扫描集。 */
+function seedRegistry(root: string, tabs: unknown[]): void {
+	writeFileSync(join(root, "tabs.json"), JSON.stringify({ tabs }));
+}
+
+/** 假 sessions 根：给快照信号补 origin 面包屑（旧路径；registry 供地址后仅考古）。 */
 function seedSessionsRoot(root: string, tabSessionId: string, originSessionId: string): string {
 	const sr = join(root, "sessions", "proj--demo");
 	mkdirSync(sr, { recursive: true });
@@ -75,6 +80,9 @@ test("runWatchdogTick：台账 overdue → [watchdog] 邮件 + events 落盘 + �
 		seedLedger(root, "origin-1", {
 			"slow-1": { label: "slow-1", project: "demo", status: "running", lastAt: min(90) },
 		});
+		seedRegistry(root, [
+			{ windowId: "@1", label: "slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", originSessionId: "origin-1" },
+		]);
 		const tick = () =>
 			runWatchdogTick({
 				stateRoot: root,
@@ -101,17 +109,20 @@ test("runWatchdogTick：台账 overdue → [watchdog] 邮件 + events 落盘 + �
 	}
 });
 
-test("runWatchdogTick：快照信号经面包屑解析 origin；无面包屑（未派遣痕迹）不投递", () => {
+test("runWatchdogTick：快照信号 origin 由 registry 供；不在 registry（自发/已退）根本不进扫描集", () => {
 	const root = tempDir();
 	const mailbox = tempDir();
 	try {
-		const sessions = seedSessionsRoot(root, "tab-1", "origin-9");
+		seedSessionsRoot(root, "tab-1", "origin-9");
+		seedRegistry(root, [
+			{ windowId: "@1", label: "tab-tab-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_tab-1.jsonl", originSessionId: "origin-9" },
+		]);
 		seedSnapshot(root, "tab-1", { phase: "idle", lastEventAt: min(45) }); // silent-idle
-		seedSnapshot(root, "tab-2", { phase: "idle", lastEventAt: min(45) }); // 无面包屑
-		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: sessions, now: () => NOW });
+		seedSnapshot(root, "tab-2", { phase: "idle", lastEventAt: min(45) }); // 不在 registry：自发/残留
+		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "sessions"), now: () => NOW });
 		assert.equal(listMailFor(mailbox, "origin-9").length, 1);
 		assert.match(listMailFor(mailbox, "origin-9")[0].report ?? "", /silent-idle/);
-		// tab-2 没面包屑：没有别的收件人收到任何邮件
+		// tab-2 不在 registry：没有别的收件人收到任何邮件（且无 skip 日志路径）
 		assert.equal(readdirSync(mailbox).filter((n) => n.endsWith(".json")).length, 1);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
@@ -140,10 +151,12 @@ test("runWatchdogTick：err-burst 阈值可由 watchdog.json 调高而压制", (
 	const root = tempDir();
 	const mailbox = tempDir();
 	try {
-		const sessions = seedSessionsRoot(root, "tab-1", "origin-9");
+		seedRegistry(root, [
+			{ windowId: "@1", label: "tab-tab-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_tab-1.jsonl", originSessionId: "origin-9" },
+		]);
 		seedSnapshot(root, "tab-1", { failStreak: 3, lastEventAt: min(1) });
 		writeFileSync(join(root, "watchdog.json"), JSON.stringify({ errBurst: 5 }));
-		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: sessions, now: () => NOW });
+		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "s"), now: () => NOW });
 		assert.equal(readdirSync(mailbox).length, 0); // 3 < 5：压制
 	} finally {
 		rmSync(root, { recursive: true, force: true });
@@ -178,6 +191,9 @@ test("runWatchdogTick：标注回路——annotateEventOnDisk 写回 events 文�
 		seedLedger(root, "origin-1", {
 			"slow-1": { label: "slow-1", project: "demo", status: "running", lastAt: min(90) },
 		});
+		seedRegistry(root, [
+			{ windowId: "@1", label: "slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", originSessionId: "origin-1" },
+		]);
 		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "s"), now: () => NOW });
 		const [ev] = loadEvents(root);
 		assert.ok(ev);

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { test } from "node:test";
 import {
 	SnapshotState,
+	partitionSelfPublished,
 	formatTabStatus,
 	listSnapshotSessionIds,
 	type SnapshotOpts,
@@ -164,4 +165,19 @@ test("sessionIdFromSessionFile：剥时间戳前缀、容无前缀文件名（�
 		"01a1a74f-0af0-74ca-b1af-041d394eee35",
 	);
 	assert.equal(sessionIdFromSessionFile("/home/x/sessions/--p--/plain-id.jsonl"), "plain-id");
+});
+
+test("partitionSelfPublished：展示=控制面可达；不可达且超龄快照才 GC（tab_status 去重修复）", () => {
+	const now = Date.parse("2026-11-08T12:00:00Z");
+	const fresh = new Date(now - 60_000).toISOString();
+	const stale = new Date(now - 48 * 3600_000).toISOString();
+	const items = [
+		{ sessionId: "alive-1", snapshot: { lastEventAt: stale } as never, alive: true },
+		{ sessionId: "dead-fresh", snapshot: { lastEventAt: fresh } as never, alive: false },
+		{ sessionId: "dead-stale", snapshot: { lastEventAt: stale } as never, alive: false },
+		{ sessionId: "dead-nosnap", snapshot: null, alive: false },
+	];
+	const { display, gcSessionIds } = partitionSelfPublished(items, now);
+	assert.deepEqual(display.map((d) => d.sessionId), ["alive-1"]);
+	assert.deepEqual(gcSessionIds, ["dead-stale"]);
 });

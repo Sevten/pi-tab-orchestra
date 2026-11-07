@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { checkTargetPath, reportIssues } from "../guards.ts";
-import { contractReturn, contractStay, defaultOnComplete, buildKickoff } from "../templates.ts";
+import { contractReturn, buildKickoff } from "../templates.ts";
+import { projectHolder } from "../guards.ts";
 
 /* guards.ts ---------------------------------------------------------- */
 
@@ -67,19 +68,19 @@ test("reportIssues: skeleton header checked", () => {
 
 /* templates.ts ------------------------------------------------------- */
 
-test("defaultOnComplete per mode", () => {
-	assert.equal(defaultOnComplete("adopt"), "return");
-	assert.equal(defaultOnComplete("clean"), "stay");
-	assert.equal(defaultOnComplete("carry"), "stay");
-	assert.equal(defaultOnComplete("auto"), "stay");
+test("projectHolder: released tabs no longer hold the repo (护栏 20 相位修正)", () => {
+	const live = { windowId: "@1", label: "api-1", project: "/proj/api" };
+	const released = { windowId: "@2", label: "api-2", project: "/proj/api", releasedAt: "2026-11-08T00:00:00Z" };
+	assert.equal(projectHolder([live, released], "/proj/api"), live);
+	assert.equal(projectHolder([released], "/proj/api"), undefined);
+	assert.equal(projectHolder([released], "/proj/api/"), undefined);
 });
 
-test("contracts mention routing and policy", () => {
+test("contractReturn is the only dispatch contract (B3 收编: stay 已删除)", () => {
 	const ret = contractReturn("origin-proj");
 	assert.match(ret, /origin-proj/);
 	assert.match(ret, /return_project/);
-	const stay = contractStay();
-	assert.match(stay, /do not call return_project/);
+	assert.doesNotMatch(ret, /stay in this session/i);
 });
 
 test("buildKickoff concatenates body and contract", () => {

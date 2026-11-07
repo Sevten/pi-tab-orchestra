@@ -20,7 +20,7 @@
 /* 数据形状                                                            */
 /* ------------------------------------------------------------------ */
 
-export type TabStatus = "running" | "reported" | "exited";
+export type TabStatus = "running" | "reported" | "exited" | "closed";
 
 /** 看板上一行 = 一个 tab 的生命周期记录。 */
 export interface TabRecord {
@@ -42,6 +42,10 @@ export interface TabRecord {
 	exitedAt?: string;
 	/** 未答问题数（tab-question 减去已送达的 tab-relay）。 */
 	pendingQuestions?: number;
+	/** origin 侧关闭（tab_close，2026-11-08 处置面）：谁、为何、何时。 */
+	closedAt?: string;
+	closedBy?: string;
+	closedReason?: string;
 }
 
 /** 持久化台账（每 origin 会话一份 JSON）。 */
@@ -240,6 +244,7 @@ const STATUS_TEXT: Record<TabStatus, string> = {
 	running: "在跑",
 	reported: "已回执",
 	exited: "已自退",
+	closed: "已关闭",
 };
 
 /** 老化近窗 env（小时）：结束 tab 超窗折叠，默认 24h。 */
@@ -293,7 +298,7 @@ export function renderBoard(
 	records: TabRecord[],
 	opts?: { now?: string; nowMs?: number; recentWindowMs?: number },
 ): string {
-	const counts = { running: 0, reported: 0, exited: 0 } as Record<TabStatus, number>;
+	const counts = { running: 0, reported: 0, exited: 0, closed: 0 } as Record<TabStatus, number>;
 	for (const r of records) counts[r.status]++;
 	const header =
 		`[tab 看板] 共 ${records.length} 个 tab：在跑 ${counts.running} · 已回执 ${counts.reported} · 已自退 ${counts.exited}` +
@@ -311,6 +316,7 @@ export function renderBoard(
 		const bits: string[] = [`${r.label} (${r.project || "?"}) — ${STATUS_TEXT[r.status]}`];
 		if (r.status === "reported") bits.push(r.outcome || "（回执无 Outcome 行）");
 		if (r.status === "exited" && r.exitedAt) bits.push(`退于 ${r.exitedAt}`);
+		if (r.status === "closed") bits.push(`关于 ${r.closedAt ?? "?"}${r.closedBy ? ` by ${r.closedBy}` : ""}${r.closedReason ? `（${oneLine(r.closedReason)}）` : ""}`);
 		if (r.changes) bits.push(`改动: ${oneLine(r.changes)}`);
 		if (!isPlaceholderDebt(r.openItems)) bits.push(`挂账: ${oneLine(r.openItems!)}`);
 		if (r.pendingQuestions) bits.push(`未答问题×${r.pendingQuestions}`);
@@ -343,7 +349,7 @@ export interface TabTimelineEvent {
 	/** 事件归属 tab（展示标签）。 */
 	label: string;
 	at: string;
-	kind: "question" | "answered" | "report" | "exited";
+	kind: "question" | "answered" | "report" | "exited" | "closed";
 	/** 一行摘要（问题/答案/回执结论/自退原因）。 */
 	text: string;
 }
@@ -401,6 +407,9 @@ export interface PortfolioTab {
 	status: TabStatus;
 	lastAt?: string;
 	exitedAt?: string;
+	closedAt?: string;
+	closedBy?: string;
+	closedReason?: string;
 	outcome?: string;
 	changes?: string;
 	openItems?: string;
@@ -420,17 +429,32 @@ export function portfolioView(
 		list.push(ev);
 		buckets.set(ev.label, list);
 	}
-	const counts = { running: 0, reported: 0, exited: 0 } as Record<TabStatus, number>;
+	const counts = { running: 0, reported: 0, exited: 0, closed: 0 } as Record<TabStatus, number>;
 	let pending = 0;
 	const tabs: PortfolioTab[] = records.map((r) => {
 		counts[r.status]++;
 		pending += r.pendingQuestions ?? 0;
+		// 关闭审计事件（tab_close 写入台账字段，portfolio 时间线机械呈现）
+		if (r.status === "closed" && r.closedAt) {
+			buckets.set(r.label, [
+				...(buckets.get(r.label) ?? []),
+				{
+					label: r.label,
+					at: r.closedAt,
+					kind: "closed" as const,
+					text: `origin 关闭${r.closedBy ? ` by ${r.closedBy}` : ""}${r.closedReason ? `（${r.closedReason}）` : ""}`,
+				},
+			]);
+		}
 		return {
 			label: r.label,
 			project: r.project,
 			status: r.status,
 			...(r.lastAt ? { lastAt: r.lastAt } : {}),
 			...(r.exitedAt ? { exitedAt: r.exitedAt } : {}),
+			...(r.closedAt ? { closedAt: r.closedAt } : {}),
+			...(r.closedBy ? { closedBy: r.closedBy } : {}),
+			...(r.closedReason ? { closedReason: r.closedReason } : {}),
 			...(r.outcome ? { outcome: r.outcome } : {}),
 			...(r.changes ? { changes: r.changes } : {}),
 			...(r.openItems ? { openItems: r.openItems } : {}),
@@ -440,7 +464,7 @@ export function portfolioView(
 	});
 	return {
 		generatedAt: now ?? new Date().toISOString(),
-		summary: { total: records.length, running: counts.running, reported: counts.reported, exited: counts.exited, pendingQuestions: pending },
+		summary: { total: records.length, running: counts.running, reported: counts.reported, exited: counts.exited, closed: counts.closed, pendingQuestions: pending },
 		tabs,
 	};
 }

@@ -84,13 +84,13 @@ test("describePolicy / policyClause：自然语言边界", () => {
 
 test("kickoff 任务书带边界段（透明度 ▲已决⑤）", () => {
 	const msg = buildDispatchMessage(
-		{ mode: "clean", targetCwd: "/tmp/x", briefing: "调研一下", onComplete: "stay", toolPolicy: { readonly: true } },
+		{ mode: "clean", targetCwd: "/tmp/x", briefing: "调研一下", toolPolicy: { readonly: true } },
 		"origin-proj",
 	);
 	assert.ok(msg.includes("Tool boundary"));
 	assert.ok(msg.includes("read-only"));
 	const noPolicy = buildDispatchMessage(
-		{ mode: "clean", targetCwd: "/tmp/x", briefing: "调研一下", onComplete: "stay" },
+		{ mode: "clean", targetCwd: "/tmp/x", briefing: "调研一下" },
 		"origin-proj",
 	);
 	assert.ok(!noPolicy.includes("Tool boundary"));

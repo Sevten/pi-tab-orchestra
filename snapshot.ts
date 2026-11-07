@@ -286,6 +286,46 @@ export function removeSnapshotFile(root: string, sessionId: string): void {
 }
 
 /* ------------------------------------------------------------------ */
+/* Self-published listing hygiene（2026-11-08：tab_status 去重修复）  */
+/* ------------------------------------------------------------------ */
+
+/** 自发快照 GC 年龄 env（毫秒）：不可达且超龄的快照文件直接清除。 */
+export const SNAPSHOT_GC_AGE_ENV_VAR = "PI_PPS_SNAPSHOT_GC_MS";
+export const DEFAULT_SNAPSHOT_GC_MS = 24 * 3600 * 1000;
+
+export interface SelfPublishedItem {
+	sessionId: string;
+	snapshot: StatusSnapshot | null;
+	/** 控制面可达（进程活着）：唯一的展示判据。 */
+	alive: boolean;
+}
+
+/**
+ * 自发布会话的展示/回收分拣。根因（实测 231 份残留快照、同名同路径重复数
+ * 十行）：已退会话的 .status.json 永不清理，而 tab_status 全量罗列。修法：
+ * 展示 = 控制面可达（ctl socket 应答）者；不可达且 lastEventAt 超龄（默认
+ * 24h）的快照文件直接 GC（自念衡，防目录无限膨胀）。不可达但未超龄的保留
+ * 文件但不展示（可能刚退，留死亡时间推断）。
+ */
+export function partitionSelfPublished(
+	items: SelfPublishedItem[],
+	now: number,
+	maxAgeMs = DEFAULT_SNAPSHOT_GC_MS,
+): { display: SelfPublishedItem[]; gcSessionIds: string[] } {
+	const display: SelfPublishedItem[] = [];
+	const gcSessionIds: string[] = [];
+	for (const item of items) {
+		if (item.alive) {
+			display.push(item);
+			continue;
+		}
+		const at = Date.parse(item.snapshot?.lastEventAt ?? "");
+		if (Number.isFinite(at) && now - at > maxAgeMs) gcSessionIds.push(item.sessionId);
+	}
+	return { display, gcSessionIds };
+}
+
+/* ------------------------------------------------------------------ */
 /* tab_status presentation (pure)                                      */
 /* ------------------------------------------------------------------ */
 

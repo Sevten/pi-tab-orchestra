@@ -9,8 +9,8 @@ import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { readFileSync, readdirSync, statSync, realpathSync } from "node:fs";
 import {
-	defaultOnComplete,
 	TAB_ABORT_DESCRIPTION,
+	TAB_CLOSE_DESCRIPTION,
 	TAB_STEER_DESCRIPTION,
 	ASK_USER_DESCRIPTION,
 	LIST_SESSIONS_DESCRIPTION,
@@ -68,11 +68,16 @@ import {
 	sessionIdFromSessionFile,
 	formatTabStatus,
 	listSnapshotSessionIds,
+	partitionSelfPublished,
 	readSnapshotFile,
+	removeSnapshotFile,
 	summarizeToolArgs,
 	writeSnapshotFile,
 	type StatusSnapshot,
 } from "./snapshot.ts";
+import { decideClose } from "./close.ts";
+import { markLedgerTab, readMergedLedger } from "./board.ts";
+import { parseReportMessage } from "./board-core.ts";
 import { basename, join } from "node:path";
 import {
 	IDLE_CONFIG_FILE,
@@ -656,6 +661,13 @@ export default function (pi: ExtensionAPI) {
 	const receiveTombstone = (mail: Mail) => {
 		const t = mail.tombstone;
 		if (!t) return;
+		// 强同步（2026-11-08）：自退即释放持有 + 台账相位 exited
+		releaseTabPhase(mail.from.label, {
+			status: "exited",
+			project: mail.from.project,
+			exitedAt: t.exitedAt,
+			pendingQuestions: 0,
+		});
 		const dropped = board.removeByTabSession(t.sessionId);
 		const details: TombstoneDetails = {
 			sessionId: t.sessionId,
@@ -677,6 +689,25 @@ export default function (pi: ExtensionAPI) {
 			`tab ${mail.from.label} 空闲 ${t.idleMinutes} 分钟已自退${dropped ? `（带走 ${dropped} 条未答问题）` : ""}`,
 			"info",
 		);
+	};
+
+	/* -------------------------------------------------------------- */
+	/* 回执/自退强同步（护栏 20 相位 + watchdog 校准，2026-11-08）      */
+	/* -------------------------------------------------------------- */
+
+	/** 已交付（回执/自退）→ 释放一切“在跑/在写”相位：registry.releasedAt +
+	 *  台账相位即时落盘（不等 board ticker 下一轮提取）。 */
+	const releaseTabPhase = (label: string, patch: Parameters<typeof markLedgerTab>[2]) => {
+		const at = new Date().toISOString();
+		try {
+			for (const t of registry.load()) {
+				if (t.label !== label || t.manual || t.releasedAt) continue;
+				registry.upsert({ ...t, releasedAt: at });
+			}
+		} catch {
+			/* registry 写不进：护栏 20 退化为旧行为（窗口存活即持有） */
+		}
+		if (mySessionId) markLedgerTab(mySessionId, label, { ...patch, lastAt: patch.lastAt ?? at });
 	};
 
 	/* -------------------------------------------------------------- */
@@ -703,6 +734,18 @@ export default function (pi: ExtensionAPI) {
 			if (mail.kind === "watchdog") {
 				piSend(() => pi.sendUserMessage(mail.report ?? "", { deliverAs: "followUp" }));
 				return;
+			}
+			// 强同步（2026-11-08）：回执到达即释放持有（护栏 20）并把台账相位
+			// 落为 reported（watchdog overdue 的误报根因修复）——不等 ticker。
+			const parsedReport = parseReportMessage(formatReportMessage(mail), mail.at);
+			if (parsedReport) {
+				releaseTabPhase(mail.from.label, {
+					status: "reported",
+					project: mail.from.project,
+					...(parsedReport.outcome ? { outcome: parsedReport.outcome } : {}),
+					...(parsedReport.changes ? { changes: parsedReport.changes } : {}),
+					...(parsedReport.openItems ? { openItems: parsedReport.openItems } : {}),
+				});
 			}
 			// followUp queues until the current turn ends — origin streaming
 			// is never interrupted (DESIGN-v2 §4.3).
@@ -980,6 +1023,96 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerTool({
+		name: "tab_close",
+		label: "Close a managed tab's window",
+		description: TAB_CLOSE_DESCRIPTION,
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_status)." }),
+			reason: Type.String({ description: "Why this tab is being closed (audited into the ledger: who, why, when)." }),
+			force: Type.Optional(
+				Type.Boolean({ description: "Kill the window even mid-run (append-only session files keep everything written). Default false." }),
+			),
+		}),
+		async execute(_id, params) {
+			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			const reason = params.reason?.trim();
+			const alive = await tmux.listWindows();
+			const tabs = registry.reconcile(alive);
+			const tab = tabs.find((t) => t.windowId === params.windowId);
+			// 台账相位（reported/exited/closed = 已交付）
+			const ledger = mySessionId ? readMergedLedger(mySessionId) : null;
+			const ledgerStatus = ledger?.tabs[tab?.label ?? ""]?.status;
+			// 控制面 idle 探测（不可达 = null）
+			let isIdle: boolean | null = null;
+			if (tab?.sessionFile) {
+				const sessionId = sessionIdFromSessionFile(tab.sessionFile);
+				try {
+					const resp = await callCtl(ctlSocketPath(sessionId), { type: "getState" }, 750);
+					if (resp.success) isIdle = Boolean((resp.data as { isIdle?: boolean } | undefined)?.isIdle);
+				} catch {
+					isIdle = null;
+				}
+			}
+			const [foregroundWindowId, ownWindowId] = await Promise.all([
+				tmux.currentWindowId(),
+				Promise.resolve(process.env.TMUX_PANE ? tmux.currentWindowId() : undefined),
+			]);
+			const decision = decideClose({
+				tab,
+				foregroundWindowId,
+				ownWindowId,
+				isIdle,
+				ledgerStatus,
+				force: params.force === true,
+				reason,
+			});
+			if (!decision.ok) return textResult(`Error: ${decision.error}`);
+			const label = tab!.label;
+
+			// 执行关闭
+			let closedBy: "graceful-quit" | "kill-window";
+			if (decision.mode === "graceful") {
+				const sent = await tmux.sendText(tab!.windowId, "/quit");
+				if (!sent) {
+					const killed = await tmux.killTab(tab!.windowId);
+					if (!killed) return textResult(`Error: failed to close ${label} (both /quit and kill-window failed).`);
+					closedBy = "kill-window";
+				} else {
+					closedBy = "graceful-quit";
+				}
+			} else {
+				const killed = await tmux.killTab(tab!.windowId);
+				if (!killed) return textResult(`Error: failed to kill window ${tab!.windowId} (${label}).`);
+				closedBy = "kill-window";
+				registry.remove(tab!.windowId);
+				if (tab!.sessionFile) removeSnapshotFile(STATE_ROOT, sessionIdFromSessionFile(tab!.sessionFile));
+			}
+
+			// 审计入台账（谁/为何/何时）；未竟任务转挂账提示
+			const at = new Date().toISOString();
+			const closedByWhom = `${projectName(process.cwd())} origin`;
+			if (mySessionId) {
+				markLedgerTab(mySessionId, label, {
+					status: "closed",
+					project: tab!.project,
+					closedAt: at,
+					closedBy: closedByWhom,
+					closedReason: reason,
+					...(decision.unfinished
+						? { openItems: `未竟任务：tab 被 origin 强制关闭（${reason}），待重派` }
+						: {}),
+				});
+			}
+			const unfinishedNote = decision.unfinished
+				? ` The tab had unfinished work — it is recorded as an open item in the ledger (portfolio shows it); re-dispatch when appropriate.`
+				: "";
+			return textResult(
+				`Closed ${label} (${tab!.windowId}) via ${closedBy}; reason: "${reason}"${unfinishedNote}`,
+			);
+		},
+	});
+
+	pi.registerTool({
 		name: "ask_user",
 		label: "Ask the user via the steward session",
 		description: ASK_USER_DESCRIPTION,
@@ -1043,27 +1176,38 @@ export default function (pi: ExtensionAPI) {
 						project: t.project,
 						windowId: t.windowId,
 						snapshot,
-						contract: t.manual
-							? ("manual" as const)
-							: t.originSessionId
-								? ("return" as const)
-								: ("stay" as const),
+						contract: t.manual ? ("manual" as const) : ("return" as const),
 					};
 				}),
 			);
 
 			const managedIds = new Set(managed.map((t) => t.sessionId));
-			const selfPublished = listSnapshotSessionIds(STATE_ROOT)
-				.filter((id) => !managedIds.has(id) && id !== mySessionId)
-				.map((id) => {
-					const snapshot = readSnapshotFile(STATE_ROOT, id);
-					return {
-						sessionId: id,
-						label: snapshot?.label ?? id,
-						project: snapshot?.project ?? "unknown",
-						snapshot,
-					};
-				});
+			// 去重修复（2026-11-08）：已退会话的快照残留导致同名同路径重复数
+			// 十行——展示判据改为“控制面可达（进程活着）”，不可达且超龄
+			// （默认 24h）的快照文件顺手 GC。
+			const candidates = listSnapshotSessionIds(STATE_ROOT).filter(
+				(id) => !managedIds.has(id) && id !== mySessionId,
+			);
+			const probed = await Promise.all(
+				candidates.map(async (id) => {
+					let alive = false;
+					try {
+						const resp = await callCtl(ctlSocketPath(id), { type: "getState" }, 250);
+						alive = resp.success;
+					} catch {
+						alive = false; // ECONNREFUSED/ENOENT：进程不在，秒败
+					}
+					return { sessionId: id, snapshot: readSnapshotFile(STATE_ROOT, id), alive };
+				}),
+			);
+			const { display, gcSessionIds } = partitionSelfPublished(probed, now);
+			for (const id of gcSessionIds) removeSnapshotFile(STATE_ROOT, id);
+			const selfPublished = display.map((item) => ({
+				sessionId: item.sessionId,
+				label: item.snapshot?.label ?? item.sessionId,
+				project: item.snapshot?.project ?? "unknown",
+				snapshot: item.snapshot,
+			}));
 
 			const unmanaged = unmanagedPiWindows(alive, managedWindowIds).map((w) => ({
 				windowId: w.windowId,
@@ -1100,9 +1244,6 @@ export default function (pi: ExtensionAPI) {
 					description:
 						"Required for adopt. First message injected into the target session: relayed instruction plus context from this conversation.",
 				}),
-			),
-			onComplete: Type.Optional(
-				Type.String({ description: '"return" | "stay". Dispatch policy; defaults per mode.' }),
 			),
 			name: Type.Optional(
 				Type.String({ description: "Optional display name for the tab and its session." }),
@@ -1167,11 +1308,6 @@ export default function (pi: ExtensionAPI) {
 				adoptFile = resolved.file;
 			}
 
-			const onComplete =
-				params.onComplete === "return" || params.onComplete === "stay"
-					? params.onComplete
-					: defaultOnComplete(concreteMode);
-
 			let toolPolicy: ToolPolicy | undefined;
 			if (params.toolPolicy) {
 				const invalid = validatePolicy(params.toolPolicy as ToolPolicy);
@@ -1185,7 +1321,6 @@ export default function (pi: ExtensionAPI) {
 				...(adoptFile ? { adoptFile } : {}),
 				...(params.kickoff ? { kickoff: params.kickoff } : {}),
 				...(params.briefing ? { briefing: params.briefing } : {}),
-				onComplete,
 				...(params.name ? { name: params.name } : {}),
 				...(params.reason ? { reason: params.reason } : {}),
 				...(params.branch ? { branch: params.branch } : {}),
@@ -1668,7 +1803,6 @@ export default function (pi: ExtensionAPI) {
 			mode: adoptFile ? "adopt" : "clean",
 			targetCwd: target,
 			...(adoptFile ? { adoptFile } : {}),
-			onComplete: "stay",
 			...(name ? { name } : {}),
 		};
 

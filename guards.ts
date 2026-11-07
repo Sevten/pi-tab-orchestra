@@ -70,6 +70,8 @@ export interface HolderLike {
 	windowId: string;
 	label?: string;
 	project?: string;
+	/** 已回执/自退的 tab 不再计持有（存活 ∧ running 相位，2026-11-08）。 */
+	releasedAt?: string;
 }
 
 /** 路径归一（去尾斜杠）后比对；机械判定，零 LLM。 */
@@ -80,9 +82,16 @@ function sameDir(a: string, b: string): boolean {
 /**
  * 哪个存活 tab 正持有目标项目仓（按 project 目录判定）。dispatch 前检查：
  * 命中且无显式 branch/worktree 声明 → 拒绝（两个 tab 同改一个仓是真实事故面）。
+ * 相位修正（2026-11-08 校准）：持有 = 存活 ∧ 未交付——已回执（return_project）
+ * 或自退（tombstone，releasedAt 置位）的 tab 不再在写，不再阻挡新派遣。
  */
 export function projectHolder(tabs: HolderLike[], targetCwd: string): HolderLike | undefined {
-	return tabs.find((t) => typeof t.project === "string" && sameDir(t.project, targetCwd));
+	return tabs.find(
+		(t) =>
+			typeof t.project === "string" &&
+		sameDir(t.project, targetCwd) &&
+		!t.releasedAt,
+	);
 }
 
 /* ------------------------------------------------------------------ */

@@ -52,6 +52,7 @@ import {
 	emptyLedger,
 	type BoardLedger,
 	type TabRecord,
+	type TabStatus,
 } from "./board-core.ts";
 import { STATE_ROOT, listSnapshotSessionIds, readSnapshotFile } from "./snapshot.ts";
 
@@ -125,12 +126,47 @@ function loadLedger(sessionId: string): BoardLedger {
 	return merged;
 }
 
+/** 台账合并读取（跨会话全局视图）；导出供 index.ts（tab_close 查相位）用。 */
+export function readMergedLedger(sessionId: string): BoardLedger {
+	return loadLedger(sessionId);
+}
+
 function saveLedger(sessionId: string, ledger: BoardLedger): void {
 	try {
 		mkdirSync(ledgerDir(), { recursive: true });
 		writeFileSync(ledgerPath(sessionId), JSON.stringify(ledger, null, "\t"));
 	} catch {
 		/* 台账写不进去不致命：会话内提取照常工作 */
+	}
+}
+
+/**
+ * 台账强同步（2026-11-08 watchdog 校准修复）：origin 收到回执/自退邮件时
+ * 立即把相位写进磁盘台账（不等 board ticker 的下一轮提取）——台账 running
+ * 滞后是 overdue 误报的根因之一。跨会话合并读取后写入指定 origin 会话的
+ * 台账文件。供 index.ts（邮箱轮询）与 tab_close 审计共用。
+ */
+export function markLedgerTab(
+	originSessionId: string,
+	label: string,
+	patch: Partial<TabRecord> & { status: TabStatus },
+	now = new Date().toISOString(),
+): void {
+	try {
+		const ledger = loadLedger(originSessionId);
+		const prev = ledger.tabs[label];
+		ledger.tabs[label] = {
+			...(prev ?? {}),
+			label,
+			project: patch.project ?? prev?.project ?? "",
+			pendingQuestions: patch.pendingQuestions ?? prev?.pendingQuestions,
+			...patch,
+			lastAt: patch.lastAt ?? prev?.lastAt ?? now,
+		};
+		ledger.updatedAt = now;
+		saveLedger(originSessionId, ledger);
+	} catch {
+		/* 台账写不进去不致命：回执注入照常工作 */
 	}
 }
 

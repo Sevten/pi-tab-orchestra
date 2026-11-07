@@ -1,0 +1,90 @@
+/**
+ * tab_close — origin 侧窗口处置的纯判定核心（DESIGN-final 开放设计项
+ * 「origin 窗口处置权」2026-11-08 拍板；tmux 操作与台账写入在 index.ts 接线）。
+ *
+ * 两档：
+ * - 常规关闭：已交付（ledger reported/exited/closed）或控制面确认 idle 的
+ *   窗口 → 优雅 /quit；
+ * - 强制关闭（force）：含运行中会话直接 kill-window——会话 append-only
+ *   落盘、关闭可回看，现场不丢（用户已授权 origin 自行判断风险）。
+ *
+ * 硬红线：用户当前交互的前台窗口、本进程所在窗口、手动开窗（用户自己的
+ * 领地，走 /tabs）。审计：reason 必填，close 事件（谁/为何/何时）写台账。
+ */
+
+export interface CloseTabLike {
+	windowId: string;
+	label: string;
+	sessionFile?: string;
+	manual?: boolean;
+	originSessionId?: string;
+}
+
+/** 台账相位（board TabStatus 的子集 + undefined=无记录按 running 保守处理）。 */
+export type CloseLedgerStatus = "running" | "reported" | "exited" | "closed" | undefined;
+
+export interface CloseDecisionInput {
+	tab: CloseTabLike | undefined;
+	/** 用户当前前台窗口（tmux current window）。 */
+	foregroundWindowId?: string;
+	/** 本进程（origin 自己）所在窗口。 */
+	ownWindowId?: string;
+	/** 控制面 idle 探测：true=idle，false=运行中，null=不可达/未知。 */
+	isIdle: boolean | null;
+	/** 台账相位（该 tab label）。 */
+	ledgerStatus: CloseLedgerStatus;
+	force: boolean;
+	reason: string | undefined;
+}
+
+export type CloseDecision =
+	| {
+			ok: true;
+			/** graceful = /quit（窗口自行退出）；kill = kill-window（含运行中）。 */
+			mode: "graceful" | "kill";
+			/** 强制关闭仍有未竟任务（台账 running/无记录）→ 转挂账提示。 */
+			unfinished: boolean;
+	  }
+	| { ok: false; error: string };
+
+export function decideClose(input: CloseDecisionInput): CloseDecision {
+	const reason = input.reason?.trim();
+	if (!reason) {
+		return { ok: false, error: "reason is required: every close/kill is audited into the ledger (who, why, when)." };
+	}
+	const tab = input.tab;
+	if (!tab) {
+		return {
+			ok: false,
+			error: "window is not a managed tab (unknown or gone); tab_close only closes dispatched tabs the registry knows.",
+		};
+	}
+	if (tab.windowId === input.foregroundWindowId || tab.windowId === input.ownWindowId) {
+		return {
+			ok: false,
+			error: `refusing to close ${tab.label} (${tab.windowId}): it is the foreground window the user is interacting with (or this session's own window). Ask the user to switch away first.`,
+		};
+	}
+	if (tab.manual) {
+		return {
+			ok: false,
+			error: `${tab.label} was opened manually by the user; origin does not close the user's own windows — use /tabs close instead.`,
+		};
+	}
+
+	const delivered = input.ledgerStatus === "reported" || input.ledgerStatus === "exited" || input.ledgerStatus === "closed";
+	const unfinished = !delivered; // running 或无记录：视为有未竟工作（保守）
+
+	if (input.force) return { ok: true, mode: "kill", unfinished };
+
+	// 常规关闭：已交付，或控制面确认 idle
+	if (delivered) return { ok: true, mode: "graceful", unfinished: false };
+	if (input.isIdle === true) return { ok: true, mode: "graceful", unfinished: false };
+	return {
+		ok: false,
+		error:
+			input.isIdle === false
+				? `${tab.label} is mid-run (control plane reports busy). Use force: true to kill it anyway (session files are append-only; nothing written is lost), or tab_abort first.`
+				: `${tab.label}'s control plane is unreachable (dead process or stuck UI). Use force: true to kill the window outright.`,
+	};
+}

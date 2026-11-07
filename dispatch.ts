@@ -12,10 +12,7 @@ import { utimesSync, writeFileSync } from "node:fs";
 import {
 	buildKickoff,
 	contractReturn,
-	contractStay,
-	defaultOnComplete,
 	repoStateLine,
-	type OnComplete,
 	type SwitchMode,
 } from "./templates.ts";
 import {
@@ -29,7 +26,7 @@ import { TAB_ENV_VAR, type Tmux } from "./tabs.ts";
 import { policyClause, type ToolPolicy } from "./policy.ts";
 import { projectHolder } from "./guards.ts";
 
-/** P6: policy 走独立 env——不绑 return 契约（stay 派遣同样受限） */
+/** P6: policy 走独立 env（所有派遣都受限，契约已统一为 return） */
 export const POLICY_ENV_VAR = "PI_PROJECT_SWITCHER_POLICY";
 import type { TabRegistry, TabRecord } from "./ownership.ts";
 import { MAILBOX_DIR, writeMail } from "./mailbox.ts";
@@ -52,7 +49,6 @@ export interface DispatchPlan {
 	adoptFile?: string;
 	kickoff?: string;
 	briefing?: string;
-	onComplete: OnComplete;
 	name?: string;
 	reason?: string;
 	toolPolicy?: ToolPolicy;
@@ -67,10 +63,9 @@ export interface DispatchOutcome {
 	label?: string;
 }
 
-export function buildContract(plan: DispatchPlan, originProject: string): string {
-	return plan.onComplete === "return"
-		? contractReturn(originProject)
-		: contractStay();
+export function buildContract(_plan: DispatchPlan, originProject: string): string {
+	// B3 收编（2026-11-08）：stay 分支删除，所有派遣一律 return 契约。
+	return contractReturn(originProject);
 }
 
 /**
@@ -266,9 +261,9 @@ export async function dispatchToTab(
 
 	// Env marker: the tab-side extension reads it at session_start to write
 	// the enter breadcrumb and route return_project through the mailbox.
-	// Manual tabs and stay-contract dispatches carry no marker.
+	// Manual tabs carry no marker (B3 后所有派遣 tab 都有身份与回程路由)。
 	const marker =
-		!deps.manual && plan.onComplete === "return" && deps.origin.sessionId
+		!deps.manual && deps.origin.sessionId
 			? JSON.stringify({
 					v: 1,
 					origin: {
@@ -482,4 +477,4 @@ export function resolveMode(
 	return hasSessionId ? "adopt" : "clean";
 }
 
-export { defaultOnComplete };
+export { contractReturn };

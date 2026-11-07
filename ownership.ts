@@ -26,6 +26,9 @@ export interface TabRecord {
 	originSessionId?: string;
 	/** 护栏 20：同仓并发时的显式 branch/worktree 隔离声明（可选，向后兼容）。 */
 	branch?: string;
+	/** 持有释放（护栏 20 相位修正 2026-11-08）：回执（return_project）或自退
+	 *  （tombstone）到达即置——存活但已交付的 tab 不再阻挡同仓新派遣。 */
+	releasedAt?: string;
 	createdAt: string;
 }
 

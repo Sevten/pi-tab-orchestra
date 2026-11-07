@@ -13,7 +13,6 @@ import {
 } from "../dispatch.ts";
 import { findLastEnter, type EntryLike } from "../breadcrumbs.ts";
 import { openRegistry } from "../ownership.ts";
-import { defaultOnComplete } from "../templates.ts";
 import type { GitRunner } from "../evidence.ts";
 
 /** Hermetic git fake: every command fails (non-git project). */
@@ -24,7 +23,6 @@ function plan(over: Partial<DispatchPlan> = {}): DispatchPlan {
 		mode: "clean",
 		targetCwd: "/proj/b",
 		briefing: "fix the bug",
-		onComplete: "stay",
 		...over,
 	};
 }
@@ -33,21 +31,17 @@ test("buildDispatchMessage: clean uses briefing, contract appended", () => {
 	const msg = buildDispatchMessage(plan(), "origin");
 	assert.match(msg, /^fix the bug/);
 	assert.match(msg, /Dispatch contract/);
-	assert.match(msg, /stay in this session/i);
-});
-
-test("buildDispatchMessage: return contract mentions return_project", () => {
-	const msg = buildDispatchMessage(plan({ onComplete: "return" }), "origin");
 	assert.match(msg, /return_project/);
+	assert.doesNotMatch(msg, /stay in this session/i);
 });
 
 test("buildDispatchMessage: empty body → no message (manual)", () => {
 	assert.equal(buildDispatchMessage(plan({ briefing: undefined }), "o"), "");
 });
 
-test("buildContract matches onComplete", () => {
-	assert.match(buildContract(plan({ onComplete: "return" }), "o"), /return_project/);
-	assert.match(buildContract(plan(), "o"), /do not call return_project/);
+test("buildContract always returns the return contract (B3 统一)", () => {
+	assert.match(buildContract(plan(), "o"), /return_project/);
+	assert.match(buildContract(plan({ mode: "adopt", briefing: undefined, kickoff: "go" }), "o"), /return_project/);
 });
 
 test("resolveMode: auto resolves by sessionId presence", () => {
@@ -245,10 +239,6 @@ test("returnFromTab: non-git project → evidence null, explicitly written", asy
 	}
 });
 
-test("defaultOnComplete re-export stays consistent", () => {
-	assert.equal(defaultOnComplete("adopt"), "return");
-});
-
 test("dispatchToTab: kickoff mailed, no blocking injection, no hidden ledger", async () => {
 	const fs = await import("node:fs/promises");
 	const { openRegistry } = await import("../ownership.ts");
@@ -286,7 +276,7 @@ test("dispatchToTab: kickoff mailed, no blocking injection, no hidden ledger", a
 				mailboxDir: dir,
 				onKickoff: (info) => (watched = info),
 			},
-			plan({ targetCwd: "/proj/b", onComplete: "return", briefing: "do it" }),
+			plan({ targetCwd: "/proj/b", briefing: "do it" }),
 		);
 		assert.equal(outcome.ok, true);
 		// sync path never waits for readiness — the turn returns immediately

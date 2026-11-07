@@ -41,10 +41,9 @@ alias pi='tmux new-session -A -s pi-main pi'
 
 ## 契约（自动汇报的规则）
 
-派遣消息末尾会拼一份契约，tab 据此行事：
+派遣消息末尾会拼一份契约（B3 收编 2026-11-08：统一 return 契约，stay 分支已删除），tab 据此行事：
 
-- **return**（adopt 默认）：完成/受阻/超范围时必须 `return_project`，报告含结果、改动文件、commit、遗留项
-- **stay**（clean/carry 默认）：做完留在原地等你来
+- **return**（唯一契约）：完成/受阻/超范围时必须 `return_project`，报告含结果、改动文件、commit、遗留项；报告经邮箱搭便车回投 origin，不占 tab 回合。
 
 ## 过程观察（tab_history，拉取不打扰）
 
@@ -67,13 +66,15 @@ tab_history({windowId, view: "tree"})            # 分支地图：/tree 分叉�
 
 tab 侧扩展启动即在 `~/.pi/agent/pi-project-switcher/ctl/<sessionId>.sock` 开 unix socket（协议对齐 pi RPC 的子集），origin 侧两个工具经它干预：
 
-```
+```bash
 tab_steer({windowId, message})   # 打断当前回合注入纠偏消息（自动加 [steer from dispatcher] 前缀）
 tab_abort({windowId})            # 中止当前回合与积压消息；进程与窗口不动（abort ≠ close）
+tab_close({windowId, reason})    # 关闭受管 tab 的窗口（两档：已交付/idle 优雅 /quit；force 直接 kill）
 ```
 
 - 只对受管 tab（registry 有账）开放——看免费，管凭身份；socket 目录 0700，本机同用户即边界；
-- `tab_status` 实时优先：先问 socket getState（含 isIdle），打不通降级快照文件；
+- `tab_close` 红线：用户前台窗口与本会话自身窗口拒绝关闭，手动 tab 归 `/tabs`；reason 必填并审计入台账（portfolio 时间线呈现）；强制关闭运行中 tab 时未竟任务转挂账；
+- `tab_status` 实时优先：先问 socket getState（含 isIdle），打不通降级快照文件；自发层只展示控制面可达者，不可达且超龄（默认 24h，env `PI_PPS_SNAPSHOT_GC_MS`）的快照文件顺手 GC（去重修复：已退会话残留快照不再刷重复行）；
 - 打不通 = tab 不在控制面，如实报错（无旧版兼容负担）。
 
 ## 派遣硬约束 toolPolicy（P6）
@@ -119,6 +120,8 @@ switch_project({..., toolPolicy: { denyRules: [{tool:"bash", pattern:"rm -rf"}] 
 ## watchdog（P9：tab 异常看门狗，扩展常驻）
 
 非派遣会话（origin 侧）启动即常驻扫描台账（board）+ 状态快照，确定性判定 6 种异常信号：unanswered-question（未答 ask_user 超时）、silent（活动相位事件静默）、long-command（单命令超长）、overdue（超时未回执）、silent-idle（干完活在发呆不 return）、err-burst（连续工具失败）。告警经 mailbox 以 `[watchdog]` followUp 唤醒对应 origin（零 LLM，只陈述事实不处置）。
+
+扫描集身份过滤（2026-11-08 噪声修复）：只有「registry 内派遣中 ∧ 对应相位」的 tab 进扫描——silent-idle/overdue 只在台账 running 相位判；已回执/已自退/自发会话根本不进扫描集（也不打「no dispatch breadcrumb」行）；origin 地址由 registry 直接供出，不再逐会话文件反查面包屑。台账相位由邮箱回执/自退即时强同步（不等 ticker 下一轮）。
 
 节流：per-signal 冷却（默认 60min）+ 全局最小唤醒间隔（5min）+ `~/.pi/agent/pi-project-switcher/watchdog.json` `{"enabled": false}` 一键关（tick 即时生效）。阈值优先级：env `PI_PPS_WD_*` > watchdog.json > 默认。
 
