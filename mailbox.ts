@@ -55,11 +55,25 @@ export interface TombstonePayload {
 	idleMinutes: number;
 }
 
+/**
+ * 源头即时推送（补录四②）：异常按「有无事件源」分通道——API 错误风暴有事件源
+ * （tab 亲耳听见），达阈值即经既有 mailbox 投信携带错误原文；每 episode 仅一封
+ * （自愈后可再发新封）。
+ */
+export interface ErrorMailPayload {
+	/** 错误原文（截断）。 */
+	message: string;
+	/** 错误风暴起始时间（ISO）。 */
+	at: string;
+	/** 达阈时的连击次数。 */
+	streak: number;
+}
+
 export interface Mail {
 	/** Unique id (also the file basename without .json). */
 	id: string;
 	/** Mail channel; absent = report (the original, and still the default). */
-	kind?: "report" | "question" | "tombstone" | "watchdog";
+	kind?: "report" | "question" | "tombstone" | "watchdog" | "tab-error";
 	/** Session id of the origin — the mailbox "address". */
 	originSessionId: string;
 	/** Sending tab identification, for the injected prefix line. */
@@ -70,6 +84,8 @@ export interface Mail {
 	question?: QuestionPayload;
 	/** Self-exit notice body (kind = tombstone). */
 	tombstone?: TombstonePayload;
+	/** Tab-side provider-error notice body (kind = tab-error). */
+	error?: ErrorMailPayload;
 	/** P1 git-state companion of a report (mechanically collected). */
 	evidence?: Evidence | null;
 	at: string;
@@ -95,6 +111,9 @@ function isDeliverable(parsed: Mail | null | undefined): boolean {
 	}
 	if (parsed.kind === "watchdog") {
 		return typeof parsed.report === "string" && Boolean(parsed.report.trim());
+	}
+	if (parsed.kind === "tab-error") {
+		return typeof parsed.error?.message === "string" && Boolean(parsed.error.message.trim());
 	}
 	return typeof parsed.report === "string";
 }

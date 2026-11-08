@@ -162,6 +162,24 @@ test("信号⑥：err-burst——failStreak ≥ N；旧快照缺字段按 0 不�
 	assert.equal(signals[0].tabSessionId, "t1");
 });
 
+test("信号⑥b（补录四③）：provider-error 后备——apiFailStreak ≥ N 且未自投才报；带 errorMailedAt 同 episode 跳过", () => {
+	const signals = evaluateSignals(
+		[],
+		[
+			snap({ sessionId: "t1", apiFailStreak: 4, lastError: { message: "429 quota exceeded", at: min(2) }, lastEventAt: min(1) }),
+			snap({ sessionId: "t2", apiFailStreak: 4, errorMailedAt: min(1), lastError: { message: "429", at: min(2) }, lastEventAt: min(1) }), // tab 已带话：跳过
+			snap({ sessionId: "t3", apiFailStreak: 1, lastError: { message: "429", at: min(2) }, lastEventAt: min(1) }), // 未达阈值
+			snap({ sessionId: "t4", apiFailStreak: 5, lastEventAt: min(1) }), // 无错误原文：不误报
+		],
+		TH,
+		NOW,
+	);
+	assert.equal(signals.length, 1);
+	assert.equal(signals[0].kind, "provider-error");
+	assert.equal(signals[0].tabSessionId, "t1");
+	assert.match(signals[0].detail, /连续 4 个错误回合.*429 quota exceeded/);
+});
+
 test("信号③：currentTool 超阈告警；旧快照缺字段跳过（兼容）", () => {
 	const signals = evaluateSignals(
 		[],

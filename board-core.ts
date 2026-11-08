@@ -61,6 +61,10 @@ export interface LiveStat {
 	ctxPercent?: number | null;
 	lastAction?: string;
 	model?: string;
+	/** 模型调用错误风暴连击数（补录四：快照自报，状态牌可见）。 */
+	errStreak?: number;
+	/** 错误原文（截断）+ 起始时间。 */
+	lastError?: { message: string; at: string };
 }
 
 /** 持久化台账（每 origin 会话一份 JSON）。 */
@@ -215,7 +219,7 @@ function userText(content: unknown): string {
  */
 export function mergeSnapshots(
 	records: TabRecord[],
-	snapshots: { label: string; project: string; phase: string; lastEventAt?: string; turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string }[],
+	snapshots: { label: string; project: string; phase: string; lastEventAt?: string; turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string; errStreak?: number; lastError?: { message: string; at: string } }[],
 	opts?: { now?: number; freshCutoffMs?: number },
 ): TabRecord[] {
 	const now = opts?.now ?? Date.now();
@@ -230,6 +234,8 @@ export function mergeSnapshots(
 			...(s.ctxPercent !== undefined ? { ctxPercent: s.ctxPercent } : {}),
 			...(s.lastAction ? { lastAction: s.lastAction } : {}),
 			...(s.model ? { model: s.model } : {}),
+			...(s.errStreak ? { errStreak: s.errStreak } : {}),
+			...(s.lastError ? { lastError: s.lastError } : {}),
 		};
 		const rec = byLabel.get(s.label);
 		if (rec) {
@@ -342,6 +348,11 @@ function liveBits(live: LiveStat | undefined, nowMs: number): string[] {
 	if (typeof live.ctxPercent === "number") bits.push(`ctx ${Math.round(live.ctxPercent * 100)}%`);
 	if (live.lastAction) bits.push(`最近:${oneLine(live.lastAction).slice(0, 40)}`);
 	if (live.model) bits.push(`model:${live.model}`);
+	// 补录四：错误风暴状态牌——err×N + 错误原文截断 + 起始（状态可见原则）
+	if (live.errStreak && live.errStreak > 0) {
+		const le = live.lastError ? `: ${oneLine(live.lastError.message).slice(0, 60)}·起于 ${(live.lastError.at.slice(11, 16) || "?")}` : "";
+		bits.push(`⚠err×${live.errStreak}${le}`);
+	}
 	return bits;
 }
 
@@ -366,7 +377,7 @@ export function renderBoard(
 		`[tab 看板] 共 ${records.length} 个 tab：在跑 ${counts.running} · 已回执 ${counts.reported} · 已自退 ${counts.exited}` +
 		(opts?.now ? ` · @ ${opts.now}` : "");
 	const legend =
-		"图例: 相位(在跑/已回执/已自退/已关闭) · N轮=会话轮次 · 时长=已运行age · ctx%=上下文水位 · 最近=最后工具 · ⚑=tab提问待答复 · model=该单所用模型";
+		"图例: 相位(在跑/已回执/已自退/已关闭) · N轮=会话轮次 · 时长=已运行age · ctx%=上下文水位 · 最近=最后工具 · ⚑=tab提问待答复 · model=该单所用模型 · ⚠err×N=模型错误连击(原文·起始)";
 	if (records.length === 0) return `${header}\n${legend}\n（本会话没有 tab 记录）`;
 	const nowMs = opts?.nowMs ?? Date.now();
 	const lines: string[] = [];
@@ -547,22 +558,172 @@ export function previousSkeleton(previousSummary: string | undefined): string | 
 }
 
 /**
- * 填槽 prompt：骨架四段（挂账/决定/偏好/线索），累积式——继承上一张卡仍
- * 有效条目 + 追加新增 + 标注撤销（每次压缩产出全量合并卡，非增量）。
+ * 填槽 prompt：摘要骨架 v2——分拣员模式（DESIGN-final.md 补录三）。
+ * 骨架 = 叙事帽（主线）+ 台账身（工作台/毕业/丢弃 三去向）。压缩时对每条
+ * 候选内容三选一申报去向，无申报不得入卡；禁原样抄写升级为本条通则。
+ * 段名口径：传统四段重映射——挂账→【工作台】，决定/偏好/线索合并为
+ * 【毕业】（去文件/章程的指针与待写清单），新增【丢弃】（声明理由）。
  * 有界双保险之一：字数约束写进 prompt（渲染端 clamp 兜底）。
  */
 export function skeletonInstructions(previousCard?: string): string {
 	const prev = previousCard?.trim()
-		? `\n\n## 上一张压缩看板（累积基线）\n继承其仍有效条目；已完成的标注“（已完成）”，已撤销的标注“（已撤销）”；再追加本次新增。输出全量合并后的卡，不是增量。\n---\n${previousCard.trim()}\n---`
+		? `\n\n## 上一张压缩看板（累积基线）\n逐条分拣其条目：仍要动的留工作台（措辞有更新，禁原样照抄）、已固化/已交付的毕业（留指针）、不再相关的丢弃（附理由）。上一张卡里已标 ⚠️陈账 的条目若仍要保留，必须换措辞并说明为什么这届还不处置。输出全量合并后的卡，不是增量。\n---\n${previousCard.trim()}\n---`
 		: "";
-	return `你在为一次上下文压缩填写固定骨架的看板。严格按以下四段输出，段序固定；某段没有内容就整段省略（不要输出空段标题）。每条一行；这是全量合并卡，不是本次增量。
+	return `你在为一次上下文压缩担任“分拣员”：把候选内容逐条分拣申报去向，填入固定骨架。严格按以下四段输出，段序固定；【主线】必填；【工作台】【毕业】【丢弃】某段没有内容就整段省略（不要输出空段标题）。每条一行；这是全量合并卡，不是本次增量。无申报去向的内容不得入卡；禁止把上一张卡的条目原样抄写进来。
 
-【挂账】未完成事项清单（对账心态：BACKLOG.md 有而对话无进展的标“（对话无进展）”，对话有而 BACKLOG 缺的标“（BACKLOG 缺）”）。每条 ≤60 字。
-【决定】已拍板的决定，每条 = 决定 + 一句理由 +（若适用）commit/文件指针。每条 ≤80 字。
-【偏好】本次会话新表达的用户偏好与纪律，每条 ≤60 字；应写入 AGENTS.md 的条目末尾加“→AGENTS”（只标记，不自动写入）。
-【线索】未落盘的对话细节线索，只留指针级一句话（谁/哪条分支/什么主题），最多 8 条，每条 ≤60 字，详情靠会话 JSONL grep 兜底。
+【主线】两三行叙事帽：①一句话阶段弧线（这几轮在干什么、走到哪）②当前讨论线头（正在讨论什么）③用户悬而未决的意图（提了但还没落实/没答的）。总长 ≤120 字。
+【工作台】近期真要动的事项（原“挂账”）——只有近期确实会动手的才留这里，每条 ≤60 字，并尽量写明下一步动作。对账心态：BACKLOG.md 有而对话无进展的标“（对话无进展）”。
+【毕业】离开卡片、固化进文件的条目（原“决定/偏好/线索”合并）：已交付的决定只留方向+一句理由+commit/文件指针；用户偏好毕业进章程，写成“待写 AGENTS.md: <一句话>”；线索只留指针（正本在哪）。注意：本管线没有写文件的工具权限，“当场固化”以明确的“待写 <文件>: <内容>”待写清单呈现，由下回合执行落盘。每条 ≤80 字。
+【丢弃】本轮决定不再保留的内容 + 一句丢弃理由（已过时/已由文件承载/噪声）。每条 ≤60 字。
 
 不要输出任何其他内容（无开场白、无结尾、无 markdown 代码块）。${prev}`;
+}
+
+/* ------------------------------------------------------------------ */
+/* 分拣员机械审计（补录三第 4 条：判断软、审计硬）                        */
+/* ------------------------------------------------------------------ */
+
+/** v2 骨架段名（段序固定；工作台/毕业/丢弃为三去向段）。 */
+export const SKELETON_SECTIONS = ["主线", "工作台", "毕业", "丢弃"] as const;
+export type SkeletonSection = (typeof SKELETON_SECTIONS)[number];
+/** 传统段名 → v2 分拣语义映射（继承旧卡时口径对齐用）。 */
+export const LEGACY_SECTION_MAP: Record<string, SkeletonSection> = {
+	挂账: "工作台",
+	决定: "毕业",
+	偏好: "毕业",
+	线索: "毕业",
+};
+
+export interface SkeletonAudit {
+	/** false = 本轮分拣失败，调用方降级为骨架空 + 活卡兜底。 */
+	ok: boolean;
+	reason?: string;
+	/** 审计后的骨架（ok 时 = 原文 + ⚠️ 标注；!ok 时为空串）。 */
+	skeleton: string;
+	/** 机械标 ⚠️陈账 的条目数（连续留工作台且措辞未变）。 */
+	staleCount: number;
+	/** 旧卡条目在新卡三去向段均未出现的违规清单（调用方记日志）。 */
+	violations: string[];
+	/** 毕业指针超 7 天未处置、标 ⚠️超期沉底 的条目数（TTL 机械兜底）。 */
+	expiredCount: number;
+}
+
+interface SkeletonParsed {
+	sections: Partial<Record<SkeletonSection, string[]>>;
+	/** 原样行（含段头），用于标注后重组。 */
+	lines: { head: SkeletonSection; text: string }[];
+}
+
+function normalizeEntry(line: string): string {
+	return line
+		.replace(/^[-*•\s]+/, "")
+		.replace(/\s*⚠️(?:陈账|超期沉底)\s*$/, "")
+		.trim();
+}
+
+/** 解析骨架文本为分节行；非段文本忽略；旧段名按映射归入 v2 段。 */
+export function parseSkeleton(text: string): SkeletonParsed {
+	const sections: Partial<Record<SkeletonSection, string[]>> = {};
+	const lines: { head: SkeletonSection; text: string }[] = [];
+	for (const raw of text.split("\n")) {
+		const line = raw.trim();
+		if (!line) continue;
+		const m = line.match(/^【([^】]+)】\s*(.*)$/);
+		if (!m) continue; // 非段文本（杂讯/标记头）：不入骨架
+		const name = m[1];
+		const head = (SKELETON_SECTIONS as readonly string[]).includes(name)
+			? (name as SkeletonSection)
+			: LEGACY_SECTION_MAP[name];
+		if (!head) continue;
+		const body = m[2].trim();
+		const items = body ? [body] : [];
+		sections[head] = [...(sections[head] ?? []), ...items];
+		lines.push({ head, text: line });
+	}
+	return { sections, lines };
+}
+
+const EXPIRE_DAYS = 7;
+
+function isExpiredPointer(entry: string, now: Date): boolean {
+	const m = entry.match(/(\d{4})-(\d{2})-(\d{2})/);
+	if (!m) return false;
+	const at = Date.parse(`${m[1]}-${m[2]}-${m[3]}T00:00:00Z`);
+	return Number.isFinite(at) && now.getTime() - at > EXPIRE_DAYS * 86_400_000;
+}
+
+/**
+ * 机械审计（补录三第 4 条 + 第 5 条 TTL 兜底）：
+ * ① 格式：主线段缺失/为空，或三去向段全缺 → 分拣失败（ok=false，降级骨架空）。
+ * ② 陈账：上一张卡工作台（旧卡挂账）条目在本卡工作台原样保留（措辞未变）
+ *    → 机械标 ⚠️陈账（累积卡语义：出现即已连续 ≥2 届）。
+ * ③ 违规：旧卡条目在新卡三去向段均未出现 → 计入 violations（调用方记日志）。
+ * ④ TTL：毕业段指针带 (YYYY-MM-DD) 且超 7 天 → 标 ⚠️超期沉底（沉底候选）。
+ */
+export function auditSkeleton(newText: string, prevText?: string, now: Date = new Date()): SkeletonAudit {
+	const fresh = parseSkeleton(newText);
+	const mainline = (fresh.sections["主线"] ?? []).join(" ").trim();
+	if (!mainline) {
+		return { ok: false, reason: `主线段缺失或为空`, skeleton: "", staleCount: 0, violations: [], expiredCount: 0 };
+	}
+	const dest = (["工作台", "毕业", "丢弃"] as const).some((s) => (fresh.sections[s] ?? []).length > 0);
+	if (!dest) {
+		return { ok: false, reason: `三去向段（工作台/毕业/丢弃）全缺`, skeleton: "", staleCount: 0, violations: [], expiredCount: 0 };
+	}
+
+	// ② 陈账：新旧工作台条目归一化比对
+	const staleKeys = new Set<string>();
+	let staleCount = 0;
+	const prevWorkbench = prevText ? (parseSkeleton(prevText).sections["工作台"] ?? []) : [];
+	const prevKeys = new Set(prevWorkbench.map(normalizeEntry));
+	for (const entry of fresh.sections["工作台"] ?? []) {
+		const key = normalizeEntry(entry);
+		if (prevKeys.has(key)) {
+			staleKeys.add(key);
+			staleCount++;
+		}
+	}
+
+	// ③ 违规：旧卡三去向条目在新卡全部去向中无着落
+	const violations: string[] = [];
+	if (prevText) {
+		const prevParsed = parseSkeleton(prevText);
+		const newKeys = new Set(
+			(["工作台", "毕业", "丢弃"] as const).flatMap((s) => (fresh.sections[s] ?? []).map(normalizeEntry)),
+		);
+		for (const s of ["工作台", "毕业", "丢弃"] as const) {
+			for (const entry of prevParsed.sections[s] ?? []) {
+				const key = normalizeEntry(entry);
+				if (key && !newKeys.has(key)) violations.push(`旧卡【${s}】条目未申报去向: ${key}`);
+			}
+		}
+	}
+
+	// ④ TTL：毕业指针超期
+	let expiredCount = 0;
+	const expired = new Set<string>();
+	for (const entry of fresh.sections["毕业"] ?? []) {
+		const key = normalizeEntry(entry);
+		if (isExpiredPointer(key, now)) {
+			expired.add(key);
+			expiredCount++;
+		}
+	}
+
+	// 重组：逐行标注（陈账/超期；已带 ⚠️ 的行不重复标）
+	const out: string[] = [];
+	for (const { head, text: line } of fresh.lines) {
+		let rendered = line;
+		if (head === "工作台" || head === "毕业") {
+			const key = normalizeEntry((line.match(/^【[^】]+】\s*(.*)$/)?.[1] ?? line) || "");
+			const marks: string[] = [];
+			if (head === "工作台" && staleKeys.has(key)) marks.push("⚠️陈账");
+			if (head === "毕业" && expired.has(key)) marks.push("⚠️超期沉底");
+			if (marks.length && !line.includes("⚠️")) rendered = `${line} ${marks.join("")}`;
+		}
+		out.push(rendered);
+	}
+	return { ok: true, skeleton: out.join("\n"), staleCount, violations, expiredCount };
 }
 
 /**
@@ -579,11 +740,17 @@ export function clampSkeleton(text: string): string {
 		const head = headMatch[1];
 		const body = (headMatch[2] ? [headMatch[2], ...lines.slice(1)] : lines.slice(1)).map((l) => clampLine(l));
 		if (!head.startsWith("【") || body.length === 0) continue; // 非段文本或空段：省略
-		const capped = head.startsWith("【线索】") ? body.slice(0, 8) : body;
+		const capped =
+			head === "【线索】" ? body.slice(0, 8)
+			: SKELETON_SECTION_CAPS[head] !== undefined ? body.slice(0, SKELETON_SECTION_CAPS[head])
+			: body;
 		out.push([head, ...capped].join("\n"));
 	}
 	return out.join("\n");
 }
+
+/** v2 分拣骨架段封顶（有界双保险：主线两三行、其余段防长尾）。 */
+const SKELETON_SECTION_CAPS: Record<string, number> = { "【主线】": 3, "【工作台】": 12, "【毕业】": 12, "【丢弃】": 12 };
 
 function clampLine(line: string, max = 200): string {
 	return line.length > max ? line.slice(0, max - 1) + "…" : line;

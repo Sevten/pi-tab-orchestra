@@ -89,6 +89,12 @@ export interface SnapshotView {
 	currentTool?: { tool: string; summary: string; startedAt: string };
 	/** 连续失败次数；旧快照缺失按 0。 */
 	failStreak?: number;
+	/** 连续模型调用错误次数；旧快照缺失按 0（补录四：与工具失败分 kind）。 */
+	apiFailStreak?: number;
+	/** 最后一次模型调用错误（截断原文+起始）；tab 侧自报。 */
+	lastError?: { message: string; at: string };
+	/** 本 episode 已投错误邮件时间（有则 provider-error 后备跳过，补录四③）。 */
+	errorMailedAt?: string;
 }
 
 export type SignalKind =
@@ -97,7 +103,8 @@ export type SignalKind =
 	| "long-command"
 	| "overdue"
 	| "silent-idle"
-	| "err-burst";
+	| "err-burst"
+	| "provider-error";
 
 export interface WatchSignal {
 	kind: SignalKind;
@@ -209,6 +216,21 @@ export function evaluateSignals(
 				tabProject: snap.project,
 				detail: `${snap.label} (${snap.project}) 已连续 ${streak} 次工具失败（阈值 ${th.errBurst}），疑似死磕错误路线`,
 				at: snap.lastEventAt ?? "",
+			});
+		}
+		// ⑥b provider-error（后备，补录四③）：连续模型调用错误 ≥ N 且 tab 未自投
+		// 错误邮件——专抓来不及发信的死法（硬杀/扩展未加载/邮箱投不出）；
+		// 快照带 errorMailedAt（同 episode tab 已带话）则跳过。文案纪律：只送事实。
+		const apiStreak = snap.apiFailStreak ?? 0;
+		if (apiStreak >= th.errBurst && !snap.errorMailedAt && snap.lastError) {
+			out.push({
+				kind: "provider-error",
+				originSessionId: "",
+				tabSessionId: snap.sessionId,
+				tabLabel: snap.label,
+				tabProject: snap.project,
+				detail: `${snap.label} (${snap.project}) 已连续 ${apiStreak} 个错误回合（阈值 ${th.errBurst}，起于 ${snap.lastError.at}），错误原文：${snap.lastError.message}`,
+				at: snap.lastError.at,
 			});
 		}
 		// ③ 单命令超长：仅新快照有 currentTool；旧快照缺字段 → 信号不可得，跳过

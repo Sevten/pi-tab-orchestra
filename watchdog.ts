@@ -148,6 +148,11 @@ function isCurrentTool(v: unknown): v is { tool: string; summary: string; starte
 	return Boolean(t) && typeof (t as { tool?: unknown })?.tool === "string" && typeof (t as { startedAt?: unknown })?.startedAt === "string";
 }
 
+function isLastError(v: unknown): v is { message: string; at: string } {
+	const t = v as { message?: unknown; at?: unknown } | null;
+	return Boolean(t) && typeof (t as { message?: unknown })?.message === "string" && typeof (t as { at?: unknown })?.at === "string";
+}
+
 export function scanSnapshots(root: string): SnapshotView[] {
 	const dir = join(root, "ctl");
 	if (!existsSync(dir)) return [];
@@ -166,6 +171,9 @@ export function scanSnapshots(root: string): SnapshotView[] {
 				lastEventAt: typeof s.lastEventAt === "string" ? s.lastEventAt : undefined,
 				currentTool: isCurrentTool(s.currentTool) ? s.currentTool : undefined,
 				failStreak: typeof s.failStreak === "number" && Number.isFinite(s.failStreak) ? s.failStreak : 0,
+				apiFailStreak: typeof s.apiFailStreak === "number" && Number.isFinite(s.apiFailStreak) ? s.apiFailStreak : 0,
+				...(isLastError(s.lastError) ? { lastError: s.lastError } : {}),
+				...(typeof s.errorMailedAt === "string" ? { errorMailedAt: s.errorMailedAt } : {}),
 			});
 		} catch {
 			/* 坏快照跳过 */

@@ -26,6 +26,9 @@ export interface TurnMessage {
 	role: "user" | "assistant" | "toolResult" | "compaction";
 	/** 已拼好的文本（user/assistant 文本块；toolResult 为内容摘要） */
 	text: string;
+	/** 模型调用错误（stopReason=error）：原文 + 起始（补录四④兜底） */
+	errorMessage?: string;
+	at?: string;
 	/** assistant 的工具调用（full 视图展开） */
 	toolCalls?: Array<{ name: string; args: string }>;
 	toolName?: string;
@@ -232,7 +235,16 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 								args: JSON.stringify(b.arguments ?? {}).slice(0, BUDGET.line),
 							}))
 					: undefined;
-				current.messages.push({ role: "assistant", text, toolCalls: calls });
+				// 补录四④：末回合 stopReason=error 的错误原文兜底（直显而非空白）
+				const stopReason = (msg as { stopReason?: string }).stopReason;
+				const errorMessage = typeof (msg as { errorMessage?: unknown }).errorMessage === "string" ? (msg as { errorMessage: string }).errorMessage : undefined;
+				current.messages.push({
+					role: "assistant",
+					text,
+					...(errorMessage ? { errorMessage, at: typeof (msg as { timestamp?: unknown }).timestamp === "string" || typeof (msg as { timestamp?: unknown }).timestamp === "number" ? String((msg as { timestamp?: unknown }).timestamp) : "" } : {}),
+					...(stopReason === "error" && !errorMessage ? { errorMessage: "(provider error, no message)", at: "" } : {}),
+					...(calls ? { toolCalls: calls } : {}),
+				});
 			} else if (role === "toolResult" && current) {
 				const r = msg as { toolName?: string; isError?: boolean; content?: unknown };
 				current.messages.push({
@@ -290,6 +302,8 @@ function renderTurn(turn: TurnRecord, view: HistoryView): string {
 				lines.push(`[turn ${turn.turn}] 助手:`);
 				lines.push(body);
 			}
+			// 补录四④：错误回合兜底——无正文但带错误原文时直显原文，不渲染空白
+			else if (m.errorMessage) lines.push(`[turn ${turn.turn}] 助手（错误回合）：${clipMessage(m.errorMessage)}${m.at ? ` · ${m.at}` : ""}`);
 			if (view === "full" && m.toolCalls?.length) {
 				for (const c of m.toolCalls) lines.push(`  ⚙ ${c.name}(${c.args})`);
 			}
@@ -342,11 +356,14 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 	}
 
 	if (view === "summary") {
-		// 结论级：最后一条 assistant 文本
+		// 结论级：最后一条 assistant 文本；错误回合兜底（补录四④）：无正文但带
+		// 错误原文时直显原文，而非空白——错误从「埋在文件里等考古」变状态牌可见。
 		let last: string | null = null;
 		for (let t = reading.turns.length - 1; t >= 0 && last === null; t--) {
 			for (const m of reading.turns[t].messages) {
-				if (m.role === "assistant" && m.text.trim()) last = `第 ${reading.turns[t].turn} 轮：\n${clipMessage(m.text)}`;
+				if (m.role !== "assistant") continue;
+				if (m.text.trim()) last = `第 ${reading.turns[t].turn} 轮：\n${clipMessage(m.text)}`;
+				else if (m.errorMessage) last = `第 ${reading.turns[t].turn} 轮（错误回合，无正文）：\n${clipMessage(m.errorMessage)}${m.at ? ` · 起于 ${m.at}` : ""}`;
 			}
 		}
 		return {

@@ -204,6 +204,7 @@ import {
 	clampSkeleton,
 	previousSkeleton,
 	skeletonInstructions,
+	auditSkeleton,
 } from "../board-core.ts";
 
 test("bug①修复：mergeSnapshots 新鲜度过滤——陈旧快照不记在跑", () => {
@@ -256,25 +257,46 @@ test("buildUnifiedCard：标记头 + 骨架段 + tab 明细段拼接", () => {
 	assert.ok(card.includes("[tab 看板] 共 1 个 tab"));
 });
 
-test("二次压缩继承：skeletonInstructions 把上一张卡作为累积基线写进 prompt", () => {
-	const prevCard = `${UNIFIED_MARKER}\n【挂账】修 AUTH-1（对话无进展）\n【决定】用 pnpm（快）`;
+test("二次压缩继承：skeletonInstructions 把上一张卡作为分拣累积基线写进 prompt", () => {
+	const prevCard = `${UNIFIED_MARKER}\n【工作台】修 AUTH-1（对话无进展）\n【毕业】用 pnpm（快）`;
 	const withPrev = skeletonInstructions(prevCard);
 	assert.ok(withPrev.includes("累积基线"));
-	assert.ok(withPrev.includes("已撤销"));
+	assert.ok(withPrev.includes("分拣"));
 	assert.ok(withPrev.includes("修 AUTH-1"));
 	const without = skeletonInstructions(undefined);
 	assert.ok(!without.includes("累积基线"));
 });
 
 test("previousSkeleton：unified 摘要取骨架段，自由摘要返回 undefined", () => {
-	const unified = `${UNIFIED_MARKER}\n【决定】a\n[tab 看板] 共 1 个 tab`;
-	assert.equal(previousSkeleton(unified), "【决定】a");
+	const unified = `${UNIFIED_MARKER}\n【主线】a\n【工作台】b`;
+	assert.equal(previousSkeleton(unified), "【主线】a\n【工作台】b");
 	// 无看板段（如 LLM 失败降级卡）：剥掉标记头后即骨架段，同样可作累积基线
 	assert.equal(previousSkeleton(`${UNIFIED_MARKER}\n【决定】a`), "【决定】a");
 	// 只有标记头（无任何骨架段）：无可继承
 	assert.equal(previousSkeleton(UNIFIED_MARKER), undefined);
 	assert.equal(previousSkeleton("自由 LLM 摘要文本"), undefined);
 	assert.equal(previousSkeleton(undefined), undefined);
+});
+
+test("分拣员机械审计（补录三④）：缺主线降级/陈账标注/违规计数/TTL 超期沉底", () => {
+	const now = new Date("2026-11-08T12:00:00Z");
+	// 主线缺失 → 分拣失败（调用方降级骨架空 + 活卡兜底）
+	const noMain = auditSkeleton("【工作台】修 AUTH-1", undefined, now);
+	assert.equal(noMain.ok, false);
+	assert.match(noMain.reason ?? "", /主线/);
+	// 旧卡工作台条目原样保留 → ⚠️陈账；旧卡毕业条目在新卡消失且未申报 → 违规计数
+	const prevCard = "【主线】旧弧线\n【工作台】修 AUTH-1（对话无进展）\n【毕业】待写 AGENTS.md: 用 pnpm";
+	const newCard = "【主线】新弧线\n【工作台】修 AUTH-1（对话无进展）\n【丢弃】旧偏好已过时";
+	const audit = auditSkeleton(newCard, prevCard, now);
+	assert.equal(audit.ok, true);
+	assert.equal(audit.staleCount, 1);
+	assert.ok(audit.skeleton.includes("修 AUTH-1（对话无进展） ⚠️陈账"));
+	assert.equal(audit.violations.length, 1);
+	assert.match(audit.violations[0], /旧卡【毕业】条目未申报去向/);
+	// 毕业指针超 7 天 → ⚠️超期沉底（TTL 机械兜底）
+	const expired = auditSkeleton("【主线】x\n【毕业】待写 BACKLOG: auth 重构（2026-10-01）", undefined, now);
+	assert.ok(expired.ok && expired.expiredCount === 1);
+	assert.ok(expired.skeleton.includes("⚠️超期沉底"));
 });
 
 /* -------------------- stale ctx 回归（会话替换/重载后调命令） -------------------- */

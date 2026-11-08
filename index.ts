@@ -29,6 +29,7 @@ import { insideTmux, makeTmux, TAB_ENV_VAR, unmanagedPiWindows } from "./tabs.ts
 import { openRegistry } from "./ownership.ts";
 import { buildAttachedRecord, matchWindowProbe, resolveAttachTarget, type SocketProbe } from "./attach.ts";
 import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, formatReportMessage, startPolling, type Mail } from "./mailbox.ts";
+import { ErrorWatcher, formatErrorMailBody, resolveErrorWatchThreshold, ERROR_WATCH_THRESHOLD_ENV_VAR } from "./error-watcher.ts";
 import {
 	answerForTab,
 	askOrigin,
@@ -398,6 +399,8 @@ export default function (pi: ExtensionAPI) {
 
 	let snapState: SnapshotState | null = null;
 	let snapTimer: ReturnType<typeof setTimeout> | undefined;
+	/** 补录四②：tab 侧错误风暴监视器（session_start 装配；达阈值即投 mailbox）。 */
+	let errorWatcher: ErrorWatcher | null = null;
 
 	const flushSnapshot = () => {
 		if (snapTimer) {
@@ -591,6 +594,19 @@ export default function (pi: ExtensionAPI) {
 		flushSnapshot();
 
 		const marker = parseTabMarker(process.env[TAB_ENV_VAR]);
+		// 补录四②：被派遣 tab 装配错误风暴监视器（origin 地址取面包屑/env 标记）。
+		errorWatcher = null;
+		if (marker) {
+			const originSessionId =
+				findLastEnter(ctx.sessionManager.getEntries() as never[])?.from.sessionId ?? marker.origin.sessionId;
+			errorWatcher = new ErrorWatcher({
+				originSessionId,
+				...(marker.mailbox ? { mailboxDir: marker.mailbox } : {}),
+				tabLabel: marker.label,
+				tabProject: projectName(process.cwd()),
+				threshold: resolveErrorWatchThreshold(process.env[ERROR_WATCH_THRESHOLD_ENV_VAR]),
+			});
+		}
 		if (!marker) return;
 		writeTabEnterBreadcrumb(
 			{ appendEntry: (t, d) => pi.appendEntry(t, d) },
@@ -663,8 +679,24 @@ export default function (pi: ExtensionAPI) {
 		scheduleSnapshot();
 	});
 	pi.on("message_end", (event, ctx) => {
-		const m = event.message as { role?: string; usage?: { input?: number; output?: number; cacheRead?: number; cost?: number } };
-		if (m?.role !== "assistant" || !m.usage) return;
+		const m = event.message as { role?: string; usage?: { input?: number; output?: number; cacheRead?: number; cost?: number }; stopReason?: string; errorMessage?: string };
+		if (m?.role !== "assistant") return;
+		// 补录四①②：模型调用错误自报快照（lastError/apiFailStreak）+ 源头即时带话
+		// （ErrorWatcher 达阈值即投 mailbox，携带错误原文；每 episode 仅一封）。
+		if (snapState) {
+			const errored = snapState.onModelResult(m.stopReason, m.errorMessage, new Date().toISOString());
+			const st = snapState.render();
+			if (errored && errorWatcher && st.lastError) {
+				if (errorWatcher.observe(st.apiFailStreak, st.lastError.message, st.lastError.at)) {
+					snapState.markErrorMailed(new Date().toISOString()); // 补录四③：watchdog 后备据此跳过
+				}
+				scheduleSnapshot();
+			} else if (!errored) {
+				errorWatcher?.reset();
+				flushSnapshot(); // 风暴自愈：错误栏清零即刻落盘（回合边界语义）
+			}
+		}
+		if (!m.usage) return;
 		const pct = ctx.getContextUsage()?.percent ?? null;
 		snap()?.onUsage(m.usage, pct);
 		scheduleSnapshot();
@@ -762,6 +794,13 @@ export default function (pi: ExtensionAPI) {
 			// （不走 [report from tab] 前缀，避免被台账误认为 tab 回执）。
 			if (mail.kind === "watchdog") {
 				piSend(() => pi.sendUserMessage(mail.report ?? "", { deliverAs: "followUp" }));
+				return;
+			}
+			// 补录四②：tab 侧源头错误邮件（携带错误原文），同样直接注入不起前置加工。
+			if (mail.kind === "tab-error" && mail.error) {
+				piSend(() =>
+					pi.sendUserMessage(formatErrorMailBody(mail.from.label, mail.from.project, mail.error!), { deliverAs: "followUp" }),
+				);
 				return;
 			}
 			// 强同步（2026-11-08）：回执到达即释放持有（护栏 20）并把台账相位

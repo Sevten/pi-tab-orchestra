@@ -128,6 +128,7 @@ test("formatTabStatus: three tiers and empty state", () => {
 		lastAgentEndAt: null,
 		lastTools: [{ tool: "bash", summary: "npm test", at: "2026-10-22T00:50:00Z", ok: true }],
 		failStreak: 0,
+		apiFailStreak: 0,
 		usage: { turns: 4, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 1.5, contextLevel: 0.62 },
 		...over,
 	});

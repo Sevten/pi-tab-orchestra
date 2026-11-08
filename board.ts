@@ -49,6 +49,7 @@ import {
 	pruneLedger,
 	renderBoard,
 	skeletonInstructions,
+	auditSkeleton,
 	emptyLedger,
 	type BoardLedger,
 	type TabRecord,
@@ -170,12 +171,17 @@ export function markLedgerTab(
 	}
 }
 
-/** 本机全部状态快照压成看板需要的最小形状（含补录二在跑统计字段）。 */
+/** 本机全部状态快照压成看板需要的最小形状（含补录二在跑统计字段 + 补录四错误栏）。 */
 function currentSnapshots(): {
 	label: string; project: string; phase: string; lastEventAt?: string;
 	turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string;
+	errStreak?: number; lastError?: { message: string; at: string };
 }[] {
-	const out: { label: string; project: string; phase: string; lastEventAt?: string; turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string }[] = [];
+	const out: {
+		label: string; project: string; phase: string; lastEventAt?: string;
+		turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string;
+		errStreak?: number; lastError?: { message: string; at: string };
+	}[] = [];
 	try {
 		for (const id of listSnapshotSessionIds(STATE_ROOT)) {
 			const s = readSnapshotFile(STATE_ROOT, id);
@@ -191,6 +197,8 @@ function currentSnapshots(): {
 				ctxPercent: s.usage.contextLevel,
 				...(last ? { lastAction: last.tool } : {}),
 				...(s.model ? { model: s.model } : {}),
+				...(s.apiFailStreak > 0 ? { errStreak: s.apiFailStreak } : {}),
+				...(s.lastError ? { lastError: s.lastError } : {}),
 			});
 		}
 	} catch {
@@ -474,6 +482,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		buildBoard(event.branchEntries); // 顺带合并台账（活看板卡注入时取现势）
 		const model = ctx.model;
 		if (!model) return { skeleton: "" }; // 无模型：骨架空，明细由活看板卡兜底
+		const prevCard = previousSkeleton(event.preparation.previousSummary);
 		try {
 			const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
 			const apiKey = auth && typeof auth === "object" && "ok" in auth && auth.ok ? auth.apiKey : undefined;
@@ -485,7 +494,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 				apiKey,
 				headers as Record<string, string> | undefined,
 				event.signal,
-				skeletonInstructions(previousSkeleton(event.preparation.previousSummary)),
+				skeletonInstructions(prevCard),
 				undefined,
 				ctx.thinkingLevel,
 				undefined,
@@ -494,7 +503,16 @@ export default function boardExtension(pi: ExtensionAPI) {
 				undefined,
 				ctx.sessionManager.getSessionId(),
 			);
-			return { skeleton: text, usage };
+			// 分拣员机械审计（补录三第 4 条）：缺段/空主线 → 本轮分拣失败，
+			// 降级骨架空 + 活卡兜底（复用 LLM 失败路径）；通过则回填 ⚠️ 标注，
+			// 违规（旧条目未申报去向）记日志。
+			const audit = auditSkeleton(text, prevCard);
+			if (!audit.ok) {
+				console.error(`[pi-project-switcher] 骨架审计未过，降级骨架空：${audit.reason}`);
+				return { skeleton: "", usage };
+			}
+			for (const v of audit.violations) console.error(`[pi-project-switcher] 分拣违规：${v}`);
+			return { skeleton: audit.skeleton, usage };
 		} catch {
 			// LLM 不可用/失败：骨架空，压缩照常完成（活看板卡兜底明细）
 			return { skeleton: "" };

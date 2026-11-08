@@ -59,7 +59,14 @@ export interface StatusSnapshot {
 	currentTool?: CurrentTool;
 	/** 模型名（补录二：看板卡呈现「哪单在哪个模型手」；ctx.model 自报）。 */
 	model?: string;
+	/** 连续工具失败次数（tool_execution_end isError 连击）。 */
 	failStreak: number;
+	/** 连续模型调用失败次数（assistant stopReason=error 连击；分 kind，补录四）。 */
+	apiFailStreak: number;
+	/** 最后一次模型调用错误（截断原文 + 起始时间）；正常收尾清空（补录四①）。 */
+	lastError?: { message: string; at: string };
+	/** 补录四③：本 episode 已向 origin 投过错误邮件（watchdog 后备信号据此跳过）。 */
+	errorMailedAt?: string;
 	usage: {
 		turns: number;
 		inputTokens: number;
@@ -104,6 +111,8 @@ function sanitizeName(name: string): string {
 /* ------------------------------------------------------------------ */
 
 const MAX_TRACES = 3;
+/** 快照内错误原文截断上限（补录四：状态牌可见，原文但不无限大）。 */
+export const LAST_ERROR_MAX = 200;
 
 export interface SnapshotOpts {
 	sessionId: string;
@@ -123,6 +132,9 @@ export class SnapshotState {
 	private lastTools: ToolTrace[] = [];
 	private currentTool: CurrentTool | null = null;
 	private failStreak = 0;
+	private apiFailStreak = 0;
+	private lastError: { message: string; at: string } | null = null;
+	private errorMailedAt: string | null = null;
 	private lastAgentEndAt: string | null = null;
 	private model: string | undefined = undefined;
 	private dirty = true;
@@ -186,6 +198,39 @@ export class SnapshotState {
 		this.dirty = true;
 	}
 
+	/**
+	 * 本 episode 已投错误邮件（ErrorWatcher 投信成功回调）：写快照 errorMailedAt，
+	 * watchdog provider-error 后备信号同 episode 跳过；风暴自愈时清空。
+	 */
+	markErrorMailed(now: string): void {
+		this.errorMailedAt = now;
+		this.dirty = true;
+	}
+
+	/**
+	 * assistant 消息收尾（message_end）：stopReason=error 计 apiFailStreak 并记
+	 * 错误原文（截断）+ 起始时间；正常收尾清零 failStreak 之外的模型连击并清空
+	 * lastError（补录四①：快照自报 lastError，tab_status/活卡多渲染一栏）。
+	 */
+	onModelResult(stopReason: string | undefined, errorMessage: string | undefined, now: string): boolean {
+		if (stopReason === "error") {
+			this.apiFailStreak += 1;
+			const msg = (errorMessage ?? "").trim() || "(provider error, no message)";
+			const truncated = msg.length > LAST_ERROR_MAX ? `${msg.slice(0, LAST_ERROR_MAX)}…` : msg;
+			// episode 起点：连击的第一次错误时间保持不动（同一错误风暴只报一个起始）
+			this.lastError = { message: truncated, at: this.lastError?.at ?? now };
+			this.dirty = true;
+			return true;
+		}
+		if (this.apiFailStreak !== 0 || this.lastError) {
+			this.apiFailStreak = 0;
+			this.lastError = null;
+			this.errorMailedAt = null;
+			this.dirty = true;
+		}
+		return false;
+	}
+
 	/** message_end of an assistant message: accumulate usage; contextLevel
 	 *  comes from ctx.getContextUsage().percent (0–100) or null. */
 	onUsage(
@@ -228,6 +273,9 @@ export class SnapshotState {
 			lastTools: [...this.lastTools],
 			...(this.currentTool ? { currentTool: { ...this.currentTool } } : {}),
 			failStreak: this.failStreak,
+			apiFailStreak: this.apiFailStreak,
+			...(this.lastError ? { lastError: { ...this.lastError } } : {}),
+			...(this.errorMailedAt ? { errorMailedAt: this.errorMailedAt } : {}),
 			usage: {
 				turns: this.usageTurns,
 				inputTokens: this.usageTokens.input,
@@ -370,6 +418,11 @@ function phaseAndAge(snap: StatusSnapshot | null, now: number): string {
 	if (snap.usage.contextLevel !== null) parts.push(`ctx ${(snap.usage.contextLevel * 100).toFixed(0)}%`);
 	if (snap.usage.costUsd > 0) parts.push(`$${snap.usage.costUsd.toFixed(2)}`);
 	if (snap.failStreak > 0) parts.push(`⚠fail×${snap.failStreak}`);
+	if (snap.apiFailStreak > 0) parts.push(`⚠err×${snap.apiFailStreak}`);
+	if (snap.lastError) {
+		const at = snap.lastError.at.slice(11, 16) || snap.lastError.at;
+		parts.push(`⚠err: ${snap.lastError.message.replace(/\s+/g, " ").slice(0, 80)} · 起于 ${at}`);
+	}
 	if (snap.lastTools.length)
 		parts.push(`last: ${snap.lastTools[snap.lastTools.length - 1].summary.slice(0, 60)}`);
 	return parts.join(" · ");
