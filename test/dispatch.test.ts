@@ -311,6 +311,41 @@ test("buildDispatchMessage: repo state line prefixes the body when provided", ()
 	assert.match(plain, /^fix it/);
 });
 
+/* tab 模型选择 --------------------------------------------------------- */
+
+test("dispatchToTab: plan.model 传入 pi --model 参数，未指定则不带", async () => {
+	const fs = await import("node:fs/promises");
+	const dir = await fs.mkdtemp("/tmp/pps-model-");
+	try {
+		const seen: { piArgs?: string[] }[] = [];
+		const tmux = {
+			spawnTab: async (opts: { piArgs?: string[] }) => {
+				seen.push(opts);
+				return { ok: true, windowId: "@7", paneId: "%7", message: "" };
+			},
+		};
+		const registry = openRegistry(`${dir}/tabs.json`);
+		const deps = {
+			tmux: tmux as never,
+			registry,
+			tabs: [] as never,
+			origin: { cwd: "/a", sessionId: "s" },
+			maxTabs: 5,
+			git: noGit,
+			mailboxDir: dir,
+		};
+		const withModel = await dispatchToTab(deps, plan({ model: "sonnet:high" }));
+		assert.equal(withModel.ok, true);
+		assert.deepEqual(seen[0]?.piArgs?.slice(-2), ["--model", "sonnet:high"]);
+		assert.match(withModel.message, /model pinned: sonnet:high/);
+		const without = await dispatchToTab({ ...deps, registry: openRegistry(`${dir}/t2.json`) }, plan());
+		assert.equal(without.ok, true);
+		assert.equal(seen[1]?.piArgs?.includes("--model"), false);
+	} finally {
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});
+
 /* 护栏 20：同仓并发防护 ------------------------------------------------ */
 
 test("guards.projectHolder: 路径归一后机械判定（零 LLM）", async () => {

@@ -52,6 +52,7 @@ import {
 	resolveOriginBudget,
 } from "./origin-budget.ts";
 import { POLICY_ENV_VAR, type EntryLike } from "./dispatch.ts";
+import { effectiveModel, execListModel, MODEL_ENV_VAR, validateModelSpec } from "./model.ts";
 import type { HistoryView } from "./session-reader.ts";
 import {
 	claimKickoffMail,
@@ -1257,6 +1258,12 @@ export default function (pi: ExtensionAPI) {
 					"Explicit branch/worktree isolation declaration, required only when another live tab already holds the same repo (guard 20): state the branch or worktree this tab will work in; recorded in the registry.",
 				}),
 			),
+			model: Type.Optional(
+				Type.String({
+					description:
+					'Model for the tab process, passed as `pi --model <spec>` (id, "provider/id", glob, optional ":thinking"). Overrides PI_PROJECT_SWITCHER_MODEL; invalid names reject the dispatch.',
+				}),
+			),
 			toolPolicy: Type.Optional(
 				Type.Object({
 					readonly: Type.Optional(Type.Boolean({ description: "Read-only dispatch: only read/grep/find/ls plus reporting tools; no bash." })),
@@ -1308,6 +1315,12 @@ export default function (pi: ExtensionAPI) {
 				adoptFile = resolved.file;
 			}
 
+			const model = effectiveModel(params.model as string | undefined, process.env[MODEL_ENV_VAR]);
+			if (model) {
+				const v = await validateModelSpec(execListModel, model);
+				if (!v.ok) return textResult(`Error: ${v.error}`);
+			}
+
 			let toolPolicy: ToolPolicy | undefined;
 			if (params.toolPolicy) {
 				const invalid = validatePolicy(params.toolPolicy as ToolPolicy);
@@ -1324,6 +1337,8 @@ export default function (pi: ExtensionAPI) {
 				...(params.name ? { name: params.name } : {}),
 				...(params.reason ? { reason: params.reason } : {}),
 				...(params.branch ? { branch: params.branch } : {}),
+				...(model ? { model } : {}),
+
 				...(toolPolicy ? { toolPolicy } : {}),
 			};
 

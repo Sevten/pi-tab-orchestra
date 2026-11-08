@@ -93,6 +93,19 @@ switch_project({..., toolPolicy: { denyRules: [{tool:"bash", pattern:"rm -rf"}] 
 - 边界写进任务书（模型知情，被拦即懂换路）；同回合第 3 次 block 起提示模型收束；
 - 策略与面包屑同存 session（/resume 仍生效）；快照透出 policy 摘要，tab_status 可见。
 
+## tab 模型选择（§3.3.7）
+
+派遣时可指定 tab 进程用的模型；未指定时可用 env 设场地默认：
+
+```
+switch_project({..., model: "deepseek-flash"})          # 支持 id / "provider/id" / glob / "id:thinking"
+# 或：origin 进程 env PI_PROJECT_SWITCHER_MODEL=deepseek-flash   # 所有未显式指定 model 的派遣
+```
+
+- 机制：spawn 时追加 `pi --model <spec>` CLI 参数（adopt/carry 同路径）；
+- 无效模型名：派遣前经 `pi --list-models` 预检，零命中即报错拒绝（不降级——降级会留死窗口）；
+- 未配置也不传：pi 自身默认，行为不变。
+
 ## origin 回合预算（场地开关）
 
 对 origin 自己“该派没派”的机械兜底：同一回合内统计长动作工具调用（默认 bash/edit/write，轻只读不计），软阈值（默认 3）在该次工具结果尾部附提醒（考虑 switch_project 派遣），硬阈值（默认 6）block 并提示派遣或向用户说明；同回合连续被拦 3 次自动放行并如实提示（防死锁）。回合边界同 P6（新输入即新回合，计数清零）。

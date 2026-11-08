@@ -54,6 +54,8 @@ export interface DispatchPlan {
 	toolPolicy?: ToolPolicy;
 	/** 护栏 20：同仓并发时的显式 branch/worktree 隔离声明（记录入 registry）。 */
 	branch?: string;
+	/** Tab 模型选择：透传为 `pi --model <spec>`（model.ts 机制说明）。 */
+	model?: string;
 }
 
 export interface DispatchOutcome {
@@ -286,7 +288,11 @@ export async function dispatchToTab(
 	const spawn = await deps.tmux.spawnTab({
 		cwd: plan.targetCwd,
 		label: prepared.label,
-		piArgs: ["--session", prepared.file],
+		piArgs: [
+			"--session",
+			prepared.file,
+			...(plan.model ? ["--model", plan.model] : []),
+		],
 		...(marker || kickoff || policyEnv
 			? {
 					envJson: {
@@ -338,7 +344,8 @@ export async function dispatchToTab(
 			(message
 				? `tab "${prepared.label}" (${spawn.windowId}) dispatched in ${plan.targetCwd}; the kickoff was mailed and will be self-picked once the tab's pi is ready (a watcher reports if it is not picked up or the window dies)`
 				: `tab "${prepared.label}" (${spawn.windowId}) opened in ${plan.targetCwd}`) +
-			(plan.branch?.trim() ? `; concurrent-repo declaration recorded: ${plan.branch.trim()}` : ""),
+			(plan.branch?.trim() ? `; concurrent-repo declaration recorded: ${plan.branch.trim()}` : "") +
+			(plan.model ? `; model pinned: ${plan.model}` : ""),
 		windowId: spawn.windowId,
 		label: prepared.label,
 	};
