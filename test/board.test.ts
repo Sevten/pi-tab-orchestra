@@ -948,3 +948,26 @@ test("extractTabEvents + portfolioView：结构化台账含时间线与统计", 
 	assert.equal(web.timeline[0].kind, "exited");
 	assert.match(web.timeline[0].text, /30min/);
 });
+
+test("renderBoard detail 模式：回执三字段全文逐行附后（tab_board 工具）", () => {
+	const outcome = "Task achieved. HEAD abc123, clean tree. ".repeat(3).trim();
+	const records = [
+		{
+			label: "api-1a2b3c4d",
+			project: "tts",
+			status: "reported" as const,
+			outcome,
+			changes: "a.ts, b.ts @ deadbeef",
+			openItems: "none",
+			lastAt: "2026-11-08T12:00:00Z",
+			live: { ctxPercent: 0.42, phase: "settling" },
+		},
+	];
+	const plain = renderBoard(records, { collapse: false, nowMs: Date.parse("2026-11-08T12:01:00Z") });
+	assert.ok(!plain.includes("Outcome:"));
+	const detail = renderBoard(records, { collapse: false, detail: true, nowMs: Date.parse("2026-11-08T12:01:00Z") });
+	assert.ok(detail.includes("ctx 42%")); // 字段与看板对齐含 ctx%
+	assert.ok(detail.includes(`Outcome: ${outcome}`)); // 全文不截断
+	assert.ok(detail.includes("Changes: a.ts, b.ts @ deadbeef"));
+	assert.ok(!detail.includes("Open items: none")); // 占位挂账不出行
+});

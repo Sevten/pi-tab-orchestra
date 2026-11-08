@@ -371,7 +371,7 @@ function liveBits(live: LiveStat | undefined, nowMs: number): string[] {
  */
 export function renderBoard(
 	records: TabRecord[],
-	opts?: { now?: string; nowMs?: number; recentWindowMs?: number; dedupeDebt?: boolean; collapse?: boolean },
+	opts?: { now?: string; nowMs?: number; recentWindowMs?: number; dedupeDebt?: boolean; collapse?: boolean; detail?: boolean },
 ): string {
 	const counts = { running: 0, reported: 0, exited: 0, closed: 0 } as Record<TabStatus, number>;
 	for (const r of records) counts[r.status]++;
@@ -401,6 +401,12 @@ export function renderBoard(
 		if (!isPlaceholderDebt(r.openItems) && !opts?.dedupeDebt) bits.push(`挂账: ${oneLine(r.openItems!)}`);
 		if ((r.pendingQuestions ?? 0) > 0) bits.push(`未答×${r.pendingQuestions}`);
 		lines.push(bits.join(" · "));
+		// detail 模式（tab_board 工具）：回执三字段全文逐行附后，不经 oneLine 截断
+		if (opts?.detail) {
+			if (r.outcome) lines.push(`    Outcome: ${r.outcome.replace(/\s+/g, " ").trim()}`);
+			if (r.changes) lines.push(`    Changes: ${r.changes.replace(/\s+/g, " ").trim()}`);
+			if (r.openItems && !isPlaceholderDebt(r.openItems)) lines.push(`    Open items: ${r.openItems.replace(/\s+/g, " ").trim()}`);
+		}
 	}
 	if (settled.length > 0 && collapse) {
 		const days = opts?.recentWindowMs ? Math.round(opts.recentWindowMs / 3600000 / 24) : Math.round(BOARD_RECENT_DEFAULT_H / 24);

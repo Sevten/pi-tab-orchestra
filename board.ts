@@ -172,7 +172,7 @@ export function markLedgerTab(
 }
 
 /** 本机全部状态快照压成看板需要的最小形状（含补录二在跑统计字段 + 补录四错误栏）。 */
-function currentSnapshots(): {
+export function currentSnapshots(): {
 	label: string; project: string; phase: string; lastEventAt?: string;
 	turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string;
 	errStreak?: number; lastError?: { message: string; at: string };
@@ -219,43 +219,54 @@ function notifyQuiet(uiOrCtx: ExtensionContext["ui"] | ExtensionContext, text: s
 	}
 }
 
+/**
+ * 取数单一来源（收敛任务 2026-11-08）：提取 + 台账合并（TTL 清理）+ 快照合并。
+ * /board、活看板卡、agent 工具（tab_board/portfolio）全部经此函数取数——
+ * 任何视图的字段口径（含 ctx%）从这里出发，不再各自拼装。只读不落盘；
+ * 落盘由 renderBoardText（渲染路径）负责。
+ */
+export function collectRecords(entries: unknown[], sessionId: string): { ledger: BoardLedger; records: TabRecord[] } {
+	const now = new Date();
+	const records: TabRecord[] = extractTabRecords(entries);
+	let ledger = loadLedger(sessionId || "unknown");
+	ledger = pruneLedger(ledger, ttlMs(), now.getTime());
+	mergeIntoLedger(ledger, records, now.toISOString());
+	// 快照新鲜度对齐近窗：dispatched 但闲置（如等拍板）的在跑 tab 不得
+	// 因 30min 无事件被滤掉；超过近窗（默认 24h）仍无事件视为残留
+	// 快照新鲜度两个视图一致（近窗）；--all 的"全史"指台账历史，
+	// 不把全部历史快照（含冒烟残留）都渲染成"在跑"
+	const merged = mergeSnapshots(Object.values(ledger.tabs), currentSnapshots(), {
+		now: now.getTime(),
+		freshCutoffMs: resolveRecentWindowMs(process.env),
+	});
+	return { ledger, records: merged };
+}
+
+/**
+ * 渲染单一来源：collectRecords + renderBoard（提取+落盘+渲染）。allHistory=全史
+ * （/board --all）；dedupeDebt=活卡去重（补录二：挂账全文归摘要骨架，活卡只保 ⚑ 未答）。
+ */
+export function buildBoardText(
+	entries: unknown[],
+	sessionId: string,
+	opts?: { allHistory?: boolean; dedupeDebt?: boolean },
+): string {
+	const now = new Date();
+	const { ledger, records: merged } = collectRecords(entries, sessionId);
+	saveLedger(sessionId || "unknown", ledger);
+	// 仪表盘收敛（补录二）：在跑+带挂账/未答者明细行；已结无欠账者折叠计数行。
+	// recentWindowMs 只决定计数行「近 N 天」窗宽。
+	return renderBoard(merged, {
+		now: now.toISOString(),
+		nowMs: now.getTime(),
+		recentWindowMs: resolveRecentWindowMs(process.env),
+		...(opts?.dedupeDebt ? { dedupeDebt: true } : {}),
+		// /board --all：逐单全量（不折叠），结构化全史查 /portfolio
+		...(opts?.allHistory ? { collapse: false } : {}),
+	});
+}
+
 export default function boardExtension(pi: ExtensionAPI) {
-	/** 提取 + 台账合并（TTL 清理）+ 快照合并的公共数据管线。persist=true 时写回当前会话台账（渲染路径）；portfolio 只读不写。 */
-	const collect = (entries: unknown[]): { ledger: BoardLedger; records: TabRecord[] } => {
-		const now = new Date();
-		const records: TabRecord[] = extractTabRecords(entries);
-		let ledger = loadLedger(lastSessionId ?? "unknown");
-		ledger = pruneLedger(ledger, ttlMs(), now.getTime());
-		mergeIntoLedger(ledger, records, now.toISOString());
-		// 快照新鲜度对齐近窗：dispatched 但闲置（如等拍板）的在跑 tab 不得
-		// 因 30min 无事件被滤掉；超过近窗（默认 24h）仍无事件视为残留
-		// 快照新鲜度两个视图一致（近窗）；--all 的"全史"指台账历史，
-		// 不把全部历史快照（含冒烟残留）都渲染成"在跑"
-		const merged = mergeSnapshots(Object.values(ledger.tabs), currentSnapshots(), {
-			now: now.getTime(),
-			freshCutoffMs: resolveRecentWindowMs(process.env),
-		});
-		return { ledger, records: merged };
-	};
-
-	/** 提取 + 台账合并（TTL 清理）+ 渲染；各路径的公共管线。allHistory=全史（/board --all）；
-	 *  dedupeDebt=活卡去重（补录二：挂账全文归摘要骨架，活卡只保 ⚑ 未答）。 */
-	const buildBoard = (entries: unknown[], allHistory = false, dedupeDebt = false): string => {
-		const now = new Date();
-		const { ledger, records: merged } = collect(entries);
-		saveLedger(lastSessionId ?? "unknown", ledger);
-		// 仪表盘收敛（补录二）：在跑+带挂账/未答者明细行；已结无欠账者折叠计数行。
-		// recentWindowMs 只决定计数行「近 N 天」窗宽。
-		return renderBoard(merged, {
-			now: now.toISOString(),
-			nowMs: now.getTime(),
-			recentWindowMs: resolveRecentWindowMs(process.env),
-			...(dedupeDebt ? { dedupeDebt: true } : {}),
-			// /board --all：逐单全量（不折叠），结构化全史查 /portfolio
-			...(allHistory ? { collapse: false } : {}),
-		});
-	};
-
 	let lastSessionId: string | undefined;
 
 	/* ------------------------------------------------------------ */
@@ -318,7 +329,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 
 	/** 压缩后注入活看板卡（明细段唯一载体、可原地刷新）。dedupeDebt=true：欠账去重。 */
 	const injectLiveCard = (ctx: ExtensionContext): void => {
-		const text = buildBoard(ctx.sessionManager.getEntries(), false, true);
+		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", { dedupeDebt: true });
 		try {
 			pi.sendMessage(
 				{ customType: MSG_BOARD, content: text, display: true, details: { at: new Date().toISOString(), live: true } },
@@ -339,7 +350,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		try {
 			// 活看板：明细段与现势不同 → 标记待刷新（最大滞后一个 tick +
 			// 一个 turn_end 边界；写入经 context_edit，零 LLM）
-			const fresh = buildBoard(ctx.getEntries(), false, true);
+			const fresh = buildBoardText(ctx.getEntries(), ctx.getSessionId(), { dedupeDebt: true });
 			if (liveCard && refreshNeeded(liveCard.text, fresh)) pendingRefresh = fresh;
 			// TTL 对齐维护：空闲≈阈值时发起一次真压缩（unified 管线），摘要
 			// 调用吃缓存尾热；活跃期绝不触发，本空闲窗只触发一次。
@@ -400,7 +411,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 	const inputBoardText = (ctx: ExtensionContext): string | null => {
 		const mode = (process.env.PI_PPS_INPUT_BOARD ?? "summary").trim().toLowerCase();
 		if (mode === "off") return null;
-		const lines = buildBoard(ctx.sessionManager.getEntries(), mode === "full").split("\n");
+		const lines = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", { allHistory: mode === "full" }).split("\n");
 		if (mode === "full") return lines.join("\n");
 		// summary：统计行 + 图例行 + 在跑明细行 + 已结计数行
 		return [lines[0], lines[1], ...lines.slice(2).filter((l) => l.includes("· 在跑")), ...lines.filter((l) => l.includes("单已结"))].join("\n");
@@ -479,7 +490,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		event: CompactEvent,
 		ctx: ExtensionContext,
 	): Promise<{ skeleton: string; usage?: unknown }> => {
-		buildBoard(event.branchEntries); // 顺带合并台账（活看板卡注入时取现势）
+		buildBoardText(event.branchEntries, lastSessionId ?? "unknown"); // 顺带合并台账（活看板卡注入时取现势）
 		const model = ctx.model;
 		if (!model) return { skeleton: "" }; // 无模型：骨架空，明细由活看板卡兜底
 		const prevCard = previousSkeleton(event.preparation.previousSummary);
@@ -569,7 +580,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			const model = ctx.model;
 			const registry = ctx.modelRegistry;
 			const ui = ctx.ui;
-			const boardText = buildBoard(entries);
+			const boardText = buildBoardText(entries, lastSessionId ?? "unknown");
 			let skeleton = "";
 			if (model) {
 				try {
@@ -610,7 +621,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			lastSessionId = ctx.sessionManager.getSessionId();
 			const ui = ctx.ui;
 			const all = args.trim().split(/\s+/).includes("--all");
-			const text = buildBoard(ctx.sessionManager.getEntries(), all);
+			const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", { allHistory: all });
 			notifyQuiet(ui, text);
 		},
 	});
@@ -635,7 +646,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			try {
 				lastSessionId = ctx.sessionManager.getSessionId();
 				const entries = ctx.sessionManager.getEntries();
-				const { records } = collect(entries); // 只读：不落盘台账
+				const { records } = collectRecords(entries, lastSessionId ?? ctx.sessionManager.getSessionId()); // 只读：不落盘台账
 				const filter = params.tab?.trim();
 				const selected = filter
 					? records.filter((r) => r.label === filter || r.label.startsWith(filter))

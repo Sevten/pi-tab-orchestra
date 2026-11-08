@@ -6,7 +6,7 @@
  *   allow 存在则只看白名单（readonly 被更具体的 allow 覆盖）→
  *   只有 readonly 则放行只读白名单集 → 都缺省不受限；
  * - readonly 白名单（保守集 + 显式扩展）：read/grep/find/ls + 本扩展只读
- *   （list_sessions/list_tabs/tab_status/tab_history）+ return_project 硬豁免；
+ *   （list_sessions/list_tabs/tab_board/tab_history）+ return_project 硬豁免；
  *   **不含 bash**——要 bash 就显式 allow（可用 denyRules 禁危险词）；
  * - denyRules：子串匹配、仅 bash/powershell 的 command 字段、大小写敏感，
  *   派遣时即校验（tool 限 bash/powershell、pattern 非空）；
@@ -38,7 +38,7 @@ export const READONLY_TOOLS = new Set([
 	"ls",
 	"list_sessions",
 	"list_tabs",
-	"tab_status",
+	"tab_board",
 	"tab_history",
 ]);
 

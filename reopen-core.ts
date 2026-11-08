@@ -48,3 +48,59 @@ export function decideReopen(input: ReopenDecisionInput): ReopenDecision {
 	}
 	return { ok: true };
 }
+
+/* ------------------------------------------------------------------ */
+/* 纳管标签回填会话名（收敛任务 ③，2026-11-08）                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Reopen 纳管后，tab 标签（会话名优先，否则 reopen-<id8>）应回填为会话名：
+ * list_sessions、看板、后续 adopt 都以会话名呈现，口径单一。pi 的会话名 =
+ * 会话文件里最后一条 `session_info` 条目的 `name` 字段（session-manager.js
+ * appendSessionInfo 同构）。回填规则：已有会话名（人设的）不覆盖；无名才补。
+ *
+ * 纯函数判定 + 行构造（fs 落盘在 index.ts，spawn 前写入——彼时目标 pi 进程
+ * 尚未启动，本侧是唯一写者，不碰单写者不变量）。
+ */
+
+/** 会话文件行 → 是否需要回填 + 回填后的全部行。 */
+export function backfillSessionNameLines(lines: string[], label: string): { changed: boolean; lines: string[] } {
+	let hasName = false;
+	for (const line of lines) {
+		if (!line.trim()) continue;
+		try {
+			const e = JSON.parse(line) as { type?: string; name?: string };
+			if (e?.type === "session_info" && typeof e.name === "string" && e.name.trim()) {
+				hasName = true;
+				break;
+			}
+		} catch {
+			/* 坏行跳过 */
+		}
+	}
+	if (hasName) return { changed: false, lines };
+	const name = label.replace(/[\r\n]+/g, " ").trim();
+	if (!name) return { changed: false, lines };
+	// 与 pi session-manager appendSessionInfo 同构的条目（id/parentId 允许外部合成，
+	// pi 加载时按条目流重建；parentId 指向现有末条目，取不到则省略）。
+	let parentId: string | undefined;
+	for (let i = lines.length - 1; i >= 0; i--) {
+		try {
+			const e = JSON.parse(lines[i]) as { id?: string };
+			if (e && typeof e.id === "string") {
+				parentId = e.id;
+				break;
+			}
+		} catch {
+			/* 跳过 */
+		}
+	}
+	const entry = {
+		type: "session_info",
+		id: `si-reopen-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+		timestamp: new Date().toISOString(),
+		name,
+		...(parentId ? { parentId } : {}),
+	};
+	return { changed: true, lines: [...lines, JSON.stringify(entry)] };
+}

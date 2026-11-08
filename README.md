@@ -79,7 +79,7 @@ tab_close({windowId, reason})    # 关闭受管 tab 的窗口（两档：已交�
 - 只对受管 tab（registry 有账）开放——看免费，管凭身份；socket 目录 0700，本机同用户即边界；
 - `tab_remodel` 走 tab 扩展侧现成 pi API（目录解析 + setModel，只改当前会话、不动新会话默认）；名字查无或 provider 未配认证如实报错；与 dispatch `model` 参数（事前钉模型）互补；
 - `tab_close` 红线：用户前台窗口与本会话自身窗口拒绝关闭，手动 tab 归 `/tabs`；reason 必填并审计入台账（portfolio 时间线呈现）；强制关闭运行中 tab 时未竟任务转挂账；
-- `tab_status` 实时优先：先问 socket getState（含 isIdle），打不通降级快照文件；自发层只展示控制面可达者，不可达且超龄（默认 24h，env `PI_PPS_SNAPSHOT_GC_MS`）的快照文件顺手 GC（去重修复：已退会话残留快照不再刷重复行）；
+- `tab_board({all?, detail?})` 取代 `tab_status`（2026-11-08 看板单一口径收敛）：输出与 /board、活看板卡同一来源（collectRecords+renderBoard），行格式 label(项目)·相位·轮次·时长·ctx%·最近·model，`all`=全史不折叠、`detail`=回执三字段全文；自发会话（reopen/手工 pi，近窗内有快照）以在跑行兜底呈现；
 - 打不通 = tab 不在控制面，如实报错（无旧版兼容负担）。
 
 ## 派遣硬约束 toolPolicy（P6）
@@ -96,7 +96,7 @@ switch_project({..., toolPolicy: { denyRules: [{tool:"bash", pattern:"rm -rf"}] 
 - readonly 白名单：read/grep/find/ls + 只读观察工具 + return_project（硬豁免，blocked 也要能回报）；**不含 bash**——要 bash 显式 allow；
 - **回合归属制**：真人接管打字（interactive）触发的回合不受限；origin 注入指令（steer/kickoff）触发的回合受限——同会话内接管/交还零仪式双向切换；
 - 边界写进任务书（模型知情，被拦即懂换路）；同回合第 3 次 block 起提示模型收束；
-- 策略与面包屑同存 session（/resume 仍生效）；快照透出 policy 摘要，tab_status 可见。
+- 策略与面包屑同存 session（/resume 仍生效）；快照透出 policy 摘要，tab_board 可见。
 
 ## tab 模型选择（§3.3.7）
 

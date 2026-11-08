@@ -15,7 +15,7 @@ const cfg = (over: Partial<OriginBudgetConfig> = {}) => ({ ...DEFAULT_ORIGIN_BUD
 test("计数：长动作（bash/edit/write）计数，轻只读（read/grep/ls）不计", () => {
 	const b = new OriginBudget(cfg());
 	// 轻只读一律 null：不计数不拦截
-	for (const t of ["read", "grep", "find", "ls", "tab_status", "switch_project"]) {
+	for (const t of ["read", "grep", "find", "ls", "tab_board", "switch_project"]) {
 		for (let i = 0; i < 20; i++) assert.equal(b.onToolCall(t), null, `${t} should not count`);
 	}
 	// 长动作返回 allow

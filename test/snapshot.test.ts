@@ -3,8 +3,6 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { test } from "node:test";
 import {
 	SnapshotState,
-	partitionSelfPublished,
-	formatTabStatus,
 	listSnapshotSessionIds,
 	type SnapshotOpts,
 	readSnapshotFile,
@@ -113,60 +111,6 @@ test("snapshot files: write/read/list/remove roundtrip, corrupt → null", () =>
 	}
 });
 
-test("formatTabStatus: three tiers and empty state", () => {
-	const now = Date.parse("2026-10-22T01:00:00Z");
-	const snap = (over: Partial<StatusSnapshot>): StatusSnapshot => ({
-		v: 1,
-		sessionId: "x",
-		label: "b",
-		project: "/p",
-		dispatched: true,
-		phase: "idle",
-		turnCount: 4,
-		startedAt: "2026-10-22T00:00:00Z",
-		lastEventAt: "2026-10-22T00:50:00Z",
-		lastAgentEndAt: null,
-		lastTools: [{ tool: "bash", summary: "npm test", at: "2026-10-22T00:50:00Z", ok: true }],
-		failStreak: 0,
-		apiFailStreak: 0,
-		usage: { turns: 4, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 1.5, contextLevel: 0.62 },
-		...over,
-	});
-	const out = formatTabStatus({
-		managed: [{ sessionId: "m1", label: "api-up", project: "/api", windowId: "@2", snapshot: snap({ label: "api-up" }), contract: "return" }],
-		selfPublished: [{ sessionId: "p1", label: "dev", project: "/dev", snapshot: snap({ dispatched: false, phase: "streaming" }) }],
-		unmanagedWindows: [{ windowId: "@9", name: "scratch", project: "/tmp" }],
-		now,
-	});
-	assert.match(out, /Managed tabs:/);
-	assert.match(out, /@2 api-up \[return\]/);
-	assert.match(out, /idle · 4 turns · age 10m · ctx 62% · \$1\.50/);
-	assert.match(out, /Other pi sessions \(self-published, not dispatched\):/);
-	assert.match(out, /Unmanaged pi windows \(no snapshot\): @9 scratch/);
-	// stale age formatting (hours) + fail marker
-	const stale = formatTabStatus({
-		managed: [{ sessionId: "m", label: "x", project: "/p", windowId: "@1", snapshot: snap({ lastEventAt: "2026-10-22T00:00:00Z", failStreak: 3 }), contract: "stay" }],
-		selfPublished: [],
-		unmanagedWindows: [],
-		now,
-	});
-	assert.match(stale, /age 1h/);
-	assert.match(stale, /⚠fail×3/);
-	// P10：attached 契约标注
-	const attached = formatTabStatus({
-		managed: [{ sessionId: "a", label: "scratch", project: "/s", windowId: "@7", snapshot: null, contract: "attached" }],
-		selfPublished: [],
-		unmanagedWindows: [],
-		now,
-	});
-	assert.match(attached, /@7 scratch \[attached\]/);
-	// empty
-	assert.match(
-		formatTabStatus({ managed: [], selfPublished: [], unmanagedWindows: [], now }),
-		/No live tabs/,
-	);
-});
-
 test("sessionIdFromSessionFile：剥时间戳前缀、容无前缀文件名（首验 2026-11-05 修正）", async () => {
 	const { sessionIdFromSessionFile } = await import("../snapshot.ts");
 	assert.equal(
@@ -174,19 +118,4 @@ test("sessionIdFromSessionFile：剥时间戳前缀、容无前缀文件名（�
 		"01a1a74f-0af0-74ca-b1af-041d394eee35",
 	);
 	assert.equal(sessionIdFromSessionFile("/home/x/sessions/--p--/plain-id.jsonl"), "plain-id");
-});
-
-test("partitionSelfPublished：展示=控制面可达；不可达且超龄快照才 GC（tab_status 去重修复）", () => {
-	const now = Date.parse("2026-11-08T12:00:00Z");
-	const fresh = new Date(now - 60_000).toISOString();
-	const stale = new Date(now - 48 * 3600_000).toISOString();
-	const items = [
-		{ sessionId: "alive-1", snapshot: { lastEventAt: stale } as never, alive: true },
-		{ sessionId: "dead-fresh", snapshot: { lastEventAt: fresh } as never, alive: false },
-		{ sessionId: "dead-stale", snapshot: { lastEventAt: stale } as never, alive: false },
-		{ sessionId: "dead-nosnap", snapshot: null, alive: false },
-	];
-	const { display, gcSessionIds } = partitionSelfPublished(items, now);
-	assert.deepEqual(display.map((d) => d.sessionId), ["alive-1"]);
-	assert.deepEqual(gcSessionIds, ["dead-stale"]);
 });

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildReopenPiArgs, decideReopen, reopenLabel } from "../reopen-core.ts";
+import { backfillSessionNameLines, buildReopenPiArgs, decideReopen, reopenLabel } from "../reopen-core.ts";
 
 test("buildReopenPiArgs: --session 定点打开既有会话（--resume 是无参选择器）", () => {
 	assert.deepEqual(buildReopenPiArgs("/home/agent/.pi/agent/sessions/x/main.jsonl"), [
@@ -27,4 +27,23 @@ test("decideReopen: label 冲突拒绝；干净即放行", () => {
 	assert.equal(clash.ok, false);
 	assert.match((clash as { error: string }).error, /label already exists/);
 	assert.deepEqual(decideReopen({}), { ok: true });
+});
+
+test("backfillSessionNameLines: 无会话名才补（pi session_info 同构条目）；人设名不覆盖", () => {
+	const header = JSON.stringify({ type: "session", id: "s1" });
+	const msg = JSON.stringify({ type: "message", id: "m1", parentId: "s1", message: { role: "user", content: "hi" } });
+	// 无名 → 补一条 session_info，parentId 指向末条目
+	const bf = backfillSessionNameLines([header, msg], "reopen-abcdef12");
+	assert.equal(bf.changed, true);
+	assert.equal(bf.lines.length, 3);
+	const entry = JSON.parse(bf.lines[2]) as { type: string; name: string; parentId?: string };
+	assert.equal(entry.type, "session_info");
+	assert.equal(entry.name, "reopen-abcdef12");
+	assert.equal(entry.parentId, "m1");
+	// 已有名 → 不动
+	const named = [header, JSON.stringify({ type: "session_info", id: "si1", parentId: "s1", name: "mine" }), msg];
+	const keep = backfillSessionNameLines(named, "reopen-abcdef12");
+	assert.deepEqual(keep, { changed: false, lines: named });
+	// 空标签 → 不动
+	assert.deepEqual(backfillSessionNameLines([header, msg], "  ").changed, false);
 });

@@ -7,7 +7,7 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, InputEventResult } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { readFileSync, readdirSync, statSync, realpathSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, realpathSync, writeFileSync } from "node:fs";
 import {
 	TAB_ABORT_DESCRIPTION,
 	TAB_CLOSE_DESCRIPTION,
@@ -53,7 +53,7 @@ import {
 import { renderHistory, readSessionReading, countActiveTurnsFile } from "./session-reader.ts";
 import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "./ctl-socket.ts";
 import { resolveRegistryModel } from "./remodel-core.ts";
-import { buildReopenPiArgs, decideReopen, reopenLabel } from "./reopen-core.ts";
+import { backfillSessionNameLines, buildReopenPiArgs, decideReopen, reopenLabel } from "./reopen-core.ts";
 import { PolicyEnforcer, validatePolicy, type ToolPolicy } from "./policy.ts";
 import {
 	OriginBudget,
@@ -78,15 +78,15 @@ import {
 	ctlDir,
 	ctlSocketPath,
 	sessionIdFromSessionFile,
-	formatTabStatus,
 	listSnapshotSessionIds,
-	partitionSelfPublished,
 	readSnapshotFile,
 	removeSnapshotFile,
 	summarizeToolArgs,
 	writeSnapshotFile,
 	type StatusSnapshot,
 } from "./snapshot.ts";
+import { collectRecords, currentSnapshots } from "./board.ts";
+import { renderBoard, resolveRecentWindowMs } from "./board-core.ts";
 import { decideClose } from "./close.ts";
 import {
 	candidateLines,
@@ -988,7 +988,7 @@ export default function (pi: ExtensionAPI) {
 			"copy those, don't guess numbers). tail keeps the newest N turns of the selection (default 20). " +
 			"Default branch = active path; branchLeaf selects another branch from the tree view.",
 		parameters: Type.Object({
-			windowId: Type.String({ description: "tmux window id of the tab (from tab_status or /tabs)." }),
+			windowId: Type.String({ description: "tmux window id of the tab (from tab_board or /tabs)." }),
 			view: Type.Optional(
 				Type.String({ description: '"summary" | "messages" | "full" | "tree". Default "summary".' }),
 			),
@@ -1073,7 +1073,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Steer tab mid-run",
 		description: TAB_STEER_DESCRIPTION,
 		parameters: Type.Object({
-			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_status)." }),
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
 			message: Type.String({ description: "The steering message; delivered into the tab's current turn." }),
 		}),
 		async execute(_id, params) {
@@ -1098,7 +1098,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Abort tab's current run",
 		description: TAB_ABORT_DESCRIPTION,
 		parameters: Type.Object({
-			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_status)." }),
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
 		}),
 		async execute(_id, params) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
@@ -1121,7 +1121,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Switch tab's model at runtime",
 		description: TAB_REMODEL_DESCRIPTION,
 		parameters: Type.Object({
-			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_status)." }),
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
 			model: Type.String({ description: "Target model: \"id\", \"provider/id\", or \"name:thinking-level\" (resolved by the tab against its own catalog)." }),
 		}),
 		async execute(_id, params) {
@@ -1260,7 +1260,7 @@ export default function (pi: ExtensionAPI) {
 		description: TAB_HANDOFF_DESCRIPTION,
 		promptSnippet: "tab_handoff: switch the foreground to a tab with a handoff brief; /handoff back returns with a mechanical receipt.",
 		parameters: Type.Object({
-			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_status or /tabs)." }),
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board or /tabs)." }),
 			userNotes: Type.Optional(
 				Type.String({
 					description: "Recent user preferences/constraints relevant to this task that the tab lacks (minimal; merged into the brief's User notes section).",
@@ -1282,7 +1282,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Close a managed tab's window",
 		description: TAB_CLOSE_DESCRIPTION,
 		parameters: Type.Object({
-			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_status)." }),
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
 			reason: Type.String({ description: "Why this tab is being closed (audited into the ledger: who, why, when)." }),
 			force: Type.Optional(
 				Type.Boolean({ description: "Kill the window even mid-run (append-only session files keep everything written). Default false." }),
@@ -1399,6 +1399,19 @@ export default function (pi: ExtensionAPI) {
 				labelClash: tabs.some((t) => t.label === label),
 			});
 			if (!decision.ok) return textResult(`Error: ${decision.error}`);
+			// 纳管标签回填会话名（收敛任务 ③）：无会话名才补（人设的不覆盖），
+			// spawn 前写入——彼时目标 pi 进程尚未启动，本侧是唯一写者。
+			let nameBackfilled = false;
+			try {
+				const raw = readFileSync(resolved.file, "utf8");
+				const bf = backfillSessionNameLines(raw.split("\n"), label);
+				if (bf.changed) {
+					writeFileSync(resolved.file, bf.lines.join("\n"));
+					nameBackfilled = true;
+				}
+			} catch {
+				/* 读不到/写不进：回填尽力而为，不阻塞摆窗 */
+			}
 			const spawn = await tmux.spawnTab({
 				cwd: params.path,
 				label,
@@ -1420,7 +1433,8 @@ export default function (pi: ExtensionAPI) {
 			return textResult(
 				`Reopened ${label} in window ${spawn.windowId} (${params.path}) with zero messages — ` +
 					`the agent waits at the initial prompt for the user. ` +
-					(managed ? "Registered as manual-managed (visible in /tabs, no report contract)." : "Not registered (PI_PPS_REOPEN_MANAGED=0)."),
+					(managed ? "Registered as manual-managed (visible in /tabs, no report contract)." : "Not registered (PI_PPS_REOPEN_MANAGED=0).") +
+					(nameBackfilled ? " Session name backfilled to the tab label." : ""),
 				);
 		},
 	});
@@ -1449,86 +1463,62 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
-		name: "tab_status",
-		label: "Tab status board",
+pi.registerTool({
+		name: "tab_board",
+		label: "Tab lifecycle board (read-only)",
 			description:
-			"Status overview of all background tabs and pi sessions on this machine. " +
-			"Three tiers: managed tabs (dispatched, with contract info), other self-published " +
-			"pi sessions, and unmanaged windows (one line each). Pull-only: never disturbs a tab.",
-		parameters: Type.Object({}),
-		async execute() {
-			if (!insideTmux()) {
-				return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			"Read-only view of the deterministic tab lifecycle board — the same single source and renderer as /board and the live board card. " +
+			"Each line = one tab: label (project) · phase (running/reported/exited/closed) · turns · age · ctx% · last action · model, plus " +
+			"report outcome, changes and open items where present, ⚑ pending-question markers and error streaks. " +
+			"Default shows running tabs plus tabs with open debts; all=true unfolds full history (no collapse); " +
+			"detail=true prints each tab's full Outcome/Changes/Open items untruncated. Zero-LLM; never disturbs a tab.",
+		parameters: Type.Object({
+			all: Type.Optional(Type.Boolean({ description: "Full history: do not collapse settled tabs into a counter line." })),
+			detail: Type.Optional(Type.Boolean({ description: "Per-tab full report fields (Outcome/Changes/Open items) on continuation lines." })),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			try {
+				const sid = ctx.sessionManager.getSessionId();
+				const entries = ctx.sessionManager.getEntries();
+				const { records } = collectRecords(entries, sid); // 与 /board、活卡同一取数管线
+				// 自发会话兜底：近窗内有快照但台账无记录的（手工/reopen 的 pi 会话）
+				// 也以在跑行呈现——tab_status 的可见性职责由看板口径继承。
+				const known = new Set(records.map((r) => r.label));
+				const nowMs = Date.now();
+				for (const snap of currentSnapshots()) {
+					if (known.has(snap.label)) continue;
+					const at = Date.parse(snap.lastEventAt ?? "");
+					if (!Number.isFinite(at) || nowMs - at > resolveRecentWindowMs(process.env)) continue;
+					records.push({
+						label: snap.label,
+						project: snap.project,
+						status: "running",
+						lastAt: snap.lastEventAt ?? "",
+						live: {
+							phase: snap.phase,
+							...(typeof snap.turns === "number" ? { turns: snap.turns } : {}),
+							...(snap.startedAt ? { startedAt: snap.startedAt } : {}),
+							...(snap.ctxPercent != null ? { ctxPercent: snap.ctxPercent } : {}),
+							...(snap.lastAction ? { lastAction: snap.lastAction } : {}),
+							...(snap.model ? { model: snap.model } : {}),
+							...(snap.errStreak ? { errStreak: snap.errStreak } : {}),
+							...(snap.lastError ? { lastError: snap.lastError } : {}),
+						},
+					});
+				}
+				const all = params.all === true;
+				const detail = params.detail === true;
+				const text = renderBoard(records, {
+					now: new Date().toISOString(),
+					nowMs,
+					recentWindowMs: resolveRecentWindowMs(process.env),
+					...(all || detail ? { collapse: false } : {}),
+					...(detail ? { detail: true } : {}),
+				});
+				return textResult(text);
+			} catch (err) {
+				return textResult(`Error building tab board: ${err instanceof Error ? err.message : String(err)}`);
 			}
-			const alive = await tmux.listWindows();
-			const tabs = registry.reconcile(alive);
-			const managedWindowIds = new Set(tabs.map((t) => t.windowId));
-			const now = Date.now();
-
-			// P4：实时优先——ctl socket getState 问一答一（含 isIdle），打不通降级快照文件
-			const managed = await Promise.all(
-				tabs.map(async (t) => {
-					const sessionId = t.sessionFile ? sessionIdFromSessionFile(t.sessionFile) : undefined;
-					let snapshot = sessionId ? readSnapshotFile(STATE_ROOT, sessionId) : null;
-					if (sessionId) {
-						try {
-							const resp = await callCtl(ctlSocketPath(sessionId), { type: "getState" }, 750);
-							if (resp.success && resp.data) {
-								// 只并实时字段：协议版本 v 不得覆盖快照版本（首验 2026-11-05 踩坑）
-								const { v: _v, isIdle: _isIdle, ...live } = resp.data as Record<string, unknown>;
-								snapshot = { ...snapshot, ...live } as typeof snapshot;
-							}
-						} catch {
-							/* 不在控制面：快照文件兜底（stale 如实展示 lastEventAt） */
-						}
-					}
-					return {
-						sessionId: sessionId ?? "",
-						label: t.label,
-						project: t.project,
-						windowId: t.windowId,
-						snapshot,
-						contract: t.type === "attached" ? ("attached" as const) : t.manual ? ("manual" as const) : ("return" as const),
-					};
-				}),
-			);
-
-			const managedIds = new Set(managed.map((t) => t.sessionId));
-			// 去重修复（2026-11-08）：已退会话的快照残留导致同名同路径重复数
-			// 十行——展示判据改为“控制面可达（进程活着）”，不可达且超龄
-			// （默认 24h）的快照文件顺手 GC。
-			const candidates = listSnapshotSessionIds(STATE_ROOT).filter(
-				(id) => !managedIds.has(id) && id !== mySessionId,
-			);
-			const probed = await Promise.all(
-				candidates.map(async (id) => {
-					let alive = false;
-					try {
-						const resp = await callCtl(ctlSocketPath(id), { type: "getState" }, 250);
-						alive = resp.success;
-					} catch {
-						alive = false; // ECONNREFUSED/ENOENT：进程不在，秒败
-					}
-					return { sessionId: id, snapshot: readSnapshotFile(STATE_ROOT, id), alive };
-				}),
-			);
-			const { display, gcSessionIds } = partitionSelfPublished(probed, now);
-			for (const id of gcSessionIds) removeSnapshotFile(STATE_ROOT, id);
-			const selfPublished = display.map((item) => ({
-				sessionId: item.sessionId,
-				label: item.snapshot?.label ?? item.sessionId,
-				project: item.snapshot?.project ?? "unknown",
-				snapshot: item.snapshot,
-			}));
-
-			const unmanaged = unmanagedPiWindows(alive, managedWindowIds).map((w) => ({
-				windowId: w.windowId,
-				name: w.name,
-				project: w.currentPath ?? "",
-			}));
-
-			return textResult(formatTabStatus({ managed, selfPublished, unmanagedWindows: unmanaged, now }));
 		},
 	});
 
