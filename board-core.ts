@@ -50,6 +50,10 @@ export interface TabRecord {
 	closedReason?: string;
 	/** 在跑统计（快照合并所得，不入盘真源语义——渲染增强字段）。 */
 	live?: LiveStat;
+	/** 来源判定（补录十一）：派遣（有任务欠回执，可催可纠）vs 自有（用户手开/
+	 *  tab_reopen 摆回，只观察不插手）。快照 dispatched=true 时置位，随台账持久化；
+	 *  无快照且台账无记录的缺省自有（保守）。 */
+	dispatched?: boolean;
 }
 
 /**
@@ -149,7 +153,7 @@ export function extractTabRecords(entries: unknown[]): TabRecord[] {
 	const byLabel = new Map<string, TabRecord>();
 	const questions = new Map<string, Set<number>>(); // label -> 提问编号 n
 	const relays = new Set<number>(); // 已送达的提问编号
-	const touch = (label: string, patch: Partial<TabRecord> & { project?: string }, at: string) => {
+	const touch = (label: string, patch: Partial<TabRecord> & { project?: string; dispatched?: boolean }, at: string) => {
 		const prev = byLabel.get(label);
 		byLabel.set(label, {
 			label,
@@ -159,6 +163,7 @@ export function extractTabRecords(entries: unknown[]): TabRecord[] {
 			changes: patch.changes ?? prev?.changes,
 			openItems: patch.openItems ?? prev?.openItems,
 			source: patch.source ?? prev?.source,
+			dispatched: patch.dispatched ?? prev?.dispatched,
 			lastAt: at || prev?.lastAt || "",
 			exitedAt: patch.exitedAt ?? prev?.exitedAt,
 		});
@@ -258,7 +263,7 @@ function userText(content: unknown): string {
  */
 export function mergeSnapshots(
 	records: TabRecord[],
-	snapshots: { label: string; project: string; phase: string; lastEventAt?: string; turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string; errStreak?: number; lastError?: { message: string; at: string } }[],
+	snapshots: { label: string; project: string; phase: string; lastEventAt?: string; turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string; errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean }[],
 	opts?: { now?: number; freshCutoffMs?: number },
 ): TabRecord[] {
 	const now = opts?.now ?? Date.now();
@@ -278,13 +283,14 @@ export function mergeSnapshots(
 		};
 		const rec = byLabel.get(s.label);
 		if (rec) {
-			// 已有记录：台账相位为准，快照只补在跑统计（渲染增强）
+			// 已有记录：台账相位为准，快照只补在跑统计（渲染增强）+ 来源判定
 			rec.live = Object.keys(stat).length ? stat : undefined;
+			if (s.dispatched) rec.dispatched = true;
 			continue;
 		}
 		const at = Date.parse(s.lastEventAt ?? "");
 		if (!Number.isFinite(at) || now - at > freshMs) continue; // 无时间戳=未知来源，保守跳过
-		const fresh: TabRecord = { label: s.label, project: s.project, status: "running", lastAt: "" };
+		const fresh: TabRecord = { label: s.label, project: s.project, status: "running", lastAt: "", ...(s.dispatched ? { dispatched: true } : {}) };
 		if (Object.keys(stat).length) fresh.live = stat;
 		out.push(fresh);
 		byLabel.set(s.label, fresh);
@@ -343,13 +349,14 @@ export function resolveRecentWindowMs(env: Record<string, string | undefined> = 
 }
 
 /**
- * 占位文本判定（补录六放宽，▲2026-11-08）：none/无/没有 开头即占位——括号注解
- * （如「无（已全部处置）」「none (nothing pending)」）与句读、备注尾注一并忽略；
- * 真挂账（如"6 条建议"）不以此开头，不误伤。误伤案例史：hubs-git-init 的
- * openItems="无。备注：…"字面非空，曾被豁免永久常驻。
+ * 占位文本判定（补录六放宽 + 补录十一再放宽到句子式）：none/无/没有 开头即占位
+ * ——括号注解、句读、备注尾注、以及句点后的另述（「无。其他 5 个文件与本次
+ * 无关」）一并忽略；真挂账不以此开头（或开头词后无边界，如「无修改建议6条」），
+ * 不误伤。误伤案例史：hubs-git-init 的 openItems="无。备注：…"字面非空，曾被
+ * 豁免永久常驻；close-rdp-beacon 的「无。其他…」曾因备注正则过窄漏判。
  */
 const PLACEHOLDER_DEBT_RE =
-	/^(?:无挂账|没有挂账|无|没有|none|n\/a)(?:\s*[（(][^）)]*[）)])*\s*[。．.;，,！!？?]?\s*(?:备注[:：]?.*)?$/i;
+	/^(?:无挂账|没有挂账|无|没有|none|n\/a)(?:\s*[（(][^）)]*[）)])*(?:[\s。．.;，,！!？?].*)?$/i;
 
 export function isPlaceholderDebt(v: string | undefined | null): boolean {
 	if (!v) return true;
@@ -379,18 +386,19 @@ export function fmtDuration(ms: number): string {
 }
 
 /**
- * 门铃计数（补录八拍板）：单行计数 `在跑 N · 挂账 N · ⚑ N`。
- * 挂账 = 带真挂账（非占位文本）的 tab 数；⚑ = 有待答复提问的 tab 数。
- * 这是模型常态上下文里唯一的看板推送（明细撤出，由 tab_board/portfolio 拉取）。
+ * 门铃计数（补录八拍板，▲补录十一措辞）：单行计数 `在跑 N · 挂账 N · 待答 N`。
+ * 挂账 = 带真挂账（非占位文本）的 tab 数；待答 = 有待答复提问的 tab 数
+ * （原 ⚑N 改可读词）。这是模型常态上下文里唯一的看板推送（明细撤出，
+ * 由 tab_board/portfolio 拉取）。
  */
 export function countsLine(records: TabRecord[]): string {
-	let running = 0, debt = 0, flag = 0;
+	let running = 0, debt = 0, pending = 0;
 	for (const r of records) {
 		if (r.status === "running") running++;
 		if (!isPlaceholderDebt(r.openItems)) debt++;
-		if ((r.pendingQuestions ?? 0) > 0) flag++;
+		if ((r.pendingQuestions ?? 0) > 0) pending++;
 	}
-	return `[tab 计数] 在跑 ${running} · 挂账 ${debt} · ⚑ ${flag}（明细 tab_board / portfolio）`;
+	return `[tab 计数] 在跑 ${running} · 挂账 ${debt} · 待答 ${pending}（明细 tab_board / portfolio）`;
 }
 
 /** 计数判变键（补录八）：仅三元组，计数没变 = 键不变 = 不产生任何注入/改写。 */
@@ -403,35 +411,61 @@ export function countsKey(records: TabRecord[]): string {
 	return `${records.filter((r) => r.status === "running").length}|${debt}|${flag}`;
 }
 
-/** 单行在跑统计段（相位/轮次/时长/ctx%/最近动作/模型），逐项缺省跳过。 */
-function liveBits(live: LiveStat | undefined, nowMs: number): string[] {
-	if (!live) return [];
-	const bits: string[] = [];
-	if (live.phase) bits.push(live.phase);
-	if (typeof live.turns === "number") bits.push(`${live.turns}轮`);
+/** 单行在跑统计段逐项值（补录十一表格列取数）：缺省 null → 渲染层填 —。 */
+function liveCols(live: LiveStat | undefined, nowMs: number): { turns: string; age: string; ctx: string; lastAction: string; model: string } {
+	if (!live) return { turns: "—", age: "—", ctx: "—", lastAction: "—", model: "—" };
 	const started = Date.parse(live.startedAt ?? "");
-	if (Number.isFinite(started)) bits.push(fmtDuration(nowMs - started));
-	if (typeof live.ctxPercent === "number") bits.push(`ctx ${Math.round(live.ctxPercent * 100)}%`);
-	if (live.lastAction) bits.push(`最近:${oneLine(live.lastAction).slice(0, 40)}`);
-	if (live.model) bits.push(`model:${live.model}`);
-	// 补录四：错误风暴状态牌——err×N + 错误原文截断 + 起始（状态可见原则）
-	if (live.errStreak && live.errStreak > 0) {
-		const le = live.lastError ? `: ${oneLine(live.lastError.message).slice(0, 60)}·起于 ${(live.lastError.at.slice(11, 16) || "?")}` : "";
-		bits.push(`⚠err×${live.errStreak}${le}`);
+	return {
+		turns: typeof live.turns === "number" ? `${live.turns}轮` : "—",
+		age: Number.isFinite(started) ? fmtDuration(nowMs - started) : "—",
+		ctx: typeof live.ctxPercent === "number" ? `${Math.round(live.ctxPercent * 100)}%` : "—",
+		lastAction: live.lastAction ? oneLineN(live.lastAction, 24) : "—",
+		model: live.model ?? "—",
+	};
+}
+
+/** 要点列（补录十一）：优先未答 > 真挂账 > 回执结论/关闭/自退摘要，≤60 字。 */
+function gistOf(r: TabRecord): string {
+	const err = r.live?.errStreak && r.live.errStreak > 0 ? `⚠err×${r.live.errStreak} ` : "";
+	let gist: string;
+	if ((r.pendingQuestions ?? 0) > 0) {
+		gist = `未答×${r.pendingQuestions}` + (!isPlaceholderDebt(r.openItems) ? ` ${oneLineN(r.openItems!, 40)}` : "");
+	} else if (!isPlaceholderDebt(r.openItems)) {
+		gist = oneLineN(r.openItems!, 60);
+	} else if (r.status === "reported" && r.outcome) {
+		gist = oneLineN(r.outcome, 60);
+	} else if (r.status === "closed") {
+		gist = oneLineN(`关闭：${r.closedReason ?? r.closedBy ?? "?"}`, 60);
+	} else if (r.status === "exited" && r.exitedAt) {
+		gist = oneLineN(`自退 ${r.exitedAt}`, 60);
+	} else {
+		gist = "—";
 	}
-	return bits;
+	return err + gist;
+}
+
+/** 明细行排序（补录十一：排序体现紧急度）——待答 > 在跑 > 欠账 > 其余。 */
+function urgencyRank(r: TabRecord): number {
+	if ((r.pendingQuestions ?? 0) > 0) return 0;
+	if (r.status === "running") return 1;
+	if (!isPlaceholderDebt(r.openItems)) return 2;
+	return 3;
 }
 
 /**
- * 渲染看板文本（补录二·仪表盘收敛）：明细行只保留①在跑 tab 全量行②带挂账/
- * 未答条目（老化豁免延伸）；已回执/已自退/已关闭且无挂账者折叠为计数行
- * 「近 N 天 M 单已结」（全史 /portfolio，逐单 /board --all）。tab 退出后
- * 下一回合边界刷新即从明细消失（退出无欠账 → 落入计数行）。
+ * 渲染看板文本（补录十一·统一表格化）：一张表、全表同 schema，不再分两种版式。
+ * 列序固定并带一行表头：名称(项目)|相位|轮次|运行龄|上下文水位|最近工具|模型|来源|要点；
+ * 缺值填 —（要么全有、要么整行折进计数）。已结束行照排轮次/龄/ctx%（可 adopt
+ * 续话时的恢复依据）。相位只有 4 值；来源只分 派遣/自有 两值。图例取消，
+ * 含义由表头承担。排序体现紧急度：待答 > 在跑 > 欠账 > 其余。
+ *
+ * 折叠口径沿用补录二收敛：已结束且无挂账无未答者整行折进计数行
+ * 「近 N 天 M 单已结」（全史 /portfolio，逐单 /tab-board --all / collapse:false）。
  *
  * opts.dedupeDebt：活卡欠账与摘要骨架【挂账】段去重（补录二小修正）——活卡
  * 只保留压缩后新到的挂账；机械渲染无法判定某条挂账是否已被上一张骨架覆盖，
- * 故按实现判断取「删除」支：活卡不再重复 openItems 文本（⚑ 未答为阻塞信号
- * 保留，tab 仍以明细行在场），挂账全文看 /board（不 dedupe）或 /portfolio。
+ * 故按实现判断取「删除」支：活卡不再重复 openItems 文本（待答未答为阻塞信号
+ * 保留，tab 仍以明细行在场），挂账全文看 /tab-board（不 dedupe）或 /portfolio。
  */
 export function renderBoard(
 	records: TabRecord[],
@@ -439,34 +473,41 @@ export function renderBoard(
 ): string {
 	const counts = { running: 0, reported: 0, exited: 0, closed: 0 } as Record<TabStatus, number>;
 	for (const r of records) counts[r.status]++;
+	const pending = records.filter((r) => (r.pendingQuestions ?? 0) > 0).length;
 	const header =
-		`[tab 看板] 共 ${records.length} 个 tab：在跑 ${counts.running} · 已回执 ${counts.reported} · 已自退 ${counts.exited}` +
+		`[tab 看板] 共 ${records.length}：在跑 ${counts.running} · 已回执 ${counts.reported} · 已自退 ${counts.exited} · 已关闭 ${counts.closed} · 待答 ${pending}` +
 		(opts?.now ? ` · @ ${opts.now}` : "");
-	const legend =
-		"图例: 相位(在跑/已回执/已自退/已关闭) · N轮=会话轮次 · 时长=已运行age · ctx%=上下文水位 · 最近=最后工具 · ⚑=tab提问待答复 · model=该单所用模型 · ⚠err×N=模型错误连击(原文·起始)";
-	if (records.length === 0) return `${header}\n${legend}\n（本会话没有 tab 记录）`;
+	if (records.length === 0) return `${header}\n（本会话没有 tab 记录）`;
 	const nowMs = opts?.nowMs ?? Date.now();
-	const lines: string[] = [];
+	const lines: string[] = [header, BOARD_TABLE_HEADER];
 	const settled: TabRecord[] = [];
 	const collapse = opts?.collapse !== false;
-	for (const r of records) {
+	const rows = records.filter((r) => {
 		const hasDebt = !isPlaceholderDebt(r.openItems) || (r.pendingQuestions ?? 0) > 0;
 		if (collapse && r.status !== "running" && !hasDebt) {
 			settled.push(r);
-			continue;
+			return false;
 		}
-		const flag = (r.pendingQuestions ?? 0) > 0 ? "⚑" : "";
-		const bits: string[] = [`${flag}${r.label} (${r.project || "?"})`, STATUS_TEXT[r.status]];
-		bits.push(...liveBits(r.live, nowMs));
-		if (r.status === "reported" && r.outcome) bits.push(oneLine(r.outcome));
-		if (r.status === "reported" && r.source === "harvest") bits.push("机械收割");
-		if (r.status === "exited" && r.exitedAt) bits.push(`退于 ${r.exitedAt}`);
-		if (r.status === "closed") bits.push(`关于 ${r.closedAt ?? "?"}${r.closedBy ? ` by ${r.closedBy}` : ""}${r.closedReason ? `（${oneLine(r.closedReason)}）` : ""}`);
-		if (r.changes) bits.push(`改动: ${oneLine(r.changes)}`);
-		if (!isPlaceholderDebt(r.openItems) && !opts?.dedupeDebt) bits.push(`挂账: ${oneLine(r.openItems!)}`);
-		if ((r.pendingQuestions ?? 0) > 0) bits.push(`未答×${r.pendingQuestions}`);
-		lines.push(bits.join(" · "));
-		// detail 模式（tab_board 工具）：回执三字段全文逐行附后，不经 oneLine 截断
+		return true;
+	}).sort((a, b) => urgencyRank(a) - urgencyRank(b));
+	for (const r of rows) {
+		const lc = liveCols(r.live, nowMs);
+		const gist = opts?.dedupeDebt && !isPlaceholderDebt(r.openItems) && (r.pendingQuestions ?? 0) === 0
+			? "（挂账全文见摘要骨架，/tab-board 或 /portfolio）"
+			: gistOf(r);
+		const cols = [
+			`${r.label} (${r.project || "?"})`,
+			STATUS_TEXT[r.status],
+			lc.turns,
+			lc.age,
+			lc.ctx,
+			lc.lastAction,
+			lc.model,
+			r.dispatched ? "派遣" : "自有",
+			gist,
+		];
+		lines.push(cols.join(" | "));
+		// detail 模式（tab_board 工具）：回执三字段全文逐行附后，不经截断
 		if (opts?.detail) {
 			if (r.outcome) lines.push(`    Outcome: ${r.outcome.replace(/\s+/g, " ").trim()}`);
 			if (r.changes) lines.push(`    Changes: ${r.changes.replace(/\s+/g, " ").trim()}`);
@@ -475,13 +516,23 @@ export function renderBoard(
 	}
 	if (settled.length > 0 && collapse) {
 		const days = opts?.recentWindowMs ? Math.round(opts.recentWindowMs / 3600000 / 24) : Math.round(BOARD_RECENT_DEFAULT_H / 24);
-		lines.push(`…近 ${days} 天 ${settled.length} 单已结（全史 /portfolio，逐单 /board --all）`);
+		lines.push(`…近 ${days} 天 ${settled.length} 单已结（全史 /portfolio，逐单 /tab-board --all）`);
 	}
-	return `${header}\n${legend}\n${lines.join("\n")}`;
+	return lines.join("\n");
 }
 
+/** 固定表头（补录十一）：全表同 schema，冷启动 LLM 亦可解。 */
+export const BOARD_TABLE_HEADER = "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 最近工具 | 模型 | 来源 | 要点";
+
+/** N 字单行截断（要点列 ≤60、最近工具列截短）。 */
+function oneLineN(s: string, max: number): string {
+	const one = s.replace(/\s+/g, " ").trim();
+	return one.length > max ? one.slice(0, max - 1) + "…" : one;
+}
+
+/** 120 字单行（时间线/事件摘要用，保留旧口径）。 */
 function oneLine(s: string): string {
-	return s.replace(/\s+/g, " ").trim().slice(0, 120);
+	return oneLineN(s, 120);
 }
 
 /* ------------------------------------------------------------------ */
