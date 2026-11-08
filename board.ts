@@ -35,7 +35,6 @@ import {
 	COMPACT_IDLE_ENV_VAR,
 	maintenanceDue,
 	resolveCompactRetryMs,
-	refreshNeeded,
 	resolveBoardTickMs,
 	resolveCompactIdleMin,
 	UNIFIED_MARKER,
@@ -48,6 +47,8 @@ import {
 	extractTabEvents,
 	pruneLedger,
 	renderBoard,
+	countsLine,
+	countsKey,
 	skeletonInstructions,
 	auditSkeleton,
 	clampSkeleton,
@@ -60,6 +61,8 @@ import { STATE_ROOT, listSnapshotSessionIds, readSnapshotFile } from "./snapshot
 
 /** 自定义消息类型（registerMessageRenderer 共用）。 */
 export const MSG_BOARD = "tab-board";
+/** 门铃计数行消息类型（补录八：常态注入唯一载体，贴尾追加不原地改）。 */
+export const MSG_COUNTS = "tab-counts";
 
 /** 台账目录覆盖（集成测试/场地隔离用）。 */
 export const BOARD_DIR_ENV_VAR = "PI_PROJECT_SWITCHER_BOARD_DIR";
@@ -271,13 +274,12 @@ export default function boardExtension(pi: ExtensionAPI) {
 	let lastSessionId: string | undefined;
 
 	/* ------------------------------------------------------------ */
-	/* 活看板：原地刷新 + TTL 对齐维护                                */
+	/* 门铃计数：压缩后冻结全量快照 + 常态贴尾单行计数（补录八拍板）     */
 	/* ------------------------------------------------------------ */
 
-	/** 在架活看板卡（自定义消息条目 id + 当前内容）；明细段唯一载体。 */
-	let liveCard: { id: string; text: string } | null = null;
-	/** ticker 检出的待刷新内容（下一个 turn_end 边界原地写入）。 */
-	let pendingRefresh: string | null = null;
+	/** 最近一次推送的计数判变键（session 生命周期内；null = 未推过）。 */
+	let lastCountsKey: string | null = null;
+	/** 弱引用当前会话操作面（ticker 用；stale 全兜底）。 */
 	/** 最近活动时刻（活跃期绝不碰前缀）。 */
 	let lastActivityMs = Date.now();
 	/** 本空闲窗是否已请求过维护压缩。 */
@@ -312,36 +314,47 @@ export default function boardExtension(pi: ExtensionAPI) {
 	} | null = null;
 	let ticker: ReturnType<typeof setInterval> | undefined;
 
-	const rememberCard = (ctx: ExtensionContext): void => {
-		try {
-			const entries = ctx.sessionManager.getEntries() as { id?: string; type?: string; customType?: string }[];
-			for (let i = entries.length - 1; i >= 0; i--) {
-				const e = entries[i];
-				if (e?.type === "custom_message" && e.customType === MSG_BOARD && typeof e.id === "string") {
-					liveCard = { id: e.id, text: typeof (e as { content?: unknown }).content === "string" ? (e as { content: string }).content : "" };
-					return;
-				}
-			}
-			liveCard = null;
-		} catch {
-			/* stale：放弃 */
-		}
-	};
-
-	/** 压缩后注入活看板卡（明细段唯一载体、可原地刷新）。dedupeDebt=true：欠账去重。 */
-	const injectLiveCard = (ctx: ExtensionContext): void => {
-		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", { dedupeDebt: true });
+	/**
+	 * 压缩后注入全量冻结快照（补录八拍板第③层）：一次性恢复基线，之后不再
+	 * 原地刷新（明细明细会随时间过时，但不改历史条目——前缀缓存不破）；
+	 * 后续变化由贴尾门铃计数行维护「有没有变」的直觉，明细看板由拉取兜底。
+	 */
+	const injectFrozenSnapshot = (ctx: ExtensionContext): void => {
+		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown");
 		try {
 			pi.sendMessage(
-				{ customType: MSG_BOARD, content: text, display: true, details: { at: new Date().toISOString(), live: true } },
+				{ customType: MSG_BOARD, content: text, display: true, details: { at: new Date().toISOString(), frozen: true } },
 				{ triggerTurn: false },
 			);
+			// 快照即基线：计数判变键以快照现势锚定，之后的推送只报增量变化
+			const { records } = collectRecords(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown");
+			lastCountsKey = countsKey(records);
 		} catch {
 			return; // stale：放弃注入（新运行时自行接管）
 		}
-		liveCard = null;
-		pendingRefresh = null;
-		rememberCard(ctx);
+	};
+
+	/**
+	 * 门铃计数贴尾推送（补录八第②层）：计数三元组与上次不同才追加一条新的
+	 * MSG_COUNTS 条目（追加不原地改——历史条目不动，前缀缓存不破；明细撤出
+	 * 模型上下文，由 tab_board/portfolio 按需拉取）。计数没变 = 零注入零改写。
+	 */
+	const pushCountsIfChanged = (ctx: { getSessionId(): string; getEntries(): unknown[] }): void => {
+		const sid = lastSessionId ?? ctx.getSessionId();
+		// 先经 buildBoardText 合并+落盘台账（保 ticker 路径的台账持久化语义），再取记录判变
+		buildBoardText(ctx.getEntries(), sid);
+		const { records } = collectRecords(ctx.getEntries(), sid);
+		const key = countsKey(records);
+		if (key === lastCountsKey) return; // 计数无变化：什么都不产生
+		lastCountsKey = key;
+		try {
+			pi.sendMessage(
+				{ customType: MSG_COUNTS, content: countsLine(records), display: true, details: { at: new Date().toISOString(), key } },
+				{ triggerTurn: false },
+			);
+		} catch {
+			/* stale：放弃（下个 tick 重判） */
+		}
 	};
 
 	/** ticker：检出 tab 状态变化（仅变化才动）+ TTL 对齐维护窗判定。 */
@@ -349,10 +362,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const ctx = sessionRef;
 		if (!ctx) return;
 		try {
-			// 活看板：明细段与现势不同 → 标记待刷新（最大滞后一个 tick +
-			// 一个 turn_end 边界；写入经 context_edit，零 LLM）
-			const fresh = buildBoardText(ctx.getEntries(), ctx.getSessionId(), { dedupeDebt: true });
-			if (liveCard && refreshNeeded(liveCard.text, fresh)) pendingRefresh = fresh;
+			// 门铃计数：三元组变化 → 贴尾追加计数行（零 LLM、不 context_edit）
+			pushCountsIfChanged(ctx);
 			// TTL 对齐维护：空闲≈阈值时发起一次真压缩（unified 管线），摘要
 			// 调用吃缓存尾热；活跃期绝不触发，本空闲窗只触发一次。
 			if (maintenanceDue(lastActivityMs, Date.now(), resolveCompactIdleMin(process.env), compactRequested)) {
@@ -382,8 +393,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		lastActivityMs = Date.now();
 		compactRequested = false;
 		unifiedNextCompactAt = 0;
-		liveCard = null;
-		pendingRefresh = null;
+		lastCountsKey = null;
 		sessionRef = {
 			getSessionId: () => ctx.sessionManager.getSessionId(),
 			getEntries: () => ctx.sessionManager.getEntries(),
@@ -430,35 +440,23 @@ export default function boardExtension(pi: ExtensionAPI) {
 		}
 	});
 
-	// turn_end 边界：待刷新内容经 context_edit 原地写入在架卡片
-	// （append-only edit：原条目不动，投影层改其内容；零 LLM、不 continue）。
+	// turn_end 边界：门铃计数只在计数真变化时贴尾追加（ticker 已判变并经
+	// pushCountsIfChanged 推送；此处仅 markActivity，不再原地改写历史条目）。
 	(pi.on as unknown as (
 		event: "turn_end",
 		handler: (e: unknown, ctx: ExtensionContext) => Promise<{ entries: unknown[] } | undefined> | { entries: unknown[] } | undefined,
 	) => void)("turn_end", (_event, ctx) => {
 		markActivity();
-		if (!pendingRefresh) return undefined;
-		rememberCard(ctx);
-		const target = liveCard?.id;
-		if (!target) {
-			pendingRefresh = null;
-			return undefined;
-		}
-		const content = pendingRefresh;
-		pendingRefresh = null;
-		liveCard = { id: target, text: content };
-		return {
-			entries: [{ type: "context_edit", targetId: target, replacement: { content } }],
-		};
+		return undefined;
 	});
 
-	// 压缩成功后注入“活看板”卡（零 LLM、triggerTurn:false）：自定义消息条目
-	// 属 ContextEditableContent，可被后续 context_edit 原地刷新；unified 摘要
-	// 自身只含骨架段，因此上下文中看板明细恰此一张。mailbox 注入管道（行动
-	// 层）不受影响——本卡是显示层。
+	// 压缩成功后注入全量冻结快照（补录八拍板第③层；零 LLM、triggerTurn:false）：
+	// 一次性恢复基线，之后不原地刷新；后续变化靠贴尾门铃计数行，明细看板
+	// tab_board/portfolio 按需拉取。历史条目不再被 context_edit 改写，前缀
+	// 缓存不再被看板打破。mailbox 注入管道（行动层）不受影响——本卡是显示层。
 	pi.on("session_compact", (_event, ctx) => {
 		lastSessionId = ctx.sessionManager.getSessionId();
-		injectLiveCard(ctx);
+		injectFrozenSnapshot(ctx);
 	});
 
 	/* ------------------------------------------------------------ */
@@ -610,6 +608,14 @@ export default function boardExtension(pi: ExtensionAPI) {
 	});
 
 	pi.registerMessageRenderer<{ at?: string }>(MSG_BOARD, (message, { outputPad }, theme) => {
+		const raw = typeof message.content === "string" ? message.content : "";
+		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
+		box.addChild(new Text(raw, 0, 0));
+		return box;
+	});
+
+	// 门铃计数行（补录八）：单行紧凑呈现，与快照卡同底色
+	pi.registerMessageRenderer<{ at?: string }>(MSG_COUNTS, (message, { outputPad }, theme) => {
 		const raw = typeof message.content === "string" ? message.content : "";
 		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
 		box.addChild(new Text(raw, 0, 0));
