@@ -1,0 +1,159 @@
+/**
+ * delivery tests — 补录十三①：tab 侧 settle 自动投递 + kind 标记/忘标兜底。
+ */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, utimesSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	parseKindMarker,
+	deliverOnSettle,
+	lastFormalReply,
+	buildReconciliationDigest,
+} from "../delivery.ts";
+import { listMailFor } from "../mailbox.ts";
+import type { Mail } from "../mailbox.ts";
+
+const tmp = () => mkdtempSync(join(tmpdir(), "delivery-"));
+
+function writeSessionFile(msgs: string[]): string {
+	const lines: unknown[] = [{ type: "session", version: 3, id: "s1", timestamp: "t0", cwd: "/tmp" }];
+	let last: string | null = null;
+	let seq = 0;
+	// 回合从 user 消息起算：前置一条 user，其后每条 assistant 同轮
+	lines.push({ type: "message", id: "e0", parentId: null, timestamp: "t0", message: { role: "user", content: [{ type: "text", text: "任务" }] } });
+	last = "e0";
+	for (const text of msgs) {
+		const id = `e${++seq}`;
+		lines.push({ type: "message", id, parentId: last, timestamp: `t${seq}`, message: { role: "assistant", content: [{ type: "text", text }] } });
+		last = id;
+	}
+	const file = join(mkdtempSync(join(tmpdir(), "delivery-")), "s.jsonl");
+	writeFileSync(file, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+	return file;
+}
+
+function deps(over: Partial<Parameters<typeof deliverOnSettle>[0]> = {}): Parameters<typeof deliverOnSettle>[0] {
+	return {
+		originSessionId: "origin-1",
+		tabSessionId: "tab-1",
+		tabCwd: tmp(),
+		label: "api-abc",
+		mailboxDir: tmp(),
+		sessionFile: writeSessionFile(["[RETURN REPORT] done\nkind: 结论"]),
+		...over,
+	};
+}
+
+/* ---------------- kind 标记解析 ---------------- */
+
+test("kind 标记行三种取值皆识别（含 [kind:] 形式与全角冒号）", () => {
+	assert.deepEqual(parseKindMarker("结论先说\nkind: 提问"), { kind: "提问", unclassified: false });
+	assert.deepEqual(parseKindMarker("[kind:中间叙述]"), { kind: "中间叙述", unclassified: false });
+	assert.deepEqual(parseKindMarker("kind：结论"), { kind: "结论", unclassified: false });
+});
+
+test("取最后一处标记行；中间叙述出现在正文中不算标记", () => {
+	const r = parseKindMarker("中间叙述一下进度\nkind: 结论\nkind: 提问");
+	assert.deepEqual(r, { kind: "提问", unclassified: false });
+});
+
+test("忘标兜底：按结论处理并标未分类", () => {
+	assert.deepEqual(parseKindMarker("没有任何标记的普通回复"), { kind: "结论", unclassified: true });
+});
+
+/* ---------------- lastFormalReply（原 harvest 口径回归） ---------------- */
+
+test("lastFormalReply：取最后一条有正文的 assistant 回复", () => {
+	const file = writeSessionFile(["first", "", "final reply"]);
+	assert.deepEqual(lastFormalReply(file), { text: "final reply", turn: 1, errored: false });
+});
+
+test("lastFormalReply：文件不存在 → null", () => {
+	assert.equal(lastFormalReply(join(tmpdir(), "no-such.jsonl")), null);
+});
+
+/* ---------------- settle 投递 ---------------- */
+
+test("deliverOnSettle：投递信封 kind/text/tabSessionId/turn 全带，邮件可被 listMailFor 读回", async () => {
+	const d = deps({ sessionFile: writeSessionFile(["进度说明\nkind: 提问"]) });
+	const r = await deliverOnSettle(d);
+	assert.equal(r.ok, true);
+	assert.equal(r.delivered, true);
+	assert.equal(r.kind, "提问");
+	assert.equal(r.unclassified, false);
+	const mails = listMailFor(d.mailboxDir!, "origin-1");
+	assert.equal(mails.length, 1);
+	const mail = mails[0];
+	assert.equal(mail.kind, "delivery");
+	assert.deepEqual(
+		{ kind: mail.delivery?.kind, unclassified: mail.delivery?.unclassified, tabSessionId: mail.delivery?.tabSessionId, turn: mail.delivery?.turn, text: mail.delivery?.text },
+		{ kind: "提问", unclassified: false, tabSessionId: "tab-1", turn: 1, text: "进度说明\nkind: 提问" },
+	);
+	assert.equal(mail.from.label, "api-abc");
+	rmSync(d.mailboxDir!, { recursive: true, force: true });
+});
+
+test("忘标 → 兜底结论 + unclassified true", async () => {
+	const d = deps({ sessionFile: writeSessionFile(["直接给结论"]) });
+	const r = await deliverOnSettle(d);
+	assert.equal(r.kind, "结论");
+	assert.equal(r.unclassified, true);
+	rmSync(d.mailboxDir!, { recursive: true, force: true });
+});
+
+test("非派遣会话（无 origin 身份）不投；空会话不投", async () => {
+	const r1 = await deliverOnSettle(deps({ originSessionId: null }));
+	assert.equal(r1.ok, false);
+	const r2 = await deliverOnSettle(deps({ sessionFile: writeSessionFile([]) }));
+	assert.equal(r2.ok, false);
+});
+
+test("skipSameAs：与上一封正文相同则跳过（连续 settle 不重复投）", async () => {
+	const file = writeSessionFile(["same text"]);
+	const d = deps({ sessionFile: file, skipSameAs: "same text" });
+	const r = await deliverOnSettle(d);
+	assert.equal(r.ok, false);
+	assert.equal(listMailFor(d.mailboxDir!, "origin-1").length, 0);
+});
+
+test("每次投递附带 git 证据（非 git 项目 → null 如实在案）", async () => {
+	const d = deps({ git: async () => null });
+	await deliverOnSettle(d);
+	const mail = listMailFor(d.mailboxDir!, "origin-1")[0] as Mail;
+	assert.equal(mail.evidence, null);
+	rmSync(d.mailboxDir!, { recursive: true, force: true });
+});
+
+/* ---------------- 对账摘要（定稿⑤：机械拼） ---------------- */
+
+test("buildReconciliationDigest：轮数统计 + 最后回复，机械拼不调模型", () => {
+	const file = writeSessionFile(["回复A", "回复B"]);
+	const digest = buildReconciliationDigest({
+		label: "api-1",
+		project: "api",
+		sessionFile: file,
+		baselineTurn: 0,
+	});
+	assert.ok(digest?.includes("新增 1 轮"));
+	assert.ok(digest?.includes("回复B"));
+	assert.ok(digest?.includes("tab_history"));
+});
+
+/* ---------------- 邮箱侧：投递不过期 ---------------- */
+
+test("投递邮件不参与 TTL 老化（未消化的原文禁止丢弃）", async () => {
+	const d = deps();
+	await deliverOnSettle(d);
+	const name = readdirSync(d.mailboxDir!)[0];
+	// 把 mtime 拨老到超过任何 TTL
+	const future = new Date(Date.now() - 30 * 24 * 3600 * 1000);
+	utimesSync(join(d.mailboxDir!, name), future, future);
+	const { cleanExpired } = await import("../mailbox.ts");
+	const removed = cleanExpired(d.mailboxDir!, 7 * 24 * 3600 * 1000);
+	assert.equal(removed, 0, "delivery mail must never expire");
+	assert.equal(readFileSync(join(d.mailboxDir!, name), "utf8").includes("delivery"), true);
+	rmSync(d.mailboxDir!, { recursive: true, force: true });
+});

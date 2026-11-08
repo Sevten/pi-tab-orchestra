@@ -99,6 +99,10 @@ import {
 import { markLedgerTab, readMergedLedger } from "./board.ts";
 import { parseReportMessage, type TabStatus } from "./board-core.ts";
 import { harvestTab, resolveHarvestGraceMs, HARVEST_GRACE_ENV_VAR } from "./harvest.ts";
+import {
+	deliverOnSettle,
+	resolveOriginSessionId,
+} from "./delivery.ts";
 import { basename, join } from "node:path";
 import {
 	IDLE_CONFIG_FILE,
@@ -204,6 +208,31 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		void tmux.sendText(pane, "/quit");
+	};
+
+	/**
+	 * 补录十三①：settle 自动投递（被派遣 tab；零 LLM）。抓最后一条正式回复
+	 * → 解析 kind 标记（忘标兜底结论+未分类）→ 投邮箱。lastDeliveredText 防
+	 * 连续 settle 重复投同一段话（进程内状态，重启即清零重投一次，无损）。
+	 */
+	let lastDeliveredText: string | undefined;
+	const settleDelivery = async (): Promise<void> => {
+		const ctx = lastCtx;
+		if (!ctx) return;
+		const marker = parseTabMarker(process.env[TAB_ENV_VAR]);
+		const outcome = await deliverOnSettle({
+			originSessionId: resolveOriginSessionId(
+				() => ctx.sessionManager.getEntries() as never[],
+				marker,
+			),
+			tabSessionId: mySessionId,
+			tabCwd: process.cwd(),
+			...(marker?.label ? { label: marker.label } : {}),
+			mailboxDir: marker?.mailbox ?? mailboxDir,
+			sessionFile: ctx.sessionManager.getSessionFile() ?? "",
+			skipSameAs: lastDeliveredText,
+		});
+		if (outcome.delivered && outcome.text) lastDeliveredText = outcome.text;
 	};
 
 	/** return_project 成功后启动/重置计时；返回追加到工具结果里的告知文案。 */
@@ -690,6 +719,10 @@ export default function (pi: ExtensionAPI) {
 		refreshIdleStatus();
 		snap()?.onSettled();
 		flushSnapshot();
+		// 补录十三①：邮箱 = 唯一通信总线——被派遣 tab 每回合收尾，扩展零 LLM
+		// 打包最后一条正式回复为信封（kind: 结论/提问/中间叙述，忘标兜底结论
+		// +未分类）投邮箱。投递是扩展的机械职责，不是 LLM 的自觉义务。
+		if (parseTabMarker(process.env[TAB_ENV_VAR])) void settleDelivery();
 	});
 	pi.on("tool_execution_start", (event) => {
 		// P-watchdog：当前在跑命令入快照（watchdog ③“单命令超长”信号源）

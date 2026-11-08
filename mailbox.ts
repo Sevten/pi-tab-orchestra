@@ -45,6 +45,28 @@ export interface QuestionPayload {
 	tabSessionId: string;
 }
 
+/**
+ * 补录十三（通信架构 v2）：settle 自动投递信封的 kind 字段。
+ * 忘标兜底按「结论」处理并标「未分类」——错标零损失，禁止丢弃或延迟。
+ */
+export type DeliveryKind = "结论" | "提问" | "中间叙述";
+
+export const DELIVERY_KINDS: readonly DeliveryKind[] = ["结论", "提问", "中间叙述"];
+
+/** settle 自动投递信封正文（tab→origin，kind 任取其一）。 */
+export interface DeliveryPayload {
+	/** 信封种类。 */
+	kind: DeliveryKind;
+	/** 最后一条正文原文（直通用户，不加工）。 */
+	text: string;
+	/** true = tab 忘标 kind，兜底按结论处理。 */
+	unclassified: boolean;
+	/** 投递 tab 的会话 id（回程 @tab 直回的寻址依据）。 */
+	tabSessionId: string;
+	/** 正文所在轮次（1 起；对账摘要的轮数基线）。 */
+	turn?: number;
+}
+
 /** tab 空闲自退留痕（tab→origin：告知“我走了”，含 sessionId 与退出时间）。 */
 export interface TombstonePayload {
 	/** 自退 tab 的会话 id（origin 侧据此清理它的挂起问题）。 */
@@ -73,7 +95,7 @@ export interface Mail {
 	/** Unique id (also the file basename without .json). */
 	id: string;
 	/** Mail channel; absent = report (the original, and still the default). */
-	kind?: "report" | "question" | "tombstone" | "watchdog" | "tab-error";
+	kind?: "report" | "question" | "delivery" | "tombstone" | "watchdog" | "tab-error";
 	/** Session id of the origin — the mailbox "address". */
 	originSessionId: string;
 	/** Sending tab identification, for the injected prefix line. */
@@ -82,6 +104,8 @@ export interface Mail {
 	report?: string;
 	/** Question body (kind = question). */
 	question?: QuestionPayload;
+	/** settle 自动投递信封正文（kind = delivery，补录十三）。 */
+	delivery?: DeliveryPayload;
 	/** Self-exit notice body (kind = tombstone). */
 	tombstone?: TombstonePayload;
 	/** Tab-side provider-error notice body (kind = tab-error). */
@@ -100,6 +124,15 @@ function isDeliverable(parsed: Mail | null | undefined): boolean {
 			Boolean(parsed.question.text.trim()) &&
 			typeof parsed.question.tabSessionId === "string" &&
 			Boolean(parsed.question.tabSessionId)
+		);
+	}
+	if (parsed.kind === "delivery") {
+		return (
+			typeof parsed.delivery?.text === "string" &&
+			Boolean(parsed.delivery.text.trim()) &&
+			DELIVERY_KINDS.includes(parsed.delivery.kind) &&
+			typeof parsed.delivery.tabSessionId === "string" &&
+			Boolean(parsed.delivery.tabSessionId)
 		);
 	}
 	if (parsed.kind === "tombstone") {
@@ -188,7 +221,7 @@ export function cleanExpired(
 		try {
 			const ttl = name.startsWith("kick-") ? kickTtl : ttlMs;
 			if (now - statSync(path).mtimeMs <= ttl) continue;
-			if (isQuestionMail(path)) continue;
+			if (isStickyMail(path)) continue;
 			unlinkSync(path);
 			removed++;
 		} catch {
@@ -198,10 +231,11 @@ export function cleanExpired(
 	return removed;
 }
 
-function isQuestionMail(path: string): boolean {
+/** 不过期邮件：问题（在等的决定）与 settle 投递（未消化的原文）都不丢。 */
+function isStickyMail(path: string): boolean {
 	try {
 		const parsed = JSON.parse(readFileSync(path, "utf8")) as Mail;
-		return parsed?.kind === "question";
+		return parsed?.kind === "question" || parsed?.kind === "delivery";
 	} catch {
 		return false; // unreadable: let it be collected
 	}

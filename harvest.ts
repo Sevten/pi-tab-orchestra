@@ -16,8 +16,13 @@
  */
 
 import { execGit, collectEvidence, type GitRunner } from "./evidence.ts";
-import { readSessionReading, clipMessage } from "./session-reader.ts";
+import { clipMessage } from "./session-reader.ts";
+import { lastFormalReply, oneLineOutcome, type HarvestedReply } from "./delivery.ts";
 import type { TabStatus } from "./board-core.ts";
+
+// 补录十三④：harvest 拉取退役，lastFormalReply/oneLineOutcome 归 delivery.ts；
+// 这里保留 re-export 供存量引用过渡。
+export { lastFormalReply, oneLineOutcome, type HarvestedReply };
 
 /* ------------------------------------------------------------------ */
 /* Grace 窗                                                            */
@@ -45,39 +50,8 @@ export function resolveHarvestGraceMs(kind: "exited" | "errored", env?: NodeJS.P
 }
 
 /* ------------------------------------------------------------------
- * 机械收割的读侧：最后一条正式 assistant 回复
+ * 机械收割的读侧：最后一条正式 assistant 回复（补录十三④起归 delivery.ts）
  * ------------------------------------------------------------------ */
-
-export interface HarvestedReply {
-	/** 正文（trim 后）；错误回合为错误原文。 */
-	text: string;
-	/** 所在轮次（1 起）。 */
-	turn: number;
-	/** true = 错误回合兜底（无正文，取错误原文）。 */
-	errored: boolean;
-}
-
-/**
- * 机械抓取会话活动路径上最后一条正式 assistant 回复（零 LLM）。正文为空时
- * 退错误原文（与 tab_history summary 视图同口径）；继续往前找最后一条有内容的。
- */
-export function lastFormalReply(sessionFile: string): HarvestedReply | null {
-	try {
-		const reading = readSessionReading(sessionFile);
-		for (let t = reading.turns.length - 1; t >= 0; t--) {
-			const turn = reading.turns[t];
-			for (let i = turn.messages.length - 1; i >= 0; i--) {
-				const m = turn.messages[i];
-				if (m.role !== "assistant") continue;
-				if (m.text.trim()) return { text: m.text.trim(), turn: turn.turn, errored: false };
-				if (m.errorMessage) return { text: m.errorMessage, turn: turn.turn, errored: true };
-			}
-		}
-	} catch {
-		return null; // 会话文件读不到/解析失败：诚实放弃，不猜
-	}
-	return null;
-}
 
 /* ------------------------------------------------------------------ */
 /* 信封                                                                */
@@ -111,12 +85,7 @@ export function buildHarvestEnvelope(facts: {
 	return `${harvestHead(facts.label, facts.project)}\n${meta}\n\n${clipMessage(facts.reply)}`;
 }
 
-/** Outcome 行（台账/看板只要一行结论）：回复首个非空行压成单行。 */
-export function oneLineOutcome(reply: string, max = 200): string {
-	const first = reply.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
-	const line = first.replace(/\s+/g, " ").trim();
-	return line.length > max ? `${line.slice(0, max)}…` : line;
-}
+/** Outcome 行（台账/看板只要一行结论）：re-export 自 delivery.ts（补录十三④）。 */
 
 /* ------------------------------------------------------------------ */
 /* 编排（index.ts 接线；冒烟直调）                                        */
@@ -155,8 +124,7 @@ export async function harvestTab(deps: HarvestDeps, label: string, phaseHint: st
 		deps.notify?.(`tab ${label} 到达终态但无可收割的会话文件，跳过机械收割`);
 		return { ok: false, message: `tab ${label}: no session file to harvest` };
 	}
-	const reply = lastFormalReply(tab.sessionFile);
-	if (!reply) {
+	const reply = lastFormalReply(tab.sessionFile);	if (!reply) {
 		deps.notify?.(`tab ${label} 会话中无可收割的 assistant 回复，跳过机械收割`);
 		return { ok: false, message: `tab ${label}: no assistant reply to harvest` };
 	}
