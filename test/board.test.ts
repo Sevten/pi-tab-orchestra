@@ -471,60 +471,37 @@ function liveCtx(h: LiveHarness, compactCalls: number[]): unknown {
 	};
 }
 
-test("门铃计数：压缩后冻结快照一次；计数变化贴尾追加 MSG_COUNTS；无变化零注入零改写（补录八）", async () => {
+test("活看板：tab 状态变化 → ticker 检出 → turn_end 原地 context_edit（零 LLM）", async () => {
 	const h = makeLiveHarness();
 	try {
 		const mod = await import("../board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
-		// 预置台账：一个在跑 tab（压缩时基线计数 在跑1）
-		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
-			v: 1, updatedAt: new Date().toISOString(),
-			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString() } },
-		}));
 		await h.handlers.get("session_start")!({}, ctx);
-		// 压缩 → 注入全量冻结快照（一次性基线，MSG_BOARD）
+		// 压缩 → 注入在架卡（明细段载体）
 		await h.handlers.get("session_compact")!({}, ctx);
 		assert.equal(h.sent.length, 1);
-		assert.equal(h.sent[0]!.customType, "tab-board");
-		// turn_end：无变化 → 零改写、零注入（不再有 context_edit）
+		// turn_end：无状态变化 → 不改写（活跃期/无变化零打扰）
 		const r0 = await h.handlers.get("turn_end")!({}, ctx);
 		assert.equal(r0, undefined);
-		await sleepMs(600);
-		assert.equal(h.sent.length, 1, "快照锚定基线后，计数未变不推送");
-		// tab 状态变化：新回执进会话（带真挂账）→ 计数变化 → 贴尾追加 MSG_COUNTS（贴尾，不 context_edit）
-		h.entries = [...h.entries, { type: "message", message: { role: "user", content: "[report from tab web-2 (web)]\n\nOutcome: done\n\nOpen items: 3 条建议待拍板" } }];
+		// tab 状态变化：新回执进会话 → ticker 检出 pendingRefresh
+		h.entries = [...h.entries, { type: "message", message: { role: "user", content: "[report from tab web-2 (web)]\n\nOutcome: done" } }];
 		await sleepMs(600); // tick=250ms，最大滞后一个 tick
-		const r1 = await h.handlers.get("turn_end")!({}, ctx);
-		assert.equal(r1, undefined, "不再产生任何 context_edit 历史改写");
-		assert.equal(h.sent.length, 2);
-		assert.equal(h.sent[1]!.customType, "tab-counts");
-		assert.match(h.sent[1]!.content, /在跑 \d+ · 挂账 \d+ · ⚑ \d+/);
-		// 已结无欠账 tab 落计数、不逐行罗列（明细撤出模型上下文）
-		assert.ok(!h.sent[1]!.content.includes("web-2 ("), "计数行不含明细行");
-		// 再 turn_end：计数已同步，不再追加
-		await sleepMs(600);
-		await h.handlers.get("turn_end")!({}, ctx);
-		assert.equal(h.sent.length, 2, "计数无变化时不产生任何推送/改写");
+		// turn_end：原地刷新 = context_edit 指向在架卡片 id；不 continue（零 LLM）
+		const r1 = (await h.handlers.get("turn_end")!({}, ctx)) as { entries?: { type: string; targetId: string; replacement: { content: string } }[] };
+		assert.ok(r1?.entries?.length === 1);
+		assert.equal(r1.entries[0].type, "context_edit");
+		assert.equal(r1.entries[0].targetId, "card-1");
+		// 收敛后：新回执的已结无欠账 tab 落计数行（明细行不被其污染）
+		const refreshed = r1.entries[0].replacement.content;
+		assert.match(refreshed, /近 \d+ 天 1 单已结/);
+		assert.ok(!refreshed.includes("web-2 ("), "已回执无欠账 tab 不再逐行罗列（收敛后）");
+		// 刷新后再 turn_end：内容已同步，不再改写
+		const r2 = await h.handlers.get("turn_end")!({}, ctx);
+		assert.equal(r2, undefined);
 	} finally {
 		cleanupLive(h);
 	}
-});
-
-test("门铃计数：⚑ 出现时计数行变化（不作为就坏事的信号必推，补录八）", async () => {
-	const { countsKey, countsLine } = await import("../board-core.ts");
-	const mk = (label: string, status: string, debt?: string, pq?: number) =>
-		({ label, project: "p", status, openItems: debt, pendingQuestions: pq ?? 0 }) as never;
-	// 纯函数层：⚑/挂账/在跑三元组各自驱动键变化
-	const k0 = countsKey([mk("a", "running")]);
-	const k1 = countsKey([mk("a", "running", "真挂账")]);
-	const k2 = countsKey([mk("a", "running", undefined, 1)]);
-	assert.notEqual(k0, k1);
-	assert.notEqual(k1, k2);
-	// 占位挂账（「无」类）不算挂账、不驱动键变化
-	assert.equal(countsKey([mk("a", "running", "无。备注：已全部处置")]), k0);
-	assert.match(countsLine([mk("a", "running", undefined, 2)]), /⚑ 1/);
-	assert.match(countsLine([mk("a", "reported", "3 条建议")]), /挂账 1/);
 });
 
 test("TTL 对齐维护：空闲≈阈值触发一次真压缩；活跃期绝不触发；活动重置冷却", async () => {
