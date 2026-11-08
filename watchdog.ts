@@ -35,7 +35,14 @@ import {
 	type WatchdogState,
 	type WatchdogThresholds,
 } from "./watchdog-core.ts";
-import { isTabAliveByLabel, type WindowIdByLabel } from "./reconcile-core.ts";
+import {
+	isTabAliveByLabel,
+	freshLabelsFromSnapshots,
+	resolveLegacyFreshMs,
+	type LegacyAliveContext,
+	type WindowIdByLabel,
+} from "./reconcile-core.ts";
+import { ctlDir } from "./snapshot.ts";
 import type { WatchSignal } from "./watchdog-core.ts";
 
 /** 轮询周期（毫秒）：tick 只读磁盘，默认 60s。 */
@@ -188,6 +195,42 @@ export function scanSnapshots(root: string): SnapshotView[] {
 /* ------------------------------------------------------------------ */
 /* 身份过滤（2026-11-08 首轮校准：13 事件 0 真问题的根因修复）          */
 /* ------------------------------------------------------------------ */
+
+/**
+ * 会话新鲜 label 集（补录十八）：扫 ctl 快照文件（缓存非记录），mtime 或
+ * lastEventAt 在 legacy 新鲜阈值内 → 该 label 视为「会话近期有活动」。
+ * 异常返回空集（判定退化为保守存活，不误报）。
+ */
+export function snapshotFreshLabels(stateRoot: string): Set<string> {
+	try {
+		const ctl = ctlDir(stateRoot);
+		if (!existsSync(ctl)) return new Set();
+		const freshMs = resolveLegacyFreshMs();
+		const nowMs = Date.now();
+		const entries: { label?: string; mtimeMs?: number; lastEventAt?: string }[] = [];
+		for (const name of readdirSync(ctl)) {
+			if (!name.endsWith(".status.json")) continue;
+			try {
+				const st = statSync(join(ctl, name));
+				let label: string | undefined;
+				let lastEventAt: string | undefined;
+				try {
+					const parsed = JSON.parse(readFileSync(join(ctl, name), "utf8")) as { label?: unknown; lastEventAt?: unknown };
+					if (typeof parsed?.label === "string") label = parsed.label;
+					if (typeof parsed?.lastEventAt === "string") lastEventAt = parsed.lastEventAt;
+				} catch {
+					/* 坏快照：只用 mtime */
+				}
+				entries.push({ label, mtimeMs: st.mtimeMs, lastEventAt });
+			} catch {
+				/* 竞态删除：跳过 */
+			}
+		}
+		return freshLabelsFromSnapshots(entries, freshMs, nowMs);
+	} catch {
+		return new Set();
+	}
+}
 
 /** registry（tabs.json）记录的 watchdog 视图。 */
 export interface RegistryTabView {
@@ -359,6 +402,8 @@ export interface WatchdogTickDeps {
 	windowIdByLabel?: WindowIdByLabel;
 	/** tmux 存活 windowId 集合。与上者同时给出才启用 overdue/silent-idle 告警前核对。 */
 	aliveWindowIds?: Set<string>;
+	/** 补录十八：tmux 窗口名集合 + 会话新鲜 label 集（无 windowId 行的第二判定路径）。 */
+	legacy?: LegacyAliveContext;
 }
 
 /**
@@ -370,12 +415,13 @@ export function filterDeadSignals(
 	signals: WatchSignal[],
 	windowIdByLabel: WindowIdByLabel | undefined,
 	aliveWindowIds: Set<string> | undefined,
+	legacy?: LegacyAliveContext,
 ): WatchSignal[] {
 	if (!windowIdByLabel || !aliveWindowIds) return signals;
 	return signals.filter(
 		(s) =>
 			!(s.kind === "overdue" || s.kind === "silent-idle") ||
-			isTabAliveByLabel(s.tabLabel, windowIdByLabel, aliveWindowIds),
+			isTabAliveByLabel(s.tabLabel, windowIdByLabel, aliveWindowIds, legacy),
 	);
 }
 
@@ -403,6 +449,7 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 			evaluateSignals(ledgers, snapshots, config.thresholds, now),
 			deps.windowIdByLabel,
 			deps.aliveWindowIds,
+			deps.legacy,
 		);
 		// origin 地址由 registry 直接供（不再逐会话解析面包屑）
 		for (const s of out) {
@@ -489,13 +536,24 @@ export function startWatchdog(opts: {
 	// 启动即首扫（补 pi 不在窗口内攒下的异常；磁盘冷却状态防重复）。
 	// 存活核对（补录十七）：每个 tick 先取 tmux 存活窗口集合（失败则本轮
 	// 不做窗口核对，退回旧行为），再跑同步扫描。
-	const fetchAlive = async (): Promise<{ windowIdByLabel?: WindowIdByLabel; aliveWindowIds?: Set<string> }> => {
+	const fetchAlive = async (): Promise<{
+		windowIdByLabel?: WindowIdByLabel;
+		aliveWindowIds?: Set<string>;
+		legacy?: LegacyAliveContext;
+	}> => {
 		try {
 			const r = await execTmux(["list-windows", "-a", "-F", LIST_FORMAT]);
 			if (r.code !== 0) return {};
-			const alive = new Set(parseListWindows(r.stdout).filter((w) => !w.dead).map((w) => w.windowId));
+			const wins = parseListWindows(r.stdout).filter((w) => !w.dead);
+			const alive = new Set(wins.map((w) => w.windowId));
 			const byLabel: WindowIdByLabel = new Map(scanRegistryTabs(stateRoot).map((t) => [t.label, t.windowId]));
-			return { windowIdByLabel: byLabel, aliveWindowIds: alive };
+			// 补录十八：无 windowId 行的第二判定路径——窗口名 + 会话新鲜度（快照
+			// mtime/lastEventAt 在阈值内 = 会话近期有活动）；扫描异常则新鲜集为空（保守）。
+			const legacy: LegacyAliveContext = {
+				windowNames: new Set(wins.map((w) => w.name)),
+				freshLabels: snapshotFreshLabels(stateRoot),
+			};
+			return { windowIdByLabel: byLabel, aliveWindowIds: alive, legacy };
 		} catch {
 			return {};
 		}

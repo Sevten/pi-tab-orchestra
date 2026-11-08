@@ -65,7 +65,7 @@ import {
 	type DeliveryRecord,
 } from "./dispositions.ts";
 import { buildNotePatch } from "./reconcile-core.ts";
-import { reconcileLedgersFireAndForget } from "./reconcile.ts";
+import { reconcileLedgersFireAndForget, pruneLegacyLedgers, type PruneLegacyResult } from "./reconcile.ts";
 
 /** 自定义消息类型（registerMessageRenderer 共用）。 */
 export const MSG_BOARD = "tab-board";
@@ -696,12 +696,43 @@ export default function boardExtension(pi: ExtensionAPI) {
 	const boardCommandHandler = async (args: string, ctx: ExtensionContext) => {
 		lastSessionId = ctx.sessionManager.getSessionId();
 		// 台账对账 GC（补录十七，触发①看板渲染）：fire-and-forget，不阻塞渲染
-		reconcileLedgersFireAndForget((m) => console.error(`[pi-project-switcher reconcile] ${m}`));
+		reconcileLedgersFireAndForget(
+			(m) => console.error(`[pi-project-switcher reconcile] ${m}`),
+			process.env[BOARD_DIR_ENV_VAR],
+		);
 		const ui = ctx.ui;
-		const all = args.trim().split(/\s+/).includes("--all");
+		const flags = args.trim().split(/\s+/);
+		const all = flags.includes("--all");
+		// 一次性收敛（补录十八）：/tab-board --prune-legacy [--confirm]。默认 dry-run
+		// 只算不写，打印将标记/跳过的行数与理由；--confirm 才写盘。幂等。
+		if (flags.includes("--prune-legacy")) {
+			const confirm = flags.includes("--confirm");
+			try {
+				const res = await pruneLegacyLedgers({ confirm });
+				notifyQuiet(ui, pruneLegacySummary(res));
+			} catch (err) {
+				notifyQuiet(ui, `prune-legacy 失败：${err instanceof Error ? err.message : String(err)}`);
+			}
+			return;
+		}
 		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", { allHistory: all });
 		notifyQuiet(ui, text);
 	};
+
+	/** prune-legacy 结果摘要（dry-run 与 confirm 同一文案骨架）。 */
+	function pruneLegacySummary(res: PruneLegacyResult): string {
+		if (res.skippedRound) {
+			return `prune-legacy：整轮跳过（${res.skippedRound}），未读写任何台账`;
+		}
+		const mode = res.written ? "已写盘" : "dry-run（加 --confirm 才写盘）";
+		const lines = [
+			`prune-legacy：将标记 ${res.planned.length} 行，跳过 ${res.skipped.length} 行（${mode}）`,
+			...res.planned.slice(0, 20).map((r) => `- [将标记] ${r.label}（${r.file}）${r.reason}`),
+			...(res.planned.length > 20 ? [`- …另有 ${res.planned.length - 20} 行`] : []),
+			...res.skipped.slice(0, 10).map((r) => `- [跳过] ${r.label}：${r.reason}`),
+		];
+		return lines.join("\n");
+	}
 	pi.registerCommand("tab-board", {
 		description: "Render the deterministic tab lifecycle board (dispatch/receipt/self-exit)",
 		handler: boardCommandHandler,

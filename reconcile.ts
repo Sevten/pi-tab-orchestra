@@ -19,7 +19,14 @@ import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "./snapshot.ts";
 import {
 	applyDeadRows,
 	deadRowsInLedger,
+	freshLabelsFromSnapshots,
+	resolveLegacyFreshMs,
 	staleSnapshotFiles,
+	isTabAliveByLabel,
+	DEAD_REASON_DEFAULT,
+	LEGACY_DEAD_REASON,
+	type DeadRow,
+	type LegacyAliveContext,
 	type WindowIdByLabel,
 } from "./reconcile-core.ts";
 
@@ -56,17 +63,26 @@ export async function reconcileLedgers(opts?: {
 	registryFile?: string;
 	/** 测试注入：跳过 tmux，直接给定存活 windowId 集合。 */
 	aliveWindowIds?: Set<string>;
+	/** 测试注入：无 windowId 行第二判定路径上下文（补录十八）。 */
+	legacy?: LegacyAliveContext;
 	log?: (msg: string) => void;
 }): Promise<ReconcileResult> {
 	const log = opts?.log ?? (() => {});
 	// ① 存活集合：tmux list-windows -a。失败 → 整轮跳过（不误杀）。
-	const aliveWindowIds = opts?.aliveWindowIds ?? await (async () => {
-		const r = await execTmux(["list-windows", "-a", "-F", LIST_FORMAT]);
-		if (r.code !== 0) return null;
-		return new Set(parseListWindows(r.stdout).filter((w) => !w.dead).map((w) => w.windowId));
-	})();
+	// 同一次输出顺带取窗口名集合（补录十八：无 windowId 历史行第二判定路径），
+	// 会话新鲜度来自 ctl 快照扫描；测试注入 aliveWindowIds 时 legacy 由测试自供。
+	let aliveWindowIds = opts?.aliveWindowIds;
+	let legacy: LegacyAliveContext | undefined = opts?.legacy;
 	if (!aliveWindowIds) {
-		return { marked: [], prunedSnapshots: [], skipped: "tmux list-windows failed" };
+		const r = await execTmux(["list-windows", "-a", "-F", LIST_FORMAT]);
+		if (r.code !== 0) {
+			return { marked: [], prunedSnapshots: [], skipped: "tmux list-windows failed" };
+		}
+		const wins = parseListWindows(r.stdout).filter((w) => !w.dead);
+		aliveWindowIds = new Set(wins.map((w) => w.windowId));
+		if (!legacy) {
+			legacy = { windowNames: new Set(wins.map((w) => w.name)), freshLabels: snapshotFreshLabels() };
+		}
 	}
 	// ② label→windowId 映射：registry（含已消亡行——映射以 windowId 为准）
 	const reg = openRegistry(opts?.registryFile ?? registryPath()).load();
@@ -83,12 +99,12 @@ export async function reconcileLedgers(opts?: {
 				const parsed = JSON.parse(readFileSync(path, "utf8")) as { v?: number; updatedAt?: string; tabs?: Record<string, never> };
 				const tabs = parsed?.tabs && typeof parsed.tabs === "object" ? parsed.tabs : null;
 				if (!tabs) continue;
-				const dead = deadRowsInLedger(tabs as never, windowIdByLabel, aliveWindowIds);
+				const dead = deadRowsInLedger(tabs as never, windowIdByLabel, aliveWindowIds, legacy);
 				if (dead.length === 0) continue;
 				const next = applyDeadRows(tabs as never, dead, now);
 				writeFileSync(path, JSON.stringify({ ...parsed, tabs: next }, null, "\t"));
-				for (const label of dead) if (!marked.includes(label)) marked.push(label);
-				log(`reconcile: marked dead-inferred ${dead.join(", ")} in ${name}`);
+				for (const label of dead.map((d) => d.label)) if (!marked.includes(label)) marked.push(label);
+				log(`reconcile: marked dead-inferred ${dead.map((d) => d.label).join(", ")} in ${name}`);
 			} catch (err) {
 				log(`reconcile: skip ${name}: ${err instanceof Error ? err.message : String(err)}`);
 			}
@@ -126,9 +142,141 @@ export async function reconcileLedgers(opts?: {
 	return { marked, prunedSnapshots };
 }
 
+/**
+ * 会话新鲜度扫描（补录十八）：扫 ctl 快照文件（缓存非记录），mtime 或
+ * lastEventAt 在阈值内 → label 视为「会话近期有活动」。tmux/文件异常返回空集
+ * （判定保守存活，不误杀）。
+ */
+function snapshotFreshLabels(): Set<string> {
+	const ctl = ctlDir(process.env[STATE_ROOT_ENV_VAR]?.trim() || STATE_ROOT);
+	try {
+		if (!existsSync(ctl)) return new Set();
+		const freshMs = resolveLegacyFreshMs();
+		const nowMs = Date.now();
+		const entries: { label?: string; mtimeMs?: number; lastEventAt?: string }[] = [];
+		for (const name of readdirSync(ctl)) {
+			if (!name.endsWith(".status.json")) continue;
+			try {
+				const st = statSync(join(ctl, name));
+				let label: string | undefined;
+				let lastEventAt: string | undefined;
+				try {
+					const parsed = JSON.parse(readFileSync(join(ctl, name), "utf8")) as { label?: unknown; lastEventAt?: unknown };
+					if (typeof parsed?.label === "string") label = parsed.label;
+					if (typeof parsed?.lastEventAt === "string") lastEventAt = parsed.lastEventAt;
+				} catch {
+					/* 坏快照：只用 mtime */
+				}
+				entries.push({ label, mtimeMs: st.mtimeMs, lastEventAt });
+			} catch {
+				/* 竞态删除：跳过 */
+			}
+		}
+		return freshLabelsFromSnapshots(entries, freshMs, nowMs);
+	} catch {
+		return new Set();
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* 一次性收敛命令（补录十八）：/tab-board --prune-legacy                */
+/* ------------------------------------------------------------------ */
+
+export interface PruneLegacyPlanRow {
+	label: string;
+	/** 台账文件名（origin 会话 id.json）。 */
+	file: string;
+	reason: string;
+}
+
+export interface PruneLegacyResult {
+	/** 将被（或已被）标记 dead-inferred 的行。 */
+	planned: PruneLegacyPlanRow[];
+	/** 跳过的 running 行（判定为存活）及理由。 */
+	skipped: PruneLegacyPlanRow[];
+	/** 本轮是否实际写盘。 */
+	written: boolean;
+	/** tmux 不可用等原因整轮跳过（未做任何读写）。 */
+	skippedRound?: string;
+}
+
+/**
+ * 一次性收敛存量遗留行：与周期 GC 同一判定（两条存活路径共享），把无
+ * windowId、label 不在 tmux 窗口名、会话也无近期活动的 running 行标
+ * dead-inferred。默认 dry-run（只算不写）；confirm=true 才写盘。幂等：
+ * 已是 dead-inferred/已回执/已自退/已关闭 的行不在 planned 中，二次跑零变化。
+ */
+export async function pruneLegacyLedgers(opts?: {
+	boardDir?: string;
+	registryFile?: string;
+	confirm?: boolean;
+	/** 测试注入：跳过 tmux，直接给定存活 windowId 集合与窗口名/新鲜集。 */
+	aliveWindowIds?: Set<string>;
+	legacy?: LegacyAliveContext;
+	log?: (msg: string) => void;
+}): Promise<PruneLegacyResult> {
+	const log = opts?.log ?? (() => {});
+	// ① 存活集合：tmux 失败 → 整轮跳过，绝不批量误杀（与周期 GC 同口径）；
+	// 同一次输出顺带取窗口名集合（补录十八第二判定路径）。
+	let aliveWindowIds = opts?.aliveWindowIds;
+	let legacy: LegacyAliveContext | undefined = opts?.legacy;
+	if (!aliveWindowIds) {
+		const r = await execTmux(["list-windows", "-a", "-F", LIST_FORMAT]);
+		if (r.code !== 0) {
+			return { planned: [], skipped: [], written: false, skippedRound: "tmux list-windows failed" };
+		}
+		const wins = parseListWindows(r.stdout).filter((w) => !w.dead);
+		aliveWindowIds = new Set(wins.map((w) => w.windowId));
+		if (!legacy) {
+			legacy = { windowNames: new Set(wins.map((w) => w.name)), freshLabels: snapshotFreshLabels() };
+		}
+	}
+	// ② label→windowId 映射：registry
+	const reg = openRegistry(opts?.registryFile ?? registryPath()).load();
+	const windowIdByLabel: WindowIdByLabel = new Map(reg.map((t) => [t.label, t.windowId]));
+
+	const result: PruneLegacyResult = { planned: [], skipped: [], written: false };
+	const dir = opts?.boardDir ?? boardDir();
+	if (!existsSync(dir)) return result;
+	const now = new Date().toISOString();
+	for (const name of readdirSync(dir)) {
+		if (!name.endsWith(".json")) continue;
+		const path = join(dir, name);
+		try {
+			const parsed = JSON.parse(readFileSync(path, "utf8")) as { tabs?: Record<string, never> };
+			const tabs = parsed?.tabs && typeof parsed.tabs === "object" ? parsed.tabs : null;
+			if (!tabs) continue;
+			const dead: DeadRow[] = [];
+			for (const [label, rec] of Object.entries(tabs as never)) {
+				const r = rec as { status?: string };
+				if (r.status !== "running") continue; // 非在跑：不在收敛范围（不改写已回执/已自退/已关闭）
+				if (isTabAliveByLabel(label, windowIdByLabel, aliveWindowIds, legacy)) {
+					result.skipped.push({ label, file: name, reason: "判定存活（窗口名匹配或会话近期有活动）" });
+				} else {
+					dead.push({ label, reason: windowIdByLabel.has(label) ? DEAD_REASON_DEFAULT : LEGACY_DEAD_REASON });
+				}
+			}
+			if (dead.length === 0) continue;
+			for (const d of dead) result.planned.push({ label: d.label, file: name, reason: d.reason });
+			if (opts?.confirm) {
+				const next = applyDeadRows(tabs, dead, now);
+				writeFileSync(path, JSON.stringify({ ...parsed, tabs: next }, null, "\t"));
+				result.written = true;
+				log(`prune-legacy: marked dead-inferred ${dead.map((d) => d.label).join(", ")} in ${name}`);
+			}
+		} catch (err) {
+			log(`prune-legacy: skip ${name}: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+	return result;
+}
+
 /** fire-and-forget 包装：渲染/session_start 触发点用，失败只打日志。 */
-export function reconcileLedgersFireAndForget(log?: (msg: string) => void): void {
-	reconcileLedgers({ log })
+export function reconcileLedgersFireAndForget(log?: (msg: string) => void, boardDir?: string): void {
+	// boardDir 在调用点同步捕获：fire-and-forget 跨 await，env 可能已被并发
+	// 改写（实测踩坑：看板命令触发 GC，await tmux 期间 env 改写 BOARD_DIR，
+	// GC 落盘到别的台账目录）。
+	reconcileLedgers({ log, ...(boardDir ? { boardDir } : {}) })
 		.then((res) => {
 			if (res.skipped) log?.(`reconcile skipped: ${res.skipped}`);
 			else if (res.marked.length > 0 || res.prunedSnapshots.length > 0)

@@ -3,6 +3,11 @@ import { test } from "node:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// 本文件全部用例的模块级状态根隔离：snapshot.ts 的 STATE_ROOT 常量在首次
+// import board.ts 时冻结，必须在任何动态 import 之前设好（补录十八：GC 的
+// legacy 路径会真写台账，不隔离会污染真机状态并造成跨用例计数漂移）。
+process.env.PI_PROJECT_SWITCHER_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-boardtest-root-"));
 import {
 	extractTabRecords,
 	type TabRecord,
@@ -474,6 +479,7 @@ function makeLiveHarness(): LiveHarness {
 		registerCommand: () => {},
 	};
 	(harness as { fakePi?: unknown }).fakePi = fakePi;
+	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir; // 隔离真实状态根：registry/ctl/legacy 扫描不读真机
 	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
 	process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 	process.env.PI_PPS_BOARD_TICK_MS = "250";
@@ -482,6 +488,7 @@ function makeLiveHarness(): LiveHarness {
 }
 
 function cleanupLive(h: LiveHarness): void {
+	delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
 	delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
 	delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
 	delete process.env.PI_PPS_BOARD_TICK_MS;

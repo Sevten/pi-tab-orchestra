@@ -12,9 +12,14 @@ import {
 	applyDeadRows,
 	buildNotePatch,
 	deadRowsInLedger,
+	freshLabelsFromSnapshots,
 	isTabAliveByLabel,
+	resolveLegacyFreshMs,
 	staleSnapshotFiles,
 	DEAD_REASON_DEFAULT,
+	LEGACY_DEAD_REASON,
+	LEGACY_FRESH_MIN_ENV_VAR,
+	DEFAULT_LEGACY_FRESH_MIN,
 } from "../reconcile-core.ts";
 import { renderBoard, noteStale, type TabRecord } from "../board-core.ts";
 
@@ -38,7 +43,7 @@ test("isTabAliveByLabel：映射缺失保守存活；windowId 不在存活集=�
 	assert.equal(isTabAliveByLabel("zzz", byLabel, alive), true);
 });
 
-test("deadRowsInLedger：只扫 running；已回执/已自退/已关闭/已消亡不动", () => {
+test("deadRowsInLedger：只扫 running；已回执/已自退/已关闭/已消亡不动；理由随路径", () => {
 	const tabs = {
 		run: rec({ label: "run" }),
 		rep: rec({ label: "rep", status: "reported" }),
@@ -54,7 +59,7 @@ test("deadRowsInLedger：只扫 running；已回执/已自退/已关闭/已消�
 		["dead", "@9"],
 	]);
 	const dead = deadRowsInLedger(tabs, byLabel, new Set()); // 存活集合空
-	assert.deepEqual(dead, ["run"]);
+	assert.deepEqual(dead, [{ label: "run", reason: DEAD_REASON_DEFAULT }]);
 });
 
 test("applyDeadRows：标记 running 行 → dead-inferred + 时间 + 理由；行保留；空集返回原引用", () => {
@@ -231,4 +236,142 @@ test("watchdog 存活核对：窗口已关的 tab 不再 overdue 告警；已消
 	// 已消亡相位行：evaluateSignals 入口即不产 overdue/未答
 	const deadLedgers = [{ originSessionId: "s", updatedAt: NOW, tabs: { gone: { label: "gone", project: "p", status: "dead-inferred", lastAt: new Date(now - 120 * 60000).toISOString(), pendingQuestions: 2 } } }];
 	assert.deepEqual(evaluateSignals(deadLedgers, [], th, now), []);
+});
+
+/* ------------------------------------------------------------------ */
+/* D 补录十八：无 windowId 历史行第二条存活判定路径                       */
+/* ------------------------------------------------------------------ */
+
+test("legacy 存活路径①：无 windowId、label 匹配不到、会话不活 → 消亡，理由 no-window-no-match", () => {
+	const legacy = { windowNames: new Set(["other"]), freshLabels: new Set<string>() };
+	assert.equal(isTabAliveByLabel("ghost", new Map(), new Set(), legacy), false);
+	const tabs = { ghost: rec({ label: "ghost" }) };
+	const dead = deadRowsInLedger(tabs, new Map(), new Set(), legacy);
+	assert.deepEqual(dead, [{ label: "ghost", reason: LEGACY_DEAD_REASON }]);
+	const next = applyDeadRows(tabs, dead, NOW);
+	assert.equal(next.ghost.status, "dead-inferred");
+	assert.equal(next.ghost.deadReason, LEGACY_DEAD_REASON);
+	assert.ok("ghost" in next, "行保留");
+});
+
+test("legacy 存活路径②：label 匹配到 tmux 窗口名 / 会话近期有活动 → 存活", () => {
+	const legacy = { windowNames: new Set(["live1"]), freshLabels: new Set(["live2"]) };
+	assert.equal(isTabAliveByLabel("live1", new Map(), new Set(), legacy), true);
+	assert.equal(isTabAliveByLabel("live2", new Map(), new Set(), legacy), true);
+	const tabs = { live1: rec({ label: "live1" }), live2: rec({ label: "live2" }) };
+	assert.deepEqual(deadRowsInLedger(tabs, new Map(), new Set(), legacy), []);
+});
+
+test("freshLabelsFromSnapshots：mtime 或 lastEventAt 在阈值内即新鲜；无 label 跳过", () => {
+	const now = NOW_MS;
+	const freshMs = resolveLegacyFreshMs({ [LEGACY_FRESH_MIN_ENV_VAR]: "60" });
+	assert.equal(freshMs, 60 * 60000);
+	assert.equal(resolveLegacyFreshMs({}), DEFAULT_LEGACY_FRESH_MIN * 60000);
+	const entries = [
+		{ label: "a", mtimeMs: now - 30 * 60000 },
+		{ label: "b", lastEventAt: new Date(now - 10 * 60000).toISOString() },
+		{ label: "c", mtimeMs: now - 3 * 3600 * 1000, lastEventAt: new Date(now - 2 * 3600 * 1000).toISOString() },
+		{ mtimeMs: now - 1000 }, // 无 label：跳过
+	];
+	assert.deepEqual([...freshLabelsFromSnapshots(entries, 60 * 60000, now)].sort(), ["a", "b"]);
+});
+
+test("watchdog 同源判定：已关闭/无 windowId 的消亡行 overdue/silent-idle 零告警", async () => {
+	const { filterDeadSignals } = await import("../watchdog.ts");
+	const mk = (kind: "overdue" | "silent-idle") => [{
+		kind,
+		originSessionId: "o",
+		tabSessionId: "",
+		tabLabel: "ghost",
+		tabProject: "p",
+		detail: "x",
+		at: NOW,
+	}];
+	// 无 windowId 映射 + label 不在窗口名 + 会话不活 → 过滤（补录十八前映射缺失=保守存活，正是反复告警根因）
+	const legacy = { windowNames: new Set(["other"]), freshLabels: new Set<string>() };
+	assert.deepEqual(filterDeadSignals(mk("overdue"), new Map(), new Set(), legacy), []);
+	assert.deepEqual(filterDeadSignals(mk("silent-idle"), new Map(), new Set(), legacy), []);
+	// label 匹配到窗口名 → 保留
+	assert.equal(filterDeadSignals(mk("overdue"), new Map(), new Set(["ghost", "other"])).length, 1);
+	// 非 overdue/silent-idle 信号不受 legacy 判定影响
+	const other = [{ ...mk("overdue")[0], kind: "err-burst" as const }];
+	assert.equal(filterDeadSignals(other, new Map(), new Set(), legacy).length, 1);
+});
+
+test("prune-legacy ⑤：dry-run 不写盘只报数；confirm 才写盘；⑥ 幂等二次跑零变化", async () => {
+	const root = mkdtempSync(join(tmpdir(), "pps-prune-"));
+	const boardDir = join(root, "board");
+	mkdirSync(boardDir, { recursive: true });
+	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
+	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = boardDir;
+	try {
+		const ledgerPath = join(boardDir, "s-origin.json");
+		const ledger = {
+			v: 1,
+			updatedAt: NOW,
+			tabs: {
+				ghost: rec({ label: "ghost" }), // 无映射、无窗口、不活 → 将标记
+				live: rec({ label: "live" }), // 窗口名匹配 → 跳过
+				done: rec({ label: "done", status: "reported", outcome: "ok" }), // 非 running：不动
+			},
+		};
+		writeFileSync(ledgerPath, JSON.stringify(ledger, null, "\t"));
+		const opts = {
+			boardDir,
+			registryFile: join(root, "tabs.json"),
+			aliveWindowIds: new Set<string>(),
+			legacy: { windowNames: new Set(["live"]), freshLabels: new Set<string>() },
+		};
+		const { pruneLegacyLedgers } = await import("../reconcile.ts");
+		// dry-run（默认）：只算不写
+		const dry = await pruneLegacyLedgers(opts);
+		assert.equal(dry.written, false);
+		assert.deepEqual(dry.planned.map((r) => r.label), ["ghost"]);
+		assert.equal(dry.planned[0].reason, LEGACY_DEAD_REASON);
+		assert.deepEqual(dry.skipped.map((r) => r.label), ["live"]);
+		const afterDry = JSON.parse(readFileSync(ledgerPath, "utf8"));
+		assert.equal(afterDry.tabs.ghost.status, "running", "dry-run 不写盘");
+		// confirm：写盘
+		const wet = await pruneLegacyLedgers({ ...opts, confirm: true });
+		assert.equal(wet.written, true);
+		const afterWet = JSON.parse(readFileSync(ledgerPath, "utf8"));
+		assert.equal(afterWet.tabs.ghost.status, "dead-inferred");
+		assert.equal(afterWet.tabs.live.status, "running");
+		assert.equal(afterWet.tabs.done.status, "reported", "已回执相位不改写");
+		// 幂等：二次跑（confirm）零变化
+		const again = await pruneLegacyLedgers({ ...opts, confirm: true });
+		assert.deepEqual(again.planned, []);
+		assert.equal(again.written, false);
+		const afterAgain = JSON.parse(readFileSync(ledgerPath, "utf8"));
+		assert.deepEqual(afterAgain, afterWet);
+	} finally {
+		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("tmux 失败 → reconcile 整轮跳过，台账一字不动", async () => {
+	const root = mkdtempSync(join(tmpdir(), "pps-notmux-"));
+	const boardDir = join(root, "board");
+	mkdirSync(boardDir, { recursive: true });
+	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
+	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = boardDir;
+	const savedPath = process.env.PATH;
+	try {
+		const ledgerPath = join(boardDir, "s-origin.json");
+		writeFileSync(ledgerPath, JSON.stringify({ v: 1, updatedAt: NOW, tabs: { ghost: rec({ label: "ghost" }) } }, null, "\t"));
+		process.env.PATH = root; // 空 PATH：execFile("tmux") ENOENT → 对账跳过
+		const { reconcileLedgers } = await import("../reconcile.ts");
+		const res = await reconcileLedgers({ boardDir, registryFile: join(root, "tabs.json") });
+		assert.equal(res.skipped, "tmux list-windows failed");
+		assert.deepEqual(res.marked, []);
+		const after = JSON.parse(readFileSync(ledgerPath, "utf8"));
+		assert.equal(after.tabs.ghost.status, "running", "tmux 不可用：不动任何行");
+	} finally {
+		process.env.PATH = savedPath;
+		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		rmSync(root, { recursive: true, force: true });
+	}
 });
