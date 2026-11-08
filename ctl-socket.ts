@@ -11,7 +11,7 @@
  */
 
 import { connect, createServer, type Server, type Socket } from "node:net";
-import { chmodSync, existsSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 
 export const CTL_PROTOCOL_VERSION = 1;
@@ -122,6 +122,14 @@ export class CtlServer {
 
 	start(): void {
 		this.stop(); // 幂等：换会话重开时先关旧的
+		// 目录先行（P8 e2e 实测踩坑 2026-11-08）：快照首写与 ctl 开听竞逐时，
+		// ctl/ 可能尚不存在，listen 直接撞 EACCES/ENOENT——且未接 error 事件会
+		// 以未处理异常拖垮宿主 pi（扩展失控面，绝不许可）。
+		try {
+			mkdirSync(dirname(this.socketPath), { recursive: true });
+		} catch {
+			/* 创建失败也继续：listen 侧统一降级 */
+		}
 		if (existsSync(this.socketPath)) rmSync(this.socketPath); // 陈旧 socket 文件
 		this.server = createServer((socket: Socket) => {
 			let buf = "";
@@ -136,14 +144,20 @@ export class CtlServer {
 				}
 			});
 		});
-		this.server.listen(this.socketPath);
-		// 传输层边界：本机同用户（ctl/ 目录 0700 之上的再加一道文件级收紧）
-		try {
-			chmodSync(this.socketPath, 0o600);
-			chmodSync(dirname(this.socketPath), 0o700);
-		} catch {
-			/* 不因权限收紧失败而拒绝服务：目录边界已由创建时保证 */
-		}
+		// 控制面开听失败（目录不可建/权限/socket 上限等）只降级为“本会话无 ctl”，
+		// 不 crash 宿主：callCtl 侧本就会如实报 unreachable。
+		this.server.on("error", () => {
+			this.server = null;
+		});
+		this.server.listen(this.socketPath, () => {
+			// 传输层边界：本机同用户（ctl/ 目录 0700 之上的再加一道文件级收紧）
+			try {
+				chmodSync(this.socketPath, 0o600);
+				chmodSync(dirname(this.socketPath), 0o700);
+			} catch {
+				/* 不因权限收紧失败而拒绝服务：目录边界已由创建时保证 */
+			}
+		});
 	}
 
 	stop(): void {

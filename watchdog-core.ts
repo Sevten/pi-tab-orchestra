@@ -302,9 +302,14 @@ export function findOriginInEntries(entries: unknown[]): { originSessionId: stri
 	return null;
 }
 
-/** 唤醒邮件正文（经既有 mailbox 管道注入为 followUp，origin 收到即起回合）。 */
+/** 唤醒邮件正文（经既有 mailbox 管道注入为 followUp，origin 收到即起回合）。
+ *  P8 联动：blocked/needs-decision 同族信号（未答 ask_user）附 /handoff
+ *  亲自接管建议；其余信号不带。 */
 export function formatAlert(originProject: string, signals: (WatchSignal & { eventId?: string })[]): string {
-	const lines = signals.map((s) => `- [${s.kind}]${s.eventId ? ` {event ${s.eventId}}` : ""} ${s.detail}`);
+	const lines = signals.map((s) => {
+		const base = `- [${s.kind}]${s.eventId ? ` {event ${s.eventId}}` : ""} ${s.detail}`;
+		return s.kind === "unanswered-question" ? `${base}\n  → 可 /handoff ${s.tabLabel} 亲自接管（附交接简报）` : base;
+	});
 	return [
 		`[watchdog] ${originProject} 的 tab 出现 ${signals.length} 个异常信号（确定性轮询，未做任何处置，请判断）：`,
 		...lines,

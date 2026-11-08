@@ -12,6 +12,10 @@ import {
 	TAB_ABORT_DESCRIPTION,
 	TAB_CLOSE_DESCRIPTION,
 	TAB_STEER_DESCRIPTION,
+	TAB_HANDOFF_DESCRIPTION,
+	handoffMarker,
+	buildHandoffBrief,
+	buildReceiptHeader,
 	ASK_USER_DESCRIPTION,
 	LIST_SESSIONS_DESCRIPTION,
 	LIST_TABS_DESCRIPTION,
@@ -79,6 +83,14 @@ import {
 	type StatusSnapshot,
 } from "./snapshot.ts";
 import { decideClose } from "./close.ts";
+import {
+	candidateLines,
+	readHandoff,
+	resolveHandoffTarget,
+	writeHandoff,
+	type HandoffCandidate,
+	type HandoffFacts,
+} from "./handoff.ts";
 import { markLedgerTab, readMergedLedger } from "./board.ts";
 import { parseReportMessage } from "./board-core.ts";
 import { basename, join } from "node:path";
@@ -1040,6 +1052,141 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	/* -------------------------------------------------------------- */
+	/* Phase 8 /handoff：前台切换与交接（§2.6；纯逻辑在 handoff.ts）    */
+	/* -------------------------------------------------------------- */
+
+	type ManagedTab = ReturnType<ReturnType<typeof openRegistry>["reconcile"]>[number];
+
+	/** 交接简报的机械事实：registry 行 + board 台账行 + 最后回复摘要。 */
+	const handoffFactsFor = (tab: ManagedTab): HandoffFacts | { error: string } => {
+		if (!mySessionId) return { error: "session id not captured yet (session not started)" };
+		const facts: HandoffFacts = {
+			originProject: projectName(process.cwd()),
+			label: tab.label,
+			project: tab.project,
+			...(tab.branch ? { branch: tab.branch } : {}),
+		};
+		try {
+			const rec = readMergedLedger(mySessionId).tabs[tab.label];
+			if (rec) {
+				facts.board = {
+					status: rec.status,
+					...(rec.outcome ? { outcome: rec.outcome } : {}),
+					...(rec.openItems ? { openItems: rec.openItems } : {}),
+					...(rec.lastAt ? { lastAt: rec.lastAt } : {}),
+				};
+		}
+		} catch {
+			/* 无台账记录：简报照发，骨架自降级 */
+		}
+		if (tab.sessionFile) {
+			try {
+				facts.lastReply = renderHistory(readSessionReading(tab.sessionFile), { view: "summary" }).text;
+			} catch {
+				/* 文件不可读：不带最后回复 */
+			}
+		}
+		return facts;
+	};
+
+	/** 交接本体：注入简报（[handoff from dispatcher] 标注）→ 记 sinceTurn 检查点 → swap。 */
+	const performHandoff = async (
+		tab: ManagedTab,
+		userNotes?: string,
+	): Promise<{ ok: true; message: string } | { ok: false; error: string }> => {
+		if (!mySessionId) return { ok: false, error: "session id not captured yet (session not started)" };
+		const resolved = resolveManagedSocket(
+			(await openRegistry().reconcile(await tmux.listWindows())),
+			tab.windowId,
+		);
+		if ("error" in resolved) return { ok: false, error: resolved.error ?? "tab not resolvable" };
+		const facts = handoffFactsFor(tab);
+		if ("error" in facts) return { ok: false, error: facts.error };
+		const brief = buildHandoffBrief({ ...facts, ...(userNotes ? { userNotes } : {}) });
+		try {
+			const resp = await callCtl(ctlSocketPath(resolved.sessionId), {
+				type: "steer",
+				message: `${handoffMarker(facts.originProject)} ${brief}`,
+			});
+			if (!resp.success)
+				return { ok: false, error: `brief rejected by ${resolved.label}: ${resp.error?.message ?? "unknown"}` };
+		} catch (err) {
+			return {
+				ok: false,
+				error: unreachableHint(resolved.label, "handoff") + ` (${err instanceof Error ? err.message : String(err)})`,
+			};
+		}
+		const sinceTurn = tab.sessionFile ? countActiveTurnsFile(tab.sessionFile) : 0;
+		writeHandoff(STATE_ROOT, mySessionId, {
+			windowId: tab.windowId,
+			label: tab.label,
+			project: tab.project,
+			sinceTurn,
+			at: new Date().toISOString(),
+		});
+		const selfId = await tmux.currentWindowId();
+		if (!selfId) return { ok: false, error: "cannot find the current window for swap (brief was delivered)" };
+		const swapped = await tmux.swapTabs(selfId, tab.windowId);
+		return {
+			ok: true,
+			message: swapped
+				? `handed off to ${tab.label}: brief delivered ([handoff from dispatcher] marker), checkpoint saved, slots swapped — you are now facing the tab. Come back with /handoff back.`
+				: `brief delivered and checkpoint saved, but tmux swap-window failed — focus the tab manually (/tabs)`,
+		};
+	};
+
+	/** 切回回执：机械生成，自 sinceTurn+1 增量压缩，不依赖 tab 自述。 */
+	const handoffReceipt = (
+		tabs: ManagedTab[],
+	): { ok: true; text: string } | { ok: false; error: string } => {
+		const record = readHandoff(STATE_ROOT, mySessionId);
+		if (!record) return { ok: false, error: "no open handoff record in this session" };
+		if (record.receiptAt) return { ok: false, error: "the last handoff already has its receipt" };
+		const tab = tabs.find((t) => t.windowId === record.windowId);
+		if (!tab?.sessionFile)
+			return {
+					ok: false,
+					error: `tab ${record.label} (${record.windowId}) is no longer a managed tab — its window is gone or unmanaged; read the project's session history directly if needed`,
+				};
+		let reading;
+		try {
+			reading = readSessionReading(tab.sessionFile);
+		} catch (err) {
+			return { ok: false, error: `cannot read ${tab.label}'s session file: ${err instanceof Error ? err.message : String(err)}` };
+		}
+		const turns = Math.max(0, reading.totalRounds - record.sinceTurn);
+		const body = renderHistory(reading, { view: "messages", fromTurn: record.sinceTurn + 1, tail: 20 });
+		writeHandoff(STATE_ROOT, mySessionId, { ...record, receiptAt: new Date().toISOString() });
+		return {
+			ok: true,
+			text: `${buildReceiptHeader({ ...record, turns })}\n\n${body.text}`,
+		};
+	};
+
+	pi.registerTool({
+		name: "tab_handoff",
+		label: "Hand off to tab (brief + swap)",
+		description: TAB_HANDOFF_DESCRIPTION,
+		promptSnippet: "tab_handoff: switch the foreground to a tab with a handoff brief; /handoff back returns with a mechanical receipt.",
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_status or /tabs)." }),
+			userNotes: Type.Optional(
+				Type.String({
+					description: "Recent user preferences/constraints relevant to this task that the tab lacks (minimal; merged into the brief's User notes section).",
+				}),
+			),
+		}),
+		async execute(_id, params) {
+			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			const tabs = registry.reconcile(await tmux.listWindows());
+			const tab = tabs.find((t) => t.windowId === params.windowId);
+			if (!tab) return textResult(`Error: window ${params.windowId} is not a managed tab (unknown or gone).`);
+			const outcome = await performHandoff(tab, params.userNotes);
+			return outcome.ok ? textResult(outcome.message) : textResult(`Error: ${outcome.error}`);
+		},
+	});
+
 	pi.registerTool({
 		name: "tab_close",
 		label: "Close a managed tab's window",
@@ -1770,6 +1917,85 @@ export default function (pi: ExtensionAPI) {
 				`attached ${record.label} (${windowId}, session ${sessionId.slice(0, 8)}) — tab_steer/tab_abort/tab_history now work on it; swap/close stay manual (/tabs: focus or detach).`,
 				"info",
 			);
+		},
+	});
+
+	pi.registerCommand("handoff", {
+		description:
+			"Foreground switch with a handoff brief: /handoff <label|project|windowId>; /handoff back — mechanical receipt after returning",
+		handler: async (args, ctx) => {
+			if (!insideTmux()) {
+				notifyQuiet(ctx, tmuxUnavailableMessage(), "error");
+				return;
+			}
+			if (!mySessionId) {
+				notifyQuiet(ctx, "session not started yet; retry in a moment", "error");
+				return;
+			}
+			const alive = await tmux.listWindows();
+			const tabs = registry.reconcile(alive);
+			const raw = (args ?? "").trim();
+
+			if (raw === "" || raw === "back") {
+				const receipt = handoffReceipt(tabs);
+				if (receipt.ok) notifyQuiet(ctx, receipt.text, "info");
+				else notifyQuiet(ctx, `no receipt: ${receipt.error}`, "warning");
+				return;
+			}
+
+			const cands: HandoffCandidate[] = tabs.map((t) => ({
+				windowId: t.windowId,
+				label: t.label,
+				project: t.project,
+				...(t.manual ? { manual: true } : {}),
+				...(t.type ? { type: t.type } : {}),
+			}));
+			const res = resolveHandoffTarget(cands, raw);
+			let chosen: HandoffCandidate;
+			if (res.ok) {
+				chosen = res.tab;
+			} else {
+				if (!ctx.hasUI || res.candidates.length === 0) {
+					notifyQuiet(
+						ctx,
+					`${res.error}. Tabs: ${candidateLines(res.candidates.length ? res.candidates : cands).join(";  ") || "none"}`,
+					"error",
+					);
+					return;
+				}
+				const opts = [...candidateLines(res.candidates), "cancel"];
+				const pick = await ctx.ui.select(`Handoff — ${res.error}; pick the tab:`, opts);
+				if (!pick || pick === "cancel") return;
+				const idx = opts.indexOf(pick);
+				chosen = res.candidates[idx];
+				if (!chosen) return;
+			}
+			const tab = tabs.find((t) => t.windowId === chosen.windowId)!;
+
+			const facts = handoffFactsFor(tab);
+			if ("error" in facts) {
+				notifyQuiet(ctx, facts.error, "error");
+				return;
+			}
+			let userNotes: string | undefined;
+			if (ctx.hasUI) {
+				// 最小必要：预览机械骨架，用户确认或先补一段偏好/约束再发。
+				const preview = buildHandoffBrief(facts);
+				notifyQuiet(ctx, `Handoff brief preview for ${tab.label}:\n\n${preview}`, "info");
+				const act = await ctx.ui.select(`Hand off to ${tab.label}?`, [
+					"send & swap — deliver this brief and trade window slots",
+					"add user notes first — one input, then send & swap",
+					"cancel",
+				]);
+				if (!act || act === "cancel") return;
+				if (act.startsWith("add")) {
+					const notes = await ctx.ui.input("User notes (recent preferences/constraints for this task)");
+					if (notes === undefined) return;
+					userNotes = notes.trim() || undefined;
+				}
+			}
+			const outcome = await performHandoff(tab, userNotes);
+			notifyQuiet(ctx, outcome.ok ? outcome.message : `Error: ${outcome.error}`, outcome.ok ? "info" : "error");
 		},
 	});
 

@@ -48,6 +48,68 @@ export function buildKickoff(body: string, contract: string, stateLine = ""): st
 }
 
 /* ------------------------------------------------------------------ */
+/* Handoff (Phase 8, §2.6) templates                                  */
+/* ------------------------------------------------------------------ */
+
+/** 交接简报的来源标注（区别于 [steer from dispatcher]：接管期间时间线里
+ *  机器注入可辨识；注入本身即一轮 turn 起点）。 */
+export function handoffMarker(originProject: string): string {
+	return `[handoff from dispatcher ${originProject}]`;
+}
+
+/** 交接简报骨架：机械部分零 LLM（registry/board 台账 + 最后回复摘要），
+ *  User notes 由发起者补（用户经 /handoff 确认时可编辑，模型经 tab_handoff
+ *  时由模型写 userNotes 参数）。 */
+export function buildHandoffBrief(facts: {
+	originProject: string;
+	label: string;
+	project: string;
+	branch?: string;
+	board?: { status: string; outcome?: string; openItems?: string; lastAt?: string };
+	lastReply?: string;
+	userNotes?: string;
+}): string {
+	const lines: string[] = [
+		`Handoff from ${facts.originProject}: the user is switching to this tab and will drive it directly.`,
+		`Tab: ${facts.label} (${facts.project}${facts.branch ? `, branch/worktree: ${facts.branch}` : ""}).`,
+	];
+	if (facts.board) {
+		const parts = [`status ${facts.board.status}`];
+		if (facts.board.outcome) parts.push(`last outcome: ${facts.board.outcome}`);
+		if (facts.board.openItems) parts.push(`open items: ${facts.board.openItems}`);
+		lines.push(`Ledger: ${parts.join(" · ")}${facts.board.lastAt ? ` (as of ${facts.board.lastAt})` : ""}.`);
+	} else {
+		lines.push("Ledger: no board record for this tab (recently spawned or not dispatched).");
+	}
+	if (facts.lastReply?.trim()) {
+		lines.push(`Where it left off (last reply):\n${facts.lastReply.trim()}`);
+	}
+	lines.push(
+		facts.userNotes?.trim()
+			? `User notes for this task:\n${facts.userNotes.trim()}`
+			: "User notes: none given — ask the user directly if context is missing.",
+	);
+	lines.push(
+		"You are now in the foreground: the user is talking to you, not to the dispatcher. Keep honoring the dispatch contract (return_project when done or blocked).",
+	);
+	return lines.join("\n\n");
+}
+
+/** 切回回执头部：机械生成的增量摘要（tab_history sinceTurn+1 起读），
+ *  不依赖 tab 自述。正文由 index.ts 用 renderHistory 压缩生成。 */
+export function buildReceiptHeader(record: {
+	label: string;
+	project: string;
+	sinceTurn: number;
+	at: string;
+	turns: number;
+}): string {
+	return `[handoff receipt] ${record.label} (${record.project}) — handed over at ${record.at} (sinceTurn ${record.sinceTurn}); ${record.turns} turn(s) since then:`;
+}
+
+export const TAB_HANDOFF_DESCRIPTION = `Switch the foreground to a managed background tab with a handoff brief: mechanically build the brief from ledger state (tab goal/status, last reply) plus your userNotes (recent user preferences/constraints relevant to this task — minimal, only what the tab lacks), inject it into the tab over its ctl socket with a [handoff from dispatcher] marker, record the sinceTurn checkpoint, then swap tmux window slots so the user faces the tab. Afterwards the user is driving that tab directly. When they come back, /handoff back (or /handoff with no argument) in the origin mechanically generates a receipt from the tab's history since the checkpoint.`;
+
+/* ------------------------------------------------------------------ */
 /* Tool registration copy (English, final per DESIGN-v2.md §5)        */
 /* ------------------------------------------------------------------ */
 
