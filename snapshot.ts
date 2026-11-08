@@ -335,7 +335,7 @@ export interface TabStatusTier {
 	project: string;
 	windowId?: string;
 	snapshot: StatusSnapshot | null;
-	contract?: "return" | "stay" | "manual";
+	contract?: "return" | "stay" | "manual" | "attached";
 }
 
 export interface TabStatusView {

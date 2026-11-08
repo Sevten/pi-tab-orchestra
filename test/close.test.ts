@@ -39,6 +39,12 @@ test("tab_close: 前台/本会话窗口与手动 tab 拒绝", () => {
 	if (!manual.ok) assert.match(manual.error, /manually/);
 });
 
+test("tab_close: attached（/attach 纳管）窗口拒绝——attach 只授权干预不授权处置", () => {
+	const d = decideClose({ ...base, tab: { ...tab, type: "attached" }, force: true, reason: "x" });
+	assert.equal(d.ok, false);
+	if (!d.ok) assert.match(d.error, /attach authorizes steer\/abort only/);
+});
+
 test("tab_close: 已交付（reported/exited/closed）→ 优雅关闭", () => {
 	for (const ledgerStatus of ["reported", "exited", "closed"] as const) {
 		const d = decideClose({ ...base, tab, isIdle: false, ledgerStatus, force: false, reason: "cleanup" });

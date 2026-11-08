@@ -151,6 +151,14 @@ test("formatTabStatus: three tiers and empty state", () => {
 	});
 	assert.match(stale, /age 1h/);
 	assert.match(stale, /⚠fail×3/);
+	// P10：attached 契约标注
+	const attached = formatTabStatus({
+		managed: [{ sessionId: "a", label: "scratch", project: "/s", windowId: "@7", snapshot: null, contract: "attached" }],
+		selfPublished: [],
+		unmanagedWindows: [],
+		now,
+	});
+	assert.match(attached, /@7 scratch \[attached\]/);
 	// empty
 	assert.match(
 		formatTabStatus({ managed: [], selfPublished: [], unmanagedWindows: [], now }),

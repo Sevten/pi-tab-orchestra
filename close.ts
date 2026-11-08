@@ -18,6 +18,8 @@ export interface CloseTabLike {
 	sessionFile?: string;
 	manual?: boolean;
 	originSessionId?: string;
+	/** P10 /attach 纳管记录：只授权 steer/abort，不授权处置。 */
+	type?: "attached";
 }
 
 /** 台账相位（board TabStatus 的子集 + undefined=无记录按 running 保守处理）。 */
@@ -63,6 +65,12 @@ export function decideClose(input: CloseDecisionInput): CloseDecision {
 		return {
 			ok: false,
 			error: `refusing to close ${tab.label} (${tab.windowId}): it is the foreground window the user is interacting with (or this session's own window). Ask the user to switch away first.`,
+		};
+	}
+	if (tab.type === "attached") {
+		return {
+			ok: false,
+			error: `${tab.label} is a user-opened window attached via /attach — attach authorizes steer/abort only, not closing. The user closes it via /tabs.`,
 		};
 	}
 	if (tab.manual) {

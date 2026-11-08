@@ -16,7 +16,8 @@ alias pi='tmux new-session -A -s pi-main pi'
 
 | 命令 | 作用 |
 |---|---|
-| `/tabs` | 列出所有 tab：focus 切换焦点 / swap 交换前后台 / close 关闭 / new 新开。手动启动的 pi 窗口也会列出（标注 unmanaged），可 focus，不可 swap/close |
+| `/tabs` | 列出所有 tab：focus 切换焦点 / swap 交换前后台 / close 关闭 / new 新开。手动启动的 pi 窗口也会列出（标注 unmanaged），可 focus，不可 swap/close；attached 条目可 focus / detach |
+| `/attach <windowId>` | 把手动开的 unmanaged pi 窗口纳入管理（用户显式授权）：之后 tab_steer/tab_abort/tab_history 对它可用（swap/close 仍不授权，窗口处置仍归你）。无参 = 列出可 attach 的窗口。撤销：/tabs 里 detach，或窗口关闭后记录自动清除 |
 | `/switch-project <路径>` | 在别的项目开一个新 tab（落地即等待你输入） |
 | `/switch-project` | picker：当前项目的旧会话 adopt 成 tab，或去别的项目开新 tab |
 | `/switch-here <路径>` | 把当前会话迁到目标项目并**原地切换**：不新开 tab、不退出 pi，保持 tmux 窗口布局 |

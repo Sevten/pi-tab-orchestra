@@ -23,6 +23,7 @@ import { checkTargetPath, projectHolder, reportIssues } from "./guards.ts";
 import { listSessions, resolveAdoptTarget } from "./discovery.ts";
 import { insideTmux, makeTmux, TAB_ENV_VAR, unmanagedPiWindows } from "./tabs.ts";
 import { openRegistry } from "./ownership.ts";
+import { buildAttachedRecord, matchWindowProbe, resolveAttachTarget, type SocketProbe } from "./attach.ts";
 import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, formatReportMessage, startPolling, type Mail } from "./mailbox.ts";
 import {
 	answerForTab,
@@ -65,6 +66,7 @@ import {
 import {
 	SnapshotState,
 	STATE_ROOT,
+	ctlDir,
 	ctlSocketPath,
 	sessionIdFromSessionFile,
 	formatTabStatus,
@@ -130,6 +132,8 @@ export default function (pi: ExtensionAPI) {
 	/** This process's session identity, captured on session_start. */
 	let mySessionId = "";
 	let mySessionFile = "";
+	/** 本进程所在 tmux 窗口（P10：getState 自报，/attach 据此认窗）。 */
+	let myTmuxWindowId: string | undefined;
 
 	/* -------------------------------------------------------------- */
 	/* Idle self-exit (tab side, DESIGN-final §3.3.3 ④)                */
@@ -454,10 +458,13 @@ export default function (pi: ExtensionAPI) {
 		// P4: ctl socket——本会话的控制面（startup/resume/new 皆重开，路径随 sessionId）
 		ctlServer?.stop();
 		if (mySessionId) {
+			myTmuxWindowId = await tmux.currentWindowId();
 			ctlServer = new CtlServer(ctlSocketPath(mySessionId), {
 				getState: () => ({
 					v: CTL_PROTOCOL_VERSION,
 					isIdle: ctx.isIdle(),
+					// P10 /attach 认窗判据：本会话自报所在窗口（旧版无此字段）
+					...(myTmuxWindowId ? { windowId: myTmuxWindowId } : {}),
 					...(snap()?.render() ?? { sessionId: mySessionId }),
 				}),
 				steer: (message) => {
@@ -882,7 +889,7 @@ export default function (pi: ExtensionAPI) {
 			// Manual pi windows are visible for situational awareness (focus via /tabs),
 			// but they are not dispatch targets: no record, no contract, no ownership.
 			const unmanagedNote = unmanaged.length
-				? `\n(+${unmanaged.length} unmanaged pi window(s): ${unmanaged.map((w) => `${w.windowId} ${w.name}`).join(", ")} — visible in /tabs, focus-only)`
+				? `\n(+${unmanaged.length} unmanaged pi window(s): ${unmanaged.map((w) => `${w.windowId} ${w.name}`).join(", ")} — visible in /tabs, focus-only; the user can authorize control with /attach <windowId>)`
 				: "";
 			return textResult(
 				(lines.length ? JSON.stringify(lines, null, 2) : "No managed tabs.") + unmanagedNote,
@@ -964,12 +971,22 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	/** 管理闸门（工具层）：受管 tab + 有会话记录才放行 steer/abort —— "看免费，管凭身份" */
-	const resolveManagedSocket = (tabs: { windowId: string; label?: string; sessionFile?: string }[], windowId: string) => {
+	/** 管理闸门（工具层）：受管 tab + 会话可寻（sessionFile 派生，或 P10
+	 *  attached 记录直接记 sessionId）才放行 steer/abort —— “看免费，管凭身份” */
+	const resolveManagedSocket = (
+		tabs: { windowId: string; label?: string; sessionFile?: string; sessionId?: string }[],
+		windowId: string,
+	) => {
 		const tab = tabs.find((t) => t.windowId === windowId);
-		if (!tab) return { error: `Error: window ${windowId} is not a managed tab (unknown or gone); steering/aborting unmanaged windows is not allowed.` } as const;
-		if (!tab.sessionFile) return { error: `Error: tab ${tab.label ?? windowId} has no session file recorded.` } as const;
-		return { sessionId: sessionIdFromSessionFile(tab.sessionFile), label: tab.label ?? windowId } as const;
+		if (!tab)
+			return {
+				error:
+					`Error: window ${windowId} is not a managed tab (unknown or gone). Steering/aborting a manually-opened window requires the user's explicit authorization first — ask them to run /attach ${windowId} in the origin window.` as const,
+			};
+		const sessionId = tab.sessionFile ? sessionIdFromSessionFile(tab.sessionFile) : tab.sessionId;
+		if (!sessionId)
+			return { error: `Error: tab ${tab.label ?? windowId} has no session file recorded.` } as const;
+		return { sessionId, label: tab.label ?? windowId } as const;
 	};
 
 	const unreachableHint = (label: string, what: string) =>
@@ -1177,7 +1194,7 @@ export default function (pi: ExtensionAPI) {
 						project: t.project,
 						windowId: t.windowId,
 						snapshot,
-						contract: t.manual ? ("manual" as const) : ("return" as const),
+						contract: t.type === "attached" ? ("attached" as const) : t.manual ? ("manual" as const) : ("return" as const),
 					};
 				}),
 			);
@@ -1583,7 +1600,7 @@ export default function (pi: ExtensionAPI) {
 					windowId: t.windowId,
 					label: `${t.label} — ${projectName(t.project)} · ${age(t.createdAt)} ago${
 						t.windowId === selfId ? " · this window" : ""
-					}${t.manual ? " · manual" : ""}`,
+					}${t.manual ? " · manual" : ""}${t.type === "attached" ? " · attached" : ""}`,
 					isTab: true,
 				});
 			}
@@ -1620,6 +1637,25 @@ export default function (pi: ExtensionAPI) {
 			}
 			const tab = tabs.find((t) => t.windowId === entry.windowId)!;
 
+			// P10：attached 窗口只授权干预（steer/abort 走 tab_steer/tab_abort），
+			// 不授权搬动/处置（swap/close 仍是用户领地，走 /tabs 之外的手动操作）。
+			if (tab.type === "attached") {
+				const a = await ctx.ui.select(`Tab ${tab.label} (attached)`, [
+					"focus — switch this window to it",
+					"detach — drop the attach record (window keeps running, steer/abort revoked)",
+					"back",
+				]);
+				if (!a || a === "back") return;
+				if (a.startsWith("focus")) {
+					const ok = await tmux.focusTab(tab.windowId);
+					notifyQuiet(ctx, ok ? `switched to ${tab.label}` : "tmux select-window failed", ok ? "info" : "error");
+				} else if (a.startsWith("detach")) {
+					registry.remove(tab.windowId);
+					notifyQuiet(ctx, `detached ${tab.label} — it is unmanaged again (focus still works)`, "info");
+				}
+				return;
+			}
+
 			const action = await ctx.ui.select(`Tab ${tab.label}`, [
 				"focus — switch this window to it",
 				"swap — trade places with it (current work keeps running)",
@@ -1653,6 +1689,87 @@ export default function (pi: ExtensionAPI) {
 					notifyQuiet(ctx, killed ? `closed ${tab.label}` : "failed to close tab", killed ? "info" : "error");
 				}
 			}
+		},
+	});
+
+	// P10 /attach：用户显式授权把 unmanaged 窗口纳入控制面（DESIGN-final §7 Phase 10）。
+	// 只注册为用户命令——agent 无权 attach（默认只读原则，防 steer 他人会话越权）。
+	pi.registerCommand("attach", {
+		description: "Authorize steer/abort control of a manually-opened (unmanaged) pi window: /attach <windowId>; no argument lists attachable windows",
+		handler: async (args, ctx) => {
+			if (!insideTmux()) {
+				notifyQuiet(ctx, tmuxUnavailableMessage(), "error");
+				return;
+			}
+			const alive = await tmux.listWindows();
+			const tabs = registry.reconcile(alive);
+			const selfId = await tmux.currentWindowId();
+			const attachable = unmanagedPiWindows(alive, tabs.map((t) => t.windowId), selfId);
+			const raw = (args ?? "").trim();
+			if (!raw) {
+				notifyQuiet(
+					ctx,
+					attachable.length
+						? `Attachable unmanaged pi windows: ${attachable
+								.map((w) => `${w.windowId} ${w.name} (${w.currentPath})`)
+								.join(";  ")} — run /attach <windowId>`
+						: "No attachable unmanaged pi windows (every pi window is already managed).",
+					"info",
+				);
+				return;
+			}
+			const windowId = raw.startsWith("@") ? raw : `@${raw}`;
+			const target = resolveAttachTarget(alive, tabs.map((t) => t.windowId), selfId, windowId);
+			if (!target.ok) {
+				notifyQuiet(ctx, target.error, "error");
+				return;
+			}
+			// 认窗：探测 ctl/ 下全部 socket 的 getState 自报 windowId（P10 协议新增字段）。
+			// 旧版扩展的会话不自报 windowId → 探测不中，如实报错。
+			const socketIds = (() => {
+				try {
+					return readdirSync(ctlDir(STATE_ROOT))
+						.filter((f) => f.endsWith(".sock"))
+						.map((f) => f.replace(/\.sock$/, ""))
+						.filter((id) => id !== mySessionId);
+			} catch {
+					return [];
+			}
+			})();
+			const probes = await Promise.all(
+				socketIds.map(async (id): Promise<SocketProbe> => {
+					try {
+						const resp = await callCtl(ctlSocketPath(id), { type: "getState" }, 400);
+						const w = resp.success ? String(resp.data?.windowId ?? "") : "";
+						return { sessionId: id, live: resp.success, ...(w ? { windowId: w } : {}) };
+					} catch {
+						return { sessionId: id, live: false };
+				}
+				}),
+			);
+			const sessionId = matchWindowProbe(probes, windowId);
+			if (!sessionId) {
+				notifyQuiet(
+					ctx,
+					`no live pi control plane claims window ${windowId}: the session there is either not running pi, running an older extension (restart it to get /attach support), or not answering. Nothing was attached.`,
+					"error",
+			);
+				return;
+			}
+			// sessionFile 尽力定位（供 tab_history；定位不到也能 steer/abort）
+			let sessionFile: string | undefined;
+			try {
+				sessionFile = locateSessionFile(sessionId, sessionsRootFor("")) ?? undefined;
+			} catch {
+				sessionFile = undefined;
+			}
+			const record = buildAttachedRecord(target.window, sessionId, sessionFile, new Date().toISOString());
+			registry.upsert(record);
+			notifyQuiet(
+					ctx,
+				`attached ${record.label} (${windowId}, session ${sessionId.slice(0, 8)}) — tab_steer/tab_abort/tab_history now work on it; swap/close stay manual (/tabs: focus or detach).`,
+				"info",
+			);
 		},
 	});
 

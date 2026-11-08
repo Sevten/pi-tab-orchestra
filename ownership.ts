@@ -29,6 +29,12 @@ export interface TabRecord {
 	/** 持有释放（护栏 20 相位修正 2026-11-08）：回执（return_project）或自退
 	 *  （tombstone）到达即置——存活但已交付的 tab 不再阻挡同仓新派遣。 */
 	releasedAt?: string;
+	/** P10 /attach 纳管（2026-11-08）：用户显式授权控制的手开窗口。只建立
+	 *  控制关系（steer/abort/history），不改变 ownership 语义（无 originSessionId）。 */
+	type?: "attached";
+	/** attached 记录的会话 id（认窗探测所得；sessionFile 尽力定位，可能缺）。
+	 *  steer/abort 的 ctl socket 路径由此派生，不依赖 sessionFile。 */
+	sessionId?: string;
 	createdAt: string;
 }
 
