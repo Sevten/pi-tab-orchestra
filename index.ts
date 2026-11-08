@@ -160,9 +160,13 @@ export default function (pi: ExtensionAPI) {
 
 	/**
 	 * 本进程的邮箱目录与轮询间隔。env 可整体覆盖（场地隔离与集成测试用）；
-	 * 被派遣 tab 的 per-dispatch 目录仍优先走 env 标记里的 `mailbox`。
+	 * 被派遣 tab 的 per-dispatch 目录优先走 DOWNLINK env（§2.1 下行队列与
+	 * 上行邮箱同址），再退进程级 env / 默认。
 	 */
-	const mailboxDir = process.env[MAILBOX_DIR_ENV_VAR] || MAILBOX_DIR;
+	const mailboxDir =
+		parseDownlinkEnv(process.env[DOWNLINK_ENV_VAR])?.mailbox ||
+		process.env[MAILBOX_DIR_ENV_VAR] ||
+		MAILBOX_DIR;
 	const intervalRaw = Number(process.env[MAILBOX_INTERVAL_ENV_VAR] ?? "");
 	const mailboxIntervalMs = Number.isFinite(intervalRaw) && intervalRaw > 0 ? intervalRaw : undefined;
 
