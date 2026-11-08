@@ -339,6 +339,31 @@ export function fmtDuration(ms: number): string {
 	return `${Math.round(h / 24)}d`;
 }
 
+/**
+ * 门铃计数（补录八拍板）：单行计数 `在跑 N · 挂账 N · ⚑ N`。
+ * 挂账 = 带真挂账（非占位文本）的 tab 数；⚑ = 有待答复提问的 tab 数。
+ * 这是模型常态上下文里唯一的看板推送（明细撤出，由 tab_board/portfolio 拉取）。
+ */
+export function countsLine(records: TabRecord[]): string {
+	let running = 0, debt = 0, flag = 0;
+	for (const r of records) {
+		if (r.status === "running") running++;
+		if (!isPlaceholderDebt(r.openItems)) debt++;
+		if ((r.pendingQuestions ?? 0) > 0) flag++;
+	}
+	return `[tab 计数] 在跑 ${running} · 挂账 ${debt} · ⚑ ${flag}（明细 tab_board / portfolio）`;
+}
+
+/** 计数判变键（补录八）：仅三元组，计数没变 = 键不变 = 不产生任何注入/改写。 */
+export function countsKey(records: TabRecord[]): string {
+	let debt = 0, flag = 0;
+	for (const r of records) {
+		if (!isPlaceholderDebt(r.openItems)) debt++;
+		if ((r.pendingQuestions ?? 0) > 0) flag++;
+	}
+	return `${records.filter((r) => r.status === "running").length}|${debt}|${flag}`;
+}
+
 /** 单行在跑统计段（相位/轮次/时长/ctx%/最近动作/模型），逐项缺省跳过。 */
 function liveBits(live: LiveStat | undefined, nowMs: number): string[] {
 	if (!live) return [];
