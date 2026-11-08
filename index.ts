@@ -37,6 +37,7 @@ import {
 	askOrigin,
 	MSG_QUESTION,
 	MSG_RELAY,
+	MSG_DELIVERY,
 	MSG_TOMBSTONE,
 	questionCardText,
 	QuestionBoard,
@@ -45,6 +46,8 @@ import {
 	routeInput,
 	STATUS_KEY,
 	tombstoneCardText,
+	deliveryCardText,
+	type DeliveryDetails,
 	type PendingQuestion,
 	type QuestionDetails,
 	type RelayDetails,
@@ -102,6 +105,7 @@ import { harvestTab, resolveHarvestGraceMs, HARVEST_GRACE_ENV_VAR } from "./harv
 import {
 	deliverOnSettle,
 	resolveOriginSessionId,
+	buildReconciliationDigest,
 } from "./delivery.ts";
 import { basename, join } from "node:path";
 import {
@@ -279,10 +283,32 @@ export default function (pi: ExtensionAPI) {
 		const body = d ? cardBody(raw, `[tab 提问 @${d.n} · ${d.tabLabel} (${d.tabProject})]`) : raw;
 		const hint = theme.fg(
 			"dim",
-			`↳ 直接输入即回答 @${d?.n ?? "N"} · @me 留给管家 · @N 答其他条`,
+			`↳ @${d?.n ?? "N"} <答复> 直回 tab · 直接输入=回管家（默认 origin）`,
 		);
 		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
 		box.addChild(new Text(`${head}\n${body}\n${hint}`, 0, 0));
+		return box;
+	});
+
+	/** 补录十三②③：settle 投递直通用户的渲染器——原文在 details 只给渲染器，
+	 *  进上下文的正文只有信封头一行（零上下文占用）。 */
+	pi.registerMessageRenderer<DeliveryDetails>(MSG_DELIVERY, (message, { outputPad }, theme) => {
+		const d = message.details;
+		const raw = typeof message.content === "string" ? message.content : "";
+		const kindColor = d?.kind === "提问" ? "warning" : d?.kind === "结论" ? "success" : "dim";
+		const id = d?.kind === "提问" ? `@${d.n}` : `#${d?.n ?? "?"}`;
+		const head = theme.fg(
+			kindColor as "warning" | "success" | "dim",
+			`📮 tab 邮件 ${id} · ${d?.tabLabel ?? "?"} (${d?.tabProject ?? "?"}) · kind:${d?.kind ?? "?"}${d?.unclassified ? " · 未分类" : ""}`,
+		);
+		const hint = theme.fg(
+			"dim",
+			d?.kind === "提问"
+				? `↳ ${id} <答复> 直回 tab · 直接输入=回管家 · 原文未占管家上下文（下次发消息时懒注入）`
+				: "↳ 原文未占管家上下文（下次你发消息时自动懒注入）",
+		);
+		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
+		box.addChild(new Text(`${head}\n${d ? d.text : raw}\n${hint}`, 0, 0));
 		return box;
 	});
 
@@ -373,6 +399,102 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	/**
+	 * 补录十三②：settle 投递直通收信。任何 kind 都机械渲染成卡片（原文进
+	 * details 只给渲染器，上下文零占用），入懒注入队列；kind 提问同时入
+	 * 问答看板（@N 直回路由）。
+	 */
+	const deliveryQueue: DeliveryDetails[] = [];
+	/** 直接对话过的 tab：下次懒注入时改用对账摘要（定稿⑤，机械拼）。 */
+	const directTalkTabs = new Set<string>();
+	let deliverySeq = 0;
+
+	const receiveDelivery = (mail: Mail) => {
+		const p = mail.delivery;
+		if (!p) return;
+		// kind 提问：入问答看板拿 @n（与旧 question 邮件同一路由编号空间）。
+		let q: PendingQuestion | undefined;
+		if (p.kind === "提问") {
+			q = board.add({
+				mailId: mail.id,
+				tabSessionId: p.tabSessionId,
+				tabLabel: mail.from.label,
+				tabProject: mail.from.project,
+				text: p.text,
+				at: mail.at,
+			});
+		}
+		const d: DeliveryDetails = {
+			n: q?.n ?? ++deliverySeq,
+			mailId: mail.id,
+			kind: p.kind,
+			unclassified: p.unclassified,
+			text: p.text,
+			tabSessionId: p.tabSessionId,
+			tabLabel: mail.from.label,
+			tabProject: mail.from.project,
+			at: mail.at,
+			...(p.turn != null ? { turn: p.turn } : {}),
+		};
+		deliveryQueue.push(d);
+		// 注：不清 directTalkTabs——用户↔tab 直接对话后，tab 的后续投递仍属
+		// 这场对话，懒注入继续用对账摘要（直到注入完成、管家追上进度才清）。
+		piSend(() =>
+			pi.sendMessage(
+				{ customType: MSG_DELIVERY, content: deliveryCardText(d), display: true, details: d },
+				{ triggerTurn: false },
+			),
+		);
+		refreshQuestionStatus();
+		notifyQuiet(
+			lastCtx,
+			`tab ${d.tabLabel} 投递（kind:${d.kind}${d.unclassified ? " · 未分类" : ""}）：${d.text.replace(/\s+/g, " ").slice(0, 100)}`,
+			"info",
+		);
+	};
+
+	/**
+	 * 补录十三②：懒注入——用户下一次发消息时，未消化的投递原文（或直接对话
+	 * tab 的对账摘要）才随消息注入 origin 上下文。呈现场与上下文占用解耦。
+	 */
+	const injectPendingDeliveries = (): void => {
+		if (deliveryQueue.length === 0) return;
+		const pending = [...deliveryQueue];
+		deliveryQueue.length = 0;
+		const parts: string[] = [`[tab 邮件懒注入 · ${pending.length} 封未消化]`];
+		// 按 tab 分组：直接对话过的 tab 用对账摘要，其余投原文。
+		const byTab = new Map<string, DeliveryDetails[]>();
+		for (const d of pending) {
+			const g = byTab.get(d.tabSessionId);
+			if (g) g.push(d);
+			else byTab.set(d.tabSessionId, [d]);
+		}
+		for (const [tabSessionId, group] of byTab) {
+			if (directTalkTabs.has(tabSessionId)) {
+				// 注入完成 = 管家已追上，直接对话期结束。
+				directTalkTabs.delete(tabSessionId);
+			const tab = registry.load().find((t) => {
+					const sf = t.sessionFile;
+					return sf && sessionIdFromSessionFile(sf) === tabSessionId;
+				});
+				const baseline = Math.max(0, ...group.map((d) => d.turn ?? 0));
+				parts.push(
+					tab?.sessionFile
+						? (buildReconciliationDigest({
+								label: group[0].tabLabel,
+								project: group[0].tabProject,
+								sessionFile: tab.sessionFile,
+								baselineTurn: baseline,
+							}) ?? `${deliveryCardText(group[group.length - 1])}\n（对账摘要不可得，取最后一封原文）\n${group[group.length - 1].text}`)
+						: `${deliveryCardText(group[group.length - 1])}\n（对账摘要不可得，取最后一封原文）\n${group[group.length - 1].text}`,
+				);
+			} else {
+				for (const d of group) parts.push(`${deliveryCardText(d)}\n${d.text}`);
+			}
+		}
+		piSend(() => pi.sendUserMessage(parts.join("\n\n"), { deliverAs: "followUp" }));
+	};
+
+	/**
 	 * 真人输入路由（仅 interactive 来路；扩展自己注入的消息绝不拦截，否则自投
 	 * 自收死循环）。返回 undefined = 放行给管家 LLM 正常处理。
 	 */
@@ -383,6 +505,8 @@ export default function (pi: ExtensionAPI) {
 		const r = routeInput(text, board);
 		switch (r.kind) {
 			case "passthrough":
+				// 补录十三②：默认回 origin——懒注入先随行（未消化的投递原文/对账摘要）。
+				injectPendingDeliveries();
 				return undefined;
 			case "notice":
 				notifyQuiet(ctx, r.message, "warning");
@@ -390,10 +514,11 @@ export default function (pi: ExtensionAPI) {
 			case "select":
 				board.setDefault(r.target.n);
 				refreshQuestionStatus();
-				notifyQuiet(ctx, `默认目标 → @${r.target.n}（${r.target.tabLabel}）；直接输入即回答`, "info");
+				notifyQuiet(ctx, `默认目标 → @${r.target.n}（${r.target.tabLabel}）；@N <答复> 直回`, "info");
 				return { action: "handled" };
 			case "mine":
-				// 剥前缀后正常起回合（这是用户主动要管家做的事，该花 token 花 token）
+				// 剥前缀后正常起回合（与直接输入同义）；懒注入同样先随行
+				injectPendingDeliveries();
 				return { action: "transform", text: r.text };
 			case "answer": {
 				const res = await deliverAnswer(r.target, r.text);
@@ -414,6 +539,8 @@ export default function (pi: ExtensionAPI) {
 				);
 				if (res.ok) {
 					board.remove(r.target.n);
+					// 补录十三②：直接对话开始——该 tab 下次懒注入改用对账摘要。
+					directTalkTabs.add(r.target.tabSessionId);
 					refreshQuestionStatus();
 				} else {
 					// 送达失败不吞答案：问题仍挂起，用户可直接重发同一句
@@ -889,9 +1016,15 @@ export default function (pi: ExtensionAPI) {
 		...(mailboxIntervalMs ? { intervalMs: mailboxIntervalMs } : {}),
 		getSessionId: () => mySessionId || undefined,
 		onMail(mail) {
-			// 问答通道：问题不注入 LLM 上下文（不起回合），而是落为卡片。
+			// 问答通道（旧式 question 邮件；补录十三③起由 kind:提问 投递取代）：
+			// 问题不注入 LLM 上下文（不起回合），而是落为卡片。
 			if (mail.kind === "question") {
 				receiveQuestion(mail);
+				return;
+			}
+			// 补录十三②：settle 投递直通用户——卡片渲染（零上下文占用）+ 懒注入队列。
+			if (mail.kind === "delivery") {
+				receiveDelivery(mail);
 				return;
 			}
 			// tab 空闲自退留痕：卡片告知 + 抹掉它带不走的挂起问题。

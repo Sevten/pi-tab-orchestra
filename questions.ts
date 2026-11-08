@@ -25,7 +25,8 @@ export const MSG_QUESTION = "tab-question";
 export const MSG_RELAY = "tab-relay";
 /** tab 空闲自退留痕卡片（零 token 告知，不起管家回合）。 */
 export const MSG_TOMBSTONE = "tab-tombstone";
-
+/** 补录十三②：settle 投递直通卡片（原文进 details 只给渲染器，上下文零占用）。 */
+export const MSG_DELIVERY = "tab-delivery";
 /** 状态栏 key（ctx.ui.setStatus）。 */
 export const STATUS_KEY = "tab-questions";
 
@@ -71,6 +72,32 @@ export interface RelayDetails {
 	at: string;
 	delivered: boolean;
 	error?: string;
+}
+
+/** tab-delivery 卡片 details（原文只进渲染器，不进上下文）。 */
+export interface DeliveryDetails {
+	/** 展示编号：提问用 @n（路由用，与 QuestionBoard 同号），其余 #n。 */
+	n: number;
+	mailId: string;
+	kind: "结论" | "提问" | "中间叙述";
+	unclassified: boolean;
+	/** 直通用户的原文。 */
+	text: string;
+	tabSessionId: string;
+	tabLabel: string;
+	tabProject: string;
+	at: string;
+	/** 正文所在轮次（对账摘要的轮数基线）。 */
+	turn?: number;
+}
+
+/**
+ * 投递卡片进上下文的正文：只留信封头计数（补录十三③：origin 上下文零占用）。
+ * 原文在 details 里，渲染器直通用户。
+ */
+export function deliveryCardText(d: DeliveryDetails): string {
+	const id = d.kind === "提问" ? `@${d.n}` : `#${d.n}`;
+	return `[tab 邮件 ${id} · ${d.tabLabel} (${d.tabProject}) · kind:${d.kind}${d.unclassified ? " · 未分类" : ""} · 原文已直通用户]`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -150,14 +177,10 @@ export class QuestionBoard {
 
 	/** 状态栏文案；无挂起问题时 undefined（清除）。 */
 	statusText(): string | undefined {
-		const target = this.defaultTarget;
-		if (!target) return undefined;
-		const others = this.list().filter((q) => q.n !== target.n);
-		if (others.length === 0) {
-			return `⚑ 下一条 → @${target.n} ${target.tabLabel} · @me 留给管家`;
-		}
-		const othersText = others.map((q) => `@${q.n} 答 ${q.tabLabel}`).join(" ");
-		return `⚑ ${this.size} 条待答：下一条 → @${target.n} ${target.tabLabel} · ${othersText} · @me 留给管家`;
+		const all = this.list();
+		if (all.length === 0) return undefined;
+		const list = all.map((q) => `@${q.n} ${q.tabLabel}`).join(" ");
+		return `⚑ ${this.size} 条待答：@N 直回 tab（${list}） · 直接输入=回管家`;
 	}
 }
 
@@ -180,17 +203,23 @@ export type Routing =
 const ME_RE = /^@me(?:[ \t]+([\s\S]+))?$/;
 const NUM_RE = /^@(\d+)(?:[ \t]+([\s\S]+))?$/;
 
+/**
+ * 真人输入路由（补录十三③：默认 origin，显式 @tab 直回 tab）。
+ *
+ * - `@N <答复>` / `@N`：直回提问的 tab（显式点名，唯一进 tab 的通道）；
+ * - `@me <...>`：兼容旧肌肉记忆，语义与默认相同（剥前缀后交给管家）；
+ * - 其余一切（含挂起问题时）：默认回 origin——管家带着懒注入的投递原文
+ *   处理，不再被“默认答案是 tab”劫持。
+ */
 export function routeInput(raw: string, board: QuestionBoard): Routing {
-	const target = board.defaultTarget;
-	if (!target) return { kind: "passthrough" }; // 无挂起问题：完全放行
-
-	const text = raw.trim();
-	if (!text) return { kind: "passthrough" };
+	if (!raw.trim()) return { kind: "passthrough" };
+	// 无挂起问题：完全放行（@N/@me 也不拦截——空看板绝不消费输入）。
+	if (board.size === 0) return { kind: "passthrough" };
 
 	const me = ME_RE.exec(raw);
 	if (me) {
 		const body = (me[1] ?? "").trim();
-		if (!body) return { kind: "notice", message: "用法：@me <要管家处理的内容>" };
+		if (!body) return { kind: "notice", message: "用法：@me <要管家处理的内容>（与直接输入同义）" };
 		return { kind: "mine", text: body };
 	}
 
@@ -203,14 +232,15 @@ export function routeInput(raw: string, board: QuestionBoard): Routing {
 				.list()
 				.map((q) => `@${q.n} ${q.tabLabel}`)
 				.join("、");
-			return { kind: "notice", message: `没有挂起的 @${n}。当前待答：${pending}` };
+			return { kind: "notice", message: `没有挂起的 @${n}。当前待答：${pending || "（无）"}` };
 		}
 		const body = (num[2] ?? "").trim();
 		if (!body) return { kind: "select", target: hit };
 		return { kind: "answer", target: hit, text: body, explicit: true };
 	}
 
-	return { kind: "answer", target, text: raw, explicit: false };
+	// 默认 origin（补录十三③）：直接放行，管家 LLM 正常处理。
+	return { kind: "passthrough" };
 }
 
 /* ------------------------------------------------------------------ */

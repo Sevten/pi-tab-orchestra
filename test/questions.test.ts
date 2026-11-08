@@ -49,12 +49,11 @@ test("board numbers questions and defaults to the newest", () => {
 	assert.equal(board.get(2), undefined);
 });
 
-test("statusText states the current default target and the escapes", () => {
-	assert.equal(makeBoard("one").statusText(), "⚑ 下一条 → @1 api-0000 · @me 留给管家");
-	const two = makeBoard("one", "two");
+test("statusText lists pending @N targets (v2: default is origin)", () => {
+	assert.equal(makeBoard("one").statusText(), "⚑ 1 条待答：@N 直回 tab（@1 api-0000） · 直接输入=回管家");
 	assert.equal(
-		two.statusText(),
-		"⚑ 2 条待答：下一条 → @2 api-0001 · @1 答 api-0000 · @me 留给管家",
+		makeBoard("one", "two").statusText(),
+		"⚑ 2 条待答：@N 直回 tab（@1 api-0000 @2 api-0001） · 直接输入=回管家",
 	);
 	const empty = new QuestionBoard();
 	assert.equal(empty.statusText(), undefined);
@@ -80,26 +79,17 @@ test("no pending questions: complete passthrough (even @-prefixed)", () => {
 	assert.deepEqual(routeInput("@2 hello", board), { kind: "passthrough" });
 });
 
-test("plain text answers the newest pending question", () => {
+test("plain text is passthrough even with pending questions (v2: default origin)", () => {
 	const board = makeBoard("A or B?", "which port?");
-	const r = routeInput("8080", board);
-	assert.equal(r.kind, "answer");
-	assert.equal(r.kind === "answer" && r.target.n, 2);
-	assert.equal(r.kind === "answer" && r.text, "8080");
-	assert.equal(r.kind === "answer" && r.explicit, false);
-});
-
-test("plain text keeps inner newlines intact", () => {
-	const board = makeBoard("q");
-	const r = routeInput("line1\nline2", board);
-	assert.equal(r.kind === "answer" && r.text, "line1\nline2");
+	assert.deepEqual(routeInput("8080", board), { kind: "passthrough" });
+	assert.deepEqual(routeInput("line1\nline2", board), { kind: "passthrough" });
 });
 
 test("@me strips the prefix and hands the text to the steward LLM", () => {
 	const board = makeBoard("q");
 	const r = routeInput("@me 顺便看下 CI", board);
 	assert.deepEqual(r, { kind: "mine", text: "顺便看下 CI" });
-	assert.deepEqual(routeInput("@me", board), { kind: "notice", message: "用法：@me <要管家处理的内容>" });
+	assert.deepEqual(routeInput("@me", board), { kind: "notice", message: "用法：@me <要管家处理的内容>（与直接输入同义）" });
 });
 
 test("@N answers that question; @N alone only switches the default target", () => {
@@ -111,10 +101,9 @@ test("@N answers that question; @N alone only switches the default target", () =
 
 	const selected = routeInput("@1", board);
 	assert.equal(selected.kind === "select" && selected.target.n, 1);
-	// after selecting, the default target follows it
+	// v2: even after selecting, plain input still goes to the origin
 	board.setDefault(1);
-	const next = routeInput("plain answer", board);
-	assert.equal(next.kind === "answer" && next.target.n, 1);
+	assert.deepEqual(routeInput("plain answer", board), { kind: "passthrough" });
 });
 
 test("@N of an unknown or answered question is a notice, not a passthrough", () => {
@@ -280,10 +269,10 @@ test("rebuildPending ignores junk entries", () => {
 	assert.deepEqual(rebuildPending([{}, null, { type: "message" }, { type: "custom_message", customType: "tab-question", details: { n: "x" } }]), []);
 });
 
-test("a rebuilt board routes like the original", () => {
+test("a rebuilt board routes like the original (v2: explicit @N after rebuild)", () => {
 	const board = new QuestionBoard();
 	for (const q of rebuildPending([card(4), card(5), relay(4, true)])) board.seed(q);
-	const r = routeInput("go with B", board);
+	const r = routeInput("@5 go with B", board);
 	assert.equal(r.kind === "answer" && r.target.n, 5);
 	assert.equal(r.kind === "answer" && r.target.tabSessionId, "sess-tab-5");
 });

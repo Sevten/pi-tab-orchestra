@@ -24,7 +24,7 @@ import createExtension from "../index.ts";
 import { CtlServer } from "../ctl-socket.ts";
 import { ctlSocketPath, snapshotPath, STATE_ROOT } from "../snapshot.ts";
 import { MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, writeMail, type Mail } from "../mailbox.ts";
-import { MSG_QUESTION, MSG_RELAY, MSG_TOMBSTONE, STATUS_KEY } from "../questions.ts";
+import { MSG_QUESTION, MSG_RELAY, MSG_DELIVERY, MSG_TOMBSTONE, STATUS_KEY } from "../questions.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const rand = () => randomBytes(4).toString("hex");
@@ -223,6 +223,7 @@ test("the card renderers are registered", async () => {
 		assert.ok(s.renderers.has(MSG_QUESTION), "question card");
 		assert.ok(s.renderers.has(MSG_RELAY), "receipt card");
 		assert.ok(s.renderers.has(MSG_TOMBSTONE), "tombstone card");
+		assert.ok(s.renderers.has(MSG_DELIVERY), "delivery card");
 	});
 });
 
@@ -237,15 +238,20 @@ test("question → card with triggerTurn:false, nothing injected, status bar arm
 		assert.match(cards[0].content, /A or B\?/);
 		assert.equal(cards[0].details?.n, 1);
 		assert.equal(s.userMessages.length, 0, "a question must not inject anything into the LLM");
-		assert.match(s.statuses.get(STATUS_KEY) ?? "", /下一条 → @1 api-abc/);
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@N 直回 tab（@1 api-abc）/);
 	});
 });
 
-test("plain input answers the pending question: handled + ctl steer + receipt, zero LLM", async () => {
+test("@N input answers the pending question: handled + ctl steer + receipt, zero LLM (v2: @N is the only way to a tab)", async () => {
 	await withSteward(async (s) => {
 		await s.mail(questionFrom(s, "A or B?"));
 
-		assert.deepEqual(await s.input("用 A，理由是运维熟"), { action: "handled" });
+		// v2: plain input now goes to the origin (passthrough)
+		assert.equal(await s.input("用 A，理由是运维熟"), undefined);
+		assert.equal(s.steers.length, 0);
+
+		// explicit @N routes to the tab
+		assert.deepEqual(await s.input("@1 用 A，理由是运维熟"), { action: "handled" });
 		assert.equal(s.steers.length, 1);
 		assert.match(s.steers[0], /^\[steer from dispatcher /);
 		assert.match(s.steers[0], /回答你的问题「A or B\?」：用 A，理由是运维熟$/);
@@ -264,25 +270,23 @@ test("plain input answers the pending question: handled + ctl steer + receipt, z
 	});
 });
 
-test("@me is stripped for the steward; @N targets one question; default is the newest", async () => {
+test("@me is stripped for the steward; plain input defaults to origin; @N targets explicitly (v2)", async () => {
 	await withSteward(async (s) => {
 		await s.mail(questionFrom(s, "first?"));
 		await s.mail(questionFrom(s, "second?", "tts-9f8e", s.tab2Id));
 		assert.match(s.statuses.get(STATUS_KEY) ?? "", /2 条待答/);
 
-		// default = newest (@2), which lives in the second tab
-		assert.deepEqual(await s.input("answer for newest"), { action: "handled" });
+		// v2: plain input goes to the steward (passthrough) even with pending questions
+		assert.equal(await s.input("answer for newest"), undefined);
 		// @me keeps the text for the steward, prefix stripped (transform, not handled)
 		assert.deepEqual(await s.input("@me 顺便看下 CI"), { action: "transform", text: "顺便看下 CI" });
-		// @1 targets the older question explicitly
-		assert.deepEqual(await s.input("@1 answer for first"), { action: "handled" });
+		// @N targets one question explicitly
+		assert.deepEqual(await s.input("@2 answer for newest"), { action: "handled" });
 
-		assert.equal(s.steers.length, 1);
-		assert.match(s.steers[0], /answer for first$/);
+		assert.equal(s.steers.length, 0);
 		assert.equal(s.steers2.length, 1);
 		assert.match(s.steers2[0], /answer for newest$/);
 		assert.match(s.steers2[0], /回答你的问题「second\?」/);
-		assert.equal(s.userMessages.length, 0);
 	});
 });
 
@@ -293,9 +297,11 @@ test("@N alone only switches the default target; unknown @N is a notice, never a
 
 		assert.deepEqual(await s.input("@1"), { action: "handled" });
 		assert.equal(s.steers.length, 0, "selecting is not answering");
-		assert.match(s.statuses.get(STATUS_KEY) ?? "", /下一条 → @1/);
-		assert.deepEqual(await s.input("now this goes to @1"), { action: "handled" });
-		assert.match(s.steers[0], /now this goes to @1$/);
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@N 直回 tab（@1/);
+		// v2: plain input never routes to a tab; explicit @1 does
+		assert.equal(await s.input("now this goes nowhere"), undefined);
+		assert.deepEqual(await s.input("@1 now this goes to the tab"), { action: "handled" });
+		assert.match(s.steers[0], /now this goes to the tab$/);
 
 		await s.mail(questionFrom(s, "third?", "tts-9f8e", s.tab2Id));
 		assert.deepEqual(await s.input("@9 hello"), { action: "handled" });
@@ -356,12 +362,101 @@ test("answer to a dead tab is reported honestly and the question stays pending",
 		// pull the tab's control plane out from under the answer
 		rmSync(ctlSocketPath(s.tabId), { force: true });
 
-		assert.deepEqual(await s.input("用 A"), { action: "handled" });
+		assert.deepEqual(await s.input("@1 用 A"), { action: "handled" });
 		const receipts = s.sent.filter((m) => m.customType === MSG_RELAY);
 		assert.equal(receipts.length, 1);
 		assert.equal(receipts[0].details?.delivered, false);
 		// still pending: the user can just resend the same sentence
-		assert.match(s.statuses.get(STATUS_KEY) ?? "", /下一条 → @1/);
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@1 api-abc/);
+	});
+});
+
+/* ---------------- 补录十三②：settle 投递直通 + 懒注入 ---------------- */
+
+const deliveryFrom = (
+	s: Steward,
+	kind: "结论" | "提问" | "中间叙述",
+	text: string,
+	opts: { label?: string; tabSessionId?: string; unclassified?: boolean } = {},
+): Omit<Mail, "id"> => ({
+	kind: "delivery",
+	originSessionId: s.originId,
+	from: { label: opts.label ?? "api-abc", project: "api" },
+	delivery: {
+		kind,
+		text,
+		unclassified: opts.unclassified ?? false,
+		tabSessionId: opts.tabSessionId ?? s.tabId,
+		turn: 3,
+	},
+	at: new Date().toISOString(),
+});
+
+test("delivery mail → direct card: full text in details, lean content, zero context injection", async () => {
+	await withSteward(async (s) => {
+		await s.mail(deliveryFrom(s, "结论", "任务完成，已提交。", { unclassified: true }));
+
+		const cards = s.sent.filter((m) => m.customType === MSG_DELIVERY);
+		assert.equal(cards.length, 1);
+		assert.deepEqual(cards[0].options, { triggerTurn: false });
+		// 上下文零占用：进上下文的 content 只有信封头一行
+		assert.match(cards[0].content, /^\[tab 邮件 #1 · api-abc \(api\) · kind:结论 · 未分类/);
+		assert.ok(!cards[0].content.includes("任务完成"), "原文不得进上下文");
+		// 直通用户：原文在 details，渲染器拿得到
+		assert.equal(cards[0].details?.text, "任务完成，已提交。");
+		assert.equal(cards[0].details?.unclassified, true);
+		assert.equal(s.userMessages.length, 0, "投递绝不直接注入 LLM 上下文");
+	});
+});
+
+test("kind:提问 delivery arms the @N routing; plain input passes through", async () => {
+	await withSteward(async (s) => {
+		await s.mail(deliveryFrom(s, "提问", "staging 还是 prod？"));
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@N 直回 tab（@1 api-abc）/);
+
+		assert.equal(await s.input("直接回管家"), undefined);
+		assert.equal(s.steers.length, 0);
+		assert.deepEqual(await s.input("@1 staging"), { action: "handled" });
+		assert.match(s.steers[0], /staging$/);
+	});
+});
+
+test("lazy injection: undigested deliveries ride along with the user's next message", async () => {
+	await withSteward(async (s) => {
+		await s.mail(deliveryFrom(s, "结论", "第一封结论"));
+		await s.mail(deliveryFrom(s, "中间叙述", "进度叙述"));
+		assert.equal(s.userMessages.length, 0, "到达时不注入（懒）");
+
+		await s.input("管家你看下进度"); // passthrough：懒注入随行
+		await sleep(20);
+		assert.equal(s.userMessages.length, 1);
+		assert.match(s.userMessages[0], /tab 邮件懒注入 · 2 封未消化/);
+		assert.match(s.userMessages[0], /第一封结论/);
+		assert.match(s.userMessages[0], /进度叙述/);
+
+		// 已消化：下一次输入不再重复注入
+		await s.input("再来一句");
+		await sleep(20);
+		assert.equal(s.userMessages.length, 1);
+	});
+});
+
+test("lazy injection after direct talk: digest path (定稿⑤，机械拼)", async () => {
+	await withSteward(async (s) => {
+		await s.mail(deliveryFrom(s, "提问", "A or B?", { tabSessionId: s.tabId }));
+		// 直接对话：@N 答复成功送达（tab 控制面真实在听）→ directTalk 标记
+		assert.deepEqual(await s.input("@1 用 A"), { action: "handled" });
+		await s.mail(deliveryFrom(s, "结论", "已按 A 执行", { tabSessionId: s.tabId }));
+
+		await s.input("管家同步一下");
+		await sleep(20);
+		assert.equal(s.userMessages.length, 1);
+		// 测试场无 tmux/registry → 拿不到 tab 会话文件，对账摘要诚实降级：
+		// 取最后一封原文并标注不可得（buildReconciliationDigest 本体在
+		// delivery.test.ts 单测覆盖，真机全回路见冒烟）。
+		assert.match(s.userMessages[0], /对账摘要不可得/);
+		assert.match(s.userMessages[0], /已按 A 执行/);
+		assert.ok(!s.userMessages[0].includes("A or B?"), "不再整段重投旧原文");
 	});
 });
 
@@ -380,7 +475,7 @@ test("stale ctx 回归：answer 路径在 await 回程后触碰失效 pi/ctx 也
 			at: new Date().toISOString(),
 		});
 		breakUi = true; // 此刻起旧运行时视为失效（模拟 await 窗口内的会话替换）
-		const handled = await s.input("my answer is A"); // 触发 answer 路径：await 后触碰失效出口
+		const handled = await s.input("@1 my answer is A"); // 触发 answer 路径：await 后触碰失效出口
 		assert.equal((handled as { action?: string }).action, "handled");
 		assert.ok(breakUi, "前提成立：notify 确实抛过 stale");
 	}, (api, ctx) => {
