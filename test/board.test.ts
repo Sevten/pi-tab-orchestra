@@ -205,6 +205,7 @@ import {
 	previousSkeleton,
 	skeletonInstructions,
 	auditSkeleton,
+	parseSkeleton,
 } from "../board-core.ts";
 
 test("bug①修复：mergeSnapshots 新鲜度过滤——陈旧快照不记在跑", () => {
@@ -297,6 +298,25 @@ test("分拣员机械审计（补录三④）：缺主线降级/陈账标注/违
 	const expired = auditSkeleton("【主线】x\n【毕业】待写 BACKLOG: auth 重构（2026-10-01）", undefined, now);
 	assert.ok(expired.ok && expired.expiredCount === 1);
 	assert.ok(expired.skeleton.includes("⚠️超期沉底"));
+});
+
+test("parseSkeleton 段头独行排版：后续行归属当前段（与 clampSkeleton 口径对齐）", () => {
+	const now = new Date("2026-11-08T12:00:00Z");
+	// 独行排版：模型段头独行，条目另起行——旧实现丢空 → 审计误判主线缺失
+	const multiline = "【主线】\n修复摘要骨架管线\n【工作台】\n- 修 parseSkeleton\n【毕业】\n- 旧账已结";
+	const parsed = parseSkeleton(multiline);
+	assert.deepEqual(parsed.sections["主线"], ["修复摘要骨架管线"]);
+	assert.deepEqual(parsed.sections["工作台"], ["- 修 parseSkeleton"]);
+	// 同行排版回归：段头与首条同线，行为不变
+	const inline = parseSkeleton("【主线】同行条目\n【丢弃】b");
+	assert.deepEqual(inline.sections["主线"], ["同行条目"]);
+	// 独行排版审计通过（不误降级），标注/重组逐行保持
+	const audit = auditSkeleton(multiline, undefined, now);
+	assert.equal(audit.ok, true);
+	assert.ok(audit.skeleton.includes("修复摘要骨架管线"));
+	// 真缺主线（独行排版但主线段无条目）仍判失败 → 调用方 clamp 原文兑底
+	const emptyMain = auditSkeleton("【主线】\n【工作台】\n修 AUTH-1", undefined, now);
+	assert.equal(emptyMain.ok, false);
 });
 
 /* -------------------- stale ctx 回归（会话替换/重载后调命令） -------------------- */

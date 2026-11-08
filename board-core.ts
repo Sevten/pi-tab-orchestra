@@ -633,20 +633,29 @@ function normalizeEntry(line: string): string {
 export function parseSkeleton(text: string): SkeletonParsed {
 	const sections: Partial<Record<SkeletonSection, string[]>> = {};
 	const lines: { head: SkeletonSection; text: string }[] = [];
+	let current: SkeletonSection | undefined;
 	for (const raw of text.split("\n")) {
 		const line = raw.trim();
 		if (!line) continue;
 		const m = line.match(/^【([^】]+)】\s*(.*)$/);
-		if (!m) continue; // 非段文本（杂讯/标记头）：不入骨架
-		const name = m[1];
-		const head = (SKELETON_SECTIONS as readonly string[]).includes(name)
-			? (name as SkeletonSection)
-			: LEGACY_SECTION_MAP[name];
-		if (!head) continue;
-		const body = m[2].trim();
-		const items = body ? [body] : [];
-		sections[head] = [...(sections[head] ?? []), ...items];
-		lines.push({ head, text: line });
+		if (m) {
+			const name = m[1];
+			const head = (SKELETON_SECTIONS as readonly string[]).includes(name)
+				? (name as SkeletonSection)
+				: LEGACY_SECTION_MAP[name];
+			if (!head) continue;
+			current = head;
+			const body = m[2].trim();
+			const items = body ? [body] : [];
+			sections[head] = [...(sections[head] ?? []), ...items];
+			lines.push({ head, text: line });
+			continue;
+		}
+		// 段头独行排版：后续非段行归属当前段（与 clampSkeleton 的 split(/(?=【)/) 归属口径对齐）
+		if (current) {
+			sections[current] = [...(sections[current] ?? []), line];
+			lines.push({ head: current, text: line });
+		}
 	}
 	return { sections, lines };
 }

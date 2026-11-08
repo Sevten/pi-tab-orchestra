@@ -50,6 +50,7 @@ import {
 	renderBoard,
 	skeletonInstructions,
 	auditSkeleton,
+	clampSkeleton,
 	emptyLedger,
 	type BoardLedger,
 	type TabRecord,
@@ -515,12 +516,12 @@ export default function boardExtension(pi: ExtensionAPI) {
 				ctx.sessionManager.getSessionId(),
 			);
 			// 分拣员机械审计（补录三第 4 条）：缺段/空主线 → 本轮分拣失败，
-			// 降级骨架空 + 活卡兜底（复用 LLM 失败路径）；通过则回填 ⚠️ 标注，
+			// 兜底 clamp 原文不清空（摘要内容保住，标注/分拣降级）；通过则回填 ⚠️ 标注，
 			// 违规（旧条目未申报去向）记日志。
 			const audit = auditSkeleton(text, prevCard);
 			if (!audit.ok) {
-				console.error(`[pi-project-switcher] 骨架审计未过，降级骨架空：${audit.reason}`);
-				return { skeleton: "", usage };
+				console.error(`[pi-project-switcher] 骨架审计未过，clamp 原文兑底：${audit.reason}`);
+				return { skeleton: clampSkeleton(text), usage };
 			}
 			for (const v of audit.violations) console.error(`[pi-project-switcher] 分拣违规：${v}`);
 			return { skeleton: audit.skeleton, usage };
