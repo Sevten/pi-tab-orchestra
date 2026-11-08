@@ -185,11 +185,11 @@ const item = (over: Partial<Parameters<typeof buildLazyInjection>[0][number]> = 
 	...over,
 });
 
-test("clipLines：超限裁剪并附「另 N 行省略」账目", () => {
+test("clipLines：超限裁剪并附「全文 N 行，本次呈现 M 行」显式截断标记（补录十七）", () => {
 	const text = Array.from({ length: 40 }, (_, i) => `line${i}`).join("\n");
 	const out = clipLines(text, LAZY_INJECTION.perMailLines);
 	assert.equal(out.split("\n").length, LAZY_INJECTION.perMailLines + 1);
-	assert.match(out, /另 10 行省略/);
+	assert.match(out, /全文 40 行，本次呈现 30 行/);
 	assert.equal(clipLines("a\nb", 30), "a\nb");
 });
 

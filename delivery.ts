@@ -193,11 +193,15 @@ export const LAZY_INJECTION = {
 	totalLines: 200,
 } as const;
 
-/** 行级裁剪：超限附「另 N 行省略」账目（不静默丢）。 */
+/**
+ * 行级裁剪：超限附显式截断标记（补录十七拍板：「全文 N 行，本次呈现 M 行」，
+ * 不许静默丢行）；全文走 tab_history。
+ */
 export function clipLines(text: string, max: number): string {
 	const lines = text.split("\n");
 	if (lines.length <= max) return text;
-	return `${lines.slice(0, max).join("\n")}\n…[另 ${lines.length - max} 行省略，全文走 tab_history]`;
+	const total = lines.length;
+	return `${lines.slice(0, max).join("\n")}\n…[全文 ${total} 行，本次呈现 ${max} 行，全文走 tab_history]`;
 }
 
 export interface LazyDeliveryItem {

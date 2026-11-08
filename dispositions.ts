@@ -1,0 +1,315 @@
+/**
+ * dispositions — §6 处置台账（补录十七，COMM-ARCH-V2）。
+ *
+ * §6 拍板：机械层只记录（投递不改相位），判断层归 origin——origin 消化某封
+ * 投递后标记处置。本模块 = 判断层的账本：每封投递投递即入账（默认「待处置」），
+ * origin 经 tab_ack 工具改档。零 LLM、零判断、不回 tab：tab_ack 只写台账。
+ *
+ * 五档处置（用户拍板全四项，含「已放弃」）：
+ *   待处置（投递即入账）/ 已交付 / 有欠账 / 需追问 / 已放弃
+ *
+ * 联动（全部机械）：
+ * - kind:提问 超 24h 未答 → 自动标「需追问」（by = system:提问超时，留 history）；
+ * - 标「有欠账」→ 自动建 open item（骨架由程序，描述 = note 原文），
+ *   改档到 已交付/已放弃 即显式清除；
+ * - 「待处置」超 24h → 看板标红提示（仅提示，不自动处置，renderBoard 消费）；
+ * - note 由 origin 原文落盘，缺失时程序兜底文案，从不生成语义内容。
+ *
+ * 本模块只做纯逻辑 + JSON 落盘；工具接线在 index.ts，看板消费在 board.ts /
+ * board-core.ts。账本每 origin 会话一份（与 board 台账同目录语义）：
+ * STATE_ROOT/delivery-ledger/<sessionId>.json，跨会话合并读取（tab 生命周期
+ * 真相机器全局），写入落当前会话文件。
+ */
+
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { STATE_ROOT } from "./snapshot.ts";
+
+/**
+ * 状态根延迟解析：env 覆盖在调用时生效（模块加载后才设 env 的测试/冒烟场地
+ * 也能隔离——与 snapshot.STATE_ROOT 的加载期常量语义不同，这里逐调用读）。
+ */
+export function resolveStateRoot(): string {
+	return process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] || STATE_ROOT;
+}
+
+/* ------------------------------------------------------------------ */
+/* 数据形状                                                            */
+/* ------------------------------------------------------------------ */
+
+export const DISPOSITIONS = ["待处置", "已交付", "有欠账", "需追问", "已放弃"] as const;
+export type Disposition = (typeof DISPOSITIONS)[number];
+
+/** 处置变更历史的一条（幂等重放与审计依据）。 */
+export interface DispositionChange {
+	at: string;
+	from: Disposition;
+	to: Disposition;
+	/** 谁改的：origin（tab_ack）或 system:提问超时（自动联动）。 */
+	by: string;
+	/** 本次变更随附的 note 原文（无则缺省）。 */
+	note?: string;
+}
+
+/** §6 账目主记录：一封投递一条（id 唯一 = 账目主键）。 */
+export interface DeliveryRecord {
+	/** 唯一 id（= 邮件 id，mailbox writeMail 已保证全局唯一）。 */
+	id: string;
+	/** tab 展示标签（与 board 台账同 key）。 */
+	tab: string;
+	/** 投递 tab 的会话 id。 */
+	sessionId: string;
+	/** 正文所在轮次（信封自带，缺省诚实留空）。 */
+	turn?: number;
+	/** 信封 kind：结论 | 提问 | 中间叙述 | 系统通知。 */
+	kind: string;
+	/** settle 时 git HEAD（evidence 机械收集，缺省留空）。 */
+	commit?: string;
+	/** 结算投递时间（ISO）。 */
+	settledAt: string;
+	disposition: Disposition;
+	/** origin 处置说明原文（缺失时程序兜底文案）。 */
+	note?: string;
+	disposedAt?: string;
+	by?: string;
+	/** 变更历史（含入账事件之外的全部改档）。 */
+	history: DispositionChange[];
+	/** 标「有欠账」时自动建的 open item（描述 = note 原文）；显式清除即撤。 */
+	openItem?: string;
+}
+
+/** 持久化账本（每 origin 会话一份 JSON）。 */
+export interface DeliveryLedger {
+	v: number;
+	updatedAt: string;
+	deliveries: Record<string, DeliveryRecord>;
+}
+
+export const DELIVERY_LEDGER_VERSION = 1;
+
+/** note 缺失时的程序兜底文案（不生成语义内容）。 */
+export const FALLBACK_NOTE = "（origin 未附说明）";
+
+/** 24h 阈值：提问自动需追问 / 待处置标红提示共用（env 可覆，测试用）。 */
+export const STALE_MS = 24 * 3600 * 1000;
+export const STALE_ENV_VAR = "PI_PPS_DELIVERY_STALE_MS";
+
+export function resolveStaleMs(env: NodeJS.ProcessEnv = process.env): number {
+	const raw = env[STALE_ENV_VAR];
+	if (raw !== undefined) {
+		const n = Number(raw);
+		if (Number.isFinite(n) && n >= 0) return n;
+	}
+	return STALE_MS;
+}
+
+/* ------------------------------------------------------------------ */
+/* 纯逻辑：入账 / 处置 / 联动                                          */
+/* ------------------------------------------------------------------ */
+
+export function emptyDeliveryLedger(now: string): DeliveryLedger {
+	return { v: DELIVERY_LEDGER_VERSION, updatedAt: now, deliveries: {} };
+}
+
+/** 投递即入账：disposition 默认「待处置」，history 以入账事件开头。 */
+export function recordDelivery(
+	ledger: DeliveryLedger,
+	rec: Omit<DeliveryRecord, "disposition" | "history">,
+	now: string,
+): DeliveryRecord {
+	const full: DeliveryRecord = {
+		...rec,
+		disposition: "待处置",
+		history: [{ at: now, from: "待处置", to: "待处置", by: "delivery" }],
+	};
+	ledger.deliveries[full.id] = full;
+	ledger.updatedAt = now;
+	return full;
+}
+
+export interface AckParams {
+	/** 账目主键；缺省 = 该 tab 最新「待处置」投递（再退最新一条）。 */
+	deliveryId?: string;
+	/** deliveryId 缺省时按 tab 找目标（tab 展示标签）。 */
+	tab?: string;
+	/** 五档之一（工具 schema 已约束）。 */
+	outcome: Disposition;
+	/** origin 原文落盘；缺失用程序兜底文案。 */
+	note?: string;
+	by: string;
+	now: string;
+}
+
+export type AckOutcome =
+	| { ok: true; record: DeliveryRecord; changed: boolean }
+	| { ok: false; error: string };
+
+/**
+ * tab_ack 的纯逻辑核：只写台账、零 LLM、零判断、不回 tab。
+ * - 目标：deliveryId 优先；否则该 tab 最新「待处置」；再退该 tab 最新一条。
+ * - 幂等：同档位且同 note → 不追加 history（changed=false），重复 ack 无副作用。
+ * - 联动：有欠账 → 自动建 open item（描述 = note 原文）；已交付/已放弃 → 显式清除。
+ */
+export function ackDelivery(ledger: DeliveryLedger, params: AckParams): AckOutcome {
+	const at = params.now;
+	let rec: DeliveryRecord | undefined;
+	if (params.deliveryId) {
+		rec = ledger.deliveries[params.deliveryId];
+		if (!rec) return { ok: false, error: `no delivery with id ${params.deliveryId}` };
+	} else {
+		if (!params.tab) return { ok: false, error: "either deliveryId or tab is required" };
+		const ofTab = Object.values(ledger.deliveries)
+			.filter((d) => d.tab === params.tab)
+			.sort((a, b) => (a.settledAt < b.settledAt ? 1 : a.settledAt > b.settledAt ? -1 : 0)); // 稳定序：同刻按入账序
+		rec = ofTab.find((d) => d.disposition === "待处置") ?? ofTab[0];
+		if (!rec) return { ok: false, error: `no delivery recorded for tab ${params.tab}` };
+	}
+	const note = params.note?.trim() ? params.note : FALLBACK_NOTE;
+	if (rec.disposition === params.outcome && rec.note === note) {
+		return { ok: true, record: rec, changed: false }; // 幂等：同档同 note 不记历史
+	}
+	const change: DispositionChange = {
+		at,
+		from: rec.disposition,
+		to: params.outcome,
+		by: params.by,
+		...(params.note?.trim() ? { note: params.note } : {}),
+	};
+	rec.history.push(change);
+	rec.disposition = params.outcome;
+	rec.note = note;
+	rec.disposedAt = at;
+	rec.by = params.by;
+	// 联动：有欠账 → 自动建 open item（描述 = note 原文）；已交付/已放弃 → 显式清除
+	if (params.outcome === "有欠账") rec.openItem = note;
+	else delete rec.openItem;
+	ledger.updatedAt = at;
+	return { ok: true, record: rec, changed: true };
+}
+
+/**
+ * 自动联动：kind「提问」的待处置投递超 24h（env 可覆）→ 自动标「需追问」。
+ * 只动这一档；「待处置」超时的标红提示由渲染端判 isStalePending（不自动处置）。
+ * 返回被自动改档的记录数。
+ */
+export function applyAutoFollowUp(ledger: DeliveryLedger, now = Date.now(), staleMs = resolveStaleMs()): number {
+	let changed = 0;
+	const at = new Date(now).toISOString();
+	for (const rec of Object.values(ledger.deliveries)) {
+		if (rec.kind !== "提问" || rec.disposition !== "待处置") continue;
+		const t = Date.parse(rec.settledAt);
+		if (!Number.isFinite(t) || now - t <= staleMs) continue;
+		rec.history.push({ at, from: rec.disposition, to: "需追问", by: "system:提问超时" });
+		rec.disposition = "需追问";
+		rec.note = FALLBACK_NOTE;
+		rec.disposedAt = at;
+		rec.by = "system:提问超时";
+		ledger.updatedAt = at;
+		changed++;
+	}
+	return changed;
+}
+
+/** 「待处置」超 24h（env 可覆）：看板标红提示判据（仅提示，不自动处置）。 */
+export function isStalePending(rec: DeliveryRecord, now = Date.now(), staleMs = resolveStaleMs()): boolean {
+	if (rec.disposition !== "待处置") return false;
+	const t = Date.parse(rec.settledAt);
+	return Number.isFinite(t) && now - t > staleMs;
+}
+
+/** 一个 tab 的处置统计（看板「处置」列与 --debt 筛选取数）。 */
+export interface TabDispositions {
+	/** 待处置数。 */
+	pending: number;
+	/** 有欠账（且 openItem 在）数。 */
+	debt: number;
+	/** 需追问数。 */
+	followUp: number;
+	/** 待处置超 24h（标红提示）数。 */
+	stalePending: number;
+	/** 最新一条记录的档位（缺省留空）。 */
+	latest?: Disposition;
+}
+
+export function tabDispositions(deliveries: DeliveryRecord[], now = Date.now(), staleMs = resolveStaleMs()): TabDispositions {
+	const out: TabDispositions = { pending: 0, debt: 0, followUp: 0, stalePending: 0 };
+	for (const d of deliveries) {
+		if (d.disposition === "待处置") {
+			out.pending++;
+			if (isStalePending(d, now, staleMs)) out.stalePending++;
+		} else if (d.disposition === "有欠账" && d.openItem) out.debt++;
+		else if (d.disposition === "需追问") out.followUp++;
+	}
+	const sorted = [...deliveries].sort((a, b) => (a.settledAt < b.settledAt ? 1 : a.settledAt > b.settledAt ? -1 : 0)); // 稳定序：同刻按入账序
+	const latest = sorted[0];
+	if (latest) out.latest = latest.disposition;
+	return out;
+}
+
+/* ------------------------------------------------------------------ */
+/* 落盘（每 origin 会话一份；读合并全局、写当前会话）                    */
+/* ------------------------------------------------------------------ */
+
+export function deliveryLedgerDir(root = resolveStateRoot()): string {
+	return join(root, "delivery-ledger");
+}
+
+export function deliveryLedgerPath(sessionId: string, root = resolveStateRoot()): string {
+	return join(deliveryLedgerDir(root), `${sessionId.replace(/[^A-Za-z0-9._-]+/g, "_")}.json`);
+}
+
+function parseLedger(raw: string): DeliveryLedger | null {
+	try {
+		const parsed = JSON.parse(raw) as DeliveryLedger;
+		if (parsed?.v !== DELIVERY_LEDGER_VERSION || !parsed.deliveries || typeof parsed.deliveries !== "object") return null;
+		return parsed;
+	} catch {
+		return null; // 坏文件跳过
+	}
+}
+
+/** 单会话读取（坏文件 → 空账本）。 */
+export function loadDeliveryLedger(sessionId: string, root = resolveStateRoot()): DeliveryLedger {
+	try {
+		return parseLedger(readFileSync(deliveryLedgerPath(sessionId, root), "utf8")) ?? emptyDeliveryLedger(new Date().toISOString());
+	} catch {
+		return emptyDeliveryLedger(new Date().toISOString());
+	}
+}
+
+/** 跨会话合并读取（同 id 以 updatedAt 新者胜；tab 生命周期真相机器全局）。 */
+export function loadMergedDeliveryLedger(sessionId: string, root = resolveStateRoot()): DeliveryLedger {
+	const merged = emptyDeliveryLedger(new Date().toISOString());
+	const mergeOne = (ledger: DeliveryLedger, prefer: boolean): void => {
+		for (const [id, rec] of Object.entries(ledger.deliveries)) {
+			const existing = merged.deliveries[id];
+			if (!existing || prefer || rec.settledAt >= existing.settledAt) merged.deliveries[id] = rec;
+		}
+	};
+	mergeOne(loadDeliveryLedger(sessionId, root), true);
+	try {
+		for (const name of readdirSync(deliveryLedgerDir(root))) {
+			if (!name.endsWith(".json")) continue;
+			const sid = name.replace(/\.json$/, "");
+			if (sid === sessionId.replace(/[^A-Za-z0-9._-]+/g, "_")) continue;
+			try {
+				const parsed = parseLedger(readFileSync(join(deliveryLedgerDir(root), name), "utf8"));
+				if (parsed) mergeOne(parsed, false);
+			} catch {
+				/* 单文件坏：跳过 */
+			}
+		}
+	} catch {
+		/* 目录不可读：只剩当前文件 */
+	}
+	return merged;
+}
+
+export function saveDeliveryLedger(sessionId: string, ledger: DeliveryLedger, root = resolveStateRoot()): void {
+	try {
+		mkdirSync(deliveryLedgerDir(root), { recursive: true });
+		writeFileSync(deliveryLedgerPath(sessionId, root), JSON.stringify(ledger, null, "\t"));
+	} catch {
+		/* 账本写不进去不致命：会话内提取照常工作 */
+	}
+}

@@ -113,12 +113,12 @@ test("renderBoard: 统一表格——表头行 + 列序固定 + 紧急度排序 
 	]);
 	const lines = text.split("\n");
 	assert.match(lines[0], /共 4：在跑 1 · 已回执 2 · 已自退 1 · 已关闭 0 · 待答 1/);
-	assert.equal(lines[1], "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 最近工具 | 模型 | 来源 | 要点");
-	// 紧急度排序：待答 > 在跑 > 欠账 > 其余
-	assert.match(lines[2], /^doc-3 \(docs\) \| 已自退 \| .* \| 自有 \| 未答×2/);
+	assert.equal(lines[1], "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 最近工具 | 模型 | 来源 | 处置 | 要点");
+	// 紧急度排序：待答 > 在跑 > 欠账 > 其余（补录十七：处置列插在来源与要点之间）
+	assert.match(lines[2], /^doc-3 \(docs\) \| 已自退 \| .* \| 自有 \| — \| 未答×2/);
 	assert.match(lines[3], /^api-1 \(api\) \| 在跑 \|/);
-	assert.match(lines[3], / \| 自有 \| —$/);
-	assert.match(lines[4], /^web-2 \(web\) \| 已回执 \| .* \| 派遣 \| 等待用户确认 A or B$/);
+	assert.match(lines[3], / \| 自有 \| — \| —$/);
+	assert.match(lines[4], /^web-2 \(web\) \| 已回执 \| .* \| 派遣 \| — \| 等待用户确认 A or B$/);
 	assert.ok(!text.includes("done-4 ("), "已结无欠账折叠为计数行");
 	assert.ok(!text.includes("图例:"), "图例取消，含义由表头承担");
 	assert.match(text, /近 7 天 1 单已结（全史 \/portfolio，逐单 \/tab-board --all）/);
@@ -136,9 +136,9 @@ test("renderBoard: 缺值填 —；已结束行照排轮次/龄/ctx%（补录十
 		{ nowMs, collapse: false },
 	);
 	const row = text.split("\n")[2];
-	assert.match(row, /^old \(p\) \| 已回执 \| 12轮 \| 12\.0h \| 42% \| bash \| glm-5\.3-flash \| 自有 \| 完成$/);
+	assert.match(row, /^old \(p\) \| 已回执 \| 12轮 \| 12\.0h \| 42% \| bash \| glm-5\.3-flash \| 自有 \| — \| 完成$/);
 	const bare = renderBoard([{ label: "bare", project: "p", status: "running", lastAt: "" }], { nowMs });
-	assert.match(bare.split("\n")[2], /\| — \| — \| — \| — \| — \| 自有 \| —$/);
+	assert.match(bare.split("\n")[2], /\| — \| — \| — \| — \| — \| 自有 \| — \| —$/);
 });
 
 test("renderBoard: 空看板", () => {
@@ -743,7 +743,7 @@ test("挂账豁免：带 openItems/未答问题者超窗也全文常驻，挂账
 	assert.equal(isAged(noDebt, now, win), true);
 	const text = renderBoard([withDebt, withQ, noDebt], { nowMs: now, recentWindowMs: win });
 	assert.match(text, /d-1 \(p\) \| 已回执/);
-	assert.match(text, /q-1 \(p\) \| 已自退 .* \| 自有 \| 未答×1/);
+	assert.match(text, /q-1 \(p\) \| 已自退 .* \| 自有 \| — \| 未答×1/);
 	assert.ok(!text.includes("n-1 ("));
 });
 
@@ -806,7 +806,7 @@ test("回归：会话条目被压缩清空后，跨会话台账合并兜底（/b
 		const text = notified.join("\n");
 		// 收敛后口径：在跑 + 挂账豁免者明细行，已结无欠账（含近窗 done-1）折叠计数行
 		assert.match(text, /debt-1 \(a\) \| 已回执/);
-		assert.match(text, / \| 自有 \| 等拍板$/m, "挂账进要点列");
+		assert.match(text, / \| 自有 \| — \| 等拍板$/m, "挂账进要点列（处置列 — 在前）");
 		assert.ok(!text.includes("done-1 ("), "近窗已结无欠账折叠为计数行");
 		assert.ok(!text.includes("old-1 ("));
 		assert.match(text, /近 \d+ 天 2 单已结/);
@@ -1047,4 +1047,64 @@ test("renderBoard detail 模式：回执三字段全文逐行附后（tab_board 
 	assert.ok(detail.includes(`Outcome: ${outcome}`)); // 全文不截断
 	assert.ok(detail.includes("Changes: a.ts, b.ts @ deadbeef"));
 	assert.ok(!detail.includes("Open items: none")); // 占位挂账不出行
+});
+
+/* ------------------------------------------------------------------ */
+/* 补录十七：处置列 / --debt 筛选 / 标红提示 / portfolio 投递→处置时间线 */
+/* ------------------------------------------------------------------ */
+
+test("renderBoard：处置列——待处置×N、⏰超24h标红提示、欠账/追问计数（补录十七）", () => {
+	const text = renderBoard(
+		[
+			{
+				label: "dl-1", project: "p", status: "running", lastAt: "",
+				deliveries: { pending: 2, debt: 0, followUp: 0, stalePending: 1, latest: "待处置" },
+			},
+			{
+				label: "dl-2", project: "p", status: "running", lastAt: "",
+				deliveries: { pending: 0, debt: 1, followUp: 1, stalePending: 0, latest: "需追问" },
+			},
+			{ label: "dl-3", project: "p", status: "reported", outcome: "ok", lastAt: "t" },
+		],
+		{ nowMs: 0, collapse: false },
+	);
+	assert.match(text, /dl-1 \(p\).*\| ⏰待处置×2 \|/);
+	assert.match(text, /dl-2 \(p\).*\| 欠账×1·追问×1 \|/);
+	assert.match(text, /dl-3 \(p\).*\| — \| ok/);
+});
+
+test("renderBoard debtOnly：只看待处置/有欠账/需追问（tab_board --debt 取数）", () => {
+	const records = [
+		{ label: "debt", project: "p", status: "reported" as const, outcome: "ok", lastAt: "t", deliveries: { pending: 0, debt: 2, followUp: 0, stalePending: 0 } },
+		{ label: "clean", project: "p", status: "reported" as const, outcome: "ok", lastAt: "t" },
+		{ label: "pend", project: "p", status: "running" as const, lastAt: "", deliveries: { pending: 1, debt: 0, followUp: 0, stalePending: 0 } },
+	];
+	const filtered = renderBoard(records, { nowMs: 0, collapse: false, debtOnly: true });
+	assert.match(filtered, /debt \(p\)/);
+	assert.match(filtered, /pend \(p\)/);
+	assert.ok(!filtered.includes("clean ("), "无处置欠账者被 --debt 筛掉");
+	const all = renderBoard(records, { nowMs: 0, collapse: false });
+	assert.ok(all.includes("clean ("));
+});
+
+test("portfolioView：处置记录转 delivered/disposed 时间线（投递→处置，补录十七）", async () => {
+	const records = [{ label: "api-1", project: "p", status: "reported" as const, lastAt: "t" }];
+	const dispositions = [
+		{
+			id: "m1", tab: "api-1", sessionId: "s", kind: "结论", settledAt: "2026-11-09T10:00:00Z",
+			disposition: "已交付" as const, note: "ok", disposedAt: "2026-11-09T11:00:00Z", by: "steward",
+			history: [
+				{ at: "2026-11-09T10:00:00Z", from: "待处置" as const, to: "待处置" as const, by: "delivery" },
+				{ at: "2026-11-09T11:00:00Z", from: "待处置" as const, to: "已交付" as const, by: "steward", note: "ok" },
+			],
+		},
+	];
+	const { portfolioView } = await import("../board-core.ts");
+	const view = portfolioView(records, [], "2026-11-09T12:00:00Z", dispositions);
+	const t = view.tabs[0].timeline;
+	assert.equal(t.filter((e) => e.kind === "delivered").length, 1);
+	assert.equal(t.filter((e) => e.kind === "disposed").length, 1);
+	assert.match(t.find((e) => e.kind === "disposed")?.text ?? "", /待处置→已交付 by steward/);
+	// 入账事件（待处置→待处置）不重复出现
+	assert.ok(!t.some((e) => e.text.includes("待处置→待处置")));
 });

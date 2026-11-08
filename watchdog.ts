@@ -355,14 +355,14 @@ export interface WatchdogTickDeps {
 	config?: WatchdogRunConfig;
 	now?: () => number;
 	log?: (msg: string) => void;
-	/** 存活核对（补录十六，与 GC 共享判定）：label→windowId 映射。缺省 = 不做窗口核对。 */
+	/** 存活核对（补录十七，与 GC 共享判定）：label→windowId 映射。缺省 = 不做窗口核对。 */
 	windowIdByLabel?: WindowIdByLabel;
 	/** tmux 存活 windowId 集合。与上者同时给出才启用 overdue/silent-idle 告警前核对。 */
 	aliveWindowIds?: Set<string>;
 }
 
 /**
- * 存活核对（补录十六，修「tab 已关闭仍反复告警」）：overdue/silent-idle 在
+ * 存活核对（补录十七，修「tab 已关闭仍反复告警」）：overdue/silent-idle 在
  * emit 前先核对窗口与进程是否存活（与台账 GC 共享 isTabAliveByLabel 单一
  * 判定）；已消亡相位行在 evaluateSignals 入口即被过滤。
  */
@@ -440,7 +440,7 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 		byOrigin.set(a.originSessionId, list);
 	}
 	for (const [originSessionId, list] of byOrigin) {
-		// 补录十六（§8-4）：迁入统一队列——delivery 信封（sender=system，kind=系统
+		// 补录十七（§8-4）：迁入统一队列——delivery 信封（sender=system，kind=系统
 		// 通知，system.type=watchdog）；正文保留 [watchdog] 抬头与 event id
 		// （watchdog_events 注释流依赖）。旧式 watchdog 邮件解析保留一版兼容回放。
 		writeMail(deps.mailboxDir, {
@@ -487,7 +487,7 @@ export function startWatchdog(opts: {
 	const intervalMs =
 		opts.intervalMs ?? (Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_WD_INTERVAL_MS);
 	// 启动即首扫（补 pi 不在窗口内攒下的异常；磁盘冷却状态防重复）。
-	// 存活核对（补录十六）：每个 tick 先取 tmux 存活窗口集合（失败则本轮
+	// 存活核对（补录十七）：每个 tick 先取 tmux 存活窗口集合（失败则本轮
 	// 不做窗口核对，退回旧行为），再跑同步扫描。
 	const fetchAlive = async (): Promise<{ windowIdByLabel?: WindowIdByLabel; aliveWindowIds?: Set<string> }> => {
 		try {

@@ -157,19 +157,32 @@ export interface TombstoneDeps {
 	exitedAt?: string;
 }
 
-/** 投递 tombstone。返回 false = 无 origin 可投递（不是被派遣的 tab）。 */
+/**
+ * 投递 tombstone。返回 false = 无 origin 可投递（不是被派遣的 tab）。
+ *
+ * 补录十七（§8-4）：改走统一队列——delivery 信封（sender=system，kind=系统
+ * 通知，system.type=tombstone 携带机械侧效果事实）；origin 侧的旧式 tombstone
+ * 邮件解析保留一版兼容回放（mailbox isDeliverable + index receiveTombstone）。
+ */
 export function writeTombstoneMail(deps: TombstoneDeps): boolean {
 	if (!deps.originSessionId) return false;
+	const exitedAt = deps.exitedAt ?? new Date().toISOString();
 	writeMail(deps.mailboxDir ?? MAILBOX_DIR, {
-		kind: "tombstone",
+		kind: "delivery",
 		originSessionId: deps.originSessionId,
 		from: { label: deps.tabLabel, project: deps.tabProject },
-		tombstone: {
-			sessionId: deps.tabSessionId,
-			exitedAt: deps.exitedAt ?? new Date().toISOString(),
-			idleMinutes: deps.idleMinutes,
+		delivery: {
+			kind: "系统通知",
+			text: `[tab 自退 ${deps.tabLabel}] 空闲 ${deps.idleMinutes} 分钟无追问，于 ${exitedAt} 自行退出。`,
+			system: {
+				type: "tombstone",
+				sessionId: deps.tabSessionId,
+				exitedAt,
+				idleMinutes: deps.idleMinutes,
+			},
+			tabSessionId: deps.tabSessionId,
 		},
-		at: deps.exitedAt ?? new Date().toISOString(),
+		at: exitedAt,
 	});
 	return true;
 }

@@ -57,9 +57,24 @@ export interface QuestionPayload {
  * 补录十三（通信架构 v2）：settle 自动投递信封的 kind 字段。
  * 忘标兜底按「结论」处理并标「未分类」——错标零损失，禁止丢弃或延迟。
  */
-export type DeliveryKind = "结论" | "提问" | "中间叙述";
+/**
+ * 补录十七（§8-4）：系统通知子类——tombstone/watchdog/tab-error 三类事件迁入
+ * 统一队列后经 delivery 信封投递（sender=system, kind=系统通知）；system 字段
+ * 携带机械侧效果所需的子类事实（如 tombstone 的 sessionId/exitedAt）。
+ */
+export type SystemNotice =
+	| { type: "tombstone"; sessionId: string; exitedAt: string; idleMinutes: number }
+	| { type: "watchdog" }
+	| { type: "tab-error"; streak: number; startedAt: string };
 
-export const DELIVERY_KINDS: readonly DeliveryKind[] = ["结论", "提问", "中间叙述"];
+/**
+ * 补录十三（通信架构 v2）：settle 自动投递信封的 kind 字段。
+ * 忘标兜底按「结论」处理并标「未分类」——错标零损失，禁止丢弃或延迟。
+ * 补录十七（§8-4）：新增「系统通知」（仅扩展生产，tab 侧 LLM 永远取不到此值）。
+ */
+export type DeliveryKind = "结论" | "提问" | "中间叙述" | "系统通知";
+
+export const DELIVERY_KINDS: readonly DeliveryKind[] = ["结论", "提问", "中间叙述", "系统通知"];
 
 /** settle 自动投递信封正文（tab→origin，kind 任取其一）。 */
 export interface DeliveryPayload {
@@ -67,12 +82,14 @@ export interface DeliveryPayload {
 	kind: DeliveryKind;
 	/** 最后一条正文原文（直通用户，不加工）。 */
 	text: string;
-	/** true = tab 忘标 kind，兜底按结论处理。 */
-	unclassified: boolean;
+	/** true = tab 忘标 kind，兜底按结论处理；系统通知（扩展生产）无此字段。 */
+	unclassified?: boolean;
 	/** 投递 tab 的会话 id（回程 @tab 直回的寻址依据）。 */
 	tabSessionId: string;
 	/** 正文所在轮次（1 起；对账摘要的轮数基线）。 */
 	turn?: number;
+	/** 系统通知子类事实（kind = 系统通知时必有；§8-4）。 */
+	system?: SystemNotice;
 }
 
 /** tab 空闲自退留痕（tab→origin：告知“我走了”，含 sessionId 与退出时间）。 */
@@ -141,13 +158,17 @@ function isDeliverable(parsed: Mail | null | undefined): boolean {
 		);
 	}
 	if (parsed.kind === "delivery") {
-		return (
-			typeof parsed.delivery?.text === "string" &&
-			Boolean(parsed.delivery.text.trim()) &&
-			DELIVERY_KINDS.includes(parsed.delivery.kind) &&
-			typeof parsed.delivery.tabSessionId === "string" &&
-			Boolean(parsed.delivery.tabSessionId)
-		);
+		const d = parsed.delivery;
+		const bodyOk =
+			typeof d?.text === "string" &&
+			Boolean(d.text.trim()) &&
+			DELIVERY_KINDS.includes(d.kind);
+		if (!bodyOk) return false;
+		// 系统通知（§8-4）：子类事实必备，tabSessionId 无路由意义（不回系统）。
+		if (d.kind === "系统通知") {
+			return typeof d.system?.type === "string" && Boolean(d.system.type);
+		}
+		return typeof d.tabSessionId === "string" && Boolean(d.tabSessionId);
 	}
 	if (parsed.kind === "tombstone") {
 		return (

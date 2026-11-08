@@ -17,7 +17,8 @@
  */
 
 import { findLastEnter, type EntryLike } from "./breadcrumbs.ts";
-import { MAILBOX_DIR, writeMail, type QuestionPayload } from "./mailbox.ts";
+import { MAILBOX_DIR, writeMail, type Mail, type QuestionPayload, type SystemNotice } from "./mailbox.ts";
+import { fmtDuration } from "./board-core.ts";
 import type { TabMarker } from "./dispatch.ts";
 
 /** 自定义消息类型（registerMessageRenderer + 重启重建共用）。 */
@@ -81,7 +82,7 @@ export interface DeliveryDetails {
 	/** 展示编号：提问用 @n（路由用，与 QuestionBoard 同号），其余 #n。 */
 	n: number;
 	mailId: string;
-	kind: "结论" | "提问" | "中间叙述";
+	kind: "结论" | "提问" | "中间叙述" | "系统通知";
 	unclassified: boolean;
 	/** 直通用户的原文。 */
 	text: string;
@@ -91,15 +92,51 @@ export interface DeliveryDetails {
 	at: string;
 	/** 正文所在轮次（对账摘要的轮数基线）。 */
 	turn?: number;
+	/** 系统通知子类事实（§8-4；kind = 系统通知时必有）。 */
+	system?: SystemNotice;
+	// ---- 补录十七：结构化信封字段（缺 = 事实不可得，渲染端诚实留 —） ----
+	/** tab 所在 tmux 窗口 id。 */
+	windowId?: string;
+	/** 机械相位（在跑/已停/已退/已关闭）。 */
+	phase?: string;
+	/** settle 时 git HEAD。 */
+	commit?: string;
+	/** 上下文水位（0..1）。 */
+	ctxPercent?: number | null;
+	/** 投递序号（本会话第 N 封）。 */
+	seq?: number;
+	/** 模型 id。 */
+	model?: string;
+	/** 正文总行数（截断标记账目基数）。 */
+	totalLines?: number;
+	/** 本次呈现行数（< totalLines 时附截断标记）。 */
+	shownLines?: number;
 }
 
 /**
- * 投递卡片进上下文的正文：只留信封头计数（补录十三③：origin 上下文零占用）。
- * 原文在 details 里，渲染器直通用户。
+ * 投递卡片进上下文的正文（补录十七：结构化信封头）：第一行保留路由头
+ * （@N/#N 直回肌肉记忆不变）；二三行为结构化字段（窗口/会话/相位/结算+龄/
+ * 轮/commit/ctx/序号/模型），缺字段诚实留 —；截断时附「全文 N 行，本次呈现
+ * M 行」。原文在 details 里，渲染器直通用户。
  */
 export function deliveryCardText(d: DeliveryDetails): string {
 	const id = d.kind === "提问" ? `@${d.n}` : `#${d.n}`;
-	return `[tab 邮件 ${id} · ${d.tabLabel} (${d.tabProject}) · kind:${d.kind}${d.unclassified ? " · 未分类" : ""} · 原文已直通用户]`;
+	const head = `[tab 邮件 ${id} · ${d.tabLabel} (${d.tabProject}) · kind:${d.kind}${d.unclassified ? " · 未分类" : ""} · 原文已直通用户]`;
+	const dash = "—";
+	const o = (v: string | number | null | undefined) => (v === undefined || v === null || v === "" ? dash : String(v));
+	const age = (() => {
+		const t = Date.parse(d.at);
+		return Number.isFinite(t) ? fmtDuration(Math.max(0, Date.now() - t)) : dash;
+	})();
+	const lines = [
+		head,
+		`窗口 ${o(d.windowId)} · 会话 ${o(d.tabSessionId)} · 相位 ${o(d.phase)} · 结算 ${o(d.at)}（龄 ${age}）`,
+		`轮 ${o(d.turn)} · commit ${o(d.commit)} · ctx ${typeof d.ctxPercent === "number" ? `${Math.round(d.ctxPercent * 100)}%` : dash} · 第 ${o(d.seq)} 封 · 模型 ${o(d.model)}`,
+	];
+	if (typeof d.totalLines === "number" && typeof d.shownLines === "number" && d.shownLines < d.totalLines) {
+		lines.push(`全文 ${d.totalLines} 行，本次呈现 ${d.shownLines} 行`);
+	}
+	return lines.join("\n");
 }
 
 /** tab-downlink 卡片 details（origin→tab 消息回显；原文只给渲染器）。 */

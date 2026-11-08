@@ -20,7 +20,18 @@
 /* 数据形状                                                            */
 /* ------------------------------------------------------------------ */
 
-export type TabStatus = "running" | "reported" | "exited" | "closed";
+export type TabStatus = "running" | "reported" | "exited" | "closed" | "dead-inferred";
+
+/** 笔记过期阈值：detail 视图提示「可能过期」（补录十七）。 */
+export const NOTE_STALE_MS = 7 * 24 * 3600 * 1000;
+
+/** 笔记是否已过期（>7 天未更新）——纯展示提示，不参与任何机械判断。 */
+export function noteStale(noteUpdatedAt: string | undefined, nowMs: number): boolean {
+	const t = Date.parse(noteUpdatedAt ?? "");
+	return Number.isFinite(t) && nowMs - t > NOTE_STALE_MS;
+}
+
+import type { TabDispositions, DeliveryRecord } from "./dispositions.ts";
 
 /** 看板上一行 = 一个 tab 的生命周期记录。 */
 export interface TabRecord {
@@ -48,8 +59,19 @@ export interface TabRecord {
 	closedAt?: string;
 	closedBy?: string;
 	closedReason?: string;
+	/** GC 对账（补录十七）：相位=running 但窗口消亡且无存活进程时的推断标记。
+	 *  行保留（审计/portfolio 复盘），只是不计入「在跑」。 */
+	deadAt?: string;
+	deadReason?: string;
+	/** 自由笔记（补录十七）：每 tab 一条覆盖写，纯存原文；扩展不加工、
+	 *  不参与机械判断、不影响相位与计数；仅看板 --detail 显示。 */
+	note?: string;
+	noteUpdatedAt?: string;
+	noteAuthor?: string;
 	/** 在跑统计（快照合并所得，不入盘真源语义——渲染增强字段）。 */
 	live?: LiveStat;
+	/** §6 处置统计（补录十七：delivery-ledger 合并所得，渲染增强字段）。 */
+	deliveries?: TabDispositions;
 	/** 来源判定（补录十一）：派遣（有任务欠回执，可催可纠）vs 自有（用户手开/
 	 *  tab_reopen 摆回，只观察不插手）。快照 dispatched=true 时置位，随台账持久化；
 	 *  无快照且台账无记录的缺省自有（保守）。 */
@@ -328,6 +350,7 @@ const STATUS_TEXT: Record<TabStatus, string> = {
 	reported: "已回执",
 	exited: "已自退",
 	closed: "已关闭",
+	"dead-inferred": "已消亡(推断)",
 };
 
 /** 老化近窗 env（小时）：已结 tab 计数行的统计窗，默认 7d=168h（补录二「近 7 天 N 单已结」）。 */
@@ -437,6 +460,8 @@ function gistOf(r: TabRecord): string {
 		gist = oneLineN(`关闭：${r.closedReason ?? r.closedBy ?? "?"}`, 60);
 	} else if (r.status === "exited" && r.exitedAt) {
 		gist = oneLineN(`自退 ${r.exitedAt}`, 60);
+	} else if (r.status === "dead-inferred") {
+		gist = oneLineN(`消亡推断：${r.deadReason ?? "?"}`, 60);
 	} else {
 		gist = "—";
 	}
@@ -451,12 +476,32 @@ function urgencyRank(r: TabRecord): number {
 	return 3;
 }
 
+/** 处置列取数（补录十七）：待处置×N（⏰=超24h标红提示）·欠×N·追×N；无则 —。 */
+function dispositionCol(d: TabDispositions | undefined): string {
+	if (!d) return "—";
+	const parts: string[] = [];
+	if (d.pending > 0) parts.push(`${d.stalePending > 0 ? "⏰" : ""}待处置×${d.pending}`);
+	if (d.debt > 0) parts.push(`欠账×${d.debt}`);
+	if (d.followUp > 0) parts.push(`追问×${d.followUp}`);
+	return parts.length ? parts.join("·") : "—";
+}
+
+/**
+ * §6 --debt 筛选取数：只看待处置/有欠账/需追问（补录十七拍板）。
+ */
+export function hasDispositionDebt(r: TabRecord): boolean {
+	const d = r.deliveries;
+	return Boolean(d && (d.pending > 0 || d.debt > 0 || d.followUp > 0));
+}
+
 /**
  * 渲染看板文本（补录十一·统一表格化）：一张表、全表同 schema，不再分两种版式。
- * 列序固定并带一行表头：名称(项目)|相位|轮次|运行龄|上下文水位|最近工具|模型|来源|要点；
+ * 列序固定并带一行表头：名称(项目)|相位|轮次|运行龄|上下文水位|最近工具|模型|来源|处置|要点；
  * 缺值填 —（要么全有、要么整行折进计数）。已结束行照排轮次/龄/ctx%（可 adopt
  * 续话时的恢复依据）。相位只有 4 值；来源只分 派遣/自有 两值。图例取消，
  * 含义由表头承担。排序体现紧急度：待答 > 在跑 > 欠账 > 其余。
+ * 补录十七：新增「处置」列（§6 处置台账：待处置（⏰=超24h标红提示，仅提示不自动
+ * 处置）/欠账/追问计数）；opts.debtOnly = --debt 筛选（只看待处置/有欠账/需追问）。
  *
  * 折叠口径沿用补录二收敛：已结束且无挂账无未答者整行折进计数行
  * 「近 N 天 M 单已结」（全史 /portfolio，逐单 /tab-board --all / collapse:false）。
@@ -468,9 +513,9 @@ function urgencyRank(r: TabRecord): number {
  */
 export function renderBoard(
 	records: TabRecord[],
-	opts?: { now?: string; nowMs?: number; recentWindowMs?: number; dedupeDebt?: boolean; collapse?: boolean; detail?: boolean },
+	opts?: { now?: string; nowMs?: number; recentWindowMs?: number; dedupeDebt?: boolean; collapse?: boolean; detail?: boolean; debtOnly?: boolean },
 ): string {
-	const counts = { running: 0, reported: 0, exited: 0, closed: 0 } as Record<TabStatus, number>;
+	const counts = { running: 0, reported: 0, exited: 0, closed: 0, "dead-inferred": 0 } as Record<TabStatus, number>;
 	for (const r of records) counts[r.status]++;
 	const pending = records.filter((r) => (r.pendingQuestions ?? 0) > 0).length;
 	const header =
@@ -481,14 +526,17 @@ export function renderBoard(
 	const lines: string[] = [header, BOARD_TABLE_HEADER];
 	const settled: TabRecord[] = [];
 	const collapse = opts?.collapse !== false;
-	const rows = records.filter((r) => {
+	let rows = records.filter((r) => {
 		const hasDebt = !isPlaceholderDebt(r.openItems) || (r.pendingQuestions ?? 0) > 0;
 		if (collapse && r.status !== "running" && !hasDebt) {
 			settled.push(r);
 			return false;
 		}
 		return true;
-	}).sort((a, b) => urgencyRank(a) - urgencyRank(b));
+	});
+	// 补录十七：--debt 筛选（只看待处置/有欠账/需追问；筛选后仍按紧急度排序）
+	if (opts?.debtOnly) rows = rows.filter(hasDispositionDebt);
+	rows.sort((a, b) => urgencyRank(a) - urgencyRank(b));
 	for (const r of rows) {
 		const lc = liveCols(r.live, nowMs);
 		const gist = opts?.dedupeDebt && !isPlaceholderDebt(r.openItems) && (r.pendingQuestions ?? 0) === 0
@@ -503,6 +551,7 @@ export function renderBoard(
 			lc.lastAction,
 			lc.model,
 			r.dispatched ? "派遣" : "自有",
+			dispositionCol(r.deliveries),
 			gist,
 		];
 		lines.push(cols.join(" | "));
@@ -511,6 +560,11 @@ export function renderBoard(
 			if (r.outcome) lines.push(`    Outcome: ${r.outcome.replace(/\s+/g, " ").trim()}`);
 			if (r.changes) lines.push(`    Changes: ${r.changes.replace(/\s+/g, " ").trim()}`);
 			if (r.openItems && !isPlaceholderDebt(r.openItems)) lines.push(`    Open items: ${r.openItems.replace(/\s+/g, " ").trim()}`);
+			// 自由笔记（补录十七）：仅 detail 显示，主表不占位；超 7 天提示可能过期
+			if (r.note) {
+				const stale = noteStale(r.noteUpdatedAt, nowMs);
+				lines.push(`    Note${stale ? "（已超 7 天未更新，可能过期）" : ""}: ${oneLineN(r.note, 200)}${r.noteUpdatedAt ? `（@ ${r.noteUpdatedAt}${r.noteAuthor ? ` by ${r.noteAuthor}` : ""}）` : ""}`);
+			}
 		}
 	}
 	if (settled.length > 0 && collapse) {
@@ -520,8 +574,8 @@ export function renderBoard(
 	return lines.join("\n");
 }
 
-/** 固定表头（补录十一）：全表同 schema，冷启动 LLM 亦可解。 */
-export const BOARD_TABLE_HEADER = "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 最近工具 | 模型 | 来源 | 要点";
+/** 固定表头（补录十一；补录十七加「处置」列）：全表同 schema，冷启动 LLM 亦可解。 */
+export const BOARD_TABLE_HEADER = "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 最近工具 | 模型 | 来源 | 处置 | 要点";
 
 /** N 字单行截断（要点列 ≤60、最近工具列截短）。 */
 function oneLineN(s: string, max: number): string {
@@ -538,13 +592,23 @@ function oneLine(s: string): string {
 /* portfolio 只读工具（DESIGN-final §7 Phase 7）                      */
 /* ------------------------------------------------------------------ */
 
+export type TabTimelineEventKind =
+	| "question"
+	| "answered"
+	| "report"
+	| "exited"
+	| "closed"
+	// 补录十七（§6）：投递→处置时间线两事件（dispositions 由 portfolio 消费方注入）
+	| "delivered"
+	| "disposed";
+
 /** 台账事件时间线的一条：机械提取自会话条目，零 LLM。 */
 export interface TabTimelineEvent {
 	/** 事件归属 tab（展示标签）。 */
 	label: string;
 	at: string;
-	kind: "question" | "answered" | "report" | "exited" | "closed";
-	/** 一行摘要（问题/答案/回执结论/自退原因）。 */
+	kind: TabTimelineEventKind;
+	/** 一行摘要（问题/答案/回执结论/自退原因/处置档位+说明）。 */
 	text: string;
 }
 
@@ -604,18 +668,30 @@ export interface PortfolioTab {
 	closedAt?: string;
 	closedBy?: string;
 	closedReason?: string;
+	deadAt?: string;
+	deadReason?: string;
+	note?: string;
+	noteUpdatedAt?: string;
+	noteAuthor?: string;
 	outcome?: string;
 	changes?: string;
 	openItems?: string;
 	pendingQuestions?: number;
+	/** §6 处置统计（补录十七）。 */
+	deliveries?: TabDispositions;
 	timeline: TabTimelineEvent[];
 }
 
-/** 组装结构化台账视图：统计 + 每 tab 全字段 + 时间线（事件按条目序）。 */
+/**
+ * 组装结构化台账视图：统计 + 每 tab 全字段 + 时间线（事件按条目序）。
+ * 补录十七（§6）：dispositions = 处置台账记录，逐条转投递/处置两时间线事件
+ * （delivered/disposed）并入每 tab 的 timeline（投递→处置时间线）。
+ */
 export function portfolioView(
 	records: TabRecord[],
 	events: TabTimelineEvent[],
 	now?: string,
+	dispositions?: DeliveryRecord[],
 ): { generatedAt: string; summary: Record<TabStatus, number> & { total: number; pendingQuestions: number }; tabs: PortfolioTab[] } {
 	const buckets = new Map<string, TabTimelineEvent[]>();
 	for (const ev of events) {
@@ -623,7 +699,27 @@ export function portfolioView(
 		list.push(ev);
 		buckets.set(ev.label, list);
 	}
-	const counts = { running: 0, reported: 0, exited: 0, closed: 0 } as Record<TabStatus, number>;
+	// §6 投递→处置时间线：投递（delivered）+ 每次实质改档（disposed）
+	for (const rec of dispositions ?? []) {
+		const list = buckets.get(rec.tab) ?? [];
+		list.push({
+			label: rec.tab,
+			at: rec.settledAt,
+			kind: "delivered",
+			text: `投递 ${rec.id} · kind:${rec.kind}${rec.turn != null ? ` · 第 ${rec.turn} 轮` : ""}`,
+		});
+		for (const h of rec.history) {
+			if (h.to === "待处置" && h.from === "待处置") continue; // 入账事件不重复
+			list.push({
+				label: rec.tab,
+				at: h.at,
+				kind: "disposed",
+				text: `${rec.id} ${h.from}→${h.to}${h.by ? ` by ${h.by}` : ""}${h.note ? `：${oneLine(h.note)}` : ""}`,
+			});
+		}
+		buckets.set(rec.tab, list);
+	}
+	const counts = { running: 0, reported: 0, exited: 0, closed: 0, "dead-inferred": 0 } as Record<TabStatus, number>;
 	let pending = 0;
 	const tabs: PortfolioTab[] = records.map((r) => {
 		counts[r.status]++;
@@ -649,16 +745,19 @@ export function portfolioView(
 			...(r.closedAt ? { closedAt: r.closedAt } : {}),
 			...(r.closedBy ? { closedBy: r.closedBy } : {}),
 			...(r.closedReason ? { closedReason: r.closedReason } : {}),
+			...(r.deadAt ? { deadAt: r.deadAt, ...(r.deadReason ? { deadReason: r.deadReason } : {}) } : {}),
+			...(r.note ? { note: r.note, ...(r.noteUpdatedAt ? { noteUpdatedAt: r.noteUpdatedAt } : {}), ...(r.noteAuthor ? { noteAuthor: r.noteAuthor } : {}) } : {}),
 			...(r.outcome ? { outcome: r.outcome } : {}),
 			...(r.changes ? { changes: r.changes } : {}),
 			...(r.openItems ? { openItems: r.openItems } : {}),
 			...(r.pendingQuestions ? { pendingQuestions: r.pendingQuestions } : {}),
+			...(r.deliveries ? { deliveries: r.deliveries } : {}),
 			timeline: buckets.get(r.label) ?? [],
 		};
 	});
 	return {
 		generatedAt: now ?? new Date().toISOString(),
-		summary: { total: records.length, running: counts.running, reported: counts.reported, exited: counts.exited, closed: counts.closed, pendingQuestions: pending },
+		summary: { total: records.length, running: counts.running, reported: counts.reported, exited: counts.exited, closed: counts.closed, "dead-inferred": counts["dead-inferred"], pendingQuestions: pending },
 		tabs,
 	};
 }

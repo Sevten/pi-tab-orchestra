@@ -58,6 +58,12 @@ import {
 	type TabStatus,
 } from "./board-core.ts";
 import { STATE_ROOT, listSnapshotSessionIds, readSnapshotFile } from "./snapshot.ts";
+import {
+	applyAutoFollowUp,
+	loadMergedDeliveryLedger,
+	tabDispositions,
+	type DeliveryRecord,
+} from "./dispositions.ts";
 import { buildNotePatch } from "./reconcile-core.ts";
 import { reconcileLedgersFireAndForget } from "./reconcile.ts";
 
@@ -178,7 +184,7 @@ export function markLedgerTab(
 }
 
 /**
- * tab_note 写入（补录十六 A）：每 tab 一条覆盖写的自由笔记，空串 = 清除。
+ * tab_note 写入（补录十七 A）：每 tab 一条覆盖写的自由笔记，空串 = 清除。
  * 纯存原文，不加工、不参与机械判断、不影响相位与计数；仅看板 --detail 显示。
  * 跨会话合并读取后写入当前会话台账文件（与 markLedgerTab 同一写路径）。
  * 行不存在时以最小行创建（status 保守取 running，后续回执/自退事件照常覆盖）。
@@ -284,6 +290,25 @@ export function collectRecords(entries: unknown[], sessionId: string): { ledger:
 	// 已结束（无快照），看板仍能以「派遣」呈现（可催可纠的语义不随相位消失）。
 	for (const r of merged) {
 		if (r.dispatched && ledger.tabs[r.label]) ledger.tabs[r.label].dispatched = true;
+	}
+	// §6 处置台账（补录十七）：合并读取处置账本，逐 tab 贴处置统计（处置列/
+	// --debt/标红提示取数）；kind 提问待处置超 24h 的自动需追问在内存视图生效
+	// （磁盘持久化由 origin 侧周期 tick 与 tab_ack 写入承担）。
+	try {
+		const dl = loadMergedDeliveryLedger(sessionId || "unknown");
+		applyAutoFollowUp(dl, now.getTime());
+		const byTab = new Map<string, DeliveryRecord[]>();
+		for (const rec of Object.values(dl.deliveries)) {
+			const list = byTab.get(rec.tab) ?? [];
+			list.push(rec);
+			byTab.set(rec.tab, list);
+		}
+		for (const r of merged) {
+			const list = byTab.get(r.label);
+			if (list) r.deliveries = tabDispositions(list, now.getTime());
+		}
+	} catch {
+		/* 账本不可读：处置列整列 — */
 	}
 	return { ledger, records: merged };
 }
@@ -670,7 +695,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 	// 命名统一：/tab-board 为正名（与工具 tab_board 同名），/board 保留为废弃别名，两者同一 handler
 	const boardCommandHandler = async (args: string, ctx: ExtensionContext) => {
 		lastSessionId = ctx.sessionManager.getSessionId();
-		// 台账对账 GC（补录十六，触发①看板渲染）：fire-and-forget，不阻塞渲染
+		// 台账对账 GC（补录十七，触发①看板渲染）：fire-and-forget，不阻塞渲染
 		reconcileLedgersFireAndForget((m) => console.error(`[pi-project-switcher reconcile] ${m}`));
 		const ui = ctx.ui;
 		const all = args.trim().split(/\s+/).includes("--all");
@@ -711,7 +736,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 				const selected = filter
 					? records.filter((r) => r.label === filter || r.label.startsWith(filter))
 					: records;
-				const view = portfolioView(selected, extractTabEvents(entries), new Date().toISOString());
+				// §6 投递→处置时间线（补录十七）：处置账本记录并入时间线
+				const dispositions = Object.values(loadMergedDeliveryLedger(lastSessionId ?? "unknown").deliveries);
+				const view = portfolioView(selected, extractTabEvents(entries), new Date().toISOString(), dispositions);
 				if (filter && selected.length === 0) {
 					const known = records.map((r) => r.label).join(", ") || "(none)";
 					return textResult(`No tab matches "${filter}". Known labels: ${known}`);

@@ -93,9 +93,13 @@ test("runWatchdogTick：台账 overdue → [watchdog] 邮件 + events 落盘 + �
 		tick();
 		const mail = listMailFor(mailbox, "origin-1");
 		assert.equal(mail.length, 1);
-		assert.equal(mail[0].kind, "watchdog");
-		assert.match(mail[0].report ?? "", /\[watchdog\]/);
-		assert.match(mail[0].report ?? "", /\{event wd-/);
+		// 补录十七（§8-4）：watchdog 迁入统一队列——delivery 信封（系统通知），
+		// 正文保留 [watchdog] 抬头与 event id。
+		assert.equal(mail[0].kind, "delivery");
+		assert.equal(mail[0].delivery?.kind, "系统通知");
+		assert.equal(mail[0].delivery?.system?.type, "watchdog");
+		assert.match(mail[0].delivery?.text ?? "", /\[watchdog\]/);
+		assert.match(mail[0].delivery?.text ?? "", /\{event wd-/);
 		const events = loadEvents(root);
 		assert.equal(events.length, 1);
 		assert.equal(events[0].kind, "overdue");
@@ -121,7 +125,7 @@ test("runWatchdogTick：快照信号 origin 由 registry 供；不在 registry�
 		seedSnapshot(root, "tab-2", { phase: "idle", lastEventAt: min(45) }); // 不在 registry：自发/残留
 		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "sessions"), now: () => NOW });
 		assert.equal(listMailFor(mailbox, "origin-9").length, 1);
-		assert.match(listMailFor(mailbox, "origin-9")[0].report ?? "", /silent-idle/);
+		assert.match(listMailFor(mailbox, "origin-9")[0].delivery?.text ?? "", /silent-idle/);
 		// tab-2 不在 registry：没有别的收件人收到任何邮件（且无 skip 日志路径）
 		assert.equal(readdirSync(mailbox).filter((n) => n.endsWith(".json")).length, 1);
 	} finally {

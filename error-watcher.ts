@@ -62,12 +62,21 @@ export class ErrorWatcher {
 		if (this.mailed || streak < this.deps.threshold) return false;
 		if (!this.deps.originSessionId) return false;
 		this.mailed = true;
+		const mailedAt = this.deps.now?.() ?? new Date().toISOString();
+		// 补录十七（§8-4）：迁入统一队列——delivery 信封（sender=system，kind=系统
+		// 通知，system.type=tab-error）；正文保留 [tab-error] 抬头与错误原文；
+		// at 参数仍是错误风暴起始时间（保留原口径）。
 		writeMail(this.deps.mailboxDir ?? MAILBOX_DIR, {
-			kind: "tab-error",
+			kind: "delivery",
 			originSessionId: this.deps.originSessionId,
 			from: { label: this.deps.tabLabel, project: this.deps.tabProject },
-			error: { message, at, streak },
-			at: this.deps.now?.() ?? new Date().toISOString(),
+			delivery: {
+				kind: "系统通知",
+				text: formatErrorMailBody(this.deps.tabLabel, this.deps.tabProject, { message, at, streak }),
+				system: { type: "tab-error", streak, startedAt: at },
+				tabSessionId: "",
+			},
+			at: mailedAt,
 		});
 		return true;
 	}

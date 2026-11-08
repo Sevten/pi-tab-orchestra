@@ -167,10 +167,13 @@ test("self-exit mails a tombstone the origin can read", () => {
 		assert.equal(ok, true);
 		const mine = listMailFor(dir, "sess-origin");
 		assert.equal(mine.length, 1);
-		assert.equal(mine[0].kind, "tombstone");
-		assert.equal(mine[0].tombstone?.sessionId, "sess-tab-1");
-		assert.equal(mine[0].tombstone?.exitedAt, "2026-11-05T12:00:00.000Z");
-		assert.equal(mine[0].tombstone?.idleMinutes, 30);
+		// 补录十七（§8-4）：tombstone 迁入统一队列——delivery 信封（系统通知）
+		assert.equal(mine[0].kind, "delivery");
+		assert.equal(mine[0].delivery?.kind, "系统通知");
+		assert.equal(mine[0].delivery?.system?.type, "tombstone");
+		assert.equal(mine[0].delivery?.system?.sessionId, "sess-tab-1");
+		assert.equal(mine[0].delivery?.system?.exitedAt, "2026-11-05T12:00:00.000Z");
+		assert.equal(mine[0].delivery?.system?.idleMinutes, 30);
 		assert.equal(mine[0].from.label, "api-abc");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

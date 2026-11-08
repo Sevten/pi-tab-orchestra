@@ -69,6 +69,16 @@ import {
 	resolveOriginBudget,
 } from "./origin-budget.ts";
 import { POLICY_ENV_VAR, type EntryLike } from "./dispatch.ts";
+import {
+	applyAutoFollowUp,
+	DISPOSITIONS,
+	loadDeliveryLedger,
+	loadMergedDeliveryLedger,
+	recordDelivery,
+	saveDeliveryLedger,
+	ackDelivery,
+	type DeliveryRecord,
+} from "./dispositions.ts";
 import { effectiveModel, execListModel, MODEL_ENV_VAR, validateModelSpec } from "./model.ts";
 import type { HistoryView } from "./session-reader.ts";
 import {
@@ -173,6 +183,9 @@ export default function (pi: ExtensionAPI) {
 
 	/** This process's session identity, captured on session_start. */
 	let mySessionId = "";
+	/** §6 自动需追问周期 tick（origin 侧；10min）。 */
+	const AUTO_FOLLOW_TICK_MS = 10 * 60 * 1000;
+	let autoFollowTimer: ReturnType<typeof setInterval> | undefined;
 	let mySessionFile = "";
 	/** 本进程所在 tmux 窗口（P10：getState 自报，/attach 据此认窗）。 */
 	let myTmuxWindowId: string | undefined;
@@ -423,18 +436,28 @@ export default function (pi: ExtensionAPI) {
 
 	/**
 	 * 补录十三②：settle 投递直通收信。任何 kind 都机械渲染成卡片（原文进
-	 * details 只给渲染器，上下文零占用），入懒注入队列；kind 提问同时入
-	 * 问答看板（@N 直回路由）。
+	 * details 只给渲染器），入懒注入队列；kind 提问同时入问答看板（@N 直回
+	 * 路由，系统通知不参与「待答」统计）。
+	 * 补录十七：信封结构化（窗口/相位/commit/ctx/序号，缺字段诚实留 —）+
+	 * 投递即入 §6 处置台账（待处置）；kind 系统通知的 tombstone 子类照常
+	 * 触发机械侧效果（释放相位/撤问题/MSG_TOMBSTONE 卡）。
 	 */
 	const deliveryQueue: DeliveryDetails[] = [];
 	/** 直接对话过的 tab：下次懒注入时改用对账摘要（定稿⑤，机械拼）。 */
 	const directTalkTabs = new Set<string>();
 	let deliverySeq = 0;
+	/** 补录十七：信封序号（本会话第 N 封投递，与路由编号 @n 分开计数）。 */
+	let envelopeSeq = 0;
 
 	const receiveDelivery = (mail: Mail) => {
 		const p = mail.delivery;
 		if (!p) return;
+		// §8-4：系统通知先做机械侧效果（tombstone 子类），再走统一渲染/懒注入。
+		if (p.kind === "系统通知" && p.system?.type === "tombstone") {
+			receiveTombstoneFacts(mail, p.system, p.text);
+		}
 		// kind 提问：入问答看板拿 @n（与旧 question 邮件同一路由编号空间）。
+		// 系统通知不是提问：不进看板、不参与「待答」统计（§8-4 拍板）。
 		let q: PendingQuestion | undefined;
 		if (p.kind === "提问") {
 			q = board.add({
@@ -446,18 +469,55 @@ export default function (pi: ExtensionAPI) {
 				at: mail.at,
 			});
 		}
+		// 补录十七：结构化信封字段（registry/快照机械取；缺 = 诚实留 —）。
+		const regTab = registry.load().find(
+			(t) => t.sessionFile && sessionIdFromSessionFile(t.sessionFile) === p.tabSessionId,
+		) ?? registry.load().find((t) => t.label === mail.from.label);
+		const snap = currentSnapshots().find((s) => s.label === mail.from.label);
 		const d: DeliveryDetails = {
 			n: q?.n ?? ++deliverySeq,
 			mailId: mail.id,
 			kind: p.kind,
-			unclassified: p.unclassified,
+			unclassified: p.unclassified ?? false,
 			text: p.text,
 			tabSessionId: p.tabSessionId,
 			tabLabel: mail.from.label,
 			tabProject: mail.from.project,
 			at: mail.at,
 			...(p.turn != null ? { turn: p.turn } : {}),
+			...(p.system ? { system: p.system } : {}),
+			...(regTab?.windowId ? { windowId: regTab.windowId } : {}),
+			...(snap?.phase ? { phase: snap.phase } : {}),
+			...(snap?.ctxPercent != null ? { ctxPercent: snap.ctxPercent } : {}),
+			...(snap?.model ? { model: snap.model } : {}),
+			...(mail.evidence?.head ? { commit: mail.evidence.head } : {}),
+			seq: ++envelopeSeq,
+			totalLines: p.text.split("\n").length,
 		};
+		// §6 处置台账：投递即入账（待处置）。kind 提问超 24h 未答的自动需追问
+		// 由 applyAutoFollowUp 在读侧（collectRecords）与台账写入时机械套用。
+		try {
+			if (mySessionId) {
+				const ledger = loadDeliveryLedger(mySessionId);
+				applyAutoFollowUp(ledger);
+				recordDelivery(
+					ledger,
+					{
+						id: mail.id,
+						tab: mail.from.label,
+						sessionId: p.tabSessionId,
+						...(p.turn != null ? { turn: p.turn } : {}),
+						kind: p.kind,
+						...(mail.evidence?.head ? { commit: mail.evidence.head } : {}),
+						settledAt: mail.at,
+					},
+					new Date().toISOString(),
+					);
+				saveDeliveryLedger(mySessionId, ledger);
+			}
+		} catch {
+			/* 账本写不进不致命：卡片照常渲染 */
+		}
 		deliveryQueue.push(d);
 		// 注：不清 directTalkTabs——用户↔tab 直接对话后，tab 的后续投递仍属
 		// 这场对话，懒注入继续用对账摘要（直到注入完成、管家追上进度才清）。
@@ -709,9 +769,21 @@ export default function (pi: ExtensionAPI) {
 				mailboxDir,
 				log: (m) => console.error(`[pi-project-switcher watchdog] ${m}`),
 			});
-			// 台账对账 GC（补录十六，触发②session_start）：tmux 存活集合对账，
+			// 台账对账 GC（补录十七，触发②session_start）：tmux 存活集合对账，
 			// running 行窗口消亡 →「已消亡(推断)」；顺带清过期快照缓存。fire-and-forget。
 			reconcileLedgersFireAndForget((m) => console.error(`[pi-project-switcher reconcile] ${m}`));
+			// §6 处置台账（补录十七）：origin 侧周期联动——kind 提问待处置超 24h
+			// 自动标需追问（写盘）；标红提示由渲染端判 isStalePending（不自动处置）。
+			if (autoFollowTimer) clearInterval(autoFollowTimer);
+			autoFollowTimer = setInterval(() => {
+				try {
+					const ledger = loadDeliveryLedger(mySessionId);
+					if (applyAutoFollowUp(ledger) > 0) saveDeliveryLedger(mySessionId, ledger);
+				} catch {
+					/* 账本不可用：下个周期再试 */
+				}
+			}, AUTO_FOLLOW_TICK_MS);
+			autoFollowTimer.unref?.();
 		}
 		// 空闲计时自杀（§3.3.3 ④）：只在被派遣的 tab 里装表；场地属性不绑会话，
 		// startup/resume 都重读。装表 ≠ 启动：return_project 才 arm。
@@ -938,6 +1010,20 @@ export default function (pi: ExtensionAPI) {
 	const receiveTombstone = (mail: Mail) => {
 		const t = mail.tombstone;
 		if (!t) return;
+		// 补录十七（§8-4）：旧式 tombstone 邮件解析保留一版兼容回放；新式
+		// （delivery 信封 system.type=tombstone）经 receiveTombstoneFacts 同一管线。
+		receiveTombstoneFacts(mail, t, `[tab 自退 ${mail.from.label}] 空闲 ${t.idleMinutes} 分钟无追问，于 ${t.exitedAt} 自行退出。`);
+	};
+
+	/**
+	 * 自退事实的消费管线（补录十七：新旧信封共用）：释放相位 + 撤问题 +
+	 * MSG_TOMBSTONE 卡 + 懒注入随车（系统通知计入账）。
+	 */
+	const receiveTombstoneFacts = (
+		mail: Mail,
+		t: { sessionId: string; exitedAt: string; idleMinutes: number },
+		noticeText: string,
+	) => {
 		// 强同步（2026-11-08）：自退即释放持有 + 台账相位 exited
 		releaseTabPhase(mail.from.label, {
 			status: "exited",
@@ -1664,8 +1750,78 @@ export default function (pi: ExtensionAPI) {
 			const unfinishedNote = decision.unfinished
 				? ` The tab had unfinished work — it is recorded as an open item in the ledger (portfolio shows it); re-dispatch when appropriate.`
 				: "";
+			// §6 软提醒（补录十七）：该 tab 还有未处置投递 → 提示但不硬拒（放行）。
+			let ackReminder = "";
+			try {
+				if (mySessionId) {
+					const dl = loadMergedDeliveryLedger(mySessionId);
+					const undisposed = Object.values(dl.deliveries).filter(
+						(d) => d.tab === label && d.disposition === "待处置",
+					);
+					if (undisposed.length > 0) {
+						ackReminder = `
+提醒：该 tab 有 ${undisposed.length} 封未处置投递（${undisposed.map((d) => d.id).slice(0, 3).join(", ")}${undisposed.length > 3 ? "…" : ""}）——建议 tab_ack 处置后再归档（仅提醒，已放行）。`;
+					}
+				}
+			} catch {
+				/* 账本读不到：跳过软提醒 */
+			}
 			return textResult(
-				`Closed ${label} (${tab!.windowId}) via ${closedBy}; reason: "${reason}"${unfinishedNote}`,
+				`Closed ${label} (${tab!.windowId}) via ${closedBy}; reason: "${reason}"${unfinishedNote}${ackReminder}`,
+				);
+		},
+	});
+
+	// §6 处置台账（补录十七）：origin 标记处置——只写台账、零 LLM、零判断、
+	// 不回 tab；默认作用于该 tab 最新「待处置」投递；幂等且留变更历史。
+	pi.registerTool({
+		name: "tab_ack",
+		label: "Acknowledge a tab delivery in the §6 disposition ledger",
+		description:
+			"Mark the disposition of a tab delivery (补录十七 §6): only writes the disposition ledger — zero LLM, no judgment, " +
+			"nothing is sent back to the tab. Dispositions: 待处置 (default, every delivery is recorded on arrival) / 已交付 / " +
+			"有欠账 (auto-creates an open item whose description is the note verbatim; cleared by re-acking to 已交付/已放弃) / " +
+			"需追问 / 已放弃. Targets the tab's newest 待处置 delivery unless deliveryId is given; idempotent (same outcome + " +
+			"same note = no-op) and every real change is kept in the record's history. The note is stored verbatim as the " +
+			"origin wrote it — missing notes get a programmatic fallback, never generated content.",
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the tab (from tab_board)." }),
+			deliveryId: Type.Optional(
+				Type.String({ description: "Delivery id (mailbox mail id). Default: the tab's newest 待处置 delivery." }),
+			),
+			outcome: Type.String({
+				description: "Disposition: 待处置 | 已交付 | 有欠账 | 需追问 | 已放弃",
+				enum: [...DISPOSITIONS],
+			}),
+			note: Type.Optional(Type.String({ description: "Origin's own note, stored verbatim. Missing → programmatic fallback." })),
+		}),
+		async execute(_id, params) {
+			const outcome = params.outcome as (typeof DISPOSITIONS)[number];
+			if (!DISPOSITIONS.includes(outcome)) {
+				return textResult(`Error: outcome must be one of ${DISPOSITIONS.join(" / ")}.`);
+			}
+			if (!mySessionId) return textResult("Error: no session id; the disposition ledger is per-origin-session.");
+			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			const tabs = registry.reconcile(await tmux.listWindows());
+			const tab = tabs.find((t) => t.windowId === params.windowId);
+			if (!tab) return textResult(`Error: window ${params.windowId} is not a managed tab (unknown or gone).`);
+			const ledger = loadMergedDeliveryLedger(mySessionId);
+			const res = ackDelivery(ledger, {
+				...(params.deliveryId ? { deliveryId: params.deliveryId } : {}),
+				tab: tab.label,
+				outcome,
+				...(params.note ? { note: params.note } : {}),
+				by: `${projectName(process.cwd())} origin`,
+				now: new Date().toISOString(),
+			});
+			if (!res.ok) return textResult(`Error: ${res.error}`);
+			saveDeliveryLedger(mySessionId, ledger);
+			const r = res.record;
+			return textResult(
+				(res.changed ? `Recorded: ` : `No-op (idempotent): `) +
+					`delivery ${r.id} (tab ${r.tab}, kind:${r.kind}) → ${r.disposition}` +
+					(r.openItem ? `; open item created: ${r.openItem}` : r.disposition === "已交付" || r.disposition === "已放弃" ? "; any open item cleared" : "") +
+					`. Note: ${r.note}`,
 			);
 		},
 	});
@@ -1800,15 +1956,17 @@ pi.registerTool({
 			"Each line = one tab: label (project) · phase (running/reported/exited/closed) · turns · age · ctx% · last action · model, plus " +
 			"report outcome, changes and open items where present, ⚑ pending-question markers and error streaks. " +
 			"Default shows running tabs plus tabs with open debts; all=true unfolds full history (no collapse); " +
-			"detail=true prints each tab's full Outcome/Changes/Open items untruncated. Zero-LLM; never disturbs a tab.",
+			"detail=true prints each tab's full Outcome/Changes/Open items untruncated; debt=true filters to tabs with " +
+			"待处置/有欠账/需追问 deliveries (§6 disposition ledger, 补录十七). Zero-LLM; never disturbs a tab.",
 		parameters: Type.Object({
 			all: Type.Optional(Type.Boolean({ description: "Full history: do not collapse settled tabs into a counter line." })),
 			detail: Type.Optional(Type.Boolean({ description: "Per-tab full report fields (Outcome/Changes/Open items) on continuation lines." })),
+			debt: Type.Optional(Type.Boolean({ description: "Only tabs with 待处置/有欠账/需追问 deliveries (§6 处置台账)." })),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			try {
 				const sid = ctx.sessionManager.getSessionId();
-				// 台账对账 GC（补录十六，触发①看板渲染）：fire-and-forget，不阻塞渲染
+				// 台账对账 GC（补录十七，触发①看板渲染）：fire-and-forget，不阻塞渲染
 				reconcileLedgersFireAndForget((m) => console.error(`[pi-project-switcher reconcile] ${m}`));
 				const entries = ctx.sessionManager.getEntries();
 				const { records } = collectRecords(entries, sid); // 与 /tab-board、活卡同一取数管线
@@ -1845,6 +2003,7 @@ pi.registerTool({
 					recentWindowMs: resolveRecentWindowMs(process.env),
 					...(all || detail ? { collapse: false } : {}),
 					...(detail ? { detail: true } : {}),
+					...(params.debt === true ? { debtOnly: true } : {}),
 				});
 				return textResult(text);
 			} catch (err) {

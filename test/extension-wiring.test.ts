@@ -15,7 +15,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -77,6 +77,19 @@ async function withSteward(
 	// STATE_ROOT isolation: snapshots/ctl sockets must never pollute the real state root.
 	const stateRoot = mkdtempSync(join(tmpdir(), "pps-wire-state-"));
 	process.env.STATE_ROOT_ENV_VAR = stateRoot;
+	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = stateRoot; // dispositions 账本逐调用读（场地隔离）
+	// 场地净化：测试可能在被派遣 tab 进程里跑（继承 PI_PROJECT_SWITCHER_TAB/
+	// _DOWNLINK 等派遣 env），否则 mailboxDir 解析到真实邮箱、测试邮件永远
+	// 不被轮询到（2026-11-09 disposition-ledger tab 实证 14 例全红）。逐项
+	// 备份/恢复，只影响本测试进程。
+	const hermeticEnvVars = [
+		"PI_PROJECT_SWITCHER_TAB",
+		"PI_PROJECT_SWITCHER_DOWNLINK",
+		"PI_PROJECT_SWITCHER_POLICY",
+		"PI_PROJECT_SWITCHER_KICKOFF",
+	] as const;
+	const savedEnv = new Map(hermeticEnvVars.map((k) => [k, process.env[k]]));
+	for (const k of hermeticEnvVars) delete process.env[k];
 	process.env[MAILBOX_DIR_ENV_VAR] = mailbox;
 	process.env[MAILBOX_INTERVAL_ENV_VAR] = "40";
 
@@ -211,8 +224,13 @@ async function withSteward(
 		rmSync(ctlSocketPath(originId), { force: true });
 		rmSync(stateRoot, { recursive: true, force: true });
 		delete process.env.STATE_ROOT_ENV_VAR;
+		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
 		delete process.env[MAILBOX_DIR_ENV_VAR];
 		delete process.env[MAILBOX_INTERVAL_ENV_VAR];
+		for (const [k, v] of savedEnv) {
+			if (v === undefined) delete process.env[k];
+			else process.env[k] = v;
+		}
 	}
 	if (failure) throw failure;
 }
@@ -572,5 +590,100 @@ test("stale ctx 回归：report 投递路径 sendUserMessage 抛 stale → 轮�
 			}
 			real(c, o);
 		};
+	});
+});
+
+/* ------------------------------------------------------------------ */
+/* 补录十七：结构化信封 / §6 处置台账入账 / §8-4 系统通知入队            */
+/* ------------------------------------------------------------------ */
+
+test("补录十七：delivery 卡片为结构化信封（3 行块：路由头 + 窗口/会话/相位/结算龄 + 轮/commit/ctx/序号/模型）", async () => {
+	await withSteward(async (s) => {
+		await s.mail(deliveryFrom(s, "结论", "结构化信封正文"));
+		const card = s.sent.find((m) => m.customType === MSG_DELIVERY);
+		assert.ok(card);
+		const lines = String(card.content).split("\n");
+		assert.equal(lines.length, 3, "正文完整：无截断行");
+		assert.match(lines[0], /^\[tab 邮件 #\d+ · api-abc \(api\) · kind:结论 · 原文已直通用户\]$/);
+		assert.match(lines[1], /窗口 — · 会话 pps-wire-tab-\S+ · 相位 — · 结算 \S+（龄 \S+）/);
+		assert.match(lines[2], /轮 3 · commit — · ctx — · 第 1 封 · 模型 —/);
+	});
+});
+
+test("补录十七：投递即入 §6 处置台账（待处置），SYSTEM_ROOT 下账本文件落盘", async () => {
+	await withSteward(async (s) => {
+		await s.mail(deliveryFrom(s, "结论", "入账正文"));
+		const { readdirSync } = await import("node:fs");
+		const dir = join(process.env.STATE_ROOT_ENV_VAR!, "delivery-ledger");
+		assert.ok(readdirSync(dir).length >= 1, "账本文件已写");
+		const raw = JSON.parse(readFileSync(join(dir, readdirSync(dir)[0]), "utf8")) as {
+			deliveries: Record<string, { id: string; tab: string; kind: string; disposition: string }>;
+		};
+		const recs = Object.values(raw.deliveries);
+		assert.equal(recs.length, 1);
+		assert.equal(recs[0].disposition, "待处置");
+		assert.equal(recs[0].kind, "结论");
+		assert.equal(recs[0].tab, "api-abc");
+	});
+});
+
+test("补录十七（§8-4）：tombstone 走统一队列——delivery 信封触发自退管线 + 懒注入随车，不参与待答统计", async () => {
+	await withSteward(async (s) => {
+		// 先让 tab 留一条挂起问题
+		await s.mail(questionFrom(s, "走前问一句"));
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@N 直回 tab/);
+		// 新式 tombstone：delivery 信封（sender=system, kind=系统通知）
+		await s.mail({
+			kind: "delivery",
+			originSessionId: s.originId,
+			from: { label: "api-abc", project: "api" },
+			delivery: {
+				kind: "系统通知",
+				text: "[tab 自退 api-abc] 空闲 30 分钟无追问，已自行退出。",
+				system: { type: "tombstone", sessionId: s.tabId, exitedAt: new Date().toISOString(), idleMinutes: 30 },
+				tabSessionId: s.tabId,
+			},
+			at: new Date().toISOString(),
+		});
+		// 机械侧效果保留：MSG_TOMBSTONE 卡 + 挂起问题随撤
+		const tomb = s.sent.find((m) => m.customType === MSG_TOMBSTONE);
+		assert.ok(tomb, "tombstone 卡照常发（自退管线共用）");
+		assert.equal(s.statuses.get(STATUS_KEY), undefined, "系统通知不参与待答统计，问题已随撤");
+		// 计入懒注入账：随下一条用户输入入上下文
+		await s.input("管家看下自退通知");
+		await sleep(20);
+		assert.equal(s.userMessages.length, 1);
+		assert.match(s.userMessages[0], /tab 自退 api-abc/);
+	});
+});
+
+test("补录十七（§8-4）：watchdog 通知走统一队列——delivery 信封渲染卡片、event id 保留、零待答", async () => {
+	await withSteward(async (s) => {
+		await s.mail({
+			kind: "delivery",
+			originSessionId: s.originId,
+			from: { label: "watchdog", project: "pps-watchdog" },
+			delivery: {
+				kind: "系统通知",
+				text: "[watchdog] 检测到异常信号。\n{event wd-20261109-0} overdue slow-1",
+				system: { type: "watchdog" },
+				tabSessionId: "",
+			},
+			at: new Date().toISOString(),
+		});
+		const card = s.sent.find((m) => m.customType === MSG_DELIVERY);
+		assert.ok(card, "watchdog 通知以投递卡片呈现");
+		assert.equal((card.details?.system as { type?: string } | undefined)?.type, "watchdog");
+		assert.equal(s.statuses.get(STATUS_KEY), undefined, "系统通知不参与待答统计");
+		// 旧式 watchdog 邮件解析保留一版兼容回放
+		await s.mail({
+			kind: "watchdog",
+			originSessionId: s.originId,
+			from: { label: "watchdog", project: "pps-watchdog" },
+			report: "[watchdog] 旧式邮件 {event wd-legacy}",
+			at: new Date().toISOString(),
+		});
+		await sleep(20);
+		assert.ok(s.userMessages.some((m) => m.includes("{event wd-legacy}")), "旧式 watchdog 邮件仍直通注入");
 	});
 });
