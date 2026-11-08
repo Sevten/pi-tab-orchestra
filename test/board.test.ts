@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	extractTabRecords,
+	type TabRecord,
 	mergeIntoLedger,
 	mergeSnapshots,
 	parseReportMessage,
@@ -103,28 +104,46 @@ test("ledger: 合并 + TTL 清理", () => {
 	assert.ok(ledger.tabs["new-1"]);
 });
 
-test("renderBoard: 统计行 + 图例 + 明细行（在跑/欠账）+ 已结折叠计数行", () => {
+test("renderBoard: 统一表格——表头行 + 列序固定 + 紧急度排序 + 已结折叠计数行（补录十一）", () => {
 	const text = renderBoard([
-		{ label: "api-1", project: "api", status: "running", lastAt: "" },
-		{ label: "web-2", project: "web", status: "reported", outcome: "complete", changes: "a.ts", openItems: "等待用户确认 A or B", lastAt: "t" },
-		{ label: "doc-3", project: "docs", status: "exited", exitedAt: "2026-01-02T00:00:00Z", lastAt: "t", pendingQuestions: 2 },
 		{ label: "done-4", project: "x", status: "reported", outcome: "ok", lastAt: "t" },
+		{ label: "doc-3", project: "docs", status: "exited", exitedAt: "2026-01-02T00:00:00Z", lastAt: "t", pendingQuestions: 2 },
+		{ label: "web-2", project: "web", status: "reported", outcome: "complete", changes: "a.ts", openItems: "等待用户确认 A or B", lastAt: "t", dispatched: true },
+		{ label: "api-1", project: "api", status: "running", lastAt: "" },
 	]);
 	const lines = text.split("\n");
-	assert.match(lines[0], /共 4 个 tab：在跑 1 · 已回执 2 · 已自退 1/);
-	assert.match(lines[1], /^图例: .*ctx%=上下文水位.*⚑=tab提问待答复/);
-	assert.match(lines[2], /api-1 \(api\) · 在跑/);
-	assert.match(lines[3], /web-2 \(web\) · 已回执 · complete/);
-	assert.match(lines[3], /挂账: 等待用户确认 A or B/);
-	assert.match(lines[4], /⚑doc-3 \(docs\) · 已自退/);
-	assert.match(lines[4], /未答×2/);
+	assert.match(lines[0], /共 4：在跑 1 · 已回执 2 · 已自退 1 · 已关闭 0 · 待答 1/);
+	assert.equal(lines[1], "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 最近工具 | 模型 | 来源 | 要点");
+	// 紧急度排序：待答 > 在跑 > 欠账 > 其余
+	assert.match(lines[2], /^doc-3 \(docs\) \| 已自退 \| .* \| 自有 \| 未答×2/);
+	assert.match(lines[3], /^api-1 \(api\) \| 在跑 \|/);
+	assert.match(lines[3], / \| 自有 \| —$/);
+	assert.match(lines[4], /^web-2 \(web\) \| 已回执 \| .* \| 派遣 \| 等待用户确认 A or B$/);
 	assert.ok(!text.includes("done-4 ("), "已结无欠账折叠为计数行");
-	assert.match(text, /近 7 天 1 单已结（全史 \/portfolio，逐单 \/board --all）/);
+	assert.ok(!text.includes("图例:"), "图例取消，含义由表头承担");
+	assert.match(text, /近 7 天 1 单已结（全史 \/portfolio，逐单 \/tab-board --all）/);
+});
+
+test("renderBoard: 缺值填 —；已结束行照排轮次/龄/ctx%（补录十一第 3 条）", () => {
+	const nowMs = Date.parse("2026-01-10T00:00:00Z");
+	const text = renderBoard(
+		[
+			{
+				label: "old", project: "p", status: "reported", outcome: "完成", openItems: "无。其他文件与本次无关", lastAt: "t",
+				live: { turns: 12, startedAt: "2026-01-09T12:00:00Z", ctxPercent: 0.42, lastAction: "bash", model: "glm-5.3-flash" },
+			},
+		],
+		{ nowMs, collapse: false },
+	);
+	const row = text.split("\n")[2];
+	assert.match(row, /^old \(p\) \| 已回执 \| 12轮 \| 12\.0h \| 42% \| bash \| glm-5\.3-flash \| 自有 \| 完成$/);
+	const bare = renderBoard([{ label: "bare", project: "p", status: "running", lastAt: "" }], { nowMs });
+	assert.match(bare.split("\n")[2], /\| — \| — \| — \| — \| — \| 自有 \| —$/);
 });
 
 test("renderBoard: 空看板", () => {
 	const text = renderBoard([]);
-	assert.match(text, /共 0 个 tab/);
+	assert.match(text, /共 0：/);
 	assert.match(text, /没有 tab 记录/);
 });
 
@@ -170,8 +189,8 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		const msg = sent[0] as { customType: string; content: string; details?: unknown };
 		assert.equal(msg.customType, "tab-board");
 		// 全量冻结快照（补录八）：不 dedupe——挂账全文在场（恢复基线）
-		assert.match(msg.content, /api-9 \(api\) · 已回执 · ok/);
-		assert.match(msg.content, /挂账: 等待确认/, "冻结快照全量，含挂账全文");
+		assert.match(msg.content, /api-9 \(api\) \| 已回执 \|/);
+		assert.match(msg.content, /\| 等待确认$/, "冻结快照全量，含挂账全文（要点列）");
 		// 台账已落盘（隔在 tmpdir 里）
 		const ledger = JSON.parse(readFileSync(join(dir, "sess-origin-1.json"), "utf8")) as { tabs: Record<string, { label: string }> };
 		assert.ok(ledger.tabs["api-9"]);
@@ -506,7 +525,7 @@ test("门铃计数：压缩后冻结快照一次；计数变化贴尾追加 MSG_
 		assert.equal(r1, undefined, "不再产生任何 context_edit 历史改写");
 		assert.equal(h.sent.length, 2);
 		assert.equal(h.sent[1]!.customType, "tab-counts");
-		assert.match(h.sent[1]!.content, /在跑 \d+ · 挂账 \d+ · ⚑ \d+/);
+		assert.match(h.sent[1]!.content, /在跑 \d+ · 挂账 \d+ · 待答 \d+/);
 		// 已结无欠账 tab 落计数、不逐行罗列（明细撤出模型上下文）
 		assert.ok(!h.sent[1]!.content.includes("web-2 ("), "计数行不含明细行");
 		// 再 turn_end：计数已同步，不再追加
@@ -530,7 +549,7 @@ test("门铃计数：⚑ 出现时计数行变化（不作为就坏事的信号�
 	assert.notEqual(k1, k2);
 	// 占位挂账（「无」类）不算挂账、不驱动键变化
 	assert.equal(countsKey([mk("a", "running", "无。备注：已全部处置")]), k0);
-	assert.match(countsLine([mk("a", "running", undefined, 2)]), /⚑ 1/);
+	assert.match(countsLine([mk("a", "running", undefined, 2)]), /待答 1/);
 	assert.match(countsLine([mk("a", "reported", "3 条建议")]), /挂账 1/);
 });
 
@@ -573,6 +592,49 @@ test("活跃期不改写：刚活动完（未超阈）不触发维护压缩", as
 });
 
 /* -------------------- /unified 语义升级 + 来源区分 -------------------- */
+
+test("/unified compact 异步失败经 onError 如实 notify（@95 根因回归）", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-board-cerr-"));
+	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown> | unknown>();
+	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
+	const fakePi = {
+		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown> | unknown) => handlers.set(event, handler),
+		sendMessage: () => {},
+		registerMessageRenderer: () => {},
+		registerCommand: (name: string, def: { handler: (args: string, ctx: unknown) => Promise<void> }) => commands.set(name, def),
+	};
+	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
+	process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
+	try {
+		const mod = await import("../board.ts");
+		(mod as { default: (pi: unknown) => void }).default(fakePi);
+		const ctx = {
+			sessionManager: { getSessionId: () => "sess-cerr", getEntries: () => [] },
+			ui: { notify: () => {} },
+			compact: (opts?: { onError?: (e: Error) => void }) => {
+				// 模拟 pi 内核 fire-and-forget 异步拒绝（"Already compacted / Nothing to compact"）
+				opts?.onError?.(new Error("Nothing to compact (session too small)"));
+			},
+		};
+		await handlers.get("session_start")!({}, ctx);
+		// 修复前：compact 静默失败，用户只见"已发起"提示；修复后：onError 接住并 notify
+		const notified: { text: string; level?: string }[] = [];
+		(ctx as { ui: { notify: (t: string, l?: string) => void } }).ui.notify = (t, l) => notified.push({ text: t, level: l });
+		await commands.get("unified")!.handler("", ctx);
+		const levels = notified.map((n) => n.level);
+		assert.ok(notified.some((n) => /unified 压缩未执行.*Nothing to compact.*没有可压缩内容/.test(n.text)), `应如实告知未执行：${notified.map((n) => n.text).join(" / ")}`);
+		assert.ok(levels.includes("error"), "失败须以 error 级别呈现");
+		// 其他错误如实原文透传
+		notified.length = 0;
+		(ctx as { compact: (o?: { onError?: (e: Error) => void }) => void }).compact = (o) => o?.onError?.(new Error("provider 429"));
+		await commands.get("unified")!.handler("", ctx);
+		assert.ok(notified.some((n) => /unified 压缩失败：provider 429/.test(n.text)));
+	} finally {
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
 
 test("来源区分三路径：/unified→unified 摘要；原生压缩→不拦截；TTL 维护→unified 摘要", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-board-sem-"));
@@ -660,14 +722,14 @@ test("仪表盘收敛：明细只留在跑+欠账者；近窗内已结无欠账�
 	assert.equal(isAged(old, now, win), true);
 	const text = renderBoard([running, fresh, old], { nowMs: now, recentWindowMs: win });
 	const lines = text.split("\n");
-	assert.ok(lines.some((l) => l.startsWith("r-1 (p) · 在跑")));
+	assert.ok(lines.some((l) => l.startsWith("r-1 (p) | 在跑")));
 	assert.ok(!lines.some((l) => l.startsWith("f-1 (")));
 	assert.ok(!lines.some((l) => l.startsWith("o-1 (")));
-	assert.match(text, /近 \d+ 天 2 单已结（全史 \/portfolio，逐单 \/board --all）/);
+	assert.match(text, /近 \d+ 天 2 单已结（全史 \/portfolio，逐单 \/tab-board --all）/);
 	// 全史（--all）：逐单全量不折叠
 	const full = renderBoard([running, fresh, old], { collapse: false });
-	assert.ok(full.split("\n").some((l) => l.startsWith("o-1 (")));
-	assert.ok(full.split("\n").some((l) => l.startsWith("f-1 (")));
+	assert.ok(full.split("\n").some((l) => l.startsWith("o-1 (p) | 已自退")));
+	assert.ok(full.split("\n").some((l) => l.startsWith("f-1 (p) | 已回执")));
 });
 
 test("挂账豁免：带 openItems/未答问题者超窗也全文常驻，挂账清空才入老化池", () => {
@@ -680,8 +742,8 @@ test("挂账豁免：带 openItems/未答问题者超窗也全文常驻，挂账
 	assert.equal(isAged(withQ, now, win), false);
 	assert.equal(isAged(noDebt, now, win), true);
 	const text = renderBoard([withDebt, withQ, noDebt], { nowMs: now, recentWindowMs: win });
-	assert.match(text, /d-1 \(p\) · 已回执/);
-	assert.match(text, /⚑q-1 \(p\) · 已自退/);
+	assert.match(text, /d-1 \(p\) \| 已回执/);
+	assert.match(text, /q-1 \(p\) \| 已自退 .* \| 自有 \| 未答×1/);
 	assert.ok(!text.includes("n-1 ("));
 });
 
@@ -743,8 +805,8 @@ test("回归：会话条目被压缩清空后，跨会话台账合并兜底（/b
 		assert.equal(notified.length, 1, "/board 必须单次 notify 输出整段看板");
 		const text = notified.join("\n");
 		// 收敛后口径：在跑 + 挂账豁免者明细行，已结无欠账（含近窗 done-1）折叠计数行
-		assert.match(text, /debt-1 \(a\) · 已回执/);
-		assert.match(text, /挂账: 等拍板/);
+		assert.match(text, /debt-1 \(a\) \| 已回执/);
+		assert.match(text, / \| 自有 \| 等拍板$/m, "挂账进要点列");
 		assert.ok(!text.includes("done-1 ("), "近窗已结无欠账折叠为计数行");
 		assert.ok(!text.includes("old-1 ("));
 		assert.match(text, /近 \d+ 天 2 单已结/);
@@ -866,63 +928,28 @@ test("维护压缩：ctx.compact 拒绝时冷却锁在重试窗后解锁（不�
 
 /* -------------------- 用户输入侧看板透明显示（display-only 实证+回归） -------------------- */
 
-test("input 侧看板：notify 只走 UI（不 sendMessage、不动会话条目），默认摘要含统计+在跑行", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pps-board-input-"));
+test("input 侧看板投影已撤除（补录十一追加拍板）：input 不再 notify 任何看板内容", async () => {
+	const h = makeLiveHarness();
 	try {
-		process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
-		process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
-		process.env.PI_PPS_COMPACT_IDLE_MIN = "9999";
-		const now = new Date();
-		writeFileSync(join(dir, "sess-input.json"), JSON.stringify({
-			v: 1, updatedAt: now.toISOString(),
+		const mod = await import("../board.ts");
+		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
+		const ctx = liveCtx(h, []);
+		writeFileSync(join(h.dir, "sess-input.json"), JSON.stringify({
+			v: 1, updatedAt: new Date().toISOString(),
 			tabs: {
-				"run-1": { label: "run-1", project: "a", status: "running", lastAt: now.toISOString() },
-				"done-1": { label: "done-1", project: "a", status: "reported", outcome: "ok", lastAt: now.toISOString() },
+				"run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString() },
+				"done-1": { label: "done-1", project: "a", status: "reported", outcome: "ok", lastAt: new Date().toISOString() },
 			},
 		}));
-		const handlers = new Map<string, (e: unknown, ctx: unknown) => Promise<unknown> | unknown>();
-		let sentCount = 0;
-		const fakePi = {
-			on: (event: string, h: (e: unknown, ctx: unknown) => Promise<unknown> | unknown) => handlers.set(event, h),
-			sendMessage: () => {
-				sentCount++;
-			},
-			registerMessageRenderer: () => {},
-			registerCommand: () => {},
-		};
-		const mod = await import("../board.ts");
-		(mod as { default: (pi: unknown) => void }).default(fakePi);
-		const entries: unknown[] = [];
+		await h.handlers.get("session_start")!({}, ctx);
 		const notified: string[] = [];
-		const ctx = {
-			sessionManager: { getSessionId: () => "sess-input", getEntries: () => entries },
-			ui: { notify: (t: string) => notified.push(t) },
-		};
-		await handlers.get("session_start")!({}, ctx);
-		notified.length = 0;
-		await handlers.get("input")!({}, ctx);
-		// 机械断言：notify 路径零上下文副作用——不 sendMessage、会话条目不动
-		assert.equal(sentCount, 0, "input 侧看板不得 sendMessage（模型上下文不重复注入）");
-		assert.equal(entries.length, 0, "input 侧看板不得新增会话条目（display-only）");
-		assert.equal(notified.length, 1);
-		const text = notified[0];
-		// 注：真实 STATE_ROOT 的在途快照（本开发 tab 等）也会并入，故只断言
-		// 本测试台账的条目与统计行形状
-		assert.match(text, /共 \d+ 个 tab：在跑 \d+/);
-		assert.match(text, /run-1 \(a\) · 在跑/);
-		assert.ok(!text.includes("done-1 ("), "摘要模式不含已回执行（已折叠计数）");
-		// full 模式
-		process.env.PI_PPS_INPUT_BOARD = "full";
-		await handlers.get("input")!({}, ctx);
-		assert.ok(notified.at(-1)!.includes("done-1 ("));
-		// off 模式
-		process.env.PI_PPS_INPUT_BOARD = "off";
-		const before = notified.length;
-		await handlers.get("input")!({}, ctx);
-		assert.equal(notified.length, before);
+		await h.handlers.get("input")!({}, ctx);
+		const sentCount = h.sent.length;
+		assert.equal(sentCount, 0, "input 侧不得 sendMessage");
+		assert.equal(notified.length, 0, "看板投影已撤除：input 只留 markActivity，不 notify");
 	} finally {
 		for (const k of ["PI_PROJECT_SWITCHER_BOARD_DIR", "PI_PROJECT_SWITCHER_BOARD_TTL_MS", "PI_PPS_COMPACT_IDLE_MIN", "PI_PPS_INPUT_BOARD"]) delete process.env[k];
-		rmSync(dir, { recursive: true, force: true });
+		cleanupLive(h);
 	}
 });
 
@@ -1016,7 +1043,7 @@ test("renderBoard detail 模式：回执三字段全文逐行附后（tab_board 
 	const plain = renderBoard(records, { collapse: false, nowMs: Date.parse("2026-11-08T12:01:00Z") });
 	assert.ok(!plain.includes("Outcome:"));
 	const detail = renderBoard(records, { collapse: false, detail: true, nowMs: Date.parse("2026-11-08T12:01:00Z") });
-	assert.ok(detail.includes("ctx 42%")); // 字段与看板对齐含 ctx%
+	assert.ok(detail.includes("| 42% |")); // 上下文水位列（补录十一表格化后无 ctx 前缀）
 	assert.ok(detail.includes(`Outcome: ${outcome}`)); // 全文不截断
 	assert.ok(detail.includes("Changes: a.ts, b.ts @ deadbeef"));
 	assert.ok(!detail.includes("Open items: none")); // 占位挂账不出行

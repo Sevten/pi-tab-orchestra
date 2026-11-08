@@ -175,16 +175,16 @@ export function markLedgerTab(
 	}
 }
 
-/** 本机全部状态快照压成看板需要的最小形状（含补录二在跑统计字段 + 补录四错误栏）。 */
+/** 本机全部状态快照压成看板需要的最小形状（含补录二在跑统计字段 + 补录四错误栏 + 补录十一来源判定）。 */
 export function currentSnapshots(): {
 	label: string; project: string; phase: string; lastEventAt?: string;
 	turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string;
-	errStreak?: number; lastError?: { message: string; at: string };
+	errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean;
 }[] {
 	const out: {
 		label: string; project: string; phase: string; lastEventAt?: string;
 		turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string;
-		errStreak?: number; lastError?: { message: string; at: string };
+		errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean;
 	}[] = [];
 	try {
 		for (const id of listSnapshotSessionIds(STATE_ROOT)) {
@@ -203,6 +203,7 @@ export function currentSnapshots(): {
 				...(s.model ? { model: s.model } : {}),
 				...(s.apiFailStreak > 0 ? { errStreak: s.apiFailStreak } : {}),
 				...(s.lastError ? { lastError: s.lastError } : {}),
+				...(s.dispatched ? { dispatched: true } : {}),
 			});
 		}
 	} catch {
@@ -243,6 +244,11 @@ export function collectRecords(entries: unknown[], sessionId: string): { ledger:
 		now: now.getTime(),
 		freshCutoffMs: resolveRecentWindowMs(process.env),
 	});
+	// 来源判定（补录十一）回写台账：快照 dispatched=true 的，入盘后即使 tab
+	// 已结束（无快照），看板仍能以「派遣」呈现（可催可纠的语义不随相位消失）。
+	for (const r of merged) {
+		if (r.dispatched && ledger.tabs[r.label]) ledger.tabs[r.label].dispatched = true;
+	}
 	return { ledger, records: merged };
 }
 
@@ -418,26 +424,12 @@ export default function boardExtension(pi: ExtensionAPI) {
 		compactRequested = false;
 	};
 
-	/** 用户输入侧看板透明显示：off | summary（默认，统计行+在跑行）| full。 */
-	const inputBoardText = (ctx: ExtensionContext): string | null => {
-		const mode = (process.env.PI_PPS_INPUT_BOARD ?? "summary").trim().toLowerCase();
-		if (mode === "off") return null;
-		const lines = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", { allHistory: mode === "full" }).split("\n");
-		if (mode === "full") return lines.join("\n");
-		// summary：统计行 + 图例行 + 在跑明细行 + 已结计数行
-		return [lines[0], lines[1], ...lines.slice(2).filter((l) => l.includes("· 在跑")), ...lines.filter((l) => l.includes("单已结"))].join("\n");
-	};
-	pi.on("input", (_event, ctx) => {
+	pi.on("input", (_event, _ctx) => {
 		markActivity();
-		// 纯人读投影：ui.notify 为 display-only（不落 session、不进模型上下文，
-		// 已实证 interactive-mode showStatus 仅写 TUI 组件）；模型侧看板仍是
-		// 活看板卡，不重复注入。
-		try {
-			const text = inputBoardText(ctx);
-			if (text) notifyQuiet(ctx, text);
-		} catch {
-			/* stale：放弃显示 */
-		}
+		// 补录十一追加拍板（2026-11-08）：每次输入时渲染的看板投影（input 侧
+		// ui.notify 统计行+在跑行）整体撤除——detail-only 通知每次输入都冲刷
+		// 状态行，与门铃计数行/拉取式看板（tab_board/portfolio）职责重叠。
+		// 仅保留 markActivity（活动信号），不再做任何 TUI 投影。
 	});
 
 	// turn_end 边界：门铃计数只在计数真变化时贴尾追加（ticker 已判变并经
@@ -565,7 +557,24 @@ export default function boardExtension(pi: ExtensionAPI) {
 			if (!preview) {
 				try {
 					requestUnified();
-					ctx.compact(); // 真压缩：结果（骨架摘要+活看板卡）经压缩事件落盘
+					// 真压缩：结果（骨架摘要+活看板卡）经压缩事件落盘。compact 的异步失败
+					//（如「Already compacted / Nothing to compact (session too small)）
+					// 不会同步抛，必须经 onError 接住，否则用户只见"已发起"却无压缩
+					//（fire-and-forget 静默吞错，@95 诊断 2026-11-08）。
+					ctx.compact({
+						onError: (error: Error) => {
+							unifiedNextCompactAt = 0; // 失败：撤销拦截标志，不劫持原生压缩
+							const msg = error?.message ?? String(error);
+							const nothing = /nothing to compact|already compacted|session too small/i.test(msg);
+							notifyQuiet(
+								ctx,
+								nothing
+									? `unified 压缩未执行：${msg}（当前上下文没有可压缩内容，稍后再试）`
+									: `unified 压缩失败：${msg}`,
+								"error",
+							);
+						},
+					});
 					notifyQuiet(ctx, "已发起 unified 压缩：完成后上下文 = 骨架摘要 + 活看板卡（/board 可随时看现势）。", "info");
 				} catch {
 					unifiedNextCompactAt = 0; // 发起失败：撤销拦截标志，不劫持原生压缩

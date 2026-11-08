@@ -80,7 +80,8 @@ tab_close({windowId, reason})    # 关闭受管 tab 的窗口（两档：已交�
 - 只对受管 tab（registry 有账）开放——看免费，管凭身份；socket 目录 0700，本机同用户即边界；
 - `tab_remodel` 走 tab 扩展侧现成 pi API（目录解析 + setModel，只改当前会话、不动新会话默认）；名字查无或 provider 未配认证如实报错；与 dispatch `model` 参数（事前钉模型）互补；
 - `tab_close` 红线：用户前台窗口与本会话自身窗口拒绝关闭，手动 tab 归 `/tabs`；reason 必填并审计入台账（portfolio 时间线呈现）；强制关闭运行中 tab 时未竟任务转挂账；
-- `tab_board({all?, detail?})` 与 `/tab-board` 命令同名同源（2026-11-08 看板单一口径收敛；原 tab_status 已退役；/board 为废弃别名）：输出与 /tab-board、活看板卡同一来源（collectRecords+renderBoard），行格式 label(项目)·相位·轮次·时长·ctx%·最近·model，`all`=全史不折叠、`detail`=回执三字段全文；自发会话（reopen/手工 pi，近窗内有快照）以在跑行兜底呈现；
+- `tab_board({all?, detail?})` 与 `/tab-board` 命令同名同源（2026-11-08 看板单一口径收敛；原 tab_status 已退役；/board 为废弃别名）：输出与 /tab-board、活看板卡同一来源（collectRecords+renderBoard），补录十一（2026-11-08）起统一表格化：一行表头 `名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 最近工具 | 模型 | 来源 | 要点`，缺值填 —，已结束行照排轮次/龄/ctx%，来源只分 派遣/自有 两值，要点单行 ≤60 字，计数行 `待答 N` 取代 ⚑N、图例取消，句子式占位（「无。另述…」）亦沉底（原 label·相位·… 点列格式废弃）；`all`=全史不折叠、`detail`=回执三字段全文；自发会话（reopen/手工 pi，近窗内有快照）以在跑行兜底呈现；
+- input 侧看板投影已撤除（补录十一追加拍板）：每次输入不再 ui.notify 统计行/在跑行（与门铃计数行、拉取式看板职责重叠），PI_PPS_INPUT_BOARD env 一并废弃；
 - 打不通 = tab 不在控制面，如实报错（无旧版兼容负担）。
 
 ## 派遣硬约束 toolPolicy（P6）
