@@ -42,18 +42,104 @@ export interface LegacyAliveContext {
  * ③ 映射缺失且无 legacy 上下文（tmux 不可用/调用方未供）→ 保守存活
  *    （宁可漏杀不误杀，整轮跳过语义由接线层保证）。
  */
+export type OwnershipVerdict = "window" | "fresh" | "none" | "unknown";
+
+/**
+ * 归属判定（细粒度，存活判定单一来源的实现本体）：
+ * - "window"：windowId 在 tmux 存活集合，或 label 匹配 tmux 窗口名 → 有窗口持有；
+ * - "fresh"：无窗口映射但会话近期有活动（快照 mtime/lastEventAt 在阈值内）；
+ * - "none"：映射在但窗口消亡，或无窗口且无近期活动 → 无主；
+ * - "unknown"：无从判定（tmux 不可用/调用方未供 legacy）→ 保守存活。
+ * isTabAliveByLabel = verdict !== "none"。
+ */
+export function ownershipVerdict(
+	label: string,
+	windowIdByLabel: WindowIdByLabel,
+	aliveWindowIds: Set<string>,
+	legacy?: LegacyAliveContext,
+): OwnershipVerdict {
+	const wid = windowIdByLabel.get(label);
+	if (wid) return aliveWindowIds.has(wid) ? "window" : "none";
+	if (!legacy) return "unknown"; // 无从判定：保守存活
+	if (legacy.windowNames.has(label)) return "window";
+	if (legacy.freshLabels.has(label)) return "fresh";
+	return "none";
+}
+
 export function isTabAliveByLabel(
 	label: string,
 	windowIdByLabel: WindowIdByLabel,
 	aliveWindowIds: Set<string>,
 	legacy?: LegacyAliveContext,
 ): boolean {
-	const wid = windowIdByLabel.get(label);
-	if (!wid) {
-		if (!legacy) return true; // 无从判定：保守存活
-		return legacy.windowNames.has(label) || legacy.freshLabels.has(label);
-	}
-	return aliveWindowIds.has(wid);
+	return ownershipVerdict(label, windowIdByLabel, aliveWindowIds, legacy) !== "none";
+}
+
+/* ------------------------------------------------------------------ */
+/* 快照行归属标注（补录十九）：渲染时判定持有者                          */
+/* ------------------------------------------------------------------ */
+
+/** 归属判定上下文：tmux 存活集合 + registry 映射 + legacy 新鲜度。 */
+export interface OwnershipContext {
+	windowIdByLabel: WindowIdByLabel;
+	aliveWindowIds: Set<string>;
+	legacy?: LegacyAliveContext;
+	/** tmux 是否可用；false → 保守跳过整个判定（不产生无主行）。 */
+	available: boolean;
+}
+
+/** 归属标注结果：构成计数（页脚自证用）+ 被标无主的 label。 */
+export interface OwnershipSummary {
+	available: boolean;
+	window: number;
+	fresh: number;
+	unknown: number;
+	orphaned: number;
+	orphanLabels: string[];
+}
+
+export const ORPHAN_REASON_DEFAULT =
+	"无 tmux 窗口持有且会话近期无活动（快照残留，进程已消亡）";
+
+export function emptyOwnershipSummary(available: boolean): OwnershipSummary {
+	return { available, window: 0, fresh: 0, unknown: 0, orphaned: 0, orphanLabels: [] };
+}
+
+/**
+ * 快照行归属标注（纯函数，补录十九）：对 snapshotOrigin 集合内的 running 行
+ * 逐行判定持有者；verdict=none → 相位改「快照(无主)」（不计在跑，行保留可
+ * 排查，不删快照文件）；tmux 不可用/verdict=unknown → 保守维持 running。
+ * 幂等：已是 orphan-snapshot/其他相位的行不动，重复调用零变化。
+ */
+export function annotateSnapshotRunning(
+	records: TabRecord[],
+	snapshotOriginLabels: Set<string>,
+	ctx: OwnershipContext | undefined,
+): { records: TabRecord[]; summary: OwnershipSummary } {
+	const summary = emptyOwnershipSummary(ctx?.available ?? false);
+	if (!ctx?.available) return { records, summary }; // 保守：无从判定不动任何行
+	const out = records.map((r) => {
+		if (r.status !== "running" || !snapshotOriginLabels.has(r.label)) {
+			// 非快照行不判定；orphan 行复判（窗口回来了 → 恢复 running，幂等自愈）
+			if (r.status === "orphan-snapshot" && ctx.available
+				&& ownershipVerdict(r.label, ctx.windowIdByLabel, ctx.aliveWindowIds, ctx.legacy) !== "none") {
+				const { orphanAt: _o, orphanReason: _r, ...rest } = r;
+				return { ...rest, status: "running" as TabStatus };
+			}
+			return r;
+		}
+		const v = ownershipVerdict(r.label, ctx.windowIdByLabel, ctx.aliveWindowIds, ctx.legacy);
+		if (v === "window") summary.window++;
+		else if (v === "fresh") summary.fresh++;
+		else if (v === "unknown") summary.unknown++;
+		else {
+			summary.orphaned++;
+			summary.orphanLabels.push(r.label);
+			return { ...r, status: "orphan-snapshot" as TabStatus, orphanAt: new Date().toISOString(), orphanReason: ORPHAN_REASON_DEFAULT };
+		}
+		return r;
+	});
+	return { records: out, summary };
 }
 
 /** 一条待标记消亡的台账行：label + 该行的判定依据（进 deadReason）。 */

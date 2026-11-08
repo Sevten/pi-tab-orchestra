@@ -195,7 +195,9 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		assert.equal(msg.customType, "tab-board");
 		// 全量冻结快照（补录八）：不 dedupe——挂账全文在场（恢复基线）
 		assert.match(msg.content, /api-9 \(api\) \| 已回执 \|/);
-		assert.match(msg.content, /\| 等待确认$/, "冻结快照全量，含挂账全文（要点列）");
+		assert.match(msg.content, /\| 等待确认\n/, "冻结快照全量，含挂账全文（要点列）");
+		// 补录十九：测试场地无 tmux → 页脚保守标注存活核对不可用
+		assert.match(msg.content, /存活核对不可用/);
 		// 台账已落盘（隔在 tmpdir 里）
 		const ledger = JSON.parse(readFileSync(join(dir, "sess-origin-1.json"), "utf8")) as { tabs: Record<string, { label: string }> };
 		assert.ok(ledger.tabs["api-9"]);

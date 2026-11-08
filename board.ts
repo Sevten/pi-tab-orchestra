@@ -58,6 +58,9 @@ import {
 	type TabStatus,
 } from "./board-core.ts";
 import { STATE_ROOT, listSnapshotSessionIds, readSnapshotFile } from "./snapshot.ts";
+import { execTmux, parseListWindows, LIST_FORMAT } from "./tabs.ts";
+import { registryPath, openRegistry } from "./ownership.ts";
+import { snapshotFreshLabels } from "./reconcile.ts";
 import {
 	applyAutoFollowUp,
 	loadMergedDeliveryLedger,
@@ -65,6 +68,7 @@ import {
 	type DeliveryRecord,
 } from "./dispositions.ts";
 import { buildNotePatch } from "./reconcile-core.ts";
+import { annotateSnapshotRunning, type OwnershipContext, type OwnershipSummary } from "./reconcile-core.ts";
 import { reconcileLedgersFireAndForget, pruneLegacyLedgers, type PruneLegacyResult } from "./reconcile.ts";
 
 /** 自定义消息类型（registerMessageRenderer 共用）。 */
@@ -77,6 +81,48 @@ export const BOARD_DIR_ENV_VAR = "PI_PROJECT_SWITCHER_BOARD_DIR";
 /** 台账 TTL（毫秒）：环境变量可覆盖，默认 14 天。 */
 export const BOARD_TTL_ENV_VAR = "PI_PROJECT_SWITCHER_BOARD_TTL_MS";
 const DEFAULT_TTL_MS = 14 * 24 * 3600 * 1000;
+
+/* ------------------------------------------------------------ */
+/* 归属判定上下文（补录十九）：缓存 + 异步刷新                        */
+/* ------------------------------------------------------------ */
+
+/**
+ * 归属判定上下文缓存：tmux 调用是异步的，而 collectRecords 的主要调用方
+ * （ticker 门铃计数、压缩前快照）是同步路径——取最近一次刷新的现势缓存。
+ * 初始/不可用时 available=false（保守：不做归属判定，页脚标注核对不可用）。
+ */
+let ownershipCtxCache: OwnershipContext = { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
+
+function cachedOwnershipContext(): OwnershipContext | undefined {
+	return ownershipCtxCache.available ? ownershipCtxCache : undefined;
+}
+
+/**
+ * 刷新归属判定上下文（异步，fire-and-forget）：tmux list-windows -a 取存活
+ * windowId 集合 + 窗口名集合；registry 供 label→windowId 映射；快照新鲜度
+ * 扫描供 legacy 第二判定路径（复用 reconcile 同源函数，口径不漂移）。
+ * tmux 失败 → available=false（保守，不误判无主）。
+ */
+export async function refreshOwnershipContext(): Promise<OwnershipContext> {
+	try {
+		const r = await execTmux(["list-windows", "-a", "-F", LIST_FORMAT]);
+		if (r.code !== 0) {
+			ownershipCtxCache = { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
+			return ownershipCtxCache;
+		}
+		const wins = parseListWindows(r.stdout).filter((w) => !w.dead);
+		const reg = openRegistry(registryPath()).load();
+		ownershipCtxCache = {
+			windowIdByLabel: new Map(reg.map((t) => [t.label, t.windowId])),
+			aliveWindowIds: new Set(wins.map((w) => w.windowId)),
+			legacy: { windowNames: new Set(wins.map((w) => w.name)), freshLabels: snapshotFreshLabels() },
+			available: true,
+		};
+	} catch {
+		ownershipCtxCache = { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
+	}
+	return ownershipCtxCache;
+}
 
 /** 工具结果统一形状：文本 content + 必需的空 details。 */
 function textResult(text: string): { content: { type: "text"; text: string }[]; details: undefined } {
@@ -272,7 +318,7 @@ function notifyQuiet(uiOrCtx: ExtensionContext["ui"] | ExtensionContext, text: s
  * 任何视图的字段口径（含 ctx%）从这里出发，不再各自拼装。只读不落盘；
  * 落盘由 renderBoardText（渲染路径）负责。
  */
-export function collectRecords(entries: unknown[], sessionId: string): { ledger: BoardLedger; records: TabRecord[] } {
+export function collectRecords(entries: unknown[], sessionId: string, ownership?: OwnershipContext): { ledger: BoardLedger; records: TabRecord[]; ownership?: OwnershipSummary } {
 	const now = new Date();
 	const records: TabRecord[] = extractTabRecords(entries);
 	let ledger = loadLedger(sessionId || "unknown");
@@ -282,10 +328,18 @@ export function collectRecords(entries: unknown[], sessionId: string): { ledger:
 	// 因 30min 无事件被滤掉；超过近窗（默认 24h）仍无事件视为残留
 	// 快照新鲜度两个视图一致（近窗）；--all 的"全史"指台账历史，
 	// 不把全部历史快照（含冒烟残留）都渲染成"在跑"
-	const merged = mergeSnapshots(Object.values(ledger.tabs), currentSnapshots(), {
+	const snapshots = currentSnapshots();
+	// 快照来源行（补录十九）：台账无记录、仅快照在场的 label——归属判定的对象
+	const ledgerLabels = new Set(Object.keys(ledger.tabs));
+	const snapshotOriginLabels = new Set(snapshots.map((s) => s.label).filter((l) => !ledgerLabels.has(l)));
+	const merged = mergeSnapshots(Object.values(ledger.tabs), snapshots, {
 		now: now.getTime(),
 		freshCutoffMs: resolveRecentWindowMs(process.env),
 	});
+	// 归属判定（补录十九）：快照行只有有活着的持有者（tmux 窗口/会话近期活动）
+	// 才算在跑；无主 → 快照(无主)（不计在跑，不删文件）；tmux 不可用 → 保守跳过。
+	// 已回执/已自退/已关闭行一律不动。
+	const annotated = annotateSnapshotRunning(merged, snapshotOriginLabels, ownership);
 	// 来源判定（补录十一）回写台账：快照 dispatched=true 的，入盘后即使 tab
 	// 已结束（无快照），看板仍能以「派遣」呈现（可催可纠的语义不随相位消失）。
 	for (const r of merged) {
@@ -310,7 +364,7 @@ export function collectRecords(entries: unknown[], sessionId: string): { ledger:
 	} catch {
 		/* 账本不可读：处置列整列 — */
 	}
-	return { ledger, records: merged };
+	return { ledger, records: annotated.records, ownership: annotated.summary };
 }
 
 /**
@@ -323,7 +377,7 @@ export function buildBoardText(
 	opts?: { allHistory?: boolean; dedupeDebt?: boolean },
 ): string {
 	const now = new Date();
-	const { ledger, records: merged } = collectRecords(entries, sessionId);
+	const { ledger, records: merged, ownership } = collectRecords(entries, sessionId, cachedOwnershipContext());
 	saveLedger(sessionId || "unknown", ledger);
 	// 仪表盘收敛（补录二）：在跑+带挂账/未答者明细行；已结无欠账者折叠计数行。
 	// recentWindowMs 只决定计数行「近 N 天」窗宽。
@@ -331,6 +385,7 @@ export function buildBoardText(
 		now: now.toISOString(),
 		nowMs: now.getTime(),
 		recentWindowMs: resolveRecentWindowMs(process.env),
+		ownership,
 		...(opts?.dedupeDebt ? { dedupeDebt: true } : {}),
 		// /board --all：逐单全量（不折叠），结构化全史查 /portfolio
 		...(opts?.allHistory ? { collapse: false } : {}),
@@ -461,6 +516,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		compactRequested = false;
 		unifiedNextCompactAt = 0;
 		lastCountsKey = null;
+		void refreshOwnershipContext();
 		sessionRef = {
 			getSessionId: () => ctx.sessionManager.getSessionId(),
 			getEntries: () => ctx.sessionManager.getEntries(),
@@ -700,6 +756,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 			(m) => console.error(`[pi-project-switcher reconcile] ${m}`),
 			process.env[BOARD_DIR_ENV_VAR],
 		);
+		// 归属判定上下文现势化（补录十九）：渲染前刷新，tmux 不可用降级保守
+		await refreshOwnershipContext();
 		const ui = ctx.ui;
 		const flags = args.trim().split(/\s+/);
 		const all = flags.includes("--all");

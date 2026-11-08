@@ -147,7 +147,7 @@ export async function reconcileLedgers(opts?: {
  * lastEventAt 在阈值内 → label 视为「会话近期有活动」。tmux/文件异常返回空集
  * （判定保守存活，不误杀）。
  */
-function snapshotFreshLabels(): Set<string> {
+export function snapshotFreshLabels(): Set<string> {
 	const ctl = ctlDir(process.env[STATE_ROOT_ENV_VAR]?.trim() || STATE_ROOT);
 	try {
 		if (!existsSync(ctl)) return new Set();

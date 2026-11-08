@@ -20,7 +20,13 @@
 /* 数据形状                                                            */
 /* ------------------------------------------------------------------ */
 
-export type TabStatus = "running" | "reported" | "exited" | "closed" | "dead-inferred";
+export type TabStatus =
+	| "running"
+	| "reported"
+	| "exited"
+	| "closed"
+	| "dead-inferred"
+	| "orphan-snapshot";
 
 /** 笔记过期阈值：detail 视图提示「可能过期」（补录十七）。 */
 export const NOTE_STALE_MS = 7 * 24 * 3600 * 1000;
@@ -32,6 +38,7 @@ export function noteStale(noteUpdatedAt: string | undefined, nowMs: number): boo
 }
 
 import type { TabDispositions, DeliveryRecord } from "./dispositions.ts";
+import type { OwnershipSummary } from "./reconcile-core.ts";
 
 /** 看板上一行 = 一个 tab 的生命周期记录。 */
 export interface TabRecord {
@@ -63,6 +70,10 @@ export interface TabRecord {
 	 *  行保留（审计/portfolio 复盘），只是不计入「在跑」。 */
 	deadAt?: string;
 	deadReason?: string;
+	/** 快照无主标注（补录十九）：渲染时归属判定无持有者的快照行。仅内存视图，
+	 *  不入盘台账；不计「在跑」，行保留可排查。窗口回归自动恢复 running。 */
+	orphanAt?: string;
+	orphanReason?: string;
 	/** 自由笔记（补录十七）：每 tab 一条覆盖写，纯存原文；扩展不加工、
 	 *  不参与机械判断、不影响相位与计数；仅看板 --detail 显示。 */
 	note?: string;
@@ -351,6 +362,7 @@ const STATUS_TEXT: Record<TabStatus, string> = {
 	exited: "已自退",
 	closed: "已关闭",
 	"dead-inferred": "已消亡(推断)",
+	"orphan-snapshot": "快照(无主)",
 };
 
 /** 老化近窗 env（小时）：已结 tab 计数行的统计窗，默认 7d=168h（补录二「近 7 天 N 单已结」）。 */
@@ -393,7 +405,7 @@ export function isPlaceholderDebt(v: string | undefined | null): boolean {
 export function isAged(r: TabRecord, nowMs: number, recentWindowMs: number): boolean {
 	void nowMs;
 	void recentWindowMs;
-	if (r.status === "running") return false;
+	if (r.status === "running" || r.status === "orphan-snapshot") return false;
 	return isPlaceholderDebt(r.openItems) && (r.pendingQuestions ?? 0) === 0;
 }
 
@@ -462,6 +474,8 @@ function gistOf(r: TabRecord): string {
 		gist = oneLineN(`自退 ${r.exitedAt}`, 60);
 	} else if (r.status === "dead-inferred") {
 		gist = oneLineN(`消亡推断：${r.deadReason ?? "?"}`, 60);
+	} else if (r.status === "orphan-snapshot") {
+		gist = oneLineN(`无主快照：${r.orphanReason ?? "?"}`, 60);
 	} else {
 		gist = "—";
 	}
@@ -472,6 +486,7 @@ function gistOf(r: TabRecord): string {
 function urgencyRank(r: TabRecord): number {
 	if ((r.pendingQuestions ?? 0) > 0) return 0;
 	if (r.status === "running") return 1;
+	if (r.status === "orphan-snapshot") return 1; // 无主快照行保留可见（排查用），紧随在跑
 	if (!isPlaceholderDebt(r.openItems)) return 2;
 	return 3;
 }
@@ -513,13 +528,14 @@ export function hasDispositionDebt(r: TabRecord): boolean {
  */
 export function renderBoard(
 	records: TabRecord[],
-	opts?: { now?: string; nowMs?: number; recentWindowMs?: number; dedupeDebt?: boolean; collapse?: boolean; detail?: boolean; debtOnly?: boolean },
+	opts?: { now?: string; nowMs?: number; recentWindowMs?: number; dedupeDebt?: boolean; collapse?: boolean; detail?: boolean; debtOnly?: boolean; ownership?: OwnershipSummary },
 ): string {
-	const counts = { running: 0, reported: 0, exited: 0, closed: 0, "dead-inferred": 0 } as Record<TabStatus, number>;
+	const counts = { running: 0, reported: 0, exited: 0, closed: 0, "dead-inferred": 0, "orphan-snapshot": 0 } as Record<TabStatus, number>;
 	for (const r of records) counts[r.status]++;
 	const pending = records.filter((r) => (r.pendingQuestions ?? 0) > 0).length;
 	const header =
 		`[tab 看板] 共 ${records.length}：在跑 ${counts.running} · 已回执 ${counts.reported} · 已自退 ${counts.exited} · 已关闭 ${counts.closed} · 待答 ${pending}` +
+		(counts["orphan-snapshot"] > 0 ? ` · 快照(无主) ${counts["orphan-snapshot"]}` : "") +
 		(opts?.now ? ` · @ ${opts.now}` : "");
 	if (records.length === 0) return `${header}\n（本会话没有 tab 记录）`;
 	const nowMs = opts?.nowMs ?? Date.now();
@@ -528,7 +544,7 @@ export function renderBoard(
 	const collapse = opts?.collapse !== false;
 	let rows = records.filter((r) => {
 		const hasDebt = !isPlaceholderDebt(r.openItems) || (r.pendingQuestions ?? 0) > 0;
-		if (collapse && r.status !== "running" && !hasDebt) {
+		if (collapse && r.status !== "running" && r.status !== "orphan-snapshot" && !hasDebt) {
 			settled.push(r);
 			return false;
 		}
@@ -570,6 +586,16 @@ export function renderBoard(
 	if (settled.length > 0 && collapse) {
 		const days = opts?.recentWindowMs ? Math.round(opts.recentWindowMs / 3600000 / 24) : Math.round(BOARD_RECENT_DEFAULT_H / 24);
 		lines.push(`…近 ${days} 天 ${settled.length} 单已结（全史 /portfolio，逐单 /tab-board --all）`);
+	}
+	// 归属构成页脚（补录十九）：计数口径自证——在跑数应等于真实存活持有者数；
+	// tmux 不可用时保守（维持现势计数）并明确标注核对不可用。
+	if (opts?.ownership) {
+		const o = opts.ownership;
+		lines.push(
+			o.available
+				? `存活核对：在跑 ${counts.running} = 窗口持有 ${o.window} + 快照活跃 ${o.fresh}${o.unknown > 0 ? ` + 未判定 ${o.unknown}（保守计在跑）` : ""} · 无主快照 ${o.orphaned}（不计在跑）`
+				: `存活核对不可用（tmux 不可用；在跑计数保守沿用，未做归属判定）`,
+		);
 	}
 	return lines.join("\n");
 }
@@ -670,6 +696,8 @@ export interface PortfolioTab {
 	closedReason?: string;
 	deadAt?: string;
 	deadReason?: string;
+	orphanAt?: string;
+	orphanReason?: string;
 	note?: string;
 	noteUpdatedAt?: string;
 	noteAuthor?: string;
@@ -719,7 +747,7 @@ export function portfolioView(
 		}
 		buckets.set(rec.tab, list);
 	}
-	const counts = { running: 0, reported: 0, exited: 0, closed: 0, "dead-inferred": 0 } as Record<TabStatus, number>;
+	const counts = { running: 0, reported: 0, exited: 0, closed: 0, "dead-inferred": 0, "orphan-snapshot": 0 } as Record<TabStatus, number>;
 	let pending = 0;
 	const tabs: PortfolioTab[] = records.map((r) => {
 		counts[r.status]++;
@@ -746,6 +774,7 @@ export function portfolioView(
 			...(r.closedBy ? { closedBy: r.closedBy } : {}),
 			...(r.closedReason ? { closedReason: r.closedReason } : {}),
 			...(r.deadAt ? { deadAt: r.deadAt, ...(r.deadReason ? { deadReason: r.deadReason } : {}) } : {}),
+			...(r.orphanAt ? { orphanAt: r.orphanAt, ...(r.orphanReason ? { orphanReason: r.orphanReason } : {}) } : {}),
 			...(r.note ? { note: r.note, ...(r.noteUpdatedAt ? { noteUpdatedAt: r.noteUpdatedAt } : {}), ...(r.noteAuthor ? { noteAuthor: r.noteAuthor } : {}) } : {}),
 			...(r.outcome ? { outcome: r.outcome } : {}),
 			...(r.changes ? { changes: r.changes } : {}),
@@ -757,7 +786,7 @@ export function portfolioView(
 	});
 	return {
 		generatedAt: now ?? new Date().toISOString(),
-		summary: { total: records.length, running: counts.running, reported: counts.reported, exited: counts.exited, closed: counts.closed, "dead-inferred": counts["dead-inferred"], pendingQuestions: pending },
+		summary: { total: records.length, running: counts.running, reported: counts.reported, exited: counts.exited, closed: counts.closed, "dead-inferred": counts["dead-inferred"], "orphan-snapshot": counts["orphan-snapshot"], pendingQuestions: pending },
 		tabs,
 	};
 }

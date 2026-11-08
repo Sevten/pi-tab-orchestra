@@ -110,7 +110,8 @@ import {
 	writeSnapshotFile,
 	type StatusSnapshot,
 } from "./snapshot.ts";
-import { collectRecords, currentSnapshots } from "./board.ts";
+import { collectRecords, currentSnapshots, refreshOwnershipContext } from "./board.ts";
+import { annotateSnapshotRunning } from "./reconcile-core.ts";
 import { renderBoard, resolveRecentWindowMs } from "./board-core.ts";
 import { decideClose } from "./close.ts";
 import {
@@ -1685,7 +1686,9 @@ export default function (pi: ExtensionAPI) {
 			const tab = tabs.find((t) => t.windowId === params.windowId);
 			// 台账相位（reported/exited/closed = 已交付）
 			const ledger = mySessionId ? readMergedLedger(mySessionId) : null;
-			const ledgerStatus = ledger?.tabs[tab?.label ?? ""]?.status;
+			const ledgerStatusRaw = ledger?.tabs[tab?.label ?? ""]?.status;
+			// orphan-snapshot 仅渲染层视图，不参与 close 决策口径（保守按运行中）
+			const ledgerStatus = ledgerStatusRaw === "orphan-snapshot" ? ("running" as const) : ledgerStatusRaw;
 			// 控制面 idle 探测（不可达 = null）
 			let isIdle: boolean | null = null;
 			if (tab?.sessionFile) {
@@ -1969,7 +1972,9 @@ pi.registerTool({
 				// 台账对账 GC（补录十七，触发①看板渲染）：fire-and-forget，不阻塞渲染
 				reconcileLedgersFireAndForget((m) => console.error(`[pi-project-switcher reconcile] ${m}`));
 				const entries = ctx.sessionManager.getEntries();
-				const { records } = collectRecords(entries, sid); // 与 /tab-board、活卡同一取数管线
+				// 归属判定上下文现势化（补录十九）：tmux 不可用时降级保守
+				const ownership = await refreshOwnershipContext();
+				const { records, ownership: summary } = collectRecords(entries, sid, ownership); // 与 /tab-board、活卡同一取数管线
 				// 自发会话兜底：近窗内有快照但台账无记录的（手工/reopen 的 pi 会话）
 				// 也以在跑行呈现——tab_status 的可见性职责由看板口径继承。
 				const known = new Set(records.map((r) => r.label));
@@ -1995,12 +2000,16 @@ pi.registerTool({
 						},
 					});
 				}
+				// 自发会话兼快照行（补录十九）：与主管线同口径的归属判定
+				const snapOrigin = new Set(currentSnapshots().map((s) => s.label).filter((l) => !known.has(l)));
+				const annotated = annotateSnapshotRunning(records, snapOrigin, ownership);
 				const all = params.all === true;
 				const detail = params.detail === true;
-				const text = renderBoard(records, {
+				const text = renderBoard(annotated.records, {
 					now: new Date().toISOString(),
 					nowMs,
 					recentWindowMs: resolveRecentWindowMs(process.env),
+					ownership: summary,
 					...(all || detail ? { collapse: false } : {}),
 					...(detail ? { detail: true } : {}),
 					...(params.debt === true ? { debtOnly: true } : {}),

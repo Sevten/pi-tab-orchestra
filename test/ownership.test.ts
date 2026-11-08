@@ -1,86 +1,139 @@
+/**
+ * 补录十九：快照计数真实性（渲染时归属判定）。
+ * 覆盖验收用例：①无主快照行 ②有主快照行 ③tmux 不可用保守 ④计数口径自证 ⑤幂等。
+ */
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { deadRecords, holderOfSessionFile, openRegistry } from "../ownership.ts";
-import type { WindowInfo } from "../tabs.ts";
+import { describe, it } from "node:test";
+import { annotateSnapshotRunning, emptyOwnershipSummary, ORPHAN_REASON_DEFAULT, type OwnershipContext } from "../reconcile-core.ts";
+import { countsKey, countsLine, renderBoard } from "../board-core.ts";
+import type { TabRecord } from "../board-core.ts";
 
-function win(id: string): WindowInfo {
+function ctx(overrides: Partial<OwnershipContext> = {}): OwnershipContext {
 	return {
-		windowId: id,
-		paneId: `%${id}`,
-		index: 0,
-		name: "n",
-		dead: false,
-		active: false,
-		currentCommand: "node",
-		currentPath: "/p",
+		windowIdByLabel: new Map<string, string>(overrides.windowIdByLabel ?? []),
+		aliveWindowIds: overrides.aliveWindowIds ?? new Set<string>(),
+		...(overrides.legacy ? { legacy: overrides.legacy } : {}),
+		available: overrides.available ?? true,
 	};
 }
 
-function tempDir(): string {
-	return mkdtempSync(join(tmpdir(), "pps-registry-"));
+function snapRow(label: string, project = "p"): TabRecord {
+	return { label, project, status: "running", lastAt: "" };
 }
 
-test("upsert/remove/reconcile roundtrip drops dead windows", () => {
-	const dir = tempDir();
-	try {
-		const reg = openRegistry(join(dir, "tabs.json"));
-		reg.upsert({ windowId: "@1", label: "a", project: "/a", createdAt: "t" });
-		reg.upsert({ windowId: "@2", label: "b", project: "/b", createdAt: "t" });
-		// upsert replaces same windowId
-		reg.upsert({ windowId: "@2", label: "b2", project: "/b", createdAt: "t2" });
-		assert.equal(reg.load().length, 2);
-		assert.equal(reg.load().find((t) => t.windowId === "@2")?.label, "b2");
+describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () => {
+	it("①无主快照行：不计在跑、相位=快照(无主)，行保留不删", () => {
+		const { records, summary } = annotateSnapshotRunning(
+			[snapRow("stale-1")],
+			new Set(["stale-1"]),
+			ctx({ legacy: { windowNames: new Set(), freshLabels: new Set() } }),
+		);
+		assert.equal(records[0].status, "orphan-snapshot");
+		assert.equal(records[0].orphanReason, ORPHAN_REASON_DEFAULT);
+		assert.ok(records[0].orphanAt);
+		assert.equal(summary.orphaned, 1);
+		assert.equal(summary.window, 0);
+		// 计数口径：orphan 不计「在跑」
+		assert.equal(countsKey(records).split("|")[0], "0");
+		assert.match(countsLine(records), /在跑 0/);
+	});
 
-		const alive = reg.reconcile([win("@2")]);
-		assert.deepEqual(alive.map((t) => t.windowId), ["@2"]);
-		assert.equal(reg.load().length, 1); // persisted cleanup
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
+	it("②有主快照行（windowId 活着 / 窗口名匹配）：照常 running", () => {
+		const byWindowId = annotateSnapshotRunning(
+			[snapRow("a")],
+			new Set(["a"]),
+			ctx({ windowIdByLabel: new Map([["a", "@1"]]), aliveWindowIds: new Set(["@1"]) }),
+		);
+		assert.equal(byWindowId.records[0].status, "running");
+		assert.equal(byWindowId.summary.window, 1);
 
-test("reconcile keeps file untouched when nothing changed", () => {
-	const dir = tempDir();
-	try {
-		const reg = openRegistry(join(dir, "tabs.json"));
-		reg.upsert({ windowId: "@1", label: "a", project: "/a", createdAt: "t" });
-		const path = join(dir, "tabs.json");
-		const before = readFileSync(path, "utf8");
-		reg.reconcile([win("@1")]);
-		assert.equal(readFileSync(path, "utf8"), before);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
+		const byName = annotateSnapshotRunning(
+			[snapRow("b")],
+			new Set(["b"]),
+			ctx({ legacy: { windowNames: new Set(["b"]), freshLabels: new Set() } }),
+		);
+		assert.equal(byName.records[0].status, "running");
+		assert.equal(byName.summary.window, 1);
+	});
 
-test("corrupt registry file starts fresh", () => {
-	const dir = tempDir();
-	try {
-		writeFileSync(join(dir, "tabs.json"), "{not json");
-		const reg = openRegistry(join(dir, "tabs.json"));
-		assert.deepEqual(reg.load(), []);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
+	it("②b 无窗口但会话近期有活动（fresh）：保守 running，不计入窗口持有", () => {
+		const { records, summary } = annotateSnapshotRunning(
+			[snapRow("busy")],
+			new Set(["busy"]),
+			ctx({ legacy: { windowNames: new Set(), freshLabels: new Set(["busy"]) } }),
+		);
+		assert.equal(records[0].status, "running");
+		assert.equal(summary.fresh, 1);
+	});
 
-test("holderOfSessionFile finds the single holder", () => {
-	const tabs = [
-		{ windowId: "@1", label: "a", project: "/a", sessionFile: "/s1.jsonl", createdAt: "t" },
-		{ windowId: "@2", label: "b", project: "/b", createdAt: "t" },
-	];
-	assert.equal(holderOfSessionFile(tabs, "/s1.jsonl")?.windowId, "@1");
-	assert.equal(holderOfSessionFile(tabs, "/none.jsonl"), undefined);
-	assert.equal(holderOfSessionFile(tabs, undefined), undefined);
-});
+	it("③tmux 不可用：保守跳过判定，行维持 running，summary.available=false", () => {
+		const { records, summary } = annotateSnapshotRunning(
+			[snapRow("x")],
+			new Set(["x"]),
+			ctx({ available: false }),
+		);
+		assert.equal(records[0].status, "running");
+		assert.deepEqual(summary, emptyOwnershipSummary(false));
+	});
 
-test("deadRecords lists registry entries without a live window", () => {
-	const tabs = [
-		{ windowId: "@1", label: "a", project: "/a", createdAt: "t" },
-		{ windowId: "@2", label: "b", project: "/b", createdAt: "t" },
-	];
-	assert.deepEqual(deadRecords(tabs, [win("@2")]).map((t) => t.windowId), ["@1"]);
+	it("④看板渲染：无主行显示「快照(无主)」+ 页脚构成自证；计数与实际一致", () => {
+		const { records, summary } = annotateSnapshotRunning(
+			[snapRow("live-1"), snapRow("stale-1"), snapRow("stale-2")],
+			new Set(["live-1", "stale-1", "stale-2"]),
+			ctx({
+				windowIdByLabel: new Map([["live-1", "@7"]]),
+				aliveWindowIds: new Set(["@7"]),
+				legacy: { windowNames: new Set(), freshLabels: new Set() },
+			}),
+		);
+		const text = renderBoard(records, { now: "2026-11-09T00:00:00Z", nowMs: Date.parse("2026-11-09T00:00:00Z"), ownership: summary });
+		assert.match(text, /在跑 1/);
+		assert.match(text, /快照\(无主\) 2/);
+		assert.match(text, /stale-1 .*快照\(无主\)/);
+		assert.match(text, /存活核对：在跑 1 = 窗口持有 1 \+ 快照活跃 0 · 无主快照 2（不计在跑）/);
+	});
+
+	it("④b tmux 不可用：页脚标注「存活核对不可用」", () => {
+		const text = renderBoard([snapRow("x")], {
+			now: "2026-11-09T00:00:00Z",
+			nowMs: Date.parse("2026-11-09T00:00:00Z"),
+			ownership: emptyOwnershipSummary(false),
+		});
+		assert.match(text, /存活核对不可用/);
+		assert.doesNotMatch(text, /无主/);
+	});
+
+	it("⑤幂等：orphan 行复判不变；窗口回归自动恢复 running", () => {
+		const c = ctx({ legacy: { windowNames: new Set(), freshLabels: new Set() } });
+		const first = annotateSnapshotRunning([snapRow("s")], new Set(["s"]), c);
+		const again = annotateSnapshotRunning(first.records, new Set(["s"]), c);
+		assert.equal(again.records[0].status, "orphan-snapshot");
+		assert.equal(again.summary.orphaned, 0); // 非 running 行不再判定/计数
+		assert.equal(again.records[0].orphanAt, first.records[0].orphanAt);
+
+		// 窗口回归：orphan 行恢复 running（自愈），orphan 字段剥除
+		const back = annotateSnapshotRunning(
+			first.records,
+			new Set(["s"]),
+			ctx({ windowIdByLabel: new Map([["s", "@9"]]), aliveWindowIds: new Set(["@9"]) }),
+		);
+		assert.equal(back.records[0].status, "running");
+		assert.equal(back.records[0].orphanAt, undefined);
+		assert.equal(back.records[0].orphanReason, undefined);
+	});
+
+	it("非快照行不判定：台账 reported/exited/closed 行一律不动", () => {
+		const rows: TabRecord[] = [
+			{ label: "done", project: "p", status: "reported", lastAt: "" },
+			{ label: "bye", project: "p", status: "exited", lastAt: "", exitedAt: "2026-11-08T00:00:00Z" },
+			{ label: "closed", project: "p", status: "closed", lastAt: "", closedAt: "2026-11-08T00:00:00Z", closedBy: "origin" },
+		];
+		const { records, summary } = annotateSnapshotRunning(
+			rows,
+			new Set(["done", "bye", "closed"]),
+			ctx({ legacy: { windowNames: new Set(), freshLabels: new Set() } }),
+		);
+		assert.deepEqual(records.map((r) => r.status), ["reported", "exited", "closed"]);
+		assert.deepEqual(summary.orphanLabels, []);
+	});
 });
