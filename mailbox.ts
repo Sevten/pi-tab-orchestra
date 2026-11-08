@@ -17,6 +17,7 @@ import {
 	statSync,
 	unlinkSync,
 	writeFileSync,
+	appendFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -98,6 +99,12 @@ export interface Mail {
 	kind?: "report" | "question" | "delivery" | "tombstone" | "watchdog" | "tab-error";
 	/** Session id of the origin — the mailbox "address". */
 	originSessionId: string;
+	/**
+	 * 接收人列表（补录十三/COMM-ARCH-V2 §8-1：一条消息一个路由表）。
+	 * 现取值："用户面"（直通渲染）、"origin(lazy)"（懒注入随车）；
+	 * "tab"（立即消费）由 steer/kick 路径承担，不经队列。
+	 */
+	to?: string[];
 	/** Sending tab identification, for the injected prefix line. */
 	from: { label: string; project: string };
 	/** Report body (kind = report). */
@@ -197,6 +204,77 @@ export function deleteMail(dir: string, id: string): void {
 	}
 }
 
+/* ------------------------------------------------------------------ */
+/* 死信（COMM-ARCH-V2 §8-3：接收人已死的未决投递转挂账清单）            */
+/* ------------------------------------------------------------------ */
+
+/** 死信阈值：未决投递超过 24h 无人消费（接收人会话已死）→ 转挂账清单。 */
+export const DEAD_LETTER_MS = 24 * 3600 * 1000;
+/** env 覆盖（测试/冒烟用）。 */
+export const DEAD_LETTER_ENV_VAR = "PI_PPS_DEAD_LETTER_MS";
+
+export function resolveDeadLetterMs(env: NodeJS.ProcessEnv = process.env): number {
+	const raw = env[DEAD_LETTER_ENV_VAR];
+	if (raw !== undefined) {
+		const n = Number(raw);
+		if (Number.isFinite(n) && n >= 0) return n;
+	}
+	return DEAD_LETTER_MS;
+}
+
+export interface DeadLetterRecord {
+	id: string;
+	originSessionId: string;
+	from: Mail["from"];
+	kind?: Mail["kind"];
+	firstLine: string;
+	mailedAt: string;
+	sweptAt: string;
+}
+
+/** 挂账清单（mailbox 目录内 dead-letters.jsonl，追加写；查看用，不注入任何会话）。 */
+function fileDeadLetter(dir: string, mail: Mail, sweptAt: string): void {
+	const record: DeadLetterRecord = {
+		id: mail.id,
+		originSessionId: mail.originSessionId,
+		from: mail.from,
+		kind: mail.kind,
+		firstLine: (mail.delivery?.text ?? mail.report ?? "").split("\n").map((l) => l.trim()).find(Boolean) ?? "",
+		mailedAt: mail.at,
+		sweptAt,
+	};
+	try {
+		appendFileSync(join(dir, "dead-letters.jsonl"), JSON.stringify(record) + "\n");
+	} catch {
+		/* 清单写不进：邮件仍删（队列不留过期待办），挂账丢失如实接受 */
+	}
+}
+
+/**
+ * 死信回收：question/delivery 不过期（§2 消费策略），但接收人已死的未决
+ * 投递不能永远躺在队列里——超 24h（env 可覆）转挂账清单后出队。
+ */
+export function sweepDeadLetters(dir: string, now = Date.now(), env: NodeJS.ProcessEnv = process.env): number {
+	if (!existsSync(dir)) return 0;
+	const ttl = resolveDeadLetterMs(env);
+	let swept = 0;
+	for (const name of readdirSync(dir)) {
+		if (!name.endsWith(".json")) continue;
+		const path = join(dir, name);
+		try {
+			if (now - statSync(path).mtimeMs <= ttl) continue;
+			const parsed = JSON.parse(readFileSync(path, "utf8")) as Mail;
+			if (parsed?.kind !== "delivery" && parsed?.kind !== "question") continue;
+			fileDeadLetter(dir, parsed, new Date(now).toISOString());
+			unlinkSync(path);
+			swept++;
+		} catch {
+			// vanished mid-sweep / unreadable: cleanExpired's own path handles it
+		}
+	}
+	return swept;
+}
+
 /**
  * Drop mail older than ttl. Called opportunistically during polling.
  * Questions never expire: a question is a standing request for a user
@@ -278,6 +356,7 @@ export function startPolling(opts: PollingOptions): PollingHandle {
 				deleteMail(dir, mail.id);
 			}
 			cleanExpired(dir, ttl, Date.now(), kickTtl);
+			sweepDeadLetters(dir, Date.now());
 		} catch {
 			// mailbox dir missing / transient error: try again next tick
 		}

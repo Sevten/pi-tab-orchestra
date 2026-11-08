@@ -71,7 +71,15 @@ export interface HistoryOptions {
 	branchLeaf?: string;
 	/** 内容锚定过滤：只保留命中的轮（大小写不敏感，匹配消息文本/工具调用/工具结果） */
 	q?: string;
+	/**
+	 * 作者过滤（COMM-ARCH-V2 §4）："user" = 只保留含用户直通回复
+	 * （`[reply from user …]` 前缀）的轮——轮内本就成对含 tab 紧随的回复。
+	 */
+	from?: "user";
 }
+
+/** 用户直通回复前缀（questions.ts 写入，历史读侧只做前缀匹配）。 */
+export const HISTORY_USER_PREFIX = "[reply from user ";
 
 // ---- 截断预算（可注入覆盖，测试用） ----
 
@@ -386,6 +394,20 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 		};
 	}
 	let matchNote: string | null = null;
+	if (opts.from === "user") {
+		const before = sliced.length;
+		sliced = sliced.filter((t) =>
+			t.messages.some((m) => m.role === "user" && m.text.startsWith(HISTORY_USER_PREFIX)),
+		);
+		matchNote = `（from=user：${before} 轮中命中 ${sliced.length} 轮；每条含用户直通回复与其后 tab 回复成对）`;
+		if (sliced.length === 0) {
+			return {
+				text: [...head, matchNote, "（无用户直通回复；用户↔tab 对话可能走的是管家转述）"].join("\n"),
+				droppedRange: null,
+				truncated: false,
+			};
+		}
+	}
 	if (opts.q) {
 		const needle = opts.q.toLowerCase();
 		const hit = (t: TurnRecord) =>

@@ -12,6 +12,9 @@ import {
 	deliverOnSettle,
 	lastFormalReply,
 	buildReconciliationDigest,
+	buildLazyInjection,
+	clipLines,
+	LAZY_INJECTION,
 } from "../delivery.ts";
 import { listMailFor } from "../mailbox.ts";
 import type { Mail } from "../mailbox.ts";
@@ -156,4 +159,96 @@ test("投递邮件不参与 TTL 老化（未消化的原文禁止丢弃）", asy
 	assert.equal(removed, 0, "delivery mail must never expire");
 	assert.equal(readFileSync(join(d.mailboxDir!, name), "utf8").includes("delivery"), true);
 	rmSync(d.mailboxDir!, { recursive: true, force: true });
+});
+
+/* ---------------- COMM-ARCH-V2 §8-1：接收人列表（一信两投） ---------------- */
+
+test("delivery 邮件带接收人列表 to=[用户面, origin(lazy)]（§8-1 建议形态）", async () => {
+	const d = deps();
+	await deliverOnSettle(d);
+	const mail = listMailFor(d.mailboxDir!, "origin-1")[0] as Mail;
+	assert.deepEqual(mail.to, ["用户面", "origin(lazy)"]);
+	rmSync(d.mailboxDir!, { recursive: true, force: true });
+});
+
+/* ---------------- COMM-ARCH-V2 §8-2：懒注入预算 ---------------- */
+
+const item = (over: Partial<Parameters<typeof buildLazyInjection>[0][number]> = {}) => ({
+	n: 1,
+	unclassified: false,
+	tabLabel: "api-abc",
+	tabProject: "api",
+	tabSessionId: "tab-1",
+	kind: "结论",
+	text: "一行结论",
+	turn: 1,
+	...over,
+});
+
+test("clipLines：超限裁剪并附「另 N 行省略」账目", () => {
+	const text = Array.from({ length: 40 }, (_, i) => `line${i}`).join("\n");
+	const out = clipLines(text, LAZY_INJECTION.perMailLines);
+	assert.equal(out.split("\n").length, LAZY_INJECTION.perMailLines + 1);
+	assert.match(out, /另 10 行省略/);
+	assert.equal(clipLines("a\nb", 30), "a\nb");
+});
+
+test("buildLazyInjection：单封 ≤30 行，全批超 200 行后折叠为摘要行（§7 机械折叠）", () => {
+	const big = Array.from({ length: 120 }, (_, i) => `正文${i}`).join("\n");
+	const items = Array.from({ length: 8 }, (_, i) => item({ n: i + 1, text: big, turn: i + 1 }));
+	const out = buildLazyInjection(items);
+	assert.match(out, /^\[tab 邮件懒注入 · 8 封未消化\]/);
+	const lines = out.split("\n").length;
+	// 200 行预算 + 折叠账目/头部少量行，不再随封数线性膨胀
+	assert.ok(lines <= LAZY_INJECTION.totalLines + 20, `got ${lines} lines`);
+	assert.match(out, /另有 \d+ 封仅存摘要/);
+	assert.match(out, /kind:结论 · 第 8 轮/);
+});
+
+test("buildLazyInjection：直接对话期用 digest；会话文件不可得 → 诚实降级取最后一封", () => {
+	const items = [item({ text: "全文A" }), item({ n: 2, text: "全文B", turn: 2 })];
+	const digest = buildLazyInjection(items, {
+		directTalk: () => true,
+		digest: () => "[对账摘要 X · 机械拼] 新增 2 轮",
+	});
+	assert.match(digest, /对账摘要 X/);
+	assert.ok(!digest.includes("全文A"), "摘要路径不再整段重投原文");
+
+	const fallback = buildLazyInjection(items, { directTalk: () => true, digest: () => null });
+	assert.match(fallback, /会话文件不可得/);
+	assert.match(fallback, /全文B/);
+});
+
+/* ---------------- COMM-ARCH-V2 §8-3：死信转挂账 ---------------- */
+
+test("sweepDeadLetters：超过 24h 未决的投递/问题转挂账清单后出队；普通报告不动", async () => {
+	const { sweepDeadLetters, writeMail, listMailFor } = await import("../mailbox.ts");
+	const dir = tmp();
+	// 三封：投递、旧式问题、普通报告
+	writeMail(dir, { kind: "delivery", originSessionId: "dead-origin", from: { label: "api-1", project: "api" }, delivery: { kind: "结论", text: "结论正文", unclassified: false, tabSessionId: "t1" }, at: "2026-01-01T00:00:00Z" });
+	writeMail(dir, { kind: "question", originSessionId: "dead-origin", from: { label: "api-1", project: "api" }, question: { text: "还活着吗？", tabSessionId: "t1" }, at: "2026-01-01T00:00:00Z" });
+	writeMail(dir, { kind: "report", originSessionId: "dead-origin", from: { label: "api-1", project: "api" }, report: "旧报告", at: "2026-01-01T00:00:00Z" });
+	// 全部拨老 3 天
+	const old = new Date(Date.now() - 3 * 24 * 3600 * 1000);
+	for (const name of readdirSync(dir)) utimesSync(join(dir, name), old, old);
+
+	const swept = sweepDeadLetters(dir);
+	assert.equal(swept, 2, "投递+问题转挂账，报告交给 cleanExpired");
+	const left = listMailFor(dir, "dead-origin");
+	assert.equal(left.length, 1);
+	assert.equal(left[0].kind, "report");
+	const ledger = readFileSync(join(dir, "dead-letters.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+	assert.equal(ledger.length, 2);
+	assert.equal(ledger[0].originSessionId, "dead-origin");
+	assert.ok(ledger.some((r: { firstLine: string }) => r.firstLine === "结论正文"));
+	rmSync(dir, { recursive: true, force: true });
+});
+
+test("sweepDeadLetters：未到阈值的投递不动（24h 内照常等消费）", async () => {
+	const { sweepDeadLetters, writeMail, listMailFor } = await import("../mailbox.ts");
+	const dir = tmp();
+	writeMail(dir, { kind: "delivery", originSessionId: "o", from: { label: "a", project: "a" }, delivery: { kind: "结论", text: "x", unclassified: false, tabSessionId: "t" }, at: new Date().toISOString() });
+	assert.equal(sweepDeadLetters(dir), 0);
+	assert.equal(listMailFor(dir, "o").length, 1);
+	rmSync(dir, { recursive: true, force: true });
 });

@@ -104,6 +104,7 @@ import {
 	deliverOnSettle,
 	resolveOriginSessionId,
 	buildReconciliationDigest,
+	buildLazyInjection,
 } from "./delivery.ts";
 import { basename, join } from "node:path";
 import {
@@ -449,38 +450,26 @@ export default function (pi: ExtensionAPI) {
 		if (deliveryQueue.length === 0) return;
 		const pending = [...deliveryQueue];
 		deliveryQueue.length = 0;
-		const parts: string[] = [`[tab 邮件懒注入 · ${pending.length} 封未消化]`];
-		// 按 tab 分组：直接对话过的 tab 用对账摘要，其余投原文。
-		const byTab = new Map<string, DeliveryDetails[]>();
-		for (const d of pending) {
-			const g = byTab.get(d.tabSessionId);
-			if (g) g.push(d);
-			else byTab.set(d.tabSessionId, [d]);
-		}
-		for (const [tabSessionId, group] of byTab) {
-			if (directTalkTabs.has(tabSessionId)) {
+		const text = buildLazyInjection(pending, {
+			directTalk: (tabSessionId) => directTalkTabs.has(tabSessionId),
+			digest: (tabSessionId, group) => {
 				// 注入完成 = 管家已追上，直接对话期结束。
 				directTalkTabs.delete(tabSessionId);
-			const tab = registry.load().find((t) => {
+				const tab = registry.load().find((t) => {
 					const sf = t.sessionFile;
 					return sf && sessionIdFromSessionFile(sf) === tabSessionId;
 				});
+				if (!tab?.sessionFile) return null;
 				const baseline = Math.max(0, ...group.map((d) => d.turn ?? 0));
-				parts.push(
-					tab?.sessionFile
-						? (buildReconciliationDigest({
-								label: group[0].tabLabel,
-								project: group[0].tabProject,
-								sessionFile: tab.sessionFile,
-								baselineTurn: baseline,
-							}) ?? `${deliveryCardText(group[group.length - 1])}\n（对账摘要不可得，取最后一封原文）\n${group[group.length - 1].text}`)
-						: `${deliveryCardText(group[group.length - 1])}\n（对账摘要不可得，取最后一封原文）\n${group[group.length - 1].text}`,
-				);
-			} else {
-				for (const d of group) parts.push(`${deliveryCardText(d)}\n${d.text}`);
-			}
-		}
-		piSend(() => pi.sendUserMessage(parts.join("\n\n"), { deliverAs: "followUp" }));
+				return buildReconciliationDigest({
+					label: group[0].tabLabel,
+					project: group[0].tabProject,
+					sessionFile: tab.sessionFile,
+					baselineTurn: baseline,
+				});
+			},
+		});
+		piSend(() => pi.sendUserMessage(text, { deliverAs: "followUp" }));
 	};
 
 	/**
@@ -835,10 +824,12 @@ export default function (pi: ExtensionAPI) {
 		refreshIdleStatus();
 		snap()?.onSettled();
 		flushSnapshot();
-		// 补录十三①：邮箱 = 唯一通信总线——被派遣 tab 每回合收尾，扩展零 LLM
-		// 打包最后一条正式回复为信封（kind: 结论/提问/中间叙述，忘标兜底结论
-		// +未分类）投邮箱。投递是扩展的机械职责，不是 LLM 的自觉义务。
-		if (parseTabMarker(process.env[TAB_ENV_VAR])) void settleDelivery();
+		// 补录十三①/COMM-ARCH-V2 §2：邮箱 = 唯一通信总线——每回合收尾，扩展
+		// 零 LLM 打包最后一条正式回复为信封（kind: 结论/提问/中间叙述，忘标兜底
+		// 结论+未分类）投邮箱。投递是扩展的机械职责。
+		// 方向语义（§2）：不判角色/身份——有父链接（面包屑或派遣 env 标记）即
+		// 构成「上行」方向；无父链接时 deliverOnSettle 首行即诚实返回。
+		void settleDelivery();
 	});
 	pi.on("tool_execution_start", (event) => {
 		// P-watchdog：当前在跑命令入快照（watchdog ③“单命令超长”信号源）
@@ -1164,6 +1155,11 @@ export default function (pi: ExtensionAPI) {
 					description: "Content filter for messages/full: keep only turns mentioning this text (case-insensitive).",
 				}),
 			),
+			from: Type.Optional(
+				Type.String({
+					description: 'Author filter for messages/full: "user" keeps only turns containing a direct user reply (messages prefixed "[reply from user …]"), paired with the tab reply that follows.',
+				}),
+			),
 		}),
 		async execute(_id, params) {
 			if (!insideTmux()) {
@@ -1189,6 +1185,12 @@ export default function (pi: ExtensionAPI) {
 			if (params.q && view !== "messages" && view !== "full") {
 				return textResult('Error: "q" content filter only applies to view "messages" or "full".');
 			}
+			if (params.from && params.from !== "user") {
+				return textResult('Error: "from" only accepts "user" (direct user↔tab replies).');
+			}
+			if (params.from && view !== "messages" && view !== "full") {
+				return textResult('Error: "from" filter only applies to view "messages" or "full".');
+			}
 			try {
 				const reading = readSessionReading(tab.sessionFile, params.branchLeaf);
 				const tail = params.tail ?? (view === "summary" || view === "tree" ? undefined : 20);
@@ -1198,6 +1200,7 @@ export default function (pi: ExtensionAPI) {
 					...(params.toTurn != null ? { toTurn: params.toTurn } : {}),
 					...(tail != null ? { tail } : {}),
 					...(params.q ? { q: params.q } : {}),
+					...(params.from === "user" ? { from: "user" as const } : {}),
 				});
 				return textResult(out.text);
 			} catch (err) {

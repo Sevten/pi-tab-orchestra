@@ -14,7 +14,7 @@
  * lastFormalReply / oneLineOutcome（同一取数口径）。
  */
 
-import { MAILBOX_DIR, writeMail, DELIVERY_KINDS, type DeliveryKind, type DeliveryPayload } from "./mailbox.ts";
+import { MAILBOX_DIR, writeMail, DELIVERY_KINDS, type DeliveryKind, type DeliveryPayload, type Mail } from "./mailbox.ts";
 import { readSessionReading, clipMessage } from "./session-reader.ts";
 import { collectEvidence, execGit, type GitRunner } from "./evidence.ts";
 import { findLastEnter, type EntryLike } from "./breadcrumbs.ts";
@@ -157,6 +157,9 @@ export async function deliverOnSettle(deps: SettleDeliveryDeps): Promise<SettleD
 	writeMail(deps.mailboxDir ?? MAILBOX_DIR, {
 		kind: "delivery",
 		originSessionId: deps.originSessionId,
+		// COMM-ARCH-V2 §8-1（按建议值）：接收人列表——一封消息一个路由表：
+		// 直通用户面渲染 + origin 懒注入随车（cc）。
+		to: ["用户面", "origin(lazy)"],
 		from: { label: deps.label ?? "tab", project: projectNameOf(deps.tabCwd) },
 		delivery: payload,
 		evidence,
@@ -180,7 +183,109 @@ function projectNameOf(cwd: string): string {
 }
 
 /* ------------------------------------------------------------------ */
-/* 用户↔tab 直接对话后的对账摘要（定稿⑤：机械拼，不用小模型）           */
+/* 懒注入预算折叠（COMM-ARCH-V2 §8-2 建议值 + §7 机械折叠）             */
+/* ------------------------------------------------------------------ */
+
+export const LAZY_INJECTION = {
+	/** 单封最多注入前 30 行。 */
+	perMailLines: 30,
+	/** 全批最多 200 行，超出折叠为仅存摘要。 */
+	totalLines: 200,
+} as const;
+
+/** 行级裁剪：超限附「另 N 行省略」账目（不静默丢）。 */
+export function clipLines(text: string, max: number): string {
+	const lines = text.split("\n");
+	if (lines.length <= max) return text;
+	return `${lines.slice(0, max).join("\n")}\n…[另 ${lines.length - max} 行省略，全文走 tab_history]`;
+}
+
+export interface LazyDeliveryItem {
+	/** 展示编号（提问 @n / 其余 #n），懒注入头与卡片同构用。 */
+	n?: number;
+	unclassified?: boolean;
+	tabLabel: string;
+	tabProject: string;
+	tabSessionId: string;
+	kind: string;
+	text: string;
+	turn?: number;
+}
+
+/** §7 机械折叠行：发送人/kind/首行/轮数（不用小模型）。 */
+export function foldDeliveryLine(d: LazyDeliveryItem): string {
+	const first = d.text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+	const head = first.replace(/\s+/g, " ").slice(0, 80);
+	return `- ${d.tabLabel} (${d.tabProject}) · kind:${d.kind}${d.turn != null ? ` · 第 ${d.turn} 轮` : ""} · ${head}`;
+}
+
+/**
+ * 懒注入正文拼装（纯函数，index 接线用）：按 tab 分组；直接对话过且能取到
+ * 会话文件的 tab 用对账摘要（§7），取不到时诚实降级（标注不可得 + 最后一封
+ * 原文）；其余逐封注入（单封 ≤30 行）；全批超 200 行后余封折叠为摘要行
+ * （「另有 N 封仅存摘要」）。§8-2 建议值。
+ */
+export function buildLazyInjection(
+	items: LazyDeliveryItem[],
+	opts: {
+		/** 该 tab 是否处于「用户↔tab 直接对话」期（index 的 directTalkTabs）。 */
+		directTalk?: (tabSessionId: string) => boolean;
+		/** 直接对话期的对账摘要；null = 会话文件不可得。 */
+		digest?: (tabSessionId: string, group: LazyDeliveryItem[]) => string | null;
+	} = {},
+): string {
+	const parts: string[] = [`[tab 邮件懒注入 · ${items.length} 封未消化]`];
+	const byTab = new Map<string, LazyDeliveryItem[]>();
+	for (const d of items) {
+		const g = byTab.get(d.tabSessionId);
+		if (g) g.push(d);
+		else byTab.set(d.tabSessionId, [d]);
+	}
+	let budget = LAZY_INJECTION.totalLines;
+	const folded: LazyDeliveryItem[] = [];
+	for (const [tabSessionId, group] of byTab) {
+		if (opts.directTalk?.(tabSessionId)) {
+			const digest = opts.digest?.(tabSessionId, group) ?? null;
+			const last = group[group.length - 1];
+			const section =
+				digest ??
+				`[对账摘要 ${last.tabLabel} (${last.tabProject}) · 机械拼] 会话文件不可得（tab 可能已关或未纳管），取最后一封投递：\n${clipLines(last.text, LAZY_INJECTION.perMailLines)}`;
+			const lines = section.split("\n").length;
+			if (budget - lines >= 0) {
+				budget -= lines;
+				parts.push(section);
+				continue;
+			}
+			// 摘要本身超预算：整组折叠为摘要行
+			folded.push(...group);
+			continue;
+		}
+		for (const d of group) {
+			const body = clipLines(d.text, LAZY_INJECTION.perMailLines);
+			const section = `${deliveryCardHeader(d)}\n${body}`;
+			const lines = section.split("\n").length;
+			if (budget - lines >= 0) {
+				budget -= lines;
+				parts.push(section);
+			} else {
+				folded.push(d);
+			}
+		}
+	}
+	if (folded.length > 0) {
+		parts.push(`（另有 ${folded.length} 封仅存摘要：\n${folded.map(foldDeliveryLine).join("\n")}）`);
+	}
+	return parts.join("\n\n");
+}
+
+/** 懒注入/折叠共用的信封头（与渲染卡 content 同构）。 */
+export function deliveryCardHeader(d: LazyDeliveryItem & { n?: number; unclassified?: boolean }): string {
+	const id = d.kind === "提问" ? `@${d.n ?? "?"}` : `#${d.n ?? "?"}`;
+	return `[tab 邮件 ${id} · ${d.tabLabel} (${d.tabProject}) · kind:${d.kind}${d.unclassified ? " · 未分类" : ""} · 原文已直通用户]`;
+}
+
+/* ------------------------------------------------------------------ */
+/* 用户↔tab 直接对话后的对账摘要（COMM-ARCH-V2 §7：机械拼，不用小模型） */
 /* ------------------------------------------------------------------ */
 
 /**

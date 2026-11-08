@@ -127,11 +127,11 @@ test("routing never consumes input when the board is empty (regression: no dead 
 /* Texts                                                               */
 /* ------------------------------------------------------------------ */
 
-test("answerForTab keeps the [steer from dispatcher] marker and quotes the question", () => {
+test("answerForTab uses the [reply from user] author marker and quotes the question (§4)", () => {
 	const board = makeBoard("Should I use Postgres or MySQL for the queue?");
 	const q = board.list()[0];
 	const msg = answerForTab(q, "Postgres.", "steward");
-	assert.match(msg, /^\[steer from dispatcher steward\] 回答你的问题「/);
+	assert.match(msg, /^\[reply from user steward\] 回答你的问题「/);
 	assert.match(msg, /Postgres\.$/);
 	assert.match(msg, /Should I use Postgres or MySQL/);
 });

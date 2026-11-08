@@ -264,14 +264,18 @@ export function receiptText(d: RelayDetails): string {
 }
 
 /**
- * 送回 tab 的消息：保持 tab_steer 的 [steer from dispatcher] 语义与前缀格式，
- * 并带上所回答问题的摘要（tab 可能同时问了多条）。
+ * 送回 tab 的消息（COMM-ARCH-V2 §4 作者标记）：用户直通回复用 `[reply from user …]`
+ * 前缀——与机器注入（`[steer from dispatcher …]` / 无标记的任务书）在会话文件里
+ * 一眼可辨，tab_history from=user 按此前缀毫秒级顺序扫。
  */
 export function answerForTab(q: PendingQuestion, answer: string, originProject: string): string {
 	const summary = q.text.replace(/\s+/g, " ").trim().slice(0, 60);
 	const suffix = q.text.replace(/\s+/g, " ").trim().length > 60 ? "…" : "";
-	return `[steer from dispatcher ${originProject}] 回答你的问题「${summary}${suffix}」：${answer}`;
+	return `[reply from user ${originProject}] 回答你的问题「${summary}${suffix}」：${answer}`;
 }
+
+/** 用户直通回复的会话内前缀（tab_history from=user 的判据）。 */
+export const USER_REPLY_PREFIX = "[reply from user ";
 
 /** tab-tombstone 自定义消息的 details。 */
 export interface TombstoneDetails {

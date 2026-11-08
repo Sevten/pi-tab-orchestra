@@ -253,7 +253,7 @@ test("@N input answers the pending question: handled + ctl steer + receipt, zero
 		// explicit @N routes to the tab
 		assert.deepEqual(await s.input("@1 用 A，理由是运维熟"), { action: "handled" });
 		assert.equal(s.steers.length, 1);
-		assert.match(s.steers[0], /^\[steer from dispatcher /);
+		assert.match(s.steers[0], /^\[reply from user /);
 		assert.match(s.steers[0], /回答你的问题「A or B\?」：用 A，理由是运维熟$/);
 
 		const receipts = s.sent.filter((m) => m.customType === MSG_RELAY);
@@ -454,7 +454,8 @@ test("lazy injection after direct talk: digest path (定稿⑤，机械拼)", as
 		// 测试场无 tmux/registry → 拿不到 tab 会话文件，对账摘要诚实降级：
 		// 取最后一封原文并标注不可得（buildReconciliationDigest 本体在
 		// delivery.test.ts 单测覆盖，真机全回路见冒烟）。
-		assert.match(s.userMessages[0], /对账摘要不可得/);
+		assert.match(s.userMessages[0], /对账摘要 api-abc \(api\) · 机械拼/);
+		assert.match(s.userMessages[0], /会话文件不可得/);
 		assert.match(s.userMessages[0], /已按 A 执行/);
 		assert.ok(!s.userMessages[0].includes("A or B?"), "不再整段重投旧原文");
 	});

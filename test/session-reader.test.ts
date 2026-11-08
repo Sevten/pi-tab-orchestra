@@ -304,3 +304,30 @@ test("tree 视图与 footer 输出完整 leaf id（可原样回传）", () => {
 	const footer = renderHistory(r, { view: "messages" }).text;
 	assert.ok(footer.includes(`branchLeaf=${bLeaf}`));
 });
+
+/* ---------------- COMM-ARCH-V2 §4：作者标记 from=user ---------------- */
+
+test('from=user：只留含 [reply from user …] 的轮，且轮内成对含 tab 回复', () => {
+	const f = fixture();
+	f.add("user", "任务书：修登录页");
+	f.add("assistant", "收到，开始检查");
+	f.add("user", "[reply from user steward] 回答你的问题「A or B?」：用 A");
+	f.add("assistant", "明白，按 A 执行");
+	f.add("user", "[steer from dispatcher steward] 继续做第②条");
+	f.add("assistant", "继续");
+
+	const out = renderHistory(loadReading(contentOf(f.lines)), { view: "messages", from: "user" }).text;
+	assert.match(out, /from=user：3 轮中命中 1 轮/);
+	assert.match(out, /\[reply from user steward\] 用 A|用 A/);
+	assert.match(out, /明白，按 A 执行/, "轮内成对包含 tab 紧随回复");
+	assert.ok(!out.includes("任务书：修登录页"), "普通用户消息/任务书不命中");
+	assert.ok(!out.includes("继续做第②条"), "机器 steer 不命中");
+});
+
+test('from=user：没有直通回复时诚实说明', () => {
+	const f = fixture();
+	f.add("user", "任务书");
+	f.add("assistant", "好");
+	const out = renderHistory(loadReading(contentOf(f.lines)), { view: "messages", from: "user" }).text;
+	assert.match(out, /无用户直通回复/);
+});
