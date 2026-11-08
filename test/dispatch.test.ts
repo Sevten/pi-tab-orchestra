@@ -13,6 +13,7 @@ import {
 import { findLastEnter, type EntryLike } from "../breadcrumbs.ts";
 import { openRegistry } from "../ownership.ts";
 import type { GitRunner } from "../evidence.ts";
+import { sessionIdFromSessionFile } from "../snapshot.ts";
 
 /** Hermetic git fake: every command fails (non-git project). */
 const noGit: GitRunner = async () => null;
@@ -105,7 +106,7 @@ const NOW = "f6e5d4c3b2a1908f7e6d5c4b3a29180f7e6d5c4b";
 test("dispatchToTab: kickoff mailed, no blocking injection, no hidden ledger", async () => {
 	const fs = await import("node:fs/promises");
 	const { openRegistry } = await import("../ownership.ts");
-	const { kickoffMailPending, claimKickoffMail, KICKOFF_ENV_VAR } = await import("../kickoff.ts");
+	const { listDownlinksFor, takeDownlink, DOWNLINK_ENV_VAR } = await import("../downlink.ts");
 	const dir = await fs.mkdtemp("/tmp/pps-disp-");
 	try {
 		const HEAD = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0";
@@ -144,16 +145,23 @@ test("dispatchToTab: kickoff mailed, no blocking injection, no hidden ledger", a
 		assert.equal(outcome.ok, true);
 		// sync path never waits for readiness — the turn returns immediately
 		assert.equal(readyCalled, false);
-		// kickoff mail deposited; env carries the pickup key for the tab
-		const env = JSON.parse(envJson?.[KICKOFF_ENV_VAR] ?? "{}");
-		assert.ok(env.nonce, "kickoff env present");
-		assert.equal(kickoffMailPending(dir, env.nonce), true);
-		const claimed = claimKickoffMail(dir, env.nonce);
-		assert.match(claimed ?? "", new RegExp(`Repo state at handoff: HEAD ${HEAD}`));
-		assert.match(claimed ?? "", /do it/);
-		assert.equal(claimKickoffMail(dir, env.nonce), null); // exactly once
+		// task book deposited as a downlink addressed to the tab session id;
+		// env carries only the mailbox location (no nonce — addressing is by id)
+		const env = JSON.parse(envJson?.[DOWNLINK_ENV_VAR] ?? "{}");
+		assert.equal(env.mailbox, dir, "downlink env present");
+		const record = registry.load()[0];
+		assert.ok(record.sessionFile, "registered session file");
+		const target = sessionIdFromSessionFile(record.sessionFile!);
+		const found = listDownlinksFor(dir, target);
+		assert.equal(found.length, 1, `downlink queued for ${target}`);
+		const first = found[0];
+		assert.equal(first.task, true, "task book flagged");
+		assert.match(first.text, new RegExp(`Repo state at handoff: HEAD ${HEAD}`));
+		assert.match(first.text, /do it/);
+		assert.equal(takeDownlink(dir, first.id)?.id, first.id);
+		assert.equal(takeDownlink(dir, first.id), null); // exactly once
 		// watcher handed to the caller; registry has no baseline ledger
-		assert.equal(watched?.nonce, env.nonce);
+		assert.equal(watched?.nonce, first.id);
 		assert.equal(watched?.windowId, "@5");
 		assert.equal("baseline" in (registry.load()[0] as Record<string, unknown>), false);
 	} finally {

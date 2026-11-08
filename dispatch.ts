@@ -28,12 +28,13 @@ import { projectHolder } from "./guards.ts";
 /** P6: policy 走独立 env（所有派遣都受限，契约已统一为 return） */
 export const POLICY_ENV_VAR = "PI_PROJECT_SWITCHER_POLICY";
 import type { TabRegistry, TabRecord } from "./ownership.ts";
-import { MAILBOX_DIR, writeMail } from "./mailbox.ts";
+import { MAILBOX_DIR } from "./mailbox.ts";
 import {
-	buildKickoffEnv,
-	KICKOFF_ENV_VAR,
-	writeKickoffMail,
-} from "./kickoff.ts";
+	buildDownlinkEnv,
+	DOWNLINK_ENV_VAR,
+	writeDownlink,
+} from "./downlink.ts";
+import { sessionIdFromSessionFile } from "./snapshot.ts";
 import {
 	captureRepoState,
 	execGit,
@@ -105,8 +106,8 @@ export interface PreparedSession {
 	file: string;
 	/** Display label for the tab window. */
 	label: string;
-	/** Session id when known (clean/carry create fresh ones). */
-	sessionId?: string;
+	/** Session id (derived from the file name; also the downlink address). */
+	sessionId: string;
 }
 
 /**
@@ -124,6 +125,7 @@ export function prepareSession(plan: DispatchPlan, originCwd: string, originFile
 			return {
 				file: plan.adoptFile,
 				label: plan.name ?? tabLabel(plan.adoptFile, plan.targetCwd),
+				sessionId: sessionIdFromSessionFile(plan.adoptFile),
 			};
 		}
 		case "carry": {
@@ -131,7 +133,7 @@ export function prepareSession(plan: DispatchPlan, originCwd: string, originFile
 			const forked = SessionManager.forkFrom(originFile, plan.targetCwd);
 			if (plan.name) forked.appendSessionInfo(plan.name);
 			const file = requireFile(forked);
-			return { file, label: plan.name ?? tabLabel(file, plan.targetCwd) };
+			return { file, label: plan.name ?? tabLabel(file, plan.targetCwd), sessionId: sessionIdFromSessionFile(file) };
 		}
 		case "clean":
 		default: {
@@ -145,7 +147,7 @@ export function prepareSession(plan: DispatchPlan, originCwd: string, originFile
 			// until an assistant message exists, and `pi --session` needs the
 			// header on disk (v1 §9.1 lesson — still true for tab spawn).
 			const file = flushSessionFile(created);
-			return { file, label: plan.name ?? tabLabel(file, plan.targetCwd) };
+			return { file, label: plan.name ?? tabLabel(file, plan.targetCwd), sessionId: sessionIdFromSessionFile(file) };
 		}
 	}
 }
@@ -275,11 +277,13 @@ export async function dispatchToTab(
 				})
 			: undefined;
 
-	// B1 unified path: the kickoff is mailed, not pasted — spawn returns in
-	// milliseconds and the origin's turn is never blocked on readiness.
+	// B1 unified path: the task book is a downlink message, not a paste — spawn
+	// returns in milliseconds and the origin's turn is never blocked on readiness.
+	// §2.1 职责收窄：建窗（本函数前半）与投递（writeDownlink）是两个原语；
+	// tab_spawn/tab_message 都只调用这同一个投递面。
 	const message = buildDispatchMessage(plan, projectName(deps.origin.cwd), repoState);
 	const mailboxDir = deps.mailboxDir ?? MAILBOX_DIR;
-	const kickoff = message ? buildKickoffEnv(mailboxDir) : null;
+	const downlinkEnv = message ? buildDownlinkEnv(mailboxDir) : null;
 
 	const policyEnv = plan.toolPolicy ? JSON.stringify(plan.toolPolicy) : undefined;
 	const spawn = await deps.tmux.spawnTab({
@@ -290,11 +294,11 @@ export async function dispatchToTab(
 			prepared.file,
 			...(plan.model ? ["--model", plan.model] : []),
 		],
-		...(marker || kickoff || policyEnv
+		...(marker || downlinkEnv || policyEnv
 			? {
 					envJson: {
 						...(marker ? { [TAB_ENV_VAR]: marker } : {}),
-						...(kickoff ? { [KICKOFF_ENV_VAR]: JSON.stringify(kickoff.env) } : {}),
+						...(downlinkEnv ? { [DOWNLINK_ENV_VAR]: JSON.stringify(downlinkEnv.env) } : {}),
 						...(policyEnv ? { [POLICY_ENV_VAR]: policyEnv } : {}),
 					},
 				}
@@ -317,21 +321,29 @@ export async function dispatchToTab(
 		createdAt: new Date().toISOString(),
 	});
 
-	// Deposit the kickoff mail (tab claims it at session_start) and hand the
-	// watching job to the caller — then return immediately.
-	if (kickoff) {
-		writeKickoffMail(kickoff.env.mailbox, {
-			nonce: kickoff.nonce,
-			label: prepared.label,
-			message,
+	// Deposit the task book as a downlink message (the tab claims it at
+	// session_start, or its poll loop picks it up) and hand the watching job to
+	// the caller — then return immediately.
+	if (downlinkEnv) {
+		// sessionId is derived from the prepared file name, so even clean/carry
+		// tabs have an address before their process starts.
+		const dl = writeDownlink(downlinkEnv.env.mailbox, {
+			targetSessionId: prepared.sessionId,
+			sender: {
+				label: projectName(deps.origin.cwd),
+				project: deps.origin.cwd,
+				...(deps.origin.sessionId ? { sessionId: deps.origin.sessionId } : {}),
+			},
+			text: message,
+			task: true,
 			at: new Date().toISOString(),
 		});
 		deps.onKickoff?.({
-			nonce: kickoff.nonce,
+			nonce: dl.id,
 			message,
 			windowId: spawn.windowId,
 			label: prepared.label,
-			mailboxDir: kickoff.env.mailbox,
+			mailboxDir: downlinkEnv.env.mailbox,
 		});
 	}
 
@@ -339,7 +351,7 @@ export async function dispatchToTab(
 		ok: true,
 		message:
 			(message
-				? `tab "${prepared.label}" (${spawn.windowId}) dispatched in ${plan.targetCwd}; the kickoff was mailed and will be self-picked once the tab's pi is ready (a watcher reports if it is not picked up or the window dies)`
+				? `tab "${prepared.label}" (${spawn.windowId}) dispatched in ${plan.targetCwd}; the task book was mailed as a downlink and will be self-picked once the tab's pi is ready (a watcher reports if it is not picked up or the window dies)`
 				: `tab "${prepared.label}" (${spawn.windowId}) opened in ${plan.targetCwd}`) +
 			(plan.branch?.trim() ? `; concurrent-repo declaration recorded: ${plan.branch.trim()}` : "") +
 			(plan.model ? `; model pinned: ${plan.model}` : ""),

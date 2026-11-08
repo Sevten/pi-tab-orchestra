@@ -14,6 +14,7 @@ import {
 	TAB_REOPEN_DESCRIPTION,
 	TAB_REMODEL_DESCRIPTION,
 	TAB_STEER_DESCRIPTION,
+	TAB_MESSAGE_DESCRIPTION,
 	TAB_HANDOFF_DESCRIPTION,
 	handoffMarker,
 	buildHandoffBrief,
@@ -38,6 +39,7 @@ import {
 	MSG_QUESTION,
 	MSG_RELAY,
 	MSG_DELIVERY,
+	MSG_DOWNLINK,
 	MSG_TOMBSTONE,
 	questionCardText,
 	QuestionBoard,
@@ -47,7 +49,9 @@ import {
 	STATUS_KEY,
 	tombstoneCardText,
 	deliveryCardText,
+	downlinkCardText,
 	type DeliveryDetails,
+	type DownlinkDetails,
 	type PendingQuestion,
 	type QuestionDetails,
 	type RelayDetails,
@@ -70,11 +74,19 @@ import type { HistoryView } from "./session-reader.ts";
 import {
 	claimKickoffMail,
 	KICKOFF_ENV_VAR,
-	discardKickoffMail,
-	kickoffMailPending,
 	parseKickoffEnv,
 	watchKickoff,
 } from "./kickoff.ts";
+import {
+	DOWNLINK_ENV_VAR,
+	discardDownlink,
+	downlinkPending,
+	formatDownlinkMessage,
+	listDownlinksFor,
+	parseDownlinkEnv,
+	takeDownlink,
+	writeDownlink,
+} from "./downlink.ts";
 import {
 	SnapshotState,
 	STATE_ROOT,
@@ -300,6 +312,21 @@ export default function (pi: ExtensionAPI) {
 		);
 		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
 		box.addChild(new Text(`${head}\n${d ? d.text : raw}\n${hint}`, 0, 0));
+		return box;
+	});
+
+	/** 补录十五（COMM-ARCH-V2 §8-9）：origin→tab 消息也渲染给用户；原文进
+	 *  details，进上下文的正文仅信封头一行。 */
+	pi.registerMessageRenderer<DownlinkDetails>(MSG_DOWNLINK, (message, { outputPad }, theme) => {
+		const d = message.details;
+		const raw = typeof message.content === "string" ? message.content : "";
+		const head = theme.fg(
+			"success",
+			`→ tab ${d?.tabLabel ?? "?"}${d?.tabProject ? ` (${d.tabProject})` : ""} · ${d?.task ? "任务书" : "下行消息"}${d?.windowId ? ` · ${d.windowId}` : ""}`,
+		);
+		const hint = theme.fg("dim", "↳ 用户可见回显；原文未入管家上下文");
+		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
+		box.addChild(new Text(`${head}\n${d ? d.text : raw.replace(/^\[[^\]]*\]\s*/, "")}\n${hint}`, 0, 0));
 		return box;
 	});
 
@@ -726,9 +753,27 @@ export default function (pi: ExtensionAPI) {
 			if (fromSession && !validatePolicy(fromSession)) policyEnforcer = new PolicyEnforcer(fromSession);
 		}
 
-		// B1: claim the mailed kickoff and inject it as the first message.
-		// Runs in the tab's own process; the mail is deleted on claim
-		// (delivered exactly once).
+		// §2.1 downlink claim: messages addressed to THIS session as a tab
+		// (task book from tab_spawn, appended tasks from tab_message). Claimed
+		// exactly once at session_start; the poll loop below covers arrivals
+		// after startup. The mailbox location comes from the per-dispatch env,
+		// the parent marker, or the process-level default.
+		const dlEnv = parseDownlinkEnv(process.env[DOWNLINK_ENV_VAR]);
+		const dlDir =
+			dlEnv?.mailbox ??
+			parseTabMarker(process.env[TAB_ENV_VAR])?.mailbox ??
+			process.env[MAILBOX_DIR_ENV_VAR] ??
+			MAILBOX_DIR;
+		if (mySessionId) {
+			for (const dl of listDownlinksFor(dlDir, mySessionId)) {
+				const taken = takeDownlink(dlDir, dl.id);
+				if (taken) {
+					piSend(() => pi.sendUserMessage(formatDownlinkMessage(taken), { deliverAs: "followUp" }));
+				}
+			}
+		}
+
+		// Legacy kick claim (pre-§2.1 origin builds may still mail kick-<nonce>.json).
 		const kickoffEnv = parseKickoffEnv(process.env[KICKOFF_ENV_VAR]);
 		if (kickoffEnv) {
 			const kickoffMessage = claimKickoffMail(kickoffEnv.mailbox, kickoffEnv.nonce);
@@ -988,6 +1033,11 @@ export default function (pi: ExtensionAPI) {
 			// is never interrupted (DESIGN-v2 §4.3).
 			piSend(() => pi.sendUserMessage(formatReportMessage(mail), { deliverAs: "followUp" }));
 		},
+		// §2.1/§8-9：本会话作为 tab 收到的下行消息（任务书/追加任务）
+		// 立即注入为用户回合；上行投递仍在 onMail。
+		onDownlink(dl) {
+			piSend(() => pi.sendUserMessage(formatDownlinkMessage(dl), { deliverAs: "followUp" }));
+		},
 	});
 
 	/* -------------------------------------------------------------- */
@@ -1057,8 +1107,8 @@ export default function (pi: ExtensionAPI) {
 				onKickoff: (info) => {
 					void watchKickoff({
 						...info,
-						pending: () => kickoffMailPending(info.mailboxDir, info.nonce),
-						discard: () => discardKickoffMail(info.mailboxDir, info.nonce),
+						pending: () => downlinkPending(info.mailboxDir, info.nonce),
+						discard: () => discardDownlink(info.mailboxDir, info.nonce),
 						windowAlive: () => tmux.windowAlive(info.windowId),
 						probeScreen: () => tmux.probeScreenState(info.windowId),
 						paste: (text) => tmux.sendText(info.windowId, text),
@@ -1251,10 +1301,90 @@ export default function (pi: ExtensionAPI) {
 			try {
 				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "steer", message: prefixed });
 			if (!resp.success) return textResult(`Error: steer rejected by ${resolved.label}: ${resp.error?.message ?? "unknown"}`);
+			// §8-9：origin→tab 消息也渲染给用户（原文只进 details，上下文留信封头）。
+			const echo: DownlinkDetails = {
+				tabLabel: resolved.label,
+				...(tabs.find((t) => t.windowId === params.windowId)?.project
+					? { tabProject: tabs.find((t) => t.windowId === params.windowId)!.project }
+					: {}),
+				windowId: params.windowId,
+				text: params.message,
+				at: new Date().toISOString(),
+			};
+			piSend(() =>
+				pi.sendMessage(
+					{ customType: MSG_DOWNLINK, content: downlinkCardText(echo), display: true, details: echo },
+					{ triggerTurn: false },
+				),
+			);
 			return textResult(`Steered ${resolved.label}: message delivered into its current turn (it will see the [steer from dispatcher] marker).`);
 		} catch (err) {
 			return textResult(unreachableHint(resolved.label, "steering") + ` (${err instanceof Error ? err.message : String(err)})`);
 		}
+		},
+	});
+
+	// §2.1 独立投递面：给已存在的 tab 追加下行消息（不重派，不打断当前回合）。
+	pi.registerTool({
+		name: "tab_message",
+		label: "Send downlink message to tab",
+		description: TAB_MESSAGE_DESCRIPTION,
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
+			message: Type.String({ description: "Downlink message body (task instruction / follow-up)." }),
+			task: Type.Optional(
+				Type.Boolean({
+					description:
+						"true = inject verbatim as a task book (same shape tab_spawn uses); false/default = appended task, prefixed with [downlink from dispatcher <project>].",
+				}),
+			),
+		}),
+		async execute(_id, params) {
+			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			const registry = openRegistry();
+			const tabs = registry.reconcile(await makeTmux().listWindows());
+			const resolved = resolveManagedSocket(tabs, params.windowId);
+			if ("error" in resolved) return textResult(resolved.error);
+			try {
+				const dl = writeDownlink(mailboxDir, {
+					targetSessionId: resolved.sessionId,
+					sender: {
+						label: projectName(process.cwd()),
+						project: process.cwd(),
+						...(mySessionId ? { sessionId: mySessionId } : {}),
+					},
+					text: params.message,
+					...(params.task ? { task: true } : {}),
+					at: new Date().toISOString(),
+				});
+				// §8-9：同一条消息也回显给用户。
+				const echo: DownlinkDetails = {
+					tabLabel: resolved.label,
+					...(tabs.find((t) => t.windowId === params.windowId)?.project
+						? { tabProject: tabs.find((t) => t.windowId === params.windowId)!.project }
+						: {}),
+					windowId: params.windowId,
+					text: params.message,
+					...(params.task ? { task: true } : {}),
+					at: new Date().toISOString(),
+				};
+				piSend(() =>
+					pi.sendMessage(
+						{ customType: MSG_DOWNLINK, content: downlinkCardText(echo), display: true, details: echo },
+						{ triggerTurn: false },
+					),
+				);
+				return textResult(
+					`Queued downlink ${dl.id} to ${resolved.label} (${params.windowId}) in ${mailboxDir}; ` +
+						"the tab's extension claims it at session_start or within ~3s via polling and injects it as a user message " +
+						(params.task ? "verbatim (task book)." : "with a [downlink from dispatcher] prefix.") +
+						" The message was also rendered to you as a card (§8-9). No re-dispatch happened; the tab keeps its session.",
+				);
+			} catch (err) {
+				return textResult(
+					`Error: could not queue downlink to ${resolved.label}: ${err instanceof Error ? err.message : String(err)}`,
+				);
+			}
 		},
 	});
 

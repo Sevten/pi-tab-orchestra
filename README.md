@@ -76,12 +76,14 @@ tab 侧扩展启动即在 `~/.pi/agent/pi-project-switcher/ctl/<sessionId>.sock`
 
 ```bash
 tab_steer({windowId, message})   # 打断当前回合注入纠偏消息（自动加 [steer from dispatcher] 前缀）
+tab_message({windowId, message}) # 下行消息：给已存在的 tab 追加任务（不重派、不打断当前回合；走持久下行队列）
 tab_abort({windowId})            # 中止当前回合与积压消息；进程与窗口不动（abort ≠ close）
 tab_remodel({windowId, model})   # 运行时换当前会话模型（补录五：供应商额度/限流异常时原地换家，不丢会话记忆）
 tab_close({windowId, reason})    # 关闭受管 tab 的窗口（两档：已交付/idle 优雅 /quit；force 直接 kill）
 ```
 
 - 只对受管 tab（registry 有账）开放——看免费，管凭身份；socket 目录 0700，本机同用户即边界；
+- `tab_message` 走 `downlink.ts` 持久队列（按 tab 会话 id 寻址，`session_start` 自取 + ~3s 轮询补取，消费即删）：空闲 tab 追加任务不需重派；`task: true` 原样注入（任务书形态），缺省带 `[downlink from dispatcher <project>]` 前缀。§8-9 起 `tab_steer`/`tab_message` 的消息同时以卡片回显给用户（原文只在 details，origin 上下文留信封头）；
 - `tab_remodel` 走 tab 扩展侧现成 pi API（目录解析 + setModel，只改当前会话、不动新会话默认）；名字查无或 provider 未配认证如实报错；与 dispatch `model` 参数（事前钉模型）互补；
 - `tab_close` 红线：用户前台窗口与本会话自身窗口拒绝关闭，手动 tab 归 `/tabs`；reason 必填并审计入台账（portfolio 时间线呈现）；强制关闭运行中 tab 时未竟任务转挂账；
 - `tab_board({all?, detail?})` 与 `/tab-board` 命令同名同源（2026-11-08 看板单一口径收敛；原 tab_status 已退役；/board 为废弃别名）：输出与 /tab-board、活看板卡同一来源（collectRecords+renderBoard），补录十一（2026-11-08）起统一表格化：一行表头 `名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 最近工具 | 模型 | 来源 | 要点`，缺值填 —，已结束行照排轮次/龄/ctx%，来源只分 派遣/自有 两值，要点单行 ≤60 字，计数行 `待答 N` 取代 ⚑N、图例取消，句子式占位（「无。另述…」）亦沉底（原 label·相位·… 点列格式废弃）；`all`=全史不折叠、`detail`=回执三字段全文；自发会话（reopen/手工 pi，近窗内有快照）以在跑行兜底呈现；

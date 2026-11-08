@@ -24,7 +24,8 @@ import createExtension from "../index.ts";
 import { CtlServer } from "../ctl-socket.ts";
 import { ctlSocketPath, snapshotPath, STATE_ROOT } from "../snapshot.ts";
 import { MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, writeMail, type Mail } from "../mailbox.ts";
-import { MSG_QUESTION, MSG_RELAY, MSG_DELIVERY, MSG_TOMBSTONE, STATUS_KEY } from "../questions.ts";
+import { MSG_QUESTION, MSG_RELAY, MSG_DELIVERY, MSG_DOWNLINK, MSG_TOMBSTONE, STATUS_KEY } from "../questions.ts";
+import { writeDownlink, listDownlinksFor } from "../downlink.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const rand = () => randomBytes(4).toString("hex");
@@ -230,6 +231,7 @@ test("the card renderers are registered", async () => {
 		assert.ok(s.renderers.has(MSG_RELAY), "receipt card");
 		assert.ok(s.renderers.has(MSG_TOMBSTONE), "tombstone card");
 		assert.ok(s.renderers.has(MSG_DELIVERY), "delivery card");
+		assert.ok(s.renderers.has(MSG_DOWNLINK), "downlink echo card (§8-9)");
 	});
 });
 
@@ -243,7 +245,7 @@ test("命名（补录十四）：tab_spawn 为正名，switch_project 为同 han
 		assert.equal(spawn.execute, alias.execute, "别名同 handler");
 		assert.ok(spawn.parameters && alias.parameters, "两者同 schema 形状");
 		assert.match(String(alias.description), /Deprecated alias of tab_spawn/);
-		assert.match(String(spawn.description), /downlink message/);
+		assert.match(String(spawn.description), /downlink/);
 		assert.match(String(spawn.description), /NOT switching your current session/);
 	});
 });
@@ -479,6 +481,31 @@ test("lazy injection after direct talk: digest path (定稿⑤，机械拼)", as
 		assert.match(s.userMessages[0], /会话文件不可得/);
 		assert.match(s.userMessages[0], /已按 A 执行/);
 		assert.ok(!s.userMessages[0].includes("A or B?"), "不再整段重投旧原文");
+	});
+});
+
+test("downlink（§2.1）：接收方会话自取任务书/追加任务并注入用户回合，恰好一次", async () => {
+	await withSteward(async (s) => {
+		writeDownlink(s.mailbox, {
+			targetSessionId: s.originId,
+			sender: { label: "outer", project: "/outer" },
+			text: "追加任务：补测试",
+			at: new Date().toISOString(),
+		});
+		writeDownlink(s.mailbox, {
+			targetSessionId: s.originId,
+			sender: { label: "outer", project: "/outer" },
+			text: "任务书原文",
+			task: true,
+			at: new Date().toISOString(),
+		});
+		await sleep(120); // poller interval 40ms
+		assert.equal(s.userMessages.length, 2, "两封各注入一次");
+		const joined = s.userMessages.join("\n");
+		assert.match(joined, /\[downlink from dispatcher \/outer\] 追加任务：补测试/);
+		assert.match(joined, /任务书原文/);
+		assert.ok(!joined.includes("[downlink from dispatcher /outer] 任务书原文"), "任务书不加前缀");
+		assert.equal(listDownlinksFor(s.mailbox, s.originId).length, 0, "消费即删");
 	});
 });
 

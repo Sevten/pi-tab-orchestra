@@ -27,6 +27,8 @@ export const MSG_RELAY = "tab-relay";
 export const MSG_TOMBSTONE = "tab-tombstone";
 /** 补录十三②：settle 投递直通卡片（原文进 details 只给渲染器，上下文零占用）。 */
 export const MSG_DELIVERY = "tab-delivery";
+/** 补录十五（§8-9）：origin→tab 消息也渲染给用户——用户可掌握所有窗口对话。 */
+export const MSG_DOWNLINK = "tab-downlink";
 /** 状态栏 key（ctx.ui.setStatus）。 */
 export const STATUS_KEY = "tab-questions";
 
@@ -98,6 +100,30 @@ export interface DeliveryDetails {
 export function deliveryCardText(d: DeliveryDetails): string {
 	const id = d.kind === "提问" ? `@${d.n}` : `#${d.n}`;
 	return `[tab 邮件 ${id} · ${d.tabLabel} (${d.tabProject}) · kind:${d.kind}${d.unclassified ? " · 未分类" : ""} · 原文已直通用户]`;
+}
+
+/** tab-downlink 卡片 details（origin→tab 消息回显；原文只给渲染器）。 */
+export interface DownlinkDetails {
+	/** 目标 tab 标签。 */
+	tabLabel: string;
+	/** 目标 tab 项目（可选，来自 registry）。 */
+	tabProject?: string;
+	/** 目标窗口 id（可选）。 */
+	windowId?: string;
+	/** 消息正文。 */
+	text: string;
+	/** true = 任务书（tab_spawn 的下行任务），false/缺省 = 追加任务。 */
+	task?: boolean;
+	/** 投递时间（ISO）。 */
+	at: string;
+}
+
+/**
+ * 进上下文的正文：只留一行信封头（§8-9 的回显是给用户的，原文在 details）。
+ * 任务书由 origin 自己撰写/工具调用已可见，故不带正文，只记「已下行」。
+ */
+export function downlinkCardText(d: DownlinkDetails): string {
+	return `[→ tab ${d.tabLabel}${d.task ? " · 任务书" : " · 消息"} · 已下行，原文已呈现给用户]`;
 }
 
 /* ------------------------------------------------------------------ */

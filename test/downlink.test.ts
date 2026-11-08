@@ -1,0 +1,187 @@
+/**
+ * Downlink queue（COMM-ARCH-V2 §2.1/§8-5/§8-4，2026-11-09 职责收窄单）。
+ *
+ * 覆盖：任务书/追加任务两种注入形态、按接收方会话寻址与恰好一次消费、
+ * startPolling 的 onDownlink 排空、死信挂账、残留老化，以及 §8-5 多 origin
+ * 队列隔离（按会话实例）与 §8-4 旧邮件（tombstone/watchdog）保持原路径。
+ */
+
+import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, rmSync, utimesSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+	buildDownlinkEnv,
+	cleanStaleDownlinks,
+	DEFAULT_DOWNLINK_TTL_MS,
+	discardDownlink,
+	downlinkPending,
+	formatDownlinkMessage,
+	listDownlinksFor,
+	parseDownlinkEnv,
+	resolveDownlinkTtlMs,
+	takeDownlink,
+	writeDownlink,
+} from "../downlink.ts";
+import { startPolling, sweepDeadLetters, writeMail, type Mail } from "../mailbox.ts";
+
+function tempDir(): string {
+	return mkdtempSync(join(tmpdir(), "pps-downlink-"));
+}
+
+const FROM = { label: "steward", project: "/opt/workspace/projects/steward" };
+
+test("downlink env: build/parse roundtrip, malformed rejected", () => {
+	const env = buildDownlinkEnv("/m").env;
+	assert.deepEqual(env, { mailbox: "/m" });
+	assert.deepEqual(parseDownlinkEnv(JSON.stringify(env)), env);
+	assert.equal(parseDownlinkEnv(undefined), null);
+	assert.equal(parseDownlinkEnv("not json"), null);
+	assert.equal(parseDownlinkEnv(JSON.stringify({ nonce: "x" })), null);
+});
+
+test("downlink: write → list → take once → gone; pending/discard idempotent", () => {
+	const dir = tempDir();
+	try {
+		const dl = writeDownlink(dir, {
+			targetSessionId: "tab-1",
+			sender: FROM,
+			text: "do the thing",
+			task: true,
+			at: "t",
+		});
+		assert.equal(downlinkPending(dir, dl.id), true);
+		const found = listDownlinksFor(dir, "tab-1");
+		assert.equal(found.length, 1);
+		assert.equal(found[0].text, "do the thing");
+		assert.equal(listDownlinksFor(dir, "tab-2").length, 0, "addressed by receiver id");
+		assert.equal(takeDownlink(dir, dl.id)?.id, dl.id);
+		assert.equal(takeDownlink(dir, dl.id), null, "exactly once");
+		assert.equal(downlinkPending(dir, dl.id), false);
+
+		const dl2 = writeDownlink(dir, { targetSessionId: "tab-1", sender: FROM, text: "x", at: "t" });
+		discardDownlink(dir, dl2.id);
+		discardDownlink(dir, dl2.id); // idempotent
+		assert.equal(downlinkPending(dir, dl2.id), false);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("format: task book verbatim, appended task carries [downlink from dispatcher]", () => {
+	assert.equal(
+		formatDownlinkMessage({ id: "i", kind: "downlink", targetSessionId: "t", sender: FROM, text: "book", task: true, at: "t" }),
+		"book",
+	);
+	assert.equal(
+		formatDownlinkMessage({ id: "i", kind: "downlink", targetSessionId: "t", sender: FROM, text: "more work", at: "t" }),
+		"[downlink from dispatcher /opt/workspace/projects/steward] more work",
+	);
+});
+
+test("§8-5 队列隔离：多 origin/多 tab 各自独立，互不消费", async () => {
+	const dir = tempDir();
+	try {
+		writeDownlink(dir, { targetSessionId: "a", sender: FROM, text: "for a", at: "t" });
+		writeDownlink(dir, { targetSessionId: "b", sender: FROM, text: "for b", at: "t" });
+		writeMail(dir, { originSessionId: "a", from: FROM, report: "origin a report", at: "t" });
+		writeMail(dir, { originSessionId: "b", from: FROM, report: "origin b report", at: "t" });
+
+		const seen: Record<string, string[]> = { a: [], b: [] };
+		const pollers = ["a", "b"].map((id) =>
+			startPolling({
+				dir,
+				intervalMs: 5,
+				getSessionId: () => id,
+				onMail: (m) => seen[id].push(`mail:${m.report}`),
+				onDownlink: (d) => seen[id].push(`dl:${d.text}`),
+				setTimer: (fn, ms) => setInterval(fn, ms),
+			}),
+		);
+		await new Promise((r) => setTimeout(r, 40));
+		for (const p of pollers) p.stop();
+		assert.deepEqual(seen.a.sort(), ["dl:for a", "mail:origin a report"]);
+		assert.deepEqual(seen.b.sort(), ["dl:for b", "mail:origin b report"]);
+		assert.equal(listDownlinksFor(dir, "a").length, 0);
+		assert.equal(listDownlinksFor(dir, "b").length, 0);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("§8-4 旧邮件保持原路径：tombstone/watchdog 仍由 onMail 消费，不迁入下行", async () => {
+	const dir = tempDir();
+	try {
+		const tombstone: Omit<Mail, "id"> = {
+			originSessionId: "s1",
+			kind: "tombstone",
+			from: FROM,
+			tombstone: { sessionId: "t1", exitedAt: "now", idleMinutes: 30 },
+			at: "t",
+		};
+		const watchdog: Omit<Mail, "id"> = {
+			originSessionId: "s1",
+			kind: "watchdog",
+			from: FROM,
+			report: "[watchdog] alert",
+			at: "t",
+		};
+		writeMail(dir, tombstone);
+		writeMail(dir, watchdog);
+		const got: string[] = [];
+		const h = startPolling({
+			dir,
+			intervalMs: 5,
+			getSessionId: () => "s1",
+			onMail: (m) => got.push(String(m.kind)),
+			onDownlink: () => got.push("downlink"),
+			setTimer: (fn, ms) => setInterval(fn, ms),
+		});
+		await new Promise((r) => setTimeout(r, 30));
+		h.stop();
+		assert.deepEqual(got.sort(), ["tombstone", "watchdog"]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("死信：未取件的 downlink 超阈值转挂账清单后出队", async () => {
+	const dir = tempDir();
+	try {
+		const dl = writeDownlink(dir, { targetSessionId: "dead-tab", sender: FROM, text: "stale task", at: "t" });
+		const old = new Date(Date.now() - 25 * 3600 * 1000);
+		utimesSync(join(dir, `dl-${dl.id}.json`), old, old);
+		const swept = sweepDeadLetters(dir, Date.now(), { PI_PPS_DEAD_LETTER_MS: "1000" });
+		assert.equal(swept, 1);
+		assert.deepEqual(readdirSync(dir).filter((n) => n.startsWith("dl-")), []);
+		const record = readdirSync(dir).includes("dead-letters.jsonl");
+		assert.equal(record, true, "挂账清单写入");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("残留老化：cleanStaleDownlinks 只清过期下行，不碰报告/新下行", () => {
+	const dir = tempDir();
+	try {
+		const old = writeDownlink(dir, { targetSessionId: "a", sender: FROM, text: "old", at: "t" });
+		const oldPath = join(dir, `dl-${old.id}.json`);
+		const past = new Date(Date.now() - 25 * 3600 * 1000);
+		utimesSync(oldPath, past, past);
+		writeDownlink(dir, { targetSessionId: "a", sender: FROM, text: "new", at: "t" });
+		writeMail(dir, { originSessionId: "a", from: FROM, report: "r", at: "t" });
+		assert.equal(cleanStaleDownlinks(dir, resolveDownlinkTtlMs()), 1);
+		const names = readdirSync(dir).filter((n) => n.startsWith("dl-"));
+		assert.equal(names.length, 1);
+		assert.equal(readdirSync(dir).some((n) => n.startsWith("a-")), true, "report untouched");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("resolveDownlinkTtlMs: env 覆盖，非法回退默认", () => {
+	assert.equal(resolveDownlinkTtlMs({ PI_PPS_DOWNLINK_TTL_MS: "60000" }), 60000);
+	assert.equal(resolveDownlinkTtlMs({}), DEFAULT_DOWNLINK_TTL_MS);
+	assert.equal(resolveDownlinkTtlMs({ PI_PPS_DOWNLINK_TTL_MS: "bogus" }), DEFAULT_DOWNLINK_TTL_MS);
+});

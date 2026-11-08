@@ -24,6 +24,13 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { formatEvidence, type Evidence } from "./evidence.ts";
 import { resolveKickTtlMs } from "./kickoff.ts";
+import {
+	cleanStaleDownlinks,
+	discardDownlink,
+	listDownlinksFor,
+	resolveDownlinkTtlMs,
+	type DownlinkEnvelope,
+} from "./downlink.ts";
 
 export const MAILBOX_DIR = join(
 	homedir(),
@@ -96,7 +103,7 @@ export interface Mail {
 	/** Unique id (also the file basename without .json). */
 	id: string;
 	/** Mail channel; absent = report (the original, and still the default). */
-	kind?: "report" | "question" | "delivery" | "tombstone" | "watchdog" | "tab-error";
+	kind?: "report" | "question" | "delivery" | "tombstone" | "watchdog" | "tab-error" | "downlink";
 	/** Session id of the origin — the mailbox "address". */
 	originSessionId: string;
 	/**
@@ -239,7 +246,11 @@ function fileDeadLetter(dir: string, mail: Mail, sweptAt: string): void {
 		originSessionId: mail.originSessionId,
 		from: mail.from,
 		kind: mail.kind,
-		firstLine: (mail.delivery?.text ?? mail.report ?? "").split("\n").map((l) => l.trim()).find(Boolean) ?? "",
+		firstLine:
+			(mail.delivery?.text ?? mail.report ?? (mail as { text?: string }).text ?? "")
+				.split("\n")
+				.map((l) => l.trim())
+				.find(Boolean) ?? "",
 		mailedAt: mail.at,
 		sweptAt,
 	};
@@ -264,8 +275,16 @@ export function sweepDeadLetters(dir: string, now = Date.now(), env: NodeJS.Proc
 		try {
 			if (now - statSync(path).mtimeMs <= ttl) continue;
 			const parsed = JSON.parse(readFileSync(path, "utf8")) as Mail;
-			if (parsed?.kind !== "delivery" && parsed?.kind !== "question") continue;
-			fileDeadLetter(dir, parsed, new Date(now).toISOString());
+			if (parsed?.kind !== "delivery" && parsed?.kind !== "question" && parsed?.kind !== "downlink") continue;
+			// 下行邮件（§2.1）按接收方寻址，没有 originSessionId；挂账时以 targetSessionId 代替。
+			const target = (parsed as { targetSessionId?: string }).targetSessionId;
+			fileDeadLetter(
+				dir,
+				target && typeof parsed.originSessionId !== "string"
+					? ({ ...parsed, originSessionId: target } as Mail)
+					: parsed,
+				new Date(now).toISOString(),
+			);
 			unlinkSync(path);
 			swept++;
 		} catch {
@@ -332,6 +351,10 @@ export interface PollingOptions {
 	/** Current session id; consulted fresh on every tick. */
 	getSessionId(): string | undefined;
 	onMail(mail: Mail): void;
+	/** Tab-side downlink handler (messages addressed to this session as a tab).
+	 *  Downlink is consumed immediately (§2 downlink direction): inject the
+	 *  message into the session; the queue entry is deleted after the call. */
+	onDownlink?(downlink: DownlinkEnvelope): void;
 	/** Injected for tests; defaults to global setInterval. */
 	setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setInterval>;
 }
@@ -355,8 +378,18 @@ export function startPolling(opts: PollingOptions): PollingHandle {
 				opts.onMail(mail);
 				deleteMail(dir, mail.id);
 			}
+			if (opts.onDownlink) {
+				for (const dl of listDownlinksFor(dir, sessionId)) {
+					try {
+						opts.onDownlink(dl);
+					} finally {
+						discardDownlink(dir, dl.id); // 消费即删（恰好一次）
+					}
+				}
+			}
 			cleanExpired(dir, ttl, Date.now(), kickTtl);
 			sweepDeadLetters(dir, Date.now());
+			cleanStaleDownlinks(dir, resolveDownlinkTtlMs());
 		} catch {
 			// mailbox dir missing / transient error: try again next tick
 		}

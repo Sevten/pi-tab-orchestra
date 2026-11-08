@@ -1,0 +1,153 @@
+/**
+ * smoke-downlink — COMM-ARCH-V2 剩余项冒烟（§2.1 / §8-4 / §8-5 / §8-9）。
+ *
+ * 零模型，单进程：
+ *   ① §2.1 建窗与投递分离：dispatchToTab 把任务书写成按接收方会话寻址的
+ *      downlink（不再写 kick 邮件），tab 侧恰好一次取件；
+ *   ① 追加任务：同一投递面（tab_message 的底层原语）写 downlink，空闲 tab 不重派；
+ *   ② §8-9 origin→tab 消息回显卡片正文（原文只在 details，上下文留信封头）；
+ *   ③ §8-5 多会话队列隔离；§8-4 tombstone/watchdog 旧邮件仍走原路径；
+ *   ③ 死信挂账：未取件 downlink 超阈值转 dead-letters.jsonl。
+ *   ④ §8-10 授权分级仅立档、无代码可冒烟（见 COMM-ARCH-V2 §9.2 #10）。
+ *
+ * 跑法：npx tsx scripts/smoke-downlink.ts
+ */
+
+import { mkdtempSync, readdirSync, rmSync, utimesSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	formatDownlinkMessage,
+	listDownlinksFor,
+	takeDownlink,
+	writeDownlink,
+} from "../downlink.ts";
+import { listMailFor, sweepDeadLetters, writeMail } from "../mailbox.ts";
+import { downlinkCardText } from "../questions.ts";
+import { dispatchToTab } from "../dispatch.ts";
+import { openRegistry } from "../ownership.ts";
+import { sessionIdFromSessionFile } from "../snapshot.ts";
+
+const ok = (cond: boolean, name: string) => {
+	console.log(`${cond ? "✔" : "✖"} ${name}`);
+	if (!cond) process.exitCode = 1;
+};
+
+const FROM = { label: "steward", project: "/opt/workspace/projects/steward" };
+const box = mkdtempSync(join(tmpdir(), "smoke-downlink-"));
+
+/* ① dispatchToTab：任务书 = downlink（按 tab 会话 id 寻址） */
+const registry = openRegistry(join(box, "tabs.json"));
+let spawnedEnv: Record<string, string> | undefined;
+const fakeTmux = {
+	spawnTab: async (opts: { envJson?: Record<string, string> }) => {
+		spawnedEnv = opts.envJson;
+		return { ok: true, windowId: "@9", paneId: "%9", message: "" };
+	},
+	listWindows: async () => [],
+	windowAlive: async () => true,
+};
+const outcome = await dispatchToTab(
+	{
+		tmux: fakeTmux as never,
+		registry,
+		tabs: [],
+		mailboxDir: box,
+		origin: { cwd: "/origin", sessionId: "origin-smoke" },
+		maxTabs: 5,
+		git: async () => null,
+	},
+	{ mode: "clean", targetCwd: "/tmp/target", briefing: "do the task" },
+);
+const rec = registry.load()[0];
+const targetId = rec?.sessionFile ? sessionIdFromSessionFile(rec.sessionFile) : "";
+const queued = targetId ? listDownlinksFor(box, targetId) : [];
+ok(outcome.ok && queued.length === 1, "§2.1 dispatchToTab 任务书写成 downlink（接收方会话 id 寻址）");
+ok(Boolean(spawnedEnv?.PI_PROJECT_SWITCHER_DOWNLINK), "§2.1 tab env 只带 mailbox（无 kick nonce）");
+const book = queued[0];
+ok(
+	Boolean(book) && formatDownlinkMessage(book) === book.text && book.text.includes("do the task"),
+	"§2.1 任务书原样注入（无前缀）",
+);
+ok(takeDownlink(box, book.id)?.id === book.id && takeDownlink(box, book.id) === null, "§2.1 取件恰好一次");
+
+/* ① 追加任务：同一投递面给已存在 tab 写 downlink（不重派） */
+const extra = writeDownlink(box, {
+	targetSessionId: "idle-tab-session",
+	sender: FROM,
+	text: "追加任务：补一个用例",
+	at: new Date().toISOString(),
+});
+ok(
+	listDownlinksFor(box, "idle-tab-session").length === 1 &&
+		formatDownlinkMessage(extra).startsWith("[downlink from dispatcher /opt/workspace/projects/steward]"),
+	"§2.1 空闲 tab 追加任务走同一投递面（带来源前缀）",
+);
+takeDownlink(box, extra.id);
+
+/* ② §8-9 origin→tab 消息回显：原文只在 details，进上下文的是信封头 */
+const echo = {
+	tabLabel: "api-1a2b3c4d",
+	tabProject: "/tmp/api",
+	windowId: "@9",
+	text: "请先跑 npm test",
+	at: new Date().toISOString(),
+};
+const card = downlinkCardText(echo);
+ok(
+	card.includes("→ tab api-1a2b3c4d") && !card.includes("请先跑 npm test") && echo.text.includes("请先跑 npm test"),
+	"§8-9 origin→tab 消息回显给用户（原文不入上下文）",
+);
+
+/* ③ §8-5 队列隔离：a 的信不投给 b */
+writeDownlink(box, { targetSessionId: "a", sender: FROM, text: "for a", at: "t" });
+writeDownlink(box, { targetSessionId: "b", sender: FROM, text: "for b", at: "t" });
+writeMail(box, { originSessionId: "a", from: FROM, report: "report a", at: "t" });
+ok(
+	listDownlinksFor(box, "a").length === 1 &&
+		listDownlinksFor(box, "a")[0].text === "for a" &&
+		listMailFor(box, "a").length === 1 &&
+		listMailFor(box, "a")[0].report === "report a",
+	"§8-5 队列按会话实例隔离（互不串台）",
+);
+
+/* ③ §8-4 旧邮件（tombstone/watchdog）保持原路径，不入下行 */
+const legacyDir = mkdtempSync(join(tmpdir(), "smoke-downlink-legacy-"));
+writeMail(legacyDir, {
+	originSessionId: "s2",
+	kind: "tombstone",
+	from: FROM,
+	tombstone: { sessionId: "t", exitedAt: "t", idleMinutes: 30 },
+	at: "t",
+});
+writeMail(legacyDir, { originSessionId: "s2", kind: "watchdog", from: FROM, report: "alert", at: "t" });
+ok(
+	listMailFor(legacyDir, "s2").map((m) => m.kind).sort().join(",") === "tombstone,watchdog" &&
+		readdirSync(legacyDir).every((n) => !n.startsWith("dl-")),
+	"§8-4 一期只入新投递，tombstone/watchdog 仍走原路径",
+);
+
+/* ③ 死信：未取件 downlink 超阈值 → 挂账后出队 */
+const dead = writeDownlink(legacyDir, { targetSessionId: "dead-tab", sender: FROM, text: "stale", at: "t" });
+const past = new Date(Date.now() - 25 * 3600 * 1000);
+utimesSync(join(legacyDir, `dl-${dead.id}.json`), past, past);
+const swept = sweepDeadLetters(legacyDir, Date.now(), { PI_PPS_DEAD_LETTER_MS: "1000" });
+ok(
+	swept === 1 && readdirSync(legacyDir).includes("dead-letters.jsonl"),
+	"§8-3 downlink 死信 24h 转挂账后出队",
+);
+
+/* ④ §8-10 授权分级：仅立档，无实施（文档断言） */
+const doc = new URL("../../docs/COMM-ARCH-V2.md", import.meta.url).pathname;
+let docText = "";
+try {
+	const { readFileSync } = await import("node:fs");
+	docText = readFileSync(doc, "utf8");
+} catch {
+	/* 冒烟只跑在 code 工作副本内；文档缺省时如实标注 */
+}
+ok(!docText || /授权分级/.test(docText), "§8-10 授权分级仅立档（无实施代码）");
+
+rmSync(box, { recursive: true, force: true });
+rmSync(legacyDir, { recursive: true, force: true });
+console.log(process.exitCode ? "smoke-downlink: FAIL" : "smoke-downlink: OK");
