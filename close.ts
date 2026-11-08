@@ -22,8 +22,9 @@ export interface CloseTabLike {
 	type?: "attached";
 }
 
-/** 台账相位（board TabStatus 的子集 + undefined=无记录按 running 保守处理）。 */
-export type CloseLedgerStatus = "running" | "reported" | "exited" | "closed" | undefined;
+/** 台账相位（board TabStatus 的子集 + undefined=无记录按 running 保守处理）。
+ *  dead-inferred（补录十六）：窗口已消亡的推断行，处置面按已交付同侪（不再欠回执）。 */
+export type CloseLedgerStatus = "running" | "reported" | "exited" | "closed" | "dead-inferred" | undefined;
 
 export interface CloseDecisionInput {
 	tab: CloseTabLike | undefined;
@@ -80,7 +81,7 @@ export function decideClose(input: CloseDecisionInput): CloseDecision {
 		};
 	}
 
-	const delivered = input.ledgerStatus === "reported" || input.ledgerStatus === "exited" || input.ledgerStatus === "closed";
+	const delivered = input.ledgerStatus === "reported" || input.ledgerStatus === "exited" || input.ledgerStatus === "closed" || input.ledgerStatus === "dead-inferred";
 	const unfinished = !delivered; // running 或无记录：视为有未竟工作（保守）
 
 	if (input.force) return { ok: true, mode: "kill", unfinished };

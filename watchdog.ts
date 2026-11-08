@@ -20,6 +20,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { writeMail } from "./mailbox.ts";
 import { sessionIdFromSessionFile } from "./snapshot.ts";
+import { execTmux, parseListWindows, LIST_FORMAT } from "./tabs.ts";
 import {
 	annotateEvent,
 	appendEvents,
@@ -34,6 +35,8 @@ import {
 	type WatchdogState,
 	type WatchdogThresholds,
 } from "./watchdog-core.ts";
+import { isTabAliveByLabel, type WindowIdByLabel } from "./reconcile-core.ts";
+import type { WatchSignal } from "./watchdog-core.ts";
 
 /** 轮询周期（毫秒）：tick 只读磁盘，默认 60s。 */
 export const WD_INTERVAL_ENV_VAR = "PI_PPS_WD_INTERVAL_MS";
@@ -352,6 +355,28 @@ export interface WatchdogTickDeps {
 	config?: WatchdogRunConfig;
 	now?: () => number;
 	log?: (msg: string) => void;
+	/** 存活核对（补录十六，与 GC 共享判定）：label→windowId 映射。缺省 = 不做窗口核对。 */
+	windowIdByLabel?: WindowIdByLabel;
+	/** tmux 存活 windowId 集合。与上者同时给出才启用 overdue/silent-idle 告警前核对。 */
+	aliveWindowIds?: Set<string>;
+}
+
+/**
+ * 存活核对（补录十六，修「tab 已关闭仍反复告警」）：overdue/silent-idle 在
+ * emit 前先核对窗口与进程是否存活（与台账 GC 共享 isTabAliveByLabel 单一
+ * 判定）；已消亡相位行在 evaluateSignals 入口即被过滤。
+ */
+export function filterDeadSignals(
+	signals: WatchSignal[],
+	windowIdByLabel: WindowIdByLabel | undefined,
+	aliveWindowIds: Set<string> | undefined,
+): WatchSignal[] {
+	if (!windowIdByLabel || !aliveWindowIds) return signals;
+	return signals.filter(
+		(s) =>
+			!(s.kind === "overdue" || s.kind === "silent-idle") ||
+			isTabAliveByLabel(s.tabLabel, windowIdByLabel, aliveWindowIds),
+	);
 }
 
 /** 单次扫描：评信号 → 冷却过滤 → 分 origin 投 [watchdog] 邮件 + 记 events。 */
@@ -374,7 +399,11 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 			scanLedgers(deps.stateRoot),
 			scanSnapshots(deps.stateRoot),
 		);
-		const out = evaluateSignals(ledgers, snapshots, config.thresholds, now);
+		const out = filterDeadSignals(
+			evaluateSignals(ledgers, snapshots, config.thresholds, now),
+			deps.windowIdByLabel,
+			deps.aliveWindowIds,
+		);
 		// origin 地址由 registry 直接供（不再逐会话解析面包屑）
 		for (const s of out) {
 			if (!s.originSessionId) {
@@ -411,11 +440,19 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 		byOrigin.set(a.originSessionId, list);
 	}
 	for (const [originSessionId, list] of byOrigin) {
+		// 补录十六（§8-4）：迁入统一队列——delivery 信封（sender=system，kind=系统
+		// 通知，system.type=watchdog）；正文保留 [watchdog] 抬头与 event id
+		// （watchdog_events 注释流依赖）。旧式 watchdog 邮件解析保留一版兼容回放。
 		writeMail(deps.mailboxDir, {
-			kind: "watchdog",
+			kind: "delivery",
 			originSessionId,
 			from: { label: "watchdog", project: "pps-watchdog" },
-			report: formatAlert("(见各 tab 行)", list),
+			delivery: {
+				kind: "系统通知",
+				text: formatAlert("(见各 tab 行)", list),
+				system: { type: "watchdog" },
+				tabSessionId: "",
+			},
 			at: new Date(now).toISOString(),
 		});
 		log(`mailed ${list.length} signal(s) -> ${originSessionId}`);
@@ -449,20 +486,35 @@ export function startWatchdog(opts: {
 	const raw = Number(process.env[WD_INTERVAL_ENV_VAR] ?? "");
 	const intervalMs =
 		opts.intervalMs ?? (Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_WD_INTERVAL_MS);
-	const tick = (): void => {
+	// 启动即首扫（补 pi 不在窗口内攒下的异常；磁盘冷却状态防重复）。
+	// 存活核对（补录十六）：每个 tick 先取 tmux 存活窗口集合（失败则本轮
+	// 不做窗口核对，退回旧行为），再跑同步扫描。
+	const fetchAlive = async (): Promise<{ windowIdByLabel?: WindowIdByLabel; aliveWindowIds?: Set<string> }> => {
 		try {
+			const r = await execTmux(["list-windows", "-a", "-F", LIST_FORMAT]);
+			if (r.code !== 0) return {};
+			const alive = new Set(parseListWindows(r.stdout).filter((w) => !w.dead).map((w) => w.windowId));
+			const byLabel: WindowIdByLabel = new Map(scanRegistryTabs(stateRoot).map((t) => [t.label, t.windowId]));
+			return { windowIdByLabel: byLabel, aliveWindowIds: alive };
+		} catch {
+			return {};
+		}
+	};
+	const tickOnce = async (): Promise<void> => {
+		try {
+			const alive = await fetchAlive();
 			runWatchdogTick({
 				stateRoot,
 				mailboxDir: opts.mailboxDir,
 				...(opts.log ? { log: opts.log } : {}),
+				...alive,
 			});
 		} catch (err) {
 			(opts.log ?? (() => {}))(`tick failed: ${err instanceof Error ? err.message : String(err)}`);
 		}
 	};
-	// 启动即首扫（补 pi 不在窗口内攒下的异常；磁盘冷却状态防重复）
-	tick();
-	const timer: ReturnType<typeof setInterval> = setInterval(tick, intervalMs);
+	void tickOnce();
+	const timer: ReturnType<typeof setInterval> = setInterval(() => void tickOnce(), intervalMs);
 	timer.unref?.();
 	return {
 		stop(): void {

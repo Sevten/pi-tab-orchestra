@@ -150,7 +150,7 @@ export type Tmux = ReturnType<typeof makeTmux>;
 /* list-windows                                                        */
 /* ------------------------------------------------------------------ */
 
-const LIST_FORMAT = "#{window_id}\t#{pane_id}\t#{window_index}\t#{window_name}\t#{pane_dead}\t#{window_active}\t#{pane_current_command}\t#{pane_current_path}";
+export const LIST_FORMAT = "#{window_id}\t#{pane_id}\t#{window_index}\t#{window_name}\t#{pane_dead}\t#{window_active}\t#{pane_current_command}\t#{pane_current_path}";
 
 export function parseListWindows(output: string): WindowInfo[] {
 	const out: WindowInfo[] = [];

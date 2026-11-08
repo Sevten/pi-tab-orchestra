@@ -58,6 +58,8 @@ import {
 	type TabStatus,
 } from "./board-core.ts";
 import { STATE_ROOT, listSnapshotSessionIds, readSnapshotFile } from "./snapshot.ts";
+import { buildNotePatch } from "./reconcile-core.ts";
+import { reconcileLedgersFireAndForget } from "./reconcile.ts";
 
 /** 自定义消息类型（registerMessageRenderer 共用）。 */
 export const MSG_BOARD = "tab-board";
@@ -172,6 +174,40 @@ export function markLedgerTab(
 		saveLedger(originSessionId, ledger);
 	} catch {
 		/* 台账写不进去不致命：回执注入照常工作 */
+	}
+}
+
+/**
+ * tab_note 写入（补录十六 A）：每 tab 一条覆盖写的自由笔记，空串 = 清除。
+ * 纯存原文，不加工、不参与机械判断、不影响相位与计数；仅看板 --detail 显示。
+ * 跨会话合并读取后写入当前会话台账文件（与 markLedgerTab 同一写路径）。
+ * 行不存在时以最小行创建（status 保守取 running，后续回执/自退事件照常覆盖）。
+ */
+export function writeTabNote(
+	originSessionId: string,
+	label: string,
+	note: string,
+	author: string,
+	now = new Date().toISOString(),
+): { ok: boolean; cleared: boolean } {
+	try {
+		const ledger = loadLedger(originSessionId);
+		const prev = ledger.tabs[label];
+		const { patch, cleared } = buildNotePatch(prev?.note, note, author, now);
+		ledger.tabs[label] = {
+			...(prev ?? {}),
+			label,
+			project: prev?.project ?? "",
+			// 最小行创建：无记录时保守取 running（后续回执/自退事件照常覆盖）
+			status: prev?.status ?? "running",
+			...(prev?.lastAt ? {} : { lastAt: now }),
+			...patch,
+		};
+		ledger.updatedAt = now;
+		saveLedger(originSessionId, ledger);
+		return { ok: true, cleared };
+	} catch {
+		return { ok: false, cleared: false };
 	}
 }
 
@@ -634,6 +670,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 	// 命名统一：/tab-board 为正名（与工具 tab_board 同名），/board 保留为废弃别名，两者同一 handler
 	const boardCommandHandler = async (args: string, ctx: ExtensionContext) => {
 		lastSessionId = ctx.sessionManager.getSessionId();
+		// 台账对账 GC（补录十六，触发①看板渲染）：fire-and-forget，不阻塞渲染
+		reconcileLedgersFireAndForget((m) => console.error(`[pi-project-switcher reconcile] ${m}`));
 		const ui = ctx.ui;
 		const all = args.trim().split(/\s+/).includes("--all");
 		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", { allHistory: all });

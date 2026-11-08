@@ -111,7 +111,7 @@ import {
 	type HandoffCandidate,
 	type HandoffFacts,
 } from "./handoff.ts";
-import { markLedgerTab, readMergedLedger } from "./board.ts";
+import { markLedgerTab, readMergedLedger, writeTabNote } from "./board.ts";
 import { parseReportMessage, type TabStatus } from "./board-core.ts";
 import {
 	deliverOnSettle,
@@ -139,6 +139,7 @@ import {
 } from "./dispatch.ts";
 import { migrateSessionFile, validateSwitchInput } from "./inplace.ts";
 import { annotateEventOnDisk, loadEvents, resolveWatchdogStateRoot, startWatchdog, type WatchdogHandle } from "./watchdog.ts";
+import { reconcileLedgersFireAndForget } from "./reconcile.ts";
 import {
 	formatReport,
 	locateSessionFile,
@@ -708,6 +709,9 @@ export default function (pi: ExtensionAPI) {
 				mailboxDir,
 				log: (m) => console.error(`[pi-project-switcher watchdog] ${m}`),
 			});
+			// 台账对账 GC（补录十六，触发②session_start）：tmux 存活集合对账，
+			// running 行窗口消亡 →「已消亡(推断)」；顺带清过期快照缓存。fire-and-forget。
+			reconcileLedgersFireAndForget((m) => console.error(`[pi-project-switcher reconcile] ${m}`));
 		}
 		// 空闲计时自杀（§3.3.3 ④）：只在被派遣的 tab 里装表；场地属性不绑会话，
 		// startup/resume 都重读。装表 ≠ 启动：return_project 才 arm。
@@ -1761,6 +1765,34 @@ export default function (pi: ExtensionAPI) {
 	});
 
 pi.registerTool({
+		name: "tab_note",
+		label: "Tab free-form note (overwrite)",
+			description:
+			"Set one free-form note per tab (overwrite semantics; empty string = clear). Stored verbatim; the extension " +
+			"never processes it or uses it in any mechanical judgment — it does not affect phase or counts. " +
+			"Shown only in tab_board --detail (greyed hint when older than 7 days).",
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the tab (from tab_board or /tabs)." }),
+			note: Type.String({ description: "Note text; empty string clears the note." }),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			try {
+				const sid = ctx.sessionManager.getSessionId();
+				if (!sid) return textResult("Error: no session id; cannot address the ledger.");
+				const tab = openRegistry().load().find((t) => t.windowId === params.windowId);
+				if (!tab) {
+					return textResult(`Error: window ${params.windowId} is not in the registry (unknown or already reconciled away).`);
+				}
+				const res = writeTabNote(sid, tab.label, params.note, "origin");
+				if (!res.ok) return textResult(`Error: failed to write the note to the ledger.`);
+				return textResult(res.cleared ? `Note cleared for ${tab.label}.` : `Note saved for ${tab.label} (overwrite; only shown in tab_board --detail).`);
+			} catch (err) {
+				return textResult(`Error writing tab note: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		},
+	});
+
+	pi.registerTool({
 		name: "tab_board",
 		label: "Tab lifecycle board (read-only)",
 			description:
@@ -1776,6 +1808,8 @@ pi.registerTool({
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			try {
 				const sid = ctx.sessionManager.getSessionId();
+				// 台账对账 GC（补录十六，触发①看板渲染）：fire-and-forget，不阻塞渲染
+				reconcileLedgersFireAndForget((m) => console.error(`[pi-project-switcher reconcile] ${m}`));
 				const entries = ctx.sessionManager.getEntries();
 				const { records } = collectRecords(entries, sid); // 与 /tab-board、活卡同一取数管线
 				// 自发会话兜底：近窗内有快照但台账无记录的（手工/reopen 的 pi 会话）

@@ -146,7 +146,7 @@ export function evaluateSignals(
 	// ① 挂起未答 ask_user + ④ 超时未回执（台账：origin 地址现成）
 	for (const ledger of ledgers) {
 		for (const tab of Object.values(ledger.tabs)) {
-			if (tab.status === "exited") continue; // 自退 tab 的问题已撤销（bug② 同源语义）
+			if (tab.status === "exited" || tab.status === "dead-inferred") continue; // 自退 tab 的问题已撤销（bug② 同源语义）；GC 推断消亡行不再告警（补录十六）
 			const age = ageMin(tab.lastAt ?? ledger.updatedAt, now);
 			if (Number.isFinite(age)) {
 				// ① 挂起未答 ask_user
