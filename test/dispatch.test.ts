@@ -6,7 +6,6 @@ import {
 	parseTabMarker,
 	projectName,
 	resolveMode,
-	returnFromTab,
 	writeTabEnterBreadcrumb,
 	dispatchToTab,
 	type DispatchPlan,
@@ -31,7 +30,8 @@ test("buildDispatchMessage: clean uses briefing, contract appended", () => {
 	const msg = buildDispatchMessage(plan(), "origin");
 	assert.match(msg, /^fix the bug/);
 	assert.match(msg, /Dispatch contract/);
-	assert.match(msg, /return_project/);
+	assert.match(msg, /return_project and ask_user are retired/);
+	assert.match(msg, /kind: 结论\|提问\|中间叙述/);
 	assert.doesNotMatch(msg, /stay in this session/i);
 });
 
@@ -40,8 +40,8 @@ test("buildDispatchMessage: empty body → no message (manual)", () => {
 });
 
 test("buildContract always returns the return contract (B3 统一)", () => {
-	assert.match(buildContract(plan(), "o"), /return_project/);
-	assert.match(buildContract(plan({ mode: "adopt", briefing: undefined, kickoff: "go" }), "o"), /return_project/);
+	assert.match(buildContract(plan(), "o"), /delivery is mechanical/);
+	assert.match(buildContract(plan({ mode: "adopt", briefing: undefined, kickoff: "go" }), "o"), /delivery is mechanical/);
 });
 
 test("resolveMode: auto resolves by sessionId presence", () => {
@@ -97,147 +97,10 @@ test("writeTabEnterBreadcrumb: writes once, skips if already entered", () => {
 
 /* return pipeline ----------------------------------------------------- */
 
-test("returnFromTab: no breadcrumb and no marker → error", async () => {
-	const outcome = await returnFromTab(
-		{ appendEntry: () => {}, tabCwd: "/b", tabMeta: null },
-		() => [],
-		"report",
-	);
-	assert.equal(outcome.ok, false);
-	assert.match(outcome.message, /no dispatch breadcrumb/);
-});
-
-test("returnFromTab: mails the origin with sender identity", async () => {
-	const dir = await import("node:fs/promises").then((fs) => fs.mkdtemp("/tmp/pps-ret-"));
-	try {
-		const entries: EntryLike[] = [
-			{
-				type: "custom",
-				customType: "project-switch-enter",
-				data: { from: { cwd: "/a", sessionId: "origin-s1", file: "/a/f.jsonl" }, at: "t" },
-			},
-		];
-		const appended: { type: string; data?: unknown }[] = [];
-		const outcome = await returnFromTab(
-			{
-				appendEntry: (t, d) => appended.push({ type: t, data: d }),
-				tabCwd: "/proj/b",
-				tabMeta: null,
-				mailboxDir: dir,
-				git: noGit,
-			},
-			() => entries,
-			"[RETURN REPORT | complete]\nOutcome: done",
-		);
-		assert.equal(outcome.ok, true);
-		assert.equal(appended[0].type, "project-switch-leave");
-		const { listMailFor } = await import("../mailbox.ts");
-		const mail = listMailFor(dir, "origin-s1");
-		assert.equal(mail.length, 1);
-		assert.equal(mail[0].from.project, "b");
-		assert.match(mail[0].report, /complete/);
-	} finally {
-		await import("node:fs/promises").then((fs) => fs.rm(dir, { recursive: true, force: true }));
-	}
-});
-
-test("returnFromTab: env marker used when no breadcrumb present", async () => {
-	const dir = await import("node:fs/promises").then((fs) => fs.mkdtemp("/tmp/pps-ret2-"));
-	try {
-		const outcome = await returnFromTab(
-			{
-				appendEntry: () => {},
-				tabCwd: "/b",
-				mailboxDir: dir,
-				tabMeta: {
-					v: 1,
-					origin: { cwd: "/a", sessionId: "origin-s2" },
-					label: "b-1234",
-					mailbox: dir,
-				},
-				git: noGit,
-			},
-			() => [],
-			"report",
-		);
-		assert.equal(outcome.ok, true);
-		const { listMailFor } = await import("../mailbox.ts");
-		assert.equal(listMailFor(dir, "origin-s2").length, 1);
-	} finally {
-		await import("node:fs/promises").then((fs) => fs.rm(dir, { recursive: true, force: true }));
-	}
-});
-
 /* P1 evidence --------------------------------------------------------- */
 
 const B = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0";
 const NOW = "f6e5d4c3b2a1908f7e6d5c4b3a29180f7e6d5c4b";
-
-test("returnFromTab: attaches mechanical evidence to the mail", async () => {
-	const dir = await import("node:fs/promises").then((fs) => fs.mkdtemp("/tmp/pps-ev1-"));
-	try {
-		const NOW = "f6e5d4c3b2a1908f7e6d5c4b3a29180f7e6d5c4b";
-		const git: GitRunner = async (args) => {
-			const out: Record<string, string> = {
-				"rev-parse HEAD": `${NOW}\n`,
-				"status --porcelain": " M a.ts\n",
-			};
-			return { code: 0, stdout: out[args.join(" ")] ?? "" };
-		};
-		const entries: EntryLike[] = [
-			{
-				type: "custom",
-				customType: "project-switch-enter",
-				data: { from: { cwd: "/a", sessionId: "origin-s1", file: "/a/f.jsonl" }, at: "t" },
-			},
-		];
-		const outcome = await returnFromTab(
-			{
-				appendEntry: () => {},
-				tabCwd: "/proj/b",
-				tabMeta: null,
-				mailboxDir: dir,
-				git,
-			},
-			() => entries,
-			"report",
-		);
-		assert.equal(outcome.ok, true);
-		const { listMailFor } = await import("../mailbox.ts");
-		const mail = listMailFor(dir, "origin-s1")[0];
-		assert.equal(mail.evidence?.head, NOW);
-		assert.deepEqual(mail.evidence?.dirty, ["M a.ts"]);
-		// no hidden ledger fields on the mail
-		assert.equal("baseline" in (mail.evidence ?? {}), false);
-	} finally {
-		await import("node:fs/promises").then((fs) => fs.rm(dir, { recursive: true, force: true }));
-	}
-});
-
-test("returnFromTab: non-git project → evidence null, explicitly written", async () => {
-	const dir = await import("node:fs/promises").then((fs) => fs.mkdtemp("/tmp/pps-ev2-"));
-	try {
-		const entries: EntryLike[] = [
-			{
-				type: "custom",
-				customType: "project-switch-enter",
-				data: { from: { cwd: "/a", sessionId: "origin-s1", file: "/a/f.jsonl" }, at: "t" },
-			},
-		];
-		const outcome = await returnFromTab(
-			{ appendEntry: () => {}, tabCwd: "/b", tabMeta: null, mailboxDir: dir, git: noGit },
-			() => entries,
-			"report",
-		);
-		assert.equal(outcome.ok, true);
-		const { listMailFor } = await import("../mailbox.ts");
-		const mail = listMailFor(dir, "origin-s1")[0];
-		assert.equal("evidence" in mail, true);
-		assert.equal(mail.evidence, null);
-	} finally {
-		await import("node:fs/promises").then((fs) => fs.rm(dir, { recursive: true, force: true }));
-	}
-});
 
 test("dispatchToTab: kickoff mailed, no blocking injection, no hidden ledger", async () => {
 	const fs = await import("node:fs/promises");

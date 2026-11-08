@@ -25,7 +25,7 @@ import {
 	SWITCH_PROJECT_DESCRIPTION,
 	type SwitchMode,
 } from "./templates.ts";
-import { checkTargetPath, projectHolder, reportIssues } from "./guards.ts";
+import { checkTargetPath, projectHolder } from "./guards.ts";
 import { listSessions, resolveAdoptTarget } from "./discovery.ts";
 import { insideTmux, makeTmux, TAB_ENV_VAR, unmanagedPiWindows } from "./tabs.ts";
 import { openRegistry } from "./ownership.ts";
@@ -34,7 +34,6 @@ import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, formatRepor
 import { ErrorWatcher, formatErrorMailBody, resolveErrorWatchThreshold, ERROR_WATCH_THRESHOLD_ENV_VAR } from "./error-watcher.ts";
 import {
 	answerForTab,
-	askOrigin,
 	MSG_QUESTION,
 	MSG_RELAY,
 	MSG_DELIVERY,
@@ -101,7 +100,6 @@ import {
 } from "./handoff.ts";
 import { markLedgerTab, readMergedLedger } from "./board.ts";
 import { parseReportMessage, type TabStatus } from "./board-core.ts";
-import { harvestTab, resolveHarvestGraceMs, HARVEST_GRACE_ENV_VAR } from "./harvest.ts";
 import {
 	deliverOnSettle,
 	resolveOriginSessionId,
@@ -122,7 +120,6 @@ import {
 	parseTabMarker,
 	projectName,
 	resolveMode,
-	returnFromTab,
 	writeTabEnterBreadcrumb,
 	type DispatchPlan,
 } from "./dispatch.ts";
@@ -237,14 +234,6 @@ export default function (pi: ExtensionAPI) {
 			skipSameAs: lastDeliveredText,
 		});
 		if (outcome.delivered && outcome.text) lastDeliveredText = outcome.text;
-	};
-
-	/** return_project 成功后启动/重置计时；返回追加到工具结果里的告知文案。 */
-	const armIdleExit = (): string => {
-		if (!idleWatchdog || !idleWatchdog.enabled) return "";
-		idleWatchdog.arm();
-		refreshIdleStatus();
-		return `\n\nIdle timer armed: this tab will quit itself after ${idleWatchdog.remainingMinutes ?? 0} minutes without new messages (a tombstone is mailed to the dispatching session when it does). Any message keeps it alive; config: ${IDLE_ENV_VAR} or ${IDLE_CONFIG_FILE} ({"idleTimeoutMinutes": N}), 0 disables.`;
 	};
 
 	/* -------------------------------------------------------------- */
@@ -893,7 +882,6 @@ export default function (pi: ExtensionAPI) {
 			clearInterval(idleTimer);
 			idleTimer = undefined;
 		}
-		for (const t of harvestTimers) clearTimeout(t);
 		idleWatchdog?.stop();
 		if (snapState) {
 			snapState.onSettled();
@@ -955,59 +943,6 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	/* -------------------------------------------------------------- */
-	/* 补录九：机械收割调度（tab 终态后 grace 窗未回 → 零 LLM 抓取）      */
-	/* -------------------------------------------------------------- */
-
-	const harvestTimers: ReturnType<typeof setTimeout>[] = [];
-	const harvestedKeys = new Set<string>();
-
-	/** tab 到达终态（自退 tombstone / 错误风暴邮件）后启动 grace 窗；窗满时
-	 *  若台账仍非 reported/closed（快车道已交付），则机械收割最后一条正式
-	 *  回复注入 origin（harvest.ts，零 LLM）。 */
-	const scheduleHarvest = (label: string, kind: "exited" | "errored") => {
-		if (!mySessionId) return;
-		const key = `${mySessionId}:${label}`;
-		if (harvestedKeys.has(key)) return; // 一单一次：不重复调度
-		harvestedKeys.add(key);
-		const sid = mySessionId;
-		const timer = setTimeout(() => {
-			void harvestTab(
-				{
-					ledgerStatus: () => {
-						try {
-							return readMergedLedger(sid).tabs[label]?.status ?? null;
-						} catch {
-							return null;
-						}
-					},
-					tabOf: () => {
-						try {
-							const t = registry.load().find((x) => x.label === label);
-							return t ? { sessionFile: t.sessionFile, project: t.project } : null;
-						} catch {
-							return null;
-						}
-					},
-					deliver: (text) => piSend(() => pi.sendUserMessage(text, { deliverAs: "followUp" })),
-					markHarvested: (patch) =>
-						markLedgerTab(sid, label, {
-							status: "reported",
-							source: patch.source,
-							project: patch.project,
-							...(patch.outcome ? { outcome: patch.outcome } : {}),
-							lastAt: patch.at,
-						}),
-					notify: (text) => notifyQuiet(lastCtx ?? {}, text, "info"),
-				},
-				label,
-				kind,
-			);
-		}, resolveHarvestGraceMs(kind));
-		timer.unref?.();
-		harvestTimers.push(timer);
-	};
-
-	/* -------------------------------------------------------------- */
 	/* Origin-side: mailbox polling                                    */
 	/* -------------------------------------------------------------- */
 
@@ -1030,7 +965,6 @@ export default function (pi: ExtensionAPI) {
 			// tab 空闲自退留痕：卡片告知 + 抹掉它带不走的挂起问题。
 			if (mail.kind === "tombstone") {
 				receiveTombstone(mail);
-				scheduleHarvest(mail.from.label, "exited");
 				return;
 			}
 			// P9 watchdog 告警：正文自带 [watchdog] 抬头与 event id，直接注入
@@ -1044,7 +978,6 @@ export default function (pi: ExtensionAPI) {
 				piSend(() =>
 					pi.sendUserMessage(formatErrorMailBody(mail.from.label, mail.from.project, mail.error!), { deliverAs: "followUp" }),
 				);
-				scheduleHarvest(mail.from.label, "errored");
 				return;
 			}
 			// 强同步（2026-11-08）：回执到达即释放持有（护栏 20）并把台账相位
@@ -1676,18 +1609,16 @@ export default function (pi: ExtensionAPI) {
 				description: "The question for the user. One decision per call; state the options and the trade-off.",
 			}),
 		}),
-		async execute(_id, params, _signal, _onUpdate, ctx) {
-			const outcome = askOrigin(
-				{
-					question: params.question,
-					tabSessionId: ctx.sessionManager.getSessionId(),
-					tabCwd: ctx.cwd,
-					tabMeta: parseTabMarker(process.env[TAB_ENV_VAR]),
-					mailboxDir,
-				},
-				() => ctx.sessionManager.getEntries() as never[],
+		async execute() {
+			// 补录十三④：ask_user 退役（schema 兼容期保留）。提问与结论同管线：
+			// 把问题写成最终消息（末行 kind: 提问），回合结束扩展自动投递，
+			// 用户答复经 [steer from dispatcher] 回来。
+			return textResult(
+				"ask_user is retired (补录十三 通信架构 v2). Delivery is mechanical now: " +
+					'end your turn with the question as your final message and mark it with a final line "kind: 提问" ' +
+					"(unmarked finals are delivered as 结论). The user sees it directly as a card, and their answer " +
+					"comes back as a [steer from dispatcher] message. Nothing was mailed by this call.",
 			);
-			return textResult(outcome.ok ? outcome.message : `Error: ${outcome.message}`);
 		},
 	});
 
@@ -1892,21 +1823,14 @@ pi.registerTool({
 		parameters: Type.Object({
 			report: Type.String({ description: "Report following the [RETURN REPORT | ...] skeleton." }),
 		}),
-		async execute(_id, params, _signal, _onUpdate, ctx) {
-			const issues = reportIssues(params.report);
-			const warning = issues.length ? `\n\nNote for next time: ${issues.join(" ")}` : "";
-
-			const outcome = await returnFromTab(
-				{
-					appendEntry: (t, d) => piSend(() => pi.appendEntry(t, d)),
-					tabCwd: ctx.cwd,
-					tabMeta: parseTabMarker(process.env[TAB_ENV_VAR]),
-				},
-				() => ctx.sessionManager.getEntries() as never[],
-				params.report,
-			);
+		async execute() {
+			// 补录十三④：return_project 退役（schema 兼容期保留）。投递是扩展的
+			// 机械职责：回合结束（agent_settled）自动打包最后一条正文投邮箱。
 			return textResult(
-				outcome.ok ? outcome.message + warning + armIdleExit() : `Error: ${outcome.message}`,
+				"return_project is retired (补录十三 通信架构 v2). Delivery is mechanical now: " +
+					"ending your turn IS the delivery — the extension automatically mails your final reply to the " +
+					'dispatching session. Optionally mark the kind with a final line "kind: 结论|提问|中间叙述" ' +
+					"(unmarked = 结论). Nothing was mailed by this call.",
 			);
 		},
 	});
@@ -2547,35 +2471,16 @@ pi.registerTool({
 	}
 
 	pi.registerCommand("return-project", {
-		description: "Mail a report back to the dispatching session (--close also /quits this tab)",
+		description: "Retired (补录十三: delivery is automatic at turn end). Only --close (self-quit) still works",
 		handler: async (args, ctx) => {
 			const close = args.trim().split(/\s+/).includes("--close");
-			// Optional report: a manual return needs no message — the origin
-			// session's user is present and will converse directly. Empty = no mail.
-			const typed = ctx.hasUI && ctx.ui.input
-				? await ctx.ui.input("Return report (empty = just record the return)")
-				: "";
-			if (typed === undefined) return; // user cancelled
-			const report = typed.trim();
-			if (!report) {
-				notifyQuiet(ctx, "no report given: nothing mailed", "info");
-			} else {
-				const outcome = await returnFromTab(
-					{
-						appendEntry: (t, d) => piSend(() => pi.appendEntry(t, d)),
-						tabCwd: ctx.cwd,
-						tabMeta: parseTabMarker(process.env[TAB_ENV_VAR]),
-					},
-					() => ctx.sessionManager.getEntries() as never[],
-					report,
-				);
-				if (!outcome.ok) {
-					notifyQuiet(ctx, outcome.message, "error");
-					return;
-				}
-				const idleNote = armIdleExit();
-				notifyQuiet(ctx, outcome.message + (idleNote ? idleNote.replace(/^\n+/, "") : ""), "info");
-			}
+			// 补录十三④：手动回报退役——投递是扩展的机械职责（settle 自动投递），
+			// 本命令只留 --close 的显式退出通道。输入框也不再打扰用户。
+			notifyQuiet(
+				ctx,
+				'return-project is retired: ending your turn is the delivery (optionally with a final line "kind: 结论|提问|中间叙述"). Nothing was mailed here.',
+				"info",
+			);
 			if (close) {
 				// Graceful self-shutdown: /quit via our own pane.
 				const pane = process.env.TMUX_PANE;

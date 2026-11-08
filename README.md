@@ -40,14 +40,16 @@ alias pi='tmux new-session -A -s pi-main pi'
 派遣后：
 
 - 本会话**零打扰**，继续手头工作；同回合还能再派别的 tab（上限 8 个）
-- tab 完成后调 `return_project`，报告自动以 follow-up 消息出现在本会话（几秒内）
+- tab 每回合收尾（agent_settled）扩展**自动投递**其最后一条正文到本会话：直通卡片呈现给用户（kind: 结论/提问/中间叙述，忘标兜底结论+未分类），原文不占管家上下文，下次用户发消息时才懒注入（补录十三 通信架构 v2）
 - `/tabs` 随时切进 tab 接管对话——接管后它就是个普通 pi 会话
 
-## 契约（自动汇报的规则）
+## 契约（自动投递的规则）
 
-派遣消息末尾会拼一份契约（B3 收编 2026-11-08：统一 return 契约，stay 分支已删除），tab 据此行事：
+派遣消息末尾会拼一份契约（补录十三 通信架构 v2：**投递是扩展的机械职责**——tab 每回合收尾，agent_settled 钩子零 LLM 打包最后一条正式回复为信封投邮箱；`return_project`/`ask_user`/origin 侧机械收割全部退役，工具仅存 schema 兼容期顾问文案），tab 据此行事：
 
-- **return**（唯一契约）：完成/受阻/超范围时必须 `return_project`，报告含结果、改动文件、commit、遗留项；报告经邮箱搭便车回投 origin，不占 tab 回合。
+- **kind 标记**（可选）：最终消息带一行 `kind: 结论|提问|中间叙述`（全半角冒号皆收）；忘标兜底按「结论」处理并标「未分类」。所有投递直通用户原文，错标零损失，禁止丢弃或延迟。
+- **缺事实**：以 `kind: 提问` 收尾即可，用户答复以 `[steer from dispatcher]` 消息回 tab。
+- 授权分级档位（哪些问题 origin 可代答）仅立档，暂不实施。
 
 ## 过程观察（tab_history，拉取不打扰）
 
@@ -95,7 +97,7 @@ switch_project({..., toolPolicy: { denyRules: [{tool:"bash", pattern:"rm -rf"}] 
 ```
 
 - 组合语义（最严者赢）：denyRules 一票否决 → allow 白名单优先于 readonly → 缺省不受限；
-- readonly 白名单：read/grep/find/ls + 只读观察工具 + return_project（硬豁免，blocked 也要能回报）；**不含 bash**——要 bash 显式 allow；
+- readonly 白名单：read/grep/find/ls + 只读观察工具（`return_project`/`ask_user` 已退役，不再入白名单）；**不含 bash**——要 bash 显式 allow；
 - **回合归属制**：真人接管打字（interactive）触发的回合不受限；origin 注入指令（steer/kickoff）触发的回合受限——同会话内接管/交还零仪式双向切换；
 - 边界写进任务书（模型知情，被拦即懂换路）；同回合第 3 次 block 起提示模型收束；
 - 策略与面包屑同存 session（/resume 仍生效）；快照透出 policy 摘要，tab_board 可见。
@@ -119,19 +121,17 @@ switch_project({..., model: "deepseek-flash"})          # 支持 id / "provider/
 
 启用是场地级的，不配不开：项目目录放 `.pi/origin-budget.json`（如 `{"softThreshold":3,"hardThreshold":6}`，字段均可缺省），或用 env `PI_PROJECT_SWITCHER_ORIGIN_BUDGET`（JSON，整体覆盖文件）。被派遣的 tab 不启用（tab 受 toolPolicy 约束）。
 
-## 问答直通（tab ⇄ 用户，零 token）
+## 邮件直通与路由（tab ⇄ 用户，补录十三 v2）
 
-被派遣的 tab 缺事实/要决策时，调 `ask_user` 工具把问题投到管家会话，不必为此 return：
-
-- **tab 侧**：问题经 mailbox 投递（durable，管家不在也能等），工具立即返回并提示"先结束本回合或继续不依赖答案的工作"；答案稍后以 `[steer from dispatcher]` 消息回到 tab 会话。
-- **管家侧**：问题以卡片出现在对话流（`@N` 编号 + tab 标识），**不触发管家 LLM 回合**；状态栏常显挂起问题（"下一条 → @1 api-abc · @me 留给管家"）。问题不过期、不丢失（pi 重启 / /resume 后从会话卡片自动重建挂起状态）。
-- **回答路由**（仅真人输入，扩展注入的消息永不拦截）：有多条挂起时，普通输入默认回答**最新一条**；`@N <内容>` 回指定条；只输入 `@N` 仅切换默认目标；`@me <内容>` 剥前缀留给管家 LLM；无挂起问题时完全放行。送达成功在对话流回一张"已送达 @N"回执卡片，全程零 token；tab 打不通时回执"送达失败"且问题仍挂起，可直接重发。
-- tab 侧的 `ask_user` 与 `return_project` 同属硬豁免（readonly 派遣也拦不住——缺事实也得能问人）；return/stay 契约文案已改为"缺事实先 ask_user"。
+- **直通渲染**：tab 的任何投递（结论/提问/中间叙述）都以卡片直通用户（`@N`=提问、`#N`=其余），**不触发管家 LLM 回合**；进上下文的只有信封头一行，原文在渲染层（上下文零占用）。
+- **懒注入**：未消化的投递原文在用户下一次发消息时才随消息注入 origin 上下文；用户↔tab 直接对话过的 tab 改注入**对账摘要**（机械拼：轮数统计+最后回复，不用小模型；细节走 tab_history）。
+- **回答路由**（默认 origin，@tab 直回）：普通输入一律回管家 LLM（携懒注入上下文）；`@N <答复>`/`@N` 显式直回提问的 tab（唯一进 tab 通道）；`@me <内容>` 是默认的同义别名；空看板完全放行。tab 打不通时回执"送达失败"且问题仍挂起，可重发。
+- 旧式 `ask_user` question 邮件仍兼容投递（卡片+路由不变），工具本体已退役。
 - 测试：`npm test`（含 extension-wiring 集成测试）；真机全链路冒烟：`node scripts/smoke-qchannel-tui.mjs`（双真 pi + tmux，需已配模型）。
 
 ## tab 空闲计时自杀（回报后自动退出）
 
-语义 = "回报验收后一段时间无追问再关"（DESIGN-final §3.3.3 ④）：`return_project` 之后（及此后每次收到 steer/注入消息后）启动空闲计时器，期间任何消息/回合活动即重置；到期未动则给自己所在 tmux 窗口发 `/quit`，退出前先给 origin mailbox 投一封 tombstone 邮件（含 sessionId 与退出时间）——管家侧以零 token 卡片呈现，并顺手清掉该 tab 的挂起问题。仅被派遣的 tab 装表，return 才启动；`/return-project --close` 立即退出仍保留。
+语义 = "验收后一段时间无追问再关"（DESIGN-final §3.3.3 ④）：被派遣 tab 每回合收尾（agent_settled，与自动投递同一钩子）启动/重臂空闲计时器，期间任何消息/回合活动即重置；到期未动则给自己所在 tmux 窗口发 `/quit`，退出前先给 origin mailbox 投一封 tombstone 邮件（含 sessionId 与退出时间）——管家侧以零 token 卡片呈现，并顺手清掉该 tab 的挂起问题。`/return-project --close` 立即退出仍保留（命令其余部分已退役为顾问文案）。
 
 配置（就近优先，`0` = 禁用，默认 30 分钟）：env `PI_PROJECT_SWITCHER_TAB_IDLE_MINUTES` > tab 项目目录 `.pi/tab-idle.json` `{"idleTimeoutMinutes": N}`。tab 状态栏会显示剩余倒计时。
 
@@ -139,7 +139,7 @@ switch_project({..., model: "deepseek-flash"})          # 支持 id / "provider/
 
 ## watchdog（P9：tab 异常看门狗，扩展常驻）
 
-非派遣会话（origin 侧）启动即常驻扫描台账（board）+ 状态快照，确定性判定 6 种异常信号：unanswered-question（未答 ask_user 超时）、silent（活动相位事件静默）、long-command（单命令超长）、overdue（超时未回执）、silent-idle（干完活在发呆不 return）、err-burst（连续工具失败）。告警经 mailbox 以 `[watchdog]` followUp 唤醒对应 origin（零 LLM，只陈述事实不处置）。
+非派遣会话（origin 侧）启动即常驻扫描台账（board）+ 状态快照，确定性判定 6 种异常信号：unanswered-question（未答提问超时）、silent（活动相位事件静默）、long-command（单命令超长）、overdue（超时未回执）、silent-idle（干完活在发呆不投递）、err-burst（连续工具失败）。告警经 mailbox 以 `[watchdog]` followUp 唤醒对应 origin（零 LLM，只陈述事实不处置）。
 
 扫描集身份过滤（2026-11-08 噪声修复）：只有「registry 内派遣中 ∧ 对应相位」的 tab 进扫描——silent-idle/overdue 只在台账 running 相位判；已回执/已自退/自发会话根本不进扫描集（也不打「no dispatch breadcrumb」行）；origin 地址由 registry 直接供出，不再逐会话文件反查面包屑。台账相位由邮箱回执/自退即时强同步（不等 ticker 下一轮）。
 

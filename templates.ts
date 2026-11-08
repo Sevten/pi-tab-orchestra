@@ -13,17 +13,17 @@ export const BREADCRUMB_ENTER = "project-switch-enter";
 export const DEFAULT_COMPLETION_CRITERIA =
 	"task goal achieved and results committed or verified";
 
-/** Dispatch contracts are minimal since 补录九 (2026-11-08): the tab only
- * receives the task and the fast lanes — no report protocol. The origin
- * side mechanically harvests the tab's last formal reply when it reaches
- * its end state (see harvest.ts). */
+/** Dispatch contracts (补录十三 通信架构 v2): delivery is mechanical — the
+ * extension mails the tab's final reply at every turn end (settle 自动投递)。
+ * return_project / ask_user / harvest 全部退役：回合结束即投递，提问就是
+ * 以 kind: 提问 标记收尾的回合。 */
 export function contractReturn(
 	originProject: string,
 	criteria?: string,
 ): string {
 	return `---- Dispatch contract: dispatched from project "${originProject}" (completion criteria: ${
 		criteria ?? DEFAULT_COMPLETION_CRITERIA
-	}). Just work the task — when it reaches its end state, your final reply is collected mechanically as the delivery statement. Fast lanes: return_project for an early or blocked report; ask_user for missing facts.`;
+	}). Just work the task — delivery is mechanical: at every turn end the extension mails your final reply to the dispatching session (rendered directly to the user there; replies come back as [steer from dispatcher] messages). Optionally mark the kind with a final line "kind: 结论|提问|中间叙述" (unmarked = 结论). return_project and ask_user are retired — end your turn instead: that IS the delivery, and a question is a turn whose final line is "kind: 提问".`;
 }
 
 export type SwitchMode = "auto" | "adopt" | "clean" | "carry";
@@ -94,7 +94,7 @@ export function buildHandoffBrief(facts: {
 			: "User notes: none given — ask the user directly if context is missing.",
 	);
 	lines.push(
-		"You are now in the foreground: the user is talking to you, not to the dispatcher. Keep honoring the dispatch contract (return_project when done or blocked).",
+		"You are now in the foreground: the user is talking to you, not to the dispatcher. Delivery stays mechanical (settle 自动投递): end-of-turn replies are mailed to the dispatcher with a kind marker line as usual.",
 	);
 	return lines.join("\n\n");
 }
@@ -131,8 +131,8 @@ Modes:
 - carry: fork the full current conversation into a new session in the target project. Expensive; only when explicitly requested or when the current discussion must carry over (e.g. research → implementation).
 - auto: adopt if sessionId is given, otherwise clean.
 
-The tab receives only a minimal task brief (补录九): it works the task — no report protocol to follow. When the tab reaches its end state (reported, idle-exited, or errored past a grace window), the extension mechanically harvests its last formal reply and delivers the envelope back to this session automatically. Fast lanes still push proactively: return_project for early or blocked reports, ask_user for missing facts — envelopes are tagged with their source (tab-reported vs mechanically harvested). Ask the user in the tab for missing facts (ask_user); do not return just to retrieve information.
-The contract is a default, not a cage: if the newest user instruction or your findings make returning wrong, follow the user and state the reason in the report.
+The tab receives only a minimal task brief (补录十三): it works the task. Delivery is mechanical (通信架构 v2): at every turn end the tab's extension mails its final reply to this session and it is rendered directly to you-as-user as a card (origin context untouched until the user's next message lazily injects it). Envelopes carry a kind (结论/提问/中间叙述, unmarked = 结论). To ask the user for missing facts, end your turn with the question as your final message marked "kind: 提问" — their answer comes back as a [steer from dispatcher] message. return_project and ask_user are retired; do not call them.
+The contract is a default, not a cage: if the newest user instruction or your findings make stopping early wrong, keep working and narrate with kind: 中间叙述 deliveries.
 
 kickoff/briefing: relay the user's instruction (in the user's language) plus any context from this conversation that the target session lacks. briefing must be self-contained: goal, constraints, file paths, definition of done.
 
@@ -150,14 +150,6 @@ export const TAB_REMODEL_DESCRIPTION = `Switch a live managed background tab's m
 
 export const TAB_CLOSE_DESCRIPTION = `Close a managed background tab's tmux window from the origin side (disposition surface, DESIGN-final 开放设计项 2026-11-08 拍板). Two grades: normal close (default) for tabs that are done — already reported or confirmed idle (graceful /quit); and force close (force: true) which kills the window even mid-run (session files are append-only, so nothing already written is lost). Every close is audited into the ledger (who, why, when) — reason is required. Hard limits: never the user's current foreground window, never your own window, never a manually-opened tab (use /tabs for those). If a force-closed tab had unfinished work, it is recorded as an open item in the ledger for re-dispatch.`;
 
-export const ASK_USER_DESCRIPTION = `Ask the user a question through the session that dispatched this work, without giving up control: the question is delivered there as a card (it does not trigger their agent), and the answer comes back to this session as a [steer from dispatcher] message. Only valid in a tab dispatched via switch_project (the origin is resolved from the session's breadcrumb).
+export const ASK_USER_DESCRIPTION = `Retired (补录十三 通信架构 v2): questions and conclusions share the same delivery pipeline. To ask the user, end your turn with the question as your final message, marked with a final line "kind: 提问" — it is delivered directly to the user as a card, and their answer comes back as a [steer from dispatcher] message. This tool remains only for schema compatibility during the transition and does nothing.`;
 
-Non-blocking by design: after calling it, end this turn or keep working on something that does not depend on the answer — never poll or wait for it in the same turn. Use it for facts only the user has or decisions you cannot make yourself; use return_project when the whole task is blocked or done.
-
-Ask one decision per call; a multiple-choice framing ("A or B?", with the trade-off) gets faster answers.`;
-
-export const RETURN_PROJECT_DESCRIPTION = `Mail a report from this dispatched tab back to the session that dispatched this work; it is injected there as a follow-up user message (delivered when that session's current turn ends). Only valid in a tab dispatched via switch_project — the origin is resolved from the session's breadcrumb.
-
-report must follow the skeleton: ${REPORT_SKELETON}
-
-Write report content in the user's language.`;
+export const RETURN_PROJECT_DESCRIPTION = `Retired (补录十三 通信架构 v2): delivery is mechanical — at every turn end the extension automatically mails your final reply to the dispatching session. Optionally mark the kind with a final line "kind: 结论|提问|中间叙述" (unmarked = 结论). This tool remains only for schema compatibility during the transition and does nothing.`;

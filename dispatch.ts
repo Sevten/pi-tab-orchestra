@@ -18,7 +18,6 @@ import {
 import {
 	findLastEnter,
 	writeEnter,
-	writeLeave,
 	type EntryLike,
 } from "./breadcrumbs.ts";
 export type { EntryLike };
@@ -37,9 +36,7 @@ import {
 } from "./kickoff.ts";
 import {
 	captureRepoState,
-	collectEvidence,
 	execGit,
-	type Evidence,
 	type GitRunner,
 } from "./evidence.ts";
 
@@ -351,22 +348,6 @@ export async function dispatchToTab(
 	};
 }
 
-/* ------------------------------------------------------------------ */
-/* Return (mailbox)                                                    */
-/* ------------------------------------------------------------------ */
-
-export interface ReturnDeps {
-	/** Writes into the current (tab) session. */
-	appendEntry(type: string, data?: unknown): void;
-	/** cwd of the tab process (the reporting project). */
-	tabCwd: string;
-	mailboxDir?: string;
-	/** Filled by the caller from the tab env marker. */
-	tabMeta: TabMarker | null;
-	/** Git runner for P1 evidence collection; defaults to real git. */
-	git?: GitRunner;
-}
-
 /** Parsed PI_PROJECT_SWITCHER_TAB env marker. */
 export interface TabMarker {
 	v: number;
@@ -384,69 +365,6 @@ export function parseTabMarker(raw: string | undefined): TabMarker | null {
 		// malformed marker: treat as absent
 	}
 	return null;
-}
-
-export interface ReturnOutcome {
-	ok: boolean;
-	message: string;
-}
-
-/**
- * Return from a dispatched tab: breadcrumb + mailbox. Never switches the
- * session — the tab keeps running and the user may take over at any time.
- */
-export async function returnFromTab(
-	deps: ReturnDeps,
-	getEntries: () => EntryLike[],
-	report: string,
-): Promise<ReturnOutcome> {
-	// Origin comes from the enter breadcrumb (identity truth, DESIGN-v2 §6),
-	// falling back to the env marker for robustness.
-	const enter = findLastEnter(getEntries());
-	const meta = deps.tabMeta;
-	const origin =
-		enter?.from.file && enter.from.sessionId
-			? { cwd: enter.from.cwd, sessionId: enter.from.sessionId }
-			: meta
-				? meta.origin
-				: null;
-
-	if (!origin) {
-		return {
-			ok: false,
-			message:
-				"this session has no dispatch breadcrumb: return_project only works in a tab dispatched via switch_project",
-		};
-	}
-
-	// Leave breadcrumb in the departing tab session.
-	writeLeave(
-		{ appendCustomEntry: deps.appendEntry },
-		{ cwd: origin.cwd, ...(enter?.from.file ? { file: enter.from.file } : {}) },
-		"return",
-	);
-
-	// P1 evidence: mechanical git state at report time (human-style: the
-	// report's "here is the diff" companion, machine-collected). Always
-	// written, null for non-git projects — absence is stated, not silent.
-	const evidence = await collectEvidence(deps.git ?? execGit, deps.tabCwd);
-
-	writeMail(deps.tabMeta?.mailbox ?? deps.mailboxDir ?? MAILBOX_DIR, {
-		originSessionId: origin.sessionId,
-		from: {
-			label: deps.tabMeta?.label ?? "tab",
-			project: projectName(deps.tabCwd),
-		},
-		report,
-		evidence,
-		at: new Date().toISOString(),
-	});
-
-	return {
-		ok: true,
-		message:
-			"report mailed to the dispatching session (injected as a follow-up; it may take a few seconds). Stay available for follow-up questions or finish up in this tab.",
-	};
 }
 
 /* ------------------------------------------------------------------ */

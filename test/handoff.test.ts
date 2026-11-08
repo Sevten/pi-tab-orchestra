@@ -75,7 +75,7 @@ test("buildHandoffBrief：机械骨架 + userNotes 分节；缺项自降级", ()
 	assert.match(full, /open items: none/);
 	assert.match(full, /已修复登录页样式/);
 	assert.match(full, /User notes for this task:\n用户偏好最小 diff，别重构/);
-	assert.match(full, /return_project/);
+	assert.match(full, /settle 自动投递/);
 
 	const bare = buildHandoffBrief({ originProject: "steward", label: "t", project: "p" });
 	assert.match(bare, /no board record/);
