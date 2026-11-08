@@ -429,6 +429,13 @@ export default function (pi: ExtensionAPI) {
 		return snapState;
 	};
 
+	/** 补录二：模型名自报（session_start 时从 ctx.model 取 id，快照呈现「哪单在哪个模型手」）。 */
+	const publishModel = (ctx: { model?: { id?: unknown } | string | undefined }): void => {
+		const m = ctx.model;
+		const id = typeof m === "string" ? m : m && typeof m.id === "string" ? m.id : undefined;
+		if (id) snapState?.setModel(id);
+	};
+
 	/* -------------------------------------------------------------- */
 	/* Tab-side startup: enter breadcrumb from the env marker          */
 	/* -------------------------------------------------------------- */
@@ -577,8 +584,10 @@ export default function (pi: ExtensionAPI) {
 
 		// P2: publish our first status snapshot (idle board) — every session
 		// does this, dispatched or not.
+		publishModel(ctx);
 		flushSnapshot();
 		snap();
+		publishModel(ctx);
 		flushSnapshot();
 
 		const marker = parseTabMarker(process.env[TAB_ENV_VAR]);

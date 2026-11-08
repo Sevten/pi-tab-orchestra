@@ -57,6 +57,8 @@ export interface StatusSnapshot {
 	lastTools: ToolTrace[];
 	/** 当前在跑命令（P-watchdog；旧快照缺此字段，读取方需兼容缺失）。 */
 	currentTool?: CurrentTool;
+	/** 模型名（补录二：看板卡呈现「哪单在哪个模型手」；ctx.model 自报）。 */
+	model?: string;
 	failStreak: number;
 	usage: {
 		turns: number;
@@ -122,6 +124,7 @@ export class SnapshotState {
 	private currentTool: CurrentTool | null = null;
 	private failStreak = 0;
 	private lastAgentEndAt: string | null = null;
+	private model: string | undefined = undefined;
 	private dirty = true;
 	private readonly startedAt: string;
 
@@ -134,6 +137,13 @@ export class SnapshotState {
 
 	setBaseTurns(n: number): void {
 		this.baseTurns = n;
+		this.dirty = true;
+	}
+
+	/** 模型名自报（session_start 时从 ctx.model 取 id；旧快照无此字段）。 */
+	setModel(m: string | undefined): void {
+		if (this.model === m) return;
+		this.model = m;
 		this.dirty = true;
 	}
 
@@ -209,6 +219,7 @@ export class SnapshotState {
 			project: this.opts.project,
 			dispatched: this.opts.dispatched,
 			...(this.opts.policy ? { policy: this.opts.policy } : {}),
+			...(this.model ? { model: this.model } : {}),
 			phase: this.phase,
 			turnCount: this.baseTurns + this.turnCount,
 			startedAt: this.startedAt,

@@ -46,6 +46,21 @@ export interface TabRecord {
 	closedAt?: string;
 	closedBy?: string;
 	closedReason?: string;
+	/** 在跑统计（快照合并所得，不入盘真源语义——渲染增强字段）。 */
+	live?: LiveStat;
+}
+
+/**
+ * 快照侧可得的在跑统计（补录二行格式：相位/轮次/时长/ctx%/最近动作/模型）。
+ * 全部可选：旧快照/已结束 tab 无快照时逐项缺省，渲染端逐项跳过。
+ */
+export interface LiveStat {
+	phase?: string;
+	turns?: number;
+	startedAt?: string;
+	ctxPercent?: number | null;
+	lastAction?: string;
+	model?: string;
 }
 
 /** 持久化台账（每 origin 会话一份 JSON）。 */
@@ -200,17 +215,34 @@ function userText(content: unknown): string {
  */
 export function mergeSnapshots(
 	records: TabRecord[],
-	snapshots: { label: string; project: string; phase: string; lastEventAt?: string }[],
+	snapshots: { label: string; project: string; phase: string; lastEventAt?: string; turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string }[],
 	opts?: { now?: number; freshCutoffMs?: number },
 ): TabRecord[] {
 	const now = opts?.now ?? Date.now();
 	const freshMs = opts?.freshCutoffMs ?? 30 * 60 * 1000;
-	const out = [...records];
+	const out = records.map((r) => ({ ...r }));
+	const byLabel = new Map(out.map((r) => [r.label, r]));
 	for (const s of snapshots) {
-		if (out.some((r) => r.label === s.label)) continue;
+		const stat: LiveStat = {
+			...(s.phase ? { phase: s.phase } : {}),
+			...(typeof s.turns === "number" ? { turns: s.turns } : {}),
+			...(s.startedAt ? { startedAt: s.startedAt } : {}),
+			...(s.ctxPercent !== undefined ? { ctxPercent: s.ctxPercent } : {}),
+			...(s.lastAction ? { lastAction: s.lastAction } : {}),
+			...(s.model ? { model: s.model } : {}),
+		};
+		const rec = byLabel.get(s.label);
+		if (rec) {
+			// 已有记录：台账相位为准，快照只补在跑统计（渲染增强）
+			rec.live = Object.keys(stat).length ? stat : undefined;
+			continue;
+		}
 		const at = Date.parse(s.lastEventAt ?? "");
 		if (!Number.isFinite(at) || now - at > freshMs) continue; // 无时间戳=未知来源，保守跳过
-		out.push({ label: s.label, project: s.project, status: "running", lastAt: "" });
+		const fresh: TabRecord = { label: s.label, project: s.project, status: "running", lastAt: "" };
+		if (Object.keys(stat).length) fresh.live = stat;
+		out.push(fresh);
+		byLabel.set(s.label, fresh);
 	}
 	return out;
 }
@@ -247,9 +279,9 @@ const STATUS_TEXT: Record<TabStatus, string> = {
 	closed: "已关闭",
 };
 
-/** 老化近窗 env（小时）：结束 tab 超窗折叠，默认 24h。 */
+/** 老化近窗 env（小时）：已结 tab 计数行的统计窗，默认 7d=168h（补录二「近 7 天 N 单已结」）。 */
 export const BOARD_RECENT_ENV_VAR = "PI_PPS_BOARD_RECENT_H";
-export const BOARD_RECENT_DEFAULT_H = 24;
+export const BOARD_RECENT_DEFAULT_H = 168;
 
 /** 维护压缩失败重试窗 env（分钟），默认 10。 */
 export const COMPACT_RETRY_ENV_VAR = "PI_PPS_COMPACT_RETRY_MIN";
@@ -278,62 +310,90 @@ export function isPlaceholderDebt(v: string | undefined | null): boolean {
 }
 
 /**
- * 老化判定：已结束（回执/自退）且无挂账、无未答问题、时间可解析且早于近窗
- * → 入折叠池。在跑 tab、带挂账/未答者（监督线索不丢）、时间未知者（保守）
- * 永不老化。挂账/未答为占位文本（"无"类）视同空，不豁免。
+ * 老化判定（补录二收敛后的口径）：明细行只保留在跑 + 带挂账/未答者（老化豁免
+ * 延伸——欠账不随时间消失）；已结束且无挂账无未答者一律入计数行，不再分近窗
+ * 全文/超窗折叠两档。挂账/未答为占位文本（"无"类）视同空，不豁免。
  */
 export function isAged(r: TabRecord, nowMs: number, recentWindowMs: number): boolean {
+	void nowMs;
+	void recentWindowMs;
 	if (r.status === "running") return false;
-	if (!isPlaceholderDebt(r.openItems) || (r.pendingQuestions ?? 0) > 0) return false;
-	const t = Date.parse(r.lastAt);
-	if (!Number.isFinite(t)) return false;
-	return nowMs - t > recentWindowMs;
+	return isPlaceholderDebt(r.openItems) && (r.pendingQuestions ?? 0) === 0;
 }
 
-/** 渲染看板文本：顶部统计行 + 每 tab 一行。
- *  老化分层（opts.nowMs/recentWindowMs 提供时启用）：在跑 + 近窗内结束 +
- *  带挂账/未答者全文常驻；更早的已结束 tab 折叠为一行统计（计数+最早日期，
- *  全史查看 /board --all）。台账真源不动。 */
+/** 时长 age 的人读格式：分/小时（一位小数）/天。 */
+export function fmtDuration(ms: number): string {
+	if (!Number.isFinite(ms) || ms < 0) return "?";
+	const m = ms / 60000;
+	if (m < 60) return `${Math.max(1, Math.round(m))}m`;
+	const h = m / 60;
+	if (h < 48) return `${h.toFixed(1)}h`;
+	return `${Math.round(h / 24)}d`;
+}
+
+/** 单行在跑统计段（相位/轮次/时长/ctx%/最近动作/模型），逐项缺省跳过。 */
+function liveBits(live: LiveStat | undefined, nowMs: number): string[] {
+	if (!live) return [];
+	const bits: string[] = [];
+	if (live.phase) bits.push(live.phase);
+	if (typeof live.turns === "number") bits.push(`${live.turns}轮`);
+	const started = Date.parse(live.startedAt ?? "");
+	if (Number.isFinite(started)) bits.push(fmtDuration(nowMs - started));
+	if (typeof live.ctxPercent === "number") bits.push(`ctx ${Math.round(live.ctxPercent * 100)}%`);
+	if (live.lastAction) bits.push(`最近:${oneLine(live.lastAction).slice(0, 40)}`);
+	if (live.model) bits.push(`model:${live.model}`);
+	return bits;
+}
+
+/**
+ * 渲染看板文本（补录二·仪表盘收敛）：明细行只保留①在跑 tab 全量行②带挂账/
+ * 未答条目（老化豁免延伸）；已回执/已自退/已关闭且无挂账者折叠为计数行
+ * 「近 N 天 M 单已结」（全史 /portfolio，逐单 /board --all）。tab 退出后
+ * 下一回合边界刷新即从明细消失（退出无欠账 → 落入计数行）。
+ *
+ * opts.dedupeDebt：活卡欠账与摘要骨架【挂账】段去重（补录二小修正）——活卡
+ * 只保留压缩后新到的挂账；机械渲染无法判定某条挂账是否已被上一张骨架覆盖，
+ * 故按实现判断取「删除」支：活卡不再重复 openItems 文本（⚑ 未答为阻塞信号
+ * 保留，tab 仍以明细行在场），挂账全文看 /board（不 dedupe）或 /portfolio。
+ */
 export function renderBoard(
 	records: TabRecord[],
-	opts?: { now?: string; nowMs?: number; recentWindowMs?: number },
+	opts?: { now?: string; nowMs?: number; recentWindowMs?: number; dedupeDebt?: boolean; collapse?: boolean },
 ): string {
 	const counts = { running: 0, reported: 0, exited: 0, closed: 0 } as Record<TabStatus, number>;
 	for (const r of records) counts[r.status]++;
 	const header =
 		`[tab 看板] 共 ${records.length} 个 tab：在跑 ${counts.running} · 已回执 ${counts.reported} · 已自退 ${counts.exited}` +
 		(opts?.now ? ` · @ ${opts.now}` : "");
-	if (records.length === 0) return `${header}\n（本会话没有 tab 记录）`;
-	const nowMs = opts?.nowMs;
-	const win = opts?.recentWindowMs;
+	const legend =
+		"图例: 相位(在跑/已回执/已自退/已关闭) · N轮=会话轮次 · 时长=已运行age · ctx%=上下文水位 · 最近=最后工具 · ⚑=tab提问待答复 · model=该单所用模型";
+	if (records.length === 0) return `${header}\n${legend}\n（本会话没有 tab 记录）`;
+	const nowMs = opts?.nowMs ?? Date.now();
 	const lines: string[] = [];
-	const aged: TabRecord[] = [];
+	const settled: TabRecord[] = [];
+	const collapse = opts?.collapse !== false;
 	for (const r of records) {
-		if (nowMs !== undefined && win !== undefined && isAged(r, nowMs, win)) {
-			aged.push(r);
+		const hasDebt = !isPlaceholderDebt(r.openItems) || (r.pendingQuestions ?? 0) > 0;
+		if (collapse && r.status !== "running" && !hasDebt) {
+			settled.push(r);
 			continue;
 		}
-		const bits: string[] = [`${r.label} (${r.project || "?"}) — ${STATUS_TEXT[r.status]}`];
-		if (r.status === "reported") bits.push(r.outcome || "（回执无 Outcome 行）");
+		const flag = (r.pendingQuestions ?? 0) > 0 ? "⚑" : "";
+		const bits: string[] = [`${flag}${r.label} (${r.project || "?"})`, STATUS_TEXT[r.status]];
+		bits.push(...liveBits(r.live, nowMs));
+		if (r.status === "reported" && r.outcome) bits.push(oneLine(r.outcome));
 		if (r.status === "exited" && r.exitedAt) bits.push(`退于 ${r.exitedAt}`);
 		if (r.status === "closed") bits.push(`关于 ${r.closedAt ?? "?"}${r.closedBy ? ` by ${r.closedBy}` : ""}${r.closedReason ? `（${oneLine(r.closedReason)}）` : ""}`);
 		if (r.changes) bits.push(`改动: ${oneLine(r.changes)}`);
-		if (!isPlaceholderDebt(r.openItems)) bits.push(`挂账: ${oneLine(r.openItems!)}`);
-		if (r.pendingQuestions) bits.push(`未答问题×${r.pendingQuestions}`);
+		if (!isPlaceholderDebt(r.openItems) && !opts?.dedupeDebt) bits.push(`挂账: ${oneLine(r.openItems!)}`);
+		if ((r.pendingQuestions ?? 0) > 0) bits.push(`未答×${r.pendingQuestions}`);
 		lines.push(bits.join(" · "));
 	}
-	if (aged.length > 0) {
-		const earliest = aged
-			.map((r) => Date.parse(r.lastAt))
-			.filter((t) => Number.isFinite(t))
-			.reduce((a, b) => Math.min(a, b), Number.POSITIVE_INFINITY);
-		const date = Number.isFinite(earliest) ? new Date(earliest).toISOString().slice(0, 10) : "?";
-		const withDebt = aged.filter((r) => !isPlaceholderDebt(r.openItems) || (r.pendingQuestions ?? 0) > 0).length;
-		lines.push(
-			`…另有 ${aged.length} 个已结束 tab 早已近窗（最早 ${date}）已折叠${withDebt ? `（${withDebt} 个带挂账，异常）` : ""}；全史查看 /board --all`,
-		);
+	if (settled.length > 0 && collapse) {
+		const days = opts?.recentWindowMs ? Math.round(opts.recentWindowMs / 3600000 / 24) : Math.round(BOARD_RECENT_DEFAULT_H / 24);
+		lines.push(`…近 ${days} 天 ${settled.length} 单已结（全史 /portfolio，逐单 /board --all）`);
 	}
-	return `${header}\n${lines.join("\n")}`;
+	return `${header}\n${legend}\n${lines.join("\n")}`;
 }
 
 function oneLine(s: string): string {

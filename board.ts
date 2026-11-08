@@ -170,13 +170,28 @@ export function markLedgerTab(
 	}
 }
 
-/** 本机全部状态快照压成看板需要的最小形状。 */
-function currentSnapshots(): { label: string; project: string; phase: string; lastEventAt?: string }[] {
-	const out: { label: string; project: string; phase: string; lastEventAt?: string }[] = [];
+/** 本机全部状态快照压成看板需要的最小形状（含补录二在跑统计字段）。 */
+function currentSnapshots(): {
+	label: string; project: string; phase: string; lastEventAt?: string;
+	turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string;
+}[] {
+	const out: { label: string; project: string; phase: string; lastEventAt?: string; turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string }[] = [];
 	try {
 		for (const id of listSnapshotSessionIds(STATE_ROOT)) {
 			const s = readSnapshotFile(STATE_ROOT, id);
-			if (s) out.push({ label: s.label, project: basename(s.project || "") || s.project, phase: s.phase, lastEventAt: s.lastEventAt });
+			if (!s) continue;
+			const last = s.lastTools[s.lastTools.length - 1];
+			out.push({
+				label: s.label,
+				project: basename(s.project || "") || s.project,
+				phase: s.phase,
+				lastEventAt: s.lastEventAt,
+				turns: s.turnCount,
+				startedAt: s.startedAt,
+				ctxPercent: s.usage.contextLevel,
+				...(last ? { lastAction: last.tool } : {}),
+				...(s.model ? { model: s.model } : {}),
+			});
 		}
 	} catch {
 		/* 快照读不到就只靠台账 */
@@ -215,15 +230,22 @@ export default function boardExtension(pi: ExtensionAPI) {
 		return { ledger, records: merged };
 	};
 
-	/** 提取 + 台账合并（TTL 清理）+ 渲染；各路径的公共管线。allHistory=全史（/board --all）。 */
-	const buildBoard = (entries: unknown[], allHistory = false): string => {
+	/** 提取 + 台账合并（TTL 清理）+ 渲染；各路径的公共管线。allHistory=全史（/board --all）；
+	 *  dedupeDebt=活卡去重（补录二：挂账全文归摘要骨架，活卡只保 ⚑ 未答）。 */
+	const buildBoard = (entries: unknown[], allHistory = false, dedupeDebt = false): string => {
 		const now = new Date();
 		const { ledger, records: merged } = collect(entries);
 		saveLedger(lastSessionId ?? "unknown", ledger);
-		// 老化分层（压缩卡/活看板卡同规则）：在跑+近窗+带挂账全文，更早折叠；
-		// 真源（台账）全量保留，/board --all 查全史。
-		const aging = allHistory ? {} : { nowMs: now.getTime(), recentWindowMs: resolveRecentWindowMs(process.env) };
-		return renderBoard(merged, { now: now.toISOString(), ...aging });
+		// 仪表盘收敛（补录二）：在跑+带挂账/未答者明细行；已结无欠账者折叠计数行。
+		// recentWindowMs 只决定计数行「近 N 天」窗宽。
+		return renderBoard(merged, {
+			now: now.toISOString(),
+			nowMs: now.getTime(),
+			recentWindowMs: resolveRecentWindowMs(process.env),
+			...(dedupeDebt ? { dedupeDebt: true } : {}),
+			// /board --all：逐单全量（不折叠），结构化全史查 /portfolio
+			...(allHistory ? { collapse: false } : {}),
+		});
 	};
 
 	let lastSessionId: string | undefined;
@@ -286,9 +308,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 		}
 	};
 
-	/** 压缩后注入活看板卡（明细段唯一载体、可原地刷新）。 */
+	/** 压缩后注入活看板卡（明细段唯一载体、可原地刷新）。dedupeDebt=true：欠账去重。 */
 	const injectLiveCard = (ctx: ExtensionContext): void => {
-		const text = buildBoard(ctx.sessionManager.getEntries());
+		const text = buildBoard(ctx.sessionManager.getEntries(), false, true);
 		try {
 			pi.sendMessage(
 				{ customType: MSG_BOARD, content: text, display: true, details: { at: new Date().toISOString(), live: true } },
@@ -309,7 +331,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		try {
 			// 活看板：明细段与现势不同 → 标记待刷新（最大滞后一个 tick +
 			// 一个 turn_end 边界；写入经 context_edit，零 LLM）
-			const fresh = buildBoard(ctx.getEntries());
+			const fresh = buildBoard(ctx.getEntries(), false, true);
 			if (liveCard && refreshNeeded(liveCard.text, fresh)) pendingRefresh = fresh;
 			// TTL 对齐维护：空闲≈阈值时发起一次真压缩（unified 管线），摘要
 			// 调用吃缓存尾热；活跃期绝不触发，本空闲窗只触发一次。
@@ -370,9 +392,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 	const inputBoardText = (ctx: ExtensionContext): string | null => {
 		const mode = (process.env.PI_PPS_INPUT_BOARD ?? "summary").trim().toLowerCase();
 		if (mode === "off") return null;
-		const lines = buildBoard(ctx.sessionManager.getEntries()).split("\n");
+		const lines = buildBoard(ctx.sessionManager.getEntries(), mode === "full").split("\n");
 		if (mode === "full") return lines.join("\n");
-		return [lines[0], ...lines.slice(1).filter((l) => l.includes("— 在跑"))].join("\n");
+		// summary：统计行 + 图例行 + 在跑明细行 + 已结计数行
+		return [lines[0], lines[1], ...lines.slice(2).filter((l) => l.includes("· 在跑")), ...lines.filter((l) => l.includes("单已结"))].join("\n");
 	};
 	pi.on("input", (_event, ctx) => {
 		markActivity();

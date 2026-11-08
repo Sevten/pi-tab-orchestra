@@ -103,19 +103,23 @@ test("ledger: 合并 + TTL 清理", () => {
 	assert.ok(ledger.tabs["new-1"]);
 });
 
-test("renderBoard: 统计行 + 每 tab 一行 + 挂账", () => {
+test("renderBoard: 统计行 + 图例 + 明细行（在跑/欠账）+ 已结折叠计数行", () => {
 	const text = renderBoard([
 		{ label: "api-1", project: "api", status: "running", lastAt: "" },
 		{ label: "web-2", project: "web", status: "reported", outcome: "complete", changes: "a.ts", openItems: "等待用户确认 A or B", lastAt: "t" },
 		{ label: "doc-3", project: "docs", status: "exited", exitedAt: "2026-01-02T00:00:00Z", lastAt: "t", pendingQuestions: 2 },
+		{ label: "done-4", project: "x", status: "reported", outcome: "ok", lastAt: "t" },
 	]);
 	const lines = text.split("\n");
-	assert.match(lines[0], /共 3 个 tab：在跑 1 · 已回执 1 · 已自退 1/);
-	assert.match(lines[1], /api-1 \(api\) — 在跑/);
-	assert.match(lines[2], /web-2 \(web\) — 已回执 · complete/);
-	assert.match(lines[2], /挂账: 等待用户确认 A or B/);
-	assert.match(lines[3], /doc-3 \(docs\) — 已自退/);
-	assert.match(lines[3], /未答问题×2/);
+	assert.match(lines[0], /共 4 个 tab：在跑 1 · 已回执 2 · 已自退 1/);
+	assert.match(lines[1], /^图例: .*ctx%=上下文水位.*⚑=tab提问待答复/);
+	assert.match(lines[2], /api-1 \(api\) · 在跑/);
+	assert.match(lines[3], /web-2 \(web\) · 已回执 · complete/);
+	assert.match(lines[3], /挂账: 等待用户确认 A or B/);
+	assert.match(lines[4], /⚑doc-3 \(docs\) · 已自退/);
+	assert.match(lines[4], /未答×2/);
+	assert.ok(!text.includes("done-4 ("), "已结无欠账折叠为计数行");
+	assert.match(text, /近 7 天 1 单已结（全史 \/portfolio，逐单 \/board --all）/);
 });
 
 test("renderBoard: 空看板", () => {
@@ -153,7 +157,7 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		assert.ok(renderers.has("tab-board"));
 		assert.ok(commands.has("board"));
 
-		const entries = [reportMsg("api-9", "api", "Outcome: ok\nOpen items: none")];
+		const entries = [reportMsg("api-9", "api", "Outcome: ok\nOpen items: 等待确认")];
 		const ctx = {
 			sessionManager: { getSessionId: () => "sess-origin-1", getEntries: () => entries },
 			ui: { notify: (_t: string) => {} },
@@ -164,7 +168,9 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		assert.equal(sent.length, 1);
 		const msg = sent[0] as { customType: string; content: string; details?: unknown };
 		assert.equal(msg.customType, "tab-board");
-		assert.match(msg.content, /api-9 \(api\) — 已回执 · ok/);
+		// 活卡欠账去重（补录二）：挂账全文不重复，tab 以明细行 + 状态在场
+		assert.match(msg.content, /api-9 \(api\) · 已回执 · ok/);
+		assert.ok(!msg.content.includes("挂账: 等待确认"), "活卡不重复摘要骨架已覆盖的挂账全文");
 		// 台账已落盘（隔在 tmpdir 里）
 		const ledger = JSON.parse(readFileSync(join(dir, "sess-origin-1.json"), "utf8")) as { tabs: Record<string, { label: string }> };
 		assert.ok(ledger.tabs["api-9"]);
@@ -444,7 +450,10 @@ test("活看板：tab 状态变化 → ticker 检出 → turn_end 原地 context
 		assert.ok(r1?.entries?.length === 1);
 		assert.equal(r1.entries[0].type, "context_edit");
 		assert.equal(r1.entries[0].targetId, "card-1");
-		assert.match(r1.entries[0].replacement.content, /web-2 \(web\) — 已回执 · done/);
+		// 收敛后：新回执的已结无欠账 tab 落计数行（明细行不被其污染）
+		const refreshed = r1.entries[0].replacement.content;
+		assert.match(refreshed, /近 \d+ 天 1 单已结/);
+		assert.ok(!refreshed.includes("web-2 ("), "已回执无欠账 tab 不再逐行罗列（收敛后）");
 		// 刷新后再 turn_end：内容已同步，不再改写
 		const r2 = await h.handlers.get("turn_end")!({}, ctx);
 		assert.equal(r2, undefined);
@@ -568,24 +577,25 @@ import { BOARD_RECENT_ENV_VAR, isAged, resolveRecentWindowMs } from "../board-co
 const H = 3600000;
 const ago = (h: number, base: number) => new Date(base - h * H).toISOString();
 
-test("老化边界：在跑/近窗内全文，超窗已结束入折叠池", () => {
+test("仪表盘收敛：明细只留在跑+欠账者；近窗内已结无欠账也折叠；--all 全量", () => {
 	const now = Date.parse("2026-01-10T12:00:00Z");
 	const win = 24 * H;
 	const running = { label: "r-1", project: "p", status: "running" as const, lastAt: "" };
-	const fresh = { label: "f-1", project: "p", status: "reported" as const, outcome: "ok", lastAt: ago(23, now) };
+	const fresh = { label: "f-1", project: "p", status: "reported" as const, outcome: "ok", lastAt: ago(1, now) };
 	const old = { label: "o-1", project: "p", status: "exited" as const, exitedAt: ago(48, now), lastAt: ago(48, now) };
 	assert.equal(isAged(running, now, win), false);
-	assert.equal(isAged(fresh, now, win), false);
+	assert.equal(isAged(fresh, now, win), true, "近窗已结无欠账也入计数行（补录二收敛）");
 	assert.equal(isAged(old, now, win), true);
 	const text = renderBoard([running, fresh, old], { nowMs: now, recentWindowMs: win });
 	const lines = text.split("\n");
-	assert.ok(lines.some((l) => l.startsWith("r-1 (p) — 在跑")));
-	assert.ok(lines.some((l) => l.startsWith("f-1 (p) — 已回执 · ok")));
+	assert.ok(lines.some((l) => l.startsWith("r-1 (p) · 在跑")));
+	assert.ok(!lines.some((l) => l.startsWith("f-1 (")));
 	assert.ok(!lines.some((l) => l.startsWith("o-1 (")));
-	assert.match(text, /另有 1 个已结束 tab.*最早 2026-01-08.*\/board --all/);
-	// 全史：不老化（台账真源不动，/board --all 查看）
-	const full = renderBoard([running, fresh, old], {});
+	assert.match(text, /近 \d+ 天 2 单已结（全史 \/portfolio，逐单 \/board --all）/);
+	// 全史（--all）：逐单全量不折叠
+	const full = renderBoard([running, fresh, old], { collapse: false });
 	assert.ok(full.split("\n").some((l) => l.startsWith("o-1 (")));
+	assert.ok(full.split("\n").some((l) => l.startsWith("f-1 (")));
 });
 
 test("挂账豁免：带 openItems/未答问题者超窗也全文常驻，挂账清空才入老化池", () => {
@@ -598,17 +608,17 @@ test("挂账豁免：带 openItems/未答问题者超窗也全文常驻，挂账
 	assert.equal(isAged(withQ, now, win), false);
 	assert.equal(isAged(noDebt, now, win), true);
 	const text = renderBoard([withDebt, withQ, noDebt], { nowMs: now, recentWindowMs: win });
-	assert.match(text, /d-1 \(p\) — 已回执/);
-	assert.match(text, /q-1 \(p\) — 已自退/);
+	assert.match(text, /d-1 \(p\) · 已回执/);
+	assert.match(text, /⚑q-1 \(p\) · 已自退/);
 	assert.ok(!text.includes("n-1 ("));
 });
 
-test("时间未知者保守不老化；env 解析（同现有命名风格）", () => {
+test("老化豁免延伸：欠账者不分窗常驻明细；时间未知不再保守（收敛后按欠账判）；env 默认 7d", () => {
 	const now = Date.parse("2026-01-10T12:00:00Z");
-	assert.equal(isAged({ label: "u-1", project: "p", status: "reported" as const, lastAt: "" }, now, 24 * H), false);
+	assert.equal(isAged({ label: "u-1", project: "p", status: "reported" as const, lastAt: "" }, now, 24 * H), true, "收敛后时间无关：无欠账即入计数行");
 	assert.equal(resolveRecentWindowMs({ PI_PPS_BOARD_RECENT_H: "12" }), 12 * H);
-	assert.equal(resolveRecentWindowMs({}), 24 * H);
-	assert.equal(resolveRecentWindowMs({ [BOARD_RECENT_ENV_VAR]: "abc" }), 24 * H);
+	assert.equal(resolveRecentWindowMs({}), 168 * H, "默认近窗 7 天（补录二「近 7 天 N 单已结」）");
+	assert.equal(resolveRecentWindowMs({ [BOARD_RECENT_ENV_VAR]: "abc" }), 168 * H);
 });
 
 /* -------------------- 跨会话台账种子 + 闲置在跑快照（bug 报告回归） -------------------- */
@@ -660,12 +670,12 @@ test("回归：会话条目被压缩清空后，跨会话台账合并兜底（/b
 		// TUI showStatus 对连续 notify 原地替换单行：必须整段一次 notify
 		assert.equal(notified.length, 1, "/board 必须单次 notify 输出整段看板");
 		const text = notified.join("\n");
-		// 近窗全文 + 挂账豁免全文 + 折叠行共存于同一输出
-		assert.match(text, /done-1 \(a\) — 已回执 · ok/);
-		assert.match(text, /debt-1 \(a\) — 已回执/);
+		// 收敛后口径：在跑 + 挂账豁免者明细行，已结无欠账（含近窗 done-1）折叠计数行
+		assert.match(text, /debt-1 \(a\) · 已回执/);
 		assert.match(text, /挂账: 等拍板/);
-		assert.match(text, /另有 1 个已结束 tab/);
+		assert.ok(!text.includes("done-1 ("), "近窗已结无欠账折叠为计数行");
 		assert.ok(!text.includes("old-1 ("));
+		assert.match(text, /近 \d+ 天 2 单已结/);
 	} finally {
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
@@ -805,8 +815,8 @@ test("input 侧看板：notify 只走 UI（不 sendMessage、不动会话条目�
 		// 注：真实 STATE_ROOT 的在途快照（本开发 tab 等）也会并入，故只断言
 		// 本测试台账的条目与统计行形状
 		assert.match(text, /共 \d+ 个 tab：在跑 \d+/);
-		assert.match(text, /run-1 \(a\) — 在跑/);
-		assert.ok(!text.includes("done-1 ("), "摘要模式不含已回执行");
+		assert.match(text, /run-1 \(a\) · 在跑/);
+		assert.ok(!text.includes("done-1 ("), "摘要模式不含已回执行（已折叠计数）");
 		// full 模式
 		process.env.PI_PPS_INPUT_BOARD = "full";
 		await handlers.get("input")!({}, ctx);
