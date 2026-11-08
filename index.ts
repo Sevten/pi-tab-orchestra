@@ -11,6 +11,7 @@ import { readFileSync, readdirSync, statSync, realpathSync } from "node:fs";
 import {
 	TAB_ABORT_DESCRIPTION,
 	TAB_CLOSE_DESCRIPTION,
+	TAB_REOPEN_DESCRIPTION,
 	TAB_REMODEL_DESCRIPTION,
 	TAB_STEER_DESCRIPTION,
 	TAB_HANDOFF_DESCRIPTION,
@@ -52,6 +53,7 @@ import {
 import { renderHistory, readSessionReading, countActiveTurnsFile } from "./session-reader.ts";
 import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "./ctl-socket.ts";
 import { resolveRegistryModel } from "./remodel-core.ts";
+import { buildReopenPiArgs, decideReopen, reopenLabel } from "./reopen-core.ts";
 import { PolicyEnforcer, validatePolicy, type ToolPolicy } from "./policy.ts";
 import {
 	OriginBudget,
@@ -1362,6 +1364,64 @@ export default function (pi: ExtensionAPI) {
 			return textResult(
 				`Closed ${label} (${tab!.windowId}) via ${closedBy}; reason: "${reason}"${unfinishedNote}`,
 			);
+		},
+	});
+
+	pi.registerTool({
+		name: "tab_reopen",
+		label: "Reopen a session in a new tab (zero messages)",
+		description: TAB_REOPEN_DESCRIPTION,
+		promptSnippet:
+			"tab_reopen: stage a persisted session back in a new background tab with no injected message — for browsing/deferred continuation, not task resumption (use switch_project adopt for that).",
+		parameters: Type.Object({
+			sessionId: Type.String({
+				description:
+					"Session id from list_sessions (or an absolute .jsonl session file path).",
+			}),
+			path: Type.String({ description: "Absolute project directory path the session belongs to." }),
+		}),
+		async execute(_id, params) {
+			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			const resolved = await resolveAdoptTarget(params.path, params.sessionId);
+			if (!resolved.ok) return textResult(`Error: ${resolved.error}`);
+			// 会话名（label 用）；拿不到（如直接传路径）则退化为 id 前缀。
+			let sessionName: string | undefined;
+			try {
+				sessionName = (await listSessions(params.path)).find((s) => s.file === resolved.file)?.name;
+			} catch {
+				/* name 是尽力而为 */
+			}
+			const tabs = registry.reconcile(await tmux.listWindows());
+			const holder = tabs.find((t) => t.sessionFile === resolved.file);
+			const label = reopenLabel(sessionName, basename(resolved.file, ".jsonl"));
+			const decision = decideReopen({
+				holderLabel: holder?.label,
+				labelClash: tabs.some((t) => t.label === label),
+			});
+			if (!decision.ok) return textResult(`Error: ${decision.error}`);
+			const spawn = await tmux.spawnTab({
+				cwd: params.path,
+				label,
+				piArgs: buildReopenPiArgs(resolved.file),
+			});
+			if (!spawn.ok || !spawn.windowId) return textResult(`Error: ${spawn.message}`);
+			// 默认纳管（manual 语义：可见可监督，无 origin/回执契约）；env 可关。
+			const managed = process.env.PI_PPS_REOPEN_MANAGED !== "0";
+			if (managed) {
+				registry.upsert({
+					windowId: spawn.windowId,
+					label,
+					project: params.path,
+					sessionFile: resolved.file,
+					manual: true,
+					createdAt: new Date().toISOString(),
+				});
+			}
+			return textResult(
+				`Reopened ${label} in window ${spawn.windowId} (${params.path}) with zero messages — ` +
+					`the agent waits at the initial prompt for the user. ` +
+					(managed ? "Registered as manual-managed (visible in /tabs, no report contract)." : "Not registered (PI_PPS_REOPEN_MANAGED=0)."),
+				);
 		},
 	});
 

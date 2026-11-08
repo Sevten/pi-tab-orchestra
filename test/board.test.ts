@@ -741,6 +741,28 @@ test("老化：占位挂账文本（\"无。备注：…\"）不豁免，真挂�
 	assert.equal(isAged({ label: "y", project: "a", status: "reported", pendingQuestions: 2, lastAt: new Date(old).toISOString() } as TabRecord, now, win), false);
 });
 
+test("补录六放宽：none/无 开头即占位，括号注解忽略（真实台账样式回归）", () => {
+	const mk = (items: string) => parseReportMessage([
+		"[report from tab t-2 (p)]",
+		"",
+		"[RETURN REPORT | complete]",
+		"Outcome: ok",
+		`Open items: ${items}`,
+	].join("\n"), "2026-01-01T00:00:00Z");
+	// 真实台账里出现过的占位样式：括号注解/英文括号/多组注解均忽略，落库为空
+	for (const ph of [
+		"无（已全部处置）",
+		"none (nothing pending)",
+		"无挂账（详见 /portfolio）",
+		"无（已交付 2026-11-08）。备注：不再跟进",
+	]) {
+		assert.equal(mk(ph)?.openItems, undefined, ph);
+	}
+	// 真挂账不以 none/无 开头，不误伤
+	assert.equal(mk("6 条建议待拍板")?.openItems, "6 条建议待拍板");
+	assert.equal(mk("待用户确认 A/B 方案")?.openItems, "待用户确认 A/B 方案");
+});
+
 test("parseReportMessage：占位 Open items 落库归一化为空；真挂账原样保留", () => {
 	const mk = (items: string) => parseReportMessage([
 		"[report from tab t-1 (p)]",

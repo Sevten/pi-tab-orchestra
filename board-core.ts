@@ -304,11 +304,13 @@ export function resolveRecentWindowMs(env: Record<string, string | undefined> = 
 }
 
 /**
- * 占位文本判定：「无/none/无挂账」类（可带句读、可带"备注：…"尾注）不算真挂账。
- * 误伤案例：hubs-git-init 的 openItems="无。备注：…"字面非空，被豁免永久常驻；
- * 真挂账（如"6 条建议"）不匹配此模式，照常豁免。
+ * 占位文本判定（补录六放宽，▲2026-11-08）：none/无/没有 开头即占位——括号注解
+ * （如「无（已全部处置）」「none (nothing pending)」）与句读、备注尾注一并忽略；
+ * 真挂账（如"6 条建议"）不以此开头，不误伤。误伤案例史：hubs-git-init 的
+ * openItems="无。备注：…"字面非空，曾被豁免永久常驻。
  */
-const PLACEHOLDER_DEBT_RE = /^(?:无挂账|没有挂账|无|没有|none|n\/a)\s*[。．.;，,！!？?]?\s*(?:备注[:：]?.*)?$/i;
+const PLACEHOLDER_DEBT_RE =
+	/^(?:无挂账|没有挂账|无|没有|none|n\/a)(?:\s*[（(][^）)]*[）)])*\s*[。．.;，,！!？?]?\s*(?:备注[:：]?.*)?$/i;
 
 export function isPlaceholderDebt(v: string | undefined | null): boolean {
 	if (!v) return true;
