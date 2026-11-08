@@ -13,13 +13,17 @@ export const BREADCRUMB_ENTER = "project-switch-enter";
 export const DEFAULT_COMPLETION_CRITERIA =
 	"task goal achieved and results committed or verified";
 
+/** Dispatch contracts are minimal since 补录九 (2026-11-08): the tab only
+ * receives the task and the fast lanes — no report protocol. The origin
+ * side mechanically harvests the tab's last formal reply when it reaches
+ * its end state (see harvest.ts). */
 export function contractReturn(
 	originProject: string,
 	criteria?: string,
 ): string {
-	return `---- Dispatch contract: This task was dispatched from a session in project "${originProject}". Completion criteria: ${
+	return `---- Dispatch contract: dispatched from project "${originProject}" (completion criteria: ${
 		criteria ?? DEFAULT_COMPLETION_CRITERIA
-	}. On completion, call return_project with a report; if blocked on a user decision, likewise return and state the blocker. If you lack information, ask the user with ask_user — the question reaches them in the dispatching session and the answer comes back here as a [steer from dispatcher] message (ask in this session instead only if the user is working here directly); do not return just to retrieve information. The report must include: outcome, changed files, commit hash, open items; if returning with uncommitted work, also include the output of \`git diff --stat\`.`;
+	}). Just work the task — when it reaches its end state, your final reply is collected mechanically as the delivery statement. Fast lanes: return_project for an early or blocked report; ask_user for missing facts.`;
 }
 
 export type SwitchMode = "auto" | "adopt" | "clean" | "carry";
@@ -127,7 +131,7 @@ Modes:
 - carry: fork the full current conversation into a new session in the target project. Expensive; only when explicitly requested or when the current discussion must carry over (e.g. research → implementation).
 - auto: adopt if sessionId is given, otherwise clean.
 
-Every dispatch carries the return contract: when the task reaches a terminal state — complete, blocked on a user decision, or scope exceeding the mandate — the tab calls return_project and its report is delivered back to this session automatically. Ask the user in the tab for missing facts (ask_user); do not return just to retrieve information.
+The tab receives only a minimal task brief (补录九): it works the task — no report protocol to follow. When the tab reaches its end state (reported, idle-exited, or errored past a grace window), the extension mechanically harvests its last formal reply and delivers the envelope back to this session automatically. Fast lanes still push proactively: return_project for early or blocked reports, ask_user for missing facts — envelopes are tagged with their source (tab-reported vs mechanically harvested). Ask the user in the tab for missing facts (ask_user); do not return just to retrieve information.
 The contract is a default, not a cage: if the newest user instruction or your findings make returning wrong, follow the user and state the reason in the report.
 
 kickoff/briefing: relay the user's instruction (in the user's language) plus any context from this conversation that the target session lacks. briefing must be self-contained: goal, constraints, file paths, definition of done.

@@ -40,6 +40,8 @@ export interface TabRecord {
 	lastAt: string;
 	/** 自退时间（status = exited 时有）。 */
 	exitedAt?: string;
+	/** 回执来源（补录九）：tab 自报（return_project，缺省）vs 机械收割。 */
+	source?: "tab" | "harvest";
 	/** 未答问题数（tab-question 减去已送达的 tab-relay）。 */
 	pendingQuestions?: number;
 	/** origin 侧关闭（tab_close，2026-11-08 处置面）：谁、为何、何时。 */
@@ -81,6 +83,29 @@ export const BOARD_LEDGER_VERSION = 1;
 /* ------------------------------------------------------------------ */
 
 export const REPORT_PREFIX = "[report from tab ";
+/** 机械收割信封头（补录九，harvest.ts 生成）——extractTabRecords 同样识别，
+ *  相位落 reported（source=harvest），与 tab 自报同一取数管线。 */
+export const HARVEST_PREFIX = "[harvest from tab ";
+
+/** 解析机械收割信封：抬头行 + meta 行 + 抓取到的回复正文。Outcome 取正文
+ *  首个非空行（单行）；无 Outcome/Changes/Open items 骨架小节。 */
+export function parseHarvestMessage(text: string, fallbackAt = ""): (Omit<TabRecord, "status"> & { source: "harvest" }) | null {
+	if (!text.startsWith(HARVEST_PREFIX)) return null;
+	const nl = text.indexOf("]\n");
+	const head = nl >= 0 ? text.slice(0, nl + 1) : text;
+	const m = head.match(/^\[harvest from tab (\S+) \(([^\]]*)\)\]$/);
+	if (!m) return null;
+	const body = nl >= 0 ? text.slice(nl + 2) : "";
+	// 首行为 meta 行（相位/commit/时间戳/来源），Outcome 取其后首个非空行
+	const outcome = body.split("\n").slice(1).map((l) => l.trim()).find(Boolean);
+	return {
+		label: m[1],
+		project: m[2],
+		source: "harvest",
+		outcome: outcome ? outcome.replace(/\s+/g, " ").trim() : undefined,
+		lastAt: fallbackAt,
+	};
+}
 
 /** 解析回执注入消息：抬头行 + RETURN REPORT 骨架的 Outcome/Changes/Open items。 */
 export function parseReportMessage(text: string, fallbackAt = ""): Omit<TabRecord, "status"> | null {
@@ -133,6 +158,7 @@ export function extractTabRecords(entries: unknown[]): TabRecord[] {
 			outcome: patch.outcome ?? prev?.outcome,
 			changes: patch.changes ?? prev?.changes,
 			openItems: patch.openItems ?? prev?.openItems,
+			source: patch.source ?? prev?.source,
 			lastAt: at || prev?.lastAt || "",
 			exitedAt: patch.exitedAt ?? prev?.exitedAt,
 		});
@@ -178,7 +204,20 @@ export function extractTabRecords(entries: unknown[]): TabRecord[] {
 					outcome: parsed.outcome,
 					changes: parsed.changes,
 					openItems: parsed.openItems,
+					source: "tab",
 				}, parsed.lastAt);
+				continue;
+			}
+			// 补录九：机械收割信封——相位落 reported（source=harvest），与 tab
+			// 自报同一管线；时间线在 tombstone 卡片之后，touch 后写覆盖 exited。
+			const harvested = parseHarvestMessage(text, ts);
+			if (harvested) {
+				touch(harvested.label, {
+					project: harvested.project,
+					status: "reported",
+					outcome: harvested.outcome,
+					source: "harvest",
+				}, harvested.lastAt);
 			}
 		}
 	}
@@ -420,6 +459,7 @@ export function renderBoard(
 		const bits: string[] = [`${flag}${r.label} (${r.project || "?"})`, STATUS_TEXT[r.status]];
 		bits.push(...liveBits(r.live, nowMs));
 		if (r.status === "reported" && r.outcome) bits.push(oneLine(r.outcome));
+		if (r.status === "reported" && r.source === "harvest") bits.push("机械收割");
 		if (r.status === "exited" && r.exitedAt) bits.push(`退于 ${r.exitedAt}`);
 		if (r.status === "closed") bits.push(`关于 ${r.closedAt ?? "?"}${r.closedBy ? ` by ${r.closedBy}` : ""}${r.closedReason ? `（${oneLine(r.closedReason)}）` : ""}`);
 		if (r.changes) bits.push(`改动: ${oneLine(r.changes)}`);

@@ -97,7 +97,8 @@ import {
 	type HandoffFacts,
 } from "./handoff.ts";
 import { markLedgerTab, readMergedLedger } from "./board.ts";
-import { parseReportMessage } from "./board-core.ts";
+import { parseReportMessage, type TabStatus } from "./board-core.ts";
+import { harvestTab, resolveHarvestGraceMs, HARVEST_GRACE_ENV_VAR } from "./harvest.ts";
 import { basename, join } from "node:path";
 import {
 	IDLE_CONFIG_FILE,
@@ -679,8 +680,13 @@ export default function (pi: ExtensionAPI) {
 		flushSnapshot(); // turn boundary: always flush
 	});
 	pi.on("agent_settled", () => {
-		// 刚跑完一回合 = 刚干完活，自退计时重新起算（“验收后无追问才关”）
+		// 刚跑完一回合 = 刚干完活，自退计时重新起算（“验收后无追问才关”）。
+		// 补录九（2026-11-08）：被派遣 tab 每回合收尾即重臂空闲表——旧语义只在
+		// return_project 后 arm，“忘调 return”的单永不自退、tombstone 永不来，
+		// origin 侧机械收割链路断头。现在不调 return 的单也会到点自退留痕，
+		// 由 origin 侧收割最后一条正式回复。手动开窗无表不受影响。
 		idleWatchdog?.touch();
+		idleWatchdog?.arm();
 		refreshIdleStatus();
 		snap()?.onSettled();
 		flushSnapshot();
@@ -727,6 +733,7 @@ export default function (pi: ExtensionAPI) {
 			clearInterval(idleTimer);
 			idleTimer = undefined;
 		}
+		for (const t of harvestTimers) clearTimeout(t);
 		idleWatchdog?.stop();
 		if (snapState) {
 			snapState.onSettled();
@@ -788,6 +795,59 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	/* -------------------------------------------------------------- */
+	/* 补录九：机械收割调度（tab 终态后 grace 窗未回 → 零 LLM 抓取）      */
+	/* -------------------------------------------------------------- */
+
+	const harvestTimers: ReturnType<typeof setTimeout>[] = [];
+	const harvestedKeys = new Set<string>();
+
+	/** tab 到达终态（自退 tombstone / 错误风暴邮件）后启动 grace 窗；窗满时
+	 *  若台账仍非 reported/closed（快车道已交付），则机械收割最后一条正式
+	 *  回复注入 origin（harvest.ts，零 LLM）。 */
+	const scheduleHarvest = (label: string, kind: "exited" | "errored") => {
+		if (!mySessionId) return;
+		const key = `${mySessionId}:${label}`;
+		if (harvestedKeys.has(key)) return; // 一单一次：不重复调度
+		harvestedKeys.add(key);
+		const sid = mySessionId;
+		const timer = setTimeout(() => {
+			void harvestTab(
+				{
+					ledgerStatus: () => {
+						try {
+							return readMergedLedger(sid).tabs[label]?.status ?? null;
+						} catch {
+							return null;
+						}
+					},
+					tabOf: () => {
+						try {
+							const t = registry.load().find((x) => x.label === label);
+							return t ? { sessionFile: t.sessionFile, project: t.project } : null;
+						} catch {
+							return null;
+						}
+					},
+					deliver: (text) => piSend(() => pi.sendUserMessage(text, { deliverAs: "followUp" })),
+					markHarvested: (patch) =>
+						markLedgerTab(sid, label, {
+							status: "reported",
+							source: patch.source,
+							project: patch.project,
+							...(patch.outcome ? { outcome: patch.outcome } : {}),
+							lastAt: patch.at,
+						}),
+					notify: (text) => notifyQuiet(lastCtx ?? {}, text, "info"),
+				},
+				label,
+				kind,
+			);
+		}, resolveHarvestGraceMs(kind));
+		timer.unref?.();
+		harvestTimers.push(timer);
+	};
+
+	/* -------------------------------------------------------------- */
 	/* Origin-side: mailbox polling                                    */
 	/* -------------------------------------------------------------- */
 
@@ -804,6 +864,7 @@ export default function (pi: ExtensionAPI) {
 			// tab 空闲自退留痕：卡片告知 + 抹掉它带不走的挂起问题。
 			if (mail.kind === "tombstone") {
 				receiveTombstone(mail);
+				scheduleHarvest(mail.from.label, "exited");
 				return;
 			}
 			// P9 watchdog 告警：正文自带 [watchdog] 抬头与 event id，直接注入
@@ -817,6 +878,7 @@ export default function (pi: ExtensionAPI) {
 				piSend(() =>
 					pi.sendUserMessage(formatErrorMailBody(mail.from.label, mail.from.project, mail.error!), { deliverAs: "followUp" }),
 				);
+				scheduleHarvest(mail.from.label, "errored");
 				return;
 			}
 			// 强同步（2026-11-08）：回执到达即释放持有（护栏 20）并把台账相位
