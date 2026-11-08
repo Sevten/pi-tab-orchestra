@@ -155,7 +155,8 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		const mod = await import("../board.ts");
 		(mod as { default: (pi: unknown) => void }).default(fakePi);
 		assert.ok(renderers.has("tab-board"));
-		assert.ok(commands.has("board"));
+		assert.ok(commands.has("tab-board"));
+		assert.ok(commands.has("board"), "废弃别名 /board 仍在");
 
 		const entries = [reportMsg("api-9", "api", "Outcome: ok\nOpen items: 等待确认")];
 		const ctx = {
@@ -174,9 +175,15 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		// 台账已落盘（隔在 tmpdir 里）
 		const ledger = JSON.parse(readFileSync(join(dir, "sess-origin-1.json"), "utf8")) as { tabs: Record<string, { label: string }> };
 		assert.ok(ledger.tabs["api-9"]);
-		// 手动查看：/board 渲染同一管线
-		const notified: string[] = [];
-		await commands.get("board")!.handler("", { ...ctx, ui: { notify: (t: string) => notified.push(t) } });
+		// 手动查看：命名统一——/tab-board 与废弃别名 /board 同一 handler，输出逐字等价
+		const viaNew: string[] = [];
+		const viaAlias: string[] = [];
+		await commands.get("tab-board")!.handler("", { ...ctx, ui: { notify: (t: string) => viaNew.push(t) } });
+		await commands.get("board")!.handler("", { ...ctx, ui: { notify: (t: string) => viaAlias.push(t) } });
+		const stripTs = (l: string) => l.replace(/@ \d{4}-\d{2}-\d{2}T[\d:.]+Z/, "@ ts");
+		assert.deepEqual(viaNew.map(stripTs), viaAlias.map(stripTs), "/tab-board ≡ /board 逐行一致（除时间戳）");
+		assert.ok(viaNew.some((l) => l.includes("api-9")));
+		const notified = viaAlias;
 		assert.ok(notified.some((l) => l.includes("api-9")));
 		assert.equal(sent.length, 1); // 命令路径不 sendMessage
 		// 活看板：session_compact 一律重新注入在架卡（fromExtension 也不例外；

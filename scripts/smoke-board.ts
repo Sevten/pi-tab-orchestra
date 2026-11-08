@@ -1,4 +1,4 @@
-/** 冒烟：tab_board 工具路径 vs /board 路径逐行一致（同一取数+渲染来源）。 */
+/** 冒烟：tab_board 工具路径 vs /tab-board（/board 别名）路径逐行一致（同一取数+渲染来源）。 */
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

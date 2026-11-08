@@ -1467,7 +1467,7 @@ pi.registerTool({
 		name: "tab_board",
 		label: "Tab lifecycle board (read-only)",
 			description:
-			"Read-only view of the deterministic tab lifecycle board — the same single source and renderer as /board and the live board card. " +
+			"Read-only view of the deterministic tab lifecycle board — the same single source and renderer as /tab-board and the live board card. " +
 			"Each line = one tab: label (project) · phase (running/reported/exited/closed) · turns · age · ctx% · last action · model, plus " +
 			"report outcome, changes and open items where present, ⚑ pending-question markers and error streaks. " +
 			"Default shows running tabs plus tabs with open debts; all=true unfolds full history (no collapse); " +
@@ -1480,7 +1480,7 @@ pi.registerTool({
 			try {
 				const sid = ctx.sessionManager.getSessionId();
 				const entries = ctx.sessionManager.getEntries();
-				const { records } = collectRecords(entries, sid); // 与 /board、活卡同一取数管线
+				const { records } = collectRecords(entries, sid); // 与 /tab-board、活卡同一取数管线
 				// 自发会话兜底：近窗内有快照但台账无记录的（手工/reopen 的 pi 会话）
 				// 也以在跑行呈现——tab_status 的可见性职责由看板口径继承。
 				const known = new Set(records.map((r) => r.label));

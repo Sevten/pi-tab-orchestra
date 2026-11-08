@@ -9,7 +9,7 @@
  *   单一 [压缩看板] 卡作为唯一压缩摘要；LLM 失败降级为纯看板卡；
  * - 压缩兑底：/compact（内置自由摘要）照常工作，成功后补 tab-board 卡片
  *   （fromExtension 时不重复注入）；
- * - 手动查看：/board 即时提取 + 渲染；/unified 对当前会话跑一次 unified
+ * - 手动查看：/tab-board 即时提取（/board 为废弃别名） + 渲染；/unified 对当前会话跑一次 unified
  *   管线并展示（不写入上下文）。
  *
  * 台账持久化在 STATE_ROOT/board/<sessionId>.json（TTL 清理防堆积），跨
@@ -225,7 +225,7 @@ function notifyQuiet(uiOrCtx: ExtensionContext["ui"] | ExtensionContext, text: s
 
 /**
  * 取数单一来源（收敛任务 2026-11-08）：提取 + 台账合并（TTL 清理）+ 快照合并。
- * /board、活看板卡、agent 工具（tab_board/portfolio）全部经此函数取数——
+ * /tab-board、活看板卡、agent 工具（tab_board/portfolio）全部经此函数取数——
  * 任何视图的字段口径（含 ctx%）从这里出发，不再各自拼装。只读不落盘；
  * 落盘由 renderBoardText（渲染路径）负责。
  */
@@ -248,7 +248,7 @@ export function collectRecords(entries: unknown[], sessionId: string): { ledger:
 
 /**
  * 渲染单一来源：collectRecords + renderBoard（提取+落盘+渲染）。allHistory=全史
- * （/board --all）；dedupeDebt=活卡去重（补录二：挂账全文归摘要骨架，活卡只保 ⚑ 未答）。
+ * （/tab-board --all）；dedupeDebt=活卡去重（补录二：挂账全文归摘要骨架，活卡只保 ⚑ 未答）。
  */
 export function buildBoardText(
 	entries: unknown[],
@@ -622,15 +622,21 @@ export default function boardExtension(pi: ExtensionAPI) {
 		return box;
 	});
 
-	pi.registerCommand("board", {
+	// 命名统一：/tab-board 为正名（与工具 tab_board 同名），/board 保留为废弃别名，两者同一 handler
+	const boardCommandHandler = async (args: string, ctx: ExtensionContext) => {
+		lastSessionId = ctx.sessionManager.getSessionId();
+		const ui = ctx.ui;
+		const all = args.trim().split(/\s+/).includes("--all");
+		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", { allHistory: all });
+		notifyQuiet(ui, text);
+	};
+	pi.registerCommand("tab-board", {
 		description: "Render the deterministic tab lifecycle board (dispatch/receipt/self-exit)",
-		handler: async (args, ctx) => {
-			lastSessionId = ctx.sessionManager.getSessionId();
-			const ui = ctx.ui;
-			const all = args.trim().split(/\s+/).includes("--all");
-			const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", { allHistory: all });
-			notifyQuiet(ui, text);
-		},
+		handler: boardCommandHandler,
+	});
+	pi.registerCommand("board", {
+		description: "(deprecated alias of /tab-board, 将移除) Render the deterministic tab lifecycle board",
+		handler: boardCommandHandler,
 	});
 
 	/* ------------------------------------------------------------ */
