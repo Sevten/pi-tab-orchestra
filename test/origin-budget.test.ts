@@ -15,7 +15,7 @@ const cfg = (over: Partial<OriginBudgetConfig> = {}) => ({ ...DEFAULT_ORIGIN_BUD
 test("计数：长动作（bash/edit/write）计数，轻只读（read/grep/ls）不计", () => {
 	const b = new OriginBudget(cfg());
 	// 轻只读一律 null：不计数不拦截
-	for (const t of ["read", "grep", "find", "ls", "tab_board", "switch_project"]) {
+	for (const t of ["read", "grep", "find", "ls", "tab_board", "tab_spawn"]) {
 		for (let i = 0; i < 20; i++) assert.equal(b.onToolCall(t), null, `${t} should not count`);
 	}
 	// 长动作返回 allow
@@ -42,7 +42,7 @@ test("软阈值：第 3 次起在工具结果尾部附提醒，之前不附", ()
 	assert.equal(b.onToolResult("bash"), null); // 第 2 次：无提醒
 	b.onToolCall("edit");
 	const note = b.onToolResult("edit"); // 第 3 次：附提醒
-	assert.ok(note && note.includes("3") && note.includes("switch_project"));
+	assert.ok(note && note.includes("3") && note.includes("tab_spawn"));
 	b.onToolCall("write");
 	assert.ok(b.onToolResult("write")?.includes("4")); // 第 4 次仍提醒（计数递增）
 });
@@ -65,7 +65,7 @@ test("硬阈值：第 6 次长动作 block，前 5 次已执行；reason 含派�
 	assert.equal(d?.kind, "block");
 	assert.ok(d.kind === "block");
 	assert.ok(d.reason.includes("回合预算耗尽"));
-	assert.ok(d.reason.includes("switch_project"));
+	assert.ok(d.reason.includes("tab_spawn"));
 	assert.ok(d.reason.includes("用户"));
 	// 后续继续 block
 	assert.equal(b.onToolCall("edit")?.kind, "block");

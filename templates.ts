@@ -117,13 +117,13 @@ export const TAB_HANDOFF_DESCRIPTION = `Switch the foreground to a managed backg
 /* Tool registration copy (English, final per DESIGN-v2.md §5)        */
 /* ------------------------------------------------------------------ */
 
-export const LIST_SESSIONS_DESCRIPTION = `List persisted sessions of a project directory. Returns sessionId, name (if set), first-message excerpt, message count, and last-modified time. Use this before switch_project with mode "adopt" to find the session that matches the task you were asked to continue.`;
+export const LIST_SESSIONS_DESCRIPTION = `List persisted sessions of a project directory. Returns sessionId, name (if set), first-message excerpt, message count, and last-modified time. Use this before tab_spawn with mode "adopt" to find the session that matches the task you were asked to continue.`;
 
 export const LIST_TABS_DESCRIPTION = `List the live background tabs managed by this extension. Returns window id, label, project, whether it was dispatched with a report contract, and when it was created. Read-only; use tab_close to close a tab when you own the disposition decision.`;
 
-export const SWITCH_PROJECT_DESCRIPTION = `Open the target project in a new background tab — an independent pi process in its own tmux window with the target project's context loaded natively. The tab starts working on the given task; this session continues undisturbed (dispatch is immediate, no need to end your turn). Switch focus anytime with the /tabs command.
+export const TAB_SPAWN_DESCRIPTION = `Spawn a new background tab for the target project — an independent pi process in its own tmux window with the target project's context loaded natively. This tool only does two things: create the window/session and register the parent→child breadcrumb (so the tab knows its parent and its settle deliveries are routed up). The task brief travels as a downlink message, which the tab picks up when its pi is ready; nothing is pasted. Spawning is NOT switching your current session — this session continues undisturbed, and focus changes only via /tabs (for resuming a session without a task, use tab_reopen instead).
 
-When NOT to dispatch: for quick read-only or one-off operations in another directory, use absolute paths with your existing tools instead. Dispatch only when the task belongs in the target project's context and is worth a separate session.
+When NOT to spawn: for quick read-only or one-off operations in another directory, use absolute paths with your existing tools instead. Spawn only when the task belongs in the target project's context and is worth a separate session.
 
 Modes:
 - clean: create a new session in the target project (briefing required). For a new task unrelated to the current conversation.
@@ -136,9 +136,13 @@ The contract is a default, not a cage: if the newest user instruction or your fi
 
 kickoff/briefing: relay the user's instruction (in the user's language) plus any context from this conversation that the target session lacks. briefing must be self-contained: goal, constraints, file paths, definition of done.
 
-Same-repo concurrency (guard 20): if another live tab already holds the target repo, the dispatch is rejected unless you pass branch="<branch-or-worktree declaration>" stating the isolation; prefer dispatching a branch/worktree path instead.
+Same-repo concurrency (guard 20): if another live tab already holds the target repo, the spawn is rejected unless you pass branch="<branch-or-worktree declaration>" stating the isolation; prefer spawning a branch/worktree path instead.
 
-Multiple tabs may be dispatched in parallel within limits; list_tabs shows current ones.`;
+Multiple tabs may be spawned in parallel within limits; list_tabs shows current ones.`;
+
+/** 补录十四命名决策：v2 收窄后此工具只派生新子 tab，不再"切换"；`switch_project`
+ *  保留一个版本作为废弃别名（同 handler，逐参数一致，将移除）。 */
+export const SWITCH_PROJECT_DESCRIPTION = `Deprecated alias of tab_spawn (same handler and parameters; will be removed). Use tab_spawn instead. It spawns a new background tab for the target project and registers the parent→child breadcrumb; the task brief travels as a downlink message (not pasted), and spawning is NOT switching your current session — focus changes via /tabs.`;
 
 export const TAB_STEER_DESCRIPTION = `Steer a managed background tab mid-run over its ctl socket: inject a message the tab's agent sees in its current turn (like interrupting a colleague with a correction). The message is prefixed with a [steer from dispatcher] source marker so humans and models can tell machine instructions from human input. Only works on managed tabs (dispatched, or manually-opened windows the user attached via /attach); if the tab's control plane is unreachable, report that honestly instead of retrying blindly.`;
 
@@ -146,7 +150,7 @@ export const TAB_ABORT_DESCRIPTION = `Abort a managed background tab's current r
 
 export const TAB_REOPEN_DESCRIPTION = `Reopen a persisted session in a new background tab WITHOUT injecting any message (DESIGN 补录六): the window is staged for the user to browse/continue at their own pace — the agent sits at the initial prompt. Distinct from adopt: adopt resumes with a task (kickoff required); reopen is zero-message. Spawn uses pi --session <file> (resume semantics for an existing file). Params: sessionId (from list_sessions, id or absolute .jsonl path) + path (project directory). The tab is registered as manual-managed (visible to supervision, no origin/report contract) unless env PI_PPS_REOPEN_MANAGED=0. Refuses sessions already held by a live tab (one pi process per session file).`;
 
-export const TAB_REMODEL_DESCRIPTION = `Switch a live managed background tab's model at runtime over its ctl socket (DESIGN 补录五：tab 存活但模型供应商异常——额度耗尽/限流/服务抖动——时原地换家继续跑，不丢 tab 会话记忆）。The tab extension resolves the name against its own model catalog and calls pi's setModel (current session only; new-session default untouched). Accepts "id", "provider/id", or "name:thinking-level". Returns false-style errors honestly: unknown model name or provider without configured auth. Complements switch_project's model parameter (which pins the model before spawn).`;
+export const TAB_REMODEL_DESCRIPTION = `Switch a live managed background tab's model at runtime over its ctl socket (DESIGN 补录五：tab 存活但模型供应商异常——额度耗尽/限流/服务抖动——时原地换家继续跑，不丢 tab 会话记忆）。The tab extension resolves the name against its own model catalog and calls pi's setModel (current session only; new-session default untouched). Accepts "id", "provider/id", or "name:thinking-level". Returns false-style errors honestly: unknown model name or provider without configured auth. Complements tab_spawn's model parameter (which pins the model before spawn).`;
 
 export const TAB_CLOSE_DESCRIPTION = `Close a managed background tab's tmux window from the origin side (disposition surface, DESIGN-final 开放设计项 2026-11-08 拍板). Two grades: normal close (default) for tabs that are done — already reported or confirmed idle (graceful /quit); and force close (force: true) which kills the window even mid-run (session files are append-only, so nothing already written is lost). Every close is audited into the ledger (who, why, when) — reason is required. Hard limits: never the user's current foreground window, never your own window, never a manually-opened tab (use /tabs for those). If a force-closed tab had unfinished work, it is recorded as an open item in the ledger for re-dispatch.`;
 

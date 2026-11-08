@@ -50,6 +50,8 @@ interface Steward {
 	statuses: Map<string, string | undefined>;
 	notifications: string[];
 	renderers: Set<string>;
+	/** Registered tools by name (补录十四命名断言用). */
+	tools: Map<string, { name: string; label?: string; description?: string; execute?: unknown; parameters?: unknown }>;
 	/** Mail as the tab would send it (then wait for the poller to pick it up). */
 	mail(body: Omit<Mail, "id">): Promise<void>;
 	input(text: string, source?: "interactive" | "rpc" | "extension"): Promise<unknown>;
@@ -96,13 +98,16 @@ async function withSteward(
 	});
 	tabCtl2.start();
 
+	const tools = new Map<string, { name: string; label?: string; description?: string; execute?: unknown; parameters?: unknown }>();
 	const api = {
 		on(event: string, handler: (event: unknown, ctx: unknown) => unknown) {
 			const list = handlers.get(event) ?? [];
 			list.push(handler);
 			handlers.set(event, list);
 		},
-		registerTool() {},
+		registerTool(tool: { name: string; label?: string; description?: string; execute?: unknown; parameters?: unknown }) {
+			tools.set(tool.name, tool);
+		},
 		registerCommand() {},
 		registerFlag() {},
 		registerShortcut() {},
@@ -174,6 +179,7 @@ async function withSteward(
 		statuses,
 		notifications,
 		renderers,
+		tools,
 		async mail(body) {
 			writeMail(mailbox, body);
 			await sleep(150); // poller interval is 40ms
@@ -224,6 +230,21 @@ test("the card renderers are registered", async () => {
 		assert.ok(s.renderers.has(MSG_RELAY), "receipt card");
 		assert.ok(s.renderers.has(MSG_TOMBSTONE), "tombstone card");
 		assert.ok(s.renderers.has(MSG_DELIVERY), "delivery card");
+	});
+});
+
+test("命名（补录十四）：tab_spawn 为正名，switch_project 为同 handler 废弃别名", async () => {
+	await withSteward(async (s) => {
+		const spawn = s.tools.get("tab_spawn");
+		const alias = s.tools.get("switch_project");
+		assert.ok(spawn, "tab_spawn 已注册");
+		assert.ok(alias, "switch_project 废弃别名仍注册");
+		assert.equal(typeof spawn.execute, "function");
+		assert.equal(spawn.execute, alias.execute, "别名同 handler");
+		assert.ok(spawn.parameters && alias.parameters, "两者同 schema 形状");
+		assert.match(String(alias.description), /Deprecated alias of tab_spawn/);
+		assert.match(String(spawn.description), /downlink message/);
+		assert.match(String(spawn.description), /NOT switching your current session/);
 	});
 });
 

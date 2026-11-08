@@ -33,9 +33,11 @@ alias pi='tmux new-session -A -s pi-main pi'
 
 直接用自然语言说，模型会调工具：
 
-> "去 /path/to/api 修一下登录 bug，修完汇报" → `switch_project`（clean 模式 + briefing + 契约）
+> "去 /path/to/api 修一下登录 bug，修完汇报" → `tab_spawn`（clean 模式 + briefing + 契约）
 >
-> "继续 api 项目上次那个会话" → `list_sessions` 找到目标 → `switch_project` adopt
+> "继续 api 项目上次那个会话" → `list_sessions` 找到目标 → `tab_spawn` adopt
+
+> 命名（DESIGN-final 补录十四）：`tab_spawn` 是正名——v2 收窄后它只派生新子 tab（建窗+登记父子面包屑，任务书走下行消息），不再"切换"当前会话，与 tab_reopen/tab_close 同族；`switch_project` 保留一个版本为废弃别名（同 handler、同参数，将移除）。
 
 派遣后：
 
@@ -91,9 +93,9 @@ tab_close({windowId, reason})    # 关闭受管 tab 的窗口（两档：已交�
 派遣时可声明机器强制的任务边界（随任务书交给 tab，tab 侧 tool_call 事件拦截，越界 block 并把 reason 回给模型）：
 
 ```
-switch_project({..., toolPolicy: { readonly: true }})                    # 只读派遣
-switch_project({..., toolPolicy: { allow: ["bash"] }})                   # 白名单
-switch_project({..., toolPolicy: { denyRules: [{tool:"bash", pattern:"rm -rf"}] }})  # 禁危险命令
+tab_spawn({..., toolPolicy: { readonly: true }})                    # 只读派遣
+tab_spawn({..., toolPolicy: { allow: ["bash"] }})                   # 白名单
+tab_spawn({..., toolPolicy: { denyRules: [{tool:"bash", pattern:"rm -rf"}] }})  # 禁危险命令
 ```
 
 - 组合语义（最严者赢）：denyRules 一票否决 → allow 白名单优先于 readonly → 缺省不受限；
@@ -107,7 +109,7 @@ switch_project({..., toolPolicy: { denyRules: [{tool:"bash", pattern:"rm -rf"}] 
 派遣时可指定 tab 进程用的模型；未指定时可用 env 设场地默认：
 
 ```
-switch_project({..., model: "deepseek-flash"})          # 支持 id / "provider/id" / glob / "id:thinking"
+tab_spawn({..., model: "deepseek-flash"})          # 支持 id / "provider/id" / glob / "id:thinking"
 # 或：origin 进程 env PI_PROJECT_SWITCHER_MODEL=deepseek-flash   # 所有未显式指定 model 的派遣
 ```
 
@@ -117,7 +119,7 @@ switch_project({..., model: "deepseek-flash"})          # 支持 id / "provider/
 
 ## origin 回合预算（场地开关）
 
-对 origin 自己“该派没派”的机械兜底：同一回合内统计长动作工具调用（默认 bash/edit/write，轻只读不计），软阈值（默认 3）在该次工具结果尾部附提醒（考虑 switch_project 派遣），硬阈值（默认 6）block 并提示派遣或向用户说明；同回合连续被拦 3 次自动放行并如实提示（防死锁）。回合边界同 P6（新输入即新回合，计数清零）。
+对 origin 自己“该派没派”的机械兜底：同一回合内统计长动作工具调用（默认 bash/edit/write，轻只读不计），软阈值（默认 3）在该次工具结果尾部附提醒（考虑 tab_spawn 派遣），硬阈值（默认 6）block 并提示派遣或向用户说明；同回合连续被拦 3 次自动放行并如实提示（防死锁）。回合边界同 P6（新输入即新回合，计数清零）。
 
 启用是场地级的，不配不开：项目目录放 `.pi/origin-budget.json`（如 `{"softThreshold":3,"hardThreshold":6}`，字段均可缺省），或用 env `PI_PROJECT_SWITCHER_ORIGIN_BUDGET`（JSON，整体覆盖文件）。被派遣的 tab 不启用（tab 受 toolPolicy 约束）。
 

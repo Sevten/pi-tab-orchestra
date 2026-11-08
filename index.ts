@@ -4,7 +4,7 @@
  * and mailbox-based report returns. See DESIGN-v2.md.
  */
 
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, InputEventResult } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, InputEventResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { readFileSync, readdirSync, statSync, realpathSync, writeFileSync } from "node:fs";
@@ -22,6 +22,7 @@ import {
 	LIST_SESSIONS_DESCRIPTION,
 	LIST_TABS_DESCRIPTION,
 	RETURN_PROJECT_DESCRIPTION,
+	TAB_SPAWN_DESCRIPTION,
 	SWITCH_PROJECT_DESCRIPTION,
 	type SwitchMode,
 } from "./templates.ts";
@@ -1536,7 +1537,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Reopen a session in a new tab (zero messages)",
 		description: TAB_REOPEN_DESCRIPTION,
 		promptSnippet:
-			"tab_reopen: stage a persisted session back in a new background tab with no injected message — for browsing/deferred continuation, not task resumption (use switch_project adopt for that).",
+			"tab_reopen: stage a persisted session back in a new background tab with no injected message — for browsing/deferred continuation, not task resumption (use tab_spawn adopt for that).",
 		parameters: Type.Object({
 			sessionId: Type.String({
 				description:
@@ -1684,11 +1685,10 @@ pi.registerTool({
 		},
 	});
 
-	pi.registerTool({
-		name: "switch_project",
-		label: "Dispatch to project tab",
-		description: SWITCH_PROJECT_DESCRIPTION,
-		parameters: Type.Object({
+	// 命名决策（DESIGN-final 补录十四）：v2 收窄后该工具只派生新子 tab，不再"切换"，
+	// 与 tab_reopen/tab_close 命名族对齐 → `tab_spawn` 为正名；`switch_project`
+	// 保留一个版本为废弃别名（同 handler、同 schema，仿 /board 先例）。
+	const spawnParams = Type.Object({
 			path: Type.String({
 				description:
 					'Absolute path of the target project directory. Must already exist and look like a project (e.g. contains .git, AGENTS.md/CLAUDE.md, package.json, or .pi).',
@@ -1742,7 +1742,13 @@ pi.registerTool({
 					),
 				}, { description: "Machine-enforced task boundary for the tab. Combination: denyRules veto unconditionally; if allow is present only whitelisted tools run; else readonly applies." }),
 			),
-		}),
+	});
+
+	const spawnTool: ToolDefinition<typeof spawnParams> = {
+		name: "tab_spawn",
+		label: "Spawn project tab",
+		description: TAB_SPAWN_DESCRIPTION,
+		parameters: spawnParams,
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!ctx.sessionManager.getSessionId()) {
 				return textResult("Error: current session has no id; cannot dispatch.");
@@ -1817,6 +1823,15 @@ pi.registerTool({
 				: "";
 			return textResult(outcome.message + contractNote);
 		},
+	};
+
+	// 同一 tool 对象注册两次：正名 + 废弃别名（同 handler、同 schema）。
+	pi.registerTool(spawnTool);
+	pi.registerTool({
+		...spawnTool,
+		name: "switch_project",
+		label: "Spawn project tab (deprecated alias)",
+		description: SWITCH_PROJECT_DESCRIPTION,
 	});
 
 	pi.registerTool({
@@ -1961,7 +1976,7 @@ pi.registerTool({
 		name: "switch_here",
 		label: "Switch this session to another project (in place)",
 		description:
-			"Move the CURRENT session to another project and switch to it in place: same pi process, same tmux pane, no new tab. The switch executes right after the current turn ends (queued as a follow-up command). Only for moving the current conversation; to dispatch a separate task to another project, use switch_project instead.",
+			"Move the CURRENT session to another project and switch to it in place: same pi process, same tmux pane, no new tab. The switch executes right after the current turn ends (queued as a follow-up command). Only for moving the current conversation; to spawn a separate task in another project, use tab_spawn instead.",
 		promptSnippet:
 			"switch_here: move the current session+conversation to another project directory and continue there in place (no new tab).",
 		parameters: Type.Object({

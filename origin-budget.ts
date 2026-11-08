@@ -9,7 +9,7 @@
  * 规则（▲已决 2026-11-05，与用户确认）：
  * - 计数：每个回合（一条输入触发的完整执行）内统计"长动作"工具调用
  *   （默认 bash/edit/write；read/grep/find/ls 等轻只读不计，可配置）；
- * - 软阈值（默认 3）：不拦截，在该次工具结果尾部追加提醒（考虑 switch_project 派遣）；
+ * - 软阈值（默认 3）：不拦截，在该次工具结果尾部追加提醒（考虑 tab_spawn 派遣）；
  * - 硬阈值（默认 6）：block 该次调用，reason 注明"回合预算耗尽：请派遣或向用户说明"；
  *   第 N 次长动作被拦时前 N-1 次已执行——只能拦下一次调用，叫不停已花掉的时间，
  *   故软阈值先行；
@@ -160,7 +160,7 @@ export class OriginBudget {
 		// 防死锁：连续撞墙达上限，本回合放行（如实提示，不静默）
 		if (this.consecutiveBlocks >= this.cfg.maxConsecutiveBlocks) {
 			this.bypassed = true;
-			const note = `【origin 回合预算】预算已连续拦截 ${this.consecutiveBlocks} 次，本轮放行以免死锁；请确认这些动作确实不该派遣（switch_project）。`;
+			const note = `【origin 回合预算】预算已连续拦截 ${this.consecutiveBlocks} 次，本轮放行以免死锁；请确认这些动作确实不该派遣（tab_spawn）。`;
 			this.pendingNote = note;
 			return { kind: "release", note };
 		}
@@ -170,7 +170,7 @@ export class OriginBudget {
 				kind: "block",
 				reason:
 					`origin 回合预算耗尽：本回合长动作已 ${this.longCalls} 次，硬阈值 ${this.cfg.hardThreshold}。` +
-					`请用 switch_project 派遣该子任务，或向用户说明原因由用户决定提额；` +
+					`请用 tab_spawn 派遣该子任务，或向用户说明原因由用户决定提额；` +
 					`连续拦截 ${this.cfg.maxConsecutiveBlocks} 次将自动放行以免死锁`,
 			};
 		}
@@ -193,7 +193,7 @@ export class OriginBudget {
 		if (this.longCalls >= this.cfg.softThreshold) {
 			parts.push(
 				`【origin 回合预算】本回合长动作已 ${this.longCalls} 次（软阈值 ${this.cfg.softThreshold}）：` +
-					`多命令/跨项目的长任务考虑 switch_project 派遣，保持 origin 回合秒级返回。`,
+					`多命令/跨项目的长任务考虑 tab_spawn 派遣，保持 origin 回合秒级返回。`,
 			);
 		}
 		return parts.length ? "\n\n" + parts.join("\n") : null;

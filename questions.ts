@@ -331,7 +331,7 @@ export function askOrigin(deps: AskDeps, getEntries: () => EntryLike[]): AskOutc
 		return {
 			ok: false,
 			message:
-				"this session has no dispatch breadcrumb: ask_user only works in a tab dispatched via switch_project (otherwise talk to the user in this session)",
+				"this session has no dispatch breadcrumb: ask_user only works in a tab dispatched via tab_spawn (otherwise talk to the user in this session)",
 		};
 	}
 	if (!deps.tabSessionId) {

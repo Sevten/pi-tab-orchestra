@@ -146,7 +146,7 @@ if (!ready) throw new Error("steward pi never came up");
 const stewardSession = sessionIdFor(STEWARD);
 console.log(`steward session: ${stewardSession}`);
 
-// ---- tab (as if dispatched by switch_project) ----------------------------
+// ---- tab (as if dispatched by tab_spawn) ----------------------------
 const marker = JSON.stringify({
 	v: 1,
 	origin: { cwd: STEWARD, sessionId: stewardSession },
