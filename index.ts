@@ -11,6 +11,7 @@ import { readFileSync, readdirSync, statSync, realpathSync } from "node:fs";
 import {
 	TAB_ABORT_DESCRIPTION,
 	TAB_CLOSE_DESCRIPTION,
+	TAB_REMODEL_DESCRIPTION,
 	TAB_STEER_DESCRIPTION,
 	TAB_HANDOFF_DESCRIPTION,
 	handoffMarker,
@@ -50,6 +51,7 @@ import {
 } from "./questions.ts";
 import { renderHistory, readSessionReading, countActiveTurnsFile } from "./session-reader.ts";
 import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "./ctl-socket.ts";
+import { resolveRegistryModel } from "./remodel-core.ts";
 import { PolicyEnforcer, validatePolicy, type ToolPolicy } from "./policy.ts";
 import {
 	OriginBudget,
@@ -493,6 +495,18 @@ export default function (pi: ExtensionAPI) {
 					piSend(() => void pi.sendUserMessage(message, { deliverAs: "steer" }));
 				},
 				abort: () => ctx.abort(),
+				// 补录五 tab_remodel：ctl 直通换当前会话模型（pi 扩展 API 现成入口，
+				// 不改新会话默认值）；目录解析失败 / provider 未配认证如实 reject。
+				remodel: async (model) => {
+					const found = resolveRegistryModel(ctx.modelRegistry.getAll(), model, ctx.model?.provider);
+					if (!found.ok) throw new Error(found.error);
+					const applied = await pi.setModel(found.model);
+					if (!applied) throw new Error(`provider "${found.model.provider}" has no configured auth for ${found.model.id}`);
+					if (found.thinkingLevel) pi.setThinkingLevel(found.thinkingLevel);
+					snapState?.setModel(found.model.id); // 快照自报模型随之更新（看板可见）
+					if (snapState) scheduleSnapshot();
+					return { model: `${found.model.provider}/${found.model.id}`, ...(found.thinkingLevel ? { thinkingLevel: found.thinkingLevel } : {}) };
+				},
 			});
 			ctlServer.start();
 		}
@@ -1096,6 +1110,32 @@ export default function (pi: ExtensionAPI) {
 			return textResult(`Aborted ${resolved.label}'s current run. Process and window are alive; the user can still switch to it (/tabs) and continue.`);
 			} catch (err) {
 				return textResult(unreachableHint(resolved.label, "aborting") + ` (${err instanceof Error ? err.message : String(err)})`);
+			}
+		},
+	});
+
+	pi.registerTool({
+		name: "tab_remodel",
+		label: "Switch tab's model at runtime",
+		description: TAB_REMODEL_DESCRIPTION,
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_status)." }),
+			model: Type.String({ description: "Target model: \"id\", \"provider/id\", or \"name:thinking-level\" (resolved by the tab against its own catalog)." }),
+		}),
+		async execute(_id, params) {
+			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			const registry = openRegistry();
+			const tabs = registry.reconcile(await makeTmux().listWindows());
+			const resolved = resolveManagedSocket(tabs, params.windowId);
+			if ("error" in resolved) return textResult(String(resolved.error));
+			try {
+				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "remodel", model: params.model });
+				if (!resp.success) return textResult(`Error: remodel rejected by ${resolved.label}: ${resp.error?.message ?? "unknown"}`);
+				const applied = resp.data?.model ? String(resp.data.model) : "?";
+				const level = resp.data?.thinkingLevel ? ` (thinking:${String(resp.data.thinkingLevel)})` : "";
+				return textResult(`Remodeled ${resolved.label} → ${applied}${level}. Session history untouched; only the model backing subsequent turns changed.`);
+			} catch (err) {
+				return textResult(unreachableHint(resolved.label, "remodeling") + ` (${err instanceof Error ? err.message : String(err)})`);
 			}
 		},
 	});

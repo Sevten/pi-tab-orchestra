@@ -3,7 +3,7 @@
  *
  * 设计（DESIGN-final §3.3.4，▲已决 2026-11-04）：
  * - 协议对齐 pi RPC（rpc-types）：请求 {id?, type: 命令, ...参数}，
- *   响应 {type:"response", command, success, data?|error}；白名单 getState/steer/abort。
+ *   响应 {type:"response", command, success, data?|error}；白名单 getState/steer/abort/remodel。
  * - 无 hello（版本并入 getState 响应）；无 send（注入走 B1 邮件，socket 只管干预）；
  * - 管理闸门在 origin 工具层（registry 有账的受管 tab），传输层只靠 ctl/ 目录 0700；
  * - 无降级矩阵：打不通 = tab 不在控制面，如实报错（无旧版扩展需要兼容）；
@@ -20,7 +20,15 @@ export const CTL_PROTOCOL_VERSION = 1;
 export type CtlRequest =
 	| { id?: string; type: "getState" }
 	| { id?: string; type: "steer"; message: string }
-	| { id?: string; type: "abort" };
+	| { id?: string; type: "abort" }
+	/** 补录五：运行时换当前会话模型（tab 扩展侧 registry 解析 + pi.setModel） */
+	| { id?: string; type: "remodel"; model: string };
+
+/** remodel 成功回执：实际生效的 provider/id（+ 可选 thinking 档位） */
+export interface RemodelResult {
+	model: string;
+	thinkingLevel?: string;
+}
 
 export interface CtlError {
 	code: "E_UNKNOWN_COMMAND" | "E_BAD_REQUEST" | "E_INTERNAL" | "E_TIMEOUT" | "E_CONNECT";
@@ -44,10 +52,12 @@ export interface CtlDeps {
 	steer(message: string): void;
 	/** 中止当前回合：进程与窗口不动 */
 	abort(): void;
+	/** 补录五：换当前会话模型；解析失败/provider 未配认证时 reject（消息如实上报） */
+	remodel(model: string): Promise<RemodelResult>;
 }
 
-/** 纯函数：处理一行请求 → 一行响应（单测直接打这里） */
-export function handleCtlRequest(line: string, deps: CtlDeps): string {
+/** 纯函数：处理一行请求 → 一行响应（单测直接打这里；remodel 依赖异步，允许返回 Promise） */
+export function handleCtlRequest(line: string, deps: CtlDeps): string | Promise<string> {
 	const respond = (r: CtlResponse): string => JSON.stringify(r);
 	let req: CtlRequest;
 	try {
@@ -90,13 +100,32 @@ export function handleCtlRequest(line: string, deps: CtlDeps): string {
 			case "abort":
 				deps.abort();
 				return echo({ command: "abort", success: true, data: { accepted: true } });
+			case "remodel": {
+				if (typeof req.model !== "string" || !req.model.trim()) {
+					return echo({
+						command: "remodel",
+						success: false,
+						error: { code: "E_BAD_REQUEST", message: "remodel requires a non-empty `model`" },
+					});
+				}
+				// tab 侧异步解析 + setModel；失败（目录无此模型 / provider 未配认证）原样进 error.message
+				return deps.remodel(req.model).then(
+					(result) => echo({ command: "remodel", success: true, data: { ...result } }),
+					(err: unknown) =>
+						echo({
+							command: "remodel",
+							success: false,
+							error: { code: "E_INTERNAL", message: err instanceof Error ? err.message : String(err) },
+						}),
+					);
+				}
 			default:
 				return echo({
 					command: String(req.type),
 					success: false,
 					error: {
 						code: "E_UNKNOWN_COMMAND",
-						message: `command "${String(req.type)}" not in whitelist (getState/steer/abort)`,
+						message: `command "${String(req.type)}" not in whitelist (getState/steer/abort/remodel)`,
 					},
 				});
 		}
@@ -133,6 +162,8 @@ export class CtlServer {
 		if (existsSync(this.socketPath)) rmSync(this.socketPath); // 陈旧 socket 文件
 		this.server = createServer((socket: Socket) => {
 			let buf = "";
+			// remodel 可能异步出答：按到达顺序串行应答，保持一问一答的确定性
+			let queue: Promise<void> = Promise.resolve();
 			socket.on("data", (chunk) => {
 				buf += chunk.toString("utf8");
 				let nl: number;
@@ -140,7 +171,11 @@ export class CtlServer {
 					const line = buf.slice(0, nl).trim();
 					buf = buf.slice(nl + 1);
 					if (!line) continue;
-					socket.write(`${handleCtlRequest(line, this.deps)}\n`);
+					queue = queue.then(() => {
+						const out = handleCtlRequest(line, this.deps);
+						if (out instanceof Promise) void out.then((s) => socket.write(`${s}\n`));
+						else socket.write(`${out}\n`);
+					});
 				}
 			});
 		});

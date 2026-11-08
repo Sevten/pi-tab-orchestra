@@ -13,13 +13,19 @@ function fakeDeps() {
 			getState: () => ({ v: 1, sessionId: "s1", phase: "idle" }),
 			steer: (m: string) => void calls.push(`steer:${m}`),
 			abort: () => void calls.push("abort"),
+			// 补录五：remodel 异步；测试替身按名字成败两路走
+			remodel: async (m: string) => {
+				calls.push(`remodel:${m}`);
+				if (m === "bad") throw new Error('model "bad" not found in this session\'s model catalog');
+				return { model: `zai/${m}` };
+			},
 		},
 	};
 }
 
-test("getState：白名单内，响应带 data 与 id 回显", () => {
+test("getState：白名单内，响应带 data 与 id 回显", async () => {
 	const d = fakeDeps();
-	const resp = JSON.parse(handleCtlRequest(JSON.stringify({ id: "r1", type: "getState" }), d.deps));
+	const resp = JSON.parse(await handleCtlRequest(JSON.stringify({ id: "r1", type: "getState" }), d.deps));
 	assert.equal(resp.success, true);
 	assert.equal(resp.command, "getState");
 	assert.equal(resp.id, "r1");
@@ -27,30 +33,43 @@ test("getState：白名单内，响应带 data 与 id 回显", () => {
 	assert.deepEqual(d.calls, []);
 });
 
-test("steer：空消息 E_BAD_REQUEST，有消息则投递并 accepted", () => {
+test("steer：空消息 E_BAD_REQUEST，有消息则投递并 accepted", async () => {
 	const d = fakeDeps();
-	const bad = JSON.parse(handleCtlRequest(JSON.stringify({ type: "steer", message: "  " }), d.deps));
+	const bad = JSON.parse(await handleCtlRequest(JSON.stringify({ type: "steer", message: "  " }), d.deps));
 	assert.equal(bad.success, false);
 	assert.equal(bad.error.code, "E_BAD_REQUEST");
-	const ok = JSON.parse(handleCtlRequest(JSON.stringify({ type: "steer", message: "换方向" }), d.deps));
+	const ok = JSON.parse(await handleCtlRequest(JSON.stringify({ type: "steer", message: "换方向" }), d.deps));
 	assert.equal(ok.success, true);
 	assert.deepEqual(d.calls, ["steer:换方向"]);
 });
 
-test("abort：中止且不销毁（响应只有 accepted）", () => {
+test("abort：中止且不销毁（响应只有 accepted）", async () => {
 	const d = fakeDeps();
-	const resp = JSON.parse(handleCtlRequest(JSON.stringify({ type: "abort" }), d.deps));
+	const resp = JSON.parse(await handleCtlRequest(JSON.stringify({ type: "abort" }), d.deps));
 	assert.equal(resp.success, true);
 	assert.deepEqual(d.calls, ["abort"]);
 });
 
-test("白名单外命令与坏 JSON：E_UNKNOWN_COMMAND / E_BAD_REQUEST，不执行任何动作", () => {
+test("remodel：异步直通成功回执新模型；查无/空名如实报错且不吞动作", async () => {
 	const d = fakeDeps();
-	const unknown = JSON.parse(handleCtlRequest(JSON.stringify({ type: "prompt", message: "x" }), d.deps));
+	const ok = JSON.parse(await handleCtlRequest(JSON.stringify({ type: "remodel", model: "glm" }), d.deps));
+	assert.equal(ok.success, true);
+	assert.equal(ok.data?.model, "zai/glm");
+	assert.deepEqual(d.calls, ["remodel:glm"]);
+	const miss = JSON.parse(await handleCtlRequest(JSON.stringify({ type: "remodel", model: "bad" }), d.deps));
+	assert.equal(miss.success, false);
+	assert.match(miss.error.message, /not found/);
+	const empty = JSON.parse(await handleCtlRequest(JSON.stringify({ type: "remodel", model: " " }), d.deps));
+	assert.equal(empty.error.code, "E_BAD_REQUEST");
+});
+
+test("白名单外命令与坏 JSON：E_UNKNOWN_COMMAND / E_BAD_REQUEST，不执行任何动作", async () => {
+	const d = fakeDeps();
+	const unknown = JSON.parse(await handleCtlRequest(JSON.stringify({ type: "prompt", message: "x" }), d.deps));
 	assert.equal(unknown.success, false);
 	assert.equal(unknown.error.code, "E_UNKNOWN_COMMAND");
-	assert.match(unknown.error.message, /getState\/steer\/abort/);
-	const garbage = JSON.parse(handleCtlRequest("not json", d.deps));
+	assert.match(unknown.error.message, /getState\/steer\/abort\/remodel/);
+	const garbage = JSON.parse(await handleCtlRequest("not json", d.deps));
 	assert.equal(garbage.success, false);
 	assert.equal(garbage.error.code, "E_BAD_REQUEST");
 	assert.deepEqual(d.calls, []);
@@ -75,6 +94,11 @@ test("真 socket 回路：server 起停 + 客户端一问一答", async () => {
 		const aborted = await callCtl(path, { type: "abort" });
 		assert.equal(aborted.success, true);
 		assert.deepEqual(d.calls, ["steer:停下改方向", "abort"]);
+
+		const remodeled = await callCtl(path, { type: "remodel", model: "glm" });
+		assert.equal(remodeled.success, true);
+		assert.equal(remodeled.data?.model, "zai/glm");
+		assert.deepEqual(d.calls.at(-1), "remodel:glm");
 	} finally {
 		server.stop();
 		rmSync(dir, { recursive: true, force: true });

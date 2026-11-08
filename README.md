@@ -65,17 +65,19 @@ tab_history({windowId, view: "tree"})            # 分支地图：/tree 分叉�
 - 结果尾部报 `totalRounds` 和增量游标（下次 `fromTurn: N+1` 携带同一 `branchLeaf`）；
 - 三级截断预算兜底（单行 500 字符 / 单轮 500 行 20KB / 全局 2000 行 50KB），截断必标注，token 开销可预期。
 
-## 过程干预（tab_steer / tab_abort，ctl socket）
+## 过程干预（tab_steer / tab_abort / tab_remodel，ctl socket）
 
 tab 侧扩展启动即在 `~/.pi/agent/pi-project-switcher/ctl/<sessionId>.sock` 开 unix socket（协议对齐 pi RPC 的子集），origin 侧两个工具经它干预：
 
 ```bash
 tab_steer({windowId, message})   # 打断当前回合注入纠偏消息（自动加 [steer from dispatcher] 前缀）
 tab_abort({windowId})            # 中止当前回合与积压消息；进程与窗口不动（abort ≠ close）
+tab_remodel({windowId, model})   # 运行时换当前会话模型（补录五：供应商额度/限流异常时原地换家，不丢会话记忆）
 tab_close({windowId, reason})    # 关闭受管 tab 的窗口（两档：已交付/idle 优雅 /quit；force 直接 kill）
 ```
 
 - 只对受管 tab（registry 有账）开放——看免费，管凭身份；socket 目录 0700，本机同用户即边界；
+- `tab_remodel` 走 tab 扩展侧现成 pi API（目录解析 + setModel，只改当前会话、不动新会话默认）；名字查无或 provider 未配认证如实报错；与 dispatch `model` 参数（事前钉模型）互补；
 - `tab_close` 红线：用户前台窗口与本会话自身窗口拒绝关闭，手动 tab 归 `/tabs`；reason 必填并审计入台账（portfolio 时间线呈现）；强制关闭运行中 tab 时未竟任务转挂账；
 - `tab_status` 实时优先：先问 socket getState（含 isIdle），打不通降级快照文件；自发层只展示控制面可达者，不可达且超龄（默认 24h，env `PI_PPS_SNAPSHOT_GC_MS`）的快照文件顺手 GC（去重修复：已退会话残留快照不再刷重复行）；
 - 打不通 = tab 不在控制面，如实报错（无旧版兼容负担）。

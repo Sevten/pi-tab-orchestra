@@ -82,6 +82,7 @@ async function withSteward(
 		getState: () => ({ v: 1, isIdle: true }),
 		steer: (message) => steers.push(message),
 		abort: () => {},
+		remodel: async () => ({ model: "stub/model" }),
 	});
 	tabCtl.start();
 	// Second tab, for tests where two tabs ask at once.
@@ -91,6 +92,7 @@ async function withSteward(
 		getState: () => ({ v: 1, isIdle: true }),
 		steer: (message) => steers2.push(message),
 		abort: () => {},
+		remodel: async () => ({ model: "stub/model" }),
 	});
 	tabCtl2.start();
 
