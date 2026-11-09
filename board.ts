@@ -70,6 +70,7 @@ import {
 import { buildNotePatch } from "./reconcile-core.ts";
 import { annotateSnapshotRunning, type OwnershipContext, type OwnershipSummary } from "./reconcile-core.ts";
 import { reconcileLedgersFireAndForget, pruneLegacyLedgers, type PruneLegacyResult } from "./reconcile.ts";
+import { gcOrphanSnapshots, maybeAutoGcSnapshots, type GcSnapshotsResult } from "./gc-snapshots.ts";
 
 /** 自定义消息类型（registerMessageRenderer 共用）。 */
 export const MSG_BOARD = "tab-board";
@@ -481,6 +482,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 
 	/** ticker：检出 tab 状态变化（仅变化才动）+ TTL 对齐维护窗判定。 */
 	const tick = (): void => {
+		// 自动档无主快照 GC（补录二十）：默认关（env 未设零开销）；1h 节流
+		maybeAutoGcSnapshots((m) => console.error(`[pi-project-switcher snapshot-gc] ${m}`));
 		const ctx = sessionRef;
 		if (!ctx) return;
 		try {
@@ -773,9 +776,36 @@ export default function boardExtension(pi: ExtensionAPI) {
 			}
 			return;
 		}
+		// 无主快照 GC（补录二十）：/tab-board --gc-snapshots [--confirm]。默认 dry-run
+		// 只列清单与理由；--confirm 才搬入 trash。幂等；台账行一律不碰。
+		if (flags.includes("--gc-snapshots")) {
+			const confirm = flags.includes("--confirm");
+			try {
+				const res = await gcOrphanSnapshots({ confirm });
+				notifyQuiet(ui, gcSnapshotsSummary(res));
+			} catch (err) {
+				notifyQuiet(ui, `gc-snapshots 失败：${err instanceof Error ? err.message : String(err)}`);
+			}
+			return;
+		}
 		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", { allHistory: all });
 		notifyQuiet(ui, text);
 	};
+
+	/** gc-snapshots 结果摘要（dry-run 与 confirm 同一文案骨架）。 */
+	function gcSnapshotsSummary(res: GcSnapshotsResult): string {
+		if (res.skippedRound) {
+			return `gc-snapshots：整轮跳过（${res.skippedRound}），未读写任何文件`;
+		}
+		const mode = res.written ? `已入 trash（${res.trashDir ?? "?"}）` : "dry-run（加 --confirm 才入 trash）";
+		const lines = [
+			`gc-snapshots：将清理 ${res.candidates.length} 个无主快照，跳过 ${res.skipped.length} 个（${mode}）`,
+			...res.candidates.slice(0, 20).map((r) => `- [将清理] ${r.file}（label=${r.label}）${r.reason}`),
+			...(res.candidates.length > 20 ? [`- …另有 ${res.candidates.length - 20} 个`] : []),
+			...res.skipped.slice(0, 10).map((r) => `- [跳过] ${r.file}（label=${r.label}）：${r.reason}`),
+		];
+		return lines.join("\n");
+	}
 
 	/** prune-legacy 结果摘要（dry-run 与 confirm 同一文案骨架）。 */
 	function pruneLegacySummary(res: PruneLegacyResult): string {

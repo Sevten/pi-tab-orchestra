@@ -165,6 +165,97 @@ export function deadRowsInLedger(
 	return out;
 }
 
+/* ------------------------------------------------------------------ */
+/* 无主快照 GC（补录二十）：纯规划                                       */
+/* ------------------------------------------------------------------ */
+
+/** 一条 ctl 快照文件的扫描形状（接线层供，纯函数不碰盘）。 */
+export interface SnapshotGcFile {
+	name: string;
+	label?: string;
+	mtimeMs?: number;
+	lastEventAt?: string;
+}
+
+export interface SnapshotGcCandidate {
+	file: string;
+	label: string;
+	reason: string;
+}
+
+export interface SnapshotGcSkip {
+	file: string;
+	label: string;
+	reason: string;
+}
+
+export interface SnapshotGcPlan {
+	candidates: SnapshotGcCandidate[];
+	skipped: SnapshotGcSkip[];
+}
+
+export const SNAPSHOT_GC_REASON_LEDGER =
+	"台账有同名行（归补录十六/十八台账 GC 管，不越界）";
+export const SNAPSHOT_GC_REASON_WINDOW = "有主（tmux 窗口持有）";
+export const SNAPSHOT_GC_REASON_FRESH = "有主（会话近期有活动）";
+export const SNAPSHOT_GC_REASON_UNKNOWN = "无从判定（tmux 不可用/上下文缺失，保守不清理）";
+export const SNAPSHOT_GC_REASON_TOO_YOUNG = "无主但未超龄（自动档阈值未到）";
+
+/**
+ * 无主快照 GC 规划（纯函数，补录二十）：对 ctl 快照文件逐个判定——
+ * 与渲染时归属判定（annotateSnapshotRunning）同一 ownershipVerdict 口径：
+ * - 台账有同名行 → 跳过（台账行归补录十六/十八 GC 管，两不越界；已回执/
+ *   已自退/已关闭行天然不碰——本函数从不写台账文件）；
+ * - verdict=window/fresh → 跳过（有主）；unknown → 跳过（保守）；
+ * - verdict=none → 候选（可入 trash）。
+ * opts.maxAgeMs 供自动档：候选还须文件自身超龄（lastEventAt/mtime 距今）；
+ * 手动档不设阈值（verdict=none 即候选）。ctx.available=false → 空规划。
+ */
+export function planSnapshotGc(
+	files: SnapshotGcFile[],
+	ledgerLabels: Set<string>,
+	ctx: OwnershipContext,
+	opts?: { maxAgeMs?: number; nowMs?: number },
+): SnapshotGcPlan {
+	const plan: SnapshotGcPlan = { candidates: [], skipped: [] };
+	if (!ctx?.available) return plan; // 保守：无从判定不清理任何文件
+	const nowMs = opts?.nowMs ?? Date.now();
+	for (const f of files) {
+		if (!f.label) {
+			plan.skipped.push({ file: f.name, label: "?", reason: "快照缺 label 字段，跳过" });
+			continue;
+		}
+		if (ledgerLabels.has(f.label)) {
+			plan.skipped.push({ file: f.name, label: f.label, reason: SNAPSHOT_GC_REASON_LEDGER });
+			continue;
+		}
+		const v = ownershipVerdict(f.label, ctx.windowIdByLabel, ctx.aliveWindowIds, ctx.legacy);
+		if (v === "window") {
+			plan.skipped.push({ file: f.name, label: f.label, reason: SNAPSHOT_GC_REASON_WINDOW });
+			continue;
+		}
+		if (v === "fresh") {
+			plan.skipped.push({ file: f.name, label: f.label, reason: SNAPSHOT_GC_REASON_FRESH });
+			continue;
+		}
+		if (v === "unknown") {
+			plan.skipped.push({ file: f.name, label: f.label, reason: SNAPSHOT_GC_REASON_UNKNOWN });
+			continue;
+		}
+		// verdict=none：无主。自动档还要求文件自身超龄。
+		if (opts?.maxAgeMs !== undefined) {
+			const at = Date.parse(f.lastEventAt ?? "");
+			const ref = Number.isFinite(at) ? at : (f.mtimeMs ?? nowMs);
+			if (nowMs - ref < opts.maxAgeMs) {
+				plan.skipped.push({ file: f.name, label: f.label, reason: SNAPSHOT_GC_REASON_TOO_YOUNG });
+				continue;
+			}
+		}
+		plan.candidates.push({ file: f.name, label: f.label, reason: ORPHAN_REASON_DEFAULT });
+	}
+	return plan;
+}
+
 /**
  * 历史行会话新鲜度（纯判定）：快照条目（label + mtime + lastEventAt）中
  * 任一时间在 freshMs 阈值内 → 该 label 视为「会话近期有活动」。
