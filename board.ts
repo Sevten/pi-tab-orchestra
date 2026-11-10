@@ -47,9 +47,9 @@ import {
 	extractTabEvents,
 	pruneLedger,
 	renderBoard,
-	countsDeltaLine,
+	countsRoster,
+	countsStateOf,
 	countsKey,
-	countsOf,
 	skeletonInstructions,
 	auditSkeleton,
 	clampSkeleton,
@@ -444,7 +444,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			// 快照即基线：计数判变键以快照现势锚定，之后的推送只报增量变化
 			const { records } = collectRecords(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown");
 			lastCountsKey = countsKey(records);
-			lastStates = new Map(records.map((r) => [r.label, countsOf(r)]));
+			lastStates = countsStateOf(records);
 		} catch {
 			return; // stale：放弃注入（新运行时自行接管）
 		}
@@ -463,10 +463,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const key = countsKey(records);
 		if (key === lastCountsKey) return; // 计数无变化：什么都不产生
 		lastCountsKey = key;
-		// 搭便车页脚（§15 定稿）：判变贴尾时附变化单名（进 3→4（±label））；
-		// 判变语义不变——数字没变零注入。周期推送已废，只在计数变化时呈现。
-		const line = countsDeltaLine(records, lastStates);
-		lastStates = new Map(records.map((r) => [r.label, countsOf(r)]));
+		// 搭便车行级浓缩（§5/§8 定稿）：判变贴尾时注入默认视图全量行（带 ± 归因）；
+		// 判变语义不变——计数没变零注入。周期推送已废，只在计数变化时呈现。
+		const line = countsRoster(records, lastStates);
+		lastStates = countsStateOf(records);
 		try {
 			pi.sendMessage(
 				{ customType: MSG_COUNTS, content: line, display: true, details: { at: new Date().toISOString(), key } },

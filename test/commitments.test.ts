@@ -11,7 +11,8 @@ import { join } from "node:path";
 import { foldProjection, inheritGoal, readProjection } from "../projection.ts";
 import {
 	countsCol,
-	countsDeltaLine,
+	countsRoster,
+	countsStateOf,
 	countsKey,
 	countsLine,
 	isLiveOrDebtRow,
@@ -70,46 +71,41 @@ test("isLiveOrDebtRow：活窗与欠账行进默认视图；出 N 不单独成�
 	assert.equal(isLiveOrDebtRow(rec({ label: "settled", status: "reported" })), false);
 });
 
-test("countsDeltaLine：判变带名（进 7→3）、数字没变零标注、prev 缺省纯计数", () => {
-	const c = (i: number, o = 0) => ({ inCount: i, inQuestions: 0, outCount: o });
+test("countsRoster：搭便车行级浓缩——默认视图全量行（无折叠）、±归因、退场 -label、空视图单行", () => {
+	const c = (i: number, qi = 0, o = 0) => ({ inCount: i, inQuestions: qi, outCount: o });
 	const prev = new Map<string, ReturnType<typeof c>>([
 		["a", c(1)],
-		["b", c(1)],
-		["d1", c(1)],
-		["d2", c(1)],
-		["d3", c(1)],
-		["d4", c(1)],
-		["d5", c(1)],
+		["gone", c(1)], // 退场：计数归零出视图 → -gone
 	]);
 	const now = [
-		rec({ label: "a", counts: c(1) }),
-		rec({ label: "b", counts: c(1) }),
-		rec({ label: "c", counts: c(1) }), // 进 2→3（±c）
-		rec({ label: "d1", status: "reported", counts: c(0) }),
-		rec({ label: "d2", status: "reported", counts: c(0) }),
-		rec({ label: "d3", status: "reported", counts: c(0) }),
-		rec({ label: "d4", status: "reported", counts: c(0) }),
-		rec({ label: "d5", status: "reported", counts: c(0) }),
+		rec({ label: "a", status: "running", counts: c(2, 0, 1) }), // 进/出涨 → +a
+		rec({ label: "b", status: "running", counts: c(1, 1) }), // 新进视图 + ⚑ → +b（⚑行置顶）
+		rec({ label: "still", status: "reported", counts: c(1) }), // 新进视图（欠账行=空闲活窗）→ +still
+		rec({ label: "gone", status: "reported", counts: c(0) }), // 出视图
 	];
-	const line = countsDeltaLine(now, prev);
-	assert.match(line, /进 7→3（±c,±d1/);
-	assert.match(line, /出 \d+/);
-	// 判变语义：数字没变 → 无箭头无名单
-	const samePrev = new Map(now.map((r) => [r.label, countsOf0(r)]));
-	const same = countsDeltaLine(now, samePrev);
-	assert.match(same, /活窗 8 · 进 3 ·/);
-	assert.ok(!same.includes("→"));
-	// 首次推送（无 prev）：纯计数
-	const first = countsDeltaLine(now);
-	assert.match(first, /活窗 8 · 进 3/);
-	assert.ok(!first.includes("→"));
-	// countsKey 判变键口径：数字没变键不变
-	assert.equal(countsKey([rec({ label: "a" })]), countsKey([rec({ label: "x" })]));
+	const line = countsRoster(now, prev, { nowMs: Date.parse(T0) });
+	const rows = line.split("\n");
+	assert.match(rows[0], /活窗 3 · 进 4⚑1 · 出 1/);
+	assert.ok(!rows[0].includes("+"), "归因在行前缀，不在总数行");
+	assert.equal(rows.length, 5, `全量 3 行 + 退场 1 行 + 表头，实际：${rows.length}`);
+	assert.match(rows[1], /^\+b · .* · 进 1⚑/);
+	assert.match(rows[2], /^\+a · /);
+	assert.match(rows[3], /^\+still · /);
+	assert.ok(rows.includes("-gone"), "退场 label 单独行");
+	// prev 缺省（会话首推）：纯呈现零标注
+	const first = countsRoster(now, undefined, { nowMs: Date.parse(T0) });
+	assert.ok(!first.split("\n").slice(1).some((l) => /^[+-]/.test(l)), first);
+	// 空视图：单行
+	assert.equal(countsRoster([rec({ label: "x", status: "exited" })]), "[tab 计数] 活窗 0 · 无欠账（明细 tab_board / portfolio）");
+	// 判变状态域 = 默认视图（isLiveOrDebtRow），域外行不进状态
+	const st = countsStateOf(now);
+	assert.equal(st.size, 3);
+	assert.deepEqual(st.get("a"), { inCount: 2, inQuestions: 0, outCount: 1 });
+	assert.equal(st.has("gone"), false, "出视图行不进状态域");
+	// 无变化：marks 全空（判变键层拦截注入；此处验证渲染层一致性）
+	const same = countsRoster(now, countsStateOf(now), { nowMs: Date.parse(T0) });
+	assert.ok(!same.split("\n").slice(1).some((l) => /^[+-]/.test(l)), same);
 });
-
-function countsOf0(r: TabRecord): { inCount: number; inQuestions: number; outCount: number } {
-	return r.counts ?? { inCount: 0, inQuestions: 0, outCount: 0 };
-}
 
 test("extractGoal：取首个目标句；样板/标题/列表跳过；失败留空", () => {
 	const briefing = "---- Repo state at handoff: HEAD abc, clean tree.\n\n实施单 P3b（承诺清单视图）。现场 /opt/workspace，先 fetch/rebase。\n\n## 验收\n- 用例①";

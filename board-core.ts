@@ -651,27 +651,44 @@ function oneLine(s: string): string {
 	return oneLineN(s, 120);
 }
 
+/** 搭便车判变状态：默认视图域（isLiveOrDebtRow）的 label→进/出计数（2026-11-11 收敛，勿回退全表域）。 */
+export function countsStateOf(records: TabRecord[]): Map<string, TabCounts> {
+	return new Map(records.filter(isLiveOrDebtRow).map((r) => [r.label, countsOf(r)]));
+}
+
 /**
- * 页脚计数行带名（判变贴尾时附变化单名，如 `进 3→4（+label）`）：
- * 判变语义不变——数字没变（且 prev 给出）零标注；prev 缺省只报纯计数。
+ * 搭便车行级浓缩（§5/§8 定稿，2026-11-11 用户拍板）：注入内容 = **默认视图全量**——
+ * 活窗行 + 欠账行逐行呈现（无折叠无省略：折叠导致漏行，漏行导致漏察觉；行数膨胀的
+ * 正确响应是清僵尸 tab/造数污染，不是砍信息），每行
+ * `[+/-]label · 机械相位 · 轮次 · 运行龄 · ctx水位 · 进N[⚑]/出K`。
+ * 变化归因：prev 给出时，进/出计数较上次上涨或新进视图的行标 `+`、下跌的行标 `-`、
+ * 退出视图（退场/归零）的 label 单独 `-label` 行；prev 缺省（会话首推）纯呈现不标注。
+ * 只读投影元数据（相位/轮次/龄/水位/进出来自 counts/live，不读正文——红线）。
+ * 无任何活窗且无欠账时单行 `活窗 0 · 无欠账`。周期推送退役：只挂 input 事件判变注入。
  */
-export function countsDeltaLine(records: TabRecord[], prev?: Map<string, TabCounts>): string {
-	const cur = new Map<string, TabCounts>(records.map((r) => [r.label, countsOf(r)]));
-	const t = totalsCounts(records);
-	const live = records.filter(isLiveRow).length;
-	const seg = (name: string, n: number, pick: (c: TabCounts) => number): string => {
-		if (!prev) return `${name} ${n}`;
-		let before = 0;
-		for (const c of prev.values()) before += pick(c);
-		if (before === n) return `${name} ${n}`;
-		const cap = (arr: string[]) => (arr.length > 4 ? [...arr.slice(0, 4), "…"] : arr);
-		// 带名差集：以 label 为粒度报“谁变了”
-		const changed: string[] = [];
-		for (const [l, c] of cur) if (pick(c) !== pick(prev.get(l) ?? { inCount: 0, inQuestions: 0, outCount: 0 })) changed.push(l);
-		const delta = cap(changed.map((l) => `±${l}`)).join(",");
-		return `${name} ${before}→${n}${delta ? `（${delta}）` : ""}`;
+export function countsRoster(records: TabRecord[], prev?: Map<string, TabCounts>, opts?: { nowMs?: number }): string {
+	const nowMs = opts?.nowMs ?? Date.now();
+	const view = records.filter(isLiveOrDebtRow);
+	if (view.length === 0) return "[tab 计数] 活窗 0 · 无欠账（明细 tab_board / portfolio）";
+	const live = view.filter(isLiveRow).length;
+	const t = totalsCounts(view);
+	const q = t.inQuestions > 0 ? `⚑${t.inQuestions}` : "";
+	const curLabels = new Set(view.map((r) => r.label));
+	const mark = (r: TabRecord): string => {
+		if (!prev) return "";
+		const p = prev.get(r.label);
+		if (!p) return "+";
+		const c = countsOf(r);
+		const dv = c.inCount + c.outCount - (p.inCount + p.outCount);
+		return dv > 0 ? "+" : dv < 0 ? "-" : "";
 	};
-	return `[tab 计数] 活窗 ${live} · ${seg("进", t.inCount, (c) => c.inCount)} · ${seg("出", t.outCount, (c) => c.outCount)}（明细 tab_board / portfolio）`;
+	const lines: string[] = [`[tab 计数] 活窗 ${live} · 进 ${t.inCount}${q} · 出 ${t.outCount}（明细 tab_board / portfolio）`];
+	for (const r of [...view].sort((a, b) => urgencyRank(a) - urgencyRank(b))) {
+		const lc = liveCols(r.live, nowMs);
+		lines.push(`${mark(r)}${r.label} · ${mechPhaseOf(r)} · ${lc.turns} · ${lc.age} · ${lc.ctx} · ${countsCol(r)}`);
+	}
+	if (prev) for (const l of prev.keys()) if (!curLabels.has(l)) lines.push(`-${l}`);
+	return lines.join("\n");
 }
 
 /* ------------------------------------------------------------------ */
