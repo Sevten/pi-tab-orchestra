@@ -61,6 +61,26 @@ export interface DispatchOutcome {
 	message: string;
 	windowId?: string;
 	label?: string;
+	/** 派遣目标的会话 id（P3b：spawn 事件带 sessionId/goal 继承键）。 */
+	sessionId?: string;
+}
+
+/**
+ * P3b 承诺清单：任务书目标一句话提取（确定性，零 LLM）。跳过信封头/样板/
+ * 标题/列表行，取首个像目标句的行（≥8 字符），单行 clamp 120 字。
+ * 提取失败（无任务书目标的自有会话等）返回 ""——留空，展示层回退 tab 名，不猜。
+ */
+export function extractGoal(text: string | undefined): string {
+	if (!text?.trim()) return "";
+	for (const raw of text.split("\n")) {
+		const line = raw.trim();
+		if (!line) continue;
+		if (/^(----+|===+|<!--|\[|^#|^>)/.test(line)) continue; // 分隔线/信封头/标题/引用
+		if (/^[-*•]\s/.test(line)) continue; // 列表行
+		if (line.length < 8) continue; // 过短不像目标句
+		return line.replace(/\*\*/g, "").replace(/\s+/g, " ").trim().slice(0, 120);
+	}
+	return "";
 }
 
 export function buildContract(_plan: DispatchPlan, originProject: string): string {
@@ -349,6 +369,7 @@ export async function dispatchToTab(
 
 	return {
 		ok: true,
+		sessionId: prepared.sessionId,
 		message:
 			(message
 				? `tab "${prepared.label}" (${spawn.windowId}) dispatched in ${plan.targetCwd}; the task book was mailed as a downlink and will be self-picked once the tab's pi is ready (a watcher reports if it is not picked up or the window dies)`

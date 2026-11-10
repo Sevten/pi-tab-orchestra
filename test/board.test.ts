@@ -193,9 +193,9 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		assert.equal(sent.length, 1);
 		const msg = sent[0] as { customType: string; content: string; details?: unknown };
 		assert.equal(msg.customType, "tab-board");
-		// 全量冻结快照（补录八）：不 dedupe——挂账全文在场（恢复基线）
-		assert.match(msg.content, /api-9 \(api\) \| 已回执 \|/);
-		assert.match(msg.content, /\| 等待确认\n/, "冻结快照全量，含挂账全文（要点列）");
+		// P3b 默认视图：承诺清单——已回执但挂账（Open items 等待确认）→ 等你组在场
+		assert.match(msg.content, /\[承诺清单\] 未结 1：等你 1/);
+		assert.match(msg.content, /api-9 \(api\) \| api-9（goal 未提取） \| 已回执 \| 等你 \|/, "挂账单进默认视图（等你组）");
 		// 补录十九：测试场地无 tmux → 页脚保守标注存活核对不可用
 		assert.match(msg.content, /存活核对不可用/);
 		// P3a：台账不再落盘（只读回放；投影快照承担缓存）
@@ -814,12 +814,12 @@ test("回归：会话条目被压缩清空后，跨会话台账合并兜底（/b
 		// TUI showStatus 对连续 notify 原地替换单行：必须整段一次 notify
 		assert.equal(notified.length, 1, "/board 必须单次 notify 输出整段看板");
 		const text = notified.join("\n");
-		// 收敛后口径：在跑 + 挂账豁免者明细行，已结无欠账（含近窗 done-1）折叠计数行
-		assert.match(text, /debt-1 \(a\) \| 已回执/);
-		assert.match(text, / \| 自有 \| — \| 等拍板$/m, "挂账进要点列（处置列 — 在前）");
-		assert.ok(!text.includes("done-1 ("), "近窗已结无欠账折叠为计数行");
+		// P3b 承诺清单口径：挂账豁免者（debt-1，Open items 等拍板）进等你组；
+		// 已结无欠账（含近窗 done-1）不进默认视图
+		assert.match(text, /\[承诺清单\] 未结 1：等你 1 · 等我 0 · 等 tab 0/);
+		assert.match(text, /debt-1 \(a\) \| debt-1（goal 未提取） \| 已回执 \| 等你 \|/, "挂账单进等你组");
+		assert.ok(!text.includes("done-1 ("), "已结无欠账不进默认视图");
 		assert.ok(!text.includes("old-1 ("));
-		assert.match(text, /近 \d+ 天 2 单已结/);
 	} finally {
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;

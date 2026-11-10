@@ -49,6 +49,10 @@ export interface ProjectionTab {
 	/** 死信作废的 deliveryId 集（§8 void：默认视图隐藏，记录仍在）。 */
 	voidedIds: Set<string>;
 	note?: string;
+	/** P3b 承诺清单：任务一句话（spawn 提取写入；adopt/reopen 继承；fold 取首个非空，不可原地改写）。 */
+	goal?: string;
+	/** P3b 承诺清单：首个生命周期事件时间（spawn/adopt/reopen at；「已等多久」取数）。 */
+	startedAt?: string;
 	deliverCount: number;
 	ackCount: number;
 	downlinkCount: number;
@@ -75,6 +79,35 @@ export function releasedLabels(proj: Projection): Set<string> {
 		if (t.deliverCount > 0 || TERMINAL_PHASES.has(t.phase)) out.add(t.tab);
 	}
 	return out;
+}
+
+/**
+ * P3b 承诺清单：adopt/reopen 从原会话继承 goal——读全部项目事件日志，
+ * 取该 sessionId 最后一个非空 goal（事件层持久化字段；读不到留空，不猜）。
+ */
+export function inheritGoal(sessionId: string, stateRoot?: string): string {
+	if (!sessionId) return "";
+	try {
+		const root = join(resolveEventsRoot(undefined, stateRoot), "..");
+		if (!existsSync(root)) return "";
+		let best = "";
+		for (const slug of readdirSync(root).filter((n) => !n.startsWith("."))) {
+			const dir = join(root, slug);
+			try {
+				if (!statSync(dir).isDirectory()) continue;
+			} catch {
+				continue;
+			}
+			for (const e of readEvents(dir)) {
+				if (e.sessionId !== sessionId) continue;
+				const g = e["goal"];
+				if (typeof g === "string" && g.trim()) best = g.trim();
+			}
+		}
+		return best;
+	} catch {
+		return "";
+	}
 }
 
 /** 事件日志不可用：保守降级（调用方回退旧读，不虚计）。 */
@@ -173,6 +206,13 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 				if (inferred === "exited" || inferred === "closed" || inferred === "dead-inferred") t.phase = inferred;
 				break;
 			}
+			case "spawn":
+			case "adopt":
+			case "reopen":
+				// P3b 承诺清单：goal（取首个非空，不可原地改写）+ startedAt（已等时长取数）
+				if (!t.startedAt) t.startedAt = e.at;
+				if (!t.goal && typeof e["goal"] === "string" && (e["goal"] as string).trim()) t.goal = (e["goal"] as string).trim();
+				break;
 			default:
 				break; // spawn/adopt/reopen/system：不改相位（system 另算）
 		}
@@ -303,6 +343,8 @@ interface SnapshotTabJson {
 	lastDisposition: [string, string][];
 	voided: string[];
 	note?: string;
+	goal?: string;
+	startedAt?: string;
 	deliverCount: number;
 	ackCount: number;
 	downlinkCount: number;
@@ -332,6 +374,8 @@ function projectionToSnapshot(proj: Projection, stamps: Record<string, [number, 
 			lastDisposition: [...t.lastDisposition.entries()],
 			voided: [...t.voidedIds],
 			...(t.note !== undefined ? { note: t.note } : {}),
+			...(t.goal !== undefined ? { goal: t.goal } : {}),
+			...(t.startedAt !== undefined ? { startedAt: t.startedAt } : {}),
 			deliverCount: t.deliverCount,
 			ackCount: t.ackCount,
 			downlinkCount: t.downlinkCount,
@@ -353,6 +397,8 @@ function snapshotToProjection(s: SnapshotFileJson): Projection {
 				lastDisposition: new Map(t.lastDisposition),
 				voidedIds: new Set(t.voided),
 				...(t.note !== undefined ? { note: t.note } : {}),
+				...(t.goal !== undefined ? { goal: t.goal } : {}),
+				...(t.startedAt !== undefined ? { startedAt: t.startedAt } : {}),
 				deliverCount: t.deliverCount,
 				ackCount: t.ackCount,
 				downlinkCount: t.downlinkCount,

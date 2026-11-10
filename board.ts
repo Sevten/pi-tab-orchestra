@@ -47,8 +47,11 @@ import {
 	extractTabEvents,
 	pruneLedger,
 	renderBoard,
+	renderCommitments,
 	countsLine,
+	countsDeltaLine,
 	countsKey,
+	fiveStateOf,
 	skeletonInstructions,
 	auditSkeleton,
 	clampSkeleton,
@@ -69,6 +72,7 @@ import {
 } from "./dispositions.ts";
 // BOARD-EVENTS-UNIFY P2：读侧投影（TabView/DebtView 由事件日志 fold；degraded 保守降级）
 import { readProjection, unansweredQuestions, TERMINAL_PHASES, type ProjectionResult } from "./projection.ts";
+import type { BoardFiveState } from "./projection.ts"; // P3b 门铃行带名差集
 import { applyEventOverlay } from "./dispositions.ts";
 
 /** 终态台账相位集（事件叠加可覆盖的目标；orphan-snapshot 是渲染层视图不劫）。 */
@@ -335,6 +339,31 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 				}
 				// note（tab_note）：事件 fold 取最新覆盖
 				if (pt.note !== undefined && pt.note !== "") r.note = pt.note;
+				// P3b 承诺清单：goal/startedAt（事件层投影；提取失败留空展示回退 tab 名）
+				if (pt.goal) r.goal = pt.goal;
+				if (pt.startedAt) r.startedAt = pt.startedAt;
+			}
+			// P3b 承诺清单：等待方推导（不落盘）——在跑→等tab；投递未消费→等我；
+			// 提问未答/需追问/有欠账→等你；互斥取最高优先（等你>等我>等tab）。
+			const liveList = (list ?? []).filter((d) => !d.voided);
+			const qs = liveList.filter((d) => d.kind === "提问" && d.disposition === "待处置");
+			const fus = liveList.filter((d) => d.disposition === "需追问");
+			const debts = liveList.filter((d) => d.disposition === "有欠账");
+			const pends = liveList.filter((d) => d.disposition === "待处置" && d.kind !== "提问");
+			const earliest = (arr: { settledAt: string }[]) =>
+				arr.map((d) => d.settledAt).sort()[0];
+			if (qs.length > 0 || fus.length > 0 || debts.length > 0) {
+				r.waitingParty = "等你";
+				r.waitingSince = earliest([...qs, ...fus, ...debts]) ?? r.startedAt ?? r.lastAt;
+			} else if (pends.length > 0) {
+				r.waitingParty = "等我";
+				r.waitingSince = earliest(pends) ?? r.startedAt ?? r.lastAt;
+			} else if (r.status === "running" || r.status === "orphan-snapshot") {
+				r.waitingParty = "等tab";
+				r.waitingSince = r.startedAt ?? r.lastAt;
+			} else {
+				// 已结无未决：不进承诺清单默认视图
+				r.waitingParty = undefined;
 			}
 		}
 	} catch {
@@ -355,17 +384,23 @@ export function buildBoardText(
 	const now = new Date();
 	const { ledger, records: merged, ownership, projectionDegraded } = collectRecords(entries, sessionId, cachedOwnershipContext());
 	// P3a：台账不再落盘（只读回放；投影快照承担缓存）
-	// 仪表盘收敛（补录二）：在跑+带挂账/未答者明细行；已结无欠账者折叠计数行。
-	// recentWindowMs 只决定计数行「近 N 天」窗宽。
-	return renderBoard(merged, {
+	// P3b 承诺清单：默认视图 = 未结承诺按等待方分组（等你→等我→等 tab，
+	// 组内已等降序）；已结单不进默认视图；--all 普查视图照旧全量。
+	if (opts?.allHistory) {
+		return renderBoard(merged, {
+			now: now.toISOString(),
+			nowMs: now.getTime(),
+			recentWindowMs: resolveRecentWindowMs(process.env),
+			ownership,
+			...(projectionDegraded ? { projectionDegraded } : {}),
+			collapse: false,
+		});
+	}
+	return renderCommitments(merged, {
 		now: now.toISOString(),
 		nowMs: now.getTime(),
-		recentWindowMs: resolveRecentWindowMs(process.env),
 		ownership,
 		...(projectionDegraded ? { projectionDegraded } : {}),
-		...(opts?.dedupeDebt ? { dedupeDebt: true } : {}),
-		// /board --all：逐单全量（不折叠），结构化全史查 /portfolio
-		...(opts?.allHistory ? { collapse: false } : {}),
 	});
 }
 
@@ -378,6 +413,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 
 	/** 最近一次推送的计数判变键（session 生命周期内；null = 未推过）。 */
 	let lastCountsKey: string | null = null;
+	/** 最近一次推送时的 label→五态映射（门铃行带名：变化单名取差集，P3b）。 */
+	let lastStates: Map<string, BoardFiveState> | undefined;
 	/** 弱引用当前会话操作面（ticker 用；stale 全兜底）。 */
 	/** 最近活动时刻（活跃期绝不碰前缀）。 */
 	let lastActivityMs = Date.now();
@@ -428,6 +465,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			// 快照即基线：计数判变键以快照现势锚定，之后的推送只报增量变化
 			const { records } = collectRecords(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown");
 			lastCountsKey = countsKey(records);
+			lastStates = new Map(records.map((r) => [r.label, fiveStateOf(r)]));
 		} catch {
 			return; // stale：放弃注入（新运行时自行接管）
 		}
@@ -446,9 +484,13 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const key = countsKey(records);
 		if (key === lastCountsKey) return; // 计数无变化：什么都不产生
 		lastCountsKey = key;
+		// 门铃行带名（P3b）：判变贴尾时附变化单名（在跑 2→3（+label））；
+		// 判变语义不变——数字没变零注入。
+		const line = countsDeltaLine(records, lastStates);
+		lastStates = new Map(records.map((r) => [r.label, fiveStateOf(r)]));
 		try {
 			pi.sendMessage(
-				{ customType: MSG_COUNTS, content: countsLine(records), display: true, details: { at: new Date().toISOString(), key } },
+				{ customType: MSG_COUNTS, content: line, display: true, details: { at: new Date().toISOString(), key } },
 				{ triggerTurn: false },
 			);
 		} catch {
