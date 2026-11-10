@@ -39,6 +39,8 @@ export function noteStale(noteUpdatedAt: string | undefined, nowMs: number): boo
 
 import type { TabDispositions, DeliveryRecord } from "./dispositions.ts";
 import type { OwnershipSummary } from "./reconcile-core.ts";
+import type { BoardFiveState } from "./projection.ts";
+import { stateCountsLine } from "./projection.ts";
 
 /** 看板上一行 = 一个 tab 的生命周期记录。 */
 export interface TabRecord {
@@ -420,19 +422,28 @@ export function fmtDuration(ms: number): string {
 }
 
 /**
- * 门铃计数（补录八拍板，▲补录十一措辞）：单行计数 `在跑 N · 挂账 N · 待答 N`。
- * 挂账 = 带真挂账（非占位文本）的 tab 数；待答 = 有待答复提问的 tab 数
- * （原 ⚑N 改可读词）。这是模型常态上下文里唯一的看板推送（明细撤出，
- * 由 tab_board/portfolio 拉取）。
+ * 五态判定（BOARD-EVENTS-UNIFY §5 拍板，行级）：互斥取最高优先——
+ * 在跑（存活核对）> 待答（提问未 ack）> 异常 > 挂账 > 已结束。
+ * 在跑最优先是 §11-5 一致性验收的硬约束：在跑数必须恒等于 tmux 实际存活窗口数。
+ * 快照(无主)（补录十九）不计在跑，归入异常（归属核对异常，可见可排查）。
+ */
+export function fiveStateOf(r: TabRecord): BoardFiveState {
+	if (r.status === "running") return "在跑";
+	if (r.status === "orphan-snapshot") return "异常";
+	if ((r.pendingQuestions ?? 0) > 0) return "待答";
+	if ((r.live?.errStreak ?? 0) > 0) return "异常";
+	const d = r.deliveries;
+	if ((d && (d.debt > 0 || d.followUp > 0 || d.stalePending > 0)) || !isPlaceholderDebt(r.openItems)) return "挂账";
+	return "已结束";
+}
+
+/**
+ * 门铃计数（BOARD-EVENTS-UNIFY §8 拍板后的浓缩格式）：单行五态总计
+ * `在跑 N · 待答 N · 异常 N · 挂账 N`。只在状态迁移时贴尾追加一行
+ * （countsKey 判变），明细由 tab_board/portfolio 拉取——周期性整表推送不存在。
  */
 export function countsLine(records: TabRecord[]): string {
-	let running = 0, debt = 0, pending = 0;
-	for (const r of records) {
-		if (r.status === "running") running++;
-		if (!isPlaceholderDebt(r.openItems)) debt++;
-		if ((r.pendingQuestions ?? 0) > 0) pending++;
-	}
-	return `[tab 计数] 在跑 ${running} · 挂账 ${debt} · 待答 ${pending}（明细 tab_board / portfolio）`;
+	return `[tab 计数] ${stateCountsLine(records.map(fiveStateOf))}（明细 tab_board / portfolio）`;
 }
 
 /** 计数判变键（补录八）：仅三元组，计数没变 = 键不变 = 不产生任何注入/改写。 */
@@ -528,7 +539,7 @@ export function hasDispositionDebt(r: TabRecord): boolean {
  */
 export function renderBoard(
 	records: TabRecord[],
-	opts?: { now?: string; nowMs?: number; recentWindowMs?: number; dedupeDebt?: boolean; collapse?: boolean; detail?: boolean; debtOnly?: boolean; ownership?: OwnershipSummary },
+	opts?: { now?: string; nowMs?: number; recentWindowMs?: number; dedupeDebt?: boolean; collapse?: boolean; detail?: boolean; debtOnly?: boolean; ownership?: OwnershipSummary; projectionDegraded?: string },
 ): string {
 	const counts = { running: 0, reported: 0, exited: 0, closed: 0, "dead-inferred": 0, "orphan-snapshot": 0 } as Record<TabStatus, number>;
 	for (const r of records) counts[r.status]++;
@@ -597,6 +608,11 @@ export function renderBoard(
 				: `存活核对不可用（tmux 不可用；在跑计数保守沿用，未做归属判定）`,
 		);
 	}
+	// 事件投影降级标注（BOARD-EVENTS-UNIFY 红线）：事件日志不可用时明确报出，
+	// 读数已回退旧台账口径，不虚计。
+	if (opts?.projectionDegraded) lines.push(`事件投影不可用（${opts.projectionDegraded}）：读数回退旧台账口径，未虚计`);
+	// 五态页脚（§5 拍板）：一行总计，已结束不进页脚。
+	lines.push(`五态总计：${stateCountsLine(records.map(fiveStateOf))}`);
 	return lines.join("\n");
 }
 

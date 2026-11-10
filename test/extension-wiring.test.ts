@@ -433,20 +433,13 @@ const deliveryFrom = (
 	at: new Date().toISOString(),
 });
 
-test("delivery mail → direct card: full text in details, lean content, zero context injection", async () => {
+test("P2 拉模式（BOARD-EVENTS-UNIFY §8）：结论投递只落事件+计数——不渲染卡片、不注入（直通退役）", async () => {
 	await withSteward(async (s) => {
 		await s.mail(deliveryFrom(s, "结论", "任务完成，已提交。", { unclassified: true }));
 
 		const cards = s.sent.filter((m) => m.customType === MSG_DELIVERY);
-		assert.equal(cards.length, 1);
-		assert.deepEqual(cards[0].options, { triggerTurn: false });
-		// 上下文零占用：进上下文的 content 只有信封头一行
-		assert.match(cards[0].content, /^\[tab 邮件 #1 · api-abc \(api\) · kind:结论 · 未分类/);
-		assert.ok(!cards[0].content.includes("任务完成"), "原文不得进上下文");
-		// 直通用户：原文在 details，渲染器拿得到
-		assert.equal(cards[0].details?.text, "任务完成，已提交。");
-		assert.equal(cards[0].details?.unclassified, true);
-		assert.equal(s.userMessages.length, 0, "投递绝不直接注入 LLM 上下文");
+		assert.equal(cards.length, 0, "结论/中间叙述不再直通渲染成卡片");
+		assert.equal(s.userMessages.length, 0, "投递绝不注入 LLM 上下文（懒注入已退役）");
 	});
 });
 
@@ -462,43 +455,33 @@ test("kind:提问 delivery arms the @N routing; plain input passes through", asy
 	});
 });
 
-test("lazy injection: undigested deliveries ride along with the user's next message", async () => {
+test("P2 拉模式：懒注入退役——结论/中间叙述不随用户输入注入", async () => {
 	await withSteward(async (s) => {
 		await s.mail(deliveryFrom(s, "结论", "第一封结论"));
 		await s.mail(deliveryFrom(s, "中间叙述", "进度叙述"));
-		assert.equal(s.userMessages.length, 0, "到达时不注入（懒）");
+		assert.equal(s.userMessages.length, 0, "到达时不注入");
 
-		await s.input("管家你看下进度"); // passthrough：懒注入随行
+		await s.input("管家你看下进度"); // passthrough：拉模式下什么都不随行
 		await sleep(20);
-		assert.equal(s.userMessages.length, 1);
-		assert.match(s.userMessages[0], /tab 邮件懒注入 · 2 封未消化/);
-		assert.match(s.userMessages[0], /第一封结论/);
-		assert.match(s.userMessages[0], /进度叙述/);
+		assert.equal(s.userMessages.length, 0, "拉模式：投递只落事件+计数，不进对话");
 
-		// 已消化：下一次输入不再重复注入
+		// 已消化语义不再存在：下一次输入同样零注入
 		await s.input("再来一句");
 		await sleep(20);
-		assert.equal(s.userMessages.length, 1);
+		assert.equal(s.userMessages.length, 0);
 	});
 });
 
-test("lazy injection after direct talk: digest path (定稿⑤，机械拼)", async () => {
+test("P2 拉模式：直接对话后的后续投递也不再注入（对账摘要链路退役）", async () => {
 	await withSteward(async (s) => {
 		await s.mail(deliveryFrom(s, "提问", "A or B?", { tabSessionId: s.tabId }));
-		// 直接对话：@N 答复成功送达（tab 控制面真实在听）→ directTalk 标记
+		// 直接对话：@N 答复成功送达（tab 控制面真实在听）
 		assert.deepEqual(await s.input("@1 用 A"), { action: "handled" });
 		await s.mail(deliveryFrom(s, "结论", "已按 A 执行", { tabSessionId: s.tabId }));
 
 		await s.input("管家同步一下");
 		await sleep(20);
-		assert.equal(s.userMessages.length, 1);
-		// 测试场无 tmux/registry → 拿不到 tab 会话文件，对账摘要诚实降级：
-		// 取最后一封原文并标注不可得（buildReconciliationDigest 本体在
-		// delivery.test.ts 单测覆盖，真机全回路见冒烟）。
-		assert.match(s.userMessages[0], /对账摘要 api-abc \(api\) · 机械拼/);
-		assert.match(s.userMessages[0], /会话文件不可得/);
-		assert.match(s.userMessages[0], /已按 A 执行/);
-		assert.ok(!s.userMessages[0].includes("A or B?"), "不再整段重投旧原文");
+		assert.equal(s.userMessages.length, 0, "拉模式：不再注入对账摘要/原文");
 	});
 });
 
@@ -597,16 +580,18 @@ test("stale ctx 回归：report 投递路径 sendUserMessage 抛 stale → 轮�
 /* 补录十七：结构化信封 / §6 处置台账入账 / §8-4 系统通知入队            */
 /* ------------------------------------------------------------------ */
 
-test("补录十七：delivery 卡片为结构化信封（3 行块：路由头 + 窗口/会话/相位/结算龄 + 轮/commit/ctx/序号/模型）", async () => {
+test("补录十七：delivery 卡片为结构化信封（3 行块；P2 拉模式只有提问/系统通知走一行唤起）", async () => {
 	await withSteward(async (s) => {
-		await s.mail(deliveryFrom(s, "结论", "结构化信封正文"));
+		await s.mail(deliveryFrom(s, "提问", "结构化信封提问"));
 		const card = s.sent.find((m) => m.customType === MSG_DELIVERY);
 		assert.ok(card);
 		const lines = String(card.content).split("\n");
 		assert.equal(lines.length, 3, "正文完整：无截断行");
-		assert.match(lines[0], /^\[tab 邮件 #\d+ · api-abc \(api\) · kind:结论 · 原文已直通用户\]$/);
+		assert.match(lines[0], /^\[tab 邮件 @\d+ · api-abc \(api\) · kind:提问 · 拉模式·唤起\]$/);
 		assert.match(lines[1], /窗口 — · 会话 pps-wire-tab-\S+ · 相位 — · 结算 \S+（龄 \S+）/);
 		assert.match(lines[2], /轮 3 · commit — · ctx — · 第 1 封 · 模型 —/);
+		// 一行唤起不带正文：details.text 置空（原文看 /tab-board / tab_history）
+		assert.equal(card.details?.text, "", "唤起卡不带正文");
 	});
 });
 
@@ -649,11 +634,10 @@ test("补录十七（§8-4）：tombstone 走统一队列——delivery 信封�
 		const tomb = s.sent.find((m) => m.customType === MSG_TOMBSTONE);
 		assert.ok(tomb, "tombstone 卡照常发（自退管线共用）");
 		assert.equal(s.statuses.get(STATUS_KEY), undefined, "系统通知不参与待答统计，问题已随撤");
-		// 计入懒注入账：随下一条用户输入入上下文
+		// P2 拉模式：系统通知一行唤起，正文不随输入注入
 		await s.input("管家看下自退通知");
 		await sleep(20);
-		assert.equal(s.userMessages.length, 1);
-		assert.match(s.userMessages[0], /tab 自退 api-abc/);
+		assert.equal(s.userMessages.length, 0, "拉模式：系统通知不注入正文");
 	});
 });
 

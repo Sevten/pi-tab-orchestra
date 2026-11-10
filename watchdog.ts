@@ -24,10 +24,12 @@ import { execTmux, parseListWindows, LIST_FORMAT } from "./tabs.ts";
 import {
 	annotateEvent,
 	appendEvents,
+	evaluateDebtSignals,
 	evaluateSignals,
 	findOriginInEntries,
 	formatAlert,
 	pruneAndFilter,
+	type DebtLedgerView,
 	type LedgerTabView,
 	type SnapshotView,
 	type Verdict,
@@ -35,6 +37,7 @@ import {
 	type WatchdogState,
 	type WatchdogThresholds,
 } from "./watchdog-core.ts";
+import { DELIVERY_LEDGER_VERSION, type DeliveryLedger } from "./dispositions.ts";
 import {
 	isTabAliveByLabel,
 	freshLabelsFromSnapshots,
@@ -73,6 +76,8 @@ export interface WatchdogFileConfig {
 	errBurst?: number;
 	cooldownMin?: number;
 	globalCooldownMin?: number;
+	debtQuestionMin?: number;
+	receiptUnhandledMin?: number;
 }
 
 export interface WatchdogRunConfig {
@@ -119,6 +124,8 @@ export function resolveWatchdogConfig(
 			errBurst: pick(envNum(env.PI_PPS_WD_ERR_BURST), fileNum(file.errBurst), 3),
 			cooldownMin: pick(envNum(env.PI_PPS_WD_COOLDOWN_MIN), fileNum(file.cooldownMin), 60),
 			globalCooldownMin: pick(envNum(env.PI_PPS_WD_GLOBAL_COOLDOWN_MIN), fileNum(file.globalCooldownMin), 5),
+			debtQuestionMin: pick(envNum(env.PI_PPS_WD_DEBT_QUESTION_MIN), fileNum(file.debtQuestionMin), 30),
+			receiptUnhandledMin: pick(envNum(env.PI_PPS_WD_RECEIPT_STALE_MIN), fileNum(file.receiptUnhandledMin), 24 * 60),
 		},
 	};
 }
@@ -253,6 +260,41 @@ export function scanRegistryTabs(root: string): RegistryTabView[] {
 	} catch {
 		return [];
 	}
+}
+
+/**
+ * 处置台账扫描（BOARD-EVENTS-UNIFY §8 P2）：delivery-ledger/<originSessionId>.json
+ * 全量读出为 DebtLedgerView（origin 地址 = 文件名）。坏文件跳过；目录不可读 = 空集
+ * （保守：不虚报 DebtView 告警）。
+ */
+export function scanDeliveryRecords(root: string): DebtLedgerView[] {
+	const dir = join(root, "delivery-ledger");
+	let names: string[];
+	try {
+		names = readdirSync(dir).filter((n) => n.endsWith(".json"));
+	} catch {
+		return [];
+	}
+	const out: DebtLedgerView[] = [];
+	for (const name of names) {
+		try {
+			const parsed = JSON.parse(readFileSync(join(dir, name), "utf8")) as DeliveryLedger;
+			if (parsed?.v !== DELIVERY_LEDGER_VERSION || !parsed.deliveries) continue;
+			for (const rec of Object.values(parsed.deliveries)) {
+					out.push({
+						id: rec.id,
+						tab: rec.tab,
+						kind: rec.kind,
+						disposition: rec.disposition,
+						settledAt: rec.settledAt,
+						originSessionId: name.replace(/\.json$/, ""),
+					});
+				}
+		} catch {
+			/* 单文件坏：跳过 */
+		}
+	}
+	return out;
 }
 
 /** 派遣中（存活 ∧ 未交付）的 tab：sessionId → 完整记录。 */
@@ -445,12 +487,15 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 			scanLedgers(deps.stateRoot),
 			scanSnapshots(deps.stateRoot),
 		);
+		// DebtView 两条新规则（BOARD-EVENTS-UNIFY §8 P2）：处置台账全量扫描，
+		// origin 地址 = 账本文件名（origin sessionId）。与存活无关，不过 filterDeadSignals。
+		const debtSignals = evaluateDebtSignals(scanDeliveryRecords(deps.stateRoot), config.thresholds, now);
 		const out = filterDeadSignals(
 			evaluateSignals(ledgers, snapshots, config.thresholds, now),
 			deps.windowIdByLabel,
 			deps.aliveWindowIds,
 			deps.legacy,
-		);
+		).concat(debtSignals);
 		// origin 地址由 registry 直接供（不再逐会话解析面包屑）
 		for (const s of out) {
 			if (!s.originSessionId) {

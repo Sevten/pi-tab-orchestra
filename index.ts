@@ -127,9 +127,8 @@ import { parseReportMessage, type TabStatus } from "./board-core.ts";
 import {
 	deliverOnSettle,
 	resolveOriginSessionId,
-	buildReconciliationDigest,
-	buildLazyInjection,
 } from "./delivery.ts";
+import { deliveryRenderMode } from "./projection.ts"; // BOARD-EVENTS-UNIFY P2：拉模式消费端
 import { basename, join } from "node:path";
 import {
 	IDLE_CONFIG_FILE,
@@ -321,11 +320,11 @@ export default function (pi: ExtensionAPI) {
 		return box;
 	});
 
-	/** 补录十三②③：settle 投递直通用户的渲染器——原文在 details 只给渲染器，
-	 *  进上下文的正文只有信封头一行（零上下文占用）。 */
+	/** 补录十三②③：settle 投递渲染器。BOARD-EVENTS-UNIFY §8 P2 拉模式：只有
+	 *  提问/系统通知走一行唤起（details.text 为空即不渲染正文）；渲染路径
+	 *  永不读 blob 正文（§11-2 红线）。 */
 	pi.registerMessageRenderer<DeliveryDetails>(MSG_DELIVERY, (message, { outputPad }, theme) => {
 		const d = message.details;
-		const raw = typeof message.content === "string" ? message.content : "";
 		const kindColor = d?.kind === "提问" ? "warning" : d?.kind === "结论" ? "success" : "dim";
 		const id = d?.kind === "提问" ? `@${d.n}` : `#${d?.n ?? "?"}`;
 		const head = theme.fg(
@@ -335,11 +334,12 @@ export default function (pi: ExtensionAPI) {
 		const hint = theme.fg(
 			"dim",
 			d?.kind === "提问"
-				? `↳ ${id} <答复> 直回 tab · 直接输入=回管家 · 原文未占管家上下文（下次发消息时懒注入）`
-				: "↳ 原文未占管家上下文（下次你发消息时自动懒注入）",
+				? `↳ @N <答复> 直回 tab · 直接输入=回管家 · 拉模式：正文不进对话（/tab-board / tab_history）`
+				: "↳ 一行唤起（拉模式）：明细 /tab-board",
 		);
+		const body = d?.text ? `\n${d.text}` : "";
 		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
-		box.addChild(new Text(`${head}\n${d ? d.text : raw}\n${hint}`, 0, 0));
+		box.addChild(new Text(`${head}${body}\n${hint}`, 0, 0));
 		return box;
 	});
 
@@ -445,15 +445,15 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	/**
-	 * 补录十三②：settle 投递直通收信。任何 kind 都机械渲染成卡片（原文进
-	 * details 只给渲染器），入懒注入队列；kind 提问同时入问答看板（@N 直回
-	 * 路由，系统通知不参与「待答」统计）。
+	 * 补录十三②：settle 投递收信。BOARD-EVENTS-UNIFY §8 拍板（P2 拉模式）：
+	 * kind 结论/中间叙述 只落事件+计数（不渲染卡片、不通知、不注入）；
+	 * kind 提问与系统通知保留一行唤起（不带正文，正文看 /tab-board 或
+	 * tab_history）。懒注入/信封直通渲染链条退役（deliveryQueue 已删）。
 	 * 补录十七：信封结构化（窗口/相位/commit/ctx/序号，缺字段诚实留 —）+
 	 * 投递即入 §6 处置台账（待处置）；kind 系统通知的 tombstone 子类照常
 	 * 触发机械侧效果（释放相位/撤问题/MSG_TOMBSTONE 卡）。
 	 */
-	const deliveryQueue: DeliveryDetails[] = [];
-	/** 直接对话过的 tab：下次懒注入时改用对账摘要（定稿⑤，机械拼）。 */
+	/** 直接对话过的 tab：懒注入已退役，标记保留为空（P3 删除）。 */
 	const directTalkTabs = new Set<string>();
 	let deliverySeq = 0;
 	/** 补录十七：信封序号（本会话第 N 封投递，与路由编号 @n 分开计数）。 */
@@ -544,51 +544,35 @@ export default function (pi: ExtensionAPI) {
 		} catch {
 			/* 账本写不进不致命：卡片照常渲染 */
 		}
-		deliveryQueue.push(d);
+		const mode = deliveryRenderMode(d.kind, Boolean(p.system));
+		if (mode === "silent") {
+			// 拉模式：结论/中间叙述只落事件+计数（事件已 emit），零唤起零注入。
+			return;
+		}
+		// oneline：一行唤起（不带正文）——details.text 置空，渲染器只出抬头行。
+		const dCard: DeliveryDetails = { ...d, text: "" };
 		// 注：不清 directTalkTabs——用户↔tab 直接对话后，tab 的后续投递仍属
-		// 这场对话，懒注入继续用对账摘要（直到注入完成、管家追上进度才清）。
+		// 这场对话（懒注入已退役，标记仅保留语义）。
 		piSend(() =>
 			pi.sendMessage(
-				{ customType: MSG_DELIVERY, content: deliveryCardText(d), display: true, details: d },
+				{ customType: MSG_DELIVERY, content: deliveryCardText(dCard), display: true, details: dCard },
 				{ triggerTurn: false },
 			),
 		);
 		refreshQuestionStatus();
 		notifyQuiet(
 			lastCtx,
-			`tab ${d.tabLabel} 投递（kind:${d.kind}${d.unclassified ? " · 未分类" : ""}）：${d.text.replace(/\s+/g, " ").slice(0, 100)}`,
+			`tab ${d.tabLabel} 投递唤起（kind:${d.kind}${d.unclassified ? " · 未分类" : ""}）——正文 /tab-board 或 tab_history`,
 			"info",
 		);
 	};
 
 	/**
-	 * 补录十三②：懒注入——用户下一次发消息时，未消化的投递原文（或直接对话
-	 * tab 的对账摘要）才随消息注入 origin 上下文。呈现场与上下文占用解耦。
+	 * 懒注入已退役（BOARD-EVENTS-UNIFY §8 P2 拍板：拉模式，普通回执不再
+	 * 进 origin 对话）。保留空函数兼容旧调用点。
 	 */
 	const injectPendingDeliveries = (): void => {
-		if (deliveryQueue.length === 0) return;
-		const pending = [...deliveryQueue];
-		deliveryQueue.length = 0;
-		const text = buildLazyInjection(pending, {
-			directTalk: (tabSessionId) => directTalkTabs.has(tabSessionId),
-			digest: (tabSessionId, group) => {
-				// 注入完成 = 管家已追上，直接对话期结束。
-				directTalkTabs.delete(tabSessionId);
-				const tab = registry.load().find((t) => {
-					const sf = t.sessionFile;
-					return sf && sessionIdFromSessionFile(sf) === tabSessionId;
-				});
-				if (!tab?.sessionFile) return null;
-				const baseline = Math.max(0, ...group.map((d) => d.turn ?? 0));
-				return buildReconciliationDigest({
-					label: group[0].tabLabel,
-					project: group[0].tabProject,
-					sessionFile: tab.sessionFile,
-					baselineTurn: baseline,
-				});
-			},
-		});
-		piSend(() => pi.sendUserMessage(text, { deliverAs: "followUp" }));
+		/* retired: deliveryQueue 已删，投递只落事件+计数 */
 	};
 
 	/**
@@ -1869,7 +1853,7 @@ export default function (pi: ExtensionAPI) {
 			});
 			if (!res.ok) return textResult(`Error: ${res.error}`);
 			saveDeliveryLedger(mySessionId, ledger);
-			// 事件日志双写（P1）：ack 蕴含 consume（处置即已读）
+			// 事件日志双写（P1）：ack 蕴含 consume（处置即已读，§3.3 拍板）
 			emitEvent({
 				type: "ack",
 				tab: tab.label,
@@ -1879,6 +1863,14 @@ export default function (pi: ExtensionAPI) {
 				note: res.record.note,
 				by: `${projectName(process.cwd())} origin`,
 			});
+			// ack 蕴含 consume（BOARD-EVENTS-UNIFY §3.3）：kind:提问 处置即已读，
+			// 待答路由同步撤卡（不需再 @N 回答）。
+			if (res.record.kind === "提问") {
+				for (const q of board.list()) {
+					if (q.mailId === res.record.id) board.remove(q.n);
+				}
+				refreshQuestionStatus();
+			}
 			const r = res.record;
 			return textResult(
 				(res.changed ? `Recorded: ` : `No-op (idempotent): `) +

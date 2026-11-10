@@ -121,7 +121,7 @@ export interface DeliveryDetails {
  */
 export function deliveryCardText(d: DeliveryDetails): string {
 	const id = d.kind === "提问" ? `@${d.n}` : `#${d.n}`;
-	const head = `[tab 邮件 ${id} · ${d.tabLabel} (${d.tabProject}) · kind:${d.kind}${d.unclassified ? " · 未分类" : ""} · 原文已直通用户]`;
+	const head = `[tab 邮件 ${id} · ${d.tabLabel} (${d.tabProject}) · kind:${d.kind}${d.unclassified ? " · 未分类" : ""} · 拉模式·唤起]`;
 	const dash = "—";
 	const o = (v: string | number | null | undefined) => (v === undefined || v === null || v === "" ? dash : String(v));
 	const age = (() => {

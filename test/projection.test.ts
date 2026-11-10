@@ -1,0 +1,134 @@
+/**
+ * projection — 读侧投影单测（BOARD-EVENTS-UNIFY §12 P2）。
+ * 覆盖：五态 fold（含互斥优先级）、ack 蕴含 consume、直通关闭（拉模式判定）、
+ * 降级路径（事件日志不可用保守回退，不虚计）、五态页脚口径。
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	deliveryRenderMode,
+	foldProjection,
+	readProjection,
+	stateCountsLine,
+	stateOf,
+	unansweredQuestions,
+	type TabEvent,
+} from "../projection.ts";
+
+const AT = "2026-11-10T12:00:00.000Z";
+let seq = 0;
+const ev = (over: Partial<TabEvent>): TabEvent =>
+	({ v: 1, id: `ev-${++seq}`, at: AT, ...over } as TabEvent);
+
+const NOW = Date.parse("2026-11-10T13:00:00.000Z"); // 投递后 1h
+
+test("五态 fold：在跑 > 待答 > 异常 > 挂账 > 已结束（互斥取最高优先）", () => {
+	// 在跑优先（§11-5 一致性：在跑数 = 存活窗口数）
+	const p1 = foldProjection([ev({ type: "spawn", tab: "a" })]);
+	assert.equal(stateOf(p1.tabs.get("a")!), "在跑");
+	// exit 终态 + 无投递 → 已结束
+	const p2 = foldProjection([ev({ type: "spawn", tab: "b" }), ev({ type: "exit", tab: "b", at: AT })]);
+	assert.equal(stateOf(p2.tabs.get("b")!), "已结束");
+	// 未答提问 → 待答（压过已结束/挂账）
+	const p3 = foldProjection([
+		ev({ type: "spawn", tab: "c" }),
+		ev({ type: "deliver", tab: "c", deliveryId: "d1", kind: "结论", settledAt: AT }),
+		ev({ type: "deliver", tab: "c", deliveryId: "d2", kind: "提问", settledAt: AT }),
+	]);
+	assert.equal(stateOf(p3.tabs.get("c")!, {}, { now: NOW }), "待答");
+	assert.equal(unansweredQuestions(p3.tabs.get("c")!), 1);
+	// 异常不压过待答（判定序：待答 > 异常，§5 表序）
+	assert.equal(stateOf(p3.tabs.get("c")!, { anomaly: true }, { now: NOW }), "待答", "待答优先于异常");
+	// 挂账：回执超 24h 未处置
+	const p4 = foldProjection([
+		ev({ type: "deliver", tab: "d", deliveryId: "d3", kind: "结论", settledAt: "2026-11-09T00:00:00.000Z" }),
+	]);
+	assert.equal(stateOf(p4.tabs.get("d")!, { alive: false }, { now: NOW }), "挂账");
+	// 异常压过挂账
+	assert.equal(stateOf(p4.tabs.get("d")!, { anomaly: true }, { now: NOW }), "异常");
+	// 有欠账处置 → 挂账
+	const p5 = foldProjection([
+		ev({ type: "deliver", tab: "e", deliveryId: "d4", kind: "结论", settledAt: AT }),
+		ev({ type: "ack", tab: "e", deliveryId: "d4", disposition: "有欠账", at: AT }),
+	]);
+	assert.equal(stateOf(p5.tabs.get("e")!, { alive: false }, { now: NOW }), "挂账");
+	// 已回执且已处置 → 已结束
+	const p6 = foldProjection([
+		ev({ type: "deliver", tab: "f", deliveryId: "d5", kind: "结论", settledAt: AT }),
+		ev({ type: "ack", tab: "f", deliveryId: "d5", disposition: "已交付", at: AT }),
+	]);
+	assert.equal(stateOf(p6.tabs.get("f")!, { alive: false }, { now: NOW }), "已结束");
+});
+
+test("ack 蕴含 consume：ack 后投递出未决集，不需要 consume 事件（§3.3 拍板）", () => {
+	const p = foldProjection([
+		ev({ type: "deliver", tab: "a", deliveryId: "d1", kind: "结论", settledAt: AT }),
+		ev({ type: "deliver", tab: "a", deliveryId: "d2", kind: "提问", settledAt: AT }),
+		ev({ type: "ack", tab: "a", deliveryId: "d1", disposition: "已交付", at: AT }),
+	]);
+	const t = p.tabs.get("a")!;
+	assert.equal(t.unacked.size, 1, "只剩未 ack 的提问");
+	assert.equal(unansweredQuestions(t), 1);
+	assert.equal(t.ackCount, 1);
+	assert.deepEqual(p.debts.filter((x) => x.deliveryId === "d1"), [], "已 ack 不再是欠账");
+});
+
+test("直通关闭（拉模式判定）：结论/中间叙述 → silent；提问/系统通知 → oneline", () => {
+	assert.equal(deliveryRenderMode("结论", false), "silent");
+	assert.equal(deliveryRenderMode("中间叙述", false), "silent");
+	assert.equal(deliveryRenderMode("提问", false), "oneline");
+	assert.equal(deliveryRenderMode("系统通知", true), "oneline");
+});
+
+test("降级路径：事件目录读失败 → degraded，不虚计；无事件 = 正常空投影", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-proj-"));
+	try {
+		// 正常：空目录（无 events/ 子目录）= 空投影，不是降级
+		const empty = readProjection(dir);
+		assert.equal(empty.degraded, false);
+		assert.equal((empty as { tabs: Map<string, unknown> }).tabs.size, 0);
+		// 事件文件可读 → fold 出 tab
+		mkdirSync(join(dir, "events", "proj-a"), { recursive: true });
+		writeFileSync(
+			join(dir, "events", "proj-a", "events.jsonl"),
+			JSON.stringify({ v: 1, id: "x1", at: AT, type: "spawn", tab: "t1" }) + "\n",
+		);
+		const ok = readProjection(dir);
+		assert.equal(ok.degraded, false);
+		assert.ok((ok as { tabs: Map<string, unknown> }).tabs.has("t1"));
+		// 坏：events/proj-a 变成文件使 readdir/read 失败 → degraded
+		rmSync(join(dir, "events", "proj-a"), { recursive: true });
+		writeFileSync(join(dir, "events", "proj-a"), "not a dir");
+		const bad = readProjection(dir);
+		assert.equal(bad.degraded, true, "读失败必须显式降级");
+		assert.match((bad as { reason: string }).reason, /unreadable|not a directory/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("五态页脚口径：`在跑 N · 待答 N · 异常 N · 挂账 N`（已结束不进页脚）", () => {
+	assert.equal(
+		stateCountsLine(["在跑", "在跑", "待答", "异常", "挂账", "已结束"]),
+		"在跑 2 · 待答 1 · 异常 1 · 挂账 1",
+	);
+});
+
+test("fold 重放确定性：删快照后仅凭事件日志重建结果一致（§11-1 种子）", () => {
+	const events = [
+		ev({ type: "spawn", tab: "a" }),
+		ev({ type: "deliver", tab: "a", deliveryId: "d1", kind: "提问", settledAt: AT }),
+		ev({ type: "ack", tab: "a", deliveryId: "d1", disposition: "需追问", at: AT }),
+		ev({ type: "deliver", tab: "a", deliveryId: "d2", kind: "结论", settledAt: AT }),
+	];
+	const r1 = foldProjection(events, { now: NOW });
+	const r2 = foldProjection([...events].reverse().slice().reverse(), { now: NOW });
+	assert.deepEqual(
+		[...r1.debts].sort((a, b) => a.deliveryId.localeCompare(b.deliveryId)),
+		[...r2.debts].sort((a, b) => a.deliveryId.localeCompare(b.deliveryId)),
+	);
+	assert.equal(r1.tabs.get("a")!.deliverCount, r2.tabs.get("a")!.deliverCount);
+});

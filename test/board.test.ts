@@ -534,7 +534,7 @@ test("门铃计数：压缩后冻结快照一次；计数变化贴尾追加 MSG_
 		assert.equal(r1, undefined, "不再产生任何 context_edit 历史改写");
 		assert.equal(h.sent.length, 2);
 		assert.equal(h.sent[1]!.customType, "tab-counts");
-		assert.match(h.sent[1]!.content, /在跑 \d+ · 挂账 \d+ · 待答 \d+/);
+		assert.match(h.sent[1]!.content, /在跑 \d+ · 待答 \d+ · 异常 \d+ · 挂账 \d+/);
 		// 已结无欠账 tab 落计数、不逐行罗列（明细撤出模型上下文）
 		assert.ok(!h.sent[1]!.content.includes("web-2 ("), "计数行不含明细行");
 		// 再 turn_end：计数已同步，不再追加
@@ -558,8 +558,10 @@ test("门铃计数：⚑ 出现时计数行变化（不作为就坏事的信号�
 	assert.notEqual(k1, k2);
 	// 占位挂账（「无」类）不算挂账、不驱动键变化
 	assert.equal(countsKey([mk("a", "running", "无。备注：已全部处置")]), k0);
-	assert.match(countsLine([mk("a", "running", undefined, 2)]), /待答 1/);
+	// 五态互斥（在跑最优先，§11-5 一致性约束）：running 行归在跑，待答要已结束行才计
+	assert.match(countsLine([mk("a", "reported", undefined, 2)]), /待答 1/);
 	assert.match(countsLine([mk("a", "reported", "3 条建议")]), /挂账 1/);
+	assert.match(countsLine([mk("a", "running")]), /在跑 1 · 待答 0 · 异常 0 · 挂账 0/);
 });
 
 test("TTL 对齐维护：空闲≈阈值触发一次真压缩；活跃期绝不触发；活动重置冷却", async () => {

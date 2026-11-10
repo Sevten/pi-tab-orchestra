@@ -45,6 +45,10 @@ export interface WatchdogThresholds {
 	cooldownMin: number;
 	/** 全局最小唤醒间隔（分钟，护栏 18）：任一告警后的全局静默窗。 */
 	globalCooldownMin: number;
+	/** ⑦ DebtView：kind:提问 未答超时（分钟，BOARD-EVENTS-UNIFY §8 拍板，默认 30）。 */
+	debtQuestionMin: number;
+	/** ⑧ DebtView：回执未处置超时（分钟，拍板 24h）。 */
+	receiptUnhandledMin: number;
 }
 
 export function resolveThresholds(env: Record<string, string | undefined> = process.env): WatchdogThresholds {
@@ -61,6 +65,8 @@ export function resolveThresholds(env: Record<string, string | undefined> = proc
 		errBurst: num("PI_PPS_WD_ERR_BURST", 3),
 		cooldownMin: num("PI_PPS_WD_COOLDOWN_MIN", 60),
 		globalCooldownMin: num("PI_PPS_WD_GLOBAL_COOLDOWN_MIN", 5),
+		debtQuestionMin: num("PI_PPS_WD_DEBT_QUESTION_MIN", 30),
+		receiptUnhandledMin: num("PI_PPS_WD_RECEIPT_STALE_MIN", 24 * 60),
 	};
 }
 
@@ -104,7 +110,10 @@ export type SignalKind =
 	| "overdue"
 	| "silent-idle"
 	| "err-burst"
-	| "provider-error";
+	| "provider-error"
+	// BOARD-EVENTS-UNIFY §8 P2：DebtView 两条新规则
+	| "debt-question"
+	| "receipt-unhandled";
 
 export interface WatchSignal {
 	kind: SignalKind;
@@ -254,7 +263,61 @@ export function evaluateSignals(
 }
 
 /* ------------------------------------------------------------------ */
-/* 冷却去重（状态纯更新）                                              */
+// ⑦⑧ DebtView 信号（BOARD-EVENTS-UNIFY §8 拍板：watchdog 唯一唤起源）
+/** 处置台账记录的 DebtView 视图（dispositions.DeliveryRecord 的子集）。 */
+export interface DebtLedgerView {
+	id: string;
+	tab: string;
+	kind: string;
+	disposition: string;
+	settledAt: string;
+	/** origin 地址（delivery-ledger 文件名 = origin sessionId）。 */
+	originSessionId: string;
+}
+
+/**
+ * DebtView 两条新规则（watchdog 唯一主动唤起源的补充）：
+ * ⑦ kind:提问 的投递未处置（待处置 = 未 ack）超 N 分钟（默认 30）→ debt-question；
+ * ⑧ 回执（任意 kind）超 24h 未处置（待处置）→ receipt-unhandled。
+ * 只对待处置判（已 ack 的投递终态已定，处置欠账走看板挂账视图，不再重复唤起）。
+ */
+export function evaluateDebtSignals(
+	deliveries: DebtLedgerView[],
+	th: WatchdogThresholds,
+	now: number,
+): WatchSignal[] {
+	const out: WatchSignal[] = [];
+	for (const d of deliveries) {
+		if (d.disposition !== "待处置") continue;
+		const age = ageMin(d.settledAt, now);
+		if (!Number.isFinite(age)) continue;
+		if (d.kind === "提问" && age >= th.debtQuestionMin) {
+			out.push({
+				kind: "debt-question",
+				originSessionId: d.originSessionId,
+				tabSessionId: "",
+				tabLabel: d.tab,
+				tabProject: "?",
+				detail: `${d.tab} 的提问投递 ${d.id} 已 ${Math.round(age)} 分钟未答未处置（阈值 ${th.debtQuestionMin}）`,
+				at: d.settledAt,
+			});
+		}
+		if (age >= th.receiptUnhandledMin) {
+			out.push({
+				kind: "receipt-unhandled",
+				originSessionId: d.originSessionId,
+				tabSessionId: "",
+				tabLabel: d.tab,
+				tabProject: "?",
+				detail: `${d.tab} 的投递 ${d.id}（kind:${d.kind}）已超 24h 未处置（回执挂账）`,
+				at: d.settledAt,
+			});
+		}
+	}
+	return out;
+}
+
+/** 冷却去重（状态纯更新）                                              */
 /* ------------------------------------------------------------------ */
 
 export interface WatchdogState {

@@ -25,6 +25,8 @@ const TH = {
 	errBurst: 3,
 	cooldownMin: 60,
 	globalCooldownMin: 5,
+	debtQuestionMin: 30,
+	receiptUnhandledMin: 1440,
 };
 
 function snap(over: Partial<SnapshotView>): SnapshotView {

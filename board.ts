@@ -68,6 +68,8 @@ import {
 	type DeliveryRecord,
 } from "./dispositions.ts";
 import { buildNotePatch } from "./reconcile-core.ts";
+// BOARD-EVENTS-UNIFY P2：读侧投影（TabView/DebtView 由事件日志 fold；degraded 保守降级）
+import { readProjection, unansweredQuestions, debtsOf, type ProjectionResult } from "./projection.ts";
 import { annotateSnapshotRunning, type OwnershipContext, type OwnershipSummary } from "./reconcile-core.ts";
 import { reconcileLedgersFireAndForget, pruneLegacyLedgers, type PruneLegacyResult } from "./reconcile.ts";
 import { gcOrphanSnapshots, maybeAutoGcSnapshots, type GcSnapshotsResult } from "./gc-snapshots.ts";
@@ -319,7 +321,7 @@ function notifyQuiet(uiOrCtx: ExtensionContext["ui"] | ExtensionContext, text: s
  * 任何视图的字段口径（含 ctx%）从这里出发，不再各自拼装。只读不落盘；
  * 落盘由 renderBoardText（渲染路径）负责。
  */
-export function collectRecords(entries: unknown[], sessionId: string, ownership?: OwnershipContext): { ledger: BoardLedger; records: TabRecord[]; ownership?: OwnershipSummary } {
+export function collectRecords(entries: unknown[], sessionId: string, ownership?: OwnershipContext): { ledger: BoardLedger; records: TabRecord[]; ownership?: OwnershipSummary; projectionDegraded?: string } {
 	const now = new Date();
 	const records: TabRecord[] = extractTabRecords(entries);
 	let ledger = loadLedger(sessionId || "unknown");
@@ -365,7 +367,38 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	} catch {
 		/* 账本不可读：处置列整列 — */
 	}
-	return { ledger, records: annotated.records, ownership: annotated.summary };
+	// §5 读侧投影（BOARD-EVENTS-UNIFY P2）：事件日志 fold 的 TabView/DebtView
+	// 叠加进记录（提问未答 → pendingQuestions；欠账/追问/超 24h 未处置 → 处置
+	// 计数取大）。degraded = 事件日志不可用：跳过叠加，读数回退旧台账口径
+	// （保守不虚计），降级原因随视图标注。
+	let projectionDegraded: string | undefined;
+	try {
+		const proj: ProjectionResult = readProjection();
+		if (proj.degraded) {
+			projectionDegraded = proj.reason;
+		} else {
+			for (const r of merged) {
+				const pt = proj.tabs.get(r.label);
+				if (!pt) continue;
+				const uq = unansweredQuestions(pt);
+				if (uq > (r.pendingQuestions ?? 0)) r.pendingQuestions = uq;
+				const debts = debtsOf(pt, { now: now.getTime() });
+				if (debts.length > 0) {
+					const d0 = r.deliveries ?? { pending: 0, debt: 0, followUp: 0, stalePending: 0 };
+					const count = (t: string) => debts.filter((x) => x.debtType === t).length;
+					r.deliveries = {
+						...d0,
+						debt: Math.max(d0.debt, count("disposition-debt")),
+						followUp: Math.max(d0.followUp, count("disposition-followup")),
+						stalePending: Math.max(d0.stalePending, count("receipt-unhandled")),
+					};
+				}
+			}
+		}
+	} catch (e) {
+		projectionDegraded = e instanceof Error ? e.message : String(e);
+	}
+	return { ledger, records: annotated.records, ownership: annotated.summary, projectionDegraded };
 }
 
 /**
@@ -378,7 +411,7 @@ export function buildBoardText(
 	opts?: { allHistory?: boolean; dedupeDebt?: boolean },
 ): string {
 	const now = new Date();
-	const { ledger, records: merged, ownership } = collectRecords(entries, sessionId, cachedOwnershipContext());
+	const { ledger, records: merged, ownership, projectionDegraded } = collectRecords(entries, sessionId, cachedOwnershipContext());
 	saveLedger(sessionId || "unknown", ledger);
 	// 仪表盘收敛（补录二）：在跑+带挂账/未答者明细行；已结无欠账者折叠计数行。
 	// recentWindowMs 只决定计数行「近 N 天」窗宽。
@@ -387,6 +420,7 @@ export function buildBoardText(
 		nowMs: now.getTime(),
 		recentWindowMs: resolveRecentWindowMs(process.env),
 		ownership,
+		...(projectionDegraded ? { projectionDegraded } : {}),
 		...(opts?.dedupeDebt ? { dedupeDebt: true } : {}),
 		// /board --all：逐单全量（不折叠），结构化全史查 /portfolio
 		...(opts?.allHistory ? { collapse: false } : {}),
