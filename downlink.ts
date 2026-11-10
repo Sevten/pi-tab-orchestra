@@ -25,6 +25,7 @@ import {
 } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
+import { emitEvent } from "./events.ts"; // BOARD-EVENTS-UNIFY P1：事件日志双写
 
 /** per-dispatch 邮箱位置（env 标记；与 kick 同一通道位置）。 */
 export const DOWNLINK_ENV_VAR = "PI_PROJECT_SWITCHER_DOWNLINK";
@@ -88,6 +89,15 @@ export function writeDownlink(
 	const id = `${sanitizeId(mail.targetSessionId)}-${now}-${randomBytes(4).toString("hex")}`;
 	const full: DownlinkEnvelope = { ...mail, id, kind: "downlink" };
 	writeFileSync(filePath(dir, id), JSON.stringify(full, null, "\t"));
+	// 事件日志双写（BOARD-EVENTS-UNIFY P1）：downlink（tab 侧机器行为，写失败不致命）
+	emitEvent({
+		type: "downlink",
+		sessionId: mail.targetSessionId,
+		tab: mail.sender.label,
+		downlinkId: id,
+		by: "origin",
+		task: mail.task === true,
+	}, { text: mail.text });
 	return full;
 }
 
@@ -121,7 +131,16 @@ export function takeDownlink(dir: string, id: string): DownlinkEnvelope | null {
 	try {
 		const parsed = JSON.parse(readFileSync(path, "utf8")) as DownlinkEnvelope;
 		unlinkSync(path);
-		return parsed?.kind === "downlink" ? parsed : null;
+		if (parsed?.kind !== "downlink") return null;
+		// 事件日志双写（P1）：consume（tab 侧取到即消费，consume.by 先到先得）
+		emitEvent({
+			type: "consume",
+			sessionId: parsed.targetSessionId,
+			tab: parsed.sender.label,
+			messageId: parsed.id,
+			by: "tab",
+		});
+		return parsed;
 	} catch {
 		return null;
 	}

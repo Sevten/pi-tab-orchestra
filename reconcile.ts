@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { registryPath, openRegistry } from "./ownership.ts";
 import { execTmux, parseListWindows, LIST_FORMAT } from "./tabs.ts";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "./snapshot.ts";
+import { emitEvent } from "./events.ts"; // BOARD-EVENTS-UNIFY P1：事件日志双写
 import {
 	applyDeadRows,
 	deadRowsInLedger,
@@ -105,6 +106,16 @@ export async function reconcileLedgers(opts?: {
 				writeFileSync(path, JSON.stringify({ ...parsed, tabs: next }, null, "\t"));
 				for (const label of dead.map((d) => d.label)) if (!marked.includes(label)) marked.push(label);
 				log(`reconcile: marked dead-inferred ${dead.map((d) => d.label).join(", ")} in ${name}`);
+				// 事件日志双写（BOARD-EVENTS-UNIFY P1）：reconcile 推断（窗口不存在等，含证据）
+				for (const d of dead) {
+					emitEvent({
+						type: "reconcile",
+						tab: d.label,
+						inferredPhase: "dead",
+						reason: d.reason,
+						by: "reconcile",
+					});
+				}
 			} catch (err) {
 				log(`reconcile: skip ${name}: ${err instanceof Error ? err.message : String(err)}`);
 			}

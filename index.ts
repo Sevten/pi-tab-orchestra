@@ -139,6 +139,7 @@ import {
 	resolveIdleConfig,
 	writeTombstoneMail,
 } from "./idle-exit.ts";
+import { emitEvent } from "./events.ts"; // BOARD-EVENTS-UNIFY P1：事件日志双写（写失败不致命）
 import { findLastEnter } from "./breadcrumbs.ts";
 import {
 	dispatchToTab,
@@ -228,6 +229,14 @@ export default function (pi: ExtensionAPI) {
 			idleMinutes,
 			...(meta ? { mailboxDir: meta.mailbox } : {}),
 		});
+		// 事件日志双写（P1）：exit 留痕
+		emitEvent({
+			type: "exit",
+			tab: meta?.label ?? basename(process.cwd()),
+			...(mySessionId ? { sessionId: mySessionId } : {}),
+			by: "idle-exit",
+			reason: `idle ${idleMinutes}min`,
+		}, { text: `tombstone mailed=${mailed}` });
 		const pane = process.env.TMUX_PANE;
 		if (!pane) {
 			// 不在 tmux 里（接管/调试场景）：不杀自己，只如实说
@@ -516,6 +525,22 @@ export default function (pi: ExtensionAPI) {
 					);
 				saveDeliveryLedger(mySessionId, ledger);
 			}
+			// 事件日志双写（P1）：上行投递（question 已并入 deliver，kind 区分；
+			// 系统通知 subtype 入 system 事件）。正文外置 blob。
+			emitEvent(
+				{
+					type: p.system ? "system" : "deliver",
+					tab: mail.from.label,
+					...(p.tabSessionId ? { sessionId: p.tabSessionId } : {}),
+					...(p.system ? { subtype: p.system.type } : {}),
+					by: "tab",
+					deliveryId: mail.id,
+					kind: p.kind,
+					...(mail.evidence?.head ? { commit: mail.evidence.head } : {}),
+					settledAt: mail.at,
+				},
+				{ text: p.text },
+			);
 		} catch {
 			/* 账本写不进不致命：卡片照常渲染 */
 		}
@@ -1189,7 +1214,7 @@ export default function (pi: ExtensionAPI) {
 		if (!insideTmux()) return { ok: false, message: tmuxUnavailableMessage() };
 		const alive = await tmux.listWindows();
 		const tabs = registry.reconcile(alive);
-		return dispatchToTab(
+		const res = await dispatchToTab(
 			{
 				tmux,
 				registry,
@@ -1213,6 +1238,21 @@ export default function (pi: ExtensionAPI) {
 			},
 			plan,
 		);
+		if (res.ok) {
+			// 事件日志双写（P1）：spawn（adopt/carry 复用既有会话也记 spawn，mode 区分）
+			emitEvent(
+				{
+					type: "spawn",
+					tab: plan.name ?? plan.targetCwd.split("/").filter(Boolean).pop() ?? "tab",
+					mode: plan.mode,
+					...(plan.branch ? { branch: plan.branch } : {}),
+					...(plan.model ? { model: plan.model } : {}),
+					by: opts?.manual ? "user" : "agent",
+				},
+				{ text: plan.kickoff ?? plan.briefing },
+			);
+		}
+		return res;
 	}
 
 	/* -------------------------------------------------------------- */
@@ -1750,6 +1790,16 @@ export default function (pi: ExtensionAPI) {
 						: {}),
 				});
 			}
+			// 事件日志双写（P1）：close（含强制标记）
+			emitEvent({
+				type: "close",
+				tab: label,
+				...(tab!.sessionFile ? { sessionId: sessionIdFromSessionFile(tab!.sessionFile) } : {}),
+				reason,
+				closedBy,
+				forced: decision.mode !== "graceful",
+				by: closedByWhom,
+			});
 			const unfinishedNote = decision.unfinished
 				? ` The tab had unfinished work — it is recorded as an open item in the ledger (portfolio shows it); re-dispatch when appropriate.`
 				: "";
@@ -1819,6 +1869,16 @@ export default function (pi: ExtensionAPI) {
 			});
 			if (!res.ok) return textResult(`Error: ${res.error}`);
 			saveDeliveryLedger(mySessionId, ledger);
+			// 事件日志双写（P1）：ack 蕴含 consume（处置即已读）
+			emitEvent({
+				type: "ack",
+				tab: tab.label,
+				...(tab.sessionFile ? { sessionId: sessionIdFromSessionFile(tab.sessionFile) } : {}),
+				deliveryId: res.record.id,
+				disposition: res.record.disposition,
+				note: res.record.note,
+				by: `${projectName(process.cwd())} origin`,
+			});
 			const r = res.record;
 			return textResult(
 				(res.changed ? `Recorded: ` : `No-op (idempotent): `) +
@@ -1892,6 +1952,15 @@ export default function (pi: ExtensionAPI) {
 					createdAt: new Date().toISOString(),
 				});
 			}
+			// 事件日志双写（P1）：reopen（复用既有会话）
+			emitEvent({
+				type: "reopen",
+				tab: label,
+				sessionId: sessionIdFromSessionFile(resolved.file),
+				sourceSession: resolved.file,
+				managed,
+				by: "origin",
+			});
 			return textResult(
 				`Reopened ${label} in window ${spawn.windowId} (${params.path}) with zero messages — ` +
 					`the agent waits at the initial prompt for the user. ` +
@@ -1944,6 +2013,14 @@ pi.registerTool({
 				}
 				const res = writeTabNote(sid, tab.label, params.note, "origin");
 				if (!res.ok) return textResult(`Error: failed to write the note to the ledger.`);
+				// 事件日志双写（P1）：note（文本短，内联不外置）
+				emitEvent({
+					type: "note",
+					tab: tab.label,
+					...(tab.sessionFile ? { sessionId: sessionIdFromSessionFile(tab.sessionFile) } : {}),
+					text: params.note,
+					by: "origin",
+				});
 				return textResult(res.cleared ? `Note cleared for ${tab.label}.` : `Note saved for ${tab.label} (overwrite; only shown in tab_board --detail).`);
 			} catch (err) {
 				return textResult(`Error writing tab note: ${err instanceof Error ? err.message : String(err)}`);
