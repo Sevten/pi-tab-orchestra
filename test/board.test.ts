@@ -508,7 +508,7 @@ function liveCtx(h: LiveHarness, compactCalls: number[]): unknown {
 	};
 }
 
-test("门铃计数：压缩后冻结快照一次；计数变化贴尾追加 MSG_COUNTS；无变化零注入零改写（补录八）", async () => {
+test("门铃计数（§8 搭便车 2026-11-11）：压缩后冻结快照一次；真实消息唤醒（input）判变贴尾 MSG_COUNTS；tick 不再周期推；无变化零注入零改写", async () => {
 	const h = makeLiveHarness();
 	try {
 		const mod = await import("../board.ts");
@@ -524,24 +524,19 @@ test("门铃计数：压缩后冻结快照一次；计数变化贴尾追加 MSG_
 		await h.handlers.get("session_compact")!({}, ctx);
 		assert.equal(h.sent.length, 1);
 		assert.equal(h.sent[0]!.customType, "tab-board");
-		// turn_end：无变化 → 零改写、零注入（不再有 context_edit）
-		const r0 = await h.handlers.get("turn_end")!({}, ctx);
-		assert.equal(r0, undefined);
-		await sleepMs(600);
-		assert.equal(h.sent.length, 1, "快照锚定基线后，计数未变不推送");
-		// tab 状态变化：新回执进会话（带真挂账）→ 计数变化 → 贴尾追加 MSG_COUNTS（贴尾，不 context_edit）
+		// 无消息唤醒：tick 周期不再推计数行（周期门铃退役）
 		h.entries = [...h.entries, { type: "message", message: { role: "user", content: "[report from tab web-2 (web)]\n\nOutcome: done\n\nOpen items: 3 条建议待拍板" } }];
-		await sleepMs(600); // tick=250ms，最大滞后一个 tick
-		const r1 = await h.handlers.get("turn_end")!({}, ctx);
-		assert.equal(r1, undefined, "不再产生任何 context_edit 历史改写");
+		await sleepMs(600); // tick=250ms，旧实现此刻必推；新实现必须零注入
+		assert.equal(h.sent.length, 1, "tick 不再周期推计数行（搭便车只挂 input）");
+		// 真实消息唤醒（input）→ 判变贴尾 MSG_COUNTS（triggerTurn 语义由 pi 保证）
+		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
 		assert.equal(h.sent.length, 2);
 		assert.equal(h.sent[1]!.customType, "tab-counts");
 		assert.match(h.sent[1]!.content, /活窗 \d+ · 进 \d+ · 出 \d+/);
 		// 已结无欠账 tab 落计数、不逐行罗列（明细撤出模型上下文）
 		assert.ok(!h.sent[1]!.content.includes("web-2 ("), "计数行不含明细行");
-		// 再 turn_end：计数已同步，不再追加
-		await sleepMs(600);
-		await h.handlers.get("turn_end")!({}, ctx);
+		// 计数已同步：再次 input 零注入
+		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
 		assert.equal(h.sent.length, 2, "计数无变化时不产生任何推送/改写");
 	} finally {
 		cleanupLive(h);
@@ -557,10 +552,9 @@ test("页脚计数（§15 定稿）：活窗+进/出三元组驱动键变化；�
 	const k2 = countsKey([mk("a", "running", { outCount: 1 })]);
 	assert.notEqual(k0, k1);
 	assert.notEqual(k1, k2);
-	// 占位挂账（「无」类）不算欠账、不驱动键变化；键只由 活窗/进/出 驱动
-	//（openItems 欠账在看板行呈现，不再进页脚计数——§15 定稿）
-	assert.equal(countsKey([{ label: "a", project: "p", status: "running", openItems: "无。备注：已全部处置" } as never]), k0);
-	assert.equal(countsKey([{ label: "a", project: "p", status: "reported", openItems: "3 条建议" } as never]), countsKey([{ label: "a", project: "p", status: "reported" } as never]) , "openItems 不驱动键");
+	// 占位挂账（「无」类）不算欠账、不进视图；真挂账行进视图（欠账行，§5）
+	assert.equal(countsKey([{ label: "a", project: "p", status: "reported", openItems: "无。备注：已全部处置" } as never]), countsKey([{ label: "a", project: "p", status: "reported", openItems: "无。备注：已全部处置2" } as never]));
+	assert.notEqual(countsKey([{ label: "a", project: "p", status: "reported", openItems: "3 条建议" } as never]), countsKey([{ label: "a", project: "p", status: "reported", openItems: "无。备注：无" } as never]), "真挂账行进默认视图（欠账行），键不同");
 	// 计数行：活窗 N · 进 M（⚑提问子计数）· 出 K
 	assert.match(countsLine([mk("a", "running", { inCount: 2, inQuestions: 1 })]), /活窗 1 · 进 2⚑1 · 出 0/);
 	assert.match(countsLine([mk("a", "running", { outCount: 3 })]), /出 3/);
@@ -941,7 +935,7 @@ test("维护压缩：ctx.compact 拒绝时冷却锁在重试窗后解锁（不�
 
 /* -------------------- 用户输入侧看板透明显示（display-only 实证+回归） -------------------- */
 
-test("input 侧看板投影已撤除（补录十一追加拍板）：input 不再 notify 任何看板内容", async () => {
+test("input 侧收敛（§8 搭便车 2026-11-11）：input 只允许判变 MSG_COUNTS 页脚，不 notify、不出看板明细", async () => {
 	const h = makeLiveHarness();
 	try {
 		const mod = await import("../board.ts");
@@ -955,11 +949,11 @@ test("input 侧看板投影已撤除（补录十一追加拍板）：input 不�
 			},
 		}));
 		await h.handlers.get("session_start")!({}, ctx);
-		const notified: string[] = [];
 		await h.handlers.get("input")!({}, ctx);
-		const sentCount = h.sent.length;
-		assert.equal(sentCount, 0, "input 侧不得 sendMessage");
-		assert.equal(notified.length, 0, "看板投影已撤除：input 只留 markActivity，不 notify");
+		for (const s of h.sent) {
+			assert.equal(s.customType, "tab-counts", "input 侧只允许搭便车页脚计数卡");
+			assert.ok(!s.content.includes("done-1 ("), "页脚不带明细行");
+		}
 	} finally {
 		for (const k of ["PI_PROJECT_SWITCHER_BOARD_DIR", "PI_PROJECT_SWITCHER_BOARD_TTL_MS", "PI_PPS_COMPACT_IDLE_MIN", "PI_PPS_INPUT_BOARD"]) delete process.env[k];
 		cleanupLive(h);

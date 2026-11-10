@@ -63,10 +63,10 @@ test("countsCol / countsKey / countsLine：进 N（⚑提问）· 出 N 驱动�
 	assert.match(countsLine([rec({ label: "a", counts: { inCount: 2, inQuestions: 1, outCount: 0 } })]), /活窗 1 · 进 2⚑1 · 出 0/);
 });
 
-test("isLiveOrDebtRow：活窗与欠账行进默认视图；已退无欠账折叠", () => {
+test("isLiveOrDebtRow：活窗与欠账行进默认视图；出 N 不单独成行（2026-11-11 口径修正）；已退无欠账折叠", () => {
 	assert.equal(isLiveOrDebtRow(rec({ label: "live", status: "running" })), true);
 	assert.equal(isLiveOrDebtRow(rec({ label: "debt", status: "exited", counts: { inCount: 1, inQuestions: 0, outCount: 0 } })), true);
-	assert.equal(isLiveOrDebtRow(rec({ label: "down", status: "exited", counts: { inCount: 0, inQuestions: 0, outCount: 2 } })), true);
+	assert.equal(isLiveOrDebtRow(rec({ label: "down", status: "exited", counts: { inCount: 0, inQuestions: 0, outCount: 2 } })), false, "出向欠账不单独成行（§5 欠账判据=进 N>0 或处置欠账；出 N 经明细列/--all 呈现）");
 	assert.equal(isLiveOrDebtRow(rec({ label: "settled", status: "reported" })), false);
 });
 

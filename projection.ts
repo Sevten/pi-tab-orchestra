@@ -169,9 +169,12 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 	};
 	for (const e of events) {
 		if (e.type === "downlink" || e.type === "consume") {
-			// 出 N 口径：下行事件不建发方行——按收方 sessionId 归属，未知收方退回发方
-			// label 行（保底不丢）。其余生命周期事件登记 sessionId → 行键映射。
-			const row = sessionRow.get(e.sessionId ?? "") ?? keyOf(e);
+			// 出 N 口径：下行事件只计入收方 sessionId 有生命周期登记（spawn/adopt/reopen
+			// 等先于下行落盘）的 tab 行。无登记的下行不建行、不计数（实测：e2e 造数
+			// 561+ 条假下行曾借发方 label 兜底折入真实 origin 行，虚增出 N 至数百；
+			// 派遣流 spawn 先于 downlink 落盘，正常下行必有登记，无登记 = 噪声）。
+			if (!e.sessionId || !sessionRow.has(e.sessionId)) continue;
+			const row = sessionRow.get(e.sessionId)!;
 			let rt = tabs.get(row);
 			if (!rt) {
 				rt = {

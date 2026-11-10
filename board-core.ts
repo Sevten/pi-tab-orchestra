@@ -496,29 +496,35 @@ export function totalsCounts(records: TabRecord[]): TabCounts {
 	return t;
 }
 
-/** 行是否计默认视图（§15 定稿：活窗口行 + 欠账行；历史行归 --all）。 */
+/** 行是否计默认视图（§15 定稿：活窗口行 + 欠账行；欠账判据 = 进 N>0 或处置欠账。
+ *  出 N 不单独成行（2026-11-11 对齐定稿：出向欠账只在明细列呈现，历史行归 --all）——
+ *  此前的 outCount>0 成行会把 fold 兜底行/造数行拖进默认视图与页脚总计）。 */
 export function isLiveOrDebtRow(r: TabRecord): boolean {
 	if (r.status === "running" || r.status === "orphan-snapshot") return true;
 	const c = countsOf(r);
-	if (c.inCount > 0 || c.outCount > 0) return true;
+	if (c.inCount > 0) return true;
 	return hasDispositionDebt(r) || !isPlaceholderDebt(r.openItems) || (r.pendingQuestions ?? 0) > 0;
 }
 
 /**
  * 页脚计数行（§15 定稿：watchdog 搭便车页脚）：`活窗 N · 进 M · 出 K`。
- * 周期推送废除——只在计数变化且 origin 被唤醒时随页脚呈现。
+ * 取数域 = 默认视图行（活窗+欠账；isLiveOrDebtRow）——历史/兜底行不进页脚总计
+ * （2026-11-11 口径修正：造数/兜底行曾把出 N 拖成全史累加）。周期推送废除——
+ * 只在计数变化且 origin 被真实消息唤醒时随页脚呈现。
  */
 export function countsLine(records: TabRecord[]): string {
-	const live = records.filter(isLiveRow).length;
-	const t = totalsCounts(records);
+	const view = records.filter(isLiveOrDebtRow);
+	const live = view.filter(isLiveRow).length;
+	const t = totalsCounts(view);
 	const q = t.inQuestions > 0 ? `⚑${t.inQuestions}` : "";
 	return `[tab 计数] 活窗 ${live} · 进 ${t.inCount}${q} · 出 ${t.outCount}（明细 tab_board / portfolio）`;
 }
 
-/** 计数判变键（§15 定稿）：活窗 + 进/出总计三元组，计数没变 = 零注入。 */
+/** 计数判变键（§15 定稿）：默认视图域的 活窗+进/出 三元组，计数没变 = 零注入。 */
 export function countsKey(records: TabRecord[]): string {
-	const t = totalsCounts(records);
-	const live = records.filter(isLiveRow).length;
+	const view = records.filter(isLiveOrDebtRow);
+	const t = totalsCounts(view);
+	const live = view.filter(isLiveRow).length;
 	return `${live}|${t.inCount}|${t.outCount}`;
 }
 

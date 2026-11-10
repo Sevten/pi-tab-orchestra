@@ -484,8 +484,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const ctx = sessionRef;
 		if (!ctx) return;
 		try {
-			// 门铃计数：三元组变化 → 贴尾追加计数行（零 LLM、不 context_edit）
-			pushCountsIfChanged(ctx);
+			// （§8 搭便车 2026-11-11）门铃计数周期判变退场：tick 不再推计数行，
+			// 计数变化只在真实消息唤醒时随页脚呈现（见 input handler）。
 			// TTL 对齐维护：空闲≈阈值时发起一次真压缩（unified 管线），摘要
 			// 调用吃缓存尾热；活跃期绝不触发，本空闲窗只触发一次。
 			if (maintenanceDue(lastActivityMs, Date.now(), resolveCompactIdleMin(process.env), compactRequested)) {
@@ -541,12 +541,19 @@ export default function boardExtension(pi: ExtensionAPI) {
 		compactRequested = false;
 	};
 
-	pi.on("input", (_event, _ctx) => {
+	pi.on("input", (_event, ctx) => {
 		markActivity();
-		// 补录十一追加拍板（2026-11-08）：每次输入时渲染的看板投影（input 侧
-		// ui.notify 统计行+在跑行）整体撤除——detail-only 通知每次输入都冲刷
-		// 状态行，与门铃计数行/拉取式看板（tab_board/portfolio）职责重叠。
-		// 仅保留 markActivity（活动信号），不再做任何 TUI 投影。
+		// §8 搭便车（2026-11-11 定稿落地）：origin 被真实消息唤醒时判变注入页脚
+		//（triggerTurn:false，随当前回合入上下文，不独立起回合）；计数没变零注入。
+		// 替代退役的 ticker 周期门铃行——watchdog 恢复唯一主动敲门。
+		try {
+			pushCountsIfChanged({
+				getSessionId: () => ctx.sessionManager.getSessionId(),
+				getEntries: () => ctx.sessionManager.getEntries(),
+			});
+		} catch {
+			/* 投影不可用：放弃本次页脚，不干扰用户回合 */
+		}
 	});
 
 	// turn_end 边界：门铃计数只在计数真变化时贴尾追加（ticker 已判变并经

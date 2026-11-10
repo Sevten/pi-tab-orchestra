@@ -5,7 +5,7 @@
 	"type": "module",
 	"main": "index.ts",
 	"scripts": {
-		"test": "node --test test/*.test.ts"
+		"test": "PI_PPS_EVENTS_PROJECT=test-junk node --test test/*.test.ts"
 	},
 	"pi": {
 		"extensions": [

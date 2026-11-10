@@ -9,6 +9,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { releasedLabels } from "../projection.ts";
+import type { TabRecord } from "../board-core.ts";
 import {
 	deliveryRenderMode,
 	foldProjection,
@@ -205,11 +206,12 @@ test("出 N：sessionId 归属收方行——同名 label 多代/造数不串算
 	const p = foldProjection([
 		ev({ type: "spawn", tab: "real-tab", sessionId: "real-s" }),
 		ev({ type: "downlink", tab: "steward", sessionId: "real-s", downlinkId: "dl-a" }),
-		// 造数：未知 sessionId（无 spawn 登记）→ 退回发方 label 行（保底）
+		// 造数：未知 sessionId（无 spawn 登记）→ 不建行、不计数（2026-11-11 实测修正：
+		// 发方 label 兜底曾让 561+ 条 e2e 假下行折入真实 origin 行）
 		ev({ type: "downlink", tab: "steward", sessionId: "fake-s", downlinkId: "dl-b" }),
 	]);
 	assert.equal(p.tabs.get("real-tab")?.outstandingDownlink, 1, "归属收方 real-tab 行");
-	assert.equal(p.tabs.get("steward")?.outstandingDownlink, 1, "未知收方退回发方行保底");
+	assert.equal(p.tabs.get("steward"), undefined, "未知收方不建发方行、不计数");
 	// 消费只销自己 id
 	const p2 = foldProjection([
 		ev({ type: "spawn", tab: "real-tab", sessionId: "real-s" }),
@@ -218,7 +220,7 @@ test("出 N：sessionId 归属收方行——同名 label 多代/造数不串算
 		ev({ type: "consume", tab: "steward", sessionId: "real-s", messageId: "dl-a" }),
 	]);
 	assert.equal(p2.tabs.get("real-tab")?.outstandingDownlink, 0);
-	assert.equal(p2.tabs.get("steward")?.outstandingDownlink, 1, "消费只销被配对的 id");
+	assert.equal(p2.tabs.get("steward"), undefined, "消费/无登记造数均不落发方行");
 });
 
 test("出 N：快照 v2 存配对净余；v1 快照视为未命中自动重建", () => {
@@ -248,3 +250,15 @@ test("出 N：快照 v2 存配对净余；v1 快照视为未命中自动重建",
 function snapshotRaw(dir: string): string {
 	return readFileSync(join(dir, "events", "snapshot.json"), "utf8");
 }
+
+test("出 N：造数/兜底行不进页脚——countsLine/countsKey 只取默认视图域（board-core 联测）", async () => {
+	const { countsLine, countsKey, isLiveOrDebtRow } = await import("../board-core.ts");
+	const mk = (over: Record<string, unknown>): TabRecord =>
+		({ label: "x", project: "p", status: "exited", lastAt: "", ...over } as unknown as TabRecord);
+	const junk = mk({ label: "junk-a", counts: { inCount: 0, inQuestions: 0, outCount: 207 } });
+	const live = mk({ label: "live", status: "running", counts: { inCount: 1, inQuestions: 0, outCount: 0 } });
+	assert.equal(isLiveOrDebtRow(junk), false, "纯出向造数行不进默认视图");
+	const line = countsLine([junk, live]);
+	assert.match(line, /活窗 1 · 进 1 · 出 0/, "页脚总计只计默认视图行，兜底造数不虚增出 N");
+	assert.equal(countsKey([junk, live]), countsKey([live]), "域外造数行不影响判变键（与无造数完全一致）");
+});
