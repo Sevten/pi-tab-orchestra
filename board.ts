@@ -73,6 +73,7 @@ import { readProjection, unansweredQuestions, debtsOf, type ProjectionResult } f
 import { annotateSnapshotRunning, type OwnershipContext, type OwnershipSummary } from "./reconcile-core.ts";
 import { reconcileLedgersFireAndForget, pruneLegacyLedgers, type PruneLegacyResult } from "./reconcile.ts";
 import { gcOrphanSnapshots, maybeAutoGcSnapshots, type GcSnapshotsResult } from "./gc-snapshots.ts";
+import { voidStaleDeliveries, type VoidStaleResult } from "./void-stale.ts";
 
 /** 自定义消息类型（registerMessageRenderer 共用）。 */
 export const MSG_BOARD = "tab-board";
@@ -822,6 +823,19 @@ export default function boardExtension(pi: ExtensionAPI) {
 			}
 			return;
 		}
+		// 死信作废（BOARD-EVENTS-UNIFY §8）：/tab-board --void-stale [--confirm]。
+		// 默认 dry-run 只列清单与理由；--confirm 才写 voided 标记 + void 事件。
+		// 逻辑作废，物理删除一行一条都不做；幂等。
+		if (flags.includes("--void-stale")) {
+			const confirm = flags.includes("--confirm");
+			try {
+				const res = voidStaleDeliveries({ confirm, log: (m) => console.error(`[pi-project-switcher void-stale] ${m}`) });
+				notifyQuiet(ui, voidStaleSummary(res));
+			} catch (err) {
+				notifyQuiet(ui, `void-stale 失败：${err instanceof Error ? err.message : String(err)}`);
+			}
+			return;
+		}
 		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", { allHistory: all });
 		notifyQuiet(ui, text);
 	};
@@ -837,6 +851,18 @@ export default function boardExtension(pi: ExtensionAPI) {
 			...res.candidates.slice(0, 20).map((r) => `- [将清理] ${r.file}（label=${r.label}）${r.reason}`),
 			...(res.candidates.length > 20 ? [`- …另有 ${res.candidates.length - 20} 个`] : []),
 			...res.skipped.slice(0, 10).map((r) => `- [跳过] ${r.file}（label=${r.label}）：${r.reason}`),
+		];
+		return lines.join("\n");
+	}
+
+	/** void-stale 结果摘要（dry-run 与 confirm 同一文案骨架）。 */
+	function voidStaleSummary(res: VoidStaleResult): string {
+		const mode = res.written > 0 ? `已写盘（void ${res.written} 条）` : "dry-run（加 --confirm 才写盘）";
+		const lines = [
+			`void-stale：将作废 ${res.candidates.length} 条陈旧投递，跳过 ${res.skipped.length} 条（${mode}）`,
+			...res.candidates.slice(0, 20).map((r) => `- [将作废] ${r.id}（tab=${r.tab}，${r.settledAt}）${r.reason}`),
+			...(res.candidates.length > 20 ? [`- …另有 ${res.candidates.length - 20} 条`] : []),
+			...res.skipped.slice(0, 10).map((r) => `- [跳过] ${r.id}（tab=${r.tab}）：${r.reason}`),
 		];
 		return lines.join("\n");
 	}

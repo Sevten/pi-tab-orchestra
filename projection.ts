@@ -46,6 +46,8 @@ export interface ProjectionTab {
 	unacked: Map<string, { id: string; kind: string; settledAt: string }>;
 	/** 最近一次 ack 的处置档位（per deliveryId 取最新）。 */
 	lastDisposition: Map<string, string>;
+	/** 死信作废的 deliveryId 集（§8 void：默认视图隐藏，记录仍在）。 */
+	voidedIds: Set<string>;
 	note?: string;
 	deliverCount: number;
 	ackCount: number;
@@ -94,6 +96,7 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 				phase: "running",
 				unacked: new Map(),
 				lastDisposition: new Map(),
+				voidedIds: new Set(),
 				deliverCount: 0,
 				ackCount: 0,
 				downlinkCount: 0,
@@ -142,8 +145,13 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 				t.consumeCount++;
 				t.unacked.delete((e["messageId"] as string) ?? "");
 				break;
+			case "void":
+				// 死信逻辑作废（BOARD-EVENTS-UNIFY §8）：默认视图隐藏，记录仍在
+				t.voidedIds.add((e["recordId"] as string) ?? "");
+				t.unacked.delete((e["recordId"] as string) ?? "");
+				break;
 			default:
-				break; // spawn/adopt/reopen/reconcile/void/system：不改相位（system 另算）
+				break; // spawn/adopt/reopen/reconcile/system：不改相位（system 另算）
 		}
 	}
 	// DebtView：未答提问 / 回执超 24h 未处置 / 有欠账 / 需追问（取每个投递的最新处置）
@@ -151,6 +159,7 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 	for (const t of tabs.values()) {
 		const ids = new Set([...t.unacked.keys(), ...t.lastDisposition.keys()]);
 		for (const id of ids) {
+			if (t.voidedIds.has(id)) continue; // 死信作废：默认视图隐藏（记录仍在）
 			const unackedInfo = t.unacked.get(id);
 			const disposition = t.lastDisposition.get(id);
 			if (unackedInfo) {
@@ -207,6 +216,7 @@ export function debtsOf(tab: ProjectionTab, opts: FoldOptions = {}): DebtItem[] 
 	const out: DebtItem[] = [];
 	const ids = new Set([...tab.unacked.keys(), ...tab.lastDisposition.keys()]);
 	for (const id of ids) {
+		if (tab.voidedIds?.has(id)) continue; // 死信作废：默认视图隐藏（记录仍在）
 		const un = tab.unacked.get(id);
 		const disp = tab.lastDisposition.get(id);
 		if (disp === "有欠账") out.push({ deliveryId: id, tab: tab.tab, kind: "?", settledAt: "", debtType: "disposition-debt" });

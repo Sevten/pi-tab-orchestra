@@ -76,6 +76,9 @@ export interface DeliveryRecord {
 	history: DispositionChange[];
 	/** 标「有欠账」时自动建的 open item（描述 = note 原文）；显式清除即撤。 */
 	openItem?: string;
+	/** 死信逻辑作废（BOARD-EVENTS-UNIFY §8）：默认视图/计数隐藏，记录仍在，
+	 *  永不物理删除；--all / 事件日志可查。 */
+	voided?: { at: string; reason: string; by: string };
 }
 
 /** 持久化账本（每 origin 会话一份 JSON）。 */
@@ -196,6 +199,7 @@ export function applyAutoFollowUp(ledger: DeliveryLedger, now = Date.now(), stal
 	let changed = 0;
 	const at = new Date(now).toISOString();
 	for (const rec of Object.values(ledger.deliveries)) {
+		if (rec.voided) continue; // 死信作废记录不再联动（BOARD-EVENTS-UNIFY §8）
 		if (rec.kind !== "提问" || rec.disposition !== "待处置") continue;
 		const t = Date.parse(rec.settledAt);
 		if (!Number.isFinite(t) || now - t <= staleMs) continue;
@@ -212,6 +216,7 @@ export function applyAutoFollowUp(ledger: DeliveryLedger, now = Date.now(), stal
 
 /** 「待处置」超 24h（env 可覆）：看板标红提示判据（仅提示，不自动处置）。 */
 export function isStalePending(rec: DeliveryRecord, now = Date.now(), staleMs = resolveStaleMs()): boolean {
+	if (rec.voided) return false; // 死信作废记录不进任何计数（默认视图隐藏）
 	if (rec.disposition !== "待处置") return false;
 	const t = Date.parse(rec.settledAt);
 	return Number.isFinite(t) && now - t > staleMs;
@@ -234,6 +239,7 @@ export interface TabDispositions {
 export function tabDispositions(deliveries: DeliveryRecord[], now = Date.now(), staleMs = resolveStaleMs()): TabDispositions {
 	const out: TabDispositions = { pending: 0, debt: 0, followUp: 0, stalePending: 0 };
 	for (const d of deliveries) {
+		if (d.voided) continue; // 死信作废记录不进任何计数（默认视图隐藏）
 		if (d.disposition === "待处置") {
 			out.pending++;
 			if (isStalePending(d, now, staleMs)) out.stalePending++;
