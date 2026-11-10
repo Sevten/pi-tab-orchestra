@@ -57,6 +57,10 @@ export interface ProjectionTab {
 	ackCount: number;
 	downlinkCount: number;
 	consumeCount: number;
+	/** §15 出 N 口径修正（2026-11-11）：未消费下行数——downlink/consume 按 downlinkId
+	 *  配对后的净余（非数量差），按 targetSessionId 归属到收方 tab 行（事件 tab 字段是
+	 *  发方 label）。见 BOARD-EVENTS-UNIFY §5。 */
+	outstandingDownlink: number;
 }
 
 export interface Projection {
@@ -135,6 +139,12 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 	const staleMs = opts.receiptStaleMs ?? RECEIPT_STALE_MS_DEFAULT;
 	const keyOf = (e: TabEvent) => e.tab ?? "_";
 	const tabs = new Map<string, ProjectionTab>();
+	// 出 N 口径（2026-11-11 修正）：sessionId → 行键（由生命周期事件建立；downlink/consume
+	// 事件的 sessionId 是收方 tab、tab 字段是发方 label，不得据此建映射）。
+	const sessionRow = new Map<string, string>();
+	// downlinkId → 行键：consume 按 id 配对销账（数量差口径的缺陷即在此——consume 事件
+	// 可能落在另一项目日志，数量差永远失配）。
+	const pendingDown = new Map<string, string>();
 	const ensure = (e: TabEvent): ProjectionTab => {
 		const k = keyOf(e);
 		let t = tabs.get(k);
@@ -150,6 +160,7 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 				ackCount: 0,
 				downlinkCount: 0,
 				consumeCount: 0,
+				outstandingDownlink: 0,
 			};
 			tabs.set(k, t);
 		}
@@ -157,6 +168,44 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 		return t;
 	};
 	for (const e of events) {
+		if (e.type === "downlink" || e.type === "consume") {
+			// 出 N 口径：下行事件不建发方行——按收方 sessionId 归属，未知收方退回发方
+			// label 行（保底不丢）。其余生命周期事件登记 sessionId → 行键映射。
+			const row = sessionRow.get(e.sessionId ?? "") ?? keyOf(e);
+			let rt = tabs.get(row);
+			if (!rt) {
+				rt = {
+					tab: row,
+					...(e.sessionId ? { sessionId: e.sessionId } : {}),
+					phase: "running",
+					unacked: new Map(),
+					lastDisposition: new Map(),
+					voidedIds: new Set(),
+					deliverCount: 0,
+					ackCount: 0,
+					downlinkCount: 0,
+					consumeCount: 0,
+					outstandingDownlink: 0,
+				};
+				tabs.set(row, rt);
+			}
+			if (e.sessionId && e.sessionId !== row) rt.sessionId = e.sessionId;
+			if (e.type === "downlink") {
+				rt.downlinkCount++;
+				rt.outstandingDownlink++;
+				pendingDown.set((e["downlinkId"] as string) ?? e.id, row);
+			} else {
+				// consume：按 id 配对销账；ack 蕴含 consume 的进 N 不在此处理
+				rt.consumeCount++;
+				const mid = (e["messageId"] as string) ?? "";
+				if (mid) {
+					pendingDown.delete(mid);
+					if (rt.outstandingDownlink > 0) rt.outstandingDownlink--;
+				}
+			}
+			continue;
+		}
+		if (e.sessionId) sessionRow.set(e.sessionId, keyOf(e));
 		const t = ensure(e);
 		switch (e.type) {
 			case "exit":
@@ -185,14 +234,6 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 			}
 			case "note":
 				t.note = e["text"] as string;
-				break;
-			case "downlink":
-				t.downlinkCount++;
-				break;
-			case "consume":
-				// 上行消费只经 ack 蕴含；consume 事件属下行注入（防御性也算已读）
-				t.consumeCount++;
-				t.unacked.delete((e["messageId"] as string) ?? "");
 				break;
 			case "void":
 				// 死信逻辑作废（BOARD-EVENTS-UNIFY §8）：默认视图隐藏，记录仍在
@@ -349,10 +390,12 @@ interface SnapshotTabJson {
 	ackCount: number;
 	downlinkCount: number;
 	consumeCount: number;
+	/** v2 起：未消费下行数（按 id 配对；v1 快照视为未命中自动重建）。 */
+	outstanding: number;
 }
 
 interface SnapshotFileJson {
-	v: 1;
+	v: 2;
 	/** 每项目失效判据：slug → [字节数, mtimeMs]。 */
 	stamps: Record<string, [number, number]>;
 	tabs: SnapshotTabJson[];
@@ -364,7 +407,7 @@ function snapshotPathOf(root: string): string {
 
 function projectionToSnapshot(proj: Projection, stamps: Record<string, [number, number]>): SnapshotFileJson {
 	return {
-		v: 1,
+		v: 2,
 		stamps,
 		tabs: [...proj.tabs.values()].map((t) => ({
 			tab: t.tab,
@@ -380,6 +423,7 @@ function projectionToSnapshot(proj: Projection, stamps: Record<string, [number, 
 			ackCount: t.ackCount,
 			downlinkCount: t.downlinkCount,
 			consumeCount: t.consumeCount,
+			outstanding: t.outstandingDownlink,
 		})),
 	};
 }
@@ -403,6 +447,7 @@ function snapshotToProjection(s: SnapshotFileJson): Projection {
 				ackCount: t.ackCount,
 				downlinkCount: t.downlinkCount,
 				consumeCount: t.consumeCount,
+				outstandingDownlink: t.outstanding ?? Math.max(0, t.downlinkCount - t.consumeCount),
 			},
 		);
 	}
@@ -463,7 +508,7 @@ export function readProjection(stateRoot?: string, opts: FoldOptions = {}): Proj
 	let cached: Projection | undefined;
 	try {
 		const parsed = JSON.parse(readFileSync(snapshotPathOf(root), "utf8")) as SnapshotFileJson;
-		if (parsed?.v === 1 && Array.isArray(parsed.tabs) && JSON.stringify(parsed.stamps) === JSON.stringify(stamps)) {
+		if (parsed?.v === 2 && Array.isArray(parsed.tabs) && JSON.stringify(parsed.stamps) === JSON.stringify(stamps)) {
 			cached = snapshotToProjection(parsed);
 		}
 	} catch {

@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { releasedLabels } from "../projection.ts";
@@ -180,3 +180,71 @@ test("P3a 终态叠加素材：reconcile 终态事件入 fold；releasedLabels �
 	assert.ok(rel.has("a") && rel.has("b"), "终态/已交付都算已释放");
 	assert.ok(!rel.has("zz"));
 });
+
+/* ------------------------------------------------------------------ */
+/* 出 N 口径（2026-11-11 修正）：downlink/consume 按 id 配对 + 收方归属    */
+/* ------------------------------------------------------------------ */
+
+test("出 N：按 downlinkId 配对销账，非数量差（§5 口径修正）", () => {
+	// 3 条 downlink、2 条 consume（不同日志/不同 tab 字段均按 id 配对）→ 净 1
+	const p = foldProjection([
+		ev({ type: "spawn", tab: "t1", sessionId: "s1" }),
+		ev({ type: "downlink", tab: "origin-x", sessionId: "s1", downlinkId: "dl-1" }),
+		ev({ type: "downlink", tab: "origin-x", sessionId: "s1", downlinkId: "dl-2" }),
+		ev({ type: "downlink", tab: "origin-x", sessionId: "s1", downlinkId: "dl-3" }),
+		ev({ type: "consume", tab: "origin-x", sessionId: "s1", messageId: "dl-1" }),
+		ev({ type: "consume", tab: "origin-x", sessionId: "s1", messageId: "dl-2" }),
+	]);
+	const t = p.tabs.get("t1")!;
+	assert.equal(t.outstandingDownlink, 1, "3 下行 − 2 消费 = 净 1（按 id 配对）");
+	assert.equal(p.tabs.get("origin-x"), undefined, "已知收方 sessionId：不落发方行");
+});
+
+test("出 N：sessionId 归属收方行——同名 label 多代/造数不串算（实测出 414 事故面）", () => {
+	// 发方 origin label 反复同名（含历史 e2e 造数），各自收方不同
+	const p = foldProjection([
+		ev({ type: "spawn", tab: "real-tab", sessionId: "real-s" }),
+		ev({ type: "downlink", tab: "steward", sessionId: "real-s", downlinkId: "dl-a" }),
+		// 造数：未知 sessionId（无 spawn 登记）→ 退回发方 label 行（保底）
+		ev({ type: "downlink", tab: "steward", sessionId: "fake-s", downlinkId: "dl-b" }),
+	]);
+	assert.equal(p.tabs.get("real-tab")?.outstandingDownlink, 1, "归属收方 real-tab 行");
+	assert.equal(p.tabs.get("steward")?.outstandingDownlink, 1, "未知收方退回发方行保底");
+	// 消费只销自己 id
+	const p2 = foldProjection([
+		ev({ type: "spawn", tab: "real-tab", sessionId: "real-s" }),
+		ev({ type: "downlink", tab: "steward", sessionId: "real-s", downlinkId: "dl-a" }),
+		ev({ type: "downlink", tab: "steward", sessionId: "fake-s", downlinkId: "dl-b" }),
+		ev({ type: "consume", tab: "steward", sessionId: "real-s", messageId: "dl-a" }),
+	]);
+	assert.equal(p2.tabs.get("real-tab")?.outstandingDownlink, 0);
+	assert.equal(p2.tabs.get("steward")?.outstandingDownlink, 1, "消费只销被配对的 id");
+});
+
+test("出 N：快照 v2 存配对净余；v1 快照视为未命中自动重建", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-proj-outn-"));
+	try {
+		const slugDir = join(dir, "events", "proj");
+		mkdirSync(slugDir, { recursive: true });
+		const line = (o: unknown) => JSON.stringify(o) + "\n";
+		writeFileSync(join(slugDir, "events.jsonl"),
+			line({ v: 1, id: "s1", at: AT, type: "spawn", tab: "t", sessionId: "s" }) +
+			line({ v: 1, id: "s2", at: AT, type: "downlink", tab: "o", sessionId: "s", downlinkId: "dl-1" }) +
+			line({ v: 1, id: "s3", at: AT, type: "downlink", tab: "o", sessionId: "s", downlinkId: "dl-2" }));
+		const r1 = readProjection(dir);
+		assert.ok(!r1.degraded);
+		assert.equal(r1.tabs.get("t")?.outstandingDownlink, 2);
+		assert.ok(existsSync(join(dir, "events", "snapshot.json")), "快照已写（v2）");
+		assert.match(snapshotRaw(dir), /"v": ?2/, "快照版本升到 v2");
+		// 戳未变 → 快照命中，净余不丢
+		const r2 = readProjection(dir);
+		assert.ok(!r2.degraded);
+		assert.equal(r2.tabs.get("t")?.outstandingDownlink, 2);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+function snapshotRaw(dir: string): string {
+	return readFileSync(join(dir, "events", "snapshot.json"), "utf8");
+}

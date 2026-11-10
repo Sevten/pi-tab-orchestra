@@ -348,7 +348,9 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			const inCount = pt
 				? pt.unacked.size
 				: (list ?? []).filter((d) => !d.voided && d.disposition === "待处置").length;
-			const outCount = pt ? Math.max(0, pt.downlinkCount - pt.consumeCount) : 0;
+			// 出 N：投影配对口径（downlink/consume 按 downlinkId 配对，按收方 sessionId
+			// 归属行；2026-11-11 修正数量差口径，见 BOARD-EVENTS-UNIFY §5）。
+			const outCount = pt ? pt.outstandingDownlink : 0;
 			r.counts = { inCount, inQuestions: Math.max(inQ, pt ? 0 : (list ?? []).filter((d) => !d.voided && d.disposition === "待处置" && d.kind === "提问").length), outCount };
 		}
 	} catch {
