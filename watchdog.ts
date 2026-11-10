@@ -25,9 +25,11 @@ import {
 	annotateEvent,
 	appendEvents,
 	evaluateDebtSignals,
+	evaluateDeliveryWakeSignals,
 	evaluateSignals,
 	findOriginInEntries,
 	formatAlert,
+	formatWakeLine,
 	pruneAndFilter,
 	type DebtLedgerView,
 	type LedgerTabView,
@@ -36,6 +38,7 @@ import {
 	type WatchdogEvent,
 	type WatchdogState,
 	type WatchdogThresholds,
+	type WakeDeliveryView,
 } from "./watchdog-core.ts";
 import { readProjection } from "./projection.ts"; // P3a：事件投影叠加
 import { DELIVERY_LEDGER_VERSION, type DeliveryLedger } from "./dispositions.ts";
@@ -79,6 +82,7 @@ export interface WatchdogFileConfig {
 	globalCooldownMin?: number;
 	debtQuestionMin?: number;
 	receiptUnhandledMin?: number;
+	deliveryWakeIdleMin?: number;
 }
 
 export interface WatchdogRunConfig {
@@ -127,6 +131,7 @@ export function resolveWatchdogConfig(
 			globalCooldownMin: pick(envNum(env.PI_PPS_WD_GLOBAL_COOLDOWN_MIN), fileNum(file.globalCooldownMin), 5),
 			debtQuestionMin: pick(envNum(env.PI_PPS_WD_DEBT_QUESTION_MIN), fileNum(file.debtQuestionMin), 30),
 			receiptUnhandledMin: pick(envNum(env.PI_PPS_WD_RECEIPT_STALE_MIN), fileNum(file.receiptUnhandledMin), 24 * 60),
+			deliveryWakeIdleMin: pick(envNum(env.PI_PPS_DELIVERY_WAKE_IDLE_MIN), fileNum(file.deliveryWakeIdleMin), 10),
 		},
 	};
 }
@@ -409,6 +414,131 @@ export function resolveOrigin(tabSessionId: string, sessionsRoot = join(homedir(
 }
 
 /* ------------------------------------------------------------------ */
+/* ⑨ 交付唤起（拉模式短延迟，2026-11-10 拍板）                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * origin 会话最后活动时间：origin 会话文件 mtime（ISO）。选型说明：会话文件
+ * 在 origin 每回合（含 watchdog 邮件注入的 followUp 回合）都会落盘，mtime
+ * 是零估算、机械可靠的活跃信号；台账 updatedAt 反映的是 tab 侧事件而非 origin
+ * 活动，不可用。找不到会话文件（不在本机）→ null（保守不唤）。
+ */
+export function originSessionLastActive(
+	originSessionId: string,
+	sessionsRoot = join(homedir(), ".pi", "agent", "sessions"),
+): string | null {
+	if (!existsSync(sessionsRoot)) return null;
+	let best = 0;
+	let names: string[];
+	try {
+		names = readdirSync(sessionsRoot);
+	} catch {
+		return null;
+	}
+	for (const dir of names) {
+		const sub = join(sessionsRoot, dir);
+		try {
+			if (!statSync(sub).isDirectory()) continue;
+			const hit = readdirSync(sub).find((n) => n.endsWith(`_${originSessionId}.jsonl`));
+			if (!hit) continue;
+			best = Math.max(best, statSync(join(sub, hit)).mtimeMs);
+		} catch {
+			continue;
+		}
+	}
+	return best > 0 ? new Date(best).toISOString() : null;
+}
+
+/**
+ * 未消费投递扫描（唤起候选集）：事件投影 unacked 为权威态（ack 蕴含 consume、
+ * void 已在 fold 剔除），旧账本待处置回放补 P1 前历史；registry 补 origin 地址
+ * （tab sessionId → originSessionId，含已释放条目）。无 origin 地址的投递
+ * 唤起无从投递，跳过（不虚报）。
+ */
+export function scanUnconsumedDeliveries(root: string): WakeDeliveryView[] {
+	const registryOrigin = new Map<string, string>();
+	for (const t of scanRegistryTabs(root)) {
+		if (!t.sessionFile || !t.originSessionId) continue;
+		registryOrigin.set(sessionIdFromSessionFile(t.sessionFile), t.originSessionId);
+	}
+	const out = new Map<string, WakeDeliveryView>();
+	const proj = readProjection(root);
+	if (!proj.degraded) {
+		for (const t of proj.tabs.values()) {
+			const origin = t.sessionId ? registryOrigin.get(t.sessionId) : undefined;
+			if (!origin) continue;
+			for (const u of t.unacked.values()) {
+				out.set(u.id, { id: u.id, tab: t.tab, kind: u.kind, settledAt: u.settledAt, originSessionId: origin });
+			}
+		}
+	}
+	// 旧账本回放（P1 前历史）：待处置且事件投影里没有的补入（voided/已 ack 的
+	// 已被 scanDeliveryRecords 剔除或改写处置档）。
+	for (const rec of scanDeliveryRecords(root)) {
+		if (rec.disposition !== "待处置" || out.has(rec.id)) continue;
+		out.set(rec.id, { id: rec.id, tab: rec.tab, kind: rec.kind, settledAt: rec.settledAt, originSessionId: rec.originSessionId });
+	}
+	return [...out.values()];
+}
+
+/**
+ * 交付唤起（tick 内独立于异常信号面）：评候选 → 每投递一行 `[唤起] …` →
+ * 按 origin 合并为一封系统通知邮件（kind:系统通知 → receiveDelivery 只走
+ * 一行唤起，且 system 事件不进 unacked，不会自喂本规则）。去重状态直接落盘
+ * （异常信号面可能提前 return，唤起状态必须在这里持久化）。不进 events.json
+ * 反馈闭环（唤起是提醒不是异常告警，保一行文案纯净）。
+ */
+function runDeliveryWake(
+	deps: WatchdogTickDeps,
+	config: WatchdogRunConfig,
+	now: number,
+	state: WatchdogState,
+	log: (msg: string) => void,
+): WatchdogState {
+	const unconsumed = scanUnconsumedDeliveries(deps.stateRoot);
+	if (unconsumed.length === 0) return state;
+	const originLastActive = new Map<string, string>();
+	for (const d of unconsumed) {
+		if (originLastActive.has(d.originSessionId)) continue;
+		const at = originSessionLastActive(d.originSessionId, deps.sessionsRoot);
+		if (at) originLastActive.set(d.originSessionId, at);
+	}
+	const { signals, wakeState } = evaluateDeliveryWakeSignals(
+		unconsumed,
+		originLastActive,
+		config.thresholds,
+		now,
+		state.deliveryWakeAt ?? {},
+	);
+	if (signals.length === 0) return state;
+	const byOrigin = new Map<string, WatchSignal[]>();
+	for (const s of signals) {
+		const list = byOrigin.get(s.originSessionId) ?? [];
+		list.push(s);
+		byOrigin.set(s.originSessionId, list);
+	}
+	for (const [originSessionId, list] of byOrigin) {
+		writeMail(deps.mailboxDir, {
+			kind: "delivery",
+			originSessionId,
+			from: { label: "watchdog", project: "pps-watchdog" },
+			delivery: {
+				kind: "系统通知",
+				text: list.map((s) => s.detail).join("\n"),
+				system: { type: "watchdog" },
+				tabSessionId: "",
+			},
+			at: new Date(now).toISOString(),
+		});
+		log(`wake ${list.length} delivery(ies) -> ${originSessionId}`);
+	}
+	const next: WatchdogState = { ...state, deliveryWakeAt: wakeState };
+	mkdirSync(wdDir(deps.stateRoot), { recursive: true });
+	writeFileSync(statePath(deps.stateRoot), JSON.stringify(next, null, "\t"));
+	return next;
+}
+
+/* ------------------------------------------------------------------ */
 /* 状态与反馈记录（落盘）                                              */
 /* ------------------------------------------------------------------ */
 
@@ -501,6 +631,8 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	}
 	const config = deps.config ?? resolveWatchdogConfig(process.env, fileRaw);
 	if (!config.enabled) return; // 一键关：零打扰
+	// ⑨ 交付唤起先跑（独立于异常信号面；去重状态落盘，早退不丢）
+	const stateAfterWake = runDeliveryWake(deps, config, now, loadState(deps.stateRoot), log);
 
 	const signals = (() => {
 		// 身份/相位过滤（目标态）：无派遣身份的会话根本不进扫描集。
@@ -532,7 +664,7 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	if (resolved.length === 0) return;
 
 	const { alerts, state } = pruneAndFilter(
-		loadState(deps.stateRoot),
+		stateAfterWake,
 		resolved,
 		config.thresholds.cooldownMin * 60000,
 		now,

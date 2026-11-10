@@ -1,0 +1,131 @@
+/**
+ * ⑨ 交付唤起（拉模式短延迟，2026-11-10 拍板）：
+ * - origin 空闲 > N 且有未消费投递 → 一行唤起（断言无正文）；
+ * - origin 活跃 → 不唤；消费（ack/consume/void）→ 永久退出候选；
+ * - 同一投递同一沉默周期只唤一次，沉默周期重新计时后才可再唤；
+ * - env PI_PPS_DELIVERY_WAKE_IDLE_MIN 覆盖 N。
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { appendEvent } from "../events.ts";
+import {
+	evaluateDeliveryWakeSignals,
+	formatWakeLine,
+	resolveThresholds,
+	type WakeDeliveryView,
+} from "../watchdog-core.ts";
+import { resolveWatchdogConfig, scanUnconsumedDeliveries } from "../watchdog.ts";
+
+const MIN = 60000;
+const th = { ...resolveThresholds({}), deliveryWakeIdleMin: 10 };
+const d = (over: Partial<WakeDeliveryView> = {}): WakeDeliveryView => ({
+	id: "dl-1",
+	tab: "api-abc",
+	kind: "结论",
+	settledAt: new Date(0).toISOString(),
+	originSessionId: "origin-1",
+	...over,
+});
+
+test("① origin 空闲>N 且未消费 → 一行唤起，断言无正文", () => {
+	const now = 30 * MIN; // 投递后 30 分钟
+	const lastActive = new Date(30 * MIN - 20 * MIN).toISOString(); // 空闲 20 分钟
+	const { signals, wakeState } = evaluateDeliveryWakeSignals(
+		[d({ settledAt: new Date(15 * MIN).toISOString() })],
+		new Map([["origin-1", lastActive]]),
+		th,
+		now,
+	);
+	assert.equal(signals.length, 1);
+	assert.equal(signals[0].kind, "delivery-wake");
+	assert.equal(signals[0].originSessionId, "origin-1");
+	const line = signals[0].detail;
+	assert.ok(!line.includes("\n"), "唤起必须只有一行");
+	assert.equal(line, "[唤起] api-abc 已交付 · kind:结论 · 已等 15 分钟");
+	assert.ok(!line.includes("正文"), "不带投递正文");
+	assert.equal(wakeState["dl-1"], signals[0].at);
+});
+
+test("② origin 活跃（最近活动在 N 分钟内）→ 不唤", () => {
+	const now = 30 * MIN;
+	const { signals } = evaluateDeliveryWakeSignals(
+		[d()],
+		new Map([["origin-1", new Date(now - 3 * MIN).toISOString()]]),
+		th,
+		now,
+	);
+	assert.equal(signals.length, 0);
+});
+
+test("②b origin 活动信号不可得 → 保守不唤", () => {
+	const { signals } = evaluateDeliveryWakeSignals([d()], new Map(), th, 30 * MIN);
+	assert.equal(signals.length, 0);
+});
+
+test("③④ 唤起一次后未处理 → 同一沉默周期不重唤，周期重计满才再唤", () => {
+	const idleAt = new Date(0).toISOString(); // origin 一直空闲
+	const { signals, wakeState } = evaluateDeliveryWakeSignals([d()], new Map([["origin-1", idleAt]]), th, 20 * MIN);
+	assert.equal(signals.length, 1);
+	// 1 分钟后（同一沉默周期）：不唤
+	const again1 = evaluateDeliveryWakeSignals([d()], new Map([["origin-1", idleAt]]), th, 21 * MIN, wakeState);
+	assert.equal(again1.signals.length, 0);
+	// 9 分钟后（仍在沉默周期内）：不唤
+	const again2 = evaluateDeliveryWakeSignals([d()], new Map([["origin-1", idleAt]]), th, 29 * MIN, wakeState);
+	assert.equal(again2.signals.length, 0);
+	// 沉默周期（10 分钟）计满且 origin 仍空闲：再唤
+	const again3 = evaluateDeliveryWakeSignals([d()], new Map([["origin-1", idleAt]]), th, 31 * MIN, wakeState);
+	assert.equal(again3.signals.length, 1);
+});
+
+test("⑤ consume/ack 后不再进候选（scanUnconsumedDeliveries 权威态判定）", () => {
+	const root = join(tmpdir(), `pps-wake-test-${process.pid}-${Date.now()}`);
+	mkdirSync(root, { recursive: true });
+	const eventsDir = join(root, "events", "wake-slug");
+	// registry：tab sessionId → origin 地址
+	writeFileSync(
+		join(root, "tabs.json"),
+		JSON.stringify({
+			tabs: [
+				{
+					windowId: "@1",
+					label: "api-abc",
+					originSessionId: "origin-9",
+					sessionFile: "/tmp/sessions/2026-11-10T00-00-00Z_tab-s1.jsonl",
+				},
+			],
+		}),
+	);
+	appendEvent(eventsDir, { type: "deliver", tab: "api-abc", sessionId: "tab-s1", deliveryId: "dl-a", kind: "结论", settledAt: "2026-11-10T10:00:00Z", by: "tab" });
+	const before = scanUnconsumedDeliveries(root);
+	assert.deepEqual(
+		before.filter((x) => x.id === "dl-a").map((x) => ({ id: x.id, origin: x.originSessionId })),
+		[{ id: "dl-a", origin: "origin-9" }],
+	);
+	// ack 蕴含 consume：终态落定 → 永久退出候选
+	appendEvent(eventsDir, { type: "ack", tab: "api-abc", sessionId: "tab-s1", deliveryId: "dl-a", disposition: "已交付", by: "origin" });
+	const after = scanUnconsumedDeliveries(root);
+	assert.equal(after.filter((x) => x.id === "dl-a").length, 0, "已消费投递必须退出唤起候选");
+});
+
+test("⑥ env PI_PPS_DELIVERY_WAKE_IDLE_MIN 覆盖 N（阈值与配置两处同源）", () => {
+	assert.equal(resolveThresholds({ PI_PPS_DELIVERY_WAKE_IDLE_MIN: "3" }).deliveryWakeIdleMin, 3);
+	assert.equal(resolveThresholds({ PI_PPS_DELIVERY_WAKE_IDLE_MIN: "bad" }).deliveryWakeIdleMin, 10);
+	const cfg = resolveWatchdogConfig({ PI_PPS_DELIVERY_WAKE_IDLE_MIN: "7" });
+	assert.equal(cfg.thresholds.deliveryWakeIdleMin, 7);
+	// 覆盖后的阈值驱动沉默周期
+	const idleAt = new Date(0).toISOString();
+	const th7 = { ...resolveThresholds({}), deliveryWakeIdleMin: 7 };
+	const first = evaluateDeliveryWakeSignals([d()], new Map([["origin-1", idleAt]]), th7, 8 * MIN);
+	assert.equal(first.signals.length, 1);
+	const suppressed = evaluateDeliveryWakeSignals([d()], new Map([["origin-1", idleAt]]), th7, 10 * MIN, first.wakeState);
+	assert.equal(suppressed.signals.length, 0, "7 分钟沉默周期内不重唤");
+});
+
+test("formatWakeLine：时长人读格式（分钟/小时）", () => {
+	assert.equal(formatWakeLine("t", "提问", 5 * MIN), "[唤起] t 已交付 · kind:提问 · 已等 5 分钟");
+	assert.equal(formatWakeLine("t", "结论", 90 * MIN), "[唤起] t 已交付 · kind:结论 · 已等 1 小时 30 分");
+	assert.equal(formatWakeLine("t", "结论", 120 * MIN), "[唤起] t 已交付 · kind:结论 · 已等 2 小时");
+});

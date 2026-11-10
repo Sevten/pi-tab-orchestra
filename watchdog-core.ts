@@ -49,6 +49,9 @@ export interface WatchdogThresholds {
 	debtQuestionMin: number;
 	/** ⑧ DebtView：回执未处置超时（分钟，拍板 24h）。 */
 	receiptUnhandledMin: number;
+	/** ⑨ 交付唤起：origin 空闲超阈且有未消费投递（分钟，env PI_PPS_DELIVERY_WAKE_IDLE_MIN，默认 10）。
+	 *  兼作唤起后的沉默周期长度（同投递两次唤起的最小间隔）。 */
+	deliveryWakeIdleMin: number;
 }
 
 export function resolveThresholds(env: Record<string, string | undefined> = process.env): WatchdogThresholds {
@@ -67,6 +70,7 @@ export function resolveThresholds(env: Record<string, string | undefined> = proc
 		globalCooldownMin: num("PI_PPS_WD_GLOBAL_COOLDOWN_MIN", 5),
 		debtQuestionMin: num("PI_PPS_WD_DEBT_QUESTION_MIN", 30),
 		receiptUnhandledMin: num("PI_PPS_WD_RECEIPT_STALE_MIN", 24 * 60),
+		deliveryWakeIdleMin: num("PI_PPS_DELIVERY_WAKE_IDLE_MIN", 10),
 	};
 }
 
@@ -113,7 +117,9 @@ export type SignalKind =
 	| "provider-error"
 	// BOARD-EVENTS-UNIFY §8 P2：DebtView 两条新规则
 	| "debt-question"
-	| "receipt-unhandled";
+	| "receipt-unhandled"
+	// 拉模式短延迟交付唤起（2026-11-10 拍板）：origin 空闲 + 未消费投递
+	| "delivery-wake";
 
 export interface WatchSignal {
 	kind: SignalKind;
@@ -317,6 +323,75 @@ export function evaluateDebtSignals(
 	return out;
 }
 
+/* ------------------------------------------------------------------ */
+/* ⑨ 交付唤起（拉模式短延迟，2026-11-10 拍板）                          */
+/* ------------------------------------------------------------------ */
+
+/** 未消费投递的唤起视图（projection.unacked 权威态 / 旧账本待处置回放的精炼）。 */
+export interface WakeDeliveryView {
+	id: string;
+	tab: string;
+	kind: string;
+	/** 交付（deliver）时间 ISO，「已等」时长起算点。 */
+	settledAt: string;
+	originSessionId: string;
+}
+
+/**
+ * 交付唤起判定（纯函数；去重状态由调用方持久化）：
+ * - 候选 = 未消费投递（调用方已按 ack/consume/void 过滤）∧ origin 空闲超 N 分钟；
+ * - origin 活跃（最后活动在 N 分钟内）→ 不唤（门铃贴尾自然搭便车）；
+ * - 同一投递同一沉默周期只唤一次：唤起即记 deliveryWakeAt，origin 仍不动也要
+ *   等满 N 分钟（沉默周期重新计时）才可再唤（不逐轮轰炸）；
+ * - origin 活动信号不可得（会话文件不在本机）→ 保守跳过，不盲唤。
+ */
+export function evaluateDeliveryWakeSignals(
+	deliveries: WakeDeliveryView[],
+	originLastActiveAt: Map<string, string>,
+	th: WatchdogThresholds,
+	now: number,
+	wakeState: Record<string, string> = {},
+): { signals: WatchSignal[]; wakeState: Record<string, string> } {
+	const silenceMs = th.deliveryWakeIdleMin * 60000;
+	const next = { ...wakeState };
+	const out: WatchSignal[] = [];
+	for (const d of deliveries) {
+		const lastActive = Date.parse(originLastActiveAt.get(d.originSessionId) ?? "");
+		if (!Number.isFinite(lastActive)) continue; // 活动信号不可得：保守不唤
+		if (now - lastActive < silenceMs) continue; // origin 活跃：不唤
+		const lastWake = Date.parse(next[d.id] ?? "");
+		if (Number.isFinite(lastWake) && now - lastWake < silenceMs) continue; // 同一沉默周期已唤过
+		const settledMs = Date.parse(d.settledAt);
+		const waited = Number.isFinite(settledMs) ? Math.max(0, now - settledMs) : 0;
+		const at = new Date(now).toISOString();
+		next[d.id] = at;
+		out.push({
+			kind: "delivery-wake",
+			originSessionId: d.originSessionId,
+			tabSessionId: "",
+			tabLabel: d.tab,
+			tabProject: "?",
+			detail: formatWakeLine(d.tab, d.kind, waited),
+			at,
+		});
+	}
+	return { signals: out, wakeState: next };
+}
+
+/** 唤起行文案：只此一行，永不带投递正文。 */
+export function formatWakeLine(tab: string, kind: string, waitedMs: number): string {
+	return `[唤起] ${tab} 已交付 · kind:${kind} · 已等 ${formatWaitDuration(waitedMs)}`;
+}
+
+export function formatWaitDuration(ms: number): string {
+	const min = Math.floor(ms / 60000);
+	if (min < 60) return `${min} 分钟`;
+	const h = Math.floor(min / 60);
+	const rest = min % 60;
+	return rest === 0 ? `${h} 小时` : `${h} 小时 ${rest} 分`;
+}
+
+/* ------------------------------------------------------------------ */
 /** 冷却去重（状态纯更新）                                              */
 /* ------------------------------------------------------------------ */
 
@@ -325,6 +400,8 @@ export interface WatchdogState {
 	lastAlertAt: Record<string, string>;
 	/** 全局最近一次告警时间（护栏 18 全局最小唤醒间隔）。 */
 	lastGlobalAlertAt?: string;
+	/** ⑨ 交付唤起去重：deliveryId → 上次唤起 ISO（同一沉默周期只唤一次）。 */
+	deliveryWakeAt?: Record<string, string>;
 }
 
 export function emptyWatchdogState(): WatchdogState {

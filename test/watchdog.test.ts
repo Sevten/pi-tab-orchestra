@@ -27,6 +27,7 @@ const TH = {
 	globalCooldownMin: 5,
 	debtQuestionMin: 30,
 	receiptUnhandledMin: 1440,
+	deliveryWakeIdleMin: 10,
 };
 
 function snap(over: Partial<SnapshotView>): SnapshotView {
