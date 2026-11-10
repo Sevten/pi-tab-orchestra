@@ -17,15 +17,18 @@
  * 同款：默认 dry-run 只列清单+理由，--confirm 才写盘）。
  */
 
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+	loadMergedDeliveryLedger,
+	applyEventOverlay,
 	resolveStaleMs,
 	resolveStateRoot,
 	type DeliveryLedger,
 	type DeliveryRecord,
 } from "./dispositions.ts";
 import { emitEvent } from "./events.ts";
+import { readProjection } from "./projection.ts";
 
 export const VOID_BY = "system:dead-letter-void";
 
@@ -130,8 +133,11 @@ export interface VoidStaleResult {
 }
 
 /**
- * 全量入口：扫 delivery-ledger 目录全部会话文件，逐文件跑死信扫描；
- * confirm 时对命中者写 voided 标记 + 事件日志 void 双写。
+ * 全量入口（P3a 退役版）：扫合并视图（旧账本文件只读回放 + 事件投影叠加，
+ * 事件 fold 为权威态——已 voided/已处置的不再命中）；confirm 时对命中者只落
+ * 事件日志 void 事件（§3.2），**不再回写旧格式账本文件**——投影叠加让默认
+ * 视图隐藏、记录仍在（旧文件与事件日志均可查，物理删除不做）。幂等：投影里
+ * 已 voided 的 id 天然跳过。
  */
 export function voidStaleDeliveries(opts: {
 	confirm: boolean;
@@ -144,50 +150,27 @@ export function voidStaleDeliveries(opts: {
 	const now = opts.now ?? Date.now();
 	const staleMs = opts.staleMs ?? resolveStaleMs();
 	const { liveLabels, boardStatus } = loadTerminalContext(root);
-	const dir = join(root, "delivery-ledger");
-	const candidates: VoidCandidate[] = [];
-	const skipped: VoidSkip[] = [];
-	let written = 0;
-	let files: string[] = [];
+	// 合并视图：旧文件回放 + 事件叠加（voided/disposition 以事件为准）
+	const ledger: DeliveryLedger = loadMergedDeliveryLedger("_scan", root);
 	try {
-		files = readdirSync(dir).filter((n) => n.endsWith(".json"));
+		const proj = readProjection(root);
+		if (!proj.degraded) applyEventOverlay(ledger, proj);
 	} catch {
-		return { candidates, skipped, written };
+		/* 投影不可用：按旧账本回放口径扫描（保守不虚杀） */
 	}
-	for (const name of files) {
-		const path = join(dir, name);
-		let ledger: DeliveryLedger | null = null;
-		try {
-			const parsed = JSON.parse(readFileSync(path, "utf8")) as DeliveryLedger;
-			if (parsed?.v === 1 && parsed.deliveries) ledger = parsed;
-		} catch {
-			continue; /* 单文件坏：跳过 */
-		}
-		if (!ledger) continue;
-		const scan = scanLedgerForDeadLetters(ledger, { now, staleMs, liveLabels, boardStatus });
-		candidates.push(...scan.candidates);
-		skipped.push(...scan.skipped);
-		if (!opts.confirm || scan.candidates.length === 0) continue;
+	const scan = scanLedgerForDeadLetters(ledger, { now, staleMs, liveLabels, boardStatus });
+	const candidates = scan.candidates;
+	const skipped = scan.skipped;
+	let written = 0;
+	if (opts.confirm) {
 		const at = new Date(now).toISOString();
-		let dirty = false;
-		for (const c of scan.candidates) {
-			const rec: DeliveryRecord = ledger.deliveries[c.id];
+		for (const c of candidates) {
+			const rec: DeliveryRecord | undefined = ledger.deliveries[c.id];
 			if (!rec || rec.voided) continue; // 幂等
-			rec.voided = { at, reason: "dead-letter", by: VOID_BY };
-			rec.history.push({ at, from: rec.disposition as "待处置", to: rec.disposition as "待处置", by: VOID_BY, note: c.reason });
-			ledger.updatedAt = at;
-			dirty = true;
 			written++;
 			opts.log?.(`void-stale: voided ${c.id} (tab=${rec.tab})`);
-			// 事件日志双写（§3.2 void）：逻辑作废，记录仍在
-			emitEvent({ type: "void", tab: rec.tab, recordId: rec.id, reason: "dead-letter", by: VOID_BY });
-		}
-		if (dirty) {
-			try {
-				writeFileSync(path, JSON.stringify(ledger, null, "\t"));
-			} catch {
-				/* 写盘失败不致命：下一轮幂等重扫 */
-			}
+			// 事件日志 void（§3.2）：逻辑作废，记录仍在（P3a：唯一写盘动作）
+			emitEvent({ type: "void", tab: rec.tab, recordId: rec.id, reason: "dead-letter", by: VOID_BY, at }, { stateRoot: root });
 		}
 	}
 	return { candidates, skipped, written };
@@ -230,6 +213,17 @@ function loadTerminalContext(root: string): { liveLabels: Set<string>; boardStat
 		}
 	} catch {
 		/* board 目录不可读：相位不可判定 → 全部保守跳过 */
+	}
+	// P3a：事件投影终态叠加（相位权威态 = 事件 fold；旧台账文件只读回放）
+	try {
+		const proj = readProjection(root);
+		if (!proj.degraded) {
+			for (const t of proj.tabs.values()) {
+				if (t.phase !== "running" && !boardStatus.has(t.tab)) boardStatus.set(t.tab, t.phase);
+			}
+		}
+	} catch {
+		/* 投影不可用：旧台账口径兜底 */
 	}
 	return { liveLabels, boardStatus };
 }

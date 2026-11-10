@@ -70,14 +70,10 @@ import {
 } from "./origin-budget.ts";
 import { POLICY_ENV_VAR, type EntryLike } from "./dispatch.ts";
 import {
-	applyAutoFollowUp,
 	DISPOSITIONS,
-	loadDeliveryLedger,
 	loadMergedDeliveryLedger,
-	recordDelivery,
-	saveDeliveryLedger,
+	applyEventOverlay,
 	ackDelivery,
-	type DeliveryRecord,
 } from "./dispositions.ts";
 import { effectiveModel, execListModel, MODEL_ENV_VAR, validateModelSpec } from "./model.ts";
 import type { HistoryView } from "./session-reader.ts";
@@ -122,13 +118,13 @@ import {
 	type HandoffCandidate,
 	type HandoffFacts,
 } from "./handoff.ts";
-import { markLedgerTab, readMergedLedger, writeTabNote } from "./board.ts";
+import { readMergedLedger } from "./board.ts";
 import { parseReportMessage, type TabStatus } from "./board-core.ts";
 import {
 	deliverOnSettle,
 	resolveOriginSessionId,
 } from "./delivery.ts";
-import { deliveryRenderMode } from "./projection.ts"; // BOARD-EVENTS-UNIFY P2：拉模式消费端
+import { deliveryRenderMode, readProjection, releasedLabels } from "./projection.ts"; // BOARD-EVENTS-UNIFY P2/P3a
 import { basename, join } from "node:path";
 import {
 	IDLE_CONFIG_FILE,
@@ -504,29 +500,13 @@ export default function (pi: ExtensionAPI) {
 			seq: ++envelopeSeq,
 			totalLines: p.text.split("\n").length,
 		};
-		// §6 处置台账：投递即入账（待处置）。kind 提问超 24h 未答的自动需追问
-		// 由 applyAutoFollowUp 在读侧（collectRecords）与台账写入时机械套用。
+		// §6 处置台账（P3a 退役）：投递即入账不再写旧格式账本文件——deliver 事件
+		// 即账目（事件 fold 为权威态；旧账本文件只读回放补 P1 前历史）。
+		// kind 提问超 24h 未答的自动需追问由 applyAutoFollowUp 在读侧
+		// （collectRecords）机械套用，仅内存视图生效。
 		try {
-			if (mySessionId) {
-				const ledger = loadDeliveryLedger(mySessionId);
-				applyAutoFollowUp(ledger);
-				recordDelivery(
-					ledger,
-					{
-						id: mail.id,
-						tab: mail.from.label,
-						sessionId: p.tabSessionId,
-						...(p.turn != null ? { turn: p.turn } : {}),
-						kind: p.kind,
-						...(mail.evidence?.head ? { commit: mail.evidence.head } : {}),
-						settledAt: mail.at,
-					},
-					new Date().toISOString(),
-					);
-				saveDeliveryLedger(mySessionId, ledger);
-			}
-			// 事件日志双写（P1）：上行投递（question 已并入 deliver，kind 区分；
-			// 系统通知 subtype 入 system 事件）。正文外置 blob。
+			// 事件日志（P1 起单一事实来源）：上行投递（question 已并入 deliver，
+			// kind 区分；系统通知 subtype 入 system 事件）。正文外置 blob。
 			emitEvent(
 				{
 					type: p.system ? "system" : "deliver",
@@ -782,18 +762,9 @@ export default function (pi: ExtensionAPI) {
 			// 台账对账 GC（补录十七，触发②session_start）：tmux 存活集合对账，
 			// running 行窗口消亡 →「已消亡(推断)」；顺带清过期快照缓存。fire-and-forget。
 			reconcileLedgersFireAndForget((m) => console.error(`[pi-project-switcher reconcile] ${m}`));
-			// §6 处置台账（补录十七）：origin 侧周期联动——kind 提问待处置超 24h
-			// 自动标需追问（写盘）；标红提示由渲染端判 isStalePending（不自动处置）。
-			if (autoFollowTimer) clearInterval(autoFollowTimer);
-			autoFollowTimer = setInterval(() => {
-				try {
-					const ledger = loadDeliveryLedger(mySessionId);
-					if (applyAutoFollowUp(ledger) > 0) saveDeliveryLedger(mySessionId, ledger);
-				} catch {
-					/* 账本不可用：下个周期再试 */
-				}
-			}, AUTO_FOLLOW_TICK_MS);
-			autoFollowTimer.unref?.();
+			// §6 处置台账（P3a 退役）：origin 侧周期联动写盘退役——提问超时自动
+			// 需追问在读侧（collectRecords）内存视图机械套用；标红提示由渲染端
+			// 判 isStalePending（不自动处置）。
 		}
 		// 空闲计时自杀（§3.3.3 ④）：只在被派遣的 tab 里装表；场地属性不绑会话，
 		// startup/resume 都重读。装表 ≠ 启动：return_project 才 arm。
@@ -1035,12 +1006,8 @@ export default function (pi: ExtensionAPI) {
 		noticeText: string,
 	) => {
 		// 强同步（2026-11-08）：自退即释放持有 + 台账相位 exited
-		releaseTabPhase(mail.from.label, {
-			status: "exited",
-			project: mail.from.project,
-			exitedAt: t.exitedAt,
-			pendingQuestions: 0,
-		});
+		// P3a：tombstone 不再写台账/registry——tab 侧已发 exit 事件（释放判定
+		// 由投影 fold）；此处只保留卡面/撤问题等机器侧效果。
 		const dropped = board.removeByTabSession(t.sessionId);
 		const details: TombstoneDetails = {
 			sessionId: t.sessionId,
@@ -1068,19 +1035,24 @@ export default function (pi: ExtensionAPI) {
 	/* 回执/自退强同步（护栏 20 相位 + watchdog 校准，2026-11-08）      */
 	/* -------------------------------------------------------------- */
 
-	/** 已交付（回执/自退）→ 释放一切“在跑/在写”相位：registry.releasedAt +
-	 *  台账相位即时落盘（不等 board ticker 下一轮提取）。 */
-	const releaseTabPhase = (label: string, patch: Parameters<typeof markLedgerTab>[2]) => {
-		const at = new Date().toISOString();
-		try {
-			for (const t of registry.load()) {
-				if (t.label !== label || t.manual || t.releasedAt) continue;
-				registry.upsert({ ...t, releasedAt: at });
-			}
-		} catch {
-			/* registry 写不进：护栏 20 退化为旧行为（窗口存活即持有） */
+	/**
+	 * 已交付（回执/自退）→ 释放一切“在跑/在写”相位（P3a 退役版）：
+	 * 不再写 registry.releasedAt 与磁盘台账——护栏 20 / watchdog 的释放判定
+	 * 由事件投影 releasedLabels 承担（读时叠加）。这里只补 legacy 报文缺失的
+	 * 事件留痕：delivery 信封自带 deliver 事件、tab 自退自带 exit 事件，
+	 * 仅旧式 report 邮件需要 reconcile 事件补账。
+	 */
+	const releaseTabPhase = (label: string, patch: { status?: string; outcome?: string; changes?: string; openItems?: string }) => {
+		if (patch.status === "reported") {
+			emitEvent({
+				type: "reconcile",
+				tab: label,
+				inferredPhase: "reported",
+				evidence: { outcome: patch.outcome, changes: patch.changes, openItems: patch.openItems },
+				by: "origin:legacy-report",
+			});
 		}
-		if (mySessionId) markLedgerTab(mySessionId, label, { ...patch, lastAt: patch.lastAt ?? at });
+		// exited（tombstone）：tab 侧 idle-exit 已发 exit 事件，不重发
 	};
 
 	/* -------------------------------------------------------------- */
@@ -1127,7 +1099,6 @@ export default function (pi: ExtensionAPI) {
 			if (parsedReport) {
 				releaseTabPhase(mail.from.label, {
 					status: "reported",
-					project: mail.from.project,
 					...(parsedReport.outcome ? { outcome: parsedReport.outcome } : {}),
 					...(parsedReport.changes ? { changes: parsedReport.changes } : {}),
 					...(parsedReport.openItems ? { openItems: parsedReport.openItems } : {}),
@@ -1198,6 +1169,17 @@ export default function (pi: ExtensionAPI) {
 		if (!insideTmux()) return { ok: false, message: tmuxUnavailableMessage() };
 		const alive = await tmux.listWindows();
 		const tabs = registry.reconcile(alive);
+		// P3a：registry.releasedAt 退役——「已交付不再计持有」由事件投影判定，
+		// 读时叠加进护栏 20 的 tab 集（旧记录里已有的 releasedAt 继续生效）。
+		try {
+			const proj = readProjection();
+			if (!proj.degraded) {
+				const released = releasedLabels(proj);
+				for (const t of tabs) if (!t.releasedAt && released.has(t.label)) t.releasedAt = new Date().toISOString();
+			}
+		} catch {
+			/* 投影不可用：退化为 registry 字段口径（保守） */
+		}
 		const res = await dispatchToTab(
 			{
 				tmux,
@@ -1759,22 +1741,10 @@ export default function (pi: ExtensionAPI) {
 				if (tab!.sessionFile) removeSnapshotFile(STATE_ROOT, sessionIdFromSessionFile(tab!.sessionFile));
 			}
 
-			// 审计入台账（谁/为何/何时）；未竟任务转挂账提示
+			// 审计（谁/为何/何时）：P3a 起只落 close 事件（不再写磁盘台账）；
+			// 未竟任务转挂账提示 = close 事件 openItem 字段（投影/挂账视图消费）
 			const at = new Date().toISOString();
 			const closedByWhom = `${projectName(process.cwd())} origin`;
-			if (mySessionId) {
-				markLedgerTab(mySessionId, label, {
-					status: "closed",
-					project: tab!.project,
-					closedAt: at,
-					closedBy: closedByWhom,
-					closedReason: reason,
-					...(decision.unfinished
-						? { openItems: `未竟任务：tab 被 origin 强制关闭（${reason}），待重派` }
-						: {}),
-				});
-			}
-			// 事件日志双写（P1）：close（含强制标记）
 			emitEvent({
 				type: "close",
 				tab: label,
@@ -1783,6 +1753,9 @@ export default function (pi: ExtensionAPI) {
 				closedBy,
 				forced: decision.mode !== "graceful",
 				by: closedByWhom,
+				...(decision.unfinished
+					? { openItem: `未竟任务：tab 被 origin 强制关闭（${reason}），待重派` }
+					: {}),
 			});
 			const unfinishedNote = decision.unfinished
 				? ` The tab had unfinished work — it is recorded as an open item in the ledger (portfolio shows it); re-dispatch when appropriate.`
@@ -1843,6 +1816,13 @@ export default function (pi: ExtensionAPI) {
 			const tab = tabs.find((t) => t.windowId === params.windowId);
 			if (!tab) return textResult(`Error: window ${params.windowId} is not a managed tab (unknown or gone).`);
 			const ledger = loadMergedDeliveryLedger(mySessionId);
+			// P3a：事件投影叠加（ack 目标解析与幂等判断以事件 fold 权威态为准）
+			try {
+				const proj = readProjection();
+				if (!proj.degraded) applyEventOverlay(ledger, proj);
+			} catch {
+				/* 投影不可用：按旧账本回放口径 ack（保守不丢目标） */
+			}
 			const res = ackDelivery(ledger, {
 				...(params.deliveryId ? { deliveryId: params.deliveryId } : {}),
 				tab: tab.label,
@@ -1852,8 +1832,8 @@ export default function (pi: ExtensionAPI) {
 				now: new Date().toISOString(),
 			});
 			if (!res.ok) return textResult(`Error: ${res.error}`);
-			saveDeliveryLedger(mySessionId, ledger);
-			// 事件日志双写（P1）：ack 蕴含 consume（处置即已读，§3.3 拍板）
+			// P3a：不再写旧格式账本文件——ack 事件即处置账目（单一事实来源）
+			// 事件日志：ack 蕴含 consume（处置即已读，§3.3 拍板）
 			emitEvent({
 				type: "ack",
 				tab: tab.label,
@@ -2003,9 +1983,7 @@ pi.registerTool({
 				if (!tab) {
 					return textResult(`Error: window ${params.windowId} is not in the registry (unknown or already reconciled away).`);
 				}
-				const res = writeTabNote(sid, tab.label, params.note, "origin");
-				if (!res.ok) return textResult(`Error: failed to write the note to the ledger.`);
-				// 事件日志双写（P1）：note（文本短，内联不外置）
+				// P3a：note 只落事件（不再写台账文件）；投影 fold 取最新，看板叠加消费
 				emitEvent({
 					type: "note",
 					tab: tab.label,
@@ -2013,7 +1991,7 @@ pi.registerTool({
 					text: params.note,
 					by: "origin",
 				});
-				return textResult(res.cleared ? `Note cleared for ${tab.label}.` : `Note saved for ${tab.label} (overwrite; only shown in tab_board --detail).`);
+				return textResult(params.note ? `Note saved for ${tab.label} (overwrite; only shown in tab_board --detail).` : `Note cleared for ${tab.label}.`);
 			} catch (err) {
 				return textResult(`Error writing tab note: ${err instanceof Error ? err.message : String(err)}`);
 			}

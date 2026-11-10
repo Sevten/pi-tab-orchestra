@@ -24,6 +24,7 @@
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { STATE_ROOT } from "./snapshot.ts";
+import type { Projection } from "./projection.ts";
 
 /**
  * 状态根延迟解析：env 覆盖在调用时生效（模块加载后才设 env 的测试/冒烟场地
@@ -212,6 +213,51 @@ export function applyAutoFollowUp(ledger: DeliveryLedger, now = Date.now(), stal
 		changed++;
 	}
 	return changed;
+}
+
+/**
+ * 事件投影叠加（P3a 读路径收敛）：事件 fold 结果是权威态，叠加进合并读的旧
+ * 格式账本（兼容回放，只读不写）——
+ * - 每 deliveryId：事件有 ack（lastDisposition）→ 覆盖 disposition/note/openItem；
+ *   事件有 deliver 无 ack → 待处置；事件没有的 id（P1 前旧投递）→ 保留旧记录；
+ * - void 事件 → 置 voided（默认视图隐藏，记录仍在）；
+ * - tab 级 note 投影覆盖旧台账 note。
+ * 纯内存变换，永不落盘（P3a 红线：不再写旧格式）。
+ */
+export function applyEventOverlay(ledger: DeliveryLedger, proj: Projection, now = new Date().toISOString()): void {
+	for (const t of proj.tabs.values()) {
+		const ids = new Set([...t.unacked.keys(), ...t.lastDisposition.keys(), ...t.voidedIds]);
+		for (const id of ids) {
+			const voided = t.voidedIds.has(id);
+			const disp = t.lastDisposition.get(id);
+			const un = t.unacked.get(id);
+			let rec = ledger.deliveries[id];
+			if (!rec) {
+				if (voided && !un && !disp) continue; // 仅 void 痕迹：无需建行
+				rec = {
+					id,
+					tab: t.tab,
+					sessionId: t.sessionId ?? "",
+					kind: un?.kind ?? "?",
+					settledAt: un?.settledAt ?? now,
+					disposition: "待处置",
+					history: [],
+				};
+				ledger.deliveries[id] = rec;
+			}
+			if (voided && !rec.voided) {
+				rec.voided = { at: now, reason: "dead-letter", by: "event:fold" };
+			}
+			if (disp) {
+				rec.disposition = disp as Disposition;
+				if (disp === "有欠账" || disp === "已交付" || disp === "已放弃") delete rec.openItem;
+			} else if (un) {
+				rec.disposition = "待处置";
+				rec.kind = un.kind;
+			}
+		}
+	}
+	ledger.updatedAt = now;
 }
 
 /** 「待处置」超 24h（env 可覆）：看板标红提示判据（仅提示，不自动处置）。 */

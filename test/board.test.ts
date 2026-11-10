@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -198,9 +198,8 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		assert.match(msg.content, /\| 等待确认\n/, "冻结快照全量，含挂账全文（要点列）");
 		// 补录十九：测试场地无 tmux → 页脚保守标注存活核对不可用
 		assert.match(msg.content, /存活核对不可用/);
-		// 台账已落盘（隔在 tmpdir 里）
-		const ledger = JSON.parse(readFileSync(join(dir, "sess-origin-1.json"), "utf8")) as { tabs: Record<string, { label: string }> };
-		assert.ok(ledger.tabs["api-9"]);
+		// P3a：台账不再落盘（只读回放；投影快照承担缓存）
+		assert.ok(!existsSync(join(dir, "sess-origin-1.json")), "P3a 红线：渲染路径不写旧格式台账");
 		// 手动查看：命名统一——/tab-board 与废弃别名 /board 同一 handler，输出逐字等价
 		const viaNew: string[] = [];
 		const viaAlias: string[] = [];

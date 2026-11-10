@@ -58,7 +58,7 @@ test("②接收方仍活（registry 活窗）→ 超时也不动", () => {
 	assert.equal(candidates.length, 0);
 });
 
-test("①void 落盘：默认计数消失，记录仍在可查", () => {
+test("①void 落盘（P3a 事件版）：只落 void 事件；旧文件不回写；叠加视图计数消失", async () => {
 	const root = mkdtempSync(join(tmpdir(), "pps-void-"));
 	try {
 		const dir = join(root, "delivery-ledger");
@@ -87,22 +87,30 @@ test("①void 落盘：默认计数消失，记录仍在可查", () => {
 			if (prevEvents === undefined) delete process.env["PI_PROJECT_SWITCHER_STATE_ROOT"];
 			else process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] = prevEvents;
 		}
-		// ④ 记录仍在：voided 标记 + history 审计，物理文件一个不少
+		// ④ 记录仍在：旧格式文件不被回写（P3a 红线：不再写旧格式），物理文件原样
 		const after = JSON.parse(readFileSync(join(dir, "origin-1.json"), "utf8"));
-		const rec = after.deliveries["old-1"];
-		assert.equal(rec.voided.reason, "dead-letter");
-		assert.equal(rec.voided.by, VOID_BY);
-		assert.ok(rec.history.some((h: { by: string }) => h.by === VOID_BY));
+		assert.equal(after.deliveries["old-1"].voided, undefined, "旧账本文件不被回写");
 		assert.equal(readdirSync(dir).filter((n) => n.endsWith(".json")).length, 1);
-		// void 事件已落事件日志（dispositions 模块 resolveStateRoot 同 env，读回验证）
+		// void 事件已落事件日志（唯一写盘动作）
 		const eventsDir = join(root, "events");
-		assert.ok(readdirSync(eventsDir, { recursive: true }).some((f) => String(f).endsWith(".jsonl")));
-		// ① 默认视图消失：处置计数不再计 voided（old-1 待处置 → 不计）
-		const merged = emptyDeliveryLedger(new Date(NOW).toISOString());
-		Object.assign(merged.deliveries, after.deliveries);
+		const jsonl = readdirSync(eventsDir, { recursive: true }).map(String).find((f) => f.endsWith(".jsonl"));
+		assert.ok(jsonl, "事件日志存在");
+		const events = readFileSync(join(eventsDir, jsonl!), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+		const voidEv = events.find((e) => e["type"] === "void");
+		assert.ok(voidEv, "void 事件已落");
+		assert.equal(voidEv["recordId"], "old-1");
+		assert.equal(voidEv["by"], VOID_BY);
+		// ① 默认视图消失：事件投影叠加后 old-1 不计（视图隐藏、记录仍在可查）
+		const { loadMergedDeliveryLedger, applyEventOverlay, tabDispositions } = await import("../dispositions.ts");
+		const { readProjection } = await import("../projection.ts");
+		const merged = loadMergedDeliveryLedger("_view", root);
+		const proj = readProjection(root);
+		assert.ok(!proj.degraded);
+		applyEventOverlay(merged, proj);
 		const d = tabDispositions(Object.values(merged.deliveries), NOW, STALE_MS);
 		assert.equal(d.pending, 2); // fresh-1（未超时）+ old-live（接收方未终态，不在本场地 void 范围）
 		assert.equal(d.stalePending, 1); // old-live 待处置超时仍在计（未被误伤，仅提示）
+		assert.equal(merged.deliveries["old-1"].voided?.reason, "dead-letter"); // 叠加视图里已 voided（记录仍在）
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

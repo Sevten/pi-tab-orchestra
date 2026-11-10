@@ -595,20 +595,21 @@ test("补录十七：delivery 卡片为结构化信封（3 行块；P2 拉模式
 	});
 });
 
-test("补录十七：投递即入 §6 处置台账（待处置），SYSTEM_ROOT 下账本文件落盘", async () => {
+test("P3a：投递即入账落 deliver 事件（不再写旧格式账本文件）", async () => {
 	await withSteward(async (s) => {
 		await s.mail(deliveryFrom(s, "结论", "入账正文"));
-		const { readdirSync } = await import("node:fs");
-		const dir = join(process.env.STATE_ROOT_ENV_VAR!, "delivery-ledger");
-		assert.ok(readdirSync(dir).length >= 1, "账本文件已写");
-		const raw = JSON.parse(readFileSync(join(dir, readdirSync(dir)[0]), "utf8")) as {
-			deliveries: Record<string, { id: string; tab: string; kind: string; disposition: string }>;
-		};
-		const recs = Object.values(raw.deliveries);
-		assert.equal(recs.length, 1);
-		assert.equal(recs[0].disposition, "待处置");
-		assert.equal(recs[0].kind, "结论");
-		assert.equal(recs[0].tab, "api-abc");
+		const { readFileSync, existsSync, readdirSync } = await import("node:fs");
+		const root = process.env.STATE_ROOT_ENV_VAR!;
+		// P3a 红线：不再写旧格式账本文件
+		assert.ok(!existsSync(join(root, "delivery-ledger")), "不再写 delivery-ledger");
+		// 事件日志即账目：deliver 事件（kind/tab 元数据齐全）
+		const dir = join(root, "events");
+		const slug = readdirSync(dir)[0];
+		const lines = readFileSync(join(dir, slug, "events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+		const ev = lines.find((e) => e["type"] === "deliver");
+		assert.ok(ev, "deliver 事件已落");
+		assert.equal(ev["kind"], "结论");
+		assert.equal(ev["tab"], "api-abc");
 	});
 });
 

@@ -17,7 +17,7 @@
  *   异常  = watchdog 信号未标注 / error streak / 单命令超时（调用方注入异常集）
  *   挂账  = 处置=有欠账/需追问，或回执超 24h 未处置
  */
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readEvents, resolveEventsRoot, type TabEvent } from "./events.ts";
 export type { TabEvent };
@@ -41,7 +41,7 @@ export interface DebtItem {
 export interface ProjectionTab {
 	tab: string;
 	sessionId?: string;
-	phase: "running" | "exited" | "closed";
+	phase: "running" | "exited" | "closed" | "dead-inferred";
 	/** 未 ack 的 deliver，按 deliveryId 记（ack 蕴含 consume）。 */
 	unacked: Map<string, { id: string; kind: string; settledAt: string }>;
 	/** 最近一次 ack 的处置档位（per deliveryId 取最新）。 */
@@ -59,6 +59,22 @@ export interface Projection {
 	tabs: Map<string, ProjectionTab>;
 	debts: DebtItem[];
 	degraded: false;
+}
+
+/** 事件 fold 的终态集合（P3a：读路径收敛——终态由 exit/close/reconcile fold）。 */
+export const TERMINAL_PHASES: ReadonlySet<string> = new Set(["exited", "closed", "dead-inferred"]);
+
+/**
+ * 已释放（交付/自退/关闭）的 tab label 集（P3a：registry.releasedAt 退役后，
+ * 护栏 20 / watchdog 的「已交付不再计持有」改由事件 fold 判定）。语义与原
+ * releasedAt 写入点对齐：收到回执（deliver）或自退/关闭（exit/close/终态
+ * reconcile）即释放。 */
+export function releasedLabels(proj: Projection): Set<string> {
+	const out = new Set<string>();
+	for (const t of proj.tabs.values()) {
+		if (t.deliverCount > 0 || TERMINAL_PHASES.has(t.phase)) out.add(t.tab);
+	}
+	return out;
 }
 
 /** 事件日志不可用：保守降级（调用方回退旧读，不虚计）。 */
@@ -150,8 +166,15 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 				t.voidedIds.add((e["recordId"] as string) ?? "");
 				t.unacked.delete((e["recordId"] as string) ?? "");
 				break;
+			case "reconcile": {
+				// 对账推断（窗口消亡等）：inferredPhase 终态可采（P3a：相位字段退役后
+				// 终态唯一来源 = 事件）；running/未知值不改。
+				const inferred = (e["inferredPhase"] as string) ?? "";
+				if (inferred === "exited" || inferred === "closed" || inferred === "dead-inferred") t.phase = inferred;
+				break;
+			}
 			default:
-				break; // spawn/adopt/reopen/reconcile/system：不改相位（system 另算）
+				break; // spawn/adopt/reopen/system：不改相位（system 另算）
 		}
 	}
 	// DebtView：未答提问 / 回执超 24h 未处置 / 有欠账 / 需追问（取每个投递的最新处置）
@@ -267,6 +290,105 @@ export function deliveryRenderMode(kind: string, isSystem: boolean): DeliveryRen
 /* IO：读全部项目的事件日志并 fold（跨项目合并：tab 生命周期机器全局）    */
 /* ------------------------------------------------------------------ */
 
+/* 投影快照（BOARD-EVENTS-UNIFY §4：折叠快照 = 缓存，可删可重建）。
+ * 失效判据 = 各项目日志字节数+mtime（append-only 只增不改，任一变即失效）
+ * 误命中）；命中 → 免全量重放；未命中 → 重放后重写快照。快照损坏/删除 →
+ * 下次读自动重放重建，投影结果逐字节一致（可重建验收）。 */
+
+interface SnapshotTabJson {
+	tab: string;
+	sessionId?: string;
+	phase: ProjectionTab["phase"];
+	unacked: [string, { id: string; kind: string; settledAt: string }][];
+	lastDisposition: [string, string][];
+	voided: string[];
+	note?: string;
+	deliverCount: number;
+	ackCount: number;
+	downlinkCount: number;
+	consumeCount: number;
+}
+
+interface SnapshotFileJson {
+	v: 1;
+	/** 每项目失效判据：slug → [字节数, mtimeMs]。 */
+	stamps: Record<string, [number, number]>;
+	tabs: SnapshotTabJson[];
+}
+
+function snapshotPathOf(root: string): string {
+	return join(root, "snapshot.json");
+}
+
+function projectionToSnapshot(proj: Projection, stamps: Record<string, [number, number]>): SnapshotFileJson {
+	return {
+		v: 1,
+		stamps,
+		tabs: [...proj.tabs.values()].map((t) => ({
+			tab: t.tab,
+			...(t.sessionId ? { sessionId: t.sessionId } : {}),
+			phase: t.phase,
+			unacked: [...t.unacked.entries()],
+			lastDisposition: [...t.lastDisposition.entries()],
+			voided: [...t.voidedIds],
+			...(t.note !== undefined ? { note: t.note } : {}),
+			deliverCount: t.deliverCount,
+			ackCount: t.ackCount,
+			downlinkCount: t.downlinkCount,
+			consumeCount: t.consumeCount,
+		})),
+	};
+}
+
+function snapshotToProjection(s: SnapshotFileJson): Projection {
+	const tabs = new Map<string, ProjectionTab>();
+	for (const t of s.tabs) {
+		tabs.set(
+			t.tab,
+			{
+				tab: t.tab,
+				...(t.sessionId ? { sessionId: t.sessionId } : {}),
+				phase: t.phase,
+				unacked: new Map(t.unacked),
+				lastDisposition: new Map(t.lastDisposition),
+				voidedIds: new Set(t.voided),
+				...(t.note !== undefined ? { note: t.note } : {}),
+				deliverCount: t.deliverCount,
+				ackCount: t.ackCount,
+				downlinkCount: t.downlinkCount,
+				consumeCount: t.consumeCount,
+			},
+		);
+	}
+	// debts 不入快照（依赖 now 的相对判据，每次现算；fold 逻辑单一来源）
+	return { tabs, debts: [], degraded: false } as Projection;
+}
+
+/** 逐项重算 debts（快照命中路径也要走：判据含 now，不缓存）。 */
+function recomputeDebts(proj: Projection, opts: FoldOptions): Projection {
+	const synth: TabEvent[] = [];
+	for (const t of proj.tabs.values()) {
+		for (const [id, u] of t.unacked) {
+			if (t.voidedIds.has(id)) continue; // 死信作废：不进 DebtView
+			synth.push({
+				v: 1, id: `snap-${t.tab}-${id}`, at: u.settledAt, type: "deliver", tab: t.tab,
+				...(t.sessionId ? { sessionId: t.sessionId } : {}),
+				deliveryId: id, kind: u.kind, settledAt: u.settledAt,
+			});
+		}
+		for (const [id, disp] of t.lastDisposition) {
+			if (t.voidedIds.has(id)) continue;
+			synth.push({
+				v: 1, id: `snap-ack-${t.tab}-${id}`, at: "1970-01-01T00:00:00.000Z", type: "ack", tab: t.tab,
+				...(t.sessionId ? { sessionId: t.sessionId } : {}),
+				deliveryId: id, disposition: disp,
+			});
+		}
+	}
+	const full = foldProjection(synth, opts);
+	return { ...proj, debts: full.debts };
+}
+
 /**
  * 读 stateRoot/events/<slug>/events.jsonl 全部项目合并 fold。按事件 at 稳定
  * 排序（事件 id 带毫秒时间戳，跨日志并发写入仍可回放）。任一目录读失败 →
@@ -276,26 +398,61 @@ export function readProjection(stateRoot?: string, opts: FoldOptions = {}): Proj
 	const root = join(resolveEventsRoot(undefined, stateRoot), "..");
 	let slugs: string[] = [];
 	try {
-		slugs = existsSync(root) ? readdirSync(root).filter((s) => !s.startsWith(".")) : [];
+		slugs = existsSync(root)
+			? readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith(".")).map((d) => d.name)
+			: [];
 	} catch (e) {
 		return { degraded: true, reason: `events dir unreadable: ${e instanceof Error ? e.message : String(e)}` };
 	}
-	const all: TabEvent[] = [];
+	// 先取各日志失效戳（字节数+mtime，append-only 只增不改，二者任一变即失效）：全部命中快照 → 免重放
+	const stamps: Record<string, [number, number]> = {};
 	for (const slug of slugs) {
-		const dirPath = join(root, slug);
-		let isDir = false;
 		try {
-			isDir = statSync(dirPath).isDirectory();
-		} catch (e) {
-			return { degraded: true, reason: `events/${slug} unreadable: ${e instanceof Error ? e.message : String(e)}` };
-		}
-		if (!isDir) return { degraded: true, reason: `events/${slug} not a directory` };
-		try {
-			all.push(...readEvents(dirPath));
-		} catch (e) {
-			return { degraded: true, reason: `events/${slug} unreadable: ${e instanceof Error ? e.message : String(e)}` };
+			const st = statSync(join(root, slug, "events.jsonl"));
+			stamps[slug] = [st.size, st.mtimeMs];
+		} catch {
+			stamps[slug] = [0, 0]; /* 无日志文件 */
 		}
 	}
-	all.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
-	return foldProjection(all, opts);
+	let cached: Projection | undefined;
+	try {
+		const parsed = JSON.parse(readFileSync(snapshotPathOf(root), "utf8")) as SnapshotFileJson;
+		if (parsed?.v === 1 && Array.isArray(parsed.tabs) && JSON.stringify(parsed.stamps) === JSON.stringify(stamps)) {
+			cached = snapshotToProjection(parsed);
+		}
+	} catch {
+		/* 无快照/坏快照：全量重放重建（可丢弃可重建） */
+	}
+	if (!cached) {
+		const all: TabEvent[] = [];
+		for (const slug of slugs) {
+			const dirPath = join(root, slug);
+			let isDir = false;
+			try {
+				isDir = statSync(dirPath).isDirectory();
+			} catch (e) {
+				return { degraded: true, reason: `events/${slug} unreadable: ${e instanceof Error ? e.message : String(e)}` };
+			}
+			if (!isDir) return { degraded: true, reason: `events/${slug} not a directory` };
+			try {
+				all.push(...readEvents(dirPath));
+			} catch (e) {
+				return { degraded: true, reason: `events/${slug} unreadable: ${e instanceof Error ? e.message : String(e)}` };
+			}
+		}
+		all.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+		const folded = foldProjection(all, opts);
+		// 快照回写（失败不致命：下次重放）；debts 依赖 now 不入快照
+		try {
+			const dir = snapshotPathOf(root);
+			const tmp = `${dir}.${process.pid}.tmp`;
+			writeFileSync(tmp, JSON.stringify(projectionToSnapshot({ ...folded, debts: [] }, stamps), null, "\t"));
+			renameSync(tmp, dir);
+		} catch {
+			/* 快照写不进：投影仍可用 */
+		}
+		return folded;
+	}
+	// 快照命中：unacked 带 settledAt，重算 debts（含回执超时相对判据）
+	return recomputeDebts(cached, opts);
 }

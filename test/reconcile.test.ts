@@ -100,27 +100,21 @@ test("buildNotePatch：覆盖写与空串清除", () => {
 	assert.equal(clear.patch.note, undefined);
 });
 
-test("writeTabNote：覆盖写→更新→清除；行不存在时最小行创建", async () => {
+test("tab_note 事件化（P3a）：note 落事件、投影 fold 取最新；不写台账文件", async () => {
 	const root = mkdtempSync(join(tmpdir(), "pps-note-"));
 	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
 	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = join(root, "board");
-	const { writeTabNote } = await import("../board.ts");
-	const sid = "s-note";
+	const { emitEvent } = await import("../events.ts");
+	const { readProjection } = await import("../projection.ts");
 	try {
-		const r1 = writeTabNote(sid, "tab-a", "第一版", "origin", NOW);
-		assert.deepEqual(r1, { ok: true, cleared: false });
-		let ledger = JSON.parse(readFileSync(join(root, "board", `${sid}.json`), "utf8"));
-		assert.equal(ledger.tabs["tab-a"].note, "第一版");
-		assert.equal(ledger.tabs["tab-a"].status, "running");
-		// 覆盖写
-		writeTabNote(sid, "tab-a", "第二版", "origin", "2026-11-09T03:00:00.000Z");
-		ledger = JSON.parse(readFileSync(join(root, "board", `${sid}.json`), "utf8"));
-		assert.equal(ledger.tabs["tab-a"].note, "第二版");
-		// 空串清除
-		const r3 = writeTabNote(sid, "tab-a", "", "origin");
-		assert.deepEqual(r3, { ok: true, cleared: true });
-		ledger = JSON.parse(readFileSync(join(root, "board", `${sid}.json`), "utf8"));
-		assert.ok(!("note" in ledger.tabs["tab-a"]) || ledger.tabs["tab-a"].note === undefined);
+		// note 落事件（P3a：tab_note 工具不再写台账文件，直接 emit）
+		emitEvent({ type: "note", tab: "tab-a", text: "第一版", by: "origin", at: NOW });
+		emitEvent({ type: "note", tab: "tab-a", text: "第二版", by: "origin", at: "2026-11-09T03:00:00.000Z" });
+		const proj = readProjection(root);
+		assert.ok(!proj.degraded);
+		assert.equal(proj.tabs.get("tab-a")?.note, "第二版"); // fold 取最新
+		// 台账文件不产生（P3a 红线：不再写旧格式）
+		assert.ok(!existsSync(join(root, "board", "s-note.json")));
 	} finally {
 		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;

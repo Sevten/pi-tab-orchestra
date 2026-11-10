@@ -24,7 +24,7 @@
 
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { convertToLlm, generateSummaryWithUsage } from "@earendil-works/pi-coding-agent";
@@ -67,12 +67,16 @@ import {
 	tabDispositions,
 	type DeliveryRecord,
 } from "./dispositions.ts";
-import { buildNotePatch } from "./reconcile-core.ts";
 // BOARD-EVENTS-UNIFY P2：读侧投影（TabView/DebtView 由事件日志 fold；degraded 保守降级）
-import { readProjection, unansweredQuestions, debtsOf, type ProjectionResult } from "./projection.ts";
+import { readProjection, unansweredQuestions, TERMINAL_PHASES, type ProjectionResult } from "./projection.ts";
+import { applyEventOverlay } from "./dispositions.ts";
+
+/** 终态台账相位集（事件叠加可覆盖的目标；orphan-snapshot 是渲染层视图不劫）。 */
+const TERMINAL_TAB_STATUS: ReadonlySet<string> = new Set(["exited", "closed", "dead-inferred"]);
 import { annotateSnapshotRunning, type OwnershipContext, type OwnershipSummary } from "./reconcile-core.ts";
 import { reconcileLedgersFireAndForget, pruneLegacyLedgers, type PruneLegacyResult } from "./reconcile.ts";
 import { gcOrphanSnapshots, maybeAutoGcSnapshots, type GcSnapshotsResult } from "./gc-snapshots.ts";
+import { gcBlobs, type BlobGcResult } from "./gc-blobs.ts";
 import { voidStaleDeliveries, type VoidStaleResult } from "./void-stale.ts";
 
 /** 自定义消息类型（registerMessageRenderer 共用）。 */
@@ -194,78 +198,16 @@ export function readMergedLedger(sessionId: string): BoardLedger {
 	return loadLedger(sessionId);
 }
 
-function saveLedger(sessionId: string, ledger: BoardLedger): void {
-	try {
-		mkdirSync(ledgerDir(), { recursive: true });
-		writeFileSync(ledgerPath(sessionId), JSON.stringify(ledger, null, "\t"));
-	} catch {
-		/* 台账写不进去不致命：会话内提取照常工作 */
-	}
-}
+/**
+ * 台账强同步（退役，P3a）：origin 收到回执/自退时不再写磁盘台账——相位权威态
+ * = 事件投影叠加（collectRecords 终态叠加）；回执/自退自带 deliver/exit 事件。
+ * 原 markLedgerTab 调用点改发 reconcile 事件（legacy 报文兼容）或依赖既有事件。
+ */
 
 /**
- * 台账强同步（2026-11-08 watchdog 校准修复）：origin 收到回执/自退邮件时
- * 立即把相位写进磁盘台账（不等 board ticker 的下一轮提取）——台账 running
- * 滞后是 overdue 误报的根因之一。跨会话合并读取后写入指定 origin 会话的
- * 台账文件。供 index.ts（邮箱轮询）与 tab_close 审计共用。
+ * tab_note 写入（退役，P3a）：不再写磁盘台账；tab_note 工具直接落 note 事件，
+ * 投影 fold 取最新、看板叠加消费（collectRecords note 叠加）。
  */
-export function markLedgerTab(
-	originSessionId: string,
-	label: string,
-	patch: Partial<TabRecord> & { status: TabStatus },
-	now = new Date().toISOString(),
-): void {
-	try {
-		const ledger = loadLedger(originSessionId);
-		const prev = ledger.tabs[label];
-		ledger.tabs[label] = {
-			...(prev ?? {}),
-			label,
-			project: patch.project ?? prev?.project ?? "",
-			pendingQuestions: patch.pendingQuestions ?? prev?.pendingQuestions,
-			...patch,
-			lastAt: patch.lastAt ?? prev?.lastAt ?? now,
-		};
-		ledger.updatedAt = now;
-		saveLedger(originSessionId, ledger);
-	} catch {
-		/* 台账写不进去不致命：回执注入照常工作 */
-	}
-}
-
-/**
- * tab_note 写入（补录十七 A）：每 tab 一条覆盖写的自由笔记，空串 = 清除。
- * 纯存原文，不加工、不参与机械判断、不影响相位与计数；仅看板 --detail 显示。
- * 跨会话合并读取后写入当前会话台账文件（与 markLedgerTab 同一写路径）。
- * 行不存在时以最小行创建（status 保守取 running，后续回执/自退事件照常覆盖）。
- */
-export function writeTabNote(
-	originSessionId: string,
-	label: string,
-	note: string,
-	author: string,
-	now = new Date().toISOString(),
-): { ok: boolean; cleared: boolean } {
-	try {
-		const ledger = loadLedger(originSessionId);
-		const prev = ledger.tabs[label];
-		const { patch, cleared } = buildNotePatch(prev?.note, note, author, now);
-		ledger.tabs[label] = {
-			...(prev ?? {}),
-			label,
-			project: prev?.project ?? "",
-			// 最小行创建：无记录时保守取 running（后续回执/自退事件照常覆盖）
-			status: prev?.status ?? "running",
-			...(prev?.lastAt ? {} : { lastAt: now }),
-			...patch,
-		};
-		ledger.updatedAt = now;
-		saveLedger(originSessionId, ledger);
-		return { ok: true, cleared };
-	} catch {
-		return { ok: false, cleared: false };
-	}
-}
 
 /** 本机全部状态快照压成看板需要的最小形状（含补录二在跑统计字段 + 补录四错误栏 + 补录十一来源判定）。 */
 export function currentSnapshots(): {
@@ -325,6 +267,8 @@ function notifyQuiet(uiOrCtx: ExtensionContext["ui"] | ExtensionContext, text: s
 export function collectRecords(entries: unknown[], sessionId: string, ownership?: OwnershipContext): { ledger: BoardLedger; records: TabRecord[]; ownership?: OwnershipSummary; projectionDegraded?: string } {
 	const now = new Date();
 	const records: TabRecord[] = extractTabRecords(entries);
+	// P3a 读路径收敛：旧台账文件只读回放（不再写入，写入点已退役）；
+	// 相位/处置/note 权威态 = 事件投影叠加。
 	let ledger = loadLedger(sessionId || "unknown");
 	ledger = pruneLedger(ledger, ttlMs(), now.getTime());
 	mergeIntoLedger(ledger, records, now.toISOString());
@@ -349,11 +293,26 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	for (const r of merged) {
 		if (r.dispatched && ledger.tabs[r.label]) ledger.tabs[r.label].dispatched = true;
 	}
-	// §6 处置台账（补录十七）：合并读取处置账本，逐 tab 贴处置统计（处置列/
-	// --debt/标红提示取数）；kind 提问待处置超 24h 的自动需追问在内存视图生效
-	// （磁盘持久化由 origin 侧周期 tick 与 tab_ack 写入承担）。
+	// §6 处置台账（P3a 收敛）：合并读处置账本（兼容回放，只读）+ 事件投影叠加
+	// （事件 fold 为权威态）+ 提问超 24h 自动需追问仅在内存视图生效（自动联动
+	// 的持久化由 tab_ack/事件承担，不再写旧格式账本）。
+	// §5 投影（BOARD-EVENTS-UNIFY）：一次读出，degraded = 事件日志不可用：
+	// 跳过全部叠加，读数回退旧台账口径（保守不虚计），降级原因随视图标注。
+	let projectionDegraded: string | undefined;
+	let proj: Extract<ProjectionResult, { degraded: false }> | undefined;
+	try {
+		const p: ProjectionResult = readProjection();
+		if (p.degraded) {
+			projectionDegraded = p.reason;
+		} else {
+			proj = p;
+		}
+	} catch (e) {
+		projectionDegraded = e instanceof Error ? e.message : String(e);
+	}
 	try {
 		const dl = loadMergedDeliveryLedger(sessionId || "unknown");
+		if (proj) applyEventOverlay(dl, proj);
 		applyAutoFollowUp(dl, now.getTime());
 		const byTab = new Map<string, DeliveryRecord[]>();
 		for (const rec of Object.values(dl.deliveries)) {
@@ -364,40 +323,22 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		for (const r of merged) {
 			const list = byTab.get(r.label);
 			if (list) r.deliveries = tabDispositions(list, now.getTime());
+			const pt = proj?.tabs.get(r.label);
+			if (pt) {
+				// 未答提问叠加（待答五态取数）
+				const uq = unansweredQuestions(pt);
+				if (uq > (r.pendingQuestions ?? 0)) r.pendingQuestions = uq;
+				// 终态叠加（P3a）：事件 fold 的 exit/close/reconcile 终态优先于旧台账
+				// 相位（无人回收的 running 是历史事故面；orphan-snapshot 渲染层视图不动）
+				if (TERMINAL_PHASES.has(pt.phase) && !TERMINAL_TAB_STATUS.has(r.status)) {
+					r.status = pt.phase;
+				}
+				// note（tab_note）：事件 fold 取最新覆盖
+				if (pt.note !== undefined && pt.note !== "") r.note = pt.note;
+			}
 		}
 	} catch {
 		/* 账本不可读：处置列整列 — */
-	}
-	// §5 读侧投影（BOARD-EVENTS-UNIFY P2）：事件日志 fold 的 TabView/DebtView
-	// 叠加进记录（提问未答 → pendingQuestions；欠账/追问/超 24h 未处置 → 处置
-	// 计数取大）。degraded = 事件日志不可用：跳过叠加，读数回退旧台账口径
-	// （保守不虚计），降级原因随视图标注。
-	let projectionDegraded: string | undefined;
-	try {
-		const proj: ProjectionResult = readProjection();
-		if (proj.degraded) {
-			projectionDegraded = proj.reason;
-		} else {
-			for (const r of merged) {
-				const pt = proj.tabs.get(r.label);
-				if (!pt) continue;
-				const uq = unansweredQuestions(pt);
-				if (uq > (r.pendingQuestions ?? 0)) r.pendingQuestions = uq;
-				const debts = debtsOf(pt, { now: now.getTime() });
-				if (debts.length > 0) {
-					const d0 = r.deliveries ?? { pending: 0, debt: 0, followUp: 0, stalePending: 0 };
-					const count = (t: string) => debts.filter((x) => x.debtType === t).length;
-					r.deliveries = {
-						...d0,
-						debt: Math.max(d0.debt, count("disposition-debt")),
-						followUp: Math.max(d0.followUp, count("disposition-followup")),
-						stalePending: Math.max(d0.stalePending, count("receipt-unhandled")),
-					};
-				}
-			}
-		}
-	} catch (e) {
-		projectionDegraded = e instanceof Error ? e.message : String(e);
 	}
 	return { ledger, records: annotated.records, ownership: annotated.summary, projectionDegraded };
 }
@@ -413,7 +354,7 @@ export function buildBoardText(
 ): string {
 	const now = new Date();
 	const { ledger, records: merged, ownership, projectionDegraded } = collectRecords(entries, sessionId, cachedOwnershipContext());
-	saveLedger(sessionId || "unknown", ledger);
+	// P3a：台账不再落盘（只读回放；投影快照承担缓存）
 	// 仪表盘收敛（补录二）：在跑+带挂账/未答者明细行；已结无欠账者折叠计数行。
 	// recentWindowMs 只决定计数行「近 N 天」窗宽。
 	return renderBoard(merged, {
@@ -836,6 +777,19 @@ export default function boardExtension(pi: ExtensionAPI) {
 			}
 			return;
 		}
+		// blob GC（BOARD-EVENTS-UNIFY §2-4/§12 P3a）：/tab-board --gc-blobs [--confirm]。
+		// 默认 dry-run 只列清单与理由；--confirm 才删零引用且超保留期的 blob
+		// （只动 blobs/，台账/投递/事件记录一个字节不碰）。幂等。
+		if (flags.includes("--gc-blobs")) {
+			const confirm = flags.includes("--confirm");
+			try {
+				const res = gcBlobs({ confirm, log: (m) => console.error(`[pi-project-switcher gc-blobs] ${m}`) });
+				notifyQuiet(ui, gcBlobsSummary(res));
+			} catch (err) {
+				notifyQuiet(ui, `gc-blobs 失败：${err instanceof Error ? err.message : String(err)}`);
+			}
+			return;
+		}
 		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", { allHistory: all });
 		notifyQuiet(ui, text);
 	};
@@ -851,6 +805,21 @@ export default function boardExtension(pi: ExtensionAPI) {
 			...res.candidates.slice(0, 20).map((r) => `- [将清理] ${r.file}（label=${r.label}）${r.reason}`),
 			...(res.candidates.length > 20 ? [`- …另有 ${res.candidates.length - 20} 个`] : []),
 			...res.skipped.slice(0, 10).map((r) => `- [跳过] ${r.file}（label=${r.label}）：${r.reason}`),
+		];
+		return lines.join("\n");
+	}
+
+	/** gc-blobs 结果摘要（dry-run 与 confirm 同一文案骨架）。 */
+	function gcBlobsSummary(res: BlobGcResult): string {
+		if (res.skippedRound) {
+			return `gc-blobs：整轮跳过（${res.skippedRound}），未读写任何文件`;
+		}
+		const mode = res.deleted > 0 ? `已删除 ${res.deleted} 个` : "dry-run（加 --confirm 才删除）";
+		const lines = [
+			`gc-blobs：将清理 ${res.candidates.length} 个零引用过期 blob，跳过 ${res.skipped.length} 个（${mode}）`,
+			...res.candidates.slice(0, 20).map((r) => `- [将清理] ${r.bodyRef.slice(0, 12)}…（${r.size}B）${r.reason}`),
+			...(res.candidates.length > 20 ? [`- …另有 ${res.candidates.length - 20} 个`] : []),
+			...res.skipped.slice(0, 10).map((r) => `- [跳过] ${r.bodyRef.slice(0, 12)}…：${r.reason}`),
 		];
 		return lines.join("\n");
 	}

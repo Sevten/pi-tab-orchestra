@@ -5,9 +5,10 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { releasedLabels } from "../projection.ts";
 import {
 	deliveryRenderMode,
 	foldProjection,
@@ -99,9 +100,10 @@ test("降级路径：事件目录读失败 → degraded，不虚计；无事件 
 		const ok = readProjection(dir);
 		assert.equal(ok.degraded, false);
 		assert.ok((ok as { tabs: Map<string, unknown> }).tabs.has("t1"));
-		// 坏：events/proj-a 变成文件使 readdir/read 失败 → degraded
+		// 坏：events.jsonl 变成目录使 readEvents 失败 → degraded
+		//（P3a：非目录项如 snapshot.json 直接跳过，不再误判 degraded）
 		rmSync(join(dir, "events", "proj-a"), { recursive: true });
-		writeFileSync(join(dir, "events", "proj-a"), "not a dir");
+		mkdirSync(join(dir, "events", "proj-a", "events.jsonl"), { recursive: true });
 		const bad = readProjection(dir);
 		assert.equal(bad.degraded, true, "读失败必须显式降级");
 		assert.match((bad as { reason: string }).reason, /unreadable|not a directory/);
@@ -131,4 +133,50 @@ test("fold 重放确定性：删快照后仅凭事件日志重建结果一致（
 		[...r2.debts].sort((a, b) => a.deliveryId.localeCompare(b.deliveryId)),
 	);
 	assert.equal(r1.tabs.get("a")!.deliverCount, r2.tabs.get("a")!.deliverCount);
+});
+
+test("P3a 投影快照：命中免重放结果一致；append 失效重放；删快照可重建（§4 缓存可丢弃）", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-snap-"));
+	try {
+		const slugDir = join(dir, "events", "s1");
+		mkdirSync(slugDir, { recursive: true });
+		const line = (o: unknown) => JSON.stringify(o) + "\n";
+		writeFileSync(join(slugDir, "events.jsonl"),
+			line({ v: 1, id: "s1", at: AT, type: "deliver", tab: "t", deliveryId: "d1", kind: "结论", settledAt: AT }));
+		const r1 = readProjection(dir);
+		assert.ok(!r1.degraded);
+		assert.ok(existsSync(join(dir, "events", "snapshot.json")), "快照已写（缓存）");
+		// 命中快照：结果一致
+		const r2 = readProjection(dir);
+		assert.ok(!r2.degraded);
+		assert.deepEqual([...r2.tabs.keys()], [...r1.tabs.keys()]);
+		// append → 戳失效 → 重放吸收新事件
+		writeFileSync(join(slugDir, "events.jsonl"),
+			line({ v: 1, id: "s1", at: AT, type: "deliver", tab: "t", deliveryId: "d1", kind: "结论", settledAt: AT }) +
+			line({ v: 1, id: "s2", at: AT, type: "ack", tab: "t", deliveryId: "d1", disposition: "已交付" }));
+		const r3 = readProjection(dir);
+		assert.ok(!r3.degraded);
+		assert.equal(r3.tabs.get("t")?.unacked.size, 0);
+		// 删快照 → 重建，逐项一致（可丢弃可重建）
+		rmSync(join(dir, "events", "snapshot.json"));
+		const r4 = readProjection(dir);
+		assert.ok(!r4.degraded);
+		assert.deepEqual([...r4.tabs.keys()], [...r3.tabs.keys()]);
+		assert.equal(r4.tabs.get("t")?.ackCount, r3.tabs.get("t")?.ackCount);
+		assert.ok(existsSync(join(dir, "events", "snapshot.json")), "删除后重建快照");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("P3a 终态叠加素材：reconcile 终态事件入 fold；releasedLabels 对齐 releasedAt 语义", () => {
+	const p = foldProjection([
+		ev({ type: "spawn", tab: "a" }),
+		ev({ type: "reconcile", tab: "a", inferredPhase: "dead-inferred" }),
+		ev({ type: "deliver", tab: "b", deliveryId: "d", kind: "结论", settledAt: AT }),
+	]);
+	assert.equal(p.tabs.get("a")?.phase, "dead-inferred");
+	const rel = releasedLabels(p);
+	assert.ok(rel.has("a") && rel.has("b"), "终态/已交付都算已释放");
+	assert.ok(!rel.has("zz"));
 });

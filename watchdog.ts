@@ -37,6 +37,7 @@ import {
 	type WatchdogState,
 	type WatchdogThresholds,
 } from "./watchdog-core.ts";
+import { readProjection } from "./projection.ts"; // P3a：事件投影叠加
 import { DELIVERY_LEDGER_VERSION, type DeliveryLedger } from "./dispositions.ts";
 import {
 	isTabAliveByLabel,
@@ -268,6 +269,11 @@ export function scanRegistryTabs(root: string): RegistryTabView[] {
  * （保守：不虚报 DebtView 告警）。
  */
 export function scanDeliveryRecords(root: string): DebtLedgerView[] {
+	return scanDeliveryRecordsInner(root);
+}
+
+/** 内部实现（P3a 叠加版）：旧文件只读回放 + 事件投影叠加（voided 剔除 / 处置以事件为准）。 */
+function scanDeliveryRecordsInner(root: string): DebtLedgerView[] {
 	const dir = join(root, "delivery-ledger");
 	let names: string[];
 	try {
@@ -293,6 +299,22 @@ export function scanDeliveryRecords(root: string): DebtLedgerView[] {
 		} catch {
 			/* 单文件坏：跳过 */
 		}
+	}
+	// P3a：事件投影叠加——voided 投递剔除（死信默认视图隐藏），有 ack 的以
+	// 事件处置为准；投影不可用 → 旧文件口径兜底（保守不虚报）。
+	try {
+		const proj = readProjection(root);
+		if (!proj.degraded) {
+			const voided = new Set<string>();
+			const disp = new Map<string, string>();
+			for (const t of proj.tabs.values()) {
+				for (const id of t.voidedIds) voided.add(id);
+				for (const [id, d] of t.lastDisposition) disp.set(id, d);
+			}
+			return out.filter((v) => !voided.has(v.id)).map((v) => (disp.has(v.id) ? { ...v, disposition: disp.get(v.id)! } : v));
+		}
+	} catch {
+		/* 投影不可用：旧账本回放口径 */
 	}
 	return out;
 }
