@@ -31,14 +31,18 @@
 export interface WatchdogThresholds {
 	/** ① 未答问题超时（分钟）。 */
 	questionMin: number;
-	/** ② dispatched 事件静默（分钟）。 */
-	silentMin: number;
+	/** ② 回合内整体挂死：非空闲相位整体无事件超阈（分钟，§15 定稿新增专项）。 */
+	turnHungMin: number;
 	/** ③ 单命令运行（分钟）。 */
 	cmdMin: number;
 	/** ④ 超时未回执：台账 running 距 lastAt（分钟）。 */
 	overdueMin: number;
-	/** ⑤ dispatched 且 idle 的静默（分钟），独立阈值（通常短于 silentMin）。 */
-	idleMin: number;
+	/** ⑥a 运行龄超长（分钟，§15 新增）。 */
+	ageOverMin: number;
+	/** ⑥b 轮次超多（次，§15 新增）。 */
+	turnsMax: number;
+	/** ⑥c ctx 水位近压缩阈（百分比 0-100，§15 新增）。 */
+	ctxNearCompactPercent: number;
 	/** ⑥ 连续工具失败次数（failStreak ≥ N 即告警）。 */
 	errBurst: number;
 	/** 冷却窗（分钟）：同信号重复告警的最小间隔。 */
@@ -61,10 +65,12 @@ export function resolveThresholds(env: Record<string, string | undefined> = proc
 	};
 	return {
 		questionMin: num("PI_PPS_WD_QUESTION_MIN", 30),
-		silentMin: num("PI_PPS_WD_SILENT_MIN", 45),
+		turnHungMin: num("PI_PPS_WD_TURN_HUNG_MIN", 20),
 		cmdMin: num("PI_PPS_WD_CMD_MIN", 10),
 		overdueMin: num("PI_PPS_WD_OVERDUE_MIN", 60),
-		idleMin: num("PI_PPS_WD_IDLE_MIN", 30),
+		ageOverMin: num("PI_PPS_WD_AGE_OVER_MIN", 120),
+		turnsMax: num("PI_PPS_WD_TURNS_MAX", 80),
+		ctxNearCompactPercent: num("PI_PPS_WD_CTX_NEAR_COMPACT", 85),
 		errBurst: num("PI_PPS_WD_ERR_BURST", 3),
 		cooldownMin: num("PI_PPS_WD_COOLDOWN_MIN", 60),
 		globalCooldownMin: num("PI_PPS_WD_GLOBAL_COOLDOWN_MIN", 5),
@@ -101,6 +107,12 @@ export interface SnapshotView {
 	failStreak?: number;
 	/** 连续模型调用错误次数；旧快照缺失按 0（补录四：与工具失败分 kind）。 */
 	apiFailStreak?: number;
+	/** 累计轮次（§15 新阈值规则坐标；旧快照缺失跳过对应规则）。 */
+	turns?: number;
+	/** ctx 水位（0-1；null/缺失 = 不可得，跳过水位规则）。 */
+	ctxPercent?: number | null;
+	/** episode 起始时间（运行龄取数）。 */
+	startedAt?: string;
 	/** 最后一次模型调用错误（截断原文+起始）；tab 侧自报。 */
 	lastError?: { message: string; at: string };
 	/** 本 episode 已投错误邮件时间（有则 provider-error 后备跳过，补录四③）。 */
@@ -109,10 +121,12 @@ export interface SnapshotView {
 
 export type SignalKind =
 	| "unanswered-question"
-	| "silent"
+	| "turn-hung"
 	| "long-command"
 	| "overdue"
-	| "silent-idle"
+	| "age-overlong"
+	| "turns-overmany"
+	| "ctx-near-compact"
 	| "err-burst"
 	| "provider-error"
 	// BOARD-EVENTS-UNIFY §8 P2：DebtView 两条新规则
@@ -172,7 +186,7 @@ export function evaluateSignals(
 						tabSessionId: "",
 						tabLabel: tab.label,
 						tabProject: tab.project ?? "?",
-						detail: `${tab.label} 有 ${tab.pendingQuestions} 条挂起未答的 ask_user 已超 ${Math.round(age)} 分钟（阈值 ${th.questionMin}），用户可能不在场`,
+						detail: `${tab.label} 有 ${tab.pendingQuestions} 条挂起未答的 ask_user 已超 ${Math.round(age)} 分钟（阈值 ${th.questionMin}）`,
 						at: tab.lastAt ?? ledger.updatedAt,
 					});
 				}
@@ -184,7 +198,7 @@ export function evaluateSignals(
 						tabSessionId: "",
 						tabLabel: tab.label,
 						tabProject: tab.project ?? "?",
-						detail: `${tab.label}（${tab.project ?? "?"}）已派遣 ${Math.round(age)} 分钟仍无回执/自退（台账 running，阈值 ${th.overdueMin}），疑似契约违约或异常死亡`,
+						detail: `${tab.label}（${tab.project ?? "?"}）台账 running 距最近事件 ${Math.round(age)} 分钟（阈值 ${th.overdueMin}）：无回执无自退`,
 						at: tab.lastAt ?? ledger.updatedAt,
 					});
 				}
@@ -192,50 +206,81 @@ export function evaluateSignals(
 		}
 	}
 
-	// ②③⑤⑥ 快照信号
+	// ②③⑥ + §15 新阈值规则（快照信号；只报机械事实，带轮次坐标）
 	for (const snap of snapshots) {
 		if (!snap.dispatched) continue;
+		const turn = typeof snap.turns === "number" ? `第 ${snap.turns} 轮` : "";
+		const coord = turn ? `（${turn}）` : "";
 		const silentAge = ageMin(snap.lastEventAt, now);
-		// ② 事件静默（活动相位：streaming/settling 无事件 = 疑似挂死/死循环）
-		if (snap.phase !== "idle" && Number.isFinite(silentAge) && silentAge >= th.silentMin) {
+		// ② 回合内整体挂死：非空闲相位整体无事件（回合结算缺失专项维度）
+		if (snap.phase !== "idle" && Number.isFinite(silentAge) && silentAge >= th.turnHungMin) {
 			out.push({
-				kind: "silent",
+				kind: "turn-hung",
 				originSessionId: "",
 				tabSessionId: snap.sessionId,
 				tabLabel: snap.label,
 				tabProject: snap.project,
-				detail: `${snap.label} (${snap.project}) 已 dispatched 但 ${Math.round(silentAge)} 分钟无任何事件（阈值 ${th.silentMin}；phase=${snap.phase}）`,
+				detail: `${snap.label} (${snap.project}) 回合内（phase=${snap.phase}）已 ${Math.round(silentAge)} 分钟无任何事件（阈值 ${th.turnHungMin}）${coord}`,
 				at: snap.lastEventAt ?? "",
 			});
 		}
-		// ⑤ silent-idle：idle 相位长时间静默——干完活在发呆，疑似忘记 return
-		if (snap.phase === "idle" && Number.isFinite(silentAge) && silentAge >= th.idleMin) {
+		// ⑥a 运行龄超长
+		const startedAge = ageMin(snap.startedAt, now);
+		if (Number.isFinite(startedAge) && startedAge >= th.ageOverMin) {
 			out.push({
-				kind: "silent-idle",
+				kind: "age-overlong",
 				originSessionId: "",
 				tabSessionId: snap.sessionId,
 				tabLabel: snap.label,
 				tabProject: snap.project,
-				detail: `${snap.label} (${snap.project}) 已 idle ${Math.round(silentAge)} 分钟未回报（阈值 ${th.idleMin}），疑似忘记 return 契约`,
+				detail: `${snap.label} (${snap.project}) 运行龄已达 ${Math.round(startedAge)} 分钟超阈（${th.ageOverMin}）${coord}`,
+				at: snap.startedAt ?? "",
+			});
+		}
+		// ⑥b 轮次超多
+		if (typeof snap.turns === "number" && snap.turns >= th.turnsMax) {
+			out.push({
+				kind: "turns-overmany",
+				originSessionId: "",
+				tabSessionId: snap.sessionId,
+				tabLabel: snap.label,
+				tabProject: snap.project,
+				detail: `${snap.label} (${snap.project}) 轮次已达 ${snap.turns} 超阈（${th.turnsMax}）`,
 				at: snap.lastEventAt ?? "",
 			});
 		}
-		// ⑥ err-burst：连续工具失败 ≥ N——疑似死磕错误路线
+		// ⑥c ctx 水位近压缩阈
+		if (typeof snap.ctxPercent === "number" && snap.ctxPercent * 100 >= th.ctxNearCompactPercent) {
+			out.push({
+				kind: "ctx-near-compact",
+				originSessionId: "",
+				tabSessionId: snap.sessionId,
+				tabLabel: snap.label,
+				tabProject: snap.project,
+				detail: `${snap.label} (${snap.project}) ctx 水位 ${Math.round(snap.ctxPercent * 100)}% 近压缩阈（${th.ctxNearCompactPercent}%）${coord}`,
+				at: snap.lastEventAt ?? "",
+			});
+		}
+		// ⑥ err-burst：连续工具失败 ≥ N（§15 订正：按 网络不可达/供应商异常/逻辑失败
+		// 分类计数，供应商类命中标注可 tab_remodel）
 		const streak = snap.failStreak ?? 0;
 		if (streak >= th.errBurst) {
+			const cls = snap.lastError ? classifyFailure(snap.lastError.message) : "逻辑失败";
+			const hint = cls === "供应商异常" ? "；供应商类失败，可 tab_remodel 换模型" : "";
 			out.push({
 				kind: "err-burst",
 				originSessionId: "",
 				tabSessionId: snap.sessionId,
 				tabLabel: snap.label,
 				tabProject: snap.project,
-				detail: `${snap.label} (${snap.project}) 已连续 ${streak} 次工具失败（阈值 ${th.errBurst}），疑似死磕错误路线`,
+				detail: `${snap.label} (${snap.project}) 已连续 ${streak} 次工具失败（阈值 ${th.errBurst}；最近一次分类：${cls}${snap.lastError ? `，@ ${snap.lastError.at}` : ""}）${hint}${coord}`,
 				at: snap.lastEventAt ?? "",
 			});
 		}
 		// ⑥b provider-error（后备，补录四③）：连续模型调用错误 ≥ N 且 tab 未自投
-		// 错误邮件——专抓来不及发信的死法（硬杀/扩展未加载/邮箱投不出）；
-		// 快照带 errorMailedAt（同 episode tab 已带话）则跳过。文案纪律：只送事实。
+		// 错误邮件——专抓来不及发信的死法（硬杀/扩展未加载/投递通道失效）；
+		// 快照带 errorMailedAt（同 episode tab 已带话）则跳过。供应商类失败，
+		// 告警标注可 tab_remodel。
 		const apiStreak = snap.apiFailStreak ?? 0;
 		if (apiStreak >= th.errBurst && !snap.errorMailedAt && snap.lastError) {
 			out.push({
@@ -244,7 +289,7 @@ export function evaluateSignals(
 				tabSessionId: snap.sessionId,
 				tabLabel: snap.label,
 				tabProject: snap.project,
-				detail: `${snap.label} (${snap.project}) 已连续 ${apiStreak} 个错误回合（阈值 ${th.errBurst}，起于 ${snap.lastError.at}），错误原文：${snap.lastError.message}`,
+				detail: `${snap.label} (${snap.project}) 已连续 ${apiStreak} 个错误回合（阈值 ${th.errBurst}，起于 ${snap.lastError.at}）；供应商类失败，可 tab_remodel 换模型。错误原文：${snap.lastError.message}`,
 				at: snap.lastError.at,
 			});
 		}
@@ -259,13 +304,28 @@ export function evaluateSignals(
 					tabSessionId: snap.sessionId,
 					tabLabel: snap.label,
 					tabProject: snap.project,
-					detail: `${snap.label} (${snap.project}) 单命令 ${snap.currentTool?.tool} 已运行 ${Math.round(runAge)} 分钟超阈（${th.cmdMin}）：${snap.currentTool?.summary ?? ""}`,
+					detail: `${snap.label} (${snap.project}) 单命令 ${snap.currentTool?.tool} 已运行 ${Math.round(runAge)} 分钟超阈（${th.cmdMin}）${coord}：${snap.currentTool?.summary ?? ""}`,
 					at: startedAt,
 				});
 			}
 		}
 	}
 	return out;
+}
+
+/* ------------------------------------------------------------------ */
+/** 失败分类（§15 订正）：err-burst 告警按类计数，供应商类可 tab_remodel。 */
+export type FailureClass = "网络不可达" | "供应商异常" | "逻辑失败";
+
+const NETWORK_PATTERNS = ["enotfound", "econnrefused", "econnreset", "ehostunreach", "enetunreach", "eai_again", "econnaborted", "getaddrinfo", "network error", "fetch failed", "socket hang up"];
+const VENDOR_PATTERNS = ["429", "401", "403", "500", "502", "503", "504", "rate limit", "quota", "overloaded", "unauthorized", "invalid api key", "timeout", "timed out", "aborted", "service unavailable"];
+
+/** 机械关键词分类：网络 → 供应商 → 逻辑（未见 vendon 关键词的保守归逻辑）。 */
+export function classifyFailure(message: string): FailureClass {
+	const m = message.toLowerCase();
+	if (NETWORK_PATTERNS.some((p) => m.includes(p))) return "网络不可达";
+	if (VENDOR_PATTERNS.some((p) => m.includes(p))) return "供应商异常";
+	return "逻辑失败";
 }
 
 /* ------------------------------------------------------------------ */
@@ -378,9 +438,9 @@ export function evaluateDeliveryWakeSignals(
 	return { signals: out, wakeState: next };
 }
 
-/** 唤起行文案：只此一行，永不带投递正文。 */
+/** 唤起行文案（§15 定稿：走 watchdog 告警通道，不再单独 [唤起] 信封）；只此一行，永不带投递正文。 */
 export function formatWakeLine(tab: string, kind: string, waitedMs: number): string {
-	return `[唤起] ${tab} 已交付 · kind:${kind} · 已等 ${formatWaitDuration(waitedMs)}`;
+	return `[watchdog·交付唤起] ${tab} 投递未处置 · kind:${kind} · 已等 ${formatWaitDuration(waitedMs)}`;
 }
 
 export function formatWaitDuration(ms: number): string {

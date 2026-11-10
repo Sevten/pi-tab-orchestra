@@ -44,7 +44,7 @@ test("① origin 空闲>N 且未消费 → 一行唤起，断言无正文", () =
 	assert.equal(signals[0].originSessionId, "origin-1");
 	const line = signals[0].detail;
 	assert.ok(!line.includes("\n"), "唤起必须只有一行");
-	assert.equal(line, "[唤起] api-abc 已交付 · kind:结论 · 已等 15 分钟");
+	assert.equal(line, "[watchdog·交付唤起] api-abc 投递未处置 · kind:结论 · 已等 15 分钟");
 	assert.ok(!line.includes("正文"), "不带投递正文");
 	assert.equal(wakeState["dl-1"], signals[0].at);
 });
@@ -125,7 +125,7 @@ test("⑥ env PI_PPS_DELIVERY_WAKE_IDLE_MIN 覆盖 N（阈值与配置两处同�
 });
 
 test("formatWakeLine：时长人读格式（分钟/小时）", () => {
-	assert.equal(formatWakeLine("t", "提问", 5 * MIN), "[唤起] t 已交付 · kind:提问 · 已等 5 分钟");
-	assert.equal(formatWakeLine("t", "结论", 90 * MIN), "[唤起] t 已交付 · kind:结论 · 已等 1 小时 30 分");
-	assert.equal(formatWakeLine("t", "结论", 120 * MIN), "[唤起] t 已交付 · kind:结论 · 已等 2 小时");
+	assert.equal(formatWakeLine("t", "提问", 5 * MIN), "[watchdog·交付唤起] t 投递未处置 · kind:提问 · 已等 5 分钟");
+	assert.equal(formatWakeLine("t", "结论", 90 * MIN), "[watchdog·交付唤起] t 投递未处置 · kind:结论 · 已等 1 小时 30 分");
+	assert.equal(formatWakeLine("t", "结论", 120 * MIN), "[watchdog·交付唤起] t 投递未处置 · kind:结论 · 已等 2 小时");
 });

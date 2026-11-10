@@ -1,6 +1,7 @@
 /**
- * P3b 承诺清单测试（BOARD-EVENTS-UNIFY §12-4）：goal/waitingParty 持久化与
- * 默认值班视图分组、门铃行带名、快照同步。
+ * §15 机械形态测试（BOARD-EVENTS-UNIFY §15 定稿）：进/出两计数、机械三元组
+ * 相位、默认视图（活窗+欠账）、门铃行带名；goal/startedAt 持久化保留
+ * （承诺清单退役为过滤条件后，goal 仍是事件层投影字段）。
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -9,17 +10,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { foldProjection, inheritGoal, readProjection } from "../projection.ts";
 import {
+	countsCol,
 	countsDeltaLine,
 	countsKey,
-	renderCommitments,
-	waitingOf,
+	countsLine,
+	isLiveOrDebtRow,
+	mechPhaseOf,
+	renderBoard,
 	type TabRecord,
 } from "../board-core.ts";
 import { extractGoal } from "../dispatch.ts";
 
 const T0 = "2026-11-10T10:00:00.000Z";
 
-/** 构造 TabRecord（带承诺清单扩展字段）。 */
+/** 构造 TabRecord。 */
 function rec(patch: Partial<TabRecord> & { label: string }): TabRecord {
 	return { project: "p", status: "running", lastAt: T0, ...patch };
 }
@@ -41,100 +45,71 @@ test("fold: 无 goal 事件（旧流）→ goal 缺省，投影不炸", () => {
 	assert.equal(t.startedAt, T0);
 });
 
-test("waitingOf：在跑→等tab；未消费投递→等我；提问未答→等你；已结→undefined", () => {
-	assert.equal(waitingOf(rec({ label: "r1", status: "running" }))?.party, "等tab");
-	assert.equal(
-		waitingOf(rec({ label: "r2", status: "reported", deliveries: { pending: 1, debt: 0, followUp: 0, stalePending: 0 } }))
-			?.party,
-		"等我",
-	);
-	assert.equal(waitingOf(rec({ label: "r3", status: "reported", pendingQuestions: 1 }))?.party, "等你");
-	assert.equal(
-		waitingOf(rec({ label: "r4", status: "reported", deliveries: { pending: 0, debt: 1, followUp: 0, stalePending: 0 } }))
-			?.party,
-		"等你",
-	);
-	assert.equal(waitingOf(rec({ label: "r5", status: "reported" })), undefined);
+test("mechPhaseOf：机械三元组——回合内/空闲/已退；已回执默认空闲（settle 后停在提示符）", () => {
+	assert.equal(mechPhaseOf(rec({ label: "r1", status: "running" })), "回合内");
+	assert.equal(mechPhaseOf(rec({ label: "r2", status: "running", live: { phase: "idle" } })), "空闲");
+	assert.equal(mechPhaseOf(rec({ label: "r3", status: "reported" })), "空闲");
+	assert.equal(mechPhaseOf(rec({ label: "r4", status: "reported", live: { phase: "streaming" } })), "回合内");
+	assert.equal(mechPhaseOf(rec({ label: "r5", status: "exited" })), "已退");
+	assert.equal(mechPhaseOf(rec({ label: "r6", status: "orphan-snapshot" })), "空闲");
 });
 
-test("waitingOf：投影叠加的 waitingParty/waitingSince 直接采信", () => {
-	const w = waitingOf(rec({ label: "r6", status: "reported", waitingParty: "等我", waitingSince: "2026-11-10T09:00:00.000Z" }))!;
-	assert.equal(w.party, "等我");
-	assert.equal(w.since, "2026-11-10T09:00:00.000Z");
+test("countsCol / countsKey / countsLine：进 N（⚑提问）· 出 N 驱动判变", () => {
+	assert.equal(countsCol(rec({ label: "a", counts: { inCount: 2, inQuestions: 1, outCount: 1 } })), "进 2⚑·出 1");
+	assert.equal(countsCol(rec({ label: "a", counts: { inCount: 3, inQuestions: 0, outCount: 0 } })), "进 3");
+	assert.equal(countsCol(rec({ label: "a" })), "—");
+	// 键只由 活窗/进/出 驱动
+	assert.notEqual(countsKey([rec({ label: "a" })]), countsKey([rec({ label: "a", counts: { inCount: 1, inQuestions: 0, outCount: 0 } })]));
+	assert.match(countsLine([rec({ label: "a", counts: { inCount: 2, inQuestions: 1, outCount: 0 } })]), /活窗 1 · 进 2⚑1 · 出 0/);
 });
 
-test("renderCommitments：分组序 等你→等我→等tab，组内已等降序，已结不列，goal 回退单名", () => {
-	const nowMs = Date.parse("2026-11-10T12:00:00.000Z");
-	const records: TabRecord[] = [
-		rec({ label: "settled", status: "reported", lastAt: "2026-11-10T11:00:00.000Z" }),
-		rec({ label: "run-a", status: "running", goal: "实施单 P3b", startedAt: "2026-11-10T08:00:00.000Z" }),
-		rec({ label: "run-b", status: "running", startedAt: "2026-11-10T09:00:00.000Z" }),
-		rec({ label: "ask", status: "reported", pendingQuestions: 1, lastAt: "2026-11-10T10:00:00.000Z" }),
-		rec({ label: "hold", status: "reported", deliveries: { pending: 2, debt: 0, followUp: 0, stalePending: 0 }, lastAt: "2026-11-10T07:00:00.000Z" }),
-	];
-	const text = renderCommitments(records, { nowMs });
-	assert.match(text, /\[承诺清单\] 未结 4：等你 1 · 等我 1 · 等 tab 2/);
-	// 分组序：等你 → 等我 → 等 tab（提问置顶）
-	const iAsk = text.indexOf("—— 等你（1）——");
-	const iHold = text.indexOf("—— 等我（1）——");
-	const iTab = text.indexOf("—— 等tab（2）——");
-	assert.ok(iAsk >= 0 && iHold > iAsk && iTab > iHold, "分组序 等你→等我→等tab");
-	// 组内已等降序：run-a（08:00 起）在 run-b（09:00 起）前
-	assert.ok(text.indexOf("run-a") < text.indexOf("run-b"));
-	// goal 一句话入行；提取失败的回退 tab 名展示
-	assert.match(text, /实施单 P3b/);
-	assert.match(text, /run-b（goal 未提取）/);
-	// 已结单不进默认视图
-	assert.ok(!text.includes("settled"));
-	// 行含 单名|goal|状态|等待方|已等|下一步
-	assert.match(text, /ask \(p\) \| ask（goal 未提取） \| 已回执 \| 等你 \| 2\.0h \| tab_ack 处置或回答提问/);
-	assert.match(text, /run-a \(p\) \| 实施单 P3b \| 在跑 \| 等tab \| 4\.0h \| 等回执\/中间叙述/);
+test("isLiveOrDebtRow：活窗与欠账行进默认视图；已退无欠账折叠", () => {
+	assert.equal(isLiveOrDebtRow(rec({ label: "live", status: "running" })), true);
+	assert.equal(isLiveOrDebtRow(rec({ label: "debt", status: "exited", counts: { inCount: 1, inQuestions: 0, outCount: 0 } })), true);
+	assert.equal(isLiveOrDebtRow(rec({ label: "down", status: "exited", counts: { inCount: 0, inQuestions: 0, outCount: 2 } })), true);
+	assert.equal(isLiveOrDebtRow(rec({ label: "settled", status: "reported" })), false);
 });
 
-test("renderCommitments：空清单只报零头", () => {
-	const text = renderCommitments([rec({ label: "done", status: "reported" })], { nowMs: 0 });
-	assert.match(text, /未结 0：等你 0 · 等我 0 · 等 tab 0/);
-	assert.ok(!text.includes("done"));
-});
-
-test("countsDeltaLine：判变带名、数字没变零标注、prev 缺省纯计数；countsKey 口径不变", () => {
-	const mk = (label: string, status: TabRecord["status"], openItems?: string): TabRecord =>
-		rec({ label, status, openItems });
-	const prev = new Map<string, "在跑" | "已结束" | "待答" | "异常" | "挂账">([
-		["a", "在跑"],
-		["b", "在跑"],
-		["d1", "挂账"],
-		["d2", "挂账"],
-		["d3", "挂账"],
-		["d4", "挂账"],
-		["d5", "挂账"],
+test("countsDeltaLine：判变带名（进 7→3）、数字没变零标注、prev 缺省纯计数", () => {
+	const c = (i: number, o = 0) => ({ inCount: i, inQuestions: 0, outCount: o });
+	const prev = new Map<string, ReturnType<typeof c>>([
+		["a", c(1)],
+		["b", c(1)],
+		["d1", c(1)],
+		["d2", c(1)],
+		["d3", c(1)],
+		["d4", c(1)],
+		["d5", c(1)],
 	]);
 	const now = [
-		mk("a", "running"),
-		mk("b", "running"),
-		mk("c", "running"), // 在跑 2→3（+c）
-		mk("d1", "reported", "真挂账"),
-		mk("d2", "reported", "真挂账"),
-		mk("d3", "reported", "真挂账"),
-		mk("d4", "reported", "真挂账"),
-		// d5 已处置：挂账 5→4（-d5）
+		rec({ label: "a", counts: c(1) }),
+		rec({ label: "b", counts: c(1) }),
+		rec({ label: "c", counts: c(1) }), // 进 2→3（±c）
+		rec({ label: "d1", status: "reported", counts: c(0) }),
+		rec({ label: "d2", status: "reported", counts: c(0) }),
+		rec({ label: "d3", status: "reported", counts: c(0) }),
+		rec({ label: "d4", status: "reported", counts: c(0) }),
+		rec({ label: "d5", status: "reported", counts: c(0) }),
 	];
 	const line = countsDeltaLine(now, prev);
-	assert.match(line, /在跑 2→3（\+c）/);
-	assert.match(line, /挂账 5→4（-d5）/);
-	assert.match(line, /待答 0 · 异常 0/);
+	assert.match(line, /进 7→3（±c,±d1/);
+	assert.match(line, /出 \d+/);
 	// 判变语义：数字没变 → 无箭头无名单
-	const samePrev = new Map(now.map((r) => [r.label, r.status === "running" ? "在跑" as const : "挂账" as const]));
+	const samePrev = new Map(now.map((r) => [r.label, countsOf0(r)]));
 	const same = countsDeltaLine(now, samePrev);
-	assert.match(same, /在跑 3 · 待答 0 · 异常 0 · 挂账 4/);
+	assert.match(same, /活窗 8 · 进 3 ·/);
 	assert.ok(!same.includes("→"));
 	// 首次推送（无 prev）：纯计数
 	const first = countsDeltaLine(now);
-	assert.match(first, /在跑 3/);
+	assert.match(first, /活窗 8 · 进 3/);
 	assert.ok(!first.includes("→"));
-	// countsKey 判变键口径不变：数字没变键不变
-	assert.equal(countsKey([mk("a", "running")]), countsKey([mk("x", "running")]));
+	// countsKey 判变键口径：数字没变键不变
+	assert.equal(countsKey([rec({ label: "a" })]), countsKey([rec({ label: "x" })]));
 });
+
+function countsOf0(r: TabRecord): { inCount: number; inQuestions: number; outCount: number } {
+	return r.counts ?? { inCount: 0, inQuestions: 0, outCount: 0 };
+}
 
 test("extractGoal：取首个目标句；样板/标题/列表跳过；失败留空", () => {
 	const briefing = "---- Repo state at handoff: HEAD abc, clean tree.\n\n实施单 P3b（承诺清单视图）。现场 /opt/workspace，先 fetch/rebase。\n\n## 验收\n- 用例①";
@@ -191,4 +166,19 @@ test("inheritGoal：读事件日志该 sessionId 最新非空 goal；无则留�
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("renderBoard 默认视图：活窗+欠账行在场，历史行折叠；--all 全量", () => {
+	const nowMs = Date.parse("2026-11-10T12:00:00.000Z");
+	const records: TabRecord[] = [
+		rec({ label: "settled", status: "reported", lastAt: "2026-11-10T11:00:00.000Z" }),
+		rec({ label: "run-a", status: "running" }),
+		rec({ label: "hold", status: "reported", counts: { inCount: 2, inQuestions: 0, outCount: 0 }, lastAt: "2026-11-10T07:00:00.000Z" }),
+	];
+	const text = renderBoard(records, { nowMs });
+	assert.match(text, /run-a \(p\) \| 回合内/);
+	assert.match(text, /hold \(p\) \| 空闲 .* \| 进 2/);
+	assert.ok(!text.includes("settled"), "已退无欠账折叠为计数提示");
+	const full = renderBoard(records, { nowMs, collapse: false });
+	assert.match(full, /settled \(p\) \| 空闲/);
 });

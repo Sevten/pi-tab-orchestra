@@ -77,10 +77,10 @@ test("ack 蕴含 consume：ack 后投递出未决集，不需要 consume 事件�
 	assert.deepEqual(p.debts.filter((x) => x.deliveryId === "d1"), [], "已 ack 不再是欠账");
 });
 
-test("直通关闭（拉模式判定）：结论/中间叙述 → silent；提问/系统通知 → oneline", () => {
+test("直通关闭（拉模式判定；§15 定稿）：提问/结论/中间叙述 → silent（提问仅⚑进计数+watchdog 兜底）；系统通知 → oneline", () => {
 	assert.equal(deliveryRenderMode("结论", false), "silent");
 	assert.equal(deliveryRenderMode("中间叙述", false), "silent");
-	assert.equal(deliveryRenderMode("提问", false), "oneline");
+	assert.equal(deliveryRenderMode("提问", false), "silent");
 	assert.equal(deliveryRenderMode("系统通知", true), "oneline");
 });
 

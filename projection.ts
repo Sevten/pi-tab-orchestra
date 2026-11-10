@@ -321,9 +321,9 @@ export type DeliveryRenderMode =
 	/** 一行唤起（不带正文）：卡片/通知只有抬头行。 */
 	| "oneline";
 
-/** 拉模式判定（纯函数）：结论/中间叙述 → silent；提问/系统通知 → oneline。 */
+/** 拉模式判定（纯函数；§15 定稿）：提问只落事件+看板⚑计数（watchdog 提问超时兜底）；仅系统通知一行唤起。 */
 export function deliveryRenderMode(kind: string, isSystem: boolean): DeliveryRenderMode {
-	return kind === "提问" || isSystem ? "oneline" : "silent";
+	return isSystem ? "oneline" : "silent";
 }
 
 /* ------------------------------------------------------------------ */

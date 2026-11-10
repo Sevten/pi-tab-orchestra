@@ -9,9 +9,8 @@ import {
 	IDLE_ENV_VAR,
 	IdleWatchdog,
 	resolveIdleConfig,
-	writeTombstoneMail,
+	tombstoneEventText,
 } from "../idle-exit.ts";
-import { listMailFor } from "../mailbox.ts";
 
 function tempDir(): string {
 	return mkdtempSync(join(tmpdir(), "pps-idle-"));
@@ -23,7 +22,7 @@ function tempDir(): string {
 
 test("idle timeout defaults to 30 minutes", () => {
 	assert.deepEqual(resolveIdleConfig({}), { minutes: DEFAULT_IDLE_MINUTES, warnings: [] });
-	assert.equal(DEFAULT_IDLE_MINUTES, 30);
+	assert.equal(DEFAULT_IDLE_MINUTES, 5); // §10 §15 定稿：idle 快速自退默认 5 分钟
 });
 
 test("env overrides the file; 0 disables", () => {
@@ -149,53 +148,12 @@ test("touch before arming does nothing (no phantom arming)", () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* Tombstone mail                                                      */
+/* Tombstone → 看板事件（§8 §15 定稿：不寄信封）                        */
 /* ------------------------------------------------------------------ */
 
-test("self-exit mails a tombstone the origin can read", () => {
-	const dir = tempDir();
-	try {
-		const ok = writeTombstoneMail({
-			originSessionId: "sess-origin",
-			tabSessionId: "sess-tab-1",
-			tabLabel: "api-abc",
-			tabProject: "api",
-			idleMinutes: 30,
-			mailboxDir: dir,
-			exitedAt: "2026-11-05T12:00:00.000Z",
-		});
-		assert.equal(ok, true);
-		const mine = listMailFor(dir, "sess-origin");
-		assert.equal(mine.length, 1);
-		// 补录十七（§8-4）：tombstone 迁入统一队列——delivery 信封（系统通知）
-		assert.equal(mine[0].kind, "delivery");
-		assert.equal(mine[0].delivery?.kind, "系统通知");
-		assert.equal(mine[0].delivery?.system?.type, "tombstone");
-		assert.equal(mine[0].delivery?.system?.sessionId, "sess-tab-1");
-		assert.equal(mine[0].delivery?.system?.exitedAt, "2026-11-05T12:00:00.000Z");
-		assert.equal(mine[0].delivery?.system?.idleMinutes, 30);
-		assert.equal(mine[0].from.label, "api-abc");
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
-
-test("no origin means no tombstone (returns false, writes nothing)", () => {
-	const dir = tempDir();
-	try {
-		assert.equal(
-			writeTombstoneMail({
-				originSessionId: "",
-				tabSessionId: "s",
-				tabLabel: "l",
-				tabProject: "p",
-				idleMinutes: 30,
-				mailboxDir: dir,
-			}),
-			false,
-		);
-		assert.equal(listMailFor(dir, "sess-origin").length, 0);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
+test("tombstoneEventText：机械事实一行（不寄信封，由调用方落 system 事件）", () => {
+	const text = tombstoneEventText({ tabLabel: "api-abc", idleMinutes: 5, exitedAt: "2026-11-05T12:00:00.000Z" });
+	assert.match(text, /\[tab 自退 api-abc\]/);
+	assert.match(text, /空闲 5 分钟/);
+	assert.match(text, /2026-11-05T12:00:00.000Z/);
 });

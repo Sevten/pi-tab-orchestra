@@ -33,9 +33,9 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		assert.ok(records[0].orphanAt);
 		assert.equal(summary.orphaned, 1);
 		assert.equal(summary.window, 0);
-		// 计数口径：orphan 不计「在跑」
+		// 计数口径（§15）：活窗=回合内+空闲，orphan 归空闲不计活窗
 		assert.equal(countsKey(records).split("|")[0], "0");
-		assert.match(countsLine(records), /在跑 0/);
+		assert.match(countsLine(records), /活窗 0/);
 	});
 
 	it("②有主快照行（windowId 活着 / 窗口名匹配）：照常 running", () => {
@@ -87,10 +87,11 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 			}),
 		);
 		const text = renderBoard(records, { now: "2026-11-09T00:00:00Z", nowMs: Date.parse("2026-11-09T00:00:00Z"), ownership: summary });
-		assert.match(text, /在跑 1/);
-		assert.match(text, /快照\(无主\) 2/);
-		assert.match(text, /stale-1 .*快照\(无主\)/);
-		assert.match(text, /存活核对：在跑 1 = 窗口持有 1 \+ 快照活跃 0 · 无主快照 2（不计在跑）/);
+		assert.match(text, /活窗 1 ·/);
+		assert.match(text, /live-1 \(p\) \| 回合内 \|/);
+		assert.match(text, /无主快照 2（不计活窗）/);
+		assert.match(text, /stale-1 \(p\) \| 空闲 \|/); // §15：机械三元组呈现，无主信息归页脚
+		assert.match(text, /存活核对：活窗 1 = 窗口持有 1 \+ 快照活跃 0 · 无主快照 2（不计活窗）/);
 	});
 
 	it("④b tmux 不可用：页脚标注「存活核对不可用」", () => {

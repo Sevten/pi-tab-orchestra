@@ -134,7 +134,7 @@ import {
 	IDLE_TICK_MS,
 	IdleWatchdog,
 	resolveIdleConfig,
-	writeTombstoneMail,
+	tombstoneEventText,
 } from "./idle-exit.ts";
 import { emitEvent } from "./events.ts"; // BOARD-EVENTS-UNIFY P1：事件日志双写（写失败不致命）
 import { findLastEnter } from "./breadcrumbs.ts";
@@ -212,39 +212,39 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	/**
-	 * 到期自退：先留痕再退（/quit 之后就没机会写文件了）。留痕 = 给 origin 投
-	 * 一封 tombstone 邮件（零 token 卡片，含 sessionId 与退出时间）。
+	 * 到期自退：先留痕再退（/quit 之后就没机会写文件了）。留痕 = 看板事件
+	 * （BOARD-EVENTS-UNIFY §8 §15 定稿：exit + system(subtype=tombstone) 双事件，
+	 * 不寄信封零唤醒；origin 下次拉看板自然看到）。
 	 */
 	const selfExitTab = (ctx: ExtensionContext, idleMinutes: number) => {
 		const meta = parseTabMarker(process.env[TAB_ENV_VAR]);
-		const enter = findLastEnter(ctx.sessionManager.getEntries() as never[]);
-		const originSessionId = enter?.from.sessionId ?? meta?.origin.sessionId ?? "";
-		const mailed = writeTombstoneMail({
-			originSessionId,
-			tabSessionId: mySessionId,
-			tabLabel: meta?.label ?? basename(process.cwd()),
-			tabProject: projectName(process.cwd()),
-			idleMinutes,
-			...(meta ? { mailboxDir: meta.mailbox } : {}),
-		});
-		// 事件日志双写（P1）：exit 留痕
+		const label = meta?.label ?? basename(process.cwd());
+		const tombText = tombstoneEventText({ tabLabel: label, idleMinutes });
+		// 事件日志双写（P1）：exit 留痕 + system(subtype=tombstone) 看板事件
 		emitEvent({
 			type: "exit",
-			tab: meta?.label ?? basename(process.cwd()),
+			tab: label,
 			...(mySessionId ? { sessionId: mySessionId } : {}),
 			by: "idle-exit",
 			reason: `idle ${idleMinutes}min`,
-		}, { text: `tombstone mailed=${mailed}` });
+		}, { text: tombText });
+		emitEvent({
+			type: "system",
+			subtype: "tombstone",
+			tab: label,
+			...(mySessionId ? { sessionId: mySessionId } : {}),
+			by: "idle-exit",
+		}, { text: tombText });
 		const pane = process.env.TMUX_PANE;
 		if (!pane) {
 			// 不在 tmux 里（接管/调试场景）：不杀自己，只如实说
 			try {
 				notifyQuiet(ctx, 
-					`idle timeout reached but this tab is not inside a tmux pane; staying alive${mailed ? " (tombstone mailed)" : ""}`,
+					`idle timeout reached but this tab is not inside a tmux pane; staying alive (tombstone event written)`,
 					"warning",
 				);
 			} catch {
-				/* 无 UI：留痕已投，就这样 */
+				/* 无 UI：留痕已落，就这样 */
 			}
 			return;
 		}
@@ -444,10 +444,10 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	/**
-	 * 补录十三②：settle 投递收信。BOARD-EVENTS-UNIFY §8 拍板（P2 拉模式）：
-	 * kind 结论/中间叙述 只落事件+计数（不渲染卡片、不通知、不注入）；
-	 * kind 提问与系统通知保留一行唤起（不带正文，正文看 /tab-board 或
-	 * tab_history）。懒注入/信封直通渲染链条退役（deliveryQueue 已删）。
+	 * 补录十三②：settle 投递收信。BOARD-EVENTS-UNIFY §8（§15 定稿收敛）：
+	 * kind 结论/中间叙述/提问 只落事件+看板计数（提问零信封——⚑进计数 +
+	 * watchdog 提问超时兜底；@N 路由登记与状态行保留）；仅系统通知保留一行
+	 * 唤起（不带正文，正文看 /tab-board 或 tab_history）。懒注入退役。
 	 * 补录十七：信封结构化（窗口/相位/commit/ctx/序号，缺字段诚实留 —）+
 	 * 投递即入 §6 处置台账（待处置）；kind 系统通知的 tombstone 子类照常
 	 * 触发机械侧效果（释放相位/撤问题/MSG_TOMBSTONE 卡）。
@@ -529,7 +529,10 @@ export default function (pi: ExtensionAPI) {
 		}
 		const mode = deliveryRenderMode(d.kind, Boolean(p.system));
 		if (mode === "silent") {
-			// 拉模式：结论/中间叙述只落事件+计数（事件已 emit），零唤起零注入。
+			// 拉模式（§15 定稿）：结论/中间叙述/提问只落事件+看板计数（deliver 事件
+			// 已 emit；提问走 ⚑ 进计数 + watchdog 提问超时兜底，零信封零唤起）。
+			// 提问保留 @N 路由登记（board.add 已入）与状态行，答复通道不随信封退役。
+			if (q) refreshQuestionStatus();
 			return;
 		}
 		// oneline：一行唤起（不带正文）——details.text 置空，渲染器只出抬头行。
@@ -782,7 +785,7 @@ export default function (pi: ExtensionAPI) {
 			try {
 				idleFileRaw = readFileSync(join(process.cwd(), IDLE_CONFIG_FILE), "utf8");
 			} catch {
-				/* 无配置文件 = 用默认 30min，正常 */
+				/* 无配置文件 = 用默认 5min（§10 §15 定稿），正常 */
 			}
 			const idleCfg = resolveIdleConfig({ envRaw: process.env[IDLE_ENV_VAR], fileRaw: idleFileRaw });
 			for (const w of idleCfg.warnings) console.error(`[pi-project-switcher] ${w}`);

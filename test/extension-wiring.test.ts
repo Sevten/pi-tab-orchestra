@@ -580,18 +580,19 @@ test("stale ctx 回归：report 投递路径 sendUserMessage 抛 stale → 轮�
 /* 补录十七：结构化信封 / §6 处置台账入账 / §8-4 系统通知入队            */
 /* ------------------------------------------------------------------ */
 
-test("补录十七：delivery 卡片为结构化信封（3 行块；P2 拉模式只有提问/系统通知走一行唤起）", async () => {
+test("§15 定稿：提问零信封——无卡片零唤起，⚑ 进计数 + watchdog 兜底；@N 路由登记保留", async () => {
 	await withSteward(async (s) => {
 		await s.mail(deliveryFrom(s, "提问", "结构化信封提问"));
 		const card = s.sent.find((m) => m.customType === MSG_DELIVERY);
-		assert.ok(card);
-		const lines = String(card.content).split("\n");
-		assert.equal(lines.length, 3, "正文完整：无截断行");
-		assert.match(lines[0], /^\[tab 邮件 @\d+ · api-abc \(api\) · kind:提问 · 拉模式·唤起\]$/);
-		assert.match(lines[1], /窗口 — · 会话 pps-wire-tab-\S+ · 相位 — · 结算 \S+（龄 \S+）/);
-		assert.match(lines[2], /轮 3 · commit — · ctx — · 第 1 封 · 模型 —/);
-		// 一行唤起不带正文：details.text 置空（原文看 /tab-board / tab_history）
-		assert.equal(card.details?.text, "", "唤起卡不带正文");
+		assert.ok(!card, "提问不再发任何信封卡片（§15 定稿）");
+		// @N 路由登记保留（答复通道不随信封退役）
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@N 直回 tab/);
+		// deliver 事件已落（看板进计数取数）
+		const { readFileSync, existsSync, readdirSync } = await import("node:fs");
+		const dir = join(process.env.STATE_ROOT_ENV_VAR!, "events");
+		const slug = readdirSync(dir)[0];
+		const lines = readFileSync(join(dir, slug, "events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+		assert.ok(lines.some((e) => e["type"] === "deliver" && e["kind"] === "提问"));
 	});
 });
 

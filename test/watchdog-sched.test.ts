@@ -121,11 +121,11 @@ test("runWatchdogTick：快照信号 origin 由 registry 供；不在 registry�
 		seedRegistry(root, [
 			{ windowId: "@1", label: "tab-tab-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_tab-1.jsonl", originSessionId: "origin-9" },
 		]);
-		seedSnapshot(root, "tab-1", { phase: "idle", lastEventAt: min(45) }); // silent-idle
-		seedSnapshot(root, "tab-2", { phase: "idle", lastEventAt: min(45) }); // 不在 registry：自发/残留
+		seedSnapshot(root, "tab-1", { phase: "streaming", lastEventAt: min(45), turnCount: 9 }); // turn-hung（§15：idle 归正常态不告警）
+		seedSnapshot(root, "tab-2", { phase: "streaming", lastEventAt: min(45) }); // 不在 registry：自发/残留
 		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "sessions"), now: () => NOW });
 		assert.equal(listMailFor(mailbox, "origin-9").length, 1);
-		assert.match(listMailFor(mailbox, "origin-9")[0].delivery?.text ?? "", /silent-idle/);
+		assert.match(listMailFor(mailbox, "origin-9")[0].delivery?.text ?? "", /turn-hung/);
 		// tab-2 不在 registry：没有别的收件人收到任何邮件（且无 skip 日志路径）
 		assert.equal(readdirSync(mailbox).filter((n) => n.endsWith(".json")).length, 1);
 	} finally {
@@ -174,14 +174,14 @@ test("resolveWatchdogConfig：默认启用；文件阈值；env 开关压倒文�
 	assert.equal(cfg.enabled, true);
 	assert.equal(cfg.thresholds.overdueMin, 60);
 	// 文件：一键关 + 阈值
-	cfg = resolveWatchdogConfig({}, '{"enabled": false, "idleMin": 15}');
+	cfg = resolveWatchdogConfig({}, '{"enabled": false, "turnHungMin": 15}');
 	assert.equal(cfg.enabled, false);
-	assert.equal(cfg.thresholds.idleMin, 15);
+	assert.equal(cfg.thresholds.turnHungMin, 15);
 	// env 覆盖文件
 	cfg = resolveWatchdogConfig({ [WD_ENABLED_ENV_VAR]: "1" }, '{"enabled": false}');
 	assert.equal(cfg.enabled, true);
-	cfg = resolveWatchdogConfig({ PI_PPS_WD_IDLE_MIN: "25" }, '{"idleMin": 15}');
-	assert.equal(cfg.thresholds.idleMin, 25);
+	cfg = resolveWatchdogConfig({ PI_PPS_WD_TURN_HUNG_MIN: "25" }, '{"turnHungMin": 15}');
+	assert.equal(cfg.thresholds.turnHungMin, 25);
 	// 坏文件回退默认
 	cfg = resolveWatchdogConfig({}, "{oops");
 	assert.equal(cfg.enabled, true);

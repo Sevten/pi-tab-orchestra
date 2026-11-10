@@ -109,24 +109,26 @@ test("ledger: 合并 + TTL 清理", () => {
 	assert.ok(ledger.tabs["new-1"]);
 });
 
-test("renderBoard: 统一表格——表头行 + 列序固定 + 紧急度排序 + 已结折叠计数行（补录十一）", () => {
+test("renderBoard（§15 机械形态）：表头列序 + 机械三元组相位 + ⚑进计数 + 默认视图折叠历史行", () => {
 	const text = renderBoard([
 		{ label: "done-4", project: "x", status: "reported", outcome: "ok", lastAt: "t" },
 		{ label: "doc-3", project: "docs", status: "exited", exitedAt: "2026-01-02T00:00:00Z", lastAt: "t", pendingQuestions: 2 },
-		{ label: "web-2", project: "web", status: "reported", outcome: "complete", changes: "a.ts", openItems: "等待用户确认 A or B", lastAt: "t", dispatched: true },
-		{ label: "api-1", project: "api", status: "running", lastAt: "" },
+		{ label: "web-2", project: "web", status: "reported", outcome: "complete", changes: "a.ts", openItems: "等待用户确认 A or B", lastAt: "t", dispatched: true, counts: { inCount: 2, inQuestions: 0, outCount: 1 } },
+		{ label: "api-1", project: "api", status: "running", lastAt: "", counts: { inCount: 1, inQuestions: 1, outCount: 0 } },
 	]);
 	const lines = text.split("\n");
-	assert.match(lines[0], /共 4：在跑 1 · 已回执 2 · 已自退 1 · 已关闭 0 · 待答 1/);
-	assert.equal(lines[1], "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 最近工具 | 模型 | 来源 | 处置 | 要点");
-	// 紧急度排序：待答 > 在跑 > 欠账 > 其余（补录十七：处置列插在来源与要点之间）
-	assert.match(lines[2], /^doc-3 \(docs\) \| 已自退 \| .* \| 自有 \| — \| 未答×2/);
-	assert.match(lines[3], /^api-1 \(api\) \| 在跑 \|/);
-	assert.match(lines[3], / \| 自有 \| — \| —$/);
-	assert.match(lines[4], /^web-2 \(web\) \| 已回执 \| .* \| 派遣 \| — \| 等待用户确认 A or B$/);
-	assert.ok(!text.includes("done-4 ("), "已结无欠账折叠为计数行");
-	assert.ok(!text.includes("图例:"), "图例取消，含义由表头承担");
-	assert.match(text, /近 7 天 1 单已结（全史 \/portfolio，逐单 \/tab-board --all）/);
+	assert.match(lines[0], /共 4：活窗 3 · 进 3⚑1 · 出 1/); // 活窗=回合内+空闲（已回执 settle 后停在提示符）
+	assert.equal(lines[1], "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 模型 | 来源 | 进/出");
+	// 紧急度排序：⚑提问 > 活窗 > 欠账 > 其余；相位 = 机械三元组
+	assert.match(text, /doc-3 \(docs\) \| 已退 \| .* \| 自有 \| —$/m);
+	assert.match(text, /api-1 \(api\) \| 回合内 \| .* \| 自有 \| 进 1⚑$/m);
+	assert.match(text, /web-2 \(web\) \| 空闲 \| .* \| 派遣 \| 进 2·出 1$/m);
+	const order = ["doc-3 (docs)", "api-1 (api)", "web-2 (web)"].map((s) => text.indexOf(s));
+	assert.ok(order[0] < order[1] && order[1] < order[2], `排序 ⚑>活窗>欠账：${order}`);
+	assert.ok(!text.includes("done-4 ("), "历史行折叠为计数提示（默认视图只列活窗+欠账）");
+	assert.ok(!text.includes("要点"), "要点列退役（§15 定稿）");
+	assert.ok(!text.includes("最近工具"), "最近工具列退役（§15 定稿）");
+	assert.match(text, /近 7 天 1 单历史（全史 \/portfolio，逐单 \/tab-board --all）/);
 });
 
 test("renderBoard: 缺值填 —；已结束行照排轮次/龄/ctx%（补录十一第 3 条）", () => {
@@ -141,9 +143,11 @@ test("renderBoard: 缺值填 —；已结束行照排轮次/龄/ctx%（补录十
 		{ nowMs, collapse: false },
 	);
 	const row = text.split("\n")[2];
-	assert.match(row, /^old \(p\) \| 已回执 \| 12轮 \| 12\.0h \| 42% \| bash \| glm-5\.3-flash \| 自有 \| — \| 完成$/);
+	assert.match(row, /^old \(p\) \| 空闲 \| 12轮 \| 12\.0h \| 42% \| glm-5\.3-flash \| 自有 \| —$/);
 	const bare = renderBoard([{ label: "bare", project: "p", status: "running", lastAt: "" }], { nowMs });
-	assert.match(bare.split("\n")[2], /\| — \| — \| — \| — \| — \| 自有 \| — \| —$/);
+	assert.match(bare.split("\n")[2], /\| 回合内 \| — \| — \| — \| — \| 自有 \| —$/);
+	const idle = renderBoard([{ label: "idler", project: "p", status: "running", lastAt: "", live: { phase: "idle" } }], { nowMs, collapse: false });
+	assert.match(idle.split("\n")[2], /\| 空闲 \|/);
 });
 
 test("renderBoard: 空看板", () => {
@@ -193,9 +197,8 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		assert.equal(sent.length, 1);
 		const msg = sent[0] as { customType: string; content: string; details?: unknown };
 		assert.equal(msg.customType, "tab-board");
-		// P3b 默认视图：承诺清单——已回执但挂账（Open items 等待确认）→ 等你组在场
-		assert.match(msg.content, /\[承诺清单\] 未结 1：等你 1/);
-		assert.match(msg.content, /api-9 \(api\) \| api-9（goal 未提取） \| 已回执 \| 等你 \|/, "挂账单进默认视图（等你组）");
+		// §15 默认视图：活窗+欠账行——已回执但挂账（Open items 等待确认）保留在场
+		assert.match(msg.content, /api-9 \(api\) \| 空闲 \|/, "挂账单进默认视图（欠账行）");
 		// 补录十九：测试场地无 tmux → 页脚保守标注存活核对不可用
 		assert.match(msg.content, /存活核对不可用/);
 		// P3a：台账不再落盘（只读回放；投影快照承担缓存）
@@ -533,7 +536,7 @@ test("门铃计数：压缩后冻结快照一次；计数变化贴尾追加 MSG_
 		assert.equal(r1, undefined, "不再产生任何 context_edit 历史改写");
 		assert.equal(h.sent.length, 2);
 		assert.equal(h.sent[1]!.customType, "tab-counts");
-		assert.match(h.sent[1]!.content, /在跑 \d+ · 待答 \d+ · 异常 \d+ · 挂账 \d+/);
+		assert.match(h.sent[1]!.content, /活窗 \d+ · 进 \d+ · 出 \d+/);
 		// 已结无欠账 tab 落计数、不逐行罗列（明细撤出模型上下文）
 		assert.ok(!h.sent[1]!.content.includes("web-2 ("), "计数行不含明细行");
 		// 再 turn_end：计数已同步，不再追加
@@ -545,22 +548,23 @@ test("门铃计数：压缩后冻结快照一次；计数变化贴尾追加 MSG_
 	}
 });
 
-test("门铃计数：⚑ 出现时计数行变化（不作为就坏事的信号必推，补录八）", async () => {
+test("页脚计数（§15 定稿）：活窗+进/出三元组驱动键变化；⚑进计数；占位挂账不驱动键", async () => {
 	const { countsKey, countsLine } = await import("../board-core.ts");
-	const mk = (label: string, status: string, debt?: string, pq?: number) =>
-		({ label, project: "p", status, openItems: debt, pendingQuestions: pq ?? 0 }) as never;
-	// 纯函数层：⚑/挂账/在跑三元组各自驱动键变化
+	const mk = (label: string, status: string, counts?: { inCount?: number; inQuestions?: number; outCount?: number }) =>
+		({ label, project: "p", status, counts }) as never;
 	const k0 = countsKey([mk("a", "running")]);
-	const k1 = countsKey([mk("a", "running", "真挂账")]);
-	const k2 = countsKey([mk("a", "running", undefined, 1)]);
+	const k1 = countsKey([mk("a", "running", { inCount: 1 })]);
+	const k2 = countsKey([mk("a", "running", { outCount: 1 })]);
 	assert.notEqual(k0, k1);
 	assert.notEqual(k1, k2);
-	// 占位挂账（「无」类）不算挂账、不驱动键变化
-	assert.equal(countsKey([mk("a", "running", "无。备注：已全部处置")]), k0);
-	// 五态互斥（在跑最优先，§11-5 一致性约束）：running 行归在跑，待答要已结束行才计
-	assert.match(countsLine([mk("a", "reported", undefined, 2)]), /待答 1/);
-	assert.match(countsLine([mk("a", "reported", "3 条建议")]), /挂账 1/);
-	assert.match(countsLine([mk("a", "running")]), /在跑 1 · 待答 0 · 异常 0 · 挂账 0/);
+	// 占位挂账（「无」类）不算欠账、不驱动键变化；键只由 活窗/进/出 驱动
+	//（openItems 欠账在看板行呈现，不再进页脚计数——§15 定稿）
+	assert.equal(countsKey([{ label: "a", project: "p", status: "running", openItems: "无。备注：已全部处置" } as never]), k0);
+	assert.equal(countsKey([{ label: "a", project: "p", status: "reported", openItems: "3 条建议" } as never]), countsKey([{ label: "a", project: "p", status: "reported" } as never]) , "openItems 不驱动键");
+	// 计数行：活窗 N · 进 M（⚑提问子计数）· 出 K
+	assert.match(countsLine([mk("a", "running", { inCount: 2, inQuestions: 1 })]), /活窗 1 · 进 2⚑1 · 出 0/);
+	assert.match(countsLine([mk("a", "running", { outCount: 3 })]), /出 3/);
+	assert.match(countsLine([mk("a", "running")]), /活窗 1 · 进 0 · 出 0/);
 });
 
 test("TTL 对齐维护：空闲≈阈值触发一次真压缩；活跃期绝不触发；活动重置冷却", async () => {
@@ -732,14 +736,14 @@ test("仪表盘收敛：明细只留在跑+欠账者；近窗内已结无欠账�
 	assert.equal(isAged(old, now, win), true);
 	const text = renderBoard([running, fresh, old], { nowMs: now, recentWindowMs: win });
 	const lines = text.split("\n");
-	assert.ok(lines.some((l) => l.startsWith("r-1 (p) | 在跑")));
+	assert.ok(lines.some((l) => l.startsWith("r-1 (p) | 回合内")));
 	assert.ok(!lines.some((l) => l.startsWith("f-1 (")));
 	assert.ok(!lines.some((l) => l.startsWith("o-1 (")));
-	assert.match(text, /近 \d+ 天 2 单已结（全史 \/portfolio，逐单 \/tab-board --all）/);
+	assert.match(text, /近 \d+ 天 2 单历史（全史 \/portfolio，逐单 \/tab-board --all）/);
 	// 全史（--all）：逐单全量不折叠
 	const full = renderBoard([running, fresh, old], { collapse: false });
-	assert.ok(full.split("\n").some((l) => l.startsWith("o-1 (p) | 已自退")));
-	assert.ok(full.split("\n").some((l) => l.startsWith("f-1 (p) | 已回执")));
+	assert.ok(full.split("\n").some((l) => l.startsWith("o-1 (p) | 已退")));
+	assert.ok(full.split("\n").some((l) => l.startsWith("f-1 (p) | 空闲")));
 });
 
 test("挂账豁免：带 openItems/未答问题者超窗也全文常驻，挂账清空才入老化池", () => {
@@ -752,8 +756,8 @@ test("挂账豁免：带 openItems/未答问题者超窗也全文常驻，挂账
 	assert.equal(isAged(withQ, now, win), false);
 	assert.equal(isAged(noDebt, now, win), true);
 	const text = renderBoard([withDebt, withQ, noDebt], { nowMs: now, recentWindowMs: win });
-	assert.match(text, /d-1 \(p\) \| 已回执/);
-	assert.match(text, /q-1 \(p\) \| 已自退 .* \| 自有 \| — \| 未答×1/);
+	assert.match(text, /d-1 \(p\) \| 空闲/);
+	assert.match(text, /q-1 \(p\) \| 已退 .* \| 自有 \| —$/m);
 	assert.ok(!text.includes("n-1 ("));
 });
 
@@ -814,10 +818,9 @@ test("回归：会话条目被压缩清空后，跨会话台账合并兜底（/b
 		// TUI showStatus 对连续 notify 原地替换单行：必须整段一次 notify
 		assert.equal(notified.length, 1, "/board 必须单次 notify 输出整段看板");
 		const text = notified.join("\n");
-		// P3b 承诺清单口径：挂账豁免者（debt-1，Open items 等拍板）进等你组；
+		// §15 默认视图口径：挂账豁免者（debt-1，Open items 等拍板）进欠账行；
 		// 已结无欠账（含近窗 done-1）不进默认视图
-		assert.match(text, /\[承诺清单\] 未结 1：等你 1 · 等我 0 · 等 tab 0/);
-		assert.match(text, /debt-1 \(a\) \| debt-1（goal 未提取） \| 已回执 \| 等你 \|/, "挂账单进等你组");
+		assert.match(text, /debt-1 \(a\) \| 空闲 \|/, "挂账单进欠账行");
 		assert.ok(!text.includes("done-1 ("), "已结无欠账不进默认视图");
 		assert.ok(!text.includes("old-1 ("));
 	} finally {
@@ -1060,27 +1063,23 @@ test("renderBoard detail 模式：回执三字段全文逐行附后（tab_board 
 });
 
 /* ------------------------------------------------------------------ */
-/* 补录十七：处置列 / --debt 筛选 / 标红提示 / portfolio 投递→处置时间线 */
-/* ------------------------------------------------------------------ */
+/* 处置列退役（§15 定稿，进/出两计数取代）/ --debt 筛选保留 / portfolio 时间线 */
 
-test("renderBoard：处置列——待处置×N、⏰超24h标红提示、欠账/追问计数（补录十七）", () => {
+test("renderBoard（§15）：处置列退役——进/出两计数列取代；--debt 筛选（处置欠账）仍可用", () => {
 	const text = renderBoard(
 		[
 			{
 				label: "dl-1", project: "p", status: "running", lastAt: "",
 				deliveries: { pending: 2, debt: 0, followUp: 0, stalePending: 1, latest: "待处置" },
-			},
-			{
-				label: "dl-2", project: "p", status: "running", lastAt: "",
-				deliveries: { pending: 0, debt: 1, followUp: 1, stalePending: 0, latest: "需追问" },
+				counts: { inCount: 2, inQuestions: 1, outCount: 0 },
 			},
 			{ label: "dl-3", project: "p", status: "reported", outcome: "ok", lastAt: "t" },
 		],
 		{ nowMs: 0, collapse: false },
 	);
-	assert.match(text, /dl-1 \(p\).*\| ⏰待处置×2 \|/);
-	assert.match(text, /dl-2 \(p\).*\| 欠账×1·追问×1 \|/);
-	assert.match(text, /dl-3 \(p\).*\| — \| ok/);
+	assert.match(text, /dl-1 \(p\).*\| 进 2⚑$/m);
+	assert.ok(!text.includes("待处置×"), "处置列退役（§15 定稿）");
+	assert.match(text, /dl-3 \(p\).*\| —$/m);
 });
 
 test("renderBoard debtOnly：只看待处置/有欠账/需追问（tab_board --debt 取数）", () => {

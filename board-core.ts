@@ -40,9 +40,16 @@ export function noteStale(noteUpdatedAt: string | undefined, nowMs: number): boo
 import type { TabDispositions, DeliveryRecord } from "./dispositions.ts";
 import type { OwnershipSummary } from "./reconcile-core.ts";
 import type { BoardFiveState } from "./projection.ts";
-import { stateCounts, stateCountsLine } from "./projection.ts";
 
-/** P3b 承诺清单：等待方（分组序 = 等你 → 等我 → 等 tab）。 */
+/** §15 定稿：每行欠账两计数——进 N（tab→origin 未处置投递）/ 出 N（origin→tab 未消费下行）。 */
+export interface TabCounts {
+	inCount: number;
+	/** 进 N 中 kind:提问 的笔数（⚑ 标注取数）。 */
+	inQuestions: number;
+	outCount: number;
+}
+
+/** P3b 承诺清单等待方（已退役为查询过滤条件，类型保留供旧记录兼容读取）。 */
 export type WaitingParty = "等你" | "等我" | "等tab";
 
 /** 看板上一行 = 一个 tab 的生命周期记录。 */
@@ -92,9 +99,11 @@ export interface TabRecord {
 	goal?: string;
 	/** P3b 承诺清单：首个生命周期事件时间（spawn/adopt/reopen at）。 */
 	startedAt?: string;
-	/** P3b 承诺清单：等待方 + 起算时刻（collectRecords 由投影/处置账本推导）。 */
+	/** P3b 承诺清单等待方（已退役，历史记录兼容读取；渲染不再消费）。 */
 	waitingParty?: WaitingParty;
 	waitingSince?: string;
+	/** §15 定稿：进 N（未处置投递，含 ⚑ 提问子计数）/ 出 N（未消费下行）。 */
+	counts?: TabCounts;
 	/** 来源判定（补录十一）：派遣（有任务欠回执，可催可纠）vs 自有（用户手开/
 	 *  tab_reopen 摆回，只观察不插手）。快照 dispatched=true 时置位，随台账持久化；
 	 *  无快照且台账无记录的缺省自有（保守）。 */
@@ -368,15 +377,6 @@ export function pruneLedger(ledger: BoardLedger, ttlMs: number, now: number): Bo
 /* 渲染（零 LLM：纯字符串拼接）                                        */
 /* ------------------------------------------------------------------ */
 
-const STATUS_TEXT: Record<TabStatus, string> = {
-	running: "在跑",
-	reported: "已回执",
-	exited: "已自退",
-	closed: "已关闭",
-	"dead-inferred": "已消亡(推断)",
-	"orphan-snapshot": "快照(无主)",
-};
-
 /** 老化近窗 env（小时）：已结 tab 计数行的统计窗，默认 7d=168h（补录二「近 7 天 N 单已结」）。 */
 export const BOARD_RECENT_ENV_VAR = "PI_PPS_BOARD_RECENT_H";
 export const BOARD_RECENT_DEFAULT_H = 168;
@@ -432,10 +432,25 @@ export function fmtDuration(ms: number): string {
 }
 
 /**
- * 五态判定（BOARD-EVENTS-UNIFY §5 拍板，行级）：互斥取最高优先——
- * 在跑（存活核对）> 待答（提问未 ack）> 异常 > 挂账 > 已结束。
- * 在跑最优先是 §11-5 一致性验收的硬约束：在跑数必须恒等于 tmux 实际存活窗口数。
- * 快照(无主)（补录十九）不计在跑，归入异常（归属核对异常，可见可排查）。
+ * 机械相位三元组（BOARD-EVENTS-UNIFY §5 §15 定稿）：回合内 / 空闲 / 已退。
+ * 只报机械事实，不做"任务是否结束"的运行时语义判断。
+ */
+export type MechPhase = "回合内" | "空闲" | "已退";
+
+const TERMINAL_STATUS: ReadonlySet<TabStatus> = new Set(["exited", "closed", "dead-inferred"]);
+
+export function mechPhaseOf(r: TabRecord): MechPhase {
+	if (TERMINAL_STATUS.has(r.status)) return "已退";
+	// 快照(无主)：归属异常可见可排查，按空闲呈现（不伪装成已退/回合内）
+	if (r.status === "orphan-snapshot") return "空闲";
+	// 已回执： settle 后停在提示符（默认空闲）；快照显示仍活跃才按回合内
+	if (r.status === "reported") return r.live?.phase && r.live.phase !== "idle" ? "回合内" : "空闲";
+	return r.live?.phase === "idle" ? "空闲" : "回合内";
+}
+
+/**
+ * 五态判定（已退役为查询过滤条件，BOARD-EVENTS-UNIFY §5 §15 定稿；仅
+ * --status 筛选与旧视图兼容继续可用，不再是行级状态或页脚总计）。
  */
 export function fiveStateOf(r: TabRecord): BoardFiveState {
 	if (r.status === "running") return "在跑";
@@ -447,68 +462,84 @@ export function fiveStateOf(r: TabRecord): BoardFiveState {
 	return "已结束";
 }
 
+/** 行是否计「活窗」（回合内/空闲；无主快照与已退不计——§11-5 一致性口径）。 */
+export function isLiveRow(r: TabRecord): boolean {
+	return r.status !== "orphan-snapshot" && mechPhaseOf(r) !== "已退";
+}
+
+/** 记录的进/出计数（缺省视为 0）。 */
+export function countsOf(r: TabRecord): TabCounts {
+	const c = r.counts;
+	const n = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+	return c ? { inCount: n(c.inCount), inQuestions: n(c.inQuestions), outCount: n(c.outCount) } : { inCount: 0, inQuestions: 0, outCount: 0 };
+}
+
+/** 进/出列取数：`进 2⚑·出 1`（⚑=含未答提问）；全零 —。 */
+export function countsCol(r: TabRecord): string {
+	const c = countsOf(r);
+	if (c.inCount === 0 && c.outCount === 0) return "—";
+	const parts: string[] = [];
+	if (c.inCount > 0) parts.push(`进 ${c.inCount}${c.inQuestions > 0 ? "⚑" : ""}`);
+	if (c.outCount > 0) parts.push(`出 ${c.outCount}`);
+	return parts.join("·");
+}
+
+/** 全表进/出总计。 */
+export function totalsCounts(records: TabRecord[]): TabCounts {
+	const t = { inCount: 0, inQuestions: 0, outCount: 0 };
+	for (const r of records) {
+		const c = countsOf(r);
+		t.inCount += c.inCount;
+		t.inQuestions += c.inQuestions;
+		t.outCount += c.outCount;
+	}
+	return t;
+}
+
+/** 行是否计默认视图（§15 定稿：活窗口行 + 欠账行；历史行归 --all）。 */
+export function isLiveOrDebtRow(r: TabRecord): boolean {
+	if (r.status === "running" || r.status === "orphan-snapshot") return true;
+	const c = countsOf(r);
+	if (c.inCount > 0 || c.outCount > 0) return true;
+	return hasDispositionDebt(r) || !isPlaceholderDebt(r.openItems) || (r.pendingQuestions ?? 0) > 0;
+}
+
 /**
- * 门铃计数（BOARD-EVENTS-UNIFY §8 拍板后的浓缩格式）：单行五态总计
- * `在跑 N · 待答 N · 异常 N · 挂账 N`。只在状态迁移时贴尾追加一行
- * （countsKey 判变），明细由 tab_board/portfolio 拉取——周期性整表推送不存在。
+ * 页脚计数行（§15 定稿：watchdog 搭便车页脚）：`活窗 N · 进 M · 出 K`。
+ * 周期推送废除——只在计数变化且 origin 被唤醒时随页脚呈现。
  */
 export function countsLine(records: TabRecord[]): string {
-	return `[tab 计数] ${stateCountsLine(records.map(fiveStateOf))}（明细 tab_board / portfolio）`;
+	const live = records.filter(isLiveRow).length;
+	const t = totalsCounts(records);
+	const q = t.inQuestions > 0 ? `⚑${t.inQuestions}` : "";
+	return `[tab 计数] 活窗 ${live} · 进 ${t.inCount}${q} · 出 ${t.outCount}（明细 tab_board / portfolio）`;
 }
 
-/** 计数判变键（补录八）：仅三元组，计数没变 = 键不变 = 不产生任何注入/改写。 */
+/** 计数判变键（§15 定稿）：活窗 + 进/出总计三元组，计数没变 = 零注入。 */
 export function countsKey(records: TabRecord[]): string {
-	let debt = 0, flag = 0;
-	for (const r of records) {
-		if (!isPlaceholderDebt(r.openItems)) debt++;
-		if ((r.pendingQuestions ?? 0) > 0) flag++;
-	}
-	return `${records.filter((r) => r.status === "running").length}|${debt}|${flag}`;
+	const t = totalsCounts(records);
+	const live = records.filter(isLiveRow).length;
+	return `${live}|${t.inCount}|${t.outCount}`;
 }
 
-/** 单行在跑统计段逐项值（补录十一表格列取数）：缺省 — 由拼接处填。 */
-function liveCols(live: LiveStat | undefined, nowMs: number): { turns: string; age: string; ctx: string; lastAction: string; model: string } {
-	if (!live) return { turns: "—", age: "—", ctx: "—", lastAction: "—", model: "—" };
+/** 单行在跑统计段逐项值（表格列取数）：缺省 — 由拼接处填。要点/最近工具列已退役（§15 定稿）。 */
+function liveCols(live: LiveStat | undefined, nowMs: number): { turns: string; age: string; ctx: string; model: string } {
+	if (!live) return { turns: "—", age: "—", ctx: "—", model: "—" };
 	const started = Date.parse(live.startedAt ?? "");
 	return {
 		turns: typeof live.turns === "number" ? `${live.turns}轮` : "—",
 		age: Number.isFinite(started) ? fmtDuration(nowMs - started) : "—",
 		ctx: typeof live.ctxPercent === "number" ? `${Math.round(live.ctxPercent * 100)}%` : "—",
-		lastAction: live.lastAction ? oneLineN(live.lastAction, 24) : "—",
 		model: live.model ?? "—",
 	};
 }
 
-/** 要点列（补录十一）：优先未答 > 真挂账 > 回执结论/关闭/自退摘要，≤60 字。 */
-function gistOf(r: TabRecord): string {
-	const err = r.live?.errStreak && r.live.errStreak > 0 ? `⚠err×${r.live.errStreak} ` : "";
-	let gist: string;
-	if ((r.pendingQuestions ?? 0) > 0) {
-		gist = `未答×${r.pendingQuestions}` + (!isPlaceholderDebt(r.openItems) ? ` ${oneLineN(r.openItems!, 40)}` : "");
-	} else if (!isPlaceholderDebt(r.openItems)) {
-		gist = oneLineN(r.openItems!, 60);
-	} else if (r.status === "reported" && r.outcome) {
-		gist = oneLineN(r.outcome, 60);
-	} else if (r.status === "closed") {
-		gist = oneLineN(`关闭：${r.closedReason ?? r.closedBy ?? "?"}`, 60);
-	} else if (r.status === "exited" && r.exitedAt) {
-		gist = oneLineN(`自退 ${r.exitedAt}`, 60);
-	} else if (r.status === "dead-inferred") {
-		gist = oneLineN(`消亡推断：${r.deadReason ?? "?"}`, 60);
-	} else if (r.status === "orphan-snapshot") {
-		gist = oneLineN(`无主快照：${r.orphanReason ?? "?"}`, 60);
-	} else {
-		gist = "—";
-	}
-	return err + gist;
-}
-
-/** 明细行排序（补录十一：排序体现紧急度）——待答 > 在跑 > 欠账 > 其余。 */
+/** 明细行排序：⚑提问 > 活窗 > 欠账 > 其余（§15：机械计数排序）。 */
 function urgencyRank(r: TabRecord): number {
-	if ((r.pendingQuestions ?? 0) > 0) return 0;
+	if ((r.pendingQuestions ?? 0) > 0 || countsOf(r).inQuestions > 0) return 0;
 	if (r.status === "running") return 1;
-	if (r.status === "orphan-snapshot") return 1; // 无主快照行保留可见（排查用），紧随在跑
-	if (!isPlaceholderDebt(r.openItems)) return 2;
+	if (r.status === "orphan-snapshot") return 1; // 无主快照行保留可见（排查用），紧随活窗
+	if (countsOf(r).inCount > 0 || countsOf(r).outCount > 0 || !isPlaceholderDebt(r.openItems)) return 2;
 	return 3;
 }
 
@@ -530,193 +561,53 @@ export function hasDispositionDebt(r: TabRecord): boolean {
 	return Boolean(d && (d.pending > 0 || d.debt > 0 || d.followUp > 0));
 }
 
-/* ------------------------------------------------------------------ */
-/* 承诺清单（BOARD-EVENTS-UNIFY §12 P3b）：默认值班视图                  */
-/* ------------------------------------------------------------------ */
-
-/** 等待方分组序（等你 → 等我 → 等 tab）。 */
-export const WAITING_ORDER: readonly WaitingParty[] = ["等你", "等我", "等tab"];
-
-/** 等待方 → 下一步提示（机械文案，零 LLM）。 */
-const WAITING_HINT: Record<WaitingParty, string> = {
-	"等你": "tab_ack 处置或回答提问",
-	"等我": "tab_ack 处置投递",
-	"等tab": "等回执/中间叙述（tab_board --detail 查看）",
-};
-
 /**
- * 等待方推导（P3b 拍板）：在跑 → 等 tab；投递未消费（待处置）→ 等我；
- * 提问未答 / 处置=需追问 / 挂账项指向用户（有欠账）→ 等你；已结无未决 →
- * 不进默认视图（undefined）。互斥取最高优先（等你 > 等我 > 等 tab）——
- * 在跑但有未答提问的 tab 置顶等用户，而不是沉在等 tab 组里被淹没。
- * 起算时刻：等你/等我 = 最早一笔未决投递 settledAt；等 tab = startedAt
- * （缺省回退 lastAt）；记录等待方已由投影叠加时直接采信（waitingSince）。
- */
-export function waitingOf(r: TabRecord): { party: WaitingParty; since: string } | undefined {
-	if (r.waitingParty) return { party: r.waitingParty, since: r.waitingSince ?? r.lastAt };
-	const d = r.deliveries;
-	const hasQ = (r.pendingQuestions ?? 0) > 0;
-	const hasFollow = Boolean(d && d.followUp > 0);
-	const hasDebt = Boolean(d && d.debt > 0) || !isPlaceholderDebt(r.openItems); // 挂账项（回执 Open items/欠账）指向用户
-	const hasPending = Boolean(d && d.pending > 0);
-	if (hasQ || hasFollow || hasDebt) return { party: "等你", since: r.lastAt };
-	if (hasPending) return { party: "等我", since: r.lastAt };
-	if (r.status === "running" || r.status === "orphan-snapshot") return { party: "等tab", since: r.startedAt ?? r.lastAt };
-	return undefined;
-}
-
-/** 承诺清单行：单名 | goal | 状态 | 等待方 | 已等 | 下一步。 */
-function commitmentRow(r: TabRecord, w: { party: WaitingParty; since: string }, nowMs: number): string {
-	const sinceMs = Date.parse(w.since);
-	const waited = Number.isFinite(sinceMs) && sinceMs > 0 ? fmtDuration(Math.max(0, nowMs - sinceMs)) : "—";
-	const goal = r.goal ? oneLineN(r.goal, 60) : `${r.label}（goal 未提取）`;
-	return [`${r.label} (${r.project || "?"})`, goal, STATUS_TEXT[r.status], w.party, waited, WAITING_HINT[w.party]].join(" | ");
-}
-
-/**
- * 承诺清单渲染（P3b 默认值班视图）：只列未结承诺（在跑/待处置/欠账/提问未答），
- * 按等待方分组（等你 → 等我 → 等 tab），组内按已等时长降序（最早未决在最上）。
- * 已结单不进默认视图；--all 普查视图照旧全量（renderBoard collapse:false）。
- */
-export function renderCommitments(
-	records: TabRecord[],
-	opts?: { now?: string; nowMs?: number; ownership?: OwnershipSummary; projectionDegraded?: string },
-): string {
-	const nowMs = opts?.nowMs ?? Date.now();
-	const groups = new Map<WaitingParty, { r: TabRecord; w: { party: WaitingParty; since: string } }[]>();
-	for (const r of records) {
-		const w = waitingOf(r);
-		if (!w) continue; // 已结：不进默认视图
-		const list = groups.get(w.party) ?? [];
-		list.push({ r, w });
-		groups.set(w.party, list);
-	}
-	const total = [...groups.values()].reduce((n, l) => n + l.length, 0);
-	const head =
-		`[承诺清单] 未结 ${total}：等你 ${(groups.get("等你") ?? []).length} · 等我 ${(groups.get("等我") ?? []).length} · 等 tab ${(groups.get("等tab") ?? []).length}` +
-		(opts?.now ? ` · @ ${opts.now}` : "") +
-		"（已结单不列；全量 /tab-board --all，结构化 /portfolio）";
-	const lines: string[] = [head];
-	if (total === 0) return lines.join("\n");
-	for (const party of WAITING_ORDER) {
-		const list = groups.get(party);
-		if (!list?.length) continue;
-		list.sort((a, b) => {
-			const sa = Date.parse(a.w.since) || 0;
-			const sb = Date.parse(b.w.since) || 0;
-			return sa - sb; // 最早未决在前 = 已等最久降序
-		});
-		lines.push(`—— ${party}（${list.length}）——`);
-		for (const { r, w } of list) lines.push(commitmentRow(r, w, nowMs));
-	}
-	// 页脚与全量看板同口径：归属构成 / 降级标注 / 五态总计
-	if (opts?.ownership) {
-		const o = opts.ownership;
-		lines.push(
-			o.available
-				? `存活核对：在跑 ${records.filter((r) => r.status === "running").length} = 窗口持有 ${o.window} + 快照活跃 ${o.fresh}${o.unknown > 0 ? ` + 未判定 ${o.unknown}（保守计在跑）` : ""} · 无主快照 ${o.orphaned}（不计在跑）`
-				: `存活核对不可用（tmux 不可用；在跑计数保守沿用，未做归属判定）`,
-		);
-	}
-	if (opts?.projectionDegraded) lines.push(`事件投影不可用（${opts.projectionDegraded}）：读数回退旧台账口径，未虚计`);
-	lines.push(`五态总计：${stateCountsLine(records.map(fiveStateOf))}`);
-	return lines.join("\n");
-}
-
-/**
- * 门铃行带名（P3b）：五态计数判变贴尾时附变化单名，如
- * `在跑 2→3（+label）· 挂账 16→12（-a,-b,-c,-d）`。判变语义不变：数字没变
- * （且 prev 给出）零标注；prev 缺省（首次推送/压缩后冻结锚定）只报纯计数。
- */
-export function countsDeltaLine(records: TabRecord[], prev?: Map<string, BoardFiveState>): string {
-	const states = records.map(fiveStateOf);
-	const cur = new Map<string, BoardFiveState>(records.map((r, i) => [r.label, states[i]]));
-	const c = stateCounts(states);
-	const seg = (name: string, n: number, key: BoardFiveState): string => {
-		if (!prev) return `${name} ${n}`;
-		let before = 0;
-		for (const s of prev.values()) if (s === key) before++;
-		if (before === n) return `${name} ${n}`;
-		const nowLabels = records.filter((_, i) => states[i] === key).map((r) => r.label);
-		const added: string[] = [];
-		const removed: string[] = [];
-		for (const l of nowLabels) if (prev.get(l) !== key) added.push(l);
-		for (const [l, s] of prev) if (s === key && cur.get(l) !== key) removed.push(l);
-		const cap = (arr: string[]) => (arr.length > 4 ? [...arr.slice(0, 4), "…"] : arr);
-		const delta = [...cap(added).map((l) => `+${l}`), ...cap(removed).map((l) => `-${l}`)].join(",");
-		return `${name} ${before}→${n}${delta ? `（${delta}）` : ""}`;
-	};
-	return `[tab 计数] ${seg("在跑", c.running, "在跑")} · ${seg("待答", c.pending, "待答")} · ${seg("异常", c.anomaly, "异常")} · ${seg("挂账", c.debt, "挂账")}（明细 tab_board / portfolio）`;
-}
-
-/**
- * 渲染看板文本（补录十一·统一表格化）：一张表、全表同 schema，不再分两种版式。
- * 列序固定并带一行表头：名称(项目)|相位|轮次|运行龄|上下文水位|最近工具|模型|来源|处置|要点；
- * 缺值填 —（要么全有、要么整行折进计数）。已结束行照排轮次/龄/ctx%（可 adopt
- * 续话时的恢复依据）。相位只有 4 值；来源只分 派遣/自有 两值。图例取消，
- * 含义由表头承担。排序体现紧急度：待答 > 在跑 > 欠账 > 其余。
- * 补录十七：新增「处置」列（§6 处置台账：待处置（⏰=超24h标红提示，仅提示不自动
- * 处置）/欠账/追问计数）；opts.debtOnly = --debt 筛选（只看待处置/有欠账/需追问）。
- *
- * 折叠口径沿用补录二收敛：已结束且无挂账无未答者整行折进计数行
- * 「近 N 天 M 单已结」（全史 /portfolio，逐单 /tab-board --all / collapse:false）。
- *
- * opts.dedupeDebt：活卡欠账与摘要骨架【挂账】段去重（补录二小修正）——活卡
- * 只保留压缩后新到的挂账；机械渲染无法判定某条挂账是否已被上一张骨架覆盖，
- * 故按实现判断取「删除」支：活卡不再重复 openItems 文本（待答未答为阻塞信号
- * 保留，tab 仍以明细行在场），挂账全文看 /tab-board（不 dedupe）或 /portfolio。
+ * 渲染看板（§15 定稿机械形态）：默认视图只列活窗口行 + 欠账行，历史行
+ * （已退且无欠账）折进计数提示，全量走 collapse:false（--all / --detail）。
+ * 列序：名称(项目)|相位|轮次|运行龄|上下文水位|模型|来源|进/出。
+ * 退役列：最近工具（无诊断价值）、要点（违反渲染不读正文）、处置（进/出计数
+ * 已覆盖）；相位 = 机械三元组（回合内/空闲/已退）。
+ * opts.detail：--detail 模式附回执三字段与 note 全文；opts.debtOnly = --debt 筛选。
  */
 export function renderBoard(
 	records: TabRecord[],
-	opts?: { now?: string; nowMs?: number; recentWindowMs?: number; dedupeDebt?: boolean; collapse?: boolean; detail?: boolean; debtOnly?: boolean; ownership?: OwnershipSummary; projectionDegraded?: string },
+	opts?: { now?: string; nowMs?: number; recentWindowMs?: number; collapse?: boolean; detail?: boolean; debtOnly?: boolean; ownership?: OwnershipSummary; projectionDegraded?: string },
 ): string {
-	const counts = { running: 0, reported: 0, exited: 0, closed: 0, "dead-inferred": 0, "orphan-snapshot": 0 } as Record<TabStatus, number>;
-	for (const r of records) counts[r.status]++;
-	const pending = records.filter((r) => (r.pendingQuestions ?? 0) > 0).length;
-	const header =
-		`[tab 看板] 共 ${records.length}：在跑 ${counts.running} · 已回执 ${counts.reported} · 已自退 ${counts.exited} · 已关闭 ${counts.closed} · 待答 ${pending}` +
-		(counts["orphan-snapshot"] > 0 ? ` · 快照(无主) ${counts["orphan-snapshot"]}` : "") +
-		(opts?.now ? ` · @ ${opts.now}` : "");
-	if (records.length === 0) return `${header}\n（本会话没有 tab 记录）`;
 	const nowMs = opts?.nowMs ?? Date.now();
+	const live = records.filter(isLiveRow).length;
+	const t = totalsCounts(records);
+	const header =
+		`[tab 看板] 共 ${records.length}：活窗 ${live} · 进 ${t.inCount}${t.inQuestions > 0 ? `⚑${t.inQuestions}` : ""} · 出 ${t.outCount}` +
+		(opts?.now ? ` · @ ${opts.now}` : "") +
+		"（历史行 --all；结构化 /portfolio）";
+	if (records.length === 0) return `${header}\n（本会话没有 tab 记录）`;
 	const lines: string[] = [header, BOARD_TABLE_HEADER];
 	const settled: TabRecord[] = [];
 	const collapse = opts?.collapse !== false;
-	let rows = records.filter((r) => {
-		const hasDebt = !isPlaceholderDebt(r.openItems) || (r.pendingQuestions ?? 0) > 0;
-		if (collapse && r.status !== "running" && r.status !== "orphan-snapshot" && !hasDebt) {
-			settled.push(r);
-			return false;
-		}
-		return true;
-	});
-	// 补录十七：--debt 筛选（只看待处置/有欠账/需追问；筛选后仍按紧急度排序）
+	let rows = collapse ? records.filter((r) => {
+		if (isLiveOrDebtRow(r)) return true;
+		settled.push(r);
+		return false;
+	}) : records;
 	if (opts?.debtOnly) rows = rows.filter(hasDispositionDebt);
-	rows.sort((a, b) => urgencyRank(a) - urgencyRank(b));
+	rows = [...rows].sort((a, b) => urgencyRank(a) - urgencyRank(b));
 	for (const r of rows) {
 		const lc = liveCols(r.live, nowMs);
-		const gist = opts?.dedupeDebt && !isPlaceholderDebt(r.openItems) && (r.pendingQuestions ?? 0) === 0
-			? "（挂账全文见摘要骨架，/tab-board 或 /portfolio）"
-			: gistOf(r);
 		const cols = [
 			`${r.label} (${r.project || "?"})`,
-			STATUS_TEXT[r.status],
+			mechPhaseOf(r),
 			lc.turns,
 			lc.age,
 			lc.ctx,
-			lc.lastAction,
 			lc.model,
 			r.dispatched ? "派遣" : "自有",
-			dispositionCol(r.deliveries),
-			gist,
+			countsCol(r),
 		];
 		lines.push(cols.join(" | "));
-		// detail 模式（tab_board 工具）：回执三字段全文逐行附后，不经截断
 		if (opts?.detail) {
 			if (r.outcome) lines.push(`    Outcome: ${r.outcome.replace(/\s+/g, " ").trim()}`);
 			if (r.changes) lines.push(`    Changes: ${r.changes.replace(/\s+/g, " ").trim()}`);
 			if (r.openItems && !isPlaceholderDebt(r.openItems)) lines.push(`    Open items: ${r.openItems.replace(/\s+/g, " ").trim()}`);
-			// 自由笔记（补录十七）：仅 detail 显示，主表不占位；超 7 天提示可能过期
 			if (r.note) {
 				const stale = noteStale(r.noteUpdatedAt, nowMs);
 				lines.push(`    Note${stale ? "（已超 7 天未更新，可能过期）" : ""}: ${oneLineN(r.note, 200)}${r.noteUpdatedAt ? `（@ ${r.noteUpdatedAt}${r.noteAuthor ? ` by ${r.noteAuthor}` : ""}）` : ""}`);
@@ -725,38 +616,56 @@ export function renderBoard(
 	}
 	if (settled.length > 0 && collapse) {
 		const days = opts?.recentWindowMs ? Math.round(opts.recentWindowMs / 3600000 / 24) : Math.round(BOARD_RECENT_DEFAULT_H / 24);
-		lines.push(`…近 ${days} 天 ${settled.length} 单已结（全史 /portfolio，逐单 /tab-board --all）`);
+		lines.push(`…近 ${days} 天 ${settled.length} 单历史（全史 /portfolio，逐单 /tab-board --all）`);
 	}
-	// 归属构成页脚（补录十九）：计数口径自证——在跑数应等于真实存活持有者数；
-	// tmux 不可用时保守（维持现势计数）并明确标注核对不可用。
 	if (opts?.ownership) {
 		const o = opts.ownership;
 		lines.push(
 			o.available
-				? `存活核对：在跑 ${counts.running} = 窗口持有 ${o.window} + 快照活跃 ${o.fresh}${o.unknown > 0 ? ` + 未判定 ${o.unknown}（保守计在跑）` : ""} · 无主快照 ${o.orphaned}（不计在跑）`
-				: `存活核对不可用（tmux 不可用；在跑计数保守沿用，未做归属判定）`,
+				? `存活核对：活窗 ${live} = 窗口持有 ${o.window} + 快照活跃 ${o.fresh}${o.unknown > 0 ? ` + 未判定 ${o.unknown}（保守计活窗）` : ""} · 无主快照 ${o.orphaned}（不计活窗）`
+				: `存活核对不可用（tmux 不可用；活窗计数保守沿用，未做归属判定）`,
 		);
 	}
-	// 事件投影降级标注（BOARD-EVENTS-UNIFY 红线）：事件日志不可用时明确报出，
-	// 读数已回退旧台账口径，不虚计。
 	if (opts?.projectionDegraded) lines.push(`事件投影不可用（${opts.projectionDegraded}）：读数回退旧台账口径，未虚计`);
-	// 五态页脚（§5 拍板）：一行总计，已结束不进页脚。
-	lines.push(`五态总计：${stateCountsLine(records.map(fiveStateOf))}`);
+	lines.push(countsLine(records));
 	return lines.join("\n");
 }
 
-/** 固定表头（补录十一；补录十七加「处置」列）：全表同 schema，冷启动 LLM 亦可解。 */
-export const BOARD_TABLE_HEADER = "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 最近工具 | 模型 | 来源 | 处置 | 要点";
+/** 固定表头（§15 定稿机械形态）：全表同 schema，冷启动 LLM 亦可解。 */
+export const BOARD_TABLE_HEADER = "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 模型 | 来源 | 进/出";
 
-/** N 字单行截断（要点列 ≤60、最近工具列截短）。 */
+/** N 字单行截断。 */
 function oneLineN(s: string, max: number): string {
 	const one = s.replace(/\s+/g, " ").trim();
 	return one.length > max ? one.slice(0, max - 1) + "…" : one;
 }
 
-/** 120 字单行（时间线/事件摘要用，保留旧口径）。 */
+/** 120 字单行（时间线/事件摘要用）。 */
 function oneLine(s: string): string {
 	return oneLineN(s, 120);
+}
+
+/**
+ * 页脚计数行带名（判变贴尾时附变化单名，如 `进 3→4（+label）`）：
+ * 判变语义不变——数字没变（且 prev 给出）零标注；prev 缺省只报纯计数。
+ */
+export function countsDeltaLine(records: TabRecord[], prev?: Map<string, TabCounts>): string {
+	const cur = new Map<string, TabCounts>(records.map((r) => [r.label, countsOf(r)]));
+	const t = totalsCounts(records);
+	const live = records.filter(isLiveRow).length;
+	const seg = (name: string, n: number, pick: (c: TabCounts) => number): string => {
+		if (!prev) return `${name} ${n}`;
+		let before = 0;
+		for (const c of prev.values()) before += pick(c);
+		if (before === n) return `${name} ${n}`;
+		const cap = (arr: string[]) => (arr.length > 4 ? [...arr.slice(0, 4), "…"] : arr);
+		// 带名差集：以 label 为粒度报“谁变了”
+		const changed: string[] = [];
+		for (const [l, c] of cur) if (pick(c) !== pick(prev.get(l) ?? { inCount: 0, inQuestions: 0, outCount: 0 })) changed.push(l);
+		const delta = cap(changed.map((l) => `±${l}`)).join(",");
+		return `${name} ${before}→${n}${delta ? `（${delta}）` : ""}`;
+	};
+	return `[tab 计数] 活窗 ${live} · ${seg("进", t.inCount, (c) => c.inCount)} · ${seg("出", t.outCount, (c) => c.outCount)}（明细 tab_board / portfolio）`;
 }
 
 /* ------------------------------------------------------------------ */

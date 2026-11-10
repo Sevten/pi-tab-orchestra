@@ -129,7 +129,7 @@ test("formatAlert：unanswered-question 附 /handoff 建议，其余信号不带
 			detail: "问题挂起 40 分钟",
 			at: "",
 		},
-		{ kind: "silent", originSessionId: "o", tabSessionId: "t2", tabLabel: "a", tabProject: "p", detail: "静默 50 分钟", at: "" },
+		{ kind: "turn-hung", originSessionId: "o", tabSessionId: "t2", tabLabel: "a", tabProject: "p", detail: "回合内 50 分钟无事件", at: "" },
 	]);
 	assert.match(text, /\[unanswered-question\].*问题挂起 40 分钟\n  → 可 \/handoff web-1a2b3c4d 亲自接管/);
 	assert.doesNotMatch(text, /→ 可 \/handoff a /);

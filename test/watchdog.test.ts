@@ -18,10 +18,12 @@ const NOW = Date.parse("2026-01-10T12:00:00Z");
 const min = (n: number) => new Date(NOW - n * 60000).toISOString();
 const TH = {
 	questionMin: 30,
-	silentMin: 45,
+	turnHungMin: 20,
+	ageOverMin: 120,
+	turnsMax: 80,
+	ctxNearCompactPercent: 85,
 	cmdMin: 10,
 	overdueMin: 60,
-	idleMin: 30,
 	errBurst: 3,
 	cooldownMin: 60,
 	globalCooldownMin: 5,
@@ -90,38 +92,58 @@ test("信号①：未超阈 / 已自退 / 零未答 不告警", () => {
 	assert.equal(signals.length, 0);
 });
 
-test("信号②⑤相位分工：streaming 静默报 silent，idle 静默报 silent-idle，不重叠；未派遣/未超阈不告警", () => {
+test("信号②相位分工：回合内（非空闲）整体无事件报 turn-hung；idle/未派遣/未超阈不告警（§15：silent-idle 随 idle 快速自退退役）", () => {
 	const signals = evaluateSignals(
 		[],
 		[
-			snap({ sessionId: "t1", lastEventAt: min(50) }), // streaming 静默 50min ≥ 45
+			snap({ sessionId: "t1", lastEventAt: min(50), turns: 12 }), // 回合内静默 50min ≥ 20
 			snap({ sessionId: "t2", lastEventAt: min(10) }), // 未超阈
 			snap({ sessionId: "t3", dispatched: false, lastEventAt: min(500) }), // 非派遣
-			snap({ sessionId: "t4", phase: "idle", lastEventAt: min(50) }), // idle 相位：归 silent-idle
+			snap({ sessionId: "t4", phase: "idle", lastEventAt: min(500) }), // idle：正常态，不告警
 		],
 		TH,
 		NOW,
 	);
 	assert.deepEqual(
 		signals.map((s) => `${s.tabSessionId}:${s.kind}`).sort(),
-		["t1:silent", "t4:silent-idle"],
+		["t1:turn-hung"],
 	);
+	assert.match(signals[0].detail, /第 12 轮/);
 });
 
-test("信号⑤：silent-idle——idle 相位静默超独立阈值；阈值内不报", () => {
+test("§15 新阈值规则：age-overlong / turns-overmany / ctx-near-compact（告警带轮次坐标）；阈内不报", () => {
 	const signals = evaluateSignals(
 		[],
 		[
-			snap({ sessionId: "t1", phase: "idle", lastEventAt: min(35) }), // 35 ≥ idleMin 30
-			snap({ sessionId: "t2", phase: "idle", lastEventAt: min(20) }), // 阈值内
+			snap({ sessionId: "t1", startedAt: min(130), turns: 85, ctxPercent: 0.9, lastEventAt: min(1) }),
+			snap({ sessionId: "t2", startedAt: min(30), turns: 5, ctxPercent: 0.4, lastEventAt: min(1) }), // 全部阈内
 		],
 		TH,
 		NOW,
 	);
-	assert.equal(signals.length, 1);
-	assert.equal(signals[0].kind, "silent-idle");
-	assert.equal(signals[0].tabSessionId, "t1");
-	assert.match(signals[0].detail, /疑似忘记 return/);
+	const kinds = signals.filter((s) => s.tabSessionId === "t1").map((s) => s.kind).sort();
+	assert.deepEqual(kinds, ["age-overlong", "ctx-near-compact", "turns-overmany"]);
+	const age = signals.find((s) => s.kind === "age-overlong")!;
+	assert.match(age.detail, /运行龄已达 130 分钟/);
+	assert.match(age.detail, /第 85 轮/);
+	assert.equal(signals.filter((s) => s.tabSessionId === "t2").length, 0);
+});
+
+test("err-burst 分类（§15 订正）：供应商类命中标注可 tab_remodel；逻辑失败不标", () => {
+	const signals = evaluateSignals(
+		[],
+		[
+			snap({ sessionId: "t1", failStreak: 3, lastError: { message: "429 rate limited", at: min(1) }, lastEventAt: min(1) }),
+			snap({ sessionId: "t2", failStreak: 3, lastError: { message: "TypeError: x is not a function", at: min(1) }, lastEventAt: min(1) }),
+		],
+		TH,
+		NOW,
+	);
+	assert.equal(signals.length, 2);
+	const vendor = signals.find((s) => s.tabSessionId === "t1")!;
+	assert.match(vendor.detail, /可 tab_remodel/);
+	const logic = signals.find((s) => s.tabSessionId === "t2")!;
+	assert.ok(!/tab_remodel/.test(logic.detail));
 });
 
 test("信号④：overdue——台账 running 超时未回执；reported/exited/阈值内不报", () => {
@@ -146,7 +168,7 @@ test("信号④：overdue——台账 running 超时未回执；reported/exited/
 	assert.equal(signals[0].kind, "overdue");
 	assert.equal(signals[0].originSessionId, "origin-1");
 	assert.equal(signals[0].tabLabel, "slow-1");
-	assert.match(signals[0].detail, /疑似契约违约/);
+	assert.match(signals[0].detail, /无回执无自退/);
 });
 
 test("信号⑥：err-burst——failStreak ≥ N；旧快照缺字段按 0 不误报", () => {
@@ -211,17 +233,17 @@ test("冷却去重：同信号冷却窗内只报一次，过窗再报；不同�
 		detail: "x",
 		at: min(99),
 	});
-	const first = pruneAndFilter(state, [mk("silent"), mk("long-command")], 60 * 60000, NOW);
+	const first = pruneAndFilter(state, [mk("turn-hung"), mk("long-command")], 60 * 60000, NOW);
 	assert.equal(first.alerts.length, 2);
 	state = first.state;
-	const again = pruneAndFilter(state, [mk("silent"), mk("long-command")], 60 * 60000, NOW + 30 * 60000);
+	const again = pruneAndFilter(state, [mk("turn-hung"), mk("long-command")], 60 * 60000, NOW + 30 * 60000);
 	assert.equal(again.alerts.length, 0); // 冷却窗内：零打扰
-	const later = pruneAndFilter(again.state, [mk("silent")], 60 * 60000, NOW + 61 * 60000);
+	const later = pruneAndFilter(again.state, [mk("turn-hung")], 60 * 60000, NOW + 61 * 60000);
 	assert.equal(later.alerts.length, 1); // 过窗再报
 	// 不同 tab 的同信号不受冷却影响
-	const otherTab = pruneAndFilter(state, [{ ...mk("silent"), tabSessionId: "t2", tabLabel: "web-2" }], 60 * 60000, NOW + 5 * 60000);
+	const otherTab = pruneAndFilter(state, [{ ...mk("turn-hung"), tabSessionId: "t2", tabLabel: "web-2" }], 60 * 60000, NOW + 5 * 60000);
 	assert.equal(otherTab.alerts.length, 1);
-	assert.ok(signalKey(mk("silent")).startsWith("silent:o1:"));
+	assert.ok(signalKey(mk("turn-hung")).startsWith("turn-hung:o1:"));
 });
 
 test("findOriginInEntries：取最近 enter 面包屑；无面包屑返回 null", () => {
@@ -237,7 +259,7 @@ test("findOriginInEntries：取最近 enter 面包屑；无面包屑返回 null"
 
 test("全局冷却闸（护栏 18）：全局静默窗内整批压下，过窗恢复；关掉则不启用", () => {
 	const mk = (): WatchSignal => ({
-		kind: "silent",
+		kind: "turn-hung",
 		originSessionId: "o1",
 		tabSessionId: "t1",
 		tabLabel: "api-1",
@@ -269,11 +291,11 @@ test("全局冷却闸（护栏 18）：全局静默窗内整批压下，过窗�
 
 test("formatAlert：多信号合并一封、含处置免责", () => {
 	const text = formatAlert("proj", [
-		{ kind: "silent", originSessionId: "o", tabSessionId: "t", tabLabel: "a", tabProject: "p", detail: "静默 50 分钟", at: "" },
+		{ kind: "turn-hung", originSessionId: "o", tabSessionId: "t", tabLabel: "a", tabProject: "p", detail: "回合内 50 分钟无事件", at: "" },
 		{ kind: "long-command", originSessionId: "o", tabSessionId: "t", tabLabel: "a", tabProject: "p", detail: "命令 12 分钟", at: "" },
 	]);
 	assert.match(text, /2 个异常信号/);
-	assert.match(text, /\[silent\] 静默 50 分钟/);
+	assert.match(text, /\[turn-hung\] 回合内 50 分钟无事件/);
 	assert.match(text, /\[long-command\] 命令 12 分钟/);
 	assert.match(text, /未做任何处置/);
 	assert.match(text, /watchdog_events 工具/);
@@ -281,7 +303,7 @@ test("formatAlert：多信号合并一封、含处置免责", () => {
 
 test("反馈记录：appendEvents 带 id 入账；annotate 幂等且可改判", () => {
 	const sig: WatchSignal = {
-		kind: "silent",
+		kind: "turn-hung",
 		originSessionId: "o1",
 		tabSessionId: "t1",
 		tabLabel: "a",

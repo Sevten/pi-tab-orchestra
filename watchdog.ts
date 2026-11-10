@@ -73,7 +73,10 @@ export function resolveWatchdogStateRoot(): string {
 export interface WatchdogFileConfig {
 	enabled?: boolean;
 	questionMin?: number;
-	silentMin?: number;
+	turnHungMin?: number;
+	ageOverMin?: number;
+	turnsMax?: number;
+	ctxNearCompactPercent?: number;
 	cmdMin?: number;
 	overdueMin?: number;
 	idleMin?: number;
@@ -122,10 +125,12 @@ export function resolveWatchdogConfig(
 		enabled,
 		thresholds: {
 			questionMin: pick(envNum(env.PI_PPS_WD_QUESTION_MIN), fileNum(file.questionMin), 30),
-			silentMin: pick(envNum(env.PI_PPS_WD_SILENT_MIN), fileNum(file.silentMin), 45),
+			turnHungMin: pick(envNum(env.PI_PPS_WD_TURN_HUNG_MIN), fileNum(file.turnHungMin), 20),
+			ageOverMin: pick(envNum(env.PI_PPS_WD_AGE_OVER_MIN), fileNum(file.ageOverMin), 120),
+			turnsMax: pick(envNum(env.PI_PPS_WD_TURNS_MAX), fileNum(file.turnsMax), 80),
+			ctxNearCompactPercent: pick(envNum(env.PI_PPS_WD_CTX_NEAR_COMPACT), fileNum(file.ctxNearCompactPercent), 85),
 			cmdMin: pick(envNum(env.PI_PPS_WD_CMD_MIN), fileNum(file.cmdMin), 10),
 			overdueMin: pick(envNum(env.PI_PPS_WD_OVERDUE_MIN), fileNum(file.overdueMin), 60),
-			idleMin: pick(envNum(env.PI_PPS_WD_IDLE_MIN), fileNum(file.idleMin), 30),
 			errBurst: pick(envNum(env.PI_PPS_WD_ERR_BURST), fileNum(file.errBurst), 3),
 			cooldownMin: pick(envNum(env.PI_PPS_WD_COOLDOWN_MIN), fileNum(file.cooldownMin), 60),
 			globalCooldownMin: pick(envNum(env.PI_PPS_WD_GLOBAL_COOLDOWN_MIN), fileNum(file.globalCooldownMin), 5),
@@ -195,6 +200,11 @@ export function scanSnapshots(root: string): SnapshotView[] {
 				currentTool: isCurrentTool(s.currentTool) ? s.currentTool : undefined,
 				failStreak: typeof s.failStreak === "number" && Number.isFinite(s.failStreak) ? s.failStreak : 0,
 				apiFailStreak: typeof s.apiFailStreak === "number" && Number.isFinite(s.apiFailStreak) ? s.apiFailStreak : 0,
+				...(typeof s.turnCount === "number" && Number.isFinite(s.turnCount) ? { turns: s.turnCount } : {}),
+				...(typeof s.startedAt === "string" ? { startedAt: s.startedAt } : {}),
+				...((s.usage as { contextLevel?: unknown } | undefined)?.contextLevel !== undefined && (s.usage as { contextLevel?: unknown }).contextLevel !== null && typeof (s.usage as { contextLevel?: unknown }).contextLevel === "number"
+					? { ctxPercent: (s.usage as { contextLevel: number }).contextLevel }
+					: {}),
 				...(isLastError(s.lastError) ? { lastError: s.lastError } : {}),
 				...(typeof s.errorMailedAt === "string" ? { errorMailedAt: s.errorMailedAt } : {}),
 			});
@@ -482,9 +492,9 @@ export function scanUnconsumedDeliveries(root: string): WakeDeliveryView[] {
 }
 
 /**
- * 交付唤起（tick 内独立于异常信号面）：评候选 → 每投递一行 `[唤起] …` →
- * 按 origin 合并为一封系统通知邮件（kind:系统通知 → receiveDelivery 只走
- * 一行唤起，且 system 事件不进 unacked，不会自喂本规则）。去重状态直接落盘
+ * 交付唤起（§15 定稿：10 分钟定时语义与同投递同沉默周期去重保留，仅投递
+ * 通道从独立 [唤起] 信封改为 watchdog 告警通道）：评候选 → 每投递一行 →
+ * 按 origin 合并为一封 watchdog 系统通知邮件。去重状态直接落盘
  * （异常信号面可能提前 return，唤起状态必须在这里持久化）。不进 events.json
  * 反馈闭环（唤起是提醒不是异常告警，保一行文案纯净）。
  */
@@ -530,7 +540,7 @@ function runDeliveryWake(
 			},
 			at: new Date(now).toISOString(),
 		});
-		log(`wake ${list.length} delivery(ies) -> ${originSessionId}`);
+		log(`wake (watchdog channel) ${list.length} delivery(ies) -> ${originSessionId}`);
 	}
 	const next: WatchdogState = { ...state, deliveryWakeAt: wakeState };
 	mkdirSync(wdDir(deps.stateRoot), { recursive: true });
@@ -614,7 +624,7 @@ export function filterDeadSignals(
 	if (!windowIdByLabel || !aliveWindowIds) return signals;
 	return signals.filter(
 		(s) =>
-			!(s.kind === "overdue" || s.kind === "silent-idle") ||
+			!(s.kind === "overdue" || s.kind === "turn-hung" || s.kind === "age-overlong") ||
 			isTabAliveByLabel(s.tabLabel, windowIdByLabel, aliveWindowIds, legacy),
 	);
 }

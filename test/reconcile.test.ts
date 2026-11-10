@@ -128,7 +128,7 @@ test("renderBoard --detail：笔记仅 detail 显示；超 7 天标灰提示；�
 	assert.equal(noteStale(fresh.noteUpdatedAt, NOW_MS), false);
 	assert.equal(noteStale(stale.noteUpdatedAt, NOW_MS), true);
 
-	const main = renderBoard([fresh], { nowMs: NOW_MS, dedupeDebt: false });
+	const main = renderBoard([fresh], { nowMs: NOW_MS });
 	assert.ok(!main.includes("观察用备注"), "主表不占位");
 	const detail = renderBoard([fresh], { nowMs: NOW_MS, detail: true });
 	assert.ok(detail.includes("Note: 观察用备注"));
@@ -208,7 +208,7 @@ test("reconcileLedgers：registry 有行但 tmux 无窗 → 台账 running 行�
 test("watchdog 存活核对：窗口已关的 tab 不再 overdue 告警；已消亡相位行不进扫描", async () => {
 	const { evaluateSignals } = await import("../watchdog-core.ts");
 	const { filterDeadSignals } = await import("../watchdog.ts");
-	const th = { questionMin: 30, silentMin: 45, cmdMin: 10, overdueMin: 60, idleMin: 30, errBurst: 3, cooldownMin: 60, globalCooldownMin: 0, debtQuestionMin: 30, receiptUnhandledMin: 1440, deliveryWakeIdleMin: 10 };
+	const th = { questionMin: 30, turnHungMin: 20, ageOverMin: 120, turnsMax: 80, ctxNearCompactPercent: 85, cmdMin: 10, overdueMin: 60, errBurst: 3, cooldownMin: 60, globalCooldownMin: 0, debtQuestionMin: 30, receiptUnhandledMin: 1440, deliveryWakeIdleMin: 10 };
 	const now = NOW_MS;
 	const ledgers = [{
 		originSessionId: "s-origin",
@@ -270,9 +270,9 @@ test("freshLabelsFromSnapshots：mtime 或 lastEventAt 在阈值内即新鲜；�
 	assert.deepEqual([...freshLabelsFromSnapshots(entries, 60 * 60000, now)].sort(), ["a", "b"]);
 });
 
-test("watchdog 同源判定：已关闭/无 windowId 的消亡行 overdue/silent-idle 零告警", async () => {
+test("watchdog 同源判定：已关闭/无 windowId 的消亡行 overdue/turn-hung 零告警", async () => {
 	const { filterDeadSignals } = await import("../watchdog.ts");
-	const mk = (kind: "overdue" | "silent-idle") => [{
+	const mk = (kind: "overdue" | "turn-hung") => [{
 		kind,
 		originSessionId: "o",
 		tabSessionId: "",
@@ -284,10 +284,10 @@ test("watchdog 同源判定：已关闭/无 windowId 的消亡行 overdue/silent
 	// 无 windowId 映射 + label 不在窗口名 + 会话不活 → 过滤（补录十八前映射缺失=保守存活，正是反复告警根因）
 	const legacy = { windowNames: new Set(["other"]), freshLabels: new Set<string>() };
 	assert.deepEqual(filterDeadSignals(mk("overdue"), new Map(), new Set(), legacy), []);
-	assert.deepEqual(filterDeadSignals(mk("silent-idle"), new Map(), new Set(), legacy), []);
+	assert.deepEqual(filterDeadSignals(mk("turn-hung"), new Map(), new Set(), legacy), []);
 	// label 匹配到窗口名 → 保留
 	assert.equal(filterDeadSignals(mk("overdue"), new Map(), new Set(["ghost", "other"])).length, 1);
-	// 非 overdue/silent-idle 信号不受 legacy 判定影响
+	// 非 overdue/turn-hung 信号不受 legacy 判定影响
 	const other = [{ ...mk("overdue")[0], kind: "err-burst" as const }];
 	assert.equal(filterDeadSignals(other, new Map(), new Set(), legacy).length, 1);
 });
