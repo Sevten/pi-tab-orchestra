@@ -24,7 +24,7 @@
 
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { convertToLlm, generateSummaryWithUsage } from "@earendil-works/pi-coding-agent";
@@ -34,6 +34,7 @@ import {
 	BOARD_TICK_ENV_VAR,
 	COMPACT_IDLE_ENV_VAR,
 	resolveIdlePushMin,
+	presentedAnomaly,
 	maintenanceDue,
 	resolveCompactRetryMs,
 	resolveBoardTickMs,
@@ -59,7 +60,11 @@ import {
 	type TabRecord,
 	type TabStatus,
 } from "./board-core.ts";
-import { STATE_ROOT, listSnapshotSessionIds, readSnapshotFile } from "./snapshot.ts";
+import { STATE_ROOT, STATE_ROOT_ENV_VAR, listSnapshotSessionIds, readSnapshotFile } from "./snapshot.ts";
+import { MAILBOX_DIR } from "./mailbox.ts";
+import { scanAnomalySignals } from "./watchdog.ts";
+import { readEvents, emitEvent } from "./events.ts";
+import { resolveThresholds } from "./watchdog-core.ts";
 import { execTmux, parseListWindows, LIST_FORMAT } from "./tabs.ts";
 import { registryPath, openRegistry } from "./ownership.ts";
 import { snapshotFreshLabels } from "./reconcile.ts";
@@ -313,6 +318,32 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	} catch (e) {
 		projectionDegraded = e instanceof Error ? e.message : String(e);
 	}
+	// E2 未查看异常数（2026-11-11 未读层）：firing 信号且已注入（presentedAnomaly）
+	// 晚于 tab 级最近查看 → 计 1/信号（origin 真正拉取后经 lastReadAt 销）。
+	let anomalyUnread = new Map<string, number>();
+	try {
+		const own = cachedOwnershipContext();
+		const sigs = scanAnomalySignals(
+			{
+				stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT,
+				mailboxDir: MAILBOX_DIR,
+				...(own ? { windowIdByLabel: own.windowIdByLabel, aliveWindowIds: own.aliveWindowIds } : {}),
+			},
+			resolveThresholds(process.env),
+			Date.now(),
+		);
+		for (const s of sigs) {
+			if (s.kind === "debt-question" || s.kind === "receipt-unhandled" || s.kind === "unanswered-question") continue;
+			const fp = `anom:${s.kind}:${s.tabLabel}`;
+			const presented = presentedAnomaly.get(fp);
+			if (!presented) continue;
+			const lr = proj?.tabs.get(s.tabLabel)?.lastReadAt;
+			if (lr && lr >= presented) continue;
+			anomalyUnread.set(s.tabLabel, (anomalyUnread.get(s.tabLabel) ?? 0) + 1);
+		}
+	} catch {
+		/* 异常未读不可得：不计（保守不虚报） */
+	}
 	try {
 		const dl = loadMergedDeliveryLedger(sessionId || "unknown");
 		if (proj) applyEventOverlay(dl, proj);
@@ -322,6 +353,10 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			const list = byTab.get(rec.tab) ?? [];
 			list.push(rec);
 			byTab.set(rec.tab, list);
+			// 机械摘要（2026-11-11 未读层）：emit 时生成，投影回填到处置台账记录
+			//（portfolio / board --detail 逐条呈现；零 LLM）
+			const u = proj?.tabs.get(rec.tab)?.unacked.get(rec.id);
+			if (u?.summary && !rec.summary) rec.summary = u.summary;
 		}
 		for (const r of merged) {
 			const list = byTab.get(r.label);
@@ -342,17 +377,28 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 				if (pt.goal) r.goal = pt.goal;
 				if (pt.startedAt) r.startedAt = pt.startedAt;
 			}
-			// §15 定稿：等待方推导退役（过滤条件化）；每行两计数——
-			// 进 N（未处置投递，⚑=含提问）/ 出 N（未消费下行）。投影为权威态
-			//（voided 已剔除；unacked 已排除已 ack），旧账本只补投影缺失项。
+			// 待处置层按 kind 分流（2026-11-11 拍板）：kind:结论 → 进 N（逐条 ack 消）；
+			// kind:提问 → ⚑ pendingQuestions（不进 N）；中间叙述/系统通知 → 仅进未读。
+			// 投影为权威态（voided 已剔除；unacked 已排除已 ack），旧账本只补投影缺失项。
 			const inQ = pt ? unansweredQuestions(pt) : 0;
+			const unackedList = pt ? [...pt.unacked.values()] : [];
 			const inCount = pt
-				? pt.unacked.size
-				: (list ?? []).filter((d) => !d.voided && d.disposition === "待处置").length;
+				? unackedList.filter((u) => u.kind === "结论").length
+				: (list ?? []).filter((d) => !d.voided && d.disposition === "待处置" && d.kind === "结论").length;
+			const inQuestions = pt
+				? Math.max(inQ, unackedList.filter((u) => u.kind === "提问").length)
+				: Math.max(inQ, (list ?? []).filter((d) => !d.voided && d.disposition === "待处置" && d.kind === "提问").length);
+			// 未读层（2026-11-11 拍板）：M = 未销读实质事件数——未读投递（按 id 精确销读）
+			// + 未查看异常（presentedAnomaly 晚于 lastReadAt）+ 退场未读（终态且无 tab 级查看）。
+			const readIds = pt?.readDeliveryIds ?? new Set<string>();
+			const unreadDeliveries = unackedList.filter((u) => !readIds.has(u.id)).length;
+			const exitUnread =
+				pt && TERMINAL_PHASES.has(pt.phase) && (!pt.lastReadAt || !readIds.size) ? 1 : 0;
+			const unread = unreadDeliveries + exitUnread + (anomalyUnread.get(r.label) ?? 0);
 			// 出 N：投影配对口径（downlink/consume 按 downlinkId 配对，按收方 sessionId
 			// 归属行；2026-11-11 修正数量差口径，见 BOARD-EVENTS-UNIFY §5）。
 			const outCount = pt ? pt.outstandingDownlink : 0;
-			r.counts = { inCount, inQuestions: Math.max(inQ, pt ? 0 : (list ?? []).filter((d) => !d.voided && d.disposition === "待处置" && d.kind === "提问").length), outCount };
+			r.counts = { inCount, inQuestions, outCount, unread };
 		}
 	} catch {
 		/* 账本不可读：处置列整列 — */
@@ -391,8 +437,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 	/* 门铃计数：压缩后冻结全量快照 + 常态贴尾单行计数（补录八拍板）     */
 	/* ------------------------------------------------------------ */
 
-	/** 最近一次推送的计数判变键（session 生命周期内；null = 未推过）。 */
-	let lastCountsKey: string | null = null;
+	/** 已呈现实质变化事件集（E1/E2/E3 token；session 生命周期内，起点=现势基线）。 */
+	const presentedEvents = new Set<string>();
 	/** 最近一次推送时的 label→五态映射（门铃行带名：变化单名取差集，P3b）。 */
 	let lastStates: Map<string, TabCounts> | undefined;
 	/** 弱引用当前会话操作面（ticker 用；stale 全兜底）。 */
@@ -442,39 +488,95 @@ export default function boardExtension(pi: ExtensionAPI) {
 				{ customType: MSG_BOARD, content: text, display: true, details: { at: new Date().toISOString(), frozen: true } },
 				{ triggerTurn: false },
 			);
-			// 快照即基线：计数判变键以快照现势锚定，之后的推送只报增量变化
-			const { records } = collectRecords(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", cachedOwnershipContext());
-			lastCountsKey = countsKey(records);
-			lastStates = countsStateOf(records);
+			// 快照即基线：实质变化事件集以现势锚定，之后的推送只报新事件
+			presentedEvents.clear();
+			for (const t of collectSubstantiveTokens().keys()) presentedEvents.add(t);
 		} catch {
 			return; // stale：放弃注入（新运行时自行接管）
 		}
 	};
 
 	/**
-	 * 门铃计数贴尾推送（补录八第②层）：计数三元组与上次不同才追加一条新的
-	 * MSG_COUNTS 条目（追加不原地改——历史条目不动，前缀缓存不破；明细撤出
-	 * 模型上下文，由 tab_board/portfolio 按需拉取）。计数没变 = 零注入零改写。
+	 * 实质变化事件集（2026-11-11 拍板，弃 countsKey 三元组判据——计数不变的事件
+	 * 会漏）：E1 tab 正式回复（deliver 非提问）/ E2 异常信号成立（watchdog 同源
+	 * 扫描，计数不可见）/ E3 新提问（⚑）与 tab 退场。token = 事件指纹；不含纯
+	 * 计数微变与无事件定时刷新（随下次真实事件一并呈现）。
 	 */
-	const pushCountsIfChanged = (ctx: { getSessionId(): string; getEntries(): unknown[] }, source: "input" | "idle" = "input"): void => {
+	const collectSubstantiveTokens = (): Map<string, string> => {
+		const tokens = new Map<string, string>(); // token → 归因行
+		// stateRoot 现取 env（STATE_ROOT 常量在模块首载时冻结，测试隔离会失真）
+		const liveRoot = process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT;
+		// 事件级判据必须读原始事件日志（投影 unacked 会把已 ack 的 deliver 折掉——
+		// 「计数回落但事件未呈现」的 E1/E3 案例会漏）
+		const eventsRoot = join(liveRoot, "events");
+		if (existsSync(eventsRoot)) {
+			for (const d of readdirSync(eventsRoot, { withFileTypes: true })) {
+				if (!d.isDirectory() || d.name.startsWith(".")) continue;
+				let evs: ReturnType<typeof readEvents> = [];
+				try {
+					evs = readEvents(join(eventsRoot, d.name));
+				} catch {
+					continue; // 单 slug 读失败不影响其余
+				}
+				for (const e of evs) {
+					if (e.type === "deliver") {
+						const kind = (e as { kind?: string }).kind ?? "";
+						tokens.set(`deliver:${e.deliveryId ?? e.id}`, kind === "提问" ? `[E3] ${e.tab} 新提问` : `[E1] ${e.tab} 正式回复（kind:${kind || "结论"}）`);
+					} else if (e.type === "exit") {
+						tokens.set(`exit:${e.tab}:${e.at}`, `[E3] ${e.tab} 已退场（自退留痕）`);
+					} else if (e.type === "system" && (e as { subtype?: string }).subtype === "tombstone") {
+						tokens.set(`tomb:${e.tab}:${e.at}`, `[E3] ${e.tab} 已退场（tombstone）`);
+					}
+				}
+			}
+		}
+		const own = cachedOwnershipContext();
+		for (const s of scanAnomalySignals(
+			{
+				stateRoot: liveRoot,
+				mailboxDir: MAILBOX_DIR,
+				...(own ? { windowIdByLabel: own.windowIdByLabel, aliveWindowIds: own.aliveWindowIds } : {}),
+			},
+			resolveThresholds(process.env),
+			Date.now(),
+		)) {
+			const fp = `anom:${s.kind}:${s.tabLabel}`;
+			if (!tokens.has(fp)) tokens.set(fp, `[E2] ${s.tabLabel} 异常（${s.kind}）：${s.detail}`);
+		}
+		return tokens;
+	};
+
+	/**
+	 * 实质变化注入（双触发点共用）：未呈现事件集非空 → 注入默认视图全量行 +
+	 * 归因块（哪个 tab、E1/E2/E3 哪类、证据）；同事件注入一次（token 入
+	 * presentedEvents；E2 同时登记 presentedAnomaly 供 watchdog 催办判据）。
+	 * 纯计数微变/无事件不产生注入。
+	 */
+	const pushSubstantiveIfChanged = (ctx: { getSessionId(): string; getEntries(): unknown[] }, source: "input" | "idle" = "input"): void => {
 		const sid = lastSessionId ?? ctx.getSessionId();
-		// 先经 buildBoardText 合并+落盘台账（保 ticker 路径的台账持久化语义），再取记录判变
+		// 先经 buildBoardText 合并+落盘台账（保 ticker 路径的台账持久化语义）
 		buildBoardText(ctx.getEntries(), sid);
+		const tokens = collectSubstantiveTokens();
+		const fresh = [...tokens.keys()].filter((t) => !presentedEvents.has(t));
+		if (fresh.length === 0) return; // 无未呈现实质变化：静默
+		const now = new Date().toISOString();
+		const attribution: string[] = [];
+		for (const t of fresh) {
+			presentedEvents.add(t);
+			const note = tokens.get(t);
+			if (note) attribution.push(note);
+			if (t.startsWith("anom:")) presentedAnomaly.set(t, now); // 催办时钟起点
+		}
 		const { records } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext());
-		const key = countsKey(records);
-		if (key === lastCountsKey) return; // 计数无变化：什么都不产生
-		lastCountsKey = key;
-		// 搭便车行级浓缩（§5/§8 定稿）：判变贴尾时注入默认视图全量行（带 ± 归因）；
-		// 判变语义不变——计数没变零注入。周期推送已废，只在计数变化时呈现。
 		const line = countsRoster(records, lastStates);
 		lastStates = countsStateOf(records);
 		try {
 			pi.sendMessage(
-				{ customType: MSG_COUNTS, content: line, display: true, details: { at: new Date().toISOString(), key, source } },
+				{ customType: MSG_COUNTS, content: `${line}\n${attribution.join("\n")}`, display: true, details: { at: now, source, events: fresh } },
 				{ triggerTurn: false },
 			);
 		} catch {
-			/* stale：放弃（下个 tick 重判） */
+			/* stale：放弃（下个 tick/消息重判） */
 		}
 	};
 
@@ -511,7 +613,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// origin 活跃（回合内/刚输入）时不注入，等空闲窗判（不打断）。
 		try {
 			if (Date.now() - lastActivityMs >= resolveIdlePushMin(process.env) * 60000) {
-				pushCountsIfChanged(
+				pushSubstantiveIfChanged(
 					{ getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() },
 					"idle",
 				);
@@ -526,7 +628,12 @@ export default function boardExtension(pi: ExtensionAPI) {
 		lastActivityMs = Date.now();
 		compactRequested = false;
 		unifiedNextCompactAt = 0;
-		lastCountsKey = null;
+		presentedEvents.clear();
+		try {
+			for (const t of collectSubstantiveTokens().keys()) presentedEvents.add(t); // 基线=现势，不回溯轰炸
+		} catch {
+			/* 投影不可用：空基线（下个事件照常收录） */
+		}
 		void refreshOwnershipContext();
 		sessionRef = {
 			getSessionId: () => ctx.sessionManager.getSessionId(),
@@ -558,7 +665,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		//（triggerTurn:false，随当前回合入上下文，不独立起回合）；计数没变零注入。
 		// 替代退役的 ticker 周期门铃行——watchdog 恢复唯一主动敲门。
 		try {
-			pushCountsIfChanged({
+			pushSubstantiveIfChanged({
 				getSessionId: () => ctx.sessionManager.getSessionId(),
 				getEntries: () => ctx.sessionManager.getEntries(),
 			});
@@ -930,6 +1037,26 @@ export default function boardExtension(pi: ExtensionAPI) {
 				if (filter && selected.length === 0) {
 					const known = records.map((r) => r.label).join(", ") || "(none)";
 					return textResult(`No tab matches "${filter}". Known labels: ${known}`);
+				}
+				// 未读层销读（2026-11-11 拍板）：portfolio 定点查询 = origin 实际查看过
+				// 该 tab → 该 tab 全部未读投递销读（机械，零 LLM）
+				if (filter) {
+					const proj = readProjection();
+					if (!proj.degraded) {
+						for (const r of selected) {
+							const t = proj.tabs.get(r.label);
+							if (!t) continue;
+							for (const u of t.unacked.values()) {
+								if (!t.readDeliveryIds.has(u.id)) {
+									try {
+										emitEvent({ type: "read", tab: r.label, ...(t.sessionId ? { sessionId: t.sessionId } : {}), deliveryId: u.id, by: "origin" }, {});
+									} catch {
+										/* 销读失败不致命 */
+									}
+								}
+							}
+						}
+					}
 				}
 				return textResult(JSON.stringify(view, null, 2));
 			} catch (err) {

@@ -64,6 +64,8 @@ export interface DeliveryRecord {
 	turn?: number;
 	/** 信封 kind：结论 | 提问 | 中间叙述 | 系统通知。 */
 	kind: string;
+	/** 机械摘要（正文首非空行≤40字，emit 时生成零 LLM；2026-11-11 未读层）。 */
+	summary?: string;
 	/** settle 时 git HEAD（evidence 机械收集，缺省留空）。 */
 	commit?: string;
 	/** 结算投递时间（ISO）。 */

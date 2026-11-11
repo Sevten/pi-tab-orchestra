@@ -464,6 +464,8 @@ export interface WatchdogState {
 	lastGlobalAlertAt?: string;
 	/** ⑨ 交付唤起去重：deliveryId → 上次唤起 ISO（新账敲一次；旧账永不重敲）。 */
 	anomalyOnce?: Record<string, string>;
+	/** 催办已发指纹（2026-11-11 催办兜底）：同事件终身催办一次。 */
+	urgedOnce?: Record<string, string>;
 }
 
 export function emptyWatchdogState(): WatchdogState {

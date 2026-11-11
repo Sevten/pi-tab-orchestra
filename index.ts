@@ -519,6 +519,8 @@ export default function (pi: ExtensionAPI) {
 					by: "tab",
 					deliveryId: mail.id,
 					kind: p.kind,
+					// 机械摘要（2026-11-11 未读层/待处置条目）：正文首非空行截断 ~40 字，零 LLM
+					...(mechanicalSummary(p.text) ? { summary: mechanicalSummary(p.text) } : {}),
 					...(mail.evidence?.head ? { commit: mail.evidence.head } : {}),
 					settledAt: mail.at,
 				},
@@ -1144,6 +1146,33 @@ export default function (pi: ExtensionAPI) {
 			/* ctx stale after session replacement/reload：静默放弃 */
 		}
 	};
+
+	// 机械摘要（2026-11-11 未读层）：正文首非空行截断 ~40 字，零 LLM。
+	const mechanicalSummary = (text: string): string => {
+		const line = text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+		return line.length > 40 ? `${line.slice(0, 40)}…` : line;
+	};
+	// 销读（未读层）：拉取工具实际返回了投递内容才发 read 事件——summary 只销
+	// 最新一条、full/messages 全销；portfolio --detail 同 tab 级全销。零 LLM。
+	const emitReadEvents = (label: string, view: "summary" | "full"): void => {
+		try {
+			const proj = readProjection();
+			if (proj.degraded) return;
+			const t = proj.tabs.get(label);
+			if (!t) return;
+			const unread = [...t.unacked.values()].filter((u) => !(t.readDeliveryIds?.has(u.id)));
+			if (unread.length === 0) return;
+			const sorted = [...unread].sort((a, b) => (a.settledAt < b.settledAt ? -1 : 1));
+			const ids = view === "summary" ? [sorted[sorted.length - 1]!.id] : sorted.map((u) => u.id);
+			const sid = t.sessionId;
+			for (const id of ids) {
+				emitEvent({ type: "read", tab: label, ...(sid ? { sessionId: sid } : {}), deliveryId: id, by: "origin" }, {});
+			}
+		} catch {
+			/* 销读失败不致命：未读保持，下次拉取再销 */
+		}
+	};
+
 	const notifyQuiet = (ctx: unknown, text: string, level?: string): void => {
 		try {
 			(ctx as { ui?: { notify?: (t: string, l?: string) => void } }).ui?.notify?.(text, level);
@@ -1364,6 +1393,8 @@ export default function (pi: ExtensionAPI) {
 						...(params.q ? { q: params.q } : {}),
 						...(params.from === "user" ? { from: "user" as const } : {}),
 					});
+					// 未读层销读：summary 拉取只销最新一条，full/messages 全销（机械，零 LLM）
+					emitReadEvents(display, view === "summary" ? "summary" : "full");
 					return textResult(out.text);
 				} catch (err) {
 					return textResult(

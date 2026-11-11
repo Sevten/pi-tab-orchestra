@@ -113,12 +113,12 @@ test("renderBoard（§15 机械形态）：表头列序 + 机械三元组相位 
 	const text = renderBoard([
 		{ label: "done-4", project: "x", status: "reported", outcome: "ok", lastAt: "t" },
 		{ label: "doc-3", project: "docs", status: "exited", exitedAt: "2026-01-02T00:00:00Z", lastAt: "t", pendingQuestions: 2 },
-		{ label: "web-2", project: "web", status: "reported", outcome: "complete", changes: "a.ts", openItems: "等待用户确认 A or B", lastAt: "t", dispatched: true, counts: { inCount: 2, inQuestions: 0, outCount: 1 } },
-		{ label: "api-1", project: "api", status: "running", lastAt: "", counts: { inCount: 1, inQuestions: 1, outCount: 0 } },
+		{ label: "web-2", project: "web", status: "reported", outcome: "complete", changes: "a.ts", openItems: "等待用户确认 A or B", lastAt: "t", dispatched: true, counts: { inCount: 2, inQuestions: 0, outCount: 1, unread: 0 } },
+		{ label: "api-1", project: "api", status: "running", lastAt: "", counts: { inCount: 1, inQuestions: 1, outCount: 0, unread: 0 } },
 	]);
 	const lines = text.split("\n");
 	assert.match(lines[0], /共 4：活窗 3 · 进 3⚑1 · 出 1/); // 活窗=回合内+空闲（已回执 settle 后停在提示符）
-	assert.equal(lines[1], "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 模型 | 来源 | 进/出");
+	assert.equal(lines[1], "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 模型 | 来源 | 进/出/新");
 	// 紧急度排序：⚑提问 > 活窗 > 欠账；相位 = 机械三元组
 	assert.match(text, /api-1 \(api\) \| 回合内 \| .* \| 自有 \| 进 1⚑$/m);
 	assert.match(text, /web-2 \(web\) \| 空闲 \| .* \| 派遣 \| 进 2·出 1$/m);
@@ -455,14 +455,14 @@ const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 interface LiveHarness {
 	dir: string;
-	sent: { customType: string; content: string }[];
+	sent: { customType: string; content: string; details?: unknown }[];
 	handlers: Map<string, (event: unknown, ctx: unknown) => Promise<unknown> | unknown>;
 	entries: unknown[];
 }
 
 function makeLiveHarness(): LiveHarness {
 	const dir = mkdtempSync(join(tmpdir(), "pps-board-live-"));
-	const sent: { customType: string; content: string }[] = [];
+	const sent: { customType: string; content: string; details?: unknown }[] = [];
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown> | unknown>();
 	const harness: LiveHarness = {
 		dir,
@@ -474,8 +474,8 @@ function makeLiveHarness(): LiveHarness {
 		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown> | unknown) => {
 			handlers.set(event, handler);
 		},
-		sendMessage: (msg: { customType: string; content: string }) => {
-			sent.push({ customType: msg.customType, content: msg.content });
+		sendMessage: (msg: { customType: string; content: string; details?: unknown }) => {
+			sent.push({ customType: msg.customType, content: msg.content, details: msg.details });
 			// 模拟 pi 落盘：卡片条目带 id 进会话
 			harness.entries = [...harness.entries, { id: `card-${sent.length}`, type: "custom_message", customType: msg.customType, content: msg.content }];
 		},
@@ -508,92 +508,122 @@ function liveCtx(h: LiveHarness, compactCalls: number[]): unknown {
 	};
 }
 
-test("门铃计数（§8 搭便车 2026-11-11）：压缩后冻结快照一次；真实消息唤醒（input）判变贴尾 MSG_COUNTS；tick 不再周期推；无变化零注入零改写", async () => {
+test("实质变化随消息贴尾（搭便车路径）：E1 正式回复注入；计数不变但新事件照注；无事件静默", async () => {
 	const h = makeLiveHarness();
-	// 投影隔离：计数判变用事件投影驱动（真机 tmux 在场与否均确定）——
-	// web-2 已回执行带一条未处置投递（进 1）→ ack 后归零，判变不依赖活窗归属
-	process.env.PI_PPS_EVENTS_PROJECT = "test-doorbell";
-	const evDir = join(h.dir, "events", "test-doorbell");
+	const evDir = join(h.dir, "events", "test-ev");
 	mkdirSync(evDir, { recursive: true });
-	const evAt = new Date().toISOString();
-	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: evAt, project: "test-doorbell", ...e });
+	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-ev", ...e });
 	writeFileSync(join(evDir, "events.jsonl"), [
 		evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2" }),
-		evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1" }),
+		evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", kind: "结论" }),
 	].join("\n") + "\n");
 	try {
 		const mod = await import("../board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
-		// 预置台账：一个在跑 tab + 一个已回执欠账 tab（进 1）
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
 			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString() }, "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
 		}));
 		await h.handlers.get("session_start")!({}, ctx);
-		// 压缩 → 注入全量冻结快照（一次性基线，MSG_BOARD）
-		await h.handlers.get("session_compact")!({}, ctx);
-		assert.equal(h.sent.length, 1);
-		assert.equal(h.sent[0]!.customType, "tab-board");
-		// 无消息唤醒：tick 周期不再推计数行（周期门铃退役）
-		await sleepMs(600); // tick=250ms，旧实现此刻必推；新实现必须零注入
-		assert.equal(h.sent.length, 1, "tick 不再周期推计数行（搭便车只挂 input）");
-		// 真实消息唤醒（input）→ 判变贴尾 MSG_COUNTS（triggerTurn 语义由 pi 保证）。
-		// web-2 的投递被处置（ack）→ 进 1→0 归零折出视图（行集收敛）→ 判变注入
-		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "ack", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", disposition: "已交付" }) + "\n");
+		// 基线=现势（e2 已在）：无新事件 → input 零注入
 		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
-		assert.equal(h.sent.length, 2);
-		assert.equal(h.sent[1]!.customType, "tab-counts");
-		assert.match(h.sent[1]!.content, /活窗 0 · 无欠账/, "欠账归零后默认视图空 → 单行空态（无 -label 行：空视图早退）");
-		// 已结无欠账 tab 落计数、不逐行罗列（明细撤出模型上下文）
-		assert.ok(!h.sent[1]!.content.includes("web-2 ("), "计数行不含明细行");
-		// 计数已同步：再次 input 零注入
-		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
-		assert.equal(h.sent.length, 2, "计数无变化时不产生任何推送/改写");
+		assert.equal(h.sent.length, 0, "无新实质事件：随消息不注入");
+		// E1：新正式回复落账（deliver d2 立即被 ack——计数回落，但事件 token 未呈现）→ 随消息注入
+		appendFileSync(join(evDir, "events.jsonl"), [
+			evLine({ id: "e3", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d2", kind: "结论" }),
+			evLine({ id: "e4", type: "ack", tab: "web-2", sessionId: "s-web2", deliveryId: "d2", disposition: "已交付" }),
+		].join("\n") + "\n");
+		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
+		assert.equal(h.sent.length, 1, "计数不变但新事件 → 注入");
+		assert.equal(h.sent[0]!.customType, "tab-counts");
+		assert.match(h.sent[0]!.content, /\[E1\] web-2 正式回复/);
+		const d1 = h.sent[0] as unknown as { details?: { source?: string; events?: string[] } };
+		assert.equal(d1.details?.source, "input");
+		assert.ok(d1.details?.events?.includes("deliver:d2"), "注入带事件 token 归因");
+		// 同事件注入一次：再现 input 零注入
+		await h.handlers.get("input")!({ type: "input", text: "hi3", source: "interactive" }, ctx);
+		assert.equal(h.sent.length, 1, "同事件不重复注入");
 	} finally {
-		delete process.env.PI_PPS_EVENTS_PROJECT;
 		cleanupLive(h);
 	}
 });
 
-test("空闲定时判变注入（2026-11-11 拍板：敲门退役替代）：判变+空闲满注入 source=idle；空闲不足不注；无变化静默", async () => {
+test("空闲定时注入（≥PI_PPS_IDLE_PUSH_MIN 未发消息 + 未呈现实质变化 → 直接注入，不随用户消息）", async () => {
 	const h = makeLiveHarness();
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.005"; // 空闲阈 300ms（tick=250ms：tick2 过阈）
-	const evDir = join(h.dir, "events", "test-idle-push");
+	const evDir = join(h.dir, "events", "test-idle");
 	mkdirSync(evDir, { recursive: true });
-	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-idle-push", ...e });
-	writeFileSync(join(evDir, "events.jsonl"), [
-		evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2" }),
-		evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1" }),
-	].join("\n") + "\n");
+	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-idle", ...e });
+	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2" }) + "\n");
 	try {
 		const mod = await import("../board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
-			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString() }, "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString() } },
 		}));
 		await h.handlers.get("session_start")!({}, ctx);
-		await h.handlers.get("session_compact")!({}, ctx);
-		assert.equal(h.sent.length, 1);
-		// 判变（ack 进 1→0）但空闲不足（tick1@250ms < 300ms 阈）→ 不注入
-		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "ack", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", disposition: "已交付" }) + "\n");
+		// 新 E3 事件落账但空闲不足（tick1@250ms < 300ms）→ 不注入
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d9", kind: "提问" }) + "\n");
 		await sleepMs(280);
-		assert.equal(h.sent.length, 1, "空闲不足：判变也不注入");
-		// 空闲窗满（tick2@~500ms ≥ 300ms）→ 判变注入（source=idle）
+		assert.equal(h.sent.length, 0, "空闲不足：不注入");
+		// 空闲窗满 → 直接注入（不随用户消息），带 E3 归因
 		await sleepMs(300);
-		assert.equal(h.sent.length, 2, "空闲满 + 判变 → 注入");
-		assert.equal(h.sent[1]!.customType, "tab-counts");
-		assert.equal((h.sent[1] as unknown as { details?: { source?: string } }).details?.source ?? "idle", "idle", "来源标注=定时注入");
-		// 无变化静默：空闲继续、计数不变 → 零注入
+		assert.equal(h.sent.length, 1, "空闲满 + 未呈现事件 → 注入");
+		assert.equal(h.sent[0]!.customType, "tab-counts");
+		assert.match(h.sent[0]!.content, /\[E3\] web-2 新提问/);
+		const d1 = h.sent[0] as unknown as { details?: { source?: string } };
+		assert.equal(d1.details?.source, "idle");
+		// 无新事件静默
 		await sleepMs(280);
-		assert.equal(h.sent.length, 2, "无变化零注入");
+		assert.equal(h.sent.length, 1, "无新事件零注入");
 	} finally {
 		delete process.env.PI_PPS_IDLE_PUSH_MIN;
 		cleanupLive(h);
 	}
 });
+
+test("E2 异常事件收录：快照 err-burst 成立 → 注入带证据归因，并登记催办时钟（presentedAnomaly）", async () => {
+	const h = makeLiveHarness();
+	const evDir = join(h.dir, "events", "test-e2");
+	mkdirSync(evDir, { recursive: true });
+	writeFileSync(join(evDir, "events.jsonl"), "");
+	const { snapshotPath, writeSnapshotFile } = await import("../snapshot.ts");
+	try {
+		const mod = await import("../board.ts");
+		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
+		const ctx = liveCtx(h, []);
+		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
+			v: 1, updatedAt: new Date().toISOString(),
+			tabs: {},
+		}));
+		// registry：api-1 派遣中，origin-1
+		writeFileSync(join(h.dir, "tabs.json"), JSON.stringify({
+			tabs: [{ windowId: "@1", label: "api-1", project: "/p", originSessionId: "origin-1", sessionFile: join(h.dir, "s", "2026-01-01T00-00-00Z_tab-1.jsonl") }],
+		}));
+		await h.handlers.get("session_start")!({}, ctx);
+		// 快照（基线播种后出现）：failStreak=3 → err-burst 成立（E2）
+		writeSnapshotFile(h.dir, {
+			v: 3, sessionId: "tab-1", label: "api-1", project: "/p", dispatched: true, phase: "streaming",
+			failStreak: 3, lastEventAt: new Date().toISOString(),
+		} as never);
+		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
+		assert.equal(h.sent.length, 1, "E2 异常事件 → 注入");
+		assert.match(h.sent[0]!.content, /\[E2\] api-1 异常（err-burst）/);
+		const { presentedAnomaly } = await import("../board-core.ts");
+		assert.ok(presentedAnomaly.get("anom:err-burst:api-1"), "催办时钟已登记");
+	} finally {
+		presentedAnomalyClear(h);
+		cleanupLive(h);
+	}
+});
+
+/** 清 shared 催办注册表（模块级状态，测试隔离） */
+function presentedAnomalyClear(_h: unknown): void {
+	void import("../board-core.ts").then((m) => m.presentedAnomaly.clear());
+}
 
 test("页脚计数（§15 定稿）：活窗+进/出三元组驱动键变化；⚑进计数；占位挂账不驱动键", async () => {
 	const { countsKey, countsLine } = await import("../board-core.ts");
@@ -697,7 +727,7 @@ test("/unified compact 异步失败经 onError 如实 notify（@95 根因回归�
 
 test("来源区分三路径：/unified→unified 摘要；原生压缩→不拦截；TTL 维护→unified 摘要", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-board-sem-"));
-	const sent: { customType: string; content: string }[] = [];
+	const sent: { customType: string; content: string; details?: unknown }[] = [];
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown> | unknown>();
 	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
 	let compactCalls = 0;
@@ -705,8 +735,8 @@ test("来源区分三路径：/unified→unified 摘要；原生压缩→不拦�
 		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown> | unknown) => {
 			handlers.set(event, handler);
 		},
-		sendMessage: (msg: { customType: string; content: string }) => {
-			sent.push({ customType: msg.customType, content: msg.content });
+		sendMessage: (msg: { customType: string; content: string; details?: unknown }) => {
+			sent.push({ customType: msg.customType, content: msg.content, details: msg.details });
 		},
 		registerMessageRenderer: () => {},
 		registerCommand: (name: string, def: { handler: (args: string, ctx: unknown) => Promise<void> }) => {
@@ -1117,7 +1147,7 @@ test("renderBoard（§15）：处置列退役——进/出两计数列取代；-
 			{
 				label: "dl-1", project: "p", status: "running", lastAt: "",
 				deliveries: { pending: 2, debt: 0, followUp: 0, stalePending: 1, latest: "待处置" },
-				counts: { inCount: 2, inQuestions: 1, outCount: 0 },
+				counts: { inCount: 2, inQuestions: 1, outCount: 0, unread: 0 },
 			},
 			{ label: "dl-3", project: "p", status: "reported", outcome: "ok", lastAt: "t" },
 		],
@@ -1162,4 +1192,51 @@ test("portfolioView：处置记录转 delivered/disposed 时间线（投递→�
 	assert.match(t.find((e) => e.kind === "disposed")?.text ?? "", /待处置→已交付 by steward/);
 	// 入账事件（待处置→待处置）不重复出现
 	assert.ok(!t.some((e) => e.text.includes("待处置→待处置")));
+});
+
+test("未读层+kind 分流（2026-11-11 拍板）：结论进 N、通知仅未读、提问走⚑；read 逐条销读；查看≠处置", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-unread-"));
+	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir;
+	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
+	try {
+		const evDir = join(dir, "events", "test-unread");
+		mkdirSync(evDir, { recursive: true });
+		const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-unread", ...e }) + "\n";
+		writeFileSync(join(evDir, "events.jsonl"), [
+			evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2" }),
+			// E1 结论（带机械摘要）+ 中间叙述（不进 N 仅未读）+ E3 提问（⚑ 不进 N）
+			evLine({ id: "d1", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", kind: "结论", summary: "验收清单：行集收敛已落地" }),
+			evLine({ id: "d2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d2", kind: "中间叙述" }),
+			evLine({ id: "d3", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d3", kind: "提问" }),
+		].join(""));
+		// 台账行：records 取数源（投影只叠加）
+		writeFileSync(join(dir, "sess-unread.json"), JSON.stringify({
+			v: 1, updatedAt: new Date().toISOString(),
+			tabs: { "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+		}));
+		const { collectRecords } = await import("../board.ts");
+		let r = collectRecords([], "sess-unread");
+		const rec = r.records.find((x) => x.label === "web-2");
+		assert.ok(rec);
+		assert.equal(rec.counts?.inCount, 1, "结论进 N");
+		assert.equal((rec.counts?.inQuestions ?? 0) >= 1, true, "提问走 ⚑ 不进 N");
+		assert.equal(rec.counts?.unread, 3, "三笔投递全未读（M=3）");
+		// 销读精确到投递：read d1（summary 拉取只销最新场景之一）→ M=2，进 N 不动（查看≠处置）
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "r1", type: "read", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", by: "origin" }));
+		r = collectRecords([], "sess-unread");
+		assert.equal(r.records.find((x) => x.label === "web-2")?.counts?.unread, 2, "销读只消 d1");
+		assert.equal(r.records.find((x) => x.label === "web-2")?.counts?.inCount, 1, "查看≠处置：进 N 保持");
+		// full 全销：read d2+d3 → M=0
+		appendFileSync(join(evDir, "events.jsonl"), [
+			evLine({ id: "r2", type: "read", tab: "web-2", sessionId: "s-web2", deliveryId: "d2", by: "origin" }),
+			evLine({ id: "r3", type: "read", tab: "web-2", sessionId: "s-web2", deliveryId: "d3", by: "origin" }),
+		].join(""));
+		r = collectRecords([], "sess-unread");
+		assert.equal(r.records.find((x) => x.label === "web-2")?.counts?.unread, 0, "full 全销");
+		// 摘要：投影 unacked.summary 回填处置台账记录（机械，零 LLM）
+		const { presentedAnomaly } = await import("../board-core.ts");
+		void presentedAnomaly;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

@@ -41,8 +41,8 @@ import {
 	type WatchdogState,
 	type WatchdogThresholds,
 } from "./watchdog-core.ts";
-import { resolveIdlePushMin } from "./board-core.ts"; // 空闲定时判变注入阈（两通道共用同一阈值）
-import { readProjection } from "./projection.ts"; // P3a：事件投影叠加
+import { resolveIdlePushMin, resolveUrgeMin, presentedAnomaly } from "./board-core.ts"; // 空闲阈/催办阈/已呈现异常指纹（同进程单源）
+import { readProjection, TERMINAL_PHASES } from "./projection.ts"; // P3a：事件投影叠加
 import { DELIVERY_LEDGER_VERSION, type DeliveryLedger } from "./dispositions.ts";
 import {
 	isTabAliveByLabel,
@@ -579,7 +579,57 @@ export function filterDeadSignals(
 	);
 }
 
-/** 单次扫描：评信号 → 冷却过滤 → 分 origin 投 [watchdog] 邮件 + 记 events。 */
+/** E2 异常事件种类（2026-11-11 实质变化判据）：计数不可见、需看板注入/催办的信号面。 */
+export const E2_KINDS: ReadonlySet<string> = new Set([
+	"provider-error", "err-burst", "tool-void-burst", "out-stuck",
+	"turn-hung", "age-overlong", "turns-overmany", "ctx-near-compact",
+	"long-command", "overdue",
+]);
+
+/**
+ * 异常信号扫描（2026-11-11 实质变化判据抽取）：评全部信号面（供 board.ts
+ * E2 事件收录与催办共用；watchdog 不再首报异常——首报 = 看板注入）。
+ */
+export function scanAnomalySignals(
+	deps: Pick<WatchdogTickDeps, "stateRoot" | "mailboxDir" | "windowIdByLabel" | "aliveWindowIds" | "legacy">,
+	th: WatchdogThresholds,
+	now: number,
+): WatchSignal[] {
+		// 身份/相位过滤（目标态）：无派遣身份的会话根本不进扫描集。
+		const { ledgers, snapshots, origins } = filterToDispatched(
+			scanRegistryTabs(deps.stateRoot),
+			scanLedgers(deps.stateRoot),
+			scanSnapshots(deps.stateRoot),
+		);
+		// DebtView 两条规则：处置台账全量扫描（⚑ 提问等投递债不进 E2——进 N 计数
+		// 覆盖，board 事件收录负责；此处照评供催办排除判据用）。
+		const debtSignals = evaluateDebtSignals(scanDeliveryRecords(deps.stateRoot), th, now);
+		const out = filterDeadSignals(
+			evaluateSignals(ledgers, snapshots, th, now),
+			deps.windowIdByLabel,
+			deps.aliveWindowIds,
+			deps.legacy,
+		).concat(debtSignals)
+		// ⑩ 出向超时（§15.4 #9）
+		.concat(evaluateOutStuckSignals(scanStuckDownlinks(deps.mailboxDir, deps.stateRoot), th, now));
+		// origin 地址由 registry 直接供（不再逐会话解析面包屑）
+		for (const s of out) {
+			if (!s.originSessionId) {
+				const origin = origins.get(s.tabSessionId);
+				if (origin) s.originSessionId = origin;
+			}
+		}
+		return out.filter((s) => s.originSessionId); // 无收件人不告警（理论上已不会发生）
+}
+
+/**
+ * 催办兜底（2026-11-11 拍板语义重写）：watchdog 不再首报异常（首报 = 看板
+ * 注入，E2 异常随实质变化事件呈现给 origin）。新职责 = 监测「异常事件已注入
+ * origin 但超 T 分钟（PI_PPS_WD_URGE_MIN，默认 30）无处置动作」→ 主动注入
+ * 催办信封（跨进程走投递队列，信封带数据：哪个 tab、原始异常、已等待时长）。
+ * 处置动作判据：该 tab 出现 ack/处置登记（投影 lastDisposition 晚于注入时刻）、
+ * 欠账清零或已退场，任一即解除，不再催办；同事件终身催办一次。
+ */
 export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	const now = (deps.now ?? Date.now)();
 	const log = deps.log ?? (() => {});
@@ -591,112 +641,76 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	}
 	const config = deps.config ?? resolveWatchdogConfig(process.env, fileRaw);
 	if (!config.enabled) return; // 一键关：零打扰
-	// ⑨ 交付唤起（delivery-wake）退役（2026-11-11 拍板）：敲门便条无数据也叫不醒，
-	// 职责由 board 扩展「空闲定时判变注入」全覆盖（新回执落账必然 countsKey 判变）。
-	const stateAfterWake = loadState(deps.stateRoot);
-
-	const signals = (() => {
-		// 身份/相位过滤（目标态）：无派遣身份的会话根本不进扫描集。
-		const { ledgers, snapshots, origins } = filterToDispatched(
-			scanRegistryTabs(deps.stateRoot),
-			scanLedgers(deps.stateRoot),
-			scanSnapshots(deps.stateRoot),
-		);
-		// DebtView 两条新规则（BOARD-EVENTS-UNIFY §8 P2）：处置台账全量扫描，
-		// origin 地址 = 账本文件名（origin sessionId）。与存活无关，不过 filterDeadSignals。
-		const debtSignals = evaluateDebtSignals(scanDeliveryRecords(deps.stateRoot), config.thresholds, now);
-		const out = filterDeadSignals(
-			evaluateSignals(ledgers, snapshots, config.thresholds, now),
-			deps.windowIdByLabel,
-			deps.aliveWindowIds,
-			deps.legacy,
-		).concat(debtSignals)
-		// ⑩ 出向超时（§15.4 #9）：mailbox 队列未决下行超阈（同 debt-question 风格，冷却去重）
-		.concat(evaluateOutStuckSignals(scanStuckDownlinks(deps.mailboxDir, deps.stateRoot), config.thresholds, now));
-		// origin 地址由 registry 直接供（不再逐会话解析面包屑）
-		for (const s of out) {
-			if (!s.originSessionId) {
-				const origin = origins.get(s.tabSessionId);
-				if (origin) s.originSessionId = origin;
-			}
-		}
-		return out.filter((s) => s.originSessionId); // 无收件人不告警（理论上已不会发生）
-	})();
-	if (signals.length === 0) return;
-	// 异常推送纪律（2026-11-11 拍板修正，两通道终态）：空闲 ≥ PI_PPS_IDLE_PUSH_MIN
-	// 才注、origin 活跃（回合内）不打断——活跃信号 = origin 会话文件 mtime，不可得
-	// 时不推（保守）。投递债类（⚑ debt-question / receipt-unhandled）不在此通道重复
-	// 报：回执到达已入进 N 计数，board 判变注入（通道 1）覆盖。
-	const idleMs = resolveIdlePushMin(process.env) * 60000;
-	const idleOk = new Map<string, boolean>();
-	const gated = signals.filter((s) => {
-		let ok = idleOk.get(s.originSessionId);
-		if (ok === undefined) {
-			const at = originSessionLastActive(s.originSessionId, deps.sessionsRoot);
-			const t = at ? Date.parse(at) : Number.NaN;
-			ok = Number.isFinite(t) && now - t >= idleMs;
-			idleOk.set(s.originSessionId, ok);
-		}
-		return ok;
-	}).filter((s) => s.kind !== "debt-question" && s.kind !== "receipt-unhandled");
-	// 同事件终身一次：kind+tab+detail 指纹落盘去重（同一错误风暴只报一次；新证据
-	// = 新指纹，照常报）。
-	const oncePrev = stateAfterWake.anomalyOnce ?? {};
+	const state = loadState(deps.stateRoot);
+	const signals = scanAnomalySignals(deps, config.thresholds, now);
+	const urgeMs = resolveUrgeMin(process.env) * 60000;
+	const proj = readProjection(deps.stateRoot);
+	const urged: { originSessionId: string; line: string }[] = [];
 	const onceNext: Record<string, string> = {};
-	const resolved = gated.filter((s) => {
-		const k = `${signalKey(s)}|${s.detail}`;
-		if (oncePrev[k]) return false;
-		onceNext[k] = new Date(now).toISOString();
-		return true;
-	});
-	if (resolved.length === 0) return;
-
-	const { alerts, state } = pruneAndFilter(
-		stateAfterWake,
-		resolved,
-		config.thresholds.cooldownMin * 60000,
-		now,
-		config.thresholds.globalCooldownMin * 60000,
-	);
-	if (alerts.length === 0) return;
-
-	// 阈值反馈记录：先记 events（拿到 id），邮件行内引用
-	const stamp = new Date(now).toISOString().replace(/[^0-9]/g, "");
-	const { events, created } = appendEvents(loadEvents(deps.stateRoot), alerts, (i) => `wd-${stamp}-${i}`);
-	const idOf = new Map(created.map((e, i) => [i, e.id]));
-	const withIds = alerts.map((s, i) => ({ ...s, eventId: idOf.get(i) }));
-
-	// 按 origin 分组：一个 origin 一封邮件（一轮最多打扰一次）
-	const byOrigin = new Map<string, typeof withIds>();
-	for (const a of withIds) {
-		const list = byOrigin.get(a.originSessionId) ?? [];
-		list.push(a);
-		byOrigin.set(a.originSessionId, list);
+	for (const s of signals) {
+		if (!E2_KINDS.has(s.kind)) continue;
+		const fp = `anom:${s.kind}:${s.tabLabel}`;
+		const presentedAt = presentedAnomaly.get(fp);
+		if (!presentedAt) continue; // 未注入过（看板没报过）：催办无从谈起
+		if (state.urgedOnce?.[fp]) continue; // 同事件终身催办一次
+		const pMs = Date.parse(presentedAt);
+		if (!Number.isFinite(pMs) || now - pMs < urgeMs) continue; // 未超阈
+		// 处置动作判据：该 tab 欠账清零 / 有晚于注入时刻的处置登记 / 已退场 → 解除
+		if (proj.degraded) continue; // 投影不可用：保守不催
+		const t = proj.tabs.get(s.tabLabel);
+		const handled =
+			!t || t.unacked.size === 0 || TERMINAL_PHASES.has(t.phase) ||
+			[...t.lastDisposition.values()].some((d) => {
+				const ts = Date.parse((d as { settledAt?: string }).settledAt ?? "");
+				return Number.isFinite(ts) && ts >= pMs;
+			});
+		if (handled) continue;
+		const waited = Math.round((now - pMs) / 60000);
+		onceNext[fp] = new Date(now).toISOString();
+		urged.push({
+			originSessionId: s.originSessionId,
+			line: `[watchdog·催办] ${s.tabLabel} 的异常 ${s.kind} 已于看板注入但 ${waited} 分钟无处置动作（证据：${s.detail}；处置即解除）`,
+		});
 	}
-	for (const [originSessionId, list] of byOrigin) {
-		// 补录十七（§8-4）：迁入统一队列——delivery 信封（sender=system，kind=系统
-		// 通知，system.type=watchdog）；正文保留 [watchdog] 抬头与 event id
-		// （watchdog_events 注释流依赖）。旧式 watchdog 邮件解析保留一版兼容回放。
+	if (urged.length === 0) return;
+	// 阈值反馈记录：先记 events（拿到 id），邮件行内引用（watchdog_events 注释流依赖）
+	const stamp = new Date(now).toISOString().replace(/[^0-9]/g, "");
+	const fakeSignals: WatchSignal[] = urged.map((u) => ({
+		kind: "err-burst",
+		originSessionId: u.originSessionId,
+		tabSessionId: "",
+		tabLabel: "watchdog",
+		tabProject: "?",
+		detail: u.line,
+		at: new Date(now).toISOString(),
+	}));
+	const { events, created } = appendEvents(loadEvents(deps.stateRoot), fakeSignals, (i) => `wd-${stamp}-${i}`);
+	const idOf = new Map(created.map((e, i) => [i, e.id]));
+	const byOrigin = new Map<string, string[]>();
+	urged.forEach((u, i) => {
+		const list = byOrigin.get(u.originSessionId) ?? [];
+		list.push(`${u.line} {event ${idOf.get(i)}}`);
+		byOrigin.set(u.originSessionId, list);
+	});
+	for (const [originSessionId, lines] of byOrigin) {
 		writeMail(deps.mailboxDir, {
 			kind: "delivery",
 			originSessionId,
 			from: { label: "watchdog", project: "pps-watchdog" },
 			delivery: {
 				kind: "系统通知",
-				text: formatAlert("(见各 tab 行)", list),
+				text: lines.join("\n"),
 				system: { type: "watchdog" },
 				tabSessionId: "",
 			},
 			at: new Date(now).toISOString(),
 		});
-		log(`mailed ${list.length} signal(s) -> ${originSessionId}`);
+		log(`urged ${lines.length} stale anomaly(ies) -> ${originSessionId}`);
 	}
-
 	mkdirSync(wdDir(deps.stateRoot), { recursive: true });
-	writeFileSync(statePath(deps.stateRoot), JSON.stringify({ ...state, anomalyOnce: { ...(state.anomalyOnce ?? {}), ...onceNext } }, null, "\t"));
+	writeFileSync(statePath(deps.stateRoot), JSON.stringify({ ...state, urgedOnce: { ...(state.urgedOnce ?? {}), ...onceNext } }, null, "\t"));
 	saveEvents(deps.stateRoot, events);
 }
-
 /* ------------------------------------------------------------------ */
 /* 常驻调度（扩展接线）                                                */
 /* ------------------------------------------------------------------ */

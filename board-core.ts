@@ -44,6 +44,8 @@ import type { BoardFiveState } from "./projection.ts";
 /** §15 定稿：每行欠账两计数——进 N（tab→origin 未处置投递）/ 出 N（origin→tab 未消费下行）。 */
 export interface TabCounts {
 	inCount: number;
+	/** 未读数（2026-11-11 拍板）：未销读实质事件数（投递精确销读 + 异常/退场 tab 级查看销）。 */
+	unread: number;
 	/** 进 N 中 kind:提问 的笔数（⚑ 标注取数）。 */
 	inQuestions: number;
 	outCount: number;
@@ -471,27 +473,31 @@ export function isLiveRow(r: TabRecord): boolean {
 export function countsOf(r: TabRecord): TabCounts {
 	const c = r.counts;
 	const n = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
-	return c ? { inCount: n(c.inCount), inQuestions: n(c.inQuestions), outCount: n(c.outCount) } : { inCount: 0, inQuestions: 0, outCount: 0 };
+	return c
+		? { inCount: n(c.inCount), inQuestions: n(c.inQuestions), outCount: n(c.outCount), unread: n(c.unread) }
+		: { inCount: 0, inQuestions: 0, outCount: 0, unread: 0 };
 }
 
 /** 进/出列取数：`进 2⚑·出 1`（⚑=含未答提问）；全零 —。 */
 export function countsCol(r: TabRecord): string {
 	const c = countsOf(r);
-	if (c.inCount === 0 && c.outCount === 0) return "—";
+	if (c.inCount === 0 && c.outCount === 0 && c.unread === 0) return "—";
 	const parts: string[] = [];
 	if (c.inCount > 0) parts.push(`进 ${c.inCount}${c.inQuestions > 0 ? "⚑" : ""}`);
+	if (c.unread > 0) parts.push(`新 ${c.unread}`);
 	if (c.outCount > 0) parts.push(`出 ${c.outCount}`);
 	return parts.join("·");
 }
 
 /** 全表进/出总计。 */
 export function totalsCounts(records: TabRecord[]): TabCounts {
-	const t = { inCount: 0, inQuestions: 0, outCount: 0 };
+	const t = { inCount: 0, inQuestions: 0, outCount: 0, unread: 0 };
 	for (const r of records) {
 		const c = countsOf(r);
 		t.inCount += c.inCount;
 		t.inQuestions += c.inQuestions;
 		t.outCount += c.outCount;
+		t.unread += c.unread;
 	}
 	return t;
 }
@@ -508,7 +514,7 @@ export function isLiveOrDebtRow(r: TabRecord): boolean {
 	if (r.status === "running") return true;
 	if (r.status === "dead-inferred") return false;
 	const c = countsOf(r);
-	if (c.inCount > 0) return true;
+	if (c.inCount > 0 || c.unread > 0) return true;
 	return hasDispositionDebt(r);
 }
 
@@ -523,7 +529,8 @@ export function countsLine(records: TabRecord[]): string {
 	const live = view.filter(isLiveRow).length;
 	const t = totalsCounts(view);
 	const q = t.inQuestions > 0 ? `⚑${t.inQuestions}` : "";
-	return `[tab 计数] 活窗 ${live} · 进 ${t.inCount}${q} · 出 ${t.outCount}（明细 tab_board / portfolio）`;
+	const u = t.unread > 0 ? ` · 新 ${t.unread}` : "";
+	return `[tab 计数] 活窗 ${live} · 进 ${t.inCount}${q} · 出 ${t.outCount}${u}（明细 tab_board / portfolio）`;
 }
 
 /** 计数判变键（§15 定稿）：默认视图域的 活窗+进/出 三元组，计数没变 = 零注入。 */
@@ -588,7 +595,7 @@ export function renderBoard(
 	const live = records.filter(isLiveRow).length;
 	const t = totalsCounts(records);
 	const header =
-		`[tab 看板] 共 ${records.length}：活窗 ${live} · 进 ${t.inCount}${t.inQuestions > 0 ? `⚑${t.inQuestions}` : ""} · 出 ${t.outCount}` +
+		`[tab 看板] 共 ${records.length}：活窗 ${live} · 进 ${t.inCount}${t.inQuestions > 0 ? `⚑${t.inQuestions}` : ""} · 出 ${t.outCount}${t.unread > 0 ? ` · 新 ${t.unread}` : ""}` +
 		(opts?.now ? ` · @ ${opts.now}` : "") +
 		"（历史行 --all；结构化 /portfolio）";
 	if (records.length === 0) return `${header}\n（本会话没有 tab 记录）`;
@@ -643,7 +650,7 @@ export function renderBoard(
 }
 
 /** 固定表头（§15 定稿机械形态）：全表同 schema，冷启动 LLM 亦可解。 */
-export const BOARD_TABLE_HEADER = "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 模型 | 来源 | 进/出";
+export const BOARD_TABLE_HEADER = "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 模型 | 来源 | 进/出/新";
 
 /** N 字单行截断。 */
 function oneLineN(s: string, max: number): string {
@@ -678,6 +685,7 @@ export function countsRoster(records: TabRecord[], prev?: Map<string, TabCounts>
 	const live = view.filter(isLiveRow).length;
 	const t = totalsCounts(view);
 	const q = t.inQuestions > 0 ? `⚑${t.inQuestions}` : "";
+	const u = t.unread > 0 ? ` · 新 ${t.unread}` : "";
 	const curLabels = new Set(view.map((r) => r.label));
 	const mark = (r: TabRecord): string => {
 		if (!prev) return "";
@@ -687,7 +695,7 @@ export function countsRoster(records: TabRecord[], prev?: Map<string, TabCounts>
 		const dv = c.inCount + c.outCount - (p.inCount + p.outCount);
 		return dv > 0 ? "+" : dv < 0 ? "-" : "";
 	};
-	const lines: string[] = [`[tab 计数] 活窗 ${live} · 进 ${t.inCount}${q} · 出 ${t.outCount}（明细 tab_board / portfolio）`];
+	const lines: string[] = [`[tab 计数] 活窗 ${live} · 进 ${t.inCount}${q} · 出 ${t.outCount}${u}（明细 tab_board / portfolio）`];
 	for (const r of [...view].sort((a, b) => urgencyRank(a) - urgencyRank(b))) {
 		const lc = liveCols(r.live, nowMs);
 		lines.push(`${mark(r)}${r.label} · ${mechPhaseOf(r)} · ${lc.turns} · ${lc.age} · ${lc.ctx} · ${countsCol(r)}`);
@@ -1122,6 +1130,22 @@ export function resolveIdlePushMin(env: Record<string, string | undefined> = pro
 	const n = Number(env[IDLE_PUSH_ENV_VAR]);
 	return Number.isFinite(n) && n > 0 ? n : IDLE_PUSH_DEFAULT_MIN;
 }
+
+/** 催办兜底阈（分钟，2026-11-11 拍板：watchdog 降级为催办，异常注入后超阈无处置才催）。 */
+export const URGE_ENV_VAR = "PI_PPS_WD_URGE_MIN";
+export const URGE_DEFAULT_MIN = 30;
+
+export function resolveUrgeMin(env: Record<string, string | undefined> = process.env): number {
+	const n = Number(env[URGE_ENV_VAR]);
+	return Number.isFinite(n) && n > 0 ? n : URGE_DEFAULT_MIN;
+}
+
+/**
+ * 已呈现异常指纹注册表（进程内共享，board/watchdog 同进程单源）：board 事件
+ * 注入收录 E2 异常时登记 `anom:<kind>:<tab>` → 注入时刻；watchdog 催办据此判
+ * 「已注入但超阈无处置」。不落盘（催办终身一次的落盘去重在 watchdog state）。
+ */
+export const presentedAnomaly = new Map<string, string>();
 
 export function resolveBoardTickMs(env: Record<string, string | undefined> = process.env): number {
 	const n = Number(env[BOARD_TICK_ENV_VAR]);

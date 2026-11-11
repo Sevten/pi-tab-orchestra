@@ -17,6 +17,7 @@ import {
 	WD_ENABLED_ENV_VAR,
 } from "../watchdog.ts";
 import { listMailFor } from "../mailbox.ts";
+import { presentedAnomaly } from "../board-core.ts";
 
 function tempDir(): string {
 	return mkdtempSync(join(tmpdir(), "pps-wd-"));
@@ -32,6 +33,14 @@ function seedOriginIdle(sessionsRoot: string, originSessionId: string): void {
 }
 
 const NOW = Date.parse("2026-11-08T12:00:00Z");
+
+/** 催办测试辅助：注册「已呈现异常指纹」（board 注入后 watchdog 催办的前置状态）。 */
+const seedPresented = (fp: string, presentedAt: number): void => {
+	presentedAnomaly.set(fp, new Date(presentedAt).toISOString());
+};
+const clearPresented = (): void => {
+	presentedAnomaly.clear();
+};
 const min = (n: number) => new Date(NOW - n * 60000).toISOString();
 
 function seedLedger(root: string, origin: string, tabs: unknown): void {
@@ -82,7 +91,7 @@ function seedSessionsRoot(root: string, tabSessionId: string, originSessionId: s
 	return join(root, "sessions");
 }
 
-test("runWatchdogTick：台账 overdue → [watchdog] 邮件 + events 落盘 + 冷却去重", () => {
+test("催办兜底：异常已注入但超阈无处置 → 催办信封（带数据）；同事件终身一次", async () => {
 	const root = tempDir();
 	const mailbox = tempDir();
 	try {
@@ -94,37 +103,73 @@ test("runWatchdogTick：台账 overdue → [watchdog] 邮件 + events 落盘 + �
 		]);
 		const tick = () => {
 			seedOriginIdle(join(root, "sessions"), "origin-1");
-			runWatchdogTick({
+			return runWatchdogTick({
 				stateRoot: root,
 				mailboxDir: mailbox,
 				sessionsRoot: join(root, "sessions"),
 				now: () => NOW,
 			});
 		};
-		tick();
+		// 投影欠账：slow-1 有一条未处置投递（否则空欠账被视作已处置，不催）
+		mkdirSync(join(root, "events", "demo"), { recursive: true });
+		writeFileSync(join(root, "events", "demo", "events.jsonl"), JSON.stringify({
+			v: 1, id: "d1", at: new Date(NOW - 3600 * 1000).toISOString(), type: "deliver", tab: "slow-1",
+			deliveryId: "d1", kind: "结论", settledAt: new Date(NOW - 3600 * 1000).toISOString(),
+		}) + "\n");
+		// 未注入过（看板没报过）：超阈也不催——watchdog 不再首报
+		await tick();
+		assert.equal(listMailFor(mailbox, "origin-1").length, 0, "未注入不催办（首报=看板）");
+		// 看板已注入（40 分钟前）且仍无处置 → 催办
+		seedPresented("anom:overdue:slow-1", NOW - 40 * 60000);
+		await tick();
 		const mail = listMailFor(mailbox, "origin-1");
 		assert.equal(mail.length, 1);
-		// 补录十七（§8-4）：watchdog 迁入统一队列——delivery 信封（系统通知），
-		// 正文保留 [watchdog] 抬头与 event id。
 		assert.equal(mail[0].kind, "delivery");
 		assert.equal(mail[0].delivery?.kind, "系统通知");
 		assert.equal(mail[0].delivery?.system?.type, "watchdog");
-		assert.match(mail[0].delivery?.text ?? "", /\[watchdog\]/);
+		assert.match(mail[0].delivery?.text ?? "", /\[watchdog·催办\]/);
+		assert.match(mail[0].delivery?.text ?? "", /slow-1/);
+		assert.match(mail[0].delivery?.text ?? "", /40 分钟无处置/);
 		assert.match(mail[0].delivery?.text ?? "", /\{event wd-/);
-		const events = loadEvents(root);
-		assert.equal(events.length, 1);
-		assert.equal(events[0].kind, "overdue");
 		assert.ok(readdirSync(join(root, "watchdog")).includes("state.json"));
-		// 同刻再 tick：per-signal 冷却 + 全局闸 → 零新邮件
-		tick();
+		// 同事件终身催办一次：再 tick 零新邮件
+		await tick();
 		assert.equal(listMailFor(mailbox, "origin-1").length, 1);
 	} finally {
+		clearPresented();
 		rmSync(root, { recursive: true, force: true });
 		rmSync(mailbox, { recursive: true, force: true });
 	}
 });
 
-test("runWatchdogTick：快照信号 origin 由 registry 供；不在 registry（自发/已退）根本不进扫描集", () => {
+test("催办解除：处置动作出现（ack 晚于注入时刻 / 欠账清零）→ 不催办", async () => {
+	const root = tempDir();
+	const mailbox = tempDir();
+	try {
+		seedLedger(root, "origin-1", {
+			"slow-1": { label: "slow-1", project: "demo", status: "reported", lastAt: min(90) },
+		});
+		seedRegistry(root, [
+			{ windowId: "@1", label: "slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", originSessionId: "origin-1" },
+		]);
+		// 处置登记：ack 晚于注入时刻（投影 lastDisposition）
+		mkdirSync(join(root, "events", "demo"), { recursive: true });
+		writeFileSync(join(root, "events", "demo", "events.jsonl"), JSON.stringify({
+			v: 1, id: "ack-1", at: new Date(NOW - 5 * 60000).toISOString(), type: "ack", tab: "slow-1",
+			deliveryId: "d1", disposition: "已交付", settledAt: new Date(NOW - 5 * 60000).toISOString(),
+		}) + "\n");
+		seedPresented("anom:overdue:slow-1", NOW - 40 * 60000);
+		seedOriginIdle(join(root, "s"), "origin-1");
+		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "s"), now: () => NOW });
+		assert.equal(listMailFor(mailbox, "origin-1").length, 0, "已处置不催办");
+	} finally {
+		clearPresented();
+		rmSync(root, { recursive: true, force: true });
+		rmSync(mailbox, { recursive: true, force: true });
+	}
+});
+
+test("runWatchdogTick：快照信号 origin 由 registry 供；不在 registry（自发/已退）根本不进扫描集", async () => {
 	const root = tempDir();
 	const mailbox = tempDir();
 	try {
@@ -132,14 +177,21 @@ test("runWatchdogTick：快照信号 origin 由 registry 供；不在 registry�
 		seedRegistry(root, [
 			{ windowId: "@1", label: "tab-tab-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_tab-1.jsonl", originSessionId: "origin-9" },
 		]);
-		seedSnapshot(root, "tab-1", { phase: "streaming", lastEventAt: min(45), turnCount: 9 }); // turn-hung（§15：idle 归正常态不告警）
+		seedSnapshot(root, "tab-1", { phase: "streaming", lastEventAt: min(45), turnCount: 9 }); // turn-hung（E2）
 		seedSnapshot(root, "tab-2", { phase: "streaming", lastEventAt: min(45) }); // 不在 registry：自发/残留
-		seedOriginIdle(join(root, "sessions"), "origin-9");
+		// 2026-11-11 拍板：watchdog 不再首报异常——扫描面直测（首报=看板注入）
+		const { scanAnomalySignals } = await import("../watchdog.ts");
+		const sigs = scanAnomalySignals(
+			{ stateRoot: root, mailboxDir: mailbox },
+			(await import("../watchdog-core.ts")).resolveThresholds({}),
+			NOW,
+		);
+		const hung = sigs.filter((x) => x.kind === "turn-hung");
+		assert.equal(hung.length, 1);
+		assert.equal(hung[0].originSessionId, "origin-9", "origin 由 registry 供");
+		assert.equal(sigs.filter((x) => x.tabLabel === "tab-tab-2").length, 0, "不在 registry 根本不进扫描集");
 		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "sessions"), now: () => NOW });
-		assert.equal(listMailFor(mailbox, "origin-9").length, 1);
-		assert.match(listMailFor(mailbox, "origin-9")[0].delivery?.text ?? "", /turn-hung/);
-		// tab-2 不在 registry：没有别的收件人收到任何邮件（且无 skip 日志路径）
-		assert.equal(readdirSync(mailbox).filter((n) => n.endsWith(".json")).length, 1);
+		assert.equal(listMailFor(mailbox, "origin-9").length, 0, "未注入不催办：零邮件");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 		rmSync(mailbox, { recursive: true, force: true });
@@ -212,7 +264,13 @@ test("runWatchdogTick：标注回路——annotateEventOnDisk 写回 events 文�
 		seedRegistry(root, [
 			{ windowId: "@1", label: "slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", originSessionId: "origin-1" },
 		]);
+		mkdirSync(join(root, "events", "demo"), { recursive: true });
+		writeFileSync(join(root, "events", "demo", "events.jsonl"), JSON.stringify({
+			v: 1, id: "d1", at: new Date(NOW - 3600 * 1000).toISOString(), type: "deliver", tab: "slow-1",
+			deliveryId: "d1", kind: "结论", settledAt: new Date(NOW - 3600 * 1000).toISOString(),
+		}) + "\n");
 		seedOriginIdle(join(root, "s"), "origin-1");
+		seedPresented("anom:overdue:slow-1", NOW - 40 * 60000);
 		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "s"), now: () => NOW });
 		const [ev] = loadEvents(root);
 		assert.ok(ev);

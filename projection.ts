@@ -42,8 +42,12 @@ export interface ProjectionTab {
 	tab: string;
 	sessionId?: string;
 	phase: "running" | "exited" | "closed" | "dead-inferred";
-	/** 未 ack 的 deliver，按 deliveryId 记（ack 蕴含 consume）。 */
-	unacked: Map<string, { id: string; kind: string; settledAt: string }>;
+	/** 未 ack 的 deliver，按 deliveryId 记（ack 蕴含 consume）。summary = 机械摘要（正文首非空行≤40字，emit 时生成）。 */
+	unacked: Map<string, { id: string; kind: string; settledAt: string; summary?: string }>;
+	/** 未读层（2026-11-11 拍板）：origin 拉取实际返回过的投递 id（read 事件逐条销读）。 */
+	readDeliveryIds: Set<string>;
+	/** 最近一次 tab 级查看时刻（无 deliveryId 的 read 事件，销异常/退场类未读）。 */
+	lastReadAt?: string;
 	/** 最近一次 ack 的处置档位（per deliveryId 取最新）。 */
 	lastDisposition: Map<string, string>;
 	/** 死信作废的 deliveryId 集（§8 void：默认视图隐藏，记录仍在）。 */
@@ -154,6 +158,7 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 				...(e.sessionId ? { sessionId: e.sessionId } : {}),
 				phase: "running",
 				unacked: new Map(),
+				readDeliveryIds: new Set(),
 				lastDisposition: new Map(),
 				voidedIds: new Set(),
 				deliverCount: 0,
@@ -182,6 +187,7 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 					...(e.sessionId ? { sessionId: e.sessionId } : {}),
 					phase: "running",
 					unacked: new Map(),
+					readDeliveryIds: new Set(),
 					lastDisposition: new Map(),
 					voidedIds: new Set(),
 					deliverCount: 0,
@@ -225,6 +231,15 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 					kind: (e["kind"] as string) ?? "结论",
 					settledAt: (e["settledAt"] as string) ?? e.at,
 				});
+				break;
+			}
+			case "read": {
+				// 未读层销读（2026-11-11 拍板）：拉取工具实际返回了该投递内容才发；
+				// 带 deliveryId = 精确销读（summary 只销最新/full 全销由工具决定），
+				// 不带 = tab 级查看标记（销异常/退场类未读）。
+				t.readDeliveryIds.add((e["deliveryId"] as string) ?? "");
+				const prev = t.lastReadAt;
+				if (!prev || e.at > prev) t.lastReadAt = e.at;
 				break;
 			}
 			case "ack": {
@@ -383,7 +398,9 @@ interface SnapshotTabJson {
 	tab: string;
 	sessionId?: string;
 	phase: ProjectionTab["phase"];
-	unacked: [string, { id: string; kind: string; settledAt: string }][];
+	unacked: [string, { id: string; kind: string; settledAt: string; summary?: string }][];
+	readIds?: string[];
+	lastReadAt?: string;
 	lastDisposition: [string, string][];
 	voided: string[];
 	note?: string;
@@ -417,6 +434,8 @@ function projectionToSnapshot(proj: Projection, stamps: Record<string, [number, 
 			...(t.sessionId ? { sessionId: t.sessionId } : {}),
 			phase: t.phase,
 			unacked: [...t.unacked.entries()],
+			readIds: [...t.readDeliveryIds],
+			...(t.lastReadAt ? { lastReadAt: t.lastReadAt } : {}),
 			lastDisposition: [...t.lastDisposition.entries()],
 			voided: [...t.voidedIds],
 			...(t.note !== undefined ? { note: t.note } : {}),
@@ -441,6 +460,8 @@ function snapshotToProjection(s: SnapshotFileJson): Projection {
 				...(t.sessionId ? { sessionId: t.sessionId } : {}),
 				phase: t.phase,
 				unacked: new Map(t.unacked),
+				readDeliveryIds: new Set((t as { readIds?: string[] }).readIds ?? []),
+				...((t as { lastReadAt?: string }).lastReadAt ? { lastReadAt: (t as { lastReadAt?: string }).lastReadAt } : {}),
 				lastDisposition: new Map(t.lastDisposition),
 				voidedIds: new Set(t.voided),
 				...(t.note !== undefined ? { note: t.note } : {}),

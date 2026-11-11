@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { sanitizeLabel } from "./tabs.ts";
 
 export const EVENT_TYPES = [
-	"spawn", "adopt", "reopen", "deliver", "ack", "note", "downlink",
+	"spawn", "adopt", "reopen", "deliver", "read", "ack", "note", "downlink",
 	"consume", "exit", "close", "reconcile", "void", "system",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
