@@ -2,6 +2,8 @@
 
 在一个 tmux 窗口集里管理多个 pi 进程（tab）：手动开/切/关，或让 Agent 把任务派遣到后台 tab，完成后自动汇报回来。设计正本与实施路线见项目枢纽 `/opt/workspace/projects/pi-project-switcher/docs/DESIGN-final.md`（最终产品形态、架构、已实现状态、Phase 0–8 分阶段方案，自包含）；同目录其余 DESIGN*.md 为各版本设计存档。
 
+> **时效声明（2026-11-11）**：本 README 早于看板事件统一改造（BOARD-EVENTS-UNIFY），下文「邮件直通与路由」「watchdog」「tab 空闲计时自杀」「tab_board 列结构」等节为旧口径（拉模式后普通回执不渲染不注入；watchdog 规则集/页脚/idle 默认值已演进）；现行口径以 `docs/BOARD-EVENTS-UNIFY.md` 与 `docs/COMM-ARCH-V2.md` 为准，本文按节逐步收敛中。
+
 ## 安装
 
 ```bash
@@ -138,9 +140,9 @@ tab_spawn({..., model: "deepseek-flash"})          # 支持 id / "provider/id" /
 
 ## tab 空闲计时自杀（回报后自动退出）
 
-语义 = "验收后一段时间无追问再关"（DESIGN-final §3.3.3 ④）：被派遣 tab 每回合收尾（agent_settled，与自动投递同一钩子）启动/重臂空闲计时器，期间任何消息/回合活动即重置；到期未动则给自己所在 tmux 窗口发 `/quit`，退出前先给 origin mailbox 投一封 tombstone 邮件（含 sessionId 与退出时间）——管家侧以零 token 卡片呈现，并顺手清掉该 tab 的挂起问题。`/return-project --close` 立即退出仍保留（命令其余部分已退役为顾问文案）。
+语义 = "验收后一段时间无追问再关"（DESIGN-final §3.3.3 ④）：被派遣 tab 每回合收尾（agent_settled，与自动投递同一钩子）启动/重臂空闲计时器，期间任何消息/回合活动即重置；退出留痕为看板事件（exit + system(subtype=tombstone) 双事件，无信封；旧 tombstone 邮件叙事已退役，见 BOARD-EVENTS-UNIFY §8-1/§10）。`/return-project --close` 立即退出仍保留（命令其余部分已退役为顾问文案）。
 
-配置（就近优先，`0` = 禁用，默认 30 分钟）：env `PI_PROJECT_SWITCHER_TAB_IDLE_MINUTES` > tab 项目目录 `.pi/tab-idle.json` `{"idleTimeoutMinutes": N}`。tab 状态栏会显示剩余倒计时。
+配置（就近优先，`0` = 禁用，**默认 1440 分钟 = 24h**，2026-11-11 拍板改定，原 5/30 分钟过激；env `PI_PROJECT_SWITCHER_TAB_IDLE_MINUTES` > tab 项目目录 `.pi/tab-idle.json` `{"idleTimeoutMinutes": N}`）。
 
 邮箱目录/轮询间隔可用 env `PI_PROJECT_SWITCHER_MAILBOX` / `PI_PROJECT_SWITCHER_MAILBOX_INTERVAL_MS` 整体覆盖（场地隔离/测试用）。
 
@@ -159,3 +161,15 @@ tab_spawn({..., model: "deepseek-flash"})          # 支持 id / "provider/id" /
 - pi 必须运行在 tmux 内，否则 tab 功能不可用（会明确报错，无降级）
 - 一个会话文件同时只能被一个 tab 打开（重复派遣会被拒绝并提示聚焦已有 tab）
 - 依赖：tmux、全局安装 pi；tab 内 pi 需能读到本扩展（上面的用户级安装即满足）
+
+## 补录工具速查（2026-11-11 收录；详见枢纽 docs/BOARD-EVENTS-UNIFY.md 与 COMM-ARCH-V2.md 补录）
+
+| 工具/命令 | 作用 |
+|---|---|
+| `tab_reopen {sessionId, path}` | 把既有会话在新后台 tab 重开，**零消息注入**（浏览/续聊由用户自定；带任务续会话用 tab_spawn adopt） |
+| `tab_note {windowId, note}` | 每 tab 一条覆盖写自由笔记（空串清除）；仅看板 --detail 显示，无机械语义 |
+| `tab_ack {windowId, deliveryId?, outcome, note?}` | 投递处置台账（补录十七 §6）：待处置/已交付/有欠账/需追问/已放弃；零 LLM、不回 tab、幂等留史；**仅活窗可用**（已退 tab 的死账走 `/tab-board --void-stale`） |
+| `tab_board {label?, status?, q?, debt?}` | 筛选参数（补录二十二）：label 前缀/status/q 语料 AND 组合，零命中一句明示 |
+| `tab_history {label\|sessionId}` | 去 tmux 硬门禁（补录二十二）：tmux 不可达时按 label/sessionId 文件回退定位，终态回执 = summary 视图自然覆盖 |
+| `/tab-board --void-stale [--confirm]` | 死信卫生：处置∈{待处置,需追问} ∧ 接收方已终态 → 事件 void（无 24h 护栏，2026-11-11 起）；默认 dry-run |
+| `/tab-board --gc-blobs / --gc-snapshots / --prune-legacy [--confirm]` | blob 引用计数 GC / 无主快照入 trash / legacy 台账消亡标记；均 dry-run 默认 |
