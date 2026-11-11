@@ -615,7 +615,6 @@ test("S3：中间叙述/系统通知不注入正文、不起唤醒；只体现�
 
 test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板并起回合；无变化不唤醒", async () => {
 	const { resetWakeBudget } = await import("../board-core.ts");
-	resetWakeBudget(); // 模块级小时窗预算：测试间共享，先清零
 	const h = makeLiveHarness();
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001"; // 空闲阈 60ms（tick=250ms：首个 tick 即锚定基线）
 	const evDir = join(h.dir, "events", "test-idle");
@@ -631,6 +630,7 @@ test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板
 			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString() }, "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
 		}));
 		await h.handlers.get("session_start")!({}, ctx);
+		resetWakeBudget(); // 模块级小时窗预算：测试间共享；session_start 之后再清零（残留 ticker 可能抢先消耗）
 		// 首个 tick 只锚定基线（不把「从未推送」当变化）
 		await sleepMs(280);
 		assert.equal(h.sent.length, 0, "基线锚定：不假唤醒");
@@ -663,6 +663,49 @@ test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板
 		assert.equal(h.sent.length, 2, "相位变化（退场）= 实质变化 → 唤醒");
 	} finally {
 		delete process.env.PI_PPS_IDLE_PUSH_MIN;
+		cleanupLive(h);
+	}
+});
+
+test("S8 预算兜底：唤醒超限 → 不唤醒不注入、基线不动；预算恢复后同一变化照常带出（不丢）", async () => {
+	const { allowWakeTurn, resetWakeBudget } = await import("../board-core.ts");
+	const { WAKE_MAX_PER_HOUR_ENV_VAR } = await import("../board-core.ts");
+	process.env.PI_PPS_WAKE_MAX_PER_HOUR = "1"; // 一小时只许唤醒一次
+	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
+	const h = makeLiveHarness();
+	const evDir = join(h.dir, "events", "test-s8");
+	mkdirSync(evDir, { recursive: true });
+	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-s8", ...e });
+	try {
+		const mod = await import("../board.ts");
+		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
+		const ctx = liveCtx(h, []);
+		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
+			v: 1, updatedAt: new Date().toISOString(),
+			tabs: { "web-3": { label: "web-3", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+		}));
+		writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-3", sessionId: "s-web3" }) + "\n");
+		await h.handlers.get("session_start")!({}, ctx);
+		resetWakeBudget();
+		// 确定性地把预算用尽（不依赖 ticker 竞态）：cap=1 → 一次即满
+		assert.equal(allowWakeTurn(), true);
+		assert.equal(allowWakeTurn(), false, "预算已用尽");
+		// 等两拍确保「首 tick 锚定基线」已发生（ticker 相位继承自前序用例）
+		await sleepMs(650);
+		assert.equal(h.sent.length, 0, "锚定基线不唤醒");
+		// 看板实质变化 + 预算超限 → 不唤醒、不注入（基线不动）
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e2", type: "deliver", tab: "web-3", sessionId: "s-web3", deliveryId: "d1", kind: "提问", summary: "q1" }) + "\n");
+		await sleepMs(400);
+		assert.equal(h.sent.length, 0, "S8：超限降级为不唤醒（不烧 token，基线不推进）");
+		// 预算恢复 → 同一未带出的变化仍在（基线未推进）→ 唤醒并带出
+		resetWakeBudget();
+		await sleepMs(400);
+		assert.equal(h.sent.length, 1, "预算恢复后同一变化照常带出（变化不丢）");
+		assert.match((h.sent[0] as unknown as { content: string }).content, /q1/, "带出的正是那次未推送的变化");
+	} finally {
+		delete process.env[WAKE_MAX_PER_HOUR_ENV_VAR];
+		delete process.env.PI_PPS_IDLE_PUSH_MIN;
+		resetWakeBudget();
 		cleanupLive(h);
 	}
 });

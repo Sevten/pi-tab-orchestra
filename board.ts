@@ -446,32 +446,47 @@ export function buildBoardText(
 	});
 }
 
+/** 当前活跃扩展实例（ticker 跨 session_start 复用；pi 实例可能被重建——扩展重载/
+ *  测试多实例——闭包捕获旧 pi 会把空闲唤醒发到旧会话面）。 */
+let activePi: ExtensionAPI | undefined;
+
+/* ---- 进程级单例状态（ticker 与判变基线跨 session_start 复用；扩展重载/重复装载
+   不得堆叠 ticker，也不得让旧闭包把唤醒发到旧会话面） ---- */
+let lastSessionId: string | undefined;
+/** 看板推送 v2 判变基线：上次推送时的看板签名（行内容指纹，不含随时钟漂移的
+ *  运行龄/ctx 水位）。无事件集、无正文——内容物只有看板。 */
+let lastBoardSignature: string | undefined;
+/** 最近一次推送时的 label→五态映射（门铃行带名：变化单名取差集，P3b）。 */
+let lastStates: Map<string, TabCounts> | undefined;
+/** 最近活动时刻（活跃期绝不碰前缀）。 */
+let lastActivityMs = Date.now();
+/** 本空闲窗是否已请求过维护压缩。 */
+let compactRequested = false;
+/** unified 拦截标志时刻（发起后压缩迟迟未发生时自动过期，不劫持原生压缩）。 */
+let unifiedNextCompactAt = 0;
+/** 弱引用当前会话操作面（ticker 用；stale 全兜底）。 */
+let sessionRef: {
+	getSessionId(): string;
+	getEntries(): unknown[];
+	compact(options?: unknown): void;
+	/** compact 的 promise 形态：catch 内核同步拒绝（维护重试语义依赖）。 */
+	compactP(): Promise<unknown>;
+} | null = null;
+let ticker: ReturnType<typeof setInterval> | undefined;
+
 export default function boardExtension(pi: ExtensionAPI) {
-	let lastSessionId: string | undefined;
+	activePi = pi;
 
 	/* ------------------------------------------------------------ */
 	/* 门铃计数：压缩后冻结全量快照 + 常态贴尾单行计数（补录八拍板）     */
 	/* ------------------------------------------------------------ */
 
 	/**
-	 * 看板推送 v2 判变基线：上次推送时的看板签名（行内容指纹，不含随时钟漂移的
-	 * 运行龄/ctx 水位）。无事件集、无正文——内容物只有看板。
-	 */
-	let lastBoardSignature: string | undefined;
-	/** 最近一次推送时的 label→五态映射（门铃行带名：变化单名取差集，P3b）。 */
-	let lastStates: Map<string, TabCounts> | undefined;
-	/** 弱引用当前会话操作面（ticker 用；stale 全兜底）。 */
-	/** 最近活动时刻（活跃期绝不碰前缀）。 */
-	let lastActivityMs = Date.now();
-	/** 本空闲窗是否已请求过维护压缩。 */
-	let compactRequested = false;
-	/**
 	 * unified 拦截标志：仅扩展自己发起的压缩（/unified、TTL 维护）置位；
 	 * session_before_compact 见标志才返回 unified 摘要并清除。原生 /compact
 	 * 与自动溢出压缩无标志 → 不拦截，走内置自由摘要（压缩后照旧追加活看板卡）。
 	 * 带时间戳：发起后压缩迟迟未发生的边界下，标志过期自动失效，不劫持原生压缩。
 	 */
-	let unifiedNextCompactAt = 0;
 	const UNIFIED_FLAG_TTL_MS = 5 * 60 * 1000;
 	const requestUnified = (): boolean => {
 		unifiedNextCompactAt = Date.now();
@@ -485,15 +500,6 @@ export default function boardExtension(pi: ExtensionAPI) {
 		unifiedNextCompactAt = 0;
 		return false;
 	};
-	/** 弱引用当前会话操作面（ticker 用；stale 全兜底）。 */
-	let sessionRef: {
-		getSessionId(): string;
-		getEntries(): unknown[];
-		compact(options?: unknown): void;
-		/** compact 的 promise 形态：catch 内核同步拒绝（维护重试语义依赖）。 */
-		compactP(): Promise<unknown>;
-	} | null = null;
-	let ticker: ReturnType<typeof setInterval> | undefined;
 
 	/**
 	 * 压缩后注入全量冻结快照（补录八拍板第③层）：一次性恢复基线，之后不再
@@ -592,12 +598,12 @@ export default function boardExtension(pi: ExtensionAPI) {
 		try {
 			if (source === "idle") {
 				if (!allowWakeTurn()) return; // S8 超限：不唤醒不注入，基线不动（下次搭便车带出）
-				(pi as unknown as { sendUserMessage?: (c: string, o?: unknown) => void }).sendUserMessage?.(
+				(activePi as unknown as { sendUserMessage?: (c: string, o?: unknown) => void })?.sendUserMessage?.(
 					`${content}\n（看板唤醒：用户已沉默 ≥${resolveIdlePushMin(process.env)} 分钟且有看板变化，请处置或继续）`,
 					{ deliverAs: "followUp" },
 				);
 			} else {
-				pi.sendMessage(
+				(activePi ?? pi).sendMessage(
 					{ customType: MSG_COUNTS, content, display: true, details: { at: now, source } },
 					{ triggerTurn: false },
 				);
@@ -688,10 +694,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 				}
 			},
 		};
-		if (!ticker) {
-			ticker = setInterval(tick, resolveBoardTickMs(process.env));
-			ticker.unref?.();
-		}
+		// 单实例语义：session_start 只保留一个 ticker（扩展重载/重复装载不堆叠）
+		if (ticker) clearInterval(ticker);
+		ticker = setInterval(tick, resolveBoardTickMs(process.env));
+		ticker.unref?.();
 	});
 
 	// 活动信号：输入/回合结束即刷新活动时刻，并解除本窗维护锁
