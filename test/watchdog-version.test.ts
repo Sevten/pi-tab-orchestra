@@ -130,6 +130,33 @@ test("版本不一致 → 拒绝发告警 + 回调通知（自退由 startWatchd
 	}
 });
 
+test("P1 同 SHA 仅磁盘 dirty（另一 tab 正在改代码）→ 不自停、照常告警、无漂移回调", () => {
+	const root = tempDir();
+	const mailbox = tempDir();
+	try {
+		seedSnapshot(root, "slow-2", { phase: "streaming", lastEventAt: min(45) });
+		seedRegistry(root, [
+			{ windowId: "@1", label: "tab-slow-2", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-2.jsonl", originSessionId: "origin-1" },
+		]);
+		seedOriginIdle(join(root, "sessions"), "origin-1");
+		const drifts: { loaded: string; onDisk: string }[] = [];
+		runWatchdogTick({
+			stateRoot: root,
+			mailboxDir: mailbox,
+			sessionsRoot: join(root, "sessions"),
+			now: () => NOW,
+			version: "bdf40da",
+			versionNow: () => "bdf40da+dirty", // 另一 tab 正在写代码
+			onVersionDrift: (loaded, onDisk) => drifts.push({ loaded, onDisk }),
+		});
+		assert.equal(drifts.length, 0, "dirty 不触发漂移回调");
+		assert.equal(listMailFor(mailbox, "origin-1").length, 1, "监督不瞎：异常照常告警");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+		rmSync(mailbox, { recursive: true, force: true });
+	}
+});
+
 test("版本一致 → 照常告警；信封带版本、tick 行带版本戳与信号面清单", () => {
 	const root = tempDir();
 	const mailbox = tempDir();
@@ -169,7 +196,10 @@ test("versionsDiffer：unknown 不参与对账（测不出来 ≠ 版本不一�
 	assert.equal(versionsDiffer("aaaaaaa", "bbbbbbb"), true);
 	assert.equal(versionsDiffer("unknown", "bbbbbbb"), false);
 	assert.equal(versionsDiffer("aaaaaaa", "unknown"), false);
-	assert.equal(versionsDiffer("aaaaaaa+dirty", "aaaaaaa"), true, "工作树脏也算不同加载（宁可自停也不发旧码告警）");
+	assert.equal(versionsDiffer("aaaaaaa+dirty", "aaaaaaa"), false, "P1：同 SHA 仅工作树脏 ≠ 漂移（别的 tab 在改代码不该让 watchdog 失明）");
+	assert.equal(versionsDiffer("aaaaaaa", "aaaaaaa+dirty"), false, "P1：磁盘 dirty 同理不算漂移");
+	assert.equal(versionsDiffer("aaaaaaa+dirty", "aaaaaaa+dirty"), false);
+	assert.equal(versionsDiffer("aaaaaaa+dirty", "bbbbbbb+dirty"), true, "SHA 真不同仍算漂移");
 	const v = computeCodeVersion();
 	assert.ok(typeof v === "string" && v.length > 0);
 });

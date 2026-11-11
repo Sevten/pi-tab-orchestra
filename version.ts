@@ -72,7 +72,20 @@ export const WATCHDOG_SIGNAL_KINDS = [
 	"turn-hung",
 ] as const;
 
-/** 两版本是否「可比且不一致」。unknown 一律视为不可比（保守不误判）。 */
+/** 剥掉 `+dirty` 后缀只留提交 SHA（非 SHA 形态的版本戳原样返回）。 */
+function shaOnly(v: string): string {
+	return v.replace(/\+dirty$/, "");
+}
+
+/**
+ * 两版本是否「可比且不一致」。**只比提交 SHA，`+dirty` 后缀不参与判定**（P1，
+ * 2026-11-11 实证）：dirty 只说明工作树有未提交改动——常常是**另一个 tab 正在改代码**，
+ * 与本进程加载的代码是否过期无关。旧口径把 `bdf40da+dirty` 判成与 `bdf40da` 不同，
+ * 导致「只要有 tab 在写代码，所有 origin 的 watchdog 同时失明」，而那正是最需要
+ * 监督的时段。dirty 仍保留在版本戳里作 debug 展示。unknown 一律视为不可比。
+ */
 export function versionsDiffer(loaded: string, onDisk: string): boolean {
-	return loaded !== "unknown" && onDisk !== "unknown" && loaded !== onDisk;
+	const a = shaOnly(loaded);
+	const b = shaOnly(onDisk);
+	return a !== "unknown" && b !== "unknown" && a !== b;
 }

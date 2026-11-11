@@ -796,7 +796,7 @@ export default function (pi: ExtensionAPI) {
 				// 旧版进程继续发告警是实测过的坑（重载后仍收到已退役 silent-idle 旧格式信）。
 				onVersionDrift: (loaded, onDisk) => {
 					const msg =
-						`pi-project-switcher 代码已更新（本进程加载 ${loaded}，磁盘 ${onDisk}）：` +
+						`pi-project-switcher 提交版本已更新（本进程加载 ${loaded}，磁盘 ${onDisk}；按提交 SHA 判定，工作树 dirty 不算漂移）：` +
 						`watchdog 已自停以免发出旧口径告警。重载 pi 以启用新代码。`;
 					try {
 						pi.sendMessage(
