@@ -65,19 +65,34 @@ test("②b origin 活动信号不可得 → 保守不唤", () => {
 	assert.equal(signals.length, 0);
 });
 
-test("③④ 唤起一次后未处理 → 同一沉默周期不重唤，周期重计满才再唤", () => {
+test("③④ 新账敲一次：唤起后旧账永不重敲（沉默周期重发已废）", () => {
 	const idleAt = new Date(0).toISOString(); // origin 一直空闲
 	const { signals, wakeState } = evaluateDeliveryWakeSignals([d()], new Map([["origin-1", idleAt]]), th, 20 * MIN);
 	assert.equal(signals.length, 1);
-	// 1 分钟后（同一沉默周期）：不唤
+	// 1 分钟后：不重敲
 	const again1 = evaluateDeliveryWakeSignals([d()], new Map([["origin-1", idleAt]]), th, 21 * MIN, wakeState);
 	assert.equal(again1.signals.length, 0);
-	// 9 分钟后（仍在沉默周期内）：不唤
-	const again2 = evaluateDeliveryWakeSignals([d()], new Map([["origin-1", idleAt]]), th, 29 * MIN, wakeState);
-	assert.equal(again2.signals.length, 0);
-	// 沉默周期（10 分钟）计满且 origin 仍空闲：再唤
-	const again3 = evaluateDeliveryWakeSignals([d()], new Map([["origin-1", idleAt]]), th, 31 * MIN, wakeState);
-	assert.equal(again3.signals.length, 1);
+	// 远超任何沉默周期（10 分钟）后：仍不重敲——旧债不重敲，敲门只一次
+	const again2 = evaluateDeliveryWakeSignals([d()], new Map([["origin-1", idleAt]]), th, 20 * MIN + 24 * 60 * MIN, wakeState);
+	assert.equal(again2.signals.length, 0, "旧债未消费不重敲");
+	// 新账（另一封从未敲过的投递）照样敲，且只敲它一个
+	const { signals: newSig } = evaluateDeliveryWakeSignals(
+		[d(), d({ id: "dl-2", settledAt: new Date(15 * MIN).toISOString() })],
+		new Map([["origin-1", idleAt]]), th, 20 * MIN + 24 * 60 * MIN, again2.wakeState);
+	assert.equal(newSig.length, 1, "新账敲一次");
+	assert.ok(newSig[0].detail.includes("已等"), "只敲新账 dl-2");
+});
+
+test("⑦ 接收方已终态的投递不参与敲门", () => {
+	const idleAt = new Date(0).toISOString();
+	const { signals, wakeState } = evaluateDeliveryWakeSignals(
+		[d({ receiverTerminal: true })],
+		new Map([["origin-1", idleAt]]), th, 30 * MIN);
+	assert.equal(signals.length, 0, "终态接收方不敲");
+	assert.equal(wakeState["dl-1"], undefined, "终态不占去重名额");
+	// 投影相位修正为非终态后按新账判定
+	const later = evaluateDeliveryWakeSignals([d()], new Map([["origin-1", idleAt]]), th, 30 * MIN, wakeState);
+	assert.equal(later.signals.length, 1);
 });
 
 test("⑤ consume/ack 后不再进候选（scanUnconsumedDeliveries 权威态判定）", () => {
@@ -115,13 +130,12 @@ test("⑥ env PI_PPS_DELIVERY_WAKE_IDLE_MIN 覆盖 N（阈值与配置两处同�
 	assert.equal(resolveThresholds({ PI_PPS_DELIVERY_WAKE_IDLE_MIN: "bad" }).deliveryWakeIdleMin, 10);
 	const cfg = resolveWatchdogConfig({ PI_PPS_DELIVERY_WAKE_IDLE_MIN: "7" });
 	assert.equal(cfg.thresholds.deliveryWakeIdleMin, 7);
-	// 覆盖后的阈值驱动沉默周期
 	const idleAt = new Date(0).toISOString();
 	const th7 = { ...resolveThresholds({}), deliveryWakeIdleMin: 7 };
 	const first = evaluateDeliveryWakeSignals([d()], new Map([["origin-1", idleAt]]), th7, 8 * MIN);
 	assert.equal(first.signals.length, 1);
 	const suppressed = evaluateDeliveryWakeSignals([d()], new Map([["origin-1", idleAt]]), th7, 10 * MIN, first.wakeState);
-	assert.equal(suppressed.signals.length, 0, "7 分钟沉默周期内不重唤");
+	assert.equal(suppressed.signals.length, 0, "敲过的旧账不再敲");
 });
 
 test("formatWakeLine：时长人读格式（分钟/小时）", () => {

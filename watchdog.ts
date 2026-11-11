@@ -473,12 +473,16 @@ export function scanUnconsumedDeliveries(root: string): WakeDeliveryView[] {
 	}
 	const out = new Map<string, WakeDeliveryView>();
 	const proj = readProjection(root);
+	// 接收方终态表（2026-11-11 拍板：终态接收方的投递不参与敲门）
+	const terminalPhases = new Set(["reported", "exited", "closed", "dead-inferred"]);
+	const phaseByTab = new Map<string, string>();
 	if (!proj.degraded) {
 		for (const t of proj.tabs.values()) {
+			phaseByTab.set(t.tab, t.phase);
 			const origin = t.sessionId ? registryOrigin.get(t.sessionId) : undefined;
 			if (!origin) continue;
 			for (const u of t.unacked.values()) {
-				out.set(u.id, { id: u.id, tab: t.tab, kind: u.kind, settledAt: u.settledAt, originSessionId: origin });
+				out.set(u.id, { id: u.id, tab: t.tab, kind: u.kind, settledAt: u.settledAt, originSessionId: origin, receiverTerminal: terminalPhases.has(t.phase) });
 			}
 		}
 	}
@@ -486,17 +490,18 @@ export function scanUnconsumedDeliveries(root: string): WakeDeliveryView[] {
 	// 已被 scanDeliveryRecords 剔除或改写处置档）。
 	for (const rec of scanDeliveryRecords(root)) {
 		if (rec.disposition !== "待处置" || out.has(rec.id)) continue;
-		out.set(rec.id, { id: rec.id, tab: rec.tab, kind: rec.kind, settledAt: rec.settledAt, originSessionId: rec.originSessionId });
+		const phase = phaseByTab.get(rec.tab);
+		out.set(rec.id, { id: rec.id, tab: rec.tab, kind: rec.kind, settledAt: rec.settledAt, originSessionId: rec.originSessionId, receiverTerminal: phase ? terminalPhases.has(phase) : false });
 	}
 	return [...out.values()];
 }
 
 /**
- * 交付唤起（§15 定稿：10 分钟定时语义与同投递同沉默周期去重保留，仅投递
- * 通道从独立 [唤起] 信封改为 watchdog 告警通道）：评候选 → 每投递一行 →
- * 按 origin 合并为一封 watchdog 系统通知邮件。去重状态直接落盘
- * （异常信号面可能提前 return，唤起状态必须在这里持久化）。不进 events.json
- * 反馈闭环（唤起是提醒不是异常告警，保一行文案纯净）。
+ * 交付唤起（§15 定稿投递通道；2026-11-11 拍板语义：新账敲一次，旧账沉默，
+ * 终态接收方不敲）：评候选 → 每投递一行 → 按 origin 合并为一封 watchdog
+ * 系统通知邮件。去重状态直接落盘（异常信号面可能提前 return，唤起状态必须
+ * 在这里持久化）。不进 events.json 反馈闭环（唤起是提醒不是异常告警，保一
+ * 行文案纯净）。
  */
 function runDeliveryWake(
 	deps: WatchdogTickDeps,

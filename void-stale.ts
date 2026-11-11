@@ -1,13 +1,13 @@
 /**
  * void-stale — 陈旧待处置投递的死信作废（BOARD-EVENTS-UNIFY §3.3/§8 死信规则）。
  *
- * 判据（全部机械，缺一不可）：
+ * 判据（全部机械，缺一不可；2026-11-11 晨会拍板去 24h 护栏）：
  *   ① 处置 ∈ {待处置, 需追问}（有欠账/已交付/已放弃一律不碰——有欠账是 origin
  *     主动挂的活账，误伤即事故）；
- *   ② 超时：settledAt 距今 > STALE_MS（默认 24h，env 可覆，与处置台账同源）；
- *   ③ 接收方已终态：board 台账最新相位 ∈ {reported, exited, closed,
- *     dead-inferred} 且不在 registry 活窗列表——接收方还在跑的（哪怕超时）
- *     一律不动（验收用例②）。
+ *   ② 接收方已终态：board 台账最新相位 ∈ {reported, exited, closed,
+ *     dead-inferred} 且不在 registry 活窗列表——接收方还在跑的一律不动。
+ *   （原「settledAt 超时 24h」判据整条退役：终态接收方的死账不论多新都是死账，
+ *   时长护栏只会拖清账。）
  *
  * void 是逻辑作废：记录加 voided 标记（默认视图/计数隐藏），history 追加审计
  * 条目，事件日志双写 void 事件；**物理删除一行一条都不做**，--all 与事件日志
@@ -22,7 +22,6 @@ import { join } from "node:path";
 import {
 	loadMergedDeliveryLedger,
 	applyEventOverlay,
-	resolveStaleMs,
 	resolveStateRoot,
 	type DeliveryLedger,
 	type DeliveryRecord,
@@ -63,7 +62,6 @@ export interface VoidSkip {
 
 export interface ScanContext {
 	now: number;
-	staleMs: number;
 	/** 活窗 label 集合（registry 持有的窗口）：命中即跳过（接收方仍活）。 */
 	liveLabels: ReadonlySet<string>;
 	/** board 台账合并视图：label → 最新相位（无记录 = 不可判定，保守跳过）。 */
@@ -99,11 +97,6 @@ export function scanLedgerForDeadLetters(
 			skipped.push({ ...base, reason: `处置=${rec.disposition}，非死信范围` });
 			continue;
 		}
-		const t = Date.parse(rec.settledAt);
-		if (!Number.isFinite(t) || ctx.now - t <= ctx.staleMs) {
-			skipped.push({ ...base, reason: "未超时（24h 内）" });
-			continue;
-		}
 		const term = receiverTerminal(rec.tab, ctx);
 		if (!term.terminal) {
 			skipped.push({ ...base, reason: term.why });
@@ -115,7 +108,7 @@ export function scanLedgerForDeadLetters(
 			kind: rec.kind,
 			settledAt: rec.settledAt,
 			disposition: rec.disposition,
-			reason: `死信：超 24h 未消费且${term.why}（处置=${rec.disposition}）`,
+			reason: `死信：${term.why}且未消费（处置=${rec.disposition}）`,
 		});
 	}
 	return { candidates, skipped };
@@ -142,13 +135,11 @@ export interface VoidStaleResult {
 export function voidStaleDeliveries(opts: {
 	confirm: boolean;
 	now?: number;
-	staleMs?: number;
 	root?: string;
 	log?: (m: string) => void;
 }): VoidStaleResult {
 	const root = opts.root ?? resolveStateRoot();
 	const now = opts.now ?? Date.now();
-	const staleMs = opts.staleMs ?? resolveStaleMs();
 	const { liveLabels, boardStatus } = loadTerminalContext(root);
 	// 合并视图：旧文件回放 + 事件叠加（voided/disposition 以事件为准）
 	const ledger: DeliveryLedger = loadMergedDeliveryLedger("_scan", root);
@@ -158,7 +149,7 @@ export function voidStaleDeliveries(opts: {
 	} catch {
 		/* 投影不可用：按旧账本回放口径扫描（保守不虚杀） */
 	}
-	const scan = scanLedgerForDeadLetters(ledger, { now, staleMs, liveLabels, boardStatus });
+	const scan = scanLedgerForDeadLetters(ledger, { now, liveLabels, boardStatus });
 	const candidates = scan.candidates;
 	const skipped = scan.skipped;
 	let written = 0;

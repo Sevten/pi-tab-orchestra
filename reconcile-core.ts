@@ -96,20 +96,29 @@ export interface OwnershipSummary {
 	unknown: number;
 	orphaned: number;
 	orphanLabels: string[];
+	/** 台账/投影来源 running 行被判无主（内存视图标 dead-inferred，不写盘）——
+	 *  2026-11-11 拍板：e2e 造数/僵尸行不得计入活窗与页脚计数。 */
+	deadInferred: number;
 }
 
 export const ORPHAN_REASON_DEFAULT =
 	"无 tmux 窗口持有且会话近期无活动（快照残留，进程已消亡）";
 
 export function emptyOwnershipSummary(available: boolean): OwnershipSummary {
-	return { available, window: 0, fresh: 0, unknown: 0, orphaned: 0, orphanLabels: [] };
+	return { available, window: 0, fresh: 0, unknown: 0, orphaned: 0, deadInferred: 0, orphanLabels: [] };
 }
 
 /**
- * 快照行归属标注（纯函数，补录十九）：对 snapshotOrigin 集合内的 running 行
- * 逐行判定持有者；verdict=none → 相位改「快照(无主)」（不计在跑，行保留可
- * 排查，不删快照文件）；tmux 不可用/verdict=unknown → 保守维持 running。
- * 幂等：已是 orphan-snapshot/其他相位的行不动，重复调用零变化。
+ * 归属标注（纯函数，补录十九；2026-11-11 拍板扩域）：对所有 running 行逐行判定
+ * 持有者——活窗计「活窗」的前提是窗口持有或快照活跃（2026-11-11 拍板：无主
+ * 快照/僵尸/造数行不得计入活窗与页脚计数）。
+ * - 快照来源行（snapshotOrigin 集合内）：verdict=none → 「快照(无主)」（行保留
+ *   可排查，不删快照文件）；
+ * - 台账/投影来源 running 行：verdict=none → 内存视图标 dead-inferred（不写盘，
+ *   事件写侧零改动；持久消亡判定仍归 reconcile GC）——e2e 造数残留在此折出
+ *   活窗计数（13d228a 时期实测页脚 活窗 213 病灶）；
+ * - tmux 不可用/verdict=unknown → 保守维持 running；幂等：非 running 行不动，
+ *   orphan 行窗口回来了恢复 running。
  */
 export function annotateSnapshotRunning(
 	records: TabRecord[],
@@ -119,27 +128,41 @@ export function annotateSnapshotRunning(
 	const summary = emptyOwnershipSummary(ctx?.available ?? false);
 	if (!ctx?.available) return { records, summary }; // 保守：无从判定不动任何行
 	const out = records.map((r) => {
-		if (r.status !== "running" || !snapshotOriginLabels.has(r.label)) {
-			// 非快照行不判定；orphan 行复判（窗口回来了 → 恢复 running，幂等自愈）
-			if (r.status === "orphan-snapshot" && ctx.available
-				&& ownershipVerdict(r.label, ctx.windowIdByLabel, ctx.aliveWindowIds, ctx.legacy) !== "none") {
-				const { orphanAt: _o, orphanReason: _r, ...rest } = r;
-				return { ...rest, status: "running" as TabStatus };
-			}
+		if (r.status !== "running") return r;
+		const snapshotOrigin = snapshotOriginLabels.has(r.label);
+		const v = ownershipVerdict(r.label, ctx.windowIdByLabel, ctx.aliveWindowIds, ctx.legacy);
+		if (v === "window") {
+			summary.window++;
 			return r;
 		}
-		const v = ownershipVerdict(r.label, ctx.windowIdByLabel, ctx.aliveWindowIds, ctx.legacy);
-		if (v === "window") summary.window++;
-		else if (v === "fresh") summary.fresh++;
-		else if (v === "unknown") summary.unknown++;
-		else {
+		if (v === "fresh") {
+			summary.fresh++;
+			return r;
+		}
+		if (v === "unknown") {
+			summary.unknown++;
+			return r;
+		}
+		// verdict = none：无主。快照行标「快照(无主)」，台账/投影行内存视图标消亡推断
+		if (snapshotOrigin) {
 			summary.orphaned++;
 			summary.orphanLabels.push(r.label);
 			return { ...r, status: "orphan-snapshot" as TabStatus, orphanAt: new Date().toISOString(), orphanReason: ORPHAN_REASON_DEFAULT };
 		}
+		summary.deadInferred++;
+		return { ...r, status: "dead-inferred" as TabStatus, orphanAt: new Date().toISOString(), orphanReason: "无窗口持有且快照无近期活动（渲染时归属判定，内存视图）" };
+	});
+	// orphan-snapshot 行复判（窗口回来了 → 恢复 running，幂等自愈）
+	const healed = out.map((r) => {
+		if (r.status !== "orphan-snapshot" || !ctx.available) return r;
+		const v = ownershipVerdict(r.label, ctx.windowIdByLabel, ctx.aliveWindowIds, ctx.legacy);
+		if (v !== "none") {
+			const { orphanAt: _o, orphanReason: _r, ...rest } = r;
+			return { ...rest, status: "running" as TabStatus };
+		}
 		return r;
 	});
-	return { records: out, summary };
+	return { records: healed, summary };
 }
 
 /** 一条待标记消亡的台账行：label + 该行的判定依据（进 deadReason）。 */

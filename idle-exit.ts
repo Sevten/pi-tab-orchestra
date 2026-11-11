@@ -9,8 +9,8 @@
  * 配置（就近优先，0 = 禁用）：
  *   1. env PI_PROJECT_SWITCHER_TAB_IDLE_MINUTES（派遣方可 per-tab 覆盖）
  *   2. 项目级 .pi/tab-idle.json 的 {"idleTimeoutMinutes": 20}
- *   3. 默认 5 分钟（BOARD-EVENTS-UNIFY §10 §15 定稿：一刀切不分欠账——活窗口
- *      只值一道复活命令的便利，账与会话文件均独立于进程存活）
+ *   3. 默认 1440 分钟 = 24h（2026-11-11 晨会拍板：5 分钟默认过激，idle-exit
+ *      机制本身保留，只放宽时长；env/文件可调语义不变）
  *
  * 退出前留痕：往 origin mailbox 投一封 tombstone（含 sessionId 与退出时间），
  * origin 侧以卡片呈现（零 token），并顺手清掉该 tab 的挂起问题——状态栏不再
@@ -21,7 +21,7 @@
 
 export const IDLE_ENV_VAR = "PI_PROJECT_SWITCHER_TAB_IDLE_MINUTES";
 export const IDLE_CONFIG_FILE = ".pi/tab-idle.json";
-export const DEFAULT_IDLE_MINUTES = 5;
+export const DEFAULT_IDLE_MINUTES = 1440;
 
 /** 检查粒度：分钟级计时器用不着更勤，1 分钟误差对 30 分钟阈值可忽略。 */
 export const IDLE_TICK_MS = 60_000;

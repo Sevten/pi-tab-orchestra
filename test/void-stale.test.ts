@@ -3,7 +3,7 @@
  *
  * 覆盖实施单验收四用例：
  *   ① 死信判据命中 → void 且默认视图消失（计数隐藏）；
- *   ② 未超时 / 接收方仍活的投递 → 不动；
+ *   ② 接收方仍活的投递 → 不动；新交付终态接收方也命中（去 24h 护栏）；
  *   ③ 幂等（confirm 重跑 written=0，无副作用）；
  *   ④ void 记录仍在可查（记录本体 + voided 标记 + void 事件）。
  */
@@ -19,14 +19,13 @@ import { foldProjection } from "../projection.ts";
 import type { TabEvent } from "../events.ts";
 
 const NOW = Date.parse("2026-11-10T12:00:00.000Z");
-const OLD = "2026-11-08T12:00:00.000Z"; // 48h 前：超时
-const FRESH = "2026-11-10T10:00:00.000Z"; // 2h 前：未超时
-const STALE_MS = 24 * 3600 * 1000;
+const OLD = "2026-11-08T12:00:00.000Z"; // 48h 前
+const FRESH = "2026-11-10T10:00:00.000Z"; // 2h 前：去 24h 护栏后仍是死信（终态接收方）
+const STALE_MS = 24 * 3600 * 1000; // 仅处置台账 stalePending 口径仍用（与 void 无关）
 
 function ctx(over: Partial<{ live: string[]; status: Record<string, string> }> = {}) {
 	return {
 		now: NOW,
-		staleMs: STALE_MS,
 		liveLabels: new Set(over.live ?? []),
 		boardStatus: new Map(Object.entries(over.status ?? {})),
 	};
@@ -42,18 +41,17 @@ function seededLedger() {
 	return ledger;
 }
 
-test("①死信命中：超时+接收方终态 → 候选且理由完整", () => {
+test("①死信命中：接收方终态（不论新旧） → 候选且理由完整", () => {
 	const { candidates, skipped } = scanLedgerForDeadLetters(seededLedger(), ctx({ status: { "api-abc": "reported", "busy-tab": "running" } }));
-	assert.deepEqual(candidates.map((c) => c.id).sort(), ["old-1"]);
+	assert.deepEqual(candidates.map((c) => c.id).sort(), ["fresh-1", "old-1"]);
 	assert.match(candidates[0].reason, /死信/);
-	// 有欠账/未超时/接收方活 各自进跳过清单
+	// 有欠账/接收方活 各自进跳过清单
 	const skipById = new Map(skipped.map((s) => [s.id, s.reason]));
 	assert.match(skipById.get("old-debt")!, /非死信范围/);
-	assert.match(skipById.get("fresh-1")!, /未超时/);
 	assert.match(skipById.get("old-live")!, /非终态|仍持有活窗|无记录/);
 });
 
-test("②接收方仍活（registry 活窗）→ 超时也不动", () => {
+test("②接收方仍活（registry 活窗）→ 不动", () => {
 	const { candidates } = scanLedgerForDeadLetters(seededLedger(), ctx({ live: ["api-abc"], status: { "api-abc": "running" } }));
 	assert.equal(candidates.length, 0);
 });
@@ -76,11 +74,11 @@ test("①void 落盘（P3a 事件版）：只落 void 事件；旧文件不回�
 		const prevEvents = process.env["PI_PROJECT_SWITCHER_STATE_ROOT"];
 		process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] = root;
 		try {
-			const r1 = voidStaleDeliveries({ confirm: true, now: NOW, staleMs: STALE_MS, root });
-			assert.equal(r1.written, 1);
-			assert.deepEqual(r1.candidates.map((c) => c.id), ["old-1"]);
+			const r1 = voidStaleDeliveries({ confirm: true, now: NOW, root });
+			assert.equal(r1.written, 2);
+			assert.deepEqual(r1.candidates.map((c) => c.id).sort(), ["fresh-1", "old-1"]);
 			// ③ 幂等：重跑零写入
-			const r2 = voidStaleDeliveries({ confirm: true, now: NOW, staleMs: STALE_MS, root });
+			const r2 = voidStaleDeliveries({ confirm: true, now: NOW, root });
 			assert.equal(r2.written, 0);
 			assert.equal(r2.candidates.length, 0);
 		} finally {
@@ -108,7 +106,7 @@ test("①void 落盘（P3a 事件版）：只落 void 事件；旧文件不回�
 		assert.ok(!proj.degraded);
 		applyEventOverlay(merged, proj);
 		const d = tabDispositions(Object.values(merged.deliveries), NOW, STALE_MS);
-		assert.equal(d.pending, 2); // fresh-1（未超时）+ old-live（接收方未终态，不在本场地 void 范围）
+		assert.equal(d.pending, 1); // old-live（接收方未终态，不在本场地 void 范围）
 		assert.equal(d.stalePending, 1); // old-live 待处置超时仍在计（未被误伤，仅提示）
 		assert.equal(merged.deliveries["old-1"].voided?.reason, "dead-letter"); // 叠加视图里已 voided（记录仍在）
 	} finally {

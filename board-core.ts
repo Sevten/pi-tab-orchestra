@@ -628,7 +628,7 @@ export function renderBoard(
 		const o = opts.ownership;
 		lines.push(
 			o.available
-				? `存活核对：活窗 ${live} = 窗口持有 ${o.window} + 快照活跃 ${o.fresh}${o.unknown > 0 ? ` + 未判定 ${o.unknown}（保守计活窗）` : ""} · 无主快照 ${o.orphaned}（不计活窗）`
+				? `存活核对：活窗 ${live} = 窗口持有 ${o.window} + 快照活跃 ${o.fresh}${o.unknown > 0 ? ` + 未判定 ${o.unknown}（保守计活窗）` : ""} · 无主快照 ${o.orphaned}${o.deadInferred > 0 ? ` + 台账死账 ${o.deadInferred}` : ""}（不计活窗）`
 				: `存活核对不可用（tmux 不可用；活窗计数保守沿用，未做归属判定）`,
 		);
 	}

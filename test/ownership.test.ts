@@ -38,6 +38,32 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		assert.match(countsLine(records), /活窗 0/);
 	});
 
+	it("②b 台账/投影来源 running 行无主（e2e 造数/僵尸）：内存视图标 dead-inferred，不计活窗不进页脚", () => {
+		// 2026-11-11 拍板：无窗口持有且快照无近期活动的台账 running 行不得计入活窗
+		const fake = snapRow("e2e-fake");
+		const { records, summary } = annotateSnapshotRunning(
+			[fake, snapRow("real", "p")],
+			new Set(["real"]), // e2e-fake 是台账来源行（不在快照来源集）
+			ctx({ legacy: { windowNames: new Set(["real"]), freshLabels: new Set(["real"]) } }),
+		);
+		const byLabel = new Map(records.map((r) => [r.label, r]));
+		assert.equal(byLabel.get("e2e-fake")!.status, "dead-inferred");
+		assert.equal(byLabel.get("real")!.status, "running");
+		assert.equal(summary.deadInferred, 1);
+		assert.match(countsLine(records), /活窗 1/);
+		assert.equal(countsKey(records).split("|")[0], "1");
+	});
+
+	it("②c 台账来源行有窗口持有：计活窗（不被误杀）", () => {
+		const { records } = annotateSnapshotRunning(
+			[snapRow("held")],
+			new Set([]),
+			ctx({ windowIdByLabel: new Map([["held", "@7"]]), aliveWindowIds: new Set(["@7"]) }),
+		);
+		assert.equal(records[0].status, "running");
+		assert.match(countsLine(records), /活窗 1/);
+	});
+
 	it("②有主快照行（windowId 活着 / 窗口名匹配）：照常 running", () => {
 		const byWindowId = annotateSnapshotRunning(
 			[snapRow("a")],

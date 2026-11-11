@@ -53,8 +53,7 @@ export interface WatchdogThresholds {
 	debtQuestionMin: number;
 	/** ⑧ DebtView：回执未处置超时（分钟，拍板 24h）。 */
 	receiptUnhandledMin: number;
-	/** ⑨ 交付唤起：origin 空闲超阈且有未消费投递（分钟，env PI_PPS_DELIVERY_WAKE_IDLE_MIN，默认 10）。
-	 *  兼作唤起后的沉默周期长度（同投递两次唤起的最小间隔）。 */
+	/** ⑨ 交付唤起：origin 空闲超阈且有无敲过的未消费投递（分钟，env PI_PPS_DELIVERY_WAKE_IDLE_MIN，默认 10）。 */
 	deliveryWakeIdleMin: number;
 }
 
@@ -395,15 +394,20 @@ export interface WakeDeliveryView {
 	/** 交付（deliver）时间 ISO，「已等」时长起算点。 */
 	settledAt: string;
 	originSessionId: string;
+	/** 接收方已终态（reported/exited/closed/dead-inferred）：不参与敲门（2026-11-11 拍板）。 */
+	receiverTerminal?: boolean;
 }
 
 /**
- * 交付唤起判定（纯函数；去重状态由调用方持久化）：
- * - 候选 = 未消费投递（调用方已按 ack/consume/void 过滤）∧ origin 空闲超 N 分钟；
- * - origin 活跃（最后活动在 N 分钟内）→ 不唤（门铃贴尾自然搭便车）；
- * - 同一投递同一沉默周期只唤一次：唤起即记 deliveryWakeAt，origin 仍不动也要
- *   等满 N 分钟（沉默周期重新计时）才可再唤（不逐轮轰炸）；
- * - origin 活动信号不可得（会话文件不在本机）→ 保守跳过，不盲唤。
+ * 交付唤起判定（纯函数；去重状态由调用方持久化；2026-11-11 晨会拍板改语义：
+ * 「新账敲门，旧账沉默」）：
+ * - 候选 = 未消费投递 ∧ 接收方未终态 ∧ origin 空闲超 N 分钟 ∧ 该投递从未敲过
+ *   （wakeState 无记录 = 新账）；旧债未消费不重敲（每沉默周期重发已废除）；
+ * - 同一投递终身只敲一次：敲过即记 deliveryWakeAt，永不再敲（去重收敛为
+ *   「新账一次」——账还在，只是不再敲门，明细与提醒走看板/工具拉取）；
+ * - 接收方已终态（reported/exited/closed/dead-inferred）的投递不参与敲门；
+ * - origin 活跃（最后活动在 N 分钟内）→ 不敲（门铃贴尾自然搭便车）；
+ * - origin 活动信号不可得（会话文件不在本机）→ 保守跳过，不盲敲。
  */
 export function evaluateDeliveryWakeSignals(
 	deliveries: WakeDeliveryView[],
@@ -416,11 +420,11 @@ export function evaluateDeliveryWakeSignals(
 	const next = { ...wakeState };
 	const out: WatchSignal[] = [];
 	for (const d of deliveries) {
+		if (d.receiverTerminal) continue; // 接收方已终态：不敲
+		if (next[d.id]) continue; // 旧账（已敲过）：不重敲
 		const lastActive = Date.parse(originLastActiveAt.get(d.originSessionId) ?? "");
-		if (!Number.isFinite(lastActive)) continue; // 活动信号不可得：保守不唤
-		if (now - lastActive < silenceMs) continue; // origin 活跃：不唤
-		const lastWake = Date.parse(next[d.id] ?? "");
-		if (Number.isFinite(lastWake) && now - lastWake < silenceMs) continue; // 同一沉默周期已唤过
+		if (!Number.isFinite(lastActive)) continue; // 活动信号不可得：保守不敲
+		if (now - lastActive < silenceMs) continue; // origin 活跃：不敲
 		const settledMs = Date.parse(d.settledAt);
 		const waited = Number.isFinite(settledMs) ? Math.max(0, now - settledMs) : 0;
 		const at = new Date(now).toISOString();
@@ -460,7 +464,7 @@ export interface WatchdogState {
 	lastAlertAt: Record<string, string>;
 	/** 全局最近一次告警时间（护栏 18 全局最小唤醒间隔）。 */
 	lastGlobalAlertAt?: string;
-	/** ⑨ 交付唤起去重：deliveryId → 上次唤起 ISO（同一沉默周期只唤一次）。 */
+	/** ⑨ 交付唤起去重：deliveryId → 上次唤起 ISO（新账敲一次；旧账永不重敲）。 */
 	deliveryWakeAt?: Record<string, string>;
 }
 

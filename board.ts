@@ -442,7 +442,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 				{ triggerTurn: false },
 			);
 			// 快照即基线：计数判变键以快照现势锚定，之后的推送只报增量变化
-			const { records } = collectRecords(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown");
+			const { records } = collectRecords(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", cachedOwnershipContext());
 			lastCountsKey = countsKey(records);
 			lastStates = countsStateOf(records);
 		} catch {
@@ -459,7 +459,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const sid = lastSessionId ?? ctx.getSessionId();
 		// 先经 buildBoardText 合并+落盘台账（保 ticker 路径的台账持久化语义），再取记录判变
 		buildBoardText(ctx.getEntries(), sid);
-		const { records } = collectRecords(ctx.getEntries(), sid);
+		const { records } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext());
 		const key = countsKey(records);
 		if (key === lastCountsKey) return; // 计数无变化：什么都不产生
 		lastCountsKey = key;
@@ -906,8 +906,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			try {
 				lastSessionId = ctx.sessionManager.getSessionId();
+				await refreshOwnershipContext(); // 活窗计数现势化（2026-11-11 拍板：只数真实活跃窗口）
 				const entries = ctx.sessionManager.getEntries();
-				const { records } = collectRecords(entries, lastSessionId ?? ctx.sessionManager.getSessionId()); // 只读：不落盘台账
+				const { records } = collectRecords(entries, lastSessionId ?? ctx.sessionManager.getSessionId(), cachedOwnershipContext()); // 只读：不落盘台账
 				const filter = params.tab?.trim();
 				const selected = filter
 					? records.filter((r) => r.label === filter || r.label.startsWith(filter))

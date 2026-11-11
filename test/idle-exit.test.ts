@@ -22,7 +22,7 @@ function tempDir(): string {
 
 test("idle timeout defaults to 30 minutes", () => {
 	assert.deepEqual(resolveIdleConfig({}), { minutes: DEFAULT_IDLE_MINUTES, warnings: [] });
-	assert.equal(DEFAULT_IDLE_MINUTES, 5); // §10 §15 定稿：idle 快速自退默认 5 分钟
+	assert.equal(DEFAULT_IDLE_MINUTES, 1440); // 2026-11-11 晨会拍板：默认放宽 24h（env/文件可调语义保留）
 });
 
 test("env overrides the file; 0 disables", () => {
