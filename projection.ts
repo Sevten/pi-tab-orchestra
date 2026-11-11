@@ -48,8 +48,14 @@ export interface ProjectionTab {
 	readDeliveryIds: Set<string>;
 	/** 最近一次 tab 级查看时刻（无 deliveryId 的 read 事件，销异常/退场类未读）。 */
 	lastReadAt?: string;
+	/** 最近一次终态（exit/close/tombstone/reconcile 终态）时刻：退场未读按「退场晚于查看」判定。 */
+	lastExitAt?: string;
+	/** 最近一次人工干预（steer/abort）时刻：watchdog 催办解除判据之一。 */
+	lastInterventionAt?: string;
 	/** 最近一次 ack 的处置档位（per deliveryId 取最新）。 */
 	lastDisposition: Map<string, string>;
+	/** 处置档位落档时刻（per deliveryId 取最新 ack 事件时间；催办解除判据用）。 */
+	lastDispositionAt: Map<string, string>;
 	/** 死信作废的 deliveryId 集（§8 void：默认视图隐藏，记录仍在）。 */
 	voidedIds: Set<string>;
 	note?: string;
@@ -160,6 +166,7 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 				unacked: new Map(),
 				readDeliveryIds: new Set(),
 				lastDisposition: new Map(),
+				lastDispositionAt: new Map(),
 				voidedIds: new Set(),
 				deliverCount: 0,
 				ackCount: 0,
@@ -189,6 +196,7 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 					unacked: new Map(),
 					readDeliveryIds: new Set(),
 					lastDisposition: new Map(),
+					lastDispositionAt: new Map(),
 					voidedIds: new Set(),
 					deliverCount: 0,
 					ackCount: 0,
@@ -219,9 +227,11 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 		switch (e.type) {
 			case "exit":
 				t.phase = "exited";
+				t.lastExitAt = e.at;
 				break;
 			case "close":
 				t.phase = "closed";
+				t.lastExitAt = e.at;
 				break;
 			case "deliver": {
 				t.deliverCount++;
@@ -247,6 +257,7 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 				t.ackCount++;
 				const id = (e["deliveryId"] as string) ?? "";
 				t.lastDisposition.set(id, (e["disposition"] as string) ?? "待处置");
+				t.lastDispositionAt.set(id, e.at);
 				t.unacked.delete(id);
 				break;
 			}
@@ -262,9 +273,16 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 				// 对账推断（窗口消亡等）：inferredPhase 终态可采（P3a：相位字段退役后
 				// 终态唯一来源 = 事件）；running/未知值不改。
 				const inferred = (e["inferredPhase"] as string) ?? "";
-				if (inferred === "exited" || inferred === "closed" || inferred === "dead-inferred") t.phase = inferred;
+				if (inferred === "exited" || inferred === "closed" || inferred === "dead-inferred") {
+					t.phase = inferred;
+					t.lastExitAt = e.at;
+				}
 				break;
 			}
+			case "intervene":
+				// 人工干预（steer/abort）：与 ack 同列催办解除证据（"人已经动过了"）
+				t.lastInterventionAt = e.at;
+				break;
 			case "spawn":
 			case "adopt":
 			case "reopen":
@@ -402,6 +420,9 @@ interface SnapshotTabJson {
 	readIds?: string[];
 	lastReadAt?: string;
 	lastDisposition: [string, string][];
+	lastDispositionAt?: [string, string][];
+	lastExitAt?: string;
+	lastInterventionAt?: string;
 	voided: string[];
 	note?: string;
 	goal?: string;
@@ -437,6 +458,9 @@ function projectionToSnapshot(proj: Projection, stamps: Record<string, [number, 
 			readIds: [...t.readDeliveryIds],
 			...(t.lastReadAt ? { lastReadAt: t.lastReadAt } : {}),
 			lastDisposition: [...t.lastDisposition.entries()],
+			lastDispositionAt: [...t.lastDispositionAt.entries()],
+			...(t.lastExitAt ? { lastExitAt: t.lastExitAt } : {}),
+			...(t.lastInterventionAt ? { lastInterventionAt: t.lastInterventionAt } : {}),
 			voided: [...t.voidedIds],
 			...(t.note !== undefined ? { note: t.note } : {}),
 			...(t.goal !== undefined ? { goal: t.goal } : {}),
@@ -463,6 +487,9 @@ function snapshotToProjection(s: SnapshotFileJson): Projection {
 				readDeliveryIds: new Set((t as { readIds?: string[] }).readIds ?? []),
 				...((t as { lastReadAt?: string }).lastReadAt ? { lastReadAt: (t as { lastReadAt?: string }).lastReadAt } : {}),
 				lastDisposition: new Map(t.lastDisposition),
+				lastDispositionAt: new Map(t.lastDispositionAt ?? []),
+				...((t as { lastExitAt?: string }).lastExitAt ? { lastExitAt: (t as { lastExitAt?: string }).lastExitAt } : {}),
+				...((t as { lastInterventionAt?: string }).lastInterventionAt ? { lastInterventionAt: (t as { lastInterventionAt?: string }).lastInterventionAt } : {}),
 				voidedIds: new Set(t.voided),
 				...(t.note !== undefined ? { note: t.note } : {}),
 				...(t.goal !== undefined ? { goal: t.goal } : {}),

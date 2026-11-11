@@ -103,24 +103,19 @@ export interface SnapshotView {
 	errorMailedAt?: string;
 }
 
+/**
+ * 信号面（2026-11-11 终稿，审计必修清理）：**纯异常五信号**。状态提醒类（未答提问/
+ * 轮次/运行龄/单命令/ctx 水位/overdue/投递债/回执挂账）已移入看板信息层，永不告警；
+ * 已退役 kind 不得复活（delivery-wake 同期退役）。催办事件用独立 kind
+ * "watchdog-urge" 落校准数据（不伪造成 err-burst）。
+ */
 export type SignalKind =
-	| "unanswered-question"
-	| "turn-hung"
-	| "long-command"
-	| "overdue"
-	| "age-overlong"
-	| "turns-overmany"
-	| "ctx-near-compact"
 	| "err-burst"
 	| "provider-error"
-	// BOARD-EVENTS-UNIFY §8 P2：DebtView 两条新规则
-	| "debt-question"
-	| "receipt-unhandled"
-	// 拉模式短延迟交付唤起（2026-11-10 拍板）：origin 空闲 + 未消费投递
-	| "delivery-wake"
-	// 2026-11-11 追单（§15.4 #9/#8）：出向超时 + 畸形工具连发
+	| "tool-void-burst"
 	| "out-stuck"
-	| "tool-void-burst";
+	| "turn-hung"
+	| "watchdog-urge";
 
 export interface WatchSignal {
 	kind: SignalKind;
@@ -395,7 +390,7 @@ export function findOriginInEntries(entries: unknown[]): { originSessionId: stri
 export function formatAlert(originProject: string, signals: (WatchSignal & { eventId?: string })[]): string {
 	const lines = signals.map((s) => {
 		const base = `- [${s.kind}]${s.eventId ? ` {event ${s.eventId}}` : ""} ${s.detail}`;
-		return s.kind === "unanswered-question" ? `${base}\n  → 可 /handoff ${s.tabLabel} 亲自接管（附交接简报）` : base;
+		return base;
 	});
 	return [
 		`[watchdog] ${originProject} 的 tab 出现 ${signals.length} 个异常信号（确定性轮询，未做任何处置，请判断）：`,

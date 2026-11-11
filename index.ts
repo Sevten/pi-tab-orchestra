@@ -1177,11 +1177,16 @@ export default function (pi: ExtensionAPI) {
 			if (proj.degraded) return;
 			const t = proj.tabs.get(label);
 			if (!t) return;
+			const sid = t.sessionId;
+			// tab 级对照标记（审计必修 3）：拉取即视作「这个 tab 的内容被看过了」——无论
+			// 有无 unacked 都发一条无 deliveryId 的 read，推进 lastReadAt。否则异常未读/
+			// 退场未读（非投递类）永远没有人清：projection 预留的「无 deliveryId = tab 级
+			// read」曾全仓无生产者，已退 tab 的「新 1」永远挂着。
+			emitEvent({ type: "read", tab: label, ...(sid ? { sessionId: sid } : {}), by: "origin" }, {});
 			const unread = [...t.unacked.values()].filter((u) => !(t.readDeliveryIds?.has(u.id)));
 			if (unread.length === 0) return;
 			const sorted = [...unread].sort((a, b) => (a.settledAt < b.settledAt ? -1 : 1));
 			const ids = view === "summary" ? [sorted[sorted.length - 1]!.id] : sorted.map((u) => u.id);
-			const sid = t.sessionId;
 			for (const id of ids) {
 				emitEvent({ type: "read", tab: label, ...(sid ? { sessionId: sid } : {}), deliveryId: id, by: "origin" }, {});
 			}

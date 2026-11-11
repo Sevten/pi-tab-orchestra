@@ -270,9 +270,9 @@ test("freshLabelsFromSnapshots：mtime 或 lastEventAt 在阈值内即新鲜；�
 	assert.deepEqual([...freshLabelsFromSnapshots(entries, 60 * 60000, now)].sort(), ["a", "b"]);
 });
 
-test("watchdog 同源判定：已关闭/无 windowId 的消亡行 overdue/turn-hung 零告警", async () => {
+test("watchdog 同源判定：已关闭/无 windowId 的消亡行 turn-hung 零告警（五信号面）", async () => {
 	const { filterDeadSignals } = await import("../watchdog.ts");
-	const mk = (kind: "overdue" | "turn-hung") => [{
+	const mk = (kind: "turn-hung" | "err-burst") => [{
 		kind,
 		originSessionId: "o",
 		tabSessionId: "",
@@ -283,12 +283,12 @@ test("watchdog 同源判定：已关闭/无 windowId 的消亡行 overdue/turn-h
 	}];
 	// 无 windowId 映射 + label 不在窗口名 + 会话不活 → 过滤（补录十八前映射缺失=保守存活，正是反复告警根因）
 	const legacy = { windowNames: new Set(["other"]), freshLabels: new Set<string>() };
-	assert.deepEqual(filterDeadSignals(mk("overdue"), new Map(), new Set(), legacy), []);
+	assert.deepEqual(filterDeadSignals(mk("turn-hung"), new Map(), new Set(), legacy), []);
 	assert.deepEqual(filterDeadSignals(mk("turn-hung"), new Map(), new Set(), legacy), []);
 	// label 匹配到窗口名 → 保留
-	assert.equal(filterDeadSignals(mk("overdue"), new Map(), new Set(["ghost", "other"])).length, 1);
-	// 非 overdue/turn-hung 信号不受 legacy 判定影响
-	const other = [{ ...mk("overdue")[0], kind: "err-burst" as const }];
+	assert.equal(filterDeadSignals(mk("turn-hung"), new Map(), new Set(["ghost", "other"])).length, 1);
+	// 非 turn-hung 信号不受 legacy 判定影响
+	const other = [{ ...mk("turn-hung")[0], kind: "err-burst" as const }];
 	assert.equal(filterDeadSignals(other, new Map(), new Set(), legacy).length, 1);
 });
 

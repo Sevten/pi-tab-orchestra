@@ -335,7 +335,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			Date.now(),
 		);
 		for (const s of sigs) {
-			if (s.kind === "debt-question" || s.kind === "receipt-unhandled" || s.kind === "unanswered-question") continue;
+			// 信号面 = 纯异常五信号（债务类已退役，无需再筛）
 			const fp = `anom:${s.kind}:${s.tabLabel}`;
 			const presented = presentedAnomaly.get(fp);
 			if (!presented) continue;
@@ -394,8 +394,12 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			// + 未查看异常（presentedAnomaly 晚于 lastReadAt）+ 退场未读（终态且无 tab 级查看）。
 			const readIds = pt?.readDeliveryIds ?? new Set<string>();
 			const unreadDeliveries = unackedList.filter((u) => !readIds.has(u.id)).length;
+			// 退场未读（审计必修 3）：终态事件晚于最近一次 tab 级查看才算未读——原判据
+			// 掺 readIds（投递精确销读集）且无时点比较，tab 级 read 也清不掉。
 			const exitUnread =
-				pt && TERMINAL_PHASES.has(pt.phase) && (!pt.lastReadAt || !readIds.size) ? 1 : 0;
+				pt && TERMINAL_PHASES.has(pt.phase) && (!pt.lastReadAt || (pt.lastExitAt ? pt.lastReadAt < pt.lastExitAt : false))
+					? 1
+					: 0;
 			const unread = unreadDeliveries + exitUnread + (anomalyUnread.get(r.label) ?? 0);
 			// 出 N：投影配对口径（downlink/consume 按 downlinkId 配对，按收方 sessionId
 			// 归属行；2026-11-11 修正数量差口径，见 BOARD-EVENTS-UNIFY §5）。
@@ -522,8 +526,12 @@ export default function boardExtension(pi: ExtensionAPI) {
 				}
 				for (const e of evs) {
 					if (e.type === "deliver") {
-						const kind = (e as { kind?: string }).kind ?? "";
-						tokens.set(`deliver:${e.deliveryId ?? e.id}`, kind === "提问" ? `[E3] ${e.tab} 新提问` : `[E1] ${e.tab} 正式回复（kind:${kind || "结论"}）`);
+						// E1/E3 判据按 kind 严格分流（2026-11-11 审计必修 1）：中间叙述 =
+						// 懒注入级，绝不产实质事件 token——否则空闲路径会为进度叙述起唤醒回合。
+						// 系统通知同理（催办信封自带 E2 通道，无需重复唤醒）。
+						const kind = (e as { kind?: string }).kind ?? "结论";
+						if (kind === "提问") tokens.set(`deliver:${e.deliveryId ?? e.id}`, `[E3] ${e.tab} 新提问`);
+						else if (kind === "结论") tokens.set(`deliver:${e.deliveryId ?? e.id}`, `[E1] ${e.tab} 正式回复`);
 					} else if (e.type === "exit") {
 						tokens.set(`exit:${e.tab}:${e.at}`, `[E3] ${e.tab} 已退场（自退留痕）`);
 					} else if (e.type === "system" && (e as { subtype?: string }).subtype === "tombstone") {

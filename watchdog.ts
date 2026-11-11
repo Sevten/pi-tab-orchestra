@@ -557,7 +557,7 @@ export function filterDeadSignals(
 	if (!windowIdByLabel || !aliveWindowIds) return signals;
 	return signals.filter(
 		(s) =>
-			!(s.kind === "overdue" || s.kind === "turn-hung" || s.kind === "age-overlong") ||
+			s.kind !== "turn-hung" ||
 			isTabAliveByLabel(s.tabLabel, windowIdByLabel, aliveWindowIds, legacy),
 	);
 }
@@ -637,12 +637,16 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 		// 处置动作判据：该 tab 欠账清零 / 有晚于注入时刻的处置登记 / 已退场 → 解除
 		if (proj.degraded) continue; // 投影不可用：保守不催
 		const t = proj.tabs.get(s.tabLabel);
+		// 解除判据（2026-11-11 审计必修 4）：欠账清零 / 已退场 / 晚于注入时刻的处置登记 /
+		// 晚于注入时刻的人工干预（steer/abort）。原实现把 lastDisposition 的值当对象取
+		// settledAt——投影存的是档位字符串，恒 undefined → 该分支永假。
 		const handled =
 			!t || t.unacked.size === 0 || TERMINAL_PHASES.has(t.phase) ||
-			[...t.lastDisposition.values()].some((d) => {
-				const ts = Date.parse((d as { settledAt?: string }).settledAt ?? "");
+			[...t.lastDispositionAt.values()].some((at) => {
+				const ts = Date.parse(at);
 				return Number.isFinite(ts) && ts >= pMs;
-			});
+			}) ||
+			(t.lastInterventionAt ? Date.parse(t.lastInterventionAt) >= pMs : false);
 		if (handled) continue;
 		const waited = Math.round((now - pMs) / 60000);
 		onceNext[fp] = new Date(now).toISOString();
@@ -654,8 +658,10 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	if (urged.length === 0) return;
 	// 阈值反馈记录：先记 events（拿到 id），邮件行内引用（watchdog_events 注释流依赖）
 	const stamp = new Date(now).toISOString().replace(/[^0-9]/g, "");
+	// 催办事件独立 kind（2026-11-11 审计）：此前伪造成 err-burst 会污染阈值校准数据
+	// （watchdog_events 标注「real/false-alarm」会把催办混进 err-burst 样本）。
 	const fakeSignals: WatchSignal[] = urged.map((u) => ({
-		kind: "err-burst",
+		kind: "watchdog-urge",
 		originSessionId: u.originSessionId,
 		tabSessionId: "",
 		tabLabel: "watchdog",

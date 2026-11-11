@@ -118,19 +118,13 @@ test("handoff 记录：写入/读回/坏文件护栏", () => {
 	}
 });
 
-test("formatAlert：unanswered-question 附 /handoff 建议，其余信号不带", () => {
+test("formatAlert：逐信号成行、合并计数、不带已退役信号的 /handoff 建议", () => {
 	const text = formatAlert("proj", [
-		{
-			kind: "unanswered-question",
-			originSessionId: "o",
-			tabSessionId: "t",
-			tabLabel: "web-1a2b3c4d",
-			tabProject: "p",
-			detail: "问题挂起 40 分钟",
-			at: "",
-		},
-		{ kind: "turn-hung", originSessionId: "o", tabSessionId: "t2", tabLabel: "a", tabProject: "p", detail: "回合内 50 分钟无事件", at: "" },
+		{ kind: "turn-hung", originSessionId: "o", tabSessionId: "t", tabLabel: "web-1a2b3c4d", tabProject: "p", detail: "回合内 50 分钟无事件", at: "" },
+		{ kind: "err-burst", originSessionId: "o", tabSessionId: "t2", tabLabel: "a", tabProject: "p", detail: "连续 3 个错误回合", at: "" },
 	]);
-	assert.match(text, /\[unanswered-question\].*问题挂起 40 分钟\n  → 可 \/handoff web-1a2b3c4d 亲自接管/);
-	assert.doesNotMatch(text, /→ 可 \/handoff a /);
+	assert.match(text, /2 个异常信号/);
+	assert.match(text, /\[turn-hung\] 回合内 50 分钟无事件/);
+	assert.match(text, /\[err-burst\] 连续 3 个错误回合/);
+	assert.doesNotMatch(text, /→ 可 \/handoff/);
 });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 // 本文件全部用例的模块级状态根隔离：snapshot.ts 的 STATE_ROOT 常量在首次
@@ -577,6 +577,39 @@ test("实质变化随消息贴尾（搭便车路径）：E1 正式回复注入�
 		await h.handlers.get("input")!({ type: "input", text: "hi3", source: "interactive" }, ctx);
 		assert.equal(h.sent.length, 1, "同事件不重复注入");
 	} finally {
+		cleanupLive(h);
+	}
+});
+
+test("审计必修1：kind:中间叙述不产实质事件 token——空闲路径绝不为进度叙述起唤醒回合", async () => {
+	const h = makeLiveHarness();
+	const evDir = join(h.dir, "events", "test-narr");
+	mkdirSync(evDir, { recursive: true });
+	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-narr", ...e });
+	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2" }) + "\n");
+	try {
+		const mod = await import("../board.ts");
+		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
+		const ctx = liveCtx(h, []);
+		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
+			v: 1, updatedAt: new Date().toISOString(),
+			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString() } },
+		}));
+		await h.handlers.get("session_start")!({}, ctx);
+		// 中间叙述 + 系统通知：懒注入级，不产 token
+		appendFileSync(join(evDir, "events.jsonl"), [
+			evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", kind: "中间叙述" }),
+			evLine({ id: "e3", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d2", kind: "系统通知" }),
+		].join("\n") + "\n");
+		// 随消息路径不注入
+		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
+		assert.equal(h.sent.length, 0, "中间叙述/系统通知不产实质事件 token");
+		// 空闲定时路径同样不注入（否则会给进度叙述起唤醒回合——审计必修 1）
+		process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
+		await sleepMs(400);
+		assert.equal(h.sent.length, 0, "空闲路径绝不为中间叙述起回合");
+	} finally {
+		delete process.env.PI_PPS_IDLE_PUSH_MIN;
 		cleanupLive(h);
 	}
 });
@@ -1276,6 +1309,77 @@ test("未读层+kind 分流（2026-11-11 拍板）：结论进 N、通知仅未�
 	}
 });
 
+test("审计必修3：tab 级 read（无 deliveryId）推进 lastReadAt——退场未读/异常未读可销", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-tabread-"));
+	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir;
+	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
+	try {
+		const evDir = join(dir, "events", "test-tabread");
+		mkdirSync(evDir, { recursive: true });
+		const now = Date.now();
+		const at = (msAgo: number): string => new Date(now - msAgo).toISOString();
+		const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, project: "test-tabread", ...e }) + "\n";
+		writeFileSync(join(evDir, "events.jsonl"), [
+			evLine({ id: "e1", at: at(60000), type: "spawn", tab: "gone-1", sessionId: "s-gone" }),
+			evLine({ id: "e2", at: at(30000), type: "exit", tab: "gone-1", sessionId: "s-gone" }),
+		].join(""));
+		writeFileSync(join(dir, "sess-tabread.json"), JSON.stringify({
+			v: 1, updatedAt: new Date().toISOString(),
+			tabs: { "gone-1": { label: "gone-1", project: "p", status: "exited", lastAt: new Date().toISOString() } },
+		}));
+		const { collectRecords } = await import("../board.ts");
+		let r = collectRecords([], "sess-tabread");
+		assert.equal(r.records.find((x) => x.label === "gone-1")?.counts?.unread, 1, "退场未读：终态晚于任何查看");
+		// tab 级 read（无 deliveryId）：拉取即视为看过 → 未读清零（审计必修 3 根因：此前无生产者）
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "r1", at: at(1000), type: "read", tab: "gone-1", sessionId: "s-gone", by: "origin" }));
+		r = collectRecords([], "sess-tabread");
+		assert.equal(r.records.find((x) => x.label === "gone-1")?.counts?.unread, 0, "tab 级 read 清退场未读（实测 doc-completeness-audit 的「新 1」永不消）");
+	} finally {
+		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("审计必修3b：异常未读也只靠 tab 级 read 清（presentedAnomaly 晚于 lastReadAt 才计）", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-anomread-"));
+	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir;
+	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
+	try {
+		const evDir = join(dir, "events", "test-anomread");
+		mkdirSync(evDir, { recursive: true });
+		const now = Date.now();
+		const at = (msAgo: number): string => new Date(now - msAgo).toISOString();
+		const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, project: "test-anomread", ...e }) + "\n";
+		writeFileSync(join(evDir, "events.jsonl"), [
+			evLine({ id: "e1", at: at(90000), type: "spawn", tab: "a-1", sessionId: "s-a" }),
+			evLine({ id: "e2", at: at(60000), type: "deliver", tab: "a-1", sessionId: "s-a", deliveryId: "d1", kind: "结论" }),
+		].join(""));
+		writeFileSync(join(dir, "sess-anomread.json"), JSON.stringify({
+			v: 1, updatedAt: new Date().toISOString(),
+			tabs: { "a-1": { label: "a-1", project: "p", status: "running", lastAt: new Date().toISOString() } },
+		}));
+		const { presentedAnomaly } = await import("../board-core.ts");
+		presentedAnomaly.set("anom:err-burst:a-1", at(20000));
+		const { collectRecords } = await import("../board.ts");
+		let r = collectRecords([], "sess-anomread");
+		const before = r.records.find((x) => x.label === "a-1")?.counts?.unread;
+		assert.ok((before ?? 0) >= 1, "异常未读在场（未查看）");
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "r1", at: at(1000), type: "read", tab: "a-1", sessionId: "s-a", by: "origin" }));
+		r = collectRecords([], "sess-anomread");
+		// 异常未读随 tab 级 read 清零；投递未读仍按 id 精确销读（拉取路径会同时发 per-delivery read）
+		assert.equal(r.records.find((x) => x.label === "a-1")?.counts?.unread, 1, "异常未读已清，仅剩投递未读");
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "r2", at: at(500), type: "read", tab: "a-1", sessionId: "s-a", deliveryId: "d1", by: "origin" }));
+		r = collectRecords([], "sess-anomread");
+		assert.equal(r.records.find((x) => x.label === "a-1")?.counts?.unread, 0, "投递级 read 补齐后全清");
+		presentedAnomaly.clear();
+	} finally {
+		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("STATE_ROOT 护栏：测试环境写生产状态目录必失败；非测试环境放行（结构性不可能回归）", async () => {
 	const { assertNotProductionStateRoot, isTestEnv, productionStateRoot } = await import("../test-guard.ts");
 	const home = process.env["HOME"];
@@ -1289,6 +1393,42 @@ test("STATE_ROOT 护栏：测试环境写生产状态目录必失败；非测试
 	assert.doesNotThrow(() => assertNotProductionStateRoot("/tmp/pps-isolated"));
 	// 非测试环境不设防（生产扩展自身写生产根合法）
 	assert.doesNotThrow(() => assertNotProductionStateRoot(prod, {}));
+	// 审计必修 2：子目录同样拦（events/<slug>、mailbox、boards 等写路径传的都是子目录，
+	// 原实现只做等值比较 → 全部漏网）
+	const testEnv = { NODE_ENV: "test", HOME: home } as NodeJS.ProcessEnv;
+	for (const sub of ["events/demo", "mailbox", "boards", "watchdog", "blobs"]) {
+		assert.throws(() => assertNotProductionStateRoot(join(prod, sub), testEnv), /拒绝写生产状态目录/, `子目录必须拦：${sub}`);
+	}
+	assert.doesNotThrow(() => assertNotProductionStateRoot("/tmp/pps-isolated/events/demo", testEnv), "隔离根的子目录放行");
+});
+
+test("审计必修2：真实写路径负向用例——测试环境直接写生产邮箱/事件目录必抛（不是空转护栏）", async () => {
+	const home = process.env["HOME"] ?? homedir();
+	const prod = join(home, ".pi/agent/pi-project-switcher");
+	const saved = { ...process.env };
+	process.env["NODE_ENV"] = "test";
+	try {
+		const { writeMail } = await import("../mailbox.ts");
+		assert.throws(
+			() => writeMail(join(prod, "mailbox"), {
+				kind: "delivery",
+				originSessionId: "o",
+				from: { label: "t", project: "p" },
+				delivery: { kind: "系统通知", text: "x", tabSessionId: "" },
+				at: new Date().toISOString(),
+			}),
+			/拒绝写生产状态目录/,
+			"写生产 mailbox 子目录必须抛错（原护栏对子目录空转）",
+		);
+		const { appendEvent } = await import("../events.ts");
+		assert.throws(
+			() => appendEvent(join(prod, "events", "demo"), { type: "note", tab: "t", text: "x" }),
+			/拒绝写生产状态目录/,
+			"写生产 events/<slug> 子目录必须抛错",
+		);
+	} finally {
+		process.env = saved;
+	}
 });
 
 /* ------------------------------------------------------------------ */

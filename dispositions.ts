@@ -361,6 +361,7 @@ export function loadMergedDeliveryLedger(sessionId: string, root = resolveStateR
 }
 
 export function saveDeliveryLedger(sessionId: string, ledger: DeliveryLedger, root = resolveStateRoot()): void {
+	assertNotProductionStateRoot(deliveryLedgerDir(root)); // 审计必修 2：写路径必须过护栏
 	try {
 		mkdirSync(deliveryLedgerDir(root), { recursive: true });
 		writeFileSync(deliveryLedgerPath(sessionId, root), JSON.stringify(ledger, null, "\t"));

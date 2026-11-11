@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -140,7 +140,7 @@ test("催办兜底：异常已注入但超阈无处置 → 催办信封（带数
 	}
 });
 
-test("催办解除：处置动作出现（ack 晚于注入时刻 / 欠账清零）→ 不催办", async () => {
+test("催办解除（审计必修 4）：两笔欠账 + 异常注入 40min，ack 其一 → 不再催办（不解除则催）", async () => {
 	const root = tempDir();
 	const mailbox = tempDir();
 	try {
@@ -148,16 +148,44 @@ test("催办解除：处置动作出现（ack 晚于注入时刻 / 欠账清零�
 		seedRegistry(root, [
 			{ windowId: "@1", label: "tab-slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", originSessionId: "origin-1" },
 		]);
-		// 处置登记：ack 晚于注入时刻（投影 lastDisposition）
-		mkdirSync(join(root, "events", "demo"), { recursive: true });
-		writeFileSync(join(root, "events", "demo", "events.jsonl"), JSON.stringify({
-			v: 1, id: "ack-1", at: new Date(NOW - 5 * 60000).toISOString(), type: "ack", tab: "slow-1",
-			deliveryId: "d1", disposition: "已交付", settledAt: new Date(NOW - 5 * 60000).toISOString(),
-		}) + "\n");
-		seedPresented("anom:overdue:slow-1", NOW - 40 * 60000);
-		seedOriginIdle(join(root, "s"), "origin-1");
-		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "s"), now: () => NOW });
-		assert.equal(listMailFor(mailbox, "origin-1").length, 0, "已处置不催办");
+		const d1 = new Date(NOW - 60 * 60000).toISOString();
+		const evDir = join(root, "events", "demo");
+		mkdirSync(evDir, { recursive: true });
+		const mkEvent = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, project: "demo", ...e }) + "\n";
+		writeFileSync(join(evDir, "events.jsonl"), [
+			mkEvent({ id: "d1", at: d1, type: "deliver", tab: "tab-slow-1", sessionId: "s-1", deliveryId: "d1", kind: "结论", settledAt: d1 }),
+			mkEvent({ id: "d2", at: d1, type: "deliver", tab: "tab-slow-1", sessionId: "s-1", deliveryId: "d2", kind: "结论", settledAt: d1 }),
+		].join(""));
+		const tick = () => {
+			seedOriginIdle(join(root, "s"), "origin-1");
+			runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "s"), now: () => NOW });
+		};
+		seedPresented("anom:turn-hung:tab-slow-1", NOW - 40 * 60000);
+		// 不解除：两笔欠账、无处置 → 催办
+		await tick();
+		assert.equal(listMailFor(mailbox, "origin-1").length, 1, "欠账未处置 → 催办");
+		// 重置终身一次标记，验证解除态（ack 其一：lastDispositionAt >= 注入时刻）
+		rmSync(join(root, "watchdog"), { recursive: true, force: true });
+		appendFileSync(join(evDir, "events.jsonl"), mkEvent({
+			id: "ack-1", at: new Date(NOW - 5 * 60000).toISOString(), type: "ack", tab: "tab-slow-1", sessionId: "s-1",
+			deliveryId: "d1", disposition: "已交付",
+		}));
+		rmSync(join(mailbox), { recursive: true, force: true });
+		mkdirSync(mailbox, { recursive: true });
+		await tick();
+		assert.equal(listMailFor(mailbox, "origin-1").length, 0, "ack 其一（晚于注入时刻）→ 解除催办（原实现恒 undefined 永假）");
+		// steer/abort 干预同样解除
+		rmSync(join(root, "watchdog"), { recursive: true, force: true });
+		rmSync(join(evDir, "events.jsonl"));
+		writeFileSync(join(evDir, "events.jsonl"), [
+			mkEvent({ id: "d1", at: d1, type: "deliver", tab: "tab-slow-1", sessionId: "s-1", deliveryId: "d1", kind: "结论", settledAt: d1 }),
+			mkEvent({ id: "d2", at: d1, type: "deliver", tab: "tab-slow-1", sessionId: "s-1", deliveryId: "d2", kind: "结论", settledAt: d1 }),
+			mkEvent({ id: "int-1", at: new Date(NOW - 3 * 60000).toISOString(), type: "intervene", tab: "tab-slow-1", sessionId: "s-1", action: "steer" }),
+		].join(""));
+		rmSync(join(mailbox), { recursive: true, force: true });
+		mkdirSync(mailbox, { recursive: true });
+		await tick();
+		assert.equal(listMailFor(mailbox, "origin-1").length, 0, "steer 干预晚于注入 → 解除催办");
 	} finally {
 		clearPresented();
 		rmSync(root, { recursive: true, force: true });

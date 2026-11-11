@@ -130,10 +130,10 @@ test("冷却去重：同信号冷却窗内只报一次，过窗再报；不同�
 		detail: "x",
 		at: min(99),
 	});
-	const first = pruneAndFilter(state, [mk("turn-hung"), mk("long-command")], 60 * 60000, NOW);
+	const first = pruneAndFilter(state, [mk("turn-hung"), mk("err-burst")], 60 * 60000, NOW);
 	assert.equal(first.alerts.length, 2);
 	state = first.state;
-	const again = pruneAndFilter(state, [mk("turn-hung"), mk("long-command")], 60 * 60000, NOW + 30 * 60000);
+	const again = pruneAndFilter(state, [mk("turn-hung"), mk("err-burst")], 60 * 60000, NOW + 30 * 60000);
 	assert.equal(again.alerts.length, 0); // 冷却窗内：零打扰
 	const later = pruneAndFilter(again.state, [mk("turn-hung")], 60 * 60000, NOW + 61 * 60000);
 	assert.equal(later.alerts.length, 1); // 过窗再报
@@ -189,11 +189,11 @@ test("全局冷却闸（护栏 18）：全局静默窗内整批压下，过窗�
 test("formatAlert：多信号合并一封、含处置免责", () => {
 	const text = formatAlert("proj", [
 		{ kind: "turn-hung", originSessionId: "o", tabSessionId: "t", tabLabel: "a", tabProject: "p", detail: "回合内 50 分钟无事件", at: "" },
-		{ kind: "long-command", originSessionId: "o", tabSessionId: "t", tabLabel: "a", tabProject: "p", detail: "命令 12 分钟", at: "" },
+		{ kind: "err-burst", originSessionId: "o", tabSessionId: "t", tabLabel: "a", tabProject: "p", detail: "连续 3 个错误回合", at: "" },
 	]);
 	assert.match(text, /2 个异常信号/);
 	assert.match(text, /\[turn-hung\] 回合内 50 分钟无事件/);
-	assert.match(text, /\[long-command\] 命令 12 分钟/);
+	assert.match(text, /\[err-burst\] 连续 3 个错误回合/);
 	assert.match(text, /未做任何处置/);
 	assert.match(text, /watchdog_events 工具/);
 });
