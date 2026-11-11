@@ -56,6 +56,8 @@ import {
 	countsKey,
 	countsOf,
 	isLiveOrDebtRow,
+	unionPendingDeliveries,
+	splitLocatablePending,
 	mechPhaseOf,
 	skeletonInstructions,
 	auditSkeleton,
@@ -280,7 +282,15 @@ function notifyQuiet(uiOrCtx: ExtensionContext["ui"] | ExtensionContext, text: s
  * 任何视图的字段口径（含 ctx%）从这里出发，不再各自拼装。只读不落盘；
  * 落盘由 renderBoardText（渲染路径）负责。
  */
-export function collectRecords(entries: unknown[], sessionId: string, ownership?: OwnershipContext): { ledger: BoardLedger; records: TabRecord[]; ownership?: OwnershipSummary; projectionDegraded?: string } {
+export function collectRecords(entries: unknown[], sessionId: string, ownership?: OwnershipContext): {
+	ledger: BoardLedger;
+	records: TabRecord[];
+	ownership?: OwnershipSummary;
+	projectionDegraded?: string;
+	/** 单 6：不可定位（无 sessionId）的待处置投递——不计未读/不成行/不唤醒，只供清理呈现。 */
+	unlocatableDeliveries?: Array<{ id: string; tab: string; kind: string }>;
+} {
+	const unlocatableDeliveries: Array<{ id: string; tab: string; kind: string }> = [];
 	const now = new Date();
 	const records: TabRecord[] = extractTabRecords(entries);
 	// P3a 读路径收敛：旧台账文件只读回放（不再写入，写入点已退役）；
@@ -366,6 +376,12 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			const u = proj?.tabs.get(rec.tab)?.unacked.get(rec.id);
 			if (u?.summary && !rec.summary) rec.summary = u.summary;
 		}
+		// 单 5：跨行全局去重——同一 deliveryId 可能同时出现在投影与台账（甚至被两侧
+		// 记在不同 label 下，如死账号改名/台账补记）；以投影为准，台账侧只在未被
+		// 任何行认领时补一笔，避免并集把一笔账算成两笔。
+		const projClaimedIds = new Set<string>();
+		if (proj) for (const pt of proj.tabs.values()) for (const id of pt.unacked.keys()) projClaimedIds.add(id);
+		const ledgerClaimedIds = new Set<string>();
 		for (const r of merged) {
 			const list = byTab.get(r.label);
 			if (list) r.deliveries = tabDispositions(list, now.getTime());
@@ -395,20 +411,41 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			// 投影为权威态（voided 已剔除；unacked 已排除已 ack），旧账本只补投影缺失项。
 			const inQ = pt ? unansweredQuestions(pt) : 0;
 			const unackedList = pt ? [...pt.unacked.values()] : [];
-			const inCount = pt
-				? unackedList.filter((u) => u.kind === "结论").length
-				: (list ?? []).filter((d) => !d.voided && d.disposition === "待处置" && d.kind === "结论").length;
-			const inQuestions = pt
-				? Math.max(inQ, unackedList.filter((u) => u.kind === "提问").length)
-				: Math.max(inQ, (list ?? []).filter((d) => !d.voided && d.disposition === "待处置" && d.kind === "提问").length);
+			// 单 5 · 台账兜底（2026-11-11 红单）：投影 ∪ 台账待处置。事件侧缺失（旧进程
+			// 只写台账不写 deliver 事件）时看板仍显示欠账；两侧都有则按 id 去重。
+			const ledgerPending = (list ?? []).filter(
+				(d) => !d.voided && d.disposition === "待处置" && !projClaimedIds.has(d.id) && !ledgerClaimedIds.has(d.id),
+			);
+			for (const d of ledgerPending) ledgerClaimedIds.add(d.id);
+			// 单 6：可定位性分流——投影侧以 tab 的 sessionId 为准，台账侧看记录自身。
+			const union = unionPendingDeliveries(
+				unackedList.map((u) => ({ ...u, sessionId: pt?.sessionId ?? null })),
+				ledgerPending.map((d) => ({ ...d, sessionId: d.sessionId ?? null })),
+			);
+			const { locatable, unlocatable } = splitLocatablePending(union.all);
+			for (const d of unlocatable) unlocatableDeliveries.push({ id: d.id, tab: r.label, kind: d.kind });
+			const inCount = locatable.filter((d) => d.kind === "结论").length;
+			const inQuestions = Math.max(inQ, locatable.filter((d) => d.kind === "提问").length);
 			// 未读层（2026-11-11 拍板）：M = 未销读实质事件数——未读投递（按 id 精确销读）
 			// + 未查看异常（presentedAnomaly 晚于 lastReadAt）+ 退场未读（终态且无 tab 级查看）。
 			const readIds = pt?.readDeliveryIds ?? new Set<string>();
-			const unreadDeliveries = unackedList.filter((u) => !readIds.has(u.id)).length;
+			// 单 6：台账独有待处置没有 deliveryId 级 read 可销（事件缺失 → 从未有逐 id
+			// read 事件），改由 **tab 级查看时点** 销：settledAt 晚于 lastReadAt 才算未读。
+			const ledgerOnlyIds = new Set(ledgerPending.map((d) => d.id));
+			const unreadDeliveries = locatable.filter((u) =>
+				ledgerOnlyIds.has(u.id)
+					? !pt?.lastReadAt || (u.settledAt ?? "") > (pt.lastReadAt ?? "")
+					: !readIds.has(u.id),
+			).length;
 			// 退场未读（审计必修 3）：终态事件晚于最近一次 tab 级查看才算未读——原判据
 			// 掺 readIds（投递精确销读集）且无时点比较，tab 级 read 也清不掉。
+			// 单 6：退场未读也必须「可定位」——没有 sessionId 的终态行既拉不到内容也销不掉，
+			// 计成未读只会变成永远消不掉的幽灵账（且会触发唤醒）。
 			const exitUnread =
-				pt && TERMINAL_PHASES.has(pt.phase) && (!pt.lastReadAt || (pt.lastExitAt ? pt.lastReadAt < pt.lastExitAt : false))
+				pt &&
+				Boolean(pt.sessionId) &&
+				TERMINAL_PHASES.has(pt.phase) &&
+				(!pt.lastReadAt || (pt.lastExitAt ? pt.lastReadAt < pt.lastExitAt : false))
 					? 1
 					: 0;
 			const unread = unreadDeliveries + exitUnread + (anomalyUnread.get(r.label) ?? 0);
@@ -417,9 +454,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			const outCount = pt ? pt.outstandingDownlink : 0;
 			r.counts = { inCount, inQuestions, outCount, unread };
 			// 单 2 可发现性：未处置投递逐条带 id（--detail 呈现，tab_close 提醒复用）
-			const pend = pt
-				? [...pt.unacked.values()].filter((u) => !pt.readDeliveryIds.has(u.id) || true).sort((a, b) => (a.settledAt < b.settledAt ? -1 : 1))
-				: (list ?? []).filter((d) => !d.voided && d.disposition === "待处置").sort((a, b) => (a.settledAt < b.settledAt ? -1 : 1));
+			const pend = [...locatable].sort((a, b) => ((a.settledAt ?? "") < (b.settledAt ?? "") ? -1 : 1));
 			if (pend.length > 0) {
 				r.pendingDeliveries = pend.slice(0, 10).map((d) => ({
 					id: d.id,
@@ -438,20 +473,31 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			if (rowLabels.has(label)) continue;
 			const pt = proj?.tabs.get(label);
 			const unackedList = pt ? [...pt.unacked.values()] : [];
-			const inCount = pt
-				? unackedList.filter((u) => u.kind === "结论").length
-				: list.filter((d) => !d.voided && d.disposition === "待处置" && d.kind === "结论").length;
-			const inQuestions = pt
-				? Math.max(unansweredQuestions(pt), unackedList.filter((u) => u.kind === "提问").length)
-				: list.filter((d) => !d.voided && d.disposition === "待处置" && d.kind === "提问").length;
+			// 单 5 · 台账兜底：孤儿行同样取并集（台账有、事件无的死账必须可发现可 ack）
+			const orphanLedgerPending = list.filter(
+				(d) => !d.voided && d.disposition === "待处置" && !projClaimedIds.has(d.id) && !ledgerClaimedIds.has(d.id),
+			);
+			for (const d of orphanLedgerPending) ledgerClaimedIds.add(d.id);
+			const union = unionPendingDeliveries(
+				unackedList.map((u) => ({ ...u, sessionId: pt?.sessionId ?? null })),
+				orphanLedgerPending.map((d) => ({ ...d, sessionId: d.sessionId ?? null })),
+			);
+			const { locatable, unlocatable } = splitLocatablePending(union.all);
+			for (const d of unlocatable) unlocatableDeliveries.push({ id: d.id, tab: label, kind: d.kind });
+			const inCount = locatable.filter((d) => d.kind === "结论").length;
+			const inQuestions = Math.max(pt ? unansweredQuestions(pt) : 0, locatable.filter((d) => d.kind === "提问").length);
 			if (inCount === 0 && inQuestions === 0) continue;
-			const sorted = (pt
-				? unackedList.map((u) => ({ id: u.id, kind: u.kind, settledAt: u.settledAt, summary: u.summary }))
-				: list.filter((d) => !d.voided && d.disposition === "待处置").map((d) => ({ id: d.id, kind: d.kind, settledAt: d.settledAt, summary: d.summary }))
-			).sort((a, b) => (a.settledAt < b.settledAt ? -1 : 1));
+			const sorted = [...locatable].sort((a, b) => ((a.settledAt ?? "") < (b.settledAt ?? "") ? -1 : 1));
 			const latest = sorted[sorted.length - 1];
 			const readIds = pt?.readDeliveryIds ?? new Set<string>();
-			const unread = unackedList.filter((u) => !readIds.has(u.id)).length || sorted.length;
+			// 单 6：孤儿行沿用同一销读口径——台账独有按 tab 级查看时点，投影投递按 id；
+			// 「|| sorted.length」旧写法会把已查看过的孤儿账永远算成未读（幽灵未读）。
+			const orphanLedgerIds = new Set(orphanLedgerPending.map((d) => d.id));
+			const unread = locatable.filter((u) =>
+				orphanLedgerIds.has(u.id)
+					? !pt?.lastReadAt || (u.settledAt ?? "") > (pt.lastReadAt ?? "")
+					: !readIds.has(u.id),
+			).length;
 			annotated.records.push({
 				label,
 				project: projectForTab(label) ?? "?",
@@ -472,7 +518,13 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	} catch {
 		/* 账本不可读：处置列整列 — */
 	}
-	return { ledger, records: annotated.records, ownership: annotated.summary, projectionDegraded };
+	return {
+		ledger,
+		records: annotated.records,
+		ownership: annotated.summary,
+		projectionDegraded,
+		unlocatableDeliveries,
+	};
 }
 
 /**

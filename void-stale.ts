@@ -161,7 +161,20 @@ export function voidStaleDeliveries(opts: {
 			written++;
 			opts.log?.(`void-stale: voided ${c.id} (tab=${rec.tab})`);
 			// 事件日志 void（§3.2）：逻辑作废，记录仍在（P3a：唯一写盘动作）
-			emitEvent({ type: "void", tab: rec.tab, recordId: rec.id, reason: "dead-letter", by: VOID_BY, at }, { stateRoot: root });
+			// 单 6：带上 sessionId（已知时）——void 事件若丢掉归属，事件日志里该 label
+			// 的最新归属会变空，已退 tab 从此不可定位、拉不到也销不了（现场踩过）。
+			emitEvent(
+				{
+					type: "void",
+					tab: rec.tab,
+					recordId: rec.id,
+					...(rec.sessionId ? { sessionId: rec.sessionId } : {}),
+					reason: "dead-letter",
+					by: VOID_BY,
+					at,
+				},
+				{ stateRoot: root },
+			);
 		}
 	}
 	return { candidates, skipped, written };

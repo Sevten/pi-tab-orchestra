@@ -1238,7 +1238,25 @@ export default function (pi: ExtensionAPI) {
 				if (at) presentedAtByLabel.set(labelOf, at);
 			}
 			const projSlug = projectForTab(label);
-			if (tabLevelReadNeeded(t, presentedAtByLabel)) {
+			// 单 6：台账独有待处置（事件侧缺失的旧写侧产物）不在投影 unacked 里，但看板按
+			// 「宁可多显」把它们算成未读。它们只能靠 **tab 级** read 销——判据 = 该记录
+			// settledAt 晚于最近一次 tab 级查看。否则又是一条拉取也销不掉的幽灵未读。
+			let ledgerOnlyUnreadAt: string | undefined;
+			try {
+				const led = loadMergedDeliveryLedger(mySessionId || "unknown", resolveStateRoot());
+				applyEventOverlay(led, proj);
+				for (const r of Object.values(led.deliveries)) {
+					if (r.tab !== label || r.voided || r.disposition !== "待处置") continue;
+					if (t.unacked.has(r.id)) continue; // 投影已覆盖：走逐 id 精确销读
+					if (!ledgerOnlyUnreadAt || r.settledAt > ledgerOnlyUnreadAt) ledgerOnlyUnreadAt = r.settledAt;
+				}
+			} catch {
+				/* 台账不可读：只走投影判据 */
+			}
+			const ledgerOnlyUnread = Boolean(
+				ledgerOnlyUnreadAt && (!t.lastReadAt || ledgerOnlyUnreadAt > t.lastReadAt),
+			);
+			if (tabLevelReadNeeded(t, presentedAtByLabel) || ledgerOnlyUnread) {
 				emitEvent({ type: "read", tab: label, ...(sid ? { sessionId: sid } : {}), ...(projSlug ? { project: projSlug } : {}), by: "origin" }, {});
 			}
 			if (unread.length === 0) return;
@@ -2269,7 +2287,7 @@ pi.registerTool({
 				const entries = ctx.sessionManager.getEntries();
 				// 归属判定上下文现势化（补录十九）：tmux 不可用时降级保守
 				const ownership = await refreshOwnershipContext();
-				const { records, ownership: summary } = collectRecords(entries, sid, ownership); // 与 /tab-board、活卡同一取数管线
+				const { records, ownership: summary, unlocatableDeliveries } = collectRecords(entries, sid, ownership); // 与 /tab-board、活卡同一取数管线
 				// 自发会话兜底：近窗内有快照但台账无记录的（手工/reopen 的 pi 会话）
 				// 也以在跑行呈现——tab_status 的可见性职责由看板口径继承。
 				const known = new Set(records.map((r) => r.label));
@@ -2326,7 +2344,14 @@ pi.registerTool({
 				const failLine = emitFails.length > 0
 					? `事件写入失败（最近 ${emitFails.length} 条）：${emitFails[emitFails.length - 1]!.at.slice(11, 16)} ${emitFails[emitFails.length - 1]!.eventType}→${emitFails[emitFails.length - 1]!.targetSlug} · ${emitFails[emitFails.length - 1]!.reason}`
 					: undefined;
-				const tail = [reconcileLine, failLine].filter(Boolean).join("\n");
+				// 单 6：不可定位投递（无会话归属）——不计未读/不成行/不唤醒，但必须可发现、
+				// 可清理；--full/--detail 才列 id，默认只报计数（避免又成一条"看不见的账"）。
+				const unloc = unlocatableDeliveries ?? [];
+				const unlocLine =
+					unloc.length > 0
+						? `不可定位投递 ${unloc.length} 笔（无会话归属，不计未读/不唤醒${full || detail ? `：${unloc.slice(0, 5).map((d) => `${d.tab}/${d.id.slice(-8)}`).join(" · ")}` : ""}；可 --void-stale 清理）`
+						: undefined;
+				const tail = [reconcileLine, failLine, unlocLine].filter(Boolean).join("\n");
 				return textResult(tail ? `${text}\n${tail}` : text);
 			} catch (err) {
 				return textResult(`Error building tab board: ${err instanceof Error ? err.message : String(err)}`);

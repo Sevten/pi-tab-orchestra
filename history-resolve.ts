@@ -103,8 +103,21 @@ export function labelsFromEventsRoots(roots: string[]): Map<string, LabelLookupH
 				...(typeof ev.sessionId === "string" && ev.sessionId ? { sessionId: ev.sessionId } : {}),
 				...(typeof ev.project === "string" && ev.project ? { project: ev.project } : {}),
 			};
+			// 单 6：**合并**而非覆盖——最新的那条事件可能是 void/reconcile 之类不带
+			// sessionId 的记账事件，直接覆盖会把已知归属丢掉，已退 tab 于是无法定位、
+			// 也无法拉取销读（现场：label has no sessionId in the event log）。
 			const prev = map.get(ev.tab);
-			if (!prev || hit.lastAt >= prev.lastAt) map.set(ev.tab, hit);
+			if (!prev) {
+				map.set(ev.tab, hit);
+				continue;
+			}
+			const newer = hit.lastAt >= prev.lastAt;
+			map.set(ev.tab, {
+				label: hit.label,
+				lastAt: newer ? hit.lastAt : prev.lastAt,
+				...(hit.sessionId ?? prev.sessionId ? { sessionId: hit.sessionId ?? prev.sessionId } : {}),
+				...(hit.project ?? prev.project ? { project: hit.project ?? prev.project } : {}),
+			});
 		}
 	}
 	return map;

@@ -458,8 +458,15 @@ interface SnapshotTabJson {
 	outstanding: number;
 }
 
+/** 快照结构世代（2026-11-11 单 5 增）：投影字段集变化必须 +1。
+ *  背景：旧版进程写的 v2 快照没有 readIds/lastReadAt/lastExitAt，stamps 命中后
+ *  被当作权威 → 退场未读恒 1（幽灵未读，不可销、不可定位、还触发唤醒）。 */
+const SNAPSHOT_GEN = 2;
+
 interface SnapshotFileJson {
 	v: 2;
+	/** 结构世代；缺失/不等 = 不命中，强制重放重建。 */
+	gen?: number;
 	/** 每项目失效判据：slug → [字节数, mtimeMs]。 */
 	stamps: Record<string, [number, number]>;
 	tabs: SnapshotTabJson[];
@@ -472,6 +479,7 @@ function snapshotPathOf(root: string): string {
 function projectionToSnapshot(proj: Projection, stamps: Record<string, [number, number]>): SnapshotFileJson {
 	return {
 		v: 2,
+		gen: SNAPSHOT_GEN,
 		stamps,
 		tabs: [...proj.tabs.values()].map((t) => ({
 			tab: t.tab,
@@ -582,7 +590,12 @@ export function readProjection(stateRoot?: string, opts: FoldOptions = {}): Proj
 	let cached: Projection | undefined;
 	try {
 		const parsed = JSON.parse(readFileSync(snapshotPathOf(root), "utf8")) as SnapshotFileJson;
-		if (parsed?.v === 2 && Array.isArray(parsed.tabs) && JSON.stringify(parsed.stamps) === JSON.stringify(stamps)) {
+		if (
+			parsed?.v === 2 &&
+			parsed.gen === SNAPSHOT_GEN &&
+			Array.isArray(parsed.tabs) &&
+			JSON.stringify(parsed.stamps) === JSON.stringify(stamps)
+		) {
 			cached = snapshotToProjection(parsed);
 		}
 	} catch {

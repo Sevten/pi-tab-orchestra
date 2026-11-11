@@ -42,6 +42,69 @@ import type { OwnershipSummary } from "./reconcile-core.ts";
 import type { BoardFiveState } from "./projection.ts";
 
 /** §15 定稿：每行欠账两计数——进 N（tab→origin 未处置投递）/ 出 N（origin→tab 未消费下行）。 */
+/** 待处置投递的最小形状（投影 unacked 与旧台账记录同构取这几个字段）。 */
+export interface PendingDeliveryLike {
+	id: string;
+	kind: string;
+	settledAt?: string;
+	summary?: string;
+	/** 归属会话（可定位 = 能拉取正文/销读）。缺/null = 幽灵账。 */
+	sessionId?: string | null;
+}
+
+/**
+ * 待处置投递并集（单 5 · 台账兜底，2026-11-11 红单）：
+ * 投影（deliver 事件 fold）是权威态，但**事件缺失时不得吞账**——台账里有、事件里没有
+ * 的待处置投递同样必须进看板（宁可多显不可漏显）。
+ * - 去重键 = deliveryId（同一笔既在投影又在台账只算一次）；
+ * - 返回 `perLedgerOnly` 便于对账/诊断（>0 即「事件侧缺失」的可见证据）；
+ * - 只做纯计算：voided/已处置的过滤由调用方（已 applyEventOverlay 的台账）完成。
+ */
+export function unionPendingDeliveries(
+	projected: readonly PendingDeliveryLike[],
+	ledged: readonly PendingDeliveryLike[],
+): { all: PendingDeliveryLike[]; inCount: number; inQuestions: number; perLedgerOnly: number } {
+	const seen = new Set<string>();
+	const all: PendingDeliveryLike[] = [];
+	for (const d of projected) {
+		if (!d.id || seen.has(d.id)) continue;
+		seen.add(d.id);
+		all.push(d);
+	}
+	let perLedgerOnly = 0;
+	for (const d of ledged) {
+		if (!d.id || seen.has(d.id)) continue;
+		seen.add(d.id);
+		all.push(d);
+		perLedgerOnly++;
+	}
+	return {
+		all,
+		inCount: all.filter((d) => d.kind === "结论").length,
+		inQuestions: all.filter((d) => d.kind === "提问").length,
+		perLedgerOnly,
+	};
+}
+
+/**
+ * 幽灵账分流（单 6，2026-11-11 红单追加）：**不可定位**（无 sessionId）的待处置投递
+ * 不计进计数、不成行、不触发唤醒——它既拉不到正文也销不掉未读，把它当「实质变化」只会
+ * 制造无法处置的欠账。仍然保留在返回值里（`unlocatable`），供 --full/清理项呈现。
+ * 已退但 **sessionId 齐全**的投递不在此列：它可定位、可拉取、可销读（正常欠账）。
+ */
+export function splitLocatablePending(records: readonly PendingDeliveryLike[]): {
+	locatable: PendingDeliveryLike[];
+	unlocatable: PendingDeliveryLike[];
+} {
+	const locatable: PendingDeliveryLike[] = [];
+	const unlocatable: PendingDeliveryLike[] = [];
+	for (const d of records) {
+		if (typeof d.sessionId === "string" && d.sessionId.trim() !== "") locatable.push(d);
+		else unlocatable.push(d);
+	}
+	return { locatable, unlocatable };
+}
+
 export interface TabCounts {
 	inCount: number;
 	/** 未读数（2026-11-11 拍板）：未销读实质事件数（投递精确销读 + 异常/退场 tab 级查看销）。 */

@@ -1553,3 +1553,30 @@ test("分拣审计诊断静默：违规只走 debug 开关（默认不进用户�
 	}
 	assert.deepEqual(out, [], "未设 PI_PPS_DEBUG=1 → 诊断零输出（违规信息已在卡内标注）");
 });
+
+/* 单 5 · 台账兜底（红单 P0 回归）：投影 ∪ 台账待处置并集 */
+import { unionPendingDeliveries } from "../board-core.ts";
+
+test("unionPendingDeliveries：按 id 去重、只台账侧计数 perLedgerOnly、kind 分流", () => {
+	const proj = [
+		{ id: "d1", kind: "结论" },
+		{ id: "d2", kind: "提问" },
+	];
+	const ledger = [
+		{ id: "d2", kind: "提问" }, // 两侧都有 → 去重
+		{ id: "d3", kind: "结论" }, // 仅台账（事件缺失）
+		{ id: "d4", kind: "中间叙述" },
+	];
+	const u = unionPendingDeliveries(proj, ledger);
+	assert.equal(u.all.length, 4, "并集去重后 4 笔");
+	assert.equal(u.inCount, 2, "结论 = d1 + d3");
+	assert.equal(u.inQuestions, 1, "提问 = d2（只算一次）");
+	assert.equal(u.perLedgerOnly, 2, "仅台账侧 = d3 + d4（事件缺失的可见证据）");
+});
+
+test("unionPendingDeliveries：空输入/重复 id 不产生幽灵计数", () => {
+	assert.deepEqual(unionPendingDeliveries([], []), { all: [], inCount: 0, inQuestions: 0, perLedgerOnly: 0 });
+	const dup = unionPendingDeliveries([{ id: "x", kind: "结论" }, { id: "x", kind: "结论" }], []);
+	assert.equal(dup.inCount, 1);
+	assert.equal(dup.perLedgerOnly, 0);
+});

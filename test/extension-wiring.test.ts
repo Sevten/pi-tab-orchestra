@@ -82,6 +82,8 @@ interface Steward {
 	stateRoot: string;
 	/** Mail as the tab would send it (then wait for the poller to pick it up). */
 	mail(body: Omit<Mail, "id">): Promise<void>;
+	/** 跑一次 tab_board 工具（与 /tab-board 同取数管线），返回渲染文本。 */
+	board(params?: Record<string, unknown>): Promise<string>;
 	input(text: string, source?: "interactive" | "rpc" | "extension"): Promise<unknown>;
 }
 
@@ -225,6 +227,15 @@ async function withSteward(
 		async mail(body) {
 			writeMail(mailbox, body);
 			await sleep(150); // poller interval is 40ms
+		},
+		async board(params = {}) {
+			const tool = tools.get("tab_board") as { execute?: (...a: unknown[]) => unknown } | undefined;
+			if (!tool?.execute) return "";
+			const res = (await tool.execute("t-board", params, undefined, undefined, ctx)) as
+				| { content?: Array<{ text?: string }> }
+				| string;
+			if (typeof res === "string") return res;
+			return (res?.content ?? []).map((c) => c.text ?? "").join("\n");
 		},
 		async input(text, source = "interactive") {
 			return fire("input", { type: "input", text, source });
@@ -902,5 +913,40 @@ test("offline ack：死信（voided）记录不可处置，且活窗路径旧文
 		const res = await ack.execute("t1", { deliveryId: "dead-d-void", outcome: "已交付" });
 		assert.match(res.content[0]!.text, /voided/);
 		assert.ok(!allEventsText(s.stateRoot).includes('"deliveryId":"dead-d-void"'), "死信不落 ack");
+	});
+});
+
+/* ---------------------------------------------------------------- */
+/* 红单 P0 回归（单 5）：claim → 事件 / 台账兜底                       */
+/* ---------------------------------------------------------------- */
+
+test("端到端（红单 P0 回归）：真实邮箱投递 → origin claim → deliver 事件落盘 + 看板记 1", async () => {
+	await withSteward(async (s) => {
+		await s.mail(deliveryFrom(s, "结论", "e2e claim 正文第一行", { label: "e2e-claim" }));
+		const text = allEventsText(s.stateRoot);
+		const evs = text
+			.split("\n")
+			.filter(Boolean)
+			.map((l) => JSON.parse(l) as Record<string, unknown>)
+			.filter((e) => e.type === "deliver");
+		assert.equal(evs.length, 1, "claim 必落且只落一条 deliver 事件（两侧一致的前提）");
+		assert.equal(evs[0]!.tab, "e2e-claim");
+		assert.equal(evs[0]!.kind, "结论");
+		assert.match(String(evs[0]!.summary ?? ""), /e2e claim/);
+		// 同一笔在看板上可见（事件侧齐 → 计数来自投影）
+		const board = await s.board();
+		assert.match(board, /待处置 1/);
+		assert.match(board, /e2e-claim/);
+	});
+});
+
+test("台账兜底（红单 P0 回归）：事件缺失时看板仍显示待处置，不吞账", async () => {
+	await withSteward(async (s) => {
+		// 模拟现场：旧进程只写台账、不写 deliver 事件（事件侧完全缺失）
+		seedLedgerRecord(s, { id: "ledger-only-1", tab: "ledger-only-tab", sessionId: "ledger-only-sess" });
+		assert.ok(!allEventsText(s.stateRoot).includes("ledger-only-1"), "前提：事件侧确实缺失");
+		const board = await s.board();
+		assert.match(board, /待处置 1/, "台账有、事件无 → 仍须显示待处置（宁可多显不可漏显）");
+		assert.match(board, /ledger-only-tab/);
 	});
 });
