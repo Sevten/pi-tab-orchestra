@@ -563,6 +563,31 @@ let lastSessionId: string | undefined;
 let lastBoardSignature: string | undefined;
 /** 最近一次推送时的 label→五态映射（门铃行带名：变化单名取差集，P3b）。 */
 let lastStates: Map<string, TabCounts> | undefined;
+/**
+ * 入向修订号（P2 判据精修，2026-11-11）：**只有「有事发生」才自增**——
+ * tab 交回（deliver/系统通知到达）、异常信号新成立、tab 起跑/退场/相位变化。
+ * origin 自己的动作（ack/销读/干预/void/清收）不自增：它们会改签名，但只推基线，
+ * 绝不唤醒——**唤醒只响应「有事发生」，不响应「我处理过」**。
+ */
+let inboundRevision = 0;
+/** 最近一次把看板交给 origin 时的入向修订号（input 搭便车也算「已看到」）。 */
+let pushedRevision = 0;
+/** 上一拍的「结构指纹」（label→相位 + 异常集）：用于识别起跑/退场/异常新成立。 */
+let lastStructureKey = "";
+
+/** 入向事件到达（deliver/系统通知等 tab 侧来信）：唤醒只认它。 */
+export function noteInboundEvent(): void {
+	inboundRevision++;
+}
+
+/** 测试复位：进程级判变状态（与 resetWakeBudget 同族）。 */
+export function resetWakeGate(): void {
+	inboundRevision = 0;
+	pushedRevision = 0;
+	lastStructureKey = "";
+	lastBoardSignature = undefined;
+	lastStates = undefined;
+}
 /** 最近活动时刻（活跃期绝不碰前缀）。 */
 let lastActivityMs = Date.now();
 /** 本空闲窗是否已请求过维护压缩。 */
@@ -690,13 +715,47 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const anomalyLabels = activeAnomalyFingerprints();
 		const sig = boardSignatureOf(records, anomalyLabels);
 		const changed = sig !== lastBoardSignature;
+		// 结构变化（起跑/退场/相位切换/异常新成立）本身就是入向事件；origin 的处置
+		// 动作（ack/销读/干预/清收）不改结构，因此不会把修订号推上去。
+		// 注意：结构指纹取**全部行**（不筛默认视图）——ack/销读会让行因欠账归零而退出
+		// 视图，那不是「有事发生」，不能算入向事件。另外把投影里的 **deliver 事件计数**
+		// 纳入指纹：deliver 只增不减，ack/read/void 都不改它，因此「有新投递」无论由哪个
+		// 进程 claim 都能被识别（本进程没走 receiveDelivery 也不会漏）。
+		let deliveryGeneration = "";
+		try {
+			const pr = readProjection();
+			if (!pr.degraded) {
+				deliveryGeneration = [...pr.tabs.values()].map((t) => `${t.tab}:${t.deliverCount}`).sort().join(",");
+			}
+		} catch {
+			/* 投影不可用：只靠结构与显式入向通知 */
+		}
+		const structureKey = [
+			...records.map((r) => `${r.label}:${mechPhaseOf(r)}`).sort(),
+			`anom:${[...anomalyLabels].sort().join(",")}`,
+			`deliver:${deliveryGeneration}`,
+		].join(";");
+		if (lastStructureKey === "") lastStructureKey = structureKey;
+		else if (structureKey !== lastStructureKey) {
+			lastStructureKey = structureKey;
+			inboundRevision++;
+		}
 		// 首个 tick 只锚定基线（不拿「从未推送过」当变化——否则会话一空闲就假唤醒）
 		if (source === "idle" && lastBoardSignature === undefined) {
 			lastBoardSignature = sig;
 			lastStates = countsStateOf(records);
+			pushedRevision = inboundRevision;
 			return;
 		}
-		if (source === "idle" && !changed && !evidence?.length) return; // S2：无实质变化不唤醒
+		if (source === "idle" && (!changed || inboundRevision <= pushedRevision) && !evidence?.length) {
+			// 无实质变化 **或** 变化只由 origin 自身的处置动作造成（ack/销读/干预/清收）：
+			// 推进基线，不唤醒——不向 origin 汇报它自己刚做过的事。
+			if (changed) {
+				lastBoardSignature = sig;
+				lastStates = countsStateOf(records);
+			}
+			return;
+		}
 		const line = countsRoster(records, source === "input" ? lastStates : undefined, {
 			anomalyLabels,
 			usurge: evidence,
@@ -735,6 +794,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 注入成功即推进基线；异常呈现登记催办时钟（首报时刻，不随重复推送重置）
 		lastBoardSignature = sig;
 		lastStates = countsStateOf(records);
+		pushedRevision = inboundRevision;
 		try {
 			const liveRoot = process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT;
 			const own = cachedOwnershipContext();
@@ -802,6 +862,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 		unifiedNextCompactAt = 0;
 		lastBoardSignature = undefined; // 基线=现势（首个 input 搭便车时锚定，不回溯轰炸）
 		lastStates = undefined;
+		lastStructureKey = "";
+		pushedRevision = inboundRevision; // 新会话基线：既有入向事件不回溯唤醒
 		void refreshOwnershipContext();
 		sessionRef = {
 			getSessionId: () => ctx.sessionManager.getSessionId(),

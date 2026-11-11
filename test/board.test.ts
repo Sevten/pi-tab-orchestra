@@ -1580,3 +1580,85 @@ test("unionPendingDeliveries：空输入/重复 id 不产生幽灵计数", () =>
 	assert.equal(dup.inCount, 1);
 	assert.equal(dup.perLedgerOnly, 0);
 });
+
+/* P2 判据精修（2026-11-11 红单）：唤醒只响应「有事发生」，不响应「我处理过」 */
+test("P2 唤醒门禁：ack/销读只推基线不唤醒；新 deliver 才唤醒；无变化/漂移不唤醒", async () => {
+	const { resetWakeBudget } = await import("../board-core.ts");
+	const { resetWakeGate } = await import("../board.ts");
+	const h = makeLiveHarness();
+	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001"; // 空闲阈 60ms
+	const evDir = join(h.dir, "events", "test-p2");
+	mkdirSync(evDir, { recursive: true });
+	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-p2", ...e });
+	writeFileSync(
+		join(evDir, "events.jsonl"),
+		[
+			evLine({ id: "e1", type: "spawn", tab: "web-p2", sessionId: "s-p2" }),
+			evLine({ id: "e2", type: "deliver", tab: "web-p2", sessionId: "s-p2", deliveryId: "d1", kind: "结论", summary: "验收已落地" }),
+		].join("\n") + "\n",
+	);
+	try {
+		const mod = await import("../board.ts");
+		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
+		const ctx = liveCtx(h, []);
+		writeFileSync(
+			join(h.dir, "sess-live-1.json"),
+			JSON.stringify({
+				v: 1,
+				updatedAt: new Date().toISOString(),
+				tabs: { "web-p2": { label: "web-p2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+			}),
+		);
+		await h.handlers.get("session_start")!({}, ctx);
+		resetWakeBudget();
+		resetWakeGate(); // 进程级判变状态：与上一个用例隔离
+		await sleepMs(320);
+		assert.equal(h.sent.length, 0, "首个 tick 只锚定基线");
+
+		// ① origin 自己 ack 一笔（待处置 1→0）：签名变了，但没有任何入向事件 → 不唤醒
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "ack", tab: "web-p2", sessionId: "s-p2", deliveryId: "d1", disposition: "已交付", by: "origin" }) + "\n");
+		await sleepMs(320);
+		assert.equal(h.sent.length, 0, "① ack 只推基线，不唤醒（不向 origin 汇报它自己刚做的事）");
+
+		// ② origin 自己销读（未读 1→0）：同样不唤醒
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e4", type: "read", tab: "web-p2", sessionId: "s-p2", by: "origin" }) + "\n");
+		await sleepMs(320);
+		assert.equal(h.sent.length, 0, "② 销读不唤醒");
+
+		// ②b 轮次/运行龄/ctx 漂移（「还在干活」）不唤醒
+		writeFileSync(
+			join(h.dir, "sess-live-1.json"),
+			JSON.stringify({
+				v: 1,
+				updatedAt: new Date().toISOString(),
+				tabs: {
+					"web-p2": {
+						label: "web-p2",
+						project: "b",
+						status: "reported",
+						lastAt: new Date().toISOString(),
+						live: { turns: 42, startedAt: new Date(Date.now() - 3600_000).toISOString(), ctxPercent: 0.4 },
+					},
+				},
+			}),
+		);
+		await sleepMs(320);
+		assert.equal(h.sent.length, 0, "轮次/龄/ctx 漂移不唤醒（不回退）");
+
+		// ③ 真有新 deliver 且空闲满阈值 → 唤醒，且带出这笔
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e5", type: "deliver", tab: "web-p2", sessionId: "s-p2", deliveryId: "d2", kind: "结论", summary: "第二轮验收" }) + "\n");
+		await sleepMs(320);
+		assert.equal(h.sent.length, 1, "③ 新 deliver = 入向事件 → 唤醒");
+		const content = (h.sent[0] as unknown as { content: string }).content;
+		assert.match(content, /\[tab 看板\]/);
+		assert.match(content, /第二轮验收/, "带出的正是新投递的机械摘要");
+		assert.equal(h.sent[0]!.customType, "user-message", "唤醒起回合");
+
+		// ④ 唤醒后无新事 → 不重复唤醒
+		await sleepMs(320);
+		assert.equal(h.sent.length, 1, "无新入向事件零唤醒（不回退）");
+	} finally {
+		delete process.env.PI_PPS_IDLE_PUSH_MIN;
+		cleanupLive(h);
+	}
+});
