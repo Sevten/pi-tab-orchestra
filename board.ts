@@ -83,6 +83,7 @@ import {
 import { readProjection, unansweredQuestions, TERMINAL_PHASES, type ProjectionResult } from "./projection.ts";
 import type { TabCounts } from "./board-core.ts"; // §15 门铃行带名差集（进/出计数）
 import { applyEventOverlay } from "./dispositions.ts";
+import { reconcileDeliveryEvents } from "./delivery-reconcile.ts"; // 单 1 必修 3
 
 /** 终态台账相位集（事件叠加可覆盖的目标；orphan-snapshot 是渲染层视图不劫）。 */
 const TERMINAL_TAB_STATUS: ReadonlySet<string> = new Set(["exited", "closed", "dead-inferred"]);
@@ -597,7 +598,20 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const content = evidence?.length ? `${line}\n${evidence.join("\n")}` : line;
 		try {
 			if (source === "idle") {
-				if (!allowWakeTurn()) return; // S8 超限：不唤醒不注入，基线不动（下次搭便车带出）
+				if (!allowWakeTurn()) {
+					// 单 1 必修 6：唤醒被预算抑制也要留痕（到了、有变化、但没醒——可归因）
+					emitEvent(
+						{
+							type: "wake-suppressed",
+							reason: "budget",
+							source,
+							signature: sig.slice(0, 200),
+							by: "board",
+						},
+						{ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT },
+					);
+					return; // S8 超限：不唤醒不注入，基线不动（下次搭便车带出）
+				}
 				(activePi as unknown as { sendUserMessage?: (c: string, o?: unknown) => void })?.sendUserMessage?.(
 					`${content}\n（看板唤醒：用户已沉默 ≥${resolveIdlePushMin(process.env)} 分钟且有看板变化，请处置或继续）`,
 					{ deliverAs: "followUp" },
@@ -1097,14 +1111,14 @@ export default function boardExtension(pi: ExtensionAPI) {
 							// tab 级 read（2026-11-11 复审附带）：经 portfolio 定点查看同样要销
 							// 异常未读/退场未读（非投递类），与「拉取实际返回即销」同口径。
 							try {
-								emitEvent({ type: "read", tab: r.label, ...(t.sessionId ? { sessionId: t.sessionId } : {}), by: "origin" }, {});
+								emitEvent({ type: "read", tab: r.label, ...(t.sessionId ? { sessionId: t.sessionId } : {}), ...(r.project ? { project: r.project } : {}), by: "origin" }, {});
 							} catch {
 								/* 销读失败不致命 */
 							}
 							for (const u of t.unacked.values()) {
 								if (!t.readDeliveryIds.has(u.id)) {
 									try {
-										emitEvent({ type: "read", tab: r.label, ...(t.sessionId ? { sessionId: t.sessionId } : {}), deliveryId: u.id, by: "origin" }, {});
+										emitEvent({ type: "read", tab: r.label, ...(t.sessionId ? { sessionId: t.sessionId } : {}), ...(r.project ? { project: r.project } : {}), deliveryId: u.id, by: "origin" }, {});
 									} catch {
 										/* 销读失败不致命 */
 									}
@@ -1113,7 +1127,20 @@ export default function boardExtension(pi: ExtensionAPI) {
 						}
 					}
 				}
-				return textResult(JSON.stringify(view, null, 2));
+				// 单 1 必修 3：账实对账（缺失投递 = 事件里没有、账本里有）随结构化结果回报
+				const rec = reconcileDeliveryEvents({ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT });
+				const withReconcile = rec.missing.length > 0 || rec.skipped
+					? {
+							...view,
+							reconcile: {
+								lostDeliveries: rec.missing.length,
+								reportedThisRun: rec.reported,
+								tabs: [...new Set(rec.missing.map((m) => m.tab))],
+								...(rec.skipped ? { skipped: rec.skipped } : {}),
+							},
+						}
+					: view;
+				return textResult(JSON.stringify(withReconcile, null, 2));
 			} catch (err) {
 				return textResult(`Error building portfolio: ${err instanceof Error ? err.message : String(err)}`);
 			}

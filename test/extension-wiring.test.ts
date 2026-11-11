@@ -15,7 +15,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -29,6 +29,28 @@ import { writeDownlink, listDownlinksFor } from "../downlink.ts";
 import { runWatchdogTick } from "../watchdog.ts";
 import { presentedAnomaly } from "../board-core.ts";
 import { listMailFor } from "../mailbox.ts";
+
+/**
+ * 单 1：上行事件现在带显式 project（落在该 tab 所属项目的 slug 下），
+ * 因此断言要跨 slug 读全部事件日志，而不是盯死某个 slug 的 events.jsonl。
+ */
+function allEventsText(stateRoot: string): string {
+	const dir = join(stateRoot, "events");
+	let out = "";
+	try {
+		for (const name of readdirSync(dir)) {
+			const p = join(dir, name, "events.jsonl");
+			try {
+				out += readFileSync(p, "utf8");
+			} catch {
+				/* 无日志的 slug */
+			}
+		}
+	} catch {
+		return "";
+	}
+	return out;
+}
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const rand = () => randomBytes(4).toString("hex");
@@ -731,7 +753,7 @@ test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解
 			const steer = s.tools.get("tab_steer") as { execute: (...a: never[]) => Promise<unknown> };
 			const res = await steer.execute("1" as never, { windowId: win.windowId, message: "hold on" } as never, undefined as never, undefined as never, {} as never);
 			assert.match(String((res as { content: [{ text: string }] }).content[0].text), /Steered tab-wire/, "工具成功下发");
-			const evText = readFileSync(join(evDir, "events.jsonl"), "utf8");
+			const evText = allEventsText(stateRoot);
 			assert.match(evText, /"type":"intervene".*"action":"steer"/, "真实路径落的 intervene 事件在盘上");
 			const proj = readProjection(stateRoot);
 			assert.ok(!proj.degraded && proj.tabs.get("tab-wire")?.lastInterventionAt, "投影 lastInterventionAt 由此推进");
@@ -740,7 +762,7 @@ test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解
 			// tab_abort 同样落 intervene
 			const abort = s.tools.get("tab_abort") as { execute: (...a: never[]) => Promise<unknown> };
 			await abort.execute("1" as never, { windowId: win.windowId } as never, undefined as never, undefined as never, {} as never);
-			assert.match(readFileSync(join(evDir, "events.jsonl"), "utf8"), /"type":"intervene".*"action":"abort"/, "abort 也落 intervene");
+			assert.match(allEventsText(stateRoot), /"type":"intervene".*"action":"abort"/, "abort 也落 intervene");
 			delete process.env.PI_PPS_URGE_MIN;
 			presentedAnomaly.clear();
 		});
@@ -796,7 +818,7 @@ test("portfolio 定点查询发 tab 级 read（清异常/退场未读），不�
 		};
 		const res = await tools.get("portfolio")!.execute("1" as never, { tab: "tab-pf" } as never, undefined as never, undefined as never, ctx as never);
 		assert.match(String((res as { content: [{ text: string }] }).content[0].text), /tab-pf/, "查询命中");
-		const log = readFileSync(join(evDir, "events.jsonl"), "utf8");
+		const log = allEventsText(stateRoot);
 		const reads = log.split("\n").filter((l) => l.includes('"type":"read"')).map((l) => JSON.parse(l) as Record<string, unknown>);
 		assert.ok(reads.some((r) => r["tab"] === "tab-pf" && r["deliveryId"] === undefined), "发了 tab 级 read（无 deliveryId）");
 		assert.ok(reads.some((r) => r["deliveryId"] === "pf-d1"), "未读投递同时逐条销读");

@@ -136,6 +136,9 @@ test("催办兜底：异常已注入但超阈无处置 → 催办信封（带数
 		assert.equal(urged[0].kind, "delivery");
 		assert.equal(urged[0].delivery?.kind, "系统通知");
 		assert.equal(urged[0].delivery?.system?.type, "watchdog");
+		// 单 1 必修 6：唤醒意图走结构化字段（收侧据此判「要不要醒」，不看正文子串）
+		assert.equal(urged[0].delivery?.system?.subtype, "urge", "催办子类结构化标注");
+		assert.equal(urged[0].wake, true, "催办邮件声明唤醒意图");
 		assert.match(urged[0].delivery?.text ?? "", /tab-slow-1/);
 		assert.match(urged[0].delivery?.text ?? "", /40 分钟无处置/);
 		assert.match(urged[0].delivery?.text ?? "", /\{event wd-/);
@@ -316,6 +319,37 @@ test("runWatchdogTick：标注回路——annotateEventOnDisk 写回 events 文�
 		assert.ok(!annotateEventOnDisk(root, ev.id, "false-alarm"));
 		// 未知 id 不写
 		assert.ok(!annotateEventOnDisk(root, "wd-nope", "real"));
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+		rmSync(mailbox, { recursive: true, force: true });
+	}
+});
+
+/** 单 1 必修 5：收件人候选只取「活的派遣 tab 的 origin」。 */
+test("收件人白名单：派遣 tab 已释放(非活) → 即使有异常也不寄信", async () => {
+	const root = tempDir();
+	const mailbox = tempDir();
+	try {
+		seedSnapshot(root, "slow-2", { phase: "streaming", lastEventAt: min(45), turnCount: 9 });
+		seedRegistry(root, [
+			{
+				windowId: "@2",
+				label: "tab-slow-2",
+				project: "/demo",
+				sessionFile: "/s/2026-11-07T00-00-00Z_slow-2.jsonl",
+				originSessionId: "origin-2",
+				// 已交付释放：不再是活派遣 tab → 不在收件人白名单里
+				releasedAt: min(5),
+			},
+		]);
+		seedOriginIdle(join(root, "sessions"), "origin-2");
+		await runWatchdogTick({
+			stateRoot: root,
+			mailboxDir: mailbox,
+			sessionsRoot: join(root, "sessions"),
+			now: () => NOW,
+		});
+		assert.equal(listMailFor(mailbox, "origin-2").length, 0, "非活派遣 origin 不寄信");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 		rmSync(mailbox, { recursive: true, force: true });

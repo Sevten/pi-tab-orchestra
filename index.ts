@@ -33,7 +33,7 @@ import { listSessions, resolveAdoptTarget } from "./discovery.ts";
 import { insideTmux, makeTmux, TAB_ENV_VAR, unmanagedPiWindows } from "./tabs.ts";
 import { openRegistry } from "./ownership.ts";
 import { buildAttachedRecord, matchWindowProbe, resolveAttachTarget, type SocketProbe } from "./attach.ts";
-import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, formatReportMessage, startPolling, type Mail } from "./mailbox.ts";
+import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, formatReportMessage, startPolling, sweepOrphanDeliveries, wantsWake, type Mail } from "./mailbox.ts";
 import { ErrorWatcher, formatErrorMailBody, resolveErrorWatchThreshold, ERROR_WATCH_THRESHOLD_ENV_VAR } from "./error-watcher.ts";
 import {
 	answerForTab,
@@ -138,7 +138,8 @@ import {
 	resolveIdleConfig,
 	tombstoneEventText,
 } from "./idle-exit.ts";
-import { emitEvent } from "./events.ts"; // BOARD-EVENTS-UNIFY P1：事件日志双写（写失败不致命）
+import { emitEvent, projectForTab, readEmitFailures } from "./events.ts"; // P1 双写 + 单 1：显式项目解析、失败可观测
+import { deliveryReconcileLine, reconcileDeliveryEvents } from "./delivery-reconcile.ts"; // 单 1 必修 3：账实对账
 import { findLastEnter } from "./breadcrumbs.ts";
 import {
 	dispatchToTab,
@@ -530,6 +531,21 @@ export default function (pi: ExtensionAPI) {
 			);
 		} catch {
 			/* 账本写不进不致命：卡片照常渲染 */
+		}
+		// 单 1 必修 6：发方声明了唤醒意图（结构化字段，不看正文子串），而 v2 投递
+		// 一律不唤回合——落 wake-suppressed 事件，「到了但没醒」可归因（kind）。
+		if (wantsWake(mail)) {
+			emitEvent({
+				type: "wake-suppressed",
+				tab: mail.from.label,
+				project: mail.from.project,
+				...(p.tabSessionId ? { sessionId: p.tabSessionId } : {}),
+				deliveryId: mail.id,
+				reason: "kind",
+				kind: p.kind,
+				...(p.system ? { subtype: p.system.type } : {}),
+				by: "origin",
+			});
 		}
 		// 看板推送口径 v2（2026-11-11 拍板）：**推送的内容物是看板，不是 tab 的回复
 		// 正文。** kind:结论/中间叙述/提问的正文不得注入 origin 对话、不得作为唤醒
@@ -1090,6 +1106,33 @@ export default function (pi: ExtensionAPI) {
 		dir: mailboxDir,
 		...(mailboxIntervalMs ? { intervalMs: mailboxIntervalMs } : {}),
 		getSessionId: () => mySessionId || undefined,
+		// 单 1 必修 4：孤儿投递（来信方不在注册表也非本会话）立即转死信 + void 事件，
+		// 不再粘在邮箱里冒充"待处置"。只清 kind=delivery，不碰 downlink/报告。
+		onTick(sessionId) {
+			try {
+				const known = new Set<string>([sessionId]);
+				for (const t of openRegistry().load()) if (t.originSessionId) known.add(t.originSessionId);
+				for (const t of openRegistry().load()) if (t.sessionId) known.add(t.sessionId);
+				sweepOrphanDeliveries(mailboxDir, known, (mail) => {
+					emitEvent(
+						{
+							type: "void",
+							tab: mail.from.label,
+							project: mail.from.project,
+							...(mail.delivery?.tabSessionId ? { sessionId: mail.delivery.tabSessionId } : {}),
+							deliveryId: mail.id,
+							reason: "unknown-origin",
+							kind: mail.delivery?.kind,
+							by: "mailbox-sweep",
+						},
+						{ stateRoot: resolveStateRoot() },
+					);
+					debugLog("[pi-project-switcher mailbox]", `voided orphan delivery ${mail.id} (${mail.from.label})`);
+				});
+			} catch (err) {
+				debugLog("[pi-project-switcher mailbox]", `orphan sweep failed: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		},
 		onMail(mail) {
 			// 问答通道（旧式 question 邮件）退役（2026-11-11 拍板）：ask_user 已退役
 			// 无生产者；提问走 kind:提问 投递同管线（⚑进计数 + @N 路由保留）。
@@ -1178,14 +1221,15 @@ export default function (pi: ExtensionAPI) {
 				const at = presentedAnomaly.get(fp);
 				if (at) presentedAtByLabel.set(labelOf, at);
 			}
+			const projSlug = projectForTab(label);
 			if (tabLevelReadNeeded(t, presentedAtByLabel)) {
-				emitEvent({ type: "read", tab: label, ...(sid ? { sessionId: sid } : {}), by: "origin" }, {});
+				emitEvent({ type: "read", tab: label, ...(sid ? { sessionId: sid } : {}), ...(projSlug ? { project: projSlug } : {}), by: "origin" }, {});
 			}
 			if (unread.length === 0) return;
 			const sorted = [...unread].sort((a, b) => (a.settledAt < b.settledAt ? -1 : 1));
 			const ids = view === "summary" ? [sorted[sorted.length - 1]!.id] : sorted.map((u) => u.id);
 			for (const id of ids) {
-				emitEvent({ type: "read", tab: label, ...(sid ? { sessionId: sid } : {}), deliveryId: id, by: "origin" }, {});
+				emitEvent({ type: "read", tab: label, ...(sid ? { sessionId: sid } : {}), ...(projSlug ? { project: projSlug } : {}), deliveryId: id, by: "origin" }, {});
 			}
 		} catch {
 			/* 销读失败不致命：未读保持，下次拉取再销 */
@@ -1273,6 +1317,8 @@ export default function (pi: ExtensionAPI) {
 				{
 					type: "spawn",
 					tab: plan.name ?? plan.targetCwd.split("/").filter(Boolean).pop() ?? "tab",
+					// 单 1 必修 2：显式项目（上行事件不得靠 cwd 推断）
+					project: plan.targetCwd,
 					...(res.sessionId ? { sessionId: res.sessionId } : {}),
 					mode: plan.mode,
 					...(goal ? { goal } : {}),
@@ -1496,7 +1542,7 @@ export default function (pi: ExtensionAPI) {
 			if (!resp.success) return textResult(`Error: steer rejected by ${resolved.label}: ${resp.error?.message ?? "unknown"}`);
 			// 催办解除证据（复审尾巴）：干预也是「人已经动过了」——落 intervene 事件，
 			// 投影 lastInterventionAt 由此推进（此前全仓无生产者，解除催办形同虚设）。
-			emitEvent({ type: "intervene", tab: resolved.label, ...(resolved.sessionId ? { sessionId: resolved.sessionId } : {}), action: "steer", by: "origin" }, {});
+			emitEvent({ type: "intervene", tab: resolved.label, ...(resolved.sessionId ? { sessionId: resolved.sessionId } : {}), ...(projectForTab(resolved.label) ? { project: projectForTab(resolved.label) } : {}), action: "steer", by: "origin" }, {});
 			// §8-9：origin→tab 消息也渲染给用户（原文只进 details，上下文留信封头）。
 			const echo: DownlinkDetails = {
 				tabLabel: resolved.label,
@@ -1600,7 +1646,7 @@ export default function (pi: ExtensionAPI) {
 			try {
 				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "abort" });
 				if (!resp.success) return textResult(`Error: abort rejected by ${resolved.label}: ${resp.error?.message ?? "unknown"}`);
-			emitEvent({ type: "intervene", tab: resolved.label, ...(resolved.sessionId ? { sessionId: resolved.sessionId } : {}), action: "abort", by: "origin" }, {});
+			emitEvent({ type: "intervene", tab: resolved.label, ...(resolved.sessionId ? { sessionId: resolved.sessionId } : {}), ...(projectForTab(resolved.label) ? { project: projectForTab(resolved.label) } : {}), action: "abort", by: "origin" }, {});
 			return textResult(`Aborted ${resolved.label}'s current run. Process and window are alive; the user can still switch to it (/tabs) and continue.`);
 			} catch (err) {
 				return textResult(unreachableHint(resolved.label, "aborting") + ` (${err instanceof Error ? err.message : String(err)})`);
@@ -1842,6 +1888,7 @@ export default function (pi: ExtensionAPI) {
 			emitEvent({
 				type: "close",
 				tab: label,
+				...(tab?.project ? { project: tab.project } : {}),
 				...(tab!.sessionFile ? { sessionId: sessionIdFromSessionFile(tab!.sessionFile) } : {}),
 				reason,
 				closedBy,
@@ -2084,6 +2131,7 @@ pi.registerTool({
 				emitEvent({
 					type: "note",
 					tab: tab.label,
+					project: tab.project,
 					...(tab.sessionFile ? { sessionId: sessionIdFromSessionFile(tab.sessionFile) } : {}),
 					text: params.note,
 					by: "origin",
@@ -2172,7 +2220,16 @@ pi.registerTool({
 					...(detail ? { detail: true } : {}),
 					...(params.debt === true ? { debtOnly: true } : {}),
 				});
-				return textResult(text);
+				// 单 1 必修 3：账实对账（账本有投递、事件里没有）——缺口计数直接随
+				// 看板回报，不漏在日志里；无缺口不刷行。
+				const reconcile = reconcileDeliveryEvents({ stateRoot: resolveStateRoot() });
+				const reconcileLine = deliveryReconcileLine(reconcile);
+				const emitFails = readEmitFailures(resolveStateRoot(), 3).filter((f) => f.eventType === "deliver" || f.eventType === "system");
+				const failLine = emitFails.length > 0
+					? `事件写入失败（最近 ${emitFails.length} 条）：${emitFails[emitFails.length - 1]!.at.slice(11, 16)} ${emitFails[emitFails.length - 1]!.eventType}→${emitFails[emitFails.length - 1]!.targetSlug} · ${emitFails[emitFails.length - 1]!.reason}`
+					: undefined;
+				const tail = [reconcileLine, failLine].filter(Boolean).join("\n");
+				return textResult(tail ? `${text}\n${tail}` : text);
 			} catch (err) {
 				return textResult(`Error building tab board: ${err instanceof Error ? err.message : String(err)}`);
 			}

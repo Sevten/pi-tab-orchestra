@@ -65,7 +65,7 @@ export interface QuestionPayload {
  */
 export type SystemNotice =
 	| { type: "tombstone"; sessionId: string; exitedAt: string; idleMinutes: number }
-	| { type: "watchdog" }
+	| { type: "watchdog"; subtype?: "anomaly" | "urge" }
 	| { type: "tab-error"; streak: number; startedAt: string };
 
 /**
@@ -138,6 +138,11 @@ export interface Mail {
 	question?: QuestionPayload;
 	/** settle 自动投递信封正文（kind = delivery，补录十三）。 */
 	delivery?: DeliveryPayload;
+	/** 唤醒意图（单 1 必修 6）：true = 发方要求 origin 起一轮；是否真醒由收侧
+	 *  结构化字段决定（reason=budget/kind 的抑制会落 wake-suppressed 事件）。 */
+	wake?: boolean;
+	/** 作废标记（单 1 必修 4）：来信方无法核实的投递转死信后打标，不再参与消费。 */
+	voided?: { at: string; reason: string };
 	/** Self-exit notice body (kind = tombstone). */
 	tombstone?: TombstonePayload;
 	/** Tab-side provider-error notice body (kind = tab-error). */
@@ -239,6 +244,55 @@ export function deleteMail(dir: string, id: string): void {
 /* ------------------------------------------------------------------ */
 
 /**
+ * 孤儿投递清收（单 1 必修 4，2026-11-11）：`kind=delivery` 的来信方
+ * （originSessionId）不在已知集合（注册表手头会话 + 当前会话）时，**立即**
+ * 转死信目录并作废（voided 标记），不再永久滞留邮箱、也不再被当成待处置。
+ *
+ * 之所以必须机械清收：这类投递的 origin 已经没了，永远等不到销读/处置，
+ * 旧行为是粘住不删（cleanExpired 里 delivery 是 sticky）——积成假欠账。
+ * 返回本轮清收的邮件；`onVoid` 供调用方落 void 事件（本模块不依赖事件层）。
+ */
+export function sweepOrphanDeliveries(
+	dir: string,
+	knownOriginIds: Iterable<string>,
+	onVoid?: (mail: Mail) => void,
+	now = Date.now(),
+): Mail[] {
+	if (!existsSync(dir)) return [];
+	const known = new Set<string>();
+	for (const id of knownOriginIds) if (id) known.add(id);
+	const deadDir = join(dir, "dead-letter");
+	const swept: Mail[] = [];
+	for (const name of readdirSync(dir)) {
+		if (!name.endsWith(".json")) continue;
+		const path = join(dir, name);
+		let mail: Mail;
+		try {
+			mail = JSON.parse(readFileSync(path, "utf8")) as Mail;
+		} catch {
+			continue; // 坏信：留给 listMailFor/cleanExpired 的既有处置
+		}
+		if (!mail || mail.kind !== "delivery") continue;
+		if (mail.voided) continue;
+		if (mail.originSessionId && known.has(mail.originSessionId)) continue;
+		const marked: Mail = {
+			...mail,
+			voided: { at: new Date(now).toISOString(), reason: "unknown-origin" },
+		};
+		try {
+			mkdirSync(deadDir, { recursive: true });
+			writeFileSync(join(deadDir, name), JSON.stringify(marked, null, "\t"));
+			unlinkSync(path);
+		} catch {
+			continue; // 搬迁失败：留在原地下轮再试（不丢信）
+		}
+		swept.push(marked);
+		onVoid?.(marked);
+	}
+	return swept;
+}
+
+/**
  * Drop mail older than ttl. Called opportunistically during polling.
  * Questions never expire: a question is a standing request for a user
  * decision, and dropping it would silently strand the tab (the tab-side
@@ -299,6 +353,8 @@ export interface PollingOptions {
 	 *  Downlink is consumed immediately (§2 downlink direction): inject the
 	 *  message into the session; the queue entry is deleted after the call. */
 	onDownlink?(downlink: DownlinkEnvelope): void;
+	/** 每 tick 先跑一次的机械维护钩子（单 1 必修 4：孤儿投递清收等）。 */
+	onTick?(sessionId: string): void;
 	/** Injected for tests; defaults to global setInterval. */
 	setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setInterval>;
 }
@@ -318,6 +374,7 @@ export function startPolling(opts: PollingOptions): PollingHandle {
 		const sessionId = opts.getSessionId();
 		if (!sessionId) return;
 		try {
+			opts.onTick?.(sessionId);
 			for (const mail of listMailFor(dir, sessionId)) {
 				opts.onMail(mail);
 				deleteMail(dir, mail.id);
@@ -350,6 +407,16 @@ export function startPolling(opts: PollingOptions): PollingHandle {
 			clearInterval(timer);
 		},
 	};
+}
+
+/**
+ * 唤醒意图判据（单 1 必修 6，结构化、不看正文）：发方显式 wake=true，或系统通知
+ * 子类为 urge。正文里出现 "[watchdog·催办]" 之类的字符串**不算**——子串匹配曾
+ * 让「文案改一个字就丢唤醒」成为真实故障模式。
+ */
+export function wantsWake(mail: Mail): boolean {
+	if (mail.wake === true) return true;
+	return mail.delivery?.system?.type === "watchdog" && mail.delivery.system.subtype === "urge";
 }
 
 /** Format an injected message from a mail: report narrative + P1 evidence block. */

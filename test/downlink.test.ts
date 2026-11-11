@@ -25,6 +25,16 @@ import {
 	writeDownlink,
 } from "../downlink.ts";
 import { startPolling, writeMail, type Mail } from "../mailbox.ts";
+import { mkdtempSync as mkStateTmp, rmSync as rmState } from "node:fs";
+import { tmpdir as stateTmpdir } from "node:os";
+import { after as afterAll } from "node:test";
+
+// 单 1 必修 2：事件写路径必须有显式状态根（测试绝不写生产根）。这里的用例
+// 只测 downlink 队列本身，状态根给一个临时目录让 downlink 事件有处可落。
+const TEST_STATE_ROOT = mkStateTmp(join(stateTmpdir(), "pps-downlink-state-"));
+process.env.PI_PROJECT_SWITCHER_STATE_ROOT = TEST_STATE_ROOT;
+process.env.PI_PPS_EVENTS_PROJECT = process.env.PI_PPS_EVENTS_PROJECT ?? "test-junk";
+afterAll(() => rmState(TEST_STATE_ROOT, { recursive: true, force: true }));
 
 function tempDir(): string {
 	return mkdtempSync(join(tmpdir(), "pps-downlink-"));

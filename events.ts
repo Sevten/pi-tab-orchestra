@@ -13,11 +13,12 @@ import { createHash, randomBytes } from "node:crypto";
 import {
 	closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync,
 	readSync, fstatSync, renameSync, statSync, truncateSync, unlinkSync,
-	writeSync,
+	writeSync, appendFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { assertNotProductionStateRoot } from "./test-guard.ts";
+import { assertNotProductionStateRoot, isTestEnv } from "./test-guard.ts";
 import { sanitizeLabel } from "./tabs.ts";
+import { debugLog } from "./debug.ts";
 
 export const EVENT_TYPES = [
 	"spawn", "adopt", "reopen", "deliver", "read", "ack", "note", "downlink",
@@ -25,6 +26,8 @@ export const EVENT_TYPES = [
 	// 2026-11-11 审计必修 4：干预事件（steer/abort）——催办解除判据需要机械时点，
 	// 只靠「欠账清零/退场」会漏掉「人已经干预了但欠账还在」的情形。
 	"intervene",
+	// 2026-11-11 单 1 必修 6：唤醒被抑制（reason=budget|kind）——「到了但没醒」可归因。
+	"wake-suppressed",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
@@ -50,9 +53,51 @@ export interface TabEvent {
 
 const FSYNC_MS_DEFAULT = 1000;
 
+/** 无法解析项目来源的事件落这里（显式可见，不再混进 cwd 同名 slug）。 */
+export const UNKNOWN_PROJECT_SLUG = "_unknown";
+
+/** 事件写入失败的可观测面（固定根，不做 cwd/env 推断）。 */
+export const DEGRADED_DIR_NAME = "degraded";
+export const DEGRADED_FILE_NAME = "emit-failures.jsonl";
+
+/** 固定状态根：只认显式环境变量，不靠 cwd 推断（降级记录必须落在这里）。 */
+export function fixedStateRoot(): string {
+	return process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] || join(process.env["HOME"] || "~", ".pi/agent/pi-project-switcher");
+}
+
+/** 项目标识 → 事件 slug：路径取末段（已是裸名字则原样），统一清洗。 */
+export function projectSlug(project: string): string {
+	const trimmed = project.replace(/[\\/]+$/, "");
+	const last = trimmed.split(/[\\/]/).filter(Boolean).pop() ?? trimmed;
+	return sanitizeLabel(last);
+}
+
+/**
+ * 按 tab label 从注册表（stateRoot/tabs.json）解析项目——显式查表，不猜 cwd。
+ * 这是「上行事件显式携带 project」在缺省时的机械兜底。
+ */
+export function projectForTab(label: string | undefined, stateRoot = fixedStateRoot()): string | undefined {
+	if (!label) return undefined;
+	try {
+		const raw = readFileSync(join(stateRoot, "tabs.json"), "utf8");
+		const parsed = JSON.parse(raw) as { tabs?: Array<{ label?: string; project?: string }> };
+		const list = Array.isArray(parsed?.tabs) ? parsed.tabs : [];
+		const hit = list.find((t) => t && t.label === label && typeof t.project === "string" && t.project);
+		return hit?.project ?? undefined;
+	} catch {
+		return undefined; // 注册表不可读：交给上层回退，不抛
+	}
+}
+
+/**
+ * 事件根。project 为显式来源（调用方传入的事件 project / 注册表解析结果）；
+ * stateRoot 缺省 = 固定状态根。env/cwd 只作兼容回退（emitEvent 里已降为末选）。
+ */
 export function resolveEventsRoot(project?: string, stateRoot?: string): string {
-	const root = stateRoot ?? (process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] || join(process.env["HOME"] || "~", ".pi/agent/pi-project-switcher"));
-	const slug = sanitizeLabel(project ?? process.env["PI_PPS_EVENTS_PROJECT"] ?? projectNameFromCwd());
+	const root = stateRoot ?? fixedStateRoot();
+	const slug = project
+		? projectSlug(project)
+		: sanitizeLabel(process.env["PI_PPS_EVENTS_PROJECT"] ?? projectNameFromCwd());
 	return join(root, "events", slug);
 }
 
@@ -352,14 +397,140 @@ export function foldEvents(events: TabEvent[]): Map<string, TabFoldState> {
 }
 
 /* ------------------------------------------------------------------ */
-/* 免责发射：双写挂钩点统一入口——事件写失败绝不影响主流程                 */
+/* 免责发射：双写挂钩点统一入口——事件写失败绝不影响主流程，但绝不静默     */
 /* ------------------------------------------------------------------ */
 
-/** fire-and-forget：吞掉一切异常（对照期事件日志是辅助存储）。 */
-export function emitEvent(ev: Omit<TabEvent, "v" | "id" | "at"> & Partial<Pick<TabEvent, "at">>, opts: AppendOptions = {}): void {
+/** 一次事件写入失败的证据（固定根持久化 + 进程内环形缓冲，供看板展示）。 */
+export interface EmitFailureRecord {
+	at: string;
+	reason: string;
+	eventType: string;
+	tab?: string;
+	sessionId?: string;
+	deliveryId?: string;
+	targetSlug: string;
+	targetRoot: string;
+	source: "explicit" | "registry" | "env" | "cwd" | "unknown";
+}
+
+const MAX_RECENT_FAILURES = 50;
+const recentFailures: EmitFailureRecord[] = [];
+
+/** 降级记录文件（固定根 = stateRoot，不参与事件投影）。 */
+export function degradedLedgerPath(stateRoot = fixedStateRoot()): string {
+	return join(stateRoot, DEGRADED_DIR_NAME, DEGRADED_FILE_NAME);
+}
+
+/** 进程内最近的写入失败（跨进程的看 `readEmitFailures`）。 */
+export function recentEmitFailures(): readonly EmitFailureRecord[] {
+	return recentFailures;
+}
+
+/** 读取降级文件里的失败记录（跨进程；坏行跳过，尾部不完整行丢弃）。 */
+export function readEmitFailures(stateRoot = fixedStateRoot(), limit = 50): EmitFailureRecord[] {
 	try {
-		appendEvent(resolveEventsRoot(opts.stateRoot ? undefined : (ev.project as string | undefined), opts.stateRoot), ev, opts);
+		const raw = readFileSync(degradedLedgerPath(stateRoot), "utf8");
+		const out: EmitFailureRecord[] = [];
+		for (const line of raw.split("\n")) {
+			if (!line.trim()) continue;
+			try {
+				out.push(JSON.parse(line) as EmitFailureRecord);
+			} catch {
+				/* 崩溃遗留的不完整尾行：丢 */
+			}
+		}
+		return out.slice(-limit);
 	} catch {
-		/* 事件日志写不进不致命 */
+		return [];
+	}
+}
+
+/**
+ * 记一次事件写入失败：固定根持久化（跨进程可查）+ 进程内缓冲 + debug 输出。
+ * 固定根写不进去时只剩 debug（PI_PPS_DEBUG=1 可见），绝不静默。
+ */
+export function recordEmitFailure(rec: EmitFailureRecord, stateRoot = fixedStateRoot()): void {
+	recentFailures.push(rec);
+	if (recentFailures.length > MAX_RECENT_FAILURES) recentFailures.shift();
+	debugLog(
+		"[events]",
+		`emitEvent failed: type=${rec.eventType} tab=${rec.tab ?? "-"} slug=${rec.targetSlug} reason=${rec.reason}`,
+	);
+	const dir = join(stateRoot, DEGRADED_DIR_NAME);
+	assertNotProductionStateRoot(dir); // 测试期写生产根 → fail-fast（护栏在写路径上）
+	try {
+		mkdirSync(dir, { recursive: true });
+		// 记录本身就是一条 system/degraded 事件（固定根，不进事件投影）
+		appendFileSync(
+			join(dir, DEGRADED_FILE_NAME),
+			JSON.stringify({ v: 1, type: "system", subtype: "degraded", ...rec }) + "\n",
+		);
+	} catch (err) {
+		const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+		debugLog("[events]", `degraded-write failed too: ${msg} (target=${degradedLedgerPath(stateRoot)})`);
+	}
+}
+
+function errText(err: unknown): string {
+	return err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+}
+
+export interface EmitOptions extends AppendOptions {
+	/** 显式事件来源项目（路径或名字）；优先于事件体内的 project。 */
+	project?: string;
+}
+
+/**
+ * fire-and-forget 发射：任何写失败都不影响主流程，但**必须可观测**——
+ * 固定根降级记录 + debug + 看板对账三面可见（单 1 必修 1）。
+ *
+ * 根/来源解析顺序（单 1 必修 2：显式优先，cwd/env 降为末选）：
+ *   stateRoot: opts.stateRoot → 固定状态根
+ *   project:   ev.project → opts.project → 注册表(tab→project) → PI_PPS_EVENTS_PROJECT → cwd 末段
+ */
+export function emitEvent(ev: Omit<TabEvent, "v" | "id" | "at"> & Partial<Pick<TabEvent, "at">>, opts: EmitOptions = {}): void {
+	const stateRoot = opts.stateRoot ?? fixedStateRoot();
+	const evProject = typeof ev.project === "string" && ev.project ? (ev.project as string) : undefined;
+	const declared: string | undefined = evProject ?? opts.project ?? undefined;
+	const evDelivery: string | undefined = typeof ev["deliveryId"] === "string" ? (ev["deliveryId"] as string) : undefined;
+	const evTab: string | undefined = typeof ev.tab === "string" ? ev.tab : undefined;
+	const evSession: string | undefined = typeof ev.sessionId === "string" ? ev.sessionId : undefined;
+	const fromRegistry = declared ? undefined : projectForTab(evTab, stateRoot);
+	const fromEnv = declared || fromRegistry ? undefined : process.env["PI_PPS_EVENTS_PROJECT"];
+	const source: EmitFailureRecord["source"] = declared
+		? "explicit"
+		: fromRegistry
+			? "registry"
+			: fromEnv
+				? "env"
+				: evTab
+					? "unknown"
+					: "cwd";
+	const project = declared ?? fromRegistry ?? fromEnv;
+	const root = project ? join(stateRoot, "events", projectSlug(project)) : resolveEventsRoot(undefined, stateRoot);
+	const slug = root.split("/").pop() ?? UNKNOWN_PROJECT_SLUG;
+	const enriched: typeof ev = project ? { ...ev, project: projectSlug(project) } : ev;
+	try {
+		appendEvent(root, enriched, { ...opts, stateRoot });
+	} catch (err) {
+		try {
+			recordEmitFailure(
+				{
+					at: new Date().toISOString(),
+					reason: errText(err),
+					eventType: String(ev.type),
+					...(evTab ? { tab: evTab } : {}),
+					...(evSession ? { sessionId: evSession } : {}),
+					...(evDelivery ? { deliveryId: evDelivery } : {}),
+					targetSlug: slug,
+					targetRoot: root,
+					source,
+				},
+				stateRoot,
+			);
+		} catch (guardErr) {
+			if (isTestEnv()) throw guardErr; // 测试隔离违规必须炸出来
+			debugLog("[events]", `degraded-record path failed: ${errText(guardErr)}`);
+		}
 	}
 }

@@ -679,6 +679,25 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 		});
 	}
 	if (urged.length === 0 && anomalies.length === 0) return;
+	// 单 1 必修 5：收件人只能来自「活的派遣 tab 的 origin」——绝不从历史
+	// delivery-ledger 反推收件人（那会把信寄给已经没了的会话）。
+	const liveOrigins = new Set<string>();
+	try {
+		for (const t of liveDispatchedTabs(scanRegistryTabs(deps.stateRoot)).values()) {
+			if (t.originSessionId) liveOrigins.add(t.originSessionId);
+		}
+	} catch {
+		/* 注册表不可读：不寄（保守，不瞎投） */
+	}
+	const keptAnomalies = anomalies.filter((a) => liveOrigins.has(a.originSessionId));
+	const keptUrged = urged.filter((u) => liveOrigins.has(u.originSessionId));
+	const dropped = anomalies.length - keptAnomalies.length + (urged.length - keptUrged.length);
+	if (dropped > 0) log(`dropped ${dropped} line(s): origin not among live dispatched tabs`);
+	if (keptAnomalies.length === 0 && keptUrged.length === 0) return;
+	anomalies.length = 0;
+	anomalies.push(...keptAnomalies);
+	urged.length = 0;
+	urged.push(...keptUrged);
 	// 阈值反馈记录：先记 events（拿到 id），邮件行内引用（watchdog_events 注释流依赖）
 	const stamp = new Date(now).toISOString().replace(/[^0-9]/g, "");
 	// 催办事件独立 kind（2026-11-11 审计）：此前伪造成 err-burst 会污染阈值校准数据
@@ -695,15 +714,17 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	}));
 	const { events, created } = appendEvents(loadEvents(deps.stateRoot), [...reportSignals, ...fakeSignals], (i) => `wd-${stamp}-${i}`);
 	const idOf = new Map(created.map((e, i) => [i, e.id]));
-	const byOrigin = new Map<string, string[]>();
-	const push = (origin: string, line: string) => {
-		const list = byOrigin.get(origin) ?? [];
-		list.push(line);
-		byOrigin.set(origin, list);
+	const byOrigin = new Map<string, { lines: string[]; kinds: Set<"anomaly" | "urge"> }>();
+	const push = (origin: string, line: string, kind: "anomaly" | "urge") => {
+		const box = byOrigin.get(origin) ?? { lines: [], kinds: new Set<"anomaly" | "urge">() };
+		box.lines.push(line);
+		box.kinds.add(kind);
+		byOrigin.set(origin, box);
 	};
-	anomalies.forEach((a, i) => push(a.originSessionId, `${a.line} {event ${idOf.get(i)}}`));
-	urged.forEach((u, i) => push(u.originSessionId, `${u.line} {event ${idOf.get(i + anomalies.length)}}`));
-	for (const [originSessionId, lines] of byOrigin) {
+	anomalies.forEach((a, i) => push(a.originSessionId, `${a.line} {event ${idOf.get(i)}}`, "anomaly"));
+	urged.forEach((u, i) => push(u.originSessionId, `${u.line} {event ${idOf.get(i + anomalies.length)}}`, "urge"));
+	for (const [originSessionId, box] of byOrigin) {
+		const lines = box.lines;
 		writeMail(deps.mailboxDir, {
 			kind: "delivery",
 			originSessionId,
@@ -711,9 +732,15 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 			delivery: {
 				kind: "系统通知",
 				text: lines.join("\n"),
-				system: { type: "watchdog" },
+				// 单 1 必修 6：结构化子类（不靠正文子串判是不是催办）+ 唤醒意图标记
+				system: {
+					type: "watchdog",
+					// 结构化子类（来自信号种类，不看正文）：纯催办 = urge；含首报 = anomaly
+					subtype: box.kinds.size === 1 && box.kinds.has("urge") ? "urge" : "anomaly",
+				},
 				tabSessionId: "",
 			},
+			wake: true,
 			at: new Date(now).toISOString(),
 		});
 		log(`reported/urged ${lines.length} anomaly line(s) -> ${originSessionId}`);
