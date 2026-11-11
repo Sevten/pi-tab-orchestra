@@ -565,15 +565,12 @@ let lastBoardSignature: string | undefined;
 /** 最近一次推送时的 label→五态映射（门铃行带名：变化单名取差集，P3b）。 */
 let lastStates: Map<string, TabCounts> | undefined;
 /**
- * 入向修订号（P2 判据精修，2026-11-11）：**只有「有事发生」才自增**——
- * tab 交回（deliver/系统通知到达）、异常信号新成立、tab 起跑/退场/相位变化。
- * origin 自己的动作（ack/销读/干预/void/清收）不自增：它们会改签名，但只推基线，
- * 绝不唤醒——**唤醒只响应「有事发生」，不响应「我处理过」**。
+ * 入向修订号（已退役）：旧双轨判变的轨道之一（2026-11-12 单 10 P0 拆除）。
+ * 旧 gate 要求「entries 派生 sig 翻转 + 修订号升」双轨同时成立才唤醒，任一轨
+ * 失明即静默（现场实测 26 分钟空窗）。新判变单源化到事件投影指纹，本计数仅
+ * 保留变量与 API 兼容，不再参与唤醒判定。
  */
 let inboundRevision = 0;
-/** 最近一次把看板交给 origin 时的入向修订号（input 搭便车也算「已看到」）。 */
-let pushedRevision = 0;
-/** 上一拍的「结构指纹」（label→相位 + 异常集）：用于识别起跑/退场/异常新成立。 */
 let lastStructureKey = "";
 /**
  * 唤醒主体限定（§5.0 P0，2026-11-11 实证）：**空闲唤醒只属于 origin。**被派遣 tab
@@ -585,8 +582,13 @@ let lastStructureKey = "";
 let dispatchedTab = false;
 /** 本进程自己的会话 id：通用防线用——本会话自己产生的 deliver 不算「有事发生」。 */
 let ownSessionId: string | undefined;
+/**
+ * 唤醒指纹基线（单 10 P0 判变单源化）：上次推送时的事件投影指纹。
+ * undefined = 尚未锚定（首个合格 tick 锚定，不回溯轰炸）。
+ */
+let lastWakeFp: string | undefined;
 
-/** 入向事件到达（deliver/系统通知等 tab 侧来信）：唤醒只认它。 */
+/** 入向事件到达（旧双轨判变遗留 API）：单源化后不再参与唤醒判定。 */
 export function noteInboundEvent(): void {
 	inboundRevision++;
 }
@@ -632,10 +634,10 @@ export function logWakeGate(reason: string, detail?: string): void {
 /** 测试复位：进程级判变状态（与 resetWakeBudget 同族）。 */
 export function resetWakeGate(): void {
 	inboundRevision = 0;
-	pushedRevision = 0;
 	lastStructureKey = "";
 	lastBoardSignature = undefined;
 	lastStates = undefined;
+	lastWakeFp = undefined;
 	wakeGateTraceLast.clear(); // 留痕节流窗一并复位：测试间互不吞事件
 }
 /** 最近活动时刻（活跃期绝不碰前缀）。 */
@@ -724,6 +726,27 @@ export default function boardExtension(pi: ExtensionAPI) {
 			.join("\n");
 	};
 
+	/**
+	 * 唤醒指纹（单 10 P0 判变单源化，2026-11-12）：**事件投影单一来源**——
+	 * 行集（排除本会话行）× 相位 × deliver 累计数 × 异常信号集。
+	 * 不含：未读/⚑ 计数（origin 处置动作驱动，随 ack/销读回落——「唤醒只响应
+	 * 有事发生，不响应我处理过」，提问到达已由 deliver 计数覆盖）、轮次/运行龄/
+	 * ctx 水位（过程计数）。
+	 * 跨进程权威性：deliver/exit/close/reconcile 由各进程写共享事件日志，本进程
+	 * 不经手也能看见；异常信号由 ctl/mailbox 现扫。快照来源行（无生命周期事件）
+	 * 的相位漂移不进指纹——它们的退场必有事件，否则是快照残留（S2 口径不认）。
+	 */
+	const wakeFingerprintOf = (
+		pr: Extract<ProjectionResult, { degraded: false }>,
+		anomalyLabels: Set<string>,
+	): string => {
+		const rows = [...pr.tabs.values()]
+			.filter((t) => !ownSessionId || t.sessionId !== ownSessionId)
+			.map((t) => `${t.tab}|${t.phase}|d${t.deliverCount}`)
+			.sort();
+		return [...rows, `anom:${[...anomalyLabels].sort().join(",")}`].join("\n");
+	};
+
 	/** 当前成立的异常信号指纹集（E2；同时用于看板行标异常与 presentedAnomaly 登记）。 */
 	const activeAnomalyFingerprints = (): Set<string> => {
 		const out = new Set<string>();
@@ -764,55 +787,39 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const { records } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext());
 		const anomalyLabels = activeAnomalyFingerprints();
 		const sig = boardSignatureOf(records, anomalyLabels);
-		const changed = sig !== lastBoardSignature;
-		// 结构变化（起跑/退场/相位切换/异常新成立）本身就是入向事件；origin 的处置
-		// 动作（ack/销读/干预/清收）不改结构，因此不会把修订号推上去。
-		// 注意：结构指纹取**全部行**（不筛默认视图）——ack/销读会让行因欠账归零而退出
-		// 视图，那不是「有事发生」，不能算入向事件。另外把投影里的 **deliver 事件计数**
-		// 纳入指纹：deliver 只增不减，ack/read/void 都不改它，因此「有新投递」无论由哪个
-		// 进程 claim 都能被识别（本进程没走 receiveDelivery 也不会漏）。
-		let deliveryGeneration = "";
+		// 事件投影：唤醒判变唯一权威源（降级 → 本轮不推、基线不动、留痕；恢复后变化照常带出）
+		let proj: Extract<ProjectionResult, { degraded: false }> | undefined;
+		let projErr: string | undefined;
 		try {
-			const pr = readProjection();
-			if (!pr.degraded) {
-				// 通用防线：排除本会话自己产生的 deliver（sessionId = 本进程会话）——
-				// 即便哪条路径让本会话起了唤醒判定，也不许把自己的交活当「有事发生」。
-				deliveryGeneration = [...pr.tabs.values()]
-					.filter((t) => !ownSessionId || t.sessionId !== ownSessionId)
-					.map((t) => `${t.tab}:${t.deliverCount}`)
-					.sort()
-					.join(",");
+			const p = readProjection();
+			if (p.degraded) projErr = p.reason;
+			else proj = p;
+		} catch (e) {
+			projErr = e instanceof Error ? e.message : String(e);
+		}
+		const fp = proj ? wakeFingerprintOf(proj, anomalyLabels) : undefined;
+		// 唤醒门禁（单 10 P0 判变单源化）：idle 只认投影指纹——「有事发生了」才算变化。
+		// 旧双轨（entries 派生 sig 翻转 + 修订号升，须同时成立）拆除：跨进程 deliver
+		// 不经本进程会话即可见，任一轨失明不再可能静默吞掉唤醒。
+		if (source === "idle" && !evidence?.length) {
+			if (!proj) {
+				logWakeGate(`gate-error:${projErr ?? "unknown"}`);
+				return; // 变化不丢：基线不动，投影恢复后同一变化照常带出
 			}
-		} catch {
-			/* 投影不可用：只靠结构与显式入向通知 */
-		}
-		const structureKey = [
-			...records.map((r) => `${r.label}:${mechPhaseOf(r)}`).sort(),
-			`anom:${[...anomalyLabels].sort().join(",")}`,
-			`deliver:${deliveryGeneration}`,
-		].join(";");
-		if (lastStructureKey === "") lastStructureKey = structureKey;
-		else if (structureKey !== lastStructureKey) {
-			lastStructureKey = structureKey;
-			inboundRevision++;
-		}
-		// 首个 tick 只锚定基线（不拿「从未推送过」当变化——否则会话一空闲就假唤醒）
-		if (source === "idle" && lastBoardSignature === undefined) {
-			lastBoardSignature = sig;
-			lastStates = countsStateOf(records);
-			pushedRevision = inboundRevision;
-			logWakeGate("anchored", sig);
-			return;
-		}
-		if (source === "idle" && (!changed || inboundRevision <= pushedRevision) && !evidence?.length) {
-			// 无实质变化 **或** 变化只由 origin 自身的处置动作造成（ack/销读/干预/清收）：
-			// 推进基线，不唤醒——不向 origin 汇报它自己刚做过的事。
-			logWakeGate(changed ? "revision-not-bumped" : "no-change", sig);
-			if (changed) {
+			// 首个 tick 只锚定基线（不拿「从未推送过」当变化——否则会话一空闲就假唤醒）
+			if (lastWakeFp === undefined) {
+				lastWakeFp = fp!;
 				lastBoardSignature = sig;
 				lastStates = countsStateOf(records);
+				logWakeGate("anchored", fp!);
+				return;
 			}
-			return;
+			if (fp === lastWakeFp) {
+				// 无实质变化：不唤醒不烧 token（基线即现势，无需推进）
+				logWakeGate("no-change", fp);
+				return;
+			}
+			// 有变化 → 走下方推送（预算限流在发送前判定）
 		}
 		const line = countsRoster(records, source === "input" ? lastStates : undefined, {
 			anomalyLabels,
@@ -847,13 +854,14 @@ export default function boardExtension(pi: ExtensionAPI) {
 				);
 			}
 		} catch (e) {
-			/* stale：放弃（下个 tick/消息重判），留痕可归因 */
+			/* stale：放弃（下个 tick/消息重判），留痕可归因；基线不动（变化不丢） */
 			logWakeGate(`send-error:${e instanceof Error ? e.message : String(e)}`);
+			return;
 		}
-		// 注入成功即推进基线；异常呈现登记催办时钟（首报时刻，不随重复推送重置）
+		// 注入成功即推进基线（含唤醒指纹）；异常呈现登记催办时钟（首报时刻，不随重复推送重置）
+		if (fp !== undefined) lastWakeFp = fp;
 		lastBoardSignature = sig;
 		lastStates = countsStateOf(records);
-		pushedRevision = inboundRevision;
 		try {
 			const liveRoot = process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT;
 			const own = cachedOwnershipContext();
@@ -866,8 +874,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 				resolveThresholds(process.env),
 				Date.parse(now),
 			)) {
-				const fp = `anom:${sg.kind}:${sg.tabLabel}`;
-				if (!presentedAnomaly.has(fp)) presentedAnomaly.set(fp, now); // 催办时钟起点=首次呈现
+				const aFp = `anom:${sg.kind}:${sg.tabLabel}`;
+				if (!presentedAnomaly.has(aFp)) presentedAnomaly.set(aFp, now); // 催办时钟起点=首次呈现
 			}
 		} catch {
 			/* 扫描失败：催办无从谈起（不虚设） */
@@ -925,7 +933,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		lastBoardSignature = undefined; // 基线=现势（首个 input 搭便车时锚定，不回溯轰炸）
 		lastStates = undefined;
 		lastStructureKey = "";
-		pushedRevision = inboundRevision; // 新会话基线：既有入向事件不回溯唤醒
+		lastWakeFp = undefined; // 新会话基线：既有入向事件不回溯唤醒（首个合格 tick 锚定）
 		void refreshOwnershipContext();
 		sessionRef = {
 			getSessionId: () => ctx.sessionManager.getSessionId(),

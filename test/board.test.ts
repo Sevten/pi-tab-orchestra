@@ -1809,3 +1809,60 @@ test("P0 通用防线：本会话自己产生的 deliver 不改唤醒判定（�
 		cleanupLive(h);
 	}
 });
+
+/* 单 10 P0 判变单源化（2026-11-12）：idle 唤醒指纹只认事件投影 */
+test("单源化：跨进程 deliver 落账（相位不变）→ 下一个合格 tick 必推；投影降级 → 推迟不丢", async () => {
+	const { resetWakeBudget } = await import("../board-core.ts");
+	const { resetWakeGate } = await import("../board.ts");
+	const h = makeLiveHarness();
+	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
+	const evDir = join(h.dir, "events", "test-ss");
+	mkdirSync(evDir, { recursive: true });
+	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-ss", ...e });
+	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "run-ss", sessionId: "s-ss" }) + "\n");
+	// 空 PATH：execFile tmux ENOENT → ownership 不可用保守跳过（隔离宿主 tmux 差异，
+	// 快照行不因无主标注退出默认视图——本用例只验判变，不验归属）
+	const emptyPath = mkdtempSync(join(tmpdir(), "pps-empty-path-"));
+	const realPath = process.env.PATH;
+	process.env.PATH = emptyPath;
+	try {
+		const mod = await import("../board.ts");
+		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
+		const ctx = liveCtx(h, []);
+		// run-ss：running 行（无生命周期终态）——deliver 落账不改相位，只动 deliverCount
+		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
+			v: 1, updatedAt: new Date().toISOString(),
+			tabs: { "run-ss": { label: "run-ss", project: "a", status: "running", lastAt: new Date().toISOString() } },
+		}));
+		await h.handlers.get("session_start")!({}, ctx);
+	resetWakeBudget();
+	resetWakeGate();
+	await sleepMs(300);
+	assert.equal(h.sent.length, 0, "锚定基线不唤醒");
+	// 跨进程 deliver（kind:结论，tab 仍 running）：旧双轨下 sig 轨可能失明；
+	// 单源化后 deliverCount 翻转 → 下一个合格 tick 必推
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e2", type: "deliver", tab: "run-ss", sessionId: "s-ss", deliveryId: "d1", kind: "结论", summary: "跨进程交活落账" }) + "\n");
+		await sleepMs(300);
+		assert.equal(h.sent.length, 1, "跨进程 deliver → 下一个合格 tick 必推（单源指纹直翻）");
+		assert.match((h.sent[0] as unknown as { content: string }).content, /跨进程交活落账/);
+		// 投影降级：events.jsonl 变目录 → readProjection degraded → 本轮不推、基线不动
+		rmSync(join(evDir, "events.jsonl"));
+		mkdirSync(join(evDir, "events.jsonl"), { recursive: true });
+		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
+			v: 1, updatedAt: new Date().toISOString(),
+			tabs: { "run-ss": { label: "run-ss", project: "a", status: "exited", lastAt: new Date().toISOString() } },
+		}));
+		await sleepMs(300);
+		assert.equal(h.sent.length, 1, "投影降级 → 推迟唤醒（不虚判不误推）");
+		// 投影恢复：同一变化（exit 相位）仍在 → 照常带出（变化不丢）
+		rmSync(join(evDir, "events.jsonl"), { recursive: true });
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "exit", tab: "run-ss", sessionId: "s-ss" }) + "\n");
+		await sleepMs(300);
+		assert.equal(h.sent.length, 2, "投影恢复后同一变化照常带出（变化不丢）");
+	} finally {
+		process.env.PATH = realPath;
+		rmSync(emptyPath, { recursive: true, force: true });
+		delete process.env.PI_PPS_IDLE_PUSH_MIN;
+		cleanupLive(h);
+	}
+});
