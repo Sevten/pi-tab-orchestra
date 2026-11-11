@@ -117,6 +117,10 @@ const DEFAULT_TTL_MS = 14 * 24 * 3600 * 1000;
  * 初始/不可用时 available=false（保守：不做归属判定，页脚标注核对不可用）。
  */
 let ownershipCtxCache: OwnershipContext = { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
+/** 归属上下文最近一次刷新时刻（单 13 TTL 刷新用；0 = 从未刷新）。 */
+let ownershipCtxFetchedAt = 0;
+/** 归属上下文 TTL 默认：5 分钟。长空闲窗内 origin 不再持一次性快照跑到天荒地老。 */
+export const OWNERSHIP_TTL_DEFAULT_MS = 5 * 60_000;
 
 function cachedOwnershipContext(): OwnershipContext | undefined {
 	return ownershipCtxCache.available ? ownershipCtxCache : undefined;
@@ -134,6 +138,7 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 		if (r.code !== 0) {
 			logGateDebug(`ownership refresh failed: tmux exit ${r.code}`);
 			ownershipCtxCache = { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
+			ownershipCtxFetchedAt = Date.now();
 			return ownershipCtxCache;
 		}
 		const wins = parseListWindows(r.stdout).filter((w) => !w.dead);
@@ -144,11 +149,28 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 			legacy: { windowNames: new Set(wins.map((w) => w.name)), freshLabels: snapshotFreshLabels() },
 			available: true,
 		};
+		ownershipCtxFetchedAt = Date.now();
 	} catch (e) {
 		logGateDebug(`ownership refresh failed: ${e instanceof Error ? e.message : String(e)}`);
 		ownershipCtxCache = { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
+		ownershipCtxFetchedAt = Date.now();
 	}
 	return ownershipCtxCache;
+}
+
+/** 测试/诊断面：归属上下文最近一次刷新时刻（0 = 从未刷新）。 */
+export function ownershipCacheFetchedAt(): number {
+	return ownershipCtxFetchedAt;
+}
+
+/**
+ * TTL 到期则异步刷新归属上下文（单 13，fire-and-forget）：tick 顶部每拍调用，
+ * 成本只是一次时间比较——防长空闲窗内缓存陈旧导致归属判定/异常扫描持续失明
+ * （session_start 一次性快照的教训：刷新失败被静默吞后永不重试）。
+ */
+export function maybeRefreshOwnership(maxAgeMs: number = OWNERSHIP_TTL_DEFAULT_MS): void {
+	if (Date.now() - ownershipCtxFetchedAt < maxAgeMs) return;
+	void refreshOwnershipContext();
 }
 
 /** 工具结果统一形状：文本 content + 必需的空 details。 */
@@ -906,6 +928,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 	const tick = (): void => {
 		// 自动档无主快照 GC（补录二十）：默认关（env 未设零开销）；1h 节流
 		maybeAutoGcSnapshots(debugLogger("[pi-project-switcher snapshot-gc]"));
+		// 归属上下文 TTL 刷新（单 13）：到期才真刷新，成本一次时间比较
+		maybeRefreshOwnership();
 		const ctx = sessionRef;
 		if (!ctx) return;
 		try {

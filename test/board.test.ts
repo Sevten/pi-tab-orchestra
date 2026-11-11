@@ -1918,3 +1918,30 @@ test("send-error：唤醒发送抛错 → wake-gate 留痕、基线不动；下�
 		cleanupLive(h);
 	}
 });
+
+/* 单 13（P1）：ownership 上下文 TTL 刷新——长空闲窗不再持一次性快照 */
+test("ownership TTL：过期触发刷新、未过期跳过；刷新失败也计时（不每 tick 重试）", async () => {
+	const { refreshOwnershipContext, maybeRefreshOwnership, ownershipCacheFetchedAt } = await import("../board.ts");
+	// 空 PATH：tmux ENOENT → 刷新失败路径也必须落 fetchedAt（否则每 tick 重打 tmux）
+	const emptyPath = mkdtempSync(join(tmpdir(), "pps-empty-path-"));
+	const realPath = process.env.PATH;
+	process.env.PATH = emptyPath;
+	try {
+		await refreshOwnershipContext();
+		const t1 = ownershipCacheFetchedAt();
+		assert.ok(t1 > 0, "刷新失败也计时（fetchedAt 落地）");
+		await sleepMs(15);
+		// 过期（maxAge=0）→ 触发刷新 → fetchedAt 前移
+		maybeRefreshOwnership(0);
+		await sleepMs(30);
+		const t2 = ownershipCacheFetchedAt();
+		assert.ok(t2 > t1, "TTL 过期 → 异步刷新重跑（fetchedAt 前移）");
+		// 未过期（maxAge 极大）→ 不刷新 → fetchedAt 不变
+		maybeRefreshOwnership(Number.MAX_SAFE_INTEGER);
+		await sleepMs(30);
+		assert.equal(ownershipCacheFetchedAt(), t2, "TTL 未到 → 不刷新（不每 tick 重试）");
+	} finally {
+		process.env.PATH = realPath;
+		rmSync(emptyPath, { recursive: true, force: true });
+	}
+});
