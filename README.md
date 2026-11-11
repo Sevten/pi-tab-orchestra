@@ -2,7 +2,7 @@
 
 在一个 tmux 窗口集里管理多个 pi 进程（tab）：手动开/切/关，或让 Agent 把任务派遣到后台 tab，完成后自动汇报回来。设计正本与实施路线见项目枢纽 `/opt/workspace/projects/pi-project-switcher/docs/DESIGN-final.md`（最终产品形态、架构、已实现状态、Phase 0–8 分阶段方案，自包含）；同目录其余 DESIGN*.md 为各版本设计存档。
 
-> **时效声明（2026-11-11）**：本 README 早于看板事件统一改造（BOARD-EVENTS-UNIFY），下文「邮件直通与路由」「watchdog」「tab 空闲计时自杀」「tab_board 列结构」等节为旧口径（拉模式后普通回执不渲染不注入；watchdog 规则集/页脚/idle 默认值已演进）；现行口径以 `docs/BOARD-EVENTS-UNIFY.md` 与 `docs/COMM-ARCH-V2.md` 为准，本文按节逐步收敛中。
+> **时效声明（2026-11-11）**：本 README 早于看板事件统一改造（BOARD-EVENTS-UNIFY），下文「邮件直通与路由」「watchdog」「tab 空闲计时自杀」「tab_board 列结构」等节为旧口径；看板记号同日改为人话（待处置 N / 未读 M，出 N 仅 `--full`，头部带一行图例）（拉模式后普通回执不渲染不注入；watchdog 规则集/页脚/idle 默认值已演进）；现行口径以 `docs/BOARD-EVENTS-UNIFY.md` 与 `docs/COMM-ARCH-V2.md` 为准，本文按节逐步收敛中。
 
 ## 安装
 

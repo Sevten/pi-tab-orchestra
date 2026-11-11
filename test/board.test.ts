@@ -117,14 +117,17 @@ test("renderBoard（§15 机械形态）：表头列序 + 机械三元组相位 
 		{ label: "api-1", project: "api", status: "running", lastAt: "", counts: { inCount: 1, inQuestions: 1, outCount: 0, unread: 0 } },
 	]);
 	const lines = text.split("\n");
-	assert.match(lines[0], /共 4：活窗 2 · 进 3⚑1 · 出 1/); // 活窗=默认视图内的成活行（与页脚同域）
-	assert.equal(lines[1], "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 模型 | 来源 | 进/出/新");
+	// 记号可读性改造（2026-11-11）：头部只有 活窗/待处置/未读；出 N 只在 --full 明细列
+	assert.match(lines[0], /^\[tab 看板\] 活窗 2 · 待处置 3⚑1 · 未读 0$/);
+	assert.equal(lines[1], "  图例：待处置=tab 交回但我未认定 · 未读=我未查看 · ⚑=等我回答 · 异常=需查证");
+	assert.equal(lines[2], "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 模型 | 来源 | 待处置/未读");
 	// 紧急度排序：⚑提问 > 活窗 > 欠账；相位 = 机械三元组
-	assert.match(text, /api-1 \(api\) \| 回合内 \| .* \| 自有 \| 进 1⚑$/m);
-	assert.match(text, /web-2 \(web\) \| 空闲 \| .* \| 派遣 \| 进 2·出 1$/m);
+	assert.match(text, /api-1 \(api\) \| 回合内 \| .* \| 自有 \| 待处置 1⚑$/m);
+	// 出 N 默认视图不呈现（只有 --full 才带）
+	assert.match(text, /web-2 \(web\) \| 空闲 \| .* \| 派遣 \| 待处置 2$/m);
 	const order = ["api-1 (api)", "web-2 (web)"].map((s) => text.indexOf(s));
 	assert.ok(order[0] < order[1], `排序 ⚑>活窗>欠账：${order}`);
-	assert.ok(!text.includes("doc-3 ("), "已退有提问无进 N 不成行（2026-11-11 行集收敛：欠账判据=进N>0或处置欠账，⚑是进N子计数）");
+	assert.ok(!text.includes("doc-3 ("), "已退有提问无待处置 N 不成行（行集收敛：欠账判据=待处置N>0或处置欠账，⚑是待处置N子计数）");
 	assert.ok(!text.includes("done-4 ("), "历史行折叠为计数提示（默认视图只列活窗+欠账）");
 	assert.ok(!text.includes("要点"), "要点列退役（§15 定稿）");
 	assert.ok(!text.includes("最近工具"), "最近工具列退役（§15 定稿）");
@@ -142,11 +145,12 @@ test("renderBoard --all：头部与页脚计数同域（默认视图），已退
 	const lines = text.split("\n");
 	const footer = lines[lines.length - 1];
 	const core = footer.slice("[tab 计数] ".length);
-	assert.match(core, /^活窗 2 · 进 3/);
+	assert.match(core, /^活窗 2 · 待处置 3 · 未读 0$/);
 	assert.ok(!core.includes("出 9"), "已退行出 9 不进合计");
-	assert.ok(lines[0].includes(core.split("（明细")[0].trim()), `头部与页脚同域：header=${lines[0]}`);
-	assert.match(lines[0], /共 3：/, "「共」仍是全记录数（含历史行）");
+	assert.ok(lines[0].includes(core), `头部与页脚同域：header=${lines[0]} footer=${core}`);
 	assert.ok(text.includes("old-exited ("), "--all 照显历史行但不计数");
+	// --all 是唯一展开出 N 的视图（明细列带 出 9）
+	assert.match(text, /old-exited \(p\) \| .* \| 出 9$/m, "--full 明细列保留出 N");
 });
 
 test("renderBoard: 缺值填 —；已结束行照排轮次/龄/ctx%（补录十一第 3 条）", () => {
@@ -160,17 +164,18 @@ test("renderBoard: 缺值填 —；已结束行照排轮次/龄/ctx%（补录十
 		],
 		{ nowMs, collapse: false },
 	);
-	const row = text.split("\n")[2];
+	const row = text.split("\n")[3];
 	assert.match(row, /^old \(p\) \| 空闲 \| 12轮 \| 12\.0h \| 42% \| glm-5\.3-flash \| 自有 \| —$/);
 	const bare = renderBoard([{ label: "bare", project: "p", status: "running", lastAt: "" }], { nowMs });
-	assert.match(bare.split("\n")[2], /\| 回合内 \| — \| — \| — \| — \| 自有 \| —$/);
+	assert.match(bare.split("\n")[3], /\| 回合内 \| — \| — \| — \| — \| 自有 \| —$/);
 	const idle = renderBoard([{ label: "idler", project: "p", status: "running", lastAt: "", live: { phase: "idle" } }], { nowMs, collapse: false });
-	assert.match(idle.split("\n")[2], /\| 空闲 \|/);
+	assert.match(idle.split("\n")[3], /\| 空闲 \|/);
 });
 
 test("renderBoard: 空看板", () => {
 	const text = renderBoard([]);
-	assert.match(text, /共 0：/);
+	assert.equal(text.split("\n")[0], "[tab 看板] 活窗 0 · 待处置 0 · 未读 0");
+	assert.match(text, /图例：/);
 	assert.match(text, /没有 tab 记录/);
 });
 
@@ -565,9 +570,9 @@ test("S1 搭便车：每次 input 始终附一份看板；无正文、无事件�
 		assert.equal(h.sent[0]!.customType, "tab-counts");
 		const first = h.sent[0] as unknown as { content: string; details?: { source?: string } };
 		assert.equal(first.details?.source, "input");
-		assert.match(first.content, /\[tab 计数\] 活窗/);
-		assert.match(first.content, /web-2 · /);
-		assert.match(first.content, /进 1/, "看板字段：进 N");
+		assert.match(first.content, /\[tab 看板\] 活窗/);
+		assert.match(first.content, /web-2 \(b\) · /);
+		assert.match(first.content, /待处置 1/, "看板字段：待处置 N");
 		assert.doesNotMatch(first.content, /\[E1\]|正式回复（/, "无事件归因正文（v2：内容物只有看板）");
 		// 第二次 input 同样附（即使看板无变化）
 		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
@@ -576,7 +581,7 @@ test("S1 搭便车：每次 input 始终附一份看板；无正文、无事件�
 		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d2", kind: "结论", summary: "第二件事完成" }) + "\n");
 		await h.handlers.get("input")!({ type: "input", text: "hi3", source: "interactive" }, ctx);
 		const third = h.sent[2] as unknown as { content: string };
-		assert.match(third.content, /进 2/, "进 N 随交付增加");
+		assert.match(third.content, /待处置 2/, "待处置 N 随交付增加");
 		assert.match(third.content, /第二件事完成/, "机械摘要进看板（S3）");
 	} finally {
 		cleanupLive(h);
@@ -607,7 +612,7 @@ test("S3：中间叙述/系统通知不注入正文、不起唤醒；只体现�
 		].join("\n") + "\n");
 		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
 		const content = (h.sent[1] as unknown as { content: string }).content;
-		assert.match(content, /新 2/, "未读数变化进看板（S3）");
+		assert.match(content, /未读 2/, "未读数变化进看板（S3）");
 		assert.ok(!content.includes("进度叙述"), "S3：中间叙述正文不注入 origin 对话");
 	} finally {
 		cleanupLive(h);
@@ -642,8 +647,8 @@ test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板
 		assert.equal(h.sent.length, 1, "S2：沉默满 + 有变化 → 唤醒");
 		assert.equal(h.sent[0]!.customType, "user-message", "S2 走 sendUserMessage（起回合）");
 		const content = (h.sent[0] as unknown as { content: string }).content;
-		assert.match(content, /\[tab 计数\]/, "内容物是看板");
-		assert.match(content, /⚑1|进 1/, "看板字段：⚑/进 N");
+		assert.match(content, /\[tab 看板\]/, "内容物是看板");
+		assert.match(content, /⚑1|待处置 1/, "看板字段：⚑/待处置 N");
 		assert.match(content, /A 还是 B？/, "机械摘要（S3）");
 		assert.ok(!content.includes("[E3]"), "无事件归因正文（v2）");
 		const d1 = h.sent[0] as unknown as { details?: { options?: { deliverAs?: string } } };
@@ -758,7 +763,7 @@ function presentedAnomalyClear(_h: unknown): void {
 
 test("页脚计数（§15 定稿）：活窗+进/出三元组驱动键变化；⚑进计数；占位挂账不驱动键", async () => {
 	const { countsKey, countsLine } = await import("../board-core.ts");
-	const mk = (label: string, status: string, counts?: { inCount?: number; inQuestions?: number; outCount?: number }) =>
+	const mk = (label: string, status: string, counts?: { inCount?: number; inQuestions?: number; outCount?: number; unread?: number }) =>
 		({ label, project: "p", status, counts }) as never;
 	const k0 = countsKey([mk("a", "running")]);
 	const k1 = countsKey([mk("a", "running", { inCount: 1 })]);
@@ -767,10 +772,12 @@ test("页脚计数（§15 定稿）：活窗+进/出三元组驱动键变化；�
 	assert.notEqual(k1, k2);
 	// openItems 不驱动键（2026-11-11 行集收敛：欠账判据=进N>0或处置欠账，openItems/提问不单独成行）
 	assert.equal(countsKey([{ label: "a", project: "p", status: "reported", openItems: "无。备注：已全部处置" } as never]), countsKey([{ label: "a", project: "p", status: "reported", openItems: "3 条建议" } as never]), "openItems 不进默认视图域，键不变");
-	// 计数行：活窗 N · 进 M（⚑提问子计数）· 出 K
-	assert.match(countsLine([mk("a", "running", { inCount: 2, inQuestions: 1 })]), /活窗 1 · 进 2⚑1 · 出 0/);
-	assert.match(countsLine([mk("a", "running", { outCount: 3 })]), /出 3/);
-	assert.match(countsLine([mk("a", "running")]), /活窗 1 · 进 0 · 出 0/);
+	// 计数行（记号可读性改造）：活窗 N · 待处置 M（⚑提问子计数）· 未读 K；出 N 不再进计数行
+	assert.match(countsLine([mk("a", "running", { inCount: 2, inQuestions: 1 })]), /活窗 1 · 待处置 2⚑1 · 未读 0/);
+	assert.match(countsLine([mk("a", "running", { outCount: 3 })]), /活窗 1 · 待处置 0 · 未读 0/);
+	assert.match(countsLine([mk("a", "running")]), /活窗 1 · 待处置 0 · 未读 0/);
+	// 判变键口径不动：仍只由 活窗/待处置/出 组成（未读不驱动唤醒——未读变化只随看板带出）
+	assert.equal(countsKey([mk("a", "running", { unread: 1 })]), k0);
 });
 
 test("TTL 对齐维护：空闲≈阈值触发一次真压缩；活跃期绝不触发；活动重置冷却", async () => {
@@ -1035,7 +1042,8 @@ test("回归：会话条目被压缩清空后，跨会话台账合并兜底（/b
 		assert.ok(!text.includes("debt-1 ("), "openItems 挂账不成行（欠账判据=进N>0或处置欠账）");
 		assert.ok(!text.includes("done-1 ("), "已结无欠账不进默认视图");
 		assert.ok(!text.includes("old-1 ("));
-		assert.match(text, /共 3：/, "跨会话台账合并兑底：头部总计数仍在");
+		// 记号改造后头部不再报「共 N」：合并兑底的证据改看折叠行计数（3 条历史行仍在）
+		assert.match(text, /…已退历史 3 单/, "跨会话台账合并兑底：3 条历史行仍在（未丢）");
 	} finally {
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
@@ -1290,7 +1298,7 @@ test("renderBoard（§15）：处置列退役——进/出两计数列取代；-
 		],
 		{ nowMs: 0, collapse: false },
 	);
-	assert.match(text, /dl-1 \(p\).*\| 进 2⚑$/m);
+	assert.match(text, /dl-1 \(p\).*\| 待处置 2⚑$/m);
 	assert.ok(!text.includes("待处置×"), "处置列退役（§15 定稿）");
 	assert.match(text, /dl-3 \(p\).*\| —$/m);
 });
@@ -1402,7 +1410,7 @@ test("审计必修3：tab 级 read（无 deliveryId）推进 lastReadAt——退
 		// tab 级 read（无 deliveryId）：拉取即视为看过 → 未读清零（审计必修 3 根因：此前无生产者）
 		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "r1", at: at(1000), type: "read", tab: "gone-1", sessionId: "s-gone", by: "origin" }));
 		r = collectRecords([], "sess-tabread");
-		assert.equal(r.records.find((x) => x.label === "gone-1")?.counts?.unread, 0, "tab 级 read 清退场未读（实测 doc-completeness-audit 的「新 1」永不消）");
+		assert.equal(r.records.find((x) => x.label === "gone-1")?.counts?.unread, 0, "tab 级 read 清退场未读（实测 doc-completeness-audit 的「未读 1」永不消）");
 	} finally {
 		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;

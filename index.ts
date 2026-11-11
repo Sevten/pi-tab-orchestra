@@ -550,7 +550,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		// 看板推送口径 v2（2026-11-11 拍板）：**推送的内容物是看板，不是 tab 的回复
 		// 正文。** kind:结论/中间叙述/提问的正文不得注入 origin 对话、不得作为唤醒
-		// 触发器——kind 只影响看板字段（进 N / 新 M / ⚑ / 异常标记）+ 机械摘要；
+		// 触发器——kind 只影响看板字段（待处置 N / 未读 M / ⚑ / 异常标记）+ 机械摘要；
 		// 正文由 origin 按需 tab_history 拉取。唤醒由看板管线负责（空闲+看板变化），
 		// 投递本身不唤醒。watchdog 催办（S5）同样以看板+证据行为内容物。
 		const mode = deliveryRenderMode(d.kind, Boolean(p.system));
@@ -1926,7 +1926,7 @@ export default function (pi: ExtensionAPI) {
 						ackReminder = `
 提醒：该 tab 有 ${undisposed.length} 封未处置投递——处置不必等活窗（离线可 ack），可执行清单：
 ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整清单 tab_board --detail）` : ""}
-（仅提醒，已放行关闭；不处置则看板继续以「已退 + 进 N」挂着。）`;
+（仅提醒，已放行关闭；不处置则看板继续以「已退 · 待处置 N」挂着。）`;
 					}
 				}
 			} catch {
@@ -2229,8 +2229,10 @@ pi.registerTool({
 		label: "Tab lifecycle board (read-only)",
 			description:
 			"Read-only view of the deterministic tab lifecycle board — the same single source and renderer as /tab-board and the live board card. " +
-			"Each line = one tab: label (project) · phase (running/reported/exited/closed) · turns · age · ctx% · last action · model, plus " +
-			"report outcome, changes and open items where present, ⚑ pending-question markers and error streaks. " +
+			"Each line = one tab: label (project) · phase (running/reported/exited/closed) · turns · age · ctx%, plus " +
+			"report outcome, changes and open items where present, and counts written in plain Chinese: 待处置 N (deliveries the tab handed " +
+			"back that you have not yet accepted; ⚑ = pending questions among them), 未读 N (you have not looked), ⚠异常 (needs checking). " +
+			"A header legend explains the markers. 出 N (origin→tab unforeseen downlinks) appears only with full=true. " +
 			"Default shows running tabs plus tabs with open debts plus unread rows, then a single counter line for settled history; " +
 			"full=true unfolds full history (no collapse) — this is the one history switch; all=true is a deprecated alias of full; " +
 			"detail=true prints each tab's full Outcome/Changes/Open items untruncated; debt=true filters to tabs with " +

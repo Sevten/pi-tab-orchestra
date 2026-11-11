@@ -485,16 +485,25 @@ export function countsOf(r: TabRecord): TabCounts {
 		: { inCount: 0, inQuestions: 0, outCount: 0, unread: 0 };
 }
 
-/** 进/出列取数：`进 2⚑·出 1`（⚑=含未答提问）；全零 —。 */
-export function countsCol(r: TabRecord): string {
+/**
+ * 计数列取数（2026-11-11 记号可读性改造）：
+ * - `待处置 2⚑`（timeline: tab 交回但我未认定；⚑=其中含未答提问）
+ * - `未读 3`（我未查看）
+ * - `出 1` **仅在 --full** 呈现（默认视图不出现——出向欠账不是「欠我处置」）
+ */
+export function countsCol(r: TabRecord, opts?: { full?: boolean }): string {
 	const c = countsOf(r);
 	if (c.inCount === 0 && c.outCount === 0 && c.unread === 0) return "—";
 	const parts: string[] = [];
-	if (c.inCount > 0) parts.push(`进 ${c.inCount}${c.inQuestions > 0 ? "⚑" : ""}`);
-	if (c.unread > 0) parts.push(`新 ${c.unread}`);
-	if (c.outCount > 0) parts.push(`出 ${c.outCount}`);
+	if (c.inCount > 0) parts.push(`待处置 ${c.inCount}${c.inQuestions > 0 ? "⚑" : ""}`);
+	if (c.unread > 0) parts.push(`未读 ${c.unread}`);
+	if (opts?.full && c.outCount > 0) parts.push(`出 ${c.outCount}`);
 	return parts.join("·");
 }
+
+/** 表头图例（~40 tokens，零 LLM）：让记号自解释，不必回查文档。 */
+export const BOARD_LEGEND =
+	"图例：待处置=tab 交回但我未认定 · 未读=我未查看 · ⚑=等我回答 · 异常=需查证";
 
 /** 全表进/出总计。 */
 export function totalsCounts(records: TabRecord[]): TabCounts {
@@ -536,8 +545,7 @@ export function countsLine(records: TabRecord[]): string {
 	const live = view.filter(isLiveRow).length;
 	const t = totalsCounts(view);
 	const q = t.inQuestions > 0 ? `⚑${t.inQuestions}` : "";
-	const u = t.unread > 0 ? ` · 新 ${t.unread}` : "";
-	return `[tab 计数] 活窗 ${live} · 进 ${t.inCount}${q} · 出 ${t.outCount}${u}（明细 tab_board / portfolio）`;
+	return `[tab 计数] 活窗 ${live} · 待处置 ${t.inCount}${q} · 未读 ${t.unread}`;
 }
 
 /** 计数判变键（§15 定稿）：默认视图域的 活窗+进/出 三元组，计数没变 = 零注入。 */
@@ -604,12 +612,12 @@ export function renderBoard(
 	const view = records.filter(isLiveOrDebtRow);
 	const live = view.filter(isLiveRow).length;
 	const t = totalsCounts(view);
+	// 记号可读性改造（2026-11-11）：头部只讲人话——待处置/未读；出 N 只在 --full 明细列。
 	const header =
-		`[tab 看板] 共 ${records.length}：活窗 ${live} · 进 ${t.inCount}${t.inQuestions > 0 ? `⚑${t.inQuestions}` : ""} · 出 ${t.outCount}${t.unread > 0 ? ` · 新 ${t.unread}` : ""}` +
-		(opts?.now ? ` · @ ${opts.now}` : "") +
-		"（历史行 --full；结构化 /portfolio）";
-	if (records.length === 0) return `${header}\n（本会话没有 tab 记录）`;
-	const lines: string[] = [header, BOARD_TABLE_HEADER];
+		`[tab 看板] 活窗 ${live} · 待处置 ${t.inCount}${t.inQuestions > 0 ? `⚑${t.inQuestions}` : ""} · 未读 ${t.unread}` +
+		(opts?.now ? ` · @ ${opts.now}` : "");
+	if (records.length === 0) return `${header}\n  ${BOARD_LEGEND}\n（本会话没有 tab 记录）`;
+	const lines: string[] = [header, `  ${BOARD_LEGEND}`, BOARD_TABLE_HEADER];
 	const settled: TabRecord[] = [];
 	const collapse = opts?.collapse !== false;
 	let rows = collapse ? records.filter((r) => {
@@ -629,7 +637,7 @@ export function renderBoard(
 			lc.ctx,
 			lc.model,
 			r.dispatched ? "派遣" : "自有",
-			countsCol(r),
+			countsCol(r, { full: opts?.collapse === false }),
 		];
 		lines.push(cols.join(" | "));
 		if (opts?.detail) {
@@ -674,7 +682,7 @@ export function renderBoard(
 }
 
 /** 固定表头（§15 定稿机械形态）：全表同 schema，冷启动 LLM 亦可解。 */
-export const BOARD_TABLE_HEADER = "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 模型 | 来源 | 进/出/新";
+export const BOARD_TABLE_HEADER = "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 模型 | 来源 | 待处置/未读";
 
 /** N 字单行截断。 */
 function oneLineN(s: string, max: number): string {
@@ -713,17 +721,10 @@ export function countsRoster(
 	const live = view.filter(isLiveRow).length;
 	const t = totalsCounts(view);
 	const q = t.inQuestions > 0 ? `⚑${t.inQuestions}` : "";
-	const u = t.unread > 0 ? ` · 新 ${t.unread}` : "";
-	const curLabels = new Set(view.map((r) => r.label));
-	const mark = (r: TabRecord): string => {
-		if (!prev) return "";
-		const p = prev.get(r.label);
-		if (!p) return "+";
-		const c = countsOf(r);
-		const dv = c.inCount + c.outCount - (p.inCount + p.outCount);
-		return dv > 0 ? "+" : dv < 0 ? "-" : "";
-	};
-	const lines: string[] = [`[tab 计数] 活窗 ${live} · 进 ${t.inCount}${q} · 出 ${t.outCount}${u}（明细 tab_board / portfolio）`];
+	const lines: string[] = [
+		`[tab 看板] 活窗 ${live} · 待处置 ${t.inCount}${q} · 未读 ${t.unread}`,
+		`  ${BOARD_LEGEND}`,
+	];
 	for (const r of [...view].sort((a, b) => urgencyRank(a) - urgencyRank(b))) {
 		const lc = liveCols(r.live, nowMs);
 		// 异常标记（看板推送口径 v2 · S6，双面可见）：信号面命中或快照自报 errStreak
@@ -732,9 +733,12 @@ export function countsRoster(
 			opts?.anomalyLabels?.has(r.label) || (r.live?.errStreak ?? 0) > 0 ? " · ⚠异常" : "";
 		// 机械摘要（v2 · S3）：回复正文首非空行截断 ~40 字，零 LLM；正文本身不推送
 		const sum = r.summary ? ` · ${oneLineN(r.summary, 40)}` : "";
-		lines.push(`${mark(r)}${r.label} · ${mechPhaseOf(r)} · ${lc.turns} · ${lc.age} · ${lc.ctx} · ${countsCol(r)}${anom}${sum}`);
+		// 记号可读性改造：去掉行首 +/-（相位列已表状态）；出 N 不推送（只 --full 明细）
+		const cc = countsCol(r);
+		lines.push(
+			`${r.label} (${r.project || "?"}) · ${mechPhaseOf(r)} · ${lc.turns} · ${lc.age} · ${lc.ctx}${cc === "—" ? "" : ` · ${cc}`}${anom}${sum}`,
+		);
 	}
-	if (prev) for (const l of prev.keys()) if (!curLabels.has(l)) lines.push(`-${l}`);
 	return lines.join("\n");
 }
 
