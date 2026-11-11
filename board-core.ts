@@ -485,6 +485,13 @@ export function countsOf(r: TabRecord): TabCounts {
 		: { inCount: 0, inQuestions: 0, outCount: 0, unread: 0 };
 }
 
+/* ⚠ 命名分叉是**故意的**，勿同步改（2026-11-11 用户拍板）：
+ *  - 展示名（本文件的 countsCol/countsLine/countsRoster 文案）= 待处置/未读/⚑/⚠异常；
+ *  - 内部判据名（boardSignatureOf 的签名段、countsKey 的三元组、TabCounts 字段
+ *    inCount/unread/outCount）= 进/新/出 的原始语义。
+ *  签名与判变键是**稳定标识**：改字面会让全部既有基线失效、把「同一状态」判成变化，
+ *  进而造成假唤醒/漏唤醒。要改可读性只改展示层，判据层保持原名。 */
+
 /**
  * 计数列取数（2026-11-11 记号可读性改造）：
  * - `待处置 2⚑`（timeline: tab 交回但我未认定；⚑=其中含未答提问）

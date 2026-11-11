@@ -205,3 +205,51 @@ describe("单 1 必修 6：唤醒判据结构化（不靠正文子串）", () =>
 		);
 	});
 });
+
+describe("单 1 验收补充：新代码下连续交付 3 次 → 台账/事件/看板三处计数一致", () => {
+	it("3 次交付：看板 待处置 3 = 投影未处置 3 = 账实缺口 0；ack 一封后三处同步降为 2", async () => {
+		const root = tmpRoot();
+		process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
+		process.env.PI_PPS_EVENTS_PROJECT = "consistency-proj";
+		try {
+			// 三次真实写入路径（emitEvent = deliver 落事件；台账侧由事件投影/叠加回放）
+			for (const id of ["cd-1", "cd-2", "cd-3"]) {
+				emitEvent(
+					{ type: "deliver", tab: "tab-c", sessionId: "s-c", deliveryId: id, kind: "结论", project: "consistency-proj", summary: `第 ${id} 封` },
+					{ stateRoot: root },
+				);
+			}
+			const [{ collectRecords }, { readProjection }, { loadMergedDeliveryLedger }] = await Promise.all([
+				import("../board.ts"),
+				import("../projection.ts"),
+				import("../dispositions.ts"),
+			]);
+			const boardCount = (): number =>
+				collectRecords([], "origin-consistency", { available: false, windowIdByLabel: new Map(), aliveWindowIds: new Set() })
+					.records.find((r) => r.label === "tab-c")?.counts?.inCount ?? 0;
+			const unackedCount = (): number => readProjection().degraded ? -1 : (readProjection() as { tabs: Map<string, { unacked: Map<string, unknown> }> }).tabs.get("tab-c")?.unacked.size ?? 0;
+			const missing = (): number => {
+				const ids = new Set<string>();
+				for (const e of readEvents(join(root, "events", "consistency-proj"))) {
+					if (e.type === "deliver" || e.type === "system") {
+						const id = typeof e.deliveryId === "string" ? e.deliveryId : undefined;
+						if (id) ids.add(id);
+					}
+				}
+				return missingDeliveryEvents(Object.values(loadMergedDeliveryLedger("origin-consistency", root).deliveries), ids).length;
+			};
+			assert.equal(boardCount(), 3, "看板：待处置 3");
+			assert.equal(unackedCount(), 3, "投影：未处置 3");
+			assert.equal(missing(), 0, "账实缺口 0（三处一致）");
+
+			// 处置一封（ack 事件即账目）→ 三处同步 2，缺口仍 0
+			emitEvent({ type: "ack", tab: "tab-c", deliveryId: "cd-1", disposition: "已交付", project: "consistency-proj" }, { stateRoot: root });
+			assert.equal(boardCount(), 2, "看板：待处置 2");
+			assert.equal(unackedCount(), 2, "投影：未处置 2");
+			assert.equal(missing(), 0, "缺口仍 0（ack 不制造缺口）");
+		} finally {
+			delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+			delete process.env.PI_PPS_EVENTS_PROJECT;
+		}
+	});
+});
