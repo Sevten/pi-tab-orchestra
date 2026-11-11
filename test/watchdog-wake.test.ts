@@ -25,7 +25,7 @@ const d = (over: Partial<WakeDeliveryView> = {}): WakeDeliveryView => ({
 	id: "dl-1",
 	tab: "api-abc",
 	kind: "结论",
-	settledAt: new Date(0).toISOString(),
+	settledAt: new Date(15 * MIN).toISOString(),
 	originSessionId: "origin-1",
 	...over,
 });
@@ -142,4 +142,51 @@ test("formatWakeLine：时长人读格式（分钟/小时）", () => {
 	assert.equal(formatWakeLine("t", "提问", 5 * MIN), "[watchdog·交付唤起] t 投递未处置 · kind:提问 · 已等 5 分钟");
 	assert.equal(formatWakeLine("t", "结论", 90 * MIN), "[watchdog·交付唤起] t 投递未处置 · kind:结论 · 已等 1 小时 30 分");
 	assert.equal(formatWakeLine("t", "结论", 120 * MIN), "[watchdog·交付唤起] t 投递未处置 · kind:结论 · 已等 2 小时");
+});
+
+/* 2026-11-11 误报/漏报专项（watchdog 判新 id 集核实 + 冷启动豁免落地） */
+
+test("误报路径：冷启动陈账静默登记不敲（04:11Z 僵尸旧账全量敲门回归）", () => {
+	const idleAt = new Date(0).toISOString();
+	// 僵尸旧账：已等 19 小时（delivery-ledger P1 前历史回放形态）
+	const zombie = d({ id: "dl-zombie", settledAt: new Date(20 * MIN - 19 * 60 * MIN).toISOString() });
+	const cold = evaluateDeliveryWakeSignals([zombie], new Map([["origin-1", idleAt]]), th, 20 * MIN);
+	assert.equal(cold.signals.length, 0, "冷启动陈账（>60min）不敲——历史积压不是新账");
+	assert.ok(cold.wakeState["dl-zombie"], "陈账静默登记入去重集");
+	// 二次 tick（状态已在）：仍不敲
+	const again = evaluateDeliveryWakeSignals([zombie], new Map([["origin-1", idleAt]]), th, 25 * MIN, cold.wakeState);
+	assert.equal(again.signals.length, 0);
+	// 冷启动新账（≤60min）照敲：首封正常投递不牺牲豁免误伤
+	const fresh = evaluateDeliveryWakeSignals(
+		[zombie, d({ id: "dl-fresh", settledAt: new Date(5 * MIN).toISOString() })],
+		new Map([["origin-1", idleAt]]), th, 20 * MIN, cold.wakeState,
+	);
+	assert.equal(fresh.signals.length, 1, "冷启动后新账照敲");
+	assert.equal(fresh.signals[0].tabLabel, "api-abc");
+});
+
+test("ack 后新投递漏报路径：ack 清账后新 id 必敲（数值型判新 1→(ack)→0→1 会漏，id 集不漏）", () => {
+	const idleAt = new Date(0).toISOString();
+	// 第一封敲过并落 state
+	const first = evaluateDeliveryWakeSignals([d({ id: "dl-1" })], new Map([["origin-1", idleAt]]), th, 20 * MIN);
+	assert.equal(first.signals.length, 1);
+	// dl-1 被 ack（投影剔除候选），同刻新投递 dl-2 到达：候选集仍是 1 封但 id 已换
+	const second = evaluateDeliveryWakeSignals(
+		[d({ id: "dl-2", settledAt: new Date(18 * MIN).toISOString() })],
+		new Map([["origin-1", idleAt]]), th, 30 * MIN, first.wakeState,
+	);
+	assert.equal(second.signals.length, 1, "数值型判新此处 1→1 漏敲；id 集判新必敲");
+	assert.notEqual(second.wakeState["dl-2"], undefined);
+});
+
+test("同投递二次到达不重敲：id 已在去重集，重复出现零信号", () => {
+	const idleAt = new Date(0).toISOString();
+	const first = evaluateDeliveryWakeSignals([d({ id: "dl-1" })], new Map([["origin-1", idleAt]]), th, 20 * MIN);
+	assert.equal(first.signals.length, 1);
+	// 同一投递仍未处置、再次出现在候选集（重复扫描/回放双路径同现）
+	const replay = evaluateDeliveryWakeSignals(
+		[d({ id: "dl-1" }), d({ id: "dl-1" })],
+		new Map([["origin-1", idleAt]]), th, 90 * MIN, first.wakeState,
+	);
+	assert.equal(replay.signals.length, 0, "同投递终身一次");
 });

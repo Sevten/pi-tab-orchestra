@@ -405,6 +405,10 @@ export interface WakeDeliveryView {
  *   （wakeState 无记录 = 新账）；旧债未消费不重敲（每沉默周期重发已废除）；
  * - 同一投递终身只敲一次：敲过即记 deliveryWakeAt，永不再敲（去重收敛为
  *   「新账一次」——账还在，只是不再敲门，明细与提醒走看板/工具拉取）；
+ * - 冷启动豁免（2026-11-11 实测误报修复：04:11Z 首敲把 delivery-ledger 回放的
+ *   19h 僵尸旧账当新账全量敲门，而看板进 N 只数投影 unacked → 「进 0 却敲」）：
+ *   wakeState 为空（功能首跑/状态丢失）时，陈账（settledAt 距今 > 60min）静默
+ *   登记不敲——历史积压不是新账；新账（≤60min）照敲（首封正常投递不牺牲）。
  * - 接收方已终态（reported/exited/closed/dead-inferred）的投递不参与敲门；
  * - origin 活跃（最后活动在 N 分钟内）→ 不敲（门铃贴尾自然搭便车）；
  * - origin 活动信号不可得（会话文件不在本机）→ 保守跳过，不盲敲。
@@ -418,6 +422,7 @@ export function evaluateDeliveryWakeSignals(
 ): { signals: WatchSignal[]; wakeState: Record<string, string> } {
 	const silenceMs = th.deliveryWakeIdleMin * 60000;
 	const next = { ...wakeState };
+	const coldStart = Object.keys(wakeState).length === 0;
 	const out: WatchSignal[] = [];
 	for (const d of deliveries) {
 		if (d.receiverTerminal) continue; // 接收方已终态：不敲
@@ -428,6 +433,10 @@ export function evaluateDeliveryWakeSignals(
 		const settledMs = Date.parse(d.settledAt);
 		const waited = Number.isFinite(settledMs) ? Math.max(0, now - settledMs) : 0;
 		const at = new Date(now).toISOString();
+		if (coldStart && waited > COLD_START_GRANDFATHER_MS) {
+			next[d.id] = at; // 陈账静默登记：不是新账，不敲（冷启动豁免）
+			continue;
+		}
 		next[d.id] = at;
 		out.push({
 			kind: "delivery-wake",
@@ -443,6 +452,9 @@ export function evaluateDeliveryWakeSignals(
 }
 
 /** 唤起行文案（§15 定稿：走 watchdog 告警通道，不再单独 [唤起] 信封）；只此一行，永不带投递正文。 */
+/** 冷启动豁免阈：陈账判定线（60min）；仅 wakeState 为空时生效。 */
+const COLD_START_GRANDFATHER_MS = 60 * 60000;
+
 export function formatWakeLine(tab: string, kind: string, waitedMs: number): string {
 	return `[watchdog·交付唤起] ${tab} 投递未处置 · kind:${kind} · 已等 ${formatWaitDuration(waitedMs)}`;
 }
