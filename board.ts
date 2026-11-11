@@ -132,6 +132,7 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 	try {
 		const r = await execTmux(["list-windows", "-a", "-F", LIST_FORMAT]);
 		if (r.code !== 0) {
+			logGateDebug(`ownership refresh failed: tmux exit ${r.code}`);
 			ownershipCtxCache = { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
 			return ownershipCtxCache;
 		}
@@ -143,7 +144,8 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 			legacy: { windowNames: new Set(wins.map((w) => w.name)), freshLabels: snapshotFreshLabels() },
 			available: true,
 		};
-	} catch {
+	} catch (e) {
+		logGateDebug(`ownership refresh failed: ${e instanceof Error ? e.message : String(e)}`);
 		ownershipCtxCache = { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
 	}
 	return ownershipCtxCache;
@@ -609,6 +611,21 @@ const wakeGateTraceLast = new Map<string, number>();
 const WAKE_GATE_TRACE_MIN_MS: Record<string, number> = { "no-change": 5 * 60_000 };
 const WAKE_GATE_TRACE_DEFAULT_MS = 60_000;
 
+/** 门禁诊断日志（单 12）：PI_PPS_DEBUG=1 才输出；同前缀同分钟节流，防 tick 连刷。 */
+const gateDebug = debugLogger("[pi-project-switcher wake-gate]");
+const gateDebugLast = new Map<string, number>();
+export function logGateDebug(msg: string): void {
+	try {
+		const key = msg.slice(0, 60);
+		const now = Date.now();
+		if (now - (gateDebugLast.get(key) ?? 0) < 60_000) return;
+		gateDebugLast.set(key, now);
+		gateDebug(msg);
+	} catch {
+		/* 诊断自身静默 */
+	}
+}
+
 export function logWakeGate(reason: string, detail?: string): void {
 	try {
 		const now = Date.now();
@@ -764,8 +781,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 			)) {
 				out.add(s.tabLabel);
 			}
-		} catch {
-			/* 扫描失败：不标异常（保守不虚报） */
+		} catch (e) {
+			/* 扫描失败：不标异常（保守不虚报）；不再全哑（单 12）——这是异常指纹失明点 */
+			logGateDebug(`anomaly fingerprint scan failed: ${e instanceof Error ? e.message : String(e)}`);
 		}
 		return out;
 	};
@@ -855,7 +873,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 			}
 		} catch (e) {
 			/* stale：放弃（下个 tick/消息重判），留痕可归因；基线不动（变化不丢） */
-			logWakeGate(`send-error:${e instanceof Error ? e.message : String(e)}`);
+			const msg = e instanceof Error ? e.message : String(e);
+			logWakeGate(`send-error:${msg}`);
+			logGateDebug(`idle wake send failed: ${msg}`);
 			return;
 		}
 		// 注入成功即推进基线（含唤醒指纹）；异常呈现登记催办时钟（首报时刻，不随重复推送重置）
@@ -898,9 +918,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 				// 不接住则冷却锁永不释放，整个空闲窗静默卡死无重试。
 				void ctx.compactP().then(() => {
 					compactRequested = true;
-				}).catch(() => {
+				}).catch((e) => {
 					// 失败（内核同步拒绝）：保持冷却锁，重试窗（默认 10min）后
 					// 解锁重试——既不静默卡死整窗，也不按 30s tick 连打失败压缩
+					logGateDebug(`unified compact failed, retry window armed: ${e instanceof Error ? e.message : String(e)}`);
 					setTimeout(() => {
 						compactRequested = false;
 					}, resolveCompactRetryMs(process.env)).unref?.();
@@ -918,8 +939,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 			if (!dispatchedTab && Date.now() - lastActivityMs >= resolveIdlePushMin(process.env) * 60000) {
 				pushBoard({ getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() }, "idle");
 			}
-		} catch {
-			/* 投影不可用：下个 tick 重判 */
+		} catch (e) {
+			/* 投影不可用：下个 tick 重判；不再全哑（单 12：同分钟节流诊断） */
+			logGateDebug(`tick idle-push failed: ${e instanceof Error ? e.message : String(e)}`);
 		}
 	};
 

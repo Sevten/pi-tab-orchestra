@@ -1866,3 +1866,55 @@ test("单源化：跨进程 deliver 落账（相位不变）→ 下一个合格 
 		cleanupLive(h);
 	}
 });
+
+/* 单 12（P1）：发送失败不再全哑——留痕 + 基线不动，下个 tick 重试带出（变化不丢） */
+test("send-error：唤醒发送抛错 → wake-gate 留痕、基线不动；下个 tick 重试成功", async () => {
+	const { resetWakeBudget } = await import("../board-core.ts");
+	const { resetWakeGate } = await import("../board.ts");
+	const h = makeLiveHarness();
+	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
+	const evDir = join(h.dir, "events", "test-send-err");
+	mkdirSync(evDir, { recursive: true });
+	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-send-err", ...e });
+	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-se", sessionId: "s-se" }) + "\n");
+	let failOnce = true;
+	const realSend = (h as { fakePi?: { sendUserMessage: (c: string, o?: unknown) => void } }).fakePi!.sendUserMessage;
+	(h as { fakePi?: { sendUserMessage: (c: string, o?: unknown) => void } }).fakePi!.sendUserMessage = (content, options) => {
+		if (failOnce) {
+			failOnce = false;
+			throw new Error("agent busy (test stub)");
+		}
+		realSend(content, options);
+	};
+	try {
+		const mod = await import("../board.ts");
+		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
+		const ctx = liveCtx(h, []);
+		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
+			v: 1, updatedAt: new Date().toISOString(),
+			tabs: { "web-se": { label: "web-se", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+		}));
+		await h.handlers.get("session_start")!({}, ctx);
+		resetWakeBudget();
+		resetWakeGate();
+		await sleepMs(300);
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e2", type: "deliver", tab: "web-se", sessionId: "s-se", deliveryId: "d1", kind: "结论", summary: "发送失败重试用例" }) + "\n");
+		await sleepMs(300);
+		// 首次发送已抛错；基线未推进 → 下个 tick 重试同一变化 → 成功带出
+		await sleepMs(300);
+		assert.equal(h.sent.length, 1, "发送失败不丢变化：下个 tick 重试成功");
+		assert.match((h.sent[0] as unknown as { content: string }).content, /发送失败重试用例/);
+		// 留痕：send-error 事件已落盘（可归因）
+		const eventsRoot = join(h.dir, "events");
+		let sendErr = 0;
+		for (const d of readdirSync(eventsRoot)) {
+			const f = join(eventsRoot, d, "events.jsonl");
+			if (!existsSync(f)) continue;
+			sendErr += readFileSync(f, "utf8").split("\n").filter((l) => l.includes('"wake-gate"') && l.includes("send-error")).length;
+		}
+		assert.ok(sendErr >= 1, "send-error 留痕已落盘");
+	} finally {
+		delete process.env.PI_PPS_IDLE_PUSH_MIN;
+		cleanupLive(h);
+	}
+});
