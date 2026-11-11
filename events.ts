@@ -28,6 +28,9 @@ export const EVENT_TYPES = [
 	"intervene",
 	// 2026-11-11 单 1 必修 6：唤醒被抑制（reason=budget|kind）——「到了但没醒」可归因。
 	"wake-suppressed",
+	// 2026-11-12 单 10（P0）：空闲唤醒门禁留痕（anchored/no-change/revision-not-bumped/
+	// gate-error/send-error）——「为什么不推」逐 tick 可归因（同 reason 节流，不刷屏）。
+	"wake-gate",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 

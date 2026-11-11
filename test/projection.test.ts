@@ -303,3 +303,28 @@ test("tabLevelReadNeeded：有未读才写 tab 级 read；全看过/无退场无
 	assert.equal(tabLevelReadNeeded(tab({}), presented), true);
 	assert.equal(tabLevelReadNeeded(tab({ lastReadAt: "2026-01-03T00:00:00Z" }), presented), false);
 });
+
+test("单 10：簿记事件（wake-gate/wake-suppressed）不建行——无 tab 语义事件不得造幽灵 running 行", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-proj-bookkeeping-"));
+	try {
+		mkdirSync(join(dir, "events", "proj-a"), { recursive: true });
+		writeFileSync(
+			join(dir, "events", "proj-a", "events.jsonl"),
+			[
+				JSON.stringify({ v: 1, id: "b1", at: AT, type: "spawn", tab: "t1", sessionId: "s1" }),
+				JSON.stringify({ v: 1, id: "b2", at: AT, type: "wake-suppressed", reason: "kind", source: "idle", by: "origin" }),
+				JSON.stringify({ v: 1, id: "b3", at: AT, type: "wake-gate", reason: "no-change", source: "idle", by: "board" }),
+				JSON.stringify({ v: 1, id: "b4", at: AT, type: "wake-gate", reason: "anchored", source: "idle", signature: "x", by: "board" }),
+			].join("\n") + "\n",
+		);
+		const p = readProjection(dir);
+		assert.equal(p.degraded, false);
+		const tabs = (p as { tabs: Map<string, { phase: string; deliverCount: number }> }).tabs;
+		assert.ok(tabs.has("t1"), "真实生命周期行照常建");
+		assert.ok(!tabs.has("_"), "无 tab 簿记事件不得建幽灵「_」行（污染 deliveryGeneration/结构指纹）");
+		assert.equal(tabs.get("t1")!.phase, "running");
+		assert.equal(tabs.get("t1")!.deliverCount, 0);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

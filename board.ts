@@ -596,6 +596,39 @@ export function ownSessionIdForGate(): string | undefined {
 	return ownSessionId;
 }
 
+/* ---- 唤醒门禁留痕（单 10 P0，2026-11-12）：「为什么不推」逐分支可归因 ----
+ * 2026-11-12 现场实测（T0→T+40 八场景）：实质变化落账（16:02:38Z deliver）到看板
+ * 唤醒实际送达（16:33:23Z）之间有 ~26 分钟静默空窗，而所有否决分支零留痕，事后
+ * 不可归因。本通道把 idle 推送每个否决分支的结构化 reason 落 wake-gate 事件，
+ * 同 reason 节流（no-change 5min，其余 1min）不刷屏。
+ */
+const wakeGateTraceLast = new Map<string, number>();
+/** 节流下限：no-change 每 5 分钟最多一条，其余 reason 每分钟一条（key 取 reason 首段）。 */
+const WAKE_GATE_TRACE_MIN_MS: Record<string, number> = { "no-change": 5 * 60_000 };
+const WAKE_GATE_TRACE_DEFAULT_MS = 60_000;
+
+export function logWakeGate(reason: string, detail?: string): void {
+	try {
+		const now = Date.now();
+		const key = reason.split(":")[0] ?? reason;
+		const min = WAKE_GATE_TRACE_MIN_MS[key] ?? WAKE_GATE_TRACE_DEFAULT_MS;
+		if (now - (wakeGateTraceLast.get(key) ?? 0) < min) return;
+		wakeGateTraceLast.set(key, now);
+		emitEvent(
+			{
+				type: "wake-gate",
+				reason,
+				source: "idle",
+				...(detail ? { signature: detail.slice(0, 200) } : {}),
+				by: "board",
+			},
+			{ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT },
+		);
+	} catch {
+		/* 观察面自身静默降级：留痕失败不得反过来打断主流程 */
+	}
+}
+
 /** 测试复位：进程级判变状态（与 resetWakeBudget 同族）。 */
 export function resetWakeGate(): void {
 	inboundRevision = 0;
@@ -603,6 +636,7 @@ export function resetWakeGate(): void {
 	lastStructureKey = "";
 	lastBoardSignature = undefined;
 	lastStates = undefined;
+	wakeGateTraceLast.clear(); // 留痕节流窗一并复位：测试间互不吞事件
 }
 /** 最近活动时刻（活跃期绝不碰前缀）。 */
 let lastActivityMs = Date.now();
@@ -767,11 +801,13 @@ export default function boardExtension(pi: ExtensionAPI) {
 			lastBoardSignature = sig;
 			lastStates = countsStateOf(records);
 			pushedRevision = inboundRevision;
+			logWakeGate("anchored", sig);
 			return;
 		}
 		if (source === "idle" && (!changed || inboundRevision <= pushedRevision) && !evidence?.length) {
 			// 无实质变化 **或** 变化只由 origin 自身的处置动作造成（ack/销读/干预/清收）：
 			// 推进基线，不唤醒——不向 origin 汇报它自己刚做过的事。
+			logWakeGate(changed ? "revision-not-bumped" : "no-change", sig);
 			if (changed) {
 				lastBoardSignature = sig;
 				lastStates = countsStateOf(records);
@@ -810,8 +846,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 					{ triggerTurn: false },
 				);
 			}
-		} catch {
-			/* stale：放弃（下个 tick/消息重判） */
+		} catch (e) {
+			/* stale：放弃（下个 tick/消息重判），留痕可归因 */
+			logWakeGate(`send-error:${e instanceof Error ? e.message : String(e)}`);
 		}
 		// 注入成功即推进基线；异常呈现登记催办时钟（首报时刻，不随重复推送重置）
 		lastBoardSignature = sig;

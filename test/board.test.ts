@@ -1665,6 +1665,54 @@ test("P2 唤醒门禁：ack/销读只推基线不唤醒；新 deliver 才唤醒�
 	}
 });
 
+/* 单 10（P0，2026-11-12）：唤醒门禁留痕——「为什么不推」逐分支可归因 */
+test("wake-gate 留痕：锚定/无变化分支落结构化事件，同 reason 节流不刷屏", async () => {
+	const { resetWakeBudget } = await import("../board-core.ts");
+	const { resetWakeGate } = await import("../board.ts");
+	const h = makeLiveHarness();
+	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
+	const evDir = join(h.dir, "events", "test-wg");
+	mkdirSync(evDir, { recursive: true });
+	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-wg", ...e });
+	writeFileSync(join(evDir, "events.jsonl"), [evLine({ id: "e1", type: "spawn", tab: "web-wg", sessionId: "s-wg" }), evLine({ id: "e2", type: "deliver", tab: "web-wg", sessionId: "s-wg", deliveryId: "d1", kind: "结论", summary: "留痕用例种子交付" })].join("\n") + "\n");
+	try {
+		const mod = await import("../board.ts");
+		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
+		const ctx = liveCtx(h, []);
+		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
+			v: 1, updatedAt: new Date().toISOString(),
+			tabs: { "web-wg": { label: "web-wg", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+		}));
+		await h.handlers.get("session_start")!({}, ctx);
+		resetWakeBudget();
+		resetWakeGate();
+		// 锚定 tick + 连续多个无变化 tick
+		await sleepMs(900);
+		// emitEvent 无 project 时按 cwd slug 落盘（resolveEventsRoot）——扫描全部 slug 找 wake-gate
+		const lines: Record<string, string>[] = [];
+		const eventsRoot = join(h.dir, "events");
+		for (const d of readdirSync(eventsRoot)) {
+			const f = join(eventsRoot, d, "events.jsonl");
+			if (!existsSync(f)) continue;
+			for (const l of readFileSync(f, "utf8").split("\n")) {
+				if (l.includes('"wake-gate"')) lines.push(JSON.parse(l) as Record<string, string>);
+			}
+		}
+		assert.ok(lines.length > 0, "留痕事件已落盘");
+		assert.ok(lines.some((l) => l.reason === "anchored"), "锚定分支留痕 reason=anchored");
+		const noChange = lines.filter((l) => l.reason === "no-change");
+		assert.ok(noChange.length >= 1, "无变化分支留痕 reason=no-change");
+		assert.ok(noChange.length <= 2, `同 reason 节流：900ms 内无变化 tick 不刷屏（实发 ${noChange.length} 条）`);
+		const anchored = lines.find((l) => l.reason === "anchored");
+		
+		assert.ok(anchored && typeof anchored.signature === "string" && anchored.signature.length > 0, "留痕带指纹（可归因到具体状态）");
+		assert.equal(anchored!.source, "idle", "留痕标注来源通道");
+	} finally {
+		delete process.env.PI_PPS_IDLE_PUSH_MIN;
+		cleanupLive(h);
+	}
+});
+
 /* P0 自唤醒回路（2026-11-11 @130 实证）：被派遣 tab 不得成为唤醒主体 */
 test("P0 唤醒主体限定：被派遣 tab 不启动 idle 推送、不搭便车（/tab-board 手动查询不受影响）", async () => {
 	const { resetWakeBudget } = await import("../board-core.ts");
