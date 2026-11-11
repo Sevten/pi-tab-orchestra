@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { TAB_ENV_VAR } from "../tabs.ts";
 
 // 本文件全部用例的模块级状态根隔离：snapshot.ts 的 STATE_ROOT 常量在首次
 // import board.ts 时冻结，必须在任何动态 import 之前设好（补录十八：GC 的
@@ -521,6 +522,7 @@ function makeLiveHarness(): LiveHarness {
 		registerCommand: () => {},
 	};
 	(harness as { fakePi?: unknown }).fakePi = fakePi;
+	delete process.env[TAB_ENV_VAR]; // 隔离派遣标记：测试进程可能跑在被派遣 tab 里（环境继承），origin 用例一律按 origin 判
 	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir; // 隔离真实状态根：registry/ctl/legacy 扫描不读真机
 	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
 	process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
@@ -1657,6 +1659,103 @@ test("P2 唤醒门禁：ack/销读只推基线不唤醒；新 deliver 才唤醒�
 		// ④ 唤醒后无新事 → 不重复唤醒
 		await sleepMs(320);
 		assert.equal(h.sent.length, 1, "无新入向事件零唤醒（不回退）");
+	} finally {
+		delete process.env.PI_PPS_IDLE_PUSH_MIN;
+		cleanupLive(h);
+	}
+});
+
+/* P0 自唤醒回路（2026-11-11 @130 实证）：被派遣 tab 不得成为唤醒主体 */
+test("P0 唤醒主体限定：被派遣 tab 不启动 idle 推送、不搭便车（/tab-board 手动查询不受影响）", async () => {
+	const { resetWakeBudget } = await import("../board-core.ts");
+	const { resetWakeGate } = await import("../board.ts");
+	const h = makeLiveHarness();
+	process.env[TAB_ENV_VAR] = JSON.stringify({
+		v: 1,
+		origin: { cwd: "/tmp/origin-proj", sessionId: "origin-9" },
+		label: "tab-selfwake",
+		mailbox: join(h.dir, "mailbox"),
+	});
+	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
+	const evDir = join(h.dir, "events", "test-selfwake");
+	mkdirSync(evDir, { recursive: true });
+	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-selfwake", ...e });
+	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "tab-selfwake", sessionId: "s-self" }) + "\n");
+	try {
+		const mod = await import("../board.ts");
+		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
+		const ctx = liveCtx(h, []);
+		writeFileSync(
+			join(h.dir, "sess-live-1.json"),
+			JSON.stringify({
+				v: 1,
+				updatedAt: new Date().toISOString(),
+				tabs: { "tab-selfwake": { label: "tab-selfwake", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+			}),
+		);
+		await h.handlers.get("session_start")!({}, ctx);
+		resetWakeBudget();
+		resetWakeGate();
+		// ① input 搭便车：tab 侧不注入看板（看板是 origin 面向物）
+		await h.handlers.get("input")!({ type: "input", text: "干活", source: "interactive" }, ctx);
+		assert.equal(h.sent.length, 0, "P0：被派遣 tab 的 input 不附看板");
+		// ② idle：交活产生的 deliver 进自己的看板 → 也绝不唤醒自己（回路就此掐断）
+		await sleepMs(320);
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e2", type: "deliver", tab: "tab-selfwake", sessionId: "s-self", deliveryId: "d1", kind: "结论", summary: "交活" }) + "\n");
+		await sleepMs(650);
+		assert.equal(h.sent.length, 0, "P0：被派遣 tab 无 idle 唤醒（自我唤醒回路已断）");
+	} finally {
+		delete process.env[TAB_ENV_VAR];
+		delete process.env.PI_PPS_IDLE_PUSH_MIN;
+		cleanupLive(h);
+	}
+});
+
+test("P0 通用防线：本会话自己产生的 deliver 不改唤醒判定（他方 tab 的 deliver 照常唤醒）", async () => {
+	const { resetWakeBudget } = await import("../board-core.ts");
+	const { resetWakeGate } = await import("../board.ts");
+	const h = makeLiveHarness(); // harness 已清 TAB_ENV_VAR → 本用例按 origin 跑
+	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
+	const evDir = join(h.dir, "events", "test-selfdeliver");
+	mkdirSync(evDir, { recursive: true });
+	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-selfdeliver", ...e });
+	// 本进程会话 id = "sess-live-1"（liveCtx）；self-tab 的归属会话故意与它相同
+	writeFileSync(
+		join(evDir, "events.jsonl"),
+		[
+			evLine({ id: "e1", type: "spawn", tab: "self-tab", sessionId: "sess-live-1" }),
+			evLine({ id: "e2", type: "spawn", tab: "other-tab", sessionId: "s-other" }),
+		].join("\n") + "\n",
+	);
+	try {
+		const mod = await import("../board.ts");
+		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
+		const ctx = liveCtx(h, []);
+		writeFileSync(
+			join(h.dir, "sess-live-1.json"),
+			JSON.stringify({
+				v: 1,
+				updatedAt: new Date().toISOString(),
+				tabs: {
+					"self-tab": { label: "self-tab", project: "b", status: "reported", lastAt: new Date().toISOString() },
+					"other-tab": { label: "other-tab", project: "c", status: "reported", lastAt: new Date().toISOString() },
+				},
+			}),
+		);
+		await h.handlers.get("session_start")!({}, ctx);
+		resetWakeBudget();
+		resetWakeGate();
+		await sleepMs(320);
+		assert.equal(h.sent.length, 0, "锚定基线不唤醒");
+		// 本会话自己产生的 deliver：签名变了（待处置 1），但不算「有事发生」→ 不唤醒
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "deliver", tab: "self-tab", sessionId: "sess-live-1", deliveryId: "d1", kind: "结论", summary: "自投递" }) + "\n");
+		await sleepMs(400);
+		assert.equal(h.sent.length, 0, "P0：自投递不唤醒（通用防线，与 tab 标记无关）");
+		// 他方 tab 的 deliver：入向事件 → 唤醒
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e4", type: "deliver", tab: "other-tab", sessionId: "s-other", deliveryId: "d2", kind: "结论", summary: "他方交活" }) + "\n");
+		await sleepMs(400);
+		assert.equal(h.sent.length, 1, "P0：他方 deliver 照常唤醒（防线不误伤）");
+		assert.match((h.sent[0] as unknown as { content: string }).content, /他方交活/);
 	} finally {
 		delete process.env.PI_PPS_IDLE_PUSH_MIN;
 		cleanupLive(h);

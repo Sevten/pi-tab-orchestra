@@ -72,7 +72,8 @@ import { MAILBOX_DIR } from "./mailbox.ts";
 import { scanAnomalySignals } from "./watchdog.ts";
 import { readEvents, emitEvent, projectForTab } from "./events.ts";
 import { resolveThresholds } from "./watchdog-core.ts";
-import { execTmux, parseListWindows, LIST_FORMAT } from "./tabs.ts";
+import { execTmux, parseListWindows, LIST_FORMAT, TAB_ENV_VAR } from "./tabs.ts";
+import { parseTabMarker } from "./dispatch.ts";
 import { registryPath, openRegistry } from "./ownership.ts";
 import { snapshotFreshLabels } from "./reconcile.ts";
 import {
@@ -574,10 +575,25 @@ let inboundRevision = 0;
 let pushedRevision = 0;
 /** 上一拍的「结构指纹」（label→相位 + 异常集）：用于识别起跑/退场/异常新成立。 */
 let lastStructureKey = "";
+/**
+ * 唤醒主体限定（§5.0 P0，2026-11-11 实证）：**空闲唤醒只属于 origin。**被派遣 tab
+ * （PI_PROJECT_SWITCHER_TAB 在身）是「被观察对象」，不启动 idle 推送、不做搭便车——
+ * 否则它每次交活产生的 deliver 进它自己的看板，判变→自我唤醒→再交活，10 分钟一次
+ * 无限回路（@130 现场实证：待处置 1→7 全是自己被自己叫醒产生的回复）。tab 侧保留
+ * /tab-board 手动查询。
+ */
+let dispatchedTab = false;
+/** 本进程自己的会话 id：通用防线用——本会话自己产生的 deliver 不算「有事发生」。 */
+let ownSessionId: string | undefined;
 
 /** 入向事件到达（deliver/系统通知等 tab 侧来信）：唤醒只认它。 */
 export function noteInboundEvent(): void {
 	inboundRevision++;
+}
+
+/** 本进程会话 id（index.ts receiveDelivery 自投递防线用）。 */
+export function ownSessionIdForGate(): string | undefined {
+	return ownSessionId;
 }
 
 /** 测试复位：进程级判变状态（与 resetWakeBudget 同族）。 */
@@ -725,7 +741,13 @@ export default function boardExtension(pi: ExtensionAPI) {
 		try {
 			const pr = readProjection();
 			if (!pr.degraded) {
-				deliveryGeneration = [...pr.tabs.values()].map((t) => `${t.tab}:${t.deliverCount}`).sort().join(",");
+				// 通用防线：排除本会话自己产生的 deliver（sessionId = 本进程会话）——
+				// 即便哪条路径让本会话起了唤醒判定，也不许把自己的交活当「有事发生」。
+				deliveryGeneration = [...pr.tabs.values()]
+					.filter((t) => !ownSessionId || t.sessionId !== ownSessionId)
+					.map((t) => `${t.tab}:${t.deliverCount}`)
+					.sort()
+					.join(",");
 			}
 		} catch {
 			/* 投影不可用：只靠结构与显式入向通知 */
@@ -847,7 +869,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 管线同信封）；注入后基线更新，同一次变化终身注入一次；无变化零注入；
 		// origin 活跃（回合内/刚输入）时不注入，等空闲窗判（不打断）。
 		try {
-			if (Date.now() - lastActivityMs >= resolveIdlePushMin(process.env) * 60000) {
+			// 唤醒主体限定：被派遣 tab 不做 idle 推送（自我唤醒回路防线，§5.0 P0）
+			if (!dispatchedTab && Date.now() - lastActivityMs >= resolveIdlePushMin(process.env) * 60000) {
 				pushBoard({ getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() }, "idle");
 			}
 		} catch {
@@ -857,6 +880,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 
 	pi.on("session_start", (_event, ctx) => {
 		lastSessionId = ctx.sessionManager.getSessionId();
+		dispatchedTab = Boolean(parseTabMarker(process.env[TAB_ENV_VAR])); // 与 watchdog 同口径
+		ownSessionId = lastSessionId;
 		lastActivityMs = Date.now();
 		compactRequested = false;
 		unifiedNextCompactAt = 0;
@@ -877,7 +902,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 				}
 			},
 		};
-		// 单实例语义：session_start 只保留一个 ticker（扩展重载/重复装载不堆叠）
+		// 单实例语义：session_start 只保留一个 ticker（扩展重载/重复装载不堆叠）。
+		// 被派遣 tab 仍挂 ticker（GC/维护压缩），但 tick 内的 idle 推送按 dispatchedTab 禁用。
 		if (ticker) clearInterval(ticker);
 		ticker = setInterval(tick, resolveBoardTickMs(process.env));
 		ticker.unref?.();
@@ -895,7 +921,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 		//（triggerTurn:false，随当前回合入上下文，不独立起回合）；计数没变零注入。
 		// 替代退役的 ticker 周期门铃行——watchdog 恢复唯一主动敲门。
 		try {
-			pushBoard({ getSessionId: () => ctx.sessionManager.getSessionId(), getEntries: () => ctx.sessionManager.getEntries() }, "input");
+			// 被派遣 tab 不做搭便车（看板是 origin 面向物；tab 侧只留 /tab-board 手动查询）
+			if (!dispatchedTab) {
+				pushBoard({ getSessionId: () => ctx.sessionManager.getSessionId(), getEntries: () => ctx.sessionManager.getEntries() }, "input");
+			}
 		} catch {
 			/* 投影不可用：放弃本次页脚，不干扰用户回合 */
 		}

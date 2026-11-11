@@ -107,7 +107,7 @@ import {
 	writeSnapshotFile,
 	type StatusSnapshot,
 } from "./snapshot.ts";
-import { collectRecords, currentSnapshots, noteInboundEvent, refreshOwnershipContext } from "./board.ts";
+import { collectRecords, currentSnapshots, noteInboundEvent, ownSessionIdForGate, refreshOwnershipContext } from "./board.ts";
 import { annotateSnapshotRunning } from "./reconcile-core.ts";
 import { presentedAnomaly, renderBoard, resolveRecentWindowMs } from "./board-core.ts";
 import { applyBoardFilter, validateBoardFilter, zeroHitNote } from "./board-filter.ts";
@@ -466,7 +466,8 @@ export default function (pi: ExtensionAPI) {
 		const p = mail.delivery;
 		if (!p) return;
 		// P2 判据精修：tab 交回是**入向事件**——唤醒只认它（origin 自己的 ack/销读不唤醒）。
-		noteInboundEvent();
+		// 通用防线：本会话自己产生的 deliver（tabSessionId = 本进程）不算入向（§5.0 P0）。
+		if (p.tabSessionId !== ownSessionIdForGate()) noteInboundEvent();
 		// §8-4：系统通知先做机械侧效果（tombstone 子类），再走统一渲染/懒注入。
 		if (p.kind === "系统通知" && p.system?.type === "tombstone") {
 			receiveTombstoneFacts(mail, p.system, p.text);
