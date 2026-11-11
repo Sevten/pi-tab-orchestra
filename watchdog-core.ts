@@ -322,6 +322,10 @@ export interface WatchdogState {
 	anomalyOnce?: Record<string, string>;
 	/** 催办已发指纹（2026-11-11 催办兜底）：同事件终身催办一次。 */
 	urgedOnce?: Record<string, string>;
+	/** 异常已首报指纹（看板推送口径 v2 · S6）：异常由 watchdog 直接推送异常信息
+	 *  本身（类型+tab+证据+发现时间），同一指纹只报一次；与催办（urgedOnce）
+	 *  独立——首报→催办是同一事件的两个阶段。 */
+	reported?: Record<string, string>;
 }
 
 export function emptyWatchdogState(): WatchdogState {

@@ -626,6 +626,29 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	const proj = readProjection(deps.stateRoot);
 	const urged: { originSessionId: string; line: string }[] = [];
 	const onceNext: Record<string, string> = {};
+	// S6（看板推送口径 v2）：异常由 watchdog 直接推送**异常信息本身**——类型+哪个
+	// tab+证据行（detail 内含失败次数/挂死时长/命令分类）+发现时间，让 origin 一眼
+	// 可处置；看板行同时标异常（双面可见）。同指纹只报一次（跨重启由 state 去重）。
+	const reportedNext: Record<string, string> = {};
+	const anomalies: { originSessionId: string; line: string; signal: WatchSignal }[] = [];
+	try {
+		const stampOf = new Date(now).toISOString();
+		for (const s of signals) {
+			if (!E2_KINDS.has(s.kind)) continue;
+			const fp = `anom:${s.kind}:${s.tabLabel}`;
+			if (state.reported?.[fp]) continue;
+			reportedNext[fp] = stampOf;
+			anomalies.push({
+				originSessionId: s.originSessionId,
+				signal: s,
+				line:
+					`[watchdog·异常] ${s.tabLabel}（${s.tabProject}）${s.kind}：${s.detail}` +
+					`（发现 ${stampOf.slice(11, 16)}；证据行即本条，处置后本条不再催办）`,
+			});
+		}
+	} catch {
+		/* 首报组装失败不阻断催办 */
+	}
 	for (const s of signals) {
 		if (!E2_KINDS.has(s.kind)) continue;
 		const fp = `anom:${s.kind}:${s.tabLabel}`;
@@ -655,11 +678,12 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 			line: `[watchdog·催办] ${s.tabLabel} 的异常 ${s.kind} 已于看板注入但 ${waited} 分钟无处置动作（证据：${s.detail}；处置即解除）`,
 		});
 	}
-	if (urged.length === 0) return;
+	if (urged.length === 0 && anomalies.length === 0) return;
 	// 阈值反馈记录：先记 events（拿到 id），邮件行内引用（watchdog_events 注释流依赖）
 	const stamp = new Date(now).toISOString().replace(/[^0-9]/g, "");
 	// 催办事件独立 kind（2026-11-11 审计）：此前伪造成 err-burst 会污染阈值校准数据
 	// （watchdog_events 标注「real/false-alarm」会把催办混进 err-burst 样本）。
+	const reportSignals: WatchSignal[] = anomalies.map((a) => a.signal);
 	const fakeSignals: WatchSignal[] = urged.map((u) => ({
 		kind: "watchdog-urge",
 		originSessionId: u.originSessionId,
@@ -669,14 +693,16 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 		detail: u.line,
 		at: new Date(now).toISOString(),
 	}));
-	const { events, created } = appendEvents(loadEvents(deps.stateRoot), fakeSignals, (i) => `wd-${stamp}-${i}`);
+	const { events, created } = appendEvents(loadEvents(deps.stateRoot), [...reportSignals, ...fakeSignals], (i) => `wd-${stamp}-${i}`);
 	const idOf = new Map(created.map((e, i) => [i, e.id]));
 	const byOrigin = new Map<string, string[]>();
-	urged.forEach((u, i) => {
-		const list = byOrigin.get(u.originSessionId) ?? [];
-		list.push(`${u.line} {event ${idOf.get(i)}}`);
-		byOrigin.set(u.originSessionId, list);
-	});
+	const push = (origin: string, line: string) => {
+		const list = byOrigin.get(origin) ?? [];
+		list.push(line);
+		byOrigin.set(origin, list);
+	};
+	anomalies.forEach((a, i) => push(a.originSessionId, `${a.line} {event ${idOf.get(i)}}`));
+	urged.forEach((u, i) => push(u.originSessionId, `${u.line} {event ${idOf.get(i + anomalies.length)}}`));
 	for (const [originSessionId, lines] of byOrigin) {
 		writeMail(deps.mailboxDir, {
 			kind: "delivery",
@@ -690,10 +716,14 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 			},
 			at: new Date(now).toISOString(),
 		});
-		log(`urged ${lines.length} stale anomaly(ies) -> ${originSessionId}`);
+		log(`reported/urged ${lines.length} anomaly line(s) -> ${originSessionId}`);
 	}
 	mkdirSync(wdDir(deps.stateRoot), { recursive: true });
-	writeFileSync(statePath(deps.stateRoot), JSON.stringify({ ...state, urgedOnce: { ...(state.urgedOnce ?? {}), ...onceNext } }, null, "\t"));
+	writeFileSync(statePath(deps.stateRoot), JSON.stringify({
+		...state,
+		urgedOnce: { ...(state.urgedOnce ?? {}), ...onceNext },
+		reported: { ...(state.reported ?? {}), ...reportedNext },
+	}, null, "\t"));
 	saveEvents(deps.stateRoot, events);
 }
 /* ------------------------------------------------------------------ */

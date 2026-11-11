@@ -43,6 +43,11 @@ const clearPresented = (): void => {
 };
 const min = (n: number) => new Date(NOW - n * 60000).toISOString();
 
+/** 2026-11-11 v2·S6：watchdog 直接推异常信息本身（[watchdog·异常]），催办另计
+ *  （[watchdog·催办]）。诊断断言按内容分类，不按邮件总数。 */
+const mailsWith = (mailbox: string, origin: string, marker: string) =>
+	listMailFor(mailbox, origin).filter((m) => (m.delivery?.text ?? "").includes(marker));
+
 function seedLedger(root: string, origin: string, tabs: unknown): void {
 	const dir = join(root, "board");
 	mkdirSync(dir, { recursive: true });
@@ -114,25 +119,31 @@ test("催办兜底：异常已注入但超阈无处置 → 催办信封（带数
 			v: 1, id: "d1", at: new Date(NOW - 3600 * 1000).toISOString(), type: "deliver", tab: "tab-slow-1",
 			deliveryId: "d1", kind: "结论", settledAt: new Date(NOW - 3600 * 1000).toISOString(),
 		}) + "\n");
-		// 未注入过（看板没报过）：超阈也不催——watchdog 不再首报
+		// S6：未注入过（看板没报过）也由 watchdog **直接推异常信息本身**
 		await tick();
-		assert.equal(listMailFor(mailbox, "origin-1").length, 0, "未注入不催办（首报=看板）");
-		// 看板已注入（40 分钟前）且仍无处置 → 催办
+		const anoms = mailsWith(mailbox, "origin-1", "[watchdog·异常]");
+		assert.equal(anoms.length, 1, "首报异常（S6）：watchdog 直接推异常信息，不等看板");
+		assert.match(anoms[0].delivery?.text ?? "", /turn-hung/, "异常类型");
+		assert.match(anoms[0].delivery?.text ?? "", /tab-slow-1/, "哪个 tab");
+		assert.match(anoms[0].delivery?.text ?? "", /45 分钟无任何事件/, "证据行（挂死时长）");
+		assert.match(anoms[0].delivery?.text ?? "", /发现 \d\d:\d\d/, "发现时间");
+		assert.equal(mailsWith(mailbox, "origin-1", "[watchdog·催办]").length, 0, "未超催办阈：不催办");
+		// 看板已注入（40 分钟前）且仍无处置 → 催办（内容仍是异常+等待时长）
 		seedPresented("anom:turn-hung:tab-slow-1", NOW - 40 * 60000);
 		await tick();
-		const mail = listMailFor(mailbox, "origin-1");
-		assert.equal(mail.length, 1);
-		assert.equal(mail[0].kind, "delivery");
-		assert.equal(mail[0].delivery?.kind, "系统通知");
-		assert.equal(mail[0].delivery?.system?.type, "watchdog");
-		assert.match(mail[0].delivery?.text ?? "", /\[watchdog·催办\]/);
-		assert.match(mail[0].delivery?.text ?? "", /tab-slow-1/);
-		assert.match(mail[0].delivery?.text ?? "", /40 分钟无处置/);
-		assert.match(mail[0].delivery?.text ?? "", /\{event wd-/);
+		const urged = mailsWith(mailbox, "origin-1", "[watchdog·催办]");
+		assert.equal(urged.length, 1);
+		assert.equal(urged[0].kind, "delivery");
+		assert.equal(urged[0].delivery?.kind, "系统通知");
+		assert.equal(urged[0].delivery?.system?.type, "watchdog");
+		assert.match(urged[0].delivery?.text ?? "", /tab-slow-1/);
+		assert.match(urged[0].delivery?.text ?? "", /40 分钟无处置/);
+		assert.match(urged[0].delivery?.text ?? "", /\{event wd-/);
 		assert.ok(readdirSync(join(root, "watchdog")).includes("state.json"));
-		// 同事件终身催办一次：再 tick 零新邮件
+		// 同事件终身一次：再 tick 零新异常/零新催办
 		await tick();
-		assert.equal(listMailFor(mailbox, "origin-1").length, 1);
+		assert.equal(mailsWith(mailbox, "origin-1", "[watchdog·异常]").length, 1, "异常首报终身一次");
+		assert.equal(mailsWith(mailbox, "origin-1", "[watchdog·催办]").length, 1, "催办终身一次");
 	} finally {
 		clearPresented();
 		rmSync(root, { recursive: true, force: true });
@@ -163,7 +174,7 @@ test("催办解除（审计必修 4）：两笔欠账 + 异常注入 40min，ack
 		seedPresented("anom:turn-hung:tab-slow-1", NOW - 40 * 60000);
 		// 不解除：两笔欠账、无处置 → 催办
 		await tick();
-		assert.equal(listMailFor(mailbox, "origin-1").length, 1, "欠账未处置 → 催办");
+		assert.equal(mailsWith(mailbox, "origin-1", "[watchdog·催办]").length, 1, "欠账未处置 → 催办");
 		// 重置终身一次标记，验证解除态（ack 其一：lastDispositionAt >= 注入时刻）
 		rmSync(join(root, "watchdog"), { recursive: true, force: true });
 		appendFileSync(join(evDir, "events.jsonl"), mkEvent({
@@ -173,7 +184,7 @@ test("催办解除（审计必修 4）：两笔欠账 + 异常注入 40min，ack
 		rmSync(join(mailbox), { recursive: true, force: true });
 		mkdirSync(mailbox, { recursive: true });
 		await tick();
-		assert.equal(listMailFor(mailbox, "origin-1").length, 0, "ack 其一（晚于注入时刻）→ 解除催办（原实现恒 undefined 永假）");
+		assert.equal(mailsWith(mailbox, "origin-1", "[watchdog·催办]").length, 0, "ack 其一（晚于注入时刻）→ 解除催办（原实现恒 undefined 永假）");
 		// steer/abort 干预同样解除
 		rmSync(join(root, "watchdog"), { recursive: true, force: true });
 		rmSync(join(evDir, "events.jsonl"));
@@ -185,7 +196,7 @@ test("催办解除（审计必修 4）：两笔欠账 + 异常注入 40min，ack
 		rmSync(join(mailbox), { recursive: true, force: true });
 		mkdirSync(mailbox, { recursive: true });
 		await tick();
-		assert.equal(listMailFor(mailbox, "origin-1").length, 0, "steer 干预晚于注入 → 解除催办");
+		assert.equal(mailsWith(mailbox, "origin-1", "[watchdog·催办]").length, 0, "steer 干预晚于注入 → 解除催办");
 	} finally {
 		clearPresented();
 		rmSync(root, { recursive: true, force: true });
@@ -215,7 +226,9 @@ test("runWatchdogTick：快照信号 origin 由 registry 供；不在 registry�
 		assert.equal(hung[0].originSessionId, "origin-9", "origin 由 registry 供");
 		assert.equal(sigs.filter((x) => x.tabLabel === "tab-tab-2").length, 0, "不在 registry 根本不进扫描集");
 		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "sessions"), now: () => NOW });
-		assert.equal(listMailFor(mailbox, "origin-9").length, 0, "未注入不催办：零邮件");
+		const mail = listMailFor(mailbox, "origin-9");
+		assert.equal(mail.length, 1, "S6：首报异常邮件（只发给 registry 内派遣会话）");
+		assert.match(mail[0].delivery?.text ?? "", /\[watchdog·异常\] tab-tab-1/);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 		rmSync(mailbox, { recursive: true, force: true });

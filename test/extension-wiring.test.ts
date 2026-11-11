@@ -719,9 +719,11 @@ test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解
 					sessionsRoot: join(stateRoot, "s"),
 					now: () => now,
 				});
-			// 非空验证：干预之前 → 催办邮件发出
+			// 非空验证：干预之前 → 催办邮件发出（S6 后同一 tick 还带首报异常，按内容分类）
+			const urgeMails = () =>
+				listMailFor(s.mailbox, s.originId).filter((m) => (m.delivery?.text ?? "").includes("[watchdog·催办]"));
 			await tick();
-			assert.equal(listMailFor(s.mailbox, s.originId).length, 1, "前置：未干预 → 催办成立（证明判据非恒假）");
+			assert.equal(urgeMails().length, 1, "前置：未干预 → 催办成立（证明判据非恒假）");
 			// 真实工具路径：tab_steer
 			rmSync(join(stateRoot, "watchdog"), { recursive: true, force: true });
 			rmSync(s.mailbox, { recursive: true, force: true });
@@ -734,7 +736,7 @@ test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解
 			const proj = readProjection(stateRoot);
 			assert.ok(!proj.degraded && proj.tabs.get("tab-wire")?.lastInterventionAt, "投影 lastInterventionAt 由此推进");
 			await tick();
-			assert.equal(listMailFor(s.mailbox, s.originId).length, 0, "steer 干预（真实路径）→ 催办解除");
+			assert.equal(urgeMails().length, 0, "steer 干预（真实路径）→ 催办解除");
 			// tab_abort 同样落 intervene
 			const abort = s.tools.get("tab_abort") as { execute: (...a: never[]) => Promise<unknown> };
 			await abort.execute("1" as never, { windowId: win.windowId } as never, undefined as never, undefined as never, {} as never);
