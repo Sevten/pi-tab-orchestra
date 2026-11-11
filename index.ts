@@ -129,7 +129,6 @@ import {
 } from "./delivery.ts";
 import { deliveryRenderMode, inheritGoal, readProjection, releasedLabels } from "./projection.ts"; // BOARD-EVENTS-UNIFY P2/P3a
 import { resolveStateRoot } from "./dispositions.ts"; // 现取 env（STATE_ROOT 常量首载冻结，测试隔离会失真）
-import { allowWakeTurn } from "./board-core.ts"; // 唤醒级投递预算（路径 A）
 import { basename, join } from "node:path";
 import {
 	IDLE_CONFIG_FILE,
@@ -532,21 +531,11 @@ export default function (pi: ExtensionAPI) {
 		} catch {
 			/* 账本写不进不致命：卡片照常渲染 */
 		}
-		// 唤醒级投递（2026-11-11 路径 A 拍板）：E1 正式回复与 watchdog 催办 →
-		// sendUserMessage（origin 空闲直接起回合消化；streaming 时 followUp 入队
-		// 不丢——@123 已核实 deliverAs 语义）。预算闸 allowWakeTurn 超限 → 降级懒
-		// 注入（卡片照常渲染，信息不丢），预算窗滚动恢复后随下次事件补开回合。
-		const wakeText =
-			p.system?.type === "watchdog" && p.text.includes("[watchdog·催办]")
-				? p.text
-				: p.kind === "结论" && !p.system
-					? `[投递] ${mail.from.label} · kind:结论（唤醒注入）\n${p.text}`
-					: undefined;
-		if (wakeText && allowWakeTurn()) {
-			piSend(() => pi.sendUserMessage(wakeText, { deliverAs: "followUp" }));
-			if (q) refreshQuestionStatus();
-			return;
-		}
+		// 看板推送口径 v2（2026-11-11 拍板）：**推送的内容物是看板，不是 tab 的回复
+		// 正文。** kind:结论/中间叙述/提问的正文不得注入 origin 对话、不得作为唤醒
+		// 触发器——kind 只影响看板字段（进 N / 新 M / ⚑ / 异常标记）+ 机械摘要；
+		// 正文由 origin 按需 tab_history 拉取。唤醒由看板管线负责（空闲+看板变化），
+		// 投递本身不唤醒。watchdog 催办（S5）同样以看板+证据行为内容物。
 		const mode = deliveryRenderMode(d.kind, Boolean(p.system));
 		if (mode === "silent") {
 			// 拉模式（§15 定稿）：中间叙述/提问只落事件+看板计数（提问走 ⚑ 进计数

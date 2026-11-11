@@ -240,6 +240,8 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 					id,
 					kind: (e["kind"] as string) ?? "结论",
 					settledAt: (e["settledAt"] as string) ?? e.at,
+					// 机械摘要（v2 · S3）：看板行呈现，正文不推送
+					...((e["summary"] as string | undefined) ? { summary: e["summary"] as string } : {}),
 				});
 				break;
 			}

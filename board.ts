@@ -54,6 +54,9 @@ import {
 	countsRoster,
 	countsStateOf,
 	countsKey,
+	countsOf,
+	isLiveOrDebtRow,
+	mechPhaseOf,
 	skeletonInstructions,
 	auditSkeleton,
 	clampSkeleton,
@@ -230,9 +233,11 @@ export function currentSnapshots(): {
 		turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string;
 		errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean;
 	}[] = [];
+	// 现取 env（STATE_ROOT 常量模块首载冻结：测试/换根场地会读到错误目录）
+	const root = process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT;
 	try {
-		for (const id of listSnapshotSessionIds(STATE_ROOT)) {
-			const s = readSnapshotFile(STATE_ROOT, id);
+		for (const id of listSnapshotSessionIds(root)) {
+			const s = readSnapshotFile(root, id);
 			if (!s) continue;
 			const last = s.lastTools[s.lastTools.length - 1];
 			out.push({
@@ -365,6 +370,11 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			if (list) r.deliveries = tabDispositions(list, now.getTime());
 			const pt = proj?.tabs.get(r.label);
 			if (pt) {
+				// 机械摘要（v2 · S3）：最新一笔投递的首行摘要进看板行（正文不推送）
+				if (pt.unacked.size > 0) {
+					const latest = [...pt.unacked.values()].sort((a, b) => (a.settledAt < b.settledAt ? -1 : 1)).pop();
+					if (latest?.summary) r.summary = latest.summary;
+				}
 				// 未答提问叠加（待答五态取数）
 				const uq = unansweredQuestions(pt);
 				if (uq > (r.pendingQuestions ?? 0)) r.pendingQuestions = uq;
@@ -443,8 +453,11 @@ export default function boardExtension(pi: ExtensionAPI) {
 	/* 门铃计数：压缩后冻结全量快照 + 常态贴尾单行计数（补录八拍板）     */
 	/* ------------------------------------------------------------ */
 
-	/** 已呈现实质变化事件集（E1/E2/E3 token；session 生命周期内，起点=现势基线）。 */
-	const presentedEvents = new Set<string>();
+	/**
+	 * 看板推送 v2 判变基线：上次推送时的看板签名（行内容指纹，不含随时钟漂移的
+	 * 运行龄/ctx 水位）。无事件集、无正文——内容物只有看板。
+	 */
+	let lastBoardSignature: string | undefined;
 	/** 最近一次推送时的 label→五态映射（门铃行带名：变化单名取差集，P3b）。 */
 	let lastStates: Map<string, TabCounts> | undefined;
 	/** 弱引用当前会话操作面（ticker 用；stale 全兜底）。 */
@@ -494,111 +507,124 @@ export default function boardExtension(pi: ExtensionAPI) {
 				{ customType: MSG_BOARD, content: text, display: true, details: { at: new Date().toISOString(), frozen: true } },
 				{ triggerTurn: false },
 			);
-			// 快照即基线：实质变化事件集以现势锚定，之后的推送只报新事件
-			presentedEvents.clear();
-			for (const t of collectSubstantiveTokens().keys()) presentedEvents.add(t);
+			// 快照即基线：看板签名以现势锚定（之后的推送只在看板内容变化时发生）
+			lastBoardSignature = boardSignatureOf(
+				collectRecords(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", cachedOwnershipContext()).records,
+				activeAnomalyFingerprints(),
+			);
 		} catch {
 			return; // stale：放弃注入（新运行时自行接管）
 		}
 	};
 
 	/**
-	 * 实质变化事件集（2026-11-11 拍板，弃 countsKey 三元组判据——计数不变的事件
-	 * 会漏）：E1 tab 正式回复（deliver 非提问）/ E2 异常信号成立（watchdog 同源
-	 * 扫描，计数不可见）/ E3 新提问（⚑）与 tab 退场。token = 事件指纹；不含纯
-	 * 计数微变与无事件定时刷新（随下次真实事件一并呈现）。
+	 * 看板**实质状态签名**（v2 判变唯一依据，用户当场收紧口径）：
+	 * 计算集合 = tab 相位 + 异常状态 + 进 N + 新 M + ⚑（有序、逐 tab）。
+	 * **不含**轮次、运行龄、ctx 水位、最近动作、机械摘要——「还在干活」不算变化，
+	 * 「有事发生了」才算（在跑→空闲、起跑、退场、异常出现/解除、欠账/未读/⚑ 变化）。
 	 */
-	const collectSubstantiveTokens = (): Map<string, string> => {
-		const tokens = new Map<string, string>(); // token → 归因行
-		// stateRoot 现取 env（STATE_ROOT 常量在模块首载时冻结，测试隔离会失真）
-		const liveRoot = process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT;
-		// 事件级判据必须读原始事件日志（投影 unacked 会把已 ack 的 deliver 折掉——
-		// 「计数回落但事件未呈现」的 E1/E3 案例会漏）
-		const eventsRoot = join(liveRoot, "events");
-		if (existsSync(eventsRoot)) {
-			for (const d of readdirSync(eventsRoot, { withFileTypes: true })) {
-				if (!d.isDirectory() || d.name.startsWith(".")) continue;
-				let evs: ReturnType<typeof readEvents> = [];
-				try {
-					evs = readEvents(join(eventsRoot, d.name));
-				} catch {
-					continue; // 单 slug 读失败不影响其余
-				}
-				for (const e of evs) {
-					if (e.type === "deliver") {
-						// E1/E3 判据按 kind 严格分流（2026-11-11 审计必修 1）：中间叙述 =
-						// 懒注入级，绝不产实质事件 token——否则空闲路径会为进度叙述起唤醒回合。
-						// 系统通知同理（催办信封自带 E2 通道，无需重复唤醒）。
-						const kind = (e as { kind?: string }).kind ?? "结论";
-						if (kind === "提问") tokens.set(`deliver:${e.deliveryId ?? e.id}`, `[E3] ${e.tab} 新提问`);
-						else if (kind === "结论") tokens.set(`deliver:${e.deliveryId ?? e.id}`, `[E1] ${e.tab} 正式回复`);
-					} else if (e.type === "exit") {
-						tokens.set(`exit:${e.tab}:${e.at}`, `[E3] ${e.tab} 已退场（自退留痕）`);
-					} else if (e.type === "system" && (e as { subtype?: string }).subtype === "tombstone") {
-						tokens.set(`tomb:${e.tab}:${e.at}`, `[E3] ${e.tab} 已退场（tombstone）`);
-					}
-				}
+	const boardSignatureOf = (records: TabRecord[], anomalyLabels: Set<string>): string => {
+		const view = records.filter(isLiveOrDebtRow);
+		return [...view]
+			.sort((a, b) => (a.label < b.label ? -1 : 1))
+			.map((r) => {
+				const c = countsOf(r);
+				const anom = anomalyLabels.has(r.label) || (r.live?.errStreak ?? 0) > 0 ? "A" : "-";
+				return `${r.label}|${mechPhaseOf(r)}|${anom}|${c.inCount}|${c.unread}|${c.inQuestions}`;
+			})
+			.join("\n");
+	};
+
+	/** 当前成立的异常信号指纹集（E2；同时用于看板行标异常与 presentedAnomaly 登记）。 */
+	const activeAnomalyFingerprints = (): Set<string> => {
+		const out = new Set<string>();
+		try {
+			const liveRoot = process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT;
+			const own = cachedOwnershipContext();
+			for (const s of scanAnomalySignals(
+				{
+					stateRoot: liveRoot,
+					mailboxDir: MAILBOX_DIR,
+					...(own ? { windowIdByLabel: own.windowIdByLabel, aliveWindowIds: own.aliveWindowIds } : {}),
+				},
+				resolveThresholds(process.env),
+				Date.now(),
+			)) {
+				out.add(s.tabLabel);
 			}
+		} catch {
+			/* 扫描失败：不标异常（保守不虚报） */
 		}
-		const own = cachedOwnershipContext();
-		for (const s of scanAnomalySignals(
-			{
-				stateRoot: liveRoot,
-				mailboxDir: MAILBOX_DIR,
-				...(own ? { windowIdByLabel: own.windowIdByLabel, aliveWindowIds: own.aliveWindowIds } : {}),
-			},
-			resolveThresholds(process.env),
-			Date.now(),
-		)) {
-			const fp = `anom:${s.kind}:${s.tabLabel}`;
-			if (!tokens.has(fp)) tokens.set(fp, `[E2] ${s.tabLabel} 异常（${s.kind}）：${s.detail}`);
-		}
-		return tokens;
+		return out;
 	};
 
 	/**
-	 * 实质变化注入（双触发点共用）：未呈现事件集非空 → 注入默认视图全量行 +
-	 * 归因块（哪个 tab、E1/E2/E3 哪类、证据）；同事件注入一次（token 入
-	 * presentedEvents；E2 同时登记 presentedAnomaly 供 watchdog 催办判据）。
-	 * 纯计数微变/无事件不产生注入。
+	 * 看板推送（v2，双触发点共用）：
+	 * - source="input"（S1 搭便车）：**始终**注入一份看板（活窗 + 欠账 + ⚑ + 异常标记 +
+	 *   机械摘要），不判变、不唤醒；作为回复尾巴进上下文（triggerTurn:false）。
+	 * - source="idle"（S2 空闲唤醒）：用户沉默 ≥ PI_PPS_IDLE_PUSH_MIN（tick 侧判定）
+	 *   **且**看板相对上次推送有变化 → 注入看板并起回合；无变化零动作（不烧 token）。
+	 *   唤醒预算（allowWakeTurn，S8）超限 → 不唤醒、不注入，基线不动，等下一次
+	 *   搭便车把变化带出（变化不丢）。
+	 * 内容物只有看板：正文永不进入本函数（正文由 origin 按需 tab_history 拉取）。
 	 */
-	const pushSubstantiveIfChanged = (ctx: { getSessionId(): string; getEntries(): unknown[] }, source: "input" | "idle" = "input"): void => {
+	const pushBoard = (ctx: { getSessionId(): string; getEntries(): unknown[] }, source: "input" | "idle", evidence?: string[]): void => {
 		const sid = lastSessionId ?? ctx.getSessionId();
 		// 先经 buildBoardText 合并+落盘台账（保 ticker 路径的台账持久化语义）
 		buildBoardText(ctx.getEntries(), sid);
-		const tokens = collectSubstantiveTokens();
-		const fresh = [...tokens.keys()].filter((t) => !presentedEvents.has(t));
-		if (fresh.length === 0) return; // 无未呈现实质变化：静默
-		const now = new Date().toISOString();
-		const attribution: string[] = [];
-		for (const t of fresh) {
-			presentedEvents.add(t);
-			const note = tokens.get(t);
-			if (note) attribution.push(note);
-			if (t.startsWith("anom:")) presentedAnomaly.set(t, now); // 催办时钟起点
-		}
 		const { records } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext());
-		const line = countsRoster(records, lastStates);
-		lastStates = countsStateOf(records);
-		const content = `${line}\n${attribution.join("\n")}`;
-		const details = { at: now, source, events: fresh };
+		const anomalyLabels = activeAnomalyFingerprints();
+		const sig = boardSignatureOf(records, anomalyLabels);
+		const changed = sig !== lastBoardSignature;
+		// 首个 tick 只锚定基线（不拿「从未推送过」当变化——否则会话一空闲就假唤醒）
+		if (source === "idle" && lastBoardSignature === undefined) {
+			lastBoardSignature = sig;
+			lastStates = countsStateOf(records);
+			return;
+		}
+		if (source === "idle" && !changed && !evidence?.length) return; // S2：无实质变化不唤醒
+		const line = countsRoster(records, source === "input" ? lastStates : undefined, {
+			anomalyLabels,
+			usurge: evidence,
+		});
+		const now = new Date().toISOString();
+		const content = evidence?.length ? `${line}\n${evidence.join("\n")}` : line;
 		try {
-			if (source === "idle" && allowWakeTurn()) {
-				// 空闲注入唤醒级（2026-11-11 路径 A）：origin 空闲时 sendUserMessage 直接
-				// 起回合消化看板变化（自动唤醒自动处置闭环）；streaming 时 followUp 入队不丢。
+			if (source === "idle") {
+				if (!allowWakeTurn()) return; // S8 超限：不唤醒不注入，基线不动（下次搭便车带出）
 				(pi as unknown as { sendUserMessage?: (c: string, o?: unknown) => void }).sendUserMessage?.(
-					`${content}\n（系统看板唤醒：以上为看板实质变化，请处置）`,
+					`${content}\n（看板唤醒：用户已沉默 ≥${resolveIdlePushMin(process.env)} 分钟且有看板变化，请处置或继续）`,
 					{ deliverAs: "followUp" },
 				);
 			} else {
-				// 随消息搭便车 或 预算超限降级：懒注入卡片（信息照常进上下文，不丢）
 				pi.sendMessage(
-					{ customType: MSG_COUNTS, content, display: true, details: { ...details, ...(source === "idle" ? { wakeDegraded: true } : {}) } },
+					{ customType: MSG_COUNTS, content, display: true, details: { at: now, source } },
 					{ triggerTurn: false },
 				);
 			}
 		} catch {
 			/* stale：放弃（下个 tick/消息重判） */
+		}
+		// 注入成功即推进基线；异常呈现登记催办时钟（首报时刻，不随重复推送重置）
+		lastBoardSignature = sig;
+		lastStates = countsStateOf(records);
+		try {
+			const liveRoot = process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT;
+			const own = cachedOwnershipContext();
+			for (const sg of scanAnomalySignals(
+				{
+					stateRoot: liveRoot,
+					mailboxDir: MAILBOX_DIR,
+					...(own ? { windowIdByLabel: own.windowIdByLabel, aliveWindowIds: own.aliveWindowIds } : {}),
+				},
+				resolveThresholds(process.env),
+				Date.parse(now),
+			)) {
+				const fp = `anom:${sg.kind}:${sg.tabLabel}`;
+				if (!presentedAnomaly.has(fp)) presentedAnomaly.set(fp, now); // 催办时钟起点=首次呈现
+			}
+		} catch {
+			/* 扫描失败：催办无从谈起（不虚设） */
 		}
 	};
 
@@ -635,10 +661,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// origin 活跃（回合内/刚输入）时不注入，等空闲窗判（不打断）。
 		try {
 			if (Date.now() - lastActivityMs >= resolveIdlePushMin(process.env) * 60000) {
-				pushSubstantiveIfChanged(
-					{ getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() },
-					"idle",
-				);
+				pushBoard({ getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() }, "idle");
 			}
 		} catch {
 			/* 投影不可用：下个 tick 重判 */
@@ -650,12 +673,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 		lastActivityMs = Date.now();
 		compactRequested = false;
 		unifiedNextCompactAt = 0;
-		presentedEvents.clear();
-		try {
-			for (const t of collectSubstantiveTokens().keys()) presentedEvents.add(t); // 基线=现势，不回溯轰炸
-		} catch {
-			/* 投影不可用：空基线（下个事件照常收录） */
-		}
+		lastBoardSignature = undefined; // 基线=现势（首个 input 搭便车时锚定，不回溯轰炸）
+		lastStates = undefined;
 		void refreshOwnershipContext();
 		sessionRef = {
 			getSessionId: () => ctx.sessionManager.getSessionId(),
@@ -687,10 +706,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		//（triggerTurn:false，随当前回合入上下文，不独立起回合）；计数没变零注入。
 		// 替代退役的 ticker 周期门铃行——watchdog 恢复唯一主动敲门。
 		try {
-			pushSubstantiveIfChanged({
-				getSessionId: () => ctx.sessionManager.getSessionId(),
-				getEntries: () => ctx.sessionManager.getEntries(),
-			});
+			pushBoard({ getSessionId: () => ctx.sessionManager.getSessionId(), getEntries: () => ctx.sessionManager.getEntries() }, "input");
 		} catch {
 			/* 投影不可用：放弃本次页脚，不干扰用户回合 */
 		}

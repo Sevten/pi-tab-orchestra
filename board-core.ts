@@ -68,6 +68,8 @@ export interface TabRecord {
 	changes?: string;
 	/** 最近一次回执的 Open items 行。 */
 	openItems?: string;
+	/** 机械摘要（v2 · S3）：最新投递正文首非空行截断 ~40 字，零 LLM；看板行呈现，正文不推送。 */
+	summary?: string;
 	/** 最近一次事件时间（ISO）。 */
 	lastAt: string;
 	/** 自退时间（status = exited 时有）。 */
@@ -686,7 +688,11 @@ export function countsStateOf(records: TabRecord[]): Map<string, TabCounts> {
  * 只读投影元数据（相位/轮次/龄/水位/进出来自 counts/live，不读正文——红线）。
  * 无任何活窗且无欠账时单行 `活窗 0 · 无欠账`。周期推送退役：只挂 input 事件判变注入。
  */
-export function countsRoster(records: TabRecord[], prev?: Map<string, TabCounts>, opts?: { nowMs?: number }): string {
+export function countsRoster(
+	records: TabRecord[],
+	prev?: Map<string, TabCounts>,
+	opts?: { nowMs?: number; anomalyLabels?: Set<string>; usurge?: string[] },
+): string {
 	const nowMs = opts?.nowMs ?? Date.now();
 	const view = records.filter(isLiveOrDebtRow);
 	if (view.length === 0) return "[tab 计数] 活窗 0 · 无欠账（明细 tab_board / portfolio）";
@@ -706,7 +712,13 @@ export function countsRoster(records: TabRecord[], prev?: Map<string, TabCounts>
 	const lines: string[] = [`[tab 计数] 活窗 ${live} · 进 ${t.inCount}${q} · 出 ${t.outCount}${u}（明细 tab_board / portfolio）`];
 	for (const r of [...view].sort((a, b) => urgencyRank(a) - urgencyRank(b))) {
 		const lc = liveCols(r.live, nowMs);
-		lines.push(`${mark(r)}${r.label} · ${mechPhaseOf(r)} · ${lc.turns} · ${lc.age} · ${lc.ctx} · ${countsCol(r)}`);
+		// 异常标记（看板推送口径 v2 · S6，双面可见）：信号面命中或快照自报 errStreak
+		// 都算异常态；异常细节本身由 watchdog 推送（不是正文）。
+		const anom =
+			opts?.anomalyLabels?.has(r.label) || (r.live?.errStreak ?? 0) > 0 ? " · ⚠异常" : "";
+		// 机械摘要（v2 · S3）：回复正文首非空行截断 ~40 字，零 LLM；正文本身不推送
+		const sum = r.summary ? ` · ${oneLineN(r.summary, 40)}` : "";
+		lines.push(`${mark(r)}${r.label} · ${mechPhaseOf(r)} · ${lc.turns} · ${lc.age} · ${lc.ctx} · ${countsCol(r)}${anom}${sum}`);
 	}
 	if (prev) for (const l of prev.keys()) if (!curLabels.has(l)) lines.push(`-${l}`);
 	return lines.join("\n");

@@ -540,14 +540,14 @@ function liveCtx(h: LiveHarness, compactCalls: number[]): unknown {
 	};
 }
 
-test("实质变化随消息贴尾（搭便车路径）：E1 正式回复注入；计数不变但新事件照注；无事件静默", async () => {
+test("S1 搭便车：每次 input 始终附一份看板；无正文、无事件归因；看板字段随交付变化", async () => {
 	const h = makeLiveHarness();
 	const evDir = join(h.dir, "events", "test-ev");
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-ev", ...e });
 	writeFileSync(join(evDir, "events.jsonl"), [
 		evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2" }),
-		evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", kind: "结论" }),
+		evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", kind: "结论", summary: "验收清单已落地" }),
 	].join("\n") + "\n");
 	try {
 		const mod = await import("../board.ts");
@@ -558,30 +558,31 @@ test("实质变化随消息贴尾（搭便车路径）：E1 正式回复注入�
 			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString() }, "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
 		}));
 		await h.handlers.get("session_start")!({}, ctx);
-		// 基线=现势（e2 已在）：无新事件 → input 零注入
+		// S1：第一次 input 也附看板（不是「有变化才附」）
 		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
-		assert.equal(h.sent.length, 0, "无新实质事件：随消息不注入");
-		// E1：新正式回复落账（deliver d2 立即被 ack——计数回落，但事件 token 未呈现）→ 随消息注入
-		appendFileSync(join(evDir, "events.jsonl"), [
-			evLine({ id: "e3", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d2", kind: "结论" }),
-			evLine({ id: "e4", type: "ack", tab: "web-2", sessionId: "s-web2", deliveryId: "d2", disposition: "已交付" }),
-		].join("\n") + "\n");
-		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
-		assert.equal(h.sent.length, 1, "计数不变但新事件 → 注入");
+		assert.equal(h.sent.length, 1, "S1：每次回复都附看板");
 		assert.equal(h.sent[0]!.customType, "tab-counts");
-		assert.match(h.sent[0]!.content, /\[E1\] web-2 正式回复/);
-		const d1 = h.sent[0] as unknown as { details?: { source?: string; events?: string[] } };
-		assert.equal(d1.details?.source, "input");
-		assert.ok(d1.details?.events?.includes("deliver:d2"), "注入带事件 token 归因");
-		// 同事件注入一次：再现 input 零注入
+		const first = h.sent[0] as unknown as { content: string; details?: { source?: string } };
+		assert.equal(first.details?.source, "input");
+		assert.match(first.content, /\[tab 计数\] 活窗/);
+		assert.match(first.content, /web-2 · /);
+		assert.match(first.content, /进 1/, "看板字段：进 N");
+		assert.doesNotMatch(first.content, /\[E1\]|正式回复（/, "无事件归因正文（v2：内容物只有看板）");
+		// 第二次 input 同样附（即使看板无变化）
+		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
+		assert.equal(h.sent.length, 2, "无变化也照样附看板（S1「始终」）");
+		// 新交付 → 看板字段变化（进 2 + 新摘要），正文仍不出现
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d2", kind: "结论", summary: "第二件事完成" }) + "\n");
 		await h.handlers.get("input")!({ type: "input", text: "hi3", source: "interactive" }, ctx);
-		assert.equal(h.sent.length, 1, "同事件不重复注入");
+		const third = h.sent[2] as unknown as { content: string };
+		assert.match(third.content, /进 2/, "进 N 随交付增加");
+		assert.match(third.content, /第二件事完成/, "机械摘要进看板（S3）");
 	} finally {
 		cleanupLive(h);
 	}
 });
 
-test("审计必修1：kind:中间叙述不产实质事件 token——空闲路径绝不为进度叙述起唤醒回合", async () => {
+test("S3：中间叙述/系统通知不注入正文、不起唤醒；只体现为看板未读数变化", async () => {
 	const h = makeLiveHarness();
 	const evDir = join(h.dir, "events", "test-narr");
 	mkdirSync(evDir, { recursive: true });
@@ -593,30 +594,30 @@ test("审计必修1：kind:中间叙述不产实质事件 token——空闲路�
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
-			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString() } },
+			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString() }, "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
 		}));
 		await h.handlers.get("session_start")!({}, ctx);
-		// 中间叙述 + 系统通知：懒注入级，不产 token
+		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
+		assert.equal(h.sent.length, 1, "基线：input 附看板");
+		// 中间叙述 + 系统通知：正文绝不出现（无专有正文文本），未读数变化进看板
 		appendFileSync(join(evDir, "events.jsonl"), [
-			evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", kind: "中间叙述" }),
+			evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", kind: "中间叙述", summary: "正在跑测试" }),
 			evLine({ id: "e3", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d2", kind: "系统通知" }),
 		].join("\n") + "\n");
-		// 随消息路径不注入
-		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
-		assert.equal(h.sent.length, 0, "中间叙述/系统通知不产实质事件 token");
-		// 空闲定时路径同样不注入（否则会给进度叙述起唤醒回合——审计必修 1）
-		process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
-		await sleepMs(400);
-		assert.equal(h.sent.length, 0, "空闲路径绝不为中间叙述起回合");
+		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
+		const content = (h.sent[1] as unknown as { content: string }).content;
+		assert.match(content, /新 2/, "未读数变化进看板（S3）");
+		assert.ok(!content.includes("进度叙述"), "S3：中间叙述正文不注入 origin 对话");
 	} finally {
-		delete process.env.PI_PPS_IDLE_PUSH_MIN;
 		cleanupLive(h);
 	}
 });
 
-test("空闲定时注入（≥PI_PPS_IDLE_PUSH_MIN 未发消息 + 未呈现实质变化 → 直接注入，不随用户消息）", async () => {
+test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板并起回合；无变化不唤醒", async () => {
+	const { resetWakeBudget } = await import("../board-core.ts");
+	resetWakeBudget(); // 模块级小时窗预算：测试间共享，先清零
 	const h = makeLiveHarness();
-	process.env.PI_PPS_IDLE_PUSH_MIN = "0.005"; // 空闲阈 300ms（tick=250ms：tick2 过阈）
+	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001"; // 空闲阈 60ms（tick=250ms：首个 tick 即锚定基线）
 	const evDir = join(h.dir, "events", "test-idle");
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-idle", ...e });
@@ -627,60 +628,81 @@ test("空闲定时注入（≥PI_PPS_IDLE_PUSH_MIN 未发消息 + 未呈现实�
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
-			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString() } },
+			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString() }, "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
 		}));
 		await h.handlers.get("session_start")!({}, ctx);
-		// 新 E3 事件落账但空闲不足（tick1@250ms < 300ms）→ 不注入
-		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d9", kind: "提问" }) + "\n");
+		// 首个 tick 只锚定基线（不把「从未推送」当变化）
 		await sleepMs(280);
-		assert.equal(h.sent.length, 0, "空闲不足：不注入");
-		// 空闲窗满 → 直接注入（不随用户消息），带 E3 归因
+		assert.equal(h.sent.length, 0, "基线锚定：不假唤醒");
+		// 有变化但空闲窗未满（刚过 280ms < 300ms 阈？此处已满，故用「变化紧随已锚定基线」验证 S2 正向）
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d9", kind: "提问", summary: "A 还是 B？" }) + "\n");
+		// 空闲窗满 + 看板实质变化（⚑ 出现）→ 注入看板并起回合
 		await sleepMs(300);
-		assert.equal(h.sent.length, 1, "空闲满 + 未呈现事件 → 唤醒级注入");
-		assert.equal(h.sent[0]!.customType, "user-message", "空闲注入走 sendUserMessage（起回合）");
-		assert.match(h.sent[0]!.content, /\[E3\] web-2 新提问/);
+		assert.equal(h.sent.length, 1, "S2：沉默满 + 有变化 → 唤醒");
+		assert.equal(h.sent[0]!.customType, "user-message", "S2 走 sendUserMessage（起回合）");
+		const content = (h.sent[0] as unknown as { content: string }).content;
+		assert.match(content, /\[tab 计数\]/, "内容物是看板");
+		assert.match(content, /⚑1|进 1/, "看板字段：⚑/进 N");
+		assert.match(content, /A 还是 B？/, "机械摘要（S3）");
+		assert.ok(!content.includes("[E3]"), "无事件归因正文（v2）");
 		const d1 = h.sent[0] as unknown as { details?: { options?: { deliverAs?: string } } };
 		assert.equal(d1.details?.options?.deliverAs, "followUp", "streaming 时入队不丢");
-		// 无新事件静默
-		await sleepMs(280);
-		assert.equal(h.sent.length, 1, "无新事件零注入");
+		// 无实质变化 → 不再唤醒（S2：不烧 token）
+		await sleepMs(300);
+		assert.equal(h.sent.length, 1, "看板无变化零唤醒");
+		// 「还在干活」不算变化：轮次/龄/ctx 漂移不唤醒
+		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
+			v: 1, updatedAt: new Date().toISOString(),
+			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString(), live: { turns: 99, startedAt: new Date(Date.now() - 3600_000).toISOString(), ctxPercent: 0.55 } }, "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+		}));
+		await sleepMs(300);
+		assert.equal(h.sent.length, 1, "轮次/运行龄/ctx 变化不算实质变化（不唤醒）");
+		// 真状态变化（退场）→ 唤醒
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "exit", tab: "web-2", sessionId: "s-web2" }) + "\n");
+		await sleepMs(300);
+		assert.equal(h.sent.length, 2, "相位变化（退场）= 实质变化 → 唤醒");
 	} finally {
 		delete process.env.PI_PPS_IDLE_PUSH_MIN;
 		cleanupLive(h);
 	}
 });
 
-test("E2 异常事件收录：快照 err-burst 成立 → 注入带证据归因，并登记催办时钟（presentedAnomaly）", async () => {
+test("S6 双面可见：看板行标异常（信号/errStreak 两路）；异常信息本身由 watchdog 推送", async () => {
+	const { countsRoster } = await import("../board-core.ts");
+	// 纯函数层：异常态进看板行（不依赖归属判定）
+	const rows = [{ label: "api-1", project: "p", status: "running" as const, lastAt: "t", live: { errStreak: 3 } }];
+	assert.match(countsRoster(rows), /api-1 .*⚠异常/, "errStreak>0 行标异常");
+	const rows2 = [{ label: "api-2", project: "p", status: "running" as const, lastAt: "t" }];
+	assert.match(countsRoster(rows2, undefined, { anomalyLabels: new Set(["api-2"]) }), /api-2 .*⚠异常/, "信号面命中行标异常");
+	// 集成层：快照 err-burst 成立 → presentedAnomaly 登记（watchdog 催办时钟起点）
 	const h = makeLiveHarness();
 	const evDir = join(h.dir, "events", "test-e2");
 	mkdirSync(evDir, { recursive: true });
 	writeFileSync(join(evDir, "events.jsonl"), "");
-	const { snapshotPath, writeSnapshotFile } = await import("../snapshot.ts");
+	const { writeSnapshotFile } = await import("../snapshot.ts");
 	try {
 		const mod = await import("../board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
-			tabs: {},
+			tabs: { "api-1": { label: "api-1", project: "/p", status: "running", lastAt: new Date().toISOString() } },
 		}));
-		// registry：api-1 派遣中，origin-1
 		writeFileSync(join(h.dir, "tabs.json"), JSON.stringify({
 			tabs: [{ windowId: "@1", label: "api-1", project: "/p", originSessionId: "origin-1", sessionFile: join(h.dir, "s", "2026-01-01T00-00-00Z_tab-1.jsonl") }],
 		}));
 		await h.handlers.get("session_start")!({}, ctx);
-		// 快照（基线播种后出现）：failStreak=3 → err-burst 成立（E2）
 		writeSnapshotFile(h.dir, {
 			v: 3, sessionId: "tab-1", label: "api-1", project: "/p", dispatched: true, phase: "streaming",
 			failStreak: 3, lastEventAt: new Date().toISOString(),
 		} as never);
 		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
-		assert.equal(h.sent.length, 1, "E2 异常事件 → 注入");
-		assert.match(h.sent[0]!.content, /\[E2\] api-1 异常（err-burst）/);
+		assert.equal(h.sent.length, 1, "input 附看板");
+		assert.ok(!h.sent[0]!.content.includes("[E2]"), "看板不带归因正文（异常信息由 watchdog 推，S6）");
 		const { presentedAnomaly } = await import("../board-core.ts");
-		assert.ok(presentedAnomaly.get("anom:err-burst:api-1"), "催办时钟已登记");
+		assert.ok(presentedAnomaly.get("anom:err-burst:api-1"), "催办时钟已登记（首报时刻）");
 	} finally {
-		presentedAnomalyClear(h);
+		(await import("../board-core.ts")).presentedAnomaly.clear();
 		cleanupLive(h);
 	}
 });
