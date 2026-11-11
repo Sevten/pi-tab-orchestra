@@ -109,7 +109,7 @@ import {
 } from "./snapshot.ts";
 import { collectRecords, currentSnapshots, refreshOwnershipContext } from "./board.ts";
 import { annotateSnapshotRunning } from "./reconcile-core.ts";
-import { renderBoard, resolveRecentWindowMs } from "./board-core.ts";
+import { presentedAnomaly, renderBoard, resolveRecentWindowMs } from "./board-core.ts";
 import { applyBoardFilter, validateBoardFilter, zeroHitNote } from "./board-filter.ts";
 import { resolveHistoryTarget } from "./history-resolve.ts";
 import { decideClose, quitTabMechanically } from "./close.ts";
@@ -127,7 +127,7 @@ import {
 	deliverOnSettle,
 	resolveOriginSessionId,
 } from "./delivery.ts";
-import { deliveryRenderMode, inheritGoal, readProjection, releasedLabels } from "./projection.ts"; // BOARD-EVENTS-UNIFY P2/P3a
+import { deliveryRenderMode, inheritGoal, readProjection, releasedLabels, tabLevelReadNeeded } from "./projection.ts"; // BOARD-EVENTS-UNIFY P2/P3a
 import { resolveStateRoot } from "./dispositions.ts"; // 现取 env（STATE_ROOT 常量首载冻结，测试隔离会失真）
 import { basename, join } from "node:path";
 import {
@@ -1167,12 +1167,20 @@ export default function (pi: ExtensionAPI) {
 			const t = proj.tabs.get(label);
 			if (!t) return;
 			const sid = t.sessionId;
-			// tab 级对照标记（审计必修 3）：拉取即视作「这个 tab 的内容被看过了」——无论
-			// 有无 unacked 都发一条无 deliveryId 的 read，推进 lastReadAt。否则异常未读/
-			// 退场未读（非投递类）永远没有人清：projection 预留的「无 deliveryId = tab 级
-			// read」曾全仓无生产者，已退 tab 的「新 1」永远挂着。
-			emitEvent({ type: "read", tab: label, ...(sid ? { sessionId: sid } : {}), by: "origin" }, {});
 			const unread = [...t.unacked.values()].filter((u) => !(t.readDeliveryIds?.has(u.id)));
+			// tab 级查看标记（审计必修 3 + 复审：无变化不写）：只有确实有「非投递类未读」
+			// 需要销（异常未读/退场未读）或存在未读投递时才发；无 deliveryId 的 read 推进
+			// lastReadAt，清异常/退场未读。已全部看过 → 零写入（不刷无意义事件）。
+			// 无未读内容 → 零写入（复审附带：不刷无意义 read 事件）
+			const presentedAtByLabel = new Map<string, string>();
+			for (const fp of presentedAnomaly.keys()) {
+				const labelOf = fp.slice(fp.lastIndexOf(":") + 1);
+				const at = presentedAnomaly.get(fp);
+				if (at) presentedAtByLabel.set(labelOf, at);
+			}
+			if (tabLevelReadNeeded(t, presentedAtByLabel)) {
+				emitEvent({ type: "read", tab: label, ...(sid ? { sessionId: sid } : {}), by: "origin" }, {});
+			}
 			if (unread.length === 0) return;
 			const sorted = [...unread].sort((a, b) => (a.settledAt < b.settledAt ? -1 : 1));
 			const ids = view === "summary" ? [sorted[sorted.length - 1]!.id] : sorted.map((u) => u.id);
@@ -1486,6 +1494,9 @@ export default function (pi: ExtensionAPI) {
 			try {
 				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "steer", message: prefixed });
 			if (!resp.success) return textResult(`Error: steer rejected by ${resolved.label}: ${resp.error?.message ?? "unknown"}`);
+			// 催办解除证据（复审尾巴）：干预也是「人已经动过了」——落 intervene 事件，
+			// 投影 lastInterventionAt 由此推进（此前全仓无生产者，解除催办形同虚设）。
+			emitEvent({ type: "intervene", tab: resolved.label, ...(resolved.sessionId ? { sessionId: resolved.sessionId } : {}), action: "steer", by: "origin" }, {});
 			// §8-9：origin→tab 消息也渲染给用户（原文只进 details，上下文留信封头）。
 			const echo: DownlinkDetails = {
 				tabLabel: resolved.label,
@@ -1589,6 +1600,7 @@ export default function (pi: ExtensionAPI) {
 			try {
 				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "abort" });
 				if (!resp.success) return textResult(`Error: abort rejected by ${resolved.label}: ${resp.error?.message ?? "unknown"}`);
+			emitEvent({ type: "intervene", tab: resolved.label, ...(resolved.sessionId ? { sessionId: resolved.sessionId } : {}), action: "abort", by: "origin" }, {});
 			return textResult(`Aborted ${resolved.label}'s current run. Process and window are alive; the user can still switch to it (/tabs) and continue.`);
 			} catch (err) {
 				return textResult(unreachableHint(resolved.label, "aborting") + ` (${err instanceof Error ? err.message : String(err)})`);

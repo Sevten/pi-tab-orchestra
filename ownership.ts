@@ -46,8 +46,13 @@ const REGISTRY_PATH = join(
 	"tabs.json",
 );
 
+/**
+ * 台账路径：默认生产路径；`PI_PROJECT_SWITCHER_REGISTRY` 可覆盖（测试隔离用——
+ * 与 STATE_ROOT 同思路：测试绝不写真实 tabs.json）。
+ */
 export function registryPath(): string {
-	return REGISTRY_PATH;
+	const override = process.env["PI_PROJECT_SWITCHER_REGISTRY"];
+	return override ? override : REGISTRY_PATH;
 }
 
 /* ------------------------------------------------------------------ */
@@ -73,7 +78,7 @@ function saveTo(path: string, tabs: TabRecord[]): void {
 }
 
 /** Registry bound to a file path; default is the user-level path. */
-export function openRegistry(path = REGISTRY_PATH) {
+export function openRegistry(path = registryPath()) {
 	return {
 		load(): TabRecord[] {
 			return loadFrom(path);

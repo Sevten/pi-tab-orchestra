@@ -15,7 +15,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -26,6 +26,9 @@ import { ctlSocketPath, snapshotPath, STATE_ROOT } from "../snapshot.ts";
 import { MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, writeMail, type Mail } from "../mailbox.ts";
 import { MSG_QUESTION, MSG_RELAY, MSG_DELIVERY, MSG_DOWNLINK, MSG_TOMBSTONE, STATUS_KEY } from "../questions.ts";
 import { writeDownlink, listDownlinksFor } from "../downlink.ts";
+import { runWatchdogTick } from "../watchdog.ts";
+import { presentedAnomaly } from "../board-core.ts";
+import { listMailFor } from "../mailbox.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const rand = () => randomBytes(4).toString("hex");
@@ -652,4 +655,152 @@ test("补录十七（§8-4）：watchdog 通知走统一队列——delivery 信
 		await sleep(20);
 		assert.ok(s.userMessages.some((m) => m.includes("{event wd-legacy}")), "旧式 watchdog 邮件仍直通注入");
 	});
+});
+
+/**
+ * 审计必修 4 尾部（2026-11-11 复审）：intervene 事件的生产者接线。
+ * 走**真实工具路径**（tab_steer / tab_abort execute），不手工 seed 事件：
+ * 干预成功 → emitEvent(intervene) → 投影 lastInterventionAt 推进 →
+ * watchdog 催办解除（此前全仓无生产者，该判据恒假）。
+ */
+test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解除", { skip: process.env.TMUX ? false : "需要 tmux（真实工具路径含 makeTmux 校验）" }, async () => {
+	const { makeTmux } = await import("../tabs.ts");
+	const { openRegistry } = await import("../ownership.ts");
+	const { readProjection } = await import("../projection.ts");
+	const wins = await makeTmux().listWindows();
+	const win = wins[0];
+	if (!win) return;
+	const regFile = join(mkdtempSync(join(tmpdir(), "pps-wire-reg-")), "tabs.json");
+	process.env.PI_PROJECT_SWITCHER_REGISTRY = regFile;
+	try {
+		await withSteward(async (s) => {
+			const stateRoot = process.env.PI_PROJECT_SWITCHER_STATE_ROOT!;
+			const now = Date.now();
+			const min = (n: number) => new Date(now - n * 60000).toISOString();
+			// 该窗口在本 registry 里是受管 tab（origin = 本测试 origin）
+			openRegistry().upsert({
+				windowId: win.windowId,
+				label: "tab-wire",
+				project: "/tmp/p",
+				sessionFile: `/tmp/wire/2026-11-01T00-00-00Z_${s.tabId}.jsonl`,
+				sessionId: s.tabId,
+				originSessionId: s.originId,
+				createdAt: new Date(now).toISOString(),
+			} as never);
+			// watchdog 侧 registry 读 stateRoot/tabs.json（工具侧走 env 覆盖，两处同证）
+			const wireSessionFile = `/tmp/wire/2026-11-01T00-00-00Z_${s.tabId}.jsonl`;
+			writeFileSync(join(stateRoot, "tabs.json"), JSON.stringify({
+				tabs: [{ windowId: win.windowId, label: "tab-wire", project: "/tmp/p", sessionFile: wireSessionFile, sessionId: s.tabId, originSessionId: s.originId, createdAt: new Date(now).toISOString() }],
+			}));
+			// 事件面：一笔 40 分钟前未销读的提问（催办前置条件：欠账非零）
+			const evDir = join(stateRoot, "events", process.env.PI_PPS_EVENTS_PROJECT ?? "code"); // npm test 设 test-junk
+			mkdirSync(evDir, { recursive: true });
+			const ev = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, project: "code", ...e }) + "\n";
+			writeFileSync(join(evDir, "events.jsonl"), ev({ id: "wr-d1", at: min(40), type: "deliver", tab: "tab-wire", sessionId: s.tabId, deliveryId: "wr-d1", kind: "提问", summary: "x", settledAt: min(40) }));
+			// 快照面：turn-hung 信号成立（streaming + 45 分钟无事件）
+			const ctl = join(stateRoot, "ctl");
+			mkdirSync(ctl, { recursive: true });
+			writeFileSync(join(ctl, `${s.tabId}.status.json`), JSON.stringify({
+				v: 3, sessionId: s.tabId, label: "tab-wire", project: "/tmp/p", dispatched: true,
+				phase: "streaming", failStreak: 0, lastEventAt: min(45), turnCount: 9,
+			}));
+			// origin 空闲（watchdog 只在 origin 空闲时推送）+ 已呈现异常（催办时钟）
+			const sessDir = join(stateRoot, "s", "2026-11-01");
+			mkdirSync(sessDir, { recursive: true });
+			const originFile = join(sessDir, `2026-11-01T00-00-00Z_${s.originId}.jsonl`);
+			writeFileSync(originFile, "");
+			utimesSync(originFile, new Date(now - 3600_000), new Date(now - 3600_000));
+			presentedAnomaly.set("anom:turn-hung:tab-wire", min(40));
+			process.env.PI_PPS_URGE_MIN = "10";
+			const tick = () =>
+				runWatchdogTick({
+					stateRoot,
+					mailboxDir: s.mailbox,
+					sessionsRoot: join(stateRoot, "s"),
+					now: () => now,
+				});
+			// 非空验证：干预之前 → 催办邮件发出
+			await tick();
+			assert.equal(listMailFor(s.mailbox, s.originId).length, 1, "前置：未干预 → 催办成立（证明判据非恒假）");
+			// 真实工具路径：tab_steer
+			rmSync(join(stateRoot, "watchdog"), { recursive: true, force: true });
+			rmSync(s.mailbox, { recursive: true, force: true });
+			mkdirSync(s.mailbox, { recursive: true });
+			const steer = s.tools.get("tab_steer") as { execute: (...a: never[]) => Promise<unknown> };
+			const res = await steer.execute("1" as never, { windowId: win.windowId, message: "hold on" } as never, undefined as never, undefined as never, {} as never);
+			assert.match(String((res as { content: [{ text: string }] }).content[0].text), /Steered tab-wire/, "工具成功下发");
+			const evText = readFileSync(join(evDir, "events.jsonl"), "utf8");
+			assert.match(evText, /"type":"intervene".*"action":"steer"/, "真实路径落的 intervene 事件在盘上");
+			const proj = readProjection(stateRoot);
+			assert.ok(!proj.degraded && proj.tabs.get("tab-wire")?.lastInterventionAt, "投影 lastInterventionAt 由此推进");
+			await tick();
+			assert.equal(listMailFor(s.mailbox, s.originId).length, 0, "steer 干预（真实路径）→ 催办解除");
+			// tab_abort 同样落 intervene
+			const abort = s.tools.get("tab_abort") as { execute: (...a: never[]) => Promise<unknown> };
+			await abort.execute("1" as never, { windowId: win.windowId } as never, undefined as never, undefined as never, {} as never);
+			assert.match(readFileSync(join(evDir, "events.jsonl"), "utf8"), /"type":"intervene".*"action":"abort"/, "abort 也落 intervene");
+			delete process.env.PI_PPS_URGE_MIN;
+			presentedAnomaly.clear();
+		});
+	} finally {
+		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		presentedAnomaly.clear();
+		rmSync(join(regFile, ".."), { recursive: true, force: true });
+	}
+});
+
+/**
+ * 复审附带：portfolio 定点查询也是「拉取实际返回」——必须发 tab 级 read
+ * （无 deliveryId），否则异常未读/退场未读永远不清。
+ * portfolio 工具由 board.ts 注册（不是 index.ts），故此处单独装 board 扩展。
+ */
+test("portfolio 定点查询发 tab 级 read（清异常/退场未读），不带 deliveryId", async () => {
+	const stateRoot = mkdtempSync(join(tmpdir(), "pps-pf-state-"));
+	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = stateRoot;
+	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = stateRoot;
+	const tools = new Map<string, { execute: (...a: never[]) => Promise<unknown> }>();
+	const api = {
+		on() {},
+		registerTool(t: { name: string; execute: (...a: never[]) => Promise<unknown> }) {
+			tools.set(t.name, t);
+		},
+		registerCommand() {},
+		registerMessageRenderer() {},
+		registerEntryRenderer() {},
+		registerMarkdownTransformer() {},
+		registerToolRenderer() {},
+		sendMessage() {},
+		sendUserMessage() {},
+		appendEntry() {},
+	};
+	try {
+		const evDir = join(stateRoot, "events", process.env.PI_PPS_EVENTS_PROJECT ?? "code"); // npm test 设 test-junk
+		mkdirSync(evDir, { recursive: true });
+		const now = new Date().toISOString();
+		const ev = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, project: "code", ...e }) + "\n";
+		writeFileSync(join(evDir, "events.jsonl"), [
+			ev({ id: "pf-1", type: "spawn", tab: "tab-pf", sessionId: "sess-pf", at: now }),
+			ev({ id: "pf-2", type: "deliver", tab: "tab-pf", sessionId: "sess-pf", deliveryId: "pf-d1", kind: "提问", summary: "q", settledAt: now }),
+		].join(""));
+		writeFileSync(join(stateRoot, `${"origin-pf"}.json`), JSON.stringify({
+			v: 1, updatedAt: now,
+			tabs: { "tab-pf": { label: "tab-pf", project: "/p", status: "running", lastAt: now } },
+		}));
+		const boardExt = (await import("../board.ts")).default as unknown as (a: unknown) => void;
+		boardExt(api);
+		const ctx = {
+			sessionManager: { getSessionId: () => "origin-pf", getEntries: () => [] },
+			ui: { notify() {} },
+		};
+		const res = await tools.get("portfolio")!.execute("1" as never, { tab: "tab-pf" } as never, undefined as never, undefined as never, ctx as never);
+		assert.match(String((res as { content: [{ text: string }] }).content[0].text), /tab-pf/, "查询命中");
+		const log = readFileSync(join(evDir, "events.jsonl"), "utf8");
+		const reads = log.split("\n").filter((l) => l.includes('"type":"read"')).map((l) => JSON.parse(l) as Record<string, unknown>);
+		assert.ok(reads.some((r) => r["tab"] === "tab-pf" && r["deliveryId"] === undefined), "发了 tab 级 read（无 deliveryId）");
+		assert.ok(reads.some((r) => r["deliveryId"] === "pf-d1"), "未读投递同时逐条销读");
+	} finally {
+		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		rmSync(stateRoot, { recursive: true, force: true });
+	}
 });

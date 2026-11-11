@@ -262,3 +262,44 @@ test("出 N：造数/兜底行不进页脚——countsLine/countsKey 只取默�
 	assert.match(line, /活窗 1 · 进 1 · 出 0/, "页脚总计只计默认视图行，兜底造数不虚增出 N");
 	assert.equal(countsKey([junk, live]), countsKey([live]), "域外造数行不影响判变键（与无造数完全一致）");
 });
+
+/* ---------------- 拉取即销读的写入判据（2026-11-11 复审附带） ---------------- */
+
+test("tabLevelReadNeeded：有未读才写 tab 级 read；全看过/无退场无异常 → 零写入", async () => {
+	const { tabLevelReadNeeded } = await import("../projection.ts");
+	const tab = (over: Record<string, unknown>) =>
+		({
+			tab: "t1",
+			phase: "running",
+			unacked: new Map(),
+			readDeliveryIds: new Set<string>(),
+			...over,
+		}) as never;
+	// 无未读投递、无退场、无异常 → 不写（原实现每次 tab_history 都写一条）
+	assert.equal(tabLevelReadNeeded(tab({})), false);
+	// 未读投递 → 写
+	assert.equal(
+		tabLevelReadNeeded(tab({ unacked: new Map([["d1", { id: "d1", kind: "结论", settledAt: "2026-01-01T00:00:00Z" }]]) })),
+		true,
+	);
+	// 已销读的投递 → 不写
+	assert.equal(
+		tabLevelReadNeeded(
+			tab({
+				unacked: new Map([["d1", { id: "d1", kind: "结论", settledAt: "2026-01-01T00:00:00Z" }]]),
+				readDeliveryIds: new Set(["d1"]),
+			}),
+		),
+		false,
+	);
+	// 退场未读（退场晚于上次查看）→ 写；已看过 → 不写
+	assert.equal(tabLevelReadNeeded(tab({ phase: "exited", lastExitAt: "2026-01-02T00:00:00Z" })), true);
+	assert.equal(
+		tabLevelReadNeeded(tab({ phase: "exited", lastExitAt: "2026-01-02T00:00:00Z", lastReadAt: "2026-01-03T00:00:00Z" })),
+		false,
+	);
+	// 异常未读（首次呈现晚于上次查看）→ 写
+	const presented = new Map([["t1", "2026-01-02T00:00:00Z"]]);
+	assert.equal(tabLevelReadNeeded(tab({}), presented), true);
+	assert.equal(tabLevelReadNeeded(tab({ lastReadAt: "2026-01-03T00:00:00Z" }), presented), false);
+});

@@ -83,6 +83,27 @@ export interface Projection {
 export const TERMINAL_PHASES: ReadonlySet<string> = new Set(["exited", "closed", "dead-inferred"]);
 
 /**
+ * 拉取即销读的写入判据（2026-11-11 复审附带）：只有当确实有「未读内容要销」时才
+ * 发 tab 级 read —— 未读投递 / 退场未读（退场晚于上次查看）/ 异常未读（异常首次
+ * 呈现晚于上次查看）。全都没有时零写入（避免每次 tab_history 都刷一条无意义事件）。
+ */
+export function tabLevelReadNeeded(
+	t: Pick<ProjectionTab, "tab" | "phase" | "unacked" | "readDeliveryIds" | "lastReadAt" | "lastExitAt">,
+	presentedAtByLabel?: ReadonlyMap<string, string>,
+): boolean {
+	const hasUnreadDelivery = [...t.unacked.values()].some((u) => !t.readDeliveryIds.has(u.id));
+	if (hasUnreadDelivery) return true;
+	const readAt = t.lastReadAt ? Date.parse(t.lastReadAt) : NaN;
+	const hasExitUnread = TERMINAL_PHASES.has(t.phase) && t.lastExitAt !== undefined && (!Number.isFinite(readAt) || Date.parse(t.lastExitAt) > readAt);
+	if (hasExitUnread) return true;
+	if (presentedAtByLabel) {
+		const at = presentedAtByLabel.get(t.tab);
+		if (at && (!Number.isFinite(readAt) || Date.parse(at) > readAt)) return true;
+	}
+	return false;
+}
+
+/**
  * 已释放（交付/自退/关闭）的 tab label 集（P3a：registry.releasedAt 退役后，
  * 护栏 20 / watchdog 的「已交付不再计持有」改由事件 fold 判定）。语义与原
  * releasedAt 写入点对齐：收到回执（deliver）或自退/关闭（exit/close/终态

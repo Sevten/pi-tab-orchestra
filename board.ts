@@ -1088,6 +1088,13 @@ export default function boardExtension(pi: ExtensionAPI) {
 						for (const r of selected) {
 							const t = proj.tabs.get(r.label);
 							if (!t) continue;
+							// tab 级 read（2026-11-11 复审附带）：经 portfolio 定点查看同样要销
+							// 异常未读/退场未读（非投递类），与「拉取实际返回即销」同口径。
+							try {
+								emitEvent({ type: "read", tab: r.label, ...(t.sessionId ? { sessionId: t.sessionId } : {}), by: "origin" }, {});
+							} catch {
+								/* 销读失败不致命 */
+							}
 							for (const u of t.unacked.values()) {
 								if (!t.readDeliveryIds.has(u.id)) {
 									try {
