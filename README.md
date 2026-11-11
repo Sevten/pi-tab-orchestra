@@ -174,7 +174,7 @@ env 配置告警等一律走 `debug.ts`（`PI_PPS_DEBUG=1` 才输出到 stderr�
 |---|---|
 | `tab_reopen {sessionId, path}` | 把既有会话在新后台 tab 重开，**零消息注入**（浏览/续聊由用户自定；带任务续会话用 tab_spawn adopt） |
 | `tab_note {windowId, note}` | 每 tab 一条覆盖写自由笔记（空串清除）；仅看板 --detail 显示，无机械语义 |
-| `tab_ack {windowId, deliveryId?, outcome, note?}` | 投递处置台账（补录十七 §6）：待处置/已交付/有欠账/需追问/已放弃；零 LLM、不回 tab、幂等留史；**仅活窗可用**（已退 tab 的死账走 `/tab-board --void-stale`） |
+| `tab_ack {deliveryId? \| windowId? \| label? \| sessionId?, outcome, note?}` | 投递处置台账（补录十七 §6）：待处置/已交付/有欠账/需追问/已放弃；零 LLM、不回 tab、幂等留史。**活窗与离线都可用**（2026-11-11 方案 D）：四标识任选其一，`deliveryId` 优先且一次一条；已退/已关 tab 的遗留投递直接 `tab_ack {deliveryId}` 处置。`label`/`sessionId` 命中多条时显式报错列候选（**不批量**）。死信（voided）不可 ack，作废走 `/tab-board --void-stale` |
 | `tab_board {label?, status?, q?, debt?}` | 筛选参数（补录二十二）：label 前缀/status/q 语料 AND 组合，零命中一句明示 |
 | `tab_history {label\|sessionId}` | 去 tmux 硬门禁（补录二十二）：tmux 不可达时按 label/sessionId 文件回退定位，终态回执 = summary 视图自然覆盖 |
 | `/tab-board --void-stale [--confirm]` | 死信卫生：处置∈{待处置,需追问} ∧ 接收方已终态 → 事件 void（无 24h 护栏，2026-11-11 起）；默认 dry-run |

@@ -140,6 +140,7 @@ import {
 } from "./idle-exit.ts";
 import { emitEvent, projectForTab, readEmitFailures } from "./events.ts"; // P1 双写 + 单 1：显式项目解析、失败可观测
 import { deliveryReconcileLine, reconcileDeliveryEvents } from "./delivery-reconcile.ts"; // 单 1 必修 3：账实对账
+import { mergeAckCandidates, resolveAckTarget, type AckCandidate } from "./ack-target.ts"; // 单 2：离线处置寻址
 import { findLastEnter } from "./breadcrumbs.ts";
 import {
 	dispatchToTab,
@@ -1902,16 +1903,30 @@ export default function (pi: ExtensionAPI) {
 				? ` The tab had unfinished work — it is recorded as an open item in the ledger (portfolio shows it); re-dispatch when appropriate.`
 				: "";
 			// §6 软提醒（补录十七）：该 tab 还有未处置投递 → 提示但不硬拒（放行）。
+			// 单 2 S3：提醒升级为**可直接执行的 tab_ack 清单**（离线处置可用，不再需要活窗）。
+			// 取数 = 台账 ∪ 事件投影（两侧各可能缺一半），按 id 去重。
 			let ackReminder = "";
 			try {
 				if (mySessionId) {
 					const dl = loadMergedDeliveryLedger(mySessionId);
-					const undisposed = Object.values(dl.deliveries).filter(
-						(d) => d.tab === label && d.disposition === "待处置",
-					);
+					try {
+						const p = readProjection();
+						if (!p.degraded) applyEventOverlay(dl, p);
+					} catch {
+						/* 投影不可用：按台账口径提醒 */
+					}
+					const undisposed = Object.values(dl.deliveries)
+						.filter((d) => d.tab === label && !d.voided && d.disposition === "待处置")
+						.sort((a, b) => (a.settledAt < b.settledAt ? -1 : 1));
 					if (undisposed.length > 0) {
+						const list = undisposed
+							.slice(0, 5)
+							.map((d) => `  tab_ack { deliveryId: "${d.id}", outcome: "已交付" }  // kind:${d.kind}${d.summary ? ` · ${d.summary}` : ""}`)
+							.join("\n");
 						ackReminder = `
-提醒：该 tab 有 ${undisposed.length} 封未处置投递（${undisposed.map((d) => d.id).slice(0, 3).join(", ")}${undisposed.length > 3 ? "…" : ""}）——建议 tab_ack 处置后再归档（仅提醒，已放行）。`;
+提醒：该 tab 有 ${undisposed.length} 封未处置投递——处置不必等活窗（离线可 ack），可执行清单：
+${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整清单 tab_board --detail）` : ""}
+（仅提醒，已放行关闭；不处置则看板继续以「已退 + 进 N」挂着。）`;
 					}
 				}
 			} catch {
@@ -1929,16 +1944,27 @@ export default function (pi: ExtensionAPI) {
 		name: "tab_ack",
 		label: "Acknowledge a tab delivery in the §6 disposition ledger",
 		description:
-			"Mark the disposition of a tab delivery (补录十七 §6): only writes the disposition ledger — zero LLM, no judgment, " +
-			"nothing is sent back to the tab. Dispositions: 待处置 (default, every delivery is recorded on arrival) / 已交付 / " +
-			"有欠账 (auto-creates an open item whose description is the note verbatim; cleared by re-acking to 已交付/已放弃) / " +
-			"需追问 / 已放弃. Targets the tab's newest 待处置 delivery unless deliveryId is given; idempotent (same outcome + " +
-			"same note = no-op) and every real change is kept in the record's history. The note is stored verbatim as the " +
-			"origin wrote it — missing notes get a programmatic fallback, never generated content.",
+			"Mark the disposition of a tab delivery (§6): only writes the disposition record — zero LLM, no judgment, " +
+			"nothing is sent back to the tab. Works offline too: a closed/exited tab's deliveries remain disposable " +
+			"(identity resolution no longer requires a live window). Identify the target with ONE of: deliveryId " +
+			"(preferred, one at a time — no batch), windowId (live tab), label, sessionId. A label/sessionId matching " +
+			"several pending deliveries is an explicit error listing the candidate ids. Dispositions: 待处置 (default, " +
+			"every delivery is recorded on arrival) / 已交付 / 有欠账 (auto-creates an open item whose description is the " +
+			"note verbatim; cleared by re-acking to 已交付/已放弃) / 需追问 / 已放弃. Idempotent (same outcome + same note " +
+			"= no-op); every real change is kept in the record's history. The note is stored verbatim as the origin wrote " +
+			"it — missing notes get a programmatic fallback, never generated content.",
 		parameters: Type.Object({
-			windowId: Type.String({ description: "tmux window id of the tab (from tab_board)." }),
+			windowId: Type.Optional(
+				Type.String({ description: "tmux window id of a LIVE tab (from tab_board). Legacy path: acts on that tab's newest pending delivery." }),
+			),
 			deliveryId: Type.Optional(
-				Type.String({ description: "Delivery id (mailbox mail id). Default: the tab's newest 待处置 delivery." }),
+				Type.String({ description: "Delivery id (from tab_board --detail / portfolio). Preferred identifier; works for closed/exited tabs. One at a time." }),
+			),
+			label: Type.Optional(
+				Type.String({ description: "Tab label (works offline). Errors out if several pending deliveries match — pass deliveryId instead." }),
+			),
+			sessionId: Type.Optional(
+				Type.String({ description: "Tab session id (works offline). Errors out if several pending deliveries match." }),
 			),
 			outcome: Type.String({
 				description: "Disposition: 待处置 | 已交付 | 有欠账 | 需追问 | 已放弃",
@@ -1952,21 +1978,71 @@ export default function (pi: ExtensionAPI) {
 				return textResult(`Error: outcome must be one of ${DISPOSITIONS.join(" / ")}.`);
 			}
 			if (!mySessionId) return textResult("Error: no session id; the disposition ledger is per-origin-session.");
-			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
-			const tabs = registry.reconcile(await tmux.listWindows());
-			const tab = tabs.find((t) => t.windowId === params.windowId);
-			if (!tab) return textResult(`Error: window ${params.windowId} is not a managed tab (unknown or gone).`);
+			// 单 2（方案 D）：身份解析与活性解耦——不再一上来就要求 insideTmux + 活窗。
+			// 活窗路径（windowId）保持旧行为与旧文案；离线路径按 deliveryId/label/sessionId 解析。
+			let liveLabel: string | undefined;
+			let liveProject: string | undefined;
+			let liveSessionId: string | undefined;
+			if (params.windowId) {
+				if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+				const tabs = registry.reconcile(await tmux.listWindows());
+				const tab = tabs.find((t) => t.windowId === params.windowId);
+				if (!tab) return textResult(`Error: window ${params.windowId} is not a managed tab (unknown or gone).`);
+				liveLabel = tab.label;
+				liveProject = tab.project;
+				liveSessionId = tab.sessionFile ? sessionIdFromSessionFile(tab.sessionFile) : undefined;
+			}
 			const ledger = loadMergedDeliveryLedger(mySessionId);
-			// P3a：事件投影叠加（ack 目标解析与幂等判断以事件 fold 权威态为准）
+			// P3a：事件投影叠加（ack 目标解析与幂等判断以事件 fold 权威态为准）。
+			// 叠加也会把「仅事件存在」的投递合成台账记录（离线路径必需）。
+			let proj: ReturnType<typeof readProjection> | undefined;
 			try {
-				const proj = readProjection();
+				proj = readProjection();
 				if (!proj.degraded) applyEventOverlay(ledger, proj);
 			} catch {
 				/* 投影不可用：按旧账本回放口径 ack（保守不丢目标） */
 			}
+			// 候选并集（台账 ∪ 事件投影；同 id 合并）。label/sessionId 缺省时只按 deliveryId 找。
+			const labelScope = liveLabel ?? params.label;
+			const wideLedgerRecords = Object.values(ledger.deliveries).filter((d) =>
+				params.deliveryId
+					? d.id === params.deliveryId
+					: labelScope
+						? d.tab === labelScope
+						: params.sessionId
+							? d.sessionId === params.sessionId
+							: false,
+			);
+			const ledgerRecords = wideLedgerRecords;
+			const eventRecords = labelScope && proj && !proj.degraded
+				? [...(proj.tabs.get(labelScope)?.unacked.values() ?? [])]
+				: [];
+			const candidates: AckCandidate[] = labelScope
+				? mergeAckCandidates(labelScope, liveSessionId ?? params.sessionId, wideLedgerRecords, eventRecords)
+				: wideLedgerRecords.map((d) => ({
+						id: d.id,
+						tab: d.tab,
+						...(d.sessionId ? { sessionId: d.sessionId } : {}),
+						...(d.kind ? { kind: d.kind } : {}),
+						...(d.settledAt ? { settledAt: d.settledAt } : {}),
+						...(d.disposition ? { disposition: d.disposition } : {}),
+						...(d.voided ? { voided: true } : {}),
+						source: "ledger" as const,
+					}));
+			const resolved = resolveAckTarget(
+				{
+					...(params.deliveryId ? { deliveryId: params.deliveryId } : {}),
+					...(params.label ? { label: params.label } : {}),
+					...(params.sessionId ? { sessionId: params.sessionId } : {}),
+					...(liveLabel ? { liveLabel } : {}),
+				},
+				candidates,
+			);
+			if (!resolved.ok) return textResult(`Error: ${resolved.error}`);
+			const target = resolved.target;
 			const res = ackDelivery(ledger, {
-				...(params.deliveryId ? { deliveryId: params.deliveryId } : {}),
-				tab: tab.label,
+				deliveryId: target.id,
+				tab: target.tab,
 				outcome,
 				...(params.note ? { note: params.note } : {}),
 				by: `${projectName(process.cwd())} origin`,
@@ -1975,14 +2051,19 @@ export default function (pi: ExtensionAPI) {
 			if (!res.ok) return textResult(`Error: ${res.error}`);
 			// P3a：不再写旧格式账本文件——ack 事件即处置账目（单一事实来源）
 			// 事件日志：ack 蕴含 consume（处置即已读，§3.3 拍板）
+			const projectOfTarget = liveProject ?? projectForTab(target.tab);
 			emitEvent({
 				type: "ack",
-				tab: tab.label,
-				...(tab.sessionFile ? { sessionId: sessionIdFromSessionFile(tab.sessionFile) } : {}),
+				tab: target.tab,
+				...(projectOfTarget ? { project: projectOfTarget } : {}),
+				...((target.sessionId ?? liveSessionId) ? { sessionId: target.sessionId ?? liveSessionId } : {}),
 				deliveryId: res.record.id,
 				disposition: res.record.disposition,
 				note: res.record.note,
 				by: `${projectName(process.cwd())} origin`,
+				// 离线处置留痕：无活窗（或投递来自已退 tab）时标 offline，审计可辨
+				offline: !liveLabel,
+				...(target.summary ? { summary: target.summary } : {}),
 			});
 			// ack 蕴含 consume（BOARD-EVENTS-UNIFY §3.3）：kind:提问 处置即已读，
 			// 待答路由同步撤卡（不需再 @N 回答）。

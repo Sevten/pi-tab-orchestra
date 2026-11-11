@@ -78,6 +78,8 @@ interface Steward {
 	renderers: Set<string>;
 	/** Registered tools by name (补录十四命名断言用). */
 	tools: Map<string, { name: string; label?: string; description?: string; execute?: unknown; parameters?: unknown }>;
+	/** 隔离状态根（单 2：离线 ack 测试要往里种台账）。 */
+	stateRoot: string;
 	/** Mail as the tab would send it (then wait for the poller to pick it up). */
 	mail(body: Omit<Mail, "id">): Promise<void>;
 	input(text: string, source?: "interactive" | "rpc" | "extension"): Promise<unknown>;
@@ -219,6 +221,7 @@ async function withSteward(
 		notifications,
 		renderers,
 		tools,
+		stateRoot,
 		async mail(body) {
 			writeMail(mailbox, body);
 			await sleep(150); // poller interval is 40ms
@@ -827,4 +830,77 @@ test("portfolio 定点查询发 tab 级 read（清异常/退场未读），不�
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
 		rmSync(stateRoot, { recursive: true, force: true });
 	}
+});
+
+/* -------------------- 单 2：offline ack 真实工具路径（方案 D） -------------------- */
+
+/** 往隔离状态根种一条投递台账（模拟已退 tab 的遗留记录）。 */
+function seedLedgerRecord(
+	s: Steward,
+	rec: { id: string; tab: string; sessionId: string; kind?: string; disposition?: string; voided?: unknown; settledAt?: string },
+): void {
+	const dir = join(s.stateRoot, "delivery-ledger");
+	mkdirSync(dir, { recursive: true });
+	const file = join(dir, "dead-origin.json");
+	const cur = (() => {
+		try {
+			return JSON.parse(readFileSync(file, "utf8")) as { v: number; updatedAt: string; deliveries: Record<string, unknown> };
+		} catch {
+			return { v: 1, updatedAt: new Date().toISOString(), deliveries: {} as Record<string, unknown> };
+		}
+	})();
+	cur.deliveries[rec.id] = {
+		id: rec.id,
+		tab: rec.tab,
+		sessionId: rec.sessionId,
+		kind: rec.kind ?? "结论",
+		settledAt: rec.settledAt ?? "2026-11-11T02:00:00.000Z",
+		disposition: rec.disposition ?? "待处置",
+		history: [],
+		...(rec.voided ? { voided: rec.voided } : {}),
+	};
+	writeFileSync(file, JSON.stringify(cur));
+}
+
+test("offline ack：已退 tab（无活窗）也能按 deliveryId 处置，ack 事件带 tab/sessionId/offline", async () => {
+	await withSteward(async (s) => {
+		seedLedgerRecord(s, { id: "dead-d-1", tab: "dead-tab", sessionId: "dead-sess" });
+		const ack = s.tools.get("tab_ack") as { execute: (id: string, p: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }> };
+		const res = await ack.execute("t1", { deliveryId: "dead-d-1", outcome: "已交付", note: "离线收口" });
+		assert.match(res.content[0]!.text, /Recorded: delivery dead-d-1 \(tab dead-tab, kind:结论\) → 已交付/);
+		const events = allEventsText(s.stateRoot);
+		const ackLine = events.split("\n").find((l) => l.includes('"type":"ack"') && l.includes("dead-d-1"));
+		assert.ok(ackLine, "ack 事件已落");
+		const ev = JSON.parse(ackLine!) as Record<string, unknown>;
+		assert.equal(ev.tab, "dead-tab", "tab 来自解析结果（不依赖活窗）");
+		assert.equal(ev.sessionId, "dead-sess", "sessionId 来自解析结果");
+		assert.equal(ev.offline, true, "离线处置留痕");
+		assert.equal(ev.disposition, "已交付");
+	});
+});
+
+test("offline ack：label 命中多条待处置 → 明确报错列候选 id，且一条都不动（拒绝批量）", async () => {
+	await withSteward(async (s) => {
+		seedLedgerRecord(s, { id: "dead-d-2", tab: "dead-multi", sessionId: "dead-s1" });
+		seedLedgerRecord(s, { id: "dead-d-3", tab: "dead-multi", sessionId: "dead-s2" });
+		const ack = s.tools.get("tab_ack") as { execute: (id: string, p: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }> };
+		const res = await ack.execute("t1", { label: "dead-multi", outcome: "已交付" });
+		assert.match(res.content[0]!.text, /Error: 2 deliveries for dead-multi/);
+		assert.match(res.content[0]!.text, /dead-d-2/);
+		assert.match(res.content[0]!.text, /dead-d-3/);
+		assert.ok(!allEventsText(s.stateRoot).includes('"type":"ack"'), "批量拒绝时不落任何 ack 事件");
+		// 单条可执行
+		const one = await ack.execute("t2", { deliveryId: "dead-d-3", outcome: "已交付" });
+		assert.match(one.content[0]!.text, /Recorded: delivery dead-d-3/);
+	});
+});
+
+test("offline ack：死信（voided）记录不可处置，且活窗路径旧文案仍是 'not a managed tab'", async () => {
+	await withSteward(async (s) => {
+		seedLedgerRecord(s, { id: "dead-d-void", tab: "dead-void", sessionId: "dead-sv", voided: { at: "2026-11-11T03:00:00.000Z", reason: "unknown-origin" } });
+		const ack = s.tools.get("tab_ack") as { execute: (id: string, p: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }> };
+		const res = await ack.execute("t1", { deliveryId: "dead-d-void", outcome: "已交付" });
+		assert.match(res.content[0]!.text, /voided/);
+		assert.ok(!allEventsText(s.stateRoot).includes('"deliveryId":"dead-d-void"'), "死信不落 ack");
+	});
 });

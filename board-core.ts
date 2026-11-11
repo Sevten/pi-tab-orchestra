@@ -99,6 +99,11 @@ export interface TabRecord {
 	live?: LiveStat;
 	/** §6 处置统计（补录十七：delivery-ledger 合并所得，渲染增强字段）。 */
 	deliveries?: TabDispositions;
+	/** 未处置投递（单 2 可发现性）：逐条带 id + 机械摘要，供 --detail 与
+	 *  tab_close 提醒直接给出可执行的 tab_ack 清单（零 LLM）。 */
+	pendingDeliveries?: { id: string; kind: string; settledAt?: string; summary?: string }[];
+	/** 孤儿投递行（单 2）：board 无此 label 记录、仅由投递/事件投影合成。 */
+	orphanDeliveryRow?: boolean;
 	/** P3b 承诺清单：任务一句话（事件层 goal 投影；提取失败留空，展示回退 tab 名）。 */
 	goal?: string;
 	/** P3b 承诺清单：首个生命周期事件时间（spawn/adopt/reopen at）。 */
@@ -631,6 +636,15 @@ export function renderBoard(
 			if (r.outcome) lines.push(`    Outcome: ${r.outcome.replace(/\s+/g, " ").trim()}`);
 			if (r.changes) lines.push(`    Changes: ${r.changes.replace(/\s+/g, " ").trim()}`);
 			if (r.openItems && !isPlaceholderDebt(r.openItems)) lines.push(`    Open items: ${r.openItems.replace(/\s+/g, " ").trim()}`);
+			if (r.pendingDeliveries && r.pendingDeliveries.length > 0) {
+				// 可处置提示（单 2 S3）：直接给可直接执行的 ack 目标（id 是权威标识）
+				lines.push(
+					`    待处置: ${r.pendingDeliveries
+						.slice(0, 5)
+						.map((d) => `${d.id}（kind:${d.kind}${d.summary ? ` · ${d.summary}` : ""}）`)
+						.join(" · ")}${r.pendingDeliveries.length > 5 ? ` …共 ${r.pendingDeliveries.length} 条` : ""}`,
+				);
+			}
 			if (r.note) {
 				const stale = noteStale(r.noteUpdatedAt, nowMs);
 				lines.push(`    Note${stale ? "（已超 7 天未更新，可能过期）" : ""}: ${oneLineN(r.note, 200)}${r.noteUpdatedAt ? `（@ ${r.noteUpdatedAt}${r.noteAuthor ? ` by ${r.noteAuthor}` : ""}）` : ""}`);

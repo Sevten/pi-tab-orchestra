@@ -68,7 +68,7 @@ import {
 import { STATE_ROOT, STATE_ROOT_ENV_VAR, listSnapshotSessionIds, readSnapshotFile } from "./snapshot.ts";
 import { MAILBOX_DIR } from "./mailbox.ts";
 import { scanAnomalySignals } from "./watchdog.ts";
-import { readEvents, emitEvent } from "./events.ts";
+import { readEvents, emitEvent, projectForTab } from "./events.ts";
 import { resolveThresholds } from "./watchdog-core.ts";
 import { execTmux, parseListWindows, LIST_FORMAT } from "./tabs.ts";
 import { registryPath, openRegistry } from "./ownership.ts";
@@ -416,6 +416,58 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			// 归属行；2026-11-11 修正数量差口径，见 BOARD-EVENTS-UNIFY §5）。
 			const outCount = pt ? pt.outstandingDownlink : 0;
 			r.counts = { inCount, inQuestions, outCount, unread };
+			// 单 2 可发现性：未处置投递逐条带 id（--detail 呈现，tab_close 提醒复用）
+			const pend = pt
+				? [...pt.unacked.values()].filter((u) => !pt.readDeliveryIds.has(u.id) || true).sort((a, b) => (a.settledAt < b.settledAt ? -1 : 1))
+				: (list ?? []).filter((d) => !d.voided && d.disposition === "待处置").sort((a, b) => (a.settledAt < b.settledAt ? -1 : 1));
+			if (pend.length > 0) {
+				r.pendingDeliveries = pend.slice(0, 10).map((d) => ({
+					id: d.id,
+					kind: d.kind,
+					...(d.settledAt ? { settledAt: d.settledAt } : {}),
+					...((("summary" in d ? d.summary : undefined) ?? "") ? { summary: ("summary" in d ? d.summary : undefined) as string } : {}),
+				}));
+			}
+		}
+		// 单 2（方案 D · S2）：**孤儿投递行**——投递/投影里有「结论待处置或待答」，
+		// 但 board 台账已无该 label 的行（tab 关闭后被 GC/从未落台账）。这些死账
+		// 原来看不见也拿不到 id；合成「已退」行让 N 可发现、id 可复制、ack 可执行。
+		// 归零后自然退出默认视图（isLiveOrDebtRow：inCount=0 且无未读）。
+		const rowLabels = new Set(annotated.records.map((r) => r.label));
+		for (const [label, list] of byTab) {
+			if (rowLabels.has(label)) continue;
+			const pt = proj?.tabs.get(label);
+			const unackedList = pt ? [...pt.unacked.values()] : [];
+			const inCount = pt
+				? unackedList.filter((u) => u.kind === "结论").length
+				: list.filter((d) => !d.voided && d.disposition === "待处置" && d.kind === "结论").length;
+			const inQuestions = pt
+				? Math.max(unansweredQuestions(pt), unackedList.filter((u) => u.kind === "提问").length)
+				: list.filter((d) => !d.voided && d.disposition === "待处置" && d.kind === "提问").length;
+			if (inCount === 0 && inQuestions === 0) continue;
+			const sorted = (pt
+				? unackedList.map((u) => ({ id: u.id, kind: u.kind, settledAt: u.settledAt, summary: u.summary }))
+				: list.filter((d) => !d.voided && d.disposition === "待处置").map((d) => ({ id: d.id, kind: d.kind, settledAt: d.settledAt, summary: d.summary }))
+			).sort((a, b) => (a.settledAt < b.settledAt ? -1 : 1));
+			const latest = sorted[sorted.length - 1];
+			const readIds = pt?.readDeliveryIds ?? new Set<string>();
+			const unread = unackedList.filter((u) => !readIds.has(u.id)).length || sorted.length;
+			annotated.records.push({
+				label,
+				project: projectForTab(label) ?? "?",
+				status: (pt && TERMINAL_PHASES.has(pt.phase) ? pt.phase : "exited") as TabStatus,
+				lastAt: latest?.settledAt ?? now.toISOString(),
+				...(latest?.summary ? { summary: latest.summary } : {}),
+				...(pt?.note ? { note: pt.note } : {}),
+				orphanDeliveryRow: true,
+				pendingDeliveries: sorted.slice(0, 10).map((d) => ({
+					id: d.id,
+					kind: d.kind,
+					...(d.settledAt ? { settledAt: d.settledAt } : {}),
+					...(d.summary ? { summary: d.summary } : {}),
+				})),
+				counts: { inCount, inQuestions, outCount: 0, unread },
+			});
 		}
 	} catch {
 		/* 账本不可读：处置列整列 — */

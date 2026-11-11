@@ -254,6 +254,7 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		assert.equal(native, undefined);
 	} finally {
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -987,6 +988,9 @@ test("回归：会话条目被压缩清空后，跨会话台账合并兜底（/b
 		// 场地：真实用户场景——本会话台账为空（新会话/压缩清条目），
 		// 其他会话的台账持有历史 tab（含近窗、挂账豁免、超窗三类）
 		process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
+		// 状态根隔离（单 2）：孤儿投递行会读处置台账——不隔离就会读到本机生产台账，
+		// 让断言随真实运维数据漂移（这正是要测的「台账合并」之外的噪音）。
+		process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir;
 		process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 		process.env.PI_PPS_BOARD_TICK_MS = "600000";
 		process.env.PI_PPS_COMPACT_IDLE_MIN = "9999";
