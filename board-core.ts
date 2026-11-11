@@ -498,12 +498,18 @@ export function totalsCounts(records: TabRecord[]): TabCounts {
 
 /** 行是否计默认视图（§15 定稿：活窗口行 + 欠账行；欠账判据 = 进 N>0 或处置欠账。
  *  出 N 不单独成行（2026-11-11 对齐定稿：出向欠账只在明细列呈现，历史行归 --all）——
- *  此前的 outCount>0 成行会把 fold 兜底行/造数行拖进默认视图与页脚总计）。 */
+ *  此前的 outCount>0 成行会把 fold 兜底行/造数行拖进默认视图与页脚总计）。
+ *  2026-11-11 行集收敛（与计数字段同源，行渲染条件 = 真活跃 ∨ 欠账）：
+ *  - dead-inferred（无主台账/投影行，annotateSnapshotRunning 渲染时判定）不渲染；
+ *  - orphan-snapshot（无主快照僵尸）不算真活跃，只在欠账时成行；
+ *  - 已退/已回执行只在欠账时成行——openItems/pendingQuestions 不再单独成行
+ *    （定稿欠账判据只有两条；⚑提问是进 N 的子计数，有提问必有进 N>0）。 */
 export function isLiveOrDebtRow(r: TabRecord): boolean {
-	if (r.status === "running" || r.status === "orphan-snapshot") return true;
+	if (r.status === "running") return true;
+	if (r.status === "dead-inferred") return false;
 	const c = countsOf(r);
 	if (c.inCount > 0) return true;
-	return hasDispositionDebt(r) || !isPlaceholderDebt(r.openItems) || (r.pendingQuestions ?? 0) > 0;
+	return hasDispositionDebt(r);
 }
 
 /**
@@ -544,7 +550,6 @@ function liveCols(live: LiveStat | undefined, nowMs: number): { turns: string; a
 function urgencyRank(r: TabRecord): number {
 	if ((r.pendingQuestions ?? 0) > 0 || countsOf(r).inQuestions > 0) return 0;
 	if (r.status === "running") return 1;
-	if (r.status === "orphan-snapshot") return 1; // 无主快照行保留可见（排查用），紧随活窗
 	if (countsOf(r).inCount > 0 || countsOf(r).outCount > 0 || !isPlaceholderDebt(r.openItems)) return 2;
 	return 3;
 }

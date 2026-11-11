@@ -116,7 +116,9 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		assert.match(text, /活窗 1 ·/);
 		assert.match(text, /live-1 \(p\) \| 回合内 \|/);
 		assert.match(text, /无主快照 2（不计活窗）/);
-		assert.match(text, /stale-1 \(p\) \| 空闲 \|/); // §15：机械三元组呈现，无主信息归页脚
+		assert.ok(!text.includes("stale-1 ("), "行集收敛（2026-11-11）：无主快照僵尸行不进默认视图");
+		const full = renderBoard(records, { now: "2026-11-09T00:00:00Z", nowMs: Date.parse("2026-11-09T00:00:00Z"), collapse: false, ownership: summary });
+		assert.match(full, /stale-1 \(p\) \| 空闲 \|/, "--all 全史仍可见（无主信息归页脚+全量视图）");
 		assert.match(text, /存活核对：活窗 1 = 窗口持有 1 \+ 快照活跃 0 · 无主快照 2（不计活窗）/);
 	});
 

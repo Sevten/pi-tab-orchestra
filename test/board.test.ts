@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -119,16 +119,16 @@ test("renderBoard（§15 机械形态）：表头列序 + 机械三元组相位 
 	const lines = text.split("\n");
 	assert.match(lines[0], /共 4：活窗 3 · 进 3⚑1 · 出 1/); // 活窗=回合内+空闲（已回执 settle 后停在提示符）
 	assert.equal(lines[1], "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 模型 | 来源 | 进/出");
-	// 紧急度排序：⚑提问 > 活窗 > 欠账 > 其余；相位 = 机械三元组
-	assert.match(text, /doc-3 \(docs\) \| 已退 \| .* \| 自有 \| —$/m);
+	// 紧急度排序：⚑提问 > 活窗 > 欠账；相位 = 机械三元组
 	assert.match(text, /api-1 \(api\) \| 回合内 \| .* \| 自有 \| 进 1⚑$/m);
 	assert.match(text, /web-2 \(web\) \| 空闲 \| .* \| 派遣 \| 进 2·出 1$/m);
-	const order = ["doc-3 (docs)", "api-1 (api)", "web-2 (web)"].map((s) => text.indexOf(s));
-	assert.ok(order[0] < order[1] && order[1] < order[2], `排序 ⚑>活窗>欠账：${order}`);
+	const order = ["api-1 (api)", "web-2 (web)"].map((s) => text.indexOf(s));
+	assert.ok(order[0] < order[1], `排序 ⚑>活窗>欠账：${order}`);
+	assert.ok(!text.includes("doc-3 ("), "已退有提问无进 N 不成行（2026-11-11 行集收敛：欠账判据=进N>0或处置欠账，⚑是进N子计数）");
 	assert.ok(!text.includes("done-4 ("), "历史行折叠为计数提示（默认视图只列活窗+欠账）");
 	assert.ok(!text.includes("要点"), "要点列退役（§15 定稿）");
 	assert.ok(!text.includes("最近工具"), "最近工具列退役（§15 定稿）");
-	assert.match(text, /近 7 天 1 单历史（全史 \/portfolio，逐单 \/tab-board --all）/);
+	assert.match(text, /近 7 天 2 单历史（全史 \/portfolio，逐单 \/tab-board --all）/);
 });
 
 test("renderBoard: 缺值填 —；已结束行照排轮次/龄/ctx%（补录十一第 3 条）", () => {
@@ -197,8 +197,8 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		assert.equal(sent.length, 1);
 		const msg = sent[0] as { customType: string; content: string; details?: unknown };
 		assert.equal(msg.customType, "tab-board");
-		// §15 默认视图：活窗+欠账行——已回执但挂账（Open items 等待确认）保留在场
-		assert.match(msg.content, /api-9 \(api\) \| 空闲 \|/, "挂账单进默认视图（欠账行）");
+		// 行集收敛（2026-11-11）：openItems 不再单独成行（欠账判据=进N>0或处置欠账）
+		assert.ok(!msg.content.includes("api-9 (api) |"), "已回执仅 openItems 挂账不成行");
 		// 补录十九：测试场地无 tmux → 页脚保守标注存活核对不可用
 		assert.match(msg.content, /存活核对不可用/);
 		// P3a：台账不再落盘（只读回放；投影快照承担缓存）
@@ -210,9 +210,9 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		await commands.get("board")!.handler("", { ...ctx, ui: { notify: (t: string) => viaAlias.push(t) } });
 		const stripTs = (l: string) => l.replace(/@ \d{4}-\d{2}-\d{2}T[\d:.]+Z/, "@ ts");
 		assert.deepEqual(viaNew.map(stripTs), viaAlias.map(stripTs), "/tab-board ≡ /board 逐行一致（除时间戳）");
-		assert.ok(viaNew.some((l) => l.includes("api-9")));
+		assert.ok(!viaNew.some((l) => l.includes("api-9 (api)")), "行集收敛：无欠账历史行两视图一致折叠");
 		const notified = viaAlias;
-		assert.ok(notified.some((l) => l.includes("api-9")));
+		assert.ok(notified.join("\n").includes("近 7 天 1 单历史"), "历史行折叠计数提示仍在场");
 		assert.equal(sent.length, 1); // 命令路径不 sendMessage
 		// 活看板：session_compact 一律重新注入在架卡（fromExtension 也不例外；
 		// 旧卡经 context_edit 原地刷新，压缩后换新卡）
@@ -510,14 +510,25 @@ function liveCtx(h: LiveHarness, compactCalls: number[]): unknown {
 
 test("门铃计数（§8 搭便车 2026-11-11）：压缩后冻结快照一次；真实消息唤醒（input）判变贴尾 MSG_COUNTS；tick 不再周期推；无变化零注入零改写", async () => {
 	const h = makeLiveHarness();
+	// 投影隔离：计数判变用事件投影驱动（真机 tmux 在场与否均确定）——
+	// web-2 已回执行带一条未处置投递（进 1）→ ack 后归零，判变不依赖活窗归属
+	process.env.PI_PPS_EVENTS_PROJECT = "test-doorbell";
+	const evDir = join(h.dir, "events", "test-doorbell");
+	mkdirSync(evDir, { recursive: true });
+	const evAt = new Date().toISOString();
+	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: evAt, project: "test-doorbell", ...e });
+	writeFileSync(join(evDir, "events.jsonl"), [
+		evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2" }),
+		evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1" }),
+	].join("\n") + "\n");
 	try {
 		const mod = await import("../board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
-		// 预置台账：一个在跑 tab（压缩时基线计数 在跑1）
+		// 预置台账：一个在跑 tab + 一个已回执欠账 tab（进 1）
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
-			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString() } },
+			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString() }, "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
 		}));
 		await h.handlers.get("session_start")!({}, ctx);
 		// 压缩 → 注入全量冻结快照（一次性基线，MSG_BOARD）
@@ -525,20 +536,22 @@ test("门铃计数（§8 搭便车 2026-11-11）：压缩后冻结快照一次�
 		assert.equal(h.sent.length, 1);
 		assert.equal(h.sent[0]!.customType, "tab-board");
 		// 无消息唤醒：tick 周期不再推计数行（周期门铃退役）
-		h.entries = [...h.entries, { type: "message", message: { role: "user", content: "[report from tab web-2 (web)]\n\nOutcome: done\n\nOpen items: 3 条建议待拍板" } }];
 		await sleepMs(600); // tick=250ms，旧实现此刻必推；新实现必须零注入
 		assert.equal(h.sent.length, 1, "tick 不再周期推计数行（搭便车只挂 input）");
-		// 真实消息唤醒（input）→ 判变贴尾 MSG_COUNTS（triggerTurn 语义由 pi 保证）
+		// 真实消息唤醒（input）→ 判变贴尾 MSG_COUNTS（triggerTurn 语义由 pi 保证）。
+		// web-2 的投递被处置（ack）→ 进 1→0 归零折出视图（行集收敛）→ 判变注入
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "ack", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", disposition: "已交付" }) + "\n");
 		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
 		assert.equal(h.sent.length, 2);
 		assert.equal(h.sent[1]!.customType, "tab-counts");
-		assert.match(h.sent[1]!.content, /活窗 \d+ · 进 \d+ · 出 \d+/);
+		assert.match(h.sent[1]!.content, /活窗 0 · 无欠账/, "欠账归零后默认视图空 → 单行空态（无 -label 行：空视图早退）");
 		// 已结无欠账 tab 落计数、不逐行罗列（明细撤出模型上下文）
 		assert.ok(!h.sent[1]!.content.includes("web-2 ("), "计数行不含明细行");
 		// 计数已同步：再次 input 零注入
 		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
 		assert.equal(h.sent.length, 2, "计数无变化时不产生任何推送/改写");
 	} finally {
+		delete process.env.PI_PPS_EVENTS_PROJECT;
 		cleanupLive(h);
 	}
 });
@@ -552,9 +565,8 @@ test("页脚计数（§15 定稿）：活窗+进/出三元组驱动键变化；�
 	const k2 = countsKey([mk("a", "running", { outCount: 1 })]);
 	assert.notEqual(k0, k1);
 	assert.notEqual(k1, k2);
-	// 占位挂账（「无」类）不算欠账、不进视图；真挂账行进视图（欠账行，§5）
-	assert.equal(countsKey([{ label: "a", project: "p", status: "reported", openItems: "无。备注：已全部处置" } as never]), countsKey([{ label: "a", project: "p", status: "reported", openItems: "无。备注：已全部处置2" } as never]));
-	assert.notEqual(countsKey([{ label: "a", project: "p", status: "reported", openItems: "3 条建议" } as never]), countsKey([{ label: "a", project: "p", status: "reported", openItems: "无。备注：无" } as never]), "真挂账行进默认视图（欠账行），键不同");
+	// openItems 不驱动键（2026-11-11 行集收敛：欠账判据=进N>0或处置欠账，openItems/提问不单独成行）
+	assert.equal(countsKey([{ label: "a", project: "p", status: "reported", openItems: "无。备注：已全部处置" } as never]), countsKey([{ label: "a", project: "p", status: "reported", openItems: "3 条建议" } as never]), "openItems 不进默认视图域，键不变");
 	// 计数行：活窗 N · 进 M（⚑提问子计数）· 出 K
 	assert.match(countsLine([mk("a", "running", { inCount: 2, inQuestions: 1 })]), /活窗 1 · 进 2⚑1 · 出 0/);
 	assert.match(countsLine([mk("a", "running", { outCount: 3 })]), /出 3/);
@@ -740,7 +752,7 @@ test("仪表盘收敛：明细只留在跑+欠账者；近窗内已结无欠账�
 	assert.ok(full.split("\n").some((l) => l.startsWith("f-1 (p) | 空闲")));
 });
 
-test("挂账豁免：带 openItems/未答问题者超窗也全文常驻，挂账清空才入老化池", () => {
+test("挂账豁免（老化判定）：带 openItems/未答问题者超窗不入老化池，挂账清空才入；默认视图行集收敛后三者皆折叠（行判据=进N>0或处置欠账）", () => {
 	const now = Date.parse("2026-01-10T12:00:00Z");
 	const win = 24 * H;
 	const withDebt = { label: "d-1", project: "p", status: "reported" as const, openItems: "等待用户确认", lastAt: ago(72, now) };
@@ -750,8 +762,8 @@ test("挂账豁免：带 openItems/未答问题者超窗也全文常驻，挂账
 	assert.equal(isAged(withQ, now, win), false);
 	assert.equal(isAged(noDebt, now, win), true);
 	const text = renderBoard([withDebt, withQ, noDebt], { nowMs: now, recentWindowMs: win });
-	assert.match(text, /d-1 \(p\) \| 空闲/);
-	assert.match(text, /q-1 \(p\) \| 已退 .* \| 自有 \| —$/m);
+	assert.ok(!text.includes("d-1 ("), "openItems 不单独成行（2026-11-11 行集收敛）");
+	assert.ok(!text.includes("q-1 ("), "已退无进N无处置欠账不成行");
 	assert.ok(!text.includes("n-1 ("));
 });
 
@@ -812,11 +824,12 @@ test("回归：会话条目被压缩清空后，跨会话台账合并兜底（/b
 		// TUI showStatus 对连续 notify 原地替换单行：必须整段一次 notify
 		assert.equal(notified.length, 1, "/board 必须单次 notify 输出整段看板");
 		const text = notified.join("\n");
-		// §15 默认视图口径：挂账豁免者（debt-1，Open items 等拍板）进欠账行；
-		// 已结无欠账（含近窗 done-1）不进默认视图
-		assert.match(text, /debt-1 \(a\) \| 空闲 \|/, "挂账单进欠账行");
+		// 行集收敛（2026-11-11）：openItems 不再单独成行——三行均折叠为历史计数，
+		// 但跨会话台账合并兑底仍成立（头部共数含历史行，不再只剩折叠行丢总）
+		assert.ok(!text.includes("debt-1 ("), "openItems 挂账不成行（欠账判据=进N>0或处置欠账）");
 		assert.ok(!text.includes("done-1 ("), "已结无欠账不进默认视图");
 		assert.ok(!text.includes("old-1 ("));
+		assert.match(text, /共 3：/, "跨会话台账合并兑底：头部总计数仍在");
 	} finally {
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
