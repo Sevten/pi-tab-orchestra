@@ -35,6 +35,7 @@ import {
 	COMPACT_IDLE_ENV_VAR,
 	resolveIdlePushMin,
 	presentedAnomaly,
+	allowWakeTurn,
 	maintenanceDue,
 	resolveCompactRetryMs,
 	resolveBoardTickMs,
@@ -570,11 +571,23 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const { records } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext());
 		const line = countsRoster(records, lastStates);
 		lastStates = countsStateOf(records);
+		const content = `${line}\n${attribution.join("\n")}`;
+		const details = { at: now, source, events: fresh };
 		try {
-			pi.sendMessage(
-				{ customType: MSG_COUNTS, content: `${line}\n${attribution.join("\n")}`, display: true, details: { at: now, source, events: fresh } },
-				{ triggerTurn: false },
-			);
+			if (source === "idle" && allowWakeTurn()) {
+				// 空闲注入唤醒级（2026-11-11 路径 A）：origin 空闲时 sendUserMessage 直接
+				// 起回合消化看板变化（自动唤醒自动处置闭环）；streaming 时 followUp 入队不丢。
+				(pi as unknown as { sendUserMessage?: (c: string, o?: unknown) => void }).sendUserMessage?.(
+					`${content}\n（系统看板唤醒：以上为看板实质变化，请处置）`,
+					{ deliverAs: "followUp" },
+				);
+			} else {
+				// 随消息搭便车 或 预算超限降级：懒注入卡片（信息照常进上下文，不丢）
+				pi.sendMessage(
+					{ customType: MSG_COUNTS, content, display: true, details: { ...details, ...(source === "idle" ? { wakeDegraded: true } : {}) } },
+					{ triggerTurn: false },
+				);
+			}
 		} catch {
 			/* stale：放弃（下个 tick/消息重判） */
 		}

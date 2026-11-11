@@ -474,6 +474,9 @@ function makeLiveHarness(): LiveHarness {
 		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown> | unknown) => {
 			handlers.set(event, handler);
 		},
+		sendUserMessage: (content: string, options?: unknown) => {
+			sent.push({ customType: "user-message", content, details: { options } });
+		},
 		sendMessage: (msg: { customType: string; content: string; details?: unknown }) => {
 			sent.push({ customType: msg.customType, content: msg.content, details: msg.details });
 			// 模拟 pi 落盘：卡片条目带 id 进会话
@@ -571,11 +574,11 @@ test("空闲定时注入（≥PI_PPS_IDLE_PUSH_MIN 未发消息 + 未呈现实�
 		assert.equal(h.sent.length, 0, "空闲不足：不注入");
 		// 空闲窗满 → 直接注入（不随用户消息），带 E3 归因
 		await sleepMs(300);
-		assert.equal(h.sent.length, 1, "空闲满 + 未呈现事件 → 注入");
-		assert.equal(h.sent[0]!.customType, "tab-counts");
+		assert.equal(h.sent.length, 1, "空闲满 + 未呈现事件 → 唤醒级注入");
+		assert.equal(h.sent[0]!.customType, "user-message", "空闲注入走 sendUserMessage（起回合）");
 		assert.match(h.sent[0]!.content, /\[E3\] web-2 新提问/);
-		const d1 = h.sent[0] as unknown as { details?: { source?: string } };
-		assert.equal(d1.details?.source, "idle");
+		const d1 = h.sent[0] as unknown as { details?: { options?: { deliverAs?: string } } };
+		assert.equal(d1.details?.options?.deliverAs, "followUp", "streaming 时入队不丢");
 		// 无新事件静默
 		await sleepMs(280);
 		assert.equal(h.sent.length, 1, "无新事件零注入");
@@ -734,6 +737,9 @@ test("来源区分三路径：/unified→unified 摘要；原生压缩→不拦�
 	const fakePi = {
 		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown> | unknown) => {
 			handlers.set(event, handler);
+		},
+		sendUserMessage: (content: string, options?: unknown) => {
+			sent.push({ customType: "user-message", content, details: { options } });
 		},
 		sendMessage: (msg: { customType: string; content: string; details?: unknown }) => {
 			sent.push({ customType: msg.customType, content: msg.content, details: msg.details });
@@ -1239,4 +1245,18 @@ test("未读层+kind 分流（2026-11-11 拍板）：结论进 N、通知仅未�
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("STATE_ROOT 护栏：测试环境写生产状态目录必失败；非测试环境放行（结构性不可能回归）", async () => {
+	const { assertNotProductionStateRoot, isTestEnv, productionStateRoot } = await import("../test-guard.ts");
+	const prod = productionStateRoot();
+	assert.ok(isTestEnv({ NODE_ENV: "test" }), "NODE_ENV=test 即测试环境");
+	assert.ok(isTestEnv({ PI_PPS_TEST: "1" }), "专用标记即测试环境");
+	assert.ok(!isTestEnv({}), "无标记非测试环境");
+	// 违者 fail：测试环境写生产根 → throw（写路径 fail-fast 不落盘）
+	assert.throws(() => assertNotProductionStateRoot(prod), /拒绝写生产状态目录/);
+	// 隔离根照常放行
+	assert.doesNotThrow(() => assertNotProductionStateRoot("/tmp/pps-isolated"));
+	// 非测试环境不设防（生产扩展自身写生产根合法）
+	assert.doesNotThrow(() => assertNotProductionStateRoot(prod, {}));
 });

@@ -16,6 +16,7 @@ import {
 	writeSync,
 } from "node:fs";
 import { join } from "node:path";
+import { assertNotProductionStateRoot } from "./test-guard.ts";
 import { sanitizeLabel } from "./tabs.ts";
 
 export const EVENT_TYPES = [
@@ -235,6 +236,7 @@ export interface AppendOptions {
  * text 非空时正文外置 blob。
  */
 export function appendEvent(root: string, ev: Omit<TabEvent, "v" | "id" | "at"> & Partial<Pick<TabEvent, "at">>, opts: AppendOptions = {}): TabEvent {
+	assertNotProductionStateRoot(root);
 	mkdirSync(root, { recursive: true });
 	const file = join(root, "events.jsonl");
 	let body: { bodyRef?: string; len?: number } = {};

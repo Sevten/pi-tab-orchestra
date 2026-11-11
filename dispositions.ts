@@ -21,6 +21,7 @@
  * 真相机器全局），写入落当前会话文件。
  */
 
+import { assertNotProductionStateRoot } from "./test-guard.ts";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { STATE_ROOT } from "./snapshot.ts";

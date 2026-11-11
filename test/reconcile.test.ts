@@ -205,11 +205,12 @@ test("reconcileLedgers：registry 有行但 tmux 无窗 → 台账 running 行�
 /* C watchdog 存活核对                                                   */
 /* ------------------------------------------------------------------ */
 
-test("watchdog 存活核对：窗口已关的 tab 不再 overdue 告警；已消亡相位行不进扫描", async () => {
+test("watchdog 存活核对：窗口已关的 tab 不再 turn-hung 告警；未派遣行不进扫描（信号面=纯异常五信号）", async () => {
 	const { evaluateSignals } = await import("../watchdog-core.ts");
 	const { filterDeadSignals } = await import("../watchdog.ts");
-	const th = { questionMin: 30, turnHungMin: 20, ageOverMin: 120, turnsMax: 80, ctxNearCompactPercent: 85, cmdMin: 10, overdueMin: 60, errBurst: 3, cooldownMin: 60, globalCooldownMin: 0, debtQuestionMin: 30, receiptUnhandledMin: 1440, deliveryWakeIdleMin: 10, outStuckMin: 30, toolVoidBurstMax: 3 };
+	const th = { turnHungMin: 20, errBurst: 3, cooldownMin: 60, globalCooldownMin: 0, outStuckMin: 30, toolVoidBurstMax: 3 };
 	const now = NOW_MS;
+	// 状态提醒类（overdue/轮次/运行龄/ctx/未答）已移入看板信息层：台账信号不再产生
 	const ledgers = [{
 		originSessionId: "s-origin",
 		updatedAt: NOW,
@@ -217,19 +218,18 @@ test("watchdog 存活核对：窗口已关的 tab 不再 overdue 告警；已消
 			gone: { label: "gone", project: "p", status: "running", lastAt: new Date(now - 120 * 60000).toISOString() },
 		},
 	}];
-	const overdue = evaluateSignals(ledgers, [], th, now).filter((s) => s.kind === "overdue");
-	assert.equal(overdue.length, 1);
-	// 窗口不在存活集合 → 过滤（filterDeadSignals，与 GC 共享 isTabAliveByLabel）
+	assert.deepEqual(evaluateSignals(ledgers, [], th, now), [], "状态类不再告警（移入看板信息层）");
+	// turn-hung（快照信号）：窗口不在存活集合 → 过滤（filterDeadSignals，与 GC 共享 isTabAliveByLabel）
+	const snapView = {
+		sessionId: "s1", label: "gone", project: "p", dispatched: true, phase: "streaming",
+		lastEventAt: new Date(now - 45 * 60000).toISOString(),
+	} as never;
+	const hung = evaluateSignals([], [snapView], th, now).filter((x) => x.kind === "turn-hung");
+	assert.equal(hung.length, 1);
 	const byLabel = new Map([["gone", "@9"]]);
-	const filtered = filterDeadSignals(overdue, byLabel, new Set(["@8"]));
-	assert.deepEqual(filtered, []);
-	// 窗口存活 → 保留
-	assert.equal(filterDeadSignals(overdue, byLabel, new Set(["@9"])).length, 1);
-	// deps 缺省（无存活信息）→ 退回旧行为，不过滤
-	assert.equal(filterDeadSignals(overdue, undefined, undefined).length, 1);
-	// 已消亡相位行：evaluateSignals 入口即不产 overdue/未答
-	const deadLedgers = [{ originSessionId: "s", updatedAt: NOW, tabs: { gone: { label: "gone", project: "p", status: "dead-inferred", lastAt: new Date(now - 120 * 60000).toISOString(), pendingQuestions: 2 } } }];
-	assert.deepEqual(evaluateSignals(deadLedgers, [], th, now), []);
+	assert.deepEqual(filterDeadSignals(hung, byLabel, new Set(["@8"])), []);
+	assert.equal(filterDeadSignals(hung, byLabel, new Set(["@9"])).length, 1);
+	assert.equal(filterDeadSignals(hung, undefined, undefined).length, 1, "deps 缺省退回旧行为");
 });
 
 /* ------------------------------------------------------------------ */

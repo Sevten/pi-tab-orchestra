@@ -29,30 +29,16 @@
 /* ------------------------------------------------------------------ */
 
 export interface WatchdogThresholds {
-	/** ① 未答问题超时（分钟）。 */
-	questionMin: number;
-	/** ② 回合内整体挂死：非空闲相位整体无事件超阈（分钟，§15 定稿新增专项）。 */
+	/** 回合内整体挂死：非空闲相位整体无事件超阈（分钟）。 */
 	turnHungMin: number;
-	/** ③ 单命令运行（分钟）。 */
-	cmdMin: number;
-	/** ④ 超时未回执：台账 running 距 lastAt（分钟）。 */
-	overdueMin: number;
-	/** ⑥a 运行龄超长（分钟，§15 新增）。 */
-	ageOverMin: number;
-	/** ⑥b 轮次超多（次，§15 新增）。 */
-	turnsMax: number;
-	/** ⑥c ctx 水位近压缩阈（百分比 0-100，§15 新增）。 */
-	ctxNearCompactPercent: number;
-	/** ⑥ 连续工具失败次数（failStreak ≥ N 即告警）。 */
+	/** 连续工具失败次数（failStreak ≥ N 即告警）。 */
 	errBurst: number;
 	/** 冷却窗（分钟）：同信号重复告警的最小间隔。 */
 	cooldownMin: number;
 	/** 全局最小唤醒间隔（分钟，护栏 18）：任一告警后的全局静默窗。 */
 	globalCooldownMin: number;
 	/** ⑦ DebtView：kind:提问 未答超时（分钟，BOARD-EVENTS-UNIFY §8 拍板，默认 30）。 */
-	debtQuestionMin: number;
 	/** ⑧ DebtView：回执未处置超时（分钟，拍板 24h）。 */
-	receiptUnhandledMin: number;
 	/** ⑩ 出向超时：下行投递后未被 tab 领取/消费（分钟，env PI_PPS_WD_OUT_STUCK_MIN，默认 30；§15.4 #9）。 */
 	outStuckMin: number;
 	/** ⑪ 畸形工具调用连发：同工具连续空壳调用 ≥ N（env PI_PPS_WD_TOOL_VOID_MAX，默认 3；§15.4 #8）。 */
@@ -65,18 +51,10 @@ export function resolveThresholds(env: Record<string, string | undefined> = proc
 		return Number.isFinite(n) && n > 0 ? n : def;
 	};
 	return {
-		questionMin: num("PI_PPS_WD_QUESTION_MIN", 30),
 		turnHungMin: num("PI_PPS_WD_TURN_HUNG_MIN", 20),
-		cmdMin: num("PI_PPS_WD_CMD_MIN", 10),
-		overdueMin: num("PI_PPS_WD_OVERDUE_MIN", 60),
-		ageOverMin: num("PI_PPS_WD_AGE_OVER_MIN", 120),
-		turnsMax: num("PI_PPS_WD_TURNS_MAX", 80),
-		ctxNearCompactPercent: num("PI_PPS_WD_CTX_NEAR_COMPACT", 85),
 		errBurst: num("PI_PPS_WD_ERR_BURST", 3),
 		cooldownMin: num("PI_PPS_WD_COOLDOWN_MIN", 60),
 		globalCooldownMin: num("PI_PPS_WD_GLOBAL_COOLDOWN_MIN", 5),
-		debtQuestionMin: num("PI_PPS_WD_DEBT_QUESTION_MIN", 30),
-		receiptUnhandledMin: num("PI_PPS_WD_RECEIPT_STALE_MIN", 24 * 60),
 		outStuckMin: num("PI_PPS_WD_OUT_STUCK_MIN", 30),
 		toolVoidBurstMax: num("PI_PPS_WD_TOOL_VOID_MAX", 3),
 	};
@@ -181,41 +159,7 @@ export function evaluateSignals(
 ): WatchSignal[] {
 	const out: WatchSignal[] = [];
 
-	// ① 挂起未答 ask_user + ④ 超时未回执（台账：origin 地址现成）
-	for (const ledger of ledgers) {
-		for (const tab of Object.values(ledger.tabs)) {
-			if (tab.status === "exited" || tab.status === "dead-inferred") continue; // 自退 tab 的问题已撤销（bug② 同源语义）；GC 推断消亡行不再告警（补录十六）
-			const age = ageMin(tab.lastAt ?? ledger.updatedAt, now);
-			if (Number.isFinite(age)) {
-				// ① 挂起未答 ask_user
-				if (tab.pendingQuestions && tab.pendingQuestions > 0 && age >= th.questionMin) {
-					out.push({
-						kind: "unanswered-question",
-						originSessionId: ledger.originSessionId,
-						tabSessionId: "",
-						tabLabel: tab.label,
-						tabProject: tab.project ?? "?",
-						detail: `${tab.label} 有 ${tab.pendingQuestions} 条挂起未答的 ask_user 已超 ${Math.round(age)} 分钟（阈值 ${th.questionMin}）`,
-						at: tab.lastAt ?? ledger.updatedAt,
-					});
-				}
-				// ④ overdue：台账视角的契约违约（含死亡无痕——无回执无自退）
-				if (tab.status === "running" && age >= th.overdueMin) {
-					out.push({
-						kind: "overdue",
-						originSessionId: ledger.originSessionId,
-						tabSessionId: "",
-						tabLabel: tab.label,
-						tabProject: tab.project ?? "?",
-						detail: `${tab.label}（${tab.project ?? "?"}）台账 running 距最近事件 ${Math.round(age)} 分钟（阈值 ${th.overdueMin}）：无回执无自退`,
-						at: tab.lastAt ?? ledger.updatedAt,
-					});
-				}
-			}
-		}
-	}
-
-	// ②③⑥ + §15 新阈值规则（快照信号；只报机械事实，带轮次坐标）
+	// ② + ⑥ + ⑪（快照信号；只报机械事实，带轮次坐标）
 	for (const snap of snapshots) {
 		if (!snap.dispatched) continue;
 		const turn = typeof snap.turns === "number" ? `第 ${snap.turns} 轮` : "";
@@ -230,43 +174,6 @@ export function evaluateSignals(
 				tabLabel: snap.label,
 				tabProject: snap.project,
 				detail: `${snap.label} (${snap.project}) 回合内（phase=${snap.phase}）已 ${Math.round(silentAge)} 分钟无任何事件（阈值 ${th.turnHungMin}）${coord}`,
-				at: snap.lastEventAt ?? "",
-			});
-		}
-		// ⑥a 运行龄超长
-		const startedAge = ageMin(snap.startedAt, now);
-		if (Number.isFinite(startedAge) && startedAge >= th.ageOverMin) {
-			out.push({
-				kind: "age-overlong",
-				originSessionId: "",
-				tabSessionId: snap.sessionId,
-				tabLabel: snap.label,
-				tabProject: snap.project,
-				detail: `${snap.label} (${snap.project}) 运行龄已达 ${Math.round(startedAge)} 分钟超阈（${th.ageOverMin}）${coord}`,
-				at: snap.startedAt ?? "",
-			});
-		}
-		// ⑥b 轮次超多
-		if (typeof snap.turns === "number" && snap.turns >= th.turnsMax) {
-			out.push({
-				kind: "turns-overmany",
-				originSessionId: "",
-				tabSessionId: snap.sessionId,
-				tabLabel: snap.label,
-				tabProject: snap.project,
-				detail: `${snap.label} (${snap.project}) 轮次已达 ${snap.turns} 超阈（${th.turnsMax}）`,
-				at: snap.lastEventAt ?? "",
-			});
-		}
-		// ⑥c ctx 水位近压缩阈
-		if (typeof snap.ctxPercent === "number" && snap.ctxPercent * 100 >= th.ctxNearCompactPercent) {
-			out.push({
-				kind: "ctx-near-compact",
-				originSessionId: "",
-				tabSessionId: snap.sessionId,
-				tabLabel: snap.label,
-				tabProject: snap.project,
-				detail: `${snap.label} (${snap.project}) ctx 水位 ${Math.round(snap.ctxPercent * 100)}% 近压缩阈（${th.ctxNearCompactPercent}%）${coord}`,
 				at: snap.lastEventAt ?? "",
 			});
 		}
@@ -316,22 +223,6 @@ export function evaluateSignals(
 				at: snap.lastError.at,
 			});
 		}
-		// ③ 单命令超长：仅新快照有 currentTool；旧快照缺字段 → 信号不可得，跳过
-		const startedAt = snap.currentTool?.startedAt;
-		if (startedAt) {
-			const runAge = ageMin(startedAt, now);
-			if (Number.isFinite(runAge) && runAge >= th.cmdMin) {
-				out.push({
-					kind: "long-command",
-					originSessionId: "",
-					tabSessionId: snap.sessionId,
-					tabLabel: snap.label,
-					tabProject: snap.project,
-					detail: `${snap.label} (${snap.project}) 单命令 ${snap.currentTool?.tool} 已运行 ${Math.round(runAge)} 分钟超阈（${th.cmdMin}）${coord}：${snap.currentTool?.summary ?? ""}`,
-					at: startedAt,
-				});
-			}
-		}
 	}
 	return out;
 }
@@ -365,12 +256,6 @@ export interface DebtLedgerView {
 }
 
 /**
- * DebtView 两条新规则（watchdog 唯一主动唤起源的补充）：
- * ⑦ kind:提问 的投递未处置（待处置 = 未 ack）超 N 分钟（默认 30）→ debt-question；
- * ⑧ 回执（任意 kind）超 24h 未处置（待处置）→ receipt-unhandled。
- * 只对待处置判（已 ack 的投递终态已定，处置欠账走看板挂账视图，不再重复唤起）。
- */
-/**
  * 出向超时下行视图（§15.4 #9）：mailbox 队列里未被领取/消费的 downlink 文件。
  * 传输层事实：downlink 消费即删（恰好一次），队列里龄 ≥ N 的 = 收方一直没来取。
  */
@@ -390,6 +275,26 @@ export interface OutStuckView {
  * ⑩ 出向超时（§15.4 #9 拍板新增）：下行（origin→tab downlink）投递后超 N 分钟
  * 未被领取/消费 → 告警（同 debt-question 风格：冷却去重，非终身一次）；文本带
  * downlink id 坐标便于 tab_history 直达。
+ */
+
+/**
+ * 出向超时下行视图（§15.4 #9）：mailbox 队列里未被领取/消费的 downlink 文件。
+ * 传输层事实：downlink 消费即删（恰好一次），队列里龄 ≥ N 的 = 收方一直没来取。
+ */
+
+
+/* ------------------------------------------------------------------ */
+/* ⑨ 交付唤起（拉模式短延迟，2026-11-10 拍板）                          */
+/* ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ */
+/** 冷却去重（状态纯更新）                                              */
+/* ------------------------------------------------------------------ */
+
+
+/**
+ * ⑩ 出向超时（§15.4 #9）：下行投递后超 N 分钟未被领取/消费 → 告警（冷却去重，
+ * 通道 2 纪律：空闲才注/终身一次）；文本带 downlink id 坐标便于 tab_history 直达。
  */
 export function evaluateOutStuckSignals(
 	downlinks: OutStuckView[],
@@ -412,50 +317,6 @@ export function evaluateOutStuckSignals(
 	}
 	return out;
 }
-
-export function evaluateDebtSignals(
-	deliveries: DebtLedgerView[],
-	th: WatchdogThresholds,
-	now: number,
-): WatchSignal[] {
-	const out: WatchSignal[] = [];
-	for (const d of deliveries) {
-		if (d.disposition !== "待处置") continue;
-		const age = ageMin(d.settledAt, now);
-		if (!Number.isFinite(age)) continue;
-		if (d.kind === "提问" && age >= th.debtQuestionMin) {
-			out.push({
-				kind: "debt-question",
-				originSessionId: d.originSessionId,
-				tabSessionId: "",
-				tabLabel: d.tab,
-				tabProject: "?",
-				detail: `${d.tab} 的提问投递 ${d.id} 已 ${Math.round(age)} 分钟未答未处置（阈值 ${th.debtQuestionMin}）`,
-				at: d.settledAt,
-			});
-		}
-		if (age >= th.receiptUnhandledMin) {
-			out.push({
-				kind: "receipt-unhandled",
-				originSessionId: d.originSessionId,
-				tabSessionId: "",
-				tabLabel: d.tab,
-				tabProject: "?",
-				detail: `${d.tab} 的投递 ${d.id}（kind:${d.kind}）已超 24h 未处置（回执挂账）`,
-				at: d.settledAt,
-			});
-		}
-	}
-	return out;
-}
-
-/* ------------------------------------------------------------------ */
-/* ⑨ 交付唤起（拉模式短延迟，2026-11-10 拍板）                          */
-/* ------------------------------------------------------------------ */
-
-/* ------------------------------------------------------------------ */
-/** 冷却去重（状态纯更新）                                              */
-/* ------------------------------------------------------------------ */
 
 export interface WatchdogState {
 	/** key = `${kind}:${originSessionId}:${tabSessionId || tabLabel}` → 上次告警时间。 */

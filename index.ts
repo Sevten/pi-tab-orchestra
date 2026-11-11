@@ -127,6 +127,8 @@ import {
 	resolveOriginSessionId,
 } from "./delivery.ts";
 import { deliveryRenderMode, inheritGoal, readProjection, releasedLabels } from "./projection.ts"; // BOARD-EVENTS-UNIFY P2/P3a
+import { resolveStateRoot } from "./dispositions.ts"; // 现取 env（STATE_ROOT 常量首载冻结，测试隔离会失真）
+import { allowWakeTurn } from "./board-core.ts"; // 唤醒级投递预算（路径 A）
 import { basename, join } from "node:path";
 import {
 	IDLE_CONFIG_FILE,
@@ -529,11 +531,25 @@ export default function (pi: ExtensionAPI) {
 		} catch {
 			/* 账本写不进不致命：卡片照常渲染 */
 		}
+		// 唤醒级投递（2026-11-11 路径 A 拍板）：E1 正式回复与 watchdog 催办 →
+		// sendUserMessage（origin 空闲直接起回合消化；streaming 时 followUp 入队
+		// 不丢——@123 已核实 deliverAs 语义）。预算闸 allowWakeTurn 超限 → 降级懒
+		// 注入（卡片照常渲染，信息不丢），预算窗滚动恢复后随下次事件补开回合。
+		const wakeText =
+			p.system?.type === "watchdog" && p.text.includes("[watchdog·催办]")
+				? p.text
+				: p.kind === "结论" && !p.system
+					? `[投递] ${mail.from.label} · kind:结论（唤醒注入）\n${p.text}`
+					: undefined;
+		if (wakeText && allowWakeTurn()) {
+			piSend(() => pi.sendUserMessage(wakeText, { deliverAs: "followUp" }));
+			if (q) refreshQuestionStatus();
+			return;
+		}
 		const mode = deliveryRenderMode(d.kind, Boolean(p.system));
 		if (mode === "silent") {
-			// 拉模式（§15 定稿）：结论/中间叙述/提问只落事件+看板计数（deliver 事件
-			// 已 emit；提问走 ⚑ 进计数 + watchdog 提问超时兜底，零信封零唤起）。
-			// 提问保留 @N 路由登记（board.add 已入）与状态行，答复通道不随信封退役。
+			// 拉模式（§15 定稿）：中间叙述/提问只落事件+看板计数（提问走 ⚑ 进计数
+			// + @N 路由登记）；E1 结论仅在本 wake 预算超限时走此懒注入降级路径。
 			if (q) refreshQuestionStatus();
 			return;
 		}
@@ -638,7 +654,7 @@ export default function (pi: ExtensionAPI) {
 			snapTimer = undefined;
 		}
 		if (snapState?.isDirty() && mySessionId) {
-			writeSnapshotFile(STATE_ROOT, snapState.render());
+			writeSnapshotFile(resolveStateRoot(), snapState.render());
 		}
 	};
 	const scheduleSnapshot = () => {
@@ -1677,7 +1693,7 @@ export default function (pi: ExtensionAPI) {
 			};
 		}
 		const sinceTurn = tab.sessionFile ? countActiveTurnsFile(tab.sessionFile) : 0;
-		writeHandoff(STATE_ROOT, mySessionId, {
+		writeHandoff(resolveStateRoot(), mySessionId, {
 			windowId: tab.windowId,
 			label: tab.label,
 			project: tab.project,
@@ -1699,7 +1715,7 @@ export default function (pi: ExtensionAPI) {
 	const handoffReceipt = (
 		tabs: ManagedTab[],
 	): { ok: true; text: string } | { ok: false; error: string } => {
-		const record = readHandoff(STATE_ROOT, mySessionId);
+		const record = readHandoff(resolveStateRoot(), mySessionId);
 		if (!record) return { ok: false, error: "no open handoff record in this session" };
 		if (record.receiptAt) return { ok: false, error: "the last handoff already has its receipt" };
 		const tab = tabs.find((t) => t.windowId === record.windowId);
@@ -1716,7 +1732,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		const turns = Math.max(0, reading.totalRounds - record.sinceTurn);
 		const body = renderHistory(reading, { view: "messages", fromTurn: record.sinceTurn + 1, tail: 20 });
-		writeHandoff(STATE_ROOT, mySessionId, { ...record, receiptAt: new Date().toISOString() });
+		writeHandoff(resolveStateRoot(), mySessionId, { ...record, receiptAt: new Date().toISOString() });
 		return {
 			ok: true,
 			text: `${buildReceiptHeader({ ...record, turns })}\n\n${body.text}`,
@@ -1811,7 +1827,7 @@ export default function (pi: ExtensionAPI) {
 				if (!killed) return textResult(`Error: failed to kill window ${tab!.windowId} (${label}).`);
 				closedBy = "kill-window";
 				registry.remove(tab!.windowId);
-				if (tab!.sessionFile) removeSnapshotFile(STATE_ROOT, sessionIdFromSessionFile(tab!.sessionFile));
+				if (tab!.sessionFile) removeSnapshotFile(resolveStateRoot(), sessionIdFromSessionFile(tab!.sessionFile));
 			}
 
 			// 审计（谁/为何/何时）：P3a 起只落 close 事件（不再写磁盘台账）；
@@ -2654,7 +2670,7 @@ pi.registerTool({
 			// 旧版扩展的会话不自报 windowId → 探测不中，如实报错。
 			const socketIds = (() => {
 				try {
-					return readdirSync(ctlDir(STATE_ROOT))
+					return readdirSync(ctlDir(resolveStateRoot()))
 						.filter((f) => f.endsWith(".sock"))
 						.map((f) => f.replace(/\.sock$/, ""))
 						.filter((id) => id !== mySessionId);

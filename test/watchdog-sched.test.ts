@@ -95,11 +95,9 @@ test("催办兜底：异常已注入但超阈无处置 → 催办信封（带数
 	const root = tempDir();
 	const mailbox = tempDir();
 	try {
-		seedLedger(root, "origin-1", {
-			"slow-1": { label: "slow-1", project: "demo", status: "running", lastAt: min(90) },
-		});
+		seedSnapshot(root, "slow-1", { phase: "streaming", lastEventAt: min(45), turnCount: 9 }); // turn-hung（纯异常五信号之一）
 		seedRegistry(root, [
-			{ windowId: "@1", label: "slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", originSessionId: "origin-1" },
+			{ windowId: "@1", label: "tab-slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", originSessionId: "origin-1" },
 		]);
 		const tick = () => {
 			seedOriginIdle(join(root, "sessions"), "origin-1");
@@ -113,14 +111,14 @@ test("催办兜底：异常已注入但超阈无处置 → 催办信封（带数
 		// 投影欠账：slow-1 有一条未处置投递（否则空欠账被视作已处置，不催）
 		mkdirSync(join(root, "events", "demo"), { recursive: true });
 		writeFileSync(join(root, "events", "demo", "events.jsonl"), JSON.stringify({
-			v: 1, id: "d1", at: new Date(NOW - 3600 * 1000).toISOString(), type: "deliver", tab: "slow-1",
+			v: 1, id: "d1", at: new Date(NOW - 3600 * 1000).toISOString(), type: "deliver", tab: "tab-slow-1",
 			deliveryId: "d1", kind: "结论", settledAt: new Date(NOW - 3600 * 1000).toISOString(),
 		}) + "\n");
 		// 未注入过（看板没报过）：超阈也不催——watchdog 不再首报
 		await tick();
 		assert.equal(listMailFor(mailbox, "origin-1").length, 0, "未注入不催办（首报=看板）");
 		// 看板已注入（40 分钟前）且仍无处置 → 催办
-		seedPresented("anom:overdue:slow-1", NOW - 40 * 60000);
+		seedPresented("anom:turn-hung:tab-slow-1", NOW - 40 * 60000);
 		await tick();
 		const mail = listMailFor(mailbox, "origin-1");
 		assert.equal(mail.length, 1);
@@ -128,7 +126,7 @@ test("催办兜底：异常已注入但超阈无处置 → 催办信封（带数
 		assert.equal(mail[0].delivery?.kind, "系统通知");
 		assert.equal(mail[0].delivery?.system?.type, "watchdog");
 		assert.match(mail[0].delivery?.text ?? "", /\[watchdog·催办\]/);
-		assert.match(mail[0].delivery?.text ?? "", /slow-1/);
+		assert.match(mail[0].delivery?.text ?? "", /tab-slow-1/);
 		assert.match(mail[0].delivery?.text ?? "", /40 分钟无处置/);
 		assert.match(mail[0].delivery?.text ?? "", /\{event wd-/);
 		assert.ok(readdirSync(join(root, "watchdog")).includes("state.json"));
@@ -146,11 +144,9 @@ test("催办解除：处置动作出现（ack 晚于注入时刻 / 欠账清零�
 	const root = tempDir();
 	const mailbox = tempDir();
 	try {
-		seedLedger(root, "origin-1", {
-			"slow-1": { label: "slow-1", project: "demo", status: "reported", lastAt: min(90) },
-		});
+		seedSnapshot(root, "slow-1", { phase: "streaming", lastEventAt: min(45), turnCount: 9 });
 		seedRegistry(root, [
-			{ windowId: "@1", label: "slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", originSessionId: "origin-1" },
+			{ windowId: "@1", label: "tab-slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", originSessionId: "origin-1" },
 		]);
 		// 处置登记：ack 晚于注入时刻（投影 lastDisposition）
 		mkdirSync(join(root, "events", "demo"), { recursive: true });
@@ -238,7 +234,7 @@ test("resolveWatchdogConfig：默认启用；文件阈值；env 开关压倒文�
 	// 默认（无文件无 env）
 	let cfg = resolveWatchdogConfig({});
 	assert.equal(cfg.enabled, true);
-	assert.equal(cfg.thresholds.overdueMin, 60);
+	assert.equal(cfg.thresholds.turnHungMin, 20);
 	// 文件：一键关 + 阈值
 	cfg = resolveWatchdogConfig({}, '{"enabled": false, "turnHungMin": 15}');
 	assert.equal(cfg.enabled, false);
@@ -258,19 +254,17 @@ test("runWatchdogTick：标注回路——annotateEventOnDisk 写回 events 文�
 	const root = tempDir();
 	const mailbox = tempDir();
 	try {
-		seedLedger(root, "origin-1", {
-			"slow-1": { label: "slow-1", project: "demo", status: "running", lastAt: min(90) },
-		});
+		seedSnapshot(root, "slow-1", { phase: "streaming", lastEventAt: min(45), turnCount: 9 });
 		seedRegistry(root, [
-			{ windowId: "@1", label: "slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", originSessionId: "origin-1" },
+			{ windowId: "@1", label: "tab-slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", originSessionId: "origin-1" },
 		]);
 		mkdirSync(join(root, "events", "demo"), { recursive: true });
 		writeFileSync(join(root, "events", "demo", "events.jsonl"), JSON.stringify({
-			v: 1, id: "d1", at: new Date(NOW - 3600 * 1000).toISOString(), type: "deliver", tab: "slow-1",
+			v: 1, id: "d1", at: new Date(NOW - 3600 * 1000).toISOString(), type: "deliver", tab: "tab-slow-1",
 			deliveryId: "d1", kind: "结论", settledAt: new Date(NOW - 3600 * 1000).toISOString(),
 		}) + "\n");
 		seedOriginIdle(join(root, "s"), "origin-1");
-		seedPresented("anom:overdue:slow-1", NOW - 40 * 60000);
+		seedPresented("anom:turn-hung:tab-slow-1", NOW - 40 * 60000);
 		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "s"), now: () => NOW });
 		const [ev] = loadEvents(root);
 		assert.ok(ev);

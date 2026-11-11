@@ -9,6 +9,7 @@
  * process died, the report is picked up when that session resumes.
  */
 
+import { assertNotProductionStateRoot } from "./test-guard.ts";
 import {
 	existsSync,
 	mkdirSync,
@@ -195,6 +196,7 @@ function sanitizeId(id: string): string {
 /* ------------------------------------------------------------------ */
 
 export function writeMail(dir: string, mail: Omit<Mail, "id">, now = Date.now()): Mail {
+	assertNotProductionStateRoot(dir);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 	const id = `${sanitizeId(mail.originSessionId)}-${now}-${randomBytes(4).toString("hex")}`;
 	const full: Mail = { ...mail, id };

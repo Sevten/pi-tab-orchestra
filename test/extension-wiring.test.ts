@@ -429,13 +429,21 @@ const deliveryFrom = (
 	at: new Date().toISOString(),
 });
 
-test("P2 拉模式（BOARD-EVENTS-UNIFY §8）：结论投递只落事件+计数——不渲染卡片、不注入（直通退役）", async () => {
+test("唤醒级投递（2026-11-11 路径 A）：E1 结论 → sendUserMessage 起回合；中间叙述/提问维持懒注入", async () => {
 	await withSteward(async (s) => {
+		(await import("../board-core.ts")).resetWakeBudget();
+		// E1 结论：唤醒级（sendUserMessage，deliverAs:followUp——空闲起回合/streaming 入队）
 		await s.mail(deliveryFrom(s, "结论", "任务完成，已提交。", { unclassified: true }));
-
-		const cards = s.sent.filter((m) => m.customType === MSG_DELIVERY);
-		assert.equal(cards.length, 0, "结论/中间叙述不再直通渲染成卡片");
-		assert.equal(s.userMessages.length, 0, "投递绝不注入 LLM 上下文（懒注入已退役）");
+		assert.equal(s.sent.filter((m) => m.customType === MSG_DELIVERY).length, 0, "结论不走懒注入卡片");
+		assert.equal(s.userMessages.length, 1, "E1 唤醒注入");
+		assert.match(s.userMessages[0], /\[投递\] api-abc · kind:结论（唤醒注入）\n任务完成，已提交。/);
+		assert.match(s.userMessages[0], /"deliverAs":"followUp"/);
+		// 中间叙述：维持懒注入（零唤醒零卡片）
+		await s.mail(deliveryFrom(s, "中间叙述", "进度叙述"));
+		assert.equal(s.userMessages.length, 1, "中间叙述不唤醒");
+		// 提问：维持 ⚑ 路由（零唤醒）
+		await s.mail(deliveryFrom(s, "提问", "还要什么吗？"));
+		assert.equal(s.userMessages.length, 1, "提问不唤醒（⚑ 路由）");
 	});
 });
 
@@ -451,20 +459,25 @@ test("kind:提问 delivery arms the @N routing; plain input passes through", asy
 	});
 });
 
-test("P2 拉模式：懒注入退役——结论/中间叙述不随用户输入注入", async () => {
+test("唤醒预算降级：预算窗耗尽 → E1 降级懒注入（信息不丢，预算恢复后补开回合）", async () => {
 	await withSteward(async (s) => {
+		(await import("../board-core.ts")).resetWakeBudget();
+		// 第一封：预算内 → 唤醒
 		await s.mail(deliveryFrom(s, "结论", "第一封结论"));
+		assert.equal(s.userMessages.length, 1, "预算内唤醒");
+		// 预算窗塞满 → 后续 E1 降级懒注入（零唤醒，信息以事件/未读留存）
+		const { WAKE_MAX_PER_HOUR_DEFAULT } = await import("../board-core.ts");
+		void WAKE_MAX_PER_HOUR_DEFAULT;
+		for (let i = 0; i < 20; i++) {
+			const { allowWakeTurn } = await import("../board-core.ts");
+			if (!allowWakeTurn()) break;
+		}
+		await s.mail(deliveryFrom(s, "结论", "预算外结论"));
+		assert.equal(s.userMessages.length, 1, "预算耗尽：不唤醒（降级）");
+		// 中间叙述本就不唤醒
 		await s.mail(deliveryFrom(s, "中间叙述", "进度叙述"));
-		assert.equal(s.userMessages.length, 0, "到达时不注入");
-
-		await s.input("管家你看下进度"); // passthrough：拉模式下什么都不随行
-		await sleep(20);
-		assert.equal(s.userMessages.length, 0, "拉模式：投递只落事件+计数，不进对话");
-
-		// 已消化语义不再存在：下一次输入同样零注入
-		await s.input("再来一句");
-		await sleep(20);
-		assert.equal(s.userMessages.length, 0);
+		assert.equal(s.userMessages.length, 1);
+		(await import("../board-core.ts")).resetWakeBudget();
 	});
 });
 
@@ -474,10 +487,8 @@ test("P2 拉模式：直接对话后的后续投递也不再注入（对账摘�
 		// 直接对话：@N 答复成功送达（tab 控制面真实在听）
 		assert.deepEqual(await s.input("@1 用 A"), { action: "handled" });
 		await s.mail(deliveryFrom(s, "结论", "已按 A 执行", { tabSessionId: s.tabId }));
-
-		await s.input("管家同步一下");
-		await sleep(20);
-		assert.equal(s.userMessages.length, 0, "拉模式：不再注入对账摘要/原文");
+		assert.equal(s.userMessages.length, 1, "E1 结论唤醒级（路径 A）");
+		assert.match(s.userMessages[0], /已按 A 执行/);
 	});
 });
 

@@ -25,7 +25,6 @@ import { execTmux, parseListWindows, LIST_FORMAT } from "./tabs.ts";
 import {
 	annotateEvent,
 	appendEvents,
-	evaluateDebtSignals,
 	signalKey,
 	evaluateOutStuckSignals,
 	evaluateSignals,
@@ -74,19 +73,11 @@ export function resolveWatchdogStateRoot(): string {
 /** watchdog.json：{"enabled": false} 一键关；其余键同阈值 env（驼峰）。 */
 export interface WatchdogFileConfig {
 	enabled?: boolean;
-	questionMin?: number;
 	turnHungMin?: number;
-	ageOverMin?: number;
-	turnsMax?: number;
-	ctxNearCompactPercent?: number;
-	cmdMin?: number;
-	overdueMin?: number;
 	idleMin?: number;
 	errBurst?: number;
 	cooldownMin?: number;
 	globalCooldownMin?: number;
-	debtQuestionMin?: number;
-	receiptUnhandledMin?: number;
 	outStuckMin?: number;
 	toolVoidBurstMax?: number;
 }
@@ -127,18 +118,10 @@ export function resolveWatchdogConfig(
 	return {
 		enabled,
 		thresholds: {
-			questionMin: pick(envNum(env.PI_PPS_WD_QUESTION_MIN), fileNum(file.questionMin), 30),
 			turnHungMin: pick(envNum(env.PI_PPS_WD_TURN_HUNG_MIN), fileNum(file.turnHungMin), 20),
-			ageOverMin: pick(envNum(env.PI_PPS_WD_AGE_OVER_MIN), fileNum(file.ageOverMin), 120),
-			turnsMax: pick(envNum(env.PI_PPS_WD_TURNS_MAX), fileNum(file.turnsMax), 80),
-			ctxNearCompactPercent: pick(envNum(env.PI_PPS_WD_CTX_NEAR_COMPACT), fileNum(file.ctxNearCompactPercent), 85),
-			cmdMin: pick(envNum(env.PI_PPS_WD_CMD_MIN), fileNum(file.cmdMin), 10),
-			overdueMin: pick(envNum(env.PI_PPS_WD_OVERDUE_MIN), fileNum(file.overdueMin), 60),
 			errBurst: pick(envNum(env.PI_PPS_WD_ERR_BURST), fileNum(file.errBurst), 3),
 			cooldownMin: pick(envNum(env.PI_PPS_WD_COOLDOWN_MIN), fileNum(file.cooldownMin), 60),
 			globalCooldownMin: pick(envNum(env.PI_PPS_WD_GLOBAL_COOLDOWN_MIN), fileNum(file.globalCooldownMin), 5),
-			debtQuestionMin: pick(envNum(env.PI_PPS_WD_DEBT_QUESTION_MIN), fileNum(file.debtQuestionMin), 30),
-			receiptUnhandledMin: pick(envNum(env.PI_PPS_WD_RECEIPT_STALE_MIN), fileNum(file.receiptUnhandledMin), 24 * 60),
 			outStuckMin: pick(envNum(env.PI_PPS_WD_OUT_STUCK_MIN), fileNum(file.outStuckMin), 30),
 			toolVoidBurstMax: pick(envNum(env.PI_PPS_WD_TOOL_VOID_MAX), fileNum(file.toolVoidBurstMax), 3),
 		},
@@ -581,9 +564,7 @@ export function filterDeadSignals(
 
 /** E2 异常事件种类（2026-11-11 实质变化判据）：计数不可见、需看板注入/催办的信号面。 */
 export const E2_KINDS: ReadonlySet<string> = new Set([
-	"provider-error", "err-burst", "tool-void-burst", "out-stuck",
-	"turn-hung", "age-overlong", "turns-overmany", "ctx-near-compact",
-	"long-command", "overdue",
+	"provider-error", "err-burst", "tool-void-burst", "out-stuck", "turn-hung",
 ]);
 
 /**
@@ -601,15 +582,13 @@ export function scanAnomalySignals(
 			scanLedgers(deps.stateRoot),
 			scanSnapshots(deps.stateRoot),
 		);
-		// DebtView 两条规则：处置台账全量扫描（⚑ 提问等投递债不进 E2——进 N 计数
-		// 覆盖，board 事件收录负责；此处照评供催办排除判据用）。
-		const debtSignals = evaluateDebtSignals(scanDeliveryRecords(deps.stateRoot), th, now);
+		// 2026-11-11 收缩：投递债类（⚑/回执挂账）移入看板信息层，不再评信号。
 		const out = filterDeadSignals(
 			evaluateSignals(ledgers, snapshots, th, now),
 			deps.windowIdByLabel,
 			deps.aliveWindowIds,
 			deps.legacy,
-		).concat(debtSignals)
+		)
 		// ⑩ 出向超时（§15.4 #9）
 		.concat(evaluateOutStuckSignals(scanStuckDownlinks(deps.mailboxDir, deps.stateRoot), th, now));
 		// origin 地址由 registry 直接供（不再逐会话解析面包屑）

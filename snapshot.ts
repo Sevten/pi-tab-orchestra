@@ -10,6 +10,7 @@
  * boundaries (and coalesced timers), tool traces capped at 3 entries.
  */
 
+import { assertNotProductionStateRoot } from "./test-guard.ts";
 import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
@@ -340,6 +341,7 @@ export function summarizeToolArgs(toolName: string, args: unknown): string {
 /* ------------------------------------------------------------------ */
 
 export function writeSnapshotFile(root: string, snap: StatusSnapshot): void {
+	assertNotProductionStateRoot(root);
 	const dir = ctlDir(root);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 	writeFileSync(snapshotPath(snap.sessionId, root), JSON.stringify(snap, null, "\t"));

@@ -19,18 +19,10 @@ import {
 const NOW = Date.parse("2026-01-10T12:00:00Z");
 const min = (n: number) => new Date(NOW - n * 60000).toISOString();
 const TH = {
-	questionMin: 30,
 	turnHungMin: 20,
-	ageOverMin: 120,
-	turnsMax: 80,
-	ctxNearCompactPercent: 85,
-	cmdMin: 10,
-	overdueMin: 60,
 	errBurst: 3,
 	cooldownMin: 60,
 	globalCooldownMin: 5,
-	debtQuestionMin: 30,
-	receiptUnhandledMin: 1440,
 	outStuckMin: 30,
 	toolVoidBurstMax: 3,
 };
@@ -47,56 +39,16 @@ function snap(over: Partial<SnapshotView>): SnapshotView {
 	};
 }
 
-test("阈值 env 覆盖 + 非法回退默认", () => {
+test("阈值 env 覆盖 + 非法回退默认（纯异常五信号收缩后）", () => {
 	assert.deepEqual(resolveThresholds({}), TH);
-	assert.equal(resolveThresholds({ PI_PPS_WD_CMD_MIN: "20" }).cmdMin, 20);
-	assert.equal(resolveThresholds({ PI_PPS_WD_CMD_MIN: "-3" }).cmdMin, 10);
-	assert.equal(resolveThresholds({ PI_PPS_WD_CMD_MIN: "abc" }).cmdMin, 10);
-	assert.equal(resolveThresholds({ PI_PPS_WD_OVERDUE_MIN: "90" }).overdueMin, 90);
+	assert.equal(resolveThresholds({ PI_PPS_WD_TURN_HUNG_MIN: "25" }).turnHungMin, 25);
+	assert.equal(resolveThresholds({ PI_PPS_WD_TURN_HUNG_MIN: "-3" }).turnHungMin, 20);
 	assert.equal(resolveThresholds({ PI_PPS_WD_ERR_BURST: "5" }).errBurst, 5);
 	assert.equal(resolveThresholds({ PI_PPS_WD_OUT_STUCK_MIN: "45" }).outStuckMin, 45);
 	assert.equal(resolveThresholds({ PI_PPS_WD_TOOL_VOID_MAX: "4" }).toolVoidBurstMax, 4);
 });
 
-test("信号①：台账挂起未答问题超时 → 告警，origin=台账文件名", () => {
-	const signals = evaluateSignals(
-		[
-			{
-				originSessionId: "origin-1",
-				updatedAt: min(5),
-				tabs: { "q-1": { label: "q-1", project: "qa", pendingQuestions: 2, lastAt: min(40) } },
-			},
-		],
-		[],
-		TH,
-		NOW,
-	);
-	assert.equal(signals.length, 1);
-	assert.equal(signals[0].kind, "unanswered-question");
-	assert.equal(signals[0].originSessionId, "origin-1");
-	assert.match(signals[0].detail, /2 条挂起未答/);
-});
-
-test("信号①：未超阈 / 已自退 / 零未答 不告警", () => {
-	const signals = evaluateSignals(
-		[
-			{
-				originSessionId: "origin-1",
-				updatedAt: min(5),
-				tabs: {
-					"fresh-1": { label: "fresh-1", project: "q", pendingQuestions: 1, lastAt: min(10) }, // 未超阈
-					"gone-1": { label: "gone-1", project: "q", status: "exited", pendingQuestions: 1, lastAt: min(120) }, // 自退撤销
-					"ok-1": { label: "ok-1", project: "q", pendingQuestions: 0, lastAt: min(120) }, // 无未答
-				},
-			},
-		],
-		[],
-		TH,
-		NOW,
-	);
-	assert.equal(signals.length, 0);
-});
-
+/** 收缩标记：以下信号已移入看板信息层（2026-11-11 拍板），相关用例随规则删除。 */
 test("信号②相位分工：回合内（非空闲）整体无事件报 turn-hung；idle/未派遣/未超阈不告警（§15：silent-idle 随 idle 快速自退退役）", () => {
 	const signals = evaluateSignals(
 		[],
@@ -116,24 +68,6 @@ test("信号②相位分工：回合内（非空闲）整体无事件报 turn-hu
 	assert.match(signals[0].detail, /第 12 轮/);
 });
 
-test("§15 新阈值规则：age-overlong / turns-overmany / ctx-near-compact（告警带轮次坐标）；阈内不报", () => {
-	const signals = evaluateSignals(
-		[],
-		[
-			snap({ sessionId: "t1", startedAt: min(130), turns: 85, ctxPercent: 0.9, lastEventAt: min(1) }),
-			snap({ sessionId: "t2", startedAt: min(30), turns: 5, ctxPercent: 0.4, lastEventAt: min(1) }), // 全部阈内
-		],
-		TH,
-		NOW,
-	);
-	const kinds = signals.filter((s) => s.tabSessionId === "t1").map((s) => s.kind).sort();
-	assert.deepEqual(kinds, ["age-overlong", "ctx-near-compact", "turns-overmany"]);
-	const age = signals.find((s) => s.kind === "age-overlong")!;
-	assert.match(age.detail, /运行龄已达 130 分钟/);
-	assert.match(age.detail, /第 85 轮/);
-	assert.equal(signals.filter((s) => s.tabSessionId === "t2").length, 0);
-});
-
 test("err-burst 分类（§15 订正）：供应商类命中标注可 tab_remodel；逻辑失败不标", () => {
 	const signals = evaluateSignals(
 		[],
@@ -149,31 +83,6 @@ test("err-burst 分类（§15 订正）：供应商类命中标注可 tab_remode
 	assert.match(vendor.detail, /可 tab_remodel/);
 	const logic = signals.find((s) => s.tabSessionId === "t2")!;
 	assert.ok(!/tab_remodel/.test(logic.detail));
-});
-
-test("信号④：overdue——台账 running 超时未回执；reported/exited/阈值内不报", () => {
-	const signals = evaluateSignals(
-		[
-			{
-				originSessionId: "origin-1",
-				updatedAt: min(5),
-				tabs: {
-					"slow-1": { label: "slow-1", project: "p", status: "running", lastAt: min(90) }, // 90 ≥ 60
-					"ok-1": { label: "ok-1", project: "p", status: "running", lastAt: min(10) }, // 阈值内
-					"done-1": { label: "done-1", project: "p", status: "reported", lastAt: min(300) }, // 已回执
-					"gone-1": { label: "gone-1", project: "p", status: "exited", lastAt: min(300) }, // 已自退
-				},
-			},
-		],
-		[],
-		TH,
-		NOW,
-	);
-	assert.equal(signals.length, 1);
-	assert.equal(signals[0].kind, "overdue");
-	assert.equal(signals[0].originSessionId, "origin-1");
-	assert.equal(signals[0].tabLabel, "slow-1");
-	assert.match(signals[0].detail, /无回执无自退/);
 });
 
 test("信号⑥：err-burst——failStreak ≥ N；旧快照缺字段按 0 不误报", () => {
@@ -208,23 +117,6 @@ test("信号⑥b（补录四③）：provider-error 后备——apiFailStreak �
 	assert.equal(signals[0].kind, "provider-error");
 	assert.equal(signals[0].tabSessionId, "t1");
 	assert.match(signals[0].detail, /连续 4 个错误回合.*429 quota exceeded/);
-});
-
-test("信号③：currentTool 超阈告警；旧快照缺字段跳过（兼容）", () => {
-	const signals = evaluateSignals(
-		[],
-		[
-			snap({ sessionId: "t1", currentTool: { tool: "bash", summary: "npm build", startedAt: min(12) } }), // 12min ≥ 10
-			snap({ sessionId: "t2", currentTool: { tool: "bash", summary: "ls", startedAt: min(2) } }), // 未超阈
-			snap({ sessionId: "t3" }), // 旧快照：无 currentTool 字段 → 信号不可得
-		],
-		TH,
-		NOW,
-	);
-	assert.equal(signals.length, 1);
-	assert.equal(signals[0].kind, "long-command");
-	assert.equal(signals[0].tabSessionId, "t1");
-	assert.match(signals[0].detail, /npm build/);
 });
 
 test("冷却去重：同信号冷却窗内只报一次，过窗再报；不同信号互不影响", () => {

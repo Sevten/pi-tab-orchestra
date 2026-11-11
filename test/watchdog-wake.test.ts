@@ -18,9 +18,9 @@ test("delivery-wake 退役：判新/扫描/文案导出全部退场，无残留�
 });
 
 test("退役不误伤：异常信号面仍在（out-stuck/tool-void-burst/debt-question 判定可调）", async () => {
-	const { evaluateOutStuckSignals, evaluateDebtSignals, resolveThresholds } = await import("../watchdog-core.ts");
+	const { evaluateOutStuckSignals } = await import("../watchdog-core.ts");
+	const { resolveThresholds } = await import("../watchdog-core.ts");
 	assert.equal(typeof evaluateOutStuckSignals, "function");
-	assert.equal(typeof evaluateDebtSignals, "function");
 	const th = resolveThresholds({});
 	assert.equal(th.outStuckMin, 30);
 	assert.equal(th.toolVoidBurstMax, 3);

@@ -1147,6 +1147,30 @@ export function resolveUrgeMin(env: Record<string, string | undefined> = process
  */
 export const presentedAnomaly = new Map<string, string>();
 
+/** 唤醒级投递预算（2026-11-11 路径 A 拍板）：系统发起回合的节流闸——每小时上限
+ *  （env PI_PPS_WAKE_MAX_PER_HOUR，默认 12）。超限 = 降级懒注入卡片（信息照常进
+ *  上下文、事件照常标已呈现，不丢），预算窗滚动恢复后下次事件自动补开回合——
+ *  系统回合永不与 origin 回合预算互锁（预算只拦长动作工具，唤醒回合开新预算，
+ *  无死锁面；本闸防的是唤醒风暴）。进程内节流（不落盘，重启即满额可接受）。 */
+export const WAKE_MAX_PER_HOUR_ENV_VAR = "PI_PPS_WAKE_MAX_PER_HOUR";
+export const WAKE_MAX_PER_HOUR_DEFAULT = 12;
+const wakeStamps: number[] = [];
+
+export function allowWakeTurn(now = Date.now(), env: Record<string, string | undefined> = process.env): boolean {
+	const raw = Number(env[WAKE_MAX_PER_HOUR_ENV_VAR]);
+	const cap = Number.isFinite(raw) && raw > 0 ? raw : WAKE_MAX_PER_HOUR_DEFAULT;
+	while (wakeStamps.length && now - wakeStamps[0] >= 3600 * 1000) wakeStamps.shift();
+	if (wakeStamps.length >= cap) return false;
+	wakeStamps.push(now);
+	return true;
+}
+
+/** 测试隔离：清空唤醒预算窗。 */
+export function resetWakeBudget(): void {
+	wakeStamps.length = 0;
+}
+
+
 export function resolveBoardTickMs(env: Record<string, string | undefined> = process.env): number {
 	const n = Number(env[BOARD_TICK_ENV_VAR]);
 	return Number.isFinite(n) && n >= 250 ? n : BOARD_TICK_DEFAULT_MS;
