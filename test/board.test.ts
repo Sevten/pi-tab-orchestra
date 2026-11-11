@@ -356,7 +356,8 @@ test("分拣员机械审计（补录三④）：缺主线降级/陈账标注/违
 	assert.equal(audit.staleCount, 1);
 	assert.ok(audit.skeleton.includes("修 AUTH-1（对话无进展） ⚠️陈账"));
 	assert.equal(audit.violations.length, 1);
-	assert.match(audit.violations[0], /旧卡【毕业】条目未申报去向/);
+	assert.match(audit.violations[0], /旧卡【毕业】条目未见去向/);
+	assert.match(audit.skeleton, /⚠️去向存疑/, "真丢条卡内可见（不再只靠日志）");
 	// 毕业指针超 7 天 → ⚠️超期沉底（TTL 机械兜底）
 	const expired = auditSkeleton("【主线】x\n【毕业】待写 BACKLOG: auth 重构（2026-10-01）", undefined, now);
 	assert.ok(expired.ok && expired.expiredCount === 1);
@@ -1288,4 +1289,50 @@ test("STATE_ROOT 护栏：测试环境写生产状态目录必失败；非测试
 	assert.doesNotThrow(() => assertNotProductionStateRoot("/tmp/pps-isolated"));
 	// 非测试环境不设防（生产扩展自身写生产根合法）
 	assert.doesNotThrow(() => assertNotProductionStateRoot(prod, {}));
+});
+
+/* ------------------------------------------------------------------ */
+/* 分拣审计措辞宽容（2026-11-11 拍板：审计不得与 prompt「禁原样照抄」矛盾） */
+/* ------------------------------------------------------------------ */
+
+test("分拣审计③：措辞改写不算违规（相似度判据），真丢条才报并卡内标 ⚠️去向存疑", async () => {
+	const { auditSkeleton, entriesSimilar, bigramDice } = await import("../board-core.ts");
+	const prev = "【主线】交付看板\n【工作台】- 实现 tab 生命周期看板（派遣/回执/自退）\n【毕业】- 台账投影收敛\n【丢弃】- 旧邮箱通道";
+	// 改写措辞（prompt 要求「措辞有更新」）：同一件事的另一种说法
+	const rewritten = "【主线】交付看板\n【工作台】- 看板生命周期：派遣、回执与自退实现\n【毕业】- 投影收敛（台账读取）\n【丢弃】- 旧邮箱通道";
+	const a = auditSkeleton(rewritten, prev);
+	assert.equal(a.ok, true);
+	assert.deepEqual(a.violations, [], "改写措辞 = 有着落，零违规（旧实现精确比对必误报）");
+	assert.ok(!a.skeleton.includes("去向存疑"), "改写不产生卡内标注");
+	// 真丢条：新卡把「旧邮箱通道」整条删掉
+	const dropped = "【主线】交付看板\n【工作台】- 实现 tab 生命周期看板（派遣/回执/自退）\n【毕业】- 台账投影收敛";
+	const b = auditSkeleton(dropped, prev);
+	assert.equal(b.ok, true);
+	assert.equal(b.violations.length, 1, "真丢条必报（审计仍硬）");
+	assert.match(b.violations[0], /旧邮箱通道/);
+	assert.match(b.skeleton, /⚠️去向存疑/, "违规在卡内可见、可追溯");
+	assert.match(b.skeleton, /旧邮箱通道/);
+	// 判据单元：近似着落 / 无关不沾
+	assert.ok(entriesSimilar("实现 tab 生命周期看板（派遣/回执/自退）", "看板生命周期：派遣、回执与自退实现"));
+	assert.ok(!entriesSimilar("实现 tab 生命周期看板", "替换数据库驱动为 sqlite"));
+	assert.ok(bigramDice("看板生命周期派遣回执", "看板生命周期派遣回执自退") > 0.45);
+	// 无关条目不算着落（低相似度）
+	const unrelated = "【主线】交付看板\n【工作台】- 替换数据库驱动为 sqlite\n【毕业】- 台账投影收敛\n【丢弃】- 旧邮箱通道";
+	const c = auditSkeleton(unrelated, prev);
+	assert.equal(c.violations.length, 1);
+	assert.match(c.violations[0], /生命周期看板/);
+});
+
+test("分拣审计诊断静默：违规只走 debug 开关（默认不进用户窗口）", async () => {
+	const { isDebugEnabled, debugLog } = await import("../debug.ts");
+	assert.equal(isDebugEnabled({}), false);
+	const out: string[] = [];
+	const orig = console.error;
+	console.error = (...a: unknown[]) => out.push(a.map(String).join(" "));
+	try {
+		debugLog("[pi-project-switcher]", "分拣违规：旧卡【丢弃】条目未见去向: x", {});
+	} finally {
+		console.error = orig;
+	}
+	assert.deepEqual(out, [], "未设 PI_PPS_DEBUG=1 → 诊断零输出（违规信息已在卡内标注）");
 });

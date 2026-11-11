@@ -769,7 +769,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 				debugLog("[pi-project-switcher]", `骨架审计未过，clamp 原文兑底：${audit.reason}`);
 				return { skeleton: clampSkeleton(text), usage };
 			}
-			for (const v of audit.violations) debugLog("[pi-project-switcher]", `分拣违规：${v}`);
+			// 去向存疑条目已由 auditSkeleton 标进卡内（⚠️去向存疑）；此处只留调试级诊断
+			for (const v of audit.violations) debugLog("[pi-project-switcher]", `去向存疑：${v}`);
 			return { skeleton: audit.skeleton, usage };
 		} catch {
 			// LLM 不可用/失败：骨架空，压缩照常完成（活看板卡兜底明细）

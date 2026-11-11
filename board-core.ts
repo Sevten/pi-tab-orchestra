@@ -951,7 +951,8 @@ export interface SkeletonAudit {
 	skeleton: string;
 	/** 机械标 ⚠️陈账 的条目数（连续留工作台且措辞未变）。 */
 	staleCount: number;
-	/** 旧卡条目在新卡三去向段均未出现的违规清单（调用方记日志）。 */
+	/** 旧卡条目在新卡三去向段**找不到任何相似着落**的清单（已容忍措辞改写）；
+	 *  这些条目已以 `⚠️去向存疑` 标注在卡内（可见、可追溯），调用方只记诊断日志。 */
 	violations: string[];
 	/** 毕业指针超 7 天未处置、标 ⚠️超期沉底 的条目数（TTL 机械兜底）。 */
 	expiredCount: number;
@@ -966,8 +967,47 @@ interface SkeletonParsed {
 function normalizeEntry(line: string): string {
 	return line
 		.replace(/^[-*•\s]+/, "")
-		.replace(/\s*⚠️(?:陈账|超期沉底)\s*$/, "")
+		.replace(/\s*⚠️(?:陈账|超期沉底|去向存疑[^\s]*)\s*$/, "")
 		.trim();
+}
+
+/**
+ * 措辞相似度判据（2026-11-11 拍板「判断软、审计硬，但审计不得与 prompt 自相矛盾」）：
+ * 填槽 prompt 明确要求「措辞有更新，禁原样照抄」，故 ③ 去向核对**不能只做精确字符串
+ * 比对**（模型改写措辞即被误报「旧卡条目未申报去向」——/unified 实测多条假违规）。
+ * 判据：归一化后①相等；②互相包含且较短方 ≥4 字；③公共前缀 ≥8 字；④字符二元组
+ * Dice 重叠 ≥ 阈值（默认 0.45）。任一命中即视为「有着落」；全不命中才是真丢条。
+ */
+export const ENTRY_SIMILARITY_MIN = 0.45;
+
+function skeletonGrams(s: string): Set<string> {
+	const t = s.replace(/[\s\p{P}]/gu, "");
+	const out = new Set<string>();
+	for (let i = 0; i + 1 < t.length; i++) out.add(t.slice(i, i + 2));
+	return out;
+}
+
+/** 字符二元组 Dice 系数（0..1）。 */
+export function bigramDice(a: string, b: string): number {
+	const A = skeletonGrams(a);
+	const B = skeletonGrams(b);
+	if (A.size === 0 || B.size === 0) return 0;
+	let inter = 0;
+	for (const g of A) if (B.has(g)) inter++;
+	return (2 * inter) / (A.size + B.size);
+}
+
+/** 两条条目是否「同一件事的两种措辞」（任一宽松判据命中即视为有着落）。 */
+export function entriesSimilar(a: string, b: string, threshold = ENTRY_SIMILARITY_MIN): boolean {
+	const na = a.replace(/[\s\p{P}]/gu, "");
+	const nb = b.replace(/[\s\p{P}]/gu, "");
+	if (!na || !nb) return false;
+	if (na === nb) return true;
+	if ((na.includes(nb) || nb.includes(na)) && Math.min(na.length, nb.length) >= 4) return true;
+	let prefix = 0;
+	while (prefix < na.length && prefix < nb.length && na[prefix] === nb[prefix]) prefix++;
+	if (prefix >= 8) return true;
+	return bigramDice(na, nb) >= threshold;
 }
 
 /** 解析骨架文本为分节行；非段文本忽略；旧段名按映射归入 v2 段。 */
@@ -1015,7 +1055,8 @@ function isExpiredPointer(entry: string, now: Date): boolean {
  * ① 格式：主线段缺失/为空，或三去向段全缺 → 分拣失败（ok=false，降级骨架空）。
  * ② 陈账：上一张卡工作台（旧卡挂账）条目在本卡工作台原样保留（措辞未变）
  *    → 机械标 ⚠️陈账（累积卡语义：出现即已连续 ≥2 届）。
- * ③ 违规：旧卡条目在新卡三去向段均未出现 → 计入 violations（调用方记日志）。
+ * ③ 去向核对（措辞宽容）：旧卡条目在新卡三去向段**找不到相似着落**才计入 violations，
+ *    并以 `⚠️去向存疑` 标注回卡内（判断软：改写措辞算着落；审计硬：真丢条必须可见）。
  * ④ TTL：毕业段指针带 (YYYY-MM-DD) 且超 7 天 → 标 ⚠️超期沉底（沉底候选）。
  */
 export function auditSkeleton(newText: string, prevText?: string, now: Date = new Date()): SkeletonAudit {
@@ -1042,17 +1083,21 @@ export function auditSkeleton(newText: string, prevText?: string, now: Date = ne
 		}
 	}
 
-	// ③ 违规：旧卡三去向条目在新卡全部去向中无着落
+	// ③ 去向核对（措辞宽容）：旧卡三去向条目在新卡全部去向中找「相似着落」——
+	// 精确比对会与 prompt 的「禁原样照抄」自相矛盾（改写即假违规）。找不到着落
+	// 的才记违规，并以 ⚠️去向存疑 标注回卡内（可见、可追溯；不再只靠 stderr 日志）。
 	const violations: string[] = [];
 	if (prevText) {
 		const prevParsed = parseSkeleton(prevText);
-		const newKeys = new Set(
-			(["工作台", "毕业", "丢弃"] as const).flatMap((s) => (fresh.sections[s] ?? []).map(normalizeEntry)),
-		);
+		const newKeys = (["工作台", "毕业", "丢弃"] as const)
+			.flatMap((s) => (fresh.sections[s] ?? []).map(normalizeEntry))
+			.filter((k) => k.length > 0);
 		for (const s of ["工作台", "毕业", "丢弃"] as const) {
 			for (const entry of prevParsed.sections[s] ?? []) {
 				const key = normalizeEntry(entry);
-				if (key && !newKeys.has(key)) violations.push(`旧卡【${s}】条目未申报去向: ${key}`);
+				if (!key) continue;
+				if (newKeys.some((n) => entriesSimilar(key, n))) continue;
+				violations.push(`旧卡【${s}】条目未见去向: ${key}`);
 			}
 		}
 	}
@@ -1080,6 +1125,11 @@ export function auditSkeleton(newText: string, prevText?: string, now: Date = ne
 			if (marks.length && !line.includes("⚠️")) rendered = `${line} ${marks.join("")}`;
 		}
 		out.push(rendered);
+	}
+	if (violations.length > 0) {
+		// 卡内标注（2026-11-11）：判「去向缺失」的旧条目可见、可追溯，不静默丢弃
+		out.push("【工作台】");
+		for (const v of violations) out.push(`- ${v.replace(/^旧卡【[^】]+】条目未见去向:\s*/, "")} ⚠️去向存疑（旧卡条目在新卡无着落，需人工确认）`);
 	}
 	return { ok: true, skeleton: out.join("\n"), staleCount, violations, expiredCount };
 }
