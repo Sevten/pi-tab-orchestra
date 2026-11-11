@@ -119,3 +119,38 @@ test("sessionIdFromSessionFile：剥时间戳前缀、容无前缀文件名（�
 	);
 	assert.equal(sessionIdFromSessionFile("/home/x/sessions/--p--/plain-id.jsonl"), "plain-id");
 });
+
+/* §15.4 #8 畸形工具连发遥测（2026-11-11 追单）：空壳调用=模型宣布 tool call 未执行即返回 */
+
+test("voidStreak：同工具连续宣布未执行的空壳调用累加，正常执行清零", () => {
+	const s = makeState();
+	// 三个回合各宣布一次 bash 但从未执行 → 连击 3
+	for (let i = 0; i < 3; i++) {
+		s.onAssistantToolCalls(["bash"]);
+		s.onAssistantToolCalls([]); // 下一批消息结算上一批：bash 仍未执行
+	}
+	let snap = s.render();
+	assert.equal(snap.voidStreak, 3);
+	assert.equal(snap.lastVoidTool, "bash");
+	// 不同工具重新起计
+	s.onAssistantToolCalls(["read"]);
+	s.onAssistantToolCalls([]);
+	snap = s.render();
+	assert.equal(snap.voidStreak, 1);
+	assert.equal(snap.lastVoidTool, "read");
+	// 正常执行 → 清零
+	s.onToolStart("read", "读文件");
+	s.onAssistantToolCalls([]);
+	snap = s.render();
+	assert.equal(snap.voidStreak, 0);
+	assert.equal(snap.lastVoidTool, undefined);
+});
+
+test("voidStreak：宣布后正常执行不计空壳（畸形=未执行即返回，与 err-burst 区分）", () => {
+	const s = makeState();
+	s.onAssistantToolCalls(["bash"]);
+	s.onToolStart("bash", "ls"); // 宣布的 call 进入执行
+	s.onToolEnd("bash", "ls", false);
+	s.onAssistantToolCalls([]); // 结算：bash 已执行 → 不计空壳
+	assert.equal(s.render().voidStreak, 0);
+});

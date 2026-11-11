@@ -63,6 +63,10 @@ export interface StatusSnapshot {
 	failStreak: number;
 	/** 连续模型调用失败次数（assistant stopReason=error 连击；分 kind，补录四）。 */
 	apiFailStreak: number;
+	/** 同工具连续空壳调用次数（§15.4 #8；watchdog tool-void-burst 数据源）。 */
+	voidStreak: number;
+	/** 空壳调用的工具名（voidStreak 坐标）。 */
+	lastVoidTool?: string;
 	/** 最后一次模型调用错误（截断原文 + 起始时间）；正常收尾清空（补录四①）。 */
 	lastError?: { message: string; at: string };
 	/** 补录四③：本 episode 已向 origin 投过错误邮件（watchdog 后备信号据此跳过）。 */
@@ -133,6 +137,12 @@ export class SnapshotState {
 	private currentTool: CurrentTool | null = null;
 	private failStreak = 0;
 	private apiFailStreak = 0;
+	/** 畸形工具连发遥测（§15.4 #8）：模型宣布 tool call 但从未进入执行的空壳连击。 */
+	private voidStreak = 0;
+	private lastVoidTool: string | null = null;
+	/** 上一条 assistant 消息宣布、尚未见到执行的 tool 名（下条 assistant 消息时结算）。 */
+	private pendingTools: string[] = [];
+	private executedTools = new Set<string>();
 	private lastError: { message: string; at: string } | null = null;
 	private errorMailedAt: string | null = null;
 	private lastAgentEndAt: string | null = null;
@@ -185,6 +195,11 @@ export class SnapshotState {
 	/** tool_execution_start：记录当前在跑的命令（结束即清）。 */
 	onToolStart(toolName: string, summary: string): void {
 		this.currentTool = { tool: toolName, summary, startedAt: this.opts.now() };
+		this.executedTools.add(toolName);
+		if (this.voidStreak !== 0 || this.lastVoidTool) {
+			this.voidStreak = 0; // 正常执行：畸形连击清零（与 failStreak 独立）
+			this.lastVoidTool = null;
+		}
 		this.dirty = true;
 	}
 
@@ -208,9 +223,23 @@ export class SnapshotState {
 	}
 
 	/**
-	 * assistant 消息收尾（message_end）：stopReason=error 计 apiFailStreak 并记
-	 * 错误原文（截断）+ 起始时间；正常收尾清零 failStreak 之外的模型连击并清空
-	 * lastError（补录四①：快照自报 lastError，tab_status/活卡多渲染一栏）。
+	 * assistant 消息收尾（message_end）：结算上一批宣布未执行的 tool call——
+	 * 未进入 tool_execution_start 的即空壳/畸形调用（§15.4 #8：同工具连续 ≥ N 告警；
+	 * 判据区分：畸形=未执行即返回，err-burst=执行了报错）。随后登记本批新宣布的
+	 * tool 名，等下一条 assistant 消息或 tool_execution_start 结算。
+	 */
+	onAssistantToolCalls(toolNames: string[]): void {
+		for (const t of this.pendingTools) {
+			if (this.executedTools.has(t)) continue;
+			this.voidStreak = this.lastVoidTool === t ? this.voidStreak + 1 : 1;
+			this.lastVoidTool = t;
+			this.dirty = true;
+		}
+		this.pendingTools = [...toolNames];
+		this.executedTools.clear();
+	}
+
+	/**
 	 */
 	onModelResult(stopReason: string | undefined, errorMessage: string | undefined, now: string): boolean {
 		if (stopReason === "error") {
@@ -273,6 +302,8 @@ export class SnapshotState {
 			lastTools: [...this.lastTools],
 			...(this.currentTool ? { currentTool: { ...this.currentTool } } : {}),
 			failStreak: this.failStreak,
+			voidStreak: this.voidStreak,
+			...(this.lastVoidTool ? { lastVoidTool: this.lastVoidTool } : {}),
 			apiFailStreak: this.apiFailStreak,
 			...(this.lastError ? { lastError: { ...this.lastError } } : {}),
 			...(this.errorMailedAt ? { errorMailedAt: this.errorMailedAt } : {}),

@@ -12,7 +12,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deliverOnSettle, buildLazyInjection, LAZY_INJECTION } from "../delivery.ts";
-import { listMailFor, sweepDeadLetters, writeMail } from "../mailbox.ts";
+import { listMailFor, writeMail } from "../mailbox.ts";
 import { answerForTab } from "../questions.ts";
 import { loadReading, renderHistory } from "../session-reader.ts";
 
@@ -73,10 +73,8 @@ writeMail(deadDir, {
 });
 const old = new Date(Date.now() - 25 * 3600 * 1000);
 for (const n of readdirSync(deadDir)) utimesSync(join(deadDir, n), old, old);
-const swept = sweepDeadLetters(deadDir);
-const ledger = JSON.parse(readFileSync(join(deadDir, "dead-letters.jsonl"), "utf8").trim());
-ok(swept === 1 && ledger.firstLine === "没人收的结论", "§8-3 25h 未决投递转挂账清单后出队");
-ok(listMailFor(deadDir, "dead-origin").length === 0, "§8-3 队列不留过期待办");
+// 死信扫退役（2026-11-11 拍板）：不再转挂账出队，队列原样保留（收尾归下行 TTL/消费）
+ok(listMailFor(deadDir, "dead-origin").length === 1, "§8-3 退役：25h 未决投递不再被扫出队");
 
 /* ④ 作者标记（§4） */
 const reply = answerForTab(

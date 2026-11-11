@@ -953,12 +953,25 @@ export default function (pi: ExtensionAPI) {
 		snap()?.onToolEnd(event.toolName, summarizeToolArgs(event.toolName, event.args), event.isError);
 		scheduleSnapshot();
 	});
+	// tool call 块形态：{ type: "toolCall", name }（pi assistant content 数组）；
+	// 容错：非数组/无 name 块忽略。畸形工具连发遥测（§15.4 #8）用。
+	const assistantToolNames = (m: { content?: unknown }): string[] => {
+		if (!Array.isArray(m.content)) return [];
+		const names: string[] = [];
+		for (const b of m.content) {
+			const blk = b as { type?: unknown; name?: unknown };
+			if (blk && (blk.type === "toolCall" || blk.type === "tool_use") && typeof blk.name === "string") names.push(blk.name);
+		}
+		return names;
+	};
 	pi.on("message_end", (event, ctx) => {
 		const m = event.message as { role?: string; usage?: { input?: number; output?: number; cacheRead?: number; cost?: number }; stopReason?: string; errorMessage?: string };
 		if (m?.role !== "assistant") return;
 		// 补录四①②：模型调用错误自报快照（lastError/apiFailStreak）+ 源头即时带话
 		// （ErrorWatcher 达阈值即投 mailbox，携带错误原文；每 episode 仅一封）。
 		if (snapState) {
+			// §15.4 #8 畸形工具连发遥测：先结算上一批宣布未执行的 tool call，再登记本批
+			snapState.onAssistantToolCalls(assistantToolNames(m as { content?: unknown }));
 			const errored = snapState.onModelResult(m.stopReason, m.errorMessage, new Date().toISOString());
 			const st = snapState.render();
 			if (errored && errorWatcher && st.lastError) {
@@ -1070,10 +1083,10 @@ export default function (pi: ExtensionAPI) {
 		...(mailboxIntervalMs ? { intervalMs: mailboxIntervalMs } : {}),
 		getSessionId: () => mySessionId || undefined,
 		onMail(mail) {
-			// 问答通道（旧式 question 邮件；补录十三③起由 kind:提问 投递取代）：
-			// 问题不注入 LLM 上下文（不起回合），而是落为卡片。
+			// 问答通道（旧式 question 邮件）退役（2026-11-11 拍板）：ask_user 已退役
+			// 无生产者；提问走 kind:提问 投递同管线（⚑进计数 + @N 路由保留）。
 			if (mail.kind === "question") {
-				receiveQuestion(mail);
+				notifyQuiet(lastCtx, `[mailbox] 旧式 question 邮件已退役（补录十三），丢弃 ${mail.id}（${mail.from.label}）`, "warning");
 				return;
 			}
 			// 补录十三②：settle 投递直通用户——卡片渲染（零上下文占用）+ 懒注入队列。
@@ -1081,9 +1094,10 @@ export default function (pi: ExtensionAPI) {
 				receiveDelivery(mail);
 				return;
 			}
-			// tab 空闲自退留痕：卡片告知 + 抹掉它带不走的挂起问题。
+			// tab 空闲自退留痕：生产者已退役（13d228a ⑤ 自退留痕=看板事件），
+			// 旧邮件兜底丢弃；机械侧效果走 delivery 信封 tombstone 子类。
 			if (mail.kind === "tombstone") {
-				receiveTombstone(mail);
+				notifyQuiet(lastCtx, `[mailbox] 旧式 tombstone 邮件已退役（13d228a ⑤），丢弃 ${mail.id}（${mail.from.label}）`, "warning");
 				return;
 			}
 			// P9 watchdog 告警：正文自带 [watchdog] 抬头与 event id，直接注入
@@ -1099,20 +1113,9 @@ export default function (pi: ExtensionAPI) {
 				);
 				return;
 			}
-			// 强同步（2026-11-08）：回执到达即释放持有（护栏 20）并把台账相位
-			// 落为 reported（watchdog overdue 的误报根因修复）——不等 ticker。
-			const parsedReport = parseReportMessage(formatReportMessage(mail), mail.at);
-			if (parsedReport) {
-				releaseTabPhase(mail.from.label, {
-					status: "reported",
-					...(parsedReport.outcome ? { outcome: parsedReport.outcome } : {}),
-					...(parsedReport.changes ? { changes: parsedReport.changes } : {}),
-					...(parsedReport.openItems ? { openItems: parsedReport.openItems } : {}),
-				});
-			}
-			// followUp queues until the current turn ends — origin streaming
-			// is never interrupted (DESIGN-v2 §4.3).
-			piSend(() => pi.sendUserMessage(formatReportMessage(mail), { deliverAs: "followUp" }));
+			// 旧式报告邮件（PRODUCT/return_project 邮箱叙事）退役（2026-11-11 拍板）：
+			// 回执投递已机械化（kind:delivery settle 信封），报告邮件无生产者，丢弃。
+			notifyQuiet(lastCtx, `[mailbox] 旧式报告邮件已退役（补录十三），丢弃 ${mail.id}（${mail.from.label}）`, "warning");
 		},
 		// §2.1/§8-9：本会话作为 tab 收到的下行消息（任务书/追加任务）
 		// 立即注入为用户回合；上行投递仍在 onMail。

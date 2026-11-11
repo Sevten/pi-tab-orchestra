@@ -4,12 +4,14 @@ import {
 	annotateEvent,
 	appendEvents,
 	evaluateSignals,
+	evaluateOutStuckSignals,
 	findOriginInEntries,
 	formatAlert,
 	pruneAndFilter,
 	resolveThresholds,
 	emptyWatchdogState,
 	signalKey,
+	type OutStuckView,
 	type SnapshotView,
 	type WatchSignal,
 } from "../watchdog-core.ts";
@@ -30,6 +32,8 @@ const TH = {
 	debtQuestionMin: 30,
 	receiptUnhandledMin: 1440,
 	deliveryWakeIdleMin: 10,
+	outStuckMin: 30,
+	toolVoidBurstMax: 3,
 };
 
 function snap(over: Partial<SnapshotView>): SnapshotView {
@@ -51,6 +55,8 @@ test("阈值 env 覆盖 + 非法回退默认", () => {
 	assert.equal(resolveThresholds({ PI_PPS_WD_CMD_MIN: "abc" }).cmdMin, 10);
 	assert.equal(resolveThresholds({ PI_PPS_WD_OVERDUE_MIN: "90" }).overdueMin, 90);
 	assert.equal(resolveThresholds({ PI_PPS_WD_ERR_BURST: "5" }).errBurst, 5);
+	assert.equal(resolveThresholds({ PI_PPS_WD_OUT_STUCK_MIN: "45" }).outStuckMin, 45);
+	assert.equal(resolveThresholds({ PI_PPS_WD_TOOL_VOID_MAX: "4" }).toolVoidBurstMax, 4);
 });
 
 test("信号①：台账挂起未答问题超时 → 告警，origin=台账文件名", () => {
@@ -328,4 +334,70 @@ test("反馈记录：appendEvents 带 id 入账；annotate 幂等且可改判", 
 	const many = Array.from({ length: 205 }, (_, i) => ({ ...sig, at: min(i) }));
 	const capped = appendEvents([], many, (i) => `wd-x-${i}`, 200);
 	assert.equal(capped.events.length, 200);
+});
+
+/* §15.4 #9 出向超时（2026-11-11 追单）：下行投递后未被领取/消费超阈告警 */
+
+test("出向超时：队列下行龄 ≥ N → 告警（带 id 坐标）；< N 或时钟异常不告警", () => {
+	const th = { ...TH, outStuckMin: 30 };
+	const now = Date.parse("2026-11-11T12:00:00Z");
+	const mk = (id: string, at: string): OutStuckView => ({
+		id,
+		toSessionId: "tab-1",
+		toLabel: "api-1",
+		queuedAt: at,
+		originSessionId: "origin-1",
+	});
+	const signals = evaluateOutStuckSignals(
+		[mk("dl-a", "2026-11-11T11:00:00Z"), mk("dl-b", "2026-11-11T11:50:00Z")],
+		th,
+		now,
+	);
+	assert.equal(signals.length, 1, "只有龄 ≥ 30 分钟的下行告警");
+	assert.equal(signals[0].kind, "out-stuck");
+	assert.equal(signals[0].originSessionId, "origin-1");
+	assert.ok(signals[0].detail.includes("dl-a"), "告警带投递 id 坐标（tab_history 直达）");
+	assert.ok(signals[0].detail.includes("api-1"));
+	// 乱钟/缺时间：跳过不虚报
+	assert.equal(evaluateOutStuckSignals([mk("dl-x", "not-a-time")], th, now).length, 0);
+});
+
+test("出向超时：scanStuckDownlinks 只收队列里未决下行（消费即删的传输层事实）", async () => {
+	const { mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const { join } = await import("node:path");
+	const root = join(tmpdir(), `pps-wd-outstuck-${Date.now()}`);
+	const mbox = join(root, "mailbox");
+	mkdirSync(mbox, { recursive: true });
+	writeFileSync(
+		join(mbox, "dl-tab-1-abc.json"),
+		JSON.stringify({ id: "tab-1-abc", kind: "downlink", targetSessionId: "tab-1", sender: { label: "steward", project: "s", sessionId: "origin-9" }, text: "任务", at: "2026-11-11T10:00:00Z" }),
+	);
+	writeFileSync(join(mbox, "ordinary-mail.json"), JSON.stringify({ id: "x", kind: "delivery" }));
+	const { scanStuckDownlinks } = await import("../watchdog.ts");
+	const views = scanStuckDownlinks(mbox, root);
+	assert.equal(views.length, 1);
+	assert.equal(views[0].id, "tab-1-abc");
+	assert.equal(views[0].originSessionId, "origin-9", "sender.sessionId 供 origin 地址");
+	assert.equal(views[0].toLabel, undefined, "registry 无登记 → label 缺省");
+	// sender 无 sessionId 且 registry 无映射 → 不虚报
+	writeFileSync(
+		join(mbox, "dl-tab-2-def.json"),
+		JSON.stringify({ id: "tab-2-def", kind: "downlink", targetSessionId: "tab-2", sender: { label: "s", project: "s" }, text: "x", at: "2026-11-11T10:00:00Z" }),
+	);
+	assert.equal(scanStuckDownlinks(mbox, root).filter((v) => v.toSessionId === "tab-2").length, 0, "无收件地址不建候选");
+	rmSync(root, { recursive: true, force: true });
+
+});
+
+test("畸形工具连发：voidStreak ≥ N → tool-void-burst 告警（与 err-burst 判据区分）", () => {
+	const th = { ...TH, toolVoidBurstMax: 3 };
+	const signals = evaluateSignals([], [snap({ voidStreak: 3, lastVoidTool: "bash", failStreak: 0 })], th, 0);
+	const voidSig = signals.filter((s) => s.kind === "tool-void-burst");
+	assert.equal(voidSig.length, 1);
+	assert.ok(voidSig[0].detail.includes("bash"));
+	assert.ok(voidSig[0].detail.includes("3"));
+	assert.equal(signals.filter((s) => s.kind === "err-burst").length, 0, "无执行失败不误报 err-burst");
+	// 未达阈不告警
+	assert.equal(evaluateSignals([], [snap({ voidStreak: 2, lastVoidTool: "bash" })], th, 0).filter((s) => s.kind === "tool-void-burst").length, 0);
 });

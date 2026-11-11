@@ -208,7 +208,7 @@ test("reconcileLedgers：registry 有行但 tmux 无窗 → 台账 running 行�
 test("watchdog 存活核对：窗口已关的 tab 不再 overdue 告警；已消亡相位行不进扫描", async () => {
 	const { evaluateSignals } = await import("../watchdog-core.ts");
 	const { filterDeadSignals } = await import("../watchdog.ts");
-	const th = { questionMin: 30, turnHungMin: 20, ageOverMin: 120, turnsMax: 80, ctxNearCompactPercent: 85, cmdMin: 10, overdueMin: 60, errBurst: 3, cooldownMin: 60, globalCooldownMin: 0, debtQuestionMin: 30, receiptUnhandledMin: 1440, deliveryWakeIdleMin: 10 };
+	const th = { questionMin: 30, turnHungMin: 20, ageOverMin: 120, turnsMax: 80, ctxNearCompactPercent: 85, cmdMin: 10, overdueMin: 60, errBurst: 3, cooldownMin: 60, globalCooldownMin: 0, debtQuestionMin: 30, receiptUnhandledMin: 1440, deliveryWakeIdleMin: 10, outStuckMin: 30, toolVoidBurstMax: 3 };
 	const now = NOW_MS;
 	const ledgers = [{
 		originSessionId: "s-origin",

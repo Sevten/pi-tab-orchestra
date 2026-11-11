@@ -24,7 +24,7 @@ import {
 	takeDownlink,
 	writeDownlink,
 } from "../downlink.ts";
-import { startPolling, sweepDeadLetters, writeMail, type Mail } from "../mailbox.ts";
+import { startPolling, writeMail, type Mail } from "../mailbox.ts";
 
 function tempDir(): string {
 	return mkdtempSync(join(tmpdir(), "pps-downlink-"));
@@ -146,17 +146,14 @@ test("§8-4 旧邮件保持原路径：tombstone/watchdog 仍由 onMail 消费�
 	}
 });
 
-test("死信：未取件的 downlink 超阈值转挂账清单后出队", async () => {
+test("死信扫退役：未取件的 downlink 不再转挂账出队（收尾归 cleanStaleDownlinks 下行 TTL）", async () => {
 	const dir = tempDir();
 	try {
 		const dl = writeDownlink(dir, { targetSessionId: "dead-tab", sender: FROM, text: "stale task", at: "t" });
 		const old = new Date(Date.now() - 25 * 3600 * 1000);
 		utimesSync(join(dir, `dl-${dl.id}.json`), old, old);
-		const swept = sweepDeadLetters(dir, Date.now(), { PI_PPS_DEAD_LETTER_MS: "1000" });
-		assert.equal(swept, 1);
-		assert.deepEqual(readdirSync(dir).filter((n) => n.startsWith("dl-")), []);
-		const record = readdirSync(dir).includes("dead-letters.jsonl");
-		assert.equal(record, true, "挂账清单写入");
+		assert.deepEqual(readdirSync(dir).filter((n) => n.startsWith("dl-")), [`dl-${dl.id}.json`], "不扫不出队");
+		assert.ok(!readdirSync(dir).includes("dead-letters.jsonl"), "不再写挂账清单");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

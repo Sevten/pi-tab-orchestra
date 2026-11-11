@@ -235,13 +235,9 @@ async function withSteward(
 	if (failure) throw failure;
 }
 
-const questionFrom = (s: Steward, text: string, label = "api-abc", tabSessionId = s.tabId): Omit<Mail, "id"> => ({
-	kind: "question",
-	originSessionId: s.originId,
-	from: { label, project: label.split("-")[0] },
-	question: { text, tabSessionId },
-	at: new Date().toISOString(),
-});
+// 2026-11-11：旧 question 邮件退役；提问走 kind:提问 delivery 信封（@N 路由保留）
+const questionFrom = (s: Steward, text: string, label = "api-abc", tabSessionId = s.tabId): Omit<Mail, "id"> =>
+	deliveryFrom(s, "提问", text, { label, tabSessionId });
 
 test("the card renderers are registered", async () => {
 	await withSteward(async (s) => {
@@ -268,17 +264,23 @@ test("命名（补录十四）：tab_spawn 为正名，switch_project 为同 han
 	});
 });
 
-test("question → card with triggerTurn:false, nothing injected, status bar armed", async () => {
+test("kind:提问 投递零信封：落 @N 看板 + 状态行，不渲染卡片不注入；旧 question 邮件退役丢弃", async () => {
 	await withSteward(async (s) => {
-		await s.mail(questionFrom(s, "A or B?"));
+		// 旧式 question 邮件：无生产者（ask_user 退役），到达即丢弃
+		await s.mail({
+			kind: "question",
+			originSessionId: s.originId,
+			from: { label: "api-abc", project: "api" },
+			question: { text: "legacy?", tabSessionId: s.tabId },
+			at: new Date().toISOString(),
+		});
+		assert.equal(s.sent.length, 0, "旧式 question 邮件不落卡");
+		assert.equal(s.statuses.get(STATUS_KEY), undefined);
 
-		const cards = s.sent.filter((m) => m.customType === MSG_QUESTION);
-		assert.equal(cards.length, 1);
-		assert.deepEqual(cards[0].options, { triggerTurn: false }, "must never steer the steward's running turn");
-		assert.match(cards[0].content, /\[tab 提问 @1 · api-abc \(api\)\]/);
-		assert.match(cards[0].content, /A or B\?/);
-		assert.equal(cards[0].details?.n, 1);
-		assert.equal(s.userMessages.length, 0, "a question must not inject anything into the LLM");
+		// 现役通道：kind:提问 delivery 信封 → 零信封（拉模式），@N 路由登记保留
+		await s.mail(questionFrom(s, "A or B?"));
+		assert.equal(s.sent.filter((m) => m.customType === MSG_QUESTION).length, 0, "提问零信封");
+		assert.equal(s.userMessages.length, 0, "提问不注入 LLM 上下文");
 		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@N 直回 tab（@1 api-abc）/);
 	});
 });
@@ -361,7 +363,7 @@ test("extension-injected input is never intercepted (no self-delivery loop)", as
 	});
 });
 
-test("reports still flow as follow-up user messages (regression: report path intact)", async () => {
+test("旧式报告邮件退役丢弃（2026-11-11 拍板）：回执投递已机械化，无 followUp 注入", async () => {
 	await withSteward(async (s) => {
 		await s.mail({
 			originSessionId: s.originId,
@@ -369,14 +371,12 @@ test("reports still flow as follow-up user messages (regression: report path int
 			report: "[RETURN REPORT | complete]\nOutcome: done",
 			at: new Date().toISOString(),
 		});
-		assert.equal(s.userMessages.length, 1);
-		assert.match(s.userMessages[0], /report from tab api-abc/);
-		assert.match(s.userMessages[0], /"deliverAs":"followUp"/);
-		assert.equal(s.sent.length, 0, "reports are not cards");
+		assert.equal(s.userMessages.length, 0, "报告邮件不注入");
+		assert.equal(s.sent.length, 0, "报告邮件不落卡");
 	});
 });
 
-test("tombstone card clears the dead tab's pending questions", async () => {
+test("旧式 tombstone 邮件退役丢弃（13d228a ⑤：自退留痕=看板事件）；现行通道=delivery 信封 tombstone 子类", async () => {
 	await withSteward(async (s) => {
 		await s.mail(questionFrom(s, "A or B?"));
 		await s.mail({
@@ -386,12 +386,8 @@ test("tombstone card clears the dead tab's pending questions", async () => {
 			tombstone: { sessionId: s.tabId, exitedAt: new Date().toISOString(), idleMinutes: 30 },
 			at: new Date().toISOString(),
 		});
-
-		const cards = s.sent.filter((m) => m.customType === MSG_TOMBSTONE);
-		assert.equal(cards.length, 1);
-		assert.equal(cards[0].details?.droppedQuestions, 1);
-		assert.match(cards[0].content, /带走 1 条未答问题/);
-		assert.equal(s.statuses.get(STATUS_KEY), undefined, "no advertising for a dead tab");
+		assert.equal(s.sent.filter((m) => m.customType === MSG_TOMBSTONE).length, 0, "旧式 tombstone 邮件不落卡");
+		// 现行通道（delivery 信封 tombstone 子类）另有专测覆盖（补录十七 §8-4）。
 		assert.equal(await s.input("hello"), undefined);
 		assert.equal(s.steers.length, 0);
 	});
@@ -517,13 +513,7 @@ const STALE = "This extension ctx is stale after session replacement or reload."
 test("stale ctx 回归：answer 路径在 await 回程后触碰失效 pi/ctx 也不抛错（handled 照常返回）", async () => {
 	let breakUi = false; // 模拟：answer 的 4s ctl 回程期间会话被替换，旧 ctx/pi 失效
 	await withSteward(async (s) => {
-		await s.mail({
-			kind: "question",
-			originSessionId: s.originId,
-			from: { label: `tab-${rand()}`, project: "pps-smoke" },
-			question: { text: "A or B?", tabSessionId: s.tabId },
-			at: new Date().toISOString(),
-		});
+		await s.mail(questionFrom(s, "A or B?", `tab-${rand()}`.replace("tab-", "api-") + "-x", s.tabId));
 		breakUi = true; // 此刻起旧运行时视为失效（模拟 await 窗口内的会话替换）
 		const handled = await s.input("@1 my answer is A"); // 触发 answer 路径：await 后触碰失效出口
 		assert.equal((handled as { action?: string }).action, "handled");
@@ -546,28 +536,22 @@ test("stale ctx 回归：answer 路径在 await 回程后触碰失效 pi/ctx 也
 test("stale ctx 回归：report 投递路径 sendUserMessage 抛 stale → 轮询器存活、后续问题照常落卡", async () => {
 	let broke = false;
 	await withSteward(async (s) => {
-		// 先投一封 report：sendUserMessage 此时抛 stale（旧实现会在 poller tick 里反复炸）
+		// 先投一封 watchdog 邮件：sendUserMessage 此时抛 stale（旧实现会在 poller tick 里反复炸）
 		await s.mail({
+			kind: "watchdog",
 			originSessionId: s.originId,
-			from: { label: `tab-${rand()}`, project: "pps-smoke" },
-			report: "[RETURN REPORT | complete] Outcome: ok",
+			from: { label: "watchdog", project: "pps-watchdog" },
+			report: "[watchdog] 异常信号注入",
 			at: new Date().toISOString(),
 		});
 		// 紧接着的 question 必须照常处理（轮询器未被破坏、去重不误伤）
-		await s.mail({
-			kind: "question",
-			originSessionId: s.originId,
-			from: { label: `tab-${rand()}`, project: "pps-smoke" },
-			question: { text: "still alive?", tabSessionId: s.tabId },
-			at: new Date().toISOString(),
-		});
-		const card = s.sent.find((m) => m.customType === MSG_QUESTION && m.content.includes("still alive?"));
-		assert.ok(card, "poller 必须在 stale 抛错后继续处理后续邮件");
+		await s.mail(questionFrom(s, "still alive?", `tab-${rand()}`, s.tabId));
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@N 直回 tab/, "poller 必须在 stale 抛错后继续处理后续邮件");
 		assert.ok(broke, "前提成立：sendUserMessage 确实抛过 stale");
 	}, (api) => {
 		const real = api.sendUserMessage as (c: string, o?: unknown) => void;
 		api.sendUserMessage = (c: string, o?: unknown) => {
-			if (typeof c === "string" && c.startsWith("[report from tab")) {
+			if (typeof c === "string" && (c.startsWith("[watchdog]") || c.startsWith("[report from tab"))) {
 				broke = true;
 				throw new Error(STALE); // 模拟会话替换后旧运行时失效
 			}

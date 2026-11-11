@@ -55,6 +55,10 @@ export interface WatchdogThresholds {
 	receiptUnhandledMin: number;
 	/** ⑨ 交付唤起：origin 空闲超阈且有无敲过的未消费投递（分钟，env PI_PPS_DELIVERY_WAKE_IDLE_MIN，默认 10）。 */
 	deliveryWakeIdleMin: number;
+	/** ⑩ 出向超时：下行投递后未被 tab 领取/消费（分钟，env PI_PPS_WD_OUT_STUCK_MIN，默认 30；§15.4 #9）。 */
+	outStuckMin: number;
+	/** ⑪ 畸形工具调用连发：同工具连续空壳调用 ≥ N（env PI_PPS_WD_TOOL_VOID_MAX，默认 3；§15.4 #8）。 */
+	toolVoidBurstMax: number;
 }
 
 export function resolveThresholds(env: Record<string, string | undefined> = process.env): WatchdogThresholds {
@@ -76,6 +80,8 @@ export function resolveThresholds(env: Record<string, string | undefined> = proc
 		debtQuestionMin: num("PI_PPS_WD_DEBT_QUESTION_MIN", 30),
 		receiptUnhandledMin: num("PI_PPS_WD_RECEIPT_STALE_MIN", 24 * 60),
 		deliveryWakeIdleMin: num("PI_PPS_DELIVERY_WAKE_IDLE_MIN", 10),
+		outStuckMin: num("PI_PPS_WD_OUT_STUCK_MIN", 30),
+		toolVoidBurstMax: num("PI_PPS_WD_TOOL_VOID_MAX", 3),
 	};
 }
 
@@ -114,6 +120,10 @@ export interface SnapshotView {
 	startedAt?: string;
 	/** 最后一次模型调用错误（截断原文+起始）；tab 侧自报。 */
 	lastError?: { message: string; at: string };
+	/** 同工具连续空壳调用（模型宣布 tool call 但从未执行）次数；旧快照缺失按 0（§15.4 #8）。 */
+	voidStreak?: number;
+	/** 空壳调用的工具名（voidStreak 的坐标）。 */
+	lastVoidTool?: string;
 	/** 本 episode 已投错误邮件时间（有则 provider-error 后备跳过，补录四③）。 */
 	errorMailedAt?: string;
 }
@@ -132,7 +142,10 @@ export type SignalKind =
 	| "debt-question"
 	| "receipt-unhandled"
 	// 拉模式短延迟交付唤起（2026-11-10 拍板）：origin 空闲 + 未消费投递
-	| "delivery-wake";
+	| "delivery-wake"
+	// 2026-11-11 追单（§15.4 #9/#8）：出向超时 + 畸形工具连发
+	| "out-stuck"
+	| "tool-void-burst";
 
 export interface WatchSignal {
 	kind: SignalKind;
@@ -260,6 +273,20 @@ export function evaluateSignals(
 				at: snap.lastEventAt ?? "",
 			});
 		}
+		// ⑪ 畸形工具连发（§15.4 #8）：同工具连续空壳调用 ≥ N——畸形=未执行即返回
+		// （模型宣布 tool call 但从未进入执行），与 err-burst（执行了报错）判据区分
+		const voidStreak = snap.voidStreak ?? 0;
+		if (voidStreak >= th.toolVoidBurstMax) {
+			out.push({
+				kind: "tool-void-burst",
+				originSessionId: "",
+				tabSessionId: snap.sessionId,
+				tabLabel: snap.label,
+				tabProject: snap.project,
+				detail: `${snap.label} (${snap.project}) 工具 ${snap.lastVoidTool ?? "?"} 畸形调用连续 ${voidStreak} 次（阈 ${th.toolVoidBurstMax}；空壳调用未执行即返回，疑似模型/供应商异常，可 tab_remodel）${coord}`,
+				at: snap.lastEventAt ?? "",
+			});
+		}
 		// ⑥ err-burst：连续工具失败 ≥ N（§15 订正：按 网络不可达/供应商异常/逻辑失败
 		// 分类计数，供应商类命中标注可 tab_remodel）
 		const streak = snap.failStreak ?? 0;
@@ -346,6 +373,49 @@ export interface DebtLedgerView {
  * ⑧ 回执（任意 kind）超 24h 未处置（待处置）→ receipt-unhandled。
  * 只对待处置判（已 ack 的投递终态已定，处置欠账走看板挂账视图，不再重复唤起）。
  */
+/**
+ * 出向超时下行视图（§15.4 #9）：mailbox 队列里未被领取/消费的 downlink 文件。
+ * 传输层事实：downlink 消费即删（恰好一次），队列里龄 ≥ N 的 = 收方一直没来取。
+ */
+export interface OutStuckView {
+	id: string;
+	/** 收方 tab 会话 id（下行按接收方寻址）。 */
+	toSessionId: string;
+	/** 收方展示标签（坐标展示用；缺省 ?）。 */
+	toLabel?: string;
+	/** 入队时间（ISO）。 */
+	queuedAt: string;
+	/** 发方 origin 会话 id（告警收件人）。 */
+	originSessionId: string;
+}
+
+/**
+ * ⑩ 出向超时（§15.4 #9 拍板新增）：下行（origin→tab downlink）投递后超 N 分钟
+ * 未被领取/消费 → 告警（同 debt-question 风格：冷却去重，非终身一次）；文本带
+ * downlink id 坐标便于 tab_history 直达。
+ */
+export function evaluateOutStuckSignals(
+	downlinks: OutStuckView[],
+	th: WatchdogThresholds,
+	now: number,
+): WatchSignal[] {
+	const out: WatchSignal[] = [];
+	for (const d of downlinks) {
+		const age = ageMin(d.queuedAt, now);
+		if (!Number.isFinite(age) || age < th.outStuckMin) continue;
+		out.push({
+			kind: "out-stuck",
+			originSessionId: d.originSessionId,
+			tabSessionId: d.toSessionId,
+			tabLabel: d.toLabel ?? "?",
+			tabProject: "?",
+			detail: `下行投递 ${d.id} → ${d.toLabel ?? d.toSessionId} 已 ${Math.round(age)} 分钟未被领取/消费（阈 ${th.outStuckMin} 分钟；tab_history 可直达查收）`,
+			at: d.queuedAt,
+		});
+	}
+	return out;
+}
+
 export function evaluateDebtSignals(
 	deliveries: DebtLedgerView[],
 	th: WatchdogThresholds,

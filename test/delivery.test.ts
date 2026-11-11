@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, utimesSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -219,36 +219,16 @@ test("buildLazyInjection：直接对话期用 digest；会话文件不可得 →
 	assert.match(fallback, /全文B/);
 });
 
-/* ---------------- COMM-ARCH-V2 §8-3：死信转挂账 ---------------- */
+/* ---------------- 死信扫退役（2026-11-11 拍板） ---------------- */
 
-test("sweepDeadLetters：超过 24h 未决的投递/问题转挂账清单后出队；普通报告不动", async () => {
-	const { sweepDeadLetters, writeMail, listMailFor } = await import("../mailbox.ts");
+test("死信扫退役：超龄未决投递不再 24h 转挂账出队，留在队列等消费/下行 TTL 收尾", async () => {
+	const { writeMail, listMailFor } = await import("../mailbox.ts");
 	const dir = tmp();
-	// 三封：投递、旧式问题、普通报告
 	writeMail(dir, { kind: "delivery", originSessionId: "dead-origin", from: { label: "api-1", project: "api" }, delivery: { kind: "结论", text: "结论正文", unclassified: false, tabSessionId: "t1" }, at: "2026-01-01T00:00:00Z" });
-	writeMail(dir, { kind: "question", originSessionId: "dead-origin", from: { label: "api-1", project: "api" }, question: { text: "还活着吗？", tabSessionId: "t1" }, at: "2026-01-01T00:00:00Z" });
-	writeMail(dir, { kind: "report", originSessionId: "dead-origin", from: { label: "api-1", project: "api" }, report: "旧报告", at: "2026-01-01T00:00:00Z" });
-	// 全部拨老 3 天
 	const old = new Date(Date.now() - 3 * 24 * 3600 * 1000);
 	for (const name of readdirSync(dir)) utimesSync(join(dir, name), old, old);
-
-	const swept = sweepDeadLetters(dir);
-	assert.equal(swept, 2, "投递+问题转挂账，报告交给 cleanExpired");
-	const left = listMailFor(dir, "dead-origin");
-	assert.equal(left.length, 1);
-	assert.equal(left[0].kind, "report");
-	const ledger = readFileSync(join(dir, "dead-letters.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-	assert.equal(ledger.length, 2);
-	assert.equal(ledger[0].originSessionId, "dead-origin");
-	assert.ok(ledger.some((r: { firstLine: string }) => r.firstLine === "结论正文"));
-	rmSync(dir, { recursive: true, force: true });
-});
-
-test("sweepDeadLetters：未到阈值的投递不动（24h 内照常等消费）", async () => {
-	const { sweepDeadLetters, writeMail, listMailFor } = await import("../mailbox.ts");
-	const dir = tmp();
-	writeMail(dir, { kind: "delivery", originSessionId: "o", from: { label: "a", project: "a" }, delivery: { kind: "结论", text: "x", unclassified: false, tabSessionId: "t" }, at: new Date().toISOString() });
-	assert.equal(sweepDeadLetters(dir), 0);
-	assert.equal(listMailFor(dir, "o").length, 1);
+	// 无任何扫除入口（sweepDeadLetters 已删）：邮件原样留在队列
+	assert.equal(listMailFor(dir, "dead-origin").length, 1, "超龄未决投递不再被扫出队");
+	assert.ok(!existsSync(join(dir, "dead-letters.jsonl")), "不再写挂账清单");
 	rmSync(dir, { recursive: true, force: true });
 });

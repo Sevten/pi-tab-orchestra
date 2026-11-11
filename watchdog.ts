@@ -20,12 +20,14 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { writeMail } from "./mailbox.ts";
 import { sessionIdFromSessionFile } from "./snapshot.ts";
+import type { DownlinkEnvelope } from "./downlink.ts";
 import { execTmux, parseListWindows, LIST_FORMAT } from "./tabs.ts";
 import {
 	annotateEvent,
 	appendEvents,
 	evaluateDebtSignals,
 	evaluateDeliveryWakeSignals,
+	evaluateOutStuckSignals,
 	evaluateSignals,
 	findOriginInEntries,
 	formatAlert,
@@ -33,6 +35,7 @@ import {
 	pruneAndFilter,
 	type DebtLedgerView,
 	type LedgerTabView,
+	type OutStuckView,
 	type SnapshotView,
 	type Verdict,
 	type WatchdogEvent,
@@ -86,6 +89,8 @@ export interface WatchdogFileConfig {
 	debtQuestionMin?: number;
 	receiptUnhandledMin?: number;
 	deliveryWakeIdleMin?: number;
+	outStuckMin?: number;
+	toolVoidBurstMax?: number;
 }
 
 export interface WatchdogRunConfig {
@@ -137,6 +142,8 @@ export function resolveWatchdogConfig(
 			debtQuestionMin: pick(envNum(env.PI_PPS_WD_DEBT_QUESTION_MIN), fileNum(file.debtQuestionMin), 30),
 			receiptUnhandledMin: pick(envNum(env.PI_PPS_WD_RECEIPT_STALE_MIN), fileNum(file.receiptUnhandledMin), 24 * 60),
 			deliveryWakeIdleMin: pick(envNum(env.PI_PPS_DELIVERY_WAKE_IDLE_MIN), fileNum(file.deliveryWakeIdleMin), 10),
+			outStuckMin: pick(envNum(env.PI_PPS_WD_OUT_STUCK_MIN), fileNum(file.outStuckMin), 30),
+			toolVoidBurstMax: pick(envNum(env.PI_PPS_WD_TOOL_VOID_MAX), fileNum(file.toolVoidBurstMax), 3),
 		},
 	};
 }
@@ -465,6 +472,42 @@ export function originSessionLastActive(
  * （tab sessionId → originSessionId，含已释放条目）。无 origin 地址的投递
  * 唤起无从投递，跳过（不虚报）。
  */
+/**
+ * 出向超时候选集（§15.4 #9）：mailbox 队列里全部未决 downlink（消费即删，
+ * 队列里即未领取）。origin 地址：信封 sender.sessionId 优先，registry 补映射；
+ * 两者皆无的下行无从告警，跳过（不虚报）。
+ */
+export function scanStuckDownlinks(dir: string, root: string): OutStuckView[] {
+	if (!existsSync(dir)) return [];
+	const reg = new Map<string, { origin?: string; label?: string }>();
+	for (const t of scanRegistryTabs(root)) {
+		if (!t.sessionFile) continue;
+		const sid = sessionIdFromSessionFile(t.sessionFile);
+		reg.set(sid, { origin: t.originSessionId, label: t.label });
+	}
+	const out: OutStuckView[] = [];
+	for (const name of readdirSync(dir)) {
+		if (!name.startsWith("dl-") || !name.endsWith(".json")) continue;
+		try {
+			const dl = JSON.parse(readFileSync(join(dir, name), "utf8")) as DownlinkEnvelope;
+			if (dl?.kind !== "downlink" || !dl.targetSessionId) continue;
+			const r = reg.get(dl.targetSessionId);
+			const origin = dl.sender.sessionId ?? r?.origin;
+			if (!origin) continue; // 无收件地址：唤起无从投递，不虚报
+			out.push({
+				id: dl.id,
+				toSessionId: dl.targetSessionId,
+				...(r?.label ? { toLabel: r.label } : {}),
+				queuedAt: dl.at,
+				originSessionId: origin,
+			});
+		} catch {
+			/* unreadable: skip（polling 侧 own path 兜底） */
+		}
+	}
+	return out;
+}
+
 export function scanUnconsumedDeliveries(root: string): WakeDeliveryView[] {
 	const registryOrigin = new Map<string, string>();
 	for (const t of scanRegistryTabs(root)) {
@@ -664,7 +707,9 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 			deps.windowIdByLabel,
 			deps.aliveWindowIds,
 			deps.legacy,
-		).concat(debtSignals);
+		).concat(debtSignals)
+		// ⑩ 出向超时（§15.4 #9）：mailbox 队列未决下行超阈（同 debt-question 风格，冷却去重）
+		.concat(evaluateOutStuckSignals(scanStuckDownlinks(deps.mailboxDir, deps.stateRoot), config.thresholds, now));
 		// origin 地址由 registry 直接供（不再逐会话解析面包屑）
 		for (const s of out) {
 			if (!s.originSessionId) {
