@@ -111,7 +111,7 @@ import { annotateSnapshotRunning } from "./reconcile-core.ts";
 import { renderBoard, resolveRecentWindowMs } from "./board-core.ts";
 import { applyBoardFilter, validateBoardFilter, zeroHitNote } from "./board-filter.ts";
 import { resolveHistoryTarget } from "./history-resolve.ts";
-import { decideClose } from "./close.ts";
+import { decideClose, quitTabMechanically } from "./close.ts";
 import {
 	candidateLines,
 	readHandoff,
@@ -1814,18 +1814,16 @@ export default function (pi: ExtensionAPI) {
 			// 执行关闭
 			let closedBy: "graceful-quit" | "kill-window";
 			if (decision.mode === "graceful") {
-				const sent = await tmux.sendText(tab!.windowId, "/quit");
-				if (!sent) {
-					const killed = await tmux.killTab(tab!.windowId);
-					if (!killed) return textResult(`Error: failed to close ${label} (both /quit and kill-window failed).`);
-					closedBy = "kill-window";
-				} else {
-					closedBy = "graceful-quit";
-				}
+				// 机械退出：Esc 清场 → /quit → 不死即 kill 兜底（退出指令绝不进模型回合）
+				const quit = await quitTabMechanically(tmux, tab!.windowId);
+				if (!quit.ok) return textResult(`Error: failed to close ${label} (both /quit and kill-window failed).`);
+				closedBy = quit.closedBy;
 			} else {
 				const killed = await tmux.killTab(tab!.windowId);
 				if (!killed) return textResult(`Error: failed to kill window ${tab!.windowId} (${label}).`);
 				closedBy = "kill-window";
+			}
+			if (closedBy === "kill-window") {
 				registry.remove(tab!.windowId);
 				if (tab!.sessionFile) removeSnapshotFile(resolveStateRoot(), sessionIdFromSessionFile(tab!.sessionFile));
 			}
@@ -1840,7 +1838,7 @@ export default function (pi: ExtensionAPI) {
 				...(tab!.sessionFile ? { sessionId: sessionIdFromSessionFile(tab!.sessionFile) } : {}),
 				reason,
 				closedBy,
-				forced: decision.mode !== "graceful",
+				forced: closedBy === "kill-window",
 				by: closedByWhom,
 				...(decision.unfinished
 					? { openItem: `未竟任务：tab 被 origin 强制关闭（${reason}），待重派` }
@@ -2097,11 +2095,13 @@ pi.registerTool({
 			"Read-only view of the deterministic tab lifecycle board — the same single source and renderer as /tab-board and the live board card. " +
 			"Each line = one tab: label (project) · phase (running/reported/exited/closed) · turns · age · ctx% · last action · model, plus " +
 			"report outcome, changes and open items where present, ⚑ pending-question markers and error streaks. " +
-			"Default shows running tabs plus tabs with open debts; all=true unfolds full history (no collapse); " +
+			"Default shows running tabs plus tabs with open debts plus unread rows, then a single counter line for settled history; " +
+			"full=true unfolds full history (no collapse) — this is the one history switch; all=true is a deprecated alias of full; " +
 			"detail=true prints each tab's full Outcome/Changes/Open items untruncated; debt=true filters to tabs with " +
 			"待处置/有欠账/需追问 deliveries (§6 disposition ledger, 补录十七). Zero-LLM; never disturbs a tab.",
 		parameters: Type.Object({
-			all: Type.Optional(Type.Boolean({ description: "Full history: do not collapse settled tabs into a counter line." })),
+			full: Type.Optional(Type.Boolean({ description: "Full history: unfold every settled historical tab (no collapse). The one history switch." })),
+			all: Type.Optional(Type.Boolean({ description: "(deprecated alias of full — use full=true) Full history: do not collapse settled tabs into a counter line." })),
 			detail: Type.Optional(Type.Boolean({ description: "Per-tab full report fields (Outcome/Changes/Open items) on continuation lines." })),
 			debt: Type.Optional(Type.Boolean({ description: "Only tabs with 待处置/有欠账/需追问 deliveries (§6 处置台账)." })),
 			label: Type.Optional(Type.String({ description: 'Filter by tab label prefix (e.g. "api-" matches api-1a2b3c4d). Empty result says so explicitly.' })),
@@ -2154,14 +2154,14 @@ pi.registerTool({
 				if (filtered.active && filtered.rows.length === 0) {
 					return textResult(zeroHitNote(f, filtered.total));
 				}
-				const all = params.all === true;
+				const full = params.full === true || params.all === true; // all = 废弃别名（等价 full）
 				const detail = params.detail === true;
 				const text = renderBoard(filtered.rows, {
 					now: new Date().toISOString(),
 					nowMs,
 					recentWindowMs: resolveRecentWindowMs(process.env),
 					ownership: summary,
-					...(all || detail ? { collapse: false } : {}),
+					...(full || detail ? { collapse: false } : {}),
 					...(detail ? { detail: true } : {}),
 					...(params.debt === true ? { debtOnly: true } : {}),
 				});

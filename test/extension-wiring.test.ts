@@ -239,6 +239,17 @@ async function withSteward(
 const questionFrom = (s: Steward, text: string, label = "api-abc", tabSessionId = s.tabId): Omit<Mail, "id"> =>
 	deliveryFrom(s, "提问", text, { label, tabSessionId });
 
+test("视图入口合并：tab_board 工具有 full 参数；all 标 deprecated（等价 full）", async () => {
+	await withSteward(async (s) => {
+		const tool = s.tools.get("tab_board") as { parameters?: { properties?: Record<string, { description?: string }> } } | undefined;
+		assert.ok(tool, "tab_board 已注册");
+		const props = tool.parameters?.properties ?? {};
+		assert.ok(props["full"], "full 为唯一历史展开开关");
+		assert.match(props["all"]?.description ?? "", /deprecated/i, "all 标废弃别名");
+		assert.match(props["full"]?.description ?? "", /Full history/i);
+	});
+});
+
 test("the card renderers are registered", async () => {
 	await withSteward(async (s) => {
 		assert.ok(s.renderers.has(MSG_QUESTION), "question card");

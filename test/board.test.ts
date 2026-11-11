@@ -117,7 +117,7 @@ test("renderBoard（§15 机械形态）：表头列序 + 机械三元组相位 
 		{ label: "api-1", project: "api", status: "running", lastAt: "", counts: { inCount: 1, inQuestions: 1, outCount: 0, unread: 0 } },
 	]);
 	const lines = text.split("\n");
-	assert.match(lines[0], /共 4：活窗 3 · 进 3⚑1 · 出 1/); // 活窗=回合内+空闲（已回执 settle 后停在提示符）
+	assert.match(lines[0], /共 4：活窗 2 · 进 3⚑1 · 出 1/); // 活窗=默认视图内的成活行（与页脚同域）
 	assert.equal(lines[1], "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 模型 | 来源 | 进/出/新");
 	// 紧急度排序：⚑提问 > 活窗 > 欠账；相位 = 机械三元组
 	assert.match(text, /api-1 \(api\) \| 回合内 \| .* \| 自有 \| 进 1⚑$/m);
@@ -128,7 +128,25 @@ test("renderBoard（§15 机械形态）：表头列序 + 机械三元组相位 
 	assert.ok(!text.includes("done-4 ("), "历史行折叠为计数提示（默认视图只列活窗+欠账）");
 	assert.ok(!text.includes("要点"), "要点列退役（§15 定稿）");
 	assert.ok(!text.includes("最近工具"), "最近工具列退役（§15 定稿）");
-	assert.match(text, /近 7 天 2 单历史（全史 \/portfolio，逐单 \/tab-board --all）/);
+	assert.match(text, /…已退历史 2 单（--full 或 \/portfolio 展开）/);
+});
+
+test("renderBoard --all：头部与页脚计数同域（默认视图），已退/兜底行不进头部（2026-11-11 口径统一回归）", () => {
+	const records = [
+		{ label: "live-1", project: "p", status: "running", lastAt: "t", counts: { inCount: 1, inQuestions: 0, outCount: 0, unread: 0 } },
+		{ label: "debt-2", project: "p", status: "reported", outcome: "ok", lastAt: "t", counts: { inCount: 2, inQuestions: 0, outCount: 0, unread: 0 } },
+		// 已退且无欠账：只作历史行（--all 才显示），不进任何计数
+		{ label: "old-exited", project: "p", status: "exited", exitedAt: "2026-01-02T00:00:00Z", lastAt: "t", counts: { inCount: 0, inQuestions: 0, outCount: 9, unread: 0 } },
+	];
+	const text = renderBoard(records as never, { collapse: false });
+	const lines = text.split("\n");
+	const footer = lines[lines.length - 1];
+	const core = footer.slice("[tab 计数] ".length);
+	assert.match(core, /^活窗 2 · 进 3/);
+	assert.ok(!core.includes("出 9"), "已退行出 9 不进合计");
+	assert.ok(lines[0].includes(core.split("（明细")[0].trim()), `头部与页脚同域：header=${lines[0]}`);
+	assert.match(lines[0], /共 3：/, "「共」仍是全记录数（含历史行）");
+	assert.ok(text.includes("old-exited ("), "--all 照显历史行但不计数");
 });
 
 test("renderBoard: 缺值填 —；已结束行照排轮次/龄/ctx%（补录十一第 3 条）", () => {
@@ -212,7 +230,17 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		assert.deepEqual(viaNew.map(stripTs), viaAlias.map(stripTs), "/tab-board ≡ /board 逐行一致（除时间戳）");
 		assert.ok(!viaNew.some((l) => l.includes("api-9 (api)")), "行集收敛：无欠账历史行两视图一致折叠");
 		const notified = viaAlias;
-		assert.ok(notified.join("\n").includes("近 7 天 1 单历史"), "历史行折叠计数提示仍在场");
+		assert.ok(notified.join("\n").includes("已退历史 1 单（--full 或 /portfolio 展开）"), "历史行折叠计数提示仍在场");
+		// 视图入口合并（2026-11-11 拍板）：--full = 唯一历史展开开关；--all 废弃别名等价 + 废弃提示
+		const viaFull: string[] = [];
+		const viaAll: string[] = [];
+		await commands.get("tab-board")!.handler("--full", { ...ctx, ui: { notify: (t: string) => viaFull.push(t) } });
+		await commands.get("tab-board")!.handler("--all", { ...ctx, ui: { notify: (t: string) => viaAll.push(t) } });
+		const fullText = viaFull.join("\n");
+		const allText = viaAll.join("\n");
+		assert.ok(fullText.includes("api-9 (api) |"), "--full 展开逐行全史");
+		assert.ok(!fullText.includes("已退历史"), "--full 不出折叠计数行");
+		assert.equal(stripTs(allText), `${stripTs(fullText)}\n（--all 已废弃：等价 --full，后续版本移除；请改用 --full）`, "--all 等价 --full（仅追加废弃提示）");
 		assert.equal(sent.length, 1); // 命令路径不 sendMessage
 		// 活看板：session_compact 一律重新注入在架卡（fromExtension 也不例外；
 		// 旧卡经 context_edit 原地刷新，压缩后换新卡）
@@ -820,7 +848,7 @@ test("仪表盘收敛：明细只留在跑+欠账者；近窗内已结无欠账�
 	assert.ok(lines.some((l) => l.startsWith("r-1 (p) | 回合内")));
 	assert.ok(!lines.some((l) => l.startsWith("f-1 (")));
 	assert.ok(!lines.some((l) => l.startsWith("o-1 (")));
-	assert.match(text, /近 \d+ 天 2 单历史（全史 \/portfolio，逐单 \/tab-board --all）/);
+	assert.match(text, /…已退历史 2 单（--full 或 \/portfolio 展开）/);
 	// 全史（--all）：逐单全量不折叠
 	const full = renderBoard([running, fresh, old], { collapse: false });
 	assert.ok(full.split("\n").some((l) => l.startsWith("o-1 (p) | 已退")));
@@ -1249,12 +1277,13 @@ test("未读层+kind 分流（2026-11-11 拍板）：结论进 N、通知仅未�
 
 test("STATE_ROOT 护栏：测试环境写生产状态目录必失败；非测试环境放行（结构性不可能回归）", async () => {
 	const { assertNotProductionStateRoot, isTestEnv, productionStateRoot } = await import("../test-guard.ts");
-	const prod = productionStateRoot();
+	const home = process.env["HOME"];
+	const prod = productionStateRoot({ HOME: home } as NodeJS.ProcessEnv);
 	assert.ok(isTestEnv({ NODE_ENV: "test" }), "NODE_ENV=test 即测试环境");
 	assert.ok(isTestEnv({ PI_PPS_TEST: "1" }), "专用标记即测试环境");
 	assert.ok(!isTestEnv({}), "无标记非测试环境");
 	// 违者 fail：测试环境写生产根 → throw（写路径 fail-fast 不落盘）
-	assert.throws(() => assertNotProductionStateRoot(prod), /拒绝写生产状态目录/);
+	assert.throws(() => assertNotProductionStateRoot(prod, { NODE_ENV: "test", HOME: home } as NodeJS.ProcessEnv), /拒绝写生产状态目录/);
 	// 隔离根照常放行
 	assert.doesNotThrow(() => assertNotProductionStateRoot("/tmp/pps-isolated"));
 	// 非测试环境不设防（生产扩展自身写生产根合法）

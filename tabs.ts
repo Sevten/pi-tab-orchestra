@@ -82,6 +82,10 @@ export function makeTmux(runner: TmuxRunner = execTmux) {
 		killTab(windowId: string): Promise<boolean> {
 			return run(["kill-window", "-t", windowId]).then((r) => r.ok);
 		},
+		/** 单键（如 Escape：清空 composer / 中断排队输入）。 */
+		sendKeys(windowId: string, key: string): Promise<boolean> {
+			return run(["send-keys", "-t", windowId, key]).then((r) => r.ok);
+		},
 		readPane(windowId: string): Promise<string> {
 			return run(["capture-pane", "-p", "-t", windowId]).then((r) => r.stdout);
 		},

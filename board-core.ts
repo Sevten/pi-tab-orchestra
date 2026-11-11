@@ -592,12 +592,15 @@ export function renderBoard(
 	opts?: { now?: string; nowMs?: number; recentWindowMs?: number; collapse?: boolean; detail?: boolean; debtOnly?: boolean; ownership?: OwnershipSummary; projectionDegraded?: string },
 ): string {
 	const nowMs = opts?.nowMs ?? Date.now();
-	const live = records.filter(isLiveRow).length;
-	const t = totalsCounts(records);
+	// 计数真源（2026-11-11 口径统一）：头部与页脚同域 = 默认视图（isLiveOrDebtRow）
+	// ——旧路径按全表（含已退/兜底行）数「活窗/出」，与页脚矛盾。
+	const view = records.filter(isLiveOrDebtRow);
+	const live = view.filter(isLiveRow).length;
+	const t = totalsCounts(view);
 	const header =
 		`[tab 看板] 共 ${records.length}：活窗 ${live} · 进 ${t.inCount}${t.inQuestions > 0 ? `⚑${t.inQuestions}` : ""} · 出 ${t.outCount}${t.unread > 0 ? ` · 新 ${t.unread}` : ""}` +
 		(opts?.now ? ` · @ ${opts.now}` : "") +
-		"（历史行 --all；结构化 /portfolio）";
+		"（历史行 --full；结构化 /portfolio）";
 	if (records.length === 0) return `${header}\n（本会话没有 tab 记录）`;
 	const lines: string[] = [header, BOARD_TABLE_HEADER];
 	const settled: TabRecord[] = [];
@@ -633,14 +636,19 @@ export function renderBoard(
 		}
 	}
 	if (settled.length > 0 && collapse) {
-		const days = opts?.recentWindowMs ? Math.round(opts.recentWindowMs / 3600000 / 24) : Math.round(BOARD_RECENT_DEFAULT_H / 24);
-		lines.push(`…近 ${days} 天 ${settled.length} 单历史（全史 /portfolio，逐单 /tab-board --all）`);
+		// 视图入口合并（2026-11-11 拍板）：默认视图 = 活跃 + 欠账 + 未读 + 本计数行；
+		// --full = 唯一历史展开开关（--all 降为废弃别名）。
+		lines.push(`…已退历史 ${settled.length} 单（--full 或 /portfolio 展开）`);
 	}
 	if (opts?.ownership) {
+		// 存活核对（2026-11-11 口径统一）：归属判定只覆盖 running 行，等式只对 running 行成立；
+		// 已结算（空闲/已回执但有欠账）行单列，不再与 running 归属数硬凑一个「=」。
 		const o = opts.ownership;
+		const liveRunning = view.filter((r) => r.status === "running" && isLiveRow(r)).length;
+		const settledLive = live - liveRunning;
 		lines.push(
 			o.available
-				? `存活核对：活窗 ${live} = 窗口持有 ${o.window} + 快照活跃 ${o.fresh}${o.unknown > 0 ? ` + 未判定 ${o.unknown}（保守计活窗）` : ""} · 无主快照 ${o.orphaned}${o.deadInferred > 0 ? ` + 台账死账 ${o.deadInferred}` : ""}（不计活窗）`
+				? `存活核对：running 行 ${liveRunning} = 窗口持有 ${o.window} + 快照活跃 ${o.fresh}${o.unknown > 0 ? ` + 未判定 ${o.unknown}（保守计活窗）` : ""}${settledLive > 0 ? ` · 已结算空闲行 ${settledLive}` : ""} · 活窗合计 ${live} · 无主快照 ${o.orphaned}${o.deadInferred > 0 ? ` + 台账死账 ${o.deadInferred}` : ""}（不计活窗）`
 				: `存活核对不可用（tmux 不可用；活窗计数保守沿用，未做归属判定）`,
 		);
 	}

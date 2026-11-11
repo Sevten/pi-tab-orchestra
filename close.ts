@@ -97,3 +97,39 @@ export function decideClose(input: CloseDecisionInput): CloseDecision {
 				: `${tab.label}'s control plane is unreachable (dead process or stuck UI). Use force: true to kill the window outright.`,
 	};
 }
+
+
+/** 机械退出所需的 tmux 面（与 Tmux 结构兼容，测试可注入假实现）。 */
+export interface QuitTmux {
+	sendKeys(windowId: string, key: string): Promise<boolean>;
+	sendText(windowId: string, text: string, submit?: boolean): Promise<boolean>;
+	windowAlive(windowId: string): Promise<boolean>;
+	killTab(windowId: string): Promise<boolean>;
+}
+
+/**
+ * 机械优雅退出（2026-11-11 修复「退出指令泄漏成对话输入」）：
+ * ①先 Esc 清空 composer / 打断排队输入（否则起回合时 /quit 被拼进用户消息）；
+ * ②送 /quit；③窗口必须**真死**——仍存活即在有限等待后立即 kill-window 兜底。
+ * 退出绝不进模型回合（实测：/quit 一旦被当输入起回合，模型会回一个 kind:提问
+ * 才死，并产出投递/未读/⚑ 假账）。
+ */
+export async function quitTabMechanically(
+	tmux: QuitTmux,
+	windowId: string,
+	opts: { waitMs?: number; sleepMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<{ ok: boolean; closedBy: "graceful-quit" | "kill-window" }> {
+	const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+	const total = opts.waitMs ?? 4000;
+	const step = opts.sleepMs ?? 250;
+	await tmux.sendKeys(windowId, "Escape").catch(() => false);
+	const sent = await tmux.sendText(windowId, "/quit").catch(() => false);
+	if (sent) {
+		for (let waited = 0; waited < total; waited += step) {
+			await sleep(step);
+			if (!(await tmux.windowAlive(windowId))) return { ok: true, closedBy: "graceful-quit" };
+		}
+	}
+	const killed = await tmux.killTab(windowId).catch(() => false);
+	return { ok: killed, closedBy: "kill-window" };
+}

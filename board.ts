@@ -409,7 +409,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 
 /**
  * 渲染单一来源：collectRecords + renderBoard（提取+落盘+渲染）。allHistory=全史
- * （/tab-board --all）。
+ * （/tab-board --full；--all 为废弃别名）。
  */
 export function buildBoardText(
 	entries: unknown[],
@@ -898,7 +898,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 		await refreshOwnershipContext();
 		const ui = ctx.ui;
 		const flags = args.trim().split(/\s+/);
-		const all = flags.includes("--all");
+		// 视图入口合并（2026-11-11 用户拍板）：--full 为唯一历史展开开关；
+		// --all 降为废弃别名（等价 --full，沿用 /board 别名处置惯例：先标注后删）。
+		const full = flags.includes("--full") || flags.includes("--all");
+		const legacyAll = flags.includes("--all") && !flags.includes("--full");
 		// 一次性收敛（补录十八）：/tab-board --prune-legacy [--confirm]。默认 dry-run
 		// 只算不写，打印将标记/跳过的行数与理由；--confirm 才写盘。幂等。
 		if (flags.includes("--prune-legacy")) {
@@ -949,8 +952,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 			}
 			return;
 		}
-		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", { allHistory: all });
-		notifyQuiet(ui, text);
+		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", { allHistory: full });
+		notifyQuiet(ui, legacyAll ? `${text}\n（--all 已废弃：等价 --full，后续版本移除；请改用 --full）` : text);
 	};
 
 	/** gc-snapshots 结果摘要（dry-run 与 confirm 同一文案骨架）。 */

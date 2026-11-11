@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decideClose, type CloseDecisionInput } from "../close.ts";
+import { decideClose, quitTabMechanically, type CloseDecisionInput, type QuitTmux } from "../close.ts";
 
 const tab = { windowId: "@5", label: "api-1", project: "/proj/api", sessionFile: "/x/a.jsonl" };
 const base: Omit<CloseDecisionInput, "tab" | "force" | "reason"> = {
@@ -75,4 +75,50 @@ test("tab_close: force 直接 kill；运行中强制关闭 → unfinished 转挂
 	const forcedDone = decideClose({ ...base, tab, isIdle: null, ledgerStatus: "reported", force: true, reason: "x" });
 	assert.equal(forcedDone.ok, true);
 	if (forcedDone.ok) assert.equal(forcedDone.unfinished, false);
+});
+
+/* ------------------------------------------------------------------ */
+/* 机械退出（2026-11-11 修复：退出指令泄漏成对话输入）                   */
+/* ------------------------------------------------------------------ */
+
+function fakeQuitTmux(over: { dieAfter?: number; sentOk?: boolean; killOk?: boolean } = {}) {
+	const calls: string[] = [];
+	let alive = true;
+	let pastes = 0;
+	const tmux: QuitTmux = {
+		async sendKeys(_w, key) { calls.push(`keys:${key}`); return true; },
+		async sendText(_w, text) {
+			calls.push(`text:${text}`);
+			pastes++;
+			return over.sentOk !== false;
+		},
+		async windowAlive() { return alive; },
+		async killTab() { calls.push("kill"); alive = false; return over.killOk !== false; },
+	};
+	return { tmux, calls, get alive() { return alive; }, get pastes() { return pastes; } };
+}
+
+test("机械退出：先 Esc 清场再送 /quit，窗口按时死亡 → graceful-quit（不 kill、不起回合）", async () => {
+	const f = fakeQuitTmux();
+	// windowAlive 首次查询即死（模拟 /quit 生效）
+	const tmux: QuitTmux = { ...f.tmux, async windowAlive() { return false; } };
+	const r = await quitTabMechanically(tmux, "@5", { waitMs: 1000, sleepMs: 100 });
+	assert.deepEqual(r, { ok: true, closedBy: "graceful-quit" });
+	assert.deepEqual(f.calls, ["keys:Escape", "text:/quit"], "Esc 在前、/quit 在后、无 kill");
+});
+
+test("机械退出：/quit 后窗口仍存活（被当用户消息起了回合）→ 立即 kill 兜底", async () => {
+	const f = fakeQuitTmux(); // windowAlive 恒 true
+	const r = await quitTabMechanically(f.tmux, "@5", { waitMs: 300, sleepMs: 100, sleep: async () => {} });
+	assert.deepEqual(r, { ok: true, closedBy: "kill-window" });
+	assert.ok(f.calls.includes("kill"), "存活则 kill");
+});
+
+test("机械退出：发送失败也走 kill；kill 失败则 ok=false（两种手段都失败）", async () => {
+	const f = fakeQuitTmux({ sentOk: false });
+	const r = await quitTabMechanically(f.tmux, "@5", { waitMs: 100, sleepMs: 100, sleep: async () => {} });
+	assert.deepEqual(r, { ok: true, closedBy: "kill-window" });
+	const f2 = fakeQuitTmux({ sentOk: false, killOk: false });
+	const r2 = await quitTabMechanically(f2.tmux, "@5", { waitMs: 100, sleepMs: 100, sleep: async () => {} });
+	assert.equal(r2.ok, false);
 });

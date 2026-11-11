@@ -26,7 +26,7 @@ alias pi='tmux new-session -A -s pi-main pi'
 | `/switch-project` | picker：当前项目的旧会话 adopt 成 tab，或去别的项目开新 tab |
 | `/switch-here <路径>` | 把当前会话迁到目标项目并**原地切换**：不新开 tab、不退出 pi，保持 tmux 窗口布局 |
 | `/return-project [--close]` | （在 tab 里）给派遣来源发一份报告；`--close` 发完退出 |
-| `/tab-board [--all]` | 确定性 tab 生命周期看板（派遣/回执/自退）：与工具 `tab_board` 同名同源；`--all` 全史不折叠。`/board` 为废弃别名（同 handler，逐行一致，将移除） |
+| `/tab-board [--full]` | 确定性 tab 生命周期看板（派遣/回执/自退）：与工具 `tab_board` 同名同源；默认 = 活跃+欠账+未读+「已退历史 N 单」计数行，`--full` 逐行全史（唯一历史开关）。`--all` 与 `/board` 均为废弃别名（等价，将移除） |
 | `/quit` | pi 原生命令，退出即关闭本 tab |
 
 切走后原 tab 继续输出，随时 `/tabs` 切回去看。
