@@ -165,6 +165,8 @@ env 配置告警等一律走 `debug.ts`（`PI_PPS_DEBUG=1` 才输出到 stderr�
 ## 注意
 
 - pi 必须运行在 tmux 内，否则 tab 功能不可用（会明确报错，无降级）
+- **升级本扩展后必须重载 pi**（`/reload` 或重启窗口）：watchdog 跑在每个 origin pi **进程内**，重载只影响被重载的进程；其它还活着的旧进程会继续用旧代码。新版已加自保：进程加载版本与磁盘版本不一致时，watchdog **拒绝发告警并自停 ticker**，同时提示「代码已更新，请重载」
+- watchdog 不需要额外守护进程；`systemctl --user` 的 `pi-pps-watchdog.timer` 默认**停用**（只是外部调度备用入口，启用会与进程内 ticker 形成两个写者）。运维排查见 `docs/BOARD-EVENTS-UNIFY.md` §P8
 - 一个会话文件同时只能被一个 tab 打开（重复派遣会被拒绝并提示聚焦已有 tab）
 - 依赖：tmux、全局安装 pi；tab 内 pi 需能读到本扩展（上面的用户级安装即满足）
 

@@ -3,24 +3,22 @@
  * 自愈回路"）。零 LLM、确定性；唯一写路径是投递 mailbox 唤醒邮件（运行器
  * 脚本做，本模块只判定）。
  *
- * 五类信号（优先零估算信号，报警=通知 origin 判断，不自动处置）：
- * ① 挂起未答 ask_user 超时——台账（board ledger）pendingQuestions>0 且
- *    事件时间超阈；origin 地址 = 台账文件名（即 origin sessionId）。
- * ② dispatched 但事件静默超阈（活动相位）——快照 dispatched=true、
- *    phase != idle 且 lastEventAt 超阈（idle 相位归 silent-idle，不重叠）。
- * ③ 单命令运行超长——快照 currentTool.startedAt 超阈（新增字段；旧快照
- *    缺字段则信号不可得，跳过不误报）。
- * ④ overdue 超时未回执——台账（P7 board 生命周期台账）tab 仍 running 且
- *    lastAt 超阈：疑似契约违约（不 return）或死亡无痕（无 tombstone）。
- * ⑤ silent-idle 长时间静默——快照 dispatched 且 phase=idle、lastEventAt
- *    超阈（独立阈值、更短）：干完活在发呆，疑似忘记 return 契约。
- * ⑥ err-burst 连续失败——快照 failStreak ≥ N：疑似死磕错误路线。
- * 未采纳候选（取舍理由见 DESIGN-final §7 Phase 9 实施记录）：stagnant/
- * unresponsive（与②同数据源同语义）、budget（台账无预算字段）、
- * deep-check/scope-drift（非纯机械，违背零 LLM 口径）、origin-long-turn
- * （设计文档明示 backlog，不改变 P9 范围）。
+ * **信号面 = 纯异常五信号**（2026-11-11 终稿，与 `version.ts` 的
+ * WATCHDOG_SIGNAL_KINDS 同源）：
+ *  ④ err-burst        快照 failStreak ≥ N（连续工具失败）
+ *  ⑤ provider-error   供应商报错（额度/限流/服务异常）
+ *  ⑪ tool-void-burst  同工具连续空壳调用 ≥ N（宣布调用但从未执行）
+ *  ⑩ out-stuck        下行投递后未被领取/消费超阈
+ *  ② turn-hung        非空闲相位整体无事件超阈（回合结算缺失）
  *
- * 去重冷却：同 (origin, tab, 信号) 在冷却窗内只报一次（状态文件由运行器
+ * **已退役、不得复活**（状态提醒类一律移入看板信息层，永不告警）：
+ *  - ① 挂起未答提问超时、③ 单命令超长、④ overdue 未回执、
+ *    ⑤ silent-idle 长时间静默、⑥ 轮次/运行龄/ctx 水位；
+ *  - delivery-wake（投递唤醒）同期退役。
+ *  催办（异常已呈现但超时无处置）用独立 kind `watchdog-urge` 落校准数据，
+ *  不伪造成任何异常 kind。
+ *
+ * 去重冷却：同 (origin, tab, 信号) 在冷却窗内只报一次（状态文件由调用方
  * 持久化、本模块纯更新）。
  */
 

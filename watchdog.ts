@@ -52,6 +52,7 @@ import {
 } from "./reconcile-core.ts";
 import { ctlDir } from "./snapshot.ts";
 import type { WatchSignal } from "./watchdog-core.ts";
+import { computeCodeVersion, LOADED_CODE_VERSION, versionsDiffer, WATCHDOG_SIGNAL_KINDS } from "./version.ts";
 
 /** 轮询周期（毫秒）：tick 只读磁盘，默认 60s。 */
 export const WD_INTERVAL_ENV_VAR = "PI_PPS_WD_INTERVAL_MS";
@@ -537,16 +538,23 @@ export interface WatchdogTickDeps {
 	log?: (msg: string) => void;
 	/** 存活核对（补录十七，与 GC 共享判定）：label→windowId 映射。缺省 = 不做窗口核对。 */
 	windowIdByLabel?: WindowIdByLabel;
-	/** tmux 存活 windowId 集合。与上者同时给出才启用 overdue/silent-idle 告警前核对。 */
+	/** tmux 存活 windowId 集合。与上者同时给出才启用 turn-hung 告警前存活核对。 */
 	aliveWindowIds?: Set<string>;
 	/** 补录十八：tmux 窗口名集合 + 会话新鲜 label 集（无 windowId 行的第二判定路径）。 */
 	legacy?: LegacyAliveContext;
+	/** 进程实际加载的代码版本（默认 = 模块首载冻结的 LOADED_CODE_VERSION；测试可注入）。 */
+	version?: string;
+	/** 现算磁盘版本（默认 computeCodeVersion；测试可注入模拟升级）。 */
+	versionNow?: () => string;
+	/** 版本不一致时的回调（通知用户重载；每进程一次由调用方保证）。 */
+	onVersionDrift?: (loaded: string, onDisk: string) => void;
 }
 
 /**
- * 存活核对（补录十七，修「tab 已关闭仍反复告警」）：overdue/silent-idle 在
- * emit 前先核对窗口与进程是否存活（与台账 GC 共享 isTabAliveByLabel 单一
- * 判定）；已消亡相位行在 evaluateSignals 入口即被过滤。
+ * 存活核对（补录十七，修「tab 已关闭仍反复告警」）：turn-hung 在 emit 前先
+ * 核对窗口与进程是否存活（与台账 GC 共享 isTabAliveByLabel 单一判定）；
+ * 已消亡相位行在 evaluateSignals 入口即被过滤。旧 overdue/silent-idle 信号已
+ * 退役（见 watchdog-core 头部信号面）。
  */
 export function filterDeadSignals(
 	signals: WatchSignal[],
@@ -582,7 +590,8 @@ export function scanAnomalySignals(
 			scanLedgers(deps.stateRoot),
 			scanSnapshots(deps.stateRoot),
 		);
-		// 2026-11-11 收缩：投递债类（⚑/回执挂账）移入看板信息层，不再评信号。
+		// 2026-11-11 收缩：状态提醒类（⚑/回执挂账/轮次/龄/ctx/单命令/silent-idle）
+		// 全部移入看板信息层，不再评信号——此处只留纯异常五信号。
 		const out = filterDeadSignals(
 			evaluateSignals(ledgers, snapshots, th, now),
 			deps.windowIdByLabel,
@@ -612,6 +621,17 @@ export function scanAnomalySignals(
 export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	const now = (deps.now ?? Date.now)();
 	const log = deps.log ?? (() => {});
+	// 版本对齐（单 4）：加载版 ≠ 磁盘版 ⇒ 本进程跑的是过期代码，**拒绝发告警**
+	// （宁可静默，不可发旧口径/已退役信号）。选择「拒绝发告警」而非进程内自退：
+	// watchdog 是 pi 进程内的 setInterval，替不了宿主进程；自退由 startWatchdog
+	// 在该判定成立时停掉 ticker（等价退出，且可通知用户重载）。
+	const loadedVersion = deps.version ?? LOADED_CODE_VERSION;
+	const onDiskVersion = (deps.versionNow ?? (() => computeCodeVersion()))();
+	if (versionsDiffer(loadedVersion, onDiskVersion)) {
+		log(`version drift: loaded ${loadedVersion} ≠ repo ${onDiskVersion} — refusing to alert (reload pi to load new code)`);
+		deps.onVersionDrift?.(loadedVersion, onDiskVersion);
+		return;
+	}
 	let fileRaw: string | undefined;
 	try {
 		fileRaw = readFileSync(configPath(deps.stateRoot), "utf8");
@@ -622,6 +642,10 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	if (!config.enabled) return; // 一键关：零打扰
 	const state = loadState(deps.stateRoot);
 	const signals = scanAnomalySignals(deps, config.thresholds, now);
+	// 可观测（单 4 必修 3）：每轮 tick 输出版本戳 + 信号面清单（debug 开关下）。
+	log(
+		`tick @ ${new Date(now).toISOString()} version=${loadedVersion} signals=[${WATCHDOG_SIGNAL_KINDS.join(",")}] hits=${signals.length}`,
+	);
 	const urgeMs = resolveUrgeMin(process.env) * 60000;
 	const proj = readProjection(deps.stateRoot);
 	const urged: { originSessionId: string; line: string }[] = [];
@@ -737,6 +761,8 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 					type: "watchdog",
 					// 结构化子类（来自信号种类，不看正文）：纯催办 = urge；含首报 = anomaly
 					subtype: box.kinds.size === 1 && box.kinds.has("urge") ? "urge" : "anomaly",
+					// 单 4 必修 3：信封带产生它的版本——「旧进程发的旧格式」一眼可辨
+					version: loadedVersion,
 				},
 				tabSessionId: "",
 			},
@@ -771,6 +797,8 @@ export function startWatchdog(opts: {
 	sessionsRoot?: string;
 	intervalMs?: number;
 	log?: (msg: string) => void;
+	/** 版本不一致（磁盘代码比本进程新）时的通知回调；ticker 随后自停。 */
+	onVersionDrift?: (loaded: string, onDisk: string) => void;
 }): WatchdogHandle {
 	const stateRoot = opts.stateRoot || process.env[WD_STATE_ROOT_ENV_VAR] || join(homedir(), ".pi", "agent", "pi-project-switcher");
 	const raw = Number(process.env[WD_INTERVAL_ENV_VAR] ?? "");
@@ -801,6 +829,18 @@ export function startWatchdog(opts: {
 			return {};
 		}
 	};
+	// 版本对齐（单 4）：本进程加载的代码 vs 磁盘此刻的代码。不一致 = 有人在跑旧版
+	// 扩展（pi 未重载），此时 watchdog 自停 ticker（等价「主动退出」）+ 通知用户，
+	// 绝不再发旧口径/已退役信号。
+	const loadedVersion = LOADED_CODE_VERSION;
+	let stopped = false;
+	let driftNotified = false;
+	const stop = (reason: string): void => {
+		if (stopped) return;
+		stopped = true;
+		clearInterval(timer);
+		(opts.log ?? (() => {}))(`stopped: ${reason}`);
+	};
 	const tickOnce = async (): Promise<void> => {
 		try {
 			const alive = await fetchAlive();
@@ -809,6 +849,18 @@ export function startWatchdog(opts: {
 				mailboxDir: opts.mailboxDir,
 				...(opts.log ? { log: opts.log } : {}),
 				...alive,
+				version: loadedVersion,
+				...(opts.onVersionDrift
+					? {
+							onVersionDrift: (loaded, onDisk) => {
+								if (!driftNotified) {
+									driftNotified = true;
+									opts.onVersionDrift?.(loaded, onDisk);
+								}
+								stop(`version drift ${loaded} → ${onDisk}`);
+							},
+						}
+					: {}),
 			});
 		} catch (err) {
 			(opts.log ?? (() => {}))(`tick failed: ${err instanceof Error ? err.message : String(err)}`);

@@ -789,6 +789,21 @@ export default function (pi: ExtensionAPI) {
 			watchdogHandle = startWatchdog({
 				mailboxDir,
 				log: debugLogger("[pi-project-switcher watchdog]"),
+				// 单 4：磁盘代码比本进程新（pi 未重载）→ watchdog 自停 + 明确告知用户。
+				// 旧版进程继续发告警是实测过的坑（重载后仍收到已退役 silent-idle 旧格式信）。
+				onVersionDrift: (loaded, onDisk) => {
+					const msg =
+						`pi-project-switcher 代码已更新（本进程加载 ${loaded}，磁盘 ${onDisk}）：` +
+						`watchdog 已自停以免发出旧口径告警。重载 pi 以启用新代码。`;
+					try {
+						pi.sendMessage(
+							{ customType: "tab-counts", content: msg, display: true, details: { version: onDisk, source: "version-drift" } },
+							{ triggerTurn: false },
+						);
+					} catch {
+						/* 通知失败不阻断（debug 里仍有记录） */
+					}
+				},
 			});
 			// 台账对账 GC（补录十七，触发②session_start）：tmux 存活集合对账，
 			// running 行窗口消亡 →「已消亡(推断)」；顺带清过期快照缓存。fire-and-forget。

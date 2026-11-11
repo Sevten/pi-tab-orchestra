@@ -65,7 +65,12 @@ export interface QuestionPayload {
  */
 export type SystemNotice =
 	| { type: "tombstone"; sessionId: string; exitedAt: string; idleMinutes: number }
-	| { type: "watchdog"; subtype?: "anomaly" | "urge" }
+	| {
+			type: "watchdog";
+			subtype?: "anomaly" | "urge";
+			/** 产生这条告警的 watchdog 代码版本（单 4：旧进程发的旧格式一眼可辨）。 */
+			version?: string;
+	  }
 	| { type: "tab-error"; streak: number; startedAt: string };
 
 /**
