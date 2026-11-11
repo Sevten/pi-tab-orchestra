@@ -1114,6 +1114,14 @@ export const BOARD_TICK_DEFAULT_MS = 30_000;
 /** TTL 对齐维护：空闲触发阈值 env（分钟，按 provider 保守配）。 */
 export const COMPACT_IDLE_ENV_VAR = "PI_PPS_COMPACT_IDLE_MIN";
 export const COMPACT_IDLE_DEFAULT_MIN = 35;
+/** 空闲定时判变注入阈（分钟，2026-11-11 拍板：敲门退役改判变定时注入）。 */
+export const IDLE_PUSH_ENV_VAR = "PI_PPS_IDLE_PUSH_MIN";
+export const IDLE_PUSH_DEFAULT_MIN = 10;
+
+export function resolveIdlePushMin(env: Record<string, string | undefined> = process.env): number {
+	const n = Number(env[IDLE_PUSH_ENV_VAR]);
+	return Number.isFinite(n) && n > 0 ? n : IDLE_PUSH_DEFAULT_MIN;
+}
 
 export function resolveBoardTickMs(env: Record<string, string | undefined> = process.env): number {
 	const n = Number(env[BOARD_TICK_ENV_VAR]);

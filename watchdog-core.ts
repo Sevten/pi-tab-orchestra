@@ -53,8 +53,6 @@ export interface WatchdogThresholds {
 	debtQuestionMin: number;
 	/** ⑧ DebtView：回执未处置超时（分钟，拍板 24h）。 */
 	receiptUnhandledMin: number;
-	/** ⑨ 交付唤起：origin 空闲超阈且有无敲过的未消费投递（分钟，env PI_PPS_DELIVERY_WAKE_IDLE_MIN，默认 10）。 */
-	deliveryWakeIdleMin: number;
 	/** ⑩ 出向超时：下行投递后未被 tab 领取/消费（分钟，env PI_PPS_WD_OUT_STUCK_MIN，默认 30；§15.4 #9）。 */
 	outStuckMin: number;
 	/** ⑪ 畸形工具调用连发：同工具连续空壳调用 ≥ N（env PI_PPS_WD_TOOL_VOID_MAX，默认 3；§15.4 #8）。 */
@@ -79,7 +77,6 @@ export function resolveThresholds(env: Record<string, string | undefined> = proc
 		globalCooldownMin: num("PI_PPS_WD_GLOBAL_COOLDOWN_MIN", 5),
 		debtQuestionMin: num("PI_PPS_WD_DEBT_QUESTION_MIN", 30),
 		receiptUnhandledMin: num("PI_PPS_WD_RECEIPT_STALE_MIN", 24 * 60),
-		deliveryWakeIdleMin: num("PI_PPS_DELIVERY_WAKE_IDLE_MIN", 10),
 		outStuckMin: num("PI_PPS_WD_OUT_STUCK_MIN", 30),
 		toolVoidBurstMax: num("PI_PPS_WD_TOOL_VOID_MAX", 3),
 	};
@@ -456,87 +453,6 @@ export function evaluateDebtSignals(
 /* ⑨ 交付唤起（拉模式短延迟，2026-11-10 拍板）                          */
 /* ------------------------------------------------------------------ */
 
-/** 未消费投递的唤起视图（projection.unacked 权威态 / 旧账本待处置回放的精炼）。 */
-export interface WakeDeliveryView {
-	id: string;
-	tab: string;
-	kind: string;
-	/** 交付（deliver）时间 ISO，「已等」时长起算点。 */
-	settledAt: string;
-	originSessionId: string;
-	/** 接收方已终态（reported/exited/closed/dead-inferred）：不参与敲门（2026-11-11 拍板）。 */
-	receiverTerminal?: boolean;
-}
-
-/**
- * 交付唤起判定（纯函数；去重状态由调用方持久化；2026-11-11 晨会拍板改语义：
- * 「新账敲门，旧账沉默」）：
- * - 候选 = 未消费投递 ∧ 接收方未终态 ∧ origin 空闲超 N 分钟 ∧ 该投递从未敲过
- *   （wakeState 无记录 = 新账）；旧债未消费不重敲（每沉默周期重发已废除）；
- * - 同一投递终身只敲一次：敲过即记 deliveryWakeAt，永不再敲（去重收敛为
- *   「新账一次」——账还在，只是不再敲门，明细与提醒走看板/工具拉取）；
- * - 冷启动豁免（2026-11-11 实测误报修复：04:11Z 首敲把 delivery-ledger 回放的
- *   19h 僵尸旧账当新账全量敲门，而看板进 N 只数投影 unacked → 「进 0 却敲」）：
- *   wakeState 为空（功能首跑/状态丢失）时，陈账（settledAt 距今 > 60min）静默
- *   登记不敲——历史积压不是新账；新账（≤60min）照敲（首封正常投递不牺牲）。
- * - 接收方已终态（reported/exited/closed/dead-inferred）的投递不参与敲门；
- * - origin 活跃（最后活动在 N 分钟内）→ 不敲（门铃贴尾自然搭便车）；
- * - origin 活动信号不可得（会话文件不在本机）→ 保守跳过，不盲敲。
- */
-export function evaluateDeliveryWakeSignals(
-	deliveries: WakeDeliveryView[],
-	originLastActiveAt: Map<string, string>,
-	th: WatchdogThresholds,
-	now: number,
-	wakeState: Record<string, string> = {},
-): { signals: WatchSignal[]; wakeState: Record<string, string> } {
-	const silenceMs = th.deliveryWakeIdleMin * 60000;
-	const next = { ...wakeState };
-	const coldStart = Object.keys(wakeState).length === 0;
-	const out: WatchSignal[] = [];
-	for (const d of deliveries) {
-		if (d.receiverTerminal) continue; // 接收方已终态：不敲
-		if (next[d.id]) continue; // 旧账（已敲过）：不重敲
-		const lastActive = Date.parse(originLastActiveAt.get(d.originSessionId) ?? "");
-		if (!Number.isFinite(lastActive)) continue; // 活动信号不可得：保守不敲
-		if (now - lastActive < silenceMs) continue; // origin 活跃：不敲
-		const settledMs = Date.parse(d.settledAt);
-		const waited = Number.isFinite(settledMs) ? Math.max(0, now - settledMs) : 0;
-		const at = new Date(now).toISOString();
-		if (coldStart && waited > COLD_START_GRANDFATHER_MS) {
-			next[d.id] = at; // 陈账静默登记：不是新账，不敲（冷启动豁免）
-			continue;
-		}
-		next[d.id] = at;
-		out.push({
-			kind: "delivery-wake",
-			originSessionId: d.originSessionId,
-			tabSessionId: "",
-			tabLabel: d.tab,
-			tabProject: "?",
-			detail: formatWakeLine(d.tab, d.kind, waited),
-			at,
-		});
-	}
-	return { signals: out, wakeState: next };
-}
-
-/** 唤起行文案（§15 定稿：走 watchdog 告警通道，不再单独 [唤起] 信封）；只此一行，永不带投递正文。 */
-/** 冷启动豁免阈：陈账判定线（60min）；仅 wakeState 为空时生效。 */
-const COLD_START_GRANDFATHER_MS = 60 * 60000;
-
-export function formatWakeLine(tab: string, kind: string, waitedMs: number): string {
-	return `[watchdog·交付唤起] ${tab} 投递未处置 · kind:${kind} · 已等 ${formatWaitDuration(waitedMs)}`;
-}
-
-export function formatWaitDuration(ms: number): string {
-	const min = Math.floor(ms / 60000);
-	if (min < 60) return `${min} 分钟`;
-	const h = Math.floor(min / 60);
-	const rest = min % 60;
-	return rest === 0 ? `${h} 小时` : `${h} 小时 ${rest} 分`;
-}
-
 /* ------------------------------------------------------------------ */
 /** 冷却去重（状态纯更新）                                              */
 /* ------------------------------------------------------------------ */
@@ -547,7 +463,7 @@ export interface WatchdogState {
 	/** 全局最近一次告警时间（护栏 18 全局最小唤醒间隔）。 */
 	lastGlobalAlertAt?: string;
 	/** ⑨ 交付唤起去重：deliveryId → 上次唤起 ISO（新账敲一次；旧账永不重敲）。 */
-	deliveryWakeAt?: Record<string, string>;
+	anomalyOnce?: Record<string, string>;
 }
 
 export function emptyWatchdogState(): WatchdogState {

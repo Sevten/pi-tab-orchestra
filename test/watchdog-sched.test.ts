@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -20,6 +20,15 @@ import { listMailFor } from "../mailbox.ts";
 
 function tempDir(): string {
 	return mkdtempSync(join(tmpdir(), "pps-wd-"));
+}
+
+/** 空闲判据造数（2026-11-11 异常推送纪律）：origin 会话文件 mtime = NOW - 1h。 */
+function seedOriginIdle(sessionsRoot: string, originSessionId: string): void {
+	const sub = join(sessionsRoot, "2026-11-01");
+	mkdirSync(sub, { recursive: true });
+	const f = join(sub, `2026-11-01T00-00-00Z_${originSessionId}.jsonl`);
+	writeFileSync(f, "");
+	utimesSync(f, new Date(NOW - 3600 * 1000), new Date(NOW - 3600 * 1000));
 }
 
 const NOW = Date.parse("2026-11-08T12:00:00Z");
@@ -83,13 +92,15 @@ test("runWatchdogTick：台账 overdue → [watchdog] 邮件 + events 落盘 + �
 		seedRegistry(root, [
 			{ windowId: "@1", label: "slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", originSessionId: "origin-1" },
 		]);
-		const tick = () =>
+		const tick = () => {
+			seedOriginIdle(join(root, "sessions"), "origin-1");
 			runWatchdogTick({
 				stateRoot: root,
 				mailboxDir: mailbox,
 				sessionsRoot: join(root, "sessions"),
 				now: () => NOW,
 			});
+		};
 		tick();
 		const mail = listMailFor(mailbox, "origin-1");
 		assert.equal(mail.length, 1);
@@ -123,6 +134,7 @@ test("runWatchdogTick：快照信号 origin 由 registry 供；不在 registry�
 		]);
 		seedSnapshot(root, "tab-1", { phase: "streaming", lastEventAt: min(45), turnCount: 9 }); // turn-hung（§15：idle 归正常态不告警）
 		seedSnapshot(root, "tab-2", { phase: "streaming", lastEventAt: min(45) }); // 不在 registry：自发/残留
+		seedOriginIdle(join(root, "sessions"), "origin-9");
 		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "sessions"), now: () => NOW });
 		assert.equal(listMailFor(mailbox, "origin-9").length, 1);
 		assert.match(listMailFor(mailbox, "origin-9")[0].delivery?.text ?? "", /turn-hung/);
@@ -142,6 +154,7 @@ test("runWatchdogTick：config.enabled=false 零打扰；watchdog.json 即时生
 			"slow-1": { label: "slow-1", project: "demo", status: "running", lastAt: min(90) },
 		});
 		writeFileSync(join(root, "watchdog.json"), JSON.stringify({ enabled: false }));
+		seedOriginIdle(join(root, "s"), "origin-1");
 		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "s"), now: () => NOW });
 		assert.equal(readdirSync(mailbox).length, 0);
 		assert.equal(loadEvents(root).length, 0);
@@ -160,6 +173,7 @@ test("runWatchdogTick：err-burst 阈值可由 watchdog.json 调高而压制", (
 		]);
 		seedSnapshot(root, "tab-1", { failStreak: 3, lastEventAt: min(1) });
 		writeFileSync(join(root, "watchdog.json"), JSON.stringify({ errBurst: 5 }));
+		seedOriginIdle(join(root, "s"), "origin-1");
 		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "s"), now: () => NOW });
 		assert.equal(readdirSync(mailbox).length, 0); // 3 < 5：压制
 	} finally {
@@ -198,6 +212,7 @@ test("runWatchdogTick：标注回路——annotateEventOnDisk 写回 events 文�
 		seedRegistry(root, [
 			{ windowId: "@1", label: "slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", originSessionId: "origin-1" },
 		]);
+		seedOriginIdle(join(root, "s"), "origin-1");
 		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "s"), now: () => NOW });
 		const [ev] = loadEvents(root);
 		assert.ok(ev);

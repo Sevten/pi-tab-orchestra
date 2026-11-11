@@ -556,6 +556,45 @@ test("门铃计数（§8 搭便车 2026-11-11）：压缩后冻结快照一次�
 	}
 });
 
+test("空闲定时判变注入（2026-11-11 拍板：敲门退役替代）：判变+空闲满注入 source=idle；空闲不足不注；无变化静默", async () => {
+	const h = makeLiveHarness();
+	process.env.PI_PPS_IDLE_PUSH_MIN = "0.005"; // 空闲阈 300ms（tick=250ms：tick2 过阈）
+	const evDir = join(h.dir, "events", "test-idle-push");
+	mkdirSync(evDir, { recursive: true });
+	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-idle-push", ...e });
+	writeFileSync(join(evDir, "events.jsonl"), [
+		evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2" }),
+		evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1" }),
+	].join("\n") + "\n");
+	try {
+		const mod = await import("../board.ts");
+		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
+		const ctx = liveCtx(h, []);
+		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
+			v: 1, updatedAt: new Date().toISOString(),
+			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString() }, "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+		}));
+		await h.handlers.get("session_start")!({}, ctx);
+		await h.handlers.get("session_compact")!({}, ctx);
+		assert.equal(h.sent.length, 1);
+		// 判变（ack 进 1→0）但空闲不足（tick1@250ms < 300ms 阈）→ 不注入
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "ack", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", disposition: "已交付" }) + "\n");
+		await sleepMs(280);
+		assert.equal(h.sent.length, 1, "空闲不足：判变也不注入");
+		// 空闲窗满（tick2@~500ms ≥ 300ms）→ 判变注入（source=idle）
+		await sleepMs(300);
+		assert.equal(h.sent.length, 2, "空闲满 + 判变 → 注入");
+		assert.equal(h.sent[1]!.customType, "tab-counts");
+		assert.equal((h.sent[1] as unknown as { details?: { source?: string } }).details?.source ?? "idle", "idle", "来源标注=定时注入");
+		// 无变化静默：空闲继续、计数不变 → 零注入
+		await sleepMs(280);
+		assert.equal(h.sent.length, 2, "无变化零注入");
+	} finally {
+		delete process.env.PI_PPS_IDLE_PUSH_MIN;
+		cleanupLive(h);
+	}
+});
+
 test("页脚计数（§15 定稿）：活窗+进/出三元组驱动键变化；⚑进计数；占位挂账不驱动键", async () => {
 	const { countsKey, countsLine } = await import("../board-core.ts");
 	const mk = (label: string, status: string, counts?: { inCount?: number; inQuestions?: number; outCount?: number }) =>

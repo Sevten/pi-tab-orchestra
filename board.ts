@@ -33,6 +33,7 @@ import {
 	resolveRecentWindowMs,
 	BOARD_TICK_ENV_VAR,
 	COMPACT_IDLE_ENV_VAR,
+	resolveIdlePushMin,
 	maintenanceDue,
 	resolveCompactRetryMs,
 	resolveBoardTickMs,
@@ -455,7 +456,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 	 * MSG_COUNTS 条目（追加不原地改——历史条目不动，前缀缓存不破；明细撤出
 	 * 模型上下文，由 tab_board/portfolio 按需拉取）。计数没变 = 零注入零改写。
 	 */
-	const pushCountsIfChanged = (ctx: { getSessionId(): string; getEntries(): unknown[] }): void => {
+	const pushCountsIfChanged = (ctx: { getSessionId(): string; getEntries(): unknown[] }, source: "input" | "idle" = "input"): void => {
 		const sid = lastSessionId ?? ctx.getSessionId();
 		// 先经 buildBoardText 合并+落盘台账（保 ticker 路径的台账持久化语义），再取记录判变
 		buildBoardText(ctx.getEntries(), sid);
@@ -469,7 +470,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		lastStates = countsStateOf(records);
 		try {
 			pi.sendMessage(
-				{ customType: MSG_COUNTS, content: line, display: true, details: { at: new Date().toISOString(), key } },
+				{ customType: MSG_COUNTS, content: line, display: true, details: { at: new Date().toISOString(), key, source } },
 				{ triggerTurn: false },
 			);
 		} catch {
@@ -484,10 +485,6 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const ctx = sessionRef;
 		if (!ctx) return;
 		try {
-			// （§8 搭便车 2026-11-11）门铃计数周期判变退场：tick 不再推计数行，
-			// 计数变化只在真实消息唤醒时随页脚呈现（见 input handler）。
-			// TTL 对齐维护：空闲≈阈值时发起一次真压缩（unified 管线），摘要
-			// 调用吃缓存尾热；活跃期绝不触发，本空闲窗只触发一次。
 			if (maintenanceDue(lastActivityMs, Date.now(), resolveCompactIdleMin(process.env), compactRequested)) {
 				compactRequested = true; // 先锁（防在途重复点火）
 				requestUnified();
@@ -507,6 +504,20 @@ export default function boardExtension(pi: ExtensionAPI) {
 			}
 		} catch {
 			/* stale / 无 compact 能力：静默 */
+		}
+		// 判变定时注入（2026-11-11 拍板：敲门退役改判变定时注入）：origin 空闲满
+		// 阈且计数判变（countsKey ≠ 上次注入基线）→ 注入默认视图全量行（同搭便车
+		// 管线同信封）；注入后基线更新，同一次变化终身注入一次；无变化零注入；
+		// origin 活跃（回合内/刚输入）时不注入，等空闲窗判（不打断）。
+		try {
+			if (Date.now() - lastActivityMs >= resolveIdlePushMin(process.env) * 60000) {
+				pushCountsIfChanged(
+					{ getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() },
+					"idle",
+				);
+			}
+		} catch {
+			/* 投影不可用：下个 tick 重判 */
 		}
 	};
 

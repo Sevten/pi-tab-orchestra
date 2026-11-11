@@ -31,7 +31,6 @@ const TH = {
 	globalCooldownMin: 5,
 	debtQuestionMin: 30,
 	receiptUnhandledMin: 1440,
-	deliveryWakeIdleMin: 10,
 	outStuckMin: 30,
 	toolVoidBurstMax: 3,
 };
