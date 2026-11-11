@@ -5,6 +5,7 @@
  */
 
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, InputEventResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { debugLog, debugLogger } from "./debug.ts";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { readFileSync, readdirSync, statSync, realpathSync, writeFileSync } from "node:fs";
@@ -768,7 +769,7 @@ export default function (pi: ExtensionAPI) {
 				envRaw: process.env[ORIGIN_BUDGET_ENV_VAR],
 				fileRaw,
 			});
-			for (const w of budget.warnings) console.error(`[pi-project-switcher] ${w}`);
+			for (const w of budget.warnings) debugLog("[pi-project-switcher]", w);
 			originBudget = budget.config ? new OriginBudget(budget.config) : null;
 		} else {
 			originBudget = null;
@@ -781,11 +782,11 @@ export default function (pi: ExtensionAPI) {
 		if (!parseTabMarker(process.env[TAB_ENV_VAR])) {
 			watchdogHandle = startWatchdog({
 				mailboxDir,
-				log: (m) => console.error(`[pi-project-switcher watchdog] ${m}`),
+				log: debugLogger("[pi-project-switcher watchdog]"),
 			});
 			// 台账对账 GC（补录十七，触发②session_start）：tmux 存活集合对账，
 			// running 行窗口消亡 →「已消亡(推断)」；顺带清过期快照缓存。fire-and-forget。
-			reconcileLedgersFireAndForget((m) => console.error(`[pi-project-switcher reconcile] ${m}`));
+			reconcileLedgersFireAndForget(debugLogger("[pi-project-switcher reconcile]"));
 			// §6 处置台账（P3a 退役）：origin 侧周期联动写盘退役——提问超时自动
 			// 需追问在读侧（collectRecords）内存视图机械套用；标红提示由渲染端
 			// 判 isStalePending（不自动处置）。
@@ -806,7 +807,7 @@ export default function (pi: ExtensionAPI) {
 				/* 无配置文件 = 用默认 5min（§10 §15 定稿），正常 */
 			}
 			const idleCfg = resolveIdleConfig({ envRaw: process.env[IDLE_ENV_VAR], fileRaw: idleFileRaw });
-			for (const w of idleCfg.warnings) console.error(`[pi-project-switcher] ${w}`);
+			for (const w of idleCfg.warnings) debugLog("[pi-project-switcher]", w);
 			if (idleCfg.minutes > 0) {
 				idleWatchdog = new IdleWatchdog({
 					minutes: idleCfg.minutes,
@@ -829,9 +830,9 @@ export default function (pi: ExtensionAPI) {
 			try {
 				const parsed = JSON.parse(policyRaw) as ToolPolicy;
 				if (!validatePolicy(parsed)) installPolicy(parsed, ctx);
-				else console.error("[pi-project-switcher] invalid toolPolicy in env, ignored");
+				else debugLog("[pi-project-switcher]", "invalid toolPolicy in env, ignored");
 			} catch {
-				console.error("[pi-project-switcher] unparseable toolPolicy in env, ignored");
+				debugLog("[pi-project-switcher]", "unparseable toolPolicy in env, ignored");
 			}
 		} else {
 			const fromSession = findPolicyIn(ctx.sessionManager.getEntries() as EntryLike[]);
@@ -2112,7 +2113,7 @@ pi.registerTool({
 			try {
 				const sid = ctx.sessionManager.getSessionId();
 				// 台账对账 GC（补录十七，触发①看板渲染）：fire-and-forget，不阻塞渲染
-				reconcileLedgersFireAndForget((m) => console.error(`[pi-project-switcher reconcile] ${m}`));
+				reconcileLedgersFireAndForget(debugLogger("[pi-project-switcher reconcile]"));
 				const entries = ctx.sessionManager.getEntries();
 				// 归属判定上下文现势化（补录十九）：tmux 不可用时降级保守
 				const ownership = await refreshOwnershipContext();

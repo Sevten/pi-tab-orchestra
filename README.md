@@ -148,13 +148,19 @@ tab_spawn({..., model: "deepseek-flash"})          # 支持 id / "provider/id" /
 
 ## watchdog（P9：tab 异常看门狗，扩展常驻）
 
-非派遣会话（origin 侧）启动即常驻扫描台账（board）+ 状态快照，确定性判定 6 种异常信号：unanswered-question（未答提问超时）、silent（活动相位事件静默）、long-command（单命令超长）、overdue（超时未回执）、silent-idle（干完活在发呆不投递）、err-burst（连续工具失败）。告警经 mailbox 以 `[watchdog]` followUp 唤醒对应 origin（零 LLM，只陈述事实不处置）。
+非派遣会话（origin 侧）启动即常驻扫描台账（board）+ 状态快照，确定性判定**纯异常五信号**（2026-11-11 收缩）：err-burst（连续工具失败）、provider-error（供应商报错）、tool-void-burst（同工具连续空转）、out-stuck（下行堆积未消费）、turn-hung（回合挂死）。状态提醒类（轮次/运行龄/ctx 水位/未答提问/overdue/silent-idle/投递债/回执挂账）已移入看板信息层，**永不告警**（它们就在看板行上）。告警经 mailbox 以 `[watchdog]` followUp 唤醒对应 origin（零 LLM，只陈述事实不处置）。
 
 扫描集身份过滤（2026-11-08 噪声修复）：只有「registry 内派遣中 ∧ 对应相位」的 tab 进扫描——silent-idle/overdue 只在台账 running 相位判；已回执/已自退/自发会话根本不进扫描集（也不打「no dispatch breadcrumb」行）；origin 地址由 registry 直接供出，不再逐会话文件反查面包屑。台账相位由邮箱回执/自退即时强同步（不等 ticker 下一轮）。
 
 节流：per-signal 冷却（默认 60min）+ 全局最小唤醒间隔（5min）+ `~/.pi/agent/pi-project-switcher/watchdog.json` `{"enabled": false}` 一键关（tick 即时生效）。阈值优先级：env `PI_PPS_WD_*` > watchdog.json > 默认。
 
 阈值反馈闭环：每次告警落 `watchdog/events.json`（邮件行内带 event id）；用 `watchdog_events` 工具把每条标注为 `real`（真问题）或 `false-alarm`（虚惊），攒阈值校准数据。取舍：pi 未运行时 watchdog 不工作（知情接受，下个会话首扫补报）。
+
+## 内部诊断（不打扰用户）
+
+扩展运行在用户 TUI 里，内部分诊断**默认静默**：骨架审计违规、GC/reconcile/watchdog 过程行、
+env 配置告警等一律走 `debug.ts`（`PI_PPS_DEBUG=1` 才输出到 stderr）；真需要用户知晓的异常
+走既有通知/投递注入通道，不裸奔 stderr（2026-11-11 拍板：诊断噪音不得进用户窗口）。
 
 ## 注意
 

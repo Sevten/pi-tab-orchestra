@@ -22,6 +22,7 @@
  *   ExtensionAPI.sendMessage 支持 triggerTurn:false 的自定义消息。
  */
 
+import { debugLog, debugLogger } from "./debug.ts";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -596,7 +597,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 	/** ticker：检出 tab 状态变化（仅变化才动）+ TTL 对齐维护窗判定。 */
 	const tick = (): void => {
 		// 自动档无主快照 GC（补录二十）：默认关（env 未设零开销）；1h 节流
-		maybeAutoGcSnapshots((m) => console.error(`[pi-project-switcher snapshot-gc] ${m}`));
+		maybeAutoGcSnapshots(debugLogger("[pi-project-switcher snapshot-gc]"));
 		const ctx = sessionRef;
 		if (!ctx) return;
 		try {
@@ -765,10 +766,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 			// 违规（旧条目未申报去向）记日志。
 			const audit = auditSkeleton(text, prevCard);
 			if (!audit.ok) {
-				console.error(`[pi-project-switcher] 骨架审计未过，clamp 原文兑底：${audit.reason}`);
+				debugLog("[pi-project-switcher]", `骨架审计未过，clamp 原文兑底：${audit.reason}`);
 				return { skeleton: clampSkeleton(text), usage };
 			}
-			for (const v of audit.violations) console.error(`[pi-project-switcher] 分拣违规：${v}`);
+			for (const v of audit.violations) debugLog("[pi-project-switcher]", `分拣违规：${v}`);
 			return { skeleton: audit.skeleton, usage };
 		} catch {
 			// LLM 不可用/失败：骨架空，压缩照常完成（活看板卡兜底明细）
@@ -891,7 +892,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		lastSessionId = ctx.sessionManager.getSessionId();
 		// 台账对账 GC（补录十七，触发①看板渲染）：fire-and-forget，不阻塞渲染
 		reconcileLedgersFireAndForget(
-			(m) => console.error(`[pi-project-switcher reconcile] ${m}`),
+			debugLogger("[pi-project-switcher reconcile]"),
 			process.env[BOARD_DIR_ENV_VAR],
 		);
 		// 归属判定上下文现势化（补录十九）：渲染前刷新，tmux 不可用降级保守
@@ -932,7 +933,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		if (flags.includes("--void-stale")) {
 			const confirm = flags.includes("--confirm");
 			try {
-				const res = voidStaleDeliveries({ confirm, log: (m) => console.error(`[pi-project-switcher void-stale] ${m}`) });
+				const res = voidStaleDeliveries({ confirm, log: debugLogger("[pi-project-switcher void-stale]") });
 				notifyQuiet(ui, voidStaleSummary(res));
 			} catch (err) {
 				notifyQuiet(ui, `void-stale 失败：${err instanceof Error ? err.message : String(err)}`);
@@ -945,7 +946,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		if (flags.includes("--gc-blobs")) {
 			const confirm = flags.includes("--confirm");
 			try {
-				const res = gcBlobs({ confirm, log: (m) => console.error(`[pi-project-switcher gc-blobs] ${m}`) });
+				const res = gcBlobs({ confirm, log: debugLogger("[pi-project-switcher gc-blobs]") });
 				notifyQuiet(ui, gcBlobsSummary(res));
 			} catch (err) {
 				notifyQuiet(ui, `gc-blobs 失败：${err instanceof Error ? err.message : String(err)}`);
