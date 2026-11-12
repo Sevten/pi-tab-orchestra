@@ -6,6 +6,7 @@
 
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, InputEventResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { debugLog, debugLogger } from "./debug.ts";
+import { notifyQuiet, textResult } from "./ui-util.ts";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { readFileSync, readdirSync, statSync, realpathSync, writeFileSync } from "node:fs";
@@ -173,11 +174,6 @@ import {
 } from "./migrate.ts";
 
 const MAX_TABS = 8;
-
-/** Uniform tool result: text content + the required empty details field. */
-function textResult(text: string): { content: { type: "text"; text: string }[]; details: undefined } {
-	return { content: [{ type: "text", text }], details: undefined };
-}
 
 export default function (pi: ExtensionAPI) {
 	const tmux = makeTmux();

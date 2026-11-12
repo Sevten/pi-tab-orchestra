@@ -10,7 +10,8 @@
  * - 压缩兑底：/compact（内置自由摘要）照常工作，成功后补 tab-board 卡片
  *   （fromExtension 时不重复注入）；
  * - 手动查看：/tab-board 即时提取（/board 为废弃别名） + 渲染；/unified 对当前会话跑一次 unified
- *   管线并展示（不写入上下文）。
+ *   管线并展示（不写入上下文）。（2026-11-13 重构单 A：unified 管线机件拆至
+ *   unified-compaction.ts，本模块只经工厂接线；职责归“确定性看板”。）
  *
  * 台账持久化在 STATE_ROOT/board/<sessionId>.json（TTL 清理防堆积），跨
  * 压缩、跨重启仍可查。
@@ -23,12 +24,13 @@
  */
 
 import { debugLog, debugLogger } from "./debug.ts";
+import { notifyQuiet, textResult } from "./ui-util.ts";
+import { createUnifiedCompaction } from "./unified-compaction.ts";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { convertToLlm, generateSummaryWithUsage } from "@earendil-works/pi-coding-agent";
 import {
 	BOARD_RECENT_ENV_VAR,
 	resolveRecentWindowMs,
@@ -41,12 +43,9 @@ import {
 	resolveCompactRetryMs,
 	resolveBoardTickMs,
 	resolveCompactIdleMin,
-	UNIFIED_MARKER,
-	buildUnifiedCard,
 	extractTabRecords,
 	mergeIntoLedger,
 	mergeSnapshots,
-	previousSkeleton,
 	portfolioView,
 	extractTabEvents,
 	pruneLedger,
@@ -59,9 +58,6 @@ import {
 	unionPendingDeliveries,
 	splitLocatablePending,
 	mechPhaseOf,
-	skeletonInstructions,
-	auditSkeleton,
-	clampSkeleton,
 	emptyLedger,
 	type BoardLedger,
 	type TabRecord,
@@ -173,11 +169,6 @@ export function maybeRefreshOwnership(maxAgeMs: number = OWNERSHIP_TTL_DEFAULT_M
 	void refreshOwnershipContext();
 }
 
-/** 工具结果统一形状：文本 content + 必需的空 details。 */
-function textResult(text: string): { content: { type: "text"; text: string }[]; details: undefined } {
-	return { content: [{ type: "text", text }], details: undefined };
-}
-
 function ttlMs(): number {
 	const raw = process.env[BOARD_TTL_ENV_VAR];
 	if (!raw) return DEFAULT_TTL_MS;
@@ -287,18 +278,6 @@ export function currentSnapshots(): {
 		/* 快照读不到就只靠台账 */
 	}
 	return out;
-}
-
-/** 命令出口：逐行 notify；ctx 在等待期间失效（stale）时静默放弃，不抛错。 */
-function notifyQuiet(uiOrCtx: ExtensionContext["ui"] | ExtensionContext, text: string, level: Parameters<ExtensionContext["ui"]["notify"]> extends [string, infer L, ...rest: unknown[]] ? L : string = "info"): void {
-	const ui = (uiOrCtx as { ui?: ExtensionContext["ui"] }).ui ?? (uiOrCtx as ExtensionContext["ui"]);
-	try {
-		// 必须整段一次 notify：pi TUI 的 showStatus 对连续 notify 是原地替换
-		// 同一行（lastStatusText 复用），逐行输出最终只剩最后一行可见。
-		(ui?.notify as ((text: string, level?: string) => void) | undefined)?.(text, level);
-	} catch {
-		// ctx stale after session replacement/reload：放弃输出
-	}
 }
 
 /**
@@ -683,8 +662,6 @@ export function resetWakeGate(): void {
 let lastActivityMs = Date.now();
 /** 本空闲窗是否已请求过维护压缩。 */
 let compactRequested = false;
-/** unified 拦截标志时刻（发起后压缩迟迟未发生时自动过期，不劫持原生压缩）。 */
-let unifiedNextCompactAt = 0;
 /** 弱引用当前会话操作面（ticker 用；stale 全兜底）。 */
 let sessionRef: {
 	getSessionId(): string;
@@ -698,29 +675,21 @@ let ticker: ReturnType<typeof setInterval> | undefined;
 export default function boardExtension(pi: ExtensionAPI) {
 	activePi = pi;
 
+	// unified 压缩管线（2026-11-13 重构单 A 拆至 unified-compaction.ts）：
+	// 拦截标志态保留在 boardExtension 闭包内（工厂实例级，语义与搬移前一致），
+	// 事件/命令注册点不变（见下方 registerUnified 调用处）。
+	const unified = createUnifiedCompaction({
+		getLastSessionId: () => lastSessionId,
+		setLastSessionId: (id) => {
+			lastSessionId = id;
+		},
+		buildBoardText,
+	});
+
 	/* ------------------------------------------------------------ */
 	/* 门铃计数：压缩后冻结全量快照 + 常态贴尾单行计数（补录八拍板）     */
 	/* ------------------------------------------------------------ */
 
-	/**
-	 * unified 拦截标志：仅扩展自己发起的压缩（/unified、TTL 维护）置位；
-	 * session_before_compact 见标志才返回 unified 摘要并清除。原生 /compact
-	 * 与自动溢出压缩无标志 → 不拦截，走内置自由摘要（压缩后照旧追加活看板卡）。
-	 * 带时间戳：发起后压缩迟迟未发生的边界下，标志过期自动失效，不劫持原生压缩。
-	 */
-	const UNIFIED_FLAG_TTL_MS = 5 * 60 * 1000;
-	const requestUnified = (): boolean => {
-		unifiedNextCompactAt = Date.now();
-		return true;
-	};
-	const consumeUnified = (): boolean => {
-		if (unifiedNextCompactAt && Date.now() - unifiedNextCompactAt <= UNIFIED_FLAG_TTL_MS) {
-			unifiedNextCompactAt = 0;
-			return true;
-		}
-		unifiedNextCompactAt = 0;
-		return false;
-	};
 
 	/**
 	 * 压缩后注入全量冻结快照（补录八拍板第③层）：一次性恢复基线，之后不再
@@ -936,7 +905,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		try {
 			if (maintenanceDue(lastActivityMs, Date.now(), resolveCompactIdleMin(process.env), compactRequested)) {
 				compactRequested = true; // 先锁（防在途重复点火）
-				requestUnified();
+				unified.requestUnified();
 				// 编程式真压缩 → session_before_compact unified 管线。
 				// 必须 catch：pi 内核 compact 会同步拒绝（"Already compacted"/
 				// "Nothing to compact (session too small)"/无模型/handler 异常），
@@ -976,7 +945,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		ownSessionId = lastSessionId;
 		lastActivityMs = Date.now();
 		compactRequested = false;
-		unifiedNextCompactAt = 0;
+		unified.resetFlag();
 		lastBoardSignature = undefined; // 基线=现势（首个 input 搭便车时锚定，不回溯轰炸）
 		lastStates = undefined;
 		lastStructureKey = "";
@@ -1041,171 +1010,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 		injectFrozenSnapshot(ctx);
 	});
 
-	/* ------------------------------------------------------------ */
-	/* unified 压缩看板（DESIGN 压缩骨架节·拍板更新）                  */
-	/* ------------------------------------------------------------ */
-
-
-	/**
-	 * unified 管线：骨架四段由受控 LLM 调用填槽（累积式，继承上一张卡）。
-	 * 摘要落盘只含骨架段——明细段唯一载体是压缩后注入的活看板卡（自定义
-	 * 消息条目，可被 context_edit 原地刷新；compaction 条目本身不是
-	 * ContextEditableContent，无法原地刷新）。LLM 失败时骨架段为空，压缩
-	 * 照常完成（活看板卡兜底明细）。
-	 */
-	// 结构化事件类型（与新旧版 pi 的 SessionBeforeCompactEvent 均兼容；本仓
-	// node_modules 是 0.85.1 旧类型，不导出该事件类型，故本地声明 + 注册处收窄）
-	type CompactEvent = {
-		preparation: {
-			messagesToSummarize: unknown[];
-			firstKeptEntryId: string;
-			tokensBefore: number;
-			previousSummary?: string;
-			settings: { reserveTokens: number };
-		};
-		branchEntries: unknown[];
-		signal?: AbortSignal;
-	};
-
-	const buildUnified = async (
-		event: CompactEvent,
-		ctx: ExtensionContext,
-	): Promise<{ skeleton: string; usage?: unknown }> => {
-		buildBoardText(event.branchEntries, lastSessionId ?? "unknown"); // 顺带合并台账（活看板卡注入时取现势）
-		const model = ctx.model;
-		if (!model) return { skeleton: "" }; // 无模型：骨架空，明细由活看板卡兜底
-		const prevCard = previousSkeleton(event.preparation.previousSummary);
-		try {
-			const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-			const apiKey = auth && typeof auth === "object" && "ok" in auth && auth.ok ? auth.apiKey : undefined;
-			const headers = auth && typeof auth === "object" && "ok" in auth && auth.ok ? auth.headers : undefined;
-			const { text, usage } = await generateSummaryWithUsage(
-				convertToLlm(event.preparation.messagesToSummarize as never[]),
-				model,
-				event.preparation.settings.reserveTokens,
-				apiKey,
-				headers as Record<string, string> | undefined,
-				event.signal,
-				skeletonInstructions(prevCard),
-				undefined,
-				ctx.thinkingLevel,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				ctx.sessionManager.getSessionId(),
-			);
-			// 分拣员机械审计（补录三第 4 条）：缺段/空主线 → 本轮分拣失败，
-			// 兜底 clamp 原文不清空（摘要内容保住，标注/分拣降级）；通过则回填 ⚠️ 标注，
-			// 违规（旧条目未申报去向）记日志。
-			const audit = auditSkeleton(text, prevCard);
-			if (!audit.ok) {
-				debugLog("[pi-project-switcher]", `骨架审计未过，clamp 原文兑底：${audit.reason}`);
-				return { skeleton: clampSkeleton(text), usage };
-			}
-			// 去向存疑条目已由 auditSkeleton 标进卡内（⚠️去向存疑）；此处只留调试级诊断
-			for (const v of audit.violations) debugLog("[pi-project-switcher]", `去向存疑：${v}`);
-			return { skeleton: audit.skeleton, usage };
-		} catch {
-			// LLM 不可用/失败：骨架空，压缩照常完成（活看板卡兜底明细）
-			return { skeleton: "" };
-		}
-	};
-
-	(pi.on as unknown as (
-		event: "session_before_compact",
-		handler: (e: CompactEvent, ctx: ExtensionContext) => Promise<{ compaction: Record<string, unknown> } | undefined>,
-	) => void)("session_before_compact", async (event, ctx) => {
-		// 来源区分：仅扩展发起（/unified、TTL 维护置位）才拦截为 unified 摘要；
-		// 原生 /compact、自动阈值/溢出压缩一律不拦截（内置自由摘要照常，
-		// 压缩后由 session_compact 追加活看板卡兜底）。
-		if (!consumeUnified()) return undefined;
-		lastSessionId = ctx.sessionManager.getSessionId();
-		const { skeleton, usage } = await buildUnified(event, ctx);
-		return {
-			compaction: {
-				summary: buildUnifiedCard(skeleton, ""), // 只含骨架段；明细段=活看板卡
-				firstKeptEntryId: event.preparation.firstKeptEntryId,
-				tokensBefore: event.preparation.tokensBefore,
-				...(usage ? { usage } : {}),
-				details: { unified: true, skeletonOnly: true, at: new Date().toISOString() },
-			},
-		};
-	});
-
-	// 手动独立命令：对当前会话跑一次 unified 管线并展示（不写入上下文）；
-	// /compact 保留为内置自由摘要兑底。
-	// /unified：直接发起真压缩（ctx.compact → session_before_compact unified
-	// 管线落盘），压缩后上下文 = 骨架摘要 + 活看板卡，上下文骤降即时可见。
-	// 与 /compact 的关系：/compact 是内置自由摘要兜底（不走 unified 管线），
-	// 二者并存、语义不同，不做别名。预览（原行为）降级为 /unified --preview。
-	pi.registerCommand("unified", {
-		description:
-			"Run a real compaction through the unified pipeline (skeleton summary + live tab board land in context). Use --preview to only render the card without touching context.",
-		handler: async (args, ctx) => {
-			// stale 纪律：ctx 读取收敛到 await 前，出口全部兜底。
-			const preview = args.trim().split(/\s+/).includes("--preview");
-			if (!preview) {
-				try {
-					requestUnified();
-					// 真压缩：结果（骨架摘要+活看板卡）经压缩事件落盘。compact 的异步失败
-					//（如「Already compacted / Nothing to compact (session too small)）
-					// 不会同步抛，必须经 onError 接住，否则用户只见"已发起"却无压缩
-					//（fire-and-forget 静默吞错，@95 诊断 2026-11-08）。
-					ctx.compact({
-						onError: (error: Error) => {
-							unifiedNextCompactAt = 0; // 失败：撤销拦截标志，不劫持原生压缩
-							const msg = error?.message ?? String(error);
-							const nothing = /nothing to compact|already compacted|session too small/i.test(msg);
-							notifyQuiet(
-								ctx,
-								nothing
-									? `unified 压缩未执行：${msg}（当前上下文没有可压缩内容，稍后再试）`
-									: `unified 压缩失败：${msg}`,
-								"error",
-							);
-						},
-					});
-					notifyQuiet(ctx, "已发起 unified 压缩：完成后上下文 = 骨架摘要 + 活看板卡（/board 可随时看现势）。", "info");
-				} catch {
-					unifiedNextCompactAt = 0; // 发起失败：撤销拦截标志，不劫持原生压缩
-					notifyQuiet(ctx, "unified 压缩发起失败（ctx 可能已失效）", "error");
-				}
-				return;
-			}
-			// --preview：旧 notify 预览，不改上下文
-			lastSessionId = ctx.sessionManager.getSessionId();
-			const entries = ctx.sessionManager.getEntries();
-			const model = ctx.model;
-			const registry = ctx.modelRegistry;
-			const ui = ctx.ui;
-			const boardText = buildBoardText(entries, lastSessionId ?? "unknown");
-			let skeleton = "";
-			if (model) {
-				try {
-					const auth = await registry.getApiKeyAndHeaders(model);
-					const apiKey = auth && typeof auth === "object" && "ok" in auth && auth.ok ? auth.apiKey : undefined;
-					const messages = entries
-						.map((e) => (e as { type?: string }).type === "message" ? (e as unknown as { message: unknown }).message : null)
-						.filter((m): m is NonNullable<typeof m> => Boolean(m));
-					const { text } = await generateSummaryWithUsage(
-						convertToLlm(messages as never[]),
-						model,
-						4096,
-						apiKey,
-						undefined,
-						undefined,
-						skeletonInstructions(),
-					);
-					skeleton = text;
-				} catch {
-					skeleton = ""; // LLM 失败：纯看板兑底
-				}
-			}
-			const card = buildUnifiedCard(skeleton, boardText);
-			notifyQuiet(ui, card);
-		},
-	});
+	/* unified 压缩管线（2026-11-13 重构单 A 拆至 unified-compaction.ts）：事件/命令在原位置经 unified.registerUnified(pi) 接线 */
+	unified.registerUnified(pi);
 
 	pi.registerMessageRenderer<{ at?: string }>(MSG_BOARD, (message, { outputPad }, theme) => {
 		const raw = typeof message.content === "string" ? message.content : "";
