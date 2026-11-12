@@ -107,6 +107,7 @@ import {
 	summarizeToolArgs,
 	writeSnapshotFile,
 	type StatusSnapshot,
+	EXPECTED_SILENCE_ENV_VAR,
 } from "./snapshot.ts";
 import { collectRecords, currentSnapshots, noteInboundEvent, ownSessionIdForGate, refreshOwnershipContext } from "./board.ts";
 import { annotateSnapshotRunning } from "./reconcile-core.ts";
@@ -693,6 +694,11 @@ export default function (pi: ExtensionAPI) {
 			});
 			// P3（▲已决④）：turnCount = 文件历史基座 + 本进程增量 = 全会话累计轮次
 			if (mySessionFile) snapState.setBaseTurns(countActiveTurnsFile(mySessionFile));
+			// 第 3 单：origin 派遣时的预期沉默期声明（env PI_PPS_EXPECTED_SILENCE_MIN）
+			const silenceMin = Number(process.env[EXPECTED_SILENCE_ENV_VAR]);
+			if (Number.isFinite(silenceMin) && silenceMin > 0) {
+				snapState.declareExpectedSilence(silenceMin, new Date().toISOString());
+			}
 		}
 		return snapState;
 	};
@@ -769,6 +775,12 @@ export default function (pi: ExtensionAPI) {
 					snapState?.setModel(found.model.id); // 快照自报模型随之更新（看板可见）
 					if (snapState) scheduleSnapshot();
 					return { model: `${found.model.provider}/${found.model.id}`, ...(found.thinkingLevel ? { thinkingLevel: found.thinkingLevel } : {}) };
+				},
+				// 第 3 单：预期沉默期自报/续报（tab 侧 agent 或 origin 经 ctl 发）；写快照，watchdog turn-hung 据此抬阈
+				declareSilence: (minutes) => {
+					if (!snapState) return;
+					snapState.declareExpectedSilence(minutes, new Date().toISOString());
+					scheduleSnapshot();
 				},
 			});
 			ctlServer.start();
@@ -2428,6 +2440,12 @@ pi.registerTool({
 					),
 				}, { description: "Machine-enforced task boundary for the tab. Combination: denyRules veto unconditionally; if allow is present only whitelisted tools run; else readonly applies." }),
 			),
+			expectedSilenceMin: Type.Optional(
+				Type.Number({
+					description:
+						"Expected quiet period in minutes for this task (e.g. long unattended observation): raises the watchdog turn-hung threshold for this tab (capped). Renew mid-run via the tab's ctl expected-silence command.",
+				}),
+			),
 	});
 
 	const spawnTool: ToolDefinition<typeof spawnParams> = {
@@ -2493,6 +2511,9 @@ pi.registerTool({
 				...(params.name ? { name: params.name } : {}),
 				...(params.reason ? { reason: params.reason } : {}),
 				...(params.branch ? { branch: params.branch } : {}),
+				...(typeof params.expectedSilenceMin === "number" && params.expectedSilenceMin > 0
+					? { expectedSilenceMin: params.expectedSilenceMin }
+					: {}),
 				...(model ? { model } : {}),
 
 				...(toolPolicy ? { toolPolicy } : {}),

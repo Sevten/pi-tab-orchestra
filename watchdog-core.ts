@@ -41,6 +41,10 @@ export interface WatchdogThresholds {
 	outStuckMin: number;
 	/** ⑪ 畸形工具调用连发：同工具连续空壳调用 ≥ N（env PI_PPS_WD_TOOL_VOID_MAX，默认 3；§15.4 #8）。 */
 	toolVoidBurstMax: number;
+	/** 预期沉默期 grace（分钟，env PI_PPS_WD_SILENCE_GRACE_MIN，默认 10）：预报有效的沉默，超过 预报时长+grace 才报 turn-hung。 */
+	silenceGraceMin: number;
+	/** 预期沉默期上限（分钟，env PI_PPS_WD_SILENCE_MAX_MIN，默认 120）：单次预报最多买这么久的免报，防永久闭嘴。 */
+	silenceMaxMin: number;
 }
 
 export function resolveThresholds(env: Record<string, string | undefined> = process.env): WatchdogThresholds {
@@ -55,6 +59,8 @@ export function resolveThresholds(env: Record<string, string | undefined> = proc
 		globalCooldownMin: num("PI_PPS_WD_GLOBAL_COOLDOWN_MIN", 5),
 		outStuckMin: num("PI_PPS_WD_OUT_STUCK_MIN", 30),
 		toolVoidBurstMax: num("PI_PPS_WD_TOOL_VOID_MAX", 3),
+		silenceGraceMin: num("PI_PPS_WD_SILENCE_GRACE_MIN", 10),
+		silenceMaxMin: num("PI_PPS_WD_SILENCE_MAX_MIN", 120),
 	};
 }
 
@@ -99,6 +105,8 @@ export interface SnapshotView {
 	lastVoidTool?: string;
 	/** 本 episode 已投错误邮件时间（有则 provider-error 后备跳过，补录四③）。 */
 	errorMailedAt?: string;
+	/** 预期沉默期预报（第 3 单）：tab 自报「接下来 N 分钟预计无事件」。origin 派遣声明经 env 在 session_start 写入，tab 中途自报经 ctl expected-silence 命令写入——两路同归快照。 */
+	expectedSilence?: { minutes: number; declaredAt: string };
 }
 
 /**
@@ -141,6 +149,28 @@ const ageMin = (at: string | undefined, now: number): number => {
 };
 
 /**
+ * turn-hung 有效阈值（第 3 单：预期沉默期预报）。
+ * - 无预报或预报已到期：基线 th.turnHungMin（到期即恢复，不追认旧预报）。
+ * - 有效预报（now < declaredAt + 预报分钟）：阈值抬到 max(基线, 预报分钟) + grace；
+ *   预报分钟先戴帽 silenceMaxMin（防一次预报永久闭嘴）。预报分钟系数固定 1——
+ *   预报本身就是 tab/origin 对时长的声明，再乘系数只会稀释语义；余量用 grace 表达。
+ * - activeDeclared：命中告警时用于事件留痕（区分「真沉默」与「被预报延后的超时」）。
+ */
+export function resolveTurnHungThreshold(
+	th: WatchdogThresholds,
+	snap: SnapshotView,
+	now: number,
+): { thresholdMin: number; activeDeclared: number | null } {
+	const es = snap.expectedSilence;
+	if (!es || !(es.minutes > 0)) return { thresholdMin: th.turnHungMin, activeDeclared: null };
+	const declaredAt = Date.parse(es.declaredAt);
+	if (!Number.isFinite(declaredAt)) return { thresholdMin: th.turnHungMin, activeDeclared: null };
+	const declared = Math.min(es.minutes, th.silenceMaxMin);
+	if (now >= declaredAt + declared * 60000) return { thresholdMin: th.turnHungMin, activeDeclared: null };
+	return { thresholdMin: Math.max(th.turnHungMin, declared) + th.silenceGraceMin, activeDeclared: declared };
+}
+
+/**
  * 扫描一份台账（origin 视角）+ 本机全部快照，产出当前应告警的信号（未做
  * 冷却过滤——那是有状态的，见 pruneAndFilter）。
  */
@@ -158,15 +188,23 @@ export function evaluateSignals(
 		const turn = typeof snap.turns === "number" ? `第 ${snap.turns} 轮` : "";
 		const coord = turn ? `（${turn}）` : "";
 		const silentAge = ageMin(snap.lastEventAt, now);
-		// ② 回合内整体挂死：非空闲相位整体无事件（回合结算缺失专项维度）
-		if (snap.phase !== "idle" && Number.isFinite(silentAge) && silentAge >= th.turnHungMin) {
+		// ② 回合内整体挂死：非空闲相位整体无事件（回合结算缺失专项维度）。
+		// 第 3 单：预期沉默期预报——有效预报内阈值抬到 max(基线， 预报时长)+grace，
+		// 超过才报（事件留痕「超预报沉默」）；预报到期立即恢复基线（真实沉默照报）。
+		const hung = resolveTurnHungThreshold(th, snap, now);
+		if (snap.phase !== "idle" && Number.isFinite(silentAge) && silentAge >= hung.thresholdMin) {
+			const trail = hung.activeDeclared
+				? `；预期沉默期 ${hung.activeDeclared} 分钟（${snap.expectedSilence?.declaredAt} 申报，grace ${th.silenceGraceMin}）——超预报沉默`
+				: snap.expectedSilence
+					? `；曾预报沉默 ${snap.expectedSilence.minutes} 分钟，已到期恢复原阈值`
+					: "";
 			out.push({
 				kind: "turn-hung",
 				originSessionId: "",
 				tabSessionId: snap.sessionId,
 				tabLabel: snap.label,
 				tabProject: snap.project,
-				detail: `${snap.label} (${snap.project}) 回合内（phase=${snap.phase}）已 ${Math.round(silentAge)} 分钟无任何事件（阈值 ${th.turnHungMin}）${coord}`,
+				detail: `${snap.label} (${snap.project}) 回合内（phase=${snap.phase}）已 ${Math.round(silentAge)} 分钟无任何事件（阈值 ${hung.thresholdMin}）${trail}${coord}`,
 				at: snap.lastEventAt ?? "",
 			});
 		}

@@ -4,6 +4,7 @@ import {
 	annotateEvent,
 	annotateEventsByIds,
 	annotatePendingByKind,
+	resolveTurnHungThreshold,
 	appendEvents,
 	evaluateSignals,
 	evaluateOutStuckSignals,
@@ -27,6 +28,8 @@ const TH = {
 	globalCooldownMin: 5,
 	outStuckMin: 30,
 	toolVoidBurstMax: 3,
+	silenceGraceMin: 10,
+	silenceMaxMin: 120,
 };
 
 function snap(over: Partial<SnapshotView>): SnapshotView {
@@ -361,4 +364,70 @@ test("畸形工具连发：voidStreak ≥ N → tool-void-burst 告警（与 err
 	assert.equal(signals.filter((s) => s.kind === "err-burst").length, 0, "无执行失败不误报 err-burst");
 	// 未达阈不告警
 	assert.equal(evaluateSignals([], [snap({ voidStreak: 2, lastVoidTool: "bash" })], th, 0).filter((s) => s.kind === "tool-void-burst").length, 0);
+});
+
+/* 第 3 单：预期沉默期预报——三态 + 上限 + 事件留痕 */
+
+test("预期沉默期①：预报有效且未超（预报+grace）→ 不报 turn-hung（基线 20min 本会误触）", () => {
+	// 无预报：静默 25min ≥ 20 → 报；有 40min 预报：阈值 50 → 不报
+	const noSil = evaluateSignals([], [snap({ sessionId: "t1", lastEventAt: min(25) })], TH, NOW);
+	assert.deepEqual(noSil.map((s) => s.kind), ["turn-hung"]);
+	const withSil = evaluateSignals(
+		[],
+		[snap({ sessionId: "t1", lastEventAt: min(25), expectedSilence: { minutes: 40, declaredAt: min(26) } })],
+		TH,
+		NOW,
+	);
+	assert.deepEqual(withSil, []);
+	// 静默 49min（< 40+10 grace）仍不报
+	const stillQuiet = evaluateSignals(
+		[],
+		[snap({ sessionId: "t1", lastEventAt: min(49), expectedSilence: { minutes: 40, declaredAt: min(5) } })],
+		TH,
+		NOW,
+	);
+	assert.deepEqual(stillQuiet, []);
+});
+
+test("预期沉默期②：超预报沉默（≥ 预报+grace）→ 才报，且事件留痕可辨", () => {
+	const signals = evaluateSignals(
+		[],
+		[snap({ sessionId: "t1", lastEventAt: min(55), expectedSilence: { minutes: 40, declaredAt: min(5) } })],
+		TH,
+		NOW,
+	);
+	assert.deepEqual(signals.map((s) => s.kind), ["turn-hung"]);
+	assert.match(signals[0].detail, /阈值 50/); // max(20, 40) + grace 10
+	assert.match(signals[0].detail, /超预报沉默/); // 留痕：被预报延后的沉默
+	assert.match(signals[0].detail, /40 分钟/);
+});
+
+test("预期沉默期③：预报到期 → 立即恢复基线阈值，真沉默照报（留痕「已到期」）", () => {
+	// 40min 预报于 60min 前申报 → 已过期；静默 25min 按基线 20 照报
+	const signals = evaluateSignals(
+		[],
+		[snap({ sessionId: "t1", lastEventAt: min(25), expectedSilence: { minutes: 40, declaredAt: min(60) } })],
+		TH,
+		NOW,
+	);
+	assert.deepEqual(signals.map((s) => s.kind), ["turn-hung"]);
+	assert.match(signals[0].detail, /阈值 20/);
+	assert.match(signals[0].detail, /已到期恢复原阈值/);
+});
+
+test("预期沉默期：上限戴帽（silenceMaxMin）+ 坏申报回退基线", () => {
+	// 申报 10000min 被戴帽 120 → 阈值 max(20,120)+10=130；静默 200min 仍会报
+	const hung = resolveTurnHungThreshold(TH, snap({ lastEventAt: min(1), expectedSilence: { minutes: 10000, declaredAt: min(2) } }), NOW);
+	assert.equal(hung.thresholdMin, 130);
+	const over = evaluateSignals(
+		[],
+		[snap({ sessionId: "t1", lastEventAt: min(200), expectedSilence: { minutes: 10000, declaredAt: min(201) } })],
+		TH,
+		NOW,
+	);
+	assert.deepEqual(over.map((s) => s.kind), ["turn-hung"]);
+	// 坏 declaredAt / 非法 minutes → 回退基线
+	const bad = resolveTurnHungThreshold(TH, snap({ lastEventAt: min(1), expectedSilence: { minutes: 40, declaredAt: "oops" } }), NOW);
+	assert.equal(bad.thresholdMin, 20);
+	assert.equal(resolveTurnHungThreshold(TH, snap({ lastEventAt: min(1), expectedSilence: { minutes: 0, declaredAt: min(2) } }), NOW).thresholdMin, 20);
 });

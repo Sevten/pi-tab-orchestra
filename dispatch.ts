@@ -34,7 +34,7 @@ import {
 	DOWNLINK_ENV_VAR,
 	writeDownlink,
 } from "./downlink.ts";
-import { sessionIdFromSessionFile } from "./snapshot.ts";
+import { EXPECTED_SILENCE_ENV_VAR, sessionIdFromSessionFile } from "./snapshot.ts";
 import {
 	captureRepoState,
 	execGit,
@@ -54,6 +54,9 @@ export interface DispatchPlan {
 	branch?: string;
 	/** Tab 模型选择：透传为 `pi --model <spec>`（model.ts 机制说明）。 */
 	model?: string;
+	/** 第 3 单：预期沉默期声明（分钟）——入 tab 进程 env PI_PPS_EXPECTED_SILENCE_MIN，
+	 *  tab 扩展 session_start 写入快照，watchdog turn-hung 据此抬阈（上限 silenceMaxMin 兜底）。 */
+	expectedSilenceMin?: number;
 }
 
 export interface DispatchOutcome {
@@ -306,6 +309,7 @@ export async function dispatchToTab(
 	const downlinkEnv = message ? buildDownlinkEnv(mailboxDir) : null;
 
 	const policyEnv = plan.toolPolicy ? JSON.stringify(plan.toolPolicy) : undefined;
+	const silenceEnv = plan.expectedSilenceMin && plan.expectedSilenceMin > 0 ? String(Math.round(plan.expectedSilenceMin)) : undefined;
 	const spawn = await deps.tmux.spawnTab({
 		cwd: plan.targetCwd,
 		label: prepared.label,
@@ -314,12 +318,13 @@ export async function dispatchToTab(
 			prepared.file,
 			...(plan.model ? ["--model", plan.model] : []),
 		],
-		...(marker || downlinkEnv || policyEnv
+		...(marker || downlinkEnv || policyEnv || silenceEnv
 			? {
 					envJson: {
 						...(marker ? { [TAB_ENV_VAR]: marker } : {}),
 						...(downlinkEnv ? { [DOWNLINK_ENV_VAR]: JSON.stringify(downlinkEnv.env) } : {}),
 						...(policyEnv ? { [POLICY_ENV_VAR]: policyEnv } : {}),
+						...(silenceEnv ? { [EXPECTED_SILENCE_ENV_VAR]: silenceEnv } : {}),
 					},
 				}
 			: {}),

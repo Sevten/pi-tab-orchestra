@@ -128,6 +128,7 @@ async function withSteward(
 		steer: (message) => steers.push(message),
 		abort: () => {},
 		remodel: async () => ({ model: "stub/model" }),
+		declareSilence: () => {},
 	});
 	tabCtl.start();
 	// Second tab, for tests where two tabs ask at once.
@@ -138,6 +139,7 @@ async function withSteward(
 		steer: (message) => steers2.push(message),
 		abort: () => {},
 		remodel: async () => ({ model: "stub/model" }),
+		declareSilence: () => {},
 	});
 	tabCtl2.start();
 

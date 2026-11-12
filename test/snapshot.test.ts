@@ -154,3 +154,17 @@ test("voidStreak：宣布后正常执行不计空壳（畸形=未执行即返回
 	s.onAssistantToolCalls([]); // 结算：bash 已执行 → 不计空壳
 	assert.equal(s.render().voidStreak, 0);
 });
+
+test("expectedSilence：declareExpectedSilence 写快照；续报重置 declaredAt；非法分钟忽略", () => {
+	const s = makeState();
+	assert.equal(s.render().expectedSilence, undefined);
+	s.declareExpectedSilence(40, "2026-11-12T10:00:00Z");
+	assert.deepEqual(s.render().expectedSilence, { minutes: 40, declaredAt: "2026-11-12T10:00:00Z" });
+	// 续报：declaredAt 重置（watchdog 按此判到期）
+	s.declareExpectedSilence(60, "2026-11-12T10:30:00Z");
+	assert.deepEqual(s.render().expectedSilence, { minutes: 60, declaredAt: "2026-11-12T10:30:00Z" });
+	// 非法：不覆盖现有申报
+	s.declareExpectedSilence(0, "2026-11-12T11:00:00Z");
+	s.declareExpectedSilence(-5, "2026-11-12T11:00:00Z");
+	assert.deepEqual(s.render().expectedSilence, { minutes: 60, declaredAt: "2026-11-12T10:30:00Z" });
+});

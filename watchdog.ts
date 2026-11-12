@@ -84,6 +84,8 @@ export interface WatchdogFileConfig {
 	globalCooldownMin?: number;
 	outStuckMin?: number;
 	toolVoidBurstMax?: number;
+	silenceGraceMin?: number;
+	silenceMaxMin?: number;
 }
 
 export interface WatchdogRunConfig {
@@ -128,6 +130,8 @@ export function resolveWatchdogConfig(
 			globalCooldownMin: pick(envNum(env.PI_PPS_WD_GLOBAL_COOLDOWN_MIN), fileNum(file.globalCooldownMin), 5),
 			outStuckMin: pick(envNum(env.PI_PPS_WD_OUT_STUCK_MIN), fileNum(file.outStuckMin), 30),
 			toolVoidBurstMax: pick(envNum(env.PI_PPS_WD_TOOL_VOID_MAX), fileNum(file.toolVoidBurstMax), 3),
+			silenceGraceMin: pick(envNum(env.PI_PPS_WD_SILENCE_GRACE_MIN), fileNum(file.silenceGraceMin), 10),
+			silenceMaxMin: pick(envNum(env.PI_PPS_WD_SILENCE_MAX_MIN), fileNum(file.silenceMaxMin), 120),
 		},
 	};
 }
@@ -172,6 +176,17 @@ function isLastError(v: unknown): v is { message: string; at: string } {
 	return Boolean(t) && typeof (t as { message?: unknown })?.message === "string" && typeof (t as { at?: unknown })?.at === "string";
 }
 
+/** 预期沉默期预报（第 3 单）；旧快照缺失 = 无预报，走基线阈值。 */
+function isExpectedSilence(v: unknown): v is { minutes: number; declaredAt: string } {
+	const t = v as { minutes?: unknown; declaredAt?: unknown } | null;
+	return (
+		Boolean(t) &&
+		typeof (t as { minutes?: unknown })?.minutes === "number" &&
+		(t as { minutes: number }).minutes > 0 &&
+		typeof (t as { declaredAt?: unknown })?.declaredAt === "string"
+	);
+}
+
 export function scanSnapshots(root: string): SnapshotView[] {
 	const dir = join(root, "ctl");
 	if (!existsSync(dir)) return [];
@@ -198,6 +213,7 @@ export function scanSnapshots(root: string): SnapshotView[] {
 					: {}),
 				...(isLastError(s.lastError) ? { lastError: s.lastError } : {}),
 				...(typeof s.errorMailedAt === "string" ? { errorMailedAt: s.errorMailedAt } : {}),
+				...(isExpectedSilence(s.expectedSilence) ? { expectedSilence: s.expectedSilence } : {}),
 			});
 		} catch {
 			/* 坏快照跳过 */

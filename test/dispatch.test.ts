@@ -322,3 +322,36 @@ test("dispatchToTab: 不同仓/手动开窗不受护栏 20 影响", async () => 
 		await fs.rm(dir, { recursive: true, force: true });
 	}
 });
+
+test("dispatchToTab: expectedSilenceMin → tab 进程 env PI_PPS_EXPECTED_SILENCE_MIN（第 3 单）", async () => {
+	const fs = await import("node:fs/promises");
+	const dir = await fs.mkdtemp("/tmp/pps-disp-sil-");
+	try {
+		let envJson: Record<string, string> | undefined;
+		const tmux = {
+			spawnTab: async (opts: { envJson?: Record<string, string> }) => {
+				envJson = opts.envJson;
+				return { ok: true, windowId: "@6", paneId: "%10", message: "" };
+			},
+			waitForPiReady: async () => ({ ok: true, reason: "ready" }),
+			sendText: async () => true,
+		};
+		const registry = openRegistry(`${dir}/tabs.json`);
+		const outcome = await dispatchToTab(
+			{
+				tmux: tmux as never,
+				registry,
+				tabs: [],
+				origin: { cwd: "/a", sessionId: "origin-s1", file: "/a/f.jsonl" },
+				maxTabs: 5,
+				git: noGit,
+				mailboxDir: dir,
+			},
+			plan({ targetCwd: "/proj/sil", expectedSilenceMin: 40 }),
+		);
+		assert.equal(outcome.ok, true);
+		assert.equal(envJson?.PI_PPS_EXPECTED_SILENCE_MIN, "40");
+	} finally {
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});

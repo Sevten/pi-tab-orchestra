@@ -19,6 +19,7 @@ function fakeDeps() {
 				if (m === "bad") throw new Error('model "bad" not found in this session\'s model catalog');
 				return { model: `zai/${m}` };
 			},
+			declareSilence: (m: number) => void calls.push(`silence:${m}`),
 		},
 	};
 }
@@ -110,4 +111,16 @@ test("client：打不通（无 socket 文件）如实 reject", async () => {
 		callCtl("/nonexistent/ctl/nope.sock", { type: "getState" }, 500),
 		/Error|ENOENT|timeout/i,
 	);
+});
+
+test("expected-silence：白名单内，minutes 必须为正数；转发 deps.declareSilence", async () => {
+	const d = fakeDeps();
+	const ok = JSON.parse(await handleCtlRequest(JSON.stringify({ type: "expected-silence", minutes: 40 }), d.deps));
+	assert.equal(ok.success, true);
+	assert.deepEqual(d.calls, ["silence:40"]);
+	const bad = JSON.parse(await handleCtlRequest(JSON.stringify({ type: "expected-silence", minutes: 0 }), d.deps));
+	assert.equal(bad.success, false);
+	assert.equal(bad.error?.code, "E_BAD_REQUEST");
+	const bad2 = JSON.parse(await handleCtlRequest(JSON.stringify({ type: "expected-silence" }), d.deps));
+	assert.equal(bad2.success, false);
 });

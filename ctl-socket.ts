@@ -22,7 +22,9 @@ export type CtlRequest =
 	| { id?: string; type: "steer"; message: string }
 	| { id?: string; type: "abort" }
 	/** 补录五：运行时换当前会话模型（tab 扩展侧 registry 解析 + pi.setModel） */
-	| { id?: string; type: "remodel"; model: string };
+	| { id?: string; type: "remodel"; model: string }
+	/** 第 3 单：预期沉默期自报/续报（分钟）；快照自报，watchdog turn-hung 据此抬阈 */
+	| { id?: string; type: "expected-silence"; minutes: number };
 
 /** remodel 成功回执：实际生效的 provider/id（+ 可选 thinking 档位） */
 export interface RemodelResult {
@@ -54,6 +56,8 @@ export interface CtlDeps {
 	abort(): void;
 	/** 补录五：换当前会话模型；解析失败/provider 未配认证时 reject（消息如实上报） */
 	remodel(model: string): Promise<RemodelResult>;
+	/** 第 3 单：预期沉默期自报（分钟）；写快照 expectedSilence（重复调用即续报） */
+	declareSilence(minutes: number): void;
 }
 
 /** 纯函数：处理一行请求 → 一行响应（单测直接打这里；remodel 依赖异步，允许返回 Promise） */
@@ -119,13 +123,24 @@ export function handleCtlRequest(line: string, deps: CtlDeps): string | Promise<
 						}),
 					);
 				}
+			case "expected-silence": {
+				if (typeof req.minutes !== "number" || !(req.minutes > 0)) {
+					return echo({
+						command: "expected-silence",
+						success: false,
+						error: { code: "E_BAD_REQUEST", message: "expected-silence requires a positive `minutes`" },
+					});
+				}
+				deps.declareSilence(req.minutes);
+				return echo({ command: "expected-silence", success: true, data: { minutes: req.minutes } });
+			}
 			default:
 				return echo({
 					command: String(req.type),
 					success: false,
 					error: {
 						code: "E_UNKNOWN_COMMAND",
-						message: `command "${String(req.type)}" not in whitelist (getState/steer/abort/remodel)`,
+						message: `command "${String(req.type)}" not in whitelist (getState/steer/abort/remodel/expected-silence)`,
 					},
 				});
 		}

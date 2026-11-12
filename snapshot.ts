@@ -21,6 +21,9 @@ export const SNAPSHOT_VERSION = 1;
 /** 状态根 env 覆盖（测试隔离用）：避免测试把快照/ctl 残留写进真实 STATE_ROOT。 */
 export const STATE_ROOT_ENV_VAR = "PI_PROJECT_SWITCHER_STATE_ROOT";
 
+/** 第 3 单：origin 派遣时的预期沉默期声明（分钟）——dispatch 写入 tab 进程 env，tab 侧 session_start 读入快照。 */
+export const EXPECTED_SILENCE_ENV_VAR = "PI_PPS_EXPECTED_SILENCE_MIN";
+
 export const STATE_ROOT = (() => {
 	const override = process.env[STATE_ROOT_ENV_VAR];
 	return override && override.trim() ? override : join(homedir(), ".pi", "agent", "pi-project-switcher");
@@ -72,6 +75,8 @@ export interface StatusSnapshot {
 	lastError?: { message: string; at: string };
 	/** 补录四③：本 episode 已向 origin 投过错误邮件（watchdog 后备信号据此跳过）。 */
 	errorMailedAt?: string;
+	/** 第 3 单：预期沉默期预报（origin 派遣声明 env / tab 中途 ctl 自报，两路同归此处）。 */
+	expectedSilence?: { minutes: number; declaredAt: string };
 	usage: {
 		turns: number;
 		inputTokens: number;
@@ -146,6 +151,8 @@ export class SnapshotState {
 	private executedTools = new Set<string>();
 	private lastError: { message: string; at: string } | null = null;
 	private errorMailedAt: string | null = null;
+	/** 第 3 单：预期沉默期预报（origin env 声明 / ctl 自报续报）。 */
+	private expectedSilence: { minutes: number; declaredAt: string } | null = null;
 	private lastAgentEndAt: string | null = null;
 	private model: string | undefined = undefined;
 	private dirty = true;
@@ -220,6 +227,17 @@ export class SnapshotState {
 	 */
 	markErrorMailed(now: string): void {
 		this.errorMailedAt = now;
+		this.dirty = true;
+	}
+
+	/**
+	 * 第 3 单：预期沉默期自报/改报（重复调用即续报，declaredAt 重置）。生效性
+	 * （时长戴帽、到期恢复基线）由 watchdog-core resolveTurnHungThreshold 判定，
+	 * 这里只如实记录 minutes 与 declaredAt。
+	 */
+	declareExpectedSilence(minutes: number, now: string): void {
+		if (!(minutes > 0)) return;
+		this.expectedSilence = { minutes: Math.round(minutes), declaredAt: now };
 		this.dirty = true;
 	}
 
@@ -308,6 +326,7 @@ export class SnapshotState {
 			apiFailStreak: this.apiFailStreak,
 			...(this.lastError ? { lastError: { ...this.lastError } } : {}),
 			...(this.errorMailedAt ? { errorMailedAt: this.errorMailedAt } : {}),
+			...(this.expectedSilence ? { expectedSilence: { ...this.expectedSilence } } : {}),
 			usage: {
 				turns: this.usageTurns,
 				inputTokens: this.usageTokens.input,
