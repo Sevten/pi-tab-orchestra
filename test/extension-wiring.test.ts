@@ -952,3 +952,27 @@ test("台账兜底（红单 P0 回归）：事件缺失时看板仍显示待处�
 		assert.match(board, /ledger-only-tab/);
 	});
 });
+
+/* ⚑盲区单：ack kind:提问 → 挂起条目清除（管家转达路径的收口动作） */
+
+test("tab_ack 处置 kind:提问 的投递 → @N 登记簿条目清除、⚑ 状态行消失；处置结论类不误清", async () => {
+	await withSteward(async (s) => {
+		// tab A 提问 → ⚑ 挂起
+		await s.mail(deliveryFrom(s, "提问", "staging 还是 prod？", { label: "ask-a", tabSessionId: "ask-a-sess" }));
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@1 ask-a/);
+		// 从事件日志取该投递的 mail id（提问卡零信封，mailId 即投递 id；邮箱文件会被 poller 取走）
+		const evLine = allEventsText(s.stateRoot).split("\n").find((l) => l.includes('"type":"deliver"') && l.includes('"kind":"提问"'));
+		const mailId = evLine ? (JSON.parse(evLine) as { deliveryId?: string }).deliveryId : undefined;
+		assert.ok(mailId, "deliver 事件已落且带 deliveryId");
+		// 管家 tab_ack 处置（kind:提问）→ 条目清除
+		const ack = s.tools.get("tab_ack") as { execute: (id: string, p: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }> };
+		const res = await ack.execute("t-ack-q", { deliveryId: mailId, outcome: "已交付", note: "已下行转达" });
+		assert.match(res.content[0]!.text, /kind:提问.*已交付/);
+		assert.equal(s.statuses.get(STATUS_KEY), undefined, "⚑ 随 ack 清除");
+		// 直答路径不回归：新提问仍正常登记、@N 直答仍清除（tabSessionId 用 harness 真实 ctl 替身）
+		await s.mail(deliveryFrom(s, "提问", "再确认一下端口？", { label: "ask-b", tabSessionId: s.tabId }));
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@2 ask-b/);
+		assert.deepEqual(await s.input("@2 prod"), { action: "handled" });
+		assert.equal(s.statuses.get(STATUS_KEY), undefined, "@N 直答路径照常清除");
+	});
+});

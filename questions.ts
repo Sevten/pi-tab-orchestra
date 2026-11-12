@@ -436,7 +436,21 @@ function projectNameOf(cwd: string): string {
  * 扫描会话条目：tab-question 卡片减去已送达的 tab-relay 回执 = 仍挂起的问题。
  * 用 getEntries()（与 policy 恢复同源），defensive 解析（旧/坏条目直接忽略）。
  */
-export function rebuildPending(entries: unknown[]): PendingQuestion[] {
+/**
+ * 重建：沿用原编号（不改变默认目标语义，调用方按需 setDefault）。
+ *
+ * 已解决提问的持久化过滤（⚑盲区单）：卡片区分子两路「不经过 @N 直答」的解决——
+ * - ack 已处置：提问投递（mailId = 投递 id）已非待处置 → mailIds 命中即弃；
+ * - 管家下行转达：该 tab 在提问之后收到过 downlink → downlinks 按 sessionId+时刻命中即弃。
+ *   两者都直接清除内存看板，但会话历史里的问题卡片抹不掉；不在这里过滤，重启后 ⚑ 复活。
+ */
+export function rebuildPending(
+	entries: unknown[],
+	resolved?: {
+		mailIds?: ReadonlySet<string>;
+		downlinks?: ReadonlyArray<{ sessionId: string; at: string }>;
+	},
+): PendingQuestion[] {
 	const questions = new Map<number, PendingQuestion>();
 	const answered = new Set<number>();
 	for (const raw of entries) {
@@ -450,8 +464,15 @@ export function rebuildPending(entries: unknown[]): PendingQuestion[] {
 			if (d && typeof d.n === "number" && d.delivered) answered.add(d.n);
 		}
 	}
+	const downlinkAfter = (q: PendingQuestion): boolean =>
+		Boolean(resolved?.downlinks?.some((d) => d.sessionId === q.tabSessionId && Number.isFinite(Date.parse(d.at)) && Date.parse(d.at) >= Date.parse(q.at)));
 	return [...questions.values()]
-		.filter((q) => !answered.has(q.n))
+		.filter(
+			(q) =>
+				!answered.has(q.n) &&
+				!(q.mailId && resolved?.mailIds?.has(q.mailId)) &&
+				!downlinkAfter(q),
+		)
 		.sort((a, b) => a.n - b.n);
 }
 

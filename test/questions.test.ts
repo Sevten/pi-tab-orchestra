@@ -332,3 +332,38 @@ test("questions never expire while reports still do", () => {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+/* ⚑盲区单：不经过 @N 直答的两条解决路径，重启后不得复活 */
+
+test("rebuildPending：ack 已处置的提问（mailIds 命中）→ 丢弃；未处置的保留", () => {
+	const q1 = card(1), q2 = card(2);
+	const pending = rebuildPending([q1, q2], { mailIds: new Set([q1.details.mailId]) });
+	assert.deepEqual(pending.map((q) => q.n), [2]);
+});
+
+test("rebuildPending：管家下行转达——提问之后收过 downlink 的 tab → 丢弃；下行早于提问/别的 tab → 保留", () => {
+	const q1 = card(1); // sess-tab-1，at T1
+	const q2 = card(2);
+	const q3 = card(3);
+	// q3 改成另一 tab，验证 sessionId 隔离
+	q3.details.tabSessionId = "sess-tab-other";
+	const downlinks = [
+		{ sessionId: "sess-tab-1", at: "2026-11-12T12:00:00Z" }, // 晚于 q1.at → 已接管
+		{ sessionId: "sess-tab-2", at: "2026-01-01T00:00:00Z" }, // 早于 q2.at → 不算
+	];
+	const pending = rebuildPending([q1, q2, q3], { downlinks });
+	assert.deepEqual(pending.map((q) => q.n), [2, 3]);
+	assert.equal(pending.find((q) => q.n === 2)!.tabSessionId, "sess-tab-2");
+});
+
+test("QuestionBoard.removeByTabSession：下行清除路径的基元——返回条数、清状态、默认目标自愈", () => {
+	const board = new QuestionBoard();
+	board.add({ mailId: "m1", tabSessionId: "t1", tabLabel: "a", tabProject: "p", text: "q1", at: "2026-11-12T10:00:00Z" });
+	board.add({ mailId: "m2", tabSessionId: "t1", tabLabel: "a", tabProject: "p", text: "q2", at: "2026-11-12T10:01:00Z" });
+	board.add({ mailId: "m3", tabSessionId: "t2", tabLabel: "b", tabProject: "p", text: "q3", at: "2026-11-12T10:02:00Z" });
+	assert.match(board.statusText() ?? "", /⚑ 3 条待答/);
+	assert.equal(board.removeByTabSession("t1"), 2);
+	assert.equal(board.size, 1);
+	assert.match(board.statusText() ?? "", /@3 b/);
+	assert.equal(board.removeByTabSession("t1"), 0, "再清为 0（幂等）");
+});

@@ -140,7 +140,7 @@ import {
 	resolveIdleConfig,
 	tombstoneEventText,
 } from "./idle-exit.ts";
-import { emitEvent, projectForTab, readEmitFailures } from "./events.ts"; // P1 双写 + 单 1：显式项目解析、失败可观测
+import { emitEvent, projectForTab, readEmitFailures, readEvents, resolveEventsRoot } from "./events.ts"; // P1 双写 + 单 1：显式项目解析、失败可观测
 import { deliveryReconcileLine, reconcileDeliveryEvents } from "./delivery-reconcile.ts"; // 单 1 必修 3：账实对账
 import { mergeAckCandidates, resolveAckTarget, type AckCandidate } from "./ack-target.ts"; // 单 2：离线处置寻址
 import { findLastEnter } from "./breadcrumbs.ts";
@@ -746,7 +746,32 @@ export default function (pi: ExtensionAPI) {
 		// 问答通道：挂起问题从会话里的卡片重建（问题不过期、不丢失；/resume、
 		// /resume 到别的会话、fork 都重建，看板始与当前会话一致）。
 		board.clear();
-		for (const q of rebuildPending(ctx.sessionManager.getEntries() as unknown[])) board.seed(q);
+		// ⚑盲区单：重建时滤掉已解决的提问——ack 已处置（mailId=投递 id，非待处置）
+		// 与管家下行转达（该 tab 在提问之后收过 downlink）都不写会话卡片，
+		// 不过滤则重启后 ⚑ 复活（2026-11-12 实测盲区）。
+		const resolvedMailIds = new Set<string>();
+		try {
+			const led = loadMergedDeliveryLedger(mySessionId ?? "unknown");
+			for (const d of Object.values(led.deliveries)) {
+				if (d.kind === "提问" && d.disposition !== "待处置") resolvedMailIds.add(d.id);
+			}
+		} catch {
+			/* 账本不可用：退化为只按会话内回执重建（保守不误删） */
+		}
+		const downlinks: { sessionId: string; at: string }[] = [];
+		try {
+			for (const e of readEvents(resolveEventsRoot())) {
+				if (e.type === "downlink" && typeof e.sessionId === "string" && typeof e.at === "string") {
+					downlinks.push({ sessionId: e.sessionId, at: e.at });
+				}
+			}
+		} catch {
+			/* 事件不可用：同上 */
+		}
+		for (const q of rebuildPending(ctx.sessionManager.getEntries() as unknown[], {
+			...(resolvedMailIds.size ? { mailIds: resolvedMailIds } : {}),
+			...(downlinks.length ? { downlinks } : {}),
+		})) board.seed(q);
 		refreshQuestionStatus();
 		// P4: ctl socket——本会话的控制面（startup/resume/new 皆重开，路径随 sessionId）
 		ctlServer?.stop();
@@ -1657,6 +1682,12 @@ export default function (pi: ExtensionAPI) {
 					...(params.task ? { task: true } : {}),
 					at: new Date().toISOString(),
 				});
+				// ⚑盲区单：下行即接管——该 tab 的挂起提问随下行清除（状态行走 refreshQuestionStatus）。
+				// 理由见 §P17：管家下行是「问题有人管了」的最强机械信号；过时 ⚑ 招揽重复答案的代价
+				// 大于罕见误清（误清后用户答案落到管家，再转达即可）。
+				const pendQs = board.list().filter((qb) => qb.tabSessionId === resolved.sessionId);
+				for (const qb of pendQs) board.remove(qb.n);
+				if (pendQs.length) refreshQuestionStatus();
 				// §8-9：同一条消息也回显给用户。
 				const echo: DownlinkDetails = {
 					tabLabel: resolved.label,
