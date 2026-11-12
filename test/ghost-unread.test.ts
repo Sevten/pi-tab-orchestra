@@ -124,7 +124,7 @@ test("退场未读：无 sessionId 的终态行不计未读（不可定位即不
 		[
 			{ v: 1, id: "d2", at: "2026-11-11T00:30:00.000Z", type: "deliver", tab: "real-close", sessionId: "sess-9", deliveryId: "rd2", kind: "结论" },
 			{ v: 1, id: "a2", at: "2026-11-11T00:40:00.000Z", type: "ack", tab: "real-close", sessionId: "sess-9", deliveryId: "rd2", disposition: "已交付" },
-			{ v: 1, id: "c2", at: "2026-11-11T01:00:00.000Z", type: "close", tab: "real-close", sessionId: "sess-9", reason: "x", closedBy: "graceful-quit", forced: false },
+			{ v: 1, id: "c2", at: "2026-11-11T01:00:00.000Z", type: "exit", tab: "real-close", sessionId: "sess-9", reason: "idle 30min", by: "idle-exit" },
 		],
 		ledgerRec({ id: "rec-rc", tab: "real-close", sessionId: "sess-9", disposition: "已交付" }),
 	);
@@ -133,7 +133,27 @@ test("退场未读：无 sessionId 的终态行不计未读（不可定位即不
 		const out = collectRecords([], "origin-1", { available: false, windowIdByLabel: new Map(), aliveWindowIds: new Set() });
 		const row = out.records.find((r) => r.label === "real-close");
 		assert.ok(row);
-		assert.equal(row!.counts?.unread, 1, "可定位的终态行仍保留退场未读（拉取可销）");
+		assert.equal(row!.counts?.unread, 1, "可定位的自退 (exit) 行仍保留退场未读（拉取可销）");
+	});
+});
+
+/* 单 P2-②（2026-11-12）：关闭即视为已读——close 是 origin 的显式处置动作，
+ * 已关 tab 的未读必须能清零，否则成为永远消不掉的幽灵账；待处置 N 保留。 */
+test("关闭即已读：close 销掉未销读投递与退场未读，待处置 N 保留", () => {
+	const root = seedRoot(
+		[
+			{ v: 1, id: "d3", at: "2026-11-12T00:30:00.000Z", type: "deliver", tab: "closed-tab", sessionId: "sess-11", deliveryId: "rd3", kind: "结论" },
+			{ v: 1, id: "c3", at: "2026-11-12T01:00:00.000Z", type: "close", tab: "closed-tab", sessionId: "sess-11", reason: "x", closedBy: "graceful-quit", forced: false },
+		],
+		ledgerRec({ id: "rec-ct", tab: "closed-tab", sessionId: "sess-11" }),
+	);
+	seedSnapshot(root, "snap-ct", "closed-tab");
+	withRoot(root, () => {
+		const out = collectRecords([], "origin-1", { available: false, windowIdByLabel: new Map(), aliveWindowIds: new Set() });
+		const row = out.records.find((r) => r.label === "closed-tab");
+		assert.ok(row, "关闭行仍在（欠账未消失）");
+		assert.equal(row!.counts?.unread, 0, "close 销投递未读 + 退场未读 + 台账独有未读");
+		assert.equal(row!.counts?.inCount, 2, "待处置 N 保留：事件侧 rd3 + 台账独有 rec-1（明细可查、ack 可执行）");
 	});
 });
 

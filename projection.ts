@@ -254,10 +254,19 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 				t.phase = "exited";
 				t.lastExitAt = e.at;
 				break;
-			case "close":
+			case "close": {
 				t.phase = "closed";
 				t.lastExitAt = e.at;
+				// 关闭即视为已读（2026-11-12 拍板）：close 是 origin 的显式处置动作——
+				// 关闭前该 tab 的未读（未销读投递 + 退场未读）视为已被看过，否则已关
+				// tab 的未读永远消不掉（不可拉取销读的幽灵账）。只动未读层：unacked
+				// 不清（待处置 N 保留）、明细仍可查（事件与台账记录都在）；tab 自退
+				// (exit) 与 dead-inferred 不在此列——origin 可能不在场，退场未读保留。
+				for (const id of t.unacked.keys()) t.readDeliveryIds.add(id);
+				const closePrevRead = t.lastReadAt;
+				if (!closePrevRead || e.at > closePrevRead) t.lastReadAt = e.at;
 				break;
+			}
 			case "deliver": {
 				t.deliverCount++;
 				const id = (e["deliveryId"] as string) ?? e.id;
