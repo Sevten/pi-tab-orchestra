@@ -70,6 +70,7 @@ import {
 	resolveOriginBudget,
 } from "./origin-budget.ts";
 import { POLICY_ENV_VAR, type EntryLike } from "./dispatch.ts";
+import type { SignalKind } from "./watchdog-core.ts";
 import {
 	DISPOSITIONS,
 	loadMergedDeliveryLedger,
@@ -152,7 +153,15 @@ import {
 	type DispatchPlan,
 } from "./dispatch.ts";
 import { migrateSessionFile, validateSwitchInput } from "./inplace.ts";
-import { annotateEventOnDisk, loadEvents, resolveWatchdogStateRoot, startWatchdog, type WatchdogHandle } from "./watchdog.ts";
+import {
+	annotateByIdsOnDisk,
+	annotateEventOnDisk,
+	annotatePendingByKindOnDisk,
+	loadEvents,
+	resolveWatchdogStateRoot,
+	startWatchdog,
+	type WatchdogHandle,
+} from "./watchdog.ts";
 import { reconcileLedgersFireAndForget } from "./reconcile.ts";
 import {
 	formatReport,
@@ -2618,21 +2627,48 @@ pi.registerTool({
 			annotateId: Type.Optional(
 				Type.String({ description: "Event id to annotate (from a [watchdog] mail or a previous listing)." }),
 			),
+			annotateIds: Type.Optional(
+				Type.Array(Type.String(), {
+					description: "Batch: explicit event id list to annotate (per-item result echoed).",
+				}),
+			),
+			annotateKind: Type.Optional(
+				Type.String({
+					description:
+						"Batch: annotate all PENDING (unannotated) events of this kind (e.g. err-burst). " +
+						"Only touches unannotated events — never overrides existing verdicts.",
+				}),
+			),
 			verdict: Type.Optional(
-				Type.String({ description: '"real" (true problem) or "false-alarm". Required with annotateId.' }),
+				Type.String({ description: '"real" (true problem) or "false-alarm". Required with annotateId/Ids/Kind.' }),
 			),
 		}),
 		async execute(_id, params) {
 			const root = resolveWatchdogStateRoot();
+			const annotateTarget = params.annotateId || params.annotateIds?.length || params.annotateKind;
 			let note = "";
-			if (params.annotateId) {
+			if (annotateTarget) {
 				if (params.verdict !== "real" && params.verdict !== "false-alarm") {
 					return textResult('Error: verdict must be "real" or "false-alarm".');
 				}
-				const changed = annotateEventOnDisk(root, params.annotateId, params.verdict);
-				note = changed
-					? `\nAnnotated ${params.annotateId} as ${params.verdict}.`
-					: `\nNo change: ${params.annotateId} not found or already annotated.`;
+				if (params.annotateKind) {
+					const annotated = annotatePendingByKindOnDisk(root, params.annotateKind as SignalKind, params.verdict);
+					note += annotated.length
+						? `\nBatch by kind ${params.annotateKind}: annotated ${annotated.length} pending event(s) as ${params.verdict}: ${annotated.join(", ")}`
+						: `\nBatch by kind ${params.annotateKind}: no pending events matched (nothing changed).`;
+				}
+				if (params.annotateIds?.length) {
+					const results = annotateByIdsOnDisk(root, params.annotateIds, params.verdict);
+					note +=
+						"\nBatch by ids:\n" +
+						results.map((r) => `- ${r.id}: ${r.status}`).join("\n");
+				}
+				if (params.annotateId) {
+					const changed = annotateEventOnDisk(root, params.annotateId, params.verdict);
+					note += changed
+						? `\nAnnotated ${params.annotateId} as ${params.verdict}.`
+						: `\nNo change: ${params.annotateId} not found or already annotated.`;
+				}
 			}
 			const events = loadEvents(root).slice(-(params.tail ?? 20)).reverse();
 			const lines = events.map(

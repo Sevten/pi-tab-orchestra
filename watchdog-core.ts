@@ -440,6 +440,52 @@ export function appendEvents(
 	return { events: [...events, ...created].slice(-maxEvents), created };
 }
 
+/** 批量标注逐条结果：annotated=本次落标；already=本就已是该判定（幂等跳过）；not-found=id 不存在。 */
+export type AnnotateStatus = "annotated" | "already" | "not-found";
+export interface BatchAnnotateResult {
+	id: string;
+	status: AnnotateStatus;
+}
+
+/** 批量标注显式 id 列表（逐条幂等：同值重标不变；改判更新 verdictAt）。 */
+export function annotateEventsByIds(
+	events: WatchdogEvent[],
+	ids: string[],
+	verdict: Verdict,
+	at = new Date().toISOString(),
+): { events: WatchdogEvent[]; results: BatchAnnotateResult[] } {
+	let next = events;
+	const results = ids.map((id): BatchAnnotateResult => {
+		const hit = next.find((e) => e.id === id);
+		if (!hit) return { id, status: "not-found" };
+		if (hit.verdict === verdict && hit.verdictAt) return { id, status: "already" };
+		next = next.map((e) => (e.id === id ? { ...e, verdict, verdictAt: at } : e));
+		return { id, status: "annotated" };
+	});
+	return { events: next, results };
+}
+
+/**
+ * 批量标注某 kind 的全部 **pending（未标注）** 事件。防误伤：只动尚未标注的，
+ * 已有判定（含改判需求）一律跳过——改判走显式 id 路径，不允许按 kind 一把梭覆盖。
+ */
+export function annotatePendingByKind(
+	events: WatchdogEvent[],
+	kind: SignalKind,
+	verdict: Verdict,
+	at = new Date().toISOString(),
+): { events: WatchdogEvent[]; annotated: string[] } {
+	let changed = false;
+	const annotated: string[] = [];
+	const next = events.map((e) => {
+		if (e.kind !== kind || e.verdict) return e;
+		changed = true;
+		annotated.push(e.id);
+		return { ...e, verdict, verdictAt: at };
+	});
+	return { events: changed ? next : events, annotated };
+}
+
 /** 标注判定（幂等：同值重标不变；改判更新 verdictAt）。 */
 export function annotateEvent(
 	events: WatchdogEvent[],

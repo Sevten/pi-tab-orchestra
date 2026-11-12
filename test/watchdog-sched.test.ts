@@ -10,7 +10,9 @@ import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	annotateByIdsOnDisk,
 	annotateEventOnDisk,
+	annotatePendingByKindOnDisk,
 	loadEvents,
 	resolveWatchdogConfig,
 	runWatchdogTick,
@@ -353,5 +355,42 @@ test("收件人白名单：派遣 tab 已释放(非活) → 即使有异常也�
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 		rmSync(mailbox, { recursive: true, force: true });
+	}
+});
+
+test("批量标注落盘：annotateByIdsOnDisk / annotatePendingByKindOnDisk 一次写盘，逐条幂等", () => {
+	const root = tempDir();
+	try {
+		mkdirSync(join(root, "watchdog"), { recursive: true });
+		const mk = (id: string, kind: string, verdict?: string) => ({
+			id, kind, originSessionId: "o1", tabLabel: "a", tabProject: "p", detail: "d",
+			at: new Date(NOW - 60000).toISOString(), ...(verdict ? { verdict, verdictAt: new Date(NOW).toISOString() } : {}),
+		});
+		writeFileSync(
+			join(root, "watchdog", "events.json"),
+			JSON.stringify([mk("wd-1", "err-burst"), mk("wd-2", "err-burst"), mk("wd-3", "err-burst", "real"), mk("wd-4", "turn-hung")], null, "\t"),
+		);
+		// 显式 id 列表：逐条状态回显
+		const r1 = annotateByIdsOnDisk(root, ["wd-1", "wd-x"], "false-alarm");
+		assert.deepEqual(r1, [
+			{ id: "wd-1", status: "annotated" },
+			{ id: "wd-x", status: "not-found" },
+		]);
+		const after1 = loadEvents(root);
+		assert.equal(after1.find((e) => e.id === "wd-1")?.verdict, "false-alarm");
+		// 幂等：重跑同列表 → already，不产生脏记录（verdictAt 不变）
+		const r2 = annotateByIdsOnDisk(root, ["wd-1"], "false-alarm");
+		assert.deepEqual(r2, [{ id: "wd-1", status: "already" }]);
+		assert.equal(loadEvents(root).find((e) => e.id === "wd-1")?.verdictAt, after1.find((e) => e.id === "wd-1")?.verdictAt);
+		// 按 kind 批量：只动 pending；已标注的 wd-1/wd-3 不被覆盖，turn-hung 不动
+		const annotated = annotatePendingByKindOnDisk(root, "err-burst", "false-alarm");
+		assert.deepEqual(annotated, ["wd-2"]); // wd-1 已是 false-alarm，wd-3 已是 real
+		const after2 = loadEvents(root);
+		assert.equal(after2.find((e) => e.id === "wd-3")?.verdict, "real");
+		assert.equal(after2.find((e) => e.id === "wd-4")?.verdict, undefined);
+		// 幂等：无 pending → 空数组
+		assert.deepEqual(annotatePendingByKindOnDisk(root, "err-burst", "false-alarm"), []);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
 	}
 });

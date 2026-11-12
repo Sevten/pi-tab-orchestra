@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
 	annotateEvent,
+	annotateEventsByIds,
+	annotatePendingByKind,
 	appendEvents,
 	evaluateSignals,
 	evaluateOutStuckSignals,
@@ -225,6 +227,74 @@ test("反馈记录：appendEvents 带 id 入账；annotate 幂等且可改判", 
 	const many = Array.from({ length: 205 }, (_, i) => ({ ...sig, at: min(i) }));
 	const capped = appendEvents([], many, (i) => `wd-x-${i}`, 200);
 	assert.equal(capped.events.length, 200);
+});
+
+test("批量标注：annotateEventsByIds 逐条幂等回显，不伤无关条目", () => {
+	const sig = (kind: WatchSignal["kind"], label: string): WatchSignal => ({
+		kind,
+		originSessionId: "o1",
+		tabSessionId: "t1",
+		tabLabel: label,
+		tabProject: "p",
+		detail: "d",
+		at: min(10),
+	});
+	const { events } = appendEvents(
+		[],
+		[sig("err-burst", "a"), sig("turn-hung", "b"), sig("err-burst", "c")],
+		(i) => `wd-b-${i}`,
+	);
+	const { events: next, results } = annotateEventsByIds(
+		events,
+		["wd-b-0", "wd-b-1", "wd-b-missing"],
+		"false-alarm",
+		"2026-01-10T13:00:00Z",
+	);
+	assert.deepEqual(results, [
+		{ id: "wd-b-0", status: "annotated" },
+		{ id: "wd-b-1", status: "annotated" },
+		{ id: "wd-b-missing", status: "not-found" },
+	]);
+	assert.equal(next[0].verdict, "false-alarm");
+	assert.equal(next[1].verdict, "false-alarm");
+	assert.equal(next[2].verdict, undefined); // 未在列表内，不伤
+	// 幂等：重复调用同 id 同 verdict → already，引用不变
+	const again = annotateEventsByIds(next, ["wd-b-0"], "false-alarm");
+	assert.deepEqual(again.results, [{ id: "wd-b-0", status: "already" }]);
+	assert.equal(again.events, next);
+});
+
+test("批量标注：annotatePendingByKind 只动该 kind 的 pending，不覆盖已有判定", () => {
+	const sig = (kind: WatchSignal["kind"], label: string): WatchSignal => ({
+		kind,
+		originSessionId: "o1",
+		tabSessionId: "t1",
+		tabLabel: label,
+		tabProject: "p",
+		detail: "d",
+		at: min(10),
+	});
+	const { events } = appendEvents(
+		[],
+		[sig("err-burst", "a"), sig("err-burst", "b"), sig("turn-hung", "c")],
+		(i) => `wd-k-${i}`,
+	);
+	// 预标 wd-k-1 为 real（改判需走显式 id，kind 批量不得覆盖）
+	const pre = annotateEventsByIds(events, ["wd-k-1"], "real", "2026-01-10T12:30:00Z").events;
+	const { events: next, annotated } = annotatePendingByKind(
+		pre,
+		"err-burst",
+		"false-alarm",
+		"2026-01-10T13:00:00Z",
+	);
+	assert.deepEqual(annotated, ["wd-k-0"]); // 只有 pending 的 err-burst
+	assert.equal(next[0].verdict, "false-alarm");
+	assert.equal(next[1].verdict, "real"); // 已标注，保持不动
+	assert.equal(next[2].verdict, undefined); // kind 不同，不动
+	// 幂等：再跑一次无 pending → 原引用返回
+	const again = annotatePendingByKind(next, "err-burst", "false-alarm");
+	assert.deepEqual(again.annotated, []);
+	assert.equal(again.events, next);
 });
 
 /* §15.4 #9 出向超时（2026-11-11 追单）：下行投递后未被领取/消费超阈告警 */

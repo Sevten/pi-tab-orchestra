@@ -23,7 +23,10 @@ import { sessionIdFromSessionFile } from "./snapshot.ts";
 import type { DownlinkEnvelope } from "./downlink.ts";
 import { execTmux, parseListWindows, LIST_FORMAT } from "./tabs.ts";
 import {
-	annotateEvent,
+	annotateEventsByIds,
+	annotatePendingByKind,
+	type BatchAnnotateResult,
+	type SignalKind,
 	appendEvents,
 	signalKey,
 	evaluateOutStuckSignals,
@@ -519,10 +522,33 @@ function saveEvents(root: string, events: WatchdogEvent[]): void {
 /** origin 侧标注接口（watchdog_events 工具用）：返回是否改动了文件。 */
 export function annotateEventOnDisk(root: string, id: string, verdict: Verdict): boolean {
 	const events = loadEvents(root);
-	const next = annotateEvent(events, id, verdict);
-	if (next === events) return false;
-	saveEvents(root, next);
-	return true;
+	const { events: next, results } = annotateEventsByIds(events, [id], verdict);
+	if (next !== events) saveEvents(root, next);
+	return results[0]?.status === "annotated";
+}
+
+/** 批量落盘（显式 id 列表）：只 load/save 一次，逐条幂等。 */
+export function annotateByIdsOnDisk(
+	root: string,
+	ids: string[],
+	verdict: Verdict,
+): BatchAnnotateResult[] {
+	const events = loadEvents(root);
+	const { events: next, results } = annotateEventsByIds(events, ids, verdict);
+	if (next !== events) saveEvents(root, next);
+	return results;
+}
+
+/** 批量落盘（按 kind 的 pending 事件）：只动未标注的，防误伤已有判定。 */
+export function annotatePendingByKindOnDisk(
+	root: string,
+	kind: SignalKind,
+	verdict: Verdict,
+): string[] {
+	const events = loadEvents(root);
+	const { events: next, annotated } = annotatePendingByKind(events, kind, verdict);
+	if (next !== events) saveEvents(root, next);
+	return annotated;
 }
 
 /* ------------------------------------------------------------------ */
