@@ -102,6 +102,8 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 
 完整命令参考与配置项 → docs/GUIDE.md（即将发布）。
 
+命名说明：`tab_spawn` 是派遣的正名——v2 收窄后它只派生新子 tab，不再"切换"当前会话；旧名 `switch_project`/`switch_project` 仅为 schema 兼容保留的废弃别名。`return_project`/`ask_user` 已退役：投递是扩展的机械职责，tab 结束回合即自动送达。
+
 ## 开发
 
 ```bash
