@@ -10,7 +10,7 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createState } from "./core/context.ts";
+import { createState } from "./context.ts";
 import { registerRenderers } from "./ui/renderers.ts";
 import { registerHandlers } from "./commands/handlers.ts";
 import { registerSpawnTools } from "./tools/spawn.ts";

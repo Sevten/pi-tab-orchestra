@@ -5,8 +5,7 @@
  * user's language.
  */
 
-export const BREADCRUMB_LEAVE = "project-switch-leave";
-export const BREADCRUMB_ENTER = "project-switch-enter";
+export { BREADCRUMB_ENTER, BREADCRUMB_LEAVE } from "../core/breadcrumbs.ts";
 
 /** Dispatch contracts always carry return semantics (B3 收编 2026-11-08:
  * stay 分支删除，所有派遣统一 return——有身份、有面包屑、有回程路由)。 */

@@ -6,7 +6,7 @@
  * 命中多行照常渲染，零命中由调用方给一句明示。默认无参 = 现状不过滤。
  */
 
-import { fiveStateOf, type TabRecord } from "../domain/board-core.ts";
+import { fiveStateOf, type TabRecord } from "./board-core.ts";
 
 export const BOARD_FIVE_STATES = ["在跑", "已结束", "待答", "异常", "挂账"] as const;
 export type BoardFilterState = (typeof BOARD_FIVE_STATES)[number];

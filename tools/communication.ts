@@ -19,9 +19,9 @@ import {
 	ASK_USER_DESCRIPTION,
 	RETURN_PROJECT_DESCRIPTION,
 } from "../dispatch/templates.ts";
-import { insideTmux, TAB_ENV_VAR } from "../board/tabs.ts";
+import { insideTmux, TAB_ENV_VAR } from "../infra/tabs.ts";
 import { openRegistry } from "../domain/ownership.ts";
-import { URGENT_REASONS, sendUrgentWake } from "../infra/urgent.ts";
+import { URGENT_REASONS, sendUrgentWake } from "../delivery/urgent.ts";
 import { callCtl } from "../infra/ctl-socket.ts";
 import { ctlSocketPath } from "../domain/snapshot.ts";
 import { writeDownlink } from "../delivery/downlink.ts";
@@ -33,7 +33,7 @@ import {
 	MSG_DOWNLINK,
 	downlinkCardText,
 	type DownlinkDetails,
-} from "../domain/questions.ts";
+} from "../questions/questions.ts";
 import { resolveOriginSessionId } from "../delivery/delivery.ts";
 import {
 	piSend,
@@ -42,7 +42,7 @@ import {
 	tmuxUnavailableMessage,
 	unreachableHint,
 	type ExtensionState,
-} from "../core/context.ts";
+} from "../context.ts";
 
 export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState): void {
 	pi.registerTool({

@@ -68,7 +68,7 @@ import { MAILBOX_DIR } from "../delivery/mailbox.ts";
 import { scanAnomalySignals } from "../watchdog/watchdog.ts";
 import { readEvents, emitEvent, projectForTab } from "../core/events.ts";
 import { resolveThresholds } from "../domain/watchdog-core.ts";
-import { execTmux, parseListWindows, LIST_FORMAT, TAB_ENV_VAR } from "./tabs.ts";
+import { execTmux, parseListWindows, LIST_FORMAT, TAB_ENV_VAR } from "../infra/tabs.ts";
 import { parseTabMarker } from "../dispatch/dispatch.ts";
 import { registryPath, openRegistry } from "../domain/ownership.ts";
 import { snapshotFreshLabels } from "./reconcile.ts";

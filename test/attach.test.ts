@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildAttachedRecord, matchWindowProbe, resolveAttachTarget } from "../infra/attach.ts";
-import type { WindowInfo } from "../board/tabs.ts";
+import type { WindowInfo } from "../infra/tabs.ts";
 
 function win(overrides: Partial<WindowInfo> = {}): WindowInfo {
 	return {

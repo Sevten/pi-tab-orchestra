@@ -34,3 +34,17 @@ interface ExtensionUi {
 	notify?: (text: string, level?: string) => void;
 }
 
+/** Safe display label: [A-Za-z0-9._-]，其余折叠为 "-"（原 board/tabs.ts，依赖图审计上收）。 */
+export function sanitizeLabel(label: string): string {
+	const cleaned = label.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+	return cleaned || "tab";
+}
+/** 时长人性化（原 domain/board-core.ts，依赖图审计上收 core 供信封/问答共用）。 */
+export function fmtDuration(ms: number): string {
+	if (!Number.isFinite(ms) || ms < 0) return "?";
+	const m = ms / 60000;
+	if (m < 60) return `${Math.max(1, Math.round(m))}m`;
+	const h = m / 60;
+	if (h < 48) return `${h.toFixed(1)}h`;
+	return `${Math.round(h / 24)}d`;
+}

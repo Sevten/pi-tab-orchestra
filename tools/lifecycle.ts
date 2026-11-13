@@ -24,7 +24,7 @@ import {
 	buildReceiptHeader,
 } from "../dispatch/templates.ts";
 import { listSessions, resolveAdoptTarget } from "../infra/discovery.ts";
-import { insideTmux } from "../board/tabs.ts";
+import { insideTmux } from "../infra/tabs.ts";
 import { callCtl } from "../infra/ctl-socket.ts";
 import {
 	ctlSocketPath,
@@ -52,7 +52,7 @@ import {
 	tmuxUnavailableMessage,
 	unreachableHint,
 	type ExtensionState,
-} from "../core/context.ts";
+} from "../context.ts";
 
 /** ManagedTab：registry.reconcile 产物行。 */
 type ManagedTab = ReturnType<ReturnType<typeof import("../domain/ownership.ts").openRegistry>["reconcile"]>[number];

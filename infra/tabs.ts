@@ -8,20 +8,11 @@
  */
 
 import { execFile } from "node:child_process";
+import { sanitizeLabel } from "../core/ui-util.ts";
+import { type WindowInfo, TAB_ENV_VAR as _TAB_ENV_VAR } from "../core/tab-env.ts";
+export type { WindowInfo };
 
-export const TAB_ENV_VAR = "PI_PROJECT_SWITCHER_TAB";
-
-/** Information tmux can tell us about a window. */
-export interface WindowInfo {
-	windowId: string;
-	paneId: string;
-	index: number;
-	name: string;
-	dead: boolean;
-	active: boolean;
-	currentCommand: string;
-	currentPath: string;
-}
+export { TAB_ENV_VAR, type WindowInfo } from "../core/tab-env.ts";
 
 export function insideTmux(env: Record<string, string | undefined> = process.env): boolean {
 	return Boolean(env.TMUX);
@@ -252,11 +243,8 @@ export function shQuote(value: string): string {
 	return `'${value}'`;
 }
 
-/** Safe display label: [A-Za-z0-9._-], anything else collapsed to "-". */
-export function sanitizeLabel(label: string): string {
-	const cleaned = label.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
-	return cleaned || "tab";
-}
+/** Safe display label: sanitizeLabel 上收 core/ui-util（依赖图审计）；此处转发保持既有导入面。 */
+export { sanitizeLabel };
 
 /** Build the shell command tmux will run in the new window. Pure. */
 export function buildWindowCommand(opts: SpawnOptions): string {

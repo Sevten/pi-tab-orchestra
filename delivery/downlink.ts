@@ -26,80 +26,15 @@ import {
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { emitEvent } from "../core/events.ts"; // BOARD-EVENTS-UNIFY P1：事件日志双写
+import { sanitizeId, filePath } from "../core/tab-env.ts";
 
-/** per-dispatch 邮箱位置（env 标记；与 kick 同一通道位置）。 */
-export const DOWNLINK_ENV_VAR = "PI_PROJECT_SWITCHER_DOWNLINK";
+export { DOWNLINK_ENV_VAR, type DownlinkEnv, buildDownlinkEnv, parseDownlinkEnv, writeDownlink, type DownlinkEnvelope } from "../core/tab-env.ts";
 /** 残留下行邮件老化阈值（默认 24h：watcher 90s 后仍未取件即异常，24h 必有界）。 */
 export const DOWNLINK_TTL_ENV_VAR = "PI_PPS_DOWNLINK_TTL_MS";
 export const DEFAULT_DOWNLINK_TTL_MS = 24 * 3600 * 1000;
 
-export interface DownlinkEnv {
-	mailbox: string;
-}
 
-export function buildDownlinkEnv(mailbox: string): { env: DownlinkEnv } {
-	return { env: { mailbox } };
-}
 
-export function parseDownlinkEnv(raw: string | undefined): DownlinkEnv | null {
-	if (!raw) return null;
-	try {
-		const p = JSON.parse(raw) as DownlinkEnv;
-		if (p?.mailbox) return p;
-	} catch {
-		// malformed: treat as absent
-	}
-	return null;
-}
-
-/** 下行信封（与 mailbox.ts 的 Mail 平行：按接收方会话寻址，不经 origin 邮箱）。 */
-export interface DownlinkEnvelope {
-	/** 文件 basename 主体（不含 `dl-` 前缀与 `.json`）。 */
-	id: string;
-	kind: "downlink";
-	/** 接收方（tab）会话 id —— 唯一的寻址依据。 */
-	targetSessionId: string;
-	sender: { label: string; project: string; sessionId?: string };
-	/** 消息正文（任务书含契约全文；追加任务为调用方原文）。 */
-	text: string;
-	/** true = 新 tab 的任务书（原样注入）；缺省/false = 追加任务（带前缀）。 */
-	task?: boolean;
-	at: string;
-}
-
-function sanitizeId(id: string): string {
-	return id.replace(/[^A-Za-z0-9._-]+/g, "_");
-}
-
-function fileName(id: string): string {
-	return `dl-${sanitizeId(id)}.json`;
-}
-
-function filePath(dir: string, id: string): string {
-	return join(dir, fileName(id));
-}
-
-/** 写入一封下行消息，返回完整信封（id 亦为 watcher 的取件凭证）。 */
-export function writeDownlink(
-	dir: string,
-	mail: Omit<DownlinkEnvelope, "id" | "kind">,
-	now = Date.now(),
-): DownlinkEnvelope {
-	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-	const id = `${sanitizeId(mail.targetSessionId)}-${now}-${randomBytes(4).toString("hex")}`;
-	const full: DownlinkEnvelope = { ...mail, id, kind: "downlink" };
-	writeFileSync(filePath(dir, id), JSON.stringify(full, null, "\t"));
-	// 事件日志双写（BOARD-EVENTS-UNIFY P1）：downlink（tab 侧机器行为，写失败不致命）
-	emitEvent({
-		type: "downlink",
-		sessionId: mail.targetSessionId,
-		tab: mail.sender.label,
-		downlinkId: id,
-		by: "origin",
-		task: mail.task === true,
-	}, { text: mail.text });
-	return full;
-}
 
 /** 列出某个会话的未决下行消息（按接收方 id 前缀顺序扫）。 */
 export function listDownlinksFor(dir: string, sessionId: string): DownlinkEnvelope[] {

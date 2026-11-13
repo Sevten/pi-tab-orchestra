@@ -29,7 +29,7 @@ import {
 } from "node:fs";
 import { join, dirname, basename } from "node:path";
 import { homedir } from "node:os";
-import { encodeSessionDir } from "../infra/inplace.ts";
+import { encodeSessionDir } from "./inplace.ts";
 
 export interface MigrateReport {
 	target: string;

@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deliverOnSettle, buildLazyInjection, LAZY_INJECTION } from "../delivery/delivery.ts";
 import { listMailFor, writeMail } from "../delivery/mailbox.ts";
-import { answerForTab } from "../domain/questions.ts";
+import { answerForTab } from "../questions/questions.ts";
 import { loadReading, renderHistory } from "../domain/session-reader.ts";
 
 const ok = (cond: boolean, name: string) => {

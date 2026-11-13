@@ -37,9 +37,10 @@ export function noteStale(noteUpdatedAt: string | undefined, nowMs: number): boo
 	return Number.isFinite(t) && nowMs - t > NOTE_STALE_MS;
 }
 
-import type { TabDispositions, DeliveryRecord } from "../domain/dispositions.ts";
-import type { OwnershipSummary } from "../domain/reconcile-core.ts";
-import type { BoardFiveState } from "../domain/projection.ts";
+import type { TabDispositions, DeliveryRecord } from "./dispositions.ts";
+import { fmtDuration } from "../core/ui-util.ts";
+import type { OwnershipSummary } from "./reconcile-core.ts";
+import type { BoardFiveState } from "./projection.ts";
 
 /** §15 定稿：每行欠账两计数——进 N（tab→origin 未处置投递）/ 出 N（origin→tab 未消费下行）。 */
 /** 待处置投递的最小形状（投影 unacked 与旧台账记录同构取这几个字段）。 */
@@ -494,14 +495,6 @@ export function isAged(r: TabRecord, nowMs: number, recentWindowMs: number): boo
 }
 
 /** 时长 age 的人读格式：分/小时（一位小数）/天。 */
-export function fmtDuration(ms: number): string {
-	if (!Number.isFinite(ms) || ms < 0) return "?";
-	const m = ms / 60000;
-	if (m < 60) return `${Math.max(1, Math.round(m))}m`;
-	const h = m / 60;
-	if (h < 48) return `${h.toFixed(1)}h`;
-	return `${Math.round(h / 24)}d`;
-}
 
 /**
  * 机械相位三元组（BOARD-EVENTS-UNIFY §5 §15 定稿）：回合内 / 空闲 / 已退。

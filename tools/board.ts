@@ -12,7 +12,7 @@ import { Type } from "typebox";
 import { debugLogger } from "../core/debug.ts";
 import { textResult } from "../core/ui-util.ts";
 import { LIST_TABS_DESCRIPTION } from "../dispatch/templates.ts";
-import { insideTmux, unmanagedPiWindows } from "../board/tabs.ts";
+import { insideTmux, unmanagedPiWindows } from "../infra/tabs.ts";
 import { openRegistry } from "../domain/ownership.ts";
 import { renderHistory, readSessionReading, type HistoryView } from "../domain/session-reader.ts";
 import { resolveHistoryTarget } from "../domain/history-resolve.ts";
@@ -25,7 +25,7 @@ import { deliveryReconcileLine, reconcileDeliveryEvents } from "../delivery/deli
 import { readProjection, tabLevelReadNeeded } from "../domain/projection.ts";
 import { presentedAnomaly, renderBoard, resolveRecentWindowMs } from "../domain/board-core.ts";
 import { reconcileLedgersFireAndForget } from "../board/reconcile.ts";
-import { tmuxUnavailableMessage, type ExtensionState } from "../core/context.ts";
+import { tmuxUnavailableMessage, type ExtensionState } from "../context.ts";
 
 export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 	// 销读（未读层）：拉取工具实际返回了投递内容才发 read 事件——summary 只销

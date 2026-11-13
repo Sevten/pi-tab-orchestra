@@ -18,7 +18,7 @@
 
 import { findLastEnter, type EntryLike } from "../core/breadcrumbs.ts";
 import { MAILBOX_DIR, writeMail, type Mail, type QuestionPayload, type SystemNotice } from "../delivery/mailbox.ts";
-import { fmtDuration } from "../domain/board-core.ts";
+import { fmtDuration } from "../core/ui-util.ts";
 import type { TabMarker } from "../dispatch/dispatch.ts";
 
 /** 自定义消息类型（registerMessageRenderer + 重启重建共用）。 */

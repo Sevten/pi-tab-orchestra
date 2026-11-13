@@ -31,20 +31,14 @@ import {
 	listDownlinksFor,
 	resolveDownlinkTtlMs,
 	type DownlinkEnvelope,
-} from "../delivery/downlink.ts";
+} from "./downlink.ts";
+import { MAILBOX_DIR as _MD } from "../core/tab-env.ts";
 
-export const MAILBOX_DIR = join(
-	homedir(),
-	".pi",
-	"agent",
-	"pi-project-switcher",
-	"mailbox",
-);
-
-/** 整体覆盖邮箱目录（场地隔离/集成测试用；per-dispatch 目录另走 tab env 标记）。 */
-export const MAILBOX_DIR_ENV_VAR = "PI_PROJECT_SWITCHER_MAILBOX";
-/** 轮询间隔覆盖（毫秒）；非法值回退默认 3s。 */
-export const MAILBOX_INTERVAL_ENV_VAR = "PI_PROJECT_SWITCHER_MAILBOX_INTERVAL_MS";
+export {
+	MAILBOX_DIR,
+	MAILBOX_DIR_ENV_VAR,
+	MAILBOX_INTERVAL_ENV_VAR,
+} from "../core/tab-env.ts";
 
 /** Question channel payload (tab→origin 提问；答案经 ctl steer 回 tab）。 */
 export interface QuestionPayload {

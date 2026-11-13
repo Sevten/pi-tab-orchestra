@@ -16,7 +16,7 @@ import { mkdtempSync, rmSync, readFileSync, mkdirSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { basename } from "node:path";
-import { makeTmux } from "../board/tabs.ts";
+import { makeTmux } from "../infra/tabs.ts";
 import { openRegistry } from "../domain/ownership.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import { readSessionReading, renderHistory } from "../domain/session-reader.ts";

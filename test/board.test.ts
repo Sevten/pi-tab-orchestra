@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { TAB_ENV_VAR } from "../board/tabs.ts";
+import { TAB_ENV_VAR } from "../infra/tabs.ts";
 
 // 本文件全部用例的模块级状态根隔离：snapshot.ts 的 STATE_ROOT 常量在首次
 // import board.ts 时冻结，必须在任何动态 import 之前设好（补录十八：GC 的

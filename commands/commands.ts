@@ -16,7 +16,7 @@ import { readdirSync } from "node:fs";
 import { notifyQuiet } from "../core/ui-util.ts";
 import { registerProjectCommands } from "./commands-project.ts";
 import { checkTargetPath } from "../core/guards.ts";
-import { insideTmux, unmanagedPiWindows } from "../board/tabs.ts";
+import { insideTmux, unmanagedPiWindows } from "../infra/tabs.ts";
 import { buildAttachedRecord, matchWindowProbe, resolveAttachTarget, type SocketProbe } from "../infra/attach.ts";
 import { callCtl } from "../infra/ctl-socket.ts";
 import { ctlDir, ctlSocketPath } from "../domain/snapshot.ts";
@@ -32,7 +32,7 @@ import { buildHandoffBrief } from "../dispatch/templates.ts";
 import { makeHandoffHelpers } from "../tools/lifecycle.ts";
 import { runDispatch } from "../tools/spawn.ts";
 import { runMigrate } from "../tools/project.ts";
-import { requireDirInfo, tmuxUnavailableMessage, type ExtensionState } from "../core/context.ts";
+import { requireDirInfo, tmuxUnavailableMessage, type ExtensionState } from "../context.ts";
 
 type CommandCtx = Parameters<
 	Parameters<ExtensionAPI["registerCommand"]>[1]["handler"]

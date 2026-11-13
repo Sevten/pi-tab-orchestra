@@ -14,7 +14,8 @@
  * renames and pi restarts, and routes the mailbox report back to origin.
  */
 
-import { BREADCRUMB_ENTER, BREADCRUMB_LEAVE } from "../dispatch/templates.ts";
+export const BREADCRUMB_ENTER = "project-switch-enter";
+export const BREADCRUMB_LEAVE = "project-switch-leave";
 
 export interface BreadcrumbRef {
 	cwd: string;

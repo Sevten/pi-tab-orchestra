@@ -11,7 +11,7 @@ import {
 	writeKickoffMail,
 	type WatcherDeps,
 } from "../dispatch/kickoff.ts";
-import { probeScreenState } from "../board/tabs.ts";
+import { probeScreenState } from "../infra/tabs.ts";
 
 /* env + mail roundtrip ------------------------------------------------ */
 

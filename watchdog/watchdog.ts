@@ -21,7 +21,7 @@ import { basename, join } from "node:path";
 import { writeMail } from "../delivery/mailbox.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import type { DownlinkEnvelope } from "../delivery/downlink.ts";
-import { execTmux, parseListWindows, LIST_FORMAT } from "../board/tabs.ts";
+import { execTmux, parseListWindows, LIST_FORMAT } from "../infra/tabs.ts";
 import {
 	annotateEventsByIds,
 	annotatePendingByKind,

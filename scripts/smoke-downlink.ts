@@ -23,7 +23,7 @@ import {
 	writeDownlink,
 } from "../delivery/downlink.ts";
 import { listMailFor, sweepDeadLetters, writeMail } from "../delivery/mailbox.ts";
-import { downlinkCardText } from "../domain/questions.ts";
+import { downlinkCardText } from "../questions/questions.ts";
 import { dispatchToTab } from "../dispatch/dispatch.ts";
 import { openRegistry } from "../domain/ownership.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";

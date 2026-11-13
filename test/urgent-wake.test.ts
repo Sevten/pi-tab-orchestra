@@ -19,7 +19,7 @@ import {
 	decideUrgent,
 	sendUrgentWake,
 	utcDayOf,
-} from "../infra/urgent.ts";
+} from "../delivery/urgent.ts";
 import { irreversibleSection, contractReturn } from "../dispatch/templates.ts";
 
 const roots: string[] = [];

@@ -24,7 +24,7 @@ import createExtension from "../index.ts";
 import { CtlServer } from "../infra/ctl-socket.ts";
 import { ctlSocketPath, snapshotPath, STATE_ROOT } from "../domain/snapshot.ts";
 import { MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, writeMail, type Mail } from "../delivery/mailbox.ts";
-import { MSG_QUESTION, MSG_RELAY, MSG_DELIVERY, MSG_DOWNLINK, MSG_TOMBSTONE, STATUS_KEY } from "../domain/questions.ts";
+import { MSG_QUESTION, MSG_RELAY, MSG_DELIVERY, MSG_DOWNLINK, MSG_TOMBSTONE, STATUS_KEY } from "../questions/questions.ts";
 import { writeDownlink, listDownlinksFor } from "../delivery/downlink.ts";
 import { runWatchdogTick } from "../watchdog/watchdog.ts";
 import { presentedAnomaly } from "../domain/board-core.ts";
@@ -702,7 +702,7 @@ test("补录十七（§8-4）：watchdog 通知走统一队列——delivery 信
  * watchdog 催办解除（此前全仓无生产者，该判据恒假）。
  */
 test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解除", { skip: process.env.TMUX ? false : "需要 tmux（真实工具路径含 makeTmux 校验）" }, async () => {
-	const { makeTmux } = await import("../board/tabs.ts");
+	const { makeTmux } = await import("../infra/tabs.ts");
 	const { openRegistry } = await import("../domain/ownership.ts");
 	const { readProjection } = await import("../domain/projection.ts");
 	const wins = await makeTmux().listWindows();

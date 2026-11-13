@@ -14,10 +14,10 @@ import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { debugLog, debugLogger } from "../core/debug.ts";
 import { notifyQuiet } from "../core/ui-util.ts";
-import { TAB_ENV_VAR } from "../board/tabs.ts";
+import { TAB_ENV_VAR } from "../infra/tabs.ts";
 import { openRegistry } from "../domain/ownership.ts";
 import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, startPolling, sweepOrphanDeliveries, wantsWake, type Mail } from "../delivery/mailbox.ts";
-import { formatUrgentWakeBody } from "../infra/urgent.ts";
+import { formatUrgentWakeBody } from "../delivery/urgent.ts";
 import { ErrorWatcher, formatErrorMailBody, resolveErrorWatchThreshold, ERROR_WATCH_THRESHOLD_ENV_VAR } from "../watchdog/error-watcher.ts";
 import {
 	answerForTab,
@@ -36,7 +36,7 @@ import {
 	type QuestionDetails,
 	type RelayDetails,
 	type TombstoneDetails,
-} from "../domain/questions.ts";
+} from "../questions/questions.ts";
 import { renderHistory, readSessionReading, countActiveTurnsFile } from "../domain/session-reader.ts";
 import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "../infra/ctl-socket.ts";
 import { resolveRegistryModel } from "../domain/remodel-core.ts";
@@ -80,7 +80,7 @@ import {
 } from "../delivery/downlink.ts";
 import { startWatchdog, type WatchdogHandle } from "../watchdog/watchdog.ts";
 import { reconcileLedgersFireAndForget } from "../board/reconcile.ts";
-import { piSend, refreshQuestionStatus, type ExtensionState } from "../core/context.ts";
+import { piSend, refreshQuestionStatus, type ExtensionState } from "../context.ts";
 import { deliveryRenderMode } from "../domain/projection.ts"; // BOARD-EVENTS-UNIFY P2/P3a
 
 export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {

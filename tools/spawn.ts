@@ -20,7 +20,7 @@ import {
 } from "../dispatch/templates.ts";
 import { checkTargetPath } from "../core/guards.ts";
 import { listSessions, resolveAdoptTarget } from "../infra/discovery.ts";
-import { insideTmux } from "../board/tabs.ts";
+import { insideTmux } from "../infra/tabs.ts";
 import { effectiveModel, execListModel, MODEL_ENV_VAR, validateModelSpec } from "../core/model.ts";
 import { validatePolicy, type ToolPolicy } from "../core/policy.ts";
 import {
@@ -33,7 +33,7 @@ import { readProjection, releasedLabels, inheritGoal } from "../domain/projectio
 import { emitEvent } from "../core/events.ts";
 import { downlinkPending, discardDownlink } from "../delivery/downlink.ts";
 import { watchKickoff } from "../dispatch/kickoff.ts";
-import { piSend, requireDirInfo, tmuxUnavailableMessage, type ExtensionState } from "../core/context.ts";
+import { piSend, requireDirInfo, tmuxUnavailableMessage, type ExtensionState } from "../context.ts";
 
 const MAX_TABS = 8;
 

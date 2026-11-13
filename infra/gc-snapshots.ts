@@ -20,7 +20,7 @@ import { existsSync, mkdirSync, appendFileSync, readFileSync, readdirSync, renam
 import { join } from "node:path";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "../domain/snapshot.ts";
 import { registryPath, openRegistry } from "../domain/ownership.ts";
-import { execTmux, parseListWindows, LIST_FORMAT } from "../board/tabs.ts";
+import { execTmux, parseListWindows, LIST_FORMAT } from "./tabs.ts";
 import {
 	freshLabelsFromSnapshots,
 	planSnapshotGc,
