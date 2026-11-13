@@ -1,0 +1,1027 @@
+/**
+ * handlers — 事件处理器与运行时管道（自 index.ts 巨石拆出，2026-11-14 重构单）。
+ *
+ * 全部 pi.on(...) 注册（session_start / input / tool_call / tool_result /
+ * turn_start / agent_start / agent_end / agent_settled / tool_execution_start /
+ * tool_execution_end / message_end / session_shutdown），以及它们的支撑闭包：
+ * 快照（snap/flush/schedule）、空闲自退、settle 自动投递、问答路由、投递收信、
+ * tombstone 消费、policy 装配、邮箱轮询（唯一通信总线的 origin 侧收信）。
+ * 纯搬移不改行为：共享可变态经 ExtensionState（s.*）读写。
+ */
+
+import type { ExtensionAPI, ExtensionContext, InputEventResult } from "@earendil-works/pi-coding-agent";
+import { readFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { debugLog, debugLogger } from "./debug.ts";
+import { notifyQuiet } from "./ui-util.ts";
+import { TAB_ENV_VAR } from "./tabs.ts";
+import { openRegistry } from "./ownership.ts";
+import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, startPolling, sweepOrphanDeliveries, wantsWake, type Mail } from "./mailbox.ts";
+import { formatUrgentWakeBody } from "./urgent.ts";
+import { ErrorWatcher, formatErrorMailBody, resolveErrorWatchThreshold, ERROR_WATCH_THRESHOLD_ENV_VAR } from "./error-watcher.ts";
+import {
+	answerForTab,
+	MSG_QUESTION,
+	MSG_RELAY,
+	MSG_DELIVERY,
+	MSG_TOMBSTONE,
+	questionCardText,
+	deliveryCardText,
+	receiptText,
+	rebuildPending,
+	routeInput,
+	tombstoneCardText,
+	type DeliveryDetails,
+	type PendingQuestion,
+	type QuestionDetails,
+	type RelayDetails,
+	type TombstoneDetails,
+} from "./questions.ts";
+import { renderHistory, readSessionReading, countActiveTurnsFile } from "./session-reader.ts";
+import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "./ctl-socket.ts";
+import { resolveRegistryModel } from "./remodel-core.ts";
+import { PolicyEnforcer, validatePolicy, type ToolPolicy } from "./policy.ts";
+import { OriginBudget, ORIGIN_BUDGET_CONFIG_FILE, ORIGIN_BUDGET_ENV_VAR, resolveOriginBudget } from "./origin-budget.ts";
+import { POLICY_ENV_VAR, type EntryLike } from "./dispatch.ts";
+import { loadMergedDeliveryLedger } from "./dispositions.ts";
+import {
+	SnapshotState,
+	ctlSocketPath,
+	sessionIdFromSessionFile,
+	summarizeToolArgs,
+	writeSnapshotFile,
+	EXPECTED_SILENCE_ENV_VAR,
+} from "./snapshot.ts";
+import { currentSnapshots, noteInboundEvent, ownSessionIdForGate } from "./board.ts";
+import { deliverOnSettle, resolveOriginSessionId } from "./delivery.ts";
+import { resolveStateRoot } from "./dispositions.ts";
+import {
+	IDLE_CONFIG_FILE,
+	IDLE_ENV_VAR,
+	IDLE_TICK_MS,
+	IdleWatchdog,
+	resolveIdleConfig,
+	tombstoneEventText,
+} from "./idle-exit.ts";
+import { emitEvent, readEvents, resolveEventsRoot } from "./events.ts";
+import { findLastEnter } from "./breadcrumbs.ts";
+import { parseTabMarker, projectName, writeTabEnterBreadcrumb } from "./dispatch.ts";
+import {
+	claimKickoffMail,
+	KICKOFF_ENV_VAR,
+	parseKickoffEnv,
+} from "./kickoff.ts";
+import {
+	DOWNLINK_ENV_VAR,
+	formatDownlinkMessage,
+	listDownlinksFor,
+	parseDownlinkEnv,
+	takeDownlink,
+} from "./downlink.ts";
+import { startWatchdog, type WatchdogHandle } from "./watchdog.ts";
+import { reconcileLedgersFireAndForget } from "./reconcile.ts";
+import { piSend, refreshQuestionStatus, type ExtensionState } from "./context.ts";
+import { deliveryRenderMode } from "./projection.ts"; // BOARD-EVENTS-UNIFY P2/P3a
+
+export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
+	const { tmux, board } = s;
+
+	/** §6 自动需追问周期 tick（origin 侧；10min）。 */
+	const AUTO_FOLLOW_TICK_MS = 10 * 60 * 1000;
+	void AUTO_FOLLOW_TICK_MS;
+	/** 空闲自退状态栏 key（tab 侧）。 */
+	const IDLE_STATUS_KEY = "tab-idle";
+
+	const refreshIdleStatus = () => {
+		try {
+			const left = s.idleWatchdog?.remainingMinutes ?? null;
+			s.lastCtx?.ui?.setStatus?.(
+				IDLE_STATUS_KEY,
+				left == null ? undefined : `⏾ 空闲 ${left} 分钟后自退（任何输入重置）`,
+			);
+		} catch {
+			/* 无 UI 模式：不影响计时 */
+		}
+	};
+
+	/**
+	 * 到期自退：先留痕再退（/quit 之后就没机会写文件了）。留痕 = 看板事件
+	 * （BOARD-EVENTS-UNIFY §8 §15 定稿：exit + system(subtype=tombstone) 双事件，
+	 * 不寄信封零唤醒；origin 下次拉看板自然看到）。
+	 */
+	const selfExitTab = (ctx: ExtensionContext, idleMinutes: number) => {
+		const meta = parseTabMarker(process.env[TAB_ENV_VAR]);
+		const label = meta?.label ?? basename(process.cwd());
+		const tombText = tombstoneEventText({ tabLabel: label, idleMinutes });
+		// 事件日志双写（P1）：exit 留痕 + system(subtype=tombstone) 看板事件
+		emitEvent({
+			type: "exit",
+			tab: label,
+			...(s.mySessionId ? { sessionId: s.mySessionId } : {}),
+			by: "idle-exit",
+			reason: `idle ${idleMinutes}min`,
+		}, { text: tombText });
+		emitEvent({
+			type: "system",
+			subtype: "tombstone",
+			tab: label,
+			...(s.mySessionId ? { sessionId: s.mySessionId } : {}),
+			by: "idle-exit",
+		}, { text: tombText });
+		const pane = process.env.TMUX_PANE;
+		if (!pane) {
+			// 不在 tmux 里（接管/调试场景）：不杀自己，只如实说
+			try {
+				notifyQuiet(ctx,
+					`idle timeout reached but this tab is not inside a tmux pane; staying alive (tombstone event written)`,
+					"warning",
+				);
+			} catch {
+				/* 无 UI：留痕已落，就这样 */
+			}
+			return;
+		}
+		void tmux.sendText(pane, "/quit");
+	};
+
+	/**
+	 * 补录十三①：settle 自动投递（被派遣 tab；零 LLM）。抓最后一条正式回复
+	 * → 解析 kind 标记（忘标兜底结论+未分类）→ 投邮箱。lastDeliveredText 防
+	 * 连续 settle 重复投同一段话（进程内状态，重启即清零重投一次，无损）。
+	 */
+	const settleDelivery = async (): Promise<void> => {
+		const ctx = s.lastCtx;
+		if (!ctx) return;
+		const marker = parseTabMarker(process.env[TAB_ENV_VAR]);
+		const outcome = await deliverOnSettle({
+			originSessionId: resolveOriginSessionId(
+				() => ctx.sessionManager.getEntries() as never[],
+				marker,
+			),
+			tabSessionId: s.mySessionId,
+			tabCwd: process.cwd(),
+			...(marker?.label ? { label: marker.label } : {}),
+			mailboxDir: marker?.mailbox ?? s.mailboxDir,
+			sessionFile: ctx.sessionManager.getSessionFile() ?? "",
+			skipSameAs: s.lastDeliveredText,
+		});
+		if (outcome.delivered && outcome.text) s.lastDeliveredText = outcome.text;
+	};
+
+	/** 回程：经 ctl steer 把答案送进提问的 tab（保持 [steer from dispatcher] 语义）。 */
+	const deliverAnswer = async (
+		q: PendingQuestion,
+		answer: string,
+	): Promise<{ ok: boolean; error?: string }> => {
+		const message = answerForTab(q, answer, projectName(process.cwd()));
+		try {
+			const resp = await callCtl(ctlSocketPath(q.tabSessionId), { type: "steer", message }, 4000);
+			if (!resp.success) return { ok: false, error: resp.error?.message ?? "unknown" };
+			return { ok: true };
+		} catch (err) {
+			return { ok: false, error: err instanceof Error ? err.message : String(err) };
+		}
+	};
+
+	/**
+	 * 补录十三②：settle 投递收信。BOARD-EVENTS-UNIFY §8（§15 定稿收敛）：
+	 * kind 结论/中间叙述/提问 只落事件+看板计数（提问零信封——⚑进计数 +
+	 * watchdog 提问超时兜底；@N 路由登记与状态行保留）；仅系统通知保留一行
+	 * 唤起（不带正文，正文看 /tab-board 或 tab_history）。懒注入退役。
+	 * 补录十七：信封结构化（窗口/相位/commit/ctx/序号，缺字段诚实留 —）+
+	 * 投递即入 §6 处置台账（待处置）；kind 系统通知的 tombstone 子类照常
+	 * 触发机械侧效果（释放相位/撤问题/MSG_TOMBSTONE 卡）。
+	 */
+	const receiveDelivery = (mail: Mail) => {
+		const p = mail.delivery;
+		if (!p) return;
+		// P2 判据精修：tab 交回是**入向事件**——唤醒只认它（origin 自己的 ack/销读不唤醒）。
+		// 通用防线：本会话自己产生的 deliver（tabSessionId = 本进程）不算入向（§5.0 P0）。
+		if (p.tabSessionId !== ownSessionIdForGate()) noteInboundEvent();
+		// §8-4：系统通知先做机械侧效果（tombstone 子类），再走统一渲染/懒注入。
+		if (p.kind === "系统通知" && p.system?.type === "tombstone") {
+			receiveTombstoneFacts(mail, p.system, p.text);
+		}
+		// kind 提问：入问答看板拿 @n（与旧 question 邮件同一路由编号空间）。
+		// 系统通知不是提问：不进看板、不参与「待答」统计（§8-4 拍板）。
+		let q: PendingQuestion | undefined;
+		if (p.kind === "提问") {
+			q = board.add({
+				mailId: mail.id,
+				tabSessionId: p.tabSessionId,
+				tabLabel: mail.from.label,
+				tabProject: mail.from.project,
+				text: p.text,
+				at: mail.at,
+			});
+		}
+		// 补录十七：结构化信封字段（registry/快照机械取；缺 = 诚实留 —）。
+		const regTab = s.registry.load().find(
+			(t) => t.sessionFile && sessionIdFromSessionFile(t.sessionFile) === p.tabSessionId,
+		) ?? s.registry.load().find((t) => t.label === mail.from.label);
+		const snapRow = currentSnapshots().find((sh) => sh.label === mail.from.label);
+		const d: DeliveryDetails = {
+			n: q?.n ?? ++s.deliverySeq,
+			mailId: mail.id,
+			kind: p.kind,
+			unclassified: p.unclassified ?? false,
+			text: p.text,
+			tabSessionId: p.tabSessionId,
+			tabLabel: mail.from.label,
+			tabProject: mail.from.project,
+			at: mail.at,
+			...(p.turn != null ? { turn: p.turn } : {}),
+			...(p.system ? { system: p.system } : {}),
+			...(regTab?.windowId ? { windowId: regTab.windowId } : {}),
+			...(snapRow?.phase ? { phase: snapRow.phase } : {}),
+			...(snapRow?.ctxPercent != null ? { ctxPercent: snapRow.ctxPercent } : {}),
+			...(snapRow?.model ? { model: snapRow.model } : {}),
+			...(mail.evidence?.head ? { commit: mail.evidence.head } : {}),
+			seq: ++s.envelopeSeq,
+			totalLines: p.text.split("\n").length,
+		};
+		// §6 处置台账（P3a 退役）：投递即入账不再写旧格式账本文件——deliver 事件
+		// 即账目（事件 fold 为权威态；旧账本文件只读回放补 P1 前历史）。
+		// kind 提问超 24h 未答的自动需追问由 applyAutoFollowUp 在读侧
+		// （collectRecords）机械套用，仅内存视图生效。
+		try {
+			// 事件日志（P1 起单一事实来源）：上行投递（question 已并入 deliver，
+			// kind 区分；系统通知 subtype 入 system 事件）。正文外置 blob。
+			emitEvent(
+				{
+					type: p.system ? "system" : "deliver",
+					tab: mail.from.label,
+					...(p.tabSessionId ? { sessionId: p.tabSessionId } : {}),
+					...(p.system ? { subtype: p.system.type } : {}),
+					by: "tab",
+					deliveryId: mail.id,
+					kind: p.kind,
+					// 机械摘要（2026-11-11 未读层/待处置条目）：正文首非空行截断 ~40 字，零 LLM
+					...(mechanicalSummary(p.text) ? { summary: mechanicalSummary(p.text) } : {}),
+					...(mail.evidence?.head ? { commit: mail.evidence.head } : {}),
+					settledAt: mail.at,
+				},
+				{ text: p.text },
+			);
+		} catch {
+			/* 账本写不进不致命：卡片照常渲染 */
+		}
+		// 单 1 必修 6：发方声明了唤醒意图（结构化字段，不看正文子串），而 v2 投递
+		// 一律不唤回合——落 wake-suppressed 事件，「到了但没醒」可归因（2026-11-12
+		// 紧急唤醒通道落地：reason 由含混的 "kind" 改为 "policy"——按政策不醒，非
+		// 通道故障；真唤醒走 kind:"urgent" 封闭理由码通道）。
+		if (wantsWake(mail)) {
+			emitEvent({
+				type: "wake-suppressed",
+				tab: mail.from.label,
+				project: mail.from.project,
+				...(p.tabSessionId ? { sessionId: p.tabSessionId } : {}),
+				deliveryId: mail.id,
+				reason: "policy",
+				kind: p.kind,
+				...(p.system ? { subtype: p.system.type } : {}),
+				by: "origin",
+			});
+		}
+		// 看板推送口径 v2（2026-11-11 拍板）：**推送的内容物是看板，不是 tab 的回复
+		// 正文。** kind:结论/中间叙述/提问的正文不得注入 origin 对话、不得作为唤醒
+		// 触发器——kind 只影响看板字段（待处置 N / 未读 M / ⚑ / 异常标记）+ 机械摘要；
+		// 正文由 origin 按需 tab_history 拉取。唤醒由看板管线负责（空闲+看板变化），
+		// 投递本身不唤醒。watchdog 催办（S5）同样以看板+证据行为内容物。
+		const mode = deliveryRenderMode(d.kind, Boolean(p.system));
+		if (mode === "silent") {
+			// 拉模式（§15 定稿）：中间叙述/提问只落事件+看板计数（提问走 ⚑ 进计数
+			// + @N 路由登记）；E1 结论仅在本 wake 预算超限时走此懒注入降级路径。
+			if (q) refreshQuestionStatus(s);
+			return;
+		}
+		// oneline：一行唤起（不带正文）——details.text 置空，渲染器只出抬头行。
+		const dCard: DeliveryDetails = { ...d, text: "" };
+		// 注：不清 directTalkTabs——用户↔tab 直接对话后，tab 的后续投递仍属
+		// 这场对话（懒注入已退役，标记仅保留语义）。
+		piSend(() =>
+			pi.sendMessage(
+				{ customType: MSG_DELIVERY, content: deliveryCardText(dCard), display: true, details: dCard },
+				{ triggerTurn: false },
+			),
+		);
+		refreshQuestionStatus(s);
+		notifyQuiet(
+			s.lastCtx,
+			`tab ${d.tabLabel} 投递唤起（kind:${d.kind}${d.unclassified ? " · 未分类" : ""}）——正文 /tab-board 或 tab_history`,
+			"info",
+		);
+	};
+
+	/**
+	 * 懒注入已退役（BOARD-EVENTS-UNIFY §8 P2 拍板：拉模式，普通回执不再
+	 * 进 origin 对话）。保留空函数兼容旧调用点。
+	 */
+	const injectPendingDeliveries = (): void => {
+		/* retired: deliveryQueue 已删，投递只落事件+计数 */
+	};
+
+	/**
+	 * 真人输入路由（仅 interactive 来路；扩展自己注入的消息绝不拦截，否则自投
+	 * 自收死循环）。返回 undefined = 放行给管家 LLM 正常处理。
+	 */
+	const routeInteractiveInput = async (
+		text: string,
+		ctx: ExtensionContext,
+	): Promise<InputEventResult | undefined> => {
+		const r = routeInput(text, board);
+		switch (r.kind) {
+			case "passthrough":
+				// 补录十三②：默认回 origin——懒注入先随行（未消化的投递原文/对账摘要）。
+				injectPendingDeliveries();
+				return undefined;
+			case "notice":
+				notifyQuiet(ctx, r.message, "warning");
+				return { action: "handled" };
+			case "select":
+				board.setDefault(r.target.n);
+				refreshQuestionStatus(s);
+				notifyQuiet(ctx, `默认目标 → @${r.target.n}（${r.target.tabLabel}）；@N <答复> 直回`, "info");
+				return { action: "handled" };
+			case "mine":
+				// 剥前缀后正常起回合（与直接输入同义）；懒注入同样先随行
+				injectPendingDeliveries();
+				return { action: "transform", text: r.text };
+			case "answer": {
+				const res = await deliverAnswer(r.target, r.text);
+				const details: RelayDetails = {
+					n: r.target.n,
+					tabSessionId: r.target.tabSessionId,
+					tabLabel: r.target.tabLabel,
+					answer: r.text,
+					at: new Date().toISOString(),
+					delivered: res.ok,
+					...(res.error ? { error: res.error } : {}),
+				};
+				piSend(() =>
+					pi.sendMessage(
+						{ customType: MSG_RELAY, content: receiptText(details), display: true, details },
+						{ triggerTurn: false },
+					),
+				);
+				if (res.ok) {
+					board.remove(r.target.n);
+					// 补录十三②：直接对话开始——该 tab 下次懒注入改用对账摘要。
+					s.directTalkTabs.add(r.target.tabSessionId);
+					refreshQuestionStatus(s);
+				} else {
+					// 送达失败不吞答案：问题仍挂起，用户可直接重发同一句
+					notifyQuiet(ctx,
+						`@${r.target.n} 送达失败：${res.error}（问题仍挂起，可重发这句）`,
+						"error",
+					);
+				}
+				return { action: "handled" };
+			}
+		}
+	};
+
+	/* -------------------------------------------------------------- */
+	/* Status snapshot: every session self-publishes (P2)               */
+	/* -------------------------------------------------------------- */
+
+	const flushSnapshot = () => {
+		if (s.snapTimer) {
+			clearTimeout(s.snapTimer);
+			s.snapTimer = undefined;
+		}
+		if (s.snapState?.isDirty() && s.mySessionId) {
+			writeSnapshotFile(resolveStateRoot(), s.snapState.render());
+		}
+	};
+	const scheduleSnapshot = () => {
+		if (!s.snapTimer) s.snapTimer = setTimeout(flushSnapshot, 750);
+	};
+
+	const snap = () => {
+		if (!s.snapState && s.mySessionId) {
+			const marker = parseTabMarker(process.env[TAB_ENV_VAR]);
+			s.snapState = new SnapshotState({
+				sessionId: s.mySessionId,
+				label: marker?.label ?? basename(process.cwd()),
+				project: process.cwd(),
+				dispatched: Boolean(marker),
+				...(s.policyEnforcer ? { policy: s.policyEnforcer.summary } : {}),
+				now: () => new Date().toISOString(),
+			});
+			// P3（▲已决④）：turnCount = 文件历史基座 + 本进程增量 = 全会话累计轮次
+			if (s.mySessionFile) s.snapState.setBaseTurns(countActiveTurnsFile(s.mySessionFile));
+			// 第 3 单：origin 派遣时的预期沉默期声明（env PI_PPS_EXPECTED_SILENCE_MIN）
+			const silenceMin = Number(process.env[EXPECTED_SILENCE_ENV_VAR]);
+			if (Number.isFinite(silenceMin) && silenceMin > 0) {
+				s.snapState.declareExpectedSilence(silenceMin, new Date().toISOString());
+			}
+		}
+		return s.snapState;
+	};
+
+	/** 补录二：模型名自报（session_start 时从 ctx.model 取 id，快照呈现「哪单在哪个模型手」）。 */
+	const publishModel = (ctx: { model?: { id?: unknown } | string | undefined }): void => {
+		const m = ctx.model;
+		const id = typeof m === "string" ? m : m && typeof m.id === "string" ? m.id : undefined;
+		if (id) s.snapState?.setModel(id);
+	};
+
+	/* -------------------------------------------------------------- */
+	/* Tab-side startup: policy 装配                                    */
+	/* -------------------------------------------------------------- */
+
+	/** P6: policy 与面包屑同存 session（custom entry），/resume 后仍生效 */
+	const POLICY_ENTRY = "PI_TAB_POLICY";
+	const findPolicyIn = (entries: EntryLike[]): ToolPolicy | null => {
+		for (let i = entries.length - 1; i >= 0; i--) {
+			const e = entries[i];
+			if (e.type === "custom" && e.customType === POLICY_ENTRY) return (e.data as ToolPolicy) ?? null;
+		}
+		return null;
+	};
+	const installPolicy = (policy: ToolPolicy, ctx2: { appendEntry(t: string, d?: unknown): void; sessionManager: { getEntries(): unknown[] } }) => {
+		if (validatePolicy(policy)) return; // 非法策略如实弃用（派遣侧已验，双保险）
+		const existing = findPolicyIn(ctx2.sessionManager.getEntries() as EntryLike[]);
+		if (JSON.stringify(existing) !== JSON.stringify(policy)) {
+			ctx2.appendEntry(POLICY_ENTRY, policy);
+		}
+		s.policyEnforcer = new PolicyEnforcer(policy);
+	};
+
+	pi.on("session_start", async (event, ctx) => {
+		s.mySessionId = ctx.sessionManager.getSessionId();
+		s.mySessionFile = ctx.sessionManager.getSessionFile() ?? "";
+		s.lastCtx = ctx;
+		// 问答通道：挂起问题从会话里的卡片重建（问题不过期、不丢失；/resume、
+		// /resume 到别的会话、fork 都重建，看板始与当前会话一致）。
+		board.clear();
+		// ⚑盲区单：重建时滤掉已解决的提问——ack 已处置（mailId=投递 id，非待处置）
+		// 与管家下行转达（该 tab 在提问之后收过 downlink）都不写会话卡片，
+		// 不过滤则重启后 ⚑ 复活（2026-11-12 实测盲区）。
+		const resolvedMailIds = new Set<string>();
+		try {
+			const led = loadMergedDeliveryLedger(s.mySessionId ?? "unknown");
+			for (const d of Object.values(led.deliveries)) {
+				if (d.kind === "提问" && d.disposition !== "待处置") resolvedMailIds.add(d.id);
+			}
+		} catch {
+			/* 账本不可用：退化为只按会话内回执重建（保守不误删） */
+		}
+		const downlinks: { sessionId: string; at: string }[] = [];
+		try {
+			for (const e of readEvents(resolveEventsRoot())) {
+				if (e.type === "downlink" && typeof e.sessionId === "string" && typeof e.at === "string") {
+					downlinks.push({ sessionId: e.sessionId, at: e.at });
+				}
+			}
+		} catch {
+			/* 事件不可用：同上 */
+		}
+		for (const q of rebuildPending(ctx.sessionManager.getEntries() as unknown[], {
+			...(resolvedMailIds.size ? { mailIds: resolvedMailIds } : {}),
+			...(downlinks.length ? { downlinks } : {}),
+		})) board.seed(q);
+		refreshQuestionStatus(s);
+		// P4: ctl socket——本会话的控制面（startup/resume/new 皆重开，路径随 sessionId）
+		s.ctlServer?.stop();
+		if (s.mySessionId) {
+			s.myTmuxWindowId = await tmux.currentWindowId();
+			s.ctlServer = new CtlServer(ctlSocketPath(s.mySessionId), {
+				getState: () => ({
+					v: CTL_PROTOCOL_VERSION,
+					isIdle: ctx.isIdle(),
+					// P10 /attach 认窗判据：本会话自报所在窗口（旧版无此字段）
+					...(s.myTmuxWindowId ? { windowId: s.myTmuxWindowId } : {}),
+					...(snap()?.render() ?? { sessionId: s.mySessionId }),
+				}),
+				steer: (message) => {
+					piSend(() => void pi.sendUserMessage(message, { deliverAs: "steer" }));
+				},
+				abort: () => ctx.abort(),
+				// 补录五 tab_remodel：ctl 直通换当前会话模型（pi 扩展 API 现成入口，
+				// 不改新会话默认值）；目录解析失败 / provider 未配认证如实 reject。
+				remodel: async (model) => {
+					const found = resolveRegistryModel(ctx.modelRegistry.getAll(), model, ctx.model?.provider);
+					if (!found.ok) throw new Error(found.error);
+					const applied = await pi.setModel(found.model);
+					if (!applied) throw new Error(`provider "${found.model.provider}" has no configured auth for ${found.model.id}`);
+					if (found.thinkingLevel) pi.setThinkingLevel(found.thinkingLevel);
+					s.snapState?.setModel(found.model.id); // 快照自报模型随之更新（看板可见）
+					if (s.snapState) scheduleSnapshot();
+					return { model: `${found.model.provider}/${found.model.id}`, ...(found.thinkingLevel ? { thinkingLevel: found.thinkingLevel } : {}) };
+				},
+				// 第 3 单：预期沉默期自报/续报（tab 侧 agent 或 origin 经 ctl 发）；写快照，watchdog turn-hung 据此抬阈
+				declareSilence: (minutes) => {
+					if (!s.snapState) return;
+					s.snapState.declareExpectedSilence(minutes, new Date().toISOString());
+					scheduleSnapshot();
+				},
+			});
+			s.ctlServer.start();
+		}
+		// origin 回合预算：场地开关——项目级 .pi/origin-budget.json 为正本，env 整体覆盖。
+		// 场地属性不绑会话：startup/resume/switch 都重读（/resume 后仍生效）。
+		// 被派遣的 tab 不启用（tab 受 P6 toolPolicy 约束，预算管的是 origin 自己）。
+		if (!parseTabMarker(process.env[TAB_ENV_VAR])) {
+			let fileRaw: string | undefined;
+			try {
+				fileRaw = readFileSync(ORIGIN_BUDGET_CONFIG_FILE, "utf8");
+			} catch {
+				/* 无配置文件 = 场地未启用，正常 */
+			}
+			const budget = resolveOriginBudget({
+				envRaw: process.env[ORIGIN_BUDGET_ENV_VAR],
+				fileRaw,
+			});
+			for (const w of budget.warnings) debugLog("[pi-project-switcher]", w);
+			s.originBudget = budget.config ? new OriginBudget(budget.config) : null;
+		} else {
+			s.originBudget = null;
+		}
+		// P9 watchdog（▲已决 2026-11-08：扩展常驻形态）：非派遣会话（origin 侧）
+		// 常驻扫描台账+快照，异常信号经既有邮箱管道唤醒。被派遣 tab 不参与
+		// （被观察对象；多 origin 共享磁盘冷却状态去重）。
+		s.watchdogHandle?.stop();
+		s.watchdogHandle = null;
+		if (!parseTabMarker(process.env[TAB_ENV_VAR])) {
+			s.watchdogHandle = startWatchdog({
+				mailboxDir: s.mailboxDir,
+				log: debugLogger("[pi-project-switcher watchdog]"),
+				// 单 4：磁盘代码比本进程新（pi 未重载）→ watchdog 自停 + 明确告知用户。
+				// 旧版进程继续发告警是实测过的坑（重载后仍收到已退役 silent-idle 旧格式信）。
+				onVersionDrift: (loaded, onDisk) => {
+					const msg =
+						`pi-project-switcher 提交版本已更新（本进程加载 ${loaded}，磁盘 ${onDisk}；按提交 SHA 判定，工作树 dirty 不算漂移）：` +
+						`watchdog 已自停以免发出旧口径告警。重载 pi 以启用新代码。`;
+					try {
+						pi.sendMessage(
+							{ customType: "tab-counts", content: msg, display: true, details: { version: onDisk, source: "version-drift" } },
+							{ triggerTurn: false },
+						);
+					} catch {
+						/* 通知失败不阻断（debug 里仍有记录） */
+					}
+				},
+			});
+			// 台账对账 GC（补录十七，触发②session_start）：tmux 存活集合对账，
+			// running 行窗口消亡 →「已消亡(推断)」；顺带清过期快照缓存。fire-and-forget。
+			reconcileLedgersFireAndForget(debugLogger("[pi-project-switcher reconcile]"));
+			// §6 处置台账（P3a 退役）：origin 侧周期联动写盘退役——提问超时自动
+			// 需追问在读侧（collectRecords）内存视图机械套用；标红提示由渲染端
+			// 判 isStalePending（不自动处置）。
+		}
+		// 空闲计时自杀（§3.3.3 ④）：只在被派遣的 tab 里装表；场地属性不绑会话，
+		// startup/resume 都重读。装表 ≠ 启动：return_project 才 arm。
+		s.idleWatchdog?.stop();
+		if (s.idleTimer) {
+			clearInterval(s.idleTimer);
+			s.idleTimer = undefined;
+		}
+		s.idleWatchdog = null;
+		if (parseTabMarker(process.env[TAB_ENV_VAR])) {
+			let idleFileRaw: string | undefined;
+			try {
+				idleFileRaw = readFileSync(join(process.cwd(), IDLE_CONFIG_FILE), "utf8");
+			} catch {
+				/* 无配置文件 = 用默认 5min（§10 §15 定稿），正常 */
+			}
+			const idleCfg = resolveIdleConfig({ envRaw: process.env[IDLE_ENV_VAR], fileRaw: idleFileRaw });
+			for (const w of idleCfg.warnings) debugLog("[pi-project-switcher]", w);
+			if (idleCfg.minutes > 0) {
+				s.idleWatchdog = new IdleWatchdog({
+					minutes: idleCfg.minutes,
+					onExpire: () => selfExitTab(ctx, idleCfg.minutes),
+				});
+				s.idleTimer = setInterval(() => {
+					if (!s.idleWatchdog?.isArmed) return;
+					// check() 自己判忙闲：正在跑回合的 tab 不会被杀
+					if (s.idleWatchdog.check(ctx.isIdle())) return;
+					refreshIdleStatus();
+				}, IDLE_TICK_MS);
+				s.idleTimer.unref?.();
+			}
+		}
+		if (event.reason !== "startup") return;
+
+		// P6: toolPolicy——env 优先（新派遣），无 env 则从 session 恢复（/resume）
+		const policyRaw = process.env[POLICY_ENV_VAR];
+		if (policyRaw) {
+			try {
+				const parsed = JSON.parse(policyRaw) as ToolPolicy;
+				if (!validatePolicy(parsed)) installPolicy(parsed, ctx);
+				else debugLog("[pi-project-switcher]", "invalid toolPolicy in env, ignored");
+			} catch {
+				debugLog("[pi-project-switcher]", "unparseable toolPolicy in env, ignored");
+			}
+		} else {
+			const fromSession = findPolicyIn(ctx.sessionManager.getEntries() as EntryLike[]);
+			if (fromSession && !validatePolicy(fromSession)) s.policyEnforcer = new PolicyEnforcer(fromSession);
+		}
+
+		// §2.1 downlink claim: messages addressed to THIS session as a tab
+		// (task book from tab_spawn, appended tasks from tab_message). Claimed
+		// exactly once at session_start; the poll loop below covers arrivals
+		// after startup. The mailbox location comes from the per-dispatch env,
+		// the parent marker, or the process-level default.
+		const dlEnv = parseDownlinkEnv(process.env[DOWNLINK_ENV_VAR]);
+		const dlDir =
+			dlEnv?.mailbox ??
+			parseTabMarker(process.env[TAB_ENV_VAR])?.mailbox ??
+			process.env[MAILBOX_DIR_ENV_VAR] ??
+			MAILBOX_DIR;
+		if (s.mySessionId) {
+			for (const dl of listDownlinksFor(s.mailboxDir, s.mySessionId)) {
+				const taken = takeDownlink(s.mailboxDir, dl.id);
+				if (taken) {
+					piSend(() => pi.sendUserMessage(formatDownlinkMessage(taken), { deliverAs: "followUp" }));
+				}
+			}
+		}
+
+		// Legacy kick claim (pre-§2.1 origin builds may still mail kick-<nonce>.json).
+		const kickoffEnv = parseKickoffEnv(process.env[KICKOFF_ENV_VAR]);
+		if (kickoffEnv) {
+			const kickoffMessage = claimKickoffMail(kickoffEnv.mailbox, kickoffEnv.nonce);
+			if (kickoffMessage) {
+				piSend(() => pi.sendUserMessage(kickoffMessage, { deliverAs: "followUp" }));
+			}
+		}
+
+		// P2: publish our first status snapshot (idle board) — every session
+		// does this, dispatched or not.
+		publishModel(ctx);
+		flushSnapshot();
+		snap();
+		publishModel(ctx);
+		flushSnapshot();
+
+		const marker = parseTabMarker(process.env[TAB_ENV_VAR]);
+		// 补录四②：被派遣 tab 装配错误风暴监视器（origin 地址取面包屑/env 标记）。
+		s.errorWatcher = null;
+		if (marker) {
+			const originSessionId =
+				findLastEnter(ctx.sessionManager.getEntries() as never[])?.from.sessionId ?? marker.origin.sessionId;
+			s.errorWatcher = new ErrorWatcher({
+				originSessionId,
+				...(marker.mailbox ? { mailboxDir: marker.mailbox } : {}),
+				tabLabel: marker.label,
+				tabProject: projectName(process.cwd()),
+				threshold: resolveErrorWatchThreshold(process.env[ERROR_WATCH_THRESHOLD_ENV_VAR]),
+			});
+		}
+		if (!marker) return;
+		writeTabEnterBreadcrumb(
+			{ appendEntry: (t, d) => pi.appendEntry(t, d) },
+			marker,
+			() => ctx.sessionManager.getEntries() as never[],
+		);
+	});
+
+	pi.on("input", async (event, ctx) => {
+		s.lastCtx = ctx;
+		// 问答通道：有挂起问题时，真人输入默认是“答案”而不是给管家的提示。
+		// 扩展注入的消息（source=extension）绝不拦截——那是报告/kickoff/steer 的通道。
+		if (event.source === "interactive") {
+			const routed = await routeInteractiveInput(event.text, ctx);
+			if (routed) return routed;
+		}
+		// 任何来路的消息（人打/注入）都算活动：自退计时重置
+		s.idleWatchdog?.touch();
+		refreshIdleStatus();
+		// P6 回合归属制：interactive=人开车（不受限），extension/rpc=派遣指令（受限）
+		s.policyEnforcer?.onTurnSource(event.source);
+		// origin 回合预算：回合边界同 P6（input = 新回合起点），计数清零
+		s.originBudget?.onInput();
+	});
+	pi.on("tool_call", (event) => {
+		if (s.policyEnforcer) {
+			const d = s.policyEnforcer.onToolCall(event.toolName, (event as { input?: unknown }).input);
+			if (d?.block) return { block: true, reason: `${d.reason} [origin instruction turn]`, ...(d.terminate ? { terminate: true } : {}) };
+		}
+		if (s.originBudget) {
+			const b = s.originBudget.onToolCall(event.toolName, {
+				nested: Boolean((event as { parentToolCallId?: unknown }).parentToolCallId),
+			});
+			if (b?.kind === "block") return { block: true, reason: `${b.reason} [origin turn budget]` };
+		}
+	});
+	pi.on("tool_result", (event) => {
+		// origin 回合预算软提醒：追加到该次工具结果尾部（不拦截，只提醒）
+		if (!s.originBudget) return;
+		const note = s.originBudget.onToolResult(event.toolName);
+		if (!note) return;
+		return {
+			content: [...event.content, { type: "text" as const, text: note }],
+			// 保留 structuredContent（本地类型版本可能未声明该字段，故取而转之）
+			...((event as { structuredContent?: unknown }).structuredContent !== undefined
+				? { structuredContent: (event as { structuredContent?: unknown }).structuredContent }
+				: {}),
+		};
+	});
+	pi.on("turn_start", () => snap()?.onTurnStart());
+	pi.on("agent_start", () => snap()?.onAgentStart());
+	pi.on("agent_end", () => {
+		snap()?.onAgentEnd();
+		flushSnapshot(); // turn boundary: always flush
+	});
+	pi.on("agent_settled", () => {
+		// 刚跑完一回合 = 刚干完活，自退计时重新起算（“验收后无追问才关”）。
+		// 补录九（2026-11-08）：被派遣 tab 每回合收尾即重臂空闲表——旧语义只在
+		// return_project 后 arm，“忘调 return”的单永不自退、tombstone 永不来，
+		// origin 侧机械收割链路断头。现在不调 return 的单也会到点自退留痕，
+		// 由 origin 侧收割最后一条正式回复。手动开窗无表不受影响。
+		s.idleWatchdog?.touch();
+		s.idleWatchdog?.arm();
+		refreshIdleStatus();
+		snap()?.onSettled();
+		flushSnapshot();
+		// 补录十三①/COMM-ARCH-V2 §2：邮箱 = 唯一通信总线——每回合收尾，扩展
+		// 零 LLM 打包最后一条正式回复为信封（kind: 结论/提问/中间叙述，忘标兜底
+		// 结论+未分类）投邮箱。投递是扩展的机械职责。
+		// 方向语义（§2）：不判角色/身份——有父链接（面包屑或派遣 env 标记）即
+		// 构成「上行」方向；无父链接时 deliverOnSettle 首行即诚实返回。
+		void settleDelivery();
+	});
+	pi.on("tool_execution_start", (event) => {
+		// P-watchdog：当前在跑命令入快照（watchdog ③“单命令超长”信号源）
+		snap()?.onToolStart(event.toolName, summarizeToolArgs(event.toolName, event.args));
+		scheduleSnapshot();
+	});
+	pi.on("tool_execution_end", (event) => {
+		snap()?.onToolEnd(event.toolName, summarizeToolArgs(event.toolName, (event as { args?: unknown }).args), event.isError);
+		scheduleSnapshot();
+	});
+	// tool call 块形态：{ type: "toolCall", name }（pi assistant content 数组）；
+	// 容错：非数组/无 name 块忽略。畸形工具连发遥测（§15.4 #8）用。
+	const assistantToolNames = (m: { content?: unknown }): string[] => {
+		if (!Array.isArray(m.content)) return [];
+		const names: string[] = [];
+		for (const b of m.content) {
+			const blk = b as { type?: unknown; name?: unknown };
+			if (blk && (blk.type === "toolCall" || blk.type === "tool_use") && typeof blk.name === "string") names.push(blk.name);
+		}
+		return names;
+	};
+	pi.on("message_end", (event, ctx) => {
+		const m = event.message as { role?: string; usage?: { input?: number; output?: number; cacheRead?: number; cost?: number }; stopReason?: string; errorMessage?: string };
+		if (m?.role !== "assistant") return;
+		// 补录四①②：模型调用错误自报快照（lastError/apiFailStreak）+ 源头即时带话
+		// （ErrorWatcher 达阈值即投 mailbox，携带错误原文；每 episode 仅一封）。
+		if (s.snapState) {
+			// §15.4 #8 畸形工具连发遥测：先结算上一批宣布未执行的 tool call，再登记本批
+			s.snapState.onAssistantToolCalls(assistantToolNames(m as { content?: unknown }));
+			const errored = s.snapState.onModelResult(m.stopReason, m.errorMessage, new Date().toISOString());
+			const st = s.snapState.render();
+			if (errored && s.errorWatcher && st.lastError) {
+				if (s.errorWatcher.observe(st.apiFailStreak, st.lastError.message, st.lastError.at)) {
+					s.snapState.markErrorMailed(new Date().toISOString()); // 补录四③：watchdog 后备据此跳过
+				}
+				scheduleSnapshot();
+			} else if (!errored) {
+				s.errorWatcher?.reset();
+				flushSnapshot(); // 风暴自愈：错误栏清零即刻落盘（回合边界语义）
+			}
+		}
+		if (!m.usage) return;
+		const pct = ctx.getContextUsage()?.percent ?? null;
+		snap()?.onUsage(m.usage, pct);
+		scheduleSnapshot();
+	});
+
+	pi.on("session_shutdown", () => {
+		s.ctlServer?.stop();
+		s.ctlServer = null;
+		s.watchdogHandle?.stop();
+		s.watchdogHandle = null;
+		if (s.idleTimer) {
+			clearInterval(s.idleTimer);
+			s.idleTimer = undefined;
+		}
+		s.idleWatchdog?.stop();
+		if (s.snapState) {
+			s.snapState.onSettled();
+			flushSnapshot();
+		}
+	});
+
+	/** tab 自退留痕（origin 侧）：零 token 卡片 + 抹掉它带不走的挂起问题。 */
+	const receiveTombstone = (mail: Mail) => {
+		const t = mail.tombstone;
+		if (!t) return;
+		// 补录十七（§8-4）：旧式 tombstone 邮件解析保留一版兼容回放；新式
+		// （delivery 信封 system.type=tombstone）经 receiveTombstoneFacts 同一管线。
+		receiveTombstoneFacts(mail, t, `[tab 自退 ${mail.from.label}] 空闲 ${t.idleMinutes} 分钟无追问，于 ${t.exitedAt} 自行退出。`);
+	};
+	void receiveTombstone;
+
+	/**
+	 * 自退事实的消费管线（补录十七：新旧信封共用）：释放相位 + 撤问题 +
+	 * MSG_TOMBSTONE 卡 + 懒注入随车（系统通知计入账）。
+	 */
+	const receiveTombstoneFacts = (
+		mail: Mail,
+		t: { sessionId: string; exitedAt: string; idleMinutes: number },
+		noticeText: string,
+	) => {
+		// 强同步（2026-11-08）：自退即释放持有 + 台账相位 exited
+		// P3a：tombstone 不再写台账/registry——tab 侧已发 exit 事件（释放判定
+		// 由投影 fold）；此处只保留卡面/撤问题等机器侧效果。
+		const dropped = board.removeByTabSession(t.sessionId);
+		const details: TombstoneDetails = {
+			sessionId: t.sessionId,
+			tabLabel: mail.from.label,
+			tabProject: mail.from.project,
+			exitedAt: t.exitedAt,
+			idleMinutes: t.idleMinutes,
+			droppedQuestions: dropped,
+		};
+		piSend(() =>
+			pi.sendMessage(
+				{ customType: MSG_TOMBSTONE, content: tombstoneCardText(details), display: true, details },
+				{ triggerTurn: false },
+			),
+		);
+		refreshQuestionStatus(s);
+		notifyQuiet(
+			s.lastCtx ?? {},
+			`tab ${mail.from.label} 空闲 ${t.idleMinutes} 分钟已自退${dropped ? `（带走 ${dropped} 条未答问题）` : ""}`,
+			"info",
+		);
+	};
+
+	/* -------------------------------------------------------------- */
+	/* 回执/自退强同步（护栏 20 相位 + watchdog 校准，2026-11-08）      */
+	/* -------------------------------------------------------------- */
+
+	/**
+	 * 已交付（回执/自退）→ 释放一切“在跑/在写”相位（P3a 退役版）：
+	 * 不再写 registry.releasedAt 与磁盘台账——护栏 20 / watchdog 的释放判定
+	 * 由事件投影 releasedLabels 承担（读时叠加）。这里只补 legacy 报文缺失的
+	 * 事件留痕：delivery 信封自带 deliver 事件、tab 自退自带 exit 事件，
+	 * 仅旧式 report 邮件需要 reconcile 事件补账。
+	 */
+	const releaseTabPhase = (label: string, patch: { status?: string; outcome?: string; changes?: string; openItems?: string }) => {
+		if (patch.status === "reported") {
+			emitEvent({
+				type: "reconcile",
+				tab: label,
+				inferredPhase: "reported",
+				evidence: { outcome: patch.outcome, changes: patch.changes, openItems: patch.openItems },
+				by: "origin:legacy-report",
+			});
+		}
+		// exited（tombstone）：tab 侧 idle-exit 已发 exit 事件，不重发
+	};
+	void releaseTabPhase;
+
+	/* -------------------------------------------------------------- */
+	/* Origin-side: mailbox polling                                     */
+	/* -------------------------------------------------------------- */
+
+	startPolling({
+		dir: s.mailboxDir,
+		...(s.mailboxIntervalMs ? { intervalMs: s.mailboxIntervalMs } : {}),
+		getSessionId: () => s.mySessionId || undefined,
+		// 单 1 必修 4：孤儿投递（来信方不在注册表也非本会话）立即转死信 + void 事件，
+		// 不再粘在邮箱里冒充"待处置"。只清 kind=delivery，不碰 downlink/报告。
+		onTick(sessionId) {
+			try {
+				const known = new Set<string>([sessionId]);
+				for (const t of openRegistry().load()) if (t.originSessionId) known.add(t.originSessionId);
+				for (const t of openRegistry().load()) if (t.sessionId) known.add(t.sessionId);
+				sweepOrphanDeliveries(s.mailboxDir, known, (mail) => {
+					emitEvent(
+						{
+							type: "void",
+							tab: mail.from.label,
+							project: mail.from.project,
+							...(mail.delivery?.tabSessionId ? { sessionId: mail.delivery.tabSessionId } : {}),
+							deliveryId: mail.id,
+							reason: "unknown-origin",
+							kind: mail.delivery?.kind,
+							by: "mailbox-sweep",
+						},
+						{ stateRoot: resolveStateRoot() },
+					);
+					debugLog("[pi-project-switcher mailbox]", `voided orphan delivery ${mail.id} (${mail.from.label})`);
+				});
+			} catch (err) {
+				debugLog("[pi-project-switcher mailbox]", `orphan sweep failed: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		},
+		onMail(mail) {
+			// 问答通道（旧式 question 邮件）退役（2026-11-11 拍板）：ask_user 已退役
+			// 无生产者；提问走 kind:提问 投递同管线（⚑进计数 + @N 路由保留）。
+			if (mail.kind === "question") {
+				notifyQuiet(s.lastCtx, `[mailbox] 旧式 question 邮件已退役（补录十三），丢弃 ${mail.id}（${mail.from.label}）`, "warning");
+				return;
+			}
+			// 补录十三②：settle 投递直通用户——卡片渲染（零上下文占用）+ 懒注入队列。
+			if (mail.kind === "delivery") {
+				receiveDelivery(mail);
+				return;
+			}
+			// tab 空闲自退留痕：生产者已退役（13d228a ⑤ 自退留痕=看板事件），
+			// 旧邮件兜底丢弃；机械侧效果走 delivery 信封 tombstone 子类。
+			if (mail.kind === "tombstone") {
+				notifyQuiet(s.lastCtx, `[mailbox] 旧式 tombstone 邮件已退役（13d228a ⑤），丢弃 ${mail.id}（${mail.from.label}）`, "warning");
+				return;
+			}
+			// P9 watchdog 告警：正文自带 [watchdog] 抬头与 event id，直接注入
+			// （不走 [report from tab] 前缀，避免被台账误认为 tab 回执）。
+			if (mail.kind === "watchdog") {
+				piSend(() => pi.sendUserMessage(mail.report ?? "", { deliverAs: "followUp" }));
+				return;
+			}
+			// 紧急唤醒通道（2026-11-12 讨论留痕落地）：tab 侧唯一允许直接唤醒 origin
+			// 回合的通道——封闭理由码 + 一句话事实（isDeliverable 已验枚举/正文/路由），
+			// 落 urgent-wake 事件留痕（节流/每日上限已在 tab 侧机械判定），直接唤醒。
+			if (mail.kind === "urgent" && mail.urgent) {
+				emitEvent(
+					{
+						type: "urgent-wake",
+						tab: mail.from.label,
+						project: mail.from.project,
+						...(mail.urgent.tabSessionId ? { sessionId: mail.urgent.tabSessionId } : {}),
+						deliveryId: mail.id,
+						reason: mail.urgent.reason,
+						fact: mail.urgent.fact,
+						by: "tab",
+					},
+					{ stateRoot: resolveStateRoot() },
+				);
+				piSend(() =>
+					pi.sendUserMessage(
+						formatUrgentWakeBody(mail.from.label, mail.from.project, mail.urgent!),
+						{ deliverAs: "followUp" },
+					),
+				);
+				return;
+			}
+			// 补录四②：tab 侧源头错误邮件（携带错误原文），同样直接注入不起前置加工。
+			if (mail.kind === "tab-error" && mail.error) {
+				piSend(() =>
+					pi.sendUserMessage(formatErrorMailBody(mail.from.label, mail.from.project, mail.error!), { deliverAs: "followUp" }),
+				);
+				return;
+			}
+			// 旧式报告邮件（PRODUCT/return_project 邮箱叙事）退役（2026-11-11 拍板）：
+			// 回执投递已机械化（kind:delivery settle 信封），报告邮件无生产者，丢弃。
+			notifyQuiet(s.lastCtx, `[mailbox] 旧式报告邮件已退役（补录十三），丢弃 ${mail.id}（${mail.from.label}）`, "warning");
+		},
+		// §2.1/§8-9：本会话作为 tab 收到的下行消息（任务书/追加任务）
+		// 立即注入为用户回合；上行投递仍在 onMail。
+		onDownlink(dl) {
+			piSend(() => pi.sendUserMessage(formatDownlinkMessage(dl), { deliverAs: "followUp" }));
+		},
+	});
+
+	// 机械摘要（2026-11-11 未读层）：正文首非空行截断 ~40 字，零 LLM。
+	function mechanicalSummary(text: string): string {
+		const line = text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+		return line.length > 40 ? `${line.slice(0, 40)}…` : line;
+	}
+
+	/**
+	 * 收信（origin 侧）：把 tab 的问题呈现为卡片 + 状态栏挂起提示。
+	 * triggerTurn:false 是硬要求——管家正在跑回合时，sendMessage 默认会把卡片
+	 * steer 进那个回合（白送 token 还干扰推理）；显式 false 后 pi 会把它
+	 * 攒到回合末尾再落盘，既不扰民也不丢。（旧式 question 邮件生产者已退役，
+	 * 兼容回放保留。）
+	 */
+	const receiveQuestion = (mail: Mail) => {
+		const payload = mail.question;
+		if (!payload) return;
+		const q = board.add({
+			mailId: mail.id,
+			tabSessionId: payload.tabSessionId,
+			tabLabel: mail.from.label,
+			tabProject: mail.from.project,
+			text: payload.text,
+			at: mail.at,
+		});
+		const details: QuestionDetails = {
+			n: q.n,
+			mailId: q.mailId,
+			tabSessionId: q.tabSessionId,
+			tabLabel: q.tabLabel,
+			tabProject: q.tabProject,
+			text: q.text,
+			at: q.at,
+		};
+		piSend(() =>
+			pi.sendMessage(
+				{ customType: MSG_QUESTION, content: questionCardText(q), display: true, details },
+				{ triggerTurn: false },
+			),
+		);
+		refreshQuestionStatus(s);
+		notifyQuiet(
+			s.lastCtx,
+			`tab ${q.tabLabel} 有问题待答（@${q.n}）：${q.text.replace(/\s+/g, " ").slice(0, 100)}`,
+			"warning",
+		);
+	};
+	void receiveQuestion;
+}
