@@ -32,7 +32,7 @@ import {
 	resolveDownlinkTtlMs,
 	type DownlinkEnvelope,
 } from "./downlink.ts";
-import { MAILBOX_DIR as _MD } from "../core/tab-env.ts";
+import { MAILBOX_DIR } from "../core/tab-env.ts";
 
 export {
 	MAILBOX_DIR,

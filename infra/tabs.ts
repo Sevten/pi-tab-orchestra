@@ -9,10 +9,8 @@
 
 import { execFile } from "node:child_process";
 import { sanitizeLabel } from "../core/ui-util.ts";
-import { type WindowInfo, TAB_ENV_VAR as _TAB_ENV_VAR } from "../core/tab-env.ts";
-export type { WindowInfo };
-
 export { TAB_ENV_VAR, type WindowInfo } from "../core/tab-env.ts";
+import { type WindowInfo } from "../core/tab-env.ts";
 
 export function insideTmux(env: Record<string, string | undefined> = process.env): boolean {
 	return Boolean(env.TMUX);

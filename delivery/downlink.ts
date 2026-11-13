@@ -26,7 +26,7 @@ import {
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { emitEvent } from "../core/events.ts"; // BOARD-EVENTS-UNIFY P1：事件日志双写
-import { sanitizeId, filePath } from "../core/tab-env.ts";
+import { type DownlinkEnvelope, sanitizeId, filePath } from "../core/tab-env.ts";
 
 export { DOWNLINK_ENV_VAR, type DownlinkEnv, buildDownlinkEnv, parseDownlinkEnv, writeDownlink, type DownlinkEnvelope } from "../core/tab-env.ts";
 /** 残留下行邮件老化阈值（默认 24h：watcher 90s 后仍未取件即异常，24h 必有界）。 */
