@@ -7,7 +7,7 @@
  * 本模块只做名字解析（可单测），registry 读取与 setModel 接线在 index.ts。
  */
 
-import { modelSearchSpec } from "./model.ts";
+import { modelSearchSpec } from "../dispatch/model.ts";
 
 /** 目录条目的最小形状（真实 Model<Api> 含更多字段，此处只依赖寻址两字段）。 */
 export interface RegistryModelLike {

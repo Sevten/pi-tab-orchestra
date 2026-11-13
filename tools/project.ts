@@ -11,15 +11,15 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { realpathSync } from "node:fs";
 import { Type } from "typebox";
-import { textResult } from "../ui-util.ts";
+import { textResult } from "../core/ui-util.ts";
 import {
 	formatReport,
 	locateSessionFile,
 	migrateSessions,
 	sessionsRootFor,
 	type MigrateOptions,
-} from "../migrate.ts";
-import { piSend, type ExtensionState } from "../context.ts";
+} from "../core/migrate.ts";
+import { piSend, type ExtensionState } from "../core/context.ts";
 
 /** 会话史迁移（工具与 /migrate-sessions 命令共用；绑定本进程 mySessionFile）。 */
 export function runMigrate(s: ExtensionState, opts: Omit<MigrateOptions, "sessionsRoot">): string {

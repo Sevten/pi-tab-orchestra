@@ -25,9 +25,9 @@ import {
 	resolveStateRoot,
 	type DeliveryLedger,
 	type DeliveryRecord,
-} from "./dispositions.ts";
-import { emitEvent } from "./events.ts";
-import { readProjection } from "./projection.ts";
+} from "../tabs/dispositions.ts";
+import { emitEvent } from "../board/events.ts";
+import { readProjection } from "../board/projection.ts";
 
 export const VOID_BY = "system:dead-letter-void";
 
@@ -38,7 +38,7 @@ export function boardLedgerDir(root = resolveStateRoot()): string {
 }
 
 /** 交付台账目录（与 dispositions.deliveryLedgerDir 同源，参数化根便于测试）。 */
-export { deliveryLedgerDir } from "./dispositions.ts";
+export { deliveryLedgerDir } from "../tabs/dispositions.ts";
 
 /* ------------------------------------------------------------------ */
 /* 纯逻辑：死信扫描（不落盘，dry-run 与 confirm 共用）                   */

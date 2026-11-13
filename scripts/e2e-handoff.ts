@@ -16,12 +16,12 @@ import { mkdtempSync, rmSync, readFileSync, mkdirSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { basename } from "node:path";
-import { makeTmux } from "../tabs.ts";
-import { openRegistry } from "../ownership.ts";
-import { sessionIdFromSessionFile } from "../snapshot.ts";
-import { readSessionReading, renderHistory } from "../session-reader.ts";
-import { readHandoff } from "../handoff.ts";
-import { buildReceiptHeader } from "../templates.ts";
+import { makeTmux } from "../tabs/tabs.ts";
+import { openRegistry } from "../core/ownership.ts";
+import { sessionIdFromSessionFile } from "../core/snapshot.ts";
+import { readSessionReading, renderHistory } from "../core/session-reader.ts";
+import { readHandoff } from "../tabs/handoff.ts";
+import { buildReceiptHeader } from "../dispatch/templates.ts";
 
 const REPO = process.cwd();
 const TMP = mkdtempSync(join(tmpdir(), "pps-e2e-handoff-"));

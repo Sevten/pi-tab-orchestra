@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { planSnapshotGc, ORPHAN_REASON_DEFAULT, type SnapshotGcFile, type OwnershipContext, type LegacyAliveContext } from "../reconcile-core.ts";
+import { planSnapshotGc, ORPHAN_REASON_DEFAULT, type SnapshotGcFile, type OwnershipContext, type LegacyAliveContext } from "../board/reconcile-core.ts";
 import {
 	gcOrphanSnapshots,
 	maybeAutoGcSnapshots,
@@ -17,7 +17,7 @@ import {
 	SNAPSHOT_GC_AUTO_ENV_VAR,
 	SNAPSHOT_GC_MAX_AGE_MIN_ENV_VAR,
 	DEFAULT_SNAPSHOT_GC_MAX_AGE_MIN,
-} from "../gc-snapshots.ts";
+} from "../board/gc-snapshots.ts";
 
 const NOW = "2026-11-09T02:00:00.000Z";
 const NOW_MS = Date.parse(NOW);
@@ -136,7 +136,7 @@ function rmGcFixture(f: GcFixture): void {
 test("gc-snapshots ①③⑤：dry-run 不动盘；confirm 入 trash 可找回；台账行不受影响", async () => {
 	const fx = mkGcFixture();
 	try {
-		const { gcOrphanSnapshots } = await import("../gc-snapshots.ts");
+		const { gcOrphanSnapshots } = await import("../board/gc-snapshots.ts");
 		// dry-run：只算不写
 		const dry = await gcOrphanSnapshots(fx.opts);
 		assert.equal(dry.written, false);
@@ -171,7 +171,7 @@ test("gc-snapshots ①③⑤：dry-run 不动盘；confirm 入 trash 可找回�
 test("gc-snapshots ④：--confirm 幂等（二次跑零候选零写盘）；⑤ 恢复演练可找回", async () => {
 	const fx = mkGcFixture();
 	try {
-		const { gcOrphanSnapshots } = await import("../gc-snapshots.ts");
+		const { gcOrphanSnapshots } = await import("../board/gc-snapshots.ts");
 		const wet = await gcOrphanSnapshots({ ...fx.opts, confirm: true });
 		assert.equal(wet.written, true);
 		const again = await gcOrphanSnapshots({ ...fx.opts, confirm: true });
@@ -195,7 +195,7 @@ test("gc-snapshots ④：--confirm 幂等（二次跑零候选零写盘）；⑤
 test("gc-snapshots：legacy 未注入时新鲜度取自快照扫描；台账/有主保护仍生效", async () => {
 	const fx = mkGcFixture();
 	try {
-		const { gcOrphanSnapshots } = await import("../gc-snapshots.ts");
+		const { gcOrphanSnapshots } = await import("../board/gc-snapshots.ts");
 		// 注入 aliveWindowIds 为空、legacy 缺省：接线层新鲜度取自快照扫描——
 		// 快照 lastEventAt 均在 now 前 16h（不新鲜）→ live-tab 也判 none
 		const res = await gcOrphanSnapshots({ ...fx.opts, legacy: undefined, aliveWindowIds: new Set<string>() });

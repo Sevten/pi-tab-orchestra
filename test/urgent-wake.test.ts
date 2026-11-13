@@ -12,15 +12,15 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { listMailFor, writeMail, wantsWake, isUrgentReason, URGENT_REASONS, type Mail } from "../mailbox.ts";
+import { listMailFor, writeMail, wantsWake, isUrgentReason, URGENT_REASONS, type Mail } from "../comm/mailbox.ts";
 import {
 	URGENT_DAILY_CAP,
 	URGENT_THROTTLE_MS,
 	decideUrgent,
 	sendUrgentWake,
 	utcDayOf,
-} from "../urgent.ts";
-import { irreversibleSection, contractReturn } from "../templates.ts";
+} from "../comm/urgent.ts";
+import { irreversibleSection, contractReturn } from "../dispatch/templates.ts";
 
 const roots: string[] = [];
 function tmpRoot(): string {

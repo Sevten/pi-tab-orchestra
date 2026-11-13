@@ -20,8 +20,8 @@ import {
 	LEGACY_DEAD_REASON,
 	LEGACY_FRESH_MIN_ENV_VAR,
 	DEFAULT_LEGACY_FRESH_MIN,
-} from "../reconcile-core.ts";
-import { renderBoard, noteStale, type TabRecord } from "../board-core.ts";
+} from "../board/reconcile-core.ts";
+import { renderBoard, noteStale, type TabRecord } from "../board/board-core.ts";
 
 const NOW = "2026-11-09T02:00:00.000Z";
 const NOW_MS = Date.parse(NOW);
@@ -104,8 +104,8 @@ test("tab_note 事件化（P3a）：note 落事件、投影 fold 取最新；不
 	const root = mkdtempSync(join(tmpdir(), "pps-note-"));
 	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
 	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = join(root, "board");
-	const { emitEvent } = await import("../events.ts");
-	const { readProjection } = await import("../projection.ts");
+	const { emitEvent } = await import("../board/events.ts");
+	const { readProjection } = await import("../board/projection.ts");
 	try {
 		// note 落事件（P3a：tab_note 工具不再写台账文件，直接 emit）
 		emitEvent({ type: "note", tab: "tab-a", text: "第一版", by: "origin", at: NOW });
@@ -174,7 +174,7 @@ test("reconcileLedgers：registry 有行但 tmux 无窗 → 台账 running 行�
 		const oldT = (NOW_MS - 48 * 3600 * 1000) / 1000;
 		utimesSync(oldSnap, oldT, oldT);
 
-		const { reconcileLedgers } = await import("../reconcile.ts");
+		const { reconcileLedgers } = await import("../board/reconcile.ts");
 		const res = await reconcileLedgers({
 			boardDir,
 			registryFile,
@@ -206,8 +206,8 @@ test("reconcileLedgers：registry 有行但 tmux 无窗 → 台账 running 行�
 /* ------------------------------------------------------------------ */
 
 test("watchdog 存活核对：窗口已关的 tab 不再 turn-hung 告警；未派遣行不进扫描（信号面=纯异常五信号）", async () => {
-	const { evaluateSignals } = await import("../watchdog-core.ts");
-	const { filterDeadSignals } = await import("../watchdog.ts");
+	const { evaluateSignals } = await import("../supervision/watchdog-core.ts");
+	const { filterDeadSignals } = await import("../supervision/watchdog.ts");
 	const th = { turnHungMin: 20, errBurst: 3, cooldownMin: 60, globalCooldownMin: 0, outStuckMin: 30, toolVoidBurstMax: 3, silenceGraceMin: 10, silenceMaxMin: 120 };
 	const now = NOW_MS;
 	// 状态提醒类（overdue/轮次/运行龄/ctx/未答）已移入看板信息层：台账信号不再产生
@@ -271,7 +271,7 @@ test("freshLabelsFromSnapshots：mtime 或 lastEventAt 在阈值内即新鲜；�
 });
 
 test("watchdog 同源判定：已关闭/无 windowId 的消亡行 turn-hung 零告警（五信号面）", async () => {
-	const { filterDeadSignals } = await import("../watchdog.ts");
+	const { filterDeadSignals } = await import("../supervision/watchdog.ts");
 	const mk = (kind: "turn-hung" | "err-burst") => [{
 		kind,
 		originSessionId: "o",
@@ -316,7 +316,7 @@ test("prune-legacy ⑤：dry-run 不写盘只报数；confirm 才写盘；⑥ �
 			aliveWindowIds: new Set<string>(),
 			legacy: { windowNames: new Set(["live"]), freshLabels: new Set<string>() },
 		};
-		const { pruneLegacyLedgers } = await import("../reconcile.ts");
+		const { pruneLegacyLedgers } = await import("../board/reconcile.ts");
 		// dry-run（默认）：只算不写
 		const dry = await pruneLegacyLedgers(opts);
 		assert.equal(dry.written, false);
@@ -356,7 +356,7 @@ test("tmux 失败 → reconcile 整轮跳过，台账一字不动", async () => 
 		const ledgerPath = join(boardDir, "s-origin.json");
 		writeFileSync(ledgerPath, JSON.stringify({ v: 1, updatedAt: NOW, tabs: { ghost: rec({ label: "ghost" }) } }, null, "\t"));
 		process.env.PATH = root; // 空 PATH：execFile("tmux") ENOENT → 对账跳过
-		const { reconcileLedgers } = await import("../reconcile.ts");
+		const { reconcileLedgers } = await import("../board/reconcile.ts");
 		const res = await reconcileLedgers({ boardDir, registryFile: join(root, "tabs.json") });
 		assert.equal(res.skipped, "tmux list-windows failed");
 		assert.deepEqual(res.marked, []);

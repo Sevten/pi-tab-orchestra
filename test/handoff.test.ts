@@ -16,9 +16,9 @@ import {
 	writeHandoff,
 	type HandoffCandidate,
 	type HandoffRecord,
-} from "../handoff.ts";
-import { buildHandoffBrief, buildReceiptHeader, handoffMarker } from "../templates.ts";
-import { formatAlert } from "../watchdog-core.ts";
+} from "../tabs/handoff.ts";
+import { buildHandoffBrief, buildReceiptHeader, handoffMarker } from "../dispatch/templates.ts";
+import { formatAlert } from "../supervision/watchdog-core.ts";
 
 const mk = (over: Partial<HandoffCandidate> = {}): HandoffCandidate => ({
 	windowId: "@1",

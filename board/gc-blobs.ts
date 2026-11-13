@@ -12,7 +12,7 @@
 
 import { readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { resolveStateRoot } from "./dispositions.ts";
+import { resolveStateRoot } from "../tabs/dispositions.ts";
 
 export const BLOB_GC_MAX_AGE_DAYS_ENV_VAR = "PI_PPS_BLOB_GC_MAX_AGE_DAYS";
 export const BLOB_GC_MAX_AGE_DAYS_DEFAULT = 30;

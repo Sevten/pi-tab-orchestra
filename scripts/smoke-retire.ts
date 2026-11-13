@@ -11,7 +11,7 @@
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { contractReturn, ASK_USER_DESCRIPTION, RETURN_PROJECT_DESCRIPTION } from "../templates.ts";
+import { contractReturn, ASK_USER_DESCRIPTION, RETURN_PROJECT_DESCRIPTION } from "../dispatch/templates.ts";
 import { readFileSync } from "node:fs";
 
 console.log("== 新契约（contractReturn）==");

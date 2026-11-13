@@ -18,8 +18,8 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { runWatchdogTick } from "../watchdog.ts";
-import { LOADED_CODE_VERSION, WATCHDOG_SIGNAL_KINDS } from "../version.ts";
+import { runWatchdogTick } from "../supervision/watchdog.ts";
+import { LOADED_CODE_VERSION, WATCHDOG_SIGNAL_KINDS } from "../core/version.ts";
 
 const stateRoot =
 	process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] ?? join(homedir(), ".pi", "agent", "pi-project-switcher");

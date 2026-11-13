@@ -15,8 +15,8 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { convertToLlm, generateSummaryWithUsage } from "@earendil-works/pi-coding-agent";
-import { debugLog } from "./debug.ts";
-import { notifyQuiet } from "./ui-util.ts";
+import { debugLog } from "../core/debug.ts";
+import { notifyQuiet } from "../core/ui-util.ts";
 import {
 	buildUnifiedCard,
 	previousSkeleton,

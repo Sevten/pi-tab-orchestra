@@ -9,7 +9,7 @@
  * process died, the report is picked up when that session resumes.
  */
 
-import { assertNotProductionStateRoot } from "./test-guard.ts";
+import { assertNotProductionStateRoot } from "../core/test-guard.ts";
 import {
 	existsSync,
 	mkdirSync,
@@ -23,8 +23,8 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { formatEvidence, type Evidence } from "./evidence.ts";
-import { resolveKickTtlMs } from "./kickoff.ts";
+import { formatEvidence, type Evidence } from "../dispatch/evidence.ts";
+import { resolveKickTtlMs } from "../dispatch/kickoff.ts";
 import {
 	cleanStaleDownlinks,
 	discardDownlink,

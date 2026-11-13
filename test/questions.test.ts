@@ -12,9 +12,9 @@ import {
 	receiptText,
 	routeInput,
 	type PendingQuestion,
-} from "../questions.ts";
-import { BREADCRUMB_ENTER } from "../templates.ts";
-import { listMailFor, cleanExpired, type Mail } from "../mailbox.ts";
+} from "../questions/questions.ts";
+import { BREADCRUMB_ENTER } from "../dispatch/templates.ts";
+import { listMailFor, cleanExpired, type Mail } from "../comm/mailbox.ts";
 
 function tempDir(): string {
 	return mkdtempSync(join(tmpdir(), "pps-questions-"));

@@ -15,9 +15,9 @@ import {
 	buildLazyInjection,
 	clipLines,
 	LAZY_INJECTION,
-} from "../delivery.ts";
-import { listMailFor } from "../mailbox.ts";
-import type { Mail } from "../mailbox.ts";
+} from "../comm/delivery.ts";
+import { listMailFor } from "../comm/mailbox.ts";
+import type { Mail } from "../comm/mailbox.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "delivery-"));
 
@@ -154,7 +154,7 @@ test("投递邮件不参与 TTL 老化（未消化的原文禁止丢弃）", asy
 	// 把 mtime 拨老到超过任何 TTL
 	const future = new Date(Date.now() - 30 * 24 * 3600 * 1000);
 	utimesSync(join(d.mailboxDir!, name), future, future);
-	const { cleanExpired } = await import("../mailbox.ts");
+	const { cleanExpired } = await import("../comm/mailbox.ts");
 	const removed = cleanExpired(d.mailboxDir!, 7 * 24 * 3600 * 1000);
 	assert.equal(removed, 0, "delivery mail must never expire");
 	assert.equal(readFileSync(join(d.mailboxDir!, name), "utf8").includes("delivery"), true);
@@ -222,7 +222,7 @@ test("buildLazyInjection：直接对话期用 digest；会话文件不可得 →
 /* ---------------- 死信扫退役（2026-11-11 拍板） ---------------- */
 
 test("死信扫退役：超龄未决投递不再 24h 转挂账出队，留在队列等消费/下行 TTL 收尾", async () => {
-	const { writeMail, listMailFor } = await import("../mailbox.ts");
+	const { writeMail, listMailFor } = await import("../comm/mailbox.ts");
 	const dir = tmp();
 	writeMail(dir, { kind: "delivery", originSessionId: "dead-origin", from: { label: "api-1", project: "api" }, delivery: { kind: "结论", text: "结论正文", unclassified: false, tabSessionId: "t1" }, at: "2026-01-01T00:00:00Z" });
 	const old = new Date(Date.now() - 3 * 24 * 3600 * 1000);

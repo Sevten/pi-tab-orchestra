@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { handleCtlRequest, CtlServer, callCtl } from "../ctl-socket.ts";
+import { handleCtlRequest, CtlServer, callCtl } from "../comm/ctl-socket.ts";
 
 function fakeDeps() {
 	const calls: string[] = [];

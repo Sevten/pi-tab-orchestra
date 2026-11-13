@@ -18,10 +18,10 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { writeMail } from "./mailbox.ts";
-import { sessionIdFromSessionFile } from "./snapshot.ts";
-import type { DownlinkEnvelope } from "./downlink.ts";
-import { execTmux, parseListWindows, LIST_FORMAT } from "./tabs.ts";
+import { writeMail } from "../comm/mailbox.ts";
+import { sessionIdFromSessionFile } from "../core/snapshot.ts";
+import type { DownlinkEnvelope } from "../comm/downlink.ts";
+import { execTmux, parseListWindows, LIST_FORMAT } from "../tabs/tabs.ts";
 import {
 	annotateEventsByIds,
 	annotatePendingByKind,
@@ -43,19 +43,19 @@ import {
 	type WatchdogState,
 	type WatchdogThresholds,
 } from "./watchdog-core.ts";
-import { resolveIdlePushMin, resolveUrgeMin, presentedAnomaly } from "./board-core.ts"; // 空闲阈/催办阈/已呈现异常指纹（同进程单源）
-import { readProjection, TERMINAL_PHASES } from "./projection.ts"; // P3a：事件投影叠加
-import { DELIVERY_LEDGER_VERSION, type DeliveryLedger } from "./dispositions.ts";
+import { resolveIdlePushMin, resolveUrgeMin, presentedAnomaly } from "../board/board-core.ts"; // 空闲阈/催办阈/已呈现异常指纹（同进程单源）
+import { readProjection, TERMINAL_PHASES } from "../board/projection.ts"; // P3a：事件投影叠加
+import { DELIVERY_LEDGER_VERSION, type DeliveryLedger } from "../tabs/dispositions.ts";
 import {
 	isTabAliveByLabel,
 	freshLabelsFromSnapshots,
 	resolveLegacyFreshMs,
 	type LegacyAliveContext,
 	type WindowIdByLabel,
-} from "./reconcile-core.ts";
-import { ctlDir } from "./snapshot.ts";
+} from "../board/reconcile-core.ts";
+import { ctlDir } from "../core/snapshot.ts";
 import type { WatchSignal } from "./watchdog-core.ts";
-import { computeCodeVersion, LOADED_CODE_VERSION, versionsDiffer, WATCHDOG_SIGNAL_KINDS } from "./version.ts";
+import { computeCodeVersion, LOADED_CODE_VERSION, versionsDiffer, WATCHDOG_SIGNAL_KINDS } from "../core/version.ts";
 
 /** 轮询周期（毫秒）：tick 只读磁盘，默认 60s。 */
 export const WD_INTERVAL_ENV_VAR = "PI_PPS_WD_INTERVAL_MS";

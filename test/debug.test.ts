@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEBUG_ENV_VAR, debugLog, debugLogger, isDebugEnabled } from "../debug.ts";
+import { DEBUG_ENV_VAR, debugLog, debugLogger, isDebugEnabled } from "../core/debug.ts";
 
 function capture(fn: () => void): string[] {
 	const out: string[] = [];

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import {
 	appendEvent, readEvents, foldEvents, putBlob, getBlob, resolveEventsRoot,
 	truncateIncompleteTail, acquireLock, releaseLock,
-} from "../events.ts";
+} from "../board/events.ts";
 
 function tmpRoot(): string {
 	return mkdtempSync(join(tmpdir(), "pps-events-"));

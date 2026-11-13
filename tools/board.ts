@@ -9,23 +9,23 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { debugLogger } from "../debug.ts";
-import { textResult } from "../ui-util.ts";
-import { LIST_TABS_DESCRIPTION } from "../templates.ts";
-import { insideTmux, unmanagedPiWindows } from "../tabs.ts";
-import { openRegistry } from "../ownership.ts";
-import { renderHistory, readSessionReading, type HistoryView } from "../session-reader.ts";
-import { resolveHistoryTarget } from "../history-resolve.ts";
+import { debugLogger } from "../core/debug.ts";
+import { textResult } from "../core/ui-util.ts";
+import { LIST_TABS_DESCRIPTION } from "../dispatch/templates.ts";
+import { insideTmux, unmanagedPiWindows } from "../tabs/tabs.ts";
+import { openRegistry } from "../core/ownership.ts";
+import { renderHistory, readSessionReading, type HistoryView } from "../core/session-reader.ts";
+import { resolveHistoryTarget } from "../tabs/history-resolve.ts";
 import { collectRecords, currentSnapshots, refreshOwnershipContext } from "../board.ts";
-import { annotateSnapshotRunning } from "../reconcile-core.ts";
-import { applyBoardFilter, validateBoardFilter, zeroHitNote } from "../board-filter.ts";
-import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../dispositions.ts";
-import { emitEvent, projectForTab, readEmitFailures } from "../events.ts";
-import { deliveryReconcileLine, reconcileDeliveryEvents } from "../delivery-reconcile.ts";
-import { readProjection, tabLevelReadNeeded } from "../projection.ts";
-import { presentedAnomaly, renderBoard, resolveRecentWindowMs } from "../board-core.ts";
-import { reconcileLedgersFireAndForget } from "../reconcile.ts";
-import { tmuxUnavailableMessage, type ExtensionState } from "../context.ts";
+import { annotateSnapshotRunning } from "../board/reconcile-core.ts";
+import { applyBoardFilter, validateBoardFilter, zeroHitNote } from "../board/board-filter.ts";
+import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../tabs/dispositions.ts";
+import { emitEvent, projectForTab, readEmitFailures } from "../board/events.ts";
+import { deliveryReconcileLine, reconcileDeliveryEvents } from "../comm/delivery-reconcile.ts";
+import { readProjection, tabLevelReadNeeded } from "../board/projection.ts";
+import { presentedAnomaly, renderBoard, resolveRecentWindowMs } from "../board/board-core.ts";
+import { reconcileLedgersFireAndForget } from "../board/reconcile.ts";
+import { tmuxUnavailableMessage, type ExtensionState } from "../core/context.ts";
 
 export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 	// 销读（未读层）：拉取工具实际返回了投递内容才发 read 事件——summary 只销

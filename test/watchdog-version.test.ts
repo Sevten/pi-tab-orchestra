@@ -15,10 +15,10 @@ import { test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runWatchdogTick } from "../watchdog.ts";
-import { evaluateSignals, resolveThresholds } from "../watchdog-core.ts";
-import { listMailFor } from "../mailbox.ts";
-import { WATCHDOG_SIGNAL_KINDS, computeCodeVersion, versionsDiffer } from "../version.ts";
+import { runWatchdogTick } from "../supervision/watchdog.ts";
+import { evaluateSignals, resolveThresholds } from "../supervision/watchdog-core.ts";
+import { listMailFor } from "../comm/mailbox.ts";
+import { WATCHDOG_SIGNAL_KINDS, computeCodeVersion, versionsDiffer } from "../core/version.ts";
 
 const NOW = Date.parse("2026-11-08T12:00:00Z");
 const min = (n: number): string => new Date(NOW - n * 60000).toISOString();

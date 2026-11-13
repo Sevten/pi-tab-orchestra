@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decideClose, quitTabMechanically, type CloseDecisionInput, type QuitTmux } from "../close.ts";
+import { decideClose, quitTabMechanically, type CloseDecisionInput, type QuitTmux } from "../tabs/close.ts";
 
 const tab = { windowId: "@5", label: "api-1", project: "/proj/api", sessionFile: "/x/a.jsonl" };
 const base: Omit<CloseDecisionInput, "tab" | "force" | "reason"> = {

@@ -17,7 +17,7 @@ import {
 	type OutStuckView,
 	type SnapshotView,
 	type WatchSignal,
-} from "../watchdog-core.ts";
+} from "../supervision/watchdog-core.ts";
 
 const NOW = Date.parse("2026-01-10T12:00:00Z");
 const min = (n: number) => new Date(NOW - n * 60000).toISOString();
@@ -338,7 +338,7 @@ test("出向超时：scanStuckDownlinks 只收队列里未决下行（消费即�
 		JSON.stringify({ id: "tab-1-abc", kind: "downlink", targetSessionId: "tab-1", sender: { label: "steward", project: "s", sessionId: "origin-9" }, text: "任务", at: "2026-11-11T10:00:00Z" }),
 	);
 	writeFileSync(join(mbox, "ordinary-mail.json"), JSON.stringify({ id: "x", kind: "delivery" }));
-	const { scanStuckDownlinks } = await import("../watchdog.ts");
+	const { scanStuckDownlinks } = await import("../supervision/watchdog.ts");
 	const views = scanStuckDownlinks(mbox, root);
 	assert.equal(views.length, 1);
 	assert.equal(views[0].id, "tab-1-abc");

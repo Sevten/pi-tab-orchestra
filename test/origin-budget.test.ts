@@ -6,7 +6,7 @@ import {
 	parseOriginBudgetConfig,
 	resolveOriginBudget,
 	type OriginBudgetConfig,
-} from "../origin-budget.ts";
+} from "../supervision/origin-budget.ts";
 
 const cfg = (over: Partial<OriginBudgetConfig> = {}) => ({ ...DEFAULT_ORIGIN_BUDGET, ...over });
 

@@ -10,7 +10,7 @@ import {
 	IdleWatchdog,
 	resolveIdleConfig,
 	tombstoneEventText,
-} from "../idle-exit.ts";
+} from "../tabs/idle-exit.ts";
 
 function tempDir(): string {
 	return mkdtempSync(join(tmpdir(), "pps-idle-"));

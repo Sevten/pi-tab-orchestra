@@ -21,11 +21,11 @@
  * 真相机器全局），写入落当前会话文件。
  */
 
-import { assertNotProductionStateRoot } from "./test-guard.ts";
+import { assertNotProductionStateRoot } from "../core/test-guard.ts";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { STATE_ROOT } from "./snapshot.ts";
-import type { Projection } from "./projection.ts";
+import { STATE_ROOT } from "../core/snapshot.ts";
+import type { Projection } from "../board/projection.ts";
 
 /**
  * 状态根延迟解析：env 覆盖在调用时生效（模块加载后才设 env 的测试/冒烟场地

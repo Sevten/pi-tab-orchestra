@@ -16,10 +16,10 @@
  * 接线全在 index.ts，便于单测。
  */
 
-import { findLastEnter, type EntryLike } from "./breadcrumbs.ts";
-import { MAILBOX_DIR, writeMail, type Mail, type QuestionPayload, type SystemNotice } from "./mailbox.ts";
-import { fmtDuration } from "./board-core.ts";
-import type { TabMarker } from "./dispatch.ts";
+import { findLastEnter, type EntryLike } from "../dispatch/breadcrumbs.ts";
+import { MAILBOX_DIR, writeMail, type Mail, type QuestionPayload, type SystemNotice } from "../comm/mailbox.ts";
+import { fmtDuration } from "../board/board-core.ts";
+import type { TabMarker } from "../dispatch/dispatch.ts";
 
 /** 自定义消息类型（registerMessageRenderer + 重启重建共用）。 */
 export const MSG_QUESTION = "tab-question";

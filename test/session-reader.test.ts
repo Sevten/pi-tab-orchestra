@@ -7,7 +7,7 @@ import {
 	truncateMiddle,
 	countPathTurns,
 	BUDGET,
-} from "../session-reader.ts";
+} from "../core/session-reader.ts";
 
 let seq = 0;
 function fixture(): { lines: unknown[]; add: (role: string, text: string, parentId?: string) => string } {

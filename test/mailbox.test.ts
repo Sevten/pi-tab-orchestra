@@ -11,7 +11,7 @@ import {
 	startPolling,
 	writeMail,
 	type Mail,
-} from "../mailbox.ts";
+} from "../comm/mailbox.ts";
 
 function tempDir(): string {
 	return mkdtempSync(join(tmpdir(), "pps-mailbox-"));
@@ -161,7 +161,7 @@ test("mail evidence roundtrips through disk", () => {
 
 test("cleanExpired: kick 邮件按更短的 kickTtlMs 老化，报告仍按长 TTL", async () => {
 	const fs = await import("node:fs/promises");
-	const { writeKickoffMail } = await import("../kickoff.ts");
+	const { writeKickoffMail } = await import("../dispatch/kickoff.ts");
 	const dir = await fs.mkdtemp("/tmp/pps-mbt-");
 	try {
 		// 2h 前的 kick：长 TTL（7d）不动它，短 kickTtl（1h）清它

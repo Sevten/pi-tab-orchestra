@@ -12,7 +12,7 @@
  * tab_message 渲染、懒注入头。
  */
 
-import { fmtDuration } from "./board-core.ts";
+import { fmtDuration } from "../board/board-core.ts";
 
 /** 结构化信封字段。缺省字段 = 事实不可得，渲染端诚实留 —。 */
 export interface DeliveryEnvelopeFields {

@@ -11,30 +11,30 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { basename } from "node:path";
 import { Type } from "typebox";
-import { textResult } from "../ui-util.ts";
+import { textResult } from "../core/ui-util.ts";
 import {
 	TAB_ABORT_DESCRIPTION,
 	TAB_STEER_DESCRIPTION,
 	TAB_MESSAGE_DESCRIPTION,
 	ASK_USER_DESCRIPTION,
 	RETURN_PROJECT_DESCRIPTION,
-} from "../templates.ts";
-import { insideTmux, TAB_ENV_VAR } from "../tabs.ts";
-import { openRegistry } from "../ownership.ts";
-import { URGENT_REASONS, sendUrgentWake } from "../urgent.ts";
-import { callCtl } from "../ctl-socket.ts";
-import { ctlSocketPath } from "../snapshot.ts";
-import { writeDownlink } from "../downlink.ts";
-import { parseTabMarker, projectName } from "../dispatch.ts";
-import { emitEvent, projectForTab } from "../events.ts";
-import { resolveStateRoot } from "../dispositions.ts";
+} from "../dispatch/templates.ts";
+import { insideTmux, TAB_ENV_VAR } from "../tabs/tabs.ts";
+import { openRegistry } from "../core/ownership.ts";
+import { URGENT_REASONS, sendUrgentWake } from "../comm/urgent.ts";
+import { callCtl } from "../comm/ctl-socket.ts";
+import { ctlSocketPath } from "../core/snapshot.ts";
+import { writeDownlink } from "../comm/downlink.ts";
+import { parseTabMarker, projectName } from "../dispatch/dispatch.ts";
+import { emitEvent, projectForTab } from "../board/events.ts";
+import { resolveStateRoot } from "../tabs/dispositions.ts";
 import {
 	MSG_DELIVERY,
 	MSG_DOWNLINK,
 	downlinkCardText,
 	type DownlinkDetails,
-} from "../questions.ts";
-import { resolveOriginSessionId } from "../delivery.ts";
+} from "../questions/questions.ts";
+import { resolveOriginSessionId } from "../comm/delivery.ts";
 import {
 	piSend,
 	refreshQuestionStatus,
@@ -42,7 +42,7 @@ import {
 	tmuxUnavailableMessage,
 	unreachableHint,
 	type ExtensionState,
-} from "../context.ts";
+} from "../core/context.ts";
 
 export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState): void {
 	pi.registerTool({

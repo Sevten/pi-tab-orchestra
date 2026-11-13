@@ -13,7 +13,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { Type } from "typebox";
-import { textResult } from "../ui-util.ts";
+import { textResult } from "../core/ui-util.ts";
 import {
 	TAB_CLOSE_DESCRIPTION,
 	TAB_REOPEN_DESCRIPTION,
@@ -22,29 +22,29 @@ import {
 	handoffMarker,
 	buildHandoffBrief,
 	buildReceiptHeader,
-} from "../templates.ts";
-import { listSessions, resolveAdoptTarget } from "../discovery.ts";
-import { insideTmux } from "../tabs.ts";
-import { callCtl } from "../ctl-socket.ts";
+} from "../dispatch/templates.ts";
+import { listSessions, resolveAdoptTarget } from "../core/discovery.ts";
+import { insideTmux } from "../tabs/tabs.ts";
+import { callCtl } from "../comm/ctl-socket.ts";
 import {
 	ctlSocketPath,
 	removeSnapshotFile,
 	sessionIdFromSessionFile,
-} from "../snapshot.ts";
-import { backfillSessionNameLines, buildReopenPiArgs, decideReopen, reopenLabel } from "../reopen-core.ts";
-import { decideClose, quitTabMechanically } from "../close.ts";
+} from "../core/snapshot.ts";
+import { backfillSessionNameLines, buildReopenPiArgs, decideReopen, reopenLabel } from "../tabs/reopen-core.ts";
+import { decideClose, quitTabMechanically } from "../tabs/close.ts";
 import {
 	readHandoff,
 	writeHandoff,
 	type HandoffFacts,
-} from "../handoff.ts";
-import { renderHistory, readSessionReading, countActiveTurnsFile } from "../session-reader.ts";
-import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../dispositions.ts";
-import { readProjection, inheritGoal } from "../projection.ts";
-import { projectName } from "../dispatch.ts";
-import { emitEvent } from "../events.ts";
+} from "../tabs/handoff.ts";
+import { renderHistory, readSessionReading, countActiveTurnsFile } from "../core/session-reader.ts";
+import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../tabs/dispositions.ts";
+import { readProjection, inheritGoal } from "../board/projection.ts";
+import { projectName } from "../dispatch/dispatch.ts";
+import { emitEvent } from "../board/events.ts";
 import { readMergedLedger } from "../board.ts";
-import { openRegistry } from "../ownership.ts";
+import { openRegistry } from "../core/ownership.ts";
 import {
 	piSend,
 	refreshQuestionStatus,
@@ -52,10 +52,10 @@ import {
 	tmuxUnavailableMessage,
 	unreachableHint,
 	type ExtensionState,
-} from "../context.ts";
+} from "../core/context.ts";
 
 /** ManagedTab：registry.reconcile 产物行。 */
-type ManagedTab = ReturnType<ReturnType<typeof import("../ownership.ts").openRegistry>["reconcile"]>[number];
+type ManagedTab = ReturnType<ReturnType<typeof import("../core/ownership.ts").openRegistry>["reconcile"]>[number];
 
 /**
  * 交接助手工厂（tab_handoff 工具与 /handoff 命令复用同一份闭包逻辑）：

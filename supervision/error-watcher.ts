@@ -11,7 +11,7 @@
  * 原文」，不做错误诊断文案。
  */
 
-import { MAILBOX_DIR, writeMail } from "./mailbox.ts";
+import { MAILBOX_DIR, writeMail } from "../comm/mailbox.ts";
 
 /** 阈值 env（连续模型调用错误次数，≥1；默认 2）。 */
 export const ERROR_WATCH_THRESHOLD_ENV_VAR = "PI_PPS_TAB_ERR_THRESHOLD";

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { backfillSessionNameLines, buildReopenPiArgs, decideReopen, reopenLabel } from "../reopen-core.ts";
+import { backfillSessionNameLines, buildReopenPiArgs, decideReopen, reopenLabel } from "../tabs/reopen-core.ts";
 
 test("buildReopenPiArgs: --session 定点打开既有会话（--resume 是无参选择器）", () => {
 	assert.deepEqual(buildReopenPiArgs("/home/agent/.pi/agent/sessions/x/main.jsonl"), [

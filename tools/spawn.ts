@@ -11,29 +11,29 @@
 
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { textResult } from "../ui-util.ts";
+import { textResult } from "../core/ui-util.ts";
 import {
 	TAB_SPAWN_DESCRIPTION,
 	SWITCH_PROJECT_DESCRIPTION,
 	LIST_SESSIONS_DESCRIPTION,
 	type SwitchMode,
-} from "../templates.ts";
-import { checkTargetPath } from "../guards.ts";
-import { listSessions, resolveAdoptTarget } from "../discovery.ts";
-import { insideTmux } from "../tabs.ts";
-import { effectiveModel, execListModel, MODEL_ENV_VAR, validateModelSpec } from "../model.ts";
-import { validatePolicy, type ToolPolicy } from "../policy.ts";
+} from "../dispatch/templates.ts";
+import { checkTargetPath } from "../dispatch/guards.ts";
+import { listSessions, resolveAdoptTarget } from "../core/discovery.ts";
+import { insideTmux } from "../tabs/tabs.ts";
+import { effectiveModel, execListModel, MODEL_ENV_VAR, validateModelSpec } from "../dispatch/model.ts";
+import { validatePolicy, type ToolPolicy } from "../dispatch/policy.ts";
 import {
 	dispatchToTab,
 	extractGoal,
 	resolveMode,
 	type DispatchPlan,
-} from "../dispatch.ts";
-import { readProjection, releasedLabels, inheritGoal } from "../projection.ts";
-import { emitEvent } from "../events.ts";
-import { downlinkPending, discardDownlink } from "../downlink.ts";
-import { watchKickoff } from "../kickoff.ts";
-import { piSend, requireDirInfo, tmuxUnavailableMessage, type ExtensionState } from "../context.ts";
+} from "../dispatch/dispatch.ts";
+import { readProjection, releasedLabels, inheritGoal } from "../board/projection.ts";
+import { emitEvent } from "../board/events.ts";
+import { downlinkPending, discardDownlink } from "../comm/downlink.ts";
+import { watchKickoff } from "../dispatch/kickoff.ts";
+import { piSend, requireDirInfo, tmuxUnavailableMessage, type ExtensionState } from "../core/context.ts";
 
 const MAX_TABS = 8;
 

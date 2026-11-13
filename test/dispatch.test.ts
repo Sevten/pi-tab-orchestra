@@ -9,11 +9,11 @@ import {
 	writeTabEnterBreadcrumb,
 	dispatchToTab,
 	type DispatchPlan,
-} from "../dispatch.ts";
-import { findLastEnter, type EntryLike } from "../breadcrumbs.ts";
-import { openRegistry } from "../ownership.ts";
-import type { GitRunner } from "../evidence.ts";
-import { sessionIdFromSessionFile } from "../snapshot.ts";
+} from "../dispatch/dispatch.ts";
+import { findLastEnter, type EntryLike } from "../dispatch/breadcrumbs.ts";
+import { openRegistry } from "../core/ownership.ts";
+import type { GitRunner } from "../dispatch/evidence.ts";
+import { sessionIdFromSessionFile } from "../core/snapshot.ts";
 import { mkdtempSync as mkStateTmp, rmSync as rmState } from "node:fs";
 import { tmpdir as stateTmpdir } from "node:os";
 import { join as joinPath } from "node:path";
@@ -115,8 +115,8 @@ const NOW = "f6e5d4c3b2a1908f7e6d5c4b3a29180f7e6d5c4b";
 
 test("dispatchToTab: kickoff mailed, no blocking injection, no hidden ledger", async () => {
 	const fs = await import("node:fs/promises");
-	const { openRegistry } = await import("../ownership.ts");
-	const { listDownlinksFor, takeDownlink, DOWNLINK_ENV_VAR } = await import("../downlink.ts");
+	const { openRegistry } = await import("../core/ownership.ts");
+	const { listDownlinksFor, takeDownlink, DOWNLINK_ENV_VAR } = await import("../comm/downlink.ts");
 	const dir = await fs.mkdtemp("/tmp/pps-disp-");
 	try {
 		const HEAD = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0";
@@ -230,7 +230,7 @@ test("dispatchToTab: plan.model 传入 pi --model 参数，未指定则不带", 
 /* 护栏 20：同仓并发防护 ------------------------------------------------ */
 
 test("guards.projectHolder: 路径归一后机械判定（零 LLM）", async () => {
-	const { projectHolder } = await import("../guards.ts");
+	const { projectHolder } = await import("../dispatch/guards.ts");
 	const tabs = [
 		{ windowId: "@1", label: "a-1", project: "/proj/a/" },
 		{ windowId: "@2", label: "b-2", project: "/proj/b" },
@@ -241,7 +241,7 @@ test("guards.projectHolder: 路径归一后机械判定（零 LLM）", async () 
 	assert.equal(projectHolder([], "/proj/a"), undefined);
 });
 
-function dispDeps(dir: string, tabs: unknown[], manual?: boolean, registry?: import("../ownership.ts").TabRegistry) {
+function dispDeps(dir: string, tabs: unknown[], manual?: boolean, registry?: import("../core/ownership.ts").TabRegistry) {
 	return {
 		tmux: {
 			spawnTab: async () => ({ ok: true, windowId: "@9", paneId: "%9", message: "" }),
@@ -261,8 +261,8 @@ test("dispatchToTab: 同仓已被存活 tab 持有 → 拒绝并提示分支声�
 	const fs = await import("node:fs/promises");
 	const dir = await fs.mkdtemp("/tmp/pps-guard20-");
 	try {
-		const { dispatchToTab } = await import("../dispatch.ts");
-		const { openRegistry } = await import("../ownership.ts");
+		const { dispatchToTab } = await import("../dispatch/dispatch.ts");
+		const { openRegistry } = await import("../core/ownership.ts");
 		const registry = openRegistry(`${dir}/holder.json`);
 		registry.upsert({ windowId: "@3", label: "a-holder", project: "/proj/b", createdAt: "t" });
 		const deps = dispDeps(dir, registry.load());
@@ -281,8 +281,8 @@ test("dispatchToTab: 带 branch 声明 → 放行且声明记入 registry", asyn
 	const fs = await import("node:fs/promises");
 	const dir = await fs.mkdtemp("/tmp/pps-guard20b-");
 	try {
-		const { dispatchToTab } = await import("../dispatch.ts");
-		const { openRegistry } = await import("../ownership.ts");
+		const { dispatchToTab } = await import("../dispatch/dispatch.ts");
+		const { openRegistry } = await import("../core/ownership.ts");
 		const registry = openRegistry(`${dir}/holder.json`);
 		registry.upsert({ windowId: "@3", label: "a-holder", project: "/proj/b", createdAt: "t" });
 		const deps = dispDeps(dir, registry.load(), false, registry);
@@ -303,8 +303,8 @@ test("dispatchToTab: 不同仓/手动开窗不受护栏 20 影响", async () => 
 	const fs = await import("node:fs/promises");
 	const dir = await fs.mkdtemp("/tmp/pps-guard20c-");
 	try {
-		const { dispatchToTab } = await import("../dispatch.ts");
-		const { openRegistry } = await import("../ownership.ts");
+		const { dispatchToTab } = await import("../dispatch/dispatch.ts");
+		const { openRegistry } = await import("../core/ownership.ts");
 		const registry = openRegistry(`${dir}/holder.json`);
 		registry.upsert({ windowId: "@3", label: "a-holder", project: "/proj/b", createdAt: "t" });
 		// 不同仓：正常

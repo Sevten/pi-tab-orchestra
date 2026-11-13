@@ -13,26 +13,26 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { readdirSync } from "node:fs";
-import { notifyQuiet } from "./ui-util.ts";
+import { notifyQuiet } from "../core/ui-util.ts";
 import { registerProjectCommands } from "./commands-project.ts";
-import { checkTargetPath } from "./guards.ts";
-import { insideTmux, unmanagedPiWindows } from "./tabs.ts";
-import { buildAttachedRecord, matchWindowProbe, resolveAttachTarget, type SocketProbe } from "./attach.ts";
-import { callCtl } from "./ctl-socket.ts";
-import { ctlDir, ctlSocketPath } from "./snapshot.ts";
-import { resolveStateRoot } from "./dispositions.ts";
-import { locateSessionFile, sessionsRootFor } from "./migrate.ts";
+import { checkTargetPath } from "../dispatch/guards.ts";
+import { insideTmux, unmanagedPiWindows } from "../tabs/tabs.ts";
+import { buildAttachedRecord, matchWindowProbe, resolveAttachTarget, type SocketProbe } from "../tabs/attach.ts";
+import { callCtl } from "../comm/ctl-socket.ts";
+import { ctlDir, ctlSocketPath } from "../core/snapshot.ts";
+import { resolveStateRoot } from "../tabs/dispositions.ts";
+import { locateSessionFile, sessionsRootFor } from "../core/migrate.ts";
 import {
 	candidateLines,
 	resolveHandoffTarget,
 	type HandoffCandidate,
-} from "./handoff.ts";
-import { projectName, type DispatchPlan } from "./dispatch.ts";
-import { buildHandoffBrief } from "./templates.ts";
-import { makeHandoffHelpers } from "./tools/lifecycle.ts";
-import { runDispatch } from "./tools/spawn.ts";
-import { runMigrate } from "./tools/project.ts";
-import { requireDirInfo, tmuxUnavailableMessage, type ExtensionState } from "./context.ts";
+} from "../tabs/handoff.ts";
+import { projectName, type DispatchPlan } from "../dispatch/dispatch.ts";
+import { buildHandoffBrief } from "../dispatch/templates.ts";
+import { makeHandoffHelpers } from "../tools/lifecycle.ts";
+import { runDispatch } from "../tools/spawn.ts";
+import { runMigrate } from "../tools/project.ts";
+import { requireDirInfo, tmuxUnavailableMessage, type ExtensionState } from "../core/context.ts";
 
 type CommandCtx = Parameters<
 	Parameters<ExtensionAPI["registerCommand"]>[1]["handler"]

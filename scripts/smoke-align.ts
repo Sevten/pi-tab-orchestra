@@ -11,10 +11,10 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deliverOnSettle, buildLazyInjection, LAZY_INJECTION } from "../delivery.ts";
-import { listMailFor, writeMail } from "../mailbox.ts";
-import { answerForTab } from "../questions.ts";
-import { loadReading, renderHistory } from "../session-reader.ts";
+import { deliverOnSettle, buildLazyInjection, LAZY_INJECTION } from "../comm/delivery.ts";
+import { listMailFor, writeMail } from "../comm/mailbox.ts";
+import { answerForTab } from "../questions/questions.ts";
+import { loadReading, renderHistory } from "../core/session-reader.ts";
 
 const ok = (cond: boolean, name: string) => {
 	console.log(`${cond ? "✔" : "✖"} ${name}`);

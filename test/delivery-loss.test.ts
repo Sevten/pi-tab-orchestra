@@ -15,13 +15,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { emitEvent, readEmitFailures, readEvents } from "../events.ts";
+import { emitEvent, readEmitFailures, readEvents } from "../board/events.ts";
 import {
 	deliveryReconcileLine,
 	missingDeliveryEvents,
 	reconcileDeliveryEvents,
-} from "../delivery-reconcile.ts";
-import { sweepOrphanDeliveries, wantsWake, type Mail } from "../mailbox.ts";
+} from "../comm/delivery-reconcile.ts";
+import { sweepOrphanDeliveries, wantsWake, type Mail } from "../comm/mailbox.ts";
 
 const roots: string[] = [];
 function tmpRoot(): string {
@@ -223,8 +223,8 @@ describe("单 1 验收补充：新代码下连续交付 3 次 → 台账/事件/
 			}
 			const [{ collectRecords }, { readProjection }, { loadMergedDeliveryLedger }] = await Promise.all([
 				import("../board.ts"),
-				import("../projection.ts"),
-				import("../dispositions.ts"),
+				import("../board/projection.ts"),
+				import("../tabs/dispositions.ts"),
 			]);
 			const boardCount = (): number =>
 				collectRecords([], "origin-consistency", { available: false, windowIdByLabel: new Map(), aliveWindowIds: new Set() })

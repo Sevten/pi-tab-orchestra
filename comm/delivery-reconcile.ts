@@ -19,9 +19,9 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadMergedDeliveryLedger, type DeliveryRecord } from "./dispositions.ts";
-import { emitEvent, fixedStateRoot, readEvents } from "./events.ts";
-import { assertNotProductionStateRoot } from "./test-guard.ts";
+import { loadMergedDeliveryLedger, type DeliveryRecord } from "../tabs/dispositions.ts";
+import { emitEvent, fixedStateRoot, readEvents } from "../board/events.ts";
+import { assertNotProductionStateRoot } from "../core/test-guard.ts";
 
 /** 一条“账有、事件没有”的投递。 */
 export interface LostDelivery {

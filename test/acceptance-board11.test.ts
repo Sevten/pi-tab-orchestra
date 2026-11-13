@@ -13,13 +13,13 @@ import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSyn
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { foldProjection, readProjection, stateOf, stateCounts } from "../projection.ts";
-import { readEvents, appendEvent } from "../events.ts";
-import { deadRowsInLedger, applyDeadRows, isTabAliveByLabel } from "../reconcile-core.ts";
-import { reconcileLedgers } from "../reconcile.ts";
-import { filterDeadSignals, type WatchSignal } from "../watchdog.ts";
-import type { TabRecord } from "../board-core.ts";
-import type { TabEvent } from "../projection.ts";
+import { foldProjection, readProjection, stateOf, stateCounts } from "../board/projection.ts";
+import { readEvents, appendEvent } from "../board/events.ts";
+import { deadRowsInLedger, applyDeadRows, isTabAliveByLabel } from "../board/reconcile-core.ts";
+import { reconcileLedgers } from "../board/reconcile.ts";
+import { filterDeadSignals, type WatchSignal } from "../supervision/watchdog.ts";
+import type { TabRecord } from "../board/board-core.ts";
+import type { TabEvent } from "../board/projection.ts";
 
 const CODE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const AT = "2026-11-13T08:00:00.000Z";
@@ -120,7 +120,7 @@ test("§11-3 并发：20 个跨进程写者各 append 100 条 → 2000 行无丢
 	const childTs = join(root, "child-append.mts");
 	// 子进程脚本：同仓 events.ts 的 appendEvent（跨进程 lockfile 互斥）
 	writeFileSync(childTs, `
-		const { appendEvent } = await import(${JSON.stringify(join(CODE_DIR, "events.ts"))});
+		const { appendEvent } = await import(${JSON.stringify(join(CODE_DIR, "board", "events.ts"))});
 		const root = process.argv[2], n = Number(process.argv[3]), w = process.argv[4];
 		for (let i = 0; i < n; i++) {
 			appendEvent(root, { type: "system", tab: "w" + w, msg: "tick " + i, at: "2026-11-13T08:00:00.000Z" });

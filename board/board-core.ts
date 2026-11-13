@@ -37,7 +37,7 @@ export function noteStale(noteUpdatedAt: string | undefined, nowMs: number): boo
 	return Number.isFinite(t) && nowMs - t > NOTE_STALE_MS;
 }
 
-import type { TabDispositions, DeliveryRecord } from "./dispositions.ts";
+import type { TabDispositions, DeliveryRecord } from "../tabs/dispositions.ts";
 import type { OwnershipSummary } from "./reconcile-core.ts";
 import type { BoardFiveState } from "./projection.ts";
 

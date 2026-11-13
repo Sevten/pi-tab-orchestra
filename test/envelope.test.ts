@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formatEnvelopeHeader, truncationMarker, envelopeAge } from "../envelope.ts";
+import { formatEnvelopeHeader, truncationMarker, envelopeAge } from "../comm/envelope.ts";
 
 const SETTLED = "2026-11-09T11:00:00.000Z";
 

@@ -6,8 +6,8 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { writeDownlink, takeDownlink, cleanStaleDownlinks } from "../downlink.ts";
-import { resolveEventsRoot, readEvents } from "../events.ts";
+import { writeDownlink, takeDownlink, cleanStaleDownlinks } from "../comm/downlink.ts";
+import { resolveEventsRoot, readEvents } from "../board/events.ts";
 
 const stateRoot = process.argv[2] ?? mkdtempSync(join(tmpdir(), "pps-events-smoke-"));
 // 事件日志根随 stateRoot env 解析（与 resolveEventsRoot 同口径）

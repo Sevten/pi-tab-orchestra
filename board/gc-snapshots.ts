@@ -18,9 +18,9 @@
 
 import { existsSync, mkdirSync, appendFileSync, readFileSync, readdirSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "./snapshot.ts";
-import { registryPath, openRegistry } from "./ownership.ts";
-import { execTmux, parseListWindows, LIST_FORMAT } from "./tabs.ts";
+import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "../core/snapshot.ts";
+import { registryPath, openRegistry } from "../core/ownership.ts";
+import { execTmux, parseListWindows, LIST_FORMAT } from "../tabs/tabs.ts";
 import {
 	freshLabelsFromSnapshots,
 	planSnapshotGc,

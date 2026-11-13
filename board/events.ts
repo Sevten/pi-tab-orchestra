@@ -16,9 +16,9 @@ import {
 	writeSync, appendFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { assertNotProductionStateRoot, isTestEnv } from "./test-guard.ts";
-import { sanitizeLabel } from "./tabs.ts";
-import { debugLog } from "./debug.ts";
+import { assertNotProductionStateRoot, isTestEnv } from "../core/test-guard.ts";
+import { sanitizeLabel } from "../tabs/tabs.ts";
+import { debugLog } from "../core/debug.ts";
 
 export const EVENT_TYPES = [
 	"spawn", "adopt", "reopen", "deliver", "read", "ack", "note", "downlink",

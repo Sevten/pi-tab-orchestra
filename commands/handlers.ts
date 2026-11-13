@@ -12,13 +12,13 @@
 import type { ExtensionAPI, ExtensionContext, InputEventResult } from "@earendil-works/pi-coding-agent";
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { debugLog, debugLogger } from "./debug.ts";
-import { notifyQuiet } from "./ui-util.ts";
-import { TAB_ENV_VAR } from "./tabs.ts";
-import { openRegistry } from "./ownership.ts";
-import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, startPolling, sweepOrphanDeliveries, wantsWake, type Mail } from "./mailbox.ts";
-import { formatUrgentWakeBody } from "./urgent.ts";
-import { ErrorWatcher, formatErrorMailBody, resolveErrorWatchThreshold, ERROR_WATCH_THRESHOLD_ENV_VAR } from "./error-watcher.ts";
+import { debugLog, debugLogger } from "../core/debug.ts";
+import { notifyQuiet } from "../core/ui-util.ts";
+import { TAB_ENV_VAR } from "../tabs/tabs.ts";
+import { openRegistry } from "../core/ownership.ts";
+import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, startPolling, sweepOrphanDeliveries, wantsWake, type Mail } from "../comm/mailbox.ts";
+import { formatUrgentWakeBody } from "../comm/urgent.ts";
+import { ErrorWatcher, formatErrorMailBody, resolveErrorWatchThreshold, ERROR_WATCH_THRESHOLD_ENV_VAR } from "../supervision/error-watcher.ts";
 import {
 	answerForTab,
 	MSG_QUESTION,
@@ -36,14 +36,14 @@ import {
 	type QuestionDetails,
 	type RelayDetails,
 	type TombstoneDetails,
-} from "./questions.ts";
-import { renderHistory, readSessionReading, countActiveTurnsFile } from "./session-reader.ts";
-import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "./ctl-socket.ts";
-import { resolveRegistryModel } from "./remodel-core.ts";
-import { PolicyEnforcer, validatePolicy, type ToolPolicy } from "./policy.ts";
-import { OriginBudget, ORIGIN_BUDGET_CONFIG_FILE, ORIGIN_BUDGET_ENV_VAR, resolveOriginBudget } from "./origin-budget.ts";
-import { POLICY_ENV_VAR, type EntryLike } from "./dispatch.ts";
-import { loadMergedDeliveryLedger } from "./dispositions.ts";
+} from "../questions/questions.ts";
+import { renderHistory, readSessionReading, countActiveTurnsFile } from "../core/session-reader.ts";
+import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "../comm/ctl-socket.ts";
+import { resolveRegistryModel } from "../tabs/remodel-core.ts";
+import { PolicyEnforcer, validatePolicy, type ToolPolicy } from "../dispatch/policy.ts";
+import { OriginBudget, ORIGIN_BUDGET_CONFIG_FILE, ORIGIN_BUDGET_ENV_VAR, resolveOriginBudget } from "../supervision/origin-budget.ts";
+import { POLICY_ENV_VAR, type EntryLike } from "../dispatch/dispatch.ts";
+import { loadMergedDeliveryLedger } from "../tabs/dispositions.ts";
 import {
 	SnapshotState,
 	ctlSocketPath,
@@ -51,10 +51,10 @@ import {
 	summarizeToolArgs,
 	writeSnapshotFile,
 	EXPECTED_SILENCE_ENV_VAR,
-} from "./snapshot.ts";
-import { currentSnapshots, noteInboundEvent, ownSessionIdForGate } from "./board.ts";
-import { deliverOnSettle, resolveOriginSessionId } from "./delivery.ts";
-import { resolveStateRoot } from "./dispositions.ts";
+} from "../core/snapshot.ts";
+import { currentSnapshots, noteInboundEvent, ownSessionIdForGate } from "../board.ts";
+import { deliverOnSettle, resolveOriginSessionId } from "../comm/delivery.ts";
+import { resolveStateRoot } from "../tabs/dispositions.ts";
 import {
 	IDLE_CONFIG_FILE,
 	IDLE_ENV_VAR,
@@ -62,26 +62,26 @@ import {
 	IdleWatchdog,
 	resolveIdleConfig,
 	tombstoneEventText,
-} from "./idle-exit.ts";
-import { emitEvent, readEvents, resolveEventsRoot } from "./events.ts";
-import { findLastEnter } from "./breadcrumbs.ts";
-import { parseTabMarker, projectName, writeTabEnterBreadcrumb } from "./dispatch.ts";
+} from "../tabs/idle-exit.ts";
+import { emitEvent, readEvents, resolveEventsRoot } from "../board/events.ts";
+import { findLastEnter } from "../dispatch/breadcrumbs.ts";
+import { parseTabMarker, projectName, writeTabEnterBreadcrumb } from "../dispatch/dispatch.ts";
 import {
 	claimKickoffMail,
 	KICKOFF_ENV_VAR,
 	parseKickoffEnv,
-} from "./kickoff.ts";
+} from "../dispatch/kickoff.ts";
 import {
 	DOWNLINK_ENV_VAR,
 	formatDownlinkMessage,
 	listDownlinksFor,
 	parseDownlinkEnv,
 	takeDownlink,
-} from "./downlink.ts";
-import { startWatchdog, type WatchdogHandle } from "./watchdog.ts";
-import { reconcileLedgersFireAndForget } from "./reconcile.ts";
-import { piSend, refreshQuestionStatus, type ExtensionState } from "./context.ts";
-import { deliveryRenderMode } from "./projection.ts"; // BOARD-EVENTS-UNIFY P2/P3a
+} from "../comm/downlink.ts";
+import { startWatchdog, type WatchdogHandle } from "../supervision/watchdog.ts";
+import { reconcileLedgersFireAndForget } from "../board/reconcile.ts";
+import { piSend, refreshQuestionStatus, type ExtensionState } from "../core/context.ts";
+import { deliveryRenderMode } from "../board/projection.ts"; // BOARD-EVENTS-UNIFY P2/P3a
 
 export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	const { tmux, board } = s;

@@ -8,7 +8,7 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { formatEnvelopeHeader, truncationMarker } from "../envelope.ts";
+import { formatEnvelopeHeader, truncationMarker } from "../comm/envelope.ts";
 import {
 	ackDelivery,
 	emptyDeliveryLedger,
@@ -19,8 +19,8 @@ import {
 	saveDeliveryLedger,
 	tabDispositions,
 	FALLBACK_NOTE,
-} from "../dispositions.ts";
-import { listMailFor, writeMail, type Mail } from "../mailbox.ts";
+} from "../tabs/dispositions.ts";
+import { listMailFor, writeMail, type Mail } from "../comm/mailbox.ts";
 
 const ok = (cond: boolean, name: string) => {
 	console.log(`${cond ? "✔" : "✖"} ${name}`);

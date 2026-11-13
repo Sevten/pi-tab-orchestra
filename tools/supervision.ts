@@ -10,29 +10,29 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { textResult } from "../ui-util.ts";
-import { insideTmux } from "../tabs.ts";
-import { ctlSocketPath, sessionIdFromSessionFile } from "../snapshot.ts";
-import type { SignalKind } from "../watchdog-core.ts";
+import { textResult } from "../core/ui-util.ts";
+import { insideTmux } from "../tabs/tabs.ts";
+import { ctlSocketPath, sessionIdFromSessionFile } from "../core/snapshot.ts";
+import type { SignalKind } from "../supervision/watchdog-core.ts";
 import {
 	DISPOSITIONS,
 	loadMergedDeliveryLedger,
 	applyEventOverlay,
 	ackDelivery,
 	resolveStateRoot,
-} from "../dispositions.ts";
-import { readProjection } from "../projection.ts";
-import { emitEvent, projectForTab } from "../events.ts";
-import { mergeAckCandidates, resolveAckTarget, type AckCandidate } from "../ack-target.ts";
+} from "../tabs/dispositions.ts";
+import { readProjection } from "../board/projection.ts";
+import { emitEvent, projectForTab } from "../board/events.ts";
+import { mergeAckCandidates, resolveAckTarget, type AckCandidate } from "../comm/ack-target.ts";
 import {
 	annotateByIdsOnDisk,
 	annotateEventOnDisk,
 	annotatePendingByKindOnDisk,
 	loadEvents,
 	resolveWatchdogStateRoot,
-} from "../watchdog.ts";
-import { projectName } from "../dispatch.ts";
-import { tmuxUnavailableMessage, refreshQuestionStatus, type ExtensionState } from "../context.ts";
+} from "../supervision/watchdog.ts";
+import { projectName } from "../dispatch/dispatch.ts";
+import { tmuxUnavailableMessage, refreshQuestionStatus, type ExtensionState } from "../core/context.ts";
 
 export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): void {
 	pi.registerTool({

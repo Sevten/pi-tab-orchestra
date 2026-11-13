@@ -21,12 +21,12 @@ import {
 	listDownlinksFor,
 	takeDownlink,
 	writeDownlink,
-} from "../downlink.ts";
-import { listMailFor, sweepDeadLetters, writeMail } from "../mailbox.ts";
-import { downlinkCardText } from "../questions.ts";
-import { dispatchToTab } from "../dispatch.ts";
-import { openRegistry } from "../ownership.ts";
-import { sessionIdFromSessionFile } from "../snapshot.ts";
+} from "../comm/downlink.ts";
+import { listMailFor, sweepDeadLetters, writeMail } from "../comm/mailbox.ts";
+import { downlinkCardText } from "../questions/questions.ts";
+import { dispatchToTab } from "../dispatch/dispatch.ts";
+import { openRegistry } from "../core/ownership.ts";
+import { sessionIdFromSessionFile } from "../core/snapshot.ts";
 
 const ok = (cond: boolean, name: string) => {
 	console.log(`${cond ? "✔" : "✖"} ${name}`);

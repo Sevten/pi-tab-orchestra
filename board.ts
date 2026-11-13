@@ -23,9 +23,9 @@
  *   ExtensionAPI.sendMessage 支持 triggerTurn:false 的自定义消息。
  */
 
-import { debugLog, debugLogger } from "./debug.ts";
-import { notifyQuiet, textResult } from "./ui-util.ts";
-import { createUnifiedCompaction } from "./unified-compaction.ts";
+import { debugLog, debugLogger } from "./core/debug.ts";
+import { notifyQuiet, textResult } from "./core/ui-util.ts";
+import { createUnifiedCompaction } from "./board/unified-compaction.ts";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -62,35 +62,35 @@ import {
 	type BoardLedger,
 	type TabRecord,
 	type TabStatus,
-} from "./board-core.ts";
-import { STATE_ROOT, STATE_ROOT_ENV_VAR, listSnapshotSessionIds, readSnapshotFile } from "./snapshot.ts";
-import { MAILBOX_DIR } from "./mailbox.ts";
-import { scanAnomalySignals } from "./watchdog.ts";
-import { readEvents, emitEvent, projectForTab } from "./events.ts";
-import { resolveThresholds } from "./watchdog-core.ts";
-import { execTmux, parseListWindows, LIST_FORMAT, TAB_ENV_VAR } from "./tabs.ts";
-import { parseTabMarker } from "./dispatch.ts";
-import { registryPath, openRegistry } from "./ownership.ts";
-import { snapshotFreshLabels } from "./reconcile.ts";
+} from "./board/board-core.ts";
+import { STATE_ROOT, STATE_ROOT_ENV_VAR, listSnapshotSessionIds, readSnapshotFile } from "./core/snapshot.ts";
+import { MAILBOX_DIR } from "./comm/mailbox.ts";
+import { scanAnomalySignals } from "./supervision/watchdog.ts";
+import { readEvents, emitEvent, projectForTab } from "./board/events.ts";
+import { resolveThresholds } from "./supervision/watchdog-core.ts";
+import { execTmux, parseListWindows, LIST_FORMAT, TAB_ENV_VAR } from "./tabs/tabs.ts";
+import { parseTabMarker } from "./dispatch/dispatch.ts";
+import { registryPath, openRegistry } from "./core/ownership.ts";
+import { snapshotFreshLabels } from "./board/reconcile.ts";
 import {
 	applyAutoFollowUp,
 	loadMergedDeliveryLedger,
 	tabDispositions,
 	type DeliveryRecord,
-} from "./dispositions.ts";
+} from "./tabs/dispositions.ts";
 // BOARD-EVENTS-UNIFY P2：读侧投影（TabView/DebtView 由事件日志 fold；degraded 保守降级）
-import { readProjection, unansweredQuestions, TERMINAL_PHASES, type ProjectionResult } from "./projection.ts";
-import type { TabCounts } from "./board-core.ts"; // §15 门铃行带名差集（进/出计数）
-import { applyEventOverlay } from "./dispositions.ts";
-import { reconcileDeliveryEvents } from "./delivery-reconcile.ts"; // 单 1 必修 3
+import { readProjection, unansweredQuestions, TERMINAL_PHASES, type ProjectionResult } from "./board/projection.ts";
+import type { TabCounts } from "./board/board-core.ts"; // §15 门铃行带名差集（进/出计数）
+import { applyEventOverlay } from "./tabs/dispositions.ts";
+import { reconcileDeliveryEvents } from "./comm/delivery-reconcile.ts"; // 单 1 必修 3
 
 /** 终态台账相位集（事件叠加可覆盖的目标；orphan-snapshot 是渲染层视图不劫）。 */
 const TERMINAL_TAB_STATUS: ReadonlySet<string> = new Set(["exited", "closed", "dead-inferred"]);
-import { annotateSnapshotRunning, type OwnershipContext, type OwnershipSummary } from "./reconcile-core.ts";
-import { reconcileLedgersFireAndForget, pruneLegacyLedgers, type PruneLegacyResult } from "./reconcile.ts";
-import { gcOrphanSnapshots, maybeAutoGcSnapshots, type GcSnapshotsResult } from "./gc-snapshots.ts";
-import { gcBlobs, type BlobGcResult } from "./gc-blobs.ts";
-import { voidStaleDeliveries, type VoidStaleResult } from "./void-stale.ts";
+import { annotateSnapshotRunning, type OwnershipContext, type OwnershipSummary } from "./board/reconcile-core.ts";
+import { reconcileLedgersFireAndForget, pruneLegacyLedgers, type PruneLegacyResult } from "./board/reconcile.ts";
+import { gcOrphanSnapshots, maybeAutoGcSnapshots, type GcSnapshotsResult } from "./board/gc-snapshots.ts";
+import { gcBlobs, type BlobGcResult } from "./board/gc-blobs.ts";
+import { voidStaleDeliveries, type VoidStaleResult } from "./supervision/void-stale.ts";
 
 /** 自定义消息类型（registerMessageRenderer 共用）。 */
 export const MSG_BOARD = "tab-board";

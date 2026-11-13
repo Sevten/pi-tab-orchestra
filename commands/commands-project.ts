@@ -15,12 +15,12 @@
 
 import { realpathSync } from "node:fs";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { listSessions } from "./discovery.ts";
-import { checkTargetPath } from "./guards.ts";
-import type { DispatchPlan } from "./dispatch.ts";
-import { migrateSessionFile, validateSwitchInput } from "./inplace.ts";
-import { formatReport, locateSessionFile, migrateSessions, sessionsRootFor, type MigrateOptions } from "./migrate.ts";
-import { notifyQuiet } from "./ui-util.ts";
+import { listSessions } from "../core/discovery.ts";
+import { checkTargetPath } from "../dispatch/guards.ts";
+import type { DispatchPlan } from "../dispatch/dispatch.ts";
+import { migrateSessionFile, validateSwitchInput } from "../tabs/inplace.ts";
+import { formatReport, locateSessionFile, migrateSessions, sessionsRootFor, type MigrateOptions } from "../core/migrate.ts";
+import { notifyQuiet } from "../core/ui-util.ts";
 
 type CommandCtx = Parameters<
 	Parameters<ExtensionAPI["registerCommand"]>[1]["handler"]

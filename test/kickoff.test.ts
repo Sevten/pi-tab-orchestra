@@ -10,8 +10,8 @@ import {
 	watchKickoff,
 	writeKickoffMail,
 	type WatcherDeps,
-} from "../kickoff.ts";
-import { probeScreenState } from "../tabs.ts";
+} from "../dispatch/kickoff.ts";
+import { probeScreenState } from "../tabs/tabs.ts";
 
 /* env + mail roundtrip ------------------------------------------------ */
 
@@ -157,8 +157,8 @@ test("probeScreenState: classifies ready / blocked / unknown / gone", async () =
 
 test("cleanStaleKickMails: 只清过期 kick 邮件，报告/新 kick 不动", async () => {
 	const fs = await import("node:fs/promises");
-	const { writeKickoffMail, cleanStaleKickMails, resolveKickTtlMs } = await import("../kickoff.ts");
-	const { writeMail } = await import("../mailbox.ts");
+	const { writeKickoffMail, cleanStaleKickMails, resolveKickTtlMs } = await import("../dispatch/kickoff.ts");
+	const { writeMail } = await import("../comm/mailbox.ts");
 	const dir = await fs.mkdtemp("/tmp/pps-kickttl-");
 	try {
 		// 旧 kick（25h 前，mtime 由 utimes 设定）
@@ -182,7 +182,7 @@ test("cleanStaleKickMails: 只清过期 kick 邮件，报告/新 kick 不动", a
 });
 
 test("resolveKickTtlMs: env 覆盖，非法回退默认 24h", async () => {
-	const { resolveKickTtlMs, DEFAULT_KICK_TTL_MS, KICK_TTL_ENV_VAR } = await import("../kickoff.ts");
+	const { resolveKickTtlMs, DEFAULT_KICK_TTL_MS, KICK_TTL_ENV_VAR } = await import("../dispatch/kickoff.ts");
 	assert.equal(resolveKickTtlMs({ [KICK_TTL_ENV_VAR]: "60000" }), 60000);
 	assert.equal(resolveKickTtlMs({}), DEFAULT_KICK_TTL_MS);
 	assert.equal(resolveKickTtlMs({ [KICK_TTL_ENV_VAR]: "bogus" }), DEFAULT_KICK_TTL_MS);

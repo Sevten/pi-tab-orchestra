@@ -11,17 +11,17 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readdirSync, statSync } from "node:fs";
-import { makeTmux } from "./tabs.ts";
+import { makeTmux } from "../tabs/tabs.ts";
 import { openRegistry } from "./ownership.ts";
-import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR } from "./mailbox.ts";
-import { DOWNLINK_ENV_VAR, parseDownlinkEnv } from "./downlink.ts";
-import { QuestionBoard, STATUS_KEY } from "./questions.ts";
+import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR } from "../comm/mailbox.ts";
+import { DOWNLINK_ENV_VAR, parseDownlinkEnv } from "../comm/downlink.ts";
+import { QuestionBoard, STATUS_KEY } from "../questions/questions.ts";
 import type { SnapshotState } from "./snapshot.ts";
-import type { ErrorWatcher } from "./error-watcher.ts";
-import type { PolicyEnforcer } from "./policy.ts";
-import type { OriginBudget } from "./origin-budget.ts";
-import type { WatchdogHandle } from "./watchdog.ts";
-import type { IdleWatchdog } from "./idle-exit.ts";
+import type { ErrorWatcher } from "../supervision/error-watcher.ts";
+import type { PolicyEnforcer } from "../dispatch/policy.ts";
+import type { OriginBudget } from "../supervision/origin-budget.ts";
+import type { WatchdogHandle } from "../supervision/watchdog.ts";
+import type { IdleWatchdog } from "../tabs/idle-exit.ts";
 import { sessionIdFromSessionFile } from "./snapshot.ts";
 
 /** tmux 门面（makeTmux 产物）的形状。 */
