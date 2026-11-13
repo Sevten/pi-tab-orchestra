@@ -731,7 +731,7 @@ export function renderBoard(
 	}
 	if (settled.length > 0 && collapse) {
 		// 视图入口合并（2026-11-11 拍板）：默认视图 = 活跃 + 欠账 + 未读 + 本计数行；
-		// --full = 唯一历史展开开关（--all 降为废弃别名）。
+		// --full = 唯一历史展开开关。
 		lines.push(`…已退历史 ${settled.length} 单（--full 或 /portfolio 展开）`);
 	}
 	if (opts?.ownership) {

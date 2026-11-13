@@ -208,7 +208,7 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		(mod as { default: (pi: unknown) => void }).default(fakePi);
 		assert.ok(renderers.has("tab-board"));
 		assert.ok(commands.has("tab-board"));
-		assert.ok(commands.has("board"), "废弃别名 /board 仍在");
+		assert.ok(!commands.has("board"), "/board 废弃别名已移除");
 
 		const entries = [reportMsg("api-9", "api", "Outcome: ok\nOpen items: 等待确认")];
 		const ctx = {
@@ -227,26 +227,20 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		assert.match(msg.content, /存活核对不可用/);
 		// P3a：台账不再落盘（只读回放；投影快照承担缓存）
 		assert.ok(!existsSync(join(dir, "sess-origin-1.json")), "P3a 红线：渲染路径不写旧格式台账");
-		// 手动查看：命名统一——/tab-board 与废弃别名 /board 同一 handler，输出逐字等价
+		// 手动查看：/tab-board 为唯一入口
 		const viaNew: string[] = [];
-		const viaAlias: string[] = [];
 		await commands.get("tab-board")!.handler("", { ...ctx, ui: { notify: (t: string) => viaNew.push(t) } });
-		await commands.get("board")!.handler("", { ...ctx, ui: { notify: (t: string) => viaAlias.push(t) } });
 		const stripTs = (l: string) => l.replace(/@ \d{4}-\d{2}-\d{2}T[\d:.]+Z/, "@ ts");
-		assert.deepEqual(viaNew.map(stripTs), viaAlias.map(stripTs), "/tab-board ≡ /board 逐行一致（除时间戳）");
-		assert.ok(!viaNew.some((l) => l.includes("api-9 (api)")), "行集收敛：无欠账历史行两视图一致折叠");
-		const notified = viaAlias;
+		assert.ok(viaNew.length > 0, "/tab-board 输出非空");
+		assert.ok(!viaNew.some((l) => l.includes("api-9 (api)")), "行集收敛：无欠账历史行折叠");
+		const notified = viaNew;
 		assert.ok(notified.join("\n").includes("已退历史 1 单（--full 或 /portfolio 展开）"), "历史行折叠计数提示仍在场");
-		// 视图入口合并（2026-11-11 拍板）：--full = 唯一历史展开开关；--all 废弃别名等价 + 废弃提示
+		// --full = 唯一历史展开开关
 		const viaFull: string[] = [];
-		const viaAll: string[] = [];
 		await commands.get("tab-board")!.handler("--full", { ...ctx, ui: { notify: (t: string) => viaFull.push(t) } });
-		await commands.get("tab-board")!.handler("--all", { ...ctx, ui: { notify: (t: string) => viaAll.push(t) } });
 		const fullText = viaFull.join("\n");
-		const allText = viaAll.join("\n");
 		assert.ok(fullText.includes("api-9 (api) |"), "--full 展开逐行全史");
 		assert.ok(!fullText.includes("已退历史"), "--full 不出折叠计数行");
-		assert.equal(stripTs(allText), `${stripTs(fullText)}\n（--all 已废弃：等价 --full，后续版本移除；请改用 --full）`, "--all 等价 --full（仅追加废弃提示）");
 		assert.equal(sent.length, 1); // 命令路径不 sendMessage
 		// 活看板：session_compact 一律重新注入在架卡（fromExtension 也不例外；
 		// 旧卡经 context_edit 原地刷新，压缩后换新卡）
@@ -450,7 +444,7 @@ test("回归②：/board 同路径——ui 失效不抛错", async () => {
 		const h = makeHarness(dir);
 		(mod as { default: (pi: unknown) => void }).default(h.fakePi);
 		const staleCtx = { ...h.ctx, ui: { notify: () => { throw new Error(STALE_ERR); } } };
-		await commands(h).get("board")!.handler("", staleCtx);
+		await commands(h).get("tab-board")!.handler("", staleCtx);
 	} finally {
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
@@ -1035,7 +1029,7 @@ test("回归：会话条目被压缩清空后，跨会话台账合并兜底（/b
 		};
 		await handlers.get("session_start")!({}, ctx);
 		const notified: string[] = [];
-		await commands.get("board")!.handler("", { ...ctx, ui: { notify: (t: string) => notified.push(t) } });
+		await commands.get("tab-board")!.handler("", { ...ctx, ui: { notify: (t: string) => notified.push(t) } });
 		// TUI showStatus 对连续 notify 原地替换单行：必须整段一次 notify
 		assert.equal(notified.length, 1, "/board 必须单次 notify 输出整段看板");
 		const text = notified.join("\n");

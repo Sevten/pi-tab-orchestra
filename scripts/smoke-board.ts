@@ -1,4 +1,4 @@
-/** 冒烟：tab_board 工具路径 vs /tab-board（/board 别名）路径逐行一致（同一取数+渲染来源）。 */
+/** 冒烟：tab_board 工具路径 vs /tab-board 路径逐行一致（同一取数+渲染来源）。 */
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,7 +26,7 @@ const entries: unknown[] = [
 ];
 
 const sid = "smoke-session";
-// /board 路径
+// /tab-board 路径
 const boardText = buildBoardText(entries, sid, {});
 // tab_board 工具路径（同参：不 all 不 detail）
 const { records } = collectRecords(entries, sid);
@@ -36,7 +36,7 @@ const toolText = renderBoard(records, {
   recentWindowMs: resolveRecentWindowMs(process.env),
 });
 const norm = (s: string) => s.split("\n").map((l) => l.replace(/@ .*/, "@ NOW"));
-assert.deepEqual(norm(boardText), norm(toolText), "工具输出与 /board 逐行一致");
+assert.deepEqual(norm(boardText), norm(toolText), "工具输出与 /tab-board 逐行一致");
 console.log(boardText);
 console.log("---- smoke OK: tab_board ≡ /board 逐行一致 ----");
 rmSync(root, { recursive: true, force: true });

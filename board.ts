@@ -9,7 +9,7 @@
  *   单一 [压缩看板] 卡作为唯一压缩摘要；LLM 失败降级为纯看板卡；
  * - 压缩兑底：/compact（内置自由摘要）照常工作，成功后补 tab-board 卡片
  *   （fromExtension 时不重复注入）；
- * - 手动查看：/tab-board 即时提取（/board 为废弃别名） + 渲染；/unified 对当前会话跑一次 unified
+ * - 手动查看：/tab-board 即时提取 + 渲染；/unified 对当前会话跑一次 unified
  *   管线并展示（不写入上下文）。（2026-11-13 重构单 A：unified 管线机件拆至
  *   unified-compaction.ts，本模块只经工厂接线；职责归“确定性看板”。）
  *
@@ -533,7 +533,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 
 /**
  * 渲染单一来源：collectRecords + renderBoard（提取+落盘+渲染）。allHistory=全史
- * （/tab-board --full；--all 为废弃别名）。
+ * （/tab-board --full）。
  */
 export function buildBoardText(
 	entries: unknown[],
@@ -1028,7 +1028,6 @@ export default function boardExtension(pi: ExtensionAPI) {
 		return box;
 	});
 
-	// 命名统一：/tab-board 为正名（与工具 tab_board 同名），/board 保留为废弃别名，两者同一 handler
 	const boardCommandHandler = async (args: string, ctx: ExtensionContext) => {
 		lastSessionId = ctx.sessionManager.getSessionId();
 		// 台账对账 GC（补录十七，触发①看板渲染）：fire-and-forget，不阻塞渲染
@@ -1040,10 +1039,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		await refreshOwnershipContext();
 		const ui = ctx.ui;
 		const flags = args.trim().split(/\s+/);
-		// 视图入口合并（2026-11-11 用户拍板）：--full 为唯一历史展开开关；
-		// --all 降为废弃别名（等价 --full，沿用 /board 别名处置惯例：先标注后删）。
-		const full = flags.includes("--full") || flags.includes("--all");
-		const legacyAll = flags.includes("--all") && !flags.includes("--full");
+		const full = flags.includes("--full");
 		// 一次性收敛（补录十八）：/tab-board --prune-legacy [--confirm]。默认 dry-run
 		// 只算不写，打印将标记/跳过的行数与理由；--confirm 才写盘。幂等。
 		if (flags.includes("--prune-legacy")) {
@@ -1095,7 +1091,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			return;
 		}
 		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", { allHistory: full });
-		notifyQuiet(ui, legacyAll ? `${text}\n（--all 已废弃：等价 --full，后续版本移除；请改用 --full）` : text);
+		notifyQuiet(ui, text);
 	};
 
 	/** gc-snapshots 结果摘要（dry-run 与 confirm 同一文案骨架）。 */
@@ -1158,10 +1154,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		description: "Render the deterministic tab lifecycle board (dispatch/receipt/self-exit)",
 		handler: boardCommandHandler,
 	});
-	pi.registerCommand("board", {
-		description: "(deprecated alias of /tab-board, 将移除) Render the deterministic tab lifecycle board",
-		handler: boardCommandHandler,
-	});
+
 
 	/* ------------------------------------------------------------ */
 	/* portfolio 只读工具（DESIGN §7 Phase 7：任务台账结构化查询）      */
