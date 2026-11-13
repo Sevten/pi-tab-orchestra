@@ -1,0 +1,173 @@
+/**
+ * context — 扩展运行时共享态（自 index.ts 巨石拆出，2026-11-14 重构单）。
+ *
+ * index.ts 的 default export 原本是一个大闭包：tmux/registry/会话身份/看板/
+ * 快照/看门狗等共享可变态 + 一批跨模块助手的宿主。拆分后这些态收拢为
+ * ExtensionState 对象（createState 工厂构造，index.ts 持有并传给各注册模块），
+ * 跨模块助手（piSend / requireDirInfo / refreshQuestionStatus /
+ * resolveManagedSocket 等）随迁至此。env 冻结红线不变：mailboxDir 等场地
+ * 参数仍在 createState 首载时读取。
+ */
+
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { readdirSync, statSync } from "node:fs";
+import { makeTmux } from "./tabs.ts";
+import { openRegistry } from "./ownership.ts";
+import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR } from "./mailbox.ts";
+import { DOWNLINK_ENV_VAR, parseDownlinkEnv } from "./downlink.ts";
+import { QuestionBoard, STATUS_KEY } from "./questions.ts";
+import type { SnapshotState } from "./snapshot.ts";
+import type { ErrorWatcher } from "./error-watcher.ts";
+import type { PolicyEnforcer } from "./policy.ts";
+import type { OriginBudget } from "./origin-budget.ts";
+import type { WatchdogHandle } from "./watchdog.ts";
+import type { IdleWatchdog } from "./idle-exit.ts";
+import { sessionIdFromSessionFile } from "./snapshot.ts";
+
+/** tmux 门面（makeTmux 产物）的形状。 */
+export type TmuxApi = ReturnType<typeof makeTmux>;
+/** 所有权注册表（openRegistry 产物）的形状。 */
+export type RegistryApi = ReturnType<typeof openRegistry>;
+
+/**
+ * 扩展运行时共享态。可变标量字段一律经属性访问（`s.mySessionId`）读写，
+ * 不得解构拷贝——session_start/input 等处理器会原地重赋值。
+ */
+export interface ExtensionState {
+	/** 本扩展的 pi API（注册函数与渲染器共用）。 */
+	pi: ExtensionAPI;
+	tmux: TmuxApi;
+	registry: RegistryApi;
+	/** 本进程的邮箱目录与轮询间隔（createState 首载冻结；§2.1）。 */
+	mailboxDir: string;
+	mailboxIntervalMs?: number;
+	/** This process's session identity, captured on session_start. */
+	mySessionId: string;
+	mySessionFile: string;
+	/** 本进程所在 tmux 窗口（P10：getState 自报，/attach 据此认窗）。 */
+	myTmuxWindowId?: string;
+	/** 最近一次事件上下文（mailbox 轮询定时器拿不到 handler ctx，靠它出 UI）。 */
+	lastCtx?: ExtensionContext;
+	/** 挂起问题看板（本会话的状；重启由会话卡片重建）。 */
+	board: QuestionBoard;
+	snapState: SnapshotState | null;
+	snapTimer: ReturnType<typeof setTimeout> | undefined;
+	/** 补录四②：tab 侧错误风暴监视器（session_start 装配）。 */
+	errorWatcher: ErrorWatcher | null;
+	ctlServer: { stop(): void } | null;
+	policyEnforcer: PolicyEnforcer | null;
+	/** origin 回合预算（§7 Backlog）：反向约束 origin 自身的长动作回合。 */
+	originBudget: OriginBudget | null;
+	/** P9 watchdog（扩展常驻，origin 侧）。 */
+	watchdogHandle: WatchdogHandle | null;
+	/** 空闲自退看门狗：只在被派遣的 tab 里存；装表 ≠ 启动。 */
+	idleWatchdog: IdleWatchdog | null;
+	idleTimer: ReturnType<typeof setInterval> | undefined;
+	autoFollowTimer: ReturnType<typeof setInterval> | undefined;
+	/** settle 投递去重（防连续 settle 重复投同一段话；进程内状态）。 */
+	lastDeliveredText?: string;
+	/** 直接对话过的 tab：懒注入已退役，标记保留为空（P3 删除）。 */
+	directTalkTabs: Set<string>;
+	/** 无提问路由时的投递呈现序号（与 @n 路由编号分开计数）。 */
+	deliverySeq: number;
+	/** 补录十七：信封序号（本会话第 N 封投递）。 */
+	envelopeSeq: number;
+}
+
+/**
+ * 构造共享态。邮箱目录解析顺序（COMM-ARCH-V2 §2.1）：被派遣 tab 的
+ * per-dispatch 目录（DOWNLINK env）优先，再退进程级 env / 默认。
+ */
+export function createState(pi: ExtensionAPI): ExtensionState {
+	const mailboxDir =
+		parseDownlinkEnv(process.env[DOWNLINK_ENV_VAR])?.mailbox ||
+		process.env[MAILBOX_DIR_ENV_VAR] ||
+		MAILBOX_DIR;
+	const intervalRaw = Number(process.env[MAILBOX_INTERVAL_ENV_VAR] ?? "");
+	const mailboxIntervalMs = Number.isFinite(intervalRaw) && intervalRaw > 0 ? intervalRaw : undefined;
+	return {
+		pi,
+		tmux: makeTmux(),
+		registry: openRegistry(),
+		mailboxDir,
+		mailboxIntervalMs,
+		mySessionId: "",
+		mySessionFile: "",
+		board: new QuestionBoard(),
+		snapState: null,
+		snapTimer: undefined,
+		errorWatcher: null,
+		ctlServer: null,
+		policyEnforcer: null,
+		originBudget: null,
+		watchdogHandle: null,
+		idleWatchdog: null,
+		idleTimer: undefined,
+		autoFollowTimer: undefined,
+		directTalkTabs: new Set<string>(),
+		deliverySeq: 0,
+		envelopeSeq: 0,
+	};
+}
+
+/**
+ * stale-ctx 防护（回归：会话替换/重载后旧运行时已失效，捕获的 pi/ctx 的
+ * 任何访问都抛 "This extension ctx is stale..."）：pi 写路径
+ * （sendMessage/sendUserMessage/appendEntry）统一兜底，失效即静默放弃
+ * （新运行时自行接管）。
+ */
+export const piSend = (fn: () => void): void => {
+	try {
+		fn();
+	} catch {
+		/* ctx stale after session replacement/reload：静默放弃 */
+	}
+};
+
+/** 目录存在性探测（spawn 工具 / manualOpen / commands-project deps 共用）。 */
+export function requireDirInfo(path: string): {
+	existsAsDir: boolean;
+	dirEntries: string[];
+} {
+	try {
+		const st = statSync(path);
+		if (!st.isDirectory()) return { existsAsDir: false, dirEntries: [] };
+		return { existsAsDir: true, dirEntries: readdirSync(path) };
+	} catch {
+		return { existsAsDir: false, dirEntries: [] };
+	}
+}
+
+export function tmuxUnavailableMessage(): string {
+	return "pi must run inside tmux for tab features; start pi from a tmux session (e.g. `tmux new-session pi`)";
+}
+
+/** ⚑ 状态行走一遍（board 变化后调用；无 UI 模式静默放弃）。 */
+export const refreshQuestionStatus = (s: ExtensionState): void => {
+	try {
+		s.lastCtx?.ui?.setStatus?.(STATUS_KEY, s.board.statusText());
+	} catch {
+		/* 无 UI 模式（json/print）：状态栏不存在，不影响路由 */
+	}
+};
+
+/** 管理闸门（工具层）：受管 tab + 会话可寻（sessionFile 派生，或 P10
+ *  attached 记录直接记 sessionId）才放行 steer/abort —— “看免费，管凭身份” */
+export const resolveManagedSocket = (
+	tabs: { windowId: string; label?: string; sessionFile?: string; sessionId?: string }[],
+	windowId: string,
+) => {
+	const tab = tabs.find((t) => t.windowId === windowId);
+	if (!tab)
+		return {
+			error:
+				`Error: window ${windowId} is not a managed tab (unknown or gone). Steering/aborting a manually-opened window requires the user's explicit authorization first — ask them to run /attach ${windowId} in the origin window.` as const,
+		};
+	const sessionId = tab.sessionFile ? sessionIdFromSessionFile(tab.sessionFile) : tab.sessionId;
+	if (!sessionId)
+		return { error: `Error: tab ${tab.label ?? windowId} has no session file recorded.` } as const;
+	return { sessionId, label: tab.label ?? windowId } as const;
+};
+
+export const unreachableHint = (label: string, what: string) =>
+	`Error: ${label}'s control plane is unreachable (no ctl socket / not answering). It may be a dead process or not a pi-project-switcher tab. Report this honestly; ${what} requires the tab to be alive.`;
