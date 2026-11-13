@@ -22,6 +22,7 @@ import {
 } from "./breadcrumbs.ts";
 export type { EntryLike };
 import { TAB_ENV_VAR, type Tmux } from "./tabs.ts";
+import { irreversibleSection } from "./templates.ts";
 import { policyClause, type ToolPolicy } from "./policy.ts";
 import { projectHolder } from "./guards.ts";
 
@@ -57,6 +58,10 @@ export interface DispatchPlan {
 	/** 第 3 单：预期沉默期声明（分钟）——入 tab 进程 env PI_PPS_EXPECTED_SILENCE_MIN，
 	 *  tab 扩展 session_start 写入快照，watchdog turn-hung 据此抬阈（上限 silenceMaxMin 兜底）。 */
 	expectedSilenceMin?: number;
+	/** 紧急唤醒通道②（2026-11-12 讨论留痕）：不可逆操作红线清单（状态声明，非请求）。
+	 *  随任务书注入；tab 命中红线即调 tab_urgent（reason: irreversible-half-open）落事件
+	 *  进入高风险等待态——触发依据是「它做过什么」（可审计），不是「它觉得多急」。 */
+	irreversibleOperations?: string[];
 }
 
 export interface DispatchOutcome {
@@ -110,7 +115,7 @@ export function buildDispatchMessage(
 				: `Switched to ${plan.targetCwd}. The conversation above is the research-phase context; continue with the implementation.`;
 	if (!body.trim()) return "";
 	return buildKickoff(
-		body,
+		body + irreversibleSection(plan.irreversibleOperations),
 		buildContract(plan, originProject) + policyClause(plan.toolPolicy),
 		repoStateLine(repoState),
 	);

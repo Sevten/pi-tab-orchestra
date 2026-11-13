@@ -31,6 +31,9 @@ export const EVENT_TYPES = [
 	// 2026-11-12 单 10（P0）：空闲唤醒门禁留痕（anchored/no-change/revision-not-bumped/
 	// gate-error/send-error）——「为什么不推」逐 tick 可归因（同 reason 节流，不刷屏）。
 	"wake-gate",
+	// 2026-11-12 紧急唤醒通道：tab 侧封闭理由码唤醒（唯一允许直接唤醒的 tab 通道），
+	// 「tab 看见世界出事」留痕 + 事后复盘账本（节流/每日上限在 tab 侧机械判定）。
+	"urgent-wake",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 

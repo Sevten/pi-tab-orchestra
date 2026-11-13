@@ -201,10 +201,10 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 		return t;
 	};
 	for (const e of events) {
-		// 簿记事件不建行（单 10）：wake-suppressed/wake-gate 无 tab 语义，若走 ensure
+		// 簿记事件不建行（单 10）：wake-suppressed/wake-gate/urgent-wake 无 tab 语义，若走 ensure
 		// 会造出幽灵「_」running 行，污染 deliveryGeneration/结构指纹（实测：P2 门禁
 		// 用例被锚定留痕的自事件毒化，ack 误唤醒）。
-		if (e.type === "wake-suppressed" || e.type === "wake-gate") continue;
+		if (e.type === "wake-suppressed" || e.type === "wake-gate" || e.type === "urgent-wake") continue;
 		if (e.type === "downlink" || e.type === "consume") {
 			// 出 N 口径：下行事件只计入收方 sessionId 有生命周期登记（spawn/adopt/reopen
 			// 等先于下行落盘）的 tab 行。无登记的下行不建行、不计数（实测：e2e 造数

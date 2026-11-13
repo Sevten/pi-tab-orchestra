@@ -190,8 +190,10 @@ describe("单 1 必修 6：唤醒判据结构化（不靠正文子串）", () =>
 		at: "2026-11-11T09:00:00Z",
 	} as const;
 
-	it("wake=true 或 system.subtype=urge → 要求唤醒", () => {
-		assert.equal(wantsWake({ ...base, wake: true } as Mail), true);
+	it("system.subtype=urge → 要求唤醒（自由布尔 wake 已删，2026-11-12 紧急唤醒通道落地）", () => {
+		// wake=true 已不再是唤醒入口：Mail 无此字段，发方唤醒只能走 tab_urgent
+		// （kind:"urgent" 封闭理由码通道，收侧不经 wantsWake——直接唤醒+落事件）。
+		assert.equal(wantsWake(base as Mail), false);
 		assert.equal(
 			wantsWake({ ...base, delivery: { kind: "系统通知", text: "x", tabSessionId: "", system: { type: "watchdog", subtype: "urge" } } } as Mail),
 			true,

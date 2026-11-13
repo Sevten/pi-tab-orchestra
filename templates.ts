@@ -23,7 +23,21 @@ export function contractReturn(
 ): string {
 	return `---- Dispatch contract: dispatched from project "${originProject}" (completion criteria: ${
 		criteria ?? DEFAULT_COMPLETION_CRITERIA
-	}). Just work the task — delivery is mechanical: at every turn end the extension mails your final reply to the dispatching session (rendered directly to the user there; replies come back as [steer from dispatcher] messages). Optionally mark the kind with a final line "kind: 结论|提问|中间叙述" (unmarked = 结论). return_project and ask_user are retired — end your turn instead: that IS the delivery, and a question is a turn whose final line is "kind: 提问".`;
+	}). Just work the task — delivery is mechanical: at every turn end the extension mails your final reply to the dispatching session (rendered directly to the user there; replies come back as [steer from dispatcher] messages). Optionally mark the kind with a final line "kind: 结论|提问|中间叙述" (unmarked = 结论). return_project and ask_user are retired — end your turn instead: that IS the delivery, and a question is a turn whose final line is "kind: 提问". If you used tab_urgent (紧急唤醒) during this task, your final report MUST post-mortem each wake: state the reason code and the fact (乱报留痕可见).`;
+}
+
+/** 紧急唤醒通道②（2026-11-12）：不可逆操作红线清单段（派遣方状态声明，随任务书
+ *  注入；tab 命中即调 tab_urgent + reason:"irreversible-half-open" 落事件）。无声明
+ *  返回 ""（不占任务书版面）。 */
+export function irreversibleSection(ops: string[] | undefined): string {
+	if (!ops || ops.length === 0) return "";
+	const lines = ops.map((o) => `- ${o}`).join("\n");
+	return (
+		"\n\n---- 不可逆操作红线清单（派遣方声明）：执行以下任一操作前若需停下等待确认，" +
+		"必须调用 tab_urgent（reason: irreversible-half-open）附一句话事实，进入高风险等待态——" +
+		"不要静默攔着一扇半开的门等看板间接唤醒。\n" +
+		lines
+	);
 }
 
 export type SwitchMode = "auto" | "adopt" | "clean" | "carry";

@@ -140,7 +140,9 @@ test("催办兜底：异常已注入但超阈无处置 → 催办信封（带数
 		assert.equal(urged[0].delivery?.system?.type, "watchdog");
 		// 单 1 必修 6：唤醒意图走结构化字段（收侧据此判「要不要醒」，不看正文子串）
 		assert.equal(urged[0].delivery?.system?.subtype, "urge", "催办子类结构化标注");
-		assert.equal(urged[0].wake, true, "催办邮件声明唤醒意图");
+		// 2026-11-12 紧急唤醒通道：自由布尔 wake 已删——催办不再声明唤醒意图，
+		// 实际唤醒靠看板变化 + 空闲间接路径（wantsWake 只剩 urge 分支落留痕）。
+		assert.equal("wake" in urged[0], false, "自由布尔 wake 已删（膨胀入口）");
 		assert.match(urged[0].delivery?.text ?? "", /tab-slow-1/);
 		assert.match(urged[0].delivery?.text ?? "", /40 分钟无处置/);
 		assert.match(urged[0].delivery?.text ?? "", /\{event wd-/);

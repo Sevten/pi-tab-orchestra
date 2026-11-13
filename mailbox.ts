@@ -126,7 +126,7 @@ export interface Mail {
 	/** Unique id (also the file basename without .json). */
 	id: string;
 	/** Mail channel; absent = report (the original, and still the default). */
-	kind?: "report" | "question" | "delivery" | "tombstone" | "watchdog" | "tab-error" | "downlink";
+	kind?: "report" | "question" | "delivery" | "tombstone" | "watchdog" | "tab-error" | "downlink" | "urgent";
 	/** Session id of the origin — the mailbox "address". */
 	originSessionId: string;
 	/**
@@ -143,9 +143,10 @@ export interface Mail {
 	question?: QuestionPayload;
 	/** settle 自动投递信封正文（kind = delivery，补录十三）。 */
 	delivery?: DeliveryPayload;
-	/** 唤醒意图（单 1 必修 6）：true = 发方要求 origin 起一轮；是否真醒由收侧
-	 *  结构化字段决定（reason=budget/kind 的抑制会落 wake-suppressed 事件）。 */
-	wake?: boolean;
+	/** 紧急唤醒（kind = urgent，2026-11-12 讨论留痕落地）：tab 侧唯一允许直接
+	 *  唤醒 origin 回合的通道。自由布尔 wake 已删（膨胀入口）——唤醒只能以封闭
+	 *  理由码发起（见 urgent.ts，节流 + 每日上限在 tab 侧机械判定）。 */
+	urgent?: UrgentPayload;
 	/** 作废标记（单 1 必修 4）：来信方无法核实的投递转死信后打标，不再参与消费。 */
 	voided?: { at: string; reason: string };
 	/** Self-exit notice body (kind = tombstone). */
@@ -155,6 +156,28 @@ export interface Mail {
 	/** P1 git-state companion of a report (mechanically collected). */
 	evidence?: Evidence | null;
 	at: string;
+}
+
+/** 紧急唤醒信封正文（kind = urgent）：封闭理由码 + 一句话客观事实。 */
+export interface UrgentPayload {
+	/** 封闭理由码（URGENT_REASONS 四值之一）。 */
+	reason: string;
+	/** 一句话事实（发生了什么，不是「我觉得多急」）。 */
+	fact: string;
+	/** 发信 tab 会话 id（事件归属 + 事后复盘定位）。 */
+	tabSessionId: string;
+}
+
+/** 封闭理由码枚举（2026-11-12 紧急唤醒通道；正本在此，urgent.ts 转出口）。 */
+export const URGENT_REASONS = [
+	"evidence-expiring", // ① 现场会过期：日志在滚、进程在崩，晚醒就查不清
+	"irreversible-half-open", // ② 半开着的门：不可逆操作做了一半停住
+	"deadline-approaching", // ③ 窗口将关闭：维护/凭据/发布窗口
+	"data-loss-in-progress", // ④ 数据正在丢：磁盘满、备份轮转、队列积压
+] as const;
+
+export function isUrgentReason(v: unknown): v is (typeof URGENT_REASONS)[number] {
+	return typeof v === "string" && (URGENT_REASONS as readonly string[]).includes(v);
 }
 
 /** Is this mail body complete enough to deliver? Malformed files are dropped. */
@@ -180,6 +203,16 @@ function isDeliverable(parsed: Mail | null | undefined): boolean {
 			return typeof d.system?.type === "string" && Boolean(d.system.type);
 		}
 		return typeof d.tabSessionId === "string" && Boolean(d.tabSessionId);
+	}
+	if (parsed.kind === "urgent") {
+		const u = parsed.urgent;
+		return (
+			isUrgentReason(u?.reason) &&
+			typeof u.fact === "string" &&
+			Boolean(u.fact.trim()) &&
+			typeof u.tabSessionId === "string" &&
+			Boolean(u.tabSessionId)
+		);
 	}
 	if (parsed.kind === "tombstone") {
 		return (
@@ -415,12 +448,16 @@ export function startPolling(opts: PollingOptions): PollingHandle {
 }
 
 /**
- * 唤醒意图判据（单 1 必修 6，结构化、不看正文）：发方显式 wake=true，或系统通知
- * 子类为 urge。正文里出现 "[watchdog·催办]" 之类的字符串**不算**——子串匹配曾
+ * 唤醒意图判据（单 1 必修 6，结构化、不看正文）：系统通知子类为 urge。
+ * 正文里出现 "[watchdog·催办]" 之类的字符串**不算**——子串匹配曾
  * 让「文案改一个字就丢唤醒」成为真实故障模式。
+ *
+ * 自由布尔 wake 已删（2026-11-12 紧急唤醒通道落地：发方唤醒只能走封闭理由码
+ * 的 tab_urgent/kind:"urgent" 通道，kind:"urgent" 在收侧不走本判定——它直接
+ * 唤醒并落 urgent-wake 事件）。催办（urge）本身不直接唤醒：只落 wake-suppressed
+ * （reason:"policy"）留痕，实际唤醒靠看板变化 + 空闲 ≥10min 间接路径。
  */
 export function wantsWake(mail: Mail): boolean {
-	if (mail.wake === true) return true;
 	return mail.delivery?.system?.type === "watchdog" && mail.delivery.system.subtype === "urge";
 }
 

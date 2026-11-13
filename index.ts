@@ -36,6 +36,7 @@ import { insideTmux, makeTmux, TAB_ENV_VAR, unmanagedPiWindows } from "./tabs.ts
 import { openRegistry } from "./ownership.ts";
 import { buildAttachedRecord, matchWindowProbe, resolveAttachTarget, type SocketProbe } from "./attach.ts";
 import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, formatReportMessage, startPolling, sweepOrphanDeliveries, wantsWake, type Mail } from "./mailbox.ts";
+import { URGENT_REASONS, formatUrgentWakeBody, sendUrgentWake } from "./urgent.ts";
 import { ErrorWatcher, formatErrorMailBody, resolveErrorWatchThreshold, ERROR_WATCH_THRESHOLD_ENV_VAR } from "./error-watcher.ts";
 import {
 	answerForTab,
@@ -544,7 +545,9 @@ export default function (pi: ExtensionAPI) {
 			/* 账本写不进不致命：卡片照常渲染 */
 		}
 		// 单 1 必修 6：发方声明了唤醒意图（结构化字段，不看正文子串），而 v2 投递
-		// 一律不唤回合——落 wake-suppressed 事件，「到了但没醒」可归因（kind）。
+		// 一律不唤回合——落 wake-suppressed 事件，「到了但没醒」可归因（2026-11-12
+		// 紧急唤醒通道落地：reason 由含混的 "kind" 改为 "policy"——按政策不醒，非
+		// 通道故障；真唤醒走 kind:"urgent" 封闭理由码通道）。
 		if (wantsWake(mail)) {
 			emitEvent({
 				type: "wake-suppressed",
@@ -552,7 +555,7 @@ export default function (pi: ExtensionAPI) {
 				project: mail.from.project,
 				...(p.tabSessionId ? { sessionId: p.tabSessionId } : {}),
 				deliveryId: mail.id,
-				reason: "kind",
+				reason: "policy",
 				kind: p.kind,
 				...(p.system ? { subtype: p.system.type } : {}),
 				by: "origin",
@@ -1217,6 +1220,31 @@ export default function (pi: ExtensionAPI) {
 			// （不走 [report from tab] 前缀，避免被台账误认为 tab 回执）。
 			if (mail.kind === "watchdog") {
 				piSend(() => pi.sendUserMessage(mail.report ?? "", { deliverAs: "followUp" }));
+				return;
+			}
+			// 紧急唤醒通道（2026-11-12 讨论留痕落地）：tab 侧唯一允许直接唤醒 origin
+			// 回合的通道——封闭理由码 + 一句话事实（isDeliverable 已验枚举/正文/路由），
+			// 落 urgent-wake 事件留痕（节流/每日上限已在 tab 侧机械判定），直接唤醒。
+			if (mail.kind === "urgent" && mail.urgent) {
+				emitEvent(
+					{
+						type: "urgent-wake",
+						tab: mail.from.label,
+						project: mail.from.project,
+						...(mail.urgent.tabSessionId ? { sessionId: mail.urgent.tabSessionId } : {}),
+						deliveryId: mail.id,
+						reason: mail.urgent.reason,
+						fact: mail.urgent.fact,
+						by: "tab",
+					},
+					{ stateRoot: resolveStateRoot() },
+				);
+				piSend(() =>
+					pi.sendUserMessage(
+						formatUrgentWakeBody(mail.from.label, mail.from.project, mail.urgent!),
+						{ deliverAs: "followUp" },
+					),
+				);
 				return;
 			}
 			// 补录四②：tab 侧源头错误邮件（携带错误原文），同样直接注入不起前置加工。
@@ -2474,6 +2502,18 @@ pi.registerTool({
 						"Expected quiet period in minutes for this task (e.g. long unattended observation): raises the watchdog turn-hung threshold for this tab (capped). Renew mid-run via the tab's ctl expected-silence command.",
 				}),
 			),
+			irreversibleOperations: Type.Optional(
+				Type.Array(
+					Type.String({
+						description:
+							'One irreversible operation this task may approach, stated as a concrete condition.',
+					}),
+					{
+						description:
+							'Urgent-wake red-line declaration (②状态声明, 2026-11-12): irreversible operations this task may approach (e.g. deleting a token container, DROP TABLE). Injected into the task book; if the tab stops half-way through one of these it must call tab_urgent (reason: irreversible-half-open) instead of idling with a half-open door.',
+					},
+				),
+			),
 	});
 
 	const spawnTool: ToolDefinition<typeof spawnParams> = {
@@ -2542,6 +2582,9 @@ pi.registerTool({
 				...(typeof params.expectedSilenceMin === "number" && params.expectedSilenceMin > 0
 					? { expectedSilenceMin: params.expectedSilenceMin }
 					: {}),
+				...(params.irreversibleOperations && params.irreversibleOperations.length > 0
+					? { irreversibleOperations: params.irreversibleOperations }
+					: {}),
 				...(model ? { model } : {}),
 
 				...(toolPolicy ? { toolPolicy } : {}),
@@ -2585,6 +2628,57 @@ pi.registerTool({
 					'dispatching session. Optionally mark the kind with a final line "kind: 结论|提问|中间叙述" ' +
 					"(unmarked = 结论). Nothing was mailed by this call.",
 			);
+		},
+	});
+
+	/* -------------------------------------------------------------- */
+	/* 紧急唤醒通道（2026-11-12 讨论留痕落地）：tab 侧唯一允许直接唤醒 origin
+	 * 回合的通道。封闭理由码枚举，无自由文本的急迫自述入口——「不知道选哪个
+	 * 方案」在这套枚举里无法成句。节流 + 每日上限在 tab 侧机械判定（urgent.ts）；
+	 * origin 侧消费 kind:"urgent" 邮件：落 urgent-wake 事件 + sendUserMessage
+	 * 直接唤醒。事后复盘写在派遣契约里（templates.contractReturn）。        */
+	/* -------------------------------------------------------------- */
+	pi.registerTool({
+		name: "tab_urgent",
+		label: "Urgent wake of the dispatching session",
+		description:
+			"Urgently wake the dispatching session (唯一允许直接唤醒 origin 的 tab 侧通道): the world the tab observes is going wrong and waiting makes it worse. ONLY four closed reason codes are accepted — there is no free-text urgency entry: evidence-expiring (现场会过期：日志在滚、进程在崩), irreversible-half-open (半开着的门：不可逆操作做了一半停住), deadline-approaching (窗口将关闭：维护/凭据/发布窗口), data-loss-in-progress (数据正在丢：磁盘满、备份轮转、队列积压). Not for: choosing between approaches, slow progress, or found-and-continued issues — those go through the normal delivery pipeline. Throttled (10 min) and capped (3/day/tab) mechanically; over-limit calls are rejected honestly. You MUST post-mortem every wake in your final report (reason code + fact). Dispatch task books may declare an irreversible-operations red-line list: hitting one while stopping is exactly reason: irreversible-half-open.",
+		parameters: Type.Object({
+			reason: Type.Union(
+				URGENT_REASONS.map((r) => Type.Literal(r)),
+				{ description: "Closed reason-code enum (no free-text urgency)." },
+			),
+			fact: Type.String({
+				description:
+					"One-sentence objective fact about what is happening in the world (e.g. \"error log rotating out in ~30 min; need the tail now\") — NOT how urgent you feel.",
+			}),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			const marker = parseTabMarker(process.env[TAB_ENV_VAR]);
+			const originSessionId = resolveOriginSessionId(
+				() => ctx.sessionManager.getEntries() as never[],
+				marker,
+			);
+			if (!originSessionId) {
+				return textResult(
+					"Error: not a dispatched tab (no breadcrumb/env marker) — tab_urgent only works in dispatched tabs; there is no origin to wake. End your turn normally instead.",
+				);
+			}
+			if (!mySessionId) {
+				return textResult("Error: current session has no id; cannot route the urgent wake.");
+			}
+			const project = (process.cwd().replace(/\/+$/, "").split("/").pop() || process.cwd()) as string;
+			const outcome = sendUrgentWake({
+				originSessionId,
+				sessionId: mySessionId,
+				label: marker?.label ?? "tab",
+				project,
+				reason: params.reason,
+				fact: params.fact,
+				mailboxDir: marker?.mailbox ?? mailboxDir,
+				stateRoot: resolveStateRoot(),
+			});
+			return textResult(outcome.message);
 		},
 	});
 

@@ -798,7 +798,8 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 			delivery: {
 				kind: "系统通知",
 				text: lines.join("\n"),
-				// 单 1 必修 6：结构化子类（不靠正文子串判是不是催办）+ 唤醒意图标记
+				// 单 1 必修 6：结构化子类（不靠正文子串判是不是催办）；不设 wake 字段——
+				// 自由布尔已删（2026-11-12 紧急唤醒通道落地），催办本就靠看板间接唤醒。
 				system: {
 					type: "watchdog",
 					// 结构化子类（来自信号种类，不看正文）：纯催办 = urge；含首报 = anomaly
@@ -808,7 +809,6 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 				},
 				tabSessionId: "",
 			},
-			wake: true,
 			at: new Date(now).toISOString(),
 		});
 		log(`reported/urged ${lines.length} anomaly line(s) -> ${originSessionId}`);
