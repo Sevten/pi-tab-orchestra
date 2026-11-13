@@ -11,15 +11,15 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createState } from "./context.ts";
-import { registerRenderers } from "./ui/renderers.ts";
-import { registerHandlers } from "./commands/handlers.ts";
+import { registerRenderers } from "./renderers.ts";
+import { registerHandlers } from "./handlers.ts";
 import { registerSpawnTools } from "./tools/spawn.ts";
 import { registerCommunicationTools } from "./tools/communication.ts";
 import { registerBoardTools } from "./tools/board.ts";
 import { registerLifecycleTools } from "./tools/lifecycle.ts";
 import { registerSupervisionTools } from "./tools/supervision.ts";
 import { registerProjectTools } from "./tools/project.ts";
-import { registerCommands } from "./commands/commands.ts";
+import { registerCommands } from "./commands.ts";
 
 export default function (pi: ExtensionAPI) {
 	const s = createState(pi);
