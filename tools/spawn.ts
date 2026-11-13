@@ -9,30 +9,30 @@
  *   仿 /board 先例，DESIGN-final 补录十四）。
  */
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Type, type Static } from "typebox";
-import { textResult } from "./ui-util.ts";
+import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { textResult } from "../ui-util.ts";
 import {
 	TAB_SPAWN_DESCRIPTION,
 	SWITCH_PROJECT_DESCRIPTION,
 	LIST_SESSIONS_DESCRIPTION,
 	type SwitchMode,
-} from "./templates.ts";
-import { checkTargetPath } from "./guards.ts";
-import { listSessions, resolveAdoptTarget } from "./discovery.ts";
-import { insideTmux } from "./tabs.ts";
-import { effectiveModel, execListModel, MODEL_ENV_VAR, validateModelSpec } from "./model.ts";
-import { validatePolicy, type ToolPolicy } from "./policy.ts";
+} from "../templates.ts";
+import { checkTargetPath } from "../guards.ts";
+import { listSessions, resolveAdoptTarget } from "../discovery.ts";
+import { insideTmux } from "../tabs.ts";
+import { effectiveModel, execListModel, MODEL_ENV_VAR, validateModelSpec } from "../model.ts";
+import { validatePolicy, type ToolPolicy } from "../policy.ts";
 import {
 	dispatchToTab,
 	extractGoal,
 	resolveMode,
 	type DispatchPlan,
-} from "./dispatch.ts";
-import { readProjection, releasedLabels, inheritGoal } from "./projection.ts";
-import { emitEvent } from "./events.ts";
-import { downlinkPending, discardDownlink } from "./downlink.ts";
-import { watchKickoff } from "./kickoff.ts";
+} from "../dispatch.ts";
+import { readProjection, releasedLabels, inheritGoal } from "../projection.ts";
+import { emitEvent } from "../events.ts";
+import { downlinkPending, discardDownlink } from "../downlink.ts";
+import { watchKickoff } from "../kickoff.ts";
 import { piSend, requireDirInfo, tmuxUnavailableMessage, type ExtensionState } from "../context.ts";
 
 const MAX_TABS = 8;
@@ -205,12 +205,12 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			),
 	});
 
-	const spawnTool = {
+	const spawnTool: ToolDefinition<typeof spawnParams> = {
 		name: "tab_spawn",
 		label: "Spawn project tab",
 		description: TAB_SPAWN_DESCRIPTION,
 		parameters: spawnParams,
-		async execute(_id, params: Static<typeof spawnParams>, _signal, _onUpdate, ctx) {
+		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!ctx.sessionManager.getSessionId()) {
 				return textResult("Error: current session has no id; cannot dispatch.");
 			}

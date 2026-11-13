@@ -9,8 +9,9 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { basename } from "node:path";
 import { Type } from "typebox";
-import { textResult } from "./ui-util.ts";
+import { textResult } from "../ui-util.ts";
 import {
 	TAB_ABORT_DESCRIPTION,
 	TAB_STEER_DESCRIPTION,
