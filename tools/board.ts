@@ -1,0 +1,333 @@
+/**
+ * tools/board — 看板与历史读取面工具注册（自 index.ts 巨石拆出，2026-11-14 重构单）。
+ *
+ * - list_tabs：活窗清单（含 unmanaged 手动窗提示）；
+ * - tab_history：tab 会话史只读回放（tmux 路径 + 文件回退路径），
+ *   拉取即销读（emitReadEvents，未读层机械消费）；
+ * - tab_board：确定性生命周期看板（与 /tab-board、活卡同一取数管线）。
+ */
+
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { debugLogger } from "../debug.ts";
+import { textResult } from "../ui-util.ts";
+import { LIST_TABS_DESCRIPTION } from "../templates.ts";
+import { insideTmux, unmanagedPiWindows } from "../tabs.ts";
+import { openRegistry } from "../ownership.ts";
+import { renderHistory, readSessionReading, type HistoryView } from "../session-reader.ts";
+import { resolveHistoryTarget } from "../history-resolve.ts";
+import { collectRecords, currentSnapshots, refreshOwnershipContext } from "../board.ts";
+import { annotateSnapshotRunning } from "../reconcile-core.ts";
+import { applyBoardFilter, validateBoardFilter, zeroHitNote } from "../board-filter.ts";
+import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../dispositions.ts";
+import { emitEvent, projectForTab, readEmitFailures } from "../events.ts";
+import { deliveryReconcileLine, reconcileDeliveryEvents } from "../delivery-reconcile.ts";
+import { readProjection, tabLevelReadNeeded } from "../projection.ts";
+import { presentedAnomaly, renderBoard, resolveRecentWindowMs } from "../board-core.ts";
+import { reconcileLedgersFireAndForget } from "../reconcile.ts";
+import { tmuxUnavailableMessage, type ExtensionState } from "../context.ts";
+
+export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
+	// 销读（未读层）：拉取工具实际返回了投递内容才发 read 事件——summary 只销
+	// 最新一条、full/messages 全销；portfolio --detail 同 tab 级全销。零 LLM。
+	const emitReadEvents = (label: string, view: "summary" | "full"): void => {
+		try {
+			const proj = readProjection();
+			if (proj.degraded) return;
+			const t = proj.tabs.get(label);
+			if (!t) return;
+			const sid = t.sessionId;
+			const unread = [...t.unacked.values()].filter((u) => !(t.readDeliveryIds?.has(u.id)));
+			// tab 级查看标记（审计必修 3 + 复审：无变化不写）：只有确实有「非投递类未读」
+			// 需要销（异常未读/退场未读）或存在未读投递时才发；无 deliveryId 的 read 推进
+			// lastReadAt，清异常/退场未读。已全部看过 → 零写入（不刷无意义事件）。
+			// 无未读内容 → 零写入（复审附带：不刷无意义 read 事件）
+			const presentedAtByLabel = new Map<string, string>();
+			for (const fp of presentedAnomaly.keys()) {
+				const labelOf = fp.slice(fp.lastIndexOf(":") + 1);
+				const at = presentedAnomaly.get(fp);
+				if (at) presentedAtByLabel.set(labelOf, at);
+			}
+			const projSlug = projectForTab(label);
+			// 单 6：台账独有待处置（事件侧缺失的旧写侧产物）不在投影 unacked 里，但看板按
+			// 「宁可多显」把它们算成未读。它们只能靠 **tab 级** read 销——判据 = 该记录
+			// settledAt 晚于最近一次 tab 级查看。否则又是一条拉取也销不掉的幽灵未读。
+			let ledgerOnlyUnreadAt: string | undefined;
+			try {
+				const led = loadMergedDeliveryLedger(s.mySessionId || "unknown", resolveStateRoot());
+				applyEventOverlay(led, proj);
+				for (const r of Object.values(led.deliveries)) {
+					if (r.tab !== label || r.voided || r.disposition !== "待处置") continue;
+					if (t.unacked.has(r.id)) continue; // 投影已覆盖：走逐 id 精确销读
+					if (!ledgerOnlyUnreadAt || r.settledAt > ledgerOnlyUnreadAt) ledgerOnlyUnreadAt = r.settledAt;
+				}
+			} catch {
+				/* 台账不可读：只走投影判据 */
+			}
+			const ledgerOnlyUnread = Boolean(
+				ledgerOnlyUnreadAt && (!t.lastReadAt || ledgerOnlyUnreadAt > t.lastReadAt),
+			);
+			if (tabLevelReadNeeded(t, presentedAtByLabel) || ledgerOnlyUnread) {
+				emitEvent({ type: "read", tab: label, ...(sid ? { sessionId: sid } : {}), ...(projSlug ? { project: projSlug } : {}), by: "origin" }, {});
+			}
+			if (unread.length === 0) return;
+			const sorted = [...unread].sort((a, b) => (a.settledAt < b.settledAt ? -1 : 1));
+			const ids = view === "summary" ? [sorted[sorted.length - 1]!.id] : sorted.map((u) => u.id);
+			for (const id of ids) {
+				emitEvent({ type: "read", tab: label, ...(sid ? { sessionId: sid } : {}), ...(projSlug ? { project: projSlug } : {}), deliveryId: id, by: "origin" }, {});
+			}
+		} catch {
+			/* 销读失败不致命：未读保持，下次拉取再销 */
+		}
+	};
+
+	pi.registerTool({
+		name: "list_tabs",
+		label: "List background tabs",
+		description: LIST_TABS_DESCRIPTION,
+		parameters: Type.Object({}),
+		async execute() {
+			if (!insideTmux()) {
+				return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			}
+			const alive = await s.tmux.listWindows();
+			const tabs = openRegistry().reconcile(alive);
+			const unmanaged = unmanagedPiWindows(alive, tabs.map((t) => t.windowId));
+			if (tabs.length === 0 && unmanaged.length === 0) {
+				return textResult("No live tabs.");
+			}
+			const lines = tabs.map((t) => ({
+				windowId: t.windowId,
+				label: t.label,
+				project: t.project,
+				sessionFile: t.sessionFile,
+				manual: Boolean(t.manual),
+				reportContract: Boolean(t.originSessionId),
+				createdAt: t.createdAt,
+			}));
+			// Manual pi windows are visible for situational awareness (focus via /tabs),
+			// but they are not dispatch targets: no record, no contract, no ownership.
+			const unmanagedNote = unmanaged.length
+				? `\n(+${unmanaged.length} unmanaged pi window(s): ${unmanaged.map((w) => `${w.windowId} ${w.name}`).join(", ")} — visible in /tabs, focus-only; the user can authorize control with /attach <windowId>)`
+				: "";
+			return textResult(
+				(lines.length ? JSON.stringify(lines, null, 2) : "No managed tabs.") + unmanagedNote,
+			);
+		},
+	});
+
+	pi.registerTool({
+		name: "tab_history",
+		label: "Tab history replay",
+		description:
+			"Read a managed tab's session history from its append-only session file (pull-only, zero " +
+			"cooperation needed). Works even when tmux/the tab's ctl socket is unreachable (pi-web " +
+			"continuation, non-tmux origin) or the tab already exited: pass label or sessionId and the " +
+			"session file is located read-only on disk; windowId works as before when tmux is up. " +
+			"Identify the tab by ONE of windowId (tmux window id, from tab_board), sessionId " +
+			"(from list_sessions), or label (exact or prefix; exited tabs resolved via the event log). " +
+			"A turn = one user message plus everything until the next user message " +
+			"(the injected kickoff/steer counts as a turn start). Views: 'summary' (last assistant reply — " +
+			"also how you pull an exited tab's final report), " +
+			"'messages' (user/assistant dialogue), 'full' (also tool calls and results), 'tree' (list all " +
+			"/tree branches with turn counts and last-message snippets). Content search: pass 'q' with " +
+			"messages/full to keep only turns mentioning it (e.g. q='Error' to locate a failure). " +
+			"Range via fromTurn/toTurn (inclusive, 1-based, machine coordinates from the result footer — " +
+			"the footer always reports totalRounds and the incremental cursor: next fromTurn + branchLeaf; " +
+			"copy those, don't guess numbers). tail keeps the newest N turns of the selection (default 20). " +
+			"Default branch = active path; branchLeaf selects another branch from the tree view.",
+		parameters: Type.Object({
+			windowId: Type.Optional(Type.String({ description: "tmux window id of the tab (from tab_board). Requires tmux; for tmux-less origins or exited tabs use label or sessionId." })),
+			label: Type.Optional(Type.String({ description: "Tab label, exact or prefix (from tab_board). Resolves via registry, then the event log — works for exited/closed tabs. A prefix matching several tabs is an explicit error." })),
+			sessionId: Type.Optional(Type.String({ description: "Session id of the tab (from list_sessions or tab_history footer). Locates the session file read-only." })),
+			view: Type.Optional(
+				Type.String({ description: '"summary" | "messages" | "full" | "tree". Default "summary".' }),
+			),
+			fromTurn: Type.Optional(Type.Number({ description: "First turn to include (inclusive, 1-based)." })),
+			toTurn: Type.Optional(Type.Number({ description: "Last turn to include (inclusive)." })),
+			tail: Type.Optional(Type.Number({ description: "Keep only the newest N turns of the selection (default 20)." })),
+			branchLeaf: Type.Optional(
+				Type.String({ description: "Entry id of a branch leaf (from tree view) to replay that branch." }),
+			),
+			q: Type.Optional(
+				Type.String({
+					description: "Content filter for messages/full: keep only turns mentioning this text (case-insensitive).",
+				}),
+			),
+			from: Type.Optional(
+				Type.String({
+					description: 'Author filter for messages/full: "user" keeps only turns containing a direct user reply (messages prefixed "[reply from user …]"), paired with the tab reply that follows.',
+				}),
+			),
+		}),
+		async execute(_id, params) {
+			const readAndRender = (sessionFile: string, display: string) => {
+				const view: HistoryView =
+					params.view === "messages" || params.view === "full" || params.view === "tree"
+						? params.view
+						: "summary";
+				if (params.q && view !== "messages" && view !== "full") {
+					return textResult('Error: "q" content filter only applies to view "messages" or "full".');
+				}
+				if (params.from && params.from !== "user") {
+					return textResult('Error: "from" only accepts "user" (direct user\u2194tab replies).');
+				}
+				if (params.from && view !== "messages" && view !== "full") {
+					return textResult('Error: "from" filter only applies to view "messages" or "full".');
+				}
+				try {
+					const reading = readSessionReading(sessionFile, params.branchLeaf);
+					const tail = params.tail ?? (view === "summary" || view === "tree" ? undefined : 20);
+					const out = renderHistory(reading, {
+						view,
+						...(params.fromTurn != null ? { fromTurn: params.fromTurn } : {}),
+						...(params.toTurn != null ? { toTurn: params.toTurn } : {}),
+						...(tail != null ? { tail } : {}),
+						...(params.q ? { q: params.q } : {}),
+						...(params.from === "user" ? { from: "user" as const } : {}),
+					});
+					// 未读层销读：summary 拉取只销最新一条，full/messages 全销（机械，零 LLM）
+					emitReadEvents(display, view === "summary" ? "summary" : "full");
+					return textResult(out.text);
+				} catch (err) {
+					return textResult(
+						`Error reading session file for tab ${display}: ${err instanceof Error ? err.message : String(err)}`,
+					);
+				}
+			};
+			if (params.windowId && insideTmux()) {
+				// 补录二十二④不回归：原 tmux 路径（权威名单 + registry 对账）原样保留。
+				const registry = openRegistry();
+				const alive = await s.tmux.listWindows();
+				const tabs = registry.reconcile(alive);
+				const tab = tabs.find((t) => t.windowId === params.windowId);
+				if (!tab) {
+					return textResult(
+						`Error: window ${params.windowId} is not a managed tab (unknown or gone). ` +
+							"tab_history reads managed tabs' session files; unmanaged windows have no session record here.",
+					);
+				}
+				if (!tab.sessionFile) {
+					return textResult(`Error: tab ${tab.label ?? tab.windowId} has no session file recorded.`);
+				}
+				return readAndRender(tab.sessionFile, tab.label ?? tab.windowId);
+			}
+			// 补录二十二①③：文件回退路径——tmux 不可达，或按 label/sessionId 定位
+			// （含已自退/已回执 tab：registry 已被 reconcile 清掉时走事件日志）。只读，不写目标会话。
+			const resolved = resolveHistoryTarget(
+				{ windowId: params.windowId, label: params.label, sessionId: params.sessionId },
+				{ registryTabs: openRegistry().load() },
+			);
+			if ("error" in resolved) {
+				const tmuxNote = insideTmux() ? "" : " (tmux unavailable — resolved read-only from disk instead)";
+				return textResult(`Error: ${resolved.error}${tmuxNote}`);
+			}
+			return readAndRender(
+				resolved.sessionFile,
+				resolved.label ?? resolved.sessionId ?? params.windowId ?? resolved.sessionFile,
+			);
+		},
+	});
+
+	pi.registerTool({
+		name: "tab_board",
+		label: "Tab lifecycle board (read-only)",
+			description:
+			"Read-only view of the deterministic tab lifecycle board — the same single source and renderer as /tab-board and the live board card. " +
+			"Each line = one tab: label (project) · phase (running/reported/exited/closed) · turns · age · ctx%, plus " +
+			"report outcome, changes and open items where present, and counts written in plain Chinese: 待处置 N (deliveries the tab handed " +
+			"back that you have not yet accepted; ⚑ = pending questions among them), 未读 N (you have not looked), ⚠异常 (needs checking). " +
+			"A header legend explains the markers. 出 N (origin→tab unforeseen downlinks) appears only with full=true. " +
+			"Default shows running tabs plus tabs with open debts plus unread rows, then a single counter line for settled history; " +
+			"full=true unfolds full history (no collapse) — this is the one history switch; all=true is a deprecated alias of full; " +
+			"detail=true prints each tab's full Outcome/Changes/Open items untruncated; debt=true filters to tabs with " +
+			"待处置/有欠账/需追问 deliveries (§6 disposition ledger, 补录十七). Zero-LLM; never disturbs a tab.",
+		parameters: Type.Object({
+			full: Type.Optional(Type.Boolean({ description: "Full history: unfold every settled historical tab (no collapse). The one history switch." })),
+			all: Type.Optional(Type.Boolean({ description: "(deprecated alias of full — use full=true) Full history: do not collapse settled tabs into a counter line." })),
+			detail: Type.Optional(Type.Boolean({ description: "Per-tab full report fields (Outcome/Changes/Open items) on continuation lines." })),
+			debt: Type.Optional(Type.Boolean({ description: "Only tabs with 待处置/有欠账/需追问 deliveries (§6 处置台账)." })),
+			label: Type.Optional(Type.String({ description: 'Filter by tab label prefix (e.g. "api-" matches api-1a2b3c4d). Empty result says so explicitly.' })),
+			status: Type.Optional(Type.String({ description: 'Filter by board five-state: "在跑" | "已结束" | "待答" | "异常" | "挂账".' })),
+			q: Type.Optional(Type.String({ description: "Fuzzy filter over label/project/outcome/changes/open items/note/last action (case-insensitive substring)." })),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			try {
+				const sid = ctx.sessionManager.getSessionId();
+				// 台账对账 GC（补录十七，触发①看板渲染）：fire-and-forget，不阻塞渲染
+				reconcileLedgersFireAndForget(debugLogger("[pi-project-switcher reconcile]"));
+				const entries = ctx.sessionManager.getEntries();
+				// 归属判定上下文现势化（补录十九）：tmux 不可用时降级保守
+				const ownership = await refreshOwnershipContext();
+				const { records, ownership: summary, unlocatableDeliveries } = collectRecords(entries, sid, ownership); // 与 /tab-board、活卡同一取数管线
+				// 自发会话兜底：近窗内有快照但台账无记录的（手工/reopen 的 pi 会话）
+				// 也以在跑行呈现——tab_status 的可见性职责由看板口径继承。
+				const known = new Set(records.map((r) => r.label));
+				const nowMs = Date.now();
+				for (const snap of currentSnapshots()) {
+					if (known.has(snap.label)) continue;
+					const at = Date.parse(snap.lastEventAt ?? "");
+					if (!Number.isFinite(at) || nowMs - at > resolveRecentWindowMs(process.env)) continue;
+					records.push({
+						label: snap.label,
+						project: snap.project,
+						status: "running",
+						lastAt: snap.lastEventAt ?? "",
+						live: {
+							phase: snap.phase,
+							...(typeof snap.turns === "number" ? { turns: snap.turns } : {}),
+							...(snap.startedAt ? { startedAt: snap.startedAt } : {}),
+							...(snap.ctxPercent != null ? { ctxPercent: snap.ctxPercent } : {}),
+							...(snap.lastAction ? { lastAction: snap.lastAction } : {}),
+							...(snap.model ? { model: snap.model } : {}),
+							...(snap.errStreak ? { errStreak: snap.errStreak } : {}),
+							...(snap.lastError ? { lastError: snap.lastError } : {}),
+						},
+					});
+				}
+				// 自发会话兼快照行（补录十九）：与主管线同口径的归属判定
+				const snapOrigin = new Set(currentSnapshots().map((sh) => sh.label).filter((l) => !known.has(l)));
+				const annotated = annotateSnapshotRunning(records, snapOrigin, ownership);
+				// 补录二十二②：行级筛选（label 前缀 / 五态 / q 模糊），AND 组合；
+				// 零命中一句明示。默认无参 = 现状不过滤。渲染核心不动（@114 域）。
+				const f = { label: params.label, status: params.status, q: params.q };
+				const filterErr = validateBoardFilter(f);
+				if (filterErr) return textResult(`Error: ${filterErr}`);
+				const filtered = applyBoardFilter(annotated.records, f);
+				if (filtered.active && filtered.rows.length === 0) {
+					return textResult(zeroHitNote(f, filtered.total));
+				}
+				const full = params.full === true || params.all === true; // all = 废弃别名（等价 full）
+				const detail = params.detail === true;
+				const text = renderBoard(filtered.rows, {
+					now: new Date().toISOString(),
+					nowMs,
+					recentWindowMs: resolveRecentWindowMs(process.env),
+					ownership: summary,
+					...(full || detail ? { collapse: false } : {}),
+					...(detail ? { detail: true } : {}),
+					...(params.debt === true ? { debtOnly: true } : {}),
+				});
+				// 单 1 必修 3：账实对账（账本有投递、事件里没有）——缺口计数直接随
+				// 看板回报，不漏在日志里；无缺口不刷行。
+				const reconcile = reconcileDeliveryEvents({ stateRoot: resolveStateRoot() });
+				const reconcileLine = deliveryReconcileLine(reconcile);
+				const emitFails = readEmitFailures(resolveStateRoot(), 3).filter((x) => x.eventType === "deliver" || x.eventType === "system");
+				const failLine = emitFails.length > 0
+					? `事件写入失败（最近 ${emitFails.length} 条）：${emitFails[emitFails.length - 1]!.at.slice(11, 16)} ${emitFails[emitFails.length - 1]!.eventType}→${emitFails[emitFails.length - 1]!.targetSlug} · ${emitFails[emitFails.length - 1]!.reason}`
+					: undefined;
+				// 单 6：不可定位投递（无会话归属）——不计未读/不成行/不唤醒，但必须可发现、
+				// 可清理；--full/--detail 才列 id，默认只报计数（避免又成一条"看不见的账"）。
+				const unloc = unlocatableDeliveries ?? [];
+				const unlocLine =
+					unloc.length > 0
+						? `不可定位投递 ${unloc.length} 笔（无会话归属，不计未读/不唤醒${full || detail ? `：${unloc.slice(0, 5).map((d) => `${d.tab}/${d.id.slice(-8)}`).join(" · ")}` : ""}；可 --void-stale 清理）`
+						: undefined;
+				const tail = [reconcileLine, failLine, unlocLine].filter(Boolean).join("\n");
+				return textResult(tail ? `${text}\n${tail}` : text);
+			} catch (err) {
+				return textResult(`Error building tab board: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		},
+	});
+}

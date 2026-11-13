@@ -1,0 +1,276 @@
+/**
+ * tools/communication — 通信面工具注册（自 index.ts 巨石拆出，2026-11-14 重构单）。
+ *
+ * - tab_steer / tab_message / tab_abort：活窗控制面三件套（steer 中途纠偏、
+ *   §2.1 下行队列追加任务、abort 清回合）；
+ * - tab_urgent：紧急唤醒通道（2026-11-12 落地，封闭理由码直唤 origin）；
+ * - return_project / ask_user：退役工具（补录十三④，schema 兼容期保留，
+ *   只剩诚实说明文案）。
+ */
+
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { textResult } from "./ui-util.ts";
+import {
+	TAB_ABORT_DESCRIPTION,
+	TAB_STEER_DESCRIPTION,
+	TAB_MESSAGE_DESCRIPTION,
+	ASK_USER_DESCRIPTION,
+	RETURN_PROJECT_DESCRIPTION,
+} from "../templates.ts";
+import { insideTmux, TAB_ENV_VAR } from "../tabs.ts";
+import { openRegistry } from "../ownership.ts";
+import { URGENT_REASONS, sendUrgentWake } from "../urgent.ts";
+import { callCtl } from "../ctl-socket.ts";
+import { ctlSocketPath } from "../snapshot.ts";
+import { writeDownlink } from "../downlink.ts";
+import { parseTabMarker, projectName } from "../dispatch.ts";
+import { emitEvent, projectForTab } from "../events.ts";
+import { resolveStateRoot } from "../dispositions.ts";
+import {
+	MSG_DELIVERY,
+	MSG_DOWNLINK,
+	downlinkCardText,
+	type DownlinkDetails,
+} from "../questions.ts";
+import { resolveOriginSessionId } from "../delivery.ts";
+import {
+	piSend,
+	refreshQuestionStatus,
+	resolveManagedSocket,
+	tmuxUnavailableMessage,
+	unreachableHint,
+	type ExtensionState,
+} from "../context.ts";
+
+export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState): void {
+	pi.registerTool({
+		name: "tab_steer",
+		label: "Steer tab mid-run",
+		description: TAB_STEER_DESCRIPTION,
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
+			message: Type.String({ description: "The steering message; delivered into the tab's current turn." }),
+		}),
+		async execute(_id, params) {
+			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			const registry = openRegistry();
+			const tabs = registry.reconcile(await s.tmux.listWindows());
+			const resolved = resolveManagedSocket(tabs, params.windowId);
+			if ("error" in resolved) return textResult(resolved.error);
+			const prefixed = `[steer from dispatcher ${basename(process.cwd())}] ${params.message}`;
+			try {
+				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "steer", message: prefixed });
+			if (!resp.success) return textResult(`Error: steer rejected by ${resolved.label}: ${resp.error?.message ?? "unknown"}`);
+			// 催办解除证据（复审尾巴）：干预也是「人已经动过了」——落 intervene 事件，
+			// 投影 lastInterventionAt 由此推进（此前全仓无生产者，解除催办形同虚设）。
+			emitEvent({ type: "intervene", tab: resolved.label, ...(resolved.sessionId ? { sessionId: resolved.sessionId } : {}), ...(projectForTab(resolved.label) ? { project: projectForTab(resolved.label) } : {}), action: "steer", by: "origin" }, {});
+			// §8-9：origin→tab 消息也渲染给用户（原文只进 details，上下文留信封头）。
+			const echo: DownlinkDetails = {
+				tabLabel: resolved.label,
+				...(tabs.find((t) => t.windowId === params.windowId)?.project
+					? { tabProject: tabs.find((t) => t.windowId === params.windowId)!.project }
+					: {}),
+				windowId: params.windowId,
+				text: params.message,
+				at: new Date().toISOString(),
+			};
+			piSend(() =>
+				pi.sendMessage(
+					{ customType: MSG_DOWNLINK, content: downlinkCardText(echo), display: true, details: echo },
+					{ triggerTurn: false },
+				),
+			);
+			return textResult(`Steered ${resolved.label}: message delivered into its current turn (it will see the [steer from dispatcher] marker).`);
+		} catch (err) {
+			return textResult(unreachableHint(resolved.label, "steering") + ` (${err instanceof Error ? err.message : String(err)})`);
+		}
+		},
+	});
+
+	// §2.1 独立投递面：给已存在的 tab 追加下行消息（不重派，不打断当前回合）。
+	pi.registerTool({
+		name: "tab_message",
+		label: "Send downlink message to tab",
+		description: TAB_MESSAGE_DESCRIPTION,
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
+			message: Type.String({ description: "Downlink message body (task instruction / follow-up)." }),
+			task: Type.Optional(
+				Type.Boolean({
+					description:
+						"true = inject verbatim as a task book (same shape tab_spawn uses); false/default = appended task, prefixed with [downlink from dispatcher <project>].",
+				}),
+			),
+		}),
+		async execute(_id, params) {
+			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			const registry = openRegistry();
+			const tabs = registry.reconcile(await s.tmux.listWindows());
+			const resolved = resolveManagedSocket(tabs, params.windowId);
+			if ("error" in resolved) return textResult(resolved.error);
+			try {
+				const dl = writeDownlink(s.mailboxDir, {
+					targetSessionId: resolved.sessionId,
+					sender: {
+						label: basename(process.cwd()),
+						project: process.cwd(),
+						...(s.mySessionId ? { sessionId: s.mySessionId } : {}),
+					},
+					text: params.message,
+					...(params.task ? { task: true } : {}),
+					at: new Date().toISOString(),
+				});
+				// ⚑盲区单：下行即接管——该 tab 的挂起提问随下行清除（状态行走 refreshQuestionStatus）。
+				// 理由见 §P17：管家下行是「问题有人管了」的最强机械信号；过时 ⚑ 招揽重复答案的代价
+				// 大于罕见误清（误清后用户答案落到管家，再转达即可）。
+				const pendQs = s.board.list().filter((qb) => qb.tabSessionId === resolved.sessionId);
+				for (const qb of pendQs) s.board.remove(qb.n);
+				if (pendQs.length) refreshQuestionStatus(s);
+				// §8-9：同一条消息也回显给用户。
+				const echo: DownlinkDetails = {
+					tabLabel: resolved.label,
+					...(tabs.find((t) => t.windowId === params.windowId)?.project
+						? { tabProject: tabs.find((t) => t.windowId === params.windowId)!.project }
+						: {}),
+					windowId: params.windowId,
+					text: params.message,
+					...(params.task ? { task: true } : {}),
+					at: new Date().toISOString(),
+				};
+				piSend(() =>
+					pi.sendMessage(
+						{ customType: MSG_DELIVERY, content: downlinkCardText(echo), display: true, details: echo },
+						{ triggerTurn: false },
+					),
+				);
+				return textResult(
+					`Queued downlink ${dl.id} to ${resolved.label} (${params.windowId}) in ${s.mailboxDir}; ` +
+						"the tab's extension claims it at session_start or within ~3s via polling and injects it as a user message " +
+						(params.task ? "verbatim (task book)." : "with a [downlink from dispatcher] prefix.") +
+						" The message was also rendered to you as a card (§8-9). No re-dispatch happened; the tab keeps its session.",
+				);
+			} catch (err) {
+				return textResult(
+					`Error: could not queue downlink to ${resolved.label}: ${err instanceof Error ? err.message : String(err)}`,
+				);
+			}
+		},
+	});
+
+	pi.registerTool({
+		name: "tab_abort",
+		label: "Abort tab's current run",
+		description: TAB_ABORT_DESCRIPTION,
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
+		}),
+		async execute(_id, params) {
+			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			const registry = openRegistry();
+			const tabs = registry.reconcile(await s.tmux.listWindows());
+			const resolved = resolveManagedSocket(tabs, params.windowId);
+			if ("error" in resolved) return textResult(resolved.error);
+			try {
+				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "abort" });
+				if (!resp.success) return textResult(`Error: abort rejected by ${resolved.label}: ${resp.error?.message ?? "unknown"}`);
+			emitEvent({ type: "intervene", tab: resolved.label, ...(resolved.sessionId ? { sessionId: resolved.sessionId } : {}), ...(projectForTab(resolved.label) ? { project: projectForTab(resolved.label) } : {}), action: "abort", by: "origin" }, {});
+			return textResult(`Aborted ${resolved.label}'s current run. Process and window are alive; the user can still switch to it (/tabs) and continue.`);
+			} catch (err) {
+				return textResult(unreachableHint(resolved.label, "aborting") + ` (${err instanceof Error ? err.message : String(err)})`);
+			}
+		},
+	});
+
+	/* -------------------------------------------------------------- */
+	/* 紧急唤醒通道（2026-11-12 讨论留痕落地）：tab 侧唯一允许直接唤醒 origin
+	 * 回合的通道。封闭理由码枚举，无自由文本的急迫自述入口——「不知道选哪个
+	 * 方案」在这套枚举里无法成句。节流 + 每日上限在 tab 侧机械判定（urgent.ts）；
+	 * origin 侧消费 kind:"urgent" 邮件：落 urgent-wake 事件 + sendUserMessage
+	 * 直接唤醒。事后复盘写在派遣契约里（templates.contractReturn）。        */
+	/* -------------------------------------------------------------- */
+	pi.registerTool({
+		name: "tab_urgent",
+		label: "Urgent wake of the dispatching session",
+		description:
+			"Urgently wake the dispatching session (唯一允许直接唤醒 origin 的 tab 侧通道): the world the tab observes is going wrong and waiting makes it worse. ONLY four closed reason codes are accepted — there is no free-text urgency entry: evidence-expiring (现场会过期：日志在滚、进程在崩), irreversible-half-open (半开着的门：不可逆操作做了一半停住), deadline-approaching (窗口将关闭：维护/凭据/发布窗口), data-loss-in-progress (数据正在丢：磁盘满、备份轮转、队列积压). Not for: choosing between approaches, slow progress, or found-and-continued issues — those go through the normal delivery pipeline. Throttled (10 min) and capped (3/day/tab) mechanically; over-limit calls are rejected honestly. You MUST post-mortem every wake in your final report (reason code + fact). Dispatch task books may declare an irreversible-operations red-line list: hitting one while stopping is exactly reason: irreversible-half-open.",
+		parameters: Type.Object({
+			reason: Type.Union(
+				URGENT_REASONS.map((r) => Type.Literal(r)),
+				{ description: "Closed reason-code enum (no free-text urgency)." },
+			),
+			fact: Type.String({
+				description:
+					"One-sentence objective fact about what is happening in the world (e.g. \"error log rotating out in ~30 min; need the tail now\") — NOT how urgent you feel.",
+			}),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			const marker = parseTabMarker(process.env[TAB_ENV_VAR]);
+			const originSessionId = resolveOriginSessionId(
+				() => ctx.sessionManager.getEntries() as never[],
+				marker,
+			);
+			if (!originSessionId) {
+				return textResult(
+					"Error: not a dispatched tab (no breadcrumb/env marker) — tab_urgent only works in dispatched tabs; there is no origin to wake. End your turn normally instead.",
+				);
+			}
+			if (!s.mySessionId) {
+				return textResult("Error: current session has no id; cannot route the urgent wake.");
+			}
+			const project = (process.cwd().replace(/\/+$/, "").split("/").pop() || process.cwd()) as string;
+			const outcome = sendUrgentWake({
+				originSessionId,
+				sessionId: s.mySessionId,
+				label: marker?.label ?? "tab",
+				project,
+				reason: params.reason,
+				fact: params.fact,
+				mailboxDir: marker?.mailbox ?? s.mailboxDir,
+				stateRoot: resolveStateRoot(),
+			});
+			return textResult(outcome.message);
+		},
+	});
+
+	pi.registerTool({
+		name: "return_project",
+		label: "Mail report to dispatching session",
+		description: RETURN_PROJECT_DESCRIPTION,
+		parameters: Type.Object({
+			report: Type.String({ description: "Report following the [RETURN REPORT | ...] skeleton." }),
+		}),
+		async execute() {
+			// 补录十三④：return_project 退役（schema 兼容期保留）。投递是扩展的
+			// 机械职责：回合结束（agent_settled）自动打包最后一条正文投邮箱。
+			return textResult(
+				"return_project is retired (补录十三 通信架构 v2). Delivery is mechanical now: " +
+					"ending your turn IS the delivery — the extension automatically mails your final reply to the " +
+					'dispatching session. Optionally mark the kind with a final line "kind: 结论|提问|中间叙述" ' +
+					"(unmarked = 结论). Nothing was mailed by this call.",
+			);
+		},
+	});
+
+	pi.registerTool({
+		name: "ask_user",
+		label: "Ask the user via the steward session",
+		description: ASK_USER_DESCRIPTION,
+		parameters: Type.Object({
+			question: Type.String({
+				description: "The question for the user. One decision per call; state the options and the trade-off.",
+			}),
+		}),
+		async execute() {
+			// 补录十三④：ask_user 退役（schema 兼容期保留）。提问与结论同管线：
+			// 把问题写成最终消息（末行 kind: 提问），回合结束扩展自动投递，
+			// 用户答复经 [steer from dispatcher] 回来。
+			return textResult(
+				"ask_user is retired (补录十三 通信架构 v2). Delivery is mechanical now: " +
+					'end your turn with the question as your final message and mark it with a final line "kind: 提问" ' +
+					"(unmarked finals are delivered as 结论). The user sees it directly as a card, and their answer " +
+					"comes back as a [steer from dispatcher] message. Nothing was mailed by this call.",
+			);
+		},
+	});
+}
