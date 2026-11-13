@@ -1,0 +1,474 @@
+/**
+ * tools/lifecycle — tab 生命周期工具注册（自 index.ts 巨石拆出，2026-11-14 重构单）。
+ *
+ * - tab_remodel：ctl 直通换活会话模型（补录五）；
+ * - tab_handoff / handoffFactsFor / performHandoff / handoffReceipt：
+ *   Phase 8 前台切换与交接（§2.6；纯逻辑在 handoff.ts，这里只接线）；
+ * - tab_close：分级关窗（graceful /quit → kill 兜底）+ close 事件审计；
+ * - tab_reopen：零消息重开持久会话（补录六）；
+ * - tab_note：tab 自由备注（P3a 只落事件）。
+ */
+
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { basename } from "node:path";
+import { Type } from "typebox";
+import { textResult } from "../ui-util.ts";
+import {
+	TAB_CLOSE_DESCRIPTION,
+	TAB_REOPEN_DESCRIPTION,
+	TAB_REMODEL_DESCRIPTION,
+	TAB_HANDOFF_DESCRIPTION,
+	handoffMarker,
+	buildHandoffBrief,
+	buildReceiptHeader,
+} from "../templates.ts";
+import { listSessions, resolveAdoptTarget } from "../discovery.ts";
+import { insideTmux } from "../tabs.ts";
+import { callCtl } from "../ctl-socket.ts";
+import {
+	ctlSocketPath,
+	removeSnapshotFile,
+	sessionIdFromSessionFile,
+} from "../snapshot.ts";
+import { backfillSessionNameLines, buildReopenPiArgs, decideReopen, reopenLabel } from "../reopen-core.ts";
+import { decideClose, quitTabMechanically } from "../close.ts";
+import {
+	readHandoff,
+	writeHandoff,
+	type HandoffFacts,
+} from "../handoff.ts";
+import { renderHistory, readSessionReading, countActiveTurnsFile } from "../session-reader.ts";
+import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../dispositions.ts";
+import { readProjection, inheritGoal } from "../projection.ts";
+import { projectName } from "../dispatch.ts";
+import { emitEvent } from "../events.ts";
+import { readMergedLedger } from "../board.ts";
+import { openRegistry } from "../ownership.ts";
+import {
+	piSend,
+	refreshQuestionStatus,
+	resolveManagedSocket,
+	tmuxUnavailableMessage,
+	unreachableHint,
+	type ExtensionState,
+} from "../context.ts";
+
+/** ManagedTab：registry.reconcile 产物行。 */
+type ManagedTab = ReturnType<ReturnType<typeof import("../ownership.ts").openRegistry>["reconcile"]>[number];
+
+/**
+ * 交接助手工厂（tab_handoff 工具与 /handoff 命令复用同一份闭包逻辑）：
+ * 返回绑定到本会话共享态的 handoffFactsFor / performHandoff / handoffReceipt。
+ */
+export function makeHandoffHelpers(s: ExtensionState) {
+	const { tmux, registry } = s;
+
+/** 交接简报的机械事实：registry 行 + board 台账行 + 最后回复摘要。 */
+	const handoffFactsFor = (tab: ManagedTab): HandoffFacts | { error: string } => {
+		if (!s.mySessionId) return { error: "session id not captured yet (session not started)" };
+		const facts: HandoffFacts = {
+			originProject: projectName(process.cwd()),
+			label: tab.label,
+			project: tab.project,
+			...(tab.branch ? { branch: tab.branch } : {}),
+		};
+		try {
+			const rec = readMergedLedger(s.mySessionId).tabs[tab.label];
+			if (rec) {
+				facts.board = {
+					status: rec.status,
+					...(rec.outcome ? { outcome: rec.outcome } : {}),
+					...(rec.openItems ? { openItems: rec.openItems } : {}),
+					...(rec.lastAt ? { lastAt: rec.lastAt } : {}),
+				};
+		}
+		} catch {
+			/* 无台账记录：简报照发，骨架自降级 */
+		}
+		if (tab.sessionFile) {
+			try {
+				facts.lastReply = renderHistory(readSessionReading(tab.sessionFile), { view: "summary" }).text;
+			} catch {
+				/* 文件不可读：不带最后回复 */
+			}
+		}
+		return facts;
+	};
+
+	/** 交接本体：注入简报（[handoff from dispatcher] 标注）→ 记 sinceTurn 检查点 → swap。 */
+	const performHandoff = async (
+		tab: ManagedTab,
+		userNotes?: string,
+	): Promise<{ ok: true; message: string } | { ok: false; error: string }> => {
+		if (!s.mySessionId) return { ok: false, error: "session id not captured yet (session not started)" };
+		const resolved = resolveManagedSocket(
+			(await openRegistry().reconcile(await tmux.listWindows())),
+			tab.windowId,
+		);
+		if ("error" in resolved) return { ok: false, error: resolved.error ?? "tab not resolvable" };
+		const facts = handoffFactsFor(tab);
+		if ("error" in facts) return { ok: false, error: facts.error };
+		const brief = buildHandoffBrief({ ...facts, ...(userNotes ? { userNotes } : {}) });
+		try {
+			const resp = await callCtl(ctlSocketPath(resolved.sessionId), {
+				type: "steer",
+				message: `${handoffMarker(facts.originProject)} ${brief}`,
+			});
+			if (!resp.success)
+				return { ok: false, error: `brief rejected by ${resolved.label}: ${resp.error?.message ?? "unknown"}` };
+		} catch (err) {
+			return {
+				ok: false,
+				error: unreachableHint(resolved.label, "handoff") + ` (${err instanceof Error ? err.message : String(err)})`,
+			};
+		}
+		const sinceTurn = tab.sessionFile ? countActiveTurnsFile(tab.sessionFile) : 0;
+		writeHandoff(resolveStateRoot(), s.mySessionId, {
+			windowId: tab.windowId,
+			label: tab.label,
+			project: tab.project,
+			sinceTurn,
+			at: new Date().toISOString(),
+		});
+		const selfId = await tmux.currentWindowId();
+		if (!selfId) return { ok: false, error: "cannot find the current window for swap (brief was delivered)" };
+		const swapped = await tmux.swapTabs(selfId, tab.windowId);
+		return {
+			ok: true,
+			message: swapped
+				? `handed off to ${tab.label}: brief delivered ([handoff from dispatcher] marker), checkpoint saved, slots swapped — you are now facing the tab. Come back with /handoff back.`
+				: `brief delivered and checkpoint saved, but tmux swap-window failed — focus the tab manually (/tabs)`,
+		};
+	};
+
+	/** 切回回执：机械生成，自 sinceTurn+1 增量压缩，不依赖 tab 自述。 */
+	const handoffReceipt = (
+		tabs: ManagedTab[],
+	): { ok: true; text: string } | { ok: false; error: string } => {
+		const record = readHandoff(resolveStateRoot(), s.mySessionId);
+		if (!record) return { ok: false, error: "no open handoff record in this session" };
+		if (record.receiptAt) return { ok: false, error: "the last handoff already has its receipt" };
+		const tab = tabs.find((t) => t.windowId === record.windowId);
+		if (!tab?.sessionFile)
+			return {
+					ok: false,
+					error: `tab ${record.label} (${record.windowId}) is no longer a managed tab — its window is gone or unmanaged; read the project's session history directly if needed`,
+				};
+		let reading;
+		try {
+			reading = readSessionReading(tab.sessionFile);
+		} catch (err) {
+			return { ok: false, error: `cannot read ${tab.label}'s session file: ${err instanceof Error ? err.message : String(err)}` };
+		}
+		const turns = Math.max(0, reading.totalRounds - record.sinceTurn);
+		const body = renderHistory(reading, { view: "messages", fromTurn: record.sinceTurn + 1, tail: 20 });
+		writeHandoff(resolveStateRoot(), s.mySessionId, { ...record, receiptAt: new Date().toISOString() });
+		return {
+			ok: true,
+			text: `${buildReceiptHeader({ ...record, turns })}\n\n${body.text}`,
+		};
+	};
+
+
+	return { handoffFactsFor, performHandoff, handoffReceipt };
+}
+
+export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): void {
+	const { tmux, registry } = s;
+	const { handoffFactsFor, performHandoff, handoffReceipt } = makeHandoffHelpers(s);
+
+		pi.registerTool({
+		name: "tab_remodel",
+		label: "Switch tab's model at runtime",
+		description: TAB_REMODEL_DESCRIPTION,
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
+			model: Type.String({ description: "Target model: \"id\", \"provider/id\", or \"name:thinking-level\" (resolved by the tab against its own catalog)." }),
+		}),
+		async execute(_id, params) {
+			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			const tabs = registry.reconcile(await tmux.listWindows());
+			const resolved = resolveManagedSocket(tabs, params.windowId);
+			if ("error" in resolved) return textResult(String(resolved.error));
+			try {
+				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "remodel", model: params.model });
+				if (!resp.success) return textResult(`Error: remodel rejected by ${resolved.label}: ${resp.error?.message ?? "unknown"}`);
+				const applied = resp.data?.model ? String(resp.data.model) : "?";
+				const level = resp.data?.thinkingLevel ? ` (thinking:${String(resp.data.thinkingLevel)})` : "";
+				return textResult(`Remodeled ${resolved.label} → ${applied}${level}. Session history untouched; only the model backing subsequent turns changed.`);
+			} catch (err) {
+				return textResult(unreachableHint(resolved.label, "remodeling") + ` (${err instanceof Error ? err.message : String(err)})`);
+			}
+		},
+	});
+
+	pi.registerTool({
+		name: "tab_handoff",
+		label: "Hand off to tab (brief + swap)",
+		description: TAB_HANDOFF_DESCRIPTION,
+		promptSnippet: "tab_handoff: switch the foreground to a tab with a handoff brief; /handoff back returns with a mechanical receipt.",
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board or /tabs)." }),
+			userNotes: Type.Optional(
+				Type.String({
+					description: "Recent user preferences/constraints relevant to this task that the tab lacks (minimal; merged into the brief's User notes section).",
+				}),
+			),
+		}),
+		async execute(_id, params) {
+			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			const tabs = registry.reconcile(await tmux.listWindows());
+			const tab = tabs.find((t) => t.windowId === params.windowId);
+			if (!tab) return textResult(`Error: window ${params.windowId} is not a managed tab (unknown or gone).`);
+			const outcome = await performHandoff(tab, params.userNotes);
+			return outcome.ok ? textResult(outcome.message) : textResult(`Error: ${outcome.error}`);
+		},
+	});
+
+	pi.registerTool({
+		name: "tab_close",
+		label: "Close a managed tab's window",
+		description: TAB_CLOSE_DESCRIPTION,
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
+			reason: Type.String({ description: "Why this tab is being closed (audited into the ledger: who, why, when)." }),
+			force: Type.Optional(
+				Type.Boolean({ description: "Kill the window even mid-run (append-only session files keep everything written). Default false." }),
+			),
+		}),
+		async execute(_id, params) {
+			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			const reason = params.reason?.trim();
+			const alive = await tmux.listWindows();
+			const tabs = registry.reconcile(alive);
+			const tab = tabs.find((t) => t.windowId === params.windowId);
+			// 台账相位（reported/exited/closed = 已交付）
+			const ledger = s.mySessionId ? readMergedLedger(s.mySessionId) : null;
+			const ledgerStatusRaw = ledger?.tabs[tab?.label ?? ""]?.status;
+			// orphan-snapshot 仅渲染层视图，不参与 close 决策口径（保守按运行中）
+			const ledgerStatus = ledgerStatusRaw === "orphan-snapshot" ? ("running" as const) : ledgerStatusRaw;
+			// 控制面 idle 探测（不可达 = null）
+			let isIdle: boolean | null = null;
+			if (tab?.sessionFile) {
+				const sessionId = sessionIdFromSessionFile(tab.sessionFile);
+				try {
+					const resp = await callCtl(ctlSocketPath(sessionId), { type: "getState" }, 750);
+					if (resp.success) isIdle = Boolean((resp.data as { isIdle?: boolean } | undefined)?.isIdle);
+				} catch {
+					isIdle = null;
+				}
+			}
+			const [foregroundWindowId, ownWindowId] = await Promise.all([
+				tmux.currentWindowId(),
+				Promise.resolve(process.env.TMUX_PANE ? tmux.currentWindowId() : undefined),
+			]);
+			const decision = decideClose({
+				tab,
+				foregroundWindowId,
+				ownWindowId,
+				isIdle,
+				ledgerStatus,
+				force: params.force === true,
+				reason,
+			});
+			if (!decision.ok) return textResult(`Error: ${decision.error}`);
+			const label = tab!.label;
+
+			// 执行关闭
+			let closedBy: "graceful-quit" | "kill-window";
+			if (decision.mode === "graceful") {
+				// 机械退出：Esc 清场 → /quit → 不死即 kill 兜底（退出指令绝不进模型回合）
+				const quit = await quitTabMechanically(tmux, tab!.windowId);
+				if (!quit.ok) return textResult(`Error: failed to close ${label} (both /quit and kill-window failed).`);
+				closedBy = quit.closedBy;
+			} else {
+				const killed = await tmux.killTab(tab!.windowId);
+				if (!killed) return textResult(`Error: failed to kill window ${tab!.windowId} (${label}).`);
+				closedBy = "kill-window";
+			}
+			if (closedBy === "kill-window") {
+				registry.remove(tab!.windowId);
+				if (tab!.sessionFile) removeSnapshotFile(resolveStateRoot(), sessionIdFromSessionFile(tab!.sessionFile));
+			}
+
+			// 审计（谁/为何/何时）：P3a 起只落 close 事件（不再写磁盘台账）；
+			// 未竟任务转挂账提示 = close 事件 openItem 字段（投影/挂账视图消费）
+			const closedByWhom = `${projectName(process.cwd())} origin`;
+			emitEvent({
+				type: "close",
+				tab: label,
+				...(tab?.project ? { project: tab.project } : {}),
+				...(tab!.sessionFile ? { sessionId: sessionIdFromSessionFile(tab!.sessionFile) } : {}),
+				reason,
+				closedBy,
+				forced: closedBy === "kill-window",
+				by: closedByWhom,
+				...(decision.unfinished
+					? { openItem: `未竟任务：tab 被 origin 强制关闭（${reason}），待重派` }
+					: {}),
+			});
+			const unfinishedNote = decision.unfinished
+				? ` The tab had unfinished work — it is recorded as an open item in the ledger (portfolio shows it); re-dispatch when appropriate.`
+				: "";
+			// §6 软提醒（补录十七）：该 tab 还有未处置投递 → 提示但不硬拒（放行）。
+			// 单 2 S3：提醒升级为**可直接执行的 tab_ack 清单**（离线处置可用，不再需要活窗）。
+			// 取数 = 台账 ∪ 事件投影（两侧各可能缺一半），按 id 去重。
+			let ackReminder = "";
+			try {
+				if (s.mySessionId) {
+					const dl = loadMergedDeliveryLedger(s.mySessionId);
+					try {
+						const p = readProjection();
+						if (!p.degraded) applyEventOverlay(dl, p);
+					} catch {
+						/* 投影不可用：按台账口径提醒 */
+					}
+					const undisposed = Object.values(dl.deliveries)
+						.filter((d) => d.tab === label && !d.voided && d.disposition === "待处置")
+						.sort((a, b) => (a.settledAt < b.settledAt ? -1 : 1));
+					if (undisposed.length > 0) {
+						const list = undisposed
+							.slice(0, 5)
+							.map((d) => `  tab_ack { deliveryId: "${d.id}", outcome: "已交付" }  // kind:${d.kind}${d.summary ? ` · ${d.summary}` : ""}`)
+							.join("\n");
+						ackReminder = `
+提醒：该 tab 有 ${undisposed.length} 封未处置投递——处置不必等活窗（离线可 ack），可执行清单：
+${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整清单 tab_board --detail）` : ""}
+（仅提醒，已放行关闭；不处置则看板继续以「已退 · 待处置 N」挂着。）`;
+					}
+				}
+			} catch {
+				/* 账本读不到：跳过软提醒 */
+			}
+			return textResult(
+				`Closed ${label} (${tab!.windowId}) via ${closedBy}; reason: "${reason}"${unfinishedNote}${ackReminder}`,
+				);
+		},
+	});
+
+	pi.registerTool({
+		name: "tab_reopen",
+		label: "Reopen a session in a new tab (zero messages)",
+		description: TAB_REOPEN_DESCRIPTION,
+		promptSnippet:
+			"tab_reopen: stage a persisted session back in a new background tab with no injected message — for browsing/deferred continuation, not task resumption (use tab_spawn adopt for that).",
+		parameters: Type.Object({
+			sessionId: Type.String({
+				description:
+					"Session id from list_sessions (or an absolute .jsonl session file path).",
+			}),
+			path: Type.String({ description: "Absolute project directory path the session belongs to." }),
+		}),
+		async execute(_id, params) {
+			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			const resolved = await resolveAdoptTarget(params.path, params.sessionId);
+			if (!resolved.ok) return textResult(`Error: ${resolved.error}`);
+			// 会话名（label 用）；拿不到（如直接传路径）则退化为 id 前缀。
+			let sessionName: string | undefined;
+			try {
+				sessionName = (await listSessions(params.path)).find((sh) => sh.file === resolved.file)?.name;
+			} catch {
+				/* name 是尽力而为 */
+			}
+			const tabs = registry.reconcile(await tmux.listWindows());
+			const holder = tabs.find((t) => t.sessionFile === resolved.file);
+			const label = reopenLabel(sessionName, basename(resolved.file, ".jsonl"));
+			const decision = decideReopen({
+				holderLabel: holder?.label,
+				labelClash: tabs.some((t) => t.label === label),
+			});
+			if (!decision.ok) return textResult(`Error: ${decision.error}`);
+			// 纳管标签回填会话名（收敛任务 ③）：无会话名才补（人设的不覆盖），
+			// spawn 前写入——彼时目标 pi 进程尚未启动，本侧是唯一写者。
+			let nameBackfilled = false;
+			try {
+				const raw = readFileSync(resolved.file, "utf8");
+				const bf = backfillSessionNameLines(raw.split("\n"), label);
+				if (bf.changed) {
+					writeFileSync(resolved.file, bf.lines.join("\n"));
+					nameBackfilled = true;
+				}
+			} catch {
+				/* 读不到/写不进：回填尽力而为，不阻塞摆窗 */
+			}
+			const spawn = await tmux.spawnTab({
+				cwd: params.path,
+				label,
+				piArgs: buildReopenPiArgs(resolved.file),
+			});
+			if (!spawn.ok || !spawn.windowId) return textResult(`Error: ${spawn.message}`);
+			// 默认纳管（manual 语义：可见可监督，无 origin/回执契约）；env 可关。
+			const managed = process.env.PI_PPS_REOPEN_MANAGED !== "0";
+			if (managed) {
+				registry.upsert({
+					windowId: spawn.windowId,
+					label,
+					project: params.path,
+					sessionFile: resolved.file,
+					manual: true,
+					createdAt: new Date().toISOString(),
+				});
+			}
+			// 事件日志双写（P1）：reopen（复用既有会话）
+			// P3b 承诺清单：goal 从原会话继承（读事件日志最新非空；失败留空回退 tab 名）。
+			const reopenGoal = inheritGoal(sessionIdFromSessionFile(resolved.file));
+			emitEvent({
+				type: "reopen",
+				tab: label,
+				sessionId: sessionIdFromSessionFile(resolved.file),
+				sourceSession: resolved.file,
+				managed,
+				...(reopenGoal ? { goal: reopenGoal } : {}),
+				by: "origin",
+			});
+			return textResult(
+				`Reopened ${label} in window ${spawn.windowId} (${params.path}) with zero messages — ` +
+					`the agent waits at the initial prompt for the user. ` +
+					(managed ? "Registered as manual-managed (visible in /tabs, no report contract)." : "Not registered (PI_PPS_REOPEN_MANAGED=0).") +
+					(nameBackfilled ? " Session name backfilled to the tab label." : ""),
+				);
+		},
+	});
+
+	pi.registerTool({
+		name: "tab_note",
+		label: "Tab free-form note (overwrite)",
+			description:
+			"Set one free-form note per tab (overwrite semantics; empty string = clear). Stored verbatim; the extension " +
+			"never processes it or uses it in any mechanical judgment — it does not affect phase or counts. " +
+			"Shown only in tab_board --detail (greyed hint when older than 7 days).",
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the tab (from tab_board or /tabs)." }),
+			note: Type.String({ description: "Note text; empty string clears the note." }),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			try {
+				const sid = ctx.sessionManager.getSessionId();
+				if (!sid) return textResult("Error: no session id; cannot address the ledger.");
+				const tab = openRegistry().load().find((t) => t.windowId === params.windowId);
+				if (!tab) {
+					return textResult(`Error: window ${params.windowId} is not in the registry (unknown or already reconciled away).`);
+				}
+				// P3a：note 只落事件（不再写台账文件）；投影 fold 取最新，看板叠加消费
+				emitEvent({
+					type: "note",
+					tab: tab.label,
+					project: tab.project,
+					...(tab.sessionFile ? { sessionId: sessionIdFromSessionFile(tab.sessionFile) } : {}),
+					text: params.note,
+					by: "origin",
+				});
+				return textResult(params.note ? `Note saved for ${tab.label} (overwrite; only shown in tab_board --detail).` : `Note cleared for ${tab.label}.`);
+			} catch (err) {
+				return textResult(`Error writing tab note: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		},
+	});
+
+}
+
+void readdirSync;
+void refreshQuestionStatus;
+void piSend;
+
