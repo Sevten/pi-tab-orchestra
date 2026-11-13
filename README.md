@@ -26,6 +26,19 @@ alias pi='tmux new-session -A -s pi-main pi'
 
 agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的回复会作为卡片自动出现在你面前（不触发额外的 LLM 回合），问题会标 `@N` 等你直接答 `@N <答复>`。随时 `/tab-board` 看全局，`/tabs` 切进 tab 亲自接管。
 
+## 一个典型的工作流
+
+```text
+你（origin 会话）                    后台 tab（独立 pi 进程）
+│ "去修登录 bug，修完汇报"        │
+├── tab_spawn ──────────────────→  读代码、写测试、修 bug
+│ 继续手头的重构，零打扰            │ 修完，回合收尾
+│ ←── 卡片自动出现："修好了，commit abc123"
+│ `/tab-board` 看全局 ──────────→  （或还在跑：看行内水位/轮次）
+│ `@1 顺便补个 changelog` ──────→  收到追问，继续干
+└── `/tabs` 切进去亲自接管           （或 `/handoff` 带简报切换）
+```
+
 ## 核心特性
 
 **派遣与自动回报** — `tab_spawn` 支持 clean（新任务）/ adopt（续旧会话）/ carry（带上下文分身）三种模式；投递零 LLM、原文直通用户、懒注入 origin 上下文，可带 `model`、`toolPolicy`（readonly / 白名单 / denyRules，机器强制任务边界）。
@@ -41,6 +54,20 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 **监督与处置** — watchdog 常驻只盯纯异常五信号（err-burst / provider-error / tool-void-burst / out-stuck / turn-hung），状态提醒类永不打扰、只上看板；`tab_ack` 投递处置台账（已交付/欠账/追问/放弃），死信与 GC 一条 `--void-stale` / `--gc-*` 收拾干净。
 
 **手动协作同样一等公民** — `/tabs` 手动开/切/关，`/attach` 纳管手动窗口，`/handoff` 前台切换带机械交接简报、回来时自动出回执；`tab_reopen` 零注入重开旧会话供浏览。
+
+### 纪律与边界
+
+- **tab 形态是唯一形态**：无 tmux 即无 tab 功能，明确报错、不做进程内降级
+- **投递不靠模型自觉**：投递是扩展在 `agent_settled` 钩子上的机械职责（零 LLM），tab 忘标 `kind` 也兜底为「结论」——原文永远直通用户，不丢弃、不延迟
+- **只看免费，管凭身份**：`tab_history`/`tab_board` 对任何窗口可读；干预类工具只对受管 tab 开放，用户前台窗口与自身窗口拒绝关闭
+- **紧急唤醒是封闭通道**：`tab_urgent` 只收四个理由码、10 分钟节流、每 tab 每日 3 次封顶，每次唤醒必须事后交代事实
+- **告警永不哄骗**：watchdog 只盯纯异常五信号并陈述事实，不处置、不生成内容；状态提醒一律上看板、不告警
+
+### 会话迁移与多项目
+
+- `/switch-here <路径>`：当前会话**原地**迁到目标项目继续（不新开 tab、不换窗格）
+- `/switch-project <路径>`：在别的项目开一个新 tab（或 picker 选旧会话 adopt）
+- `migrate_sessions`：把历史会话文件迁入目标项目并修正头部（项目改名/目录合并用）
 
 ## 前提与注意
 
@@ -59,9 +86,12 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 ## 开发
 
 ```bash
-npm test          # 纯函数单测（node:test）
-scripts/e2e-tabs.ts / e2e-marker.ts   # 无模型 tmux 行为 e2e
+npm test                          # 纯函数单测（node:test）
+node scripts/e2e-tabs.ts          # 无模型 e2e：spawn/就绪/粘贴
+debug: PI_PPS_DEBUG=1             # 内部诊断输出到 stderr（默认静默）
 ```
+
+全回路验证靠真实模型调用与实际使用。新会话的标签、投递记录、面包屑等状态存于 `~/.pi/agent/pi-project-switcher/`，格式变更向后兼容（老 tab 进程可能仍在跑）。
 
 ## License
 
