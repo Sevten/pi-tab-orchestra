@@ -10,7 +10,7 @@
  * boundaries (and coalesced timers), tool traces capped at 3 entries.
  */
 
-import { assertNotProductionStateRoot } from "./test-guard.ts";
+import { assertNotProductionStateRoot } from "../core/test-guard.ts";
 import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";

@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { foldProjection, inheritGoal, readProjection } from "../board/projection.ts";
+import { foldProjection, inheritGoal, readProjection } from "../domain/projection.ts";
 import {
 	countsCol,
 	countsRoster,
@@ -19,7 +19,7 @@ import {
 	mechPhaseOf,
 	renderBoard,
 	type TabRecord,
-} from "../board/board-core.ts";
+} from "../domain/board-core.ts";
 import { extractGoal } from "../dispatch/dispatch.ts";
 
 const T0 = "2026-11-10T10:00:00.000Z";

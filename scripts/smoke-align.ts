@@ -13,8 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deliverOnSettle, buildLazyInjection, LAZY_INJECTION } from "../comm/delivery.ts";
 import { listMailFor, writeMail } from "../comm/mailbox.ts";
-import { answerForTab } from "../questions/questions.ts";
-import { loadReading, renderHistory } from "../core/session-reader.ts";
+import { answerForTab } from "../domain/questions.ts";
+import { loadReading, renderHistory } from "../domain/session-reader.ts";
 
 const ok = (cond: boolean, name: string) => {
 	console.log(`${cond ? "✔" : "✖"} ${name}`);

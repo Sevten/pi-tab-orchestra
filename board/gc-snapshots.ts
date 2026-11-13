@@ -18,8 +18,8 @@
 
 import { existsSync, mkdirSync, appendFileSync, readFileSync, readdirSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "../core/snapshot.ts";
-import { registryPath, openRegistry } from "../core/ownership.ts";
+import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "../domain/snapshot.ts";
+import { registryPath, openRegistry } from "../domain/ownership.ts";
 import { execTmux, parseListWindows, LIST_FORMAT } from "../tabs/tabs.ts";
 import {
 	freshLabelsFromSnapshots,
@@ -31,7 +31,7 @@ import {
 	type SnapshotGcFile,
 	type SnapshotGcSkip,
 	type WindowIdByLabel,
-} from "./reconcile-core.ts";
+} from "../domain/reconcile-core.ts";
 
 /** 自动档开关：设为 1/true 才启用 ticker 周期清理（默认关）。 */
 export const SNAPSHOT_GC_AUTO_ENV_VAR = "PI_PPS_SNAPSHOT_GC_AUTO";

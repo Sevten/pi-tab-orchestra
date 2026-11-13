@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collectRecords } from "../board.ts";
-import { labelsFromEventsRoots } from "../tabs/history-resolve.ts";
-import { readProjection } from "../board/projection.ts";
+import { labelsFromEventsRoots } from "../domain/history-resolve.ts";
+import { readProjection } from "../domain/projection.ts";
 
 /* 单 6（2026-11-11 红单追加）：幽灵未读不可销/不可定位，仍计未读并触发唤醒 */
 

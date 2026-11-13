@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mergeAckCandidates, resolveAckTarget, type AckCandidate } from "../comm/ack-target.ts";
+import { mergeAckCandidates, resolveAckTarget, type AckCandidate } from "../domain/ack-target.ts";
 
 /* -------------------- 纯函数：寻址 -------------------- */
 
@@ -198,7 +198,7 @@ test("S2/S4 验收：无 board 记录的孤儿投递合成「已退」行，逐�
 		const still = after.records.filter((r) => r.orphanDeliveryRow);
 		assert.deepEqual(still.map((r) => r.label), [], "处置完毕 → 孤儿行退出默认视图（N=0 自然消失）");
 		// 不物理删除：账本记录仍在（审计可复盘）
-		const { loadMergedDeliveryLedger } = await import("../tabs/dispositions.ts");
+		const { loadMergedDeliveryLedger } = await import("../domain/dispositions.ts");
 		const ledger = loadMergedDeliveryLedger("origin-test", root);
 		// 台账侧那 2 笔记录必须仍在（ack 只加事件，不删投递）
 		for (const id of [REAL_DEAD_IDS[1]!, REAL_DEAD_IDS[3]!]) assert.ok(ledger.deliveries[id], `投递记录保留（非物理删除）: ${id}`);

@@ -8,8 +8,8 @@ import {
 	BOARD_FIVE_STATES,
 	validateBoardFilter,
 	zeroHitNote,
-} from "../board/board-filter.ts";
-import type { TabRecord } from "../board/board-core.ts";
+} from "../domain/board-filter.ts";
+import type { TabRecord } from "../domain/board-core.ts";
 
 function rec(label: string, extra: Partial<TabRecord> = {}): TabRecord {
 	return {

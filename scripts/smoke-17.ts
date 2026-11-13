@@ -19,7 +19,7 @@ import {
 	saveDeliveryLedger,
 	tabDispositions,
 	FALLBACK_NOTE,
-} from "../tabs/dispositions.ts";
+} from "../domain/dispositions.ts";
 import { listMailFor, writeMail, type Mail } from "../comm/mailbox.ts";
 
 const ok = (cond: boolean, name: string) => {

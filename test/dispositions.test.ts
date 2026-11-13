@@ -19,7 +19,7 @@ import {
 	saveDeliveryLedger,
 	tabDispositions,
 	FALLBACK_NOTE,
-} from "../tabs/dispositions.ts";
+} from "../domain/dispositions.ts";
 
 const NOW = "2026-11-09T12:00:00.000Z";
 

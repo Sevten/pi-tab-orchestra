@@ -12,18 +12,18 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { textResult } from "../core/ui-util.ts";
 import { insideTmux } from "../tabs/tabs.ts";
-import { ctlSocketPath, sessionIdFromSessionFile } from "../core/snapshot.ts";
-import type { SignalKind } from "../supervision/watchdog-core.ts";
+import { ctlSocketPath, sessionIdFromSessionFile } from "../domain/snapshot.ts";
+import type { SignalKind } from "../domain/watchdog-core.ts";
 import {
 	DISPOSITIONS,
 	loadMergedDeliveryLedger,
 	applyEventOverlay,
 	ackDelivery,
 	resolveStateRoot,
-} from "../tabs/dispositions.ts";
-import { readProjection } from "../board/projection.ts";
+} from "../domain/dispositions.ts";
+import { readProjection } from "../domain/projection.ts";
 import { emitEvent, projectForTab } from "../core/events.ts";
-import { mergeAckCandidates, resolveAckTarget, type AckCandidate } from "../comm/ack-target.ts";
+import { mergeAckCandidates, resolveAckTarget, type AckCandidate } from "../domain/ack-target.ts";
 import {
 	annotateByIdsOnDisk,
 	annotateEventOnDisk,

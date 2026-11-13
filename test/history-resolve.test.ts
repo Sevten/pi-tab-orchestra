@@ -13,7 +13,7 @@ import {
 	labelsFromEventsRoots,
 	resolveHistoryTarget,
 	sessionFileCandidates,
-} from "../tabs/history-resolve.ts";
+} from "../domain/history-resolve.ts";
 
 function tmpState() {
 	const root = mkdtempSync(join(tmpdir(), "pps-histresolve-"));

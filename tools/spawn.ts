@@ -29,7 +29,7 @@ import {
 	resolveMode,
 	type DispatchPlan,
 } from "../dispatch/dispatch.ts";
-import { readProjection, releasedLabels, inheritGoal } from "../board/projection.ts";
+import { readProjection, releasedLabels, inheritGoal } from "../domain/projection.ts";
 import { emitEvent } from "../core/events.ts";
 import { downlinkPending, discardDownlink } from "../comm/downlink.ts";
 import { watchKickoff } from "../dispatch/kickoff.ts";

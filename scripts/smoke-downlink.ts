@@ -23,10 +23,10 @@ import {
 	writeDownlink,
 } from "../comm/downlink.ts";
 import { listMailFor, sweepDeadLetters, writeMail } from "../comm/mailbox.ts";
-import { downlinkCardText } from "../questions/questions.ts";
+import { downlinkCardText } from "../domain/questions.ts";
 import { dispatchToTab } from "../dispatch/dispatch.ts";
-import { openRegistry } from "../core/ownership.ts";
-import { sessionIdFromSessionFile } from "../core/snapshot.ts";
+import { openRegistry } from "../domain/ownership.ts";
+import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 
 const ok = (cond: boolean, name: string) => {
 	console.log(`${cond ? "✔" : "✖"} ${name}`);

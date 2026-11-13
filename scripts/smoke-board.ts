@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildBoardText, collectRecords } from "../board.ts";
-import { renderBoard, resolveRecentWindowMs } from "../board/board-core.ts";
+import { renderBoard, resolveRecentWindowMs } from "../domain/board-core.ts";
 
 const root = mkdtempSync(join(tmpdir(), "smoke-board-"));
 process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;

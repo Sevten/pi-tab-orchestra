@@ -23,7 +23,7 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { formatEvidence, type Evidence } from "../dispatch/evidence.ts";
+import { formatEvidence, type Evidence } from "../domain/evidence.ts";
 import { resolveKickTtlMs } from "../dispatch/kickoff.ts";
 import {
 	cleanStaleDownlinks,

@@ -223,8 +223,8 @@ describe("单 1 验收补充：新代码下连续交付 3 次 → 台账/事件/
 			}
 			const [{ collectRecords }, { readProjection }, { loadMergedDeliveryLedger }] = await Promise.all([
 				import("../board.ts"),
-				import("../board/projection.ts"),
-				import("../tabs/dispositions.ts"),
+				import("../domain/projection.ts"),
+				import("../domain/dispositions.ts"),
 			]);
 			const boardCount = (): number =>
 				collectRecords([], "origin-consistency", { available: false, windowIdByLabel: new Map(), aliveWindowIds: new Set() })

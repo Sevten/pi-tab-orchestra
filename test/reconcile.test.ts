@@ -20,8 +20,8 @@ import {
 	LEGACY_DEAD_REASON,
 	LEGACY_FRESH_MIN_ENV_VAR,
 	DEFAULT_LEGACY_FRESH_MIN,
-} from "../board/reconcile-core.ts";
-import { renderBoard, noteStale, type TabRecord } from "../board/board-core.ts";
+} from "../domain/reconcile-core.ts";
+import { renderBoard, noteStale, type TabRecord } from "../domain/board-core.ts";
 
 const NOW = "2026-11-09T02:00:00.000Z";
 const NOW_MS = Date.parse(NOW);
@@ -105,7 +105,7 @@ test("tab_note 事件化（P3a）：note 落事件、投影 fold 取最新；不
 	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
 	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = join(root, "board");
 	const { emitEvent } = await import("../core/events.ts");
-	const { readProjection } = await import("../board/projection.ts");
+	const { readProjection } = await import("../domain/projection.ts");
 	try {
 		// note 落事件（P3a：tab_note 工具不再写台账文件，直接 emit）
 		emitEvent({ type: "note", tab: "tab-a", text: "第一版", by: "origin", at: NOW });
@@ -206,7 +206,7 @@ test("reconcileLedgers：registry 有行但 tmux 无窗 → 台账 running 行�
 /* ------------------------------------------------------------------ */
 
 test("watchdog 存活核对：窗口已关的 tab 不再 turn-hung 告警；未派遣行不进扫描（信号面=纯异常五信号）", async () => {
-	const { evaluateSignals } = await import("../supervision/watchdog-core.ts");
+	const { evaluateSignals } = await import("../domain/watchdog-core.ts");
 	const { filterDeadSignals } = await import("../supervision/watchdog.ts");
 	const th = { turnHungMin: 20, errBurst: 3, cooldownMin: 60, globalCooldownMin: 0, outStuckMin: 30, toolVoidBurstMax: 3, silenceGraceMin: 10, silenceMaxMin: 120 };
 	const now = NOW_MS;

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { resolveRegistryModel } from "../tabs/remodel-core.ts";
+import { resolveRegistryModel } from "../domain/remodel-core.ts";
 
 const CAT = [
 	{ provider: "zai", id: "glm-4.5-air" },

@@ -30,21 +30,21 @@ import {
 	ctlSocketPath,
 	removeSnapshotFile,
 	sessionIdFromSessionFile,
-} from "../core/snapshot.ts";
-import { backfillSessionNameLines, buildReopenPiArgs, decideReopen, reopenLabel } from "../tabs/reopen-core.ts";
+} from "../domain/snapshot.ts";
+import { backfillSessionNameLines, buildReopenPiArgs, decideReopen, reopenLabel } from "../domain/reopen-core.ts";
 import { decideClose, quitTabMechanically } from "../tabs/close.ts";
 import {
 	readHandoff,
 	writeHandoff,
 	type HandoffFacts,
 } from "../tabs/handoff.ts";
-import { renderHistory, readSessionReading, countActiveTurnsFile } from "../core/session-reader.ts";
-import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../tabs/dispositions.ts";
-import { readProjection, inheritGoal } from "../board/projection.ts";
+import { renderHistory, readSessionReading, countActiveTurnsFile } from "../domain/session-reader.ts";
+import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../domain/dispositions.ts";
+import { readProjection, inheritGoal } from "../domain/projection.ts";
 import { projectName } from "../dispatch/dispatch.ts";
 import { emitEvent } from "../core/events.ts";
 import { readMergedLedger } from "../board.ts";
-import { openRegistry } from "../core/ownership.ts";
+import { openRegistry } from "../domain/ownership.ts";
 import {
 	piSend,
 	refreshQuestionStatus,
@@ -55,7 +55,7 @@ import {
 } from "../core/context.ts";
 
 /** ManagedTab：registry.reconcile 产物行。 */
-type ManagedTab = ReturnType<ReturnType<typeof import("../core/ownership.ts").openRegistry>["reconcile"]>[number];
+type ManagedTab = ReturnType<ReturnType<typeof import("../domain/ownership.ts").openRegistry>["reconcile"]>[number];
 
 /**
  * 交接助手工厂（tab_handoff 工具与 /handoff 命令复用同一份闭包逻辑）：

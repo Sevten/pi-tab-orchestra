@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { backfillSessionNameLines } from "../tabs/reopen-core.ts";
+import { backfillSessionNameLines } from "../domain/reopen-core.ts";
 
 test("reopen 标签回填会话名：pi SessionManager.list 读到回填名", async () => {
 	const proj = mkdtempSync(join(tmpdir(), "smoke-reopen-"));

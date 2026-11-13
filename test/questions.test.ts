@@ -12,7 +12,7 @@ import {
 	receiptText,
 	routeInput,
 	type PendingQuestion,
-} from "../questions/questions.ts";
+} from "../domain/questions.ts";
 import { BREADCRUMB_ENTER } from "../dispatch/templates.ts";
 import { listMailFor, cleanExpired, type Mail } from "../comm/mailbox.ts";
 

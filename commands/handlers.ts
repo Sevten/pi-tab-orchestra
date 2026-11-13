@@ -15,7 +15,7 @@ import { basename, join } from "node:path";
 import { debugLog, debugLogger } from "../core/debug.ts";
 import { notifyQuiet } from "../core/ui-util.ts";
 import { TAB_ENV_VAR } from "../tabs/tabs.ts";
-import { openRegistry } from "../core/ownership.ts";
+import { openRegistry } from "../domain/ownership.ts";
 import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, startPolling, sweepOrphanDeliveries, wantsWake, type Mail } from "../comm/mailbox.ts";
 import { formatUrgentWakeBody } from "../comm/urgent.ts";
 import { ErrorWatcher, formatErrorMailBody, resolveErrorWatchThreshold, ERROR_WATCH_THRESHOLD_ENV_VAR } from "../supervision/error-watcher.ts";
@@ -36,14 +36,14 @@ import {
 	type QuestionDetails,
 	type RelayDetails,
 	type TombstoneDetails,
-} from "../questions/questions.ts";
-import { renderHistory, readSessionReading, countActiveTurnsFile } from "../core/session-reader.ts";
+} from "../domain/questions.ts";
+import { renderHistory, readSessionReading, countActiveTurnsFile } from "../domain/session-reader.ts";
 import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "../comm/ctl-socket.ts";
-import { resolveRegistryModel } from "../tabs/remodel-core.ts";
+import { resolveRegistryModel } from "../domain/remodel-core.ts";
 import { PolicyEnforcer, validatePolicy, type ToolPolicy } from "../core/policy.ts";
-import { OriginBudget, ORIGIN_BUDGET_CONFIG_FILE, ORIGIN_BUDGET_ENV_VAR, resolveOriginBudget } from "../supervision/origin-budget.ts";
+import { OriginBudget, ORIGIN_BUDGET_CONFIG_FILE, ORIGIN_BUDGET_ENV_VAR, resolveOriginBudget } from "../domain/origin-budget.ts";
 import { POLICY_ENV_VAR, type EntryLike } from "../dispatch/dispatch.ts";
-import { loadMergedDeliveryLedger } from "../tabs/dispositions.ts";
+import { loadMergedDeliveryLedger } from "../domain/dispositions.ts";
 import {
 	SnapshotState,
 	ctlSocketPath,
@@ -51,10 +51,10 @@ import {
 	summarizeToolArgs,
 	writeSnapshotFile,
 	EXPECTED_SILENCE_ENV_VAR,
-} from "../core/snapshot.ts";
+} from "../domain/snapshot.ts";
 import { currentSnapshots, noteInboundEvent, ownSessionIdForGate } from "../board.ts";
 import { deliverOnSettle, resolveOriginSessionId } from "../comm/delivery.ts";
-import { resolveStateRoot } from "../tabs/dispositions.ts";
+import { resolveStateRoot } from "../domain/dispositions.ts";
 import {
 	IDLE_CONFIG_FILE,
 	IDLE_ENV_VAR,
@@ -81,7 +81,7 @@ import {
 import { startWatchdog, type WatchdogHandle } from "../supervision/watchdog.ts";
 import { reconcileLedgersFireAndForget } from "../board/reconcile.ts";
 import { piSend, refreshQuestionStatus, type ExtensionState } from "../core/context.ts";
-import { deliveryRenderMode } from "../board/projection.ts"; // BOARD-EVENTS-UNIFY P2/P3a
+import { deliveryRenderMode } from "../domain/projection.ts"; // BOARD-EVENTS-UNIFY P2/P3a
 
 export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	const { tmux, board } = s;

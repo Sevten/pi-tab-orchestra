@@ -13,9 +13,9 @@
 
 import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { registryPath, openRegistry } from "../core/ownership.ts";
+import { registryPath, openRegistry } from "../domain/ownership.ts";
 import { execTmux, parseListWindows, LIST_FORMAT } from "../tabs/tabs.ts";
-import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "../core/snapshot.ts";
+import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "../domain/snapshot.ts";
 import { emitEvent } from "../core/events.ts"; // BOARD-EVENTS-UNIFY P1：事件日志双写
 import {
 	applyDeadRows,
@@ -29,7 +29,7 @@ import {
 	type DeadRow,
 	type LegacyAliveContext,
 	type WindowIdByLabel,
-} from "./reconcile-core.ts";
+} from "../domain/reconcile-core.ts";
 
 /** 快照缓存 TTL（毫秒）：env 可覆盖，默认 24h。快照是缓存不是记录。 */
 export const SNAPSHOT_TTL_ENV_VAR = "PI_PPS_SNAPSHOT_TTL_MS";

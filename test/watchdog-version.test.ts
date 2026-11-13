@@ -16,7 +16,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runWatchdogTick } from "../supervision/watchdog.ts";
-import { evaluateSignals, resolveThresholds } from "../supervision/watchdog-core.ts";
+import { evaluateSignals, resolveThresholds } from "../domain/watchdog-core.ts";
 import { listMailFor } from "../comm/mailbox.ts";
 import { WATCHDOG_SIGNAL_KINDS, computeCodeVersion, versionsDiffer } from "../core/version.ts";
 

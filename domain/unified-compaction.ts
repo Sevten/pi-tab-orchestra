@@ -23,7 +23,7 @@ import {
 	skeletonInstructions,
 	auditSkeleton,
 	clampSkeleton,
-} from "./board-core.ts";
+} from "../domain/board-core.ts";
 
 /** 结构化事件类型（与新旧版 pi 的 SessionBeforeCompactEvent 均兼容；本仓
  * node_modules 是 0.85.1 旧类型，不导出该事件类型，故本地声明 + 注册处收窄） */

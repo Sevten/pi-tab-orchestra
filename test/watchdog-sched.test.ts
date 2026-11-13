@@ -19,7 +19,7 @@ import {
 	WD_ENABLED_ENV_VAR,
 } from "../supervision/watchdog.ts";
 import { listMailFor } from "../comm/mailbox.ts";
-import { presentedAnomaly } from "../board/board-core.ts";
+import { presentedAnomaly } from "../domain/board-core.ts";
 
 function tempDir(): string {
 	return mkdtempSync(join(tmpdir(), "pps-wd-"));
@@ -225,7 +225,7 @@ test("runWatchdogTick：快照信号 origin 由 registry 供；不在 registry�
 		const { scanAnomalySignals } = await import("../supervision/watchdog.ts");
 		const sigs = scanAnomalySignals(
 			{ stateRoot: root, mailboxDir: mailbox },
-			(await import("../supervision/watchdog-core.ts")).resolveThresholds({}),
+			(await import("../domain/watchdog-core.ts")).resolveThresholds({}),
 			NOW,
 		);
 		const hung = sigs.filter((x) => x.kind === "turn-hung");

@@ -17,9 +17,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { basename } from "node:path";
 import { makeTmux } from "../tabs/tabs.ts";
-import { openRegistry } from "../core/ownership.ts";
-import { sessionIdFromSessionFile } from "../core/snapshot.ts";
-import { readSessionReading, renderHistory } from "../core/session-reader.ts";
+import { openRegistry } from "../domain/ownership.ts";
+import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
+import { readSessionReading, renderHistory } from "../domain/session-reader.ts";
 import { readHandoff } from "../tabs/handoff.ts";
 import { buildReceiptHeader } from "../dispatch/templates.ts";
 

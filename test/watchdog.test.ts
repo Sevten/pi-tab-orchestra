@@ -17,7 +17,7 @@ import {
 	type OutStuckView,
 	type SnapshotView,
 	type WatchSignal,
-} from "../supervision/watchdog-core.ts";
+} from "../domain/watchdog-core.ts";
 
 const NOW = Date.parse("2026-01-10T12:00:00Z");
 const min = (n: number) => new Date(NOW - n * 60000).toISOString();

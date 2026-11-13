@@ -8,8 +8,8 @@ import { test } from "node:test";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { releasedLabels } from "../board/projection.ts";
-import type { TabRecord } from "../board/board-core.ts";
+import { releasedLabels } from "../domain/projection.ts";
+import type { TabRecord } from "../domain/board-core.ts";
 import {
 	deliveryRenderMode,
 	foldProjection,
@@ -18,7 +18,7 @@ import {
 	stateOf,
 	unansweredQuestions,
 	type TabEvent,
-} from "../board/projection.ts";
+} from "../domain/projection.ts";
 
 const AT = "2026-11-10T12:00:00.000Z";
 let seq = 0;
@@ -252,7 +252,7 @@ function snapshotRaw(dir: string): string {
 }
 
 test("出 N：造数/兜底行不进页脚——countsLine/countsKey 只取默认视图域（board-core 联测）", async () => {
-	const { countsLine, countsKey, isLiveOrDebtRow } = await import("../board/board-core.ts");
+	const { countsLine, countsKey, isLiveOrDebtRow } = await import("../domain/board-core.ts");
 	const mk = (over: Record<string, unknown>): TabRecord =>
 		({ label: "x", project: "p", status: "exited", lastAt: "", ...over } as unknown as TabRecord);
 	const junk = mk({ label: "junk-a", counts: { inCount: 0, inQuestions: 0, outCount: 207 } });
@@ -266,7 +266,7 @@ test("出 N：造数/兜底行不进页脚——countsLine/countsKey 只取默�
 /* ---------------- 拉取即销读的写入判据（2026-11-11 复审附带） ---------------- */
 
 test("tabLevelReadNeeded：有未读才写 tab 级 read；全看过/无退场无异常 → 零写入", async () => {
-	const { tabLevelReadNeeded } = await import("../board/projection.ts");
+	const { tabLevelReadNeeded } = await import("../domain/projection.ts");
 	const tab = (over: Record<string, unknown>) =>
 		({
 			tab: "t1",

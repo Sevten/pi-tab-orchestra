@@ -15,8 +15,8 @@
  */
 
 import { MAILBOX_DIR, writeMail, DELIVERY_KINDS, type DeliveryKind, type DeliveryPayload, type Mail } from "./mailbox.ts";
-import { readSessionReading, clipMessage } from "../core/session-reader.ts";
-import { collectEvidence, execGit, type GitRunner } from "../dispatch/evidence.ts";
+import { readSessionReading, clipMessage } from "../domain/session-reader.ts";
+import { collectEvidence, execGit, type GitRunner } from "../domain/evidence.ts";
 import { findLastEnter, type EntryLike } from "../core/breadcrumbs.ts";
 import type { TabMarker } from "../dispatch/dispatch.ts";
 

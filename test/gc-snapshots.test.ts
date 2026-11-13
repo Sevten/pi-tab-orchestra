@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { planSnapshotGc, ORPHAN_REASON_DEFAULT, type SnapshotGcFile, type OwnershipContext, type LegacyAliveContext } from "../board/reconcile-core.ts";
+import { planSnapshotGc, ORPHAN_REASON_DEFAULT, type SnapshotGcFile, type OwnershipContext, type LegacyAliveContext } from "../domain/reconcile-core.ts";
 import {
 	gcOrphanSnapshots,
 	maybeAutoGcSnapshots,

@@ -11,7 +11,7 @@ import {
 	summarizeToolArgs,
 	writeSnapshotFile,
 	type StatusSnapshot,
-} from "../core/snapshot.ts";
+} from "../domain/snapshot.ts";
 
 function makeState(over: Partial<SnapshotOpts> = {}) {
 	let ticks = 0;
@@ -112,7 +112,7 @@ test("snapshot files: write/read/list/remove roundtrip, corrupt → null", () =>
 });
 
 test("sessionIdFromSessionFile：剥时间戳前缀、容无前缀文件名（首验 2026-11-05 修正）", async () => {
-	const { sessionIdFromSessionFile } = await import("../core/snapshot.ts");
+	const { sessionIdFromSessionFile } = await import("../domain/snapshot.ts");
 	assert.equal(
 		sessionIdFromSessionFile("/home/x/sessions/--p--/2026-11-04T16-05-37-648Z_01a1a74f-0af0-74ca-b1af-041d394eee35.jsonl"),
 		"01a1a74f-0af0-74ca-b1af-041d394eee35",

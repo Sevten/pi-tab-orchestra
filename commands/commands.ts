@@ -19,8 +19,8 @@ import { checkTargetPath } from "../core/guards.ts";
 import { insideTmux, unmanagedPiWindows } from "../tabs/tabs.ts";
 import { buildAttachedRecord, matchWindowProbe, resolveAttachTarget, type SocketProbe } from "../tabs/attach.ts";
 import { callCtl } from "../comm/ctl-socket.ts";
-import { ctlDir, ctlSocketPath } from "../core/snapshot.ts";
-import { resolveStateRoot } from "../tabs/dispositions.ts";
+import { ctlDir, ctlSocketPath } from "../domain/snapshot.ts";
+import { resolveStateRoot } from "../domain/dispositions.ts";
 import { locateSessionFile, sessionsRootFor } from "../core/migrate.ts";
 import {
 	candidateLines,

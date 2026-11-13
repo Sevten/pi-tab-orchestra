@@ -20,7 +20,7 @@ import {
 	type QuestionDetails,
 	type RelayDetails,
 	type TombstoneDetails,
-} from "../questions/questions.ts";
+} from "../domain/questions.ts";
 import type { ExtensionState } from "../core/context.ts";
 
 /** content 自带一行抬头时剥掉（渲染层换带样式的表头）。 */

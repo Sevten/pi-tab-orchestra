@@ -28,19 +28,19 @@ import { projectHolder } from "../core/guards.ts";
 
 /** P6: policy 走独立 env（所有派遣都受限，契约已统一为 return） */
 export const POLICY_ENV_VAR = "PI_PROJECT_SWITCHER_POLICY";
-import type { TabRegistry, TabRecord } from "../core/ownership.ts";
+import type { TabRegistry, TabRecord } from "../domain/ownership.ts";
 import { MAILBOX_DIR } from "../comm/mailbox.ts";
 import {
 	buildDownlinkEnv,
 	DOWNLINK_ENV_VAR,
 	writeDownlink,
 } from "../comm/downlink.ts";
-import { EXPECTED_SILENCE_ENV_VAR, sessionIdFromSessionFile } from "../core/snapshot.ts";
+import { EXPECTED_SILENCE_ENV_VAR, sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import {
 	captureRepoState,
 	execGit,
 	type GitRunner,
-} from "./evidence.ts";
+} from "../domain/evidence.ts";
 
 export interface DispatchPlan {
 	mode: "adopt" | "clean" | "carry";

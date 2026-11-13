@@ -37,9 +37,9 @@ export function noteStale(noteUpdatedAt: string | undefined, nowMs: number): boo
 	return Number.isFinite(t) && nowMs - t > NOTE_STALE_MS;
 }
 
-import type { TabDispositions, DeliveryRecord } from "../tabs/dispositions.ts";
-import type { OwnershipSummary } from "./reconcile-core.ts";
-import type { BoardFiveState } from "./projection.ts";
+import type { TabDispositions, DeliveryRecord } from "../domain/dispositions.ts";
+import type { OwnershipSummary } from "../domain/reconcile-core.ts";
+import type { BoardFiveState } from "../domain/projection.ts";
 
 /** §15 定稿：每行欠账两计数——进 N（tab→origin 未处置投递）/ 出 N（origin→tab 未消费下行）。 */
 /** 待处置投递的最小形状（投影 unacked 与旧台账记录同构取这几个字段）。 */

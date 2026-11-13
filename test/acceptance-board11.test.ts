@@ -13,13 +13,13 @@ import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSyn
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { foldProjection, readProjection, stateOf, stateCounts } from "../board/projection.ts";
+import { foldProjection, readProjection, stateOf, stateCounts } from "../domain/projection.ts";
 import { readEvents, appendEvent } from "../core/events.ts";
-import { deadRowsInLedger, applyDeadRows, isTabAliveByLabel } from "../board/reconcile-core.ts";
+import { deadRowsInLedger, applyDeadRows, isTabAliveByLabel } from "../domain/reconcile-core.ts";
 import { reconcileLedgers } from "../board/reconcile.ts";
 import { filterDeadSignals, type WatchSignal } from "../supervision/watchdog.ts";
-import type { TabRecord } from "../board/board-core.ts";
-import type { TabEvent } from "../board/projection.ts";
+import type { TabRecord } from "../domain/board-core.ts";
+import type { TabEvent } from "../domain/projection.ts";
 
 const CODE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const AT = "2026-11-13T08:00:00.000Z";

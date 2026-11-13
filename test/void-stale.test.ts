@@ -13,9 +13,9 @@ import { test } from "node:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { emptyDeliveryLedger, recordDelivery, ackDelivery, tabDispositions } from "../tabs/dispositions.ts";
+import { emptyDeliveryLedger, recordDelivery, ackDelivery, tabDispositions } from "../domain/dispositions.ts";
 import { scanLedgerForDeadLetters, voidStaleDeliveries, VOID_BY } from "../supervision/void-stale.ts";
-import { foldProjection } from "../board/projection.ts";
+import { foldProjection } from "../domain/projection.ts";
 import type { TabEvent } from "../core/events.ts";
 
 const NOW = Date.parse("2026-11-10T12:00:00.000Z");
@@ -99,8 +99,8 @@ test("①void 落盘（P3a 事件版）：只落 void 事件；旧文件不回�
 		assert.equal(voidEv["recordId"], "old-1");
 		assert.equal(voidEv["by"], VOID_BY);
 		// ① 默认视图消失：事件投影叠加后 old-1 不计（视图隐藏、记录仍在可查）
-		const { loadMergedDeliveryLedger, applyEventOverlay, tabDispositions } = await import("../tabs/dispositions.ts");
-		const { readProjection } = await import("../board/projection.ts");
+		const { loadMergedDeliveryLedger, applyEventOverlay, tabDispositions } = await import("../domain/dispositions.ts");
+		const { readProjection } = await import("../domain/projection.ts");
 		const merged = loadMergedDeliveryLedger("_view", root);
 		const proj = readProjection(root);
 		assert.ok(!proj.degraded);
