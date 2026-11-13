@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decide, validatePolicy, PolicyEnforcer, describePolicy, policyClause, READONLY_TOOLS } from "../dispatch/policy.ts";
+import { decide, validatePolicy, PolicyEnforcer, describePolicy, policyClause, READONLY_TOOLS } from "../core/policy.ts";
 import { buildDispatchMessage } from "../dispatch/dispatch.ts";
 
 test("无 policy：一切放行", () => {

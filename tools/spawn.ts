@@ -18,11 +18,11 @@ import {
 	LIST_SESSIONS_DESCRIPTION,
 	type SwitchMode,
 } from "../dispatch/templates.ts";
-import { checkTargetPath } from "../dispatch/guards.ts";
+import { checkTargetPath } from "../core/guards.ts";
 import { listSessions, resolveAdoptTarget } from "../core/discovery.ts";
 import { insideTmux } from "../tabs/tabs.ts";
-import { effectiveModel, execListModel, MODEL_ENV_VAR, validateModelSpec } from "../dispatch/model.ts";
-import { validatePolicy, type ToolPolicy } from "../dispatch/policy.ts";
+import { effectiveModel, execListModel, MODEL_ENV_VAR, validateModelSpec } from "../core/model.ts";
+import { validatePolicy, type ToolPolicy } from "../core/policy.ts";
 import {
 	dispatchToTab,
 	extractGoal,
@@ -30,7 +30,7 @@ import {
 	type DispatchPlan,
 } from "../dispatch/dispatch.ts";
 import { readProjection, releasedLabels, inheritGoal } from "../board/projection.ts";
-import { emitEvent } from "../board/events.ts";
+import { emitEvent } from "../core/events.ts";
 import { downlinkPending, discardDownlink } from "../comm/downlink.ts";
 import { watchKickoff } from "../dispatch/kickoff.ts";
 import { piSend, requireDirInfo, tmuxUnavailableMessage, type ExtensionState } from "../core/context.ts";

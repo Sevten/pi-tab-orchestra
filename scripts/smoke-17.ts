@@ -8,7 +8,7 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { formatEnvelopeHeader, truncationMarker } from "../comm/envelope.ts";
+import { formatEnvelopeHeader, truncationMarker } from "../core/envelope.ts";
 import {
 	ackDelivery,
 	emptyDeliveryLedger,

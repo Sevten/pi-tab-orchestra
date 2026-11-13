@@ -178,7 +178,7 @@ test("S2/S4 验收：无 board 记录的孤儿投递合成「已退」行，逐�
 	process.env.PI_PPS_EVENTS_PROJECT = "dead-proj";
 	try {
 		const { collectRecords } = await import("../board.ts");
-		const { emitEvent } = await import("../board/events.ts");
+		const { emitEvent } = await import("../core/events.ts");
 		const before = collectRecords([], "origin-test", { available: false, windowIdByLabel: new Map(), aliveWindowIds: new Set() });
 		const rows = before.records.filter((r) => r.orphanDeliveryRow);
 		const labels = rows.map((r) => r.label).sort();

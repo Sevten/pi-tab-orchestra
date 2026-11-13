@@ -66,7 +66,7 @@ import {
 import { STATE_ROOT, STATE_ROOT_ENV_VAR, listSnapshotSessionIds, readSnapshotFile } from "./core/snapshot.ts";
 import { MAILBOX_DIR } from "./comm/mailbox.ts";
 import { scanAnomalySignals } from "./supervision/watchdog.ts";
-import { readEvents, emitEvent, projectForTab } from "./board/events.ts";
+import { readEvents, emitEvent, projectForTab } from "./core/events.ts";
 import { resolveThresholds } from "./supervision/watchdog-core.ts";
 import { execTmux, parseListWindows, LIST_FORMAT, TAB_ENV_VAR } from "./tabs/tabs.ts";
 import { parseTabMarker } from "./dispatch/dispatch.ts";

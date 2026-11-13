@@ -42,7 +42,7 @@ import { renderHistory, readSessionReading, countActiveTurnsFile } from "../core
 import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../tabs/dispositions.ts";
 import { readProjection, inheritGoal } from "../board/projection.ts";
 import { projectName } from "../dispatch/dispatch.ts";
-import { emitEvent } from "../board/events.ts";
+import { emitEvent } from "../core/events.ts";
 import { readMergedLedger } from "../board.ts";
 import { openRegistry } from "../core/ownership.ts";
 import {

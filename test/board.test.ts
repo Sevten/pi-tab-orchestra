@@ -1493,7 +1493,7 @@ test("审计必修2：真实写路径负向用例——测试环境直接写生�
 			/拒绝写生产状态目录/,
 			"写生产 mailbox 子目录必须抛错（原护栏对子目录空转）",
 		);
-		const { appendEvent } = await import("../board/events.ts");
+		const { appendEvent } = await import("../core/events.ts");
 		assert.throws(
 			() => appendEvent(join(prod, "events", "demo"), { type: "note", tab: "t", text: "x" }),
 			/拒绝写生产状态目录/,

@@ -16,7 +16,7 @@
 import { realpathSync } from "node:fs";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { listSessions } from "../core/discovery.ts";
-import { checkTargetPath } from "../dispatch/guards.ts";
+import { checkTargetPath } from "../core/guards.ts";
 import type { DispatchPlan } from "../dispatch/dispatch.ts";
 import { migrateSessionFile, validateSwitchInput } from "../tabs/inplace.ts";
 import { formatReport, locateSessionFile, migrateSessions, sessionsRootFor, type MigrateOptions } from "../core/migrate.ts";

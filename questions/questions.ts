@@ -16,7 +16,7 @@
  * 接线全在 index.ts，便于单测。
  */
 
-import { findLastEnter, type EntryLike } from "../dispatch/breadcrumbs.ts";
+import { findLastEnter, type EntryLike } from "../core/breadcrumbs.ts";
 import { MAILBOX_DIR, writeMail, type Mail, type QuestionPayload, type SystemNotice } from "../comm/mailbox.ts";
 import { fmtDuration } from "../board/board-core.ts";
 import type { TabMarker } from "../dispatch/dispatch.ts";

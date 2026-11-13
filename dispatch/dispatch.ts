@@ -19,12 +19,12 @@ import {
 	findLastEnter,
 	writeEnter,
 	type EntryLike,
-} from "./breadcrumbs.ts";
+} from "../core/breadcrumbs.ts";
 export type { EntryLike };
 import { TAB_ENV_VAR, type Tmux } from "../tabs/tabs.ts";
 import { irreversibleSection } from "./templates.ts";
-import { policyClause, type ToolPolicy } from "./policy.ts";
-import { projectHolder } from "./guards.ts";
+import { policyClause, type ToolPolicy } from "../core/policy.ts";
+import { projectHolder } from "../core/guards.ts";
 
 /** P6: policy 走独立 env（所有派遣都受限，契约已统一为 return） */
 export const POLICY_ENV_VAR = "PI_PROJECT_SWITCHER_POLICY";

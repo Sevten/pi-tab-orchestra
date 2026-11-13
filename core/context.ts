@@ -18,7 +18,7 @@ import { DOWNLINK_ENV_VAR, parseDownlinkEnv } from "../comm/downlink.ts";
 import { QuestionBoard, STATUS_KEY } from "../questions/questions.ts";
 import type { SnapshotState } from "./snapshot.ts";
 import type { ErrorWatcher } from "../supervision/error-watcher.ts";
-import type { PolicyEnforcer } from "../dispatch/policy.ts";
+import type { PolicyEnforcer } from "./policy.ts";
 import type { OriginBudget } from "../supervision/origin-budget.ts";
 import type { WatchdogHandle } from "../supervision/watchdog.ts";
 import type { IdleWatchdog } from "../tabs/idle-exit.ts";

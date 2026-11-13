@@ -26,7 +26,7 @@ import { callCtl } from "../comm/ctl-socket.ts";
 import { ctlSocketPath } from "../core/snapshot.ts";
 import { writeDownlink } from "../comm/downlink.ts";
 import { parseTabMarker, projectName } from "../dispatch/dispatch.ts";
-import { emitEvent, projectForTab } from "../board/events.ts";
+import { emitEvent, projectForTab } from "../core/events.ts";
 import { resolveStateRoot } from "../tabs/dispositions.ts";
 import {
 	MSG_DELIVERY,

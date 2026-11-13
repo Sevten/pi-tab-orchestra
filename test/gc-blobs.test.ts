@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, readdirSync, existsSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gcBlobs, refCountsBySlug, selectBlobCandidates, resolveBlobMaxAgeMs, BLOB_GC_MAX_AGE_DAYS_ENV_VAR } from "../board/gc-blobs.ts";
-import { putBlob, emitEvent } from "../board/events.ts";
+import { putBlob, emitEvent } from "../core/events.ts";
 
 const NOW = Date.parse("2026-11-10T12:00:00.000Z");
 const DAY = 24 * 3600 * 1000;

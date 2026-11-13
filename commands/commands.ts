@@ -15,7 +15,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { readdirSync } from "node:fs";
 import { notifyQuiet } from "../core/ui-util.ts";
 import { registerProjectCommands } from "./commands-project.ts";
-import { checkTargetPath } from "../dispatch/guards.ts";
+import { checkTargetPath } from "../core/guards.ts";
 import { insideTmux, unmanagedPiWindows } from "../tabs/tabs.ts";
 import { buildAttachedRecord, matchWindowProbe, resolveAttachTarget, type SocketProbe } from "../tabs/attach.ts";
 import { callCtl } from "../comm/ctl-socket.ts";

@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { emitEvent, readEmitFailures, readEvents } from "../board/events.ts";
+import { emitEvent, readEmitFailures, readEvents } from "../core/events.ts";
 import {
 	deliveryReconcileLine,
 	missingDeliveryEvents,

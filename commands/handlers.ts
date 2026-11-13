@@ -40,7 +40,7 @@ import {
 import { renderHistory, readSessionReading, countActiveTurnsFile } from "../core/session-reader.ts";
 import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "../comm/ctl-socket.ts";
 import { resolveRegistryModel } from "../tabs/remodel-core.ts";
-import { PolicyEnforcer, validatePolicy, type ToolPolicy } from "../dispatch/policy.ts";
+import { PolicyEnforcer, validatePolicy, type ToolPolicy } from "../core/policy.ts";
 import { OriginBudget, ORIGIN_BUDGET_CONFIG_FILE, ORIGIN_BUDGET_ENV_VAR, resolveOriginBudget } from "../supervision/origin-budget.ts";
 import { POLICY_ENV_VAR, type EntryLike } from "../dispatch/dispatch.ts";
 import { loadMergedDeliveryLedger } from "../tabs/dispositions.ts";
@@ -63,8 +63,8 @@ import {
 	resolveIdleConfig,
 	tombstoneEventText,
 } from "../tabs/idle-exit.ts";
-import { emitEvent, readEvents, resolveEventsRoot } from "../board/events.ts";
-import { findLastEnter } from "../dispatch/breadcrumbs.ts";
+import { emitEvent, readEvents, resolveEventsRoot } from "../core/events.ts";
+import { findLastEnter } from "../core/breadcrumbs.ts";
 import { parseTabMarker, projectName, writeTabEnterBreadcrumb } from "../dispatch/dispatch.ts";
 import {
 	claimKickoffMail,

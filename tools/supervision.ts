@@ -22,7 +22,7 @@ import {
 	resolveStateRoot,
 } from "../tabs/dispositions.ts";
 import { readProjection } from "../board/projection.ts";
-import { emitEvent, projectForTab } from "../board/events.ts";
+import { emitEvent, projectForTab } from "../core/events.ts";
 import { mergeAckCandidates, resolveAckTarget, type AckCandidate } from "../comm/ack-target.ts";
 import {
 	annotateByIdsOnDisk,

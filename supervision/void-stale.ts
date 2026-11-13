@@ -26,7 +26,7 @@ import {
 	type DeliveryLedger,
 	type DeliveryRecord,
 } from "../tabs/dispositions.ts";
-import { emitEvent } from "../board/events.ts";
+import { emitEvent } from "../core/events.ts";
 import { readProjection } from "../board/projection.ts";
 
 export const VOID_BY = "system:dead-letter-void";

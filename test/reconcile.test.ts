@@ -104,7 +104,7 @@ test("tab_note 事件化（P3a）：note 落事件、投影 fold 取最新；不
 	const root = mkdtempSync(join(tmpdir(), "pps-note-"));
 	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
 	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = join(root, "board");
-	const { emitEvent } = await import("../board/events.ts");
+	const { emitEvent } = await import("../core/events.ts");
 	const { readProjection } = await import("../board/projection.ts");
 	try {
 		// note 落事件（P3a：tab_note 工具不再写台账文件，直接 emit）

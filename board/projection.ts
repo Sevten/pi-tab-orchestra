@@ -19,7 +19,7 @@
  */
 import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { readEvents, resolveEventsRoot, type TabEvent } from "./events.ts";
+import { readEvents, resolveEventsRoot, type TabEvent } from "../core/events.ts";
 export type { TabEvent };
 
 /* ------------------------------------------------------------------ */

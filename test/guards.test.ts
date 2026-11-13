@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkTargetPath, reportIssues } from "../dispatch/guards.ts";
+import { checkTargetPath, reportIssues } from "../core/guards.ts";
 import { contractReturn, buildKickoff } from "../dispatch/templates.ts";
-import { projectHolder } from "../dispatch/guards.ts";
+import { projectHolder } from "../core/guards.ts";
 
 /* guards.ts ---------------------------------------------------------- */
 

@@ -10,7 +10,7 @@ import {
 	dispatchToTab,
 	type DispatchPlan,
 } from "../dispatch/dispatch.ts";
-import { findLastEnter, type EntryLike } from "../dispatch/breadcrumbs.ts";
+import { findLastEnter, type EntryLike } from "../core/breadcrumbs.ts";
 import { openRegistry } from "../core/ownership.ts";
 import type { GitRunner } from "../dispatch/evidence.ts";
 import { sessionIdFromSessionFile } from "../core/snapshot.ts";
@@ -230,7 +230,7 @@ test("dispatchToTab: plan.model 传入 pi --model 参数，未指定则不带", 
 /* 护栏 20：同仓并发防护 ------------------------------------------------ */
 
 test("guards.projectHolder: 路径归一后机械判定（零 LLM）", async () => {
-	const { projectHolder } = await import("../dispatch/guards.ts");
+	const { projectHolder } = await import("../core/guards.ts");
 	const tabs = [
 		{ windowId: "@1", label: "a-1", project: "/proj/a/" },
 		{ windowId: "@2", label: "b-2", project: "/proj/b" },

@@ -25,7 +25,7 @@ import {
 } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { emitEvent } from "../board/events.ts"; // BOARD-EVENTS-UNIFY P1：事件日志双写
+import { emitEvent } from "../core/events.ts"; // BOARD-EVENTS-UNIFY P1：事件日志双写
 
 /** per-dispatch 邮箱位置（env 标记；与 kick 同一通道位置）。 */
 export const DOWNLINK_ENV_VAR = "PI_PROJECT_SWITCHER_DOWNLINK";

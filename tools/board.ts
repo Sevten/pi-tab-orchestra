@@ -20,7 +20,7 @@ import { collectRecords, currentSnapshots, refreshOwnershipContext } from "../bo
 import { annotateSnapshotRunning } from "../board/reconcile-core.ts";
 import { applyBoardFilter, validateBoardFilter, zeroHitNote } from "../board/board-filter.ts";
 import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../tabs/dispositions.ts";
-import { emitEvent, projectForTab, readEmitFailures } from "../board/events.ts";
+import { emitEvent, projectForTab, readEmitFailures } from "../core/events.ts";
 import { deliveryReconcileLine, reconcileDeliveryEvents } from "../comm/delivery-reconcile.ts";
 import { readProjection, tabLevelReadNeeded } from "../board/projection.ts";
 import { presentedAnomaly, renderBoard, resolveRecentWindowMs } from "../board/board-core.ts";

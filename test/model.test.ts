@@ -6,7 +6,7 @@ import {
 	modelSearchSpec,
 	validateModelSpec,
 	type ModelListRunner,
-} from "../dispatch/model.ts";
+} from "../core/model.ts";
 
 test("MODEL_ENV_VAR naming follows the PI_PROJECT_SWITCHER_* family", () => {
 	assert.equal(MODEL_ENV_VAR, "PI_PROJECT_SWITCHER_MODEL");

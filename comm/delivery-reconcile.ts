@@ -20,7 +20,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadMergedDeliveryLedger, type DeliveryRecord } from "../tabs/dispositions.ts";
-import { emitEvent, fixedStateRoot, readEvents } from "../board/events.ts";
+import { emitEvent, fixedStateRoot, readEvents } from "../core/events.ts";
 import { assertNotProductionStateRoot } from "../core/test-guard.ts";
 
 /** 一条“账有、事件没有”的投递。 */

@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { emptyDeliveryLedger, recordDelivery, ackDelivery, tabDispositions } from "../tabs/dispositions.ts";
 import { scanLedgerForDeadLetters, voidStaleDeliveries, VOID_BY } from "../supervision/void-stale.ts";
 import { foldProjection } from "../board/projection.ts";
-import type { TabEvent } from "../board/events.ts";
+import type { TabEvent } from "../core/events.ts";
 
 const NOW = Date.parse("2026-11-10T12:00:00.000Z");
 const OLD = "2026-11-08T12:00:00.000Z"; // 48h 前
