@@ -14,7 +14,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { emptyDeliveryLedger, recordDelivery, ackDelivery, tabDispositions } from "../domain/dispositions.ts";
-import { scanLedgerForDeadLetters, voidStaleDeliveries, VOID_BY } from "../supervision/void-stale.ts";
+import { scanLedgerForDeadLetters, voidStaleDeliveries, VOID_BY } from "../infra/void-stale.ts";
 import { foldProjection } from "../domain/projection.ts";
 import type { TabEvent } from "../core/events.ts";
 

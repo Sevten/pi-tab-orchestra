@@ -15,11 +15,11 @@
 
 import { realpathSync } from "node:fs";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { listSessions } from "../core/discovery.ts";
+import { listSessions } from "../infra/discovery.ts";
 import { checkTargetPath } from "../core/guards.ts";
 import type { DispatchPlan } from "../dispatch/dispatch.ts";
-import { migrateSessionFile, validateSwitchInput } from "../tabs/inplace.ts";
-import { formatReport, locateSessionFile, migrateSessions, sessionsRootFor, type MigrateOptions } from "../core/migrate.ts";
+import { migrateSessionFile, validateSwitchInput } from "../infra/inplace.ts";
+import { formatReport, locateSessionFile, migrateSessions, sessionsRootFor, type MigrateOptions } from "../infra/migrate.ts";
 import { notifyQuiet } from "../core/ui-util.ts";
 
 type CommandCtx = Parameters<

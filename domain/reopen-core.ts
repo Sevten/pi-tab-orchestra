@@ -7,7 +7,7 @@
  * 与参数构造，spawn/registry 落地在 index.ts 工具体内。
  */
 
-import { sanitizeLabel } from "../tabs/tabs.ts";
+import { sanitizeLabel } from "../board/tabs.ts";
 
 /** pi CLI 等价 CLI：`--resume` 是选择器（无参数形态），定点打开既有会话
  *  用 `--session <file>`（path 形态，加载既有历史即为 resume 语义）。 */

@@ -20,8 +20,8 @@ import {
 	deliveryReconcileLine,
 	missingDeliveryEvents,
 	reconcileDeliveryEvents,
-} from "../comm/delivery-reconcile.ts";
-import { sweepOrphanDeliveries, wantsWake, type Mail } from "../comm/mailbox.ts";
+} from "../delivery/delivery-reconcile.ts";
+import { sweepOrphanDeliveries, wantsWake, type Mail } from "../delivery/mailbox.ts";
 
 const roots: string[] = [];
 function tmpRoot(): string {
@@ -222,7 +222,7 @@ describe("单 1 验收补充：新代码下连续交付 3 次 → 台账/事件/
 				);
 			}
 			const [{ collectRecords }, { readProjection }, { loadMergedDeliveryLedger }] = await Promise.all([
-				import("../board.ts"),
+				import("../board/board.ts"),
 				import("../domain/projection.ts"),
 				import("../domain/dispositions.ts"),
 			]);

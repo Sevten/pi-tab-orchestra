@@ -11,7 +11,7 @@ import {
 	writeKickoffMail,
 	type WatcherDeps,
 } from "../dispatch/kickoff.ts";
-import { probeScreenState } from "../tabs/tabs.ts";
+import { probeScreenState } from "../board/tabs.ts";
 
 /* env + mail roundtrip ------------------------------------------------ */
 
@@ -158,7 +158,7 @@ test("probeScreenState: classifies ready / blocked / unknown / gone", async () =
 test("cleanStaleKickMails: 只清过期 kick 邮件，报告/新 kick 不动", async () => {
 	const fs = await import("node:fs/promises");
 	const { writeKickoffMail, cleanStaleKickMails, resolveKickTtlMs } = await import("../dispatch/kickoff.ts");
-	const { writeMail } = await import("../comm/mailbox.ts");
+	const { writeMail } = await import("../delivery/mailbox.ts");
 	const dir = await fs.mkdtemp("/tmp/pps-kickttl-");
 	try {
 		// 旧 kick（25h 前，mtime 由 utimes 设定）

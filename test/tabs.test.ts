@@ -9,7 +9,7 @@ import {
 	unmanagedPiWindows,
 	currentWindowId,
 	shQuote,
-} from "../tabs/tabs.ts";
+} from "../board/tabs.ts";
 
 test("insideTmux: keyed off TMUX env", () => {
 	assert.equal(insideTmux({ TMUX: "/tmp/x,1,2" }), true);

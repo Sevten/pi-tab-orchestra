@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync, symlinkSync, existsSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { makeTmux, TAB_ENV_VAR } from "../tabs/tabs.ts";
+import { makeTmux, TAB_ENV_VAR } from "../board/tabs.ts";
 
 const REPO = process.cwd();
 // 事件写入隔离（2026-11-11）：e2e 造数不得落生产事件日志（曾以 sender label "steward"

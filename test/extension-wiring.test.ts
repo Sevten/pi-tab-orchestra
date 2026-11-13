@@ -21,14 +21,14 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import createExtension from "../index.ts";
-import { CtlServer } from "../comm/ctl-socket.ts";
+import { CtlServer } from "../infra/ctl-socket.ts";
 import { ctlSocketPath, snapshotPath, STATE_ROOT } from "../domain/snapshot.ts";
-import { MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, writeMail, type Mail } from "../comm/mailbox.ts";
+import { MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, writeMail, type Mail } from "../delivery/mailbox.ts";
 import { MSG_QUESTION, MSG_RELAY, MSG_DELIVERY, MSG_DOWNLINK, MSG_TOMBSTONE, STATUS_KEY } from "../domain/questions.ts";
-import { writeDownlink, listDownlinksFor } from "../comm/downlink.ts";
-import { runWatchdogTick } from "../supervision/watchdog.ts";
+import { writeDownlink, listDownlinksFor } from "../delivery/downlink.ts";
+import { runWatchdogTick } from "../watchdog/watchdog.ts";
 import { presentedAnomaly } from "../domain/board-core.ts";
-import { listMailFor } from "../comm/mailbox.ts";
+import { listMailFor } from "../delivery/mailbox.ts";
 
 /**
  * 单 1：上行事件现在带显式 project（落在该 tab 所属项目的 slug 下），
@@ -702,7 +702,7 @@ test("补录十七（§8-4）：watchdog 通知走统一队列——delivery 信
  * watchdog 催办解除（此前全仓无生产者，该判据恒假）。
  */
 test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解除", { skip: process.env.TMUX ? false : "需要 tmux（真实工具路径含 makeTmux 校验）" }, async () => {
-	const { makeTmux } = await import("../tabs/tabs.ts");
+	const { makeTmux } = await import("../board/tabs.ts");
 	const { openRegistry } = await import("../domain/ownership.ts");
 	const { readProjection } = await import("../domain/projection.ts");
 	const wins = await makeTmux().listWindows();
@@ -826,7 +826,7 @@ test("portfolio 定点查询发 tab 级 read（清异常/退场未读），不�
 			v: 1, updatedAt: now,
 			tabs: { "tab-pf": { label: "tab-pf", project: "/p", status: "running", lastAt: now } },
 		}));
-		const boardExt = (await import("../board.ts")).default as unknown as (a: unknown) => void;
+		const boardExt = (await import("../board/board.ts")).default as unknown as (a: unknown) => void;
 		boardExt(api);
 		const ctx = {
 			sessionManager: { getSessionId: () => "origin-pf", getEntries: () => [] },

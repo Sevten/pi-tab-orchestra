@@ -8,7 +8,7 @@ import { test } from "node:test";
 
 test("delivery-wake 退役：判新/扫描/文案导出全部退场，无残留信号面", async () => {
 	const core = await import("../domain/watchdog-core.ts");
-	const wd = await import("../supervision/watchdog.ts");
+	const wd = await import("../watchdog/watchdog.ts");
 	assert.equal("evaluateDeliveryWakeSignals" in core, false, "判新函数已删");
 	assert.equal("formatWakeLine" in core, false, "便条文案已删");
 	assert.equal("scanUnconsumedDeliveries" in wd, false, "候选扫描已删");

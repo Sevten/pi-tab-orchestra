@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { encodeSessionDir, migrateSessionFile, validateSwitchInput } from "../tabs/inplace.ts";
+import { encodeSessionDir, migrateSessionFile, validateSwitchInput } from "../infra/inplace.ts";
 
 function makeFakeSessionsRoot(): { root: string; oldProject: string; sessionFile: string } {
 	const root = mkdtempSync(join(tmpdir(), "switcher-inplace-"));

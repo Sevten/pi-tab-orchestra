@@ -16,17 +16,17 @@ import { readdirSync } from "node:fs";
 import { notifyQuiet } from "../core/ui-util.ts";
 import { registerProjectCommands } from "./commands-project.ts";
 import { checkTargetPath } from "../core/guards.ts";
-import { insideTmux, unmanagedPiWindows } from "../tabs/tabs.ts";
-import { buildAttachedRecord, matchWindowProbe, resolveAttachTarget, type SocketProbe } from "../tabs/attach.ts";
-import { callCtl } from "../comm/ctl-socket.ts";
+import { insideTmux, unmanagedPiWindows } from "../board/tabs.ts";
+import { buildAttachedRecord, matchWindowProbe, resolveAttachTarget, type SocketProbe } from "../infra/attach.ts";
+import { callCtl } from "../infra/ctl-socket.ts";
 import { ctlDir, ctlSocketPath } from "../domain/snapshot.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
-import { locateSessionFile, sessionsRootFor } from "../core/migrate.ts";
+import { locateSessionFile, sessionsRootFor } from "../infra/migrate.ts";
 import {
 	candidateLines,
 	resolveHandoffTarget,
 	type HandoffCandidate,
-} from "../tabs/handoff.ts";
+} from "../infra/handoff.ts";
 import { projectName, type DispatchPlan } from "../dispatch/dispatch.ts";
 import { buildHandoffBrief } from "../dispatch/templates.ts";
 import { makeHandoffHelpers } from "../tools/lifecycle.ts";

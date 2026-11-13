@@ -6,7 +6,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { writeDownlink, takeDownlink, cleanStaleDownlinks } from "../comm/downlink.ts";
+import { writeDownlink, takeDownlink, cleanStaleDownlinks } from "../delivery/downlink.ts";
 import { resolveEventsRoot, readEvents } from "../core/events.ts";
 
 const stateRoot = process.argv[2] ?? mkdtempSync(join(tmpdir(), "pps-events-smoke-"));

@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { mkdirSync, mkdtempSync, readdirSync, existsSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gcBlobs, refCountsBySlug, selectBlobCandidates, resolveBlobMaxAgeMs, BLOB_GC_MAX_AGE_DAYS_ENV_VAR } from "../board/gc-blobs.ts";
+import { gcBlobs, refCountsBySlug, selectBlobCandidates, resolveBlobMaxAgeMs, BLOB_GC_MAX_AGE_DAYS_ENV_VAR } from "../infra/gc-blobs.ts";
 import { putBlob, emitEvent } from "../core/events.ts";
 
 const NOW = Date.parse("2026-11-10T12:00:00.000Z");

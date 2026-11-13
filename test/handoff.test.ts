@@ -16,7 +16,7 @@ import {
 	writeHandoff,
 	type HandoffCandidate,
 	type HandoffRecord,
-} from "../tabs/handoff.ts";
+} from "../infra/handoff.ts";
 import { buildHandoffBrief, buildReceiptHeader, handoffMarker } from "../dispatch/templates.ts";
 import { formatAlert } from "../domain/watchdog-core.ts";
 

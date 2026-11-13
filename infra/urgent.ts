@@ -18,7 +18,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { writeMail, URGENT_REASONS, isUrgentReason, type UrgentPayload } from "./mailbox.ts";
+import { writeMail, URGENT_REASONS, isUrgentReason, type UrgentPayload } from "../delivery/mailbox.ts";
 import { assertNotProductionStateRoot } from "../core/test-guard.ts";
 
 // 封闭理由码正本在 mailbox.ts（邮箱收侧校验同源）；此处转出口供工具/测试引用。

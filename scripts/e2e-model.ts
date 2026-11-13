@@ -4,7 +4,7 @@
  * process actually runs with --model (ps args) — model-of-record proof.
  * Run: node scripts/e2e-model.ts
  */
-import { makeTmux } from "../tabs/tabs.ts";
+import { makeTmux } from "../board/tabs.ts";
 import { dispatchToTab, prepareSession } from "../dispatch/dispatch.ts";
 import { openRegistry } from "../domain/ownership.ts";
 import { execFile } from "node:child_process";

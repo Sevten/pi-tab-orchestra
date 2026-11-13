@@ -16,11 +16,11 @@ import { mkdtempSync, rmSync, readFileSync, mkdirSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { basename } from "node:path";
-import { makeTmux } from "../tabs/tabs.ts";
+import { makeTmux } from "../board/tabs.ts";
 import { openRegistry } from "../domain/ownership.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import { readSessionReading, renderHistory } from "../domain/session-reader.ts";
-import { readHandoff } from "../tabs/handoff.ts";
+import { readHandoff } from "../infra/handoff.ts";
 import { buildReceiptHeader } from "../dispatch/templates.ts";
 
 const REPO = process.cwd();

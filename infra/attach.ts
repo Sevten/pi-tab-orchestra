@@ -9,7 +9,7 @@
  * 纯函数集合：tmux/registry/ctl 探测的接线在 index.ts。
  */
 
-import type { WindowInfo } from "./tabs.ts";
+import type { WindowInfo } from "../board/tabs.ts";
 import type { TabRecord } from "../domain/ownership.ts";
 
 /** /attach 目标资格判定（纯）。 */

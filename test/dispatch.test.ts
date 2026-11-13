@@ -116,7 +116,7 @@ const NOW = "f6e5d4c3b2a1908f7e6d5c4b3a29180f7e6d5c4b";
 test("dispatchToTab: kickoff mailed, no blocking injection, no hidden ledger", async () => {
 	const fs = await import("node:fs/promises");
 	const { openRegistry } = await import("../domain/ownership.ts");
-	const { listDownlinksFor, takeDownlink, DOWNLINK_ENV_VAR } = await import("../comm/downlink.ts");
+	const { listDownlinksFor, takeDownlink, DOWNLINK_ENV_VAR } = await import("../delivery/downlink.ts");
 	const dir = await fs.mkdtemp("/tmp/pps-disp-");
 	try {
 		const HEAD = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0";

@@ -10,7 +10,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { makeTmux } from "../tabs/tabs.ts";
+import { makeTmux } from "../board/tabs.ts";
 import { execFileSync } from "node:child_process";
 
 const REPO = process.cwd();

@@ -11,8 +11,8 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deliverOnSettle, buildLazyInjection, LAZY_INJECTION } from "../comm/delivery.ts";
-import { listMailFor, writeMail } from "../comm/mailbox.ts";
+import { deliverOnSettle, buildLazyInjection, LAZY_INJECTION } from "../delivery/delivery.ts";
+import { listMailFor, writeMail } from "../delivery/mailbox.ts";
 import { answerForTab } from "../domain/questions.ts";
 import { loadReading, renderHistory } from "../domain/session-reader.ts";
 

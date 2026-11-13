@@ -11,17 +11,17 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readdirSync, statSync } from "node:fs";
-import { makeTmux } from "../tabs/tabs.ts";
+import { makeTmux } from "../board/tabs.ts";
 import { openRegistry } from "../domain/ownership.ts";
-import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR } from "../comm/mailbox.ts";
-import { DOWNLINK_ENV_VAR, parseDownlinkEnv } from "../comm/downlink.ts";
+import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR } from "../delivery/mailbox.ts";
+import { DOWNLINK_ENV_VAR, parseDownlinkEnv } from "../delivery/downlink.ts";
 import { QuestionBoard, STATUS_KEY } from "../domain/questions.ts";
 import type { SnapshotState } from "../domain/snapshot.ts";
-import type { ErrorWatcher } from "../supervision/error-watcher.ts";
+import type { ErrorWatcher } from "../watchdog/error-watcher.ts";
 import type { PolicyEnforcer } from "./policy.ts";
 import type { OriginBudget } from "../domain/origin-budget.ts";
-import type { WatchdogHandle } from "../supervision/watchdog.ts";
-import type { IdleWatchdog } from "../tabs/idle-exit.ts";
+import type { WatchdogHandle } from "../watchdog/watchdog.ts";
+import type { IdleWatchdog } from "../infra/idle-exit.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 
 /** tmux 门面（makeTmux 产物）的形状。 */

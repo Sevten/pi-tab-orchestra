@@ -14,11 +14,11 @@ import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { debugLog, debugLogger } from "../core/debug.ts";
 import { notifyQuiet } from "../core/ui-util.ts";
-import { TAB_ENV_VAR } from "../tabs/tabs.ts";
+import { TAB_ENV_VAR } from "../board/tabs.ts";
 import { openRegistry } from "../domain/ownership.ts";
-import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, startPolling, sweepOrphanDeliveries, wantsWake, type Mail } from "../comm/mailbox.ts";
-import { formatUrgentWakeBody } from "../comm/urgent.ts";
-import { ErrorWatcher, formatErrorMailBody, resolveErrorWatchThreshold, ERROR_WATCH_THRESHOLD_ENV_VAR } from "../supervision/error-watcher.ts";
+import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, startPolling, sweepOrphanDeliveries, wantsWake, type Mail } from "../delivery/mailbox.ts";
+import { formatUrgentWakeBody } from "../infra/urgent.ts";
+import { ErrorWatcher, formatErrorMailBody, resolveErrorWatchThreshold, ERROR_WATCH_THRESHOLD_ENV_VAR } from "../watchdog/error-watcher.ts";
 import {
 	answerForTab,
 	MSG_QUESTION,
@@ -38,7 +38,7 @@ import {
 	type TombstoneDetails,
 } from "../domain/questions.ts";
 import { renderHistory, readSessionReading, countActiveTurnsFile } from "../domain/session-reader.ts";
-import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "../comm/ctl-socket.ts";
+import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "../infra/ctl-socket.ts";
 import { resolveRegistryModel } from "../domain/remodel-core.ts";
 import { PolicyEnforcer, validatePolicy, type ToolPolicy } from "../core/policy.ts";
 import { OriginBudget, ORIGIN_BUDGET_CONFIG_FILE, ORIGIN_BUDGET_ENV_VAR, resolveOriginBudget } from "../domain/origin-budget.ts";
@@ -52,8 +52,8 @@ import {
 	writeSnapshotFile,
 	EXPECTED_SILENCE_ENV_VAR,
 } from "../domain/snapshot.ts";
-import { currentSnapshots, noteInboundEvent, ownSessionIdForGate } from "../board.ts";
-import { deliverOnSettle, resolveOriginSessionId } from "../comm/delivery.ts";
+import { currentSnapshots, noteInboundEvent, ownSessionIdForGate } from "../board/board.ts";
+import { deliverOnSettle, resolveOriginSessionId } from "../delivery/delivery.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
 import {
 	IDLE_CONFIG_FILE,
@@ -62,7 +62,7 @@ import {
 	IdleWatchdog,
 	resolveIdleConfig,
 	tombstoneEventText,
-} from "../tabs/idle-exit.ts";
+} from "../infra/idle-exit.ts";
 import { emitEvent, readEvents, resolveEventsRoot } from "../core/events.ts";
 import { findLastEnter } from "../core/breadcrumbs.ts";
 import { parseTabMarker, projectName, writeTabEnterBreadcrumb } from "../dispatch/dispatch.ts";
@@ -77,8 +77,8 @@ import {
 	listDownlinksFor,
 	parseDownlinkEnv,
 	takeDownlink,
-} from "../comm/downlink.ts";
-import { startWatchdog, type WatchdogHandle } from "../supervision/watchdog.ts";
+} from "../delivery/downlink.ts";
+import { startWatchdog, type WatchdogHandle } from "../watchdog/watchdog.ts";
 import { reconcileLedgersFireAndForget } from "../board/reconcile.ts";
 import { piSend, refreshQuestionStatus, type ExtensionState } from "../core/context.ts";
 import { deliveryRenderMode } from "../domain/projection.ts"; // BOARD-EVENTS-UNIFY P2/P3a

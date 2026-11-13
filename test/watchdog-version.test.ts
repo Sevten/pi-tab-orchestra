@@ -15,9 +15,9 @@ import { test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runWatchdogTick } from "../supervision/watchdog.ts";
+import { runWatchdogTick } from "../watchdog/watchdog.ts";
 import { evaluateSignals, resolveThresholds } from "../domain/watchdog-core.ts";
-import { listMailFor } from "../comm/mailbox.ts";
+import { listMailFor } from "../delivery/mailbox.ts";
 import { WATCHDOG_SIGNAL_KINDS, computeCodeVersion, versionsDiffer } from "../core/version.ts";
 
 const NOW = Date.parse("2026-11-08T12:00:00Z");

@@ -11,8 +11,8 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deliverOnSettle } from "../comm/delivery.ts";
-import { listMailFor } from "../comm/mailbox.ts";
+import { deliverOnSettle } from "../delivery/delivery.ts";
+import { listMailFor } from "../delivery/mailbox.ts";
 
 const mailbox = mkdtempSync(join(tmpdir(), "smoke-delivery-mail-"));
 

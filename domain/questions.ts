@@ -17,7 +17,7 @@
  */
 
 import { findLastEnter, type EntryLike } from "../core/breadcrumbs.ts";
-import { MAILBOX_DIR, writeMail, type Mail, type QuestionPayload, type SystemNotice } from "../comm/mailbox.ts";
+import { MAILBOX_DIR, writeMail, type Mail, type QuestionPayload, type SystemNotice } from "../delivery/mailbox.ts";
 import { fmtDuration } from "../domain/board-core.ts";
 import type { TabMarker } from "../dispatch/dispatch.ts";
 

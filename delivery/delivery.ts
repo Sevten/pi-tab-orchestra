@@ -14,7 +14,7 @@
  * lastFormalReply / oneLineOutcome（同一取数口径）。
  */
 
-import { MAILBOX_DIR, writeMail, DELIVERY_KINDS, type DeliveryKind, type DeliveryPayload, type Mail } from "./mailbox.ts";
+import { MAILBOX_DIR, writeMail, DELIVERY_KINDS, type DeliveryKind, type DeliveryPayload, type Mail } from "../delivery/mailbox.ts";
 import { readSessionReading, clipMessage } from "../domain/session-reader.ts";
 import { collectEvidence, execGit, type GitRunner } from "../domain/evidence.ts";
 import { findLastEnter, type EntryLike } from "../core/breadcrumbs.ts";

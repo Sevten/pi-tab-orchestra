@@ -14,7 +14,7 @@
 import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { registryPath, openRegistry } from "../domain/ownership.ts";
-import { execTmux, parseListWindows, LIST_FORMAT } from "../tabs/tabs.ts";
+import { execTmux, parseListWindows, LIST_FORMAT } from "./tabs.ts";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "../domain/snapshot.ts";
 import { emitEvent } from "../core/events.ts"; // BOARD-EVENTS-UNIFY P1：事件日志双写
 import {

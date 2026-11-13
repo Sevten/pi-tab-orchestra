@@ -11,7 +11,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { textResult } from "../core/ui-util.ts";
-import { insideTmux } from "../tabs/tabs.ts";
+import { insideTmux } from "../board/tabs.ts";
 import { ctlSocketPath, sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import type { SignalKind } from "../domain/watchdog-core.ts";
 import {
@@ -30,7 +30,7 @@ import {
 	annotatePendingByKindOnDisk,
 	loadEvents,
 	resolveWatchdogStateRoot,
-} from "../supervision/watchdog.ts";
+} from "../watchdog/watchdog.ts";
 import { projectName } from "../dispatch/dispatch.ts";
 import { tmuxUnavailableMessage, refreshQuestionStatus, type ExtensionState } from "../core/context.ts";
 

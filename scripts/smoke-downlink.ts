@@ -21,8 +21,8 @@ import {
 	listDownlinksFor,
 	takeDownlink,
 	writeDownlink,
-} from "../comm/downlink.ts";
-import { listMailFor, sweepDeadLetters, writeMail } from "../comm/mailbox.ts";
+} from "../delivery/downlink.ts";
+import { listMailFor, sweepDeadLetters, writeMail } from "../delivery/mailbox.ts";
 import { downlinkCardText } from "../domain/questions.ts";
 import { dispatchToTab } from "../dispatch/dispatch.ts";
 import { openRegistry } from "../domain/ownership.ts";

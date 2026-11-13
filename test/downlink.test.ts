@@ -23,8 +23,8 @@ import {
 	resolveDownlinkTtlMs,
 	takeDownlink,
 	writeDownlink,
-} from "../comm/downlink.ts";
-import { startPolling, writeMail, type Mail } from "../comm/mailbox.ts";
+} from "../delivery/downlink.ts";
+import { startPolling, writeMail, type Mail } from "../delivery/mailbox.ts";
 import { mkdtempSync as mkStateTmp, rmSync as rmState } from "node:fs";
 import { tmpdir as stateTmpdir } from "node:os";
 import { after as afterAll } from "node:test";

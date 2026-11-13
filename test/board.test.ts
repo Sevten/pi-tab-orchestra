@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { TAB_ENV_VAR } from "../tabs/tabs.ts";
+import { TAB_ENV_VAR } from "../board/tabs.ts";
 
 // 本文件全部用例的模块级状态根隔离：snapshot.ts 的 STATE_ROOT 常量在首次
 // import board.ts 时冻结，必须在任何动态 import 之前设好（补录十八：GC 的
@@ -204,7 +204,7 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 				commands.set(name, def);
 			},
 		};
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default(fakePi);
 		assert.ok(renderers.has("tab-board"));
 		assert.ok(commands.has("tab-board"));
@@ -417,7 +417,7 @@ function makeHarness(dir: string) {
 test("回归①：会话替换后 ctx.ui 失效（notify 抛 stale）→ /unified 不抛错", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-board-stale-"));
 	try {
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		const h = makeHarness(dir);
 		(mod as { default: (pi: unknown) => void }).default(h.fakePi);
 		// 模拟会话替换：重载后的 ctx 上 ui.notify 抛 stale 错误
@@ -440,7 +440,7 @@ test("回归①：会话替换后 ctx.ui 失效（notify 抛 stale）→ /unifie
 test("回归②：/board 同路径——ui 失效不抛错", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-board-stale-"));
 	try {
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		const h = makeHarness(dir);
 		(mod as { default: (pi: unknown) => void }).default(h.fakePi);
 		const staleCtx = { ...h.ctx, ui: { notify: () => { throw new Error(STALE_ERR); } } };
@@ -455,7 +455,7 @@ test("回归②：/board 同路径——ui 失效不抛错", async () => {
 test("回归③：session_compact 时捕获的 pi 已失效（sendMessage 抛 stale）→ 事件路径不抛错", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-board-stale-"));
 	try {
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		const h = makeHarness(dir);
 		const stalePi = {
 			...h.fakePi,
@@ -552,7 +552,7 @@ test("S1 搭便车：每次 input 始终附一份看板；无正文、无事件�
 		evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", kind: "结论", summary: "验收清单已落地" }),
 	].join("\n") + "\n");
 	try {
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
@@ -591,7 +591,7 @@ test("S3：中间叙述/系统通知不注入正文、不起唤醒；只体现�
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-narr", ...e });
 	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2" }) + "\n");
 	try {
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
@@ -624,7 +624,7 @@ test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-idle", ...e });
 	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2" }) + "\n");
 	try {
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
@@ -679,7 +679,7 @@ test("S8 预算兜底：唤醒超限 → 不唤醒不注入、基线不动；预
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-s8", ...e });
 	try {
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
@@ -726,7 +726,7 @@ test("S6 双面可见：看板行标异常（信号/errStreak 两路）；异常
 	writeFileSync(join(evDir, "events.jsonl"), "");
 	const { writeSnapshotFile } = await import("../domain/snapshot.ts");
 	try {
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
@@ -779,7 +779,7 @@ test("页脚计数（§15 定稿）：活窗+进/出三元组驱动键变化；�
 test("TTL 对齐维护：空闲≈阈值触发一次真压缩；活跃期绝不触发；活动重置冷却", async () => {
 	const h = makeLiveHarness();
 	try {
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const compactCalls: number[] = [];
 		const ctx = liveCtx(h, compactCalls);
@@ -829,7 +829,7 @@ test("/unified compact 异步失败经 onError 如实 notify（@95 根因回归�
 	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
 	process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 	try {
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default(fakePi);
 		const ctx = {
 			sessionManager: { getSessionId: () => "sess-cerr", getEntries: () => [] },
@@ -884,7 +884,7 @@ test("来源区分三路径：/unified→unified 摘要；原生压缩→不拦�
 	process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 	process.env.PI_PPS_BOARD_TICK_MS = "250"; // 必须在首个 session_start 前生效（ticker 周期届时定格）
 	try {
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default(fakePi);
 		const entries = [{ type: "message", message: { role: "user", content: "[report from tab api-9 (api)]\n\nOutcome: ok" } }];
 		const ctx = {
@@ -1021,7 +1021,7 @@ test("回归：会话条目被压缩清空后，跨会话台账合并兜底（/b
 			registerMessageRenderer: () => {},
 			registerCommand: (name: string, def: { handler: (args: string, ctx: unknown) => Promise<void> }) => commands.set(name, def),
 		};
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default(fakePi);
 		const ctx = {
 			sessionManager: { getSessionId: () => "sess-current", getEntries: () => [] }, // 条目已被压缩清空
@@ -1136,7 +1136,7 @@ test("维护压缩：ctx.compact 拒绝时冷却锁在重试窗后解锁（不�
 			registerMessageRenderer: () => {},
 			registerCommand: () => {},
 		};
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default(fakePi);
 		const ctx = {
 			sessionManager: { getSessionId: () => "sess-c", getEntries: () => [] },
@@ -1161,7 +1161,7 @@ test("维护压缩：ctx.compact 拒绝时冷却锁在重试窗后解锁（不�
 test("input 侧收敛（§8 搭便车 2026-11-11）：input 只允许判变 MSG_COUNTS 页脚，不 notify、不出看板明细", async () => {
 	const h = makeLiveHarness();
 	try {
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-input.json"), JSON.stringify({
@@ -1355,7 +1355,7 @@ test("未读层+kind 分流（2026-11-11 拍板）：结论进 N、通知仅未�
 			v: 1, updatedAt: new Date().toISOString(),
 			tabs: { "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
 		}));
-		const { collectRecords } = await import("../board.ts");
+		const { collectRecords } = await import("../board/board.ts");
 		let r = collectRecords([], "sess-unread");
 		const rec = r.records.find((x) => x.label === "web-2");
 		assert.ok(rec);
@@ -1400,7 +1400,7 @@ test("审计必修3：tab 级 read（无 deliveryId）推进 lastReadAt——退
 			v: 1, updatedAt: new Date().toISOString(),
 			tabs: { "gone-1": { label: "gone-1", project: "p", status: "exited", lastAt: new Date().toISOString() } },
 		}));
-		const { collectRecords } = await import("../board.ts");
+		const { collectRecords } = await import("../board/board.ts");
 		let r = collectRecords([], "sess-tabread");
 		assert.equal(r.records.find((x) => x.label === "gone-1")?.counts?.unread, 1, "退场未读：终态晚于任何查看");
 		// tab 级 read（无 deliveryId）：拉取即视为看过 → 未读清零（审计必修 3 根因：此前无生产者）
@@ -1434,7 +1434,7 @@ test("审计必修3b：异常未读也只靠 tab 级 read 清（presentedAnomaly
 		}));
 		const { presentedAnomaly } = await import("../domain/board-core.ts");
 		presentedAnomaly.set("anom:err-burst:a-1", at(20000));
-		const { collectRecords } = await import("../board.ts");
+		const { collectRecords } = await import("../board/board.ts");
 		let r = collectRecords([], "sess-anomread");
 		const before = r.records.find((x) => x.label === "a-1")?.counts?.unread;
 		assert.ok((before ?? 0) >= 1, "异常未读在场（未查看）");
@@ -1481,7 +1481,7 @@ test("审计必修2：真实写路径负向用例——测试环境直接写生�
 	const saved = { ...process.env };
 	process.env["NODE_ENV"] = "test";
 	try {
-		const { writeMail } = await import("../comm/mailbox.ts");
+		const { writeMail } = await import("../delivery/mailbox.ts");
 		assert.throws(
 			() => writeMail(join(prod, "mailbox"), {
 				kind: "delivery",
@@ -1580,7 +1580,7 @@ test("unionPendingDeliveries：空输入/重复 id 不产生幽灵计数", () =>
 /* P2 判据精修（2026-11-11 红单）：唤醒只响应「有事发生」，不响应「我处理过」 */
 test("P2 唤醒门禁：ack/销读只推基线不唤醒；新 deliver 才唤醒；无变化/漂移不唤醒", async () => {
 	const { resetWakeBudget } = await import("../domain/board-core.ts");
-	const { resetWakeGate } = await import("../board.ts");
+	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness();
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001"; // 空闲阈 60ms
 	const evDir = join(h.dir, "events", "test-p2");
@@ -1594,7 +1594,7 @@ test("P2 唤醒门禁：ack/销读只推基线不唤醒；新 deliver 才唤醒�
 		].join("\n") + "\n",
 	);
 	try {
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
 		writeFileSync(
@@ -1662,7 +1662,7 @@ test("P2 唤醒门禁：ack/销读只推基线不唤醒；新 deliver 才唤醒�
 /* 单 10（P0，2026-11-12）：唤醒门禁留痕——「为什么不推」逐分支可归因 */
 test("wake-gate 留痕：锚定/无变化分支落结构化事件，同 reason 节流不刷屏", async () => {
 	const { resetWakeBudget } = await import("../domain/board-core.ts");
-	const { resetWakeGate } = await import("../board.ts");
+	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness();
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 	const evDir = join(h.dir, "events", "test-wg");
@@ -1670,7 +1670,7 @@ test("wake-gate 留痕：锚定/无变化分支落结构化事件，同 reason �
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-wg", ...e });
 	writeFileSync(join(evDir, "events.jsonl"), [evLine({ id: "e1", type: "spawn", tab: "web-wg", sessionId: "s-wg" }), evLine({ id: "e2", type: "deliver", tab: "web-wg", sessionId: "s-wg", deliveryId: "d1", kind: "结论", summary: "留痕用例种子交付" })].join("\n") + "\n");
 	try {
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
@@ -1710,7 +1710,7 @@ test("wake-gate 留痕：锚定/无变化分支落结构化事件，同 reason �
 /* P0 自唤醒回路（2026-11-11 @130 实证）：被派遣 tab 不得成为唤醒主体 */
 test("P0 唤醒主体限定：被派遣 tab 不启动 idle 推送、不搭便车（/tab-board 手动查询不受影响）", async () => {
 	const { resetWakeBudget } = await import("../domain/board-core.ts");
-	const { resetWakeGate } = await import("../board.ts");
+	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness();
 	process.env[TAB_ENV_VAR] = JSON.stringify({
 		v: 1,
@@ -1724,7 +1724,7 @@ test("P0 唤醒主体限定：被派遣 tab 不启动 idle 推送、不搭便车
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-selfwake", ...e });
 	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "tab-selfwake", sessionId: "s-self" }) + "\n");
 	try {
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
 		writeFileSync(
@@ -1755,7 +1755,7 @@ test("P0 唤醒主体限定：被派遣 tab 不启动 idle 推送、不搭便车
 
 test("P0 通用防线：本会话自己产生的 deliver 不改唤醒判定（他方 tab 的 deliver 照常唤醒）", async () => {
 	const { resetWakeBudget } = await import("../domain/board-core.ts");
-	const { resetWakeGate } = await import("../board.ts");
+	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness(); // harness 已清 TAB_ENV_VAR → 本用例按 origin 跑
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 	const evDir = join(h.dir, "events", "test-selfdeliver");
@@ -1770,7 +1770,7 @@ test("P0 通用防线：本会话自己产生的 deliver 不改唤醒判定（�
 		].join("\n") + "\n",
 	);
 	try {
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
 		writeFileSync(
@@ -1807,7 +1807,7 @@ test("P0 通用防线：本会话自己产生的 deliver 不改唤醒判定（�
 /* 单 10 P0 判变单源化（2026-11-12）：idle 唤醒指纹只认事件投影 */
 test("单源化：跨进程 deliver 落账（相位不变）→ 下一个合格 tick 必推；投影降级 → 推迟不丢", async () => {
 	const { resetWakeBudget } = await import("../domain/board-core.ts");
-	const { resetWakeGate } = await import("../board.ts");
+	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness();
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 	const evDir = join(h.dir, "events", "test-ss");
@@ -1820,7 +1820,7 @@ test("单源化：跨进程 deliver 落账（相位不变）→ 下一个合格 
 	const realPath = process.env.PATH;
 	process.env.PATH = emptyPath;
 	try {
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
 		// run-ss：running 行（无生命周期终态）——deliver 落账不改相位，只动 deliverCount
@@ -1864,7 +1864,7 @@ test("单源化：跨进程 deliver 落账（相位不变）→ 下一个合格 
 /* 单 12（P1）：发送失败不再全哑——留痕 + 基线不动，下个 tick 重试带出（变化不丢） */
 test("send-error：唤醒发送抛错 → wake-gate 留痕、基线不动；下个 tick 重试成功", async () => {
 	const { resetWakeBudget } = await import("../domain/board-core.ts");
-	const { resetWakeGate } = await import("../board.ts");
+	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness();
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 	const evDir = join(h.dir, "events", "test-send-err");
@@ -1881,7 +1881,7 @@ test("send-error：唤醒发送抛错 → wake-gate 留痕、基线不动；下�
 		realSend(content, options);
 	};
 	try {
-		const mod = await import("../board.ts");
+		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
@@ -1915,7 +1915,7 @@ test("send-error：唤醒发送抛错 → wake-gate 留痕、基线不动；下�
 
 /* 单 13（P1）：ownership 上下文 TTL 刷新——长空闲窗不再持一次性快照 */
 test("ownership TTL：过期触发刷新、未过期跳过；刷新失败也计时（不每 tick 重试）", async () => {
-	const { refreshOwnershipContext, maybeRefreshOwnership, ownershipCacheFetchedAt } = await import("../board.ts");
+	const { refreshOwnershipContext, maybeRefreshOwnership, ownershipCacheFetchedAt } = await import("../board/board.ts");
 	// 空 PATH：tmux ENOENT → 刷新失败路径也必须落 fetchedAt（否则每 tick 重打 tmux）
 	const emptyPath = mkdtempSync(join(tmpdir(), "pps-empty-path-"));
 	const realPath = process.env.PATH;

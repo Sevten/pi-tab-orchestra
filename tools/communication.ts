@@ -19,12 +19,12 @@ import {
 	ASK_USER_DESCRIPTION,
 	RETURN_PROJECT_DESCRIPTION,
 } from "../dispatch/templates.ts";
-import { insideTmux, TAB_ENV_VAR } from "../tabs/tabs.ts";
+import { insideTmux, TAB_ENV_VAR } from "../board/tabs.ts";
 import { openRegistry } from "../domain/ownership.ts";
-import { URGENT_REASONS, sendUrgentWake } from "../comm/urgent.ts";
-import { callCtl } from "../comm/ctl-socket.ts";
+import { URGENT_REASONS, sendUrgentWake } from "../infra/urgent.ts";
+import { callCtl } from "../infra/ctl-socket.ts";
 import { ctlSocketPath } from "../domain/snapshot.ts";
-import { writeDownlink } from "../comm/downlink.ts";
+import { writeDownlink } from "../delivery/downlink.ts";
 import { parseTabMarker, projectName } from "../dispatch/dispatch.ts";
 import { emitEvent, projectForTab } from "../core/events.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
@@ -34,7 +34,7 @@ import {
 	downlinkCardText,
 	type DownlinkDetails,
 } from "../domain/questions.ts";
-import { resolveOriginSessionId } from "../comm/delivery.ts";
+import { resolveOriginSessionId } from "../delivery/delivery.ts";
 import {
 	piSend,
 	refreshQuestionStatus,

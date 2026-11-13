@@ -10,7 +10,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { WindowInfo } from "../tabs/tabs.ts";
+import type { WindowInfo } from "../board/tabs.ts";
 
 export interface TabRecord {
 	windowId: string;

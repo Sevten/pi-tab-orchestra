@@ -11,7 +11,7 @@ import {
 	startPolling,
 	writeMail,
 	type Mail,
-} from "../comm/mailbox.ts";
+} from "../delivery/mailbox.ts";
 
 function tempDir(): string {
 	return mkdtempSync(join(tmpdir(), "pps-mailbox-"));

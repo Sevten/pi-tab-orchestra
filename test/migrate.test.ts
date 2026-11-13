@@ -7,14 +7,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { join, basename } from "node:path";
 import { tmpdir, homedir } from "node:os";
-import { encodeSessionDir } from "../tabs/inplace.ts";
+import { encodeSessionDir } from "../infra/inplace.ts";
 import {
 	formatReport,
 	locateSessionFile,
 	migrateSessions,
 	sessionsRootFor,
 	verifySessionFileIntact,
-} from "../core/migrate.ts";
+} from "../infra/migrate.ts";
 
 function sessionJsonl(id: string, cwd: string, parent?: string): string {
 	return (

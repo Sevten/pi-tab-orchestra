@@ -29,7 +29,7 @@ const fakePi = {
 const entries: unknown[] = [
 	{ type: "message", message: { role: "user", content: "[report from tab web-1 (web)]\n\nOutcome: ok\n\nOpen items: 2 条建议" } },
 ];
-const mod = await import("../board.ts");
+const mod = await import("../board/board.ts");
 (mod as { default: (pi: unknown) => void }).default(fakePi);
 const ctx = { sessionManager: { getSessionId: () => "smoke-1", getEntries: () => entries }, ui: { notify: () => {} }, compact: () => {} };
 await handlers.get("session_start")!({}, ctx);

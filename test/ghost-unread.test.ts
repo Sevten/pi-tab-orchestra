@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collectRecords } from "../board.ts";
+import { collectRecords } from "../board/board.ts";
 import { labelsFromEventsRoots } from "../domain/history-resolve.ts";
 import { readProjection } from "../domain/projection.ts";
 

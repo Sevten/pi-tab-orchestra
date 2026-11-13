@@ -18,7 +18,7 @@ import {
 	migrateSessions,
 	sessionsRootFor,
 	type MigrateOptions,
-} from "../core/migrate.ts";
+} from "../infra/migrate.ts";
 import { piSend, type ExtensionState } from "../core/context.ts";
 
 /** 会话史迁移（工具与 /migrate-sessions 命令共用；绑定本进程 mySessionFile）。 */

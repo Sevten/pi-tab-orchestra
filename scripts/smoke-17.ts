@@ -20,7 +20,7 @@ import {
 	tabDispositions,
 	FALLBACK_NOTE,
 } from "../domain/dispositions.ts";
-import { listMailFor, writeMail, type Mail } from "../comm/mailbox.ts";
+import { listMailFor, writeMail, type Mail } from "../delivery/mailbox.ts";
 
 const ok = (cond: boolean, name: string) => {
 	console.log(`${cond ? "✔" : "✖"} ${name}`);

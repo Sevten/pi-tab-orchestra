@@ -31,7 +31,7 @@ import {
 	listDownlinksFor,
 	resolveDownlinkTtlMs,
 	type DownlinkEnvelope,
-} from "./downlink.ts";
+} from "../delivery/downlink.ts";
 
 export const MAILBOX_DIR = join(
 	homedir(),

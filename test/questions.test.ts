@@ -14,7 +14,7 @@ import {
 	type PendingQuestion,
 } from "../domain/questions.ts";
 import { BREADCRUMB_ENTER } from "../dispatch/templates.ts";
-import { listMailFor, cleanExpired, type Mail } from "../comm/mailbox.ts";
+import { listMailFor, cleanExpired, type Mail } from "../delivery/mailbox.ts";
 
 function tempDir(): string {
 	return mkdtempSync(join(tmpdir(), "pps-questions-"));

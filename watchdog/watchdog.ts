@@ -18,10 +18,10 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { writeMail } from "../comm/mailbox.ts";
+import { writeMail } from "../delivery/mailbox.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
-import type { DownlinkEnvelope } from "../comm/downlink.ts";
-import { execTmux, parseListWindows, LIST_FORMAT } from "../tabs/tabs.ts";
+import type { DownlinkEnvelope } from "../delivery/downlink.ts";
+import { execTmux, parseListWindows, LIST_FORMAT } from "../board/tabs.ts";
 import {
 	annotateEventsByIds,
 	annotatePendingByKind,

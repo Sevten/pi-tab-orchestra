@@ -18,7 +18,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { runWatchdogTick } from "../supervision/watchdog.ts";
+import { runWatchdogTick } from "../watchdog/watchdog.ts";
 import { LOADED_CODE_VERSION, WATCHDOG_SIGNAL_KINDS } from "../core/version.ts";
 
 const stateRoot =

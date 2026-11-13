@@ -17,7 +17,7 @@ import { foldProjection, readProjection, stateOf, stateCounts } from "../domain/
 import { readEvents, appendEvent } from "../core/events.ts";
 import { deadRowsInLedger, applyDeadRows, isTabAliveByLabel } from "../domain/reconcile-core.ts";
 import { reconcileLedgers } from "../board/reconcile.ts";
-import { filterDeadSignals, type WatchSignal } from "../supervision/watchdog.ts";
+import { filterDeadSignals, type WatchSignal } from "../watchdog/watchdog.ts";
 import type { TabRecord } from "../domain/board-core.ts";
 import type { TabEvent } from "../domain/projection.ts";
 
