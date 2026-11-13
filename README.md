@@ -83,6 +83,25 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 - **看板与事件口径** → [docs/BOARD-EVENTS-UNIFY.md](../docs/BOARD-EVENTS-UNIFY.md)、通信架构 → [docs/COMM-ARCH-V2.md](../docs/COMM-ARCH-V2.md)
 - **完整使用手册** → docs/GUIDE.md（即将发布）
 
+## 速查
+
+| 工具 / 命令 | 一句话 |
+|---|---|
+| `tab_spawn` | 派遣新 tab（clean / adopt / carry，可钉模型与任务边界） |
+| `tab_message` | 给已有 tab 追加任务（不打断当前回合） |
+| `tab_history` | 拉取 tab 的过程/对话/分支视图（零协作前提） |
+| `tab_steer` / `tab_abort` | 打断纠偏 / 中止回合（进程留窗） |
+| `tab_remodel` / `tab_urgent` | 原地换模型 / 封闭理由码紧急直唤 |
+| `tab_board` / `/tab-board` | 确定性生命周期看板（同名同源） |
+| `tab_ack` | 投递处置台账（活窗与离线皆可） |
+| `tab_note` / `tab_reopen` | 自由笔记 / 零注入重开旧会话 |
+| `/tabs` / `/attach` | 手动开关切换 / 纳管手动窗口 |
+| `/handoff` / `/handoff back` | 带简报切前台 / 回切自动出回执 |
+| `/switch-here` / `/switch-project` | 原地迁项目 / 新项目开 tab |
+| `watchdog_events` | 标注告警真伪，攒阈值校准数据 |
+
+完整命令参考与配置项 → docs/GUIDE.md（即将发布）。
+
 ## 开发
 
 ```bash
