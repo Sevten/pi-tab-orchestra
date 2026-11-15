@@ -21,7 +21,7 @@ import {
 	type EntryLike,
 	type RouteMarker,
 } from "../core/breadcrumbs.ts";
-import { resolveRouteTarget, runRoute } from "../tools/route.ts";
+import { planAutoProvision, resolveRouteTarget, runRoute } from "../tools/route.ts";
 import type { TabRecord } from "../domain/ownership.ts";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-route-"));
@@ -104,11 +104,10 @@ test("resolveRouteTarget: 项目路径精确 > label 精确 > label 唯一前缀
 	assert.ok(r.ok && r.record.label === "proj-b-def456");
 });
 
-test("resolveRouteTarget: 0 命中报错并列已知项目（不猜、不自动 spawn）", () => {
+test("resolveRouteTarget: 0 命中报错并列已知项目（解析器不供给，供给在 runRoute 层）", () => {
 	const r = resolveRouteTarget([rec()], "/proj/zzz", new Set(["@1"]));
 	assert.equal(r.ok, false);
 	assert.ok(!r.ok && /known projects/.test(r.error) && r.error.includes("/proj/a"));
-	assert.ok(!r.ok && /1\.3/.test(r.error), "auto spawn/adopt explicitly deferred");
 });
 
 test("resolveRouteTarget: 死窗记录不算命中", () => {
@@ -235,10 +234,155 @@ test("runRoute: 机械错误路径——空话/自指/无活会话/歧义前缀"
 		const selfLoop = await runRoute(deps, { target: "/steward", message: "hi" });
 		assert.equal(selfLoop.ok, false);
 		assert.ok(selfLoop.message.includes("already talking"));
-		// 无活会话
+		// 无活会话且无供给通道（deps 未注入 provision）→ 显式报错不静默
 		const none = await runRoute(deps, { target: "/proj/none", message: "hi" });
 		assert.equal(none.ok, false);
-		assert.ok(none.message.includes("1.3"));
+		assert.ok(none.message.includes("auto-provision"));
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+/* P1 1.3 自动供给 ------------------------------------------------------- */
+
+test("planAutoProvision: 目录不存在 → 显式报错（不留下半个会话）", async () => {
+	const out = await planAutoProvision({ existsDir: () => false }, [], "/proj/ghost", new Set());
+	assert.equal(out.ok, false);
+	assert.ok(!out.ok && /does not exist or is not a directory/.test(out.error));
+});
+
+test("planAutoProvision: 有历史会话 → adopt 最新（记忆连续）；无历史 → 全新 spawn", async () => {
+	// 死记录文件 mtime 旧、列出的会话新 → adopt 列出的最新
+	const out = await planAutoProvision(
+		{
+			existsDir: () => true,
+			listSessionsFn: async () => [
+				{ file: "/s/old.jsonl", modified: "2026-11-14T00:00:00.000Z" },
+				{ file: "/s/new.jsonl", modified: "2026-11-15T00:00:00.000Z" },
+			],
+		},
+		[rec({ windowId: "@dead", sessionFile: "/s/dead.jsonl" })],
+		"/proj/a",
+		new Set(), // @dead 不在活窗集 → 死
+	);
+	assert.ok(out.ok && out.plan.mode === "adopt" && out.plan.adoptFile === "/s/new.jsonl");
+	// 项目从未有过会话 → spawn
+	const fresh = await planAutoProvision(
+		{ existsDir: () => true, listSessionsFn: async () => [] },
+		[],
+		"/proj/new",
+		new Set(),
+	);
+	assert.ok(fresh.ok && fresh.plan.mode === "spawn");
+});
+
+test("1.3 无活会话：route 自动 spawn 新会话，原话 verbatim 送达，无任务书", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-route-spawn-"));
+	try {
+		const tmux = fakeTmux();
+		const appended: EntryLike[] = [];
+		const provisions: { mode: string; targetCwd: string; adoptFile?: string }[] = [];
+		const deps = {
+			tmux,
+			registry: { load: () => [rec({ windowId: "@self", label: "steward", project: "/steward" })] },
+			mailboxDir: dir,
+			self: { label: "steward", project: "/steward", sessionId: "steward-1", file: "/s/steward.jsonl", windowId: "@self" },
+			appendRouteEntry: (type: string, data?: unknown) => {
+				appended.push({ type: "custom", customType: type, data });
+			},
+			now: () => new Date("2026-11-15T11:00:00.000Z"),
+			existsDir: (p: string) => p === "/proj/fresh",
+			listSessionsFn: async () => [],
+			provision: async (pp: { mode: string; targetCwd: string; adoptFile?: string }) => {
+				provisions.push(pp);
+				return { ok: true, message: "spawned", windowId: "@new", label: "proj-fresh-x1", sessionId: "fresh-1", sessionFile: "/s/fresh.jsonl" };
+			},
+		};
+		const msg = "这个项目接下来怎么推进？";
+		const out = await runRoute(deps as never, { target: "/proj/fresh", message: msg });
+
+		assert.equal(out.ok, true);
+		// 供给计划：全新 spawn（无历史会话）、无任务书形态由 provision 计划表达
+		assert.deepEqual(provisions, [{ mode: "spawn", targetCwd: "/proj/fresh" }]);
+		// 原话 verbatim 送达新会话（寻址 fresh-1），带入站标记
+		const files = readdirSync(dir).filter((f) => f.startsWith("dl-"));
+		assert.equal(files.length, 1);
+		const mail = JSON.parse(readFileSync(join(dir, files[0]), "utf8"));
+		assert.equal(mail.targetSessionId, "fresh-1");
+		assert.ok(mail.text.endsWith(msg), "verbatim delivered to the new session");
+		assert.ok(mail.text.startsWith("[routed-in·2026-11-15T11:00:00.000Z·steward]"));
+		// 路由链面包屑与焦点单跳照旧（供给路径不豁免）
+		assert.equal(appended.length, 1);
+		assert.deepEqual(tmux.calls, ["focus:@new"]);
+		assert.ok(out.message.includes("auto-provisioned") && out.message.includes("no task book"));
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("1.3 失活复活：route 走 adopt 唯一死记录的最新会话，历史连续", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-route-adopt-"));
+	try {
+		const tmux = fakeTmux();
+		const provisions: { mode: string; adoptFile?: string }[] = [];
+		const deps = {
+			tmux,
+			// @dead 是失活记录（不在 fakeTmux 活窗列表），带 sessionFile
+			registry: {
+				load: () => [
+					rec({ windowId: "@self", label: "steward", project: "/steward" }),
+					rec({ windowId: "@dead", label: "proj-a-abc123", project: "/proj/a", sessionId: "a-old", sessionFile: "/s/a-old.jsonl" }),
+				],
+			},
+			mailboxDir: dir,
+			self: { label: "steward", project: "/steward", sessionId: "steward-1", file: "/s/steward.jsonl", windowId: "@self" },
+			now: () => new Date("2026-11-15T12:00:00.000Z"),
+			existsDir: () => true,
+			listSessionsFn: async () => [{ file: "/s/a-old.jsonl", modified: "2026-11-10T00:00:00.000Z" }],
+			provision: async (pp: { mode: string; targetCwd: string; adoptFile?: string }) => {
+				provisions.push(pp);
+				// adopt 复活：同一会话文件（记忆连续），新窗
+				return { ok: true, message: "adopted", windowId: "@revived", label: "proj-a-abc123", sessionId: "a-old", sessionFile: pp.adoptFile };
+			},
+		};
+		const out = await runRoute(deps as never, { target: "/proj/a", message: "接着上次的聊" });
+
+		assert.equal(out.ok, true);
+		// 走 adopt 且复活的是项目最新会话文件（记忆连续硬要求）
+		assert.deepEqual(provisions, [{ mode: "adopt", targetCwd: "/proj/a", adoptFile: "/s/a-old.jsonl" }]);
+		// 原话寻址到复活的旧会话 id
+		const files = readdirSync(dir).filter((f) => f.startsWith("dl-"));
+		const mail = JSON.parse(readFileSync(join(dir, files[0]), "utf8"));
+		assert.equal(mail.targetSessionId, "a-old");
+		// 焦点单跳直达复活窗
+		assert.deepEqual(tmux.calls, ["focus:@revived"]);
+		assert.ok(out.message.includes("adopted latest session, memory preserved"));
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("1.3 供给失败：显式报错（含供给方式与路径），不静默不路由", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-route-fail-"));
+	try {
+		const tmux = fakeTmux();
+		const deps = {
+			tmux,
+			registry: { load: () => [rec({ windowId: "@self", label: "steward", project: "/steward" })] },
+			mailboxDir: dir,
+			self: { label: "steward", project: "/steward", sessionId: "steward-1", windowId: "@self" },
+			existsDir: () => true,
+			listSessionsFn: async () => [],
+			provision: async () => ({ ok: false, message: "tmux spawn failed: no server" }),
+		};
+		const out = await runRoute(deps as never, { target: "/proj/fresh", message: "hi" });
+		assert.equal(out.ok, false);
+		assert.ok(out.message.includes("auto-provision failed"));
+		assert.ok(out.message.includes("spawn") && out.message.includes("/proj/fresh"));
+		// 失败 = 无下行、无焦点切换（不留下半个会话的对外痕迹）
+		const files = readdirSync(dir).filter((f) => f.startsWith("dl-"));
+		assert.equal(files.length, 0);
+		assert.deepEqual(tmux.calls, []);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

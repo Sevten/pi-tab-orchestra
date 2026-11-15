@@ -6,7 +6,7 @@
  *
  * 本命令只做机械移交，零 LLM 判断（判断「这是不是路由」属章程软层）：
  *  1. 机械解析目标：registry 里项目路径精确 → label 精确 → label 前缀；
- *     活窗过滤；0 命中/多命中/死窗均机械报错（自动 spawn/adopt 属 1.3）。
+ *     活窗过滤；项目无活会话 → 自动供给（1.3：全新 spawn / 失活 adopt 复活，不带任务书）。
  *  2. 入站标记：`[routed-in·<ISO>·<来源>]` 机械拼装，前置于用户原话下行。
  *  3. 路由链：route 面包屑记 源/经/达（写入本会话），"回刚才那个"可逆向解析。
  *  4. 边落账：route 事件（大管家侧机械记录，判断分布、记录集中）+ downlink
@@ -17,7 +17,10 @@
  */
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { statSync } from "node:fs";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
+import { listSessions } from "../infra/discovery.ts";
+import { runDispatch } from "./spawn.ts";
 import { writeDownlink } from "../delivery/downlink.ts";
 import { emitEvent } from "../core/events.ts";
 import { projectName } from "../dispatch/dispatch.ts";
@@ -41,6 +44,23 @@ export interface RouteEndpoint {
 	windowId?: string;
 }
 
+/** 自动供给计划（P1 1.3，DESIGN-STEWARDS §9）：spawn = 全新项目管家；adopt = 复活失活会话。 */
+export interface ProvisionPlan {
+	mode: "spawn" | "adopt";
+	targetCwd: string;
+	/** adopt 的目标会话文件（记忆连续硬要求：复活带自身历史）。 */
+	adoptFile?: string;
+}
+
+export interface ProvisionOutcome {
+	ok: boolean;
+	message: string;
+	windowId?: string;
+	label?: string;
+	sessionId?: string;
+	sessionFile?: string;
+}
+
 export interface RouteDeps {
 	tmux: Pick<TmuxApi, "listWindows" | "focusTab">;
 	registry: Pick<RegistryApi, "load">;
@@ -49,8 +69,14 @@ export interface RouteDeps {
 	self: RouteEndpoint;
 	/** 路由链面包屑落笔（默认 ctx.sessionManager.appendCustomEntry；测试注入）。 */
 	appendRouteEntry?: (type: string, data?: unknown) => unknown;
-	/** 目标会话已存在的判定（默认：registry 有记录且活窗；1.3 再补自动 spawn/adopt）。 */
 	now?: () => Date;
+	/** 自动供给（P1 1.3）：无活会话 → spawn/adopt。默认接线 runDispatch（tools/spawn.ts，
+	 *  复用 tab_spawn 既有机制不改语义）；测试注入 fake。 */
+	provision?: (plan: ProvisionPlan) => Promise<ProvisionOutcome>;
+	/** 目录存在性判定（默认 existsSync+isDirectory；测试注入）。 */
+	existsDir?: (p: string) => boolean;
+	/** 项目会话列举（默认 listSessions，按 modified 降序；测试注入）。 */
+	listSessionsFn?: (project: string) => Promise<{ file: string; modified: string }[]>;
 }
 
 export interface RoutePlan {
@@ -84,7 +110,7 @@ export function resolveRouteTarget(
 		};
 	}
 	if (byProject.length === 0 && records.some((r) => stripSlashes(r.project) === t)) {
-		return { ok: false, error: `no live session for ${t} (its tab is gone or idle-exited); auto adopt/spawn is not implemented yet (1.3)` };
+		return { ok: false, error: `no live session for ${t} (its tab is gone or idle-exited)` };
 	}
 
 	const byLabelExact = alive.filter((r) => r.label === t);
@@ -100,8 +126,82 @@ export function resolveRouteTarget(
 
 	return {
 		ok: false,
-		error: `no live session matches ${target}; known projects: ${known.length > 0 ? known.join(", ") : "(none)"}. Auto spawn/adopt of a project steward arrives in 1.3.`,
+		error: `no live session matches ${target}; known projects: ${known.length > 0 ? known.join(", ") : "(none)"}.`,
 	};
+}
+
+/** 单文件 mtime（stat 失败 → epoch，排序退居末位不炸）。 */
+function mtimeOf(file: string): number {
+	try {
+		return statSync(file).mtimeMs;
+	} catch {
+		return 0;
+	}
+}
+
+/**
+ * 自动供给判定（P1 1.3，机械，DESIGN-STEWARDS §9）：
+ * - 目标是路径 → 该项目；目标是 label → 仅当唯一死记录匹配（失活会话复活）。
+ * - 目录不存在/非目录 → 显式报错（不留下半个会话）。
+ * - 有任何历史会话文件（registry 死记录 ∪ 项目下列出的 sessions）→ adopt 最新
+ *   （记忆连续硬要求）；一个都没有 → 全新 spawn（不带任务书，行为由项目自身
+ *   AGENTS.md 接管；不引入章程模板——那是 P2）。
+ */
+export async function planAutoProvision(
+	deps: Pick<RouteDeps, "existsDir" | "listSessionsFn">,
+	records: TabRecord[],
+	target: string,
+	aliveWindowIds: ReadonlySet<string>,
+): Promise<{ ok: true; plan: ProvisionPlan } | { ok: false; error: string }> {
+	const isPath = target.startsWith("/");
+	let project: string;
+	let deadFile: string | undefined;
+	if (isPath) {
+		project = stripSlashes(target);
+	} else {
+		// label 只能复活已知失活会话：唯一死记录精确/前缀匹配；否则不猜
+		const dead = records.filter((r) => !aliveWindowIds.has(r.windowId));
+		const exact = dead.filter((r) => r.label === target);
+		const prefix = dead.filter((r) => r.label.startsWith(target) && target.length > 0);
+		const hit = exact.length === 1 ? exact : prefix.length === 1 ? prefix : [];
+		if (hit.length !== 1) {
+			return { ok: false, error: `cannot auto-provision by label "${target}": no unique dead record matches` };
+		}
+		project = hit[0].project;
+		deadFile = hit[0].sessionFile;
+	}
+	const dirOk = deps.existsDir ?? ((p: string) => {
+		try {
+			return statSync(p).isDirectory();
+		} catch {
+			return false;
+		}
+	});
+	if (!dirOk(project)) {
+		return { ok: false, error: `cannot auto-provision: ${project} does not exist or is not a directory` };
+	}
+	// 复活候选：registry 死记录的会话文件 ∪ 项目下列出的历史会话，取 mtime 最新
+	const listFn = deps.listSessionsFn ?? listSessions;
+	const candidates = new Map<string, number>();
+	if (deadFile) candidates.set(deadFile, mtimeOf(deadFile));
+	try {
+		for (const s of await listFn(project)) {
+			if (!candidates.has(s.file)) candidates.set(s.file, Date.parse(s.modified) || mtimeOf(s.file));
+		}
+	} catch {
+		/* 列举失败：退回死记录候选（保守，仍可复活） */
+	}
+	let best: string | undefined;
+	let bestM = -1;
+	for (const [file, m] of candidates) {
+		if (m > bestM) {
+			best = file;
+			bestM = m;
+		}
+	}
+	return best
+		? { ok: true, plan: { mode: "adopt", targetCwd: project, adoptFile: best } }
+		: { ok: true, plan: { mode: "spawn", targetCwd: project } };
 }
 
 function endpointOf(r: TabRecord): RouteEndpoint {
@@ -127,17 +227,38 @@ export async function runRoute(
 	const windows = await deps.tmux.listWindows();
 	const aliveWindowIds = new Set(windows.filter((w) => !w.dead).map((w) => w.windowId));
 	const resolved = resolveRouteTarget(records, plan.target, aliveWindowIds);
-	if (!resolved.ok) return { ok: false, message: `Error: ${resolved.error}` };
-	const record = resolved.record;
-
-	if (deps.self.windowId && record.windowId === deps.self.windowId) {
-		return { ok: false, message: "Error: target is the current window — the user is already talking to this session." };
+	let target: RouteEndpoint;
+	let provisioned: ProvisionPlan["mode"] | undefined;
+	if (resolved.ok) {
+		const record = resolved.record;
+		if (deps.self.windowId && record.windowId === deps.self.windowId) {
+			return { ok: false, message: "Error: target is the current window — the user is already talking to this session." };
+		}
+		target = endpointOf(record);
+	} else {
+		// P1 1.3 自动供给：项目无活会话 → 机械 spawn/adopt（§9 生命周期），路由不因
+		// 「那边还没人」而失败；失败如实报告不静默。
+		const provisioned1 = await planAutoProvision(deps, records, plan.target, aliveWindowIds);
+		if (!provisioned1.ok) return { ok: false, message: `Error: ${resolved.error} ${provisioned1.error}` };
+		const provision = deps.provision;
+		if (!provision) return { ok: false, message: "Error: auto-provision unavailable in this context." };
+		const prov = await provision(provisioned1.plan);
+		if (!prov.ok || !prov.windowId) {
+			return { ok: false, message: `Error: auto-provision failed (${provisioned1.plan.mode} ${provisioned1.plan.targetCwd}) — ${prov.message}` };
+		}
+		provisioned = provisioned1.plan.mode;
+		target = {
+			label: prov.label ?? projectName(provisioned1.plan.targetCwd),
+			project: provisioned1.plan.targetCwd,
+			...(prov.sessionId ? { sessionId: prov.sessionId } : {}),
+			...(prov.sessionFile ? { file: prov.sessionFile } : {}),
+			windowId: prov.windowId,
+		};
 	}
 
-	const target = endpointOf(record);
 	const targetSessionId = target.sessionId ?? sessionIdFromSessionFile(target.file ?? "");
 	if (!targetSessionId) {
-		return { ok: false, message: `Error: cannot address target session (${record.label}): no session id on record.` };
+		return { ok: false, message: `Error: cannot address target session (${target.label}): no session id on record.` };
 	}
 
 	const at = (deps.now ?? (() => new Date()))().toISOString();
@@ -188,15 +309,15 @@ export async function runRoute(
 	}, { text: plan.message });
 
 	// 焦点直达：单次 select-window，不经过任何第三方窗口
-	const focused = await deps.tmux.focusTab(record.windowId);
+	const focused = await deps.tmux.focusTab(target.windowId!);
 
 	const lines = [
-		`Routed to ${target.label} (${target.project}).`,
+		`Routed to ${target.label} (${target.project})${provisioned ? ` — session auto-provisioned (${provisioned === "adopt" ? "adopted latest session, memory preserved" : "fresh spawn, no task book"})` : ""}.`,
 		`User's words delivered verbatim with inbound marker ${inMarker} (downlink ${mail.id}).`,
 		`Route chain recorded: 源 ${sourceLabel} / 经 ${sourceLabel} / 达 ${target.label}${targetSessionId ? ` (${targetSessionId})` : ""} — "back to the previous one" resolves mechanically from breadcrumbs.`,
 		focused
 			? "Focus switched directly to the target window (single hop)."
-			: `Focus switch FAILED (select-window ${record.windowId}); the message is queued — focus manually (/tabs).`,
+			: `Focus switch FAILED (select-window ${target.windowId}); the message is queued — focus manually (/tabs).`,
 		"Your reply stays in this session (steward) — do not send commentary to the target; the user's original words travel down only.",
 	];
 	return { ok: true, message: lines.join("\n"), marker };
@@ -211,13 +332,13 @@ Mechanics:
 - The target receives "[routed-in·<time>·<your-label>]" + the verbatim text.
 - A route breadcrumb (源/经/达) is written to your session; "go back to the previous one" resolves mechanically from it.
 - The route edge is recorded mechanically in the event log (steward-side ledger).
-- Errors (no live session / ambiguity / dead window) are explicit — auto spawn/adopt of a project steward is a later phase.`;
+- Ambiguity and self-routing errors are explicit; auto-provisioning failures are reported honestly (no half-created session is hidden).`;
 
 export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): void {
 	const params = Type.Object({
 		target: Type.String({
 			description:
-				"Absolute path of the target project directory, or the tab label (exact, or a unique prefix). Must be a LIVE session in the registry; otherwise the tool errors (auto spawn/adopt arrives later).",
+				"Absolute path of the target project directory, or the tab label (exact, or a unique prefix). A LIVE session routes directly; a project with no live session is auto-provisioned (fresh spawn, or adopt of its latest session to preserve memory — no task book attached; behavior is governed by the project's own AGENTS.md).",
 		}),
 		message: Type.String({
 			description:
@@ -244,6 +365,38 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): void {
 						windowId: s.myTmuxWindowId,
 					},
 					appendRouteEntry: (type, data) => pi.appendEntry(type, data),
+					// P1 1.3 默认供给：复用 runDispatch（tab_spawn 机制，不改语义）。
+					// clean 无 briefing / adopt 无 kickoff → buildDispatchMessage 为空 →
+					// 无任务书、无 kickoff watcher——窗口开了就等人说话，行为由项目
+					// 自身 AGENTS.md 接管（三层架构前提）。供给后从 registry 取
+					// label/sessionFile（origin 侧已落笔，1.1 同思路不依赖 tab 侧）。
+					provision: async (pp) => {
+						const res = await runDispatch(
+							s,
+							pp.mode === "adopt"
+								? { mode: "adopt", targetCwd: pp.targetCwd, adoptFile: pp.adoptFile }
+								: { mode: "clean", targetCwd: pp.targetCwd },
+							{
+								cwd: ctx.cwd,
+								sessionId: ctx.sessionManager.getSessionId(),
+								file: ctx.sessionManager.getSessionFile(),
+							},
+						);
+						if (!res.ok || !res.windowId) return { ok: false, message: res.message };
+						const rec = s.registry.load().find((r) => r.windowId === res.windowId);
+						const ident = rec?.sessionId
+							? { sessionId: rec.sessionId }
+							: rec?.sessionFile
+								? { sessionId: sessionIdFromSessionFile(rec.sessionFile), sessionFile: rec.sessionFile }
+								: {};
+						return {
+							ok: true,
+							message: res.message,
+							windowId: res.windowId,
+							...(rec?.label ? { label: rec.label } : {}),
+							...ident,
+						};
+					},
 				},
 				p as RoutePlan,
 			);
