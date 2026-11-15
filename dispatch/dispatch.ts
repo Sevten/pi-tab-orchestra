@@ -18,6 +18,7 @@ import {
 import {
 	findLastEnter,
 	writeEnter,
+	type BreadcrumbRef,
 	type EntryLike,
 } from "../core/breadcrumbs.ts";
 export type { EntryLike };
@@ -284,6 +285,16 @@ export async function dispatchToTab(
 	// not kept in a hidden ledger. Non-git projects simply get no line.
 	const repoState = await captureRepoState(deps.git ?? execGit, plan.targetCwd);
 
+	// P1 1.1 origin 侧首录：spawn 前（消除 tab 进程先读文件的首录竞态）持久写入
+	// enter 面包屑；tab 侧 session_start 的同名写入降级为去重更新（见函数注释）。
+	if (!deps.manual && deps.origin.sessionId) {
+		writeOriginEnterBreadcrumb(prepared.file, {
+			cwd: deps.origin.cwd,
+			sessionId: deps.origin.sessionId,
+			...(deps.origin.file ? { file: deps.origin.file } : {}),
+		});
+	}
+
 	// Env marker: the tab-side extension reads it at session_start to write
 	// the enter breadcrumb and route return_project through the mailbox.
 	// Manual tabs carry no marker (B3 后所有派遣 tab 都有身份与回程路由)。
@@ -385,6 +396,25 @@ export async function dispatchToTab(
 		windowId: spawn.windowId,
 		label: prepared.label,
 	};
+}
+
+/**
+ * P1 1.1（DESIGN-STEWARDS §12/§13）：origin 侧首录 enter 面包屑——派遣方在 spawn
+ * 时刻把「这单存在、从哪派来」先持久写进 tab 会话文件，权威顺序倒转：tab 侧
+ * writeTabEnterBreadcrumb 靠 findLastEnter 去重降级为「已存在即不写」的更新语义。
+ * tab 扩展未加载时（监督盲区 BACKLOG 在案），origin→tab 的派遣链路仍可追溯。
+ * 已有 enter（重派 dormant 会话）返回 false，不覆盖既有指针；文件不可读返回 false。
+ */
+export function writeOriginEnterBreadcrumb(file: string, from: BreadcrumbRef): boolean {
+	let sm: SessionManager;
+	try {
+		sm = SessionManager.open(file);
+	} catch {
+		return false;
+	}
+	if (findLastEnter(sm.getEntries() as EntryLike[])) return false;
+	writeEnter({ appendCustomEntry: (type, data) => sm.appendCustomEntry(type, data) }, from);
+	return true;
 }
 
 /** Parsed PI_PROJECT_SWITCHER_TAB env marker. */
