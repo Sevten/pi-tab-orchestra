@@ -247,3 +247,16 @@ export const ROUTE_HANDOVER_RE = /\[经[^·\]]+-管家上交·[^·\]]+\]/;
 export function isRouteHandoverText(text: string | undefined): boolean {
 	return typeof text === "string" && ROUTE_HANDOVER_RE.test(text);
 }
+
+/**
+ * P1 1.4 大管家定位选型（设计 §7 未定义处，机械选型）：路由链回溯——发起方
+ * 会话文件里的 enter 面包屑 `from` 即大管家指针（1.1 起 origin 侧首录，1.3
+ * 自动供给的会话也必带：供给本身就是一次 dispatch）。无 enter（steward 自身 /
+ * 手工 reopen 的会话）→ null = 不上交（大管家侧本就留自己路由回合，§7 两级
+ * 策略自洽）。1.5 复用为镜头判定（无 enter + 无派遣标记 = origin 席位）。
+ */
+export function resolveStewardRef(entries: EntryLike[]): BreadcrumbRef | null {
+	const enter = findLastEnter(entries);
+	if (!enter?.from) return null;
+	return enter.from;
+}

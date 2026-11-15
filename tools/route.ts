@@ -39,7 +39,8 @@ import {
 	type RouteClearMarker,
 	type RouteMarker,
 } from "../core/breadcrumbs.ts";
-import { messageText as messageTextOf } from "../core/breadcrumbs.ts";
+import { messageText as messageTextOf, resolveStewardRef } from "../core/breadcrumbs.ts";
+export { resolveStewardRef };
 import { MAILBOX_DIR } from "../delivery/mailbox.ts";
 import { debugLog } from "../core/debug.ts";
 /** 结构化压缩事件（unified-compaction.ts 同款本地声明：本仓 node_modules 旧类型不导出）。 */
@@ -373,18 +374,6 @@ Mechanics:
 - The route edge is recorded mechanically in the event log (steward-side ledger).
 - Ambiguity and self-routing errors are explicit; auto-provisioning failures are reported honestly (no half-created session is hidden).`;
 
-/**
- * P1 1.4 大管家定位选型（设计 §7 未定义处，本单拍板为机械选型）：
- * 路由链回溯——发起方会话文件里的 enter 面包屑 `from` 即大管家指针（1.1 起
- * origin 侧首录，1.3 自动供给的会话也必带：供给本身就是一次 dispatch）。
- * 无 enter（steward 自身 / 手工 reopen 的会话）→ null = 不上交（大管家侧本
- * 就留自己路由回合，§7 两级策略自洽）。
- */
-export function resolveStewardRef(entries: EntryLike[]): BreadcrumbRef | null {
-	const enter = findLastEnter(entries);
-	if (!enter?.from) return null;
-	return enter.from;
-}
 
 export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): void {
 	// P1 1.4 turn_end 结算：本回合若路由过（PM 身份），机械上交大管家 + 本地

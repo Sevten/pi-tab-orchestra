@@ -538,7 +538,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 export function buildBoardText(
 	entries: unknown[],
 	sessionId: string,
-	opts?: { allHistory?: boolean },
+	opts?: { allHistory?: boolean; project?: string },
 ): string {
 	const now = new Date();
 	const { ledger, records: merged, ownership, projectionDegraded } = collectRecords(entries, sessionId, cachedOwnershipContext());
@@ -552,6 +552,9 @@ export function buildBoardText(
 		ownership,
 		...(projectionDegraded ? { projectionDegraded } : {}),
 		...(opts?.allHistory ? { collapse: false as const } : {}),
+		// P1 1.5 PM 镜头：被派遣会话（含 1.3 供给的项目管家）自动 project=本项目 过滤；
+		// origin（大管家/普通用户会话）不过滤，行为不变。
+		...(opts?.project ? { project: opts.project } : {}),
 	});
 }
 
@@ -1090,7 +1093,11 @@ export default function boardExtension(pi: ExtensionAPI) {
 			}
 			return;
 		}
-		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", { allHistory: full });
+		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", {
+		allHistory: full,
+		// P1 1.5 PM 镜头：被派遣会话拉看板自动过滤本项目（复用 board-filter）
+		...(parseTabMarker(process.env[TAB_ENV_VAR]) ? { project: process.cwd() } : {}),
+	});
 		notifyQuiet(ui, text);
 	};
 

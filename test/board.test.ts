@@ -184,6 +184,7 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 	const dir = mkdtempSync(join(tmpdir(), "pps-board-"));
 	try {
 		// 隔离场地：台账目录与 TTL 走环境变量；快照目录为空目录则无 running 占位
+		delete process.env.PI_PROJECT_SWITCHER_TAB; // P1 1.5：PM 过滤按派遣标记，origin 用例一律无标记
 		process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
 		process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 		const sent: unknown[] = [];

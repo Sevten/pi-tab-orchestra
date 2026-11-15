@@ -667,27 +667,29 @@ export function hasDispositionDebt(r: TabRecord): boolean {
  */
 export function renderBoard(
 	records: TabRecord[],
-	opts?: { now?: string; nowMs?: number; recentWindowMs?: number; collapse?: boolean; detail?: boolean; debtOnly?: boolean; ownership?: OwnershipSummary; projectionDegraded?: string },
+	opts?: { now?: string; nowMs?: number; recentWindowMs?: number; collapse?: boolean; detail?: boolean; debtOnly?: boolean; ownership?: OwnershipSummary; projectionDegraded?: string; project?: string },
 ): string {
 	const nowMs = opts?.nowMs ?? Date.now();
 	// 计数真源（2026-11-11 口径统一）：头部与页脚同域 = 默认视图（isLiveOrDebtRow）
 	// ——旧路径按全表（含已退/兜底行）数「活窗/出」，与页脚矛盾。
-	const view = records.filter(isLiveOrDebtRow);
+	// P1 1.5 PM 镜头：自动 project 过滤（复用 board-filter 语义；不传 = 不过滤，行为不变）
+	const prefiltered = opts?.project ? records.filter((r) => r.project === opts.project) : records;
+	const view = prefiltered.filter(isLiveOrDebtRow);
 	const live = view.filter(isLiveRow).length;
 	const t = totalsCounts(view);
 	// 记号可读性改造（2026-11-11）：头部只讲人话——待处置/未读；出 N 只在 --full 明细列。
 	const header =
 		`[tab 看板] 活窗 ${live} · 待处置 ${t.inCount}${t.inQuestions > 0 ? `⚑${t.inQuestions}` : ""} · 未读 ${t.unread}` +
 		(opts?.now ? ` · @ ${opts.now}` : "");
-	if (records.length === 0) return `${header}\n  ${BOARD_LEGEND}\n（本会话没有 tab 记录）`;
+	if (prefiltered.length === 0) return `${header}\n  ${BOARD_LEGEND}\n（本会话没有 tab 记录${opts?.project ? `（project 过滤：${opts.project}）` : ""}）`;
 	const lines: string[] = [header, `  ${BOARD_LEGEND}`, BOARD_TABLE_HEADER];
 	const settled: TabRecord[] = [];
 	const collapse = opts?.collapse !== false;
-	let rows = collapse ? records.filter((r) => {
+	let rows = collapse ? prefiltered.filter((r) => {
 		if (isLiveOrDebtRow(r)) return true;
 		settled.push(r);
 		return false;
-	}) : records;
+	}) : prefiltered;
 	if (opts?.debtOnly) rows = rows.filter(hasDispositionDebt);
 	rows = [...rows].sort((a, b) => urgencyRank(a) - urgencyRank(b));
 	for (const r of rows) {
@@ -740,7 +742,7 @@ export function renderBoard(
 		);
 	}
 	if (opts?.projectionDegraded) lines.push(`事件投影不可用（${opts.projectionDegraded}）：读数回退旧台账口径，未虚计`);
-	lines.push(countsLine(records));
+	lines.push(countsLine(prefiltered));
 	return lines.join("\n");
 }
 
