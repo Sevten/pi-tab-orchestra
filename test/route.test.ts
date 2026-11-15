@@ -25,7 +25,10 @@ import { planAutoProvision, resolveRouteTarget, runRoute } from "../tools/route.
 import type { TabRecord } from "../domain/ownership.ts";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-route-"));
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE_ROOT;
+// 泄漏哨兵底座：测试自声明 test env（不依赖 npm wrapper 的 NODE_ENV），
+	// 使 test-guard 的「写生产根即抛」护栏在这些文件里无条件生效。
+	process.env.PI_PPS_TEST = "1";
+	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE_ROOT;
 after(() => rmSync(STATE_ROOT, { recursive: true, force: true }));
 
 const route = (over: Partial<RouteMarker> = {}): RouteMarker => ({

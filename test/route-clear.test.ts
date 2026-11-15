@@ -32,7 +32,10 @@ import type { TabRecord } from "../domain/ownership.ts";
 // 上交 downlink 双写事件——状态根必须显式隔离（绝不写生产根；全量跑时本文件
 // 可能先于 route.test.ts 载入，不能依赖它置位）。
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-route-clear-"));
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE_ROOT;
+// 泄漏哨兵底座：测试自声明 test env（不依赖 npm wrapper 的 NODE_ENV），
+	// 使 test-guard 的「写生产根即抛」护栏在这些文件里无条件生效。
+	process.env.PI_PPS_TEST = "1";
+	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE_ROOT;
 
 const rec = (over: Partial<TabRecord> = {}): TabRecord => ({
 	windowId: "@1",
