@@ -15,7 +15,7 @@
  *
  * 不变式：用户原话 verbatim——本命令不改写、不增删、不翻译 message 内容。
  */
-import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { statSync } from "node:fs";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
@@ -27,11 +27,34 @@ import { projectName } from "../dispatch/dispatch.ts";
 import { textResult } from "../core/ui-util.ts";
 import {
 	BREADCRUMB_ROUTE,
+	BREADCRUMB_ROUTE_CLEAR,
+	buildRouteHandoverText,
 	buildRouteInMarker,
+	collectRouteClearTexts,
+	applyRouteClear,
+	findLastEnter,
 	writeRoute,
 	type BreadcrumbRef,
+	type EntryLike,
+	type RouteClearMarker,
 	type RouteMarker,
 } from "../core/breadcrumbs.ts";
+import { messageText as messageTextOf } from "../core/breadcrumbs.ts";
+import { MAILBOX_DIR } from "../delivery/mailbox.ts";
+import { debugLog } from "../core/debug.ts";
+/** 结构化压缩事件（unified-compaction.ts 同款本地声明：本仓 node_modules 旧类型不导出）。 */
+type CompactEvent = {
+	preparation: {
+		messagesToSummarize: unknown[];
+		firstKeptEntryId: string;
+		tokensBefore: number;
+		previousSummary?: string;
+		settings: { reserveTokens: number };
+	};
+	branchEntries: unknown[];
+	signal?: AbortSignal;
+};
+import { notifyQuiet } from "../core/ui-util.ts";
 import type { ExtensionState, RegistryApi, TmuxApi } from "../context.ts";
 import type { TabRecord } from "../domain/ownership.ts";
 
@@ -77,6 +100,11 @@ export interface RouteDeps {
 	existsDir?: (p: string) => boolean;
 	/** 项目会话列举（默认 listSessions，按 modified 降序；测试注入）。 */
 	listSessionsFn?: (project: string) => Promise<{ file: string; modified: string }[]>;
+	/** P1 1.4：路由发起方会话的 enter 面包屑回溯结果（大管家指针）。缺 = 无上交
+	 *  （steward 自路由本地留，§7 大管家侧不交）。由调用方机械解析后注入。 */
+	stewardRef?: BreadcrumbRef | null;
+	/** P1 1.4：路由成功且有大管家指针时置位（turn_end 结算上交+本地清标记）。 */
+	onRouteClear?: (info: { at: string; userText: string; targetLabel: string; steward: BreadcrumbRef }) => void;
 }
 
 export interface RoutePlan {
@@ -294,6 +322,17 @@ export async function runRoute(
 		deps.appendRouteEntry(BREADCRUMB_ROUTE, marker);
 	}
 
+	// P1 1.4：PM 侧跑题回合——置位待上交（turn_end 结算：整回合内容上交大管家
+	// + 本地立即清标记；steward 自路由无 enter 指针 → 本地留，§7 大管家侧不交）。
+	if (deps.stewardRef && deps.onRouteClear) {
+		deps.onRouteClear({
+			at,
+			userText: plan.message,
+			targetLabel: target.label,
+			steward: deps.stewardRef,
+		});
+	}
+
 	// 边落账：route 事件（机械记录，零 LLM）——判断分布、记录集中。
 	// at 由 appendEvent 内部填（id 自带毫秒时戳），此处不传。
 	emitEvent({
@@ -334,7 +373,99 @@ Mechanics:
 - The route edge is recorded mechanically in the event log (steward-side ledger).
 - Ambiguity and self-routing errors are explicit; auto-provisioning failures are reported honestly (no half-created session is hidden).`;
 
+/**
+ * P1 1.4 大管家定位选型（设计 §7 未定义处，本单拍板为机械选型）：
+ * 路由链回溯——发起方会话文件里的 enter 面包屑 `from` 即大管家指针（1.1 起
+ * origin 侧首录，1.3 自动供给的会话也必带：供给本身就是一次 dispatch）。
+ * 无 enter（steward 自身 / 手工 reopen 的会话）→ null = 不上交（大管家侧本
+ * 就留自己路由回合，§7 两级策略自洽）。
+ */
+export function resolveStewardRef(entries: EntryLike[]): BreadcrumbRef | null {
+	const enter = findLastEnter(entries);
+	if (!enter?.from) return null;
+	return enter.from;
+}
+
 export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): void {
+	// P1 1.4 turn_end 结算：本回合若路由过（PM 身份），机械上交大管家 + 本地
+	// 立即清标记。上交失败如实通知，不影响路由本身（边已落、话已传——上交是
+	// 记忆补充不是链路依赖）。
+	(pi.on as unknown as (
+		event: "turn_end",
+		handler: (e: unknown, ctx: ExtensionContext) => Promise<undefined> | undefined,
+	) => void)("turn_end", (_event, ctx) => {
+		const pending = s.routeClearPending;
+		if (!pending) return undefined;
+		s.routeClearPending = null;
+		try {
+			// 本地回复要点：本回合刚结束，最后一条 assistant 消息即本回合回复
+			const entries = ctx.sessionManager.getEntries() as EntryLike[];
+			let replyText = "";
+			for (let i = entries.length - 1; i >= 0; i--) {
+				const e = entries[i] as { type?: string; message?: { role?: string; content?: unknown } };
+				if (e?.type === "message" && e.message?.role === "assistant") {
+					replyText = messageTextOf(e.message);
+					break;
+				}
+			}
+			// 本地立即清标记（append-only，不删条目；面包屑行本就是 custom 条目保留）
+			const clearMarker: RouteClearMarker = {
+				at: pending.at,
+				userText: pending.userText,
+				...(replyText ? { assistantText: replyText } : {}),
+				target: pending.targetLabel,
+			};
+			pi.appendEntry(BREADCRUMB_ROUTE_CLEAR, clearMarker);
+			// 上交大管家：downlink 进大管家邮箱（复用既有通道；寻址 = enter 回溯的
+			// 大管家 sessionId；大管家 mailbox = 进程级默认——它是 origin，不经派遣 env）
+			const text = buildRouteHandoverText(
+				projectName(ctx.cwd),
+				pending.at,
+				pending.userText,
+				replyText || "（本地回复要点缺失）",
+			);
+			writeDownlink(MAILBOX_DIR, {
+				targetSessionId: pending.steward.sessionId ?? "",
+				at: pending.at,
+				sender: { label: pending.targetLabel, project: ctx.cwd, sessionId: ctx.sessionManager.getSessionId() },
+				text,
+			});
+			notifyQuiet(ctx, "路由回合已上交大管家并标记本地立即清。");
+		} catch (e) {
+			// 上交失败：如实报告，路由已成功不回滚
+			notifyQuiet(ctx, `路由回合上交失败（路由本身不受影响，内容只留本地）：${e instanceof Error ? e.message : String(e)}`, "error");
+		}
+		return undefined;
+	});
+
+	// P1 1.4 压缩钩子：扫已标记 span，命中消息替换为面包屑占位后返回 undefined
+	//（不拦截压缩——默认摘要器读同一 preparation 对象）。无标记时零接触（红线：
+	// 只作用于已标记 span）。注册顺序在 board（unified 拦截）之前，保证 unified
+	// 骨架读到的是已清版本。
+	(pi.on as unknown as (
+		event: "session_before_compact",
+		handler: (e: CompactEvent, ctx: ExtensionContext) => Promise<undefined>,
+	) => void)("session_before_compact", async (event, ctx) => {
+		try {
+			const entries = ctx.sessionManager.getEntries() as EntryLike[];
+			const texts = collectRouteClearTexts(entries);
+			if (texts.userTexts.length === 0 && texts.assistantTexts.length === 0) return;
+			const msgs = event.preparation.messagesToSummarize as unknown[];
+			const cleared = applyRouteClear(
+				msgs,
+				texts,
+				"[路由回合已上交大管家] 本回合对话内容已机械移交大管家会话历史，本地仅保留面包屑（回切指针可用）。",
+			);
+			if (cleared.removed > 0) {
+				msgs.splice(0, msgs.length, ...cleared.messages);
+				debugLog("[pi-project-switcher]", `立即清：压缩摘要剔除 ${cleared.removed} 条已上交回合消息`);
+			}
+		} catch (e) {
+			debugLog("[pi-project-switcher]", `立即清钩子失败（压缩照常）：${e instanceof Error ? e.message : String(e)}`);
+		}
+		return undefined;
+	});
+
 	const params = Type.Object({
 		target: Type.String({
 			description:
@@ -365,6 +496,11 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): void {
 						windowId: s.myTmuxWindowId,
 					},
 					appendRouteEntry: (type, data) => pi.appendEntry(type, data),
+					// P1 1.4：enter 面包屑回溯大管家指针（无 enter = steward 自路由，不上交）
+					stewardRef: resolveStewardRef(ctx.sessionManager.getEntries() as EntryLike[]),
+					onRouteClear: (info) => {
+						s.routeClearPending = info;
+					},
 					// P1 1.3 默认供给：复用 runDispatch（tab_spawn 机制，不改语义）。
 					// clean 无 briefing / adopt 无 kickoff → buildDispatchMessage 为空 →
 					// 无任务书、无 kickoff watcher——窗口开了就等人说话，行为由项目
