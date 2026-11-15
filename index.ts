@@ -14,6 +14,7 @@ import { createState } from "./context.ts";
 import { registerRenderers } from "./renderers.ts";
 import { registerHandlers } from "./handlers.ts";
 import { registerSpawnTools } from "./tools/spawn.ts";
+import { registerRouteTools } from "./tools/route.ts";
 import { registerCommunicationTools } from "./tools/communication.ts";
 import { registerBoardTools } from "./tools/board.ts";
 import { registerLifecycleTools } from "./tools/lifecycle.ts";
@@ -33,6 +34,7 @@ export default function (pi: ExtensionAPI) {
 
 	// 工具群：派遣 / 通信 / 看板与历史 / 生命周期 / 监督 / 项目迁移。
 	registerSpawnTools(pi, s);
+	registerRouteTools(pi, s);
 	registerCommunicationTools(pi, s);
 	registerBoardTools(pi, s);
 	registerLifecycleTools(pi, s);

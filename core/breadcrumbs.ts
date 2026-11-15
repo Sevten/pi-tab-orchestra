@@ -16,6 +16,8 @@
 
 export const BREADCRUMB_ENTER = "project-switch-enter";
 export const BREADCRUMB_LEAVE = "project-switch-leave";
+/** P1 1.2：路由边面包屑（route 原语）——记一条路由的 源/经/达，回切逆向解析依据。 */
+export const BREADCRUMB_ROUTE = "project-switch-route";
 
 export interface BreadcrumbRef {
 	cwd: string;
@@ -33,6 +35,15 @@ export interface LeaveMarker {
 	to: BreadcrumbRef;
 	at: string;
 	reason?: string;
+}
+
+/** 路由边（DESIGN-STEWARDS §3/§6）：源 = 用户原话所在会话；经 = 执行路由动作
+ *  的会话（管家间链式时 ≠ 源）；达 = 目标会话。直路由时 via === source。 */
+export interface RouteMarker {
+	source: BreadcrumbRef;
+	via: BreadcrumbRef;
+	target: BreadcrumbRef;
+	at: string;
 }
 
 /** Minimal structural view of a session entry (decoupled from pi types). */
@@ -81,4 +92,61 @@ export function writeLeave(
 		...(reason ? { reason } : {}),
 	};
 	sm.appendCustomEntry(BREADCRUMB_LEAVE, marker);
+}
+
+export function findLastRoute(entries: EntryLike[]): RouteMarker | null {
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const e = entries[i];
+		if (e.type === "custom" && e.customType === BREADCRUMB_ROUTE) {
+			return (e.data as RouteMarker) ?? null;
+		}
+	}
+	return null;
+}
+
+export function writeRoute(
+	sm: { appendCustomEntry: (type: string, data?: unknown) => unknown },
+	marker: Omit<RouteMarker, "at">,
+): void {
+	sm.appendCustomEntry(BREADCRUMB_ROUTE, { ...marker, at: new Date().toISOString() });
+}
+
+/**
+ * 入站标记（DESIGN-STEWARDS §3）：机械拼装、可 grep——目标会话靠它区分
+ * 「用户当面说的」与「路由进来的」。形如 `[routed-in·2026-11-15T…·steward]`。
+ */
+export function buildRouteInMarker(sourceLabel: string, at = new Date().toISOString()): string {
+	return `[routed-in·${at}·${sourceLabel}]`;
+}
+
+const ROUTE_IN_RE = /\[routed-in·[^·]+·[^·]+\]/;
+
+export function isRouteInMarker(text: string | undefined): boolean {
+	return typeof text === "string" && ROUTE_IN_RE.test(text);
+}
+
+/**
+ * 回切逆向解析（§3「回刚才那个」）：从最新往回扫路由边，找第一条「达 = self」
+ * 的边，返回回切目标会话指针（管家间链式 = 经手方；直路由 = 源）。
+ * 无可达边返回 null（指代无机械依据，由章程反问）。
+ */
+export function resolveRouteBack(
+	entries: EntryLike[],
+	self: { sessionId?: string; cwd?: string },
+): BreadcrumbRef | null {
+	const selfMatches = (ref: BreadcrumbRef | undefined): boolean => {
+		if (!ref) return false;
+		if (self.sessionId && ref.sessionId) return ref.sessionId === self.sessionId;
+		if (self.cwd && ref.cwd) return ref.cwd === self.cwd;
+		return false;
+	};
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const e = entries[i];
+		if (e.type !== "custom" || e.customType !== BREADCRUMB_ROUTE) continue;
+		const m = e.data as RouteMarker | undefined;
+		if (!m || !selfMatches(m.target)) continue;
+		// 经手方即回切目标；直路由（经===源）退回源——同一会话字段不重复区分
+		return m.via.sessionId || m.via.cwd ? m.via : m.source;
+	}
+	return null;
 }
