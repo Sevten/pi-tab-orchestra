@@ -830,7 +830,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const sid = lastSessionId ?? ctx.getSessionId();
 		// 先经 buildBoardText 合并+落盘台账（保 ticker 路径的台账持久化语义）
 		buildBoardText(ctx.getEntries(), sid);
-		const { records } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext());
+		const { records, ownership } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext());
 		const anomalyLabels = activeAnomalyFingerprints();
 		const sig = boardSignatureOf(records, anomalyLabels);
 		// 事件投影：唤醒判变唯一权威源（降级 → 本轮不推、基线不动、留痕；恢复后变化照常带出）
@@ -856,7 +856,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			if (lastWakeFp === undefined) {
 				lastWakeFp = fp!;
 				lastBoardSignature = sig;
-				lastStates = countsStateOf(records);
+				lastStates = countsStateOf(records, { ownership });
 				logWakeGate("anchored", fp!);
 				return;
 			}
@@ -870,6 +870,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const line = countsRoster(records, source === "input" ? lastStates : undefined, {
 			anomalyLabels,
 			usurge: evidence,
+			ownership,
 		});
 		const now = new Date().toISOString();
 		const content = evidence?.length ? `${line}\n${evidence.join("\n")}` : line;
@@ -909,7 +910,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 注入成功即推进基线（含唤醒指纹）；异常呈现登记催办时钟（首报时刻，不随重复推送重置）
 		if (fp !== undefined) lastWakeFp = fp;
 		lastBoardSignature = sig;
-		lastStates = countsStateOf(records);
+		lastStates = countsStateOf(records, { ownership });
 		try {
 			const liveRoot = process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT;
 			const own = cachedOwnershipContext();

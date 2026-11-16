@@ -96,6 +96,10 @@ export interface OwnershipSummary {
 	unknown: number;
 	orphaned: number;
 	orphanLabels: string[];
+	/** 窗口持有的 running 行 label（补录二十八三区呈现：活窗区成员；逐行分区取数）。 */
+	windowLabels: string[];
+	/** verdict=unknown（无从判定）的 running 行 label：渲染层保守计活窗区。 */
+	unknownLabels: string[];
 	/** 台账/投影来源 running 行被判无主（内存视图标 dead-inferred，不写盘）——
 	 *  2026-11-11 拍板：e2e 造数/僵尸行不得计入活窗与页脚计数。 */
 	deadInferred: number;
@@ -105,7 +109,7 @@ export const ORPHAN_REASON_DEFAULT =
 	"无 tmux 窗口持有且会话近期无活动（快照残留，进程已消亡）";
 
 export function emptyOwnershipSummary(available: boolean): OwnershipSummary {
-	return { available, window: 0, fresh: 0, unknown: 0, orphaned: 0, deadInferred: 0, orphanLabels: [] };
+	return { available, window: 0, fresh: 0, unknown: 0, orphaned: 0, deadInferred: 0, orphanLabels: [], windowLabels: [], unknownLabels: [] };
 }
 
 /**
@@ -133,6 +137,7 @@ export function annotateSnapshotRunning(
 		const v = ownershipVerdict(r.label, ctx.windowIdByLabel, ctx.aliveWindowIds, ctx.legacy);
 		if (v === "window") {
 			summary.window++;
+			summary.windowLabels.push(r.label);
 			return r;
 		}
 		if (v === "fresh") {
@@ -141,6 +146,7 @@ export function annotateSnapshotRunning(
 		}
 		if (v === "unknown") {
 			summary.unknown++;
+			summary.unknownLabels.push(r.label);
 			return r;
 		}
 		// verdict = none：无主。快照行标「快照(无主)」，台账/投影行内存视图标消亡推断
