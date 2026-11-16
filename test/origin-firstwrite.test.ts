@@ -17,7 +17,7 @@ import { BREADCRUMB_ENTER, findLastEnter, type EntryLike } from "../core/breadcr
 import { openRegistry } from "../domain/ownership.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import { emitEvent } from "../core/events.ts";
-import { readProjection } from "../domain/projection.ts";
+import { readProjection, projectionRowFor } from "../domain/projection.ts";
 import type { GitRunner } from "../domain/evidence.ts";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-origin-firstwrite-"));
@@ -112,7 +112,7 @@ test("核心不变量：tab 侧扩展缺失时，origin 台账仍能查到该单
 		);
 		const proj = readProjection(STATE_ROOT);
 		assert.equal(proj.degraded, false, "projection readable");
-		const view = proj.degraded ? undefined : proj.tabs.get(label);
+		const view = proj.degraded ? undefined : projectionRowFor(proj, { label });
 		assert.ok(view, "ledger projection knows this tab without any tab-side write");
 		assert.equal(view?.sessionId, sessionId);
 		assert.ok(view?.startedAt, "startedAt from origin-side spawn event");

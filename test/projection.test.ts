@@ -30,39 +30,39 @@ const NOW = Date.parse("2026-11-10T13:00:00.000Z"); // 投递后 1h
 test("五态 fold：在跑 > 待答 > 异常 > 挂账 > 已结束（互斥取最高优先）", () => {
 	// 在跑优先（§11-5 一致性：在跑数 = 存活窗口数）
 	const p1 = foldProjection([ev({ type: "spawn", tab: "a" })]);
-	assert.equal(stateOf(p1.tabs.get("a")!), "在跑");
+	assert.equal(stateOf(rowOf(p1, "a")!), "在跑");
 	// exit 终态 + 无投递 → 已结束
 	const p2 = foldProjection([ev({ type: "spawn", tab: "b" }), ev({ type: "exit", tab: "b", at: AT })]);
-	assert.equal(stateOf(p2.tabs.get("b")!), "已结束");
+	assert.equal(stateOf(rowOf(p2, "b")!), "已结束");
 	// 未答提问 → 待答（压过已结束/挂账）
 	const p3 = foldProjection([
 		ev({ type: "spawn", tab: "c" }),
 		ev({ type: "deliver", tab: "c", deliveryId: "d1", kind: "结论", settledAt: AT }),
 		ev({ type: "deliver", tab: "c", deliveryId: "d2", kind: "提问", settledAt: AT }),
 	]);
-	assert.equal(stateOf(p3.tabs.get("c")!, {}, { now: NOW }), "待答");
-	assert.equal(unansweredQuestions(p3.tabs.get("c")!), 1);
+	assert.equal(stateOf(rowOf(p3, "c")!, {}, { now: NOW }), "待答");
+	assert.equal(unansweredQuestions(rowOf(p3, "c")!), 1);
 	// 异常不压过待答（判定序：待答 > 异常，§5 表序）
-	assert.equal(stateOf(p3.tabs.get("c")!, { anomaly: true }, { now: NOW }), "待答", "待答优先于异常");
+	assert.equal(stateOf(rowOf(p3, "c")!, { anomaly: true }, { now: NOW }), "待答", "待答优先于异常");
 	// 挂账：回执超 24h 未处置
 	const p4 = foldProjection([
 		ev({ type: "deliver", tab: "d", deliveryId: "d3", kind: "结论", settledAt: "2026-11-09T00:00:00.000Z" }),
 	]);
-	assert.equal(stateOf(p4.tabs.get("d")!, { alive: false }, { now: NOW }), "挂账");
+	assert.equal(stateOf(rowOf(p4, "d")!, { alive: false }, { now: NOW }), "挂账");
 	// 异常压过挂账
-	assert.equal(stateOf(p4.tabs.get("d")!, { anomaly: true }, { now: NOW }), "异常");
+	assert.equal(stateOf(rowOf(p4, "d")!, { anomaly: true }, { now: NOW }), "异常");
 	// 有欠账处置 → 挂账
 	const p5 = foldProjection([
 		ev({ type: "deliver", tab: "e", deliveryId: "d4", kind: "结论", settledAt: AT }),
 		ev({ type: "ack", tab: "e", deliveryId: "d4", disposition: "有欠账", at: AT }),
 	]);
-	assert.equal(stateOf(p5.tabs.get("e")!, { alive: false }, { now: NOW }), "挂账");
+	assert.equal(stateOf(rowOf(p5, "e")!, { alive: false }, { now: NOW }), "挂账");
 	// 已回执且已处置 → 已结束
 	const p6 = foldProjection([
 		ev({ type: "deliver", tab: "f", deliveryId: "d5", kind: "结论", settledAt: AT }),
 		ev({ type: "ack", tab: "f", deliveryId: "d5", disposition: "已交付", at: AT }),
 	]);
-	assert.equal(stateOf(p6.tabs.get("f")!, { alive: false }, { now: NOW }), "已结束");
+	assert.equal(stateOf(rowOf(p6, "f")!, { alive: false }, { now: NOW }), "已结束");
 });
 
 test("ack 蕴含 consume：ack 后投递出未决集，不需要 consume 事件（§3.3 拍板）", () => {
@@ -71,7 +71,7 @@ test("ack 蕴含 consume：ack 后投递出未决集，不需要 consume 事件�
 		ev({ type: "deliver", tab: "a", deliveryId: "d2", kind: "提问", settledAt: AT }),
 		ev({ type: "ack", tab: "a", deliveryId: "d1", disposition: "已交付", at: AT }),
 	]);
-	const t = p.tabs.get("a")!;
+	const t = rowOf(p, "a")!;
 	assert.equal(t.unacked.size, 1, "只剩未 ack 的提问");
 	assert.equal(unansweredQuestions(t), 1);
 	assert.equal(t.ackCount, 1);
@@ -133,7 +133,7 @@ test("fold 重放确定性：删快照后仅凭事件日志重建结果一致（
 		[...r1.debts].sort((a, b) => a.deliveryId.localeCompare(b.deliveryId)),
 		[...r2.debts].sort((a, b) => a.deliveryId.localeCompare(b.deliveryId)),
 	);
-	assert.equal(r1.tabs.get("a")!.deliverCount, r2.tabs.get("a")!.deliverCount);
+	assert.equal(rowOf(r1, "a")!.deliverCount, rowOf(r2, "a")!.deliverCount);
 });
 
 test("P3a 投影快照：命中免重放结果一致；append 失效重放；删快照可重建（§4 缓存可丢弃）", () => {
@@ -157,13 +157,13 @@ test("P3a 投影快照：命中免重放结果一致；append 失效重放；删
 			line({ v: 1, id: "s2", at: AT, type: "ack", tab: "t", deliveryId: "d1", disposition: "已交付" }));
 		const r3 = readProjection(dir);
 		assert.ok(!r3.degraded);
-		assert.equal(r3.tabs.get("t")?.unacked.size, 0);
+		assert.equal(rowOf(r3, "t")?.unacked.size, 0);
 		// 删快照 → 重建，逐项一致（可丢弃可重建）
 		rmSync(join(dir, "events", "snapshot.json"));
 		const r4 = readProjection(dir);
 		assert.ok(!r4.degraded);
 		assert.deepEqual([...r4.tabs.keys()], [...r3.tabs.keys()]);
-		assert.equal(r4.tabs.get("t")?.ackCount, r3.tabs.get("t")?.ackCount);
+		assert.equal(rowOf(r4, "t")?.ackCount, rowOf(r3, "t")?.ackCount);
 		assert.ok(existsSync(join(dir, "events", "snapshot.json")), "删除后重建快照");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
@@ -176,7 +176,7 @@ test("P3a 终态叠加素材：reconcile 终态事件入 fold；releasedLabels �
 		ev({ type: "reconcile", tab: "a", inferredPhase: "dead-inferred" }),
 		ev({ type: "deliver", tab: "b", deliveryId: "d", kind: "结论", settledAt: AT }),
 	]);
-	assert.equal(p.tabs.get("a")?.phase, "dead-inferred");
+	assert.equal(rowOf(p, "a")?.phase, "dead-inferred");
 	const rel = releasedLabels(p);
 	assert.ok(rel.has("a") && rel.has("b"), "终态/已交付都算已释放");
 	assert.ok(!rel.has("zz"));
@@ -196,9 +196,9 @@ test("出 N：按 downlinkId 配对销账，非数量差（§5 口径修正）",
 		ev({ type: "consume", tab: "origin-x", sessionId: "s1", messageId: "dl-1" }),
 		ev({ type: "consume", tab: "origin-x", sessionId: "s1", messageId: "dl-2" }),
 	]);
-	const t = p.tabs.get("t1")!;
+	const t = rowOf(p, "t1")!;
 	assert.equal(t.outstandingDownlink, 1, "3 下行 − 2 消费 = 净 1（按 id 配对）");
-	assert.equal(p.tabs.get("origin-x"), undefined, "已知收方 sessionId：不落发方行");
+	assert.equal(rowOf(p, "origin-x"), undefined, "已知收方 sessionId：不落发方行");
 });
 
 test("出 N：sessionId 归属收方行——同名 label 多代/造数不串算（实测出 414 事故面）", () => {
@@ -210,8 +210,8 @@ test("出 N：sessionId 归属收方行——同名 label 多代/造数不串算
 		// 发方 label 兜底曾让 561+ 条 e2e 假下行折入真实 origin 行）
 		ev({ type: "downlink", tab: "steward", sessionId: "fake-s", downlinkId: "dl-b" }),
 	]);
-	assert.equal(p.tabs.get("real-tab")?.outstandingDownlink, 1, "归属收方 real-tab 行");
-	assert.equal(p.tabs.get("steward"), undefined, "未知收方不建发方行、不计数");
+	assert.equal(rowOf(p, "real-tab")?.outstandingDownlink, 1, "归属收方 real-tab 行");
+	assert.equal(rowOf(p, "steward"), undefined, "未知收方不建发方行、不计数");
 	// 消费只销自己 id
 	const p2 = foldProjection([
 		ev({ type: "spawn", tab: "real-tab", sessionId: "real-s" }),
@@ -219,8 +219,8 @@ test("出 N：sessionId 归属收方行——同名 label 多代/造数不串算
 		ev({ type: "downlink", tab: "steward", sessionId: "fake-s", downlinkId: "dl-b" }),
 		ev({ type: "consume", tab: "steward", sessionId: "real-s", messageId: "dl-a" }),
 	]);
-	assert.equal(p2.tabs.get("real-tab")?.outstandingDownlink, 0);
-	assert.equal(p2.tabs.get("steward"), undefined, "消费/无登记造数均不落发方行");
+	assert.equal(rowOf(p2, "real-tab")?.outstandingDownlink, 0);
+	assert.equal(rowOf(p2, "steward"), undefined, "消费/无登记造数均不落发方行");
 });
 
 test("出 N：快照 v2 存配对净余；v1 快照视为未命中自动重建", () => {
@@ -235,13 +235,13 @@ test("出 N：快照 v2 存配对净余；v1 快照视为未命中自动重建",
 			line({ v: 1, id: "s3", at: AT, type: "downlink", tab: "o", sessionId: "s", downlinkId: "dl-2" }));
 		const r1 = readProjection(dir);
 		assert.ok(!r1.degraded);
-		assert.equal(r1.tabs.get("t")?.outstandingDownlink, 2);
+		assert.equal(rowOf(r1, "t")?.outstandingDownlink, 2);
 		assert.ok(existsSync(join(dir, "events", "snapshot.json")), "快照已写（v2）");
 		assert.match(snapshotRaw(dir), /"v": ?2/, "快照版本升到 v2");
 		// 戳未变 → 快照命中，净余不丢
 		const r2 = readProjection(dir);
 		assert.ok(!r2.degraded);
-		assert.equal(r2.tabs.get("t")?.outstandingDownlink, 2);
+		assert.equal(rowOf(r2, "t")?.outstandingDownlink, 2);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -320,11 +320,16 @@ test("单 10：簿记事件（wake-gate/wake-suppressed）不建行——无 tab
 		const p = readProjection(dir);
 		assert.equal(p.degraded, false);
 		const tabs = (p as { tabs: Map<string, { phase: string; deliverCount: number }> }).tabs;
-		assert.ok(tabs.has("t1"), "真实生命周期行照常建");
+		assert.ok(tabs.has("s1"), "真实生命周期行照常建（行键 sessionId）");
 		assert.ok(!tabs.has("_"), "无 tab 簿记事件不得建幽灵「_」行（污染 deliveryGeneration/结构指纹）");
-		assert.equal(tabs.get("t1")!.phase, "running");
-		assert.equal(tabs.get("t1")!.deliverCount, 0);
+		assert.equal(tabs.get("s1")!.phase, "running");
+		assert.equal(tabs.get("s1")!.deliverCount, 0);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+// 2026-11-16 投影行键改 sessionId ?? label：测试统一用 label 取行（projectionRowFor）
+import { projectionRowFor } from "../domain/projection.ts";
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const rowOf = (p: any, label: string) => (!p || p.degraded) ? undefined : projectionRowFor(p, { label });

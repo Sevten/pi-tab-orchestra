@@ -772,7 +772,7 @@ test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解
 			const evText = allEventsText(stateRoot);
 			assert.match(evText, /"type":"intervene".*"action":"steer"/, "真实路径落的 intervene 事件在盘上");
 			const proj = readProjection(stateRoot);
-			assert.ok(!proj.degraded && proj.tabs.get("tab-wire")?.lastInterventionAt, "投影 lastInterventionAt 由此推进");
+			assert.ok(!proj.degraded && rowOf(proj, "tab-wire")?.lastInterventionAt, "投影 lastInterventionAt 由此推进");
 			await tick();
 			assert.equal(urgeMails().length, 0, "steer 干预（真实路径）→ 催办解除");
 			// tab_abort 同样落 intervene
@@ -976,3 +976,8 @@ test("tab_ack 处置 kind:提问 的投递 → @N 登记簿条目清除、⚑ �
 		assert.equal(s.statuses.get(STATUS_KEY), undefined, "@N 直答路径照常清除");
 	});
 });
+
+// 2026-11-16 投影行键改 sessionId ?? label：测试统一用 label 取行（projectionRowFor）
+import { projectionRowFor } from "../domain/projection.ts";
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const rowOf = (p: any, label: string) => (!p || p.degraded) ? undefined : projectionRowFor(p, { label });

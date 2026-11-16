@@ -179,7 +179,11 @@ export function prepareSession(plan: DispatchPlan, originCwd: string, originFile
 
 function tabLabel(file: string, cwd: string): string {
 	const id = file.split("/").pop()?.replace(/\.jsonl$/, "") ?? "tab";
-	return `${projectName(cwd)}-${id.slice(0, 8)}`;
+	// 2026-11-16 标签碰撞修复：pi 会话文件名是「ISO 时间戳_uuid」，slice(0,8)
+	// 只取到「2026-11-」——同月内所有回落标签都同名，看板按 label 关联必然串档。
+	// 改取 uuid 段（无 _ 分隔则退回整个 id）前 8 位，回落标签恢复准唯一。
+	const unique = id.includes("_") ? id.split("_").pop()! : id;
+	return `${projectName(cwd)}-${unique.slice(0, 8)}`;
 }
 
 function touch(file: string): void {

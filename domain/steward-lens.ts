@@ -120,6 +120,7 @@ export interface StewardRollupRow {
 
 /** 供 rollup 的最小投影视图（从 ProjectionResult.projection.tabs 抽取的形状）。 */
 export interface ProjTabLite {
+	tab?: string;
 	sessionId?: string;
 	phase: "running" | "exited" | "closed" | "dead-inferred";
 	unacked: Map<string, { kind?: string }>;
@@ -130,10 +131,20 @@ export interface RollupInput {
 	/** registry 活记录（windowId 判活由调用方过滤后传入）。 */
 	records: { label: string; project: string; sessionId?: string; windowId?: string }[];
 	aliveWindowIds: ReadonlySet<string>;
-	/** 投影 tabs（key=label）。 */
+	/** 投影 tabs（key=sessionId ?? label，2026-11-16 标签碰撞修复后行键为 sessionId）。 */
 	tabs: Map<string, ProjTabLite>;
 	debts: { tab?: string }[];
 	edges: StewardEdge[];
+}
+
+/** 投影行键 2026-11-16 起为 sessionId ?? label：优先 sessionId 精确匹配，退回按行内 label 找。 */
+function rollupRowFor(tabs: Map<string, ProjTabLite>, r: { label: string; sessionId?: string }): ProjTabLite | undefined {
+	if (r.sessionId) {
+		const t = tabs.get(r.sessionId);
+		if (t) return t;
+	}
+	for (const t of tabs.values()) if (t.tab === r.label) return t;
+	return undefined;
 }
 
 /** 幽灵检测（§13.1）：registry 活记录有 sessionId、投影无此单 → 幽灵。 */
@@ -141,9 +152,8 @@ export function ghostLabels(
 	records: { label: string; sessionId?: string }[],
 	tabs: Map<string, ProjTabLite>,
 ): string[] {
-	const known = new Set(tabs.keys());
 	return records
-		.filter((r) => r.sessionId && !known.has(r.label))
+		.filter((r) => r.sessionId && !rollupRowFor(tabs, r))
 		.map((r) => r.label);
 }
 
@@ -168,7 +178,7 @@ export function buildStewardRollup(input: RollupInput): { rows: StewardRollupRow
 		if (alive) row.phase = "活跃";
 		else if (row.phase === "失活") row.phase = "空闲";
 		if (ghosts.includes(r.label)) row.ghost = true;
-		const t = r.label ? input.tabs.get(r.label) : undefined;
+		const t = rollupRowFor(input.tabs, r);
 		if (t) {
 			for (const [id, u] of t.unacked) {
 				const kind = String((u as { kind?: string }).kind ?? "结论");

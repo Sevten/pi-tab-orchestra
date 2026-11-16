@@ -104,6 +104,36 @@ export function tabLevelReadNeeded(
 }
 
 /**
+ * 按 sessionId 精确取投影行（2026-11-16 标签碰撞修复的读侧配套）：行键已改为
+ * sessionId ?? label，本 helper 是展示/叠加层的唯一取行入口——有 sessionId 走精
+ * 确匹配；只有 label 时在同名行中优先非终态（在跑），否则取 startedAt 最新的行，
+ * 避免同 label 旧已退行盖住新在跑行。
+ */
+export function projectionRowFor(
+	proj: Projection | undefined,
+	ref: { label: string; sessionId?: string | null },
+): ProjectionTab | undefined {
+	if (!proj) return undefined;
+	if (ref.sessionId) {
+		const t = proj.tabs.get(ref.sessionId);
+		if (t) return t;
+	}
+	let best: ProjectionTab | undefined;
+	for (const t of proj.tabs.values()) {
+		if (t.tab !== ref.label) continue;
+		if (!best) {
+			best = t;
+			continue;
+		}
+		const bestTerminal = TERMINAL_PHASES.has(best.phase);
+		const tTerminal = TERMINAL_PHASES.has(t.phase);
+		if (bestTerminal && !tTerminal) best = t;
+		else if (bestTerminal === tTerminal && (t.startedAt ?? "") > (best.startedAt ?? "")) best = t;
+	}
+	return best;
+}
+
+/**
  * 已释放（交付/自退/关闭）的 tab label 集（P3a：registry.releasedAt 退役后，
  * 护栏 20 / watchdog 的「已交付不再计持有」改由事件 fold 判定）。语义与原
  * releasedAt 写入点对齐：收到回执（deliver）或自退/关闭（exit/close/终态
@@ -168,7 +198,9 @@ export interface FoldOptions {
 export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Projection {
 	const now = opts.now ?? Date.now();
 	const staleMs = opts.receiptStaleMs ?? RECEIPT_STALE_MS_DEFAULT;
-	const keyOf = (e: TabEvent) => e.tab ?? "_";
+	// 2026-11-16 标签碰撞修复：行键从 label 改为 sessionId（缺失退回 label 兼容旧事件）。
+	// 同 label 两代 tab（回落标签碰撞实测）此前折进同一行，旧窗 Outcome/串到新单。
+	const keyOf = (e: TabEvent) => e.sessionId ?? e.tab ?? "_";
 	const tabs = new Map<string, ProjectionTab>();
 	// 出 N 口径（2026-11-11 修正）：sessionId → 行键（由生命周期事件建立；downlink/consume
 	// 事件的 sessionId 是收方 tab、tab 字段是发方 label，不得据此建映射）。
@@ -177,7 +209,13 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 	// 可能落在另一项目日志，数量差永远失配）。
 	const pendingDown = new Map<string, string>();
 	const ensure = (e: TabEvent): ProjectionTab => {
-		const k = keyOf(e);
+		// 行归属：sessionId 优先；无 sessionId 的事件（旧格式/离线 ack/system）附着到
+		// 同 label 唯一现存行，避免同一 tab 被拆成两行（sessionId 行 + label 行）。
+		let k = keyOf(e);
+		if (!e.sessionId && e.tab) {
+			const matches = [...tabs.values()].filter((t) => t.tab === e.tab);
+			if (matches.length === 1) k = matches[0].sessionId ?? matches[0].tab;
+		}
 		let t = tabs.get(k);
 		if (!t) {
 			t = {
@@ -197,7 +235,36 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 			};
 			tabs.set(k, t);
 		}
-		if (e.sessionId) t.sessionId = e.sessionId;
+		if (e.sessionId) {
+			t.sessionId = e.sessionId;
+			// 旧格式无 sessionId 行同 label 相遇：并入 sessionId 行后删除（重放确定性：
+			// 旧事件 at 在前，但需序无关）。
+			if (e.tab && e.tab !== k) {
+				const legacy = tabs.get(e.tab);
+				if (legacy && legacy !== t && !legacy.sessionId) {
+					for (const [id, u] of legacy.unacked) if (!t.unacked.has(id)) t.unacked.set(id, u);
+					for (const id of legacy.readDeliveryIds) t.readDeliveryIds.add(id);
+					for (const [id, d] of legacy.lastDisposition) if (!t.lastDisposition.has(id)) t.lastDisposition.set(id, d);
+					for (const [id, at] of legacy.lastDispositionAt) if (!t.lastDispositionAt.has(id)) t.lastDispositionAt.set(id, at);
+					for (const id of legacy.voidedIds) t.voidedIds.add(id);
+					t.deliverCount += legacy.deliverCount;
+					t.ackCount += legacy.ackCount;
+					t.downlinkCount += legacy.downlinkCount;
+					t.consumeCount += legacy.consumeCount;
+					t.outstandingDownlink += legacy.outstandingDownlink;
+					if (legacy.phase !== "running") {
+						t.phase = legacy.phase;
+						if (legacy.lastExitAt) t.lastExitAt = legacy.lastExitAt;
+					}
+					if (legacy.lastReadAt && (!t.lastReadAt || legacy.lastReadAt > t.lastReadAt)) t.lastReadAt = legacy.lastReadAt;
+					if (legacy.startedAt && (!t.startedAt || legacy.startedAt < t.startedAt)) t.startedAt = legacy.startedAt;
+					if (legacy.goal && !t.goal) t.goal = legacy.goal;
+					if (legacy.note !== undefined && t.note === undefined) t.note = legacy.note;
+					if (legacy.lastInterventionAt && (!t.lastInterventionAt || legacy.lastInterventionAt > t.lastInterventionAt)) t.lastInterventionAt = legacy.lastInterventionAt;
+					tabs.delete(e.tab);
+				}
+			}
+		}
 		return t;
 	};
 	for (const e of events) {
@@ -474,7 +541,7 @@ interface SnapshotTabJson {
 /** 快照结构世代（2026-11-11 单 5 增）：投影字段集变化必须 +1。
  *  背景：旧版进程写的 v2 快照没有 readIds/lastReadAt/lastExitAt，stamps 命中后
  *  被当作权威 → 退场未读恒 1（幽灵未读，不可销、不可定位、还触发唤醒）。 */
-const SNAPSHOT_GEN = 2;
+const SNAPSHOT_GEN = 3; // v3：fold 行键 label→sessionId（2026-11-16 标签碰撞修复，旧快照作废全量重放）
 
 interface SnapshotFileJson {
 	v: 2;
@@ -521,8 +588,9 @@ function projectionToSnapshot(proj: Projection, stamps: Record<string, [number, 
 function snapshotToProjection(s: SnapshotFileJson): Projection {
 	const tabs = new Map<string, ProjectionTab>();
 	for (const t of s.tabs) {
+		// 行键与 fold 对齐：sessionId ?? tab（v3 快照；旧 v2 快照已被 GEN 失效）
 		tabs.set(
-			t.tab,
+			t.sessionId ?? t.tab,
 			{
 				tab: t.tab,
 				...(t.sessionId ? { sessionId: t.sessionId } : {}),

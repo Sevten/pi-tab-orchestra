@@ -103,8 +103,9 @@ function projTab(over: Partial<ProjTabLite> = {}): ProjTabLite {
 test("buildStewardRollup: 四计数——⚑=提问未答、待处置=回执+欠账、未读=未查看非提问", () => {
 	const tabs = new Map<string, ProjTabLite>([
 		[
-			"pps-1",
+			"s1",
 			projTab({
+				tab: "pps-1",
 				unacked: new Map([
 					["q1", { kind: "提问" }],
 					["d1", { kind: "结论" }],
@@ -136,7 +137,7 @@ test("buildStewardRollup: 无路由边只有派遣 → ■ 执行席位；死窗
 			{ label: "api-1", project: "/api", sessionId: "a1", windowId: "@dead" },
 		],
 		aliveWindowIds: new Set(),
-		tabs: new Map([["api-1", projTab({ phase: "exited" })]]),
+		tabs: new Map([["a1", projTab({ tab: "api-1", phase: "exited" })]]),
 		debts: [],
 		edges: [],
 	});
@@ -156,7 +157,7 @@ test("幽灵检测：registry 活记录无投影 → ⚠；投影补上 → 恢�
 	const after = buildStewardRollup({
 		records,
 		aliveWindowIds: new Set(["@g"]),
-		tabs: new Map([["ghost-tab", projTab()]]),
+		tabs: new Map([["g1", projTab({ tab: "ghost-tab" })]]),
 		debts: [],
 		edges: [],
 	});

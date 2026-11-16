@@ -122,6 +122,8 @@ export type WaitingParty = "等你" | "等我" | "等tab";
 export interface TabRecord {
 	/** 展示标签（如 api-1a2b3c4d），也是台账 key（报告文本里没有 sessionId）。 */
 	label: string;
+	/** 归属 sessionId（2026-11-16 标签碰撞修复）：快照行携带；看板叠加按 sessionId 精确取投影行。 */
+	sessionId?: string;
 	/** 项目名（cwd basename）。 */
 	project: string;
 	/** 生命周期状态：在跑 / 已回执 / 已自退。 */
@@ -390,7 +392,7 @@ function userText(content: unknown): string {
  */
 export function mergeSnapshots(
 	records: TabRecord[],
-	snapshots: { label: string; project: string; phase: string; lastEventAt?: string; turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string; errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean }[],
+	snapshots: { label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string; turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string; errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean }[],
 	opts?: { now?: number; freshCutoffMs?: number },
 ): TabRecord[] {
 	const now = opts?.now ?? Date.now();
@@ -418,10 +420,29 @@ export function mergeSnapshots(
 		const at = Date.parse(s.lastEventAt ?? "");
 		if (!Number.isFinite(at) || now - at > freshMs) continue; // 无时间戳=未知来源，保守跳过
 		const fresh: TabRecord = { label: s.label, project: s.project, status: "running", lastAt: "", ...(s.dispatched ? { dispatched: true } : {}) };
+		if (s.sessionId) fresh.sessionId = s.sessionId;
 		if (Object.keys(stat).length) fresh.live = stat;
 		out.push(fresh);
 		byLabel.set(s.label, fresh);
 	}
+	return out;
+}
+
+/**
+ * 标签碰撞防串档（2026-11-16）：回执文本信封只带 label 不带 sessionId，提取层
+ * 按 label 折叠，同 label 旧窗的 Outcome/Changes 会残留在新单行上（实测：新单
+ * 行显示八天前旧窗回执）。机械判据：提取层的 lastAt 早于本轮运行 startedAt，
+ * 即是上一代同 label tab 的残留 → 整体剔掉（不改事件/台账，仅看板视图层）。
+ */
+export function dropStaleLabelReport(rec: TabRecord, startedAt?: string): TabRecord {
+	if (!startedAt || !rec.outcome) return rec;
+	const base = rec.exitedAt || rec.lastAt;
+	if (!base || Date.parse(base) >= Date.parse(startedAt)) return rec;
+	const out = { ...rec };
+	delete out.outcome;
+	delete out.changes;
+	delete out.openItems;
+	delete out.summary;
 	return out;
 }
 

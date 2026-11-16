@@ -22,7 +22,7 @@ import { applyBoardFilter, validateBoardFilter, zeroHitNote } from "../domain/bo
 import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../domain/dispositions.ts";
 import { emitEvent, projectForTab, readEmitFailures } from "../core/events.ts";
 import { deliveryReconcileLine, reconcileDeliveryEvents } from "../delivery/delivery-reconcile.ts";
-import { readProjection, tabLevelReadNeeded } from "../domain/projection.ts";
+import { readProjection, projectionRowFor, tabLevelReadNeeded } from "../domain/projection.ts";
 import { presentedAnomaly, renderBoard, resolveRecentWindowMs } from "../domain/board-core.ts";
 import { reconcileLedgersFireAndForget } from "../board/reconcile.ts";
 import { tmuxUnavailableMessage, type ExtensionState } from "../context.ts";
@@ -34,7 +34,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 		try {
 			const proj = readProjection();
 			if (proj.degraded) return;
-			const t = proj.tabs.get(label);
+			const t = projectionRowFor(proj, { label });
 			if (!t) return;
 			const sid = t.sessionId;
 			const unread = [...t.unacked.values()].filter((u) => !(t.readDeliveryIds?.has(u.id)));

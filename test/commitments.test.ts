@@ -34,14 +34,14 @@ test("fold: spawn 事件带 goal → 投影 goal/startedAt；取首个非空不�
 		{ v: 1, id: "e1", at: T0, type: "spawn", tab: "a", sessionId: "s1", goal: "实施单 P3b" },
 		{ v: 1, id: "e2", at: "2026-11-10T11:00:00.000Z", type: "spawn", tab: "a", sessionId: "s1", goal: "后来的 goal 不覆盖" },
 	]);
-	const t = proj.tabs.get("a")!;
+	const t = rowOf(proj, "a")!;
 	assert.equal(t.goal, "实施单 P3b");
 	assert.equal(t.startedAt, T0);
 });
 
 test("fold: 无 goal 事件（旧流）→ goal 缺省，投影不炸", () => {
 	const proj = foldProjection([{ v: 1, id: "e1", at: T0, type: "spawn", tab: "old" }]);
-	const t = proj.tabs.get("old")!;
+	const t = rowOf(proj, "old")!;
 	assert.equal(t.goal, undefined);
 	assert.equal(t.startedAt, T0);
 });
@@ -132,7 +132,7 @@ test("P3b 快照同步：goal/startedAt 落快照；删快照重建逐项一致"
 		);
 		const r1 = readProjection(dir);
 		assert.ok(!r1.degraded);
-		const t1 = r1.tabs.get("t1")!;
+		const t1 = rowOf(r1, "t1")!;
 		assert.equal(t1.goal, "一句话目标");
 		assert.equal(t1.startedAt, T0);
 		assert.ok(existsSync(join(dir, "events", "snapshot.json")), "快照已写（含 goal/startedAt）");
@@ -140,7 +140,7 @@ test("P3b 快照同步：goal/startedAt 落快照；删快照重建逐项一致"
 		rmSync(join(dir, "events", "snapshot.json"));
 		const r2 = readProjection(dir);
 		assert.ok(!r2.degraded);
-		const t2 = r2.tabs.get("t1")!;
+		const t2 = rowOf(r2, "t1")!;
 		assert.equal(t2.goal, t1.goal);
 		assert.equal(t2.startedAt, t1.startedAt);
 	} finally {
@@ -182,3 +182,8 @@ test("renderBoard 默认视图：活窗+欠账行在场，历史行折叠；--al
 	const full = renderBoard(records, { nowMs, collapse: false });
 	assert.match(full, /settled \(p\) \| 空闲/);
 });
+
+// 2026-11-16 投影行键改 sessionId ?? label：测试统一用 label 取行（projectionRowFor）
+import { projectionRowFor } from "../domain/projection.ts";
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const rowOf = (p: any, label: string) => (!p || p.degraded) ? undefined : projectionRowFor(p, { label });

@@ -44,7 +44,7 @@ import {
 	type WatchdogThresholds,
 } from "../domain/watchdog-core.ts";
 import { resolveIdlePushMin, resolveUrgeMin, presentedAnomaly } from "../domain/board-core.ts"; // 空闲阈/催办阈/已呈现异常指纹（同进程单源）
-import { readProjection, TERMINAL_PHASES } from "../domain/projection.ts"; // P3a：事件投影叠加
+import { readProjection, projectionRowFor, TERMINAL_PHASES } from "../domain/projection.ts"; // P3a：事件投影叠加
 import { DELIVERY_LEDGER_VERSION, type DeliveryLedger } from "../domain/dispositions.ts";
 import {
 	isTabAliveByLabel,
@@ -725,7 +725,7 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 		if (!Number.isFinite(pMs) || now - pMs < urgeMs) continue; // 未超阈
 		// 处置动作判据：该 tab 欠账清零 / 有晚于注入时刻的处置登记 / 已退场 → 解除
 		if (proj.degraded) continue; // 投影不可用：保守不催
-		const t = proj.tabs.get(s.tabLabel);
+		const t = projectionRowFor(proj, { label: s.tabLabel });
 		// 解除判据（2026-11-11 审计必修 4）：欠账清零 / 已退场 / 晚于注入时刻的处置登记 /
 		// 晚于注入时刻的人工干预（steer/abort）。原实现把 lastDisposition 的值当对象取
 		// settledAt——投影存的是档位字符串，恒 undefined → 该分支永假。

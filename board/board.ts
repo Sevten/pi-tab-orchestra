@@ -44,6 +44,7 @@ import {
 	resolveBoardTickMs,
 	resolveCompactIdleMin,
 	extractTabRecords,
+	dropStaleLabelReport,
 	mergeIntoLedger,
 	mergeSnapshots,
 	portfolioView,
@@ -79,7 +80,7 @@ import {
 	type DeliveryRecord,
 } from "../domain/dispositions.ts";
 // BOARD-EVENTS-UNIFY P2：读侧投影（TabView/DebtView 由事件日志 fold；degraded 保守降级）
-import { readProjection, unansweredQuestions, TERMINAL_PHASES, type ProjectionResult } from "../domain/projection.ts";
+import { readProjection, projectionRowFor, unansweredQuestions, TERMINAL_PHASES, type ProjectionResult } from "../domain/projection.ts";
 import type { TabCounts } from "../domain/board-core.ts"; // §15 门铃行带名差集（进/出计数）
 import { applyEventOverlay } from "../domain/dispositions.ts";
 import { reconcileDeliveryEvents } from "../delivery/delivery-reconcile.ts"; // 单 1 必修 3
@@ -243,12 +244,12 @@ export function readMergedLedger(sessionId: string): BoardLedger {
 
 /** 本机全部状态快照压成看板需要的最小形状（含补录二在跑统计字段 + 补录四错误栏 + 补录十一来源判定）。 */
 export function currentSnapshots(): {
-	label: string; project: string; phase: string; lastEventAt?: string;
+	label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string;
 	turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string;
 	errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean;
 }[] {
 	const out: {
-		label: string; project: string; phase: string; lastEventAt?: string;
+		label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string;
 		turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string;
 		errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean;
 	}[] = [];
@@ -261,6 +262,7 @@ export function currentSnapshots(): {
 			const last = s.lastTools[s.lastTools.length - 1];
 			out.push({
 				label: s.label,
+				sessionId: s.sessionId,
 				project: basename(s.project || "") || s.project,
 				phase: s.phase,
 				lastEventAt: s.lastEventAt,
@@ -359,7 +361,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			const fp = `anom:${s.kind}:${s.tabLabel}`;
 			const presented = presentedAnomaly.get(fp);
 			if (!presented) continue;
-			const lr = proj?.tabs.get(s.tabLabel)?.lastReadAt;
+			const lr = projectionRowFor(proj, { label: s.tabLabel })?.lastReadAt;
 			if (lr && lr >= presented) continue;
 			anomalyUnread.set(s.tabLabel, (anomalyUnread.get(s.tabLabel) ?? 0) + 1);
 		}
@@ -389,7 +391,19 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		for (const r of merged) {
 			const list = byTab.get(r.label);
 			if (list) r.deliveries = tabDispositions(list, now.getTime());
-			const pt = proj?.tabs.get(r.label);
+			// 2026-11-16 标签碰撞：叠加前先剔上一代同 label 残留回执（信封无 sessionId，
+			// 提取层只能按 label；本轮 startedAt 之后的回执不受影响）
+			const pt0 = projectionRowFor(proj, { label: r.label, sessionId: r.sessionId });
+			if (pt0?.startedAt) {
+				const cleaned = dropStaleLabelReport(r, pt0.startedAt);
+				if (cleaned !== r) {
+					r.outcome = cleaned.outcome;
+					r.changes = cleaned.changes;
+					r.openItems = cleaned.openItems;
+					r.summary = cleaned.summary;
+				}
+			}
+			const pt = pt0;
 			if (pt) {
 				// 机械摘要（v2 · S3）：最新一笔投递的首行摘要进看板行（正文不推送）
 				if (pt.unacked.size > 0) {
@@ -475,7 +489,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		const rowLabels = new Set(annotated.records.map((r) => r.label));
 		for (const [label, list] of byTab) {
 			if (rowLabels.has(label)) continue;
-			const pt = proj?.tabs.get(label);
+			const pt = projectionRowFor(proj, { label });
 			const unackedList = pt ? [...pt.unacked.values()] : [];
 			// 单 5 · 台账兜底：孤儿行同样取并集（台账有、事件无的死账必须可发现可 ack）
 			const orphanLedgerPending = list.filter(
@@ -1202,7 +1216,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 					const proj = readProjection();
 					if (!proj.degraded) {
 						for (const r of selected) {
-							const t = proj.tabs.get(r.label);
+							const t = projectionRowFor(proj, { label: r.label, sessionId: r.sessionId });
 							if (!t) continue;
 							// tab 级 read（2026-11-11 复审附带）：经 portfolio 定点查看同样要销
 							// 异常未读/退场未读（非投递类），与「拉取实际返回即销」同口径。
