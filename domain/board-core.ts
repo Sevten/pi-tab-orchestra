@@ -7,7 +7,8 @@
  * 不经过任何模型。
  *
  * 数据来源（全部可在会话条目/快照文件里机械识别）：
- * - 回执：mailbox 投递注入的 user 消息，抬头 `[report from tab LABEL (PROJECT)]`；
+ * - 回执：mailbox 投递注入的 user 消息，抬头 `[report from tab LABEL (PROJECT) sid:SESSIONID]`
+ *   （2026-11-17 起新格式带 sid；老格式降级 label+时点判据兜底）；
  * - 自退：tab-tombstone 自定义卡片（questions.ts）；
  * - 提问/送达：tab-question / tab-relay 卡片（只影响 open items 计数）；
  * - 在跑：本机状态快照（snapshot.ts，dispatched=true）。
@@ -39,6 +40,7 @@ export function noteStale(noteUpdatedAt: string | undefined, nowMs: number): boo
 
 import type { TabDispositions, DeliveryRecord } from "./dispositions.ts";
 import { fmtDuration } from "../core/ui-util.ts";
+import { debugLog } from "../core/debug.ts";
 import type { OwnershipSummary } from "./reconcile-core.ts";
 import type { BoardFiveState } from "./projection.ts";
 
@@ -216,6 +218,9 @@ export const BOARD_LEDGER_VERSION = 1;
 /* ------------------------------------------------------------------ */
 
 export const REPORT_PREFIX = "[report from tab ";
+/** 新格式回执头（2026-11-17 拍板：带 sessionId，解析精确归属到 session，不做老格式兼容）：
+ *  `[report from tab LABEL (PROJECT) sid:SESSIONID]`。老格式（无 sid 段）降级：
+ *  按 label 匹配 + 时点判据（dropStaleLabelReport）兜底，debugLog 留痕。 */
 /** 机械收割信封头（补录九，harvest.ts 生成）——extractTabRecords 同样识别，
  *  相位落 reported（source=harvest），与 tab 自报同一取数管线。 */
 export const HARVEST_PREFIX = "[harvest from tab ";
@@ -240,22 +245,41 @@ export function parseHarvestMessage(text: string, fallbackAt = ""): (Omit<TabRec
 	};
 }
 
-/** 解析回执注入消息：抬头行 + RETURN REPORT 骨架的 Outcome/Changes/Open items。 */
+/** 解析回执注入消息：抬头行 + RETURN REPORT 骨架的 Outcome/Changes/Open items。
+ *  新格式头带 sid 段（精确归属 session）；老格式（label+时点判据兜底）debugLog
+ *  一条后按原行为解析（sessionId 缺省）。 */
 export function parseReportMessage(text: string, fallbackAt = ""): Omit<TabRecord, "status"> | null {
 	if (!text.startsWith(REPORT_PREFIX)) return null;
 	const nl = text.indexOf("]\n");
 	const head = nl >= 0 ? text.slice(0, nl + 1) : text;
-	const m = head.match(/^\[report from tab (\S+) \(([^\]]*)\)\]$/);
-	if (!m) return null;
-	const body = nl >= 0 ? text.slice(nl + 2) : "";
-	return {
-		label: m[1],
-		project: m[2],
-		outcome: grabSection(body, "Outcome") ?? undefined,
-		changes: grabSection(body, "Changes") ?? undefined,
-		openItems: openItemsOf(body),
-		lastAt: fallbackAt,
-	};
+	const m = head.match(/^\[report from tab (\S+) \(([^\]]*)\) sid:([^\]]+)\]$/);
+	if (m) {
+		const body = nl >= 0 ? text.slice(nl + 2) : "";
+		return {
+			label: m[1],
+			project: m[2],
+			sessionId: m[3],
+			outcome: grabSection(body, "Outcome") ?? undefined,
+			changes: grabSection(body, "Changes") ?? undefined,
+			openItems: openItemsOf(body),
+			lastAt: fallbackAt,
+		};
+	}
+	// 老格式降级路径（不做兼容但如实兜底）：label 匹配 + dropStaleLabelReport 时点判据
+	const legacy = head.match(/^\[report from tab (\S+) \(([^\]]*)\)\]$/);
+	if (legacy) {
+		debugLog("[pi-project-switcher board]", `legacy report envelope without sid from "${legacy[1]}"（老格式降级：label+时点判据兜底）`);
+		const body = nl >= 0 ? text.slice(nl + 2) : "";
+		return {
+			label: legacy[1],
+			project: legacy[2],
+			outcome: grabSection(body, "Outcome") ?? undefined,
+			changes: grabSection(body, "Changes") ?? undefined,
+			openItems: openItemsOf(body),
+			lastAt: fallbackAt,
+		};
+	}
+	return null;
 }
 
 /** 取骨架小节的首行（`Outcome: ...`；其余行忽略——看板只要一行结论）。 */
@@ -334,6 +358,7 @@ export function extractTabRecords(entries: unknown[]): TabRecord[] {
 			if (parsed) {
 				touch(parsed.label, {
 					project: parsed.project,
+					...(parsed.sessionId ? { sessionId: parsed.sessionId } : {}),
 					status: "reported",
 					outcome: parsed.outcome,
 					changes: parsed.changes,
@@ -702,7 +727,21 @@ export function renderBoard(
 	const header =
 		`[tab 看板] 活窗 ${live} · 待处置 ${t.inCount}${t.inQuestions > 0 ? `⚑${t.inQuestions}` : ""} · 未读 ${t.unread}` +
 		(opts?.now ? ` · @ ${opts.now}` : "");
-	if (prefiltered.length === 0) return `${header}\n  ${BOARD_LEGEND}\n（本会话没有 tab 记录${opts?.project ? `（project 过滤：${opts.project}）` : ""}）`;
+	if (prefiltered.length === 0) {
+		// 存活核对（⑤ 2026-11-17 修复）：所有渲染模式都输出——空表（如折叠后无活跃行）
+		// 也不例外，否则无主快照/计数的「看板行 ≠ 真窗」歧义在空表模式下不可见。
+		const o = opts?.ownership;
+		const ownershipLine = o
+			? o.available
+				? `存活核对：running 行 0 = 窗口持有 ${o.window} + 快照活跃 ${o.fresh}${o.unknown > 0 ? ` + 未判定 ${o.unknown}（保守计活窗）` : ""} · 活窗合计 0 · 无主快照 ${o.orphaned}${o.deadInferred > 0 ? ` + 台账死账 ${o.deadInferred}` : ""}（不计活窗）`
+				: `存活核对不可用（tmux 不可用；活窗计数保守沿用，未做归属判定）`
+			: undefined;
+		return (
+			`${header}\n  ${BOARD_LEGEND}\n（本会话没有 tab 记录${opts?.project ? `（project 过滤：${opts.project}）` : ""}）` +
+			(ownershipLine ? `\n${ownershipLine}` : "") +
+			`\n${countsLine(prefiltered)}`
+		);
+	}
 	const lines: string[] = [header, `  ${BOARD_LEGEND}`, BOARD_TABLE_HEADER];
 	const settled: TabRecord[] = [];
 	const collapse = opts?.collapse !== false;
@@ -717,7 +756,8 @@ export function renderBoard(
 		const lc = liveCols(r.live, nowMs);
 		const cols = [
 			`${r.label} (${r.project || "?"})`,
-			mechPhaseOf(r),
+			// 无主快照行标注（⑤ 2026-11-17）：与真窗混排时一眼可辨，不再误读为活窗
+			`${mechPhaseOf(r)}${r.status === "orphan-snapshot" ? "（快照）" : ""}`,
 			lc.turns,
 			lc.age,
 			lc.ctx,

@@ -4,8 +4,9 @@
  * ② name 缺失回落标签不再同月同名（2026-11-16 实测：slice(0,8) 取到「2026-11-」，
  *    同月所有回落标签同名，与八天前已退旧窗碰撞致看板串内容）；
  * ③ 同 label 两个 sessionId：投影按 sessionId 分行，各自 Outcome/ack 不串；
- * ④ 残留回执剔除（dropStaleLabelReport）：信封无 sessionId，上一代同 label 的
- *    Outcome 早于本轮 startedAt 即剔除。
+ * ④ 残留回执剔除（dropStaleLabelReport）：【2026-11-17 起降为老格式回执兜底路径】
+ *    新格式回执头带 sid（parseReportMessage 精确归属），本时点判据仅对老格式
+ *    （无 sid，label 匹配）生效——保留作为降级路径的行为锁。
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";

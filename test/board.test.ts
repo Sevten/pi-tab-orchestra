@@ -53,6 +53,29 @@ test("parseReportMessage: 抬头 + 骨架小节", () => {
 	assert.equal(r.lastAt, "2026-01-01T00:00:00Z");
 });
 
+test("parseReportMessage：新格式头带 sid，解析精确归属（2026-11-17 拍板）", () => {
+	const r = parseReportMessage(
+		[
+			"[report from tab api-1a2b (api) sid:s-new-gen]",
+			"",
+			"Outcome: done",
+			"Changes: a.ts",
+			"Open items: none",
+		].join("\n"),
+	);
+	assert.ok(r);
+	assert.equal(r.sessionId, "s-new-gen", "sessionId 精确归属，不再靠 label+时点判据");
+	assert.equal(r.label, "api-1a2b");
+	assert.equal(r.outcome, "done");
+});
+
+test("parseReportMessage：老格式降级路径——label 匹配兜底 + sessionId 缺省（如实不静默）", () => {
+	const r = parseReportMessage("[report from tab api-1a2b (api)]\n\nOutcome: ok");
+	assert.ok(r, "老格式仍解析（label+dropStaleLabelReport 时点判据兜底，行为等同现状）");
+	assert.equal(r.sessionId, undefined, "老格式无 sid，如实缺省");
+	assert.equal(r.outcome, "ok");
+});
+
 test("parseReportMessage: 非回执消息返回 null", () => {
 	assert.equal(parseReportMessage("普通用户消息"), null);
 	assert.equal(parseReportMessage("[report from tab broken"), null);

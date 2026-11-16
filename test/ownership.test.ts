@@ -118,8 +118,42 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		assert.match(text, /无主快照 2（不计活窗）/);
 		assert.ok(!text.includes("stale-1 ("), "行集收敛（2026-11-11）：无主快照僵尸行不进默认视图");
 		const full = renderBoard(records, { now: "2026-11-09T00:00:00Z", nowMs: Date.parse("2026-11-09T00:00:00Z"), collapse: false, ownership: summary });
-		assert.match(full, /stale-1 \(p\) \| 空闲 \|/, "--all 全史仍可见（无主信息归页脚+全量视图）");
+		assert.match(full, /stale-1 \(p\) \| 空闲（快照） \|/, "--all 全史仍可见；无主快照行相位列后缀（快照）标注，不与真窗混浨");
 		assert.match(text, /存活核对：running 行 1 = 窗口持有 1 \+ 快照活跃 0 · 活窗合计 1 · 无主快照 2（不计活窗）/);
+	});
+
+	it("④c ⑤修复回归：所有渲染模式都输出存活核对行（含空表/折叠/debt/detail）", () => {
+		const available = emptyOwnershipSummary(true);
+		available.window = 1;
+		available.fresh = 1;
+		// 空表（无任何记录）：早退路径也必须带存活核对行，否则无主快照歧义不可见
+		const empty = renderBoard([], { now: "2026-11-17T00:00:00Z", nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: available });
+		assert.match(empty, /存活核对：running 行 0 = 窗口持有 1 \+ 快照活跃 1/, "空表早退路径含存活核对行（⑤ 缺行修复回归锚）");
+		// 常规多模式：默认 / 折叠关闭(--all) / detail / debtOnly
+		const { records, summary } = annotateSnapshotRunning(
+			[snapRow("live-1"), snapRow("stale-1")],
+			new Set(["live-1", "stale-1"]),
+			ctx({
+				windowIdByLabel: new Map([["live-1", "@7"]]),
+				aliveWindowIds: new Set(["@7"]),
+				legacy: { windowNames: new Set(), freshLabels: new Set() },
+			}),
+		);
+		const base: { now: string; nowMs: number; ownership: typeof summary; collapse?: boolean; detail?: boolean; debtOnly?: boolean } = {
+			now: "2026-11-09T00:00:00Z",
+			nowMs: Date.parse("2026-11-09T00:00:00Z"),
+			ownership: summary,
+		};
+		for (const opts of [
+			base,
+			{ ...base, collapse: false },
+			{ ...base, detail: true },
+			{ ...base, debtOnly: true },
+			{ ...base, collapse: false, detail: true, debtOnly: true },
+		]) {
+			const text = renderBoard(records, opts as never);
+			assert.match(text, /存活核对：running 行 /, `模式 ${JSON.stringify({ collapse: opts.collapse, detail: opts.detail, debtOnly: opts.debtOnly })} 缺存活核对行`);
+		}
 	});
 
 	it("④b tmux 不可用：页脚标注「存活核对不可用」", () => {

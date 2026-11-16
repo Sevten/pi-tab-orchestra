@@ -391,8 +391,9 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		for (const r of merged) {
 			const list = byTab.get(r.label);
 			if (list) r.deliveries = tabDispositions(list, now.getTime());
-			// 2026-11-16 标签碰撞：叠加前先剔上一代同 label 残留回执（信封无 sessionId，
-			// 提取层只能按 label；本轮 startedAt 之后的回执不受影响）
+			// 2026-11-16 标签碰撞：叠加前先剔上一代同 label 残留回执（提取层按 label 折叠，
+			// 同 label 旧窗的 Outcome/Changes 会残留在新单行上）。2026-11-17 起新格式回执头
+			// 带 sid 精确归属，本时点判据降为老格式回执（无 sid）的兜底路径
 			const pt0 = projectionRowFor(proj, { label: r.label, sessionId: r.sessionId });
 			if (pt0?.startedAt) {
 				const cleaned = dropStaleLabelReport(r, pt0.startedAt);

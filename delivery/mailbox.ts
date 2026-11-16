@@ -130,7 +130,7 @@ export interface Mail {
 	 */
 	to?: string[];
 	/** Sending tab identification, for the injected prefix line. */
-	from: { label: string; project: string };
+	from: { label: string; project: string; sessionId?: string };
 	/** Report body (kind = report). */
 	report?: string;
 	/** Question body (kind = question). */
@@ -455,9 +455,15 @@ export function wantsWake(mail: Mail): boolean {
 	return mail.delivery?.system?.type === "watchdog" && mail.delivery.system.subtype === "urge";
 }
 
-/** Format an injected message from a mail: report narrative + P1 evidence block. */
+/** Format an injected message from a mail: report narrative + P1 evidence block.
+ *  新格式头带 sid 段（2026-11-17 拍板：解析层据此精确归属 session，不做老格式兼容）。
+ *  sid 取投递载荷 tabSessionId，缺省（无载荷的老式报告邮件）如实退回旧格式。 */
 export function formatReportMessage(mail: Mail): string {
 	const evidence =
 		mail.evidence === undefined ? "" : `\n\n${formatEvidence(mail.evidence)}`;
-	return `[report from tab ${mail.from.label} (${mail.from.project})]\n\n${mail.report ?? ""}${evidence}`;
+	const sid = mail.delivery?.tabSessionId ?? mail.from.sessionId;
+	const head = sid
+		? `[report from tab ${mail.from.label} (${mail.from.project}) sid:${sid}]`
+		: `[report from tab ${mail.from.label} (${mail.from.project})]`;
+	return `${head}\n\n${mail.report ?? ""}${evidence}`;
 }

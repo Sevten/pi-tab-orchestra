@@ -103,6 +103,7 @@ test("向后兼容：持有者无 seat 字段 = 普通窗，PM 供给照拒（�
 	assert.equal(pmWorkerCoexistAllowed({ seat: "worker" }, "worker"), false, "工人×工人不共存");
 });
 
-test("软层：PM 章程常驻块含「同仓在途工人不得改 code/ 工作树」条款", () => {
-	assert.match(buildPmCharterBlock(), /不得改动该项目 code\/ 工作树/);
+test("软层：PM 章程常驻块指针形态（2026-11-17 削薄）——正本指针在场（条文细则归正本，副本漂移面已消灭）", () => {
+	assert.match(buildPmCharterBlock(), /docs\/CHARTER-PM\.md/, "指针存在且指向正本路径");
+	assert.ok(!buildPmCharterBlock().includes("不得改动该项目 code/ 工作树"), "正文副本不内嵌（细则以正本全文为准）");
 });

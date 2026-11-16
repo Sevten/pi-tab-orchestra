@@ -2,7 +2,7 @@
  * pm-charter.test.ts — P2 第二单：章程常驻块注入。
  * 锁住：席位三分法（PM 注入 / 工人不注入 / origin 不注入，阴性对照必须有）、
  * 边界（reopen 无标记=origin、adopt 到曾是工人的会话=PM）、压缩重注后块仍在、
- * 块 ≤80 行（防膨胀）、内容逐字对应（关键条文在块内）。
+ * 块 ≤80 行（防膨胀）、指针形态（2026-11-17 削薄：指针指向正本 + 正文副本不内嵌）。
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, unlinkSync } from "node:fs";
@@ -76,22 +76,18 @@ describe("章程块", () => {
 	test("行数锁 ≤80（防膨胀）", () => {
 		assert.ok(block.split("\n").length <= 80, `块 ${block.split("\n").length} 行超预算`);
 	});
-	test("内容逐字对应（关键条文在块内，不新造规则）", () => {
+	test("内容指针形态（2026-11-17 削薄）：指针存在且指向正本路径；正文副本不再内嵌", () => {
 		for (const phrase of [
 			"协调者不是工人",
-			"用户原话 verbatim",
-			"[steward 补注]",
-			"拆分不混写，归因各自清晰",
-			"来源污染",
-			"WHAT 不写 HOW",
-			"branch 隔离声明",
-			"流向自己的派遣方",
-			"工人不得再派人",
-			"你无权批",
-			"决定权上交",
-			"全文见 " + "/opt/workspace/projects/pi-project-switcher/docs/CHARTER-PM.md",
+			"细则以全文为准",
+			"动手前先读：",
+			"/opt/workspace/projects/pi-project-switcher/docs/CHARTER-PM.md",
 		]) {
-			assert.ok(block.includes(phrase), `块缺条文：${phrase}`);
+			assert.ok(block.includes(phrase), `块缺指针/职责句：${phrase}`);
+		}
+		// 消灭副本漂移面：旧副本内的具体条文不再内嵌（正本更新无需同步代码）
+		for (const gone of ["[CHARTER §二]", "[steward 补注]", "WHAT 不写 HOW", "工人不得再派人", "决定权上交"]) {
+			assert.ok(!block.includes(gone), `块仍内嵌正文副本条文：${gone}`);
 		}
 	});
 	test("全文字数：正本可读时 /pm-charter 读正本", () => {
