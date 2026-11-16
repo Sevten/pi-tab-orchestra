@@ -1331,16 +1331,19 @@ export function resolveBoardTickMs(env: Record<string, string | undefined> = pro
 
 export function resolveCompactIdleMin(env: Record<string, string | undefined> = process.env): number {
 	const n = Number(env[COMPACT_IDLE_ENV_VAR]);
+	// 0/负 = 显式禁用维护压缩（2026-11-16 用户裁决：compaction.enabled=false
+	// 只关 pi 内核压缩，关不到本扩展的空闲维护压缩；0 必须有诚实的关闭语义）
+	if (Number.isFinite(n) && n <= 0) return 0;
 	return Number.isFinite(n) && n > 0 ? n : COMPACT_IDLE_DEFAULT_MIN;
 }
 
 /**
  * TTL 对齐维护判定：空闲时长 ≥ 阈值且本空闲窗尚未触发过 → 发起一次
  * unified 压缩（吃缓存尾热）。活跃期（lastActivity 距 now 小于阈值）绝不
- * 触发——前缀只在冷缓存时机被改写。
+ * 触发——前缀只在冷缓存时机被改写。idleMin=0 = 维护压缩禁用，永不出 due。
  */
 export function maintenanceDue(lastActivityMs: number, nowMs: number, idleMin: number, alreadyRequested: boolean): boolean {
-	if (alreadyRequested) return false;
+	if (alreadyRequested || idleMin <= 0) return false;
 	const idle = (nowMs - lastActivityMs) / 60000;
 	return Number.isFinite(idle) && idle >= idleMin;
 }
