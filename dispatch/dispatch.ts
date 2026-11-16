@@ -25,7 +25,7 @@ export type { EntryLike };
 import { TAB_ENV_VAR, type Tmux } from "../infra/tabs.ts";
 import { irreversibleSection } from "./templates.ts";
 import { policyClause, type ToolPolicy } from "../core/policy.ts";
-import { projectHolder, pmSeatHolder } from "../core/guards.ts";
+import { projectHolder, pmSeatHolder, pmWorkerCoexistAllowed } from "../core/guards.ts";
 
 /** P6: policy 走独立 env（所有派遣都受限，契约已统一为 return） */
 export const POLICY_ENV_VAR = "PI_PROJECT_SWITCHER_POLICY";
@@ -307,7 +307,15 @@ export async function dispatchToTab(
 	// 本人在场的选择，不拦。
 	if (!deps.manual) {
 		const repoHolder = (deps.holderOf ?? projectHolder)(deps.tabs, plan.targetCwd);
-		if (repoHolder && !plan.branch?.trim()) {
+		// 护栏 20 收窄（2026-11-17 拍板，软层先行）：供给目标为 PM 席位时，同仓活
+		// 工人窗放行——PM 不写码，无写写冲突；同仓不变式变为「至多 1 个 PM + N 个
+		// 工人」。持有者无 seat 标记按现行为拒；工人×工人维持互斥（branch 声明路径
+		// 不变）；席位唯一检查（上方）保证已有活 PM 时不再供给第二个 PM。
+		if (
+			repoHolder &&
+			!plan.branch?.trim() &&
+			!pmWorkerCoexistAllowed(repoHolder, seatOfPlan(plan))
+		) {
 			return {
 				ok: false,
 				message:

@@ -98,6 +98,19 @@ export function pmSeatHolder(tabs: HolderLike[], targetCwd: string): HolderLike 
  * 相位修正（2026-11-08 校准）：持有 = 存活 ∧ 未交付——已回执（return_project）
  * 或自退（tombstone，releasedAt 置位）的 tab 不再在写，不再阻挡新派遣。
  */
+/**
+ * 护栏 20 收窄（2026-11-17 实测盲区修复，纯函数）：供给目标为 PM 席位且同仓持有者
+ * 是活工人（seat=worker）→ 放行共存（PM 不写码，无写写冲突）。新不变式：同仓 =
+ * 至多 1 个 PM + N 个工人。持有者无 seat 标记（老记录/手动窗）按现行为拒（向后
+ * 兼容）；工人×工人维持互斥（单写者不变量不削弱）。
+ */
+export function pmWorkerCoexistAllowed(
+	holder: { seat?: "pm" | "worker" },
+	targetSeat: "pm" | "worker",
+): boolean {
+	return targetSeat === "pm" && holder.seat === "worker";
+}
+
 export function projectHolder(tabs: HolderLike[], targetCwd: string): HolderLike | undefined {
 	return tabs.find(
 		(t) =>
