@@ -41,7 +41,7 @@ import { renderHistory, readSessionReading, countActiveTurnsFile } from "./domai
 import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "./infra/ctl-socket.ts";
 import { resolveRegistryModel } from "./domain/remodel-core.ts";
 import { PolicyEnforcer, validatePolicy, type ToolPolicy } from "./core/policy.ts";
-import { OriginBudget, ORIGIN_BUDGET_CONFIG_FILE, ORIGIN_BUDGET_ENV_VAR, resolveOriginBudget } from "./domain/origin-budget.ts";
+import { OriginBudget, DEFAULT_ORIGIN_BUDGET, ORIGIN_BUDGET_CONFIG_FILE, ORIGIN_BUDGET_ENV_VAR, resolveOriginBudget } from "./domain/origin-budget.ts";
 import { POLICY_ENV_VAR, type EntryLike } from "./dispatch/dispatch.ts";
 import { loadMergedDeliveryLedger } from "./domain/dispositions.ts";
 import {
@@ -520,7 +520,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			});
 			s.ctlServer.start();
 		}
-		// origin 回合预算：场地开关——项目级 .pi/origin-budget.json 为正本，env 整体覆盖。
+		// origin 回合预算：软提醒（2026-11-16 拍板：纯软转正、硬拦截退役、默认启用）。
+		// 项目级 .pi/origin-budget.json 为场地显式配置，env 整体覆盖；无配置文件时按内置
+		// 默认（softThreshold=3）启用；显式 {"enabled": false}（文件或 env）可关闭。
 		// 场地属性不绑会话：startup/resume/switch 都重读（/resume 后仍生效）。
 		// 被派遣的 tab 不启用（tab 受 P6 toolPolicy 约束，预算管的是 origin 自己）。
 		if (!parseTabMarker(process.env[TAB_ENV_VAR])) {
@@ -528,11 +530,12 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			try {
 				fileRaw = readFileSync(ORIGIN_BUDGET_CONFIG_FILE, "utf8");
 			} catch {
-				/* 无配置文件 = 场地未启用，正常 */
+				/* 无配置文件 = 走内置默认，正常 */
 			}
 			const budget = resolveOriginBudget({
 				envRaw: process.env[ORIGIN_BUDGET_ENV_VAR],
 				fileRaw,
+				defaultConfig: DEFAULT_ORIGIN_BUDGET,
 			});
 			for (const w of budget.warnings) debugLog("[pi-project-switcher]", w);
 			s.originBudget = budget.config ? new OriginBudget(budget.config) : null;
@@ -700,10 +703,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			if (d?.block) return { block: true, reason: `${d.reason} [origin instruction turn]`, ...(d.terminate ? { terminate: true } : {}) };
 		}
 		if (s.originBudget) {
-			const b = s.originBudget.onToolCall(event.toolName, {
+			s.originBudget.onToolCall(event.toolName, {
 				nested: Boolean((event as { parentToolCallId?: unknown }).parentToolCallId),
 			});
-			if (b?.kind === "block") return { block: true, reason: `${b.reason} [origin turn budget]` };
 		}
 	});
 	pi.on("tool_result", (event) => {

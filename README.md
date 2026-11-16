@@ -104,6 +104,17 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 
 命名说明：`tab_spawn` 是派遣的正名——v2 收窄后它只派生新子 tab，不再"切换"当前会话；旧名 `switch_project`/`switch_project` 仅为 schema 兼容保留的废弃别名。`return_project`/`ask_user` 已退役：投递是扩展的机械职责，tab 结束回合即自动送达。
 
+## origin 回合预算（软提醒）
+
+origin 会话内长动作（默认 bash/edit/write）每回合计数，第 3 次起在该次工具结果尾部
+追加一行提醒（考虑 `tab_spawn` 派遣）——**只提醒，永不拦截**（硬拦截已退役）。
+
+- **默认启用**：无配置也生效（内置默认 softThreshold=3）；被派遣 tab 不启用。
+- 配置优先级：env `PI_PROJECT_SWITCHER_ORIGIN_BUDGET`（JSON 整体覆盖）>
+  项目级 `.pi/origin-budget.json` > 内置默认；字段：`enabled` / `softThreshold` /
+  `longTools`。**显式关闭**：`{"enabled": false}`（文件或 env）。
+- 老配置里的 `hardThreshold` / `maxConsecutiveBlocks` 字段已退役，静默容忍忽略。
+
 ## 开发
 
 ```bash
