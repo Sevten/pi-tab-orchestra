@@ -36,6 +36,10 @@ export interface TabRecord {
 	 *  steer/abort 的 ctl socket 路径由此派生，不依赖 sessionFile。 */
 	sessionId?: string;
 	createdAt: string;
+	/** 席位标记（SEAT-SINGLE-PM 拍板①③，2026-11-16）：pm=项目管家席位
+	 *  （route 自动供给等无任务书供给）；worker=任务工人（带任务书派遣）。
+	 *  向后兼容硬约束：老记录无此字段 → 视为普通会话，读路径不得报错。 */
+	seat?: "pm" | "worker";
 }
 
 const REGISTRY_PATH = join(
@@ -129,6 +133,29 @@ export function holderOfSessionFile(
 ): TabRecord | undefined {
 	if (!sessionFile) return undefined;
 	return tabs.find((t) => t.sessionFile === sessionFile);
+}
+
+/**
+ * 副席标注（SEAT-SINGLE-PM 拍板①）：同项目（路径归一）存在活正席（seat=pm 且
+ * 未 released）时，该项目其余记录是「副席」。纯函数，零 LLM；渲染层消费。
+ * 无 pm 席的项目不产生副席标注（手动窗不拦，只是不当正席）。
+ */
+export function deputyLabels(tabs: TabRecord[]): Set<string> {
+	const byProject = new Map<string, TabRecord[]>();
+	for (const t of tabs) {
+		if (t.releasedAt) continue;
+		const key = t.project.replace(/\/+$/, "") || "/";
+		const list = byProject.get(key) ?? [];
+		list.push(t);
+		byProject.set(key, list);
+	}
+	const out = new Set<string>();
+	for (const list of byProject.values()) {
+		const pmIds = new Set(list.filter((t) => t.seat === "pm").map((t) => t.windowId));
+		if (pmIds.size === 0) continue;
+		for (const t of list) if (!pmIds.has(t.windowId)) out.add(t.label);
+	}
+	return out;
 }
 
 /** Records for windows that no longer appear in `alive`. Pure helper. */

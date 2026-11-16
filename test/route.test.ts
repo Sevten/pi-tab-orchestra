@@ -218,18 +218,18 @@ test("runRoute: verbatim 下行 + 入站标记 + 面包屑 源/经/达 + 焦点�
 	}
 });
 
-test("runRoute: 机械错误路径——空话/自指/无活会话/歧义前缀", async () => {
+test("runRoute: 机械错误路径——自指/无活会话/歧义前缀；空信封在工具层被拒（指引 go）", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-route-err-"));
 	try {
 		const { deps } = setup(dir, {
 			b: rec({ windowId: "@b1", label: "proj-a-xyz", project: "/proj/a", sessionId: "a-2" }),
 			c: rec({ windowId: "@b2", label: "proj-a-uvw", project: "/proj/a", sessionId: "a-3" }),
 		}, ["@b1", "@b2"]);
-		// 空 message：路由空话 = 派遣不是路由
-		const empty = await runRoute(deps, { target: "/proj/a", message: "  " });
-		assert.equal(empty.ok, false);
-		assert.ok(empty.message.includes("verbatim"));
-		// 歧义：两 tab 同项目
+		// 空信封：route 工具层硬拒（两工具方案）——纯切现场请用 go。机械层由
+			// emptyEnvelopeError 提供文案，seat-single-pm.test.ts 另测。
+			const { emptyEnvelopeError } = await import("../tools/route.ts");
+			assert.match(emptyEnvelopeError(), /\bgo\b/);
+		// 歧义：两 tab 同项目（带信封同理）
 		const amb = await runRoute(deps, { target: "/proj/a", message: "hi" });
 		assert.equal(amb.ok, false);
 		assert.ok(amb.message.includes("ambiguous"));

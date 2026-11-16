@@ -71,7 +71,7 @@ import { readEvents, emitEvent, projectForTab } from "../core/events.ts";
 import { resolveThresholds } from "../domain/watchdog-core.ts";
 import { execTmux, parseListWindows, LIST_FORMAT, TAB_ENV_VAR } from "../infra/tabs.ts";
 import { parseTabMarker } from "../dispatch/dispatch.ts";
-import { registryPath, openRegistry } from "../domain/ownership.ts";
+import { registryPath, openRegistry, deputyLabels } from "../domain/ownership.ts";
 import { snapshotFreshLabels } from "./reconcile.ts";
 import {
 	applyAutoFollowUp,
@@ -549,13 +549,31 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
  * 渲染单一来源：collectRecords + renderBoard（提取+落盘+渲染）。allHistory=全史
  * （/tab-board --full）。
  */
+/**
+ * 副席标注（SEAT-SINGLE-PM 拍板①，2026-11-16）：同项目活正席（seat=pm）存在时，
+ * 该项目其余行项目名缀「·副席」。纯渲染层标注（不改创建行为、不改台账）；
+ * registry 不可读时静默不标（保守不虚标）。
+ */
+export function annotateDeputies<R extends { label: string; project: string }>(records: R[]): R[] {
+	let deputies: Set<string>;
+	try {
+		deputies = deputyLabels(openRegistry(registryPath()).load());
+	} catch {
+		return records;
+	}
+	if (deputies.size === 0) return records;
+	return records.map((r) => (deputies.has(r.label) ? { ...r, project: `${r.project || "?"}·副席` } : r));
+}
+
 export function buildBoardText(
 	entries: unknown[],
 	sessionId: string,
 	opts?: { allHistory?: boolean; project?: string },
 ): string {
 	const now = new Date();
-	const { ledger, records: merged, ownership, projectionDegraded } = collectRecords(entries, sessionId, cachedOwnershipContext());
+	const { ledger, records: merged0, ownership, projectionDegraded } = collectRecords(entries, sessionId, cachedOwnershipContext());
+	// 副席标注（渲染层）：非正席行项目名缀「·副席」，一眼看出谁是正席。
+	const merged = annotateDeputies(merged0);
 	// P3a：台账不再落盘（只读回放；投影快照承担缓存）
 	// §15 定稿：默认视图 = 活窗口行 + 欠账行（renderBoard collapse 折叠历史行）；
 	// --all 普查视图全量（collapse:false）。承诺清单视图退役为过滤条件。
@@ -1199,10 +1217,12 @@ export default function boardExtension(pi: ExtensionAPI) {
 				await refreshOwnershipContext(); // 活窗计数现势化（2026-11-11 拍板：只数真实活跃窗口）
 				const entries = ctx.sessionManager.getEntries();
 				const { records } = collectRecords(entries, lastSessionId ?? ctx.sessionManager.getSessionId(), cachedOwnershipContext()); // 只读：不落盘台账
+				// 副席标注（SEAT-SINGLE-PM）：与 /tab-board 同口径的渲染层标注
+				const annotated = annotateDeputies(records);
 				const filter = params.tab?.trim();
 				const selected = filter
-					? records.filter((r) => r.label === filter || r.label.startsWith(filter))
-					: records;
+					? annotated.filter((r) => r.label === filter || r.label.startsWith(filter))
+					: annotated;
 				// §6 投递→处置时间线（补录十七）：处置账本记录并入时间线
 				const dispositions = Object.values(loadMergedDeliveryLedger(lastSessionId ?? "unknown").deliveries);
 				const view = portfolioView(selected, extractTabEvents(entries), new Date().toISOString(), dispositions);

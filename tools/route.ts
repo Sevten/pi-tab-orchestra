@@ -17,7 +17,7 @@
  */
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { statSync } from "node:fs";
+import { statSync, readFileSync } from "node:fs";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import { listSessions } from "../infra/discovery.ts";
 import { runDispatch } from "./spawn.ts";
@@ -101,6 +101,9 @@ export interface RouteDeps {
 	existsDir?: (p: string) => boolean;
 	/** 项目会话列举（默认 listSessions，按 modified 降序；测试注入）。 */
 	listSessionsFn?: (project: string) => Promise<{ file: string; modified: string }[]>;
+	/** 候选会话文件全文读取（SEAT-SINGLE-PM 拍板③启发式扫描；缺省 readFileSync；
+	 *  测试注入。读不到返回 ""）。 */
+	readSessionText?: (file: string) => string;
 	/** P1 1.4：路由发起方会话的 enter 面包屑回溯结果（大管家指针）。缺 = 无上交
 	 *  （steward 自路由本地留，§7 大管家侧不交）。由调用方机械解析后注入。 */
 	stewardRef?: BreadcrumbRef | null;
@@ -111,8 +114,9 @@ export interface RouteDeps {
 export interface RoutePlan {
 	/** 绝对项目目录路径，或目标 tab 的 label（精确/唯一前缀）。 */
 	target: string;
-	/** 用户原话 verbatim——本工具不改写。 */
-	message: string;
+	/** 接力信封（用户原话/任务/交接说明三段署名）。可空 = 纯切现场（go 工具
+	 *  走此形态；route 工具层强制必填）。 */
+	message?: string;
 }
 
 const stripSlashes = (p: string): string => p.replace(/[\\/]+$/, "");
@@ -133,6 +137,9 @@ export function resolveRouteTarget(
 	const byProject = alive.filter((r) => stripSlashes(r.project) === t);
 	if (byProject.length === 1) return { ok: true, record: byProject[0] };
 	if (byProject.length > 1) {
+		// 席位唯一解析（SEAT-SINGLE-PM 拍板①）：多窗同项目时只认正席（seat=pm）。
+		const pm = byProject.filter((r) => r.seat === "pm");
+		if (pm.length === 1) return { ok: true, record: pm[0] };
 		return {
 			ok: false,
 			error: `ambiguous target: ${byProject.length} live tabs hold project ${t} — pass the tab label instead (${byProject.map((r) => r.label).join(", ")})`,
@@ -169,6 +176,22 @@ function mtimeOf(file: string): number {
 }
 
 /**
+ * 候选会话能否入座管家席（SEAT-SINGLE-PM 拍板③，纯函数）：
+ * - registry 有 seat 标记：pm → 合格；worker → 永不合格；
+ * - 无标记（老记录/手工会话）→ 启发式扫描文件：有任务书（Dispatch contract /
+ *   downlink 任务信封）或派遣记录（enter 面包屑）或 toolPolicy 声明的 → 视为
+ *   工人会话，永不作为管家复活；干净的普通会话 → 合格。
+ */
+export function qualifiesForPmSeat(
+	seat: "pm" | "worker" | undefined,
+	fileText: string,
+): boolean {
+	if (seat === "worker") return false;
+	if (seat === "pm") return true;
+	return !/"customType":"project-switch-enter"|---- Dispatch contract:|\[downlink from dispatcher|---- 不可逆操作红线清单/.test(fileText);
+}
+
+/**
  * 自动供给判定（P1 1.3，机械，DESIGN-STEWARDS §9）：
  * - 目标是路径 → 该项目；目标是 label → 仅当唯一死记录匹配（失活会话复活）。
  * - 目录不存在/非目录 → 显式报错（不留下半个会话）。
@@ -177,7 +200,7 @@ function mtimeOf(file: string): number {
  *   AGENTS.md 接管；不引入章程模板——那是 P2）。
  */
 export async function planAutoProvision(
-	deps: Pick<RouteDeps, "existsDir" | "listSessionsFn">,
+	deps: Pick<RouteDeps, "existsDir" | "listSessionsFn" | "readSessionText">,
 	records: TabRecord[],
 	target: string,
 	aliveWindowIds: ReadonlySet<string>,
@@ -209,23 +232,43 @@ export async function planAutoProvision(
 	if (!dirOk(project)) {
 		return { ok: false, error: `cannot auto-provision: ${project} does not exist or is not a directory` };
 	}
-	// 复活候选：registry 死记录的会话文件 ∪ 项目下列出的历史会话，取 mtime 最新
+	// 复活候选：registry 死记录的会话文件 ∪ 项目下列出的历史会话。席位过滤
+	// （SEAT-SINGLE-PM 拍板③）：worker 标记或启发式命中的会话永不作为管家复活，
+	// 取「次新的合格会话」（mtime 降序首个合格者）；全无合格者 → 全新 spawn。
 	const listFn = deps.listSessionsFn ?? listSessions;
-	const candidates = new Map<string, number>();
-	if (deadFile) candidates.set(deadFile, mtimeOf(deadFile));
+	const readText = deps.readSessionText ?? ((f: string) => {
+		try {
+			return readFileSync(f, "utf8");
+		} catch {
+			return "";
+		}
+	});
+	const seatByFile = new Map<string, "pm" | "worker" | undefined>();
+	for (const r of records) {
+		if (r.sessionFile && !seatByFile.has(r.sessionFile)) seatByFile.set(r.sessionFile, r.seat);
+	}
+	const candidates: { file: string; m: number }[] = [];
+	const seen = new Set<string>();
+	if (deadFile) {
+		candidates.push({ file: deadFile, m: mtimeOf(deadFile) });
+		seen.add(deadFile);
+	}
 	try {
 		for (const s of await listFn(project)) {
-			if (!candidates.has(s.file)) candidates.set(s.file, Date.parse(s.modified) || mtimeOf(s.file));
+			if (!seen.has(s.file)) {
+				seen.add(s.file);
+				candidates.push({ file: s.file, m: Date.parse(s.modified) || mtimeOf(s.file) });
+			}
 		}
 	} catch {
 		/* 列举失败：退回死记录候选（保守，仍可复活） */
 	}
+	candidates.sort((a, b) => b.m - a.m);
 	let best: string | undefined;
-	let bestM = -1;
-	for (const [file, m] of candidates) {
-		if (m > bestM) {
-			best = file;
-			bestM = m;
+	for (const c of candidates) {
+		if (qualifiesForPmSeat(seatByFile.get(c.file), readText(c.file))) {
+			best = c.file;
+			break;
 		}
 	}
 	return best
@@ -247,9 +290,9 @@ export async function runRoute(
 	deps: RouteDeps,
 	plan: RoutePlan,
 ): Promise<{ ok: boolean; message: string; marker?: RouteMarker }> {
-	if (!plan.message || !plan.message.trim()) {
-		return { ok: false, message: "Error: route requires the user's verbatim words (message); routing an empty message is a dispatch, not a route." };
-	}
+	// SEAT-SINGLE-PM 拍板②·两工具方案（2026-11-16 用户改拍）：route 强制信封，
+	// 纯切现场走 go 工具（runRoute 的空 message 形态仅供 go 复用）。
+	const hasMessage = Boolean(plan.message && plan.message.trim());
 
 	// 目标解析（机械，不猜）：存活集来自单次 list-windows（不信 registry 滞后态）
 	const records = deps.registry.load();
@@ -292,19 +335,22 @@ export async function runRoute(
 
 	const at = (deps.now ?? (() => new Date()))().toISOString();
 	const sourceLabel = deps.self.label || projectName(deps.self.project);
-	const inMarker = buildRouteInMarker(sourceLabel, at);
+	const inMarker = hasMessage ? buildRouteInMarker(sourceLabel, at) : "";
 
-	// 入站下行：标记行 + 用户原话 verbatim（原话只下行，路由者评论不下传）
-	const mail = writeDownlink(deps.mailboxDir, {
-		targetSessionId,
-		at,
-		sender: {
-			label: sourceLabel,
-			project: deps.self.project,
-			...(deps.self.sessionId ? { sessionId: deps.self.sessionId } : {}),
-		},
-		text: `${inMarker}\n${plan.message}`,
-	});
+	// 入站下行（仅带话路由）：标记行 + 用户原话 verbatim（原话只下行，路由者评论不下传）；
+	// 纯切现场零下行——机械原语不带任何内容。
+	const mail = hasMessage
+		? writeDownlink(deps.mailboxDir, {
+				targetSessionId,
+				at,
+				sender: {
+					label: sourceLabel,
+					project: deps.self.project,
+					...(deps.self.sessionId ? { sessionId: deps.self.sessionId } : {}),
+				},
+				text: `${inMarker}\n${plan.message}`,
+		  })
+		: undefined;
 
 	// 路由链面包屑（源/经/达）写入路由发起方会话——机械首录（1.1 同思路：落笔不依赖对方）
 	const source: BreadcrumbRef = {
@@ -324,11 +370,11 @@ export async function runRoute(
 	}
 
 	// P1 1.4：PM 侧跑题回合——置位待上交（turn_end 结算：整回合内容上交大管家
-	// + 本地立即清标记；steward 自路由无 enter 指针 → 本地留，§7 大管家侧不交）。
-	if (deps.stewardRef && deps.onRouteClear) {
+	// + 本地立即清标记）。纯切现场无内容可上交，不置位。
+	if (hasMessage && deps.stewardRef && deps.onRouteClear) {
 		deps.onRouteClear({
 			at,
-			userText: plan.message,
+			userText: plan.message ?? "",
 			targetLabel: target.label,
 			steward: deps.stewardRef,
 		});
@@ -345,34 +391,48 @@ export async function runRoute(
 		routeFrom: { label: sourceLabel, cwd: deps.self.project, ...(deps.self.sessionId ? { sessionId: deps.self.sessionId } : {}) },
 		routeVia: { label: sourceLabel, cwd: deps.self.project },
 		routeTo: { label: target.label, cwd: target.project, sessionId: targetSessionId },
-		downlinkId: mail.id,
-	}, { text: plan.message });
+		...(mail ? { downlinkId: mail.id } : {}),
+	}, { text: hasMessage ? plan.message! : "" });
 
 	// 焦点直达：单次 select-window，不经过任何第三方窗口
 	const focused = await deps.tmux.focusTab(target.windowId!);
 
 	const lines = [
 		`Routed to ${target.label} (${target.project})${provisioned ? ` — session auto-provisioned (${provisioned === "adopt" ? "adopted latest session, memory preserved" : "fresh spawn, no task book"})` : ""}.`,
-		`User's words delivered verbatim with inbound marker ${inMarker} (downlink ${mail.id}).`,
+		hasMessage
+			? `User's words delivered verbatim with inbound marker ${inMarker} (downlink ${mail!.id}).`
+			: "Switched focus to this session; NO message was delivered — do not assume the target received anything (已切现场，未投递任何消息).",
 		`Route chain recorded: 源 ${sourceLabel} / 经 ${sourceLabel} / 达 ${target.label}${targetSessionId ? ` (${targetSessionId})` : ""} — "back to the previous one" resolves mechanically from breadcrumbs.`,
 		focused
 			? "Focus switched directly to the target window (single hop)."
-			: `Focus switch FAILED (select-window ${target.windowId}); the message is queued — focus manually (/tabs).`,
-		"Your reply stays in this session (steward) — do not send commentary to the target; the user's original words travel down only.",
+			: `Focus switch FAILED (select-window ${target.windowId})${hasMessage ? "; the message is queued — focus manually (/tabs)." : "; focus manually (/tabs)."}`,
 	];
+	if (hasMessage) {
+		lines.push(
+			"Your reply stays in this session (steward) — do not send commentary to the target; the user's original words travel down only.",
+		);
+	}
 	return { ok: true, message: lines.join("\n"), marker };
 }
 
-const ROUTE_DESCRIPTION = `Hand the user's verbatim words to another project's live session and switch the user's focus directly to its window.
+const ROUTE_DESCRIPTION = `Hand a relay envelope to another project's live session and switch the user's focus directly to its window (带话切换).
 
-Use when the conversation should CONTINUE with the target session (routing), not when a task can run unattended (use tab_spawn for dispatch). Zero judgment here: deciding WHETHER to route is yours (charter); this tool only mechanically transfers.
+Use when the conversation should CONTINUE with the target session (routing). For a pure focus switch with NO message, use the \`go\` tool instead. Use tab_spawn for unattended task dispatch. Zero judgment here: deciding WHETHER to route is yours (charter); this tool only mechanically transfers.
 
 Mechanics:
-- message must be the user's words VERBATIM — never rewritten, never annotated; your commentary stays in your own session.
-- The target receives "[routed-in·<time>·<your-label>]" + the verbatim text.
+- envelope carries the relay envelope verbatim (组装纪律见 CHARTER-PM「接 route」节) — typically three signed sections: [交接说明·给用户] / [任务·给项目管家] / [原话引用·用户]. Never rewritten, never annotated; your commentary stays in your own session. The target receives "[routed-in·<time>·<your-label>]" + the envelope text.
 - A route breadcrumb (源/经/达) is written to your session; "go back to the previous one" resolves mechanically from it.
 - The route edge is recorded mechanically in the event log (steward-side ledger).
-- Ambiguity and self-routing errors are explicit; auto-provisioning failures are reported honestly (no half-created session is hidden).`;
+- Ambiguity and self-routing errors are explicit; auto-provisioning failures are reported honestly (no half-created session is hidden). When several live tabs hold the target project, only the PM seat (seat=pm) is recognized; without one, pass the exact tab label.`;
+
+const GO_DESCRIPTION = `Pure focus switch to a target project's live session, without carrying any message (纯切换到目标项目现场，不携带任何消息).
+
+Resolves the target exactly like route (registry project path → label → unique prefix; several live tabs of the same project resolve to the PM seat), auto-provisions when nobody is live (fresh spawn, or adopt of its latest PM-eligible session to preserve memory), writes the route breadcrumb (回切指针照旧), and switches focus with a single select-window. NOTHING is delivered to the target; the success reply explicitly states that no message was delivered. To hand over words or a relay envelope, use route; for unattended task dispatch, use tab_spawn.`;
+
+/** route 空信封拒绝（两工具方案：没话就没信封——纯切现场请用 go）。 */
+export function emptyEnvelopeError(): string {
+	return "Error: route requires a relay envelope (message must not be empty) — it carries the user's words / task / handover note to the target session. For a pure focus switch with nothing to deliver, use the `go` tool instead.";
+}
 
 
 export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): void {
@@ -458,75 +518,100 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): void {
 	const params = Type.Object({
 		target: Type.String({
 			description:
-				"Absolute path of the target project directory, or the tab label (exact, or a unique prefix). A LIVE session routes directly; a project with no live session is auto-provisioned (fresh spawn, or adopt of its latest session to preserve memory — no task book attached; behavior is governed by the project's own AGENTS.md).",
+				"Absolute path of the target project directory, or the tab label (exact, or a unique prefix). A LIVE session routes directly; a project with no live session is auto-provisioned (fresh spawn, or adopt of its latest PM-eligible session to preserve memory — no task book attached; behavior is governed by the project's own AGENTS.md).",
 		}),
-		message: Type.String({
+		envelope: Type.String({
 			description:
-				"The user's words VERBATIM — the exact text to hand over. Do not paraphrase, summarize, or append your own commentary; commentary stays in your session.",
+				"The relay envelope, verbatim — the exact text to hand over (接力信封；组装纪律见 CHARTER-PM「接 route」节，典型三段署名：[交接说明·给用户]/[任务·给项目管家]/[原话引用·用户]). Do not paraphrase, summarize, or append your own commentary; commentary stays in your session. For a pure focus switch with nothing to deliver, use the `go` tool instead.",
 		}),
 	});
 
-	const tool: ToolDefinition<typeof params> = {
+	/** 共用 deps 组装（route 与 go 同一解析/供给/面包屑/焦点管线）。 */
+	const depsFor = (ctx: ExtensionContext): RouteDeps => ({
+		tmux: s.tmux,
+		registry: s.registry,
+		mailboxDir: s.mailboxDir,
+		self: {
+			label: projectName(ctx.cwd),
+			project: ctx.cwd,
+			sessionId: ctx.sessionManager.getSessionId(),
+			file: ctx.sessionManager.getSessionFile(),
+			windowId: s.myTmuxWindowId,
+		},
+		appendRouteEntry: (type, data) => pi.appendEntry(type, data),
+		// P1 1.4：enter 面包屑回溯大管家指针（无 enter = steward 自路由，不上交）
+		stewardRef: resolveStewardRef(ctx.sessionManager.getEntries() as EntryLike[]),
+		onRouteClear: (info) => {
+			s.routeClearPending = info;
+		},
+		// P1 1.3 默认供给：复用 runDispatch（tab_spawn 机制，不改语义）。
+		// clean 无 briefing / adopt 无 kickoff → buildDispatchMessage 为空 →
+		// 无任务书、无 kickoff watcher——窗口开了就等人说话，行为由项目
+		// 自身 AGENTS.md 接管（三层架构前提）。供给后从 registry 取
+		// label/sessionFile（origin 侧已落笔，1.1 同思路不依赖 tab 侧）。
+		provision: async (pp) => {
+			const res = await runDispatch(
+				s,
+				pp.mode === "adopt"
+					? { mode: "adopt", targetCwd: pp.targetCwd, adoptFile: pp.adoptFile }
+					: { mode: "clean", targetCwd: pp.targetCwd },
+				{
+					cwd: ctx.cwd,
+					sessionId: ctx.sessionManager.getSessionId(),
+					file: ctx.sessionManager.getSessionFile(),
+				},
+			);
+			if (!res.ok || !res.windowId) return { ok: false, message: res.message };
+			const rec = s.registry.load().find((r) => r.windowId === res.windowId);
+			const ident = rec?.sessionId
+				? { sessionId: rec.sessionId }
+				: rec?.sessionFile
+					? { sessionId: sessionIdFromSessionFile(rec.sessionFile), sessionFile: rec.sessionFile }
+					: {};
+			return {
+				ok: true,
+				message: res.message,
+				windowId: res.windowId,
+				...(rec?.label ? { label: rec.label } : {}),
+				...ident,
+			};
+		},
+	});
+
+	const routeTool: ToolDefinition<typeof params> = {
 		name: "route",
 		label: "Route conversation",
 		description: ROUTE_DESCRIPTION,
 		parameters: params,
 		async execute(_id, p, _signal, _onUpdate, ctx) {
-			const outcome = await runRoute(
-				{
-					tmux: s.tmux,
-					registry: s.registry,
-					mailboxDir: s.mailboxDir,
-					self: {
-						label: projectName(ctx.cwd),
-						project: ctx.cwd,
-						sessionId: ctx.sessionManager.getSessionId(),
-						file: ctx.sessionManager.getSessionFile(),
-						windowId: s.myTmuxWindowId,
-					},
-					appendRouteEntry: (type, data) => pi.appendEntry(type, data),
-					// P1 1.4：enter 面包屑回溯大管家指针（无 enter = steward 自路由，不上交）
-					stewardRef: resolveStewardRef(ctx.sessionManager.getEntries() as EntryLike[]),
-					onRouteClear: (info) => {
-						s.routeClearPending = info;
-					},
-					// P1 1.3 默认供给：复用 runDispatch（tab_spawn 机制，不改语义）。
-					// clean 无 briefing / adopt 无 kickoff → buildDispatchMessage 为空 →
-					// 无任务书、无 kickoff watcher——窗口开了就等人说话，行为由项目
-					// 自身 AGENTS.md 接管（三层架构前提）。供给后从 registry 取
-					// label/sessionFile（origin 侧已落笔，1.1 同思路不依赖 tab 侧）。
-					provision: async (pp) => {
-						const res = await runDispatch(
-							s,
-							pp.mode === "adopt"
-								? { mode: "adopt", targetCwd: pp.targetCwd, adoptFile: pp.adoptFile }
-								: { mode: "clean", targetCwd: pp.targetCwd },
-							{
-								cwd: ctx.cwd,
-								sessionId: ctx.sessionManager.getSessionId(),
-								file: ctx.sessionManager.getSessionFile(),
-							},
-						);
-						if (!res.ok || !res.windowId) return { ok: false, message: res.message };
-						const rec = s.registry.load().find((r) => r.windowId === res.windowId);
-						const ident = rec?.sessionId
-							? { sessionId: rec.sessionId }
-							: rec?.sessionFile
-								? { sessionId: sessionIdFromSessionFile(rec.sessionFile), sessionFile: rec.sessionFile }
-								: {};
-						return {
-							ok: true,
-							message: res.message,
-							windowId: res.windowId,
-							...(rec?.label ? { label: rec.label } : {}),
-							...ident,
-						};
-					},
-				},
-				p as RoutePlan,
-			);
+			// 两工具方案（SEAT-SINGLE-PM 拍板②改拍，2026-11-16）：信封必填——
+			// 没话就没信封，纯切现场走 go（「route 了但没带话」在 schema 上不可表达）。
+			if (!p.envelope || !p.envelope.trim()) {
+				return textResult(emptyEnvelopeError());
+			}
+			const outcome = await runRoute(depsFor(ctx), { target: p.target, message: p.envelope });
 			return textResult(outcome.message);
 		},
 	};
-	pi.registerTool(tool);
+	pi.registerTool(routeTool);
+
+	// go —— 纯切现场（SEAT-SINGLE-PM 拍板②改拍）：零投递，复用 route 的解析/
+	// 供给/面包屑/焦点全部既有机械；返回显式声明「已切现场，无投递」。
+	const goParams = Type.Object({
+		target: Type.String({
+			description:
+				"Absolute path of the target project directory, or the tab label (exact, or a unique prefix). A LIVE session goes directly; a project with no live session is auto-provisioned (fresh spawn, or adopt of its latest PM-eligible session to preserve memory — no task book attached; behavior is governed by the project's own AGENTS.md).",
+		}),
+	});
+	const goTool: ToolDefinition<typeof goParams> = {
+		name: "go",
+		label: "Go to project",
+		description: GO_DESCRIPTION,
+		parameters: goParams,
+		async execute(_id, p, _signal, _onUpdate, ctx) {
+			const outcome = await runRoute(depsFor(ctx), { target: p.target });
+			return textResult(outcome.message);
+		},
+	};
+	pi.registerTool(goTool);
 }

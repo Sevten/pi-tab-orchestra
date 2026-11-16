@@ -25,7 +25,7 @@ export type { EntryLike };
 import { TAB_ENV_VAR, type Tmux } from "../infra/tabs.ts";
 import { irreversibleSection } from "./templates.ts";
 import { policyClause, type ToolPolicy } from "../core/policy.ts";
-import { projectHolder } from "../core/guards.ts";
+import { projectHolder, pmSeatHolder } from "../core/guards.ts";
 
 /** P6: policy 走独立 env（所有派遣都受限，契约已统一为 return） */
 export const POLICY_ENV_VAR = "PI_PROJECT_SWITCHER_POLICY";
@@ -121,6 +121,22 @@ export function buildDispatchMessage(
 export function projectName(cwd: string): string {
 	const norm = cwd.replace(/\/+$/, "");
 	return (norm.split("/").pop() || norm) || "/";
+}
+
+/**
+ * 派遣席位判定（SEAT-SINGLE-PM 拍板③，2026-11-16，纯函数）：任务书非空 =
+ * worker（任务工人）；无任务书（route 自动供给的 clean 无 briefing / adopt 无
+ * kickoff）= pm（项目管家席位）。carry 恒有正文 → worker。与 tab 侧 seatOf
+ * （pm-charter，运行时 env+邮箱判）同口径的派遣时静态版本。
+ */
+export function seatOfPlan(plan: DispatchPlan): "pm" | "worker" {
+	const body =
+		plan.mode === "adopt"
+			? (plan.kickoff ?? "")
+			: plan.mode === "clean"
+				? (plan.briefing ?? "")
+				: "carry";
+	return body.trim() ? "worker" : "pm";
 }
 
 /* ------------------------------------------------------------------ */
@@ -244,6 +260,8 @@ export interface DispatchDeps {
 	manual?: boolean;
 	/** 护栏 20 同仓并发防护钩子（注入便于单测；缺省直接用 guards.projectHolder）。 */
 	holderOf?: typeof projectHolder;
+	/** 席位唯一防护钩子（SEAT-SINGLE-PM，注入便于单测；缺省 guards.pmSeatHolder）。 */
+	pmSeatOf?: typeof pmSeatHolder;
 }
 
 export async function dispatchToTab(
@@ -266,6 +284,22 @@ export async function dispatchToTab(
 			ok: false,
 			message: `session ${prepared.file} is already open in tab "${holder.label}" (${holder.windowId}); focus it with /tabs instead of opening a second writer`,
 		};
+	}
+
+	// 席位唯一（SEAT-SINGLE-PM 拍板①，2026-11-16）：同项目已有活正席（seat=pm
+	// ∧ 未 released）时硬拒派遣路径 spawn 新管家席位。与护栏 20 正交——branch
+	// 隔离写权，不隔离「谁是管家」，此拒不允许 branch 覆盖；手动开窗不拦。
+	if (!deps.manual && seatOfPlan(plan) === "pm") {
+		const pmHolder = (deps.pmSeatOf ?? pmSeatHolder)(deps.tabs, plan.targetCwd);
+		if (pmHolder) {
+			return {
+				ok: false,
+				message:
+					`project ${plan.targetCwd} already has a live project-manager seat: tab "${pmHolder.label}" (${pmHolder.windowId}). ` +
+					"One project holds one PM seat; route to it (or focus it with /tabs) instead of spawning a second steward. " +
+					"Worker dispatches (with a task book) are not blocked by this guard.",
+			};
+		}
 	}
 
 	// 护栏 20（同仓并发防护）：目标仓已被另一存活 tab 持有 → 拒绝，除非带显式
@@ -359,6 +393,8 @@ export async function dispatchToTab(
 		...(deps.manual ? { manual: true } : {}),
 		...(!deps.manual && marker && deps.origin.sessionId ? { originSessionId: deps.origin.sessionId } : {}),
 		...(plan.branch?.trim() ? { branch: plan.branch.trim() } : {}),
+		// 席位标记（SEAT-SINGLE-PM 拍板③）：只记派遣路径；手动窗无 seat（普通会话）。
+		...(!deps.manual ? { seat: seatOfPlan(plan) } : {}),
 		createdAt: new Date().toISOString(),
 	});
 

@@ -72,11 +72,24 @@ export interface HolderLike {
 	project?: string;
 	/** 已回执/自退的 tab 不再计持有（存活 ∧ running 相位，2026-11-08）。 */
 	releasedAt?: string;
+	/** 席位标记（SEAT-SINGLE-PM）：老记录无此字段视为普通会话。 */
+	seat?: "pm" | "worker";
 }
 
 /** 路径归一（去尾斜杠）后比对；机械判定，零 LLM。 */
 function sameDir(a: string, b: string): boolean {
 	return (a.replace(/\/+$/, "") || "/") === (b.replace(/\/+$/, "") || "/");
+}
+
+/**
+ * 哪个存活 tab 是目标项目的活管家席位（SEAT-SINGLE-PM 拍板①，2026-11-16）：
+ * 按 project 目录判定，seat=pm ∧ 未 released。席位唯一硬拒据此判定；与
+ * projectHolder（写权隔离）正交——branch 隔离写权，不隔离「谁是管家」。
+ */
+export function pmSeatHolder(tabs: HolderLike[], targetCwd: string): HolderLike | undefined {
+	return tabs.find(
+		(t) => typeof t.project === "string" && sameDir(t.project, targetCwd) && !t.releasedAt && t.seat === "pm",
+	);
 }
 
 /**

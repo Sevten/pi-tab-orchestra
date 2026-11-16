@@ -88,6 +88,7 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 | 工具 / 命令 | 一句话 |
 |---|---|
 | `tab_spawn` | 派遣新 tab（clean / adopt / carry，可钉模型与任务边界） |
+| `route` / `go` | 带话切换（接力信封必填）/ 纯切现场（零投递）——同项目多窗只认管家正席（seat=pm），非正席窗看板标「·副席」 |
 | `tab_message` | 给已有 tab 追加任务（不打断当前回合） |
 | `tab_history` | 拉取 tab 的过程/对话/分支视图（零协作前提） |
 | `tab_steer` / `tab_abort` | 打断纠偏 / 中止回合（进程留窗） |
