@@ -809,7 +809,8 @@ test("活跃期不改写：刚活动完（未超阈）不触发维护压缩", as
 		assert.ok(resolveBoardTickMs({ PI_PPS_BOARD_TICK_MS: "500" }) === 500);
 		assert.ok(resolveBoardTickMs({}) >= 250);
 		assert.equal(resolveCompactIdleMin({ PI_PPS_COMPACT_IDLE_MIN: "10" }), 10);
-		assert.equal(resolveCompactIdleMin({}), 35);
+		// 默认 0 = 维护压缩彻底关闭（2026-11-16 用户裁决：不靠外部变量）
+		assert.equal(resolveCompactIdleMin({}), 0);
 		// 0/负 = 显式禁用（2026-11-16 裁决）：resolver 返回 0 且永不出 due
 		assert.equal(resolveCompactIdleMin({ PI_PPS_COMPACT_IDLE_MIN: "0" }), 0);
 		assert.equal(resolveCompactIdleMin({ PI_PPS_COMPACT_IDLE_MIN: "-5" }), 0);

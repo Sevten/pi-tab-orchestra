@@ -1274,7 +1274,9 @@ export const BOARD_TICK_ENV_VAR = "PI_PPS_BOARD_TICK_MS";
 export const BOARD_TICK_DEFAULT_MS = 30_000;
 /** TTL 对齐维护：空闲触发阈值 env（分钟，按 provider 保守配）。 */
 export const COMPACT_IDLE_ENV_VAR = "PI_PPS_COMPACT_IDLE_MIN";
-export const COMPACT_IDLE_DEFAULT_MIN = 35;
+/** 默认 0 = 维护压缩彻底关闭（2026-11-16 用户裁决：不靠外部环境变量，
+ * 默认就不自动压；想用者显式设 PI_PPS_COMPACT_IDLE_MIN=<分钟> 打开）。 */
+export const COMPACT_IDLE_DEFAULT_MIN = 0;
 /** 空闲定时判变注入阈（分钟，2026-11-11 拍板：敲门退役改判变定时注入）。 */
 export const IDLE_PUSH_ENV_VAR = "PI_PPS_IDLE_PUSH_MIN";
 export const IDLE_PUSH_DEFAULT_MIN = 10;
@@ -1331,7 +1333,7 @@ export function resolveBoardTickMs(env: Record<string, string | undefined> = pro
 
 export function resolveCompactIdleMin(env: Record<string, string | undefined> = process.env): number {
 	const n = Number(env[COMPACT_IDLE_ENV_VAR]);
-	// 0/负 = 显式禁用维护压缩（2026-11-16 用户裁决：compaction.enabled=false
+	// 0/负 = 显式禁用（2026-11-16 裁决：compaction.enabled=false
 	// 只关 pi 内核压缩，关不到本扩展的空闲维护压缩；0 必须有诚实的关闭语义）
 	if (Number.isFinite(n) && n <= 0) return 0;
 	return Number.isFinite(n) && n > 0 ? n : COMPACT_IDLE_DEFAULT_MIN;
