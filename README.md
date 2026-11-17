@@ -107,14 +107,22 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 
 ## origin 回合预算（软提醒）
 
-origin 会话内长动作（默认 bash/edit/write）每回合计数，第 3 次起在该次工具结果尾部
-追加一行提醒（考虑 `tab_spawn` 派遣）——**只提醒，永不拦截**（硬拦截已退役）。
+指挥席（origin 席 / PM 席）会话内**非只读工具调用**每回合计数，第 3 次起在该次工具结果
+尾部追加一行提醒（考虑 `tab_spawn` 派遣）——**只提醒，永不拦截**（硬拦截已退役）。
+用户也能看见：状态栏常驻一行 `预算 N/3`（达阈带 `⚠`），达阈那一次另有一条通知。
 
-- **默认启用**：无配置也生效（内置默认 softThreshold=3）；被派遣 tab 不启用。
+- **计数口径 = 豁免制**：豁免 `read/grep/find/ls` 与本扩展自有工具（`tab_*`/`portfolio`/
+  `list_*`/`route`/`go` 等），**未列出的工具一律计数**（含 bash/edit/write 与任何第三方
+  扩展工具如 web_search/MCP）。
+- **启用口径 = 席位**：origin 席与 registry 钉座 `seat=pm` 启用；纯 worker 席不启用
+  （受 toolPolicy 约束）；无钉座老记录保守回退不启用。
 - 配置优先级：env `PI_PROJECT_SWITCHER_ORIGIN_BUDGET`（JSON 整体覆盖）>
   项目级 `.pi/origin-budget.json` > 内置默认；字段：`enabled` / `softThreshold` /
-  `longTools`。**显式关闭**：`{"enabled": false}`（文件或 env）。
-- 老配置里的 `hardThreshold` / `maxConsecutiveBlocks` 字段已退役，静默容忍忽略。
+  `exemptTools`。**显式关闭**：`{"enabled": false}`（文件或 env）。
+- 老配置兼容：`longTools`（黑名单语义）按并集并入 `exemptTools`，不崩、不会变成全豁免；
+  `hardThreshold` / `maxConsecutiveBlocks` 已退役，静默容忍忽略。
+- watchdog 启用口径同此席位判据（PM 席也起 watchdog；纯 worker 席不起，tab 侧异常走
+  errorWatcher 原路）。
 
 ## 开发
 
