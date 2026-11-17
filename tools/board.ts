@@ -23,7 +23,7 @@ import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from ".
 import { emitEvent, projectForTab, readEmitFailures } from "../core/events.ts";
 import { deliveryReconcileLine, reconcileDeliveryEvents } from "../delivery/delivery-reconcile.ts";
 import { readProjection, projectionRowFor, tabLevelReadNeeded } from "../domain/projection.ts";
-import { presentedAnomaly, renderBoard, resolveRecentWindowMs } from "../domain/board-core.ts";
+import { presentedAnomaly, renderBoard, resolveRecentWindowMs, resolveFullLimit, boundHistoryRows, BOARD_FULL_LIMIT_DEFAULT, BOARD_FULL_LIMIT_CAP } from "../domain/board-core.ts";
 import { reconcileLedgersFireAndForget } from "../board/reconcile.ts";
 import { tmuxUnavailableMessage, type ExtensionState } from "../context.ts";
 
@@ -241,13 +241,18 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			"back that you have not yet accepted; ⚑ = pending questions among them), 未读 N (you have not looked), ⚠异常 (needs checking). " +
 			"A header legend explains the markers. 出 N (origin→tab unforeseen downlinks) appears only with full=true. " +
 			"Default shows running tabs plus tabs with open debts plus unread rows, then a single counter line for settled history; " +
-			"full=true unfolds full history (no collapse) — this is the one history switch; all=true is a deprecated alias of full; " +
-			"detail=true prints each tab's full Outcome/Changes/Open items untruncated; debt=true filters to tabs with " +
+			"full=true unfolds full history (no collapse) — bounded: default limit 100 settled rows, newest first, cap 500 (over cap errors; " +
+			"use label/status/q/debt filters or grep events.jsonl for full archaeology); since=<ISO date> narrows settled rows and stacks with limit; " +
+			"all=true is a deprecated alias of full; " +
+			"detail=true prints each tab's full Outcome/Changes/Open items untruncated (same bounded fold as full); debt=true filters to tabs with " +
 			"待处置/有欠账/需追问 deliveries (§6 disposition ledger, 补录十七). Zero-LLM; never disturbs a tab.",
 		parameters: Type.Object({
-			full: Type.Optional(Type.Boolean({ description: "Full history: unfold every settled historical tab (no collapse). The one history switch." })),
+			full: Type.Optional(Type.Boolean({ description: "Full history: unfold settled historical tabs (bounded: default limit 100, cap 500, newest first). The one history switch." })),
 			all: Type.Optional(Type.Boolean({ description: "(deprecated alias of full — use full=true) Full history: do not collapse settled tabs into a counter line." })),
-			detail: Type.Optional(Type.Boolean({ description: "Per-tab full report fields (Outcome/Changes/Open items) on continuation lines." })),
+			limit: Type.Optional(Type.Number({ description: "Full mode: max settled history rows (default 100, cap 500; over cap errors). Live/debt rows always shown." })),
+			since: Type.Optional(Type.String({ description: "Full mode: only settled rows with recency >= this ISO date; stacks with limit." })),
+			detail: Type.Optional(Type.Boolean({ description: "Per-tab full report fields (Outcome/Changes/Open items) on continuation lines; 待处置 list shown in full with ⚑ questions pinned first." })),
+			kind: Type.Optional(Type.String({ description: 'With detail=true: filter the 待处置 list by delivery kind (e.g. "结论" | "提问"); shows shown/total and lists the remainder count.' })),
 			debt: Type.Optional(Type.Boolean({ description: "Only tabs with 待处置/有欠账/需追问 deliveries (§6 处置台账)." })),
 			label: Type.Optional(Type.String({ description: 'Filter by tab label prefix (e.g. "api-" matches api-1a2b3c4d). Empty result says so explicitly.' })),
 			status: Type.Optional(Type.String({ description: 'Filter by board five-state: "在跑" | "已结束" | "待答" | "异常" | "挂账".' })),
@@ -301,13 +306,26 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				}
 				const full = params.full === true || params.all === true; // all = 废弃别名（等价 full）
 				const detail = params.detail === true;
-				const text = renderBoard(filtered.rows, {
+				// 补录三十一：full/detail 展开受 limit（默认 100 封顶 500，超限报错）+ since 约束；
+				// 默认视图（三区呈现）不动。活窗/欠账行全保留，限量只作用于历史行。
+				let boardRows = filtered.rows;
+				let boundNote: string | undefined;
+				if (full || detail) {
+					const lim = resolveFullLimit(params.limit, BOARD_FULL_LIMIT_DEFAULT, BOARD_FULL_LIMIT_CAP);
+					const b = boundHistoryRows(boardRows, { limit: lim, ...(params.since ? { since: params.since } : {}) });
+					boardRows = b.rows;
+					if (b.shown < b.total) {
+						boundNote = `历史限量：限显 ${b.shown}/${b.total} 单（limit=${lim}${params.since ? ` · since=${params.since}` : ""}）；全量考古 grep events.jsonl，定点回放用 tab_history`;
+					}
+				}
+				const text = renderBoard(boardRows, {
 					now: new Date().toISOString(),
 					nowMs,
 					recentWindowMs: resolveRecentWindowMs(process.env),
 					ownership: summary,
 					...(full || detail ? { collapse: false } : {}),
 					...(detail ? { detail: true } : {}),
+					...(params.kind ? { detailKind: params.kind } : {}),
 					...(params.debt === true ? { debtOnly: true } : {}),
 				});
 				// 单 1 必修 3：账实对账（账本有投递、事件里没有）——缺口计数直接随
@@ -325,7 +343,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 					unloc.length > 0
 						? `不可定位投递 ${unloc.length} 笔（无会话归属，不计未读/不唤醒${full || detail ? `：${unloc.slice(0, 5).map((d) => `${d.tab}/${d.id.slice(-8)}`).join(" · ")}` : ""}；可 --void-stale 清理）`
 						: undefined;
-				const tail = [reconcileLine, failLine, unlocLine].filter(Boolean).join("\n");
+				const tail = [boundNote, reconcileLine, failLine, unlocLine].filter(Boolean).join("\n");
 				return textResult(tail ? `${text}\n${tail}` : text);
 			} catch (err) {
 				return textResult(`Error building tab board: ${err instanceof Error ? err.message : String(err)}`);

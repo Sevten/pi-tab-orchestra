@@ -1261,12 +1261,21 @@ export default function boardExtension(pi: ExtensionAPI) {
 			name: "portfolio",
 		label: "Task portfolio ledger (read-only)",
 		description:
-			"Read-only structured view of the deterministic tab lifecycle ledger (§7 Phase 7): every dispatched tab incl. exited ones, " +
-			"with per-tab status (running/reported/exited), report outcome & changes (commit), open items, pending questions, and an event " +
+			"Read-only structured view of the deterministic tab lifecycle ledger (§7 Phase 7): per-tab status " +
+			"(running/reported/exited/closed), report outcome & changes (commit), open items, pending questions, and an event " +
 			"timeline (question/answered/report/exited). Zero-LLM; rebuilt from session entries + persisted board ledgers + live snapshots, " +
-			"so it survives restarts and context compaction. Pass tab=<label> to narrow to one tab (exact or prefix match); omit for all.",
+			"so it survives restarts and context compaction. " +
+			"默认视图收敛为工作集（在跑 + 欠账/待处置/追问 + 待答），其余历史折一行计数；full=true 展开历史但受 limit " +
+			"（默认 50，按 recency 倒序取最新）与 since（ISO 日期）约束，单次封顶 500（超限报错，改用筛选或 grep " +
+			"events.jsonl 考古）。Outcome/Changes/Open items 单字段截 ~120 字（全文 tab_history 兜底）。 " +
+			"tab=<label> 定点查询：命中即全量展开（含已结 tab）。status/debt 筛选与 tab_board 同名参数对齐。",
 		parameters: Type.Object({
-			tab: Type.Optional(Type.String({ description: "Optional tab label filter (exact or prefix match)." })),
+			tab: Type.Optional(Type.String({ description: "Optional tab label filter (exact or prefix match); matched tabs are shown in full." })),
+			full: Type.Optional(Type.Boolean({ description: "Expand settled history (bounded: default limit 50, cap 500, newest first). Default: workset only + one history-count line." })),
+			limit: Type.Optional(Type.Number({ description: "Full mode: max settled tabs returned (default 50, cap 500; over cap errors)." })),
+			since: Type.Optional(Type.String({ description: "Full mode: only tabs with recency (lastAt/exitedAt/…) >= this ISO date; stacks with limit." })),
+			status: Type.Optional(Type.String({ description: 'Filter by status: "running" | "reported" | "exited" | "closed" | "dead-inferred" | "orphan-snapshot".' })),
+			debt: Type.Optional(Type.Boolean({ description: "Only tabs with 待处置/有欠账/需追问 deliveries (语义与 tab_board debt=true 对齐)." })),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			try {
@@ -1282,7 +1291,13 @@ export default function boardExtension(pi: ExtensionAPI) {
 					: annotated;
 				// §6 投递→处置时间线（补录十七）：处置账本记录并入时间线
 				const dispositions = Object.values(loadMergedDeliveryLedger(lastSessionId ?? "unknown").deliveries);
-				const view = portfolioView(selected, extractTabEvents(entries), new Date().toISOString(), dispositions);
+				// 补录三十一：默认收敛为工作集（full=false）；定点查询（tab=）命中即全量展开；
+				// full 展开受 limit（默认 50 封顶 500，超限报错）+ since 约束。验证错误
+				// （limit 超封顶/since 非法）由 portfolioView 抛出、catch 统一回报。
+				const bounded = filter
+					? { full: true } // 定点查询 = 全量展开该 tab（小结果集，不折行）
+					: { full: params.full === true, ...(params.limit != null ? { limit: params.limit } : {}), ...(params.since ? { since: params.since } : {}), ...(params.status ? { status: params.status } : {}), ...(params.debt === true ? { debt: true } : {}) };
+				const view = portfolioView(selected, extractTabEvents(entries), new Date().toISOString(), dispositions, bounded);
 				if (filter && selected.length === 0) {
 					const known = records.map((r) => r.label).join(", ") || "(none)";
 					return textResult(`No tab matches "${filter}". Known labels: ${known}`);
@@ -1326,8 +1341,11 @@ export default function boardExtension(pi: ExtensionAPI) {
 								...(rec.skipped ? { skipped: rec.skipped } : {}),
 							},
 						}
-					: view;
-				return textResult(JSON.stringify(withReconcile, null, 2));
+						: view;
+				// 补录三十一：考古指引随回报（历史真源不在本工具，全量考古走事件日志/定点回放）
+				const guide =
+					"考古指引：历史真源 = events.jsonl + 处置台账文件；全量考古 grep 事件日志，定点回放用 tab_history（label/sessionId）。";
+				return textResult(JSON.stringify(withReconcile, null, 2) + "\n" + guide);
 			} catch (err) {
 				return textResult(`Error building portfolio: ${err instanceof Error ? err.message : String(err)}`);
 			}
