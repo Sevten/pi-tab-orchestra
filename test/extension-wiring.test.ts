@@ -850,7 +850,7 @@ test("portfolio 定点查询发 tab 级 read（清异常/退场未读），不�
 /** 往隔离状态根种一条投递台账（模拟已退 tab 的遗留记录）。 */
 function seedLedgerRecord(
 	s: Steward,
-	rec: { id: string; tab: string; sessionId: string; kind?: string; disposition?: string; voided?: unknown; settledAt?: string },
+	rec: { id: string; tab: string; sessionId: string; kind?: string; disposition?: string; voided?: unknown; settledAt?: string; note?: string },
 ): void {
 	const dir = join(s.stateRoot, "delivery-ledger");
 	mkdirSync(dir, { recursive: true });
@@ -869,6 +869,9 @@ function seedLedgerRecord(
 		kind: rec.kind ?? "结论",
 		settledAt: rec.settledAt ?? "2026-11-11T02:00:00.000Z",
 		disposition: rec.disposition ?? "待处置",
+		// 与 recordDelivery 的缺省兑底一致：无 note 时预种 FALLBACK_NOTE，
+		// 保证无 note 重跑 ack 能命中幂等（rec.note === note）
+		note: rec.note ?? "（origin 未附说明）",
 		history: [],
 		...(rec.voided ? { voided: rec.voided } : {}),
 	};
@@ -915,6 +918,82 @@ test("offline ack：死信（voided）记录不可处置，且活窗路径旧文
 		const res = await ack.execute("t1", { deliveryId: "dead-d-void", outcome: "已交付" });
 		assert.match(res.content[0]!.text, /voided/);
 		assert.ok(!allEventsText(s.stateRoot).includes('"deliveryId":"dead-d-void"'), "死信不落 ack");
+	});
+});
+
+/* ---------------------------------------------------------------- */
+/* 批量销账（补录二十九）：deliveryIds / from=<label> 批量形态        */
+/* ---------------------------------------------------------------- */
+
+test("batch ack：deliveryIds+outcomes 逐笔映射落账；同判简写（outcome 应用全部）可用", async () => {
+	await withSteward(async (s) => {
+		seedLedgerRecord(s, { id: "b-1", tab: "b-tab-a", sessionId: "bs1" });
+		seedLedgerRecord(s, { id: "b-2", tab: "b-tab-b", sessionId: "bs2" });
+		const ack = s.tools.get("tab_ack") as { execute: (id: string, p: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }> };
+		// ① 逐笔 outcome 映射
+		const res = await ack.execute("t1", { deliveryIds: ["b-1", "b-2"], outcomes: ["已交付", "有欠账"], note: "整批陈账一次性销" });
+		const text = res.content[0]!.text;
+		assert.match(text, /Batch: 2\/2 processed/);
+		assert.match(text, /✓ b-1 \(tab b-tab-a, kind:结论\) → 已交付/);
+		assert.match(text, /✓ b-2 \(tab b-tab-b, kind:结论\) → 有欠账/);
+		assert.match(text, /open item created/);
+		const events = allEventsText(s.stateRoot).split("\n").filter((l) => l.includes('"type":"ack"'));
+		assert.equal(events.filter((l) => l.includes("b-1")).length, 1, "逐笔 ack 事件双写");
+		assert.equal(events.filter((l) => l.includes("b-2")).length, 1);
+		// ② 同判简写：不传 outcomes，单一 outcome 应用全部
+		seedLedgerRecord(s, { id: "b-3", tab: "b-tab-c", sessionId: "bs3" });
+		seedLedgerRecord(s, { id: "b-4", tab: "b-tab-c", sessionId: "bs3" });
+		const res2 = await ack.execute("t2", { deliveryIds: ["b-3", "b-4"], outcome: "已放弃" });
+		assert.match(res2.content[0]!.text, /Batch: 2\/2 processed/);
+		assert.match(res2.content[0]!.text, /b-3 .*→ 已放弃/);
+		assert.match(res2.content[0]!.text, /b-4 .*→ 已放弃/);
+	});
+});
+
+test("batch ack：from=<label> 一键同判全部待处置；已处置/死信不在列；空 → 明确报错", async () => {
+	await withSteward(async (s) => {
+		seedLedgerRecord(s, { id: "f-1", tab: "f-tab", sessionId: "fs" });
+		seedLedgerRecord(s, { id: "f-2", tab: "f-tab", sessionId: "fs" });
+		seedLedgerRecord(s, { id: "f-done", tab: "f-tab", sessionId: "fs", disposition: "已交付" });
+		seedLedgerRecord(s, { id: "f-void", tab: "f-tab", sessionId: "fs", voided: { reason: "x" } });
+		const ack = s.tools.get("tab_ack") as { execute: (id: string, p: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }> };
+		const res = await ack.execute("t1", { from: "f-tab", outcome: "已交付" });
+		const text = res.content[0]!.text;
+		assert.match(text, /Batch \(from=f-tab, outcome=已交付\): 2\/2 processed/);
+		assert.match(text, /✓ f-1/);
+		assert.match(text, /✓ f-2/);
+		assert.ok(!text.includes("f-done") && !text.includes("f-void"), "已处置/死信不进 from= 批量");
+		// 已全部处置后再 from= → 明确报错（不空转）
+		const res2 = await ack.execute("t2", { from: "f-tab", outcome: "已交付" });
+		assert.match(res2.content[0]!.text, /Error: no pending deliveries for tab f-tab/);
+		// 无从谈批：单笔旧形态不受影响（回归哨兵）
+		const res3 = await ack.execute("t3", { deliveryId: "f-1", outcome: "已交付" });
+		assert.match(res3.content[0]!.text, /No-op \(idempotent\): delivery f-1/);
+	});
+});
+
+test("batch ack：单笔无效不阻断其余笔（逐笔清单成功/失败分列）；幂等与单笔一致；形态互斥报错", async () => {
+	await withSteward(async (s) => {
+		seedLedgerRecord(s, { id: "m-1", tab: "m-tab", sessionId: "ms" });
+		const ack = s.tools.get("tab_ack") as { execute: (id: string, p: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }> };
+		const res = await ack.execute("t1", { deliveryIds: ["m-1", "m-nope"], outcome: "已交付" });
+		const text = res.content[0]!.text;
+		assert.match(text, /Batch: 1\/2 processed/);
+		assert.match(text, /✓ m-1 .*→ 已交付/);
+		assert.match(text, /✗ m-nope: no delivery with id m-nope/);
+		// ⑤ 幂等：同 outcome+同 note（均缺省 → 同一兑底 note）重跑 = no-op
+		const before = allEventsText(s.stateRoot).split("\n").filter((l) => l.includes('"type":"ack"') && l.includes("m-1")).length;
+		const res2 = await ack.execute("t2", { deliveryIds: ["m-1"], outcome: "已交付" });
+		assert.match(res2.content[0]!.text, /\(no-op; idempotent\) m-1/);
+		const after = allEventsText(s.stateRoot).split("\n").filter((l) => l.includes('"type":"ack"') && l.includes("m-1")).length;
+		assert.equal(after, before + 1, "幂等重跑与单笔一致：无实质变更仍落一条 ack 事件（终态重申，台账 history 不追加）");
+		// 形态互斥：from 与单笔/批量标识混用、outcomes 长度不匹配 → 明确报错且不动账
+		const bad1 = await ack.execute("t3", { from: "m-tab", outcome: "已交付", deliveryId: "m-1" });
+		assert.match(bad1.content[0]!.text, /Error: from=<label> is a standalone batch form/);
+		const bad2 = await ack.execute("t4", { deliveryIds: ["m-1", "m-2"], outcomes: ["已交付"] });
+		assert.match(bad2.content[0]!.text, /must match deliveryIds length \(2\)/);
+		const bad3 = await ack.execute("t5", { deliveryIds: ["m-1"], windowId: "%!" });
+		assert.match(bad3.content[0]!.text, /Error: deliveryIds is the batch form/);
 	});
 });
 

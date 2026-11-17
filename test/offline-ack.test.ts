@@ -12,7 +12,13 @@ import { test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mergeAckCandidates, resolveAckTarget, type AckCandidate } from "../domain/ack-target.ts";
+import {
+	mergeAckCandidates,
+	resolveAckTarget,
+	gatherAllCandidates,
+	resolveAckBatchFrom,
+	type AckCandidate,
+} from "../domain/ack-target.ts";
 
 /* -------------------- 纯函数：寻址 -------------------- */
 
@@ -89,6 +95,45 @@ test("resolveAckTarget：无任何标识 → 明确指引；未知 id → 明确
 	const cs = [cand({ id: "d-1", tab: "dead-1" })];
 	assert.match((resolveAckTarget({}, cs) as { error: string }).error, /deliveryId/);
 	assert.match((resolveAckTarget({ deliveryId: "nope" }, cs) as { error: string }).error, /no delivery with id nope/);
+});
+
+/* -------------------- 纯函数：批量寻址（补录二十九） -------------------- */
+
+test("gatherAllCandidates：跨 tab 台账 ∪ 事件投影全部 tab，同 id 合并；逐笔 id 寻址可用", () => {
+	const all = gatherAllCandidates(
+		[
+			{ id: "L-1", tab: "t-a", sessionId: "sa", disposition: "待处置" },
+			{ id: "L-2", tab: "t-b", disposition: "待处置" },
+			{ id: "L-void", tab: "t-a", voided: { reason: "x" } },
+		],
+		[
+			{ tab: "t-a", unacked: new Map([["E-1", { id: "E-1", kind: "结论", settledAt: "2026-11-17T10:00:00.000Z" }]]) },
+			{ tab: "t-c", unacked: new Map([["E-2", { id: "E-2", kind: "提问", settledAt: "2026-11-17T11:00:00.000Z" }]]) },
+		],
+	);
+	const byId = new Map(all.map((c) => [c.id, c]));
+	assert.equal(byId.get("L-1")?.tab, "t-a");
+	assert.equal(byId.get("E-1")?.tab, "t-a");
+	assert.equal(byId.get("E-1")?.source, "event");
+	assert.equal(byId.get("E-2")?.tab, "t-c");
+	assert.equal(byId.get("L-void")?.voided, true);
+	assert.equal(all.length, 5, "台账 3 + 事件 2，同 id 合并后 5");
+});
+
+test("resolveAckBatchFrom：只取待处置（已处置/死信不在列），settledAt 倒序；空 → 明确报错", () => {
+	const cs = [
+		cand({ id: "p-old", tab: "t", settledAt: "2026-11-17T09:00:00.000Z" }),
+		cand({ id: "p-new", tab: "t", settledAt: "2026-11-17T12:00:00.000Z" }),
+		cand({ id: "done", tab: "t", disposition: "已交付" }),
+		cand({ id: "dead", tab: "t", voided: true }),
+		cand({ id: "other-tab", tab: "u" }),
+	];
+	const r = resolveAckBatchFrom("t", cs);
+	assert.ok(r.ok);
+	if (r.ok) assert.deepEqual(r.targets.map((t) => t.id), ["p-new", "p-old"], "只待处置、新账在前");
+	const empty = resolveAckBatchFrom("u", [cand({ id: "done-u", tab: "u", disposition: "已交付" })]);
+	assert.equal(empty.ok, false);
+	assert.match(empty.ok ? "" : empty.error, /no pending deliveries for tab u/);
 });
 
 test("mergeAckCandidates：台账 ∪ 事件投影，同 id 合并且台账侧字段优先补缺", () => {

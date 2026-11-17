@@ -20,10 +20,17 @@ import {
 	applyEventOverlay,
 	ackDelivery,
 	resolveStateRoot,
+	type Disposition,
 } from "../domain/dispositions.ts";
 import { readProjection } from "../domain/projection.ts";
 import { emitEvent, projectForTab } from "../core/events.ts";
-import { mergeAckCandidates, resolveAckTarget, type AckCandidate } from "../domain/ack-target.ts";
+import {
+	mergeAckCandidates,
+	resolveAckTarget,
+	gatherAllCandidates,
+	resolveAckBatchFrom,
+	type AckCandidate,
+} from "../domain/ack-target.ts";
 import {
 	annotateByIdsOnDisk,
 	annotateEventOnDisk,
@@ -39,42 +46,94 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 		name: "tab_ack",
 		label: "Acknowledge a tab delivery in the §6 disposition ledger",
 		description:
-			"Mark the disposition of a tab delivery (§6): only writes the disposition record — zero LLM, no judgment, " +
-			"nothing is sent back to the tab. Works offline too: a closed/exited tab's deliveries remain disposable " +
-			"(identity resolution no longer requires a live window). Identify the target with ONE of: deliveryId " +
-			"(preferred, one at a time — no batch), windowId (live tab), label, sessionId. A label/sessionId matching " +
-			"several pending deliveries is an explicit error listing the candidate ids. Dispositions: 待处置 (default, " +
-			"every delivery is recorded on arrival) / 已交付 / 有欠账 (auto-creates an open item whose description is the " +
-			"note verbatim; cleared by re-acking to 已交付/已放弃) / 需追问 / 已放弃. Idempotent (same outcome + same note " +
-			"= no-op); every real change is kept in the record's history. The note is stored verbatim as the origin wrote " +
-			"it — missing notes get a programmatic fallback, never generated content.",
+			"Mark the disposition of tab delivery(ies) in the §6 ledger: only writes disposition records — zero LLM, " +
+			"no judgment, nothing is sent back to the tab. Works offline too. THREE forms:\n" +
+			"1) Single (legacy): identify ONE delivery with deliveryId (preferred) / windowId (live) / label / sessionId.\n" +
+			"2) Batch by ids: deliveryIds[] + outcomes[] (same length, per-item) — or omit outcomes to apply the single " +
+			"outcome to all ids. An invalid id fails alone and does NOT block the rest; the result lists successes and " +
+			"failures separately.\n" +
+			"3) Batch by label: from=<label> applies ONE outcome to ALL pending deliveries under that label (settled " +
+			"and dead-letter excluded), returning the per-item list.\n" +
+			"note applies to all items in batch form (or notes[] aligned with deliveryIds). Dispositions: 待处置 " +
+			"(default) / 已交付 / 有欠账 (auto-creates an open item whose description is the note verbatim; cleared by " +
+			"re-acking to 已交付/已放弃) / 需追问 / 已放弃. Idempotent (same outcome + same note = no-op); every real " +
+			"change is kept in the record's history. The note is stored verbatim — missing notes get a programmatic " +
+			"fallback, never generated content.",
 		parameters: Type.Object({
 			windowId: Type.Optional(
-				Type.String({ description: "tmux window id of a LIVE tab (from tab_board). Legacy path: acts on that tab's newest pending delivery." }),
+				Type.String({ description: "tmux window id of a LIVE tab (from tab_board). Legacy path: acts on that tab's newest pending delivery. Single form only." }),
 			),
 			deliveryId: Type.Optional(
-				Type.String({ description: "Delivery id (from tab_board --detail / portfolio). Preferred identifier; works for closed/exited tabs. One at a time." }),
+				Type.String({ description: "Delivery id (from tab_board --detail / portfolio). Preferred identifier for the SINGLE form; works for closed/exited tabs." }),
 			),
 			label: Type.Optional(
-				Type.String({ description: "Tab label (works offline). Errors out if several pending deliveries match — pass deliveryId instead." }),
+				Type.String({ description: "Tab label (works offline). Single form: errors out if several pending deliveries match — pass deliveryId or deliveryIds instead." }),
 			),
 			sessionId: Type.Optional(
 				Type.String({ description: "Tab session id (works offline). Errors out if several pending deliveries match." }),
+			),
+			deliveryIds: Type.Optional(
+				Type.Array(Type.String(), {
+					description: "Batch by ids: list of delivery ids (from tab_board --detail / portfolio). Pair with outcomes[] (same length) or omit outcomes for same-outcome-for-all. Single invalid id fails alone, does not block the rest.",
+				}),
+			),
+			outcomes: Type.Optional(
+				Type.Array(Type.String({ enum: [...DISPOSITIONS] }), {
+					description: "Per-item outcomes aligned with deliveryIds (same length). Omit to apply the single outcome to all ids.",
+				}),
+			),
+			from: Type.Optional(
+				Type.String({ description: "Batch by label: apply the single outcome to ALL pending deliveries under this tab label at once; returns the per-item list. Mutually exclusive with deliveryId/deliveryIds/windowId." }),
 			),
 			outcome: Type.String({
 				description: "Disposition: 待处置 | 已交付 | 有欠账 | 需追问 | 已放弃",
 				enum: [...DISPOSITIONS],
 			}),
-			note: Type.Optional(Type.String({ description: "Origin's own note, stored verbatim. Missing → programmatic fallback." })),
+			note: Type.Optional(Type.String({ description: "Origin's own note, stored verbatim. Missing → programmatic fallback. In batch form applies to all items." })),
+			notes: Type.Optional(
+				Type.Array(Type.String(), {
+					description: "Per-item notes aligned with deliveryIds (same length). Omit to use the shared note for all.",
+				}),
+			),
 		}),
 		async execute(_id, params) {
-			const outcome = params.outcome as (typeof DISPOSITIONS)[number];
-			if (!DISPOSITIONS.includes(outcome)) {
+			const rawOutcome = params.outcome as (typeof DISPOSITIONS)[number] | undefined;
+			if (rawOutcome !== undefined && !DISPOSITIONS.includes(rawOutcome)) {
 				return textResult(`Error: outcome must be one of ${DISPOSITIONS.join(" / ")}.`);
+			}
+			const ids = params.deliveryIds;
+			const outcomes = params.outcomes as (typeof DISPOSITIONS)[number][] | undefined;
+			const batchFrom = params.from;
+			const isBatchIds = Array.isArray(ids) && ids.length > 0;
+			// 形态互斥校验：from / deliveryIds / 单笔标识不混用
+			if (batchFrom && (isBatchIds || params.deliveryId || params.windowId || params.label || params.sessionId)) {
+				return textResult("Error: from=<label> is a standalone batch form; do not combine it with deliveryId/deliveryIds/windowId/label/sessionId.");
+			}
+			if (isBatchIds && (params.deliveryId || params.windowId || params.label || params.sessionId)) {
+				return textResult("Error: deliveryIds is the batch form; do not combine it with deliveryId/windowId/label/sessionId.");
+			}
+			if (outcomes && !isBatchIds) {
+				return textResult("Error: outcomes[] only applies to the deliveryIds batch form.");
+			}
+			if (isBatchIds && outcomes && outcomes.length !== ids!.length) {
+				return textResult(`Error: outcomes (${outcomes.length}) must match deliveryIds length (${ids!.length}), or omit outcomes to apply one outcome to all ids.`);
+			}
+			if (outcomes?.some((o) => !DISPOSITIONS.includes(o))) {
+				return textResult(`Error: outcomes must each be one of ${DISPOSITIONS.join(" / ")}.`);
+			}
+			if (!isBatchIds && !batchFrom && !rawOutcome) {
+				return textResult(`Error: outcome is required (or use deliveryIds+outcomes / from=<label> batch forms).`);
+			}
+			if (params.notes && !isBatchIds) {
+				return textResult("Error: notes[] only applies to the deliveryIds batch form.");
+			}
+			if (params.notes && (!Array.isArray(params.notes) || params.notes.length !== ids!.length)) {
+				return textResult(`Error: notes (${params.notes.length}) must match deliveryIds length (${ids!.length}), or use one shared note.`);
 			}
 			if (!s.mySessionId) return textResult("Error: no session id; the disposition ledger is per-origin-session.");
 			// 单 2（方案 D）：身份解析与活性解耦——不再一上来就要求 insideTmux + 活窗。
-			// 活窗路径（windowId）保持旧行为与旧文案；离线路径按 deliveryId/label/sessionId 解析。
+			// 活窗路径（windowId）保持旧行为与旧文案；离线路径按 deliveryId/label/sessionId 解析；
+			// 批量形态（deliveryIds / from=<label>，补录二十九）纯离线，不与活窗路径混用。
 			let liveLabel: string | undefined;
 			let liveProject: string | undefined;
 			let liveSessionId: string | undefined;
@@ -97,6 +156,92 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			} catch {
 				/* 投影不可用：按旧账本回放口径 ack（保守不丢目标） */
 			}
+
+			// 逐笔写路径（批量与单笔共用同一套；补录二十九只加批量入口，不动写语义）：
+			// ackDelivery（幂等 + open item 联动）→ ack 事件双写 → kind:提问 撤卡。返回逐笔文本行。
+			const ackOne = (target: AckCandidate, outc: Disposition, note: string | undefined, live: { project?: string; sessionId?: string } | undefined): string => {
+				const res = ackDelivery(ledger, {
+					deliveryId: target.id,
+					tab: target.tab,
+					outcome: outc,
+					...(note ? { note } : {}),
+					by: `${projectName(process.cwd())} origin`,
+					now: new Date().toISOString(),
+				});
+				if (!res.ok) return `✗ ${target.id}: ${res.error}`;
+				// P3a：不再写旧格式账本文件——ack 事件即处置账目（单一事实来源）
+				// 事件日志：ack 蕴含 consume（处置即已读，§3.3 拍板）
+				const projectOfTarget = live?.project ?? projectForTab(target.tab);
+				emitEvent({
+					type: "ack",
+					tab: target.tab,
+					...(projectOfTarget ? { project: projectOfTarget } : {}),
+					...((target.sessionId ?? live?.sessionId) ? { sessionId: target.sessionId ?? live?.sessionId } : {}),
+					deliveryId: res.record.id,
+					disposition: res.record.disposition,
+					note: res.record.note,
+					by: `${projectName(process.cwd())} origin`,
+					// 离线处置留痕：无活窗（或投递来自已退 tab）时标 offline，审计可辨
+					offline: !liveLabel,
+					...(target.summary ? { summary: target.summary } : {}),
+				});
+				// ack 蕴含 consume（BOARD-EVENTS-UNIFY §3.3）：kind:提问 处置即已读，
+				// 待答路由同步撤卡（不需再 @N 回答）。
+				if (res.record.kind === "提问") {
+					for (const q of s.board.list()) {
+						if (q.mailId === res.record.id) s.board.remove(q.n);
+					}
+					refreshQuestionStatus(s);
+				}
+				const r = res.record;
+				return (res.changed ? "" : "(no-op; idempotent) ") +
+					`${r.id} (tab ${r.tab}, kind:${r.kind}) → ${r.disposition}` +
+					(r.openItem ? `; open item created: ${r.openItem}` : r.disposition === "已交付" || r.disposition === "已放弃" ? "; any open item cleared" : "") +
+					`. Note: ${r.note}`;
+			};
+
+			/* ---------- 批量形态 from=<label>：一键同判 ---------- */
+			if (batchFrom) {
+				const labelCandidates: AckCandidate[] = proj && !proj.degraded
+					? mergeAckCandidates(batchFrom, undefined, Object.values(ledger.deliveries).filter((d) => d.tab === batchFrom), [...(proj.tabs.get(batchFrom)?.unacked.values() ?? [])])
+					: Object.values(ledger.deliveries).filter((d) => d.tab === batchFrom).map((d) => ({
+							id: d.id,
+							tab: d.tab,
+							...(d.sessionId ? { sessionId: d.sessionId } : {}),
+							...(d.kind ? { kind: d.kind } : {}),
+							...(d.settledAt ? { settledAt: d.settledAt } : {}),
+							...(d.disposition ? { disposition: d.disposition } : {}),
+							...(d.voided ? { voided: true } : {}),
+							source: "ledger" as const,
+						}));
+				const batch = resolveAckBatchFrom(batchFrom, labelCandidates);
+				if (!batch.ok) return textResult(`Error: ${batch.error}`);
+				const lines = batch.targets.map((t) => {
+					const body = ackOne(t, rawOutcome!, params.note, undefined);
+					return body.startsWith("✗") ? body : `✓ ${body}`;
+				});
+				const ok = lines.filter((l) => l.startsWith("✓")).length;
+				return textResult(`Batch (from=${batchFrom}, outcome=${rawOutcome}): ${ok}/${lines.length} processed.\n` + lines.join("\n"));
+			}
+
+			/* ---------- 批量形态 deliveryIds（逐笔 id 映射 / 同判简写） ---------- */
+			if (isBatchIds) {
+				const all = gatherAllCandidates(Object.values(ledger.deliveries), proj && !proj.degraded ? [...proj.tabs.values()] : []);
+				const notes = params.notes as string[] | undefined;
+				const lines = ids!.map((id, i) => {
+					const outc = (outcomes ? outcomes[i] : rawOutcome)! as Disposition;
+					const hit = all.find((c) => c.id === id);
+					if (!hit) return `✗ ${id}: no delivery with id ${id}`;
+					if (hit.voided) return `✗ ${id}: delivery ${id} is voided (dead-letter); ack would mix void and disposition`;
+					const body = ackOne(hit, outc, notes ? notes[i] : params.note, undefined);
+					return body.startsWith("✗") ? body : `✓ ${body}`;
+				});
+				const ok = lines.filter((l) => l.startsWith("✓")).length;
+				return textResult(`Batch: ${ok}/${lines.length} processed.\n` + lines.join("\n"));
+			}
+
+			/* ---------- 单笔形态（老路径，零改动语义） ---------- */
+			const outcome = rawOutcome!;
 			// 候选并集（台账 ∪ 事件投影；同 id 合并）。label/sessionId 缺省时只按 deliveryId 找。
 			const labelScope = liveLabel ?? params.label;
 			const wideLedgerRecords = Object.values(ledger.deliveries).filter((d) =>
