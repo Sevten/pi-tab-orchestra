@@ -35,14 +35,10 @@ import {
 	BOARD_RECENT_ENV_VAR,
 	resolveRecentWindowMs,
 	BOARD_TICK_ENV_VAR,
-	COMPACT_IDLE_ENV_VAR,
 	resolveIdlePushMin,
 	presentedAnomaly,
 	allowWakeTurn,
-	maintenanceDue,
-	resolveCompactRetryMs,
 	resolveBoardTickMs,
-	resolveCompactIdleMin,
 	extractTabRecords,
 	dropStaleLabelReport,
 	mergeIntoLedger,
@@ -737,17 +733,12 @@ export function resetWakeGate(): void {
 	lastWakeFp = undefined;
 	wakeGateTraceLast.clear(); // 留痕节流窗一并复位：测试间互不吞事件
 }
-/** 最近活动时刻（活跃期绝不碰前缀）。 */
+/** 最近活动时刻（idle 判变注入与空闲判定的唯一时间源）。 */
 let lastActivityMs = Date.now();
-/** 本空闲窗是否已请求过维护压缩。 */
-let compactRequested = false;
 /** 弱引用当前会话操作面（ticker 用；stale 全兜底）。 */
 let sessionRef: {
 	getSessionId(): string;
 	getEntries(): unknown[];
-	compact(options?: unknown): void;
-	/** compact 的 promise 形态：catch 内核同步拒绝（维护重试语义依赖）。 */
-	compactP(): Promise<unknown>;
 } | null = null;
 let ticker: ReturnType<typeof setInterval> | undefined;
 
@@ -974,7 +965,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		}
 	};
 
-	/** ticker：检出 tab 状态变化（仅变化才动）+ TTL 对齐维护窗判定。 */
+	/** ticker：检出 tab 状态变化（仅变化才动）+ idle 判变注入。 */
 	const tick = (): void => {
 		// 自动档无主快照 GC（补录二十）：默认关（env 未设零开销）；1h 节流
 		maybeAutoGcSnapshots(debugLogger("[pi-project-switcher snapshot-gc]"));
@@ -982,28 +973,6 @@ export default function boardExtension(pi: ExtensionAPI) {
 		maybeRefreshOwnership();
 		const ctx = sessionRef;
 		if (!ctx) return;
-		try {
-			if (maintenanceDue(lastActivityMs, Date.now(), resolveCompactIdleMin(process.env), compactRequested)) {
-				compactRequested = true; // 先锁（防在途重复点火）
-				unified.requestUnified();
-				// 编程式真压缩 → session_before_compact unified 管线。
-				// 必须 catch：pi 内核 compact 会同步拒绝（"Already compacted"/
-				// "Nothing to compact (session too small)"/无模型/handler 异常），
-				// 不接住则冷却锁永不释放，整个空闲窗静默卡死无重试。
-				void ctx.compactP().then(() => {
-					compactRequested = true;
-				}).catch((e) => {
-					// 失败（内核同步拒绝）：保持冷却锁，重试窗（默认 10min）后
-					// 解锁重试——既不静默卡死整窗，也不按 30s tick 连打失败压缩
-					logGateDebug(`unified compact failed, retry window armed: ${e instanceof Error ? e.message : String(e)}`);
-					setTimeout(() => {
-						compactRequested = false;
-					}, resolveCompactRetryMs(process.env)).unref?.();
-				});
-			}
-		} catch {
-			/* stale / 无 compact 能力：静默 */
-		}
 		// 判变定时注入（2026-11-11 拍板：敲门退役改判变定时注入）：origin 空闲满
 		// 阈且计数判变（countsKey ≠ 上次注入基线）→ 注入默认视图全量行（同搭便车
 		// 管线同信封）；注入后基线更新，同一次变化终身注入一次；无变化零注入；
@@ -1031,7 +1000,6 @@ export default function boardExtension(pi: ExtensionAPI) {
 		dispatchedTab = Boolean(parseTabMarker(process.env[TAB_ENV_VAR])); // 与 watchdog 同口径
 		ownSessionId = lastSessionId;
 		lastActivityMs = Date.now();
-		compactRequested = false;
 		unified.resetFlag();
 		lastBoardSignature = undefined; // 基线=现势（首个 input 搭便车时锚定，不回溯轰炸）
 		lastStates = undefined;
@@ -1041,26 +1009,17 @@ export default function boardExtension(pi: ExtensionAPI) {
 		sessionRef = {
 			getSessionId: () => ctx.sessionManager.getSessionId(),
 			getEntries: () => ctx.sessionManager.getEntries(),
-			compact: (options?: unknown) => ctx.compact(options as never),
-			compactP: () => {
-				try {
-					return Promise.resolve((ctx.compact as unknown as (o?: unknown) => unknown)());
-				} catch (e) {
-					return Promise.reject(e); // 内核同步抛出（如 compact 能力缺失）
-				}
-			},
 		};
 		// 单实例语义：session_start 只保留一个 ticker（扩展重载/重复装载不堆叠）。
-		// 被派遣 tab 仍挂 ticker（GC/维护压缩）；tick 内 idle 推送按席位门禁 idleSeatGate 判。
+		// 被派遣 tab 仍挂 ticker（快照 GC/归属 TTL）；tick 内 idle 推送按席位门禁 idleSeatGate 判。
 		if (ticker) clearInterval(ticker);
 		ticker = setInterval(tick, resolveBoardTickMs(process.env));
 		ticker.unref?.();
 	});
 
-	// 活动信号：输入/回合结束即刷新活动时刻，并解除本窗维护锁
+	// 活动信号：输入/回合结束即刷新活动时刻（idle 判变注入的空闲窗起点）
 	const markActivity = (): void => {
 		lastActivityMs = Date.now();
-		compactRequested = false;
 	};
 
 	pi.on("input", (_event, ctx) => {

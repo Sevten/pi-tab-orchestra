@@ -500,15 +500,6 @@ export function pruneLedger(ledger: BoardLedger, ttlMs: number, now: number): Bo
 export const BOARD_RECENT_ENV_VAR = "PI_PPS_BOARD_RECENT_H";
 export const BOARD_RECENT_DEFAULT_H = 168;
 
-/** 维护压缩失败重试窗 env（分钟），默认 10。 */
-export const COMPACT_RETRY_ENV_VAR = "PI_PPS_COMPACT_RETRY_MIN";
-export const COMPACT_RETRY_DEFAULT_MIN = 10;
-
-export function resolveCompactRetryMs(env: Record<string, string | undefined> = process.env): number {
-	const n = Number(env[COMPACT_RETRY_ENV_VAR]);
-	return Number.isFinite(n) && n >= 0 ? n * 60000 : COMPACT_RETRY_DEFAULT_MIN * 60000;
-}
-
 export function resolveRecentWindowMs(env: Record<string, string | undefined> = process.env): number {
 	const n = Number(env[BOARD_RECENT_ENV_VAR]);
 	return Number.isFinite(n) && n > 0 ? n * 3600000 : BOARD_RECENT_DEFAULT_H * 3600000;
@@ -1564,17 +1555,12 @@ export function buildUnifiedCard(skeletonText: string, boardText: string): strin
 }
 
 /* ------------------------------------------------------------------ */
-/* 活看板（原地刷新）+ TTL 对齐维护                                    */
+/* 活看板（原地刷新）                                                  */
 /* ------------------------------------------------------------------ */
 
 /** 活看板 tick 周期 env（毫秒）。 */
 export const BOARD_TICK_ENV_VAR = "PI_PPS_BOARD_TICK_MS";
 export const BOARD_TICK_DEFAULT_MS = 30_000;
-/** TTL 对齐维护：空闲触发阈值 env（分钟，按 provider 保守配）。 */
-export const COMPACT_IDLE_ENV_VAR = "PI_PPS_COMPACT_IDLE_MIN";
-/** 默认 0 = 维护压缩彻底关闭（2026-11-16 用户裁决：不靠外部环境变量，
- * 默认就不自动压；想用者显式设 PI_PPS_COMPACT_IDLE_MIN=<分钟> 打开）。 */
-export const COMPACT_IDLE_DEFAULT_MIN = 0;
 /** 空闲定时判变注入阈（分钟，2026-11-11 拍板：敲门退役改判变定时注入）。 */
 export const IDLE_PUSH_ENV_VAR = "PI_PPS_IDLE_PUSH_MIN";
 export const IDLE_PUSH_DEFAULT_MIN = 10;
@@ -1627,25 +1613,6 @@ export function resetWakeBudget(): void {
 export function resolveBoardTickMs(env: Record<string, string | undefined> = process.env): number {
 	const n = Number(env[BOARD_TICK_ENV_VAR]);
 	return Number.isFinite(n) && n >= 250 ? n : BOARD_TICK_DEFAULT_MS;
-}
-
-export function resolveCompactIdleMin(env: Record<string, string | undefined> = process.env): number {
-	const n = Number(env[COMPACT_IDLE_ENV_VAR]);
-	// 0/负 = 显式禁用（2026-11-16 裁决：compaction.enabled=false
-	// 只关 pi 内核压缩，关不到本扩展的空闲维护压缩；0 必须有诚实的关闭语义）
-	if (Number.isFinite(n) && n <= 0) return 0;
-	return Number.isFinite(n) && n > 0 ? n : COMPACT_IDLE_DEFAULT_MIN;
-}
-
-/**
- * TTL 对齐维护判定：空闲时长 ≥ 阈值且本空闲窗尚未触发过 → 发起一次
- * unified 压缩（吃缓存尾热）。活跃期（lastActivity 距 now 小于阈值）绝不
- * 触发——前缀只在冷缓存时机被改写。idleMin=0 = 维护压缩禁用，永不出 due。
- */
-export function maintenanceDue(lastActivityMs: number, nowMs: number, idleMin: number, alreadyRequested: boolean): boolean {
-	if (alreadyRequested || idleMin <= 0) return false;
-	const idle = (nowMs - lastActivityMs) / 60000;
-	return Number.isFinite(idle) && idle >= idleMin;
 }
 
 /**
