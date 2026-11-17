@@ -515,18 +515,24 @@ export function scanStuckDownlinks(dir: string, root: string): OutStuckView[] {
 /* ------------------------------------------------------------------ */
 
 /**
- * 邮箱地址表（会话 id → 地址）：**文件名前缀即地址**（`listMailFor` 的过滤口径 =「前缀进、
- * originSessionId 校」，故两者必然一一对应）。扫描失败 = 空表（解析不到 → 如实标注）。
+ * 已知信箱地址表（会话 id → 地址）：扫邮箱目录里**现存邮件**的文件名前缀。
+ *
+ * 语义澄清（补录四十收口，实测踩过）：`writeMail` 的信封 `originSessionId` 就是**地址**，
+ * 文件名也是 `<地址>-<ts>-<hex>.json`——**地址是目录内的键，不是目录名**。早期实现错把
+ * `basename(mailboxDir)` 当地址回填，会把邮件投给一个叫「mailbox」的假会话
+ * （实测：收件人解析成功、投递却飞到一个不存在的地址）。
+ *
+ * 该表的用途 = 回答「这个会话 id 在现有寻址体系里**有信箱**吗」；解析到就沿用同一个地址。
+ * 扫不到（新会话尚无邮件）= 不在表里 → 调用方按未解析保守回退，绝不猜地址。
  */
 export function scanMailboxAddresses(mailboxDir: string): Record<string, string> {
 	const out: Record<string, string> = {};
-	const dirName = basename(mailboxDir);
 	try {
 		for (const name of readdirSync(mailboxDir)) {
 			if (!name.endsWith(".json")) continue;
 			const sid = name.replace(/-\d+-[0-9a-f]+\.json$/, "");
 			if (!sid || sid === name) continue;
-			out[sid] = dirName;
+			out[sid] = sid; // 地址 = 会话 id（writeMail 的寻址键），非目录名
 		}
 	} catch {
 		/* 目录不可读：空表 */
@@ -811,7 +817,7 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	);
 	const urgeMs = resolveUrgeMin(process.env) * 60000;
 	const proj = readProjection(deps.stateRoot);
-	const urged: { originSessionId: string; line: string }[] = [];
+	const urged: { originSessionId: string; line: string; recipient?: WatchRecipient }[] = [];
 	const onceNext: Record<string, string> = {};
 	// S6（看板推送口径 v2）：异常由 watchdog 直接推送**异常信息本身**——类型+哪个
 	// tab+证据行（detail 内含失败次数/挂死时长/命令分类）+发现时间，让 origin 一眼
@@ -870,10 +876,13 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 		if (handled) continue;
 		const waited = Math.round((now - pMs) / 60000);
 		onceNext[fp] = new Date(now).toISOString();
+		// 催办同样归心（补录四十收口）：催办针对同一异常信号，收件人应与首报一致——
+		// 否则「首报进 PM 席、催办回旧 origin」会把同一条异常拆到两个席位，归心半途而废。
 		const rcpt = recipientFor(s);
 		urged.push({
 			originSessionId: s.originSessionId,
 			line: `[watchdog·催办] ${s.tabLabel} 的异常 ${s.kind} 已于看板注入但 ${waited} 分钟无处置动作（证据：${s.detail}；处置即解除；${recipientLine(rcpt)}）`,
+			recipient: rcpt,
 		});
 	}
 	if (urged.length === 0 && anomalies.length === 0) return;
@@ -899,7 +908,9 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 		log("recipient unresolved for some signal(s): falling back to current behaviour");
 	}
 	const keptAnomalies = anomalies.filter((a) => liveResolved(a.signal) || liveOrigins.has(a.originSessionId));
-	const keptUrged = urged.filter((u) => liveOrigins.has(u.originSessionId));
+	const keptUrged = urged.filter(
+		(u) => (u.recipient?.resolved && liveOrigins.has(u.recipient.originSessionId)) || liveOrigins.has(u.originSessionId),
+	);
 	const dropped = anomalies.length - keptAnomalies.length + (urged.length - keptUrged.length);
 	if (dropped > 0) log(`dropped ${dropped} line(s): origin not among live dispatched tabs`);
 	if (keptAnomalies.length === 0 && keptUrged.length === 0) return;
@@ -939,8 +950,12 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 		const target = (r && addr[r.originSessionId]) || a.originSessionId;
 		push(target, `${a.line} {event ${idOf.get(i)}}`, "anomaly");
 	}
-	// 催办沿用催办侧的 origin（现行为）；催办信号未随首报携带 recipient，保持不变。
-	urged.forEach((u, i) => push(u.originSessionId, `${u.line} {event ${idOf.get(i + anomalies.length)}}`, "urge"));
+	// 催办同口径归心（补录四十收口）：解析命中的 PM 席按该席地址定向，未解析 = 现行为。
+	urged.forEach((u, i) => {
+		const r = u.recipient?.resolved ? u.recipient : undefined;
+		const target = (r && addr[r.originSessionId]) || u.originSessionId;
+		push(target, `${u.line} {event ${idOf.get(i + anomalies.length)}}`, "urge");
+	});
 	for (const [originSessionId, box] of byOrigin) {
 		const lines = box.lines;
 		writeMail(deps.mailboxDir, {

@@ -270,12 +270,14 @@ test("resolveRecipientOnDisk：registry + 邮箱地址表就位即命中 PM 席"
 			],
 		}),
 	);
-	// 邮箱地址表：文件名前缀 = 地址（listMailFor 同一寻址口径）
+	// 邮箱地址表：文件名前缀 = **地址本身**（= 会话 id；writeMail 的寻址键，不是目录名）
 	writeFileSync(join(mailbox, "pm-sid-1700000000000-abcd1234.json"), "{}");
 	const r = resolveRecipientOnDisk("tab-sid", "pm-sid", root, mailbox);
 	assert.equal(r.resolved, true);
 	assert.equal(r.originSessionId, "pm-sid");
-	assert.equal(r.mailbox, "mailbox");
+	// 地址 = 会话 id。早期实现错填 basename(mailboxDir)，导致向导心后的投递飞向
+	// 一个叫「mailbox」的假会话（集成单测 ① 实测抓到，此处锁定正确语义）。
+	assert.equal(r.mailbox, "pm-sid", "投递地址是会话 id，不是邮箱目录名");
 	assert.equal(r.label, "worker-a", "PM 席展示名 = 它派出的 tab 的 origin 标签");
 });
 
