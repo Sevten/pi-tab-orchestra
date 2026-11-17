@@ -814,7 +814,7 @@ test("空闲维护自动压缩已彻底删除（2026-11-17 拍板）：空闲累
 		await input();
 		await sleepMs(400);
 		await sleepMs(400);
-		assert.equal(compactCalls.length, 0, "ticker 绝不再发起自动压缩（无 maintenanceDue 路径）");
+		assert.equal(compactCalls.length, 0, "ticker 绝不再发起自动压缩（空闲维护路径已整条删除）");
 		// 唯一允许的自动注入是判变计数页脚（tab-counts）；不得出现压缩相关卡片
 		assert.ok(!h.sent.some((s) => s.customType !== "tab-counts"), "不产生任何压缩相关卡片/注入");
 	} finally {
