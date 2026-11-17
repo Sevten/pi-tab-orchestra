@@ -138,10 +138,15 @@ debug: PI_PPS_DEBUG=1             # 内部诊断输出到 stderr（默认静默�
 **真机 e2e**（`e2e-*`、`smoke-qchannel-tui.mjs`、`smoke-reopen.ts`，需 tmux + 真模型）。
 
 ```bash
-cd code
-for f in scripts/smoke-*.ts; do echo "== $f"; npx tsx "$f" || echo "FAIL $f"; done   # 零模型全量
+npm run smoke                     # 零模型冒烟全量（12 项，逐条记账，约 11~18s）
+npx tsx scripts/run-smoke.ts smoke-counts smoke-board   # 只跑部分
 node scripts/e2e-route.ts         # 真机 e2e（隔离 tmux socket，零模型）示例
 ```
+
+`npm run smoke` 跑 `scripts/run-smoke.ts`：逐条串行，**退出码 0 且输出有结论标记**才算过
+（哑绿=失败）；每脚本有断言下限（防悄悄删断言）；90s 超时整组杀；runner 注入
+`PI_PPS_TEST=1` + 事件项目 `smoke-junk` + 兜底隔离 STATE_ROOT（`.tmp/`）。真机 e2e 层
+（`e2e-*`、`smoke-qchannel-tui.mjs`、`smoke-reopen.ts`）不进本入口，按需手动。
 
 纪律（详见 `docs/ARCHITECTURE.md` §11）：
 
