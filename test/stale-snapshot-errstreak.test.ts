@@ -195,3 +195,59 @@ test("A④ applyBoardFilter：陈旧外溢行不出现在 status=异常，真持
 	assert.deepEqual(hit.rows.map((r) => r.label), ["api-1"], "只筛出真持有窗口的异常行");
 	assert.equal(hit.total, 2, "total 仍是过滤前行数（口径不变）");
 });
+
+/* ------------------------------------------------------------------ */
+/* 验收清单逐条对照（用户实施要求 4）——五个验收点各一条显式用例        */
+/* ------------------------------------------------------------------ */
+
+test("验收①：陈旧快照 errStreak>0 + 无窗 → 活窗行不出 ⚠", () => {
+	const line = countsRoster(
+		[row({ live: { errStreak: 3 } })],
+		undefined,
+		{ nowMs: NOW, anomalyWindows: winCtx({ steward: "@1" }, ["@9"]) }, // 映射指向已死窗口
+	);
+	assert.ok(!line.includes("⚠异常"), line);
+});
+
+test("验收②：窗口持有 + errStreak>0 → 出 ⚠", () => {
+	const line = countsRoster(
+		[row({ live: { errStreak: 3 } })],
+		undefined,
+		{ nowMs: NOW, anomalyWindows: winCtx({ steward: "@9" }) }, // @9 存活
+	);
+	assert.match(line, /⚠异常/, line);
+});
+
+test("验收③：anomalyLabels 命中仍出 ⚠（不受本改动影响）", () => {
+	const line = countsRoster(
+		[row({ label: "api-1" })],
+		undefined,
+		{
+			nowMs: NOW,
+			anomalyLabels: new Set(["api-1"]),
+			anomalyWindows: winCtx({ "api-1": "@1" }, ["@9"]), // 即便窗口已死也照标
+		},
+	);
+	assert.match(line, /⚠异常/, line);
+});
+
+test("验收④：orphan-snapshot 仍判「异常」（回归保护：既有语义不得删除）", () => {
+	const orphan = { label: "ghost", project: "p", status: "orphan-snapshot" as const, lastAt: "t" };
+	// 无 errStreak 也判异常；有无窗口上下文都不影响（该分支不沾窗口前提）
+	assert.equal(fiveStateOf(orphan), "异常");
+	assert.equal(fiveStateOf(orphan, winCtx({}, [])), "异常");
+	assert.equal(fiveStateOf(orphan, winCtx({ ghost: "@9" })), "异常");
+	// 对照：同一 label 若状态是 reported 且 errStreak=0 → 不是异常
+	assert.equal(fiveStateOf({ ...orphan, status: "reported" as const }), "已结束");
+});
+
+test("验收⑤：tmux 不可用 → 回退旧行为（⚠ 照标、status 照筛）", () => {
+	const r = row({ live: { errStreak: 3 } });
+	// 渲染面
+	assert.match(countsRoster([r], undefined, { nowMs: NOW, anomalyWindows: undefined }), /⚠异常/);
+	// 判定函数面
+	assert.equal(errStreakHighWaterMark(r, undefined), true);
+	// 筛选面（用 reported 行：running 会先命中「在跑」分支，与 errStreak 无关）
+	const reported = { label: "steward", project: "p", status: "reported" as const, lastAt: "t", live: { errStreak: 3 } };
+	assert.equal(applyBoardFilter([reported], { status: "异常" }, { anomalyWindows: undefined }).rows.length, 1);
+});
