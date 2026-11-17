@@ -43,8 +43,11 @@ test("豁免制（2026-11-17 翻转）：只读与本扩展工具豁免，未列
 	}
 	// 第三方工具的结果尾部同样会拿到软提醒（提醒面与计数面同口径）
 	const b2 = new OriginBudget(cfg({ softThreshold: 1 }));
+	// 软阈 1 → 第 1 次提醒 = 一档（点动作，后台跑）；连吃 3 次达升级档（≥阈值+2）仍含派 tab 指引
 	assert.equal(b2.onToolCall("web_search"), true);
-	assert.ok(b2.onToolResult("web_search")?.includes("tab_spawn"));
+	assert.ok(b2.onToolResult("web_search")?.includes("后台跑"), "一档文案点动作");
+	for (const _ of [1, 2]) b2.onToolCall("fetch_content");
+	assert.ok(b2.onToolResult("fetch_content")?.includes("tab_spawn"), "升级档文案仍指引派 tab");
 	assert.equal(b2.onToolResult("read"), null);
 });
 
@@ -65,13 +68,34 @@ test("软阈值：第 3 次起在工具结果尾部附提醒，之前不附", ()
 	b.onToolCall("bash");
 	assert.equal(b.onToolResult("bash"), null); // 第 2 次：无提醒
 	b.onToolCall("edit");
-	const note = b.onToolResult("edit"); // 第 3 次：附提醒
-	assert.ok(note && note.includes("3") && note.includes("tab_spawn"));
+	const note = b.onToolResult("edit"); // 第 3 次：附提醒（一档：点动作，无 tab_spawn）
+	assert.ok(note && note.includes("×3") && note.includes("后台跑"));
 	// 软提醒一行、不含已退役的硬阈值措辞
 	assert.ok(!note.includes("硬阈值") && !note.includes("拦") && !note.includes("不该派遣"));
 	assert.equal(note.split("\n").filter((l) => l.trim()).length, 1);
 	b.onToolCall("write");
-	assert.ok(b.onToolResult("write")?.includes("4")); // 第 4 次仍提醒（计数递增）
+	assert.ok(b.onToolResult("write")?.includes("×4")); // 第 4 次仍提醒（计数递增）
+});
+
+/* --- 看板呈现修复单 C：软提醒分级（1 次=点动作；≥软阈+2 次=纪律原文） --- */
+
+import { budgetReminderText } from "../domain/origin-budget.ts";
+
+test("分级：软阈 3 下 ×3/×4 一档点动作，×5 起升级档引 CHARTER-PM 三·9", () => {
+	const one = budgetReminderText(3, 3);
+	assert.ok(one.includes("长动作 ×3") && one.includes("后台跑") && one.includes("/tmp/xxx.log"), one);
+	assert.ok(!one.includes("tab_spawn"), "一档不点派 tab");
+	const two = budgetReminderText(4, 3);
+	assert.ok(two.includes("长动作 ×4") && two.includes("后台跑"), two);
+	const three = budgetReminderText(5, 3);
+	assert.ok(three.includes("已 5 次长动作仍前台硬扛") && three.includes("CHARTER-PM 三·9") && three.includes("派 tab_spawn") && three.includes("违反纪律"), three);
+	const four = budgetReminderText(6, 3);
+	assert.ok(four.includes("已 6 次") && four.includes("违反纪律"), four);
+	// 执行器同源：onToolResult 第 softThreshold+2 次起给升级档
+	const b = new OriginBudget(cfg()); // soft=3
+	for (let i = 0; i < 5; i++) b.onToolCall("bash");
+	for (let i = 0; i < 4; i++) b.onToolResult("bash");
+	assert.ok(b.onToolResult("bash")?.includes("CHARTER-PM 三·9"), "第 5 次起升级档");
 });
 
 test("软提醒只加计数工具的结果，轻只读不加", () => {

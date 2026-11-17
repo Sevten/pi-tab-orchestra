@@ -275,3 +275,33 @@ describe("补录二十八 三区呈现", () => {
 		assert.equal(key, "1|3|0");
 	});
 });
+
+/* -------------------- 看板呈现修复单 A（2026-11-18）：auto-adopted 行的页脚对账 -------------------- */
+
+describe("看板呈现修复单 A：renderBoard 页脚计数带 ownership（0 vs 4 打架修复）", () => {
+	it("①auto-adopted 行（registryType 叠注）+ tmux 实窗：头部与页脚活窗计数一致", () => {
+		// 复制 2026-11-18 02:44 实证形态：3 个 auto-adopted/attached/manual 窗 + 1 个无主快照。
+		// registry 来源叠注（annotateRegistrySource 同字段）不改变窗口持有判定——
+		// auto-adopted 与派遣/手动同权进活窗区（权限语义在 manage-scope，呈现层不重复判权）。
+		const held = [snapRow("win-1"), snapRow("win-2"), snapRow("win-3")].map((r, i) => ({
+			...r,
+			...(i === 0 ? { registryType: "auto-adopted" as const } : i === 1 ? { registryType: "attached" as const } : { registryManual: true }),
+		}));
+		const { records, summary } = annotateSnapshotRunning(
+			held,
+			new Set(["win-1", "win-2", "win-3"]),
+			ctx({ windowIdByLabel: new Map([["win-1", "@1"], ["win-2", "@2"], ["win-3", "@3"]]), aliveWindowIds: new Set(["@1", "@2", "@3"]) }),
+		);
+		const text = renderBoard(records, { nowMs: Date.parse("2026-11-18T02:00:00Z"), ownership: summary });
+		assert.match(text, /\[tab 看板\] 活窗 3 /, "头部活窗 3（含 auto-adopted）");
+		assert.match(text, /\[tab 计数\] 活窗 3 /, "页脚活窗 3——与头部一致，不再 0 vs 4");
+		assert.match(text, /存活核对：活窗区 3 = 窗口持有 3（tmux 实窗）/, "三区对账行对齐");
+		assert.match(text, /自动 \|/, "来源列如实标「自动」");
+	});
+
+	it("②缺省 ownership（tmux 不可用）页脚保守回退旧行为：全计活窗", () => {
+		const text = renderBoard([snapRow("a"), snapRow("b")], { nowMs: Date.parse("2026-11-18T02:00:00Z") });
+		assert.match(text, /\[tab 看板\] 活窗 2 /);
+		assert.match(text, /\[tab 计数\] 活窗 2 /, "无归属信息 = 保守全计（行为同旧版）");
+	});
+});

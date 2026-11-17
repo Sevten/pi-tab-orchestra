@@ -45,14 +45,16 @@ for (let i = 0; i < 4; i++) {
 }
 assert.equal(results[0], null);
 assert.equal(results[1], null);
-assert.match(results[2]!, /长动作已 3 次/);
-assert.match(results[2]!, /tab_spawn/);
-assert.match(results[3]!, /长动作已 4 次/);
+// 看板呈现修复单 C：分级文案——×3/×4 一档（点动作），第 5 次起升级档（CHARTER-PM 三·9）
+assert.match(results[2]!, /长动作 ×3/);
+assert.match(results[2]!, /后台跑/);
+assert.match(results[3]!, /长动作 ×4/);
+assert.doesNotMatch(results[3]!, /tab_spawn/, "一档不点派 tab");
 
 // 老格式场地文件容忍忽略
 const old = resolveOriginBudget({ fileRaw: '{"softThreshold":3,"hardThreshold":999,"maxConsecutiveBlocks":3}', defaultConfig: DEFAULT_ORIGIN_BUDGET });
 assert.ok(old.config && old.config.softThreshold === 3);
 assert.deepEqual(old.warnings, []);
 
-console.log("smoke OK: 无配置文件场地第 3 次长动作出现软提醒（不拦截），老配置字段容忍忽略");
+console.log("smoke OK: 无配置文件场地第 3 次长动作出现软提醒（不拦截，分级文案一档），老配置字段容忍忽略");
 console.log("提醒样例:", results[2]!.trim());

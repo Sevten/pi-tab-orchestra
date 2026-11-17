@@ -169,9 +169,28 @@ export function budgetStatusText(count: number, threshold: number): string | nul
 }
 
 /**
+ * 模型侧软提醒文案（看板呈现修复单 C，2026-11-18 拍板：分级）。
+ *
+ * 病灶：PM 席连吃 10 次旧文案「考虑 tab_spawn 派遣」仍前台硬扛（2026-11-18 凌晨实证）
+ * ——文案太温和，没说清纪律本身。分级：
+ *  - 第 1 次（达到软阈值的那一次）：点动作（后台跑命令）；
+ *  - ≥3 次（= 连吃 3 次仍在扛）：点破 CHARTER-PM 三·9 纪律原文，明确「继续即违反」。
+ * 单行（现有换行断言依赖）。
+ */
+export function budgetReminderText(count: number, threshold: number): string {
+	if (count >= threshold + 2) {
+		return `【origin 回合预算】已 ${count} 次长动作仍前台硬扛。按 CHARTER-PM 三·9：无交付物=后台跑（cmd > /tmp/xxx.log 2>&1 &），有交付物=派 tab_spawn。继续即违反纪律`;
+	}
+	return `【origin 回合预算】长动作 ×${count}：若无独立交付物，改后台跑（cmd > /tmp/xxx.log 2>&1 &）`;
+}
+
+/**
  * 用户可见提醒文案（notify 行）：与模型侧软提醒同源同数，一眼可辨"我被提醒过"。
  */
 export function budgetNoticeText(count: number, threshold: number): string {
+	if (count >= threshold + 2) {
+		return `【origin 回合预算】已 ${count} 次长动作仍前台硬扛（软阈值 ${threshold}）。按 CHARTER-PM 三·9：无交付物=后台，有交付物=派 tab。继续即违反纪律`;
+	}
 	return `【origin 回合预算】本回合已 ${count} 次非只读工具调用（软阈值 ${threshold}）：考虑 tab_spawn 派遣，保持 origin 回合秒级返回。`;
 }
 
@@ -227,10 +246,8 @@ export class OriginBudget {
 	onToolResult(toolName: string): string | null {
 		if (!this.shouldCount(toolName)) return null;
 		if (this.countedCalls >= this.cfg.softThreshold) {
-			return (
-				`\n\n【origin 回合预算】本回合长动作已 ${this.countedCalls} 次（软阈值 ${this.cfg.softThreshold}）：` +
-				`考虑 tab_spawn 派遣，保持 origin 回合秒级返回。`
-			);
+			// 分级文案（看板呈现修复单 C）：1 次=点动作，≥阈值+2 次升级到纪律原文
+			return "\n\n" + budgetReminderText(this.countedCalls, this.cfg.softThreshold);
 		}
 		return null;
 	}
