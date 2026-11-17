@@ -134,8 +134,9 @@ debug: PI_PPS_DEBUG=1             # 内部诊断输出到 stderr（默认静默�
 
 ### 冒烟脚本（`scripts/`，改产品口径时同单复跑）
 
-两层：**零模型单进程冒烟**（`smoke-*.ts`，隔离 tmp 场地，不发模型、不需要 tmux 配置）与
-**真机 e2e**（`e2e-*`、`smoke-qchannel-tui.mjs`、`smoke-reopen.ts`，需 tmux + 真模型）。
+两类：**零模型冒烟**（12 项，隔离 tmp 场地，不发模型、不需要 tmux——`npm run smoke` 跑这一批）
+与**真机 e2e**（`e2e-*`、`smoke-qchannel-tui.mjs`，需 tmux，部分需真模型；按需手动）。
+另有一项归类遗留 `smoke-reopen.ts`（`node --test` 形态，无 tmux、无模型，可单跑，待拍板归位）。
 
 ```bash
 npm run smoke                     # 零模型冒烟全量（12 项，逐条记账，约 11~18s）
@@ -146,7 +147,40 @@ node scripts/e2e-route.ts         # 真机 e2e（隔离 tmux socket，零模型�
 `npm run smoke` 跑 `scripts/run-smoke.ts`：逐条串行，**退出码 0 且输出有结论标记**才算过
 （哑绿=失败）；每脚本有断言下限（防悄悄删断言）；90s 超时整组杀；runner 注入
 `PI_PPS_TEST=1` + 事件项目 `smoke-junk` + 兜底隔离 STATE_ROOT（`.tmp/`）。真机 e2e 层
-（`e2e-*`、`smoke-qchannel-tui.mjs`、`smoke-reopen.ts`）不进本入口，按需手动。
+（`e2e-*`、`smoke-qchannel-tui.mjs`）不进本入口，按需手动。
+
+#### 各脚本覆盖什么 / 哪些需 tmux
+
+**全部 12 项都不需要 tmux、不需要模型、不需要 pi 进程**——它们跑在隔离 tmp 场地
+（`mkdtemp` + 兜底 `STATE_ROOT`）。tmux 只出现在夹具文本与假替身里（如
+`smoke-board-zones` 手工构造 `OwnershipContext`、`smoke-downlink` 用 `fakeTmux`）。
+
+| 脚本 | 守什么（变了就得同步改断言的面） |
+|---|---|
+| `smoke-17.ts` | 信封结构化（必需字段/缺字段留 —/截断标记）、§6 处置台账（入账→ack 五档→幂等→open item）、§8-4 系统通知入队 |
+| `smoke-align.ts` | COMM-ARCH-V2 对齐：接收人列表、懒注入预算折叠、死信口径、`from=user` 作者标记 |
+| `smoke-board.ts` | `tab_board` 工具路径 ≡ `/tab-board` 命令路径逐行一致（+ 非空渲染、缺 ownership 必生差异的否定对照） |
+| `smoke-board-zones.ts` | 看板三区呈现（活窗区/挂账区/历史折叠）+ 存活核对行口径 |
+| `smoke-counts.ts` | 注入面零改写（前缀字节不变、零 `context_edit`）、`turn_end` 边界、⚑ 计数真源 `countsLine` |
+| `smoke-delivery.ts` | `agent_settled` → 机械投递全回路（三种 kind + 未分类兜底） |
+| `smoke-downlink.ts` | 建窗与投递分离、任务书原样注入、取件恰好一次、队列按会话隔离、下行 TTL 收尾 |
+| `smoke-guard20-coexist.ts` | 护栏 20 收窄 × 席位唯一（PM 与同仓活工人共存放行、PM 不放松、工人×工人互斥） |
+| `smoke-origin-budget.ts` | origin 回合预算：无配置场地第 3 次长动作出软提醒且不拦截、老配置字段容忍忽略 |
+| `smoke-retire.ts` | **退役≠移除**：三个退役面在**运行时注册表**里仍注册、description 即退役口径、`execute` 无投递副作用（体内零投递原语）、`--close` 保留、harvest 撤除、settle 接 |
+| `smoke-seat-pm.ts` | SEAT-SINGLE-PM 路径 A：同项目活正席时拒开新管家席、`go` 切焦零下行 |
+| `events-smoke.ts` | 事件日志与旧存储真机对照（`downlink`/`consume` 同 id 同序） |
+
+**不在 `npm run smoke` 内**（需 tmux/真模型故按需手动，或属归类遗留）：
+
+| 脚本 | 需要什么 |
+|---|---|
+| `e2e-tabs.ts` / `e2e-marker.ts` / `e2e-route.ts` | **tmux**（真起 pi TUI 验就绪/面包屑/路由），**零模型** |
+| `e2e-model.ts` / `e2e-handoff.ts` | tmux + **真模型**（要真跑一个模型回合验 `--model` 生效 / handoff 简报） |
+| `smoke-qchannel-tui.mjs` | tmux + 两个真 pi 进程 + 真模型（提问→答复→@me 全链路） |
+| `smoke-reopen.ts` | 无 tmux，但是 `node --test` 形态（可单跑；归类遗留待拍板） |
+
+**改哪就跑**：动 `board/`、`domain/`、`delivery/`、`dispatch/`、`infra/`、`tools/`、`handlers.ts`、
+`commands.ts` 或任一脚本 → 必跑 `npm run smoke`（纪律正本 `docs/ARCHITECTURE.md` §11）。
 
 纪律（详见 `docs/ARCHITECTURE.md` §11）：
 
