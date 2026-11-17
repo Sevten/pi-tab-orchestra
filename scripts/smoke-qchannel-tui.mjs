@@ -6,13 +6,18 @@
  *   steward  — where the user sits
  *   tab      — dispatched tab (env marker pointing at the steward session)
  *
- * Flow: the tab's model calls ask_user → the question card appears in the
- * steward with a status-bar entry and no steward turn → the user's plain next
- * message is consumed by the input handler (zero LLM, proven by counting
- * assistant entries in the steward's session file) and lands in the tab as a
- * [steer from dispatcher] message → "@me" is released to the steward model.
+ * Flow: the tab's model asks the user a question (final line "kind: 提问" —
+ * ask_user 已于补录十三④退役；契约见 dispatch/templates.ts contractReturn)
+ * → the question card appears in the steward with a status-bar entry and no
+ * steward turn → the user's plain next message is consumed by the input
+ * handler (zero LLM, proven by counting assistant entries in the steward's
+ * session file) and lands in the tab as a [steer from dispatcher] message
+ * → "@me" is released to the steward model.
  *
  * Usage: node scripts/smoke-qchannel-tui.mjs   (needs tmux + a configured model)
+ *
+ * 2026-11-17 修复（冒烟脚本体检）：脚本调用已退役的 ask_user，模型照契约声明
+ * 「什么都没发出去」，投递面永不出提问卡 → 卡在 180s 等待被外层 timeout 杀掉。
  */
 
 import { execFileSync } from "node:child_process";
@@ -167,7 +172,7 @@ try {
 	// ---- 1. the tab asks a question through its model ---------------------
 	type(
 		`${SESS}:tab`,
-		"立刻调用 ask_user 工具问用户：用 A 还是 B？只调用工具，不要做别的事，然后结束回合。",
+		"只做一件事：问用户一个问题，正文就写『用 A 还是 B？』，并在最后一行写 kind: 提问（格式：kind: 提问）。不要调用任何工具，写完就结束回合。",
 	);
 	const asked = await waitForText(() => capture(`${SESS}:steward`).includes("tab 提问 @1"), 180000);
 	check("tab's ask_user reaches the steward as a card", asked, capture(`${SESS}:steward`).split("\n").filter((l) => l.includes("提问")).join(" / "));

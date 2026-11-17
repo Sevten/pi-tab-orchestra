@@ -7,7 +7,8 @@
  *   ① 追加任务：同一投递面（tab_message 的底层原语）写 downlink，空闲 tab 不重派；
  *   ② §8-9 origin→tab 消息回显卡片正文（原文只在 details，上下文留信封头）；
  *   ③ §8-5 多会话队列隔离；§8-4 tombstone/watchdog 旧邮件仍走原路径；
- *   ③ 死信挂账：未取件 downlink 超阈值转 dead-letters.jsonl。
+ *   ③ 下行 TTL 收尾：未取件 downlink 超阈值由 cleanStaleDownlinks 清理出队
+ *      （死信扫 sweepDeadLetters 已于 2026-11-11 拍板退役，见 mailbox.ts tick 注释）。
  *   ④ §8-10 授权分级仅立档、无代码可冒烟（见 COMM-ARCH-V2 §9.2 #10）。
  *
  * 跑法：npx tsx scripts/smoke-downlink.ts
@@ -17,12 +18,13 @@ import { mkdtempSync, readdirSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	cleanStaleDownlinks,
 	formatDownlinkMessage,
 	listDownlinksFor,
 	takeDownlink,
 	writeDownlink,
 } from "../delivery/downlink.ts";
-import { listMailFor, sweepDeadLetters, writeMail } from "../delivery/mailbox.ts";
+import { listMailFor, writeMail } from "../delivery/mailbox.ts";
 import { downlinkCardText } from "../questions/questions.ts";
 import { dispatchToTab } from "../dispatch/dispatch.ts";
 import { openRegistry } from "../domain/ownership.ts";
@@ -127,14 +129,16 @@ ok(
 	"§8-4 一期只入新投递，tombstone/watchdog 仍走原路径",
 );
 
-/* ③ 死信：未取件 downlink 超阈值 → 挂账后出队 */
+/* ③ 下行 TTL：未取件 downlink 超阈值 → cleanStaleDownlinks 清理出队（死信扫已退役） */
 const dead = writeDownlink(legacyDir, { targetSessionId: "dead-tab", sender: FROM, text: "stale", at: "t" });
 const past = new Date(Date.now() - 25 * 3600 * 1000);
 utimesSync(join(legacyDir, `dl-${dead.id}.json`), past, past);
-const swept = sweepDeadLetters(legacyDir, Date.now(), { PI_PPS_DEAD_LETTER_MS: "1000" });
+const swept = cleanStaleDownlinks(legacyDir, 1000, Date.now());
 ok(
-	swept === 1 && readdirSync(legacyDir).includes("dead-letters.jsonl"),
-	"§8-3 downlink 死信 24h 转挂账后出队",
+	swept === 1 &&
+		!readdirSync(legacyDir).includes(`dl-${dead.id}.json`) &&
+		!readdirSync(legacyDir).some((n) => n.startsWith("dead-letter")),
+	"下行 TTL：未取件 downlink 超阈值清理出队（死信扫退役，不产挂账文件）",
 );
 
 /* ④ §8-10 授权分级：仅立档，无实施（文档断言） */
