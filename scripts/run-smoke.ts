@@ -24,7 +24,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 interface Case {
@@ -125,6 +125,31 @@ interface Result {
 
 async function main(): Promise<void> {
 	const results: Result[] = [];
+	// 软链消失单（2026-11-18）：首查项——用户级安装软链存在且 resolve 到有效 index.ts。
+	// 这是「新派 tab 能否加载本扩展」的前提；缺失不 crash，明确报 FAILED（连同修复命令）。
+	// 注：检查的是**真实用户级安装面**（~/.pi/agent/extensions/pi-project-switcher），
+	// 不受测试 env/STATE_ROOT 影响。
+	{
+		const { userLevelExtensionLink } = await import("../core/self-check.ts");
+		const link = userLevelExtensionLink();
+		let linkOk = false;
+		let linkWhy = "";
+		try {
+			const target = realpathSync(link);
+			if (statSync(join(target, "index.ts")).isFile()) {
+				linkOk = true;
+				linkWhy = `→ ${target}`;
+			} else linkWhy = `resolve 到 ${target} 但无 index.ts`;
+		} catch {
+			linkWhy = "缺失或悬空（新派 tab 将加载不到扩展，dispatch 全部 paste fallback）"
+				+ ` — 修复：ln -sfn ${root} ${link}`;
+		}
+		console.log(`${linkOk ? "✔" : "✖"} user-level-link        --  ${linkOk ? linkWhy : linkWhy}（用户级安装软链 = 新 tab 加载面的前提）`);
+		if (!linkOk) {
+			console.log("✖ run-smoke 前置检查失败：用户级安装软链不可用，后续冒烟照跑（隔离场地），但安装面已破。");
+			process.exit(1);
+		}
+	}
 	for (const c of picked) {
 		const file = join(root, "scripts", c.file);
 		if (!existsSync(file)) {

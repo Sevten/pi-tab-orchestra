@@ -73,6 +73,7 @@ import {
 	tombstoneEventText,
 } from "./infra/idle-exit.ts";
 import { emitEvent, readEvents, resolveEventsRoot } from "./core/events.ts";
+import { selfCheckExtension } from "./core/self-check.ts";
 import { findLastEnter } from "./core/breadcrumbs.ts";
 import { parseTabMarker, projectName, writeTabEnterBreadcrumb } from "./dispatch/dispatch.ts";
 import {
@@ -489,6 +490,30 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		s.mySessionId = ctx.sessionManager.getSessionId();
 		s.mySessionFile = ctx.sessionManager.getSessionFile() ?? "";
 		s.lastCtx = ctx;
+		// 软链消失单（2026-11-18）：扩展自检加载来源——本进程代码目录 + 用户级安装
+		// 软链。异常不静默：写 system(subtype=self-check) 事件 + notifyQuiet 用户可见。
+		// （背景：e2e-marker.ts 会无提醒删除用户级软链，新派 tab 全部 fallback，
+		// 此前无任何告警面。）
+		{
+			const sc = selfCheckExtension();
+			if (!sc.ok) {
+				const text = `[pi-project-switcher] 自检异常：${sc.problem}`;
+				try {
+					emitEvent({
+						type: "system",
+						subtype: "self-check",
+						tab: "self",
+						...(s.mySessionId ? { sessionId: s.mySessionId } : {}),
+						by: "session_start",
+						problem: sc.problem,
+						loadedFrom: sc.loadedFrom,
+					}, { text });
+				} catch (err) {
+					debugLog("[pi-project-switcher]", `self-check event write failed: ${String(err)}`);
+				}
+				notifyQuiet(ctx, text, "warning");
+			}
+		}
 		// 问答通道：挂起问题从会话里的卡片重建（问题不过期、不丢失；/resume、
 		// /resume 到别的会话、fork 都重建，看板始与当前会话一致）。
 		board.clear();

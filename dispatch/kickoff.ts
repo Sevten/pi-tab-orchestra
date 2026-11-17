@@ -29,6 +29,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { emitEvent } from "../core/events.ts";
 
 export const KICKOFF_ENV_VAR = "PI_PROJECT_SWITCHER_KICKOFF";
 
@@ -171,6 +172,24 @@ export async function watchKickoff(deps: WatcherDeps): Promise<void> {
 	const sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
 	const start = Date.now();
 
+	// 软链消失单（2026-11-18，方向③）：fallback 只走 followUp 通知，零持久化——
+	// 「tab 没自取 kickoff」是「新 tab 加载不到扩展」的唯一机器可读信号（典型根因：
+	// 用户级软链被删）。fire-and-forget 写 system(subtype=kickoff-fallback) 事件，
+	// 失败不响主流程（degraded 面 coverage）。
+	const recordFallback = (subtype: string, detail: string) => {
+		try {
+			emitEvent({
+				type: "system",
+				subtype,
+				tab: deps.label,
+				by: "kickoff-watcher",
+				detail,
+			}, { text: detail });
+		} catch {
+			/* 事件面不可用：通知面仍走（不静默的底线在 notify） */
+		}
+	};
+
 	const died = () => {
 		// 窗口已死：取件凭证永远无人认领，立即清掉（不再等 TTL 老化）。
 		deps.discard();
@@ -196,10 +215,18 @@ export async function watchKickoff(deps: WatcherDeps): Promise<void> {
 		const ok = await deps.paste(deps.message);
 		if (ok) {
 			deps.discard();
+			recordFallback(
+				"kickoff-fallback",
+				`tab ${deps.label} (${deps.windowId}) did not self-pick its kickoff (likely old/missing extension on the tab side) — briefing pasted as fallback`,
+			);
 			deps.notify(
 				`[kickoff] tab ${deps.label} (${deps.windowId}) did not self-pick its kickoff (old extension?) — the briefing was pasted as a fallback; it is working now.`,
 			);
 		} else {
+			recordFallback(
+				"kickoff-fallback-failed",
+				`tab ${deps.label} (${deps.windowId}) did not self-pick and the fallback paste failed — manual attention required`,
+			);
 			deps.notify(
 				`[kickoff] tab ${deps.label} (${deps.windowId}) did not self-pick and the fallback paste failed — open it via /tabs and type the task manually.`,
 			);

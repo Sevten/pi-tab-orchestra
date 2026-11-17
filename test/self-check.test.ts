@@ -1,0 +1,91 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, existsSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+	ownExtensionDir,
+	selfCheckExtension,
+	userLevelExtensionLink,
+} from "../core/self-check.ts";
+
+function fakeHome(): { home: string; cleanup: () => void } {
+	const home = mkdtempSync("/tmp/pps-selfcheck-home-");
+	mkdirSync(join(home, ".pi", "agent", "extensions"), { recursive: true });
+	return { home, cleanup: () => rmSync(home, { recursive: true, force: true }) };
+}
+
+/** 造一个「可加载的扩展目录」（index.ts 存在）。 */
+function fakeExt(): { dir: string; cleanup: () => void } {
+	const dir = mkdtempSync("/tmp/pps-selfcheck-ext-");
+	writeFileSync(join(dir, "index.ts"), "export {};\n");
+	return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test("self-check: healthy install (loaded dir + user-level link both loadable) → ok", () => {
+	const { home, cleanup } = fakeHome();
+	const { dir, cleanup: c2 } = fakeExt();
+	try {
+		const link = join(home, ".pi", "agent", "extensions", "pi-project-switcher");
+		symlinkSync(dir, link);
+		const r = selfCheckExtension({
+			env: { ...process.env, HOME: home },
+			// ownExtensionDir 走真实 import.meta.url（本仓 code/），必然可加载——
+			// 只需用户级链健康即全绿。
+		});
+		assert.equal(r.ok, true, r.problem);
+		assert.equal(r.userLevelLink, link);
+	} finally {
+		cleanup();
+		c2();
+	}
+});
+
+test("self-check: user-level link missing → not ok, problem mentions restore command", () => {
+	const { home, cleanup } = fakeHome();
+	try {
+		const r = selfCheckExtension({ env: { ...process.env, HOME: home } });
+		assert.equal(r.ok, false);
+		assert.match(r.problem, /user-level install link missing/);
+		assert.match(r.problem, /ln -sfn/);
+		assert.equal(r.userLevelLink, userLevelExtensionLink({ ...process.env, HOME: home }));
+	} finally {
+		cleanup();
+	}
+});
+
+test("self-check: user-level link dangling (target deleted) → not ok", () => {
+	const { home, cleanup } = fakeHome();
+	const { dir, cleanup: c2 } = fakeExt();
+	try {
+		const link = join(home, ".pi", "agent", "extensions", "pi-project-switcher");
+		symlinkSync(dir, link);
+		rmSync(dir, { recursive: true, force: true }); // target gone → dangling
+		const r = selfCheckExtension({ env: { ...process.env, HOME: home } });
+		assert.equal(r.ok, false);
+		assert.match(r.problem, /missing\/dangling/);
+	} finally {
+		cleanup();
+		c2();
+	}
+});
+
+test("self-check: link resolves to dir without index.ts → not ok (non-loadable)", () => {
+	const { home, cleanup } = fakeHome();
+	const empty = mkdtempSync("/tmp/pps-selfcheck-empty-");
+	try {
+		const link = join(home, ".pi", "agent", "extensions", "pi-project-switcher");
+		symlinkSync(empty, link);
+		const r = selfCheckExtension({ env: { ...process.env, HOME: home } });
+		assert.equal(r.ok, false);
+		assert.match(r.problem, /non-loadable/);
+	} finally {
+		cleanup();
+		rmSync(empty, { recursive: true, force: true });
+	}
+});
+
+test("self-check: ownExtensionDir is this repo code/ and is loadable", () => {
+	const dir = ownExtensionDir();
+	assert.ok(existsSync(join(dir, "index.ts")), `own dir should contain index.ts: ${dir}`);
+	assert.ok(realpathSync(dir).endsWith("/code"), `own dir should be code/: ${dir}`);
+});
