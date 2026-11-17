@@ -16,6 +16,8 @@ import { debugLog, debugLogger } from "./core/debug.ts";
 import { notifyQuiet } from "./core/ui-util.ts";
 import { TAB_ENV_VAR } from "./infra/tabs.ts";
 import { openRegistry } from "./domain/ownership.ts";
+import { autoAdoptEnabled } from "./infra/adopt-auto.ts";
+import { startAutoAdopt } from "./infra/adopt-ticker.ts";
 import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, startPolling, sweepOrphanDeliveries, wantsWake, type Mail } from "./delivery/mailbox.ts";
 import { formatUrgentWakeBody } from "./delivery/urgent.ts";
 import { ErrorWatcher, formatErrorMailBody, resolveErrorWatchThreshold, ERROR_WATCH_THRESHOLD_ENV_VAR } from "./watchdog/error-watcher.ts";
@@ -643,6 +645,22 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			// §6 处置台账（P3a 退役）：origin 侧周期联动写盘退役——提问超时自动
 			// 需追问在读侧（collectRecords）内存视图机械套用；标红提示由渲染端
 			// 判 isStalePending（不自动处置）。
+		}
+		// 默认全纳管（补录四十七，2026-11-18 用户拍板）：自动认领回路。与 watchdog/
+		// 预算不同，它**不按席位门禁**——「任何开启的 tmux 窗口默认都可管理」是场所级
+		// 语义：origin、PM、工人进程都跑这一拍（并发安全由 registry 锁内 set-if-absent
+		// 保证：同一窗只有一个赢家写行 + 落 auto-adopt 事件，其余进程读到已在册即跳过）。
+		// 拍频 15s / 单拍至多 3 窗（首升级爆发分拍落账，理由见 infra/adopt-auto.ts）。
+		s.autoAdopt?.stop();
+		s.autoAdopt = null;
+		if (autoAdoptEnabled()) {
+			s.autoAdopt = startAutoAdopt({
+				listWindows: () => tmux.listWindows(),
+				currentWindowId: () => tmux.currentWindowId(),
+				adoptIfAbsent: (record) => openRegistry().adoptIfAbsent(record),
+				patch: (windowId, fields) => openRegistry().patch(windowId, fields),
+				registryWindows: () => openRegistry().load().map((t) => t.windowId),
+			});
 		}
 		// 空闲计时自杀（§3.3.3 ④）：只在被派遣的 tab 里装表；场地属性不绑会话，
 		// startup/resume 都重读。装表 ≠ 启动：return_project 才 arm。

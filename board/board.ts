@@ -554,7 +554,9 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	}
 	return {
 		ledger,
-		records: annotated.records,
+		// 来源列叠（补录四十七）：registry 的 type/manual 并到行上，看板据实显示
+		// 「自动 / 手动-attach / 手动 / 派遣 / 自有」；台账行无 registry 记录时不加字段。
+		records: annotateRegistrySource(annotated.records),
 		ownership: annotated.summary,
 		projectionDegraded,
 		unlocatableDeliveries,
@@ -570,6 +572,31 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
  * 该项目其余行项目名缀「·副席」。纯渲染层标注（不改创建行为、不改台账）；
  * registry 不可读时静默不标（保守不虚标）。
  */
+/**
+ * 来源列叠（补录四十七，默认全纳管）：把 registry 的 `type`/`manual` 并到台账行，
+ * 供 renderBoard 的「来源」列如实区分 自动（auto-adopted）/ 手动-attach / 手动 /
+ * 派遣 / 自有。按 windowId 优先匹配、再按 label 兜底（老行无 windowId）。零 LLM。
+ */
+export function annotateRegistrySource<R extends { label: string; windowId?: string }>(records: R[]): R[] {
+	let reg: { windowId: string; label: string; type?: string; manual?: boolean }[];
+	try {
+		reg = openRegistry(registryPath()).load();
+	} catch {
+		return records;
+	}
+	if (reg.length === 0) return records;
+	const byWindow = new Map(reg.map((t) => [t.windowId, t]));
+	const byLabel = new Map(reg.map((t) => [t.label, t]));
+	return records.map((r) => {
+		const hit = (r.windowId ? byWindow.get(r.windowId) : undefined) ?? byLabel.get(r.label);
+		if (!hit) return r;
+		const extra: Record<string, unknown> = {};
+		if (hit.type === "auto-adopted" || hit.type === "attached") extra.registryType = hit.type;
+		if (hit.manual) extra.registryManual = true;
+		return Object.keys(extra).length ? { ...r, ...extra } : r;
+	});
+}
+
 export function annotateDeputies<R extends { label: string; project: string }>(records: R[]): R[] {
 	let deputies: Set<string>;
 	try {

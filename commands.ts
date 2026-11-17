@@ -2,7 +2,8 @@
  * commands — 用户手动命令注册（自 index.ts 巨石拆出，2026-11-14 重构单）。
  *
  * - /tabs：tab 焦点/换位/关闭/新开（manualOpen 派遣共用管线）；
- * - /attach：用户显式授权接管 unmanaged 窗口（P10，agent 无权 attach）；
+ * - /attach：翻转后语义（补录四十七）——已纳管 → 提示无需 attach；被排除 → 重新纳管；
+ * - /detach：把自动认领的窗移出纳管面（写排除清单，不杀进程；用户显式「不让碰」的唯一入口）；
  * - /handoff：前台切换与交接（/handoff back 机械回执），复用 lifecycle 的
  *   makeHandoffHelpers 闭包逻辑；
  * - /return-project：退役（补录十三④），只留 --close 显式退出通道；
@@ -17,6 +18,12 @@ import { notifyQuiet } from "./core/ui-util.ts";
 import { registerProjectCommands } from "./commands-project.ts";
 import { checkTargetPath } from "./core/guards.ts";
 import { insideTmux, unmanagedPiWindows } from "./infra/tabs.ts";
+import { ADOPT_TICK_MS, autoAdoptEnabled, loadUnmanagedConfig } from "./infra/adopt-auto.ts";
+import { attachDecision, detachPlan, mergeUnmanagedFile, sourceLabel } from "./infra/manage-scope.ts";
+import { emitEvent } from "./core/events.ts";
+import { join } from "node:path";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { UNMANAGED_FILE_NAME } from "./infra/manage-scope.ts";
 import { buildAttachedRecord, matchWindowProbe, resolveAttachTarget, type SocketProbe } from "./infra/attach.ts";
 import { callCtl } from "./infra/ctl-socket.ts";
 import { ctlDir, ctlSocketPath } from "./domain/snapshot.ts";
@@ -89,6 +96,92 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 		}
 	}
 
+	/** 排除清单读改写（/detach 与 /attach 重新纳管共用；stateRoot 下 JSON，env 清单另计）。 */
+	function unmanagedFile(): string {
+		return join(resolveStateRoot(), UNMANAGED_FILE_NAME);
+	}
+	function excludeWindowId(windowId: string): void {
+		const p = unmanagedFile();
+		let existing: unknown = undefined;
+		try {
+			existing = JSON.parse(readFileSync(p, "utf8"));
+		} catch {
+			/* 不存在/损坏 → 新建 */
+		}
+		const next = mergeUnmanagedFile(existing, windowId);
+		mkdirSync(resolveStateRoot(), { recursive: true });
+		writeFileSync(p, JSON.stringify(next, null, "\t"));
+	}
+	function includeWindowId(windowId: string): void {
+		const p = unmanagedFile();
+		let existing: { v?: number; windows?: string[] };
+		try {
+			existing = JSON.parse(readFileSync(p, "utf8")) as { v?: number; windows?: string[] };
+		} catch {
+			return; // 无文件 = 无需清除
+		}
+		const windows = (existing.windows ?? []).filter((w) => w !== windowId);
+		writeFileSync(p, JSON.stringify({ v: 1, windows }, null, "\t"));
+	}
+
+	// 补录四十七（2026-11-18 默认全纳管）：用户显式「不让碰」的唯一入口。
+	// 语义 = 移出纳管面（registry 行删除 + 排除清单落盘），**不杀进程**——
+	// 窗口继续跑，回到旧只读形态（/tabs 可见可聚焦，工具面拒绝）。只对自动认领行生效。
+	pi.registerCommand("detach", {
+		description:
+			"Exclude an auto-adopted window from management (board + tools) without killing it: /detach <windowId>; no argument lists what is currently managed",
+		handler: async (args, ctx) => {
+			if (!insideTmux()) {
+				notifyQuiet(ctx, tmuxUnavailableMessage(), "error");
+				return;
+			}
+			const alive = await tmux.listWindows();
+			const tabs = registry.reconcile(alive);
+			const raw = (args ?? "").trim();
+			if (!raw) {
+				const auto = tabs.filter((t) => t.type === "auto-adopted");
+				const cfg = loadUnmanagedConfig();
+				notifyQuiet(
+					ctx,
+					[
+						auto.length
+							? `Auto-adopted windows (默认纳管，来源=自动): ${auto.map((t) => `${t.windowId} ${t.label} (${t.project})`).join(";  ")}`
+							: "No auto-adopted windows right now.",
+						cfg.excluded.size
+							? `Excluded (不纳管): ${[...cfg.excluded].join(", ")} — /attach <windowId> re-adopts one.`
+							: "Excluded: none.",
+					].join("\n"),
+					"info",
+				);
+				return;
+			}
+			const windowId = raw.startsWith("@") ? raw : `@${raw}`;
+			const plan = detachPlan(tabs, windowId);
+			if (!plan.ok) {
+				notifyQuiet(ctx, plan.error, "error");
+				return;
+			}
+			registry.remove(windowId);
+			excludeWindowId(windowId);
+			emitEvent({
+				type: "system",
+				subtype: "detach",
+				tab: plan.record.label,
+				...(plan.record.project ? { project: plan.record.project } : {}),
+				...(plan.record.sessionId ? { sessionId: plan.record.sessionId } : {}),
+				windowId,
+				previousSource: sourceLabel(plan.record),
+				by: "user:/detach",
+			});
+			notifyQuiet(
+				ctx,
+				`detached ${plan.record.label} (${windowId}) — out of the board and the tools, process untouched. ` +
+					`It stays excluded across restarts (${unmanagedFile()}); /attach ${windowId} re-adopts it.`,
+				"info",
+			);
+		},
+	});
+
 	pi.registerCommand("tabs", {
 		description: "Manage background pi tabs: switch focus, swap, close, or open a new one",
 		handler: async (_args, ctx) => {
@@ -100,12 +193,17 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			const tabs = registry.reconcile(alive);
 			if (!ctx.hasUI) {
 				const selfId = await tmux.currentWindowId();
-				const unmanaged = unmanagedPiWindows(alive, tabs.map((t) => t.windowId), selfId);
+				const unmanaged = unmanagedPiWindows(
+					alive,
+					tabs.map((t) => t.windowId),
+					selfId,
+					loadUnmanagedConfig().excluded,
+				);
 				const self = selfId ? alive.find((w) => w.windowId === selfId) : undefined;
 				const lines = [
 					...(self ? [`${self.windowId}  ${self.name}  ${self.currentPath}  (this window)`] : []),
-					...tabs.map((t) => `${t.windowId}  ${t.label}  ${t.project}`),
-					...unmanaged.map((w) => `${w.windowId}  ${w.name}  ${w.currentPath}  (unmanaged)`),
+					...tabs.map((t) => `${t.windowId}  ${t.label}  ${t.project}  (${sourceLabel(t)})`),
+					...unmanaged.map((w) => `${w.windowId}  ${w.name}  ${w.currentPath}  (excluded)`),
 				];
 				notifyQuiet(ctx, lines.length ? lines.join("\n") : "No live tabs.", "info");
 				return;
@@ -119,7 +217,8 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			// from process names — nested-tmux / wrapper-launch layouts stay covered.
 			const selfId = await tmux.currentWindowId();
 			const self = selfId ? alive.find((w) => w.windowId === selfId && !w.dead) : undefined;
-			const unmanaged = unmanagedPiWindows(alive, tabs.map((t) => t.windowId), selfId);
+			const excludedNow = loadUnmanagedConfig().excluded;
+			const unmanaged = unmanagedPiWindows(alive, tabs.map((t) => t.windowId), selfId, excludedNow);
 			type Entry = { windowId: string; label: string; isTab: boolean };
 			const entries: Entry[] = [];
 			if (self) {
@@ -132,16 +231,16 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			for (const t of tabs) {
 				entries.push({
 					windowId: t.windowId,
-					label: `${t.label} — ${projectName(t.project)} · ${age(t.createdAt)} ago${
+					label: `${t.label} — ${projectName(t.project)} · 来源=${sourceLabel(t)} · ${age(t.createdAt)} ago${
 						t.windowId === selfId ? " · this window" : ""
-					}${t.manual ? " · manual" : ""}${t.type === "attached" ? " · attached" : ""}`,
+					}`,
 					isTab: true,
 				});
 			}
 			for (const w of unmanaged) {
 				entries.push({
 					windowId: w.windowId,
-					label: `${w.name} — ${w.currentPath} · unmanaged (started outside the dispatcher)`,
+					label: `${w.name} — ${w.currentPath} · excluded from management (/attach to re-adopt)`,
 					isTab: false,
 				});
 			}
@@ -171,8 +270,51 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			}
 			const tab = tabs.find((t) => t.windowId === entry.windowId)!;
 
-			// P10：attached 窗口只授权干预（steer/abort 走 tab_steer/tab_abort），
-			// 不授权搬动/处置（swap/close 仍是用户领地，走 /tabs 之外的手动操作）。
+			// 补录四十七：自动认领窗（默认全纳管）——用户面给 focus / detach / close；
+			// detach = 写排除清单并移出纳管面（不杀进程），与 /detach 命令同一语义。
+			if (tab.type === "auto-adopted") {
+				const a = await ctx.ui.select(`Tab ${tab.label} (来源=自动)`, [
+					"focus — switch this window to it",
+					"detach — exclude it from management (window keeps running, /attach to re-adopt)",
+					"close — /quit the window, then remove it",
+					"back",
+				]);
+				if (!a || a === "back") return;
+				if (a.startsWith("focus")) {
+					const ok = await tmux.focusTab(tab.windowId);
+					notifyQuiet(ctx, ok ? `switched to ${tab.label}` : "tmux select-window failed", ok ? "info" : "error");
+				} else if (a.startsWith("detach")) {
+					registry.remove(tab.windowId);
+					excludeWindowId(tab.windowId);
+					emitEvent({
+						type: "system",
+						subtype: "detach",
+						tab: tab.label,
+						...(tab.project ? { project: tab.project } : {}),
+						windowId: tab.windowId,
+						previousSource: sourceLabel(tab),
+						by: "user:/tabs",
+					});
+					notifyQuiet(
+						ctx,
+						`detached ${tab.label} — out of the board and the tools, process untouched; /attach ${tab.windowId} re-adopts it.`,
+						"info",
+					);
+				} else if (a.startsWith("close")) {
+					const sent = await tmux.sendText(tab.windowId, "/quit");
+					if (sent) {
+						notifyQuiet(ctx, `asked ${tab.label} to quit`, "info");
+					} else {
+						const killed = await tmux.killTab(tab.windowId);
+						if (killed) registry.remove(tab.windowId);
+						notifyQuiet(ctx, killed ? `closed ${tab.label}` : "failed to close tab", killed ? "info" : "error");
+					}
+				}
+				return;
+			}
+
+			// P10 老 attached 窗（自动认领时代前落的记录）：只授权干预（steer/abort 走
+			// tab_steer/tab_abort），不授权搬动/处置（swap/close 仍是用户领地）。
 			if (tab.type === "attached") {
 				const a = await ctx.ui.select(`Tab ${tab.label} (attached)`, [
 					"focus — switch this window to it",
@@ -226,10 +368,15 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 		},
 	});
 
-	// P10 /attach：用户显式授权把 unmanaged 窗口纳入控制面（DESIGN-final §7 Phase 10）。
-	// 只注册为用户命令——agent 无权 attach（默认只读原则，防 steer 他人会话越权）。
+	// 补录四十七（2026-11-18 默认全纳管）：/attach 语义翻转。默认全纳管后它大幅缩水，
+	// 保留命令是因为它与 /detach 凑成一对**显式开关**：
+	//   已纳管（自动认领/派遣/手动）→ 提示「已纳管无需 attach」（绝不重复写台账、不降格来源）；
+	//   被 /detach 或被 env 排除 → **重新纳管**路径（认窗 + upsert，类型仍记 auto-adopted，
+	//   并把它从排除清单里删掉，免得下次 tick 又把它当排除项）；
+	//   未纳管的新 pi 窗（尚未到认领拍）→ 立即纳管（等同提前一拍认领），省得用户等 15s。
 	pi.registerCommand("attach", {
-		description: "Authorize steer/abort control of a manually-opened (unmanaged) pi window: /attach <windowId>; no argument lists attachable windows",
+		description:
+			"Re-adopt a pi window into management (after /detach or an env exclusion) or adopt one immediately: /attach <windowId>; no argument lists candidates",
 		handler: async (args, ctx) => {
 			if (!insideTmux()) {
 				notifyQuiet(ctx, tmuxUnavailableMessage(), "error");
@@ -238,31 +385,65 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			const alive = await tmux.listWindows();
 			const tabs = registry.reconcile(alive);
 			const selfId = await tmux.currentWindowId();
-			const attachable = unmanagedPiWindows(alive, tabs.map((t) => t.windowId), selfId);
+			const cfg = loadUnmanagedConfig();
+			const attachable = unmanagedPiWindows(alive, tabs.map((t) => t.windowId), selfId, cfg.excluded);
 			const raw = (args ?? "").trim();
 			if (!raw) {
+				const managed = tabs.map((t) => `${t.windowId} ${t.label} (${sourceLabel(t)})`);
 				notifyQuiet(
 					ctx,
-					attachable.length
-						? `Attachable unmanaged pi windows: ${attachable
-								.map((w) => `${w.windowId} ${w.name} (${w.currentPath})`)
-								.join(";  ")} — run /attach <windowId>`
-						: "No attachable unmanaged pi windows (every pi window is already managed).",
+					[
+						managed.length ? `Managed (已纳管，无需 attach): ${managed.join(";  ")}` : "No managed windows.",
+						attachable.length
+							? `Candidates (excluded or not yet adopted): ${attachable
+									.map((w) => `${w.windowId} ${w.name} (${w.currentPath})`)
+									.join(";  ")} — run /attach <windowId>`
+							: autoAdoptEnabled()
+								? `No candidates: every pi window is already managed (new ones are auto-adopted within ~${Math.round(ADOPT_TICK_MS / 1000)} s).`
+								: "No candidates: every pi window is already managed.",
+					].join("\n"),
 					"info",
 				);
 				return;
 			}
 			const windowId = raw.startsWith("@") ? raw : `@${raw}`;
-			const target = resolveAttachTarget(alive, tabs.map((t) => t.windowId), selfId, windowId);
-			if (!target.ok) {
-				notifyQuiet(ctx, target.error, "error");
+			const decision = attachDecision(tabs, alive, cfg.excluded, selfId, windowId);
+			if (decision.kind === "error") {
+				notifyQuiet(ctx, decision.error, "error");
 				return;
+			}
+			if (decision.kind === "already-managed") {
+				notifyQuiet(
+					ctx,
+					`${decision.record.label} (${windowId}) is already managed (来源=${sourceLabel(decision.record)}); no /attach needed. ` +
+						`To release it, use /detach ${windowId} (auto-adopted rows only) or tab_close / /tabs.`,
+					"info",
+				);
+				return;
+			}
+			let reAdoptTarget: typeof alive[number];
+			// readopt = 被 /detach 或 env 排除过；adopt-pi-window = 尚未到自动认领拍的 pi 窗。
+			// 被排除的窗默认不可管理 → 显式路径允许用户级 re-adopt（沿用 P10 认窗协议）。
+			if (decision.kind === "readopt") {
+				includeWindowId(windowId);
+				const win = alive.find((w) => w.windowId === windowId);
+				if (!win) {
+					notifyQuiet(ctx, `no tmux window ${windowId}`, "error");
+					return;
+				}
+				reAdoptTarget = win;
+			} else {
+				reAdoptTarget = decision.window;
 			}
 			// 认窗：探测 ctl/ 下全部 socket 的 getState 自报 windowId（P10 协议新增字段）。
 			// 旧版扩展的会话不自报 windowId → 探测不中，如实报错。
+			// 隔离正确性（e2e 实证）：枚举用 resolveStateRoot()（env 覆盖生效），探测路径
+			// 必须**同一个 root**——原实现 callCtl(ctlSocketPath(id)) 走模块常量 STATE_ROOT
+			// （进程首载时冻结），场地重定位后枚举到 A 目录、探测 B 目录，永远 probe 不中。
+			const ctlRoot = resolveStateRoot();
 			const socketIds = (() => {
 				try {
-					return readdirSync(ctlDir(resolveStateRoot()))
+					return readdirSync(ctlDir(ctlRoot))
 						.filter((f) => f.endsWith(".sock"))
 						.map((f) => f.replace(/\.sock$/, ""))
 						.filter((id) => id !== s.mySessionId);
@@ -273,7 +454,7 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			const probes = await Promise.all(
 				socketIds.map(async (id): Promise<SocketProbe> => {
 					try {
-						const resp = await callCtl(ctlSocketPath(id), { type: "getState" }, 400);
+						const resp = await callCtl(ctlSocketPath(id, ctlRoot), { type: "getState" }, 400);
 						const w = resp.success ? String(resp.data?.windowId ?? "") : "";
 						return { sessionId: id, live: resp.success, ...(w ? { windowId: w } : {}) };
 					} catch {
@@ -297,11 +478,30 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			} catch {
 				sessionFile = undefined;
 			}
-			const record = buildAttachedRecord(target.window, sessionId, sessionFile, new Date().toISOString());
+			// 记录类型仍记 auto-adopted（默认纳管语义：全套工具面可用，含 tab_close）；
+			// 不再用 attached（那一种按旧 P10 语义只授权 steer/abort，不授权处置）。
+			const record = {
+				...buildAttachedRecord(reAdoptTarget, sessionId, sessionFile, new Date().toISOString()),
+				type: "auto-adopted" as const,
+			};
 			registry.upsert(record);
+			const adopted = decision.kind === "readopt";
+			emitEvent({
+				type: "system",
+				subtype: "auto-adopt",
+				tab: record.label,
+				...(record.project ? { project: record.project } : {}),
+				sessionId,
+				windowId,
+				source: "user:/attach",
+				hasSessionHint: true,
+				by: "user:/attach",
+			});
 			notifyQuiet(
-					ctx,
-				`attached ${record.label} (${windowId}, session ${sessionId.slice(0, 8)}) — tab_steer/tab_abort/tab_history now work on it; swap/close stay manual (/tabs: focus or detach).`,
+				ctx,
+				`${adopted ? "re-adopted" : "adopted"} ${record.label} (${windowId}, session ${sessionId.slice(0, 8)}) — ` +
+					`full tool surface: tab_message/tab_steer/tab_abort/tab_history/tab_close and the board. ` +
+					`/detach ${windowId} releases it again.`,
 				"info",
 			);
 		},

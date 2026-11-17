@@ -13,6 +13,8 @@ import { debugLogger } from "../core/debug.ts";
 import { textResult } from "../core/ui-util.ts";
 import { LIST_TABS_DESCRIPTION } from "../dispatch/templates.ts";
 import { insideTmux, unmanagedPiWindows } from "../infra/tabs.ts";
+import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
+import { sourceLabel } from "../infra/manage-scope.ts";
 import { openRegistry } from "../domain/ownership.ts";
 import { renderHistory, readSessionReading, type HistoryView } from "../domain/session-reader.ts";
 import { resolveHistoryTarget } from "../domain/history-resolve.ts";
@@ -93,7 +95,11 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			}
 			const alive = await s.tmux.listWindows();
 			const tabs = openRegistry().reconcile(alive);
-			const unmanaged = unmanagedPiWindows(alive, tabs.map((t) => t.windowId));
+			const cfg = loadUnmanagedConfig();
+			const selfId = await s.tmux.currentWindowId();
+			// 默认全纳管（补录四十七）：pi 窗口自动进 registry（来源「自动」），
+			// 只剩用户显式排除的窗留在 unmanaged 区（旧只读形态，/attach 可重新纳管）。
+			const unmanaged = unmanagedPiWindows(alive, tabs.map((t) => t.windowId), selfId, cfg.excluded);
 			if (tabs.length === 0 && unmanaged.length === 0) {
 				return textResult("No live tabs.");
 			}
@@ -104,12 +110,11 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				sessionFile: t.sessionFile,
 				manual: Boolean(t.manual),
 				reportContract: Boolean(t.originSessionId),
+				source: sourceLabel(t),
 				createdAt: t.createdAt,
 			}));
-			// Manual pi windows are visible for situational awareness (focus via /tabs),
-			// but they are not dispatch targets: no record, no contract, no ownership.
 			const unmanagedNote = unmanaged.length
-				? `\n(+${unmanaged.length} unmanaged pi window(s): ${unmanaged.map((w) => `${w.windowId} ${w.name}`).join(", ")} — visible in /tabs, focus-only; the user can authorize control with /attach <windowId>)`
+				? `\n(+${unmanaged.length} excluded pi window(s) (user /detach or PI_PPS_UNMANAGED_WINDOWS): ${unmanaged.map((w) => `${w.windowId} ${w.name}`).join(", ")} — not managed, not on the board; /attach <windowId> re-adopts one)`
 				: "";
 			return textResult(
 				(lines.length ? JSON.stringify(lines, null, 2) : "No managed tabs.") + unmanagedNote,
@@ -211,7 +216,21 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 					);
 				}
 				if (!tab.sessionFile) {
-					return textResult(`Error: tab ${tab.label ?? tab.windowId} has no session file recorded.`);
+					// 自动认领行（补录四十七）：认领时拿不到会话文件是常态（目标进程 env 不可读）。
+					// 有 sessionId 就走磁盘定位；都没有就**如实降级**说明，不伪造会话。
+					if (tab.sessionId) {
+						const byId = resolveHistoryTarget(
+							{ sessionId: tab.sessionId },
+							{ registryTabs: openRegistry().load() },
+						);
+						if (!("error" in byId)) return readAndRender(byId.sessionFile, tab.label ?? tab.windowId);
+					}
+					return textResult(
+						`Error: tab ${tab.label ?? tab.windowId} has no session file recorded` +
+							(sourceLabel(tab) === "自动"
+								? " (auto-adopted while its session could not be identified — honest degradation, no session was guessed)."
+								: "."),
+					);
 				}
 				return readAndRender(tab.sessionFile, tab.label ?? tab.windowId);
 			}

@@ -13,6 +13,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { readdirSync, statSync } from "node:fs";
 import { makeTmux } from "./infra/tabs.ts";
 import { openRegistry } from "./domain/ownership.ts";
+
 import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR } from "./delivery/mailbox.ts";
 import { DOWNLINK_ENV_VAR, parseDownlinkEnv } from "./delivery/downlink.ts";
 import { QuestionBoard, STATUS_KEY } from "./questions/questions.ts";
@@ -60,6 +61,8 @@ export interface ExtensionState {
 	originBudget: OriginBudget | null;
 	/** P9 watchdog（扩展常驻，origin 侧）。 */
 	watchdogHandle: WatchdogHandle | null;
+	/** 默认全纳管：自动认领回路（补录四十七；session_start 装配，进程常驻）。 */
+	autoAdopt: { stop(): void } | null;
 	/** 空闲自退看门狗：只在被派遣的 tab 里存；装表 ≠ 启动。 */
 	idleWatchdog: IdleWatchdog | null;
 	idleTimer: ReturnType<typeof setInterval> | undefined;
@@ -103,6 +106,7 @@ export function createState(pi: ExtensionAPI): ExtensionState {
 		policyEnforcer: null,
 		originBudget: null,
 		watchdogHandle: null,
+		autoAdopt: null,
 		idleWatchdog: null,
 		idleTimer: undefined,
 		autoFollowTimer: undefined,
@@ -163,12 +167,22 @@ export const resolveManagedSocket = (
 	const tab = tabs.find((t) => t.windowId === windowId);
 	if (!tab)
 		return {
+			// 补录四十七（默认全纳管）：旧话术「需用户先 /attach 授权」已废——新 pi 窗由扩展
+			// 自动认领。真正的纳管范围判定（excluded / pending-adopt / not-pi / self）在
+			// tools 侧 manage-scope（`resolveManageScope` + `scopeRefusal`），这里只管
+			// 「regisry 有没有这一行」与「会话身份是否可寻」（ctl socket 寻址）。
 			error:
-				`Error: window ${windowId} is not a managed tab (unknown or gone). Steering/aborting a manually-opened window requires the user's explicit authorization first — ask them to run /attach ${windowId} in the origin window.` as const,
+				`Error: window ${windowId} is not a managed tab (unknown, closed, or excluded from management). ` +
+					`Run list_tabs to see what is managed; a newly opened pi window is auto-adopted within ~15 s.`,
 		};
 	const sessionId = tab.sessionFile ? sessionIdFromSessionFile(tab.sessionFile) : tab.sessionId;
 	if (!sessionId)
-		return { error: `Error: tab ${tab.label ?? windowId} has no session file recorded.` } as const;
+		return {
+			error:
+				`Error: tab ${tab.label ?? windowId} has no session identity recorded (auto-adopted window whose live ` +
+					`session could not be identified — honest degradation, never guessed). tab_history by sessionId works ` +
+					`if the session is known; close/notes still work.`,
+		};
 	return { sessionId, label: tab.label ?? windowId } as const;
 };
 

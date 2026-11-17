@@ -178,13 +178,19 @@ async function listWindows(
 /** The pi windows that the dispatcher knows nothing about (started by hand, no
  * registry record). They are listed read-only in /tabs: focusing is safe for
  * any window, but swap/close need the ownership a registry record proves.
- * The active window (the caller itself) is excluded — it is never a target. */
+ * The active window (the caller itself) is excluded — it is never a target.
+ *
+ * `excluded`（补录四十七默认全纳管）：用户显式排除的窗口（/detach 落的排除清单
+ * ∪ `PI_PPS_UNMANAGED_WINDOWS`）——它们不进看板、不可管理，但仍是「用户可见的
+ * 未纳管窗」，如实列在 /tabs 的 unmanaged 区。/attach 的候选集因此天然只剩这些窗。 */
 export function unmanagedPiWindows(
 	alive: WindowInfo[],
 	managedWindowIds: Iterable<string>,
 	excludeWindowId?: string,
+	excludedWindows: Iterable<string> = [],
 ): WindowInfo[] {
 	const managed = new Set(managedWindowIds);
+	const excluded = new Set(excludedWindows);
 	// pi may appear as "pi" or "node" depending on how it was launched
 	// (script wrapper vs installed binary); both count as a pi window.
 	return alive.filter(
@@ -192,6 +198,7 @@ export function unmanagedPiWindows(
 			!w.dead &&
 			(w.currentCommand === "pi" || w.currentCommand === "node") &&
 			!managed.has(w.windowId) &&
+			!excluded.has(w.windowId) &&
 			w.windowId !== excludeWindowId,
 	);
 }

@@ -53,13 +53,15 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 
 **监督与处置** — watchdog 常驻只盯纯异常五信号（err-burst / provider-error / tool-void-burst / out-stuck / turn-hung），状态提醒类永不打扰、只上看板；`tab_ack` 投递处置台账（已交付/欠账/追问/放弃），死信与 GC 一条 `--void-stale` / `--gc-*` 收拾干净。
 
-**手动协作同样一等公民** — `/tabs` 手动开/切/关，`/attach` 纳管手动窗口，`/handoff` 前台切换带机械交接简报、回来时自动出回执；`tab_reopen` 零注入重开旧会话供浏览。
+**默认全纳管** — 任何 tmux 里跑着的 pi 窗口都被自动认领进看板与工具面（来源标「自动」，约 15s 内，每拍至多 3 窗），无需 `/attach`；用户显式说「不让碰」的窗才例外：`/detach <windowId>`（临时/持久，进程不动）或 `PI_PPS_UNMANAGED_WINDOWS="@1,@5"`（env 持久排除）。非 pi 窗口（bash/vim 等）不在纳管范围。
+
+**手动协作同样一等公民** — `/tabs` 手动开/切/关/排除，`/attach` 把被 `/detach` 的窗重新纳管（与 `/detach` 成对），`/handoff` 前台切换带机械交接简报、回来时自动出回执；`tab_reopen` 零注入重开旧会话供浏览。
 
 ### 纪律与边界
 
 - **tab 形态是唯一形态**：无 tmux 即无 tab 功能，明确报错、不做进程内降级
 - **投递不靠模型自觉**：投递是扩展在 `agent_settled` 钩子上的机械职责（零 LLM），tab 忘标 `kind` 也兜底为「结论」——原文永远直通用户，不丢弃、不延迟
-- **只看免费，管凭身份**：`tab_history`/`tab_board` 对任何窗口可读；干预类工具只对受管 tab 开放，用户前台窗口与自身窗口拒绝关闭
+- **默认全纳管，排除要显式**：pi 窗口自动进看板与工具面；`/detach` 或 `PI_PPS_UNMANAGED_WINDOWS` 显式排除的窗才不可管（`/attach` 可重新纳管）。硬的边界不变：用户前台窗口与自身窗口永不被关闭，`tab_close` 理由必填并审计入账
 - **紧急唤醒是封闭通道**：`tab_urgent` 只收四个理由码、10 分钟节流、每 tab 每日 3 次封顶，每次唤醒必须事后交代事实
 - **告警永不哄骗**：watchdog 只盯纯异常五信号并陈述事实，不处置、不生成内容；状态提醒一律上看板、不告警
 
@@ -96,7 +98,7 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 | `tab_board` / `/tab-board` | 确定性生命周期看板（同名同源） |
 | `tab_ack` | 投递处置台账（活窗与离线皆可） |
 | `tab_note` / `tab_reopen` | 自由笔记 / 零注入重开旧会话 |
-| `/tabs` / `/attach` | 手动开关切换 / 纳管手动窗口 |
+| `/tabs` / `/detach` / `/attach` | 手动开关切换 / 排除纳管窗（进程不动）/ 重新纳管 |
 | `/handoff` / `/handoff back` | 带简报切前台 / 回切自动出回执 |
 | `/switch-here` / `/switch-project` | 原地迁项目 / 新项目开 tab |
 | `watchdog_events` | 标注告警真伪，攒阈值校准数据 |
@@ -129,6 +131,7 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 ```bash
 npm test                          # 纯函数单测（node:test）
 node scripts/e2e-tabs.ts          # 无模型 e2e：spawn/就绪/粘贴
+npx tsx scripts/e2e-adopt.ts      # 无模型 e2e：默认全纳管（自动认领/detach/attach），隔离 tmux 场地
 debug: PI_PPS_DEBUG=1             # 内部诊断输出到 stderr（默认静默）
 ```
 
@@ -175,6 +178,7 @@ node scripts/e2e-route.ts         # 真机 e2e（隔离 tmux socket，零模型�
 | 脚本 | 需要什么 |
 |---|---|
 | `e2e-tabs.ts` / `e2e-marker.ts` / `e2e-route.ts` | **tmux**（真起 pi TUI 验就绪/面包屑/路由），**零模型** |
+| `e2e-adopt.ts` | **tmux**（默认全纳管：自动认领 / `/detach` / `/attach` 重新纳管 / 本席不认领），**零模型**；`/tmp` 隔离场地（临时 HOME + `PI_CODING_AGENT_DIR`） |
 | `e2e-model.ts` / `e2e-handoff.ts` | tmux + **真模型**（要真跑一个模型回合验 `--model` 生效 / handoff 简报） |
 | `smoke-qchannel-tui.mjs` | tmux + 两个真 pi 进程 + 真模型（提问→答复→@me 全链路） |
 | `smoke-reopen.ts` | 无 tmux，但是 `node --test` 形态（可单跑；归类遗留待拍板） |

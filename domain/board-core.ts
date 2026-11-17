@@ -807,6 +807,19 @@ export function hasDispositionDebt(r: TabRecord): boolean {
 }
 
 /**
+ * 看板来源列（补录四十七，默认全纳管）：派遣 / 自有 / 手动 / 手动-attach / 自动。
+ * 自动 = 扩展自动认领的窗（type=auto-adopted）；行上带 registryType/registryManual
+ * （collectRecords 自 registry 并进来）时按它判，否则退回台账 legacy 的 dispatched 标记。
+ */
+function sourceLabelOf(r: TabRecord): string {
+	const rec = r as TabRecord & { registryType?: "attached" | "auto-adopted"; registryManual?: boolean };
+	if (rec.registryType === "auto-adopted") return "自动";
+	if (rec.registryType === "attached") return "手动-attach";
+	if (rec.registryManual) return "手动";
+	return r.dispatched ? "派遣" : "自有";
+}
+
+/**
  * 渲染看板（§15 定稿机械形态）：默认视图只列活窗口行 + 欠账行，历史行
  * （已退且无欠账）折进计数提示，全量走 collapse:false（--all / --detail）。
  * 列序：名称(项目)|相位|轮次|运行龄|上下文水位|模型|来源|进/出。
@@ -872,7 +885,9 @@ export function renderBoard(
 			lc.age,
 			lc.ctx,
 			lc.model,
-			r.dispatched ? "派遣" : "自有",
+			// 来源列（补录四十七）：派遣 / 自有 / 手动 / 自动（自动认领）——单一来源标签
+			// （infra/manage-scope.ts sourceLabel，覆盖 type=auto-adopted / attached / manual）。
+			sourceLabelOf(r),
 			countsCol(r, { full: opts?.collapse === false }),
 		];
 		lines.push(cols.join(" | "));

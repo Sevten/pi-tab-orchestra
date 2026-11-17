@@ -60,7 +60,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
 			const resolved = resolveManagedSocket(tabs, params.windowId);
-			if ("error" in resolved) return textResult(resolved.error);
+			if ("error" in resolved) return textResult(String(resolved.error));
 			const prefixed = `[steer from dispatcher ${basename(process.cwd())}] ${params.message}`;
 			try {
 				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "steer", message: prefixed });
@@ -111,7 +111,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
 			const resolved = resolveManagedSocket(tabs, params.windowId);
-			if ("error" in resolved) return textResult(resolved.error);
+			if ("error" in resolved) return textResult(String(resolved.error));
 			// 源会话坐标（2026-11-17 拍板「无条件附加」）：task:true 任务书与 tab_spawn
 			// 同口径，尾部机械追加定位坐标；task:false 通知类不占版面。
 			const text = params.task
@@ -181,7 +181,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
 			const resolved = resolveManagedSocket(tabs, params.windowId);
-			if ("error" in resolved) return textResult(resolved.error);
+			if ("error" in resolved) return textResult(String(resolved.error));
 			try {
 				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "abort" });
 				if (!resp.success) return textResult(`Error: abort rejected by ${resolved.label}: ${resp.error?.message ?? "unknown"}`);
