@@ -57,6 +57,7 @@ import {
 	mechPhaseOf,
 	emptyLedger,
 	idleSeatGate,
+	errorPauseGate,
 	errStreakHighWaterMark,
 	type AnomalyWindowContext,
 	type BoardLedger,
@@ -71,7 +72,7 @@ import { resolveThresholds } from "../domain/watchdog-core.ts";
 import { execTmux, parseListWindows, LIST_FORMAT, TAB_ENV_VAR } from "../infra/tabs.ts";
 import { parseTabMarker } from "../dispatch/dispatch.ts";
 import { readPinnedSeat } from "./pm-charter.ts";
-import { registryPath, openRegistry, deputyLabels } from "../domain/ownership.ts";
+import { registryPath, openRegistry, deputyLabels, resolveSeat } from "../domain/ownership.ts";
 import { snapshotFreshLabels } from "./reconcile.ts";
 import {
 	applyAutoFollowUp,
@@ -578,7 +579,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
  * 派遣 / 自有。按 windowId 优先匹配、再按 label 兜底（老行无 windowId）。零 LLM。
  */
 export function annotateRegistrySource<R extends { label: string; windowId?: string }>(records: R[]): R[] {
-	let reg: { windowId: string; label: string; type?: string; manual?: boolean }[];
+	let reg: { windowId: string; label: string; type?: string; manual?: boolean; seat?: "pm" | "worker"; seatExplicit?: "pm" | "worker"; sessionFile?: string }[];
 	try {
 		reg = openRegistry(registryPath()).load();
 	} catch {
@@ -593,6 +594,18 @@ export function annotateRegistrySource<R extends { label: string; windowId?: str
 		const extra: Record<string, unknown> = {};
 		if (hit.type === "auto-adopted" || hit.type === "attached") extra.registryType = hit.type;
 		if (hit.manual) extra.registryManual = true;
+		// 席位来源（席位修复单③）：显式 /seat > 钉座 > 启发式，看板行同步显示。
+		try {
+			extra.registrySeat = resolveSeat(hit, (f) => {
+				try {
+					return readFileSync(f, "utf8");
+				} catch {
+					return "";
+				}
+			});
+		} catch {
+			/* 席位判定失败不虚标（观察面自身静默降级） */
+		}
 		return Object.keys(extra).length ? { ...r, ...extra } : r;
 	});
 }
@@ -664,6 +677,9 @@ let dispatchedTab = false; // 仅统计/兼容保留：唤醒权已改按席位�
 /** 本进程自己的会话 id：通用防线用——本会话自己产生的 deliver 不算「有事发生」。 */
 let ownSessionId: string | undefined;
 
+/** 本会话最近一次真人输入时点（席位修复单②：异常态暂停的恢复判据）。 */
+let lastUserInputAt: string | undefined;
+
 /**
  * 唤醒席位门禁输入采集（补录三十·追加单）：纯函数 idleSeatGate（board-core）的
  * 现场取数。name下活工人 = registry originSessionId=本会话 ∧ 窗口存活 ∧ 未释放；
@@ -704,6 +720,41 @@ function seatGateInputs(sid: string | undefined): {
 	}
 	return { dispatched, pinned, ownLiveWorkers, ownPending };
 }
+/**
+ * 异常态注入门禁取数（席位修复单②）：本会话快照的错误栏 + 真人输入时点。
+ * 快照读不到/无错误 → 全零（放行）；取数失败同义（观察面自身静默降级）。
+ */
+function errorPauseInputs(sid: string | undefined): { apiFailStreak: number; lastErrorAt?: string; lastUserInputAt?: string } {
+	try {
+		const root = process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT;
+		const candidates = sid
+			? [sid, ...(lastSessionId && lastSessionId !== sid ? [lastSessionId] : [])]
+			: lastSessionId
+				? [lastSessionId]
+				: [];
+		for (const id of candidates) {
+			const s = readSnapshotFile(root, id);
+			if (s && (s.apiFailStreak > 0 || s.lastError)) {
+				return {
+					apiFailStreak: s.apiFailStreak,
+					...(s.lastError ? { lastErrorAt: s.lastError.at } : {}),
+					...(lastUserInputAt ? { lastUserInputAt } : {}),
+				};
+			}
+		}
+	} catch {
+		/* 快照读不到就放行（保守不误禁） */
+	}
+	return { apiFailStreak: 0, ...(lastUserInputAt ? { lastUserInputAt } : {}) };
+}
+
+/** 异常态门禁判定（两条注入线同用）：暂停时返回 reason 供留痕，放行返回 undefined。
+ *  导出供 handlers 的 watchdog 唤醒注入线同判（席位修复单②：watchdog 唤醒同判）。 */
+export function errorPauseRejectReason(sid: string | undefined): string | undefined {
+	const gate = errorPauseGate(errorPauseInputs(sid));
+	return gate.paused ? gate.reason : undefined;
+}
+
 /**
  * 唤醒指纹基线（单 10 P0 判变单源化）：上次推送时的事件投影指纹。
  * undefined = 尚未锚定（首个合格 tick 锚定，不回溯轰炸）。
@@ -775,6 +826,7 @@ export function resetWakeGate(): void {
 	lastBoardSignature = undefined;
 	lastStates = undefined;
 	lastWakeFp = undefined;
+	lastUserInputAt = undefined; // 测试间互不污染（席位修复单②）
 	wakeGateTraceLast.clear(); // 留痕节流窗一并复位：测试间互不吞事件
 }
 /** 最近活动时刻（idle 判变注入与空闲判定的唯一时间源）。 */
@@ -1036,11 +1088,19 @@ export default function boardExtension(pi: ExtensionAPI) {
 			// idle 推送」一刀切改为 idleSeatGate——PM/origin 席放行；纯工人禁言（自我
 			// 唤醒回路防线实质保留）；无钉座老记录回退 seatOf 来件语义；否决一律留痕。
 			if (Date.now() - lastActivityMs >= resolveIdlePushMin(process.env) * 60000) {
-				const gate = idleSeatGate(seatGateInputs(ctx.getSessionId()));
-				if (gate.allow) {
-					pushBoard({ getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() }, "idle");
+				// 异常态暂停（席位修复单②，2026-11-18）：上一回合 LLM 调用失败（429/额度
+				// 耗尽）时 idle 唤醒短路不注入——否则错误滚屏每 10 分钟灌一轮上下文。
+				// 恢复条件 = 收到用户真实输入；否决留痕（watchdog 唤醒同判见 handlers）。
+				const pauseReason = errorPauseRejectReason(ctx.getSessionId());
+				if (pauseReason) {
+					logWakeGate(`error-pause:${pauseReason}`, undefined, "idle");
 				} else {
-					logWakeGate(`seat-gate:${gate.reason}`, undefined, "idle");
+					const gate = idleSeatGate(seatGateInputs(ctx.getSessionId()));
+					if (gate.allow) {
+						pushBoard({ getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() }, "idle");
+					} else {
+						logWakeGate(`seat-gate:${gate.reason}`, undefined, "idle");
+					}
 				}
 			}
 		} catch (e) {
@@ -1054,6 +1114,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		dispatchedTab = Boolean(parseTabMarker(process.env[TAB_ENV_VAR])); // 与 watchdog 同口径
 		ownSessionId = lastSessionId;
 		lastActivityMs = Date.now();
+		lastUserInputAt = undefined; // 新会话基线：异常态暂停状态不跨会话携带
 		unified.resetFlag();
 		lastBoardSignature = undefined; // 基线=现势（首个 input 搭便车时锚定，不回溯轰炸）
 		lastStates = undefined;
@@ -1076,15 +1137,20 @@ export default function boardExtension(pi: ExtensionAPI) {
 		lastActivityMs = Date.now();
 	};
 
-	pi.on("input", (_event, ctx) => {
+	pi.on("input", (event, ctx) => {
 		markActivity();
+		// 真人输入时点（席位修复单②）：interactive = 用户真实输入，是异常态暂停的
+		// 恢复判据（错误后用户发话 → 暂停解除）。扩展注入不算——那是任务书/steer。
+		if ((event as { source?: string }).source === "interactive") {
+			lastUserInputAt = new Date().toISOString();
+		}
 		// §8 搭便车（2026-11-11 定稿落地）：origin 被真实消息唤醒时判变注入页脚
 		//（triggerTurn:false，随当前回合入上下文，不独立起回合）；计数没变零注入。
 		// 替代退役的 ticker 周期门铃行——watchdog 恢复唯一主动敲门。
 		try {
 			// 搭便车线同用席位门禁（同一根因第二面，2026-11-17 用户实证：派遣来源的 PM 席
 			// 搭便车看板也被禁）：PM/origin 放行，纯工人禁言（tab 侧仍可 /tab-board 手动查询），
-			// 否决留痕 source=input。
+			// 否决留痕 source=input。异常态不拦搭便车线（用户在场，看板随回合无害）。
 			const gate = idleSeatGate(seatGateInputs(ctx.sessionManager.getSessionId()));
 			if (gate.allow) {
 				pushBoard({ getSessionId: () => ctx.sessionManager.getSessionId(), getEntries: () => ctx.sessionManager.getEntries() }, "input");

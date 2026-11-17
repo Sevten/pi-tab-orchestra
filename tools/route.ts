@@ -58,6 +58,7 @@ type CompactEvent = {
 import { notifyQuiet } from "../core/ui-util.ts";
 import type { ExtensionState, RegistryApi, TmuxApi } from "../context.ts";
 import type { TabRecord } from "../domain/ownership.ts";
+import { resolveSeat } from "../domain/ownership.ts";
 
 /** 单侧会话指针（面包屑 源/经/达 共用形状）。 */
 export interface RouteEndpoint {
@@ -129,16 +130,37 @@ export function resolveRouteTarget(
 	records: TabRecord[],
 	target: string,
 	aliveWindowIds: ReadonlySet<string>,
+	opts?: { readSessionText?: (file: string) => string },
 ): { ok: true; record: TabRecord } | { ok: false; error: string } {
 	const t = stripSlashes(target);
 	const alive = records.filter((r) => aliveWindowIds.has(r.windowId));
 	const known = [...new Set(records.map((r) => r.project))];
 
+	const readText = opts?.readSessionText ?? ((f: string) => {
+		try {
+			return readFileSync(f, "utf8");
+		} catch {
+			return "";
+		}
+	});
+
 	const byProject = alive.filter((r) => stripSlashes(r.project) === t);
-	if (byProject.length === 1) return { ok: true, record: byProject[0] };
+	if (byProject.length === 1) {
+		// 席位落点校验（席位修复单①，2026-11-18）：单记录捷径与多窗正席同一把尺——
+		// 唯一活记录是 worker（或启发式命中的任务工人老会话）不作管家落点，
+		// 报 ambiguous 风格错误（列候选 + 提示 label//seat 显式指定）。
+		const rec = byProject[0]!;
+		if (routeSeatEligible(rec, readText)) return { ok: true, record: rec };
+		return { ok: false, error: routeSeatRejectError(rec, readText) };
+	}
 	if (byProject.length > 1) {
-		// 席位唯一解析（SEAT-SINGLE-PM 拍板①）：多窗同项目时只认正席（seat=pm）。
-		const pm = byProject.filter((r) => r.seat === "pm");
+		// 席位唯一解析（SEAT-SINGLE-PM 拍板①）：多窗同项目时只认正席——统一尺
+		// resolveSeat（席位修复单③：显式 > 钉座 > 启发式）。启发式不参与多窗裁决
+		// （保守：无标记老记录不凭空升正席，维持既有歧义报错语义）。
+		const pm = byProject.filter((r) => {
+			const v = resolveSeat(r, readText);
+			return v.seat === "pm" && v.source !== "heuristic";
+		});
 		if (pm.length === 1) return { ok: true, record: pm[0] };
 		return {
 			ok: false,
@@ -164,6 +186,36 @@ export function resolveRouteTarget(
 		ok: false,
 		error: `no live session matches ${target}; known projects: ${known.length > 0 ? known.join(", ") : "(none)"}.`,
 	};
+}
+
+/**
+ * 席位落点校验（席位修复单①，2026-11-18）：route/go 的活记录落点必须是管家席。
+ * 单记录捷径与多窗席位唯一解析同一把尺（SEAT-SINGLE-PM 拍板①③同族）：
+ * - registry 有 seat 标记：pm → 合格；worker → 永不作管家落点（default-manage-all
+ *   误投事故实证：项目下唯一活记录是 worker 也被当落点，任务投进工人席）；
+ * - 无 seat 字段老记录/手动窗 → 保守回退启发式：会话文件带任务书痕迹（Dispatch
+ *   contract / downlink 任务信封 / 派遣红线清单）者拒。文件读不到（sessionFile
+ *   缺失/已被清理）→ 保守放行（老会话常态；不再为读不到的文件误伤正席）。
+ *
+ * 纯函数（可单测）：落点合格与否的机械判定，不含错误文案组装。
+ */
+export function routeSeatEligible(
+	record: TabRecord,
+	readText: (file: string) => string,
+): boolean {
+	// 席位判定优先级链（席位修复单③）：显式 /seat > 钉座 > 启发式，route 落点
+	// 判定与全局统一尺 resolveSeat 同源（不再裸读 .seat）。
+	return resolveSeat(record, readText).seat === "pm";
+}
+
+/** 单记录捷径不合格时的 ambiguous 风格报错（席位修复单①：列候选 + 两条例外出路）。 */
+export function routeSeatRejectError(record: TabRecord, readText?: (file: string) => string): string {
+	const verdict = resolveSeat(record, readText ?? (() => ""));
+	return (
+		`ambiguous target: the only live tab for ${record.project} is "${record.label}" (${record.windowId}), ` +
+		`which is a worker seat (seat=${verdict.seat}, source=${verdict.source}) — workers are never steward targets. ` +
+		"Pass the tab label of a PM-seat tab explicitly, or set its seat with /seat first."
+	);
 }
 
 /** 单文件 mtime（stat 失败 → epoch，排序退居末位不炸）。 */
@@ -298,7 +350,10 @@ export async function runRoute(
 	const records = deps.registry.load();
 	const windows = await deps.tmux.listWindows();
 	const aliveWindowIds = new Set(windows.filter((w) => !w.dead).map((w) => w.windowId));
-	const resolved = resolveRouteTarget(records, plan.target, aliveWindowIds);
+	const resolved = resolveRouteTarget(records, plan.target, aliveWindowIds, {
+		// 席位修复单①：单记录捷径的启发式扫描用同一读点（测试可注入）。
+		...(deps.readSessionText ? { readSessionText: deps.readSessionText } : {}),
+	});
 	let target: RouteEndpoint;
 	let provisioned: ProvisionPlan["mode"] | undefined;
 	if (resolved.ok) {

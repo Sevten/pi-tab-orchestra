@@ -43,6 +43,9 @@ export interface TabRecord {
 	 *  （route 自动供给等无任务书供给）；worker=任务工人（带任务书派遣）。
 	 *  向后兼容硬约束：老记录无此字段 → 视为普通会话，读路径不得报错。 */
 	seat?: "pm" | "worker";
+	/** 显式席（席位修复单③，2026-11-18）：/seat 命令写入，last-write-wins，
+	 *  优先级高于钉座 seat。undefined = 无显式覆盖（clear 后即此态）。 */
+	seatExplicit?: "pm" | "worker";
 }
 
 const REGISTRY_PATH = join(
@@ -275,6 +278,58 @@ export function pinSeat(
 ): PinnedSeat {
 	const rec = records.find((t) => t.sessionFile === sessionFile);
 	return rec?.seat ?? incoming;
+}
+
+/* ------------------------------------------------------------------ */
+/* 席位判定优先级链（席位修复单③，2026-11-18 用户拍板）                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 席位判定优先级链（统一尺，读侧/判定点共用）：
+ *   显式 /seat（seatExplicit，last-write-wins）> 钉座 pinSeat（seat 字段，
+ *   set-if-absent）> 启发式（qualifiesForPmSeat 同款：会话文件带任务书痕迹
+ *   = worker，干净 = pm 候选）。
+ * 判定写入点（拍板）：首次供给（dispatch.ts 既有 seatOfPlan 写 seat）、
+ * auto-adopt 认领（用与 route 同一把启发式尺子）、用户显式改席（/seat 写
+ * seatExplicit）。读侧（route/门禁/看板）一律经 resolveSeat，不再裸读 .seat。
+ * 返回席来源（看板行展示：显式/钉/启发）。
+ */
+export type SeatSource = "explicit" | "pinned" | "heuristic";
+
+export interface SeatVerdict {
+	seat: "pm" | "worker";
+	source: SeatSource;
+}
+
+/** 启发式（拍板③）：无钉无显式时按会话文件痕迹判（与 route 的 qualifiesForPmSeat
+ *  同一把尺）。fileText 读不到（sessionFile 缺失/已清理）→ pm 候选（干净常态）。 */
+export function seatHeuristic(fileText: string): "pm" | "worker" {
+	return /"customType":"project-switch-enter"|---- Dispatch contract:|\[downlink from dispatcher|---- 不可逆操作红线清单/.test(fileText)
+		? "worker"
+		: "pm";
+}
+
+export function resolveSeat(
+	record: Pick<TabRecord, "seat" | "seatExplicit" | "sessionFile">,
+	readText: (file: string) => string = () => "",
+): SeatVerdict {
+	if (record.seatExplicit) return { seat: record.seatExplicit, source: "explicit" };
+	if (record.seat) return { seat: record.seat, source: "pinned" };
+	return { seat: seatHeuristic(record.sessionFile ? readText(record.sessionFile) : ""), source: "heuristic" };
+}
+
+/**
+ * 显式改席写点（/seat 三职之声明+修复）：last-write-wins 覆盖钉座，历史由
+ * system(subtype=seat-set) 事件与 seat-set 次数留痕（调用方落账）。clear =
+ * 摘除显式席，回退启发式重判（钉座保留——它记载供给形态史）。
+ * 纯函数：返回补丁字段，调用方负责写 registry 与事件。
+ */
+export function seatSetPatch(
+	incoming: "pm" | "worker" | "clear",
+): Partial<TabRecord> {
+	return incoming === "clear"
+		? { seatExplicit: undefined }
+		: { seatExplicit: incoming };
 }
 
 /**

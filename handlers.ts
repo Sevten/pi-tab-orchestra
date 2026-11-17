@@ -63,7 +63,7 @@ import {
 	writeSnapshotFile,
 	EXPECTED_SILENCE_ENV_VAR,
 } from "./domain/snapshot.ts";
-import { currentSnapshots, noteInboundEvent, ownSessionIdForGate } from "./board/board.ts";
+import { currentSnapshots, noteInboundEvent, ownSessionIdForGate, errorPauseRejectReason } from "./board/board.ts";
 import { deliverOnSettle, resolveOriginSessionId } from "./delivery/delivery.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
 import {
@@ -1027,7 +1027,17 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			}
 			// P9 watchdog 告警：正文自带 [watchdog] 抬头与 event id，直接注入
 			// （不走 [report from tab] 前缀，避免被台账误认为 tab 回执）。
+			// 异常态暂停（席位修复单②）：本会话上一回合 LLM 失败且用户未再发话 →
+			// watchdog 唤醒同样短路（事件留痕），错误滚屏不经 watchdog 通道继续灌。
 			if (mail.kind === "watchdog") {
+				const pauseReason = errorPauseRejectReason(s.mySessionId);
+				if (pauseReason) {
+					emitEvent(
+						{ type: "wake-gate", reason: `error-pause:${pauseReason}`, source: "watchdog", by: "board" },
+						{ stateRoot: resolveStateRoot() },
+					);
+					return;
+				}
 				piSend(() => pi.sendUserMessage(mail.report ?? "", { deliverAs: "followUp" }));
 				return;
 			}

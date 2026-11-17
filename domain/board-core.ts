@@ -812,11 +812,19 @@ export function hasDispositionDebt(r: TabRecord): boolean {
  * （collectRecords 自 registry 并进来）时按它判，否则退回台账 legacy 的 dispatched 标记。
  */
 function sourceLabelOf(r: TabRecord): string {
-	const rec = r as TabRecord & { registryType?: "attached" | "auto-adopted"; registryManual?: boolean };
-	if (rec.registryType === "auto-adopted") return "自动";
-	if (rec.registryType === "attached") return "手动-attach";
-	if (rec.registryManual) return "手动";
-	return r.dispatched ? "派遣" : "自有";
+	const rec = r as TabRecord & {
+		registryType?: "attached" | "auto-adopted";
+		registryManual?: boolean;
+		registrySeat?: { seat: "pm" | "worker"; source: "explicit" | "pinned" | "heuristic" };
+	};
+	const base =
+		rec.registryType === "auto-adopted" ? "自动"
+		: rec.registryType === "attached" ? "手动-attach"
+		: rec.registryManual ? "手动"
+		: r.dispatched ? "派遣" : "自有";
+	// 席位来源叠注（席位修复单③）：显式/钉/启发三源一眼可辨；判定失败不叠（诚实留缺）。
+	const seatTag = rec.registrySeat ? (rec.registrySeat.source === "explicit" ? "·显席" : rec.registrySeat.source === "pinned" ? "·钉席" : "·启席") : "";
+	return `${base}${seatTag}`;
 }
 
 /**
@@ -938,7 +946,11 @@ export function renderBoard(
 		);
 	}
 	if (opts?.projectionDegraded) lines.push(`事件投影不可用（${opts.projectionDegraded}）：读数回退旧台账口径，未虚计`);
-	lines.push(countsLine(prefiltered));
+	// 页脚计数与头部同域（看板呈现修复单 A，2026-11-18）：必须带 ownership——空表早退
+	// 路径早已带（countsLine 内部 boardZones 据此做三区划分），非空路径漏传会让页脚
+	// 回退「无归属信息保守全计」旧口径，头部 活窗区 0（窗口判定 none）而页脚 活窗 4，
+	// 同一张卡两条读数线打架（2026-11-18 02:44 实证）。
+	lines.push(countsLine(prefiltered, { ownership: opts?.ownership }));
 	return lines.join("\n");
 }
 
@@ -1734,6 +1746,39 @@ export function idleSeatGate(i: IdleSeatGateInput): { allow: boolean; reason: st
 		return { allow: false, reason: "worker-pinned" };
 	}
 	return { allow: false, reason: "legacy-no-seat" };
+}
+
+/* ------------------------------------------------------------------ */
+/* 会话异常态暂停注入（席位修复单②，2026-11-18 拍板）                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 异常态注入门禁（纯函数；idle tick 与 watchdog 唤醒同判）：上一回合 LLM 调用
+ * 失败（供应商 429/额度耗尽，实证形态 = assistant stopReason:"error" +
+ * errorMessage，快照 apiFailStreak/lastError 已追踪）时，idle 唤醒门禁短路
+ * 不注入——否则每 10 分钟唤醒一次，错误滚屏灌大上下文（2026-11-18 实证缺陷）。
+ *   ① 无错误在身（apiFailStreak=0 或无 lastError）→ 放行；
+ *   ② 有错误且「真人输入时点 ≥ 错误时点」→ 放行（恢复条件=收到用户真实输入：
+ *      错误后用户发话，新回合本就该跑，看板搭便车照常）；
+ *   ③ 有错误且错误后再无真人输入 → 暂停（错误只经 wake-gate 事件留痕，
+ *      同 reason 节流不刷屏）；watchdog 唤醒同判。
+ * 判定只看快照机械字段，不猜；恢复态由调用方（board 进程内真人输入时点）供给。
+ */
+export interface ErrorPauseGateInput {
+	/** 快照 apiFailStreak（assistant stopReason=error 连击；0 = 无错误在身）。 */
+	apiFailStreak: number;
+	/** 快照 lastError.at（episode 起始时点；无错误 = undefined）。 */
+	lastErrorAt?: string;
+	/** 本会话最近一次真人输入时点（interactive input；undefined = 未收到过）。 */
+	lastUserInputAt?: string;
+}
+
+export function errorPauseGate(i: ErrorPauseGateInput): { paused: boolean; reason: string } {
+	if (!i.apiFailStreak || !i.lastErrorAt) return { paused: false, reason: "no-error" };
+	if (i.lastUserInputAt && i.lastUserInputAt >= i.lastErrorAt) {
+		return { paused: false, reason: "recovered-after-user-input" };
+	}
+	return { paused: true, reason: "llm-error-streak" };
 }
 
 /* ------------------------------------------------------------------ */

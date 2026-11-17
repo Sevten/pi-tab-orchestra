@@ -35,6 +35,7 @@ import {
 	type HandoffCandidate,
 } from "./infra/handoff.ts";
 import { projectName, type DispatchPlan } from "./dispatch/dispatch.ts";
+import { seatSetPatch, resolveSeat, type TabRecord } from "./domain/ownership.ts";
 import { buildHandoffBrief } from "./dispatch/templates.ts";
 import { makeHandoffHelpers } from "./tools/lifecycle.ts";
 import { runDispatch } from "./tools/spawn.ts";
@@ -177,6 +178,107 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 				ctx,
 				`detached ${plan.record.label} (${windowId}) — out of the board and the tools, process untouched. ` +
 					`It stays excluded across restarts (${unmanagedFile()}); /attach ${windowId} re-adopts it.`,
+				"info",
+			);
+		},
+	});
+
+	// 席位修复单③（2026-11-18 用户拍板）：/seat 声明+修复+审计三职。优先级链
+	// = 显式 /seat > 钉座 > 启发式；显式写 registry（last-write-wins 覆盖钉座），
+	// system(subtype=seat-set) 事件留痕；clear = 摘显式席回退启发式重判（钉座保留）。
+	pi.registerCommand("seat", {
+		description:
+			"Set / clear / inspect a tab's seat: /seat <windowId> pm|worker|clear; no argument lists all managed tabs with seat and its source (explicit/pinned/heuristic)",
+		handler: async (args, ctx) => {
+			if (!insideTmux()) {
+				notifyQuiet(ctx, tmuxUnavailableMessage(), "error");
+				return;
+			}
+			const alive = await tmux.listWindows();
+			const tabs = registry.reconcile(alive);
+			const readText = (f: string) => {
+				try {
+					return readFileSync(f, "utf8");
+				} catch {
+					return "";
+				}
+			};
+			const seatLine = (t: TabRecord) => {
+				const v = resolveSeat(t, readText);
+				const src = v.source === "explicit" ? "显式" : v.source === "pinned" ? "钉" : "启发";
+				return `${t.windowId} ${t.label} (${t.project}) — seat=${v.seat}（来源：${src}${t.seatExplicit ? "，钉座=" + (t.seat ?? "-") : ""}）`;
+			};
+			const raw = (args ?? "").trim();
+			if (!raw) {
+				// 审计形态：全列席位 + 来源（优先级链一眼可辨）
+				const lines = tabs.length ? tabs.map(seatLine).join("\n") : "No managed tabs right now.";
+				notifyQuiet(ctx, `Seats (优先级：显式 /seat > 钉座 > 启发式)：\n${lines}\n/set <windowId> pm|worker|clear`, "info");
+				return;
+			}
+			const parts = raw.split(/\s+/);
+			const windowId = (parts[0]?.startsWith("@") ? parts[0] : `@${parts[0]}`) as string;
+			const action = (parts[1] ?? "").toLowerCase();
+			const record = tabs.find((t) => t.windowId === windowId);
+			if (!record) {
+				notifyQuiet(ctx, `Error: window ${windowId} is not a managed tab — see /seat (no argument) for the list.`, "error");
+				return;
+			}
+			// /detach 排除窗不可用（不在纳管面 = 无席位可改）
+			const cfg = loadUnmanagedConfig();
+			if (cfg.excluded.has(windowId)) {
+				notifyQuiet(ctx, `Error: window ${windowId} is excluded from management (/detach) — re-adopt with /attach ${windowId} before setting its seat.`, "error");
+				return;
+			}
+			if (!action) {
+				notifyQuiet(ctx, seatLine(record), "info");
+				return;
+			}
+			if (action !== "pm" && action !== "worker" && action !== "clear") {
+				notifyQuiet(ctx, `Error: /seat takes pm | worker | clear (got "${action}"). Usage: /seat <windowId> pm|worker|clear`, "error");
+				return;
+			}
+			// 本席不可自改席（改自家席位是自我拔插，避免自指翻转；用 /tabs 切过去后由对方席面管）
+			const selfId = await tmux.currentWindowId();
+			if (selfId && selfId === windowId) {
+				notifyQuiet(ctx, "Error: cannot change this session's own seat (/seat targets other tabs only).", "error");
+				return;
+			}
+			// 同项目唯一 pm 落点保护：把目标钉成 pm 时，若该项目已有另一活 pm（显式/钉座），
+			// 提示而不硬拒（显式席是用户意志，last-write-wins；但事前可见）。
+			if (action === "pm") {
+				const others = tabs.filter(
+					(t) => t.windowId !== windowId && t.project.replace(/\/+$/, "") === record.project.replace(/\/+$/, "") && resolveSeat(t, readText).seat === "pm" && !t.releasedAt,
+				);
+				if (others.length > 0) {
+					notifyQuiet(
+						ctx,
+						`note: project ${record.project} already has live PM-seat tab(s): ${others.map((t) => `${t.label} (${t.windowId})`).join(", ")} — one project holds one PM seat; consider /seat ${others[0]!.windowId} clear first.`,
+						"warning",
+					);
+				}
+			}
+			const patch = seatSetPatch(action);
+			const next = registry.patch(windowId, patch);
+			if (!next) {
+				notifyQuiet(ctx, `Error: window ${windowId} vanished between listing and patching — try again.`, "error");
+				return;
+			}
+			const before = resolveSeat(record, readText);
+			emitEvent({
+				type: "system",
+				subtype: "seat-set",
+				tab: record.label,
+				...(record.project ? { project: record.project } : {}),
+				...(record.sessionId ? { sessionId: record.sessionId } : {}),
+				windowId,
+				action,
+				from: { seat: before.seat, source: before.source },
+				to: resolveSeat(next, readText),
+				by: "user:/seat",
+			});
+			notifyQuiet(
+				ctx,
+				`seat ${action === "clear" ? "cleared" : `set to ${action}`} for ${record.label} (${windowId}): ${before.seat}（${before.source}） → ${resolveSeat(next, readText).seat}（${resolveSeat(next, readText).source}）. History: system(seat-set) events, last-write-wins.`,
 				"info",
 			);
 		},

@@ -327,3 +327,74 @@ test("副席标注：同项目存在 seat=pm 正席 → 其余行项目名缀「
 		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
 	}
 });
+
+/* 席位修复单①（2026-11-18）：route 单记录捷径补 seat 校验 ------------------ */
+
+test("① 修复单：单记录捷径是 worker → 拒绝且报 ambiguous 风格错误（不误投工人席）", () => {
+	const live = new Set(["@1"]);
+	// default-manage-all 误投事故形态：项目下唯一活记录是 worker
+	const r = resolveRouteTarget([rec({ seat: "worker" })], "/proj/a", live);
+	assert.equal(r.ok, false);
+	assert.match(r.error, /ambiguous target/);
+	assert.match(r.error, /worker seat/);
+	assert.match(r.error, /pass the tab label|\/seat/);
+	// label 命中同样受限？——不。label 精确指向是用户显式指定，仍允许（与拍板一致：
+	// 「pass the tab label」是出路）。验证 worker 记录按 label 仍可达：
+	const byLabel = resolveRouteTarget([rec({ seat: "worker", label: "w-1" })], "w-1", live);
+	assert.ok(byLabel.ok, "显式 label 指向 worker 仍允许（用户显式出路）");
+});
+
+test("① 修复单：单记录捷径是 pm / 无 seat 干净老记录 → 照常放行", () => {
+	const live = new Set(["@1"]);
+	assert.ok(resolveRouteTarget([rec({ seat: "pm" })], "/proj/a", live).ok);
+	// 老记录无 seat：sessionFile 读不到（缺省）→ 启发式按干净放行
+	assert.ok(resolveRouteTarget([rec({})], "/proj/a", live).ok);
+	// 老记录无 seat 但文件带任务书痕迹 → 拒
+	const r = resolveRouteTarget(
+		[rec({ sessionFile: "/s/worker-legacy.jsonl" })],
+		"/proj/a",
+		live,
+		{ readSessionText: (f) => (f === "/s/worker-legacy.jsonl" ? "---- Dispatch contract: dispatched from x" : "") },
+	);
+	assert.equal(r.ok, false);
+	assert.match(r.error, /seat=worker, source=heuristic/);
+});
+
+test("① 修复单：runRoute 全链路——唯一活记录为 worker 的项目 route 报错不投递", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-route-worker-"));
+	try {
+		const calls: string[] = [];
+		const tmux = {
+			listWindows: async () => [
+				{ windowId: "@self", paneId: "%1", index: 0, name: "steward", dead: false, active: true, currentCommand: "pi", currentPath: "/steward" },
+				{ windowId: "@w", paneId: "%2", index: 1, name: "proj-a-w1", dead: false, active: false, currentCommand: "pi", currentPath: "/proj/a" },
+			],
+			focusTab: async (windowId: string) => {
+				calls.push(`focus:${windowId}`);
+				return true;
+			},
+		};
+		const deps = {
+			tmux,
+			registry: {
+				load: () => [
+					rec({ windowId: "@self", label: "steward", project: "/steward" }),
+					rec({ windowId: "@w", label: "proj-a-w1", project: "/proj/a", seat: "worker", sessionId: "w-1", sessionFile: "/s/w.jsonl" }),
+				],
+			},
+			mailboxDir: dir,
+			self: { label: "steward", project: "/steward", sessionId: "steward-1", file: "/s/steward.jsonl", windowId: "@self" },
+			appendRouteEntry: () => {},
+			now: () => new Date("2026-11-18T10:00:00.000Z"),
+		};
+		const out = await runRoute(deps as never, { target: "/proj/a", message: "用户原话" });
+		assert.equal(out.ok, false);
+		assert.match(out.message, /ambiguous target/);
+		assert.match(out.message, /worker seat/);
+		// 误投防线：零下行 + 零面包屑 + 零焦点切换
+		assert.equal(calls.length, 0, "不切窗");
+		assert.equal(readdirSync(dir).filter((f) => f.startsWith("dl-")).length, 0, "不投递");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
