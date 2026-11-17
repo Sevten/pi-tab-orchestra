@@ -13,6 +13,7 @@ import {
 	buildKickoff,
 	contractReturn,
 	repoStateLine,
+	sourceCoordsLine,
 	type SwitchMode,
 } from "./templates.ts";
 import {
@@ -39,6 +40,7 @@ import {
 	execGit,
 	type GitRunner,
 } from "../domain/evidence.ts";
+import { countActiveTurnsFile } from "../domain/session-reader.ts";
 
 export interface DispatchPlan {
 	mode: "adopt" | "clean" | "carry";
@@ -364,6 +366,15 @@ export async function dispatchToTab(
 	// §2.1 职责收窄：建窗（本函数前半）与投递（writeDownlink）是两个原语；
 	// tab_spawn/tab_message 都只调用这同一个投递面。
 	const message = buildDispatchMessage(plan, projectName(deps.origin.cwd), repoState);
+	// 源会话坐标（2026-11-17 拍板「无条件附加」）：任务书尾部机械追加定位坐标，
+	// 不靠 PM 手写。tab_spawn/adopt/carry 都走本组装面，天然覆盖；turn = origin
+	// 会话文件已落盘的用户轮次（实时统计；file 缺省时诚实省略，不猜）。
+	const messageWithCoords = message
+		? `${message}\n\n${sourceCoordsLine(
+				deps.origin,
+				deps.origin.file ? countActiveTurnsFile(deps.origin.file) : null,
+			)}`
+		: message;
 	const mailboxDir = deps.mailboxDir ?? MAILBOX_DIR;
 	const downlinkEnv = message ? buildDownlinkEnv(mailboxDir) : null;
 
@@ -420,13 +431,13 @@ export async function dispatchToTab(
 				project: deps.origin.cwd,
 				...(deps.origin.sessionId ? { sessionId: deps.origin.sessionId } : {}),
 			},
-			text: message,
+			text: messageWithCoords,
 			task: true,
 			at: new Date().toISOString(),
 		});
 		deps.onKickoff?.({
 			nonce: dl.id,
-			message,
+			message: messageWithCoords,
 			windowId: spawn.windowId,
 			label: prepared.label,
 			mailboxDir: downlinkEnv.env.mailbox,
