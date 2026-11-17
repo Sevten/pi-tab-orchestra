@@ -132,6 +132,25 @@ node scripts/e2e-tabs.ts          # 无模型 e2e：spawn/就绪/粘贴
 debug: PI_PPS_DEBUG=1             # 内部诊断输出到 stderr（默认静默）
 ```
 
+### 冒烟脚本（`scripts/`，改产品口径时同单复跑）
+
+两层：**零模型单进程冒烟**（`smoke-*.ts`，隔离 tmp 场地，不发模型、不需要 tmux 配置）与
+**真机 e2e**（`e2e-*`、`smoke-qchannel-tui.mjs`、`smoke-reopen.ts`，需 tmux + 真模型）。
+
+```bash
+cd code
+for f in scripts/smoke-*.ts; do echo "== $f"; npx tsx "$f" || echo "FAIL $f"; done   # 零模型全量
+node scripts/e2e-route.ts         # 真机 e2e（隔离 tmux socket，零模型）示例
+```
+
+纪律（详见 `docs/ARCHITECTURE.md` §11）：
+
+- 脚本断言写的是**产品现状**：产品口径变更（重构路径、解析口径、字段/入口退役）必须同单
+  改脚本断言；断了无人复跑即「守卫自己坏了」（2026-11-17 体检：12 冒烟中 3 真坏）。
+- 不许为了让脚本通过改产品代码；发现产品缺陷上报，不在脚本单里动手。
+- 隔离场地是硬要求：`mkdtemp` + `PI_PROJECT_SWITCHER_STATE_ROOT`/台账目录指 tmp，禁写
+  `~/.pi/agent/pi-project-switcher`。
+
 全回路验证靠真实模型调用与实际使用。新会话的标签、投递记录、面包屑等状态存于 `~/.pi/agent/pi-project-switcher/`，格式变更向后兼容（老 tab 进程可能仍在跑）。
 
 ## License
