@@ -57,6 +57,8 @@ import {
 	mechPhaseOf,
 	emptyLedger,
 	idleSeatGate,
+	errStreakHighWaterMark,
+	type AnomalyWindowContext,
 	type BoardLedger,
 	type TabRecord,
 	type TabStatus,
@@ -119,6 +121,21 @@ export const OWNERSHIP_TTL_DEFAULT_MS = 5 * 60_000;
 
 function cachedOwnershipContext(): OwnershipContext | undefined {
 	return ownershipCtxCache.available ? ownershipCtxCache : undefined;
+}
+
+/**
+ * 异常标记的窗口持有前提上下文（补录四十一）：与收藏的归属上下文同源，
+ * 但**不做 available 判定**——`OwnershipSummary.available=false` 时行区仍保守全计活窗，
+ * 异常标记必须同步保守（undefined = 全认，行为同旧版）；tmux 可用时才真判持有。
+ * 只暴露纯判定需要的三件（label→windowId / 存活 windowId / legacy 第二判定路径）。
+ */
+function anomalyWindowContext(): AnomalyWindowContext | undefined {
+	if (!ownershipCtxCache.available) return undefined;
+	return {
+		windowIdByLabel: ownershipCtxCache.windowIdByLabel,
+		aliveWindowIds: ownershipCtxCache.aliveWindowIds,
+		...(ownershipCtxCache.legacy ? { legacy: ownershipCtxCache.legacy } : {}),
+	};
 }
 
 /**
@@ -777,6 +794,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			lastBoardSignature = boardSignatureOf(
 				collectRecords(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", cachedOwnershipContext()).records,
 				activeAnomalyFingerprints(),
+				anomalyWindowContext(),
 			);
 		} catch {
 			return; // stale：放弃注入（新运行时自行接管）
@@ -792,14 +810,21 @@ export default function boardExtension(pi: ExtensionAPI) {
 	 * 可读性改动只发生在展示层（countsCol/countsLine/countsRoster 文案）。
 	 * **不含**轮次、运行龄、ctx 水位、最近动作、机械摘要——「还在干活」不算变化，
 	 * 「有事发生了」才算（在跑→空闲、起跑、退场、异常出现/解除、欠账/未读/⚑ 变化）。
+	 * 补录四十一：errStreak 一路与渲染同源（`errStreakHighWaterMark` 窗口持有前提）——
+	 * 否则陈旧快照的 errStreak 会把签名钉死在 "A"，渲染侧不标 ⚠ 而签名仍是 A，永久失配。
 	 */
-	const boardSignatureOf = (records: TabRecord[], anomalyLabels: Set<string>): string => {
+	const boardSignatureOf = (
+		records: TabRecord[],
+		anomalyLabels: Set<string>,
+		anomalyWindows?: AnomalyWindowContext,
+	): string => {
 		const view = records.filter(isLiveOrDebtRow);
 		return [...view]
 			.sort((a, b) => (a.label < b.label ? -1 : 1))
 			.map((r) => {
 				const c = countsOf(r);
-				const anom = anomalyLabels.has(r.label) || (r.live?.errStreak ?? 0) > 0 ? "A" : "-";
+				const anom =
+					anomalyLabels.has(r.label) || errStreakHighWaterMark(r, anomalyWindows) ? "A" : "-";
 				return `${r.label}|${mechPhaseOf(r)}|${anom}|${c.inCount}|${c.unread}|${c.inQuestions}`;
 			})
 			.join("\n");
@@ -866,7 +891,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 		buildBoardText(ctx.getEntries(), sid);
 		const { records, ownership } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext());
 		const anomalyLabels = activeAnomalyFingerprints();
-		const sig = boardSignatureOf(records, anomalyLabels);
+		const anomalyWindows = anomalyWindowContext();
+		const sig = boardSignatureOf(records, anomalyLabels, anomalyWindows);
 		// 事件投影：唤醒判变唯一权威源（降级 → 本轮不推、基线不动、留痕；恢复后变化照常带出）
 		let proj: Extract<ProjectionResult, { degraded: false }> | undefined;
 		let projErr: string | undefined;
@@ -903,6 +929,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		}
 		const line = countsRoster(records, source === "input" ? lastStates : undefined, {
 			anomalyLabels,
+			anomalyWindows,
 			usurge: evidence,
 			ownership,
 		});
