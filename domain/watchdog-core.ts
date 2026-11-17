@@ -136,6 +136,88 @@ export interface WatchSignal {
 	detail: string;
 	/** 信号锚时间（ISO），冷却 key 的一部分语义上用 kind+tab 即可。 */
 	at: string;
+	/** 发方展示标签（信封 sender.label；缺失则评定时如实退「未知发方」）。
+	 *  out-stuck 判定必然给出（字段完整性验收项）；其余信号本字段为空串。
+	 *  设为可选：五信号构造面（evaluateSignals 等）不因新增字段而全面返工，
+	 *  需要该字段的消费点一律按 `s.sender ?? ""` 或判定侧兜底读取。 */
+	sender?: string;
+	/** 告警收件人（收件人解析结果，补录四十）：originSessionId = 该 tab 的 PM 席
+	 *  （派遣方/owning origin），缺省即现行为；mailbox = 该席的 mailbox 地址
+	 *  （= mailbox 目录名，与 originSessionId 分属两套寻址，混用会投给不存在的会话）。
+	 *  解析不到时如实标注「收件人未解析」，不伪造地址。 */
+	recipient?: WatchRecipient;
+}
+
+/** 告警收件人（PM 席解析结果）：恒给出人读 label，解析失败如实标注。 */
+export interface WatchRecipient {
+	/** 人读收件人标签（tab 展示名 / 会话短 id）；未解析 = 「（收件人未解析）」形态。 */
+	label: string;
+	/** PM 席的 mailbox 地址（= 投信箱目录名）。 */
+	mailbox: string;
+	/** PM 席的 origin 会话 id（不含 mailbox 时为空——此时以 mailbox 转发/直接寻址）。 */
+	originSessionId: string;
+	/** 解析是否命中（false = 保守回退：现行为投递 + 正文如实标注）。 */
+	resolved: boolean;
+}
+
+/** 未解析占位文案（单一来源；**禁止**退回裸 `?`——那是字段缺失，不是「解析不到」）。 */
+export const RECIPIENT_UNRESOLVED = "收件人未解析";
+
+/**
+ * PM 收件人解析（补录四十，2026-11-17 用户拍板「watchdog 告警逐层归心」）：
+ * 告警应定位到**该 tab 的 origin/PM 席**（即派遣它、持有它 ownership 的会话），
+ * 而不是泛播。解析链（纯函数，候选表由调用方从磁盘现取）：
+ *   ① tab 会话 id → 当前注册表里的 origin 会话 id（ownership 真源）；
+ *   ② PM 席地址 = mailbox 目录名（与 originSessionId 分属两套寻址）；
+ *   ③ 展示标签：能认出「该 PM 席的展示名」时用它（即该席派出的 tab 的 origin 标签），
+ *      否则退会话短 id；
+ *   ④ ①② 任一缺失 → resolved:false，label 用 RECIPIENT_UNRESOLVED 占位，
+ *      originSessionId/mailbox 退到调用方给的保守值（现行为），由调用方照旧投递。
+ * 保守铁律：解析不到绝不猜地址；未解析 ≠ 不投递（回退现行为并如实标注）。
+ */
+export function resolveAlertRecipient(input: {
+	/** 信号侧已有的 origin 会话 id（快照 dispatched 行由 origins 映射填、out-stuck 由信封 sender 填）。 */
+	tabSessionId?: string;
+	signalOriginSessionId: string;
+	/** registry 行：tab 会话 id → { originSessionId?, label? }。 */
+	tabs?: Record<string, { originSessionId?: string; label?: string }>;
+	/** 当前 mailbox 地址表：会话 id → 地址（= 投信箱目录名）。 */
+	mailboxes?: Record<string, string>;
+	/** PM 席展示标签表：会话 id → 展示名（该席派出的 tab 的 origin 标签）。 */
+	seatLabels?: Record<string, string>;
+}): WatchRecipient {
+	const tabSid = input.tabSessionId ?? "";
+	const regOrigin = tabSid ? input.tabs?.[tabSid]?.originSessionId : undefined;
+	// 候选顺序：注册表（ownership 真源）优先，信号自带的 origin 兜底（老记录无 registry 行）。
+	const candidates = [regOrigin, input.signalOriginSessionId].filter(
+		(v): v is string => typeof v === "string" && v.length > 0,
+	);
+	for (const sid of candidates) {
+		const box = input.mailboxes?.[sid];
+		if (!box) continue;
+		const label = input.seatLabels?.[sid] ?? shortSeatId(sid);
+		return { label, mailbox: box, originSessionId: sid, resolved: true };
+	}
+	const fallbackBox = candidates.length > 0 ? (input.mailboxes?.[candidates[0]] ?? candidates[0]) : input.signalOriginSessionId;
+	return {
+		label: RECIPIENT_UNRESOLVED,
+		mailbox: fallbackBox,
+		originSessionId: input.signalOriginSessionId,
+		resolved: false,
+	};
+}
+
+/** 会话 id 的人读短形态（解析到会话但认不出展示名时用；不做猜测性改写）。 */
+function shortSeatId(sid: string): string {
+	return sid.length > 8 ? `席 ${sid.slice(0, 8)}` : `席 ${sid}`;
+}
+
+/** 告警收件人一行（进邮件正文与事件留痕；未解析如实标注，不用 `?`）。 */
+export function recipientLine(r: WatchRecipient | undefined): string {
+	if (!r) return `收件人 ${RECIPIENT_UNRESOLVED}（保守回退：按现行为投递）`;
+	return r.resolved
+		? `收件人 ${r.label}（PM 席解析命中）`
+		: `收件人 ${RECIPIENT_UNRESOLVED}（保守回退：按原地址投递，请人工确认归属）`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -294,12 +376,16 @@ export interface OutStuckView {
 	id: string;
 	/** 收方 tab 会话 id（下行按接收方寻址）。 */
 	toSessionId: string;
-	/** 收方展示标签（坐标展示用；缺省 ?）。 */
+	/** 收方展示标签（坐标展示用；缺省则**如实退会话短 id**，不用 `?`）。 */
 	toLabel?: string;
+	/** 收方项目（registry 行才有；缺省如实退「项目未解析」）。 */
+	toProject?: string;
 	/** 入队时间（ISO）。 */
 	queuedAt: string;
-	/** 发方 origin 会话 id（告警收件人）。 */
+	/** 发方 origin 会话 id（告警收件人的保守退路）。 */
 	originSessionId: string;
+	/** 发方展示标签（信封 sender.label；out-stuck 告警的 sender 字段来源）。 */
+	senderLabel?: string;
 }
 
 /**
@@ -336,17 +422,31 @@ export function evaluateOutStuckSignals(
 	for (const d of downlinks) {
 		const age = ageMin(d.queuedAt, now);
 		if (!Number.isFinite(age) || age < th.outStuckMin) continue;
+		// 字段完整性（补录四十）：label/project/sender 三字段一律非空可解析——
+		// 缺省时用**如实占位**（会话短 id / 项目未解析 / 未知发方），不留 `?`
+		// （`?` 分不清「没取到」还是「取到了是问号」）。
+		const toLabel = d.toLabel && d.toLabel !== "?" ? d.toLabel : `未命名下行目标 ${shortSid(d.toSessionId)}`;
+		const toProject = d.toProject && d.toProject !== "?" ? d.toProject : "项目未解析";
+		const sender = d.senderLabel && d.senderLabel !== "?" ? d.senderLabel : "未知发方";
 		out.push({
 			kind: "out-stuck",
 			originSessionId: d.originSessionId,
 			tabSessionId: d.toSessionId,
-			tabLabel: d.toLabel ?? "?",
-			tabProject: "?",
-			detail: `下行投递 ${d.id} → ${d.toLabel ?? d.toSessionId} 已 ${Math.round(age)} 分钟未被领取/消费（阈 ${th.outStuckMin} 分钟；tab_history 可直达查收）`,
+			tabLabel: toLabel,
+			tabProject: toProject,
+			// sender 字段就位（用户拍板字段完整性验收项②）：下行信封的 sender.label，
+			// 缺则如实「未知发方」——此字段同时给出本告警的投递来向。
+			sender,
+			detail: `下行投递 ${d.id} → ${toLabel}（${toProject}）已 ${Math.round(age)} 分钟未被领取/消费（阈 ${th.outStuckMin} 分钟；发方 ${sender}；tab_history 可直达查收）`,
 			at: d.queuedAt,
 		});
 	}
 	return out;
+}
+
+/** 会话 id 短形态（如实截断，不美化）。 */
+function shortSid(sid: string): string {
+	return sid.length > 8 ? `${sid.slice(0, 8)}…` : sid;
 }
 
 export interface WatchdogState {
@@ -426,11 +526,13 @@ export function findOriginInEntries(entries: unknown[]): { originSessionId: stri
 
 /** 唤醒邮件正文（经既有 mailbox 管道注入为 followUp，origin 收到即起回合）。
  *  P8 联动：blocked/needs-decision 同族信号（未答 ask_user）附 /handoff
- *  亲自接管建议；其余信号不带。 */
+ *  亲自接管建议；其余信号不带。
+ *  逐层归心（补录四十）：每条信号带**收件人一行**——解析到 PM 席就报是谁，
+ *  解析不到就如实标注「收件人未解析」（不用 `?`）。 */
 export function formatAlert(originProject: string, signals: (WatchSignal & { eventId?: string })[]): string {
 	const lines = signals.map((s) => {
 		const base = `- [${s.kind}]${s.eventId ? ` {event ${s.eventId}}` : ""} ${s.detail}`;
-		return base;
+		return `${base}\n  ${recipientLine(s.recipient)}`;
 	});
 	return [
 		`[watchdog] ${originProject} 的 tab 出现 ${signals.length} 个异常信号（确定性轮询，未做任何处置，请判断）：`,

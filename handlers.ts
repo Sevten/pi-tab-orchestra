@@ -88,6 +88,7 @@ import {
 	takeDownlink,
 } from "./delivery/downlink.ts";
 import { startWatchdog, type WatchdogHandle } from "./watchdog/watchdog.ts";
+import { reportDownlinkVersionDrift } from "./core/version-alert.ts";
 import { reconcileLedgersFireAndForget } from "./board/reconcile.ts";
 import { piSend, refreshQuestionStatus, type ExtensionState } from "./context.ts";
 import { deliveryRenderMode } from "./domain/projection.ts"; // BOARD-EVENTS-UNIFY P2/P3a
@@ -1026,6 +1027,13 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// §2.1/§8-9：本会话作为 tab 收到的下行消息（任务书/追加任务）
 		// 立即注入为用户回合；上行投递仍在 onMail。
 		onDownlink(dl) {
+			// 陈旧进程可检测（补录四十，进程内路径、无外部探针）：下行落地时顺手比一次
+			// 版本指纹——本进程加载版 vs 发方在信封里自报的版本 vs 磁盘此刻版本。不一致
+			// 如实告警（只通告事实，不拦下行的注入：消息照旧送达）。每进程一次，不刷屏。
+			reportDownlinkVersionDrift(dl, {
+				notify: (msg) =>
+					notifyQuiet(s.lastCtx, msg, "warning"),
+			});
 			piSend(() => pi.sendUserMessage(formatDownlinkMessage(dl), { deliverAs: "followUp" }));
 		},
 	});

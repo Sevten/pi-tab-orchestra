@@ -21,7 +21,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { writeMail } from "../delivery/mailbox.ts";
+import { writeMail, listMailFor } from "../delivery/mailbox.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import type { DownlinkEnvelope } from "../delivery/downlink.ts";
 import { execTmux, parseListWindows, LIST_FORMAT } from "../infra/tabs.ts";
@@ -37,6 +37,9 @@ import {
 	findOriginInEntries,
 	formatAlert,
 	pruneAndFilter,
+	resolveAlertRecipient,
+	recipientLine,
+	type WatchRecipient,
 	type DebtLedgerView,
 	type LedgerTabView,
 	type OutStuckView,
@@ -475,11 +478,11 @@ export function originSessionLastActive(
 
 export function scanStuckDownlinks(dir: string, root: string): OutStuckView[] {
 	if (!existsSync(dir)) return [];
-	const reg = new Map<string, { origin?: string; label?: string }>();
+	const reg = new Map<string, { origin?: string; label?: string; project?: string }>();
 	for (const t of scanRegistryTabs(root)) {
 		if (!t.sessionFile) continue;
 		const sid = sessionIdFromSessionFile(t.sessionFile);
-		reg.set(sid, { origin: t.originSessionId, label: t.label });
+		reg.set(sid, { origin: t.originSessionId, label: t.label, project: t.project });
 	}
 	const out: OutStuckView[] = [];
 	for (const name of readdirSync(dir)) {
@@ -494,8 +497,11 @@ export function scanStuckDownlinks(dir: string, root: string): OutStuckView[] {
 				id: dl.id,
 				toSessionId: dl.targetSessionId,
 				...(r?.label ? { toLabel: r.label } : {}),
+				...(r?.project ? { toProject: r.project } : {}),
 				queuedAt: dl.at,
 				originSessionId: origin,
+				// 发方标签（补录四十字段完整性）：信封 sender.label 是下行自带的来源事实
+				...(dl.sender?.label ? { senderLabel: dl.sender.label } : {}),
 			});
 		} catch {
 			/* unreadable: skip（polling 侧 own path 兜底） */
@@ -507,6 +513,118 @@ export function scanStuckDownlinks(dir: string, root: string): OutStuckView[] {
 /* ------------------------------------------------------------------ */
 /* 状态与反馈记录（落盘）                                              */
 /* ------------------------------------------------------------------ */
+
+/**
+ * 邮箱地址表（会话 id → 地址）：**文件名前缀即地址**（`listMailFor` 的过滤口径 =「前缀进、
+ * originSessionId 校」，故两者必然一一对应）。扫描失败 = 空表（解析不到 → 如实标注）。
+ */
+export function scanMailboxAddresses(mailboxDir: string): Record<string, string> {
+	const out: Record<string, string> = {};
+	const dirName = basename(mailboxDir);
+	try {
+		for (const name of readdirSync(mailboxDir)) {
+			if (!name.endsWith(".json")) continue;
+			const sid = name.replace(/-\d+-[0-9a-f]+\.json$/, "");
+			if (!sid || sid === name) continue;
+			out[sid] = dirName;
+		}
+	} catch {
+		/* 目录不可读：空表 */
+	}
+	return out;
+}
+
+/**
+ * 陈旧进程检测（补录四十，2026-11-17 用户明确否决外部 cron/timer 探针，只允许进程内路径）。
+ *
+ * 信号源 = 下行信封的 `sender.version`（发方发送时自报的扩展版本），比对方 = 收方进程
+ * 的 `LOADED_CODE_VERSION`（模块首载冻结 = 该进程实际在跑的代码）。在**下行落地/领取**
+ * 这一既有路径上顺手比一次，不需要任何定时器。
+ *
+ * 口径与 watchdog 自身版本对账同源（`versionsDiffer`：只比提交 SHA，`+dirty` 不参与，
+ * unknown 不可比）：
+ *  - 收方加载版与发方声明版不一致 → 收方进程旧（或发方旧），**如实告警**；
+ *  - 收方加载版与**磁盘此刻**版不一致 → 收方进程跑的是过期代码（更直接的那一面）；
+ *  - 两者都一致 / 任一侧 unknown → null（无告警，不制造噪点）。
+ * 本函数零 IO、不落盘，只产出事实；调用方负责呈现。
+ */
+export interface StaleProcessVerdict {
+	/** 本进程实际加载的扩展版本。 */
+	loaded: string;
+	/** 发方在下行信封里自报的版本（旧版发方可能没有 → 空串）。 */
+	senderVersion: string;
+	/** 磁盘此刻的扩展版本（传入现算值；untested/unknown 不判）。 */
+	onDisk: string;
+	/** 人读事实行（不一致时非空；一致时也给出收方事实，供日志使用）。 */
+	detail: string;
+	/** 是否检测到陈旧（收方旧 或 发方明显不同版）。 */
+	stale: boolean;
+}
+
+export function inspectDownlinkVersion(
+	senderVersion: string | undefined,
+	loaded: string,
+	onDisk: string,
+): StaleProcessVerdict {
+	const sender = senderVersion ?? "";
+	const driftDisk = onDisk && onDisk !== "unknown" && versionsDiffer(loaded, onDisk);
+	const driftSender = sender !== "" && versionsDiffer(loaded, sender);
+	if (!driftDisk && !driftSender) {
+		return {
+			loaded,
+			senderVersion: sender,
+			onDisk,
+			detail: `本进程扩展版本 ${loaded}${sender ? `（发方声明 ${sender}）` : "（发方未声明版本）"}`,
+			stale: false,
+		};
+	}
+	const parts: string[] = [];
+	if (driftDisk) parts.push(`本进程加载 ${loaded} ≠ 磁盘 ${onDisk}（本进程跑的是过期代码）`);
+	if (driftSender) parts.push(`发方声明 ${sender} ≠ 本进程加载 ${loaded}（两侧扩展版本不一致）`);
+	return {
+		loaded,
+		senderVersion: sender,
+		onDisk,
+		stale: true,
+		detail: `[扩展版本不一致] ${parts.join("；")}；新下行的行为可能已与本仓文档/看板口径不符，建议重载 pi`,
+	};
+}
+
+/**
+ * PM 收件人解析（补录四十，2026-11-17 用户拍板「watchdog 告警逐层归心」）：现取磁盘事实
+ * 组装候选表交给纯函数 resolveAlertRecipient。三个候选表全部来自**已有磁盘路径**，不另立机制：
+ *  ① registry：tab 会话 id → originSessionId（ownership 真源）+ 展示标签；
+ *  ② mailbox 地址表：会话 id → 地址（= 该会话信箱在前缀寻址体系里的目录名）。
+ *     **不能用会话 id 当邮箱名**（与 originSessionId 分属两套寻址，混用会投给不存在的会话）；
+ *  ③ PM 席展示名表：会话 id → 「它派出的 tab 的 origin 标签」（看板无席位列时的展示名来源）。
+ * 读盘失败一律当「表空」——解析不到就如实标注，回退现行为，不虚报也不猜地址。
+ */
+export function resolveRecipientOnDisk(
+	tabSessionId: string | undefined,
+	signalOriginSessionId: string,
+	root: string,
+	mailboxDir: string,
+): WatchRecipient {
+	const tabs: Record<string, { originSessionId?: string; label?: string }> = {};
+	const seatLabels: Record<string, string> = {};
+	try {
+		for (const t of scanRegistryTabs(root)) {
+			const sid = t.sessionFile ? sessionIdFromSessionFile(t.sessionFile) : "";
+			if (!sid) continue;
+			tabs[sid] = { ...(t.originSessionId ? { originSessionId: t.originSessionId } : {}), label: t.label };
+			if (t.originSessionId && !seatLabels[t.originSessionId]) seatLabels[t.originSessionId] = t.label;
+		}
+	} catch {
+		/* 注册表不可读：空表（解析不到 → 如实标注） */
+	}
+	return resolveAlertRecipient({
+		tabSessionId,
+		signalOriginSessionId,
+		tabs,
+		mailboxes: scanMailboxAddresses(mailboxDir),
+		seatLabels,
+	});
+}
 
 const wdDir = (root: string) => join(root, "watchdog");
 const statePath = (root: string) => join(wdDir(root), "state.json");
@@ -699,6 +817,15 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	// tab+证据行（detail 内含失败次数/挂死时长/命令分类）+发现时间，让 origin 一眼
 	// 可处置；看板行同时标异常（双面可见）。同指纹只报一次（跨重启由 state 去重）。
 	const reportedNext: Record<string, string> = {};
+	// 收件人解析（补录四十，PM 席逐层归心）：每条信号解析成「该 tab 的 origin/PM 席」——
+	// 命中即定向投递该席邮箱；解析不到保守回退现行为（liveOrigins 校验后照旧投递），
+	// 并在正文/事件里如实标注「收件人未解析」。解析结果挂到 signal.recipient 上，
+	// appendEvents 落事件时一并留痕（事故后可从事件里读回收件人链）。
+	const recipientFor = (s: WatchSignal): WatchRecipient => {
+		const r = resolveRecipientOnDisk(s.tabSessionId, s.originSessionId, deps.stateRoot, deps.mailboxDir);
+		s.recipient = r;
+		return r;
+	};
 	const anomalies: { originSessionId: string; line: string; signal: WatchSignal }[] = [];
 	try {
 		const stampOf = new Date(now).toISOString();
@@ -707,12 +834,13 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 			const fp = `anom:${s.kind}:${s.tabLabel}`;
 			if (state.reported?.[fp]) continue;
 			reportedNext[fp] = stampOf;
+			const rcpt = recipientFor(s);
 			anomalies.push({
 				originSessionId: s.originSessionId,
 				signal: s,
 				line:
 					`[watchdog·异常] ${s.tabLabel}（${s.tabProject}）${s.kind}：${s.detail}` +
-					`（发现 ${stampOf.slice(11, 16)}；证据行即本条，处置后本条不再催办）`,
+					`（发现 ${stampOf.slice(11, 16)}；证据行即本条，处置后本条不再催办；${recipientLine(rcpt)}）`,
 			});
 		}
 	} catch {
@@ -742,9 +870,10 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 		if (handled) continue;
 		const waited = Math.round((now - pMs) / 60000);
 		onceNext[fp] = new Date(now).toISOString();
+		const rcpt = recipientFor(s);
 		urged.push({
 			originSessionId: s.originSessionId,
-			line: `[watchdog·催办] ${s.tabLabel} 的异常 ${s.kind} 已于看板注入但 ${waited} 分钟无处置动作（证据：${s.detail}；处置即解除）`,
+			line: `[watchdog·催办] ${s.tabLabel} 的异常 ${s.kind} 已于看板注入但 ${waited} 分钟无处置动作（证据：${s.detail}；处置即解除；${recipientLine(rcpt)}）`,
 		});
 	}
 	if (urged.length === 0 && anomalies.length === 0) return;
@@ -758,7 +887,18 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	} catch {
 		/* 注册表不可读：不寄（保守，不瞎投） */
 	}
-	const keptAnomalies = anomalies.filter((a) => liveOrigins.has(a.originSessionId));
+	// 收件人解析命中（补录四十）：PM 席由 registry ownership 解析得出，按**同一个活 origin
+	// 集合**校验后定向投递（不绕过「绝不投给已死会话」这条硬规矩——解析到的席可能已退出）。
+	// 未解析 = 走现行为（下面 liveOrigins 过滤）。收件人表 = 投递地址 → 该地址的信号行。
+	const recipientOf = (s: WatchSignal | undefined) => (s?.recipient?.resolved ? s.recipient : undefined);
+	const liveResolved = (s: WatchSignal | undefined): boolean => {
+		const r = recipientOf(s);
+		return !!r && liveOrigins.has(r.originSessionId);
+	};
+	if (log && signals.some((s) => s.recipient && !s.recipient.resolved)) {
+		log("recipient unresolved for some signal(s): falling back to current behaviour");
+	}
+	const keptAnomalies = anomalies.filter((a) => liveResolved(a.signal) || liveOrigins.has(a.originSessionId));
 	const keptUrged = urged.filter((u) => liveOrigins.has(u.originSessionId));
 	const dropped = anomalies.length - keptAnomalies.length + (urged.length - keptUrged.length);
 	if (dropped > 0) log(`dropped ${dropped} line(s): origin not among live dispatched tabs`);
@@ -790,7 +930,16 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 		box.kinds.add(kind);
 		byOrigin.set(origin, box);
 	};
-	anomalies.forEach((a, i) => push(a.originSessionId, `${a.line} {event ${idOf.get(i)}}`, "anomaly"));
+	// 投递地址（补录四十）：解析命中的 PM 席按该席地址定向；未解析 = 现行为（信封 origin 本址）。
+	// 地址来自 scanMailboxAddresses（文件名前缀，与 listMailFor 同一寻址口径）。
+	const addr = scanMailboxAddresses(deps.mailboxDir);
+	for (let i = 0; i < anomalies.length; i++) {
+		const a = anomalies[i];
+		const r = recipientOf(a.signal);
+		const target = (r && addr[r.originSessionId]) || a.originSessionId;
+		push(target, `${a.line} {event ${idOf.get(i)}}`, "anomaly");
+	}
+	// 催办沿用催办侧的 origin（现行为）；催办信号未随首报携带 recipient，保持不变。
 	urged.forEach((u, i) => push(u.originSessionId, `${u.line} {event ${idOf.get(i + anomalies.length)}}`, "urge"));
 	for (const [originSessionId, box] of byOrigin) {
 		const lines = box.lines;

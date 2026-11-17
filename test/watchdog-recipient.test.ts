@@ -1,0 +1,289 @@
+/**
+ * 补录四十 单测——watchdog 告警字段完整性 / PM 收件人解析 / 陈旧进程检测。
+ *
+ * 四组验收（用户拍板口径）：
+ *  ① out-stuck 告警字段完整性：label/project/deliveryId/sender 均非空且可解析；
+ *  ② 解析不到时的退化文案（不是 `?`）；
+ *  ③ PM 收件人解析命中/未命中两态；
+ *  ④ 既有五信号语义不破（信号面清单、既有判据阈值不变）。
+ */
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const {
+	evaluateOutStuckSignals,
+	resolveAlertRecipient,
+	recipientLine,
+	RECIPIENT_UNRESOLVED,
+	resolveThresholds,
+} = await import("../domain/watchdog-core.ts");
+const { WATCHDOG_SIGNAL_KINDS } = await import("../core/version.ts");
+import type { OutStuckView, WatchSignal } from "../domain/watchdog-core.ts";
+
+const TH = { ...resolveThresholds({}), outStuckMin: 30 };
+const NOW = Date.parse("2026-11-18T00:00:00Z");
+const ago = (min: number) => new Date(NOW - min * 60000).toISOString();
+
+/* ------------------------------------------------------------------ */
+/* ① out-stuck 告警字段完整性                                          */
+/* ------------------------------------------------------------------ */
+
+test("out-stuck 字段完整性：label/project/deliveryId/sender 四字段全非空且可解析", () => {
+	const sigs = evaluateOutStuckSignals(
+		[
+			{
+				id: "dl-tab1-1700000000000-abcd1234",
+				toSessionId: "tab1",
+				toLabel: "worker-a",
+				toProject: "/opt/workspace/projects/tts",
+				queuedAt: ago(45),
+				originSessionId: "origin-1",
+				senderLabel: "pm-seat",
+			},
+		],
+		TH,
+		NOW,
+	);
+	assert.equal(sigs.length, 1);
+	const s = sigs[0] as WatchSignal & { sender?: string };
+	assert.equal(s.kind, "out-stuck");
+	// 四个字段：deliveryId 进正文（可解析），label/project/sender 是结构化字段
+	assert.match(s.detail, /dl-tab1-1700000000000-abcd1234/, "deliveryId 在正文可解析");
+	assert.equal(s.tabLabel, "worker-a");
+	assert.equal(s.tabProject, "/opt/workspace/projects/tts");
+	assert.equal(s.sender, "pm-seat");
+	for (const v of [s.tabLabel, s.tabProject, s.sender, s.detail]) {
+		assert.ok(typeof v === "string" && v.trim().length > 0, `字段非空：${v}`);
+		assert.notEqual(v, "?", "字段不留裸 `?`");
+	}
+	assert.equal(s.tabSessionId, "tab1", "tabSessionId 是收方会话（可达性坐标）");
+	assert.ok(Number.isFinite(Date.parse(s.at)), "at 可解析为时间");
+});
+
+test("out-stuck 字段完整性：registry 缺行时仍四字段齐全（如实占位而非 `?`）", () => {
+	const sigs = evaluateOutStuckSignals(
+		[{ id: "dl-x-1-f00d", toSessionId: "0123456789abcdef", queuedAt: ago(99), originSessionId: "o" }],
+		TH,
+		NOW,
+	);
+	const s = sigs[0] as WatchSignal & { sender?: string };
+	assert.notEqual(s.tabLabel, "?", "无展示名不用 `?`");
+	assert.match(s.tabLabel, /01234567/, "无展示名退会话短 id（可追溯）");
+	assert.notEqual(s.tabProject, "?", "无项目不用 `?`");
+	assert.match(s.tabProject, /项目未解析/);
+	assert.equal(s.sender, "未知发方", "无发方如实标注");
+	for (const v of [s.tabLabel, s.tabProject, s.sender]) assert.ok(v && v !== "?");
+});
+
+test("out-stuck：未达阈值不告警（既有判据不破）", () => {
+	const sigs = evaluateOutStuckSignals(
+		[{ id: "dl-y-1-aa", toSessionId: "y", queuedAt: ago(5), originSessionId: "o", senderLabel: "s" }],
+		TH,
+		NOW,
+	);
+	assert.equal(sigs.length, 0);
+});
+
+/* ------------------------------------------------------------------ */
+/* ② 退化文案                                                          */
+/* ------------------------------------------------------------------ */
+
+test("退化文案：未解析即「收件人未解析」，不是 `?`，且不伪造地址", () => {
+	const r = resolveAlertRecipient({ tabSessionId: "t-1", signalOriginSessionId: "o-1" });
+	assert.equal(r.resolved, false);
+	assert.equal(r.label, RECIPIENT_UNRESOLVED);
+	assert.equal(r.label, "收件人未解析");
+	assert.ok(!r.label.includes("?"), "占位文案不含问号");
+	// 保守回退：给出可投递的原地址（现行为），不是编造的新地址
+	assert.equal(r.originSessionId, "o-1");
+	assert.equal(r.mailbox, "o-1");
+	const line = recipientLine(r);
+	assert.match(line, /收件人未解析/);
+	assert.match(line, /保守回退/, "回退意图写明");
+	assert.ok(!line.includes("?"), "正文不留问号：" + line);
+});
+
+test("退化文案：无任何 origin 时也不出 `?`（缺地址 = 未解析）", () => {
+	const r = resolveAlertRecipient({ signalOriginSessionId: "" });
+	assert.equal(r.resolved, false);
+	assert.equal(r.label, RECIPIENT_UNRESOLVED);
+	const line = recipientLine(r);
+	assert.ok(!line.includes("?"), line);
+});
+
+test("退化文案：recipient 缺省时 recipientLine 也如实标注", () => {
+	const line = recipientLine(undefined);
+	assert.match(line, /收件人未解析/);
+	assert.ok(!line.includes("?"), line);
+});
+
+/* ------------------------------------------------------------------ */
+/* ③ PM 收件人解析两态                                                 */
+/* ------------------------------------------------------------------ */
+
+test("PM 收件人解析命中：tab 会话 → registry origin → 该席 mailbox 地址 + 展示名", () => {
+	const r = resolveAlertRecipient({
+		tabSessionId: "tab-sid",
+		// 信号侧自带的 origin 与 registry 不一致 → 以 registry（ownership 真源）为准
+		signalOriginSessionId: "stale-origin",
+		tabs: { "tab-sid": { originSessionId: "pm-sid", label: "worker-a" } },
+		mailboxes: { "pm-sid": "mailbox-dir" },
+		seatLabels: { "pm-sid": "pm-seat" },
+	});
+	assert.equal(r.resolved, true);
+	assert.equal(r.originSessionId, "pm-sid");
+	assert.equal(r.mailbox, "mailbox-dir", "投递用 mailbox 地址（不是会话 id）");
+	assert.equal(r.label, "pm-seat", "收件人取 PM 席展示名");
+	assert.match(recipientLine(r), /PM 席解析命中/);
+});
+
+test("PM 收件人解析命中：registry 无行 → 退信号侧 origin；无展示名退会话短 id", () => {
+	const r = resolveAlertRecipient({
+		tabSessionId: "tab-sid",
+		signalOriginSessionId: "0123456789abcdef-xyz",
+		mailboxes: { "0123456789abcdef-xyz": "mailbox-dir" },
+	});
+	assert.equal(r.resolved, true);
+	assert.equal(r.mailbox, "mailbox-dir");
+	assert.match(r.label, /^席 01234567/, "无展示名时如实给会话短 id");
+});
+
+test("PM 收件人解析未命中：registry 有 origin 但邮箱地址表里没有 → 未解析（不猜地址）", () => {
+	const r = resolveAlertRecipient({
+		tabSessionId: "tab-sid",
+		signalOriginSessionId: "o-1",
+		tabs: { "tab-sid": { originSessionId: "pm-sid", label: "worker-a" } },
+		mailboxes: {}, // 地址表空：无法确定可投递地址
+	});
+	assert.equal(r.resolved, false);
+	assert.equal(r.label, RECIPIENT_UNRESOLVED);
+	assert.equal(r.originSessionId, "o-1", "回退保守原地址");
+});
+
+/* ------------------------------------------------------------------ */
+/* ④ 既有五信号语义不破                                                */
+/* ------------------------------------------------------------------ */
+
+test("五信号清单不变（纯异常五信号，状态提醒类不得复活）", () => {
+	assert.deepEqual(
+		[...WATCHDOG_SIGNAL_KINDS].sort(),
+		["err-burst", "out-stuck", "provider-error", "tool-void-burst", "turn-hung"].sort(),
+	);
+});
+
+test("五信号判据阈值不破：resolveThresholds 既有默认值仍在", () => {
+	const th = resolveThresholds({});
+	assert.equal(th.turnHungMin, 20);
+	assert.equal(th.errBurst, 3);
+	assert.equal(th.outStuckMin, 30);
+	assert.equal(th.toolVoidBurstMax, 3);
+	assert.equal(th.silenceGraceMin, 10);
+	assert.equal(th.silenceMaxMin, 120);
+});
+
+/* ------------------------------------------------------------------ */
+/* 陈旧进程检测（补录四十 第 3 点：进程内路径，无外部探针）              */
+/* ------------------------------------------------------------------ */
+
+const { inspectDownlinkVersion } = await import("../watchdog/watchdog.ts");
+const { reportDownlinkVersionDrift, resetVersionAlertOnce } = await import("../core/version-alert.ts");
+
+test("陈旧进程检测：发方/磁盘均一致 → 不告警", () => {
+	const v = inspectDownlinkVersion("abc1234", "abc1234", "abc1234");
+	assert.equal(v.stale, false);
+	assert.equal(v.loaded, "abc1234");
+});
+
+test("陈旧进程检测：发方声明版本 ≠ 本进程加载 → 如实告警（含两侧版本号）", () => {
+	const v = inspectDownlinkVersion("abc1234", "def5678", "def5678");
+	assert.equal(v.stale, true);
+	assert.match(v.detail, /abc1234/);
+	assert.match(v.detail, /def5678/);
+	assert.match(v.detail, /扩展版本不一致/);
+});
+
+test("陈旧进程检测：本进程加载 ≠ 磁盘（进程跑旧代码）→ 如实告警", () => {
+	const v = inspectDownlinkVersion(undefined, "abc1234", "fff9999");
+	assert.equal(v.stale, true);
+	assert.match(v.detail, /过期代码/);
+	assert.match(v.detail, /重载 pi/);
+});
+
+test("陈旧进程检测：+dirty 后缀不参与判定；unknown 一律不可比（不误报）", () => {
+	assert.equal(inspectDownlinkVersion("abc1234+dirty", "abc1234", "abc1234").stale, false);
+	assert.equal(inspectDownlinkVersion(undefined, "unknown", "abc1234").stale, false);
+	assert.equal(inspectDownlinkVersion(undefined, "abc1234", "unknown").stale, false);
+	assert.equal(inspectDownlinkVersion("", "abc1234", "abc1234").stale, false, "老信封无版本字段不误报");
+});
+
+test("陈旧进程检测：每进程只告警一次（不刷屏），重置后可再报", () => {
+	resetVersionAlertOnce();
+	const sent: string[] = [];
+	const deps = {
+		loaded: "old1234",
+		onDisk: () => "new5678",
+		notify: (m: string) => sent.push(m),
+	};
+	const dl = { sender: { label: "x", project: "p", version: "new5678" } };
+	assert.equal(reportDownlinkVersionDrift(dl, deps).stale, true);
+	reportDownlinkVersionDrift(dl, deps);
+	assert.equal(sent.length, 1, "同进程只通知一次");
+	resetVersionAlertOnce();
+	reportDownlinkVersionDrift(dl, deps);
+	assert.equal(sent.length, 2);
+});
+
+test("陈旧进程检测：一致时零通知（只留日志）", () => {
+	resetVersionAlertOnce();
+	const sent: string[] = [];
+	const logs: string[] = [];
+	reportDownlinkVersionDrift(
+		{ sender: { label: "x", project: "p", version: "abc1234" } },
+		{ loaded: "abc1234", onDisk: () => "abc1234", notify: (m) => sent.push(m), log: (m) => logs.push(m) },
+	);
+	assert.equal(sent.length, 0);
+	assert.equal(logs.length, 1, "事实行仍进日志");
+});
+
+/* ------------------------------------------------------------------ */
+/* 磁盘侧收件人解析（真实文件隔离）                                     */
+/* ------------------------------------------------------------------ */
+
+test("resolveRecipientOnDisk：registry + 邮箱地址表就位即命中 PM 席", async () => {
+	const { resolveRecipientOnDisk } = await import("../watchdog/watchdog.ts");
+	const root = mkdtempSync(join(tmpdir(), "pps-recip-"));
+	const mailbox = join(root, "mailbox");
+	mkdirSync(mailbox, { recursive: true });
+	mkdirSync(join(root, "sessions"), { recursive: true });
+	const tabFile = join(root, "sessions", "2026-11-18T00-00-00Z_tab-sid.jsonl");
+	writeFileSync(tabFile, "");
+	writeFileSync(
+		join(root, "tabs.json"),
+		JSON.stringify({
+			tabs: [
+				{ windowId: "@1", label: "worker-a", project: "/p", sessionFile: tabFile, originSessionId: "pm-sid" },
+				// 另一行证明 PM 席展示名来自「它派出的 tab 的 origin 标签」
+			],
+		}),
+	);
+	// 邮箱地址表：文件名前缀 = 地址（listMailFor 同一寻址口径）
+	writeFileSync(join(mailbox, "pm-sid-1700000000000-abcd1234.json"), "{}");
+	const r = resolveRecipientOnDisk("tab-sid", "pm-sid", root, mailbox);
+	assert.equal(r.resolved, true);
+	assert.equal(r.originSessionId, "pm-sid");
+	assert.equal(r.mailbox, "mailbox");
+	assert.equal(r.label, "worker-a", "PM 席展示名 = 它派出的 tab 的 origin 标签");
+});
+
+test("resolveRecipientOnDisk：注册表/邮箱都空 → 未解析但保守回退（不炸）", async () => {
+	const { resolveRecipientOnDisk } = await import("../watchdog/watchdog.ts");
+	const root = mkdtempSync(join(tmpdir(), "pps-recip-empty-"));
+	const r = resolveRecipientOnDisk("tab-sid", "o-1", root, join(root, "nonexistent-mailbox"));
+	assert.equal(r.resolved, false);
+	assert.equal(r.label, RECIPIENT_UNRESOLVED);
+	assert.equal(r.originSessionId, "o-1");
+});
