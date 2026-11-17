@@ -7,7 +7,7 @@
  * same file is the one hard corruption risk of multi-process tabs.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync as readFd, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { WindowInfo } from "../core/tab-env.ts";
@@ -30,10 +30,13 @@ export interface TabRecord {
 	 *  （tombstone）到达即置——存活但已交付的 tab 不再阻挡同仓新派遣。 */
 	releasedAt?: string;
 	/** P10 /attach 纳管（2026-11-08）：用户显式授权控制的手开窗口。只建立
-	 *  控制关系（steer/abort/history），不改变 ownership 语义（无 originSessionId）。 */
-	type?: "attached";
-	/** attached 记录的会话 id（认窗探测所得；sessionFile 尽力定位，可能缺）。
-	 *  steer/abort 的 ctl socket 路径由此派生，不依赖 sessionFile。 */
+	 *  控制关系（steer/abort/history），不改变 ownership 语义（无 originSessionId）。
+	 *  补录四十七（2026-11-18 默认全纳管）后：新窗由扩展自动认领（type=auto-adopted），
+	 *  /attach 退化为「对被 /detach 的窗重新纳管」的显式开关；老 attached 记录照常可读。 */
+	type?: "attached" | "auto-adopted";
+	/** attached / auto-adopted 记录的会话 id（认窗探测所得；sessionFile 尽力定位，
+	 *  可能缺——认不到就留空，不伪造）。steer/abort 的 ctl socket 路径由此派生，
+	 *  不依赖 sessionFile。 */
 	sessionId?: string;
 	createdAt: string;
 	/** 席位标记（SEAT-SINGLE-PM 拍板①③，2026-11-16）：pm=项目管家席位
@@ -81,6 +84,83 @@ function saveTo(path: string, tabs: TabRecord[]): void {
 	renameSync(tmp, path);
 }
 
+/* ------------------------------------------------------------------ */
+/* 跨进程锁（自动认领的幂等基础，补录四十七）                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 读-改-写临界区：O_EXCL lockfile + 陈旧锁接管（与 core/events.ts 同一套
+ * 语义，不发明新锁）。**只给「进程内不天然串行」的写路径用**（upsert/remove
+ * 在事件循环里天然串行，保持原样不动）；自动认领是并发写者的典型场景：
+ * 同一拍里多个 pi 进程各自 tick，都看到「窗口未纳管」→ 必须有一个赢家。
+ */
+export const REGISTRY_LOCK_STALE_MS = 10_000;
+
+/** 进程内重入深度（同进程同路径嵌套调用直接放行：锁保护的是跨进程互斥，
+ *  进程内本就串行；不认出来会自锁——单测实证踩过）。 */
+const lockDepth = new Map<string, number>();
+
+export function withRegistryLock<T>(path: string, fn: () => T): T {
+	const depth = lockDepth.get(path) ?? 0;
+	if (depth > 0) {
+		lockDepth.set(path, depth + 1);
+		try {
+			return fn();
+		} finally {
+			lockDepth.set(path, depth);
+		}
+	}
+	const lock = `${path}.lock`;
+	const deadline = Date.now() + 2000;
+	let fd: number | undefined;
+	while (fd === undefined) {
+		try {
+			fd = openSync(lock, "wx");
+			// 写持有者 pid，供陈旧锁判定/诊断
+			try {
+				writeSync(fd, `${process.pid}\n`);
+			} catch {
+				/* 写入 owner 失败不影响互斥本身 */
+			}
+		} catch (err) {
+			if ((err as { code?: string }).code !== "EEXIST") throw err;
+			// 陈旧锁接管：超过 STALE 阈值一律视为死锁（持有者已崩）
+			try {
+				if (Date.now() - statSync(lock).mtimeMs > REGISTRY_LOCK_STALE_MS) {
+					unlinkSync(lock);
+					continue;
+				}
+			} catch {
+				/* 锁刚被释放：下一轮重试 */
+			}
+			if (Date.now() > deadline) {
+				throw new Error(`registry lock timeout: ${lock}`);
+			}
+			// 忙等（同步路径；锁临界区只有几毫秒）
+			const until = Date.now() + 15;
+			while (Date.now() < until) {
+				/* spin */
+			}
+		}
+	}
+	lockDepth.set(path, 1);
+	try {
+		return fn();
+	} finally {
+		lockDepth.set(path, 0);
+		try {
+			closeSync(fd);
+		} catch {
+			/* 已关 */
+		}
+		try {
+			unlinkSync(lock);
+		} catch {
+			/* 竞态下已被陈旧接管者删除 */
+		}
+	}
+}
+
 /** Registry bound to a file path; default is the user-level path. */
 export function openRegistry(path = registryPath()) {
 	return {
@@ -113,6 +193,36 @@ export function openRegistry(path = registryPath()) {
 			const tabs = loadFrom(path).filter((t) => t.windowId !== windowId);
 			saveTo(path, tabs);
 			return tabs;
+		},
+		/**
+		 * 锁内 set-if-absent（补录四十七，自动认领专用）：已在册 → 返回 false（不覆盖！
+		 * 派遣/手动记录优先于自动认领，绝不降格既有行）；不在册 → 写入并返回 true。
+		 * 多扩展实例并发 tick 同一窗：先拿锁者写，后到者读到已在册 → false，不重复落账。
+		 */
+		adoptIfAbsent(record: TabRecord): boolean {
+			return withRegistryLock(path, () => {
+				const tabs = loadFrom(path);
+				if (tabs.some((t) => t.windowId === record.windowId)) return false;
+				saveTo(path, [...tabs, record]);
+				return true;
+			});
+		},
+		/**
+		 * 锁内定点补丁（认领后补齐 sessionId/sessionFile 用）：按 windowId 合并字段，
+		 * 不存在则不动（返回 undefined）。
+		 */
+		patch(windowId: string, fields: Partial<TabRecord>): TabRecord | undefined {
+			return withRegistryLock(path, () => {
+				const tabs = loadFrom(path);
+				const idx = tabs.findIndex((t) => t.windowId === windowId);
+				if (idx < 0) return undefined;
+				const cur = tabs[idx];
+				if (!cur) return undefined;
+				const next = { ...cur, ...fields, windowId };
+				tabs[idx] = next;
+				saveTo(path, tabs);
+				return next;
+			});
 		},
 	};
 }

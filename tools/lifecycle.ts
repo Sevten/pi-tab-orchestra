@@ -32,7 +32,7 @@ import {
 	sessionIdFromSessionFile,
 } from "../domain/snapshot.ts";
 import { backfillSessionNameLines, buildReopenPiArgs, decideReopen, reopenLabel } from "../domain/reopen-core.ts";
-import { decideClose, quitTabMechanically } from "../infra/close.ts";
+import { decideClose, quitTabMechanically, type CloseDecisionInput } from "../infra/close.ts";
 import {
 	readHandoff,
 	writeHandoff,
@@ -264,7 +264,7 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 				Promise.resolve(process.env.TMUX_PANE ? tmux.currentWindowId() : undefined),
 			]);
 			const decision = decideClose({
-				tab,
+				tab: tab as unknown as CloseDecisionInput["tab"],
 				foregroundWindowId,
 				ownWindowId,
 				isIdle,

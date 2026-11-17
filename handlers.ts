@@ -16,6 +16,8 @@ import { debugLog, debugLogger } from "./core/debug.ts";
 import { notifyQuiet } from "./core/ui-util.ts";
 import { TAB_ENV_VAR } from "./infra/tabs.ts";
 import { openRegistry } from "./domain/ownership.ts";
+import { autoAdoptEnabled } from "./infra/adopt-auto.ts";
+import { startAutoAdopt } from "./infra/adopt-ticker.ts";
 import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, startPolling, sweepOrphanDeliveries, wantsWake, type Mail } from "./delivery/mailbox.ts";
 import { formatUrgentWakeBody } from "./delivery/urgent.ts";
 import { ErrorWatcher, formatErrorMailBody, resolveErrorWatchThreshold, ERROR_WATCH_THRESHOLD_ENV_VAR } from "./watchdog/error-watcher.ts";
@@ -73,6 +75,7 @@ import {
 	tombstoneEventText,
 } from "./infra/idle-exit.ts";
 import { emitEvent, readEvents, resolveEventsRoot } from "./core/events.ts";
+import { selfCheckExtension } from "./core/self-check.ts";
 import { findLastEnter } from "./core/breadcrumbs.ts";
 import { parseTabMarker, projectName, writeTabEnterBreadcrumb } from "./dispatch/dispatch.ts";
 import {
@@ -88,6 +91,7 @@ import {
 	takeDownlink,
 } from "./delivery/downlink.ts";
 import { startWatchdog, type WatchdogHandle } from "./watchdog/watchdog.ts";
+import { reportDownlinkVersionDrift } from "./core/version-alert.ts";
 import { reconcileLedgersFireAndForget } from "./board/reconcile.ts";
 import { piSend, refreshQuestionStatus, type ExtensionState } from "./context.ts";
 import { deliveryRenderMode } from "./domain/projection.ts"; // BOARD-EVENTS-UNIFY P2/P3a
@@ -488,6 +492,30 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		s.mySessionId = ctx.sessionManager.getSessionId();
 		s.mySessionFile = ctx.sessionManager.getSessionFile() ?? "";
 		s.lastCtx = ctx;
+		// 软链消失单（2026-11-18）：扩展自检加载来源——本进程代码目录 + 用户级安装
+		// 软链。异常不静默：写 system(subtype=self-check) 事件 + notifyQuiet 用户可见。
+		// （背景：e2e-marker.ts 会无提醒删除用户级软链，新派 tab 全部 fallback，
+		// 此前无任何告警面。）
+		{
+			const sc = selfCheckExtension();
+			if (!sc.ok) {
+				const text = `[pi-project-switcher] 自检异常：${sc.problem}`;
+				try {
+					emitEvent({
+						type: "system",
+						subtype: "self-check",
+						tab: "self",
+						...(s.mySessionId ? { sessionId: s.mySessionId } : {}),
+						by: "session_start",
+						problem: sc.problem,
+						loadedFrom: sc.loadedFrom,
+					}, { text });
+				} catch (err) {
+					debugLog("[pi-project-switcher]", `self-check event write failed: ${String(err)}`);
+				}
+				notifyQuiet(ctx, text, "warning");
+			}
+		}
 		// 问答通道：挂起问题从会话里的卡片重建（问题不过期、不丢失；/resume、
 		// /resume 到别的会话、fork 都重建，看板始与当前会话一致）。
 		board.clear();
@@ -617,6 +645,22 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			// §6 处置台账（P3a 退役）：origin 侧周期联动写盘退役——提问超时自动
 			// 需追问在读侧（collectRecords）内存视图机械套用；标红提示由渲染端
 			// 判 isStalePending（不自动处置）。
+		}
+		// 默认全纳管（补录四十七，2026-11-18 用户拍板）：自动认领回路。与 watchdog/
+		// 预算不同，它**不按席位门禁**——「任何开启的 tmux 窗口默认都可管理」是场所级
+		// 语义：origin、PM、工人进程都跑这一拍（并发安全由 registry 锁内 set-if-absent
+		// 保证：同一窗只有一个赢家写行 + 落 auto-adopt 事件，其余进程读到已在册即跳过）。
+		// 拍频 15s / 单拍至多 3 窗（首升级爆发分拍落账，理由见 infra/adopt-auto.ts）。
+		s.autoAdopt?.stop();
+		s.autoAdopt = null;
+		if (autoAdoptEnabled()) {
+			s.autoAdopt = startAutoAdopt({
+				listWindows: () => tmux.listWindows(),
+				currentWindowId: () => tmux.currentWindowId(),
+				adoptIfAbsent: (record) => openRegistry().adoptIfAbsent(record),
+				patch: (windowId, fields) => openRegistry().patch(windowId, fields),
+				registryWindows: () => openRegistry().load().map((t) => t.windowId),
+			});
 		}
 		// 空闲计时自杀（§3.3.3 ④）：只在被派遣的 tab 里装表；场地属性不绑会话，
 		// startup/resume 都重读。装表 ≠ 启动：return_project 才 arm。
@@ -1026,7 +1070,17 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// §2.1/§8-9：本会话作为 tab 收到的下行消息（任务书/追加任务）
 		// 立即注入为用户回合；上行投递仍在 onMail。
 		onDownlink(dl) {
+			// **注入优先**（补录四十五硬纪律）：下行队列消费即删（tick 里 onDownlink 返回后
+			// 立即 discardDownlink），故注入必须是本回调的第一件事。任何前置工作抛错或阻塞
+			// = 这条下行永久丢失，且症状与「tab 没自领 kickoff」无法区分——早期版本把版本
+			// 检测插在这里（同步 fork git）曾造成该故障。
 			piSend(() => pi.sendUserMessage(formatDownlinkMessage(dl), { deliverAs: "followUp" }));
+			// 陈旧进程可检测（补录四十，进程内、无外部探针）：注入之后再比版本指纹。
+			// 该调用内部 setImmediate + 全 try/catch，绝不阻塞/抛出投递路径。
+			reportDownlinkVersionDrift(dl, {
+				notify: (msg) =>
+					notifyQuiet(s.lastCtx, msg, "warning"),
+			});
 		},
 	});
 

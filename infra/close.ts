@@ -18,8 +18,10 @@ export interface CloseTabLike {
 	sessionFile?: string;
 	manual?: boolean;
 	originSessionId?: string;
-	/** P10 /attach 纳管记录：只授权 steer/abort，不授权处置。 */
-	type?: "attached";
+	/** P10 /attach 纳管记录：只授权 steer/abort，不授权处置。
+	 *  补录四十七：auto-adopted（默认全纳管的自动认领行）**授权处置**——这正是
+	 *  「默认可管理」的含义；理由仍必填。 */
+	type?: "attached" | "auto-adopted";
 }
 
 /** 台账相位（board TabStatus 的子集 + undefined=无记录按 running 保守处理）。

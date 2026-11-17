@@ -66,7 +66,13 @@ export interface DownlinkEnvelope {
 	kind: "downlink";
 	/** 接收方（tab）会话 id —— 唯一的寻址依据。 */
 	targetSessionId: string;
-	sender: { label: string; project: string; sessionId?: string };
+	sender: {
+		label: string;
+		project: string;
+		sessionId?: string;
+		/** 发方扩展版本指纹（补录四十：陈旧进程可检测，进程内路径）；老信封无此字段。 */
+		version?: string;
+	};
 	/** 消息正文（任务书含契约全文；追加任务为调用方原文）。 */
 	text: string;
 	/** true = 新 tab 的任务书（原样注入）；缺省/false = 追加任务（带前缀）。 */

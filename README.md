@@ -53,13 +53,15 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 
 **监督与处置** — watchdog 常驻只盯纯异常五信号（err-burst / provider-error / tool-void-burst / out-stuck / turn-hung），状态提醒类永不打扰、只上看板；`tab_ack` 投递处置台账（已交付/欠账/追问/放弃），死信与 GC 一条 `--void-stale` / `--gc-*` 收拾干净。
 
-**手动协作同样一等公民** — `/tabs` 手动开/切/关，`/attach` 纳管手动窗口，`/handoff` 前台切换带机械交接简报、回来时自动出回执；`tab_reopen` 零注入重开旧会话供浏览。
+**默认全纳管** — 任何 tmux 里跑着的 pi 窗口都被自动认领进看板与工具面（来源标「自动」，约 15s 内，每拍至多 3 窗），无需 `/attach`；用户显式说「不让碰」的窗才例外：`/detach <windowId>`（临时/持久，进程不动）或 `PI_PPS_UNMANAGED_WINDOWS="@1,@5"`（env 持久排除）。非 pi 窗口（bash/vim 等）不在纳管范围。
+
+**手动协作同样一等公民** — `/tabs` 手动开/切/关/排除，`/attach` 把被 `/detach` 的窗重新纳管（与 `/detach` 成对），`/handoff` 前台切换带机械交接简报、回来时自动出回执；`tab_reopen` 零注入重开旧会话供浏览。
 
 ### 纪律与边界
 
 - **tab 形态是唯一形态**：无 tmux 即无 tab 功能，明确报错、不做进程内降级
 - **投递不靠模型自觉**：投递是扩展在 `agent_settled` 钩子上的机械职责（零 LLM），tab 忘标 `kind` 也兜底为「结论」——原文永远直通用户，不丢弃、不延迟
-- **只看免费，管凭身份**：`tab_history`/`tab_board` 对任何窗口可读；干预类工具只对受管 tab 开放，用户前台窗口与自身窗口拒绝关闭
+- **默认全纳管，排除要显式**：pi 窗口自动进看板与工具面；`/detach` 或 `PI_PPS_UNMANAGED_WINDOWS` 显式排除的窗才不可管（`/attach` 可重新纳管）。硬的边界不变：用户前台窗口与自身窗口永不被关闭，`tab_close` 理由必填并审计入账
 - **紧急唤醒是封闭通道**：`tab_urgent` 只收四个理由码、10 分钟节流、每 tab 每日 3 次封顶，每次唤醒必须事后交代事实
 - **告警永不哄骗**：watchdog 只盯纯异常五信号并陈述事实，不处置、不生成内容；状态提醒一律上看板、不告警
 
@@ -96,7 +98,7 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 | `tab_board` / `/tab-board` | 确定性生命周期看板（同名同源） |
 | `tab_ack` | 投递处置台账（活窗与离线皆可） |
 | `tab_note` / `tab_reopen` | 自由笔记 / 零注入重开旧会话 |
-| `/tabs` / `/attach` | 手动开关切换 / 纳管手动窗口 |
+| `/tabs` / `/detach` / `/attach` | 手动开关切换 / 排除纳管窗（进程不动）/ 重新纳管 |
 | `/handoff` / `/handoff back` | 带简报切前台 / 回切自动出回执 |
 | `/switch-here` / `/switch-project` | 原地迁项目 / 新项目开 tab |
 | `watchdog_events` | 标注告警真伪，攒阈值校准数据 |
@@ -129,8 +131,68 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 ```bash
 npm test                          # 纯函数单测（node:test）
 node scripts/e2e-tabs.ts          # 无模型 e2e：spawn/就绪/粘贴
+npx tsx scripts/e2e-adopt.ts      # 无模型 e2e：默认全纳管（自动认领/detach/attach），隔离 tmux 场地
 debug: PI_PPS_DEBUG=1             # 内部诊断输出到 stderr（默认静默）
 ```
+
+### 冒烟脚本（`scripts/`，改产品口径时同单复跑）
+
+两类：**零模型冒烟**（12 项，隔离 tmp 场地，不发模型、不需要 tmux——`npm run smoke` 跑这一批）
+与**真机 e2e**（`e2e-*`、`smoke-qchannel-tui.mjs`，需 tmux，部分需真模型；按需手动）。
+另有一项归类遗留 `smoke-reopen.ts`（`node --test` 形态，无 tmux、无模型，可单跑，待拍板归位）。
+
+```bash
+npm run smoke                     # 零模型冒烟全量（12 项，逐条记账，约 11~18s）
+npx tsx scripts/run-smoke.ts smoke-counts smoke-board   # 只跑部分
+node scripts/e2e-route.ts         # 真机 e2e（隔离 tmux socket，零模型）示例
+```
+
+`npm run smoke` 跑 `scripts/run-smoke.ts`：逐条串行，**退出码 0 且输出有结论标记**才算过
+（哑绿=失败）；每脚本有断言下限（防悄悄删断言）；90s 超时整组杀；runner 注入
+`PI_PPS_TEST=1` + 事件项目 `smoke-junk` + 兜底隔离 STATE_ROOT（`.tmp/`）。真机 e2e 层
+（`e2e-*`、`smoke-qchannel-tui.mjs`）不进本入口，按需手动。
+
+#### 各脚本覆盖什么 / 哪些需 tmux
+
+**全部 12 项都不需要 tmux、不需要模型、不需要 pi 进程**——它们跑在隔离 tmp 场地
+（`mkdtemp` + 兜底 `STATE_ROOT`）。tmux 只出现在夹具文本与假替身里（如
+`smoke-board-zones` 手工构造 `OwnershipContext`、`smoke-downlink` 用 `fakeTmux`）。
+
+| 脚本 | 守什么（变了就得同步改断言的面） |
+|---|---|
+| `smoke-17.ts` | 信封结构化（必需字段/缺字段留 —/截断标记）、§6 处置台账（入账→ack 五档→幂等→open item）、§8-4 系统通知入队 |
+| `smoke-align.ts` | COMM-ARCH-V2 对齐：接收人列表、懒注入预算折叠、死信口径、`from=user` 作者标记 |
+| `smoke-board.ts` | `tab_board` 工具路径 ≡ `/tab-board` 命令路径逐行一致（+ 非空渲染、缺 ownership 必生差异的否定对照） |
+| `smoke-board-zones.ts` | 看板三区呈现（活窗区/挂账区/历史折叠）+ 存活核对行口径 |
+| `smoke-counts.ts` | 注入面零改写（前缀字节不变、零 `context_edit`）、`turn_end` 边界、⚑ 计数真源 `countsLine` |
+| `smoke-delivery.ts` | `agent_settled` → 机械投递全回路（三种 kind + 未分类兜底） |
+| `smoke-downlink.ts` | 建窗与投递分离、任务书原样注入、取件恰好一次、队列按会话隔离、下行 TTL 收尾 |
+| `smoke-guard20-coexist.ts` | 护栏 20 收窄 × 席位唯一（PM 与同仓活工人共存放行、PM 不放松、工人×工人互斥） |
+| `smoke-origin-budget.ts` | origin 回合预算：无配置场地第 3 次长动作出软提醒且不拦截、老配置字段容忍忽略 |
+| `smoke-retire.ts` | **退役≠移除**：三个退役面在**运行时注册表**里仍注册、description 即退役口径、`execute` 无投递副作用（体内零投递原语）、`--close` 保留、harvest 撤除、settle 接 |
+| `smoke-seat-pm.ts` | SEAT-SINGLE-PM 路径 A：同项目活正席时拒开新管家席、`go` 切焦零下行 |
+| `events-smoke.ts` | 事件日志与旧存储真机对照（`downlink`/`consume` 同 id 同序） |
+
+**不在 `npm run smoke` 内**（需 tmux/真模型故按需手动，或属归类遗留）：
+
+| 脚本 | 需要什么 |
+|---|---|
+| `e2e-tabs.ts` / `e2e-marker.ts` / `e2e-route.ts` | **tmux**（真起 pi TUI 验就绪/面包屑/路由），**零模型** |
+| `e2e-adopt.ts` | **tmux**（默认全纳管：自动认领 / `/detach` / `/attach` 重新纳管 / 本席不认领），**零模型**；`/tmp` 隔离场地（临时 HOME + `PI_CODING_AGENT_DIR`） |
+| `e2e-model.ts` / `e2e-handoff.ts` | tmux + **真模型**（要真跑一个模型回合验 `--model` 生效 / handoff 简报） |
+| `smoke-qchannel-tui.mjs` | tmux + 两个真 pi 进程 + 真模型（提问→答复→@me 全链路） |
+| `smoke-reopen.ts` | 无 tmux，但是 `node --test` 形态（可单跑；归类遗留待拍板） |
+
+**改哪就跑**：动 `board/`、`domain/`、`delivery/`、`dispatch/`、`infra/`、`tools/`、`handlers.ts`、
+`commands.ts` 或任一脚本 → 必跑 `npm run smoke`（纪律正本 `docs/ARCHITECTURE.md` §11）。
+
+纪律（详见 `docs/ARCHITECTURE.md` §11）：
+
+- 脚本断言写的是**产品现状**：产品口径变更（重构路径、解析口径、字段/入口退役）必须同单
+  改脚本断言；断了无人复跑即「守卫自己坏了」（2026-11-17 体检：12 冒烟中 3 真坏）。
+- 不许为了让脚本通过改产品代码；发现产品缺陷上报，不在脚本单里动手。
+- 隔离场地是硬要求：`mkdtemp` + `PI_PROJECT_SWITCHER_STATE_ROOT`/台账目录指 tmp，禁写
+  `~/.pi/agent/pi-project-switcher`。
 
 全回路验证靠真实模型调用与实际使用。新会话的标签、投递记录、面包屑等状态存于 `~/.pi/agent/pi-project-switcher/`，格式变更向后兼容（老 tab 进程可能仍在跑）。
 

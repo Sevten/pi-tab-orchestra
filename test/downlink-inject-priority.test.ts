@@ -1,0 +1,55 @@
+/**
+ * 补录四十五：下行注入优先于版本检测（回归锁）。
+ *
+ * 事故形态：onDownlink 里先做版本检测（同步 fork git），git 变慢/抛错时注入被拖住或跳过，
+ * 而下行队列消费即删 → 消息永久丢失，症状与「kickoff 没自领 / tab 无活动」无法区分。
+ *
+ * 本测试锁两件事：
+ *  ① 源码层：`piSend(...)` 出现在 `reportDownlinkVersionDrift(...)` 之前；
+ *  ② 行为层：版本检测抛错/阻塞时，注入照常发生。
+ */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+test("源码层：handlers 的 onDownlink 先注入再检测（顺序锁）", () => {
+	const src = readFileSync(join(import.meta.dirname, "..", "handlers.ts"), "utf8");
+	const onDownlinkAt = src.indexOf("onDownlink(dl)");
+	assert.ok(onDownlinkAt > 0, "应能找到 onDownlink 回调");
+	const body = src.slice(onDownlinkAt, onDownlinkAt + 2000);
+	const injectAt = body.indexOf("pi.sendUserMessage(formatDownlinkMessage(dl)");
+	const checkAt = body.indexOf("reportDownlinkVersionDrift(dl");
+	assert.ok(injectAt > 0, "注入调用应在回调内");
+	assert.ok(checkAt > 0, "版本检测调用应在回调内");
+	assert.ok(
+		injectAt < checkAt,
+		"注入必须先于版本检测：下行消费即删，任何前置工作失败都会永久丢消息",
+	);
+});
+
+test("行为层：注入不依赖版本检测结果（检测抛错也照常注入）", async () => {
+	// 用最小替身复刻 onDownlink 结构：先注入，再调检测（检测内部吞掉一切异常）
+	const order: string[] = [];
+	const { reportDownlinkVersionDrift, resetVersionAlertOnce } = await import("../core/version-alert.ts");
+	resetVersionAlertOnce();
+
+	const onDownlink = (dl: { sender: { label: string; project: string; version?: string } }) => {
+		order.push("inject");
+		reportDownlinkVersionDrift(dl, {
+			loaded: "aaa1111",
+			onDisk: () => {
+				throw new Error("git hung 3s");
+			},
+			notify: () => {
+				throw new Error("notify boom");
+			},
+		});
+	};
+	onDownlink({ sender: { label: "pm", project: "/p", version: "bbb2222" } });
+	assert.deepEqual(order, ["inject"], "注入发生在检测之前，且检测未抛断流程");
+	// 让 setImmediate 跑完，确认异步段也没把异常冒出来
+	await new Promise<void>((r) => setImmediate(() => setImmediate(r)));
+	assert.deepEqual(order, ["inject"], "异步检测不改变已完成的注入");
+});

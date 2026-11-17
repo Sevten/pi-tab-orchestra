@@ -7,7 +7,8 @@
  *   ① 追加任务：同一投递面（tab_message 的底层原语）写 downlink，空闲 tab 不重派；
  *   ② §8-9 origin→tab 消息回显卡片正文（原文只在 details，上下文留信封头）；
  *   ③ §8-5 多会话队列隔离；§8-4 tombstone/watchdog 旧邮件仍走原路径；
- *   ③ 死信挂账：未取件 downlink 超阈值转 dead-letters.jsonl。
+ *   ③ 下行 TTL 收尾：未取件 downlink 超阈值由 cleanStaleDownlinks 清理出队
+ *      （死信扫 sweepDeadLetters 已于 2026-11-11 拍板退役，见 mailbox.ts tick 注释）。
  *   ④ §8-10 授权分级仅立档、无代码可冒烟（见 COMM-ARCH-V2 §9.2 #10）。
  *
  * 跑法：npx tsx scripts/smoke-downlink.ts
@@ -17,19 +18,21 @@ import { mkdtempSync, readdirSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	cleanStaleDownlinks,
 	formatDownlinkMessage,
 	listDownlinksFor,
 	takeDownlink,
 	writeDownlink,
 } from "../delivery/downlink.ts";
-import { listMailFor, sweepDeadLetters, writeMail } from "../delivery/mailbox.ts";
+import { listMailFor, writeMail } from "../delivery/mailbox.ts";
 import { downlinkCardText } from "../questions/questions.ts";
 import { dispatchToTab } from "../dispatch/dispatch.ts";
 import { openRegistry } from "../domain/ownership.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 
-const ok = (cond: boolean, name: string) => {
-	console.log(`${cond ? "✔" : "✖"} ${name}`);
+/** 断言：name 是断言的名称，invariant 是它守的产品不变量（写清才叫检验力）。 */
+const ok = (cond: boolean, name: string, invariant?: string) => {
+	console.log(`${cond ? "✔" : "✖"} ${name}${invariant ? `  ⟵ ${invariant}` : ""}`);
 	if (!cond) process.exitCode = 1;
 };
 
@@ -127,14 +130,34 @@ ok(
 	"§8-4 一期只入新投递，tombstone/watchdog 仍走原路径",
 );
 
-/* ③ 死信：未取件 downlink 超阈值 → 挂账后出队 */
+/* ③ 下行 TTL：未取件 downlink 超阈值 → cleanStaleDownlinks 清理出队（死信扫已退役） */
 const dead = writeDownlink(legacyDir, { targetSessionId: "dead-tab", sender: FROM, text: "stale", at: "t" });
 const past = new Date(Date.now() - 25 * 3600 * 1000);
 utimesSync(join(legacyDir, `dl-${dead.id}.json`), past, past);
-const swept = sweepDeadLetters(legacyDir, Date.now(), { PI_PPS_DEAD_LETTER_MS: "1000" });
+// 否定对照先（独立目录，避免上面那条 25h 的 dead 污染判据）：
+// **未**超阈值的下行不得被清理——TTL 判据必须真看龄，否则「清理」会退化成
+// 「无条件删」，把仍在等取件的任务书一起抹掉。
+const ttlDir = mkdtempSync(join(tmpdir(), "smoke-downlink-ttl-"));
+const fresh = writeDownlink(ttlDir, { targetSessionId: "fresh-tab", sender: FROM, text: "fresh", at: "t" });
+const kept = cleanStaleDownlinks(ttlDir, 24 * 3600 * 1000, Date.now());
 ok(
-	swept === 1 && readdirSync(legacyDir).includes("dead-letters.jsonl"),
-	"§8-3 downlink 死信 24h 转挂账后出队",
+	kept === 0 && readdirSync(ttlDir).includes(`dl-${fresh.id}.json`),
+	"下行 TTL：未超阈值的未取件下行不被清理",
+	"TTL 按文件龄判定，不误删仍在等取件的任务书",
+);
+rmSync(ttlDir, { recursive: true, force: true });
+const swept = cleanStaleDownlinks(legacyDir, 1000, Date.now());
+ok(
+	swept === 1 && !readdirSync(legacyDir).includes(`dl-${dead.id}.json`),
+	"下行 TTL：超阈值未取件下行清理出队",
+	"cleanStaleDownlinks 按下行 TTL 收尾（e206049 死信扫退役后的唯一收尾路径）",
+);
+// 死信扫已整体退役（e206049 删 sweepDeadLetters + resolveDeadLetterMs）：不得再产挂账文件。
+// 若将来复活，这条会红——提醒先回 BACKLOG/DESIGN 核对拍板是否改变。
+ok(
+	!readdirSync(legacyDir).some((n) => n.startsWith("dead-letter")),
+	"下行 TTL：不产生 dead-letters.jsonl",
+	"e206049 死信扫退役（2026-11-11 拍板），未决下行改由 TTL 收尾",
 );
 
 /* ④ §8-10 授权分级：仅立档，无实施（文档断言） */

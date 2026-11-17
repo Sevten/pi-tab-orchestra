@@ -42,6 +42,7 @@ import type { TabDispositions, DeliveryRecord } from "./dispositions.ts";
 import { fmtDuration } from "../core/ui-util.ts";
 import { debugLog } from "../core/debug.ts";
 import type { OwnershipSummary } from "./reconcile-core.ts";
+import { ownershipVerdict, type LegacyAliveContext, type WindowIdByLabel } from "./reconcile-core.ts";
 import type { BoardFiveState } from "./projection.ts";
 
 /** §15 定稿：每行欠账两计数——进 N（tab→origin 未处置投递）/ 出 N（origin→tab 未消费下行）。 */
@@ -553,12 +554,18 @@ export function mechPhaseOf(r: TabRecord): MechPhase {
 /**
  * 五态判定（已退役为查询过滤条件，BOARD-EVENTS-UNIFY §5 §15 定稿；仅
  * --status 筛选与旧视图兼容继续可用，不再是行级状态或页脚总计）。
+ *
+ * 补录四十一·追加（2026-11-18）：`errStreak → 异常` 一路可过**窗口持有前提**
+ * （可选第二参，传入才生效；缺省保持旧行为，旧调用点零回归）。
+ * 注意与上一行 `orphan-snapshot → 异常` 的**区别**（勿混）：那条判的是「行状态本身
+ * 就是无主快照」（归属判定已经给出结论），不需要也不应再沾窗口前提；本条判的是
+ * 「快照自报的 errStreak」，陈旧快照会外溢到有主的活窗行，故需要窗口前提。
  */
-export function fiveStateOf(r: TabRecord): BoardFiveState {
+export function fiveStateOf(r: TabRecord, windowCtx?: AnomalyWindowContext): BoardFiveState {
 	if (r.status === "running") return "在跑";
 	if (r.status === "orphan-snapshot") return "异常";
 	if ((r.pendingQuestions ?? 0) > 0) return "待答";
-	if ((r.live?.errStreak ?? 0) > 0) return "异常";
+	if (errStreakHighWaterMark(r, windowCtx)) return "异常";
 	const d = r.deliveries;
 	if ((d && (d.debt > 0 || d.followUp > 0 || d.stalePending > 0)) || !isPlaceholderDebt(r.openItems)) return "挂账";
 	return "已结束";
@@ -642,6 +649,47 @@ export function isWindowZoneRow(r: TabRecord, windowLabels?: Set<string>): boole
 	// running 行必须窗口持有才进活窗区；reported 等非终态行仍持窗（消亡者已被标 dead-inferred）
 	if (r.status === "running") return windowLabels.has(r.label);
 	return true;
+}
+
+/**
+ * 异常标记所需的最小「窗口持有」判定上下文（补录四十一）。
+ * 刻意**不依赖** OwnershipSummary.available——tmux 不可用时 available=false，
+ * 但行区仍然保守全计活窗区（`windowHeldLabels` 返回 undefined），此时异常标记
+ * 必须同步保守（保持旧行为），否则 tmux 一挂整块 ⚠ 也会消失。两套口径同源。
+ */
+export interface AnomalyWindowContext {
+	/** label → windowId（registry）。 */
+	windowIdByLabel: WindowIdByLabel;
+	/** tmux 存活 windowId 集合。 */
+	aliveWindowIds: Set<string>;
+	/** 无 windowId 历史行的第二判定路径（窗口名 + 会话新鲜）。 */
+	legacy?: LegacyAliveContext;
+}
+
+/**
+ * 异常标记的窗口持有前提（补录四十一，2026-11-17 steward 假 ⚠ 查证的修复方向）。
+ *
+ * **病灶**：看板行 ⚠ 由渲染侧 `r.live.errStreak > 0` 直接驱动（board-core 旧口径），而
+ * `live` 统计是 mergeSnapshots 按 label 从**全部**现存快照合并来的——含窗口早已不在的
+ * 陈旧快照。于是陈旧快照的 errStreak 外溢到同名新行，活窗行长期显示 `⚠异常`（steward
+ * 实测：明细无 ⚠、watchdog pending 为 0，纯渲染侧假告警）。违反「纯异常信号才告警」——
+ * 误报会稀释真告警的可信度。
+ *
+ * **判据（与三区呈现的「活窗区 = 窗口持有」对齐）**：
+ *  - 给了窗口上下文且**tmux 可用能判定**：仅当该 label 现持窗（或判据为 unknown 的保守
+ *    情形）才认 errStreak；已退/无主快照（orphan-snapshot）/无窗 → 不标。
+ *  - 未给窗口上下文（tmux 不可用 / 测试 / 无归属信息）：**保守回退旧行为**（全认）——
+ *    tmux 一挂就整块静默比假告警更糟。
+ * 口径实现复用 `ownershipVerdict`（与存活核对、reconcile GC、watchdog 同一函数，不漂移）。
+ */
+export function errStreakHighWaterMark(r: TabRecord, windowCtx?: AnomalyWindowContext): boolean {
+	const streak = r.live?.errStreak ?? 0;
+	if (streak <= 0) return false;
+	if (!windowCtx) return true; // 无归属信息/tmux 不可用：保守（行为同旧版）
+	if (r.status === "orphan-snapshot") return false; // 无主快照：进程已不在，errStreak 是残留
+	if (mechPhaseOf(r) === "已退") return false; // 已退/已关闭/已消亡：不对外告警
+	// 窗口持有前提（unknown = 无从判定 → 保守认，与行区口径一致）
+	return ownershipVerdict(r.label, windowCtx.windowIdByLabel, windowCtx.aliveWindowIds, windowCtx.legacy) !== "none";
 }
 
 /** 挂账区义务判据：待处置/未读/⚑提问 或处置欠账。 */
@@ -759,6 +807,19 @@ export function hasDispositionDebt(r: TabRecord): boolean {
 }
 
 /**
+ * 看板来源列（补录四十七，默认全纳管）：派遣 / 自有 / 手动 / 手动-attach / 自动。
+ * 自动 = 扩展自动认领的窗（type=auto-adopted）；行上带 registryType/registryManual
+ * （collectRecords 自 registry 并进来）时按它判，否则退回台账 legacy 的 dispatched 标记。
+ */
+function sourceLabelOf(r: TabRecord): string {
+	const rec = r as TabRecord & { registryType?: "attached" | "auto-adopted"; registryManual?: boolean };
+	if (rec.registryType === "auto-adopted") return "自动";
+	if (rec.registryType === "attached") return "手动-attach";
+	if (rec.registryManual) return "手动";
+	return r.dispatched ? "派遣" : "自有";
+}
+
+/**
  * 渲染看板（§15 定稿机械形态）：默认视图只列活窗口行 + 欠账行，历史行
  * （已退且无欠账）折进计数提示，全量走 collapse:false（--all / --detail）。
  * 列序：名称(项目)|相位|轮次|运行龄|上下文水位|模型|来源|进/出。
@@ -824,7 +885,9 @@ export function renderBoard(
 			lc.age,
 			lc.ctx,
 			lc.model,
-			r.dispatched ? "派遣" : "自有",
+			// 来源列（补录四十七）：派遣 / 自有 / 手动 / 自动（自动认领）——单一来源标签
+			// （infra/manage-scope.ts sourceLabel，覆盖 type=auto-adopted / attached / manual）。
+			sourceLabelOf(r),
 			countsCol(r, { full: opts?.collapse === false }),
 		];
 		lines.push(cols.join(" | "));
@@ -925,7 +988,14 @@ export function countsStateOf(records: TabRecord[], opts?: { ownership?: Ownersh
 export function countsRoster(
 	records: TabRecord[],
 	prev?: Map<string, TabCounts>,
-	opts?: { nowMs?: number; anomalyLabels?: Set<string>; usurge?: string[]; ownership?: OwnershipSummary },
+	opts?: {
+		nowMs?: number;
+		anomalyLabels?: Set<string>;
+		usurge?: string[];
+		ownership?: OwnershipSummary;
+		/** 异常标记的窗口持有前提（补录四十一；缺省 = 保守全认，行为同旧版）。 */
+		anomalyWindows?: AnomalyWindowContext;
+	},
 ): string {
 	const nowMs = opts?.nowMs ?? Date.now();
 	const zones = boardZones(records, opts?.ownership);
@@ -942,8 +1012,13 @@ export function countsRoster(
 		const lc = liveCols(r.live, nowMs);
 		// 异常标记（看板推送口径 v2 · S6，双面可见）：信号面命中或快照自报 errStreak
 		// 都算异常态；异常细节本身由 watchdog 推送（不是正文）。
+		// 补录四十一：errStreak 一路加**窗口持有前提**（`errStreakHighWaterMark`）——陈旧/无窗
+		// 快照的 errStreak 不计，与三区「活窗区=窗口持有」对齐；信号面命中（watchdog 现扫
+		// 活信号）本就有存活核对，不再二次门禁。
 		const anom =
-			opts?.anomalyLabels?.has(r.label) || (r.live?.errStreak ?? 0) > 0 ? " · ⚠异常" : "";
+			opts?.anomalyLabels?.has(r.label) || errStreakHighWaterMark(r, opts?.anomalyWindows)
+				? " · ⚠异常"
+				: "";
 		// 机械摘要（v2 · S3）：回复正文首非空行截断 ~40 字，零 LLM；正文本身不推送
 		const sum = r.summary ? ` · ${oneLineN(r.summary, 40)}` : "";
 		// 记号可读性改造：去掉行首 +/-（相位列已表状态）；出 N 不推送（只 --full 明细）
