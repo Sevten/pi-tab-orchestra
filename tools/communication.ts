@@ -26,6 +26,8 @@ import { callCtl } from "../infra/ctl-socket.ts";
 import { ctlSocketPath } from "../domain/snapshot.ts";
 import { writeDownlink } from "../delivery/downlink.ts";
 import { parseTabMarker, projectName } from "../dispatch/dispatch.ts";
+import { sourceCoordsLine } from "../dispatch/templates.ts";
+import { countActiveTurnsFile } from "../domain/session-reader.ts";
 import { emitEvent, projectForTab } from "../core/events.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
 import {
@@ -110,6 +112,14 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			const tabs = registry.reconcile(await s.tmux.listWindows());
 			const resolved = resolveManagedSocket(tabs, params.windowId);
 			if ("error" in resolved) return textResult(resolved.error);
+			// 源会话坐标（2026-11-17 拍板「无条件附加」）：task:true 任务书与 tab_spawn
+			// 同口径，尾部机械追加定位坐标；task:false 通知类不占版面。
+			const text = params.task
+				? `${params.message}\n\n${sourceCoordsLine(
+						{ sessionId: s.mySessionId, ...(s.mySessionFile ? { file: s.mySessionFile } : {}) },
+						s.mySessionFile ? countActiveTurnsFile(s.mySessionFile) : null,
+					)}`
+				: params.message;
 			try {
 				const dl = writeDownlink(s.mailboxDir, {
 					targetSessionId: resolved.sessionId,
@@ -118,7 +128,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 						project: process.cwd(),
 						...(s.mySessionId ? { sessionId: s.mySessionId } : {}),
 					},
-					text: params.message,
+					text,
 					...(params.task ? { task: true } : {}),
 					at: new Date().toISOString(),
 				});

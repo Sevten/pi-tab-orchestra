@@ -58,6 +58,23 @@ export function repoStateLine(state: { head: string; dirty: string[] } | null): 
 	return `---- Repo state at handoff: HEAD ${state.head}, ${dirtyPart}. Commit your work so changes are attributable.`;
 }
 
+/** 源会话坐标行（2026-11-17 拍板「无条件附加」）：派遣任务书尾部机械追加，
+ *  定位坐标不靠 PM 记性。sessionId/file/turn 字段取不到时如实省略该字段
+ *  （降级不抛错）；at 恒在。纯函数，便于单测。 */
+export function sourceCoordsLine(
+	origin: { sessionId?: string; file?: string },
+	turn: number | null,
+	at: Date = new Date(),
+): string {
+	const parts = [
+		...(origin.sessionId ? [`sessionId=${origin.sessionId}`] : []),
+		...(origin.file ? [`file=${origin.file}`] : []),
+		...(turn != null && Number.isFinite(turn) ? [`turn=${turn}`] : []),
+		`at=${at.toISOString()}`,
+	];
+	return `[源会话坐标·机械附] ${parts.join(" ")}`;
+}
+
 /** Full kickoff message injected into the target session. */
 export function buildKickoff(body: string, contract: string, stateLine = ""): string {
 	const head = stateLine ? `${stateLine}\n\n` : "";
