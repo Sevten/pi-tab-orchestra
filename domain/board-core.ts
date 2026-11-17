@@ -600,6 +600,23 @@ export function countsOf(r: TabRecord): TabCounts {
  * - `未读 3`（我未查看）
  * - `出 1` **仅在 --full** 呈现（默认视图不出现——出向欠账不是「欠我处置」）
  */
+/**
+ * detail 待处置明细取数（补录三十一追加，2026-11-17 晚实证第二缺口）：
+ * ① 全列（单 tab 待处置条数量级小，不构成爆炸面；旧 slice(0,5) 退役）；
+ * ② ⚑（kind:提问）置顶；
+ * ③ kind 过滤（与 tab_board kind 参数配套；过滤后带 shown/total 账）。
+ */
+export function detailPendingDeliveries(
+	r: TabRecord,
+	opts?: { kind?: string },
+): { rows: { id: string; kind: string; settledAt?: string; summary?: string }[]; total: number; questions: number } {
+	const all = r.pendingDeliveries ?? [];
+	const filtered = opts?.kind ? all.filter((d) => d.kind === opts.kind) : all;
+	// ⚑提问置顶（稳定排序：提问在前，其余保持原序）
+	const rows = [...filtered].sort((a, b) => Number(b.kind === "提问") - Number(a.kind === "提问"));
+	return { rows, total: all.length, questions: filtered.filter((d) => d.kind === "提问").length };
+}
+
 export function countsCol(r: TabRecord, opts?: { full?: boolean }): string {
 	const c = countsOf(r);
 	if (c.inCount === 0 && c.outCount === 0 && c.unread === 0) return "—";
@@ -760,7 +777,7 @@ export function hasDispositionDebt(r: TabRecord): boolean {
  */
 export function renderBoard(
 	records: TabRecord[],
-	opts?: { now?: string; nowMs?: number; recentWindowMs?: number; collapse?: boolean; detail?: boolean; debtOnly?: boolean; ownership?: OwnershipSummary; projectionDegraded?: string; project?: string },
+	opts?: { now?: string; nowMs?: number; recentWindowMs?: number; collapse?: boolean; detail?: boolean; debtOnly?: boolean; ownership?: OwnershipSummary; projectionDegraded?: string; project?: string; detailKind?: string },
 ): string {
 	const nowMs = opts?.nowMs ?? Date.now();
 	// 计数真源（补录二十八三区对齐）：头部/页脚同域 = 默认视图（活窗区 ∪ 挂账区）；
@@ -825,13 +842,17 @@ export function renderBoard(
 			if (r.changes) lines.push(`    Changes: ${r.changes.replace(/\s+/g, " ").trim()}`);
 			if (r.openItems && !isPlaceholderDebt(r.openItems)) lines.push(`    Open items: ${r.openItems.replace(/\s+/g, " ").trim()}`);
 			if (r.pendingDeliveries && r.pendingDeliveries.length > 0) {
-				// 可处置提示（单 2 S3）：直接给可直接执行的 ack 目标（id 是权威标识）
+				// 补录三十一追加：全列 + ⚑提问置顶 + kind 过滤（过滤后带 shown/total 账）
+				const dp = detailPendingDeliveries(r, opts?.detailKind ? { kind: opts.detailKind } : undefined);
+				const kindNote = opts?.detailKind ? `（kind=${opts.detailKind}：${dp.rows.length}/${dp.total}）` : `×${dp.rows.length}`;
 				lines.push(
-					`    待处置: ${r.pendingDeliveries
-						.slice(0, 5)
-						.map((d) => `${d.id}（kind:${d.kind}${d.summary ? ` · ${d.summary}` : ""}）`)
-						.join(" · ")}${r.pendingDeliveries.length > 5 ? ` …共 ${r.pendingDeliveries.length} 条` : ""}`,
+					`    待处置${kindNote}: ${dp.rows
+						.map((d) => `${d.kind === "提问" ? "⚑" : ""}${d.id}（kind:${d.kind}${d.summary ? ` · ${d.summary}` : ""}）`)
+						.join(" · ")}`,
 				);
+				if (opts?.detailKind && dp.rows.length < dp.total) {
+					lines.push(`    （另有 ${dp.total - dp.rows.length} 条非 kind=${opts.detailKind}，去 kind 过滤可见）`);
+				}
 			}
 			if (r.note) {
 				const stale = noteStale(r.noteUpdatedAt, nowMs);
@@ -1013,6 +1034,72 @@ export function extractTabEvents(entries: unknown[]): TabTimelineEvent[] {
 	return out;
 }
 
+/* ---------------- 查询结果限量（补录三十一：查询工具结果爆炸治理，2026-11-17 拍板） ---------------- */
+
+/** portfolio full 视图默认限量（按 recency 倒序取最新）。 */
+export const PORTFOLIO_FULL_LIMIT_DEFAULT = 50;
+/** portfolio full 视图单次封顶（超限报错，提示改用筛选/真源考古）。 */
+export const PORTFOLIO_FULL_LIMIT_CAP = 500;
+/** tab_board full 展开默认限量。 */
+export const BOARD_FULL_LIMIT_DEFAULT = 100;
+/** tab_board full 展开单次封顶。 */
+export const BOARD_FULL_LIMIT_CAP = 500;
+/** portfolio 单字段（Outcome/Changes/Open items）截断长度；全文由 tab_history/events.jsonl 兜底。 */
+export const PORTFOLIO_FIELD_CAP = 120;
+
+/** limit 解析：缺省取默认；>cap 报错（提示改用筛选或真源考古）；<=0 报错。 */
+export function resolveFullLimit(limit: number | undefined, dflt: number, cap: number): number {
+	if (limit == null) return dflt;
+	if (!Number.isFinite(limit) || limit <= 0) throw new Error(`limit 必须是正整数（got ${limit}）`);
+	if (limit > cap) throw new Error(`limit ${limit} 超过单次封顶 ${cap}；请改用 tab/status/debt/since 筛选缩小范围，或 grep 事件日志（events.jsonl）/处置台账做全量考古`);
+	return Math.floor(limit);
+}
+
+/** since 解析：缺省 undefined；非法日期报错。 */
+export function parseSinceParam(since: string | undefined): number | undefined {
+	if (since == null) return undefined;
+	const t = Date.parse(since);
+	if (!Number.isFinite(t)) throw new Error(`since 不是可解析的 ISO 日期：${since}`);
+	return t;
+}
+
+/** 行 recency（限量排序用）：lastAt ?? exitedAt ?? closedAt ?? deadAt ?? orphanAt ?? ""。 */
+export function recencyOf(r: TabRecord): string {
+	return r.lastAt || r.exitedAt || r.closedAt || r.deadAt || r.orphanAt || "";
+}
+
+/** 单字段截断：超长截到 cap 字并以「…(N chars)」带账。 */
+export function truncatePortfolioField(s: string | undefined, cap = PORTFOLIO_FIELD_CAP): string | undefined {
+	if (s == null) return undefined;
+	const one = s.replace(/\s+/g, " ").trim();
+	return one.length > cap ? `${one.slice(0, cap)}…(${one.length} chars, 全文 tab_history 定点拉取)` : one;
+}
+
+/**
+ * full 展开限量（tab_board 用）：活窗/欠账行全保留，历史（已结）行按 recency 倒序
+ * 取最新 limit 条；since 只作用于历史行（活窗/欠账是现务，不过滤）。
+ * 返回 rows（应渲染全集）+ total/shown（历史行 筛后总数/实显数，供限量带账行）。
+ */
+export function boundHistoryRows(
+	records: TabRecord[],
+	opts: { limit: number; since?: string },
+): { rows: TabRecord[]; total: number; shown: number } {
+	const keep: TabRecord[] = [];
+	const hist: TabRecord[] = [];
+	for (const r of records) {
+		if (isLiveOrDebtRow(r) || (r.pendingQuestions ?? 0) > 0) keep.push(r);
+		else hist.push(r);
+	}
+	const sinceTs = parseSinceParam(opts.since);
+	const pool = sinceTs == null ? hist : hist.filter((r) => {
+		const rt = Date.parse(recencyOf(r));
+		return Number.isFinite(rt) && rt >= sinceTs;
+	});
+	pool.sort((a, b) => recencyOf(b).localeCompare(recencyOf(a)));
+	const shown = pool.slice(0, opts.limit);
+	return { rows: [...keep, ...shown], total: pool.length, shown: shown.length };
+}
+
 /** portfolio 条目：TabRecord 全量字段 + 该 tab 的事件时间线。 */
 export interface PortfolioTab {
 	label: string;
@@ -1043,13 +1130,46 @@ export interface PortfolioTab {
  * 组装结构化台账视图：统计 + 每 tab 全字段 + 时间线（事件按条目序）。
  * 补录十七（§6）：dispositions = 处置台账记录，逐条转投递/处置两时间线事件
  * （delivered/disposed）并入每 tab 的 timeline（投递→处置时间线）。
+ *
+ * 补录三十一（查询结果爆炸治理，2026-11-17 拍板）：opts.full=false 时默认视图收敛为
+ * 工作集（在跑 + 欠账 + 待答），其余历史折进 history 计数；full=true 展开历史但受
+ * limit（默认 50，封顶 500，超限抛错）与 since 约束，按 recency 倒序取最新。
+ * opts 缺省 = 旧签名全量行为（既有调用/测试不劣化）；工具层显式传 full=false。
+ * status/debt 筛选两种模式都生效（语义与 tab_board 同名参数对齐）。
+ * 单字段截断：Outcome/Changes/Open items 默认 120 字（fieldCap 可调）。
  */
 export function portfolioView(
 	records: TabRecord[],
 	events: TabTimelineEvent[],
 	now?: string,
 	dispositions?: DeliveryRecord[],
-): { generatedAt: string; summary: Record<TabStatus, number> & { total: number; pendingQuestions: number }; tabs: PortfolioTab[] } {
+	opts?: { full?: boolean; limit?: number; since?: string; status?: string; debt?: boolean; fieldCap?: number },
+): { generatedAt: string; summary: Record<TabStatus, number> & { total: number; pendingQuestions: number }; tabs: PortfolioTab[]; history?: { total: number; shown: number }; bounds?: { mode: "workset" | "full"; limit?: number; since?: string; fieldCap: number } } {
+	const full = opts?.full ?? true; // 缺省 = 旧全量行为（工具层显式传 false 走工作集）
+	const fieldCap = opts == null ? undefined : (opts.fieldCap ?? PORTFOLIO_FIELD_CAP); // 旧签名不截字段（兼容）
+	// status/debt 筛选（两模式同生效）
+	let pool = records;
+	if (opts?.status) pool = pool.filter((r) => r.status === opts.status);
+	if (opts?.debt === true) pool = pool.filter(hasDispositionDebt);
+	let historyTotal = pool.length;
+	if (!full) {
+		// 工作集：在跑 + 欠账 + 待答（口径同 isLiveOrDebtRow + pendingQuestions）；
+		// 历史计数 = 被折掉的总数（筛后 - 工作集）
+		const work = pool.filter((r) => isLiveOrDebtRow(r) || (r.pendingQuestions ?? 0) > 0);
+		historyTotal = pool.length - work.length;
+		pool = work;
+	} else if (opts != null) {
+		// full 展开限量：recency 倒序 + since 过滤 + limit 截取（opts 缺省 = 旧行为不限量）
+		const lim = resolveFullLimit(opts.limit, PORTFOLIO_FULL_LIMIT_DEFAULT, PORTFOLIO_FULL_LIMIT_CAP);
+		const sinceTs = parseSinceParam(opts.since);
+		const sorted = [...pool].sort((a, b) => recencyOf(b).localeCompare(recencyOf(a)));
+		const filtered = sinceTs == null ? sorted : sorted.filter((r) => {
+			const rt = Date.parse(recencyOf(r));
+			return Number.isFinite(rt) && rt >= sinceTs;
+		});
+		historyTotal = filtered.length;
+		pool = filtered.slice(0, lim);
+	}
 	const buckets = new Map<string, TabTimelineEvent[]>();
 	for (const ev of events) {
 		const list = buckets.get(ev.label) ?? [];
@@ -1078,7 +1198,7 @@ export function portfolioView(
 	}
 	const counts = { running: 0, reported: 0, exited: 0, closed: 0, "dead-inferred": 0, "orphan-snapshot": 0 } as Record<TabStatus, number>;
 	let pending = 0;
-	const tabs: PortfolioTab[] = records.map((r) => {
+	const tabs: PortfolioTab[] = pool.map((r) => {
 		counts[r.status]++;
 		pending += r.pendingQuestions ?? 0;
 		// 关闭审计事件（tab_close 写入台账字段，portfolio 时间线机械呈现）
@@ -1105,18 +1225,24 @@ export function portfolioView(
 			...(r.deadAt ? { deadAt: r.deadAt, ...(r.deadReason ? { deadReason: r.deadReason } : {}) } : {}),
 			...(r.orphanAt ? { orphanAt: r.orphanAt, ...(r.orphanReason ? { orphanReason: r.orphanReason } : {}) } : {}),
 			...(r.note ? { note: r.note, ...(r.noteUpdatedAt ? { noteUpdatedAt: r.noteUpdatedAt } : {}), ...(r.noteAuthor ? { noteAuthor: r.noteAuthor } : {}) } : {}),
-			...(r.outcome ? { outcome: r.outcome } : {}),
-			...(r.changes ? { changes: r.changes } : {}),
-			...(r.openItems ? { openItems: r.openItems } : {}),
+			...(fieldCap != null && r.outcome ? { outcome: truncatePortfolioField(r.outcome, fieldCap) } : r.outcome ? { outcome: r.outcome } : {}),
+			...(fieldCap != null && r.changes ? { changes: truncatePortfolioField(r.changes, fieldCap) } : r.changes ? { changes: r.changes } : {}),
+			...(fieldCap != null && r.openItems ? { openItems: truncatePortfolioField(r.openItems, fieldCap) } : r.openItems ? { openItems: r.openItems } : {}),
 			...(r.pendingQuestions ? { pendingQuestions: r.pendingQuestions } : {}),
 			...(r.deliveries ? { deliveries: r.deliveries } : {}),
 			timeline: buckets.get(r.label) ?? [],
 		};
 	});
-	return {
+	const base = {
 		generatedAt: now ?? new Date().toISOString(),
-		summary: { total: records.length, running: counts.running, reported: counts.reported, exited: counts.exited, closed: counts.closed, "dead-inferred": counts["dead-inferred"], "orphan-snapshot": counts["orphan-snapshot"], pendingQuestions: pending },
+		summary: { total: pool.length, running: counts.running, reported: counts.reported, exited: counts.exited, closed: counts.closed, "dead-inferred": counts["dead-inferred"], "orphan-snapshot": counts["orphan-snapshot"], pendingQuestions: pending },
 		tabs,
+	};
+	if (opts == null) return base; // 旧签名调用：不加限量字段、不截字段
+	return {
+		...base,
+		history: { total: historyTotal, shown: pool.length },
+		bounds: { mode: full ? ("full" as const) : ("workset" as const), ...(full ? { limit: resolveFullLimit(opts.limit, PORTFOLIO_FULL_LIMIT_DEFAULT, PORTFOLIO_FULL_LIMIT_CAP) } : {}), ...(opts.since ? { since: opts.since } : {}), fieldCap: fieldCap ?? PORTFOLIO_FIELD_CAP },
 	};
 }
 
