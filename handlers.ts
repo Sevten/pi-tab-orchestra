@@ -1052,14 +1052,17 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// §2.1/§8-9：本会话作为 tab 收到的下行消息（任务书/追加任务）
 		// 立即注入为用户回合；上行投递仍在 onMail。
 		onDownlink(dl) {
-			// 陈旧进程可检测（补录四十，进程内路径、无外部探针）：下行落地时顺手比一次
-			// 版本指纹——本进程加载版 vs 发方在信封里自报的版本 vs 磁盘此刻版本。不一致
-			// 如实告警（只通告事实，不拦下行的注入：消息照旧送达）。每进程一次，不刷屏。
+			// **注入优先**（补录四十五硬纪律）：下行队列消费即删（tick 里 onDownlink 返回后
+			// 立即 discardDownlink），故注入必须是本回调的第一件事。任何前置工作抛错或阻塞
+			// = 这条下行永久丢失，且症状与「tab 没自领 kickoff」无法区分——早期版本把版本
+			// 检测插在这里（同步 fork git）曾造成该故障。
+			piSend(() => pi.sendUserMessage(formatDownlinkMessage(dl), { deliverAs: "followUp" }));
+			// 陈旧进程可检测（补录四十，进程内、无外部探针）：注入之后再比版本指纹。
+			// 该调用内部 setImmediate + 全 try/catch，绝不阻塞/抛出投递路径。
 			reportDownlinkVersionDrift(dl, {
 				notify: (msg) =>
 					notifyQuiet(s.lastCtx, msg, "warning"),
 			});
-			piSend(() => pi.sendUserMessage(formatDownlinkMessage(dl), { deliverAs: "followUp" }));
 		},
 	});
 

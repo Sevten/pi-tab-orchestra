@@ -220,7 +220,9 @@ test("陈旧进程检测：+dirty 后缀不参与判定；unknown 一律不可�
 	assert.equal(inspectDownlinkVersion("", "abc1234", "abc1234").stale, false, "老信封无版本字段不误报");
 });
 
-test("陈旧进程检测：每进程只告警一次（不刷屏），重置后可再报", () => {
+const flush = () => new Promise<void>((r) => setImmediate(() => setImmediate(r)));
+
+test("陈旧进程检测：每进程只告警一次（不刷屏），重置后可再报", async () => {
 	resetVersionAlertOnce();
 	const sent: string[] = [];
 	const deps = {
@@ -229,15 +231,17 @@ test("陈旧进程检测：每进程只告警一次（不刷屏），重置后�
 		notify: (m: string) => sent.push(m),
 	};
 	const dl = { sender: { label: "x", project: "p", version: "new5678" } };
-	assert.equal(reportDownlinkVersionDrift(dl, deps).stale, true);
 	reportDownlinkVersionDrift(dl, deps);
+	reportDownlinkVersionDrift(dl, deps);
+	await flush();
 	assert.equal(sent.length, 1, "同进程只通知一次");
 	resetVersionAlertOnce();
 	reportDownlinkVersionDrift(dl, deps);
+	await flush();
 	assert.equal(sent.length, 2);
 });
 
-test("陈旧进程检测：一致时零通知（只留日志）", () => {
+test("陈旧进程检测：一致时零通知（只留日志）", async () => {
 	resetVersionAlertOnce();
 	const sent: string[] = [];
 	const logs: string[] = [];
@@ -245,8 +249,42 @@ test("陈旧进程检测：一致时零通知（只留日志）", () => {
 		{ sender: { label: "x", project: "p", version: "abc1234" } },
 		{ loaded: "abc1234", onDisk: () => "abc1234", notify: (m) => sent.push(m), log: (m) => logs.push(m) },
 	);
+	await flush();
 	assert.equal(sent.length, 0);
-	assert.equal(logs.length, 1, "事实行仍进日志");
+	assert.ok(logs.length >= 1, "事实行仍进日志");
+});
+
+test("补录四十五：版本检测不得阻塞/抛出（磁盘版本计算抛错也不影响）", async () => {
+	resetVersionAlertOnce();
+	const logs: string[] = [];
+	let threw = false;
+	try {
+		reportDownlinkVersionDrift(
+			{ sender: { label: "x", project: "p", version: "bbb2222" } },
+			{
+				loaded: "aaa1111",
+				onDisk: () => {
+					throw new Error("git hung");
+				},
+				notify: () => {
+					throw new Error("notify failed");
+				},
+				log: (m) => logs.push(m),
+			},
+		);
+	} catch {
+		threw = true;
+	}
+	assert.equal(threw, false, "调用本身绝不抛出（同步段）");
+	await flush();
+	// 异步段内抛错也只留日志，不冒泡成未捕获异常
+	assert.ok(logs.some((l) => l.includes("version check failed")), `应留失败日志：${logs.join("|")}`);
+});
+
+test("补录四十五：同步返回 void（调用方不依赖结果，注入优先）", () => {
+	resetVersionAlertOnce();
+	const ret = reportDownlinkVersionDrift({ sender: { label: "x", project: "p", version: "zzz" } });
+	assert.equal(ret, undefined, "返回值 void——调用方无从等待，也就无从阻塞");
 });
 
 /* ------------------------------------------------------------------ */
