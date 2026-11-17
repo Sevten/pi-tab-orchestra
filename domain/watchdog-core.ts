@@ -136,6 +136,9 @@ export interface WatchSignal {
 	detail: string;
 	/** 信号锚时间（ISO），冷却 key 的一部分语义上用 kind+tab 即可。 */
 	at: string;
+	/** 关联的投递 id（out-stuck = downlink id；其余信号为空）。
+	 *  补录四十六：结构化独立字段，邮件/事件可机械取出，无需从 detail 正则抠。 */
+	deliveryId?: string;
 	/** 发方展示标签（信封 sender.label；缺失则评定时如实退「未知发方」）。
 	 *  out-stuck 判定必然给出（字段完整性验收项）；其余信号本字段为空串。
 	 *  设为可选：五信号构造面（evaluateSignals 等）不因新增字段而全面返工，
@@ -422,31 +425,41 @@ export function evaluateOutStuckSignals(
 	for (const d of downlinks) {
 		const age = ageMin(d.queuedAt, now);
 		if (!Number.isFinite(age) || age < th.outStuckMin) continue;
-		// 字段完整性（补录四十）：label/project/sender 三字段一律非空可解析——
-		// 缺省时用**如实占位**（会话短 id / 项目未解析 / 未知发方），不留 `?`
-		// （`?` 分不清「没取到」还是「取到了是问号」）。
-		const toLabel = d.toLabel && d.toLabel !== "?" ? d.toLabel : `未命名下行目标 ${shortSid(d.toSessionId)}`;
-		const toProject = d.toProject && d.toProject !== "?" ? d.toProject : "项目未解析";
-		const sender = d.senderLabel && d.senderLabel !== "?" ? d.senderLabel : "未知发方";
+		// 字段完整性（补录四十，补录四十六收紧口径）：四个归心字段一律机械可解析，
+		// **禁止 `?`**（`?` 分不清「没取到」还是「取到了是问号」）。
+		// 解析不到的命名口径（用户 2026-11-18 拍板）：`未知·<deliveryId 前 8 位>`——
+		// 带上 id 前 8 位，使告警本身就能反查是哪一条下行，而不是"某个未知目标"。
+		const shortId = d.id.slice(0, 8);
+		const unknownName = `未知·${shortId}`;
+		const toLabel = cleanLabel(d.toLabel) ?? unknownName;
+		const toProject = cleanLabel(d.toProject) ?? unknownName;
+		const sender = cleanLabel(d.senderLabel) ?? unknownName;
+		// deliveryId 结构化独立字段（补录四十六）：邮件/事件里可直接取出，无需从正文正则抠。
+		// toSessionId 是收方会话 id（可达性坐标），即使 label 解析不到也应保留。
 		out.push({
 			kind: "out-stuck",
 			originSessionId: d.originSessionId,
 			tabSessionId: d.toSessionId,
 			tabLabel: toLabel,
 			tabProject: toProject,
-			// sender 字段就位（用户拍板字段完整性验收项②）：下行信封的 sender.label，
-			// 缺则如实「未知发方」——此字段同时给出本告警的投递来向。
 			sender,
-			detail: `下行投递 ${d.id} → ${toLabel}（${toProject}）已 ${Math.round(age)} 分钟未被领取/消费（阈 ${th.outStuckMin} 分钟；发方 ${sender}；tab_history 可直达查收）`,
+			deliveryId: d.id,
+			detail: `下行投递 ${d.id} → ${toLabel}（${toProject}）已 ${Math.round(age)} 分钟未被领取/消费（阈 ${th.outStuckMin} 分钟；发方 ${sender}；收方会话 ${d.toSessionId}；tab_history 可直达查收）`,
 			at: d.queuedAt,
 		});
 	}
 	return out;
 }
 
-/** 会话 id 短形态（如实截断，不美化）。 */
-function shortSid(sid: string): string {
-	return sid.length > 8 ? `${sid.slice(0, 8)}…` : sid;
+/**
+ * 归心字段清洗：空串/纯空白/`?` 一律视为「解析不到」→ 返回 undefined，由调用方填
+ * `未知·<id 前 8 位>`。这一层集中处理，避免每个字段各写一遍判断。
+ */
+function cleanLabel(v: string | undefined): string | undefined {
+	if (typeof v !== "string") return undefined;
+	const t = v.trim();
+	if (!t || t === "?") return undefined;
+	return t;
 }
 
 export interface WatchdogState {
@@ -532,13 +545,30 @@ export function findOriginInEntries(entries: unknown[]): { originSessionId: stri
 export function formatAlert(originProject: string, signals: (WatchSignal & { eventId?: string })[]): string {
 	const lines = signals.map((s) => {
 		const base = `- [${s.kind}]${s.eventId ? ` {event ${s.eventId}}` : ""} ${s.detail}`;
-		return `${base}\n  ${recipientLine(s.recipient)}`;
+		return `${base}\n${kvLine(s)}\n  ${recipientLine(s.recipient)}`;
 	});
 	return [
 		`[watchdog] ${originProject} 的 tab 出现 ${signals.length} 个异常信号（确定性轮询，未做任何处置，请判断）：`,
 		...lines,
 		"（处理完请用 watchdog_events 工具把每条 event 标注为 real（真问题）或 false-alarm（虚惊），供阈值校准）",
 	].join("\n");
+}
+
+/**
+ * 归心字段的机械可解析行（补录四十六）：`key=value` 制表风格，供人读也供程序抠。
+ * 四个字段恒出现（解析不到即 `未知·<deliveryId 前 8 位>`），**不用 `?`、不留空**。
+ * 格式固定为 `  tab=<label> · project=<project> · delivery=<id> · sender=<label> · session=<sid>`，
+ * 缺省值也占位（宁可显示"未知·ab12cd34"也不要读者去猜）。
+ */
+export function kvLine(s: WatchSignal): string {
+	const parts = [
+		`tab=${s.tabLabel}`,
+		`project=${s.tabProject}`,
+		...(s.deliveryId ? [`delivery=${s.deliveryId}`] : []),
+		...(s.sender ? [`sender=${s.sender}`] : []),
+		...(s.tabSessionId ? [`session=${s.tabSessionId}`] : []),
+	];
+	return `  ${parts.join(" · ")}`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -553,6 +583,12 @@ export interface WatchdogEvent {
 	originSessionId: string;
 	tabLabel: string;
 	tabProject: string;
+	/** 关联投递 id（out-stuck 有；补录四十六：事件面同样机械可解析）。 */
+	deliveryId?: string;
+	/** 发方标签（out-stuck 有；补录四十六）。 */
+	sender?: string;
+	/** 收方 tab 会话 id（out-stuck 有；告警本身即可定位会话文件）。 */
+	tabSessionId?: string;
 	detail: string;
 	/** 告警时间（ISO）。 */
 	at: string;
@@ -574,6 +610,10 @@ export function appendEvents(
 		originSessionId: s.originSessionId,
 		tabLabel: s.tabLabel,
 		tabProject: s.tabProject,
+		// 补录四十六：归心字段随事件持久化（事故后可从 events.json 反查是哪条下行/哪个席）
+		...(s.deliveryId ? { deliveryId: s.deliveryId } : {}),
+		...(s.sender ? { sender: s.sender } : {}),
+		...(s.tabSessionId ? { tabSessionId: s.tabSessionId } : {}),
 		detail: s.detail,
 		at: s.at || new Date().toISOString(),
 	}));

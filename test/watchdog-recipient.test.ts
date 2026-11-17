@@ -64,19 +64,55 @@ test("out-stuck 字段完整性：label/project/deliveryId/sender 四字段全�
 	assert.ok(Number.isFinite(Date.parse(s.at)), "at 可解析为时间");
 });
 
-test("out-stuck 字段完整性：registry 缺行时仍四字段齐全（如实占位而非 `?`）", () => {
+test("out-stuck 字段完整性：registry 缺行时四字段齐全，命名口径 `未知·<deliveryId 前 8 位>`", () => {
 	const sigs = evaluateOutStuckSignals(
-		[{ id: "dl-x-1-f00d", toSessionId: "0123456789abcdef", queuedAt: ago(99), originSessionId: "o" }],
+		[{ id: "dl-x-1-f00d9e2a", toSessionId: "0123456789abcdef", queuedAt: ago(99), originSessionId: "o" }],
 		TH,
 		NOW,
 	);
-	const s = sigs[0] as WatchSignal & { sender?: string };
-	assert.notEqual(s.tabLabel, "?", "无展示名不用 `?`");
-	assert.match(s.tabLabel, /01234567/, "无展示名退会话短 id（可追溯）");
-	assert.notEqual(s.tabProject, "?", "无项目不用 `?`");
-	assert.match(s.tabProject, /项目未解析/);
-	assert.equal(s.sender, "未知发方", "无发方如实标注");
-	for (const v of [s.tabLabel, s.tabProject, s.sender]) assert.ok(v && v !== "?");
+	const s = sigs[0] as WatchSignal & { sender?: string; deliveryId?: string };
+	// 口径原文：`未知·<deliveryId 前 8 位>`（watchdog-core.ts evaluateOutStuckSignals 注释）。
+	// 期望值从 id 派生而非硬编码：手抄 8 位极易写错（本用例曾把 "dl-x-1-f" 抄成残缺的
+	// "dl-x-1-"（7 位），正是这条断言失败的原因），派生可杜绝同类笔误。
+	const id8 = "dl-x-1-f00d9e2a".slice(0, 8);
+	const expect = `未知·${id8}`;
+	assert.equal(id8.length, 8, "前 8 位就是 8 个字符（口径自检）");
+	assert.equal(s.deliveryId, "dl-x-1-f00d9e2a", "deliveryId 结构化字段");
+	assert.equal(s.tabLabel, expect, "label 解析不到 → 未知·<id 前 8 位>（不是 `?`）");
+	assert.equal(s.tabProject, expect, "project 同口径");
+	assert.equal(s.sender, expect, "sender 同口径");
+	for (const v of [s.tabLabel, s.tabProject, s.sender]) {
+		assert.ok(v && v !== "?", "任何字段都不得是 `?`");
+		assert.ok(s.deliveryId?.startsWith(v.replace("未知·", "")), "占位里的 id 片段可与 deliveryId 对上（可反查）");
+	}
+	assert.equal(s.tabSessionId, "0123456789abcdef", "收方会话 id 保留（可达性坐标）");
+	assert.match(s.detail, /收方会话 0123456789abcdef/, "正文也带上收方会话");
+});
+
+test("out-stuck 字段完整性：邮件正文含机械可解析的归心行（kvLine）", async () => {
+	const { kvLine } = await import("../domain/watchdog-core.ts");
+	const sigs = evaluateOutStuckSignals(
+		[
+			{
+				id: "dl-abc-1-deadbeef",
+				toSessionId: "t-1",
+				toLabel: "worker-a",
+				toProject: "/p",
+				queuedAt: ago(45),
+				originSessionId: "o",
+				senderLabel: "pm-seat",
+			},
+		],
+		TH,
+		NOW,
+	);
+	const line = kvLine(sigs[0] as never);
+	assert.match(line, /tab=worker-a/);
+	assert.match(line, /project=\/p/);
+	assert.match(line, /delivery=dl-abc-1-deadbeef/);
+	assert.match(line, /sender=pm-seat/);
+	assert.match(line, /session=t-1/);
+	assert.ok(!line.includes("?"), "机械行不含 `?`");
 });
 
 test("out-stuck：未达阈值不告警（既有判据不破）", () => {

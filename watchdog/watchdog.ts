@@ -36,6 +36,7 @@ import {
 	evaluateSignals,
 	findOriginInEntries,
 	formatAlert,
+	kvLine,
 	pruneAndFilter,
 	resolveAlertRecipient,
 	recipientLine,
@@ -476,13 +477,34 @@ export function originSessionLastActive(
 	return best > 0 ? new Date(best).toISOString() : null;
 }
 
+/**
+ * 会话 id → 展示 label 的反查（补录四十六）：扫 registry 记下的会话文件目录，
+ * 找 `<ts>_<sessionId>.jsonl`，取该行在 registry 的 label。找不到返回 undefined。
+ * 只读、无副作用；registry 无此会话时是唯一能给出人读坐标的途径。
+ */
+function sessionFileLabel(sessionId: string, root: string): string | undefined {
+	try {
+		for (const t of scanRegistryTabs(root)) {
+			if (!t.sessionFile) continue;
+			if (sessionIdFromSessionFile(t.sessionFile) === sessionId) return t.label;
+		}
+	} catch {
+		/* registry 不可读：无坐标 */
+	}
+	return undefined;
+}
+
 export function scanStuckDownlinks(dir: string, root: string): OutStuckView[] {
 	if (!existsSync(dir)) return [];
 	const reg = new Map<string, { origin?: string; label?: string; project?: string }>();
+	// label → registry 行（补录四十六：收方会话不在 registry 时，用 label 反查项目）
+	const regByLabel = new Map<string, { origin?: string; label?: string; project?: string }>();
 	for (const t of scanRegistryTabs(root)) {
 		if (!t.sessionFile) continue;
 		const sid = sessionIdFromSessionFile(t.sessionFile);
-		reg.set(sid, { origin: t.originSessionId, label: t.label, project: t.project });
+		const row = { origin: t.originSessionId, label: t.label, project: t.project };
+		reg.set(sid, row);
+		regByLabel.set(t.label, row);
 	}
 	const out: OutStuckView[] = [];
 	for (const name of readdirSync(dir)) {
@@ -493,11 +515,18 @@ export function scanStuckDownlinks(dir: string, root: string): OutStuckView[] {
 			const r = reg.get(dl.targetSessionId);
 			const origin = dl.sender.sessionId ?? r?.origin;
 			if (!origin) continue; // 无收件地址：唤起无从投递，不虚报
+			// 收方坐标（补录四十六）：registry 有行用行；registry 无行（典型：route 到既有
+			// 会话，不是派遣 tab）→ 退回 registry 里同 label 的行 / 会话文件反查，仍无则留空
+			// 由 evaluateOutStuckSignals 填 `未知·<id 前 8 位>`（绝不 `?`）。
+			const labelFromSessionFile = sessionFileLabel(dl.targetSessionId, root);
+			const toLabel = r?.label ?? labelFromSessionFile ?? undefined;
+			const byLabel = toLabel ? regByLabel.get(toLabel) : undefined;
+			const toProject = r?.project ?? byLabel?.project ?? undefined;
 			out.push({
 				id: dl.id,
 				toSessionId: dl.targetSessionId,
-				...(r?.label ? { toLabel: r.label } : {}),
-				...(r?.project ? { toProject: r.project } : {}),
+				...(toLabel ? { toLabel } : {}),
+				...(toProject ? { toProject } : {}),
 				queuedAt: dl.at,
 				originSessionId: origin,
 				// 发方标签（补录四十字段完整性）：信封 sender.label 是下行自带的来源事实
@@ -846,7 +875,9 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 				signal: s,
 				line:
 					`[watchdog·异常] ${s.tabLabel}（${s.tabProject}）${s.kind}：${s.detail}` +
-					`（发现 ${stampOf.slice(11, 16)}；证据行即本条，处置后本条不再催办；${recipientLine(rcpt)}）`,
+					`（发现 ${stampOf.slice(11, 16)}；证据行即本条，处置后本条不再催办；${recipientLine(rcpt)}）` +
+					// 补录四十六：归心字段机械可解析行（tab/project/delivery/sender/session）
+					`\n${kvLine(s)}`,
 			});
 		}
 	} catch {
@@ -881,7 +912,9 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 		const rcpt = recipientFor(s);
 		urged.push({
 			originSessionId: s.originSessionId,
-			line: `[watchdog·催办] ${s.tabLabel} 的异常 ${s.kind} 已于看板注入但 ${waited} 分钟无处置动作（证据：${s.detail}；处置即解除；${recipientLine(rcpt)}）`,
+			line:
+				`[watchdog·催办] ${s.tabLabel} 的异常 ${s.kind} 已于看板注入但 ${waited} 分钟无处置动作（证据：${s.detail}；处置即解除；${recipientLine(rcpt)}）` +
+				`\n${kvLine(s)}`,
 			recipient: rcpt,
 		});
 	}
