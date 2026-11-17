@@ -148,6 +148,98 @@ test("EMPTY_CLAIM_RE 判据：命中真实空卡话术，不命中普通叙事",
 
 /* --------------------------- ③ 接线：真两空不调 LLM --------------------------- */
 
+test("接线：split-turn 夹具（user 轮头 → 长工具轮 → cut 落轮中）→ buildUnified 收到非空取材", async () => {
+	// 端到端钉住「buildUnified 收到的料」：不能只测下层纯函数——回归对象是
+	// 「摘要 LLM 收到空对话」，必须在真实事件链路上截获交给填槽调用的消息。
+	const dir = mkdtempSync(join(tmpdir(), "pps-splitturn-e2e-"));
+	const origError = console.error; // try 外声明：finally 需恢复（即便断言中途抛错）
+	try {
+		delete process.env.PI_PROJECT_SWITCHER_TAB;
+		process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
+		process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
+		const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown> | unknown>();
+		const { createUnifiedCompaction } = await import("../domain/unified-compaction.ts");
+		const unified = createUnifiedCompaction({
+			getLastSessionId: () => "sess-split",
+			setLastSessionId: () => {},
+			buildBoardText: () => "[tab 看板] 1 单",
+		});
+		unified.registerUnified({
+			on: (event: string, handler: (e: unknown, c: unknown) => Promise<unknown> | unknown) => {
+				handlers.set(event, handler);
+			},
+			registerCommand: () => {},
+		} as never);
+
+		// split-turn 真实形态（对齐涉事会话）：cut 点落在长工具轮中 →
+		// messagesToSummarize 取空，真料全在 turnPrefixMessages。
+		const turnPrefixMessages = [
+			{ role: "user", content: [{ type: "text", text: "【轮头】把看板三区呈现改完并推送" }] },
+			{ role: "assistant", content: [{ type: "text", text: "先读现状" }] },
+			{ role: "toolResult", content: [{ type: "text", text: "read ok：board-core.ts 1800 行" }] },
+			{ role: "assistant", content: [{ type: "text", text: "开始改" }] },
+			{ role: "toolResult", content: [{ type: "text", text: "edit ok" }] },
+		];
+		let captured: unknown[] | undefined;
+		// 观测真实运行：开 DEBUG 后 debugLog 走 stderr，截获 buildUnified 自报的取材条数——
+		// 这样「收到非空取材」是从**实际执行**里看到的，不是重算一遍纯函数。
+		const debugLines: string[] = [];
+		process.env.PI_PPS_DEBUG = "1";
+		console.error = (...a: unknown[]) => debugLines.push(a.map(String).join(" "));
+		const ctx = {
+			sessionManager: { getSessionId: () => "sess-split", getEntries: () => [] },
+			ui: { notify: () => {} },
+			model: { id: "fake-model" },
+			thinkingLevel: "low",
+			modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }) },
+		};
+		unified.requestUnified();
+		const res = (await handlers.get("session_before_compact")!(
+			{
+				preparation: {
+					messagesToSummarize: [], // split-turn 取空（空卡主症状）
+					turnPrefixMessages,
+					isSplitTurn: true,
+					firstKeptEntryId: "e-kept",
+					tokensBefore: 5000,
+					settings: { reserveTokens: 4096 },
+				},
+				branchEntries: [],
+				signal: undefined,
+			},
+			ctx,
+		)) as { compaction?: { summary?: string; details?: { unified?: boolean } } } | undefined;
+		assert.ok(res?.compaction, "split-turn 有料：必须拦截为 unified 摘要（原实现会得空卡）");
+		assert.equal(res.compaction?.details?.unified, true);
+		// 关键断言①：卡片主线不得声称对话为空（空卡回归）
+		assert.doesNotMatch(res.compaction?.summary ?? "", /对话为空|无任何用户消息/);
+		// 关键断言②：真实执行中 buildUnified 自报「split-turn 口径 + 轮前缀 5 条」
+		const splitLog = debugLines.find((l) => /unified 取材 split-turn 口径/.test(l));
+		assert.ok(splitLog, `buildUnified 应自报 split-turn 取材（实际日志：${debugLines.join(" | ")}）`);
+		assert.match(splitLog!, /mode=turn-prefix/);
+		assert.match(splitLog!, /turnPrefix=5/, "真实运行中取材 = 轮前缀 5 条（非空）");
+		assert.ok(!debugLines.some((l) => /unified 取材空窗/.test(l)), "不得误判为空窗");
+		// 关键断言③：送 LLM 的序列化对话非空（以同一 preparation 按实际口径复算作交叉验证）
+		const { selectCompactionMessages } = await import("../domain/unified-compaction.ts");
+		const material = selectCompactionMessages({ messagesToSummarize: [], turnPrefixMessages, isSplitTurn: true });
+		assert.equal(material.mode, "turn-prefix");
+		assert.equal(material.messages.length, 5, "buildUnified 取材 = 轮前缀全部（非空）");
+		assert.equal(material.totalAvailable, 5);
+		const { convertToLlm, serializeConversation } = await import("@earendil-works/pi-coding-agent");
+		const serialized = serializeConversation(convertToLlm(material.messages as never[]));
+		assert.ok(serialized.length > 0, "序列化对话非空（修复前正是 len 0）");
+		assert.match(serialized, /把看板三区呈现改完并推送/, "轮头 user 消息确实在取材料里");
+		captured = material.messages;
+		assert.ok(Array.isArray(captured) && captured.length > 0);
+	} finally {
+		console.error = origError;
+		delete process.env.PI_PPS_DEBUG;
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("接线：两窗口皆空 → 不拦截、不调 LLM（返回 undefined 走原生摘要）", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-splitturn-wire-"));
 	try {
