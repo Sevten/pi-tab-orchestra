@@ -150,3 +150,48 @@ test("① 端到端：陈旧快照经 mergeSnapshots 合入活窗行后，标记
 	const collapsed = renderBoard(merged as never, { nowMs: NOW, collapse: true });
 	assert.match(collapsed, /…历史 1 单/, "默认视图折进历史计数行（三区口径不因本修复改变）");
 });
+
+/* ------------------------------------------------------------------ */
+/* 实施要求 A 追加：fiveStateOf / --status 筛选 同源门禁                  */
+/* ------------------------------------------------------------------ */
+
+const { fiveStateOf } = await import("../domain/board-core.ts");
+const { applyBoardFilter } = await import("../domain/board-filter.ts");
+
+test("A① fiveStateOf：陈旧快照 errStreak 外溢的行不再判「异常」（窗口前提生效）", () => {
+	// reported 行（有主，非 running）＋陈旧快照 errStreak，窗口已不在
+	const r = { label: "steward", project: "p", status: "reported" as const, lastAt: "t", live: { errStreak: 3 } };
+	assert.equal(fiveStateOf(r, winCtx({ steward: "@1" }, ["@9"])), "已结束", "无窗 → 不判异常");
+	assert.equal(fiveStateOf(r, winCtx({ steward: "@9" })), "异常", "真持有窗口 → 照判异常");
+});
+
+test("A① fiveStateOf：缺省第二参保持旧行为（旧调用点零回归）", () => {
+	const r = { label: "steward", project: "p", status: "reported" as const, lastAt: "t", live: { errStreak: 3 } };
+	assert.equal(fiveStateOf(r), "异常");
+});
+
+test("A② orphan-snapshot → 异常 的分支不受窗口前提影响（勿混：判的是行状态本身）", () => {
+	// 无主快照行即使无窗/无 errStreak 也判异常——归属判定已给出结论
+	const r = { label: "ghost", project: "p", status: "orphan-snapshot" as const, lastAt: "t" };
+	assert.equal(fiveStateOf(r, winCtx({}, [])), "异常");
+	assert.equal(fiveStateOf(r), "异常");
+});
+
+test("A③ tmux 不可用（无上下文）→ status=异常 保守照筛，不因修复而整块静默", () => {
+	const rows = [{ label: "steward", project: "p", status: "reported" as const, lastAt: "t", live: { errStreak: 3 } }];
+	assert.equal(applyBoardFilter(rows, { status: "异常" }).rows.length, 1, "缺省 = 全认（旧行为）");
+	assert.equal(
+		applyBoardFilter(rows, { status: "异常" }, { anomalyWindows: undefined }).rows.length,
+		1,
+		"无上下文 = 全认",
+	);
+});
+
+test("A④ applyBoardFilter：陈旧外溢行不出现在 status=异常，真持有行仍出", () => {
+	const stale = { label: "steward", project: "p", status: "reported" as const, lastAt: "t", live: { errStreak: 3 } };
+	const live = { label: "api-1", project: "p", status: "reported" as const, lastAt: "t", live: { errStreak: 2 } };
+	const ctx = winCtx({ steward: "@1", "api-1": "@9" }, ["@9"]); // steward 窗口已死，api-1 活
+	const hit = applyBoardFilter([stale, live], { status: "异常" }, { anomalyWindows: ctx });
+	assert.deepEqual(hit.rows.map((r) => r.label), ["api-1"], "只筛出真持有窗口的异常行");
+	assert.equal(hit.total, 2, "total 仍是过滤前行数（口径不变）");
+});

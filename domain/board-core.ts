@@ -554,12 +554,18 @@ export function mechPhaseOf(r: TabRecord): MechPhase {
 /**
  * 五态判定（已退役为查询过滤条件，BOARD-EVENTS-UNIFY §5 §15 定稿；仅
  * --status 筛选与旧视图兼容继续可用，不再是行级状态或页脚总计）。
+ *
+ * 补录四十一·追加（2026-11-18）：`errStreak → 异常` 一路可过**窗口持有前提**
+ * （可选第二参，传入才生效；缺省保持旧行为，旧调用点零回归）。
+ * 注意与上一行 `orphan-snapshot → 异常` 的**区别**（勿混）：那条判的是「行状态本身
+ * 就是无主快照」（归属判定已经给出结论），不需要也不应再沾窗口前提；本条判的是
+ * 「快照自报的 errStreak」，陈旧快照会外溢到有主的活窗行，故需要窗口前提。
  */
-export function fiveStateOf(r: TabRecord): BoardFiveState {
+export function fiveStateOf(r: TabRecord, windowCtx?: AnomalyWindowContext): BoardFiveState {
 	if (r.status === "running") return "在跑";
 	if (r.status === "orphan-snapshot") return "异常";
 	if ((r.pendingQuestions ?? 0) > 0) return "待答";
-	if ((r.live?.errStreak ?? 0) > 0) return "异常";
+	if (errStreakHighWaterMark(r, windowCtx)) return "异常";
 	const d = r.deliveries;
 	if ((d && (d.debt > 0 || d.followUp > 0 || d.stalePending > 0)) || !isPlaceholderDebt(r.openItems)) return "挂账";
 	return "已结束";

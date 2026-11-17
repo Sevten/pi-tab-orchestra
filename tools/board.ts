@@ -24,6 +24,7 @@ import { emitEvent, projectForTab, readEmitFailures } from "../core/events.ts";
 import { deliveryReconcileLine, reconcileDeliveryEvents } from "../delivery/delivery-reconcile.ts";
 import { readProjection, projectionRowFor, tabLevelReadNeeded } from "../domain/projection.ts";
 import { presentedAnomaly, renderBoard, resolveRecentWindowMs, resolveFullLimit, boundHistoryRows, BOARD_FULL_LIMIT_DEFAULT, BOARD_FULL_LIMIT_CAP } from "../domain/board-core.ts";
+import type { AnomalyWindowContext } from "../domain/board-core.ts";
 import { reconcileLedgersFireAndForget } from "../board/reconcile.ts";
 import { tmuxUnavailableMessage, type ExtensionState } from "../context.ts";
 
@@ -300,7 +301,17 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				const f = { label: params.label, status: params.status, q: params.q };
 				const filterErr = validateBoardFilter(f);
 				if (filterErr) return textResult(`Error: ${filterErr}`);
-				const filtered = applyBoardFilter(annotated.records, f);
+				// 补录四十一·追加：status=异常 同样过窗口持有前提（陈旧快照 errStreak 不外溢）。
+				// 与看板 ⚠ 标记同源判据；tmux 不可用（ownership.available=false）→ 无上下文 →
+				// 保守全认（行为同旧版）。
+				const anomalyWindows: AnomalyWindowContext | undefined = ownership.available
+					? {
+							windowIdByLabel: ownership.windowIdByLabel,
+							aliveWindowIds: ownership.aliveWindowIds,
+							...(ownership.legacy ? { legacy: ownership.legacy } : {}),
+						}
+					: undefined;
+				const filtered = applyBoardFilter(annotated.records, f, { anomalyWindows });
 				if (filtered.active && filtered.rows.length === 0) {
 					return textResult(zeroHitNote(f, filtered.total));
 				}

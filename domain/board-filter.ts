@@ -6,7 +6,7 @@
  * 命中多行照常渲染，零命中由调用方给一句明示。默认无参 = 现状不过滤。
  */
 
-import { fiveStateOf, type TabRecord } from "./board-core.ts";
+import { fiveStateOf, type TabRecord, type AnomalyWindowContext } from "./board-core.ts";
 
 export const BOARD_FIVE_STATES = ["在跑", "已结束", "待答", "异常", "挂账"] as const;
 export type BoardFilterState = (typeof BOARD_FIVE_STATES)[number];
@@ -49,11 +49,20 @@ function corpusOf(r: TabRecord): string {
 		.toLowerCase();
 }
 
-export function applyBoardFilter(rows: TabRecord[], f: BoardFilter): BoardFilterResult {
+/**
+ * 行级筛选。第三参 `opts.anomalyWindows`（补录四十一·追加）：传给 `fiveStateOf` 的
+ * 窗口持有前提——`status=异常` 不得筛出「陈旧快照 errStreak 外溢」的行。
+ * 缺省 = 旧行为（保守全认），不影响既有调用点。
+ */
+export function applyBoardFilter(
+	rows: TabRecord[],
+	f: BoardFilter,
+	opts?: { anomalyWindows?: AnomalyWindowContext },
+): BoardFilterResult {
 	const total = rows.length;
 	let out = rows;
 	if (f.label) out = out.filter((r) => r.label.startsWith(f.label!));
-	if (f.status) out = out.filter((r) => fiveStateOf(r) === (f.status as BoardFilterState));
+	if (f.status) out = out.filter((r) => fiveStateOf(r, opts?.anomalyWindows) === (f.status as BoardFilterState));
 	if (f.q) {
 		const needle = f.q.toLowerCase();
 		out = out.filter((r) => corpusOf(r).includes(needle));
