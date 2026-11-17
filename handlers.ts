@@ -41,7 +41,16 @@ import { renderHistory, readSessionReading, countActiveTurnsFile } from "./domai
 import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "./infra/ctl-socket.ts";
 import { resolveRegistryModel } from "./domain/remodel-core.ts";
 import { PolicyEnforcer, validatePolicy, type ToolPolicy } from "./core/policy.ts";
-import { OriginBudget, ORIGIN_BUDGET_CONFIG_FILE, ORIGIN_BUDGET_ENV_VAR, resolveOriginBudget } from "./domain/origin-budget.ts";
+import {
+	OriginBudget,
+	DEFAULT_ORIGIN_BUDGET,
+	ORIGIN_BUDGET_CONFIG_FILE,
+	ORIGIN_BUDGET_ENV_VAR,
+	budgetNoticeText,
+	resolveOriginBudget,
+} from "./domain/origin-budget.ts";
+import { supervisionSeatGate } from "./domain/board-core.ts";
+import { readPinnedSeat } from "./board/pm-charter.ts";
 import { POLICY_ENV_VAR, type EntryLike } from "./dispatch/dispatch.ts";
 import { loadMergedDeliveryLedger } from "./domain/dispositions.ts";
 import {
@@ -91,6 +100,32 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	void AUTO_FOLLOW_TICK_MS;
 	/** 空闲自退状态栏 key（tab 侧）。 */
 	const IDLE_STATUS_KEY = "tab-idle";
+	/** 回合预算状态栏 key（origin/PM 席；2026-11-17 软提醒用户可见）。 */
+	const BUDGET_STATUS_KEY = "origin-budget";
+
+	/**
+	 * 监督席门禁取数（2026-11-17 家族收口单）：dispatch 标记 × registry 钉座。
+	 * 钉座读失败按「无钉座」算（conservative：老记录语义）。
+	 */
+	const supervisionGate = () =>
+		supervisionSeatGate({
+			dispatched: Boolean(parseTabMarker(process.env[TAB_ENV_VAR])),
+			pinned: readPinnedSeat(s.mySessionId),
+		});
+
+	/** 回合预算的用户可见形态：状态栏行（每次计数刷新）+ 达阈时一次性 notify。 */
+	const refreshBudgetStatus = (notify = false) => {
+		const b = s.originBudget;
+		if (!b) return;
+		try {
+			s.lastCtx?.ui?.setStatus?.(BUDGET_STATUS_KEY, b.statusText ?? undefined);
+		} catch {
+			/* 无 UI 模式：状态行不显，提醒仍进模型上下文 */
+		}
+		if (notify && b.count >= b.threshold) {
+			notifyQuiet(s.lastCtx, budgetNoticeText(b.count, b.threshold), "info");
+		}
+	};
 
 	const refreshIdleStatus = () => {
 		try {
@@ -520,31 +555,41 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			});
 			s.ctlServer.start();
 		}
-		// origin 回合预算：场地开关——项目级 .pi/origin-budget.json 为正本，env 整体覆盖。
+		// origin 回合预算：软提醒（2026-11-16 拍板：纯软转正、硬拦截退役、默认启用）。
+		// 项目级 .pi/origin-budget.json 为场地显式配置，env 整体覆盖；无配置文件时按内置
+		// 默认（softThreshold=3）启用；显式 {"enabled": false}（文件或 env）可关闭。
 		// 场地属性不绑会话：startup/resume/switch 都重读（/resume 后仍生效）。
-		// 被派遣的 tab 不启用（tab 受 P6 toolPolicy 约束，预算管的是 origin 自己）。
-		if (!parseTabMarker(process.env[TAB_ENV_VAR])) {
+		// 启用口径按**席位**（2026-11-17 家族收口单，supervisionSeatGate）：origin 席与
+		// 钉座 pm 席启用（PM 席也要被提醒派遣；实证 PM 席原零提醒）；纯工人席不启用
+		// （受 P6 toolPolicy 约束）；无钉座老记录保守回退不启用。
+		// 被派遣 tab 是否 dispatched、watchdog 的 dispatched 维度与本门禁互不影响。
+		if (supervisionGate().enabled) {
 			let fileRaw: string | undefined;
 			try {
 				fileRaw = readFileSync(ORIGIN_BUDGET_CONFIG_FILE, "utf8");
 			} catch {
-				/* 无配置文件 = 场地未启用，正常 */
+				/* 无配置文件 = 走内置默认，正常 */
 			}
 			const budget = resolveOriginBudget({
 				envRaw: process.env[ORIGIN_BUDGET_ENV_VAR],
 				fileRaw,
+				defaultConfig: DEFAULT_ORIGIN_BUDGET,
 			});
 			for (const w of budget.warnings) debugLog("[pi-project-switcher]", w);
 			s.originBudget = budget.config ? new OriginBudget(budget.config) : null;
 		} else {
 			s.originBudget = null;
 		}
-		// P9 watchdog（▲已决 2026-11-08：扩展常驻形态）：非派遣会话（origin 侧）
-		// 常驻扫描台账+快照，异常信号经既有邮箱管道唤醒。被派遣 tab 不参与
-		// （被观察对象；多 origin 共享磁盘冷却状态去重）。
+		// P9 watchdog（▲已决 2026-11-08：扩展常驻形态）：常驻扫描台账+快照，异常信号
+		// 经邮箱管道唤醒。启用口径按**席位**（2026-11-17 家族收口单，supervisionSeatGate）：
+		// origin 席与钉座 pm 席启动——PM 席名下待答/欠账须有人催办（实证 ⚑ 幽灵滞留
+		// 1.5h 无催办）；纯工人席不启动（它是被观察对象，tab 侧自身异常走 errorWatcher
+		// 原路）；无钉座老记录保守回退不启动。watchdog 内部的 dispatched 维度（判定收件
+		// 人与「派遣 vs origin」）不受本门禁影响（多 origin 共享磁盘冷却状态天然去重）。
 		s.watchdogHandle?.stop();
 		s.watchdogHandle = null;
-		if (!parseTabMarker(process.env[TAB_ENV_VAR])) {
+		const supGate = supervisionGate();
+		if (supGate.enabled) {
 			s.watchdogHandle = startWatchdog({
 				mailboxDir: s.mailboxDir,
 				log: debugLogger("[pi-project-switcher watchdog]"),
@@ -566,6 +611,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			});
 			// 台账对账 GC（补录十七，触发②session_start）：tmux 存活集合对账，
 			// running 行窗口消亡 →「已消亡(推断)」；顺带清过期快照缓存。fire-and-forget。
+			// 席位口径随 watchdog 同门禁（2026-11-17 家族收口单）：对账是 origin/PM 席的
+			// 监督动作；纯工人席不是收账方。
 			reconcileLedgersFireAndForget(debugLogger("[pi-project-switcher reconcile]"));
 			// §6 处置台账（P3a 退役）：origin 侧周期联动写盘退役——提问超时自动
 			// 需追问在读侧（collectRecords）内存视图机械套用；标红提示由渲染端
@@ -693,6 +740,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		s.policyEnforcer?.onTurnSource(event.source);
 		// origin 回合预算：回合边界同 P6（input = 新回合起点），计数清零
 		s.originBudget?.onInput();
+		s.lastCtx?.ui?.setStatus?.(BUDGET_STATUS_KEY, undefined); // 新回合：预算行归零（0 次不占位）
 	});
 	pi.on("tool_call", (event) => {
 		if (s.policyEnforcer) {
@@ -700,10 +748,15 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			if (d?.block) return { block: true, reason: `${d.reason} [origin instruction turn]`, ...(d.terminate ? { terminate: true } : {}) };
 		}
 		if (s.originBudget) {
-			const b = s.originBudget.onToolCall(event.toolName, {
+			const countedNow = s.originBudget.onToolCall(event.toolName, {
 				nested: Boolean((event as { parentToolCallId?: unknown }).parentToolCallId),
 			});
-			if (b?.kind === "block") return { block: true, reason: `${b.reason} [origin turn budget]` };
+			// 用户可见形态（2026-11-17）：状态栏预算行随计数刷新；达软阈即 notify 一次。
+			// 刚达阈那一次才发通知（count === threshold 且本次计数把它推上去）。
+			if (countedNow) {
+				const b = s.originBudget;
+				refreshBudgetStatus(b.count === b.threshold);
+			}
 		}
 	});
 	pi.on("tool_result", (event) => {

@@ -72,6 +72,8 @@ export interface ExtensionState {
 	deliverySeq: number;
 	/** 补录十七：信封序号（本会话第 N 封投递）。 */
 	envelopeSeq: number;
+	/** P1 1.4：待上交的路由回合（route 命中 PM 身份时置位；turn_end 结算后清）。 */
+	routeClearPending: { at: string; userText: string; targetLabel: string; steward: { cwd: string; sessionId?: string; file?: string } } | null;
 }
 
 /**
@@ -107,6 +109,7 @@ export function createState(pi: ExtensionAPI): ExtensionState {
 		directTalkTabs: new Set<string>(),
 		deliverySeq: 0,
 		envelopeSeq: 0,
+		routeClearPending: null,
 	};
 }
 

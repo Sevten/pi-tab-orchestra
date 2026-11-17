@@ -94,7 +94,9 @@ export async function runDispatch(
 		emitEvent(
 			{
 				type: "spawn",
-				tab: plan.name ?? plan.targetCwd.split("/").filter(Boolean).pop() ?? "tab",
+				// P1 1.1 审计修复：与 registry/窗口 label 同源（prepared.label），否则事件日志
+				// 与台账的 tab 主键不一致，label 解析退化靠前缀猜测。
+				tab: res.label ?? plan.name ?? plan.targetCwd.split("/").filter(Boolean).pop() ?? "tab",
 				// 单 1 必修 2：显式项目（上行事件不得靠 cwd 推断）
 				project: plan.targetCwd,
 				...(res.sessionId ? { sessionId: res.sessionId } : {}),

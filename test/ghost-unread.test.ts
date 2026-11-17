@@ -177,8 +177,13 @@ test("投影快照世代：旧格式快照（缺 gen/字段）不命中，重放
 		writeFileSync(join(root, "events", "snapshot.json"), JSON.stringify({ v: 2, tabs: [], stamps: {} }));
 		const proj = readProjection();
 		assert.equal(proj.degraded, false);
-		assert.ok(!proj.degraded && proj.tabs.get("snap-tab")?.lastReadAt, "重放后 lastReadAt 存在");
+		assert.ok(!proj.degraded && rowOf(proj, "snap-tab")?.lastReadAt, "重放后 lastReadAt 存在");
 		const snaptext = readFileSync(join(root, "events", "snapshot.json"), "utf8");
-		assert.match(snaptext, /"gen": 2/, "重写快照带世代号");
+		assert.match(snaptext, /"gen": 3/, "重写快照带世代号");
 	});
 });
+
+// 2026-11-16 投影行键改 sessionId ?? label：测试统一用 label 取行（projectionRowFor）
+import { projectionRowFor } from "../domain/projection.ts";
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const rowOf = (p: any, label: string) => (!p || p.degraded) ? undefined : projectionRowFor(p, { label });

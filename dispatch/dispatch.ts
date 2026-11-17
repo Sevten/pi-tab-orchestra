@@ -13,22 +13,25 @@ import {
 	buildKickoff,
 	contractReturn,
 	repoStateLine,
+	sourceCoordsLine,
 	type SwitchMode,
 } from "./templates.ts";
 import {
 	findLastEnter,
 	writeEnter,
+	type BreadcrumbRef,
 	type EntryLike,
 } from "../core/breadcrumbs.ts";
 export type { EntryLike };
 import { TAB_ENV_VAR, type Tmux } from "../infra/tabs.ts";
 import { irreversibleSection } from "./templates.ts";
 import { policyClause, type ToolPolicy } from "../core/policy.ts";
-import { projectHolder } from "../core/guards.ts";
+import { projectHolder, pmSeatHolder, pmWorkerCoexistAllowed } from "../core/guards.ts";
 
 /** P6: policy 走独立 env（所有派遣都受限，契约已统一为 return） */
 export const POLICY_ENV_VAR = "PI_PROJECT_SWITCHER_POLICY";
 import type { TabRegistry, TabRecord } from "../domain/ownership.ts";
+import { pinSeat } from "../domain/ownership.ts";
 import { MAILBOX_DIR } from "../core/tab-env.ts";
 import { buildDownlinkEnv, DOWNLINK_ENV_VAR, writeDownlink } from "../core/tab-env.ts";
 import { EXPECTED_SILENCE_ENV_VAR, sessionIdFromSessionFile } from "../domain/snapshot.ts";
@@ -37,6 +40,7 @@ import {
 	execGit,
 	type GitRunner,
 } from "../domain/evidence.ts";
+import { countActiveTurnsFile } from "../domain/session-reader.ts";
 
 export interface DispatchPlan {
 	mode: "adopt" | "clean" | "carry";
@@ -122,6 +126,22 @@ export function projectName(cwd: string): string {
 	return (norm.split("/").pop() || norm) || "/";
 }
 
+/**
+ * 派遣席位判定（SEAT-SINGLE-PM 拍板③，2026-11-16，纯函数）：任务书非空 =
+ * worker（任务工人）；无任务书（route 自动供给的 clean 无 briefing / adopt 无
+ * kickoff）= pm（项目管家席位）。carry 恒有正文 → worker。与 tab 侧 seatOf
+ * （pm-charter，运行时 env+邮箱判）同口径的派遣时静态版本。
+ */
+export function seatOfPlan(plan: DispatchPlan): "pm" | "worker" {
+	const body =
+		plan.mode === "adopt"
+			? (plan.kickoff ?? "")
+			: plan.mode === "clean"
+				? (plan.briefing ?? "")
+				: "carry";
+	return body.trim() ? "worker" : "pm";
+}
+
 /* ------------------------------------------------------------------ */
 /* Session preparation                                                 */
 /* ------------------------------------------------------------------ */
@@ -178,7 +198,11 @@ export function prepareSession(plan: DispatchPlan, originCwd: string, originFile
 
 function tabLabel(file: string, cwd: string): string {
 	const id = file.split("/").pop()?.replace(/\.jsonl$/, "") ?? "tab";
-	return `${projectName(cwd)}-${id.slice(0, 8)}`;
+	// 2026-11-16 标签碰撞修复：pi 会话文件名是「ISO 时间戳_uuid」，slice(0,8)
+	// 只取到「2026-11-」——同月内所有回落标签都同名，看板按 label 关联必然串档。
+	// 改取 uuid 段（无 _ 分隔则退回整个 id）前 8 位，回落标签恢复准唯一。
+	const unique = id.includes("_") ? id.split("_").pop()! : id;
+	return `${projectName(cwd)}-${unique.slice(0, 8)}`;
 }
 
 function touch(file: string): void {
@@ -239,6 +263,8 @@ export interface DispatchDeps {
 	manual?: boolean;
 	/** 护栏 20 同仓并发防护钩子（注入便于单测；缺省直接用 guards.projectHolder）。 */
 	holderOf?: typeof projectHolder;
+	/** 席位唯一防护钩子（SEAT-SINGLE-PM，注入便于单测；缺省 guards.pmSeatHolder）。 */
+	pmSeatOf?: typeof pmSeatHolder;
 }
 
 export async function dispatchToTab(
@@ -263,12 +289,36 @@ export async function dispatchToTab(
 		};
 	}
 
+	// 席位唯一（SEAT-SINGLE-PM 拍板①，2026-11-16）：同项目已有活正席（seat=pm
+	// ∧ 未 released）时硬拒派遣路径 spawn 新管家席位。与护栏 20 正交——branch
+	// 隔离写权，不隔离「谁是管家」，此拒不允许 branch 覆盖；手动开窗不拦。
+	if (!deps.manual && seatOfPlan(plan) === "pm") {
+		const pmHolder = (deps.pmSeatOf ?? pmSeatHolder)(deps.tabs, plan.targetCwd);
+		if (pmHolder) {
+			return {
+				ok: false,
+				message:
+					`project ${plan.targetCwd} already has a live project-manager seat: tab "${pmHolder.label}" (${pmHolder.windowId}). ` +
+					"One project holds one PM seat; route to it (or focus it with /tabs) instead of spawning a second steward. " +
+					"Worker dispatches (with a task book) are not blocked by this guard.",
+			};
+		}
+	}
+
 	// 护栏 20（同仓并发防护）：目标仓已被另一存活 tab 持有 → 拒绝，除非带显式
 	// branch/worktree 隔离声明（记入 registry，机械判定零 LLM）。手动开窗是用户
 	// 本人在场的选择，不拦。
 	if (!deps.manual) {
 		const repoHolder = (deps.holderOf ?? projectHolder)(deps.tabs, plan.targetCwd);
-		if (repoHolder && !plan.branch?.trim()) {
+		// 护栏 20 收窄（2026-11-17 拍板，软层先行）：供给目标为 PM 席位时，同仓活
+		// 工人窗放行——PM 不写码，无写写冲突；同仓不变式变为「至多 1 个 PM + N 个
+		// 工人」。持有者无 seat 标记按现行为拒；工人×工人维持互斥（branch 声明路径
+		// 不变）；席位唯一检查（上方）保证已有活 PM 时不再供给第二个 PM。
+		if (
+			repoHolder &&
+			!plan.branch?.trim() &&
+			!pmWorkerCoexistAllowed(repoHolder, seatOfPlan(plan))
+		) {
 			return {
 				ok: false,
 				message:
@@ -283,6 +333,16 @@ export async function dispatchToTab(
 	// manager saying "repo is at X, two uncommitted files — don't touch them"),
 	// not kept in a hidden ledger. Non-git projects simply get no line.
 	const repoState = await captureRepoState(deps.git ?? execGit, plan.targetCwd);
+
+	// P1 1.1 origin 侧首录：spawn 前（消除 tab 进程先读文件的首录竞态）持久写入
+	// enter 面包屑；tab 侧 session_start 的同名写入降级为去重更新（见函数注释）。
+	if (!deps.manual && deps.origin.sessionId) {
+		writeOriginEnterBreadcrumb(prepared.file, {
+			cwd: deps.origin.cwd,
+			sessionId: deps.origin.sessionId,
+			...(deps.origin.file ? { file: deps.origin.file } : {}),
+		});
+	}
 
 	// Env marker: the tab-side extension reads it at session_start to write
 	// the enter breadcrumb and route return_project through the mailbox.
@@ -306,6 +366,15 @@ export async function dispatchToTab(
 	// §2.1 职责收窄：建窗（本函数前半）与投递（writeDownlink）是两个原语；
 	// tab_spawn/tab_message 都只调用这同一个投递面。
 	const message = buildDispatchMessage(plan, projectName(deps.origin.cwd), repoState);
+	// 源会话坐标（2026-11-17 拍板「无条件附加」）：任务书尾部机械追加定位坐标，
+	// 不靠 PM 手写。tab_spawn/adopt/carry 都走本组装面，天然覆盖；turn = origin
+	// 会话文件已落盘的用户轮次（实时统计；file 缺省时诚实省略，不猜）。
+	const messageWithCoords = message
+		? `${message}\n\n${sourceCoordsLine(
+				deps.origin,
+				deps.origin.file ? countActiveTurnsFile(deps.origin.file) : null,
+			)}`
+		: message;
 	const mailboxDir = deps.mailboxDir ?? MAILBOX_DIR;
 	const downlinkEnv = message ? buildDownlinkEnv(mailboxDir) : null;
 
@@ -344,6 +413,8 @@ export async function dispatchToTab(
 		...(deps.manual ? { manual: true } : {}),
 		...(!deps.manual && marker && deps.origin.sessionId ? { originSessionId: deps.origin.sessionId } : {}),
 		...(plan.branch?.trim() ? { branch: plan.branch.trim() } : {}),
+		// 席位标记（SEAT-SINGLE-PM 拍板③）：只记派遣路径；手动窗无 seat（普通会话）。
+		...(!deps.manual ? { seat: seatOfPlan(plan) } : {}),
 		createdAt: new Date().toISOString(),
 	});
 
@@ -360,13 +431,13 @@ export async function dispatchToTab(
 				project: deps.origin.cwd,
 				...(deps.origin.sessionId ? { sessionId: deps.origin.sessionId } : {}),
 			},
-			text: message,
+			text: messageWithCoords,
 			task: true,
 			at: new Date().toISOString(),
 		});
 		deps.onKickoff?.({
 			nonce: dl.id,
-			message,
+			message: messageWithCoords,
 			windowId: spawn.windowId,
 			label: prepared.label,
 			mailboxDir: downlinkEnv.env.mailbox,
@@ -385,6 +456,25 @@ export async function dispatchToTab(
 		windowId: spawn.windowId,
 		label: prepared.label,
 	};
+}
+
+/**
+ * P1 1.1（DESIGN-STEWARDS §12/§13）：origin 侧首录 enter 面包屑——派遣方在 spawn
+ * 时刻把「这单存在、从哪派来」先持久写进 tab 会话文件，权威顺序倒转：tab 侧
+ * writeTabEnterBreadcrumb 靠 findLastEnter 去重降级为「已存在即不写」的更新语义。
+ * tab 扩展未加载时（监督盲区 BACKLOG 在案），origin→tab 的派遣链路仍可追溯。
+ * 已有 enter（重派 dormant 会话）返回 false，不覆盖既有指针；文件不可读返回 false。
+ */
+export function writeOriginEnterBreadcrumb(file: string, from: BreadcrumbRef): boolean {
+	let sm: SessionManager;
+	try {
+		sm = SessionManager.open(file);
+	} catch {
+		return false;
+	}
+	if (findLastEnter(sm.getEntries() as EntryLike[])) return false;
+	writeEnter({ appendCustomEntry: (type, data) => sm.appendCustomEntry(type, data) }, from);
+	return true;
 }
 
 /** Parsed PI_PROJECT_SWITCHER_TAB env marker. */

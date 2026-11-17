@@ -221,7 +221,7 @@ describe("单 1 验收补充：新代码下连续交付 3 次 → 台账/事件/
 					{ stateRoot: root },
 				);
 			}
-			const [{ collectRecords }, { readProjection }, { loadMergedDeliveryLedger }] = await Promise.all([
+			const [{ collectRecords }, { readProjection, projectionRowFor }, { loadMergedDeliveryLedger }] = await Promise.all([
 				import("../board/board.ts"),
 				import("../domain/projection.ts"),
 				import("../domain/dispositions.ts"),
@@ -229,7 +229,7 @@ describe("单 1 验收补充：新代码下连续交付 3 次 → 台账/事件/
 			const boardCount = (): number =>
 				collectRecords([], "origin-consistency", { available: false, windowIdByLabel: new Map(), aliveWindowIds: new Set() })
 					.records.find((r) => r.label === "tab-c")?.counts?.inCount ?? 0;
-			const unackedCount = (): number => readProjection().degraded ? -1 : (readProjection() as { tabs: Map<string, { unacked: Map<string, unknown> }> }).tabs.get("tab-c")?.unacked.size ?? 0;
+			const unackedCount = (): number => { const p: any = readProjection(); return p.degraded ? -1 : projectionRowFor(p, { label: "tab-c" })?.unacked.size ?? 0; };
 			const missing = (): number => {
 				const ids = new Set<string>();
 				for (const e of readEvents(join(root, "events", "consistency-proj"))) {

@@ -88,6 +88,7 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 | 工具 / 命令 | 一句话 |
 |---|---|
 | `tab_spawn` | 派遣新 tab（clean / adopt / carry，可钉模型与任务边界） |
+| `route` / `go` | 带话切换（接力信封必填）/ 纯切现场（零投递）——同项目多窗只认管家正席（seat=pm），非正席窗看板标「·副席」 |
 | `tab_message` | 给已有 tab 追加任务（不打断当前回合） |
 | `tab_history` | 拉取 tab 的过程/对话/分支视图（零协作前提） |
 | `tab_steer` / `tab_abort` | 打断纠偏 / 中止回合（进程留窗） |
@@ -103,6 +104,25 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 完整命令参考与配置项 → docs/GUIDE.md（即将发布）。
 
 命名说明：`tab_spawn` 是派遣的正名——v2 收窄后它只派生新子 tab，不再"切换"当前会话；旧名 `switch_project`/`switch_project` 仅为 schema 兼容保留的废弃别名。`return_project`/`ask_user` 已退役：投递是扩展的机械职责，tab 结束回合即自动送达。
+
+## origin 回合预算（软提醒）
+
+指挥席（origin 席 / PM 席）会话内**非只读工具调用**每回合计数，第 3 次起在该次工具结果
+尾部追加一行提醒（考虑 `tab_spawn` 派遣）——**只提醒，永不拦截**（硬拦截已退役）。
+用户也能看见：状态栏常驻一行 `预算 N/3`（达阈带 `⚠`），达阈那一次另有一条通知。
+
+- **计数口径 = 豁免制**：豁免 `read/grep/find/ls` 与本扩展自有工具（`tab_*`/`portfolio`/
+  `list_*`/`route`/`go` 等），**未列出的工具一律计数**（含 bash/edit/write 与任何第三方
+  扩展工具如 web_search/MCP）。
+- **启用口径 = 席位**：origin 席与 registry 钉座 `seat=pm` 启用；纯 worker 席不启用
+  （受 toolPolicy 约束）；无钉座老记录保守回退不启用。
+- 配置优先级：env `PI_PROJECT_SWITCHER_ORIGIN_BUDGET`（JSON 整体覆盖）>
+  项目级 `.pi/origin-budget.json` > 内置默认；字段：`enabled` / `softThreshold` /
+  `exemptTools`。**显式关闭**：`{"enabled": false}`（文件或 env）。
+- 老配置兼容：`longTools`（黑名单语义）按并集并入 `exemptTools`，不崩、不会变成全豁免；
+  `hardThreshold` / `maxConsecutiveBlocks` 已退役，静默容忍忽略。
+- watchdog 启用口径同此席位判据（PM 席也起 watchdog；纯 worker 席不起，tab 侧异常走
+  errorWatcher 原路）。
 
 ## 开发
 

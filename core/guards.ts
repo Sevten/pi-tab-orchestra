@@ -72,6 +72,8 @@ export interface HolderLike {
 	project?: string;
 	/** 已回执/自退的 tab 不再计持有（存活 ∧ running 相位，2026-11-08）。 */
 	releasedAt?: string;
+	/** 席位标记（SEAT-SINGLE-PM）：老记录无此字段视为普通会话。 */
+	seat?: "pm" | "worker";
 }
 
 /** 路径归一（去尾斜杠）后比对；机械判定，零 LLM。 */
@@ -80,11 +82,35 @@ function sameDir(a: string, b: string): boolean {
 }
 
 /**
+ * 哪个存活 tab 是目标项目的活管家席位（SEAT-SINGLE-PM 拍板①，2026-11-16）：
+ * 按 project 目录判定，seat=pm ∧ 未 released。席位唯一硬拒据此判定；与
+ * projectHolder（写权隔离）正交——branch 隔离写权，不隔离「谁是管家」。
+ */
+export function pmSeatHolder(tabs: HolderLike[], targetCwd: string): HolderLike | undefined {
+	return tabs.find(
+		(t) => typeof t.project === "string" && sameDir(t.project, targetCwd) && !t.releasedAt && t.seat === "pm",
+	);
+}
+
+/**
  * 哪个存活 tab 正持有目标项目仓（按 project 目录判定）。dispatch 前检查：
  * 命中且无显式 branch/worktree 声明 → 拒绝（两个 tab 同改一个仓是真实事故面）。
  * 相位修正（2026-11-08 校准）：持有 = 存活 ∧ 未交付——已回执（return_project）
  * 或自退（tombstone，releasedAt 置位）的 tab 不再在写，不再阻挡新派遣。
  */
+/**
+ * 护栏 20 收窄（2026-11-17 实测盲区修复，纯函数）：供给目标为 PM 席位且同仓持有者
+ * 是活工人（seat=worker）→ 放行共存（PM 不写码，无写写冲突）。新不变式：同仓 =
+ * 至多 1 个 PM + N 个工人。持有者无 seat 标记（老记录/手动窗）按现行为拒（向后
+ * 兼容）；工人×工人维持互斥（单写者不变量不削弱）。
+ */
+export function pmWorkerCoexistAllowed(
+	holder: { seat?: "pm" | "worker" },
+	targetSeat: "pm" | "worker",
+): boolean {
+	return targetSeat === "pm" && holder.seat === "worker";
+}
+
 export function projectHolder(tabs: HolderLike[], targetCwd: string): HolderLike | undefined {
 	return tabs.find(
 		(t) =>

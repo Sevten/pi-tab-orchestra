@@ -10,7 +10,6 @@ process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
 process.env.PI_PROJECT_SWITCHER_BOARD_DIR = root;
 process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 process.env.PI_PPS_BOARD_TICK_MS = "250";
-process.env.PI_PPS_COMPACT_IDLE_MIN = "9999";
 
 const sent: { customType: string; content: string }[] = [];
 const handlers = new Map<string, (e: unknown, ctx: unknown) => Promise<unknown> | unknown>();
@@ -61,7 +60,7 @@ console.log("⚑ 在计数行中:", last.content.includes("⚑ 1"));
 console.log("推送序列:", sent.map((s) => s.customType).join(" → "));
 console.log("context_edit 条目数:", entries.filter((e) => (e as { type?: string }).type === "context_edit").length);
 
-for (const k of ["PI_PROJECT_SWITCHER_STATE_ROOT", "PI_PROJECT_SWITCHER_BOARD_DIR", "PI_PROJECT_SWITCHER_BOARD_TTL_MS", "PI_PPS_BOARD_TICK_MS", "PI_PPS_COMPACT_IDLE_MIN"]) delete process.env[k];
+for (const k of ["PI_PROJECT_SWITCHER_STATE_ROOT", "PI_PROJECT_SWITCHER_BOARD_DIR", "PI_PROJECT_SWITCHER_BOARD_TTL_MS", "PI_PPS_BOARD_TICK_MS"]) delete process.env[k];
 rmSync(root, { recursive: true, force: true });
 if (ctxEntries.length !== 1 || !modelText().startsWith(prefixBeforeQuestion) || last.customType !== "tab-counts" || !last.content.includes("⚑ 1")) {
 	console.error("---- smoke FAILED ----");

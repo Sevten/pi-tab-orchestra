@@ -53,6 +53,29 @@ test("parseReportMessage: 抬头 + 骨架小节", () => {
 	assert.equal(r.lastAt, "2026-01-01T00:00:00Z");
 });
 
+test("parseReportMessage：新格式头带 sid，解析精确归属（2026-11-17 拍板）", () => {
+	const r = parseReportMessage(
+		[
+			"[report from tab api-1a2b (api) sid:s-new-gen]",
+			"",
+			"Outcome: done",
+			"Changes: a.ts",
+			"Open items: none",
+		].join("\n"),
+	);
+	assert.ok(r);
+	assert.equal(r.sessionId, "s-new-gen", "sessionId 精确归属，不再靠 label+时点判据");
+	assert.equal(r.label, "api-1a2b");
+	assert.equal(r.outcome, "done");
+});
+
+test("parseReportMessage：老格式降级路径——label 匹配兜底 + sessionId 缺省（如实不静默）", () => {
+	const r = parseReportMessage("[report from tab api-1a2b (api)]\n\nOutcome: ok");
+	assert.ok(r, "老格式仍解析（label+dropStaleLabelReport 时点判据兜底，行为等同现状）");
+	assert.equal(r.sessionId, undefined, "老格式无 sid，如实缺省");
+	assert.equal(r.outcome, "ok");
+});
+
 test("parseReportMessage: 非回执消息返回 null", () => {
 	assert.equal(parseReportMessage("普通用户消息"), null);
 	assert.equal(parseReportMessage("[report from tab broken"), null);
@@ -119,8 +142,8 @@ test("renderBoard（§15 机械形态）：表头列序 + 机械三元组相位 
 	]);
 	const lines = text.split("\n");
 	// 记号可读性改造（2026-11-11）：头部只有 活窗/待处置/未读；出 N 只在 --full 明细列
-	assert.match(lines[0], /^\[tab 看板\] 活窗 2 · 待处置 3⚑1 · 未读 0$/);
-	assert.equal(lines[1], "  图例：待处置=tab 交回但我未认定 · 未读=我未查看 · ⚑=等我回答 · 异常=需查证");
+	assert.match(lines[0], /^\[tab 看板\] 活窗 2 · 挂账 \d+ · 待处置 3⚑1 · 未读 0$/);
+	assert.equal(lines[1], "  图例：待处置=tab 交回但我未认定 · 未读=我未查看 · ⚑=等我回答 · 异常=需查证 · 挂账=已退/无窗行，义务未清");
 	assert.equal(lines[2], "名称(项目) | 相位 | 轮次 | 运行龄 | 上下文水位 | 模型 | 来源 | 待处置/未读");
 	// 紧急度排序：⚑提问 > 活窗 > 欠账；相位 = 机械三元组
 	assert.match(text, /api-1 \(api\) \| 回合内 \| .* \| 自有 \| 待处置 1⚑$/m);
@@ -132,7 +155,7 @@ test("renderBoard（§15 机械形态）：表头列序 + 机械三元组相位 
 	assert.ok(!text.includes("done-4 ("), "历史行折叠为计数提示（默认视图只列活窗+欠账）");
 	assert.ok(!text.includes("要点"), "要点列退役（§15 定稿）");
 	assert.ok(!text.includes("最近工具"), "最近工具列退役（§15 定稿）");
-	assert.match(text, /…已退历史 2 单（--full 或 \/portfolio 展开）/);
+	assert.match(text, /…历史 2 单（--full 或 \/portfolio 展开）/);
 });
 
 test("renderBoard --all：头部与页脚计数同域（默认视图），已退/兜底行不进头部（2026-11-11 口径统一回归）", () => {
@@ -146,7 +169,7 @@ test("renderBoard --all：头部与页脚计数同域（默认视图），已退
 	const lines = text.split("\n");
 	const footer = lines[lines.length - 1];
 	const core = footer.slice("[tab 计数] ".length);
-	assert.match(core, /^活窗 2 · 待处置 3 · 未读 0$/);
+	assert.match(core, /^活窗 2 · 挂账 \d+ · 待处置 3 · 未读 0$/);
 	assert.ok(!core.includes("出 9"), "已退行出 9 不进合计");
 	assert.ok(lines[0].includes(core), `头部与页脚同域：header=${lines[0]} footer=${core}`);
 	assert.ok(text.includes("old-exited ("), "--all 照显历史行但不计数");
@@ -175,7 +198,7 @@ test("renderBoard: 缺值填 —；已结束行照排轮次/龄/ctx%（补录十
 
 test("renderBoard: 空看板", () => {
 	const text = renderBoard([]);
-	assert.equal(text.split("\n")[0], "[tab 看板] 活窗 0 · 待处置 0 · 未读 0");
+	assert.equal(text.split("\n")[0], "[tab 看板] 活窗 0 · 挂账 0 · 待处置 0 · 未读 0");
 	assert.match(text, /图例：/);
 	assert.match(text, /没有 tab 记录/);
 });
@@ -184,6 +207,7 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 	const dir = mkdtempSync(join(tmpdir(), "pps-board-"));
 	try {
 		// 隔离场地：台账目录与 TTL 走环境变量；快照目录为空目录则无 running 占位
+		delete process.env.PI_PROJECT_SWITCHER_TAB; // P1 1.5：PM 过滤按派遣标记，origin 用例一律无标记
 		process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
 		process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 		const sent: unknown[] = [];
@@ -234,13 +258,13 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		assert.ok(viaNew.length > 0, "/tab-board 输出非空");
 		assert.ok(!viaNew.some((l) => l.includes("api-9 (api)")), "行集收敛：无欠账历史行折叠");
 		const notified = viaNew;
-		assert.ok(notified.join("\n").includes("已退历史 1 单（--full 或 /portfolio 展开）"), "历史行折叠计数提示仍在场");
+		assert.ok(notified.join("\n").includes("历史 1 单（--full 或 /portfolio 展开）"), "历史行折叠计数提示仍在场");
 		// --full = 唯一历史展开开关
 		const viaFull: string[] = [];
 		await commands.get("tab-board")!.handler("--full", { ...ctx, ui: { notify: (t: string) => viaFull.push(t) } });
 		const fullText = viaFull.join("\n");
 		assert.ok(fullText.includes("api-9 (api) |"), "--full 展开逐行全史");
-		assert.ok(!fullText.includes("已退历史"), "--full 不出折叠计数行");
+		assert.ok(!fullText.includes("历史"), "--full 不出折叠计数行");
 		assert.equal(sent.length, 1); // 命令路径不 sendMessage
 		// 活看板：session_compact 一律重新注入在架卡（fromExtension 也不例外；
 		// 旧卡经 context_edit 原地刷新，压缩后换新卡）
@@ -479,7 +503,7 @@ function commands(h: ReturnType<typeof makeHarness>): Map<string, { handler: (ar
 
 /* -------------------- 活看板（原地刷新）+ TTL 对齐维护 -------------------- */
 
-import { maintenanceDue, refreshNeeded, resolveBoardTickMs, resolveCompactIdleMin } from "../domain/board-core.ts";
+import { refreshNeeded, resolveBoardTickMs } from "../domain/board-core.ts";
 
 const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -521,7 +545,6 @@ function makeLiveHarness(): LiveHarness {
 	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
 	process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 	process.env.PI_PPS_BOARD_TICK_MS = "250";
-	process.env.PI_PPS_COMPACT_IDLE_MIN = "0.001"; // 维护窗：空闲 ~60ms 即触发
 	return harness;
 }
 
@@ -530,7 +553,6 @@ function cleanupLive(h: LiveHarness): void {
 	delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
 	delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
 	delete process.env.PI_PPS_BOARD_TICK_MS;
-	delete process.env.PI_PPS_COMPACT_IDLE_MIN;
 	rmSync(h.dir, { recursive: true, force: true });
 }
 
@@ -769,46 +791,44 @@ test("页脚计数（§15 定稿）：活窗+进/出三元组驱动键变化；�
 	// openItems 不驱动键（2026-11-11 行集收敛：欠账判据=进N>0或处置欠账，openItems/提问不单独成行）
 	assert.equal(countsKey([{ label: "a", project: "p", status: "reported", openItems: "无。备注：已全部处置" } as never]), countsKey([{ label: "a", project: "p", status: "reported", openItems: "3 条建议" } as never]), "openItems 不进默认视图域，键不变");
 	// 计数行（记号可读性改造）：活窗 N · 待处置 M（⚑提问子计数）· 未读 K；出 N 不再进计数行
-	assert.match(countsLine([mk("a", "running", { inCount: 2, inQuestions: 1 })]), /活窗 1 · 待处置 2⚑1 · 未读 0/);
-	assert.match(countsLine([mk("a", "running", { outCount: 3 })]), /活窗 1 · 待处置 0 · 未读 0/);
-	assert.match(countsLine([mk("a", "running")]), /活窗 1 · 待处置 0 · 未读 0/);
+	assert.match(countsLine([mk("a", "running", { inCount: 2, inQuestions: 1 })]), /活窗 1 · 挂账 \d+ · 待处置 2⚑1 · 未读 0/);
+	assert.match(countsLine([mk("a", "running", { outCount: 3 })]), /活窗 1 · 挂账 \d+ · 待处置 0 · 未读 0/);
+	assert.match(countsLine([mk("a", "running")]), /活窗 1 · 挂账 \d+ · 待处置 0 · 未读 0/);
 	// 判变键口径不动：仍只由 活窗/待处置/出 组成（未读不驱动唤醒——未读变化只随看板带出）
 	assert.equal(countsKey([mk("a", "running", { unread: 1 })]), k0);
 });
 
-test("TTL 对齐维护：空闲≈阈值触发一次真压缩；活跃期绝不触发；活动重置冷却", async () => {
+test("空闲维护自动压缩已彻底删除（2026-11-17 拍板）：空闲累积 + 连打 tick 零 compact 调用、零压缩注入", async () => {
 	const h = makeLiveHarness();
 	try {
 		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const compactCalls: number[] = [];
 		const ctx = liveCtx(h, compactCalls);
+		const input = (): Promise<unknown> =>
+			h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx) as Promise<unknown>;
 		await h.handlers.get("session_start")!({}, ctx);
-		await sleepMs(400); // 空闲超阈（0.001min≈60ms）→ ticker 触发恰好一次
-		assert.equal(compactCalls.length, 1);
-		await sleepMs(400); // 仍空闲：本窗已请求过，不重复
-		assert.equal(compactCalls.length, 1);
-		// 活动重置：input → 冷却解除；再空闲超阈 → 又一次
-		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
+		// 空闲累积（tick 周期 250ms，多轮 400ms 空转）+ 活动后再次空闲：全程不应有任何自动压缩
 		await sleepMs(400);
-		assert.equal(compactCalls.length, 2);
+		await sleepMs(400);
+		await input();
+		await sleepMs(400);
+		await sleepMs(400);
+		assert.equal(compactCalls.length, 0, "ticker 绝不再发起自动压缩（空闲维护路径已整条删除）");
+		// 唯一允许的自动注入是判变计数页脚（tab-counts）；不得出现压缩相关卡片
+		assert.ok(!h.sent.some((s) => s.customType !== "tab-counts"), "不产生任何压缩相关卡片/注入");
 	} finally {
 		cleanupLive(h);
 	}
 });
 
-test("活跃期不改写：刚活动完（未超阈）不触发维护压缩", async () => {
+test("看板刷新判定与 tick 周期解析：仅内容变化才刷新；tick 默认 30s 且钳位 250ms", async () => {
 	const h = makeLiveHarness();
 	try {
-		assert.equal(maintenanceDue(Date.now() - 1000, Date.now(), 25, false), false);
-		assert.equal(maintenanceDue(Date.now() - 26 * 60000, Date.now(), 25, false), true);
-		assert.equal(maintenanceDue(Date.now() - 26 * 60000, Date.now(), 25, true), false); // 本窗已请求
 		assert.equal(refreshNeeded("a", "a"), false);
 		assert.equal(refreshNeeded("a", "b"), true);
 		assert.ok(resolveBoardTickMs({ PI_PPS_BOARD_TICK_MS: "500" }) === 500);
 		assert.ok(resolveBoardTickMs({}) >= 250);
-		assert.equal(resolveCompactIdleMin({ PI_PPS_COMPACT_IDLE_MIN: "10" }), 10);
-		assert.equal(resolveCompactIdleMin({}), 35);
 	} finally {
 		cleanupLive(h);
 	}
@@ -895,14 +915,34 @@ test("来源区分三路径：/unified→unified 摘要；原生压缩→不拦�
 			},
 		};
 		await handlers.get("session_start")!({}, ctx);
+		// 本用例考的是「来源区分」（标志 vs 原生），不是取材口径——因此 preparation
+		// 必须带真实原料：补录三十三后，两窗口皆空 = 不拦截（走原生摘要），
+		// 空窗语义由 test/compaction-split-turn.test.ts 专测。
+		const preparable = {
+			messagesToSummarize: [{ role: "user", content: "[report from tab api-9 (api)]\n\nOutcome: ok" }],
+			firstKeptEntryId: "e1",
+			tokensBefore: 100,
+			settings: { reserveTokens: 4096 },
+		};
 		const beforeCompact = async () =>
 			(await handlers.get("session_before_compact")!(
-				{ preparation: { messagesToSummarize: [], firstKeptEntryId: "e1", tokensBefore: 100, settings: { reserveTokens: 4096 } }, branchEntries: entries, signal: undefined },
+				{ preparation: { ...preparable }, branchEntries: entries, signal: undefined },
 				ctx,
 			)) as unknown as { compaction?: { summary?: string; details?: { unified?: boolean } } } | undefined;
 
 		// 路径1：原生压缩（/compact、自动溢出）——不拦截，内置摘要照常
 		assert.equal(await beforeCompact(), undefined);
+		// 补录三十三②：即使标志置位，两窗口皆空也不拦截（不调 LLM、不落空卡）
+		await commands.get("unified")!.handler("", ctx);
+		compactCalls = 0;
+		assert.equal(
+			await handlers.get("session_before_compact")!(
+				{ preparation: { messagesToSummarize: [], firstKeptEntryId: "e0", tokensBefore: 1, settings: { reserveTokens: 4096 } }, branchEntries: entries, signal: undefined },
+				ctx,
+			),
+			undefined,
+			"空窗：标志置位也不拦截",
+		);
 
 		// 路径2：/unified → 置标志 + ctx.compact；紧随的压缩被拦截为 unified 摘要
 		await commands.get("unified")!.handler("", ctx);
@@ -912,20 +952,9 @@ test("来源区分三路径：/unified→unified 摘要；原生压缩→不拦�
 		assert.equal(u1.compaction?.details?.unified, true);
 		// 拦截一次后标志清除：后续原生压缩不再被劫持
 		assert.equal(await beforeCompact(), undefined);
-
-		// 路径3：TTL 维护 → 空闲超阈自动发起 → 同样拦截为 unified
-		process.env.PI_PPS_COMPACT_IDLE_MIN = "0.001";
-		// 重置活动时刻（让空闲从现在起算），阈值已在 tick 内实时读取
-		await handlers.get("session_start")!({}, ctx);
-		await sleepMs(400);
-		assert.ok(compactCalls >= 2, "TTL 维护应已发起压缩");
-		const u2 = await beforeCompact();
-		assert.ok(u2?.compaction?.details?.unified);
 	} finally {
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
-		delete process.env.PI_PPS_COMPACT_IDLE_MIN;
-		delete process.env.PI_PPS_BOARD_TICK_MS;
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
@@ -951,7 +980,7 @@ test("仪表盘收敛：明细只留在跑+欠账者；近窗内已结无欠账�
 	assert.ok(lines.some((l) => l.startsWith("r-1 (p) | 回合内")));
 	assert.ok(!lines.some((l) => l.startsWith("f-1 (")));
 	assert.ok(!lines.some((l) => l.startsWith("o-1 (")));
-	assert.match(text, /…已退历史 2 单（--full 或 \/portfolio 展开）/);
+	assert.match(text, /…历史 2 单（--full 或 \/portfolio 展开）/);
 	// 全史（--all）：逐单全量不折叠
 	const full = renderBoard([running, fresh, old], { collapse: false });
 	assert.ok(full.split("\n").some((l) => l.startsWith("o-1 (p) | 已退")));
@@ -996,7 +1025,6 @@ test("回归：会话条目被压缩清空后，跨会话台账合并兜底（/b
 		process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir;
 		process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 		process.env.PI_PPS_BOARD_TICK_MS = "600000";
-		process.env.PI_PPS_COMPACT_IDLE_MIN = "9999";
 		const now = new Date();
 		const recent = new Date(Date.now() - 3600000).toISOString(); // 近窗
 		const old = new Date(Date.now() - 48 * 3600000).toISOString(); // 超窗
@@ -1039,12 +1067,11 @@ test("回归：会话条目被压缩清空后，跨会话台账合并兜底（/b
 		assert.ok(!text.includes("done-1 ("), "已结无欠账不进默认视图");
 		assert.ok(!text.includes("old-1 ("));
 		// 记号改造后头部不再报「共 N」：合并兑底的证据改看折叠行计数（3 条历史行仍在）
-		assert.match(text, /…已退历史 3 单/, "跨会话台账合并兑底：3 条历史行仍在（未丢）");
+		assert.match(text, /…历史 3 单/, "跨会话台账合并兑底：3 条历史行仍在（未丢）");
 	} finally {
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
 		delete process.env.PI_PPS_BOARD_TICK_MS;
-		delete process.env.PI_PPS_COMPACT_IDLE_MIN;
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
@@ -1118,44 +1145,6 @@ test("parseReportMessage：占位 Open items 落库归一化为空；真挂账�
 	assert.equal(mk("6 条建议待拍板")?.openItems, "6 条建议待拍板");
 });
 
-/* -------------------- 维护压缩失败重试（冷却锁不静默卡死） -------------------- */
-
-test("维护压缩：ctx.compact 拒绝时冷却锁在重试窗后解锁（不再整窗卡死）", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pps-board-compact-"));
-	try {
-		process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
-		process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
-		process.env.PI_PPS_BOARD_TICK_MS = "250"; // 钳位下限 250ms
-		process.env.PI_PPS_COMPACT_IDLE_MIN = "0.01"; // 600ms 空闲即触发
-		process.env.PI_PPS_COMPACT_RETRY_MIN = "0.01"; // 600ms 重试窗
-		const handlers = new Map<string, (e: unknown, ctx: unknown) => Promise<unknown> | unknown>();
-		let compactCalls = 0;
-		const fakePi = {
-			on: (event: string, h: (e: unknown, ctx: unknown) => Promise<unknown> | unknown) => handlers.set(event, h),
-			sendMessage: () => {},
-			registerMessageRenderer: () => {},
-			registerCommand: () => {},
-		};
-		const mod = await import("../board/board.ts");
-		(mod as { default: (pi: unknown) => void }).default(fakePi);
-		const ctx = {
-			sessionManager: { getSessionId: () => "sess-c", getEntries: () => [] },
-			ui: { notify: () => {} },
-			compact: () => {
-				compactCalls++;
-				throw new Error("Already compacted"); // 内核同步拒绝路径
-			},
-		};
-		await handlers.get("session_start")!({}, ctx);
-		const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-		await sleep(2500); // 600ms 触发 + 首次失败 + 600ms 重试窗 + tick 250ms
-		assert.ok(compactCalls >= 2, `失败后应重试（实际 ${compactCalls} 次）`);
-	} finally {
-		for (const k of ["PI_PROJECT_SWITCHER_BOARD_DIR", "PI_PROJECT_SWITCHER_BOARD_TTL_MS", "PI_PPS_BOARD_TICK_MS", "PI_PPS_COMPACT_IDLE_MIN", "PI_PPS_COMPACT_RETRY_MIN"]) delete process.env[k];
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
-
 /* -------------------- 用户输入侧看板透明显示（display-only 实证+回归） -------------------- */
 
 test("input 侧收敛（§8 搭便车 2026-11-11）：input 只允许判变 MSG_COUNTS 页脚，不 notify、不出看板明细", async () => {
@@ -1178,7 +1167,7 @@ test("input 侧收敛（§8 搭便车 2026-11-11）：input 只允许判变 MSG_
 			assert.ok(!s.content.includes("done-1 ("), "页脚不带明细行");
 		}
 	} finally {
-		for (const k of ["PI_PROJECT_SWITCHER_BOARD_DIR", "PI_PROJECT_SWITCHER_BOARD_TTL_MS", "PI_PPS_COMPACT_IDLE_MIN", "PI_PPS_INPUT_BOARD"]) delete process.env[k];
+		for (const k of ["PI_PROJECT_SWITCHER_BOARD_DIR", "PI_PROJECT_SWITCHER_BOARD_TTL_MS", "PI_PPS_INPUT_BOARD"]) delete process.env[k];
 		cleanupLive(h);
 	}
 });

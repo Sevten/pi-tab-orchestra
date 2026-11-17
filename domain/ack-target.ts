@@ -10,6 +10,8 @@
  *  - 标识四选一：deliveryId（优先）/ label / sessionId / windowId（活窗路径，由调用方
  *    先解析成 label，语义保持旧行为）；
  *  - label / sessionId 命中多条**不做批量**：报错并列出候选 id（v2 逐条 ack）；
+ *    批量走显式入口：deliveryIds（逐笔 id 列表）或 from=<label>（同判一键，
+ *    补录二十九），寻址复用本模块，写路径逐笔照旧；
  *  - 解析结果自带 tab/sessionId，ack 事件据此落字段，不再依赖活窗记录。
  *
  * 纯函数（无 fs / 无 tmux），供单测直接覆盖。
@@ -173,4 +175,52 @@ export function resolveAckTarget(q: AckQuery, candidates: readonly AckCandidate[
 		return { ok: true, target: usable[0]! };
 	}
 	return { ok: false, error: "pass one of: deliveryId (preferred), windowId, label, sessionId" };
+}
+
+/* ----------------------------------------------------------------
+ * 批量处置（补录二十九，2026-11-17「批量销账工具」单）：
+ *  - gatherAllCandidates：全库候选（台账 ∪ 事件投影全部 tab），按 id 合并，
+ *    供 deliveryIds 逐笔寻址；
+ *  - resolveAckBatchFrom：from=<label> 一键同判——取该 label 名下全部
+ *    **待处置**候选（死信与已处置不在列），空则明确报错。
+ *  批量只改寻址入口；逐笔写路径（ackDelivery / ack 事件 / open item 联动 / 幂等）
+ *  与单笔完全同一套，单笔无效不阻断其余笔由调用方逐笔回报。
+ * ---------------------------------------------------------------- */
+
+/** 全库候选：台账记录（可跨 tab）∪ 事件投影各 tab 的未处置投递，同 id 合并。 */
+export function gatherAllCandidates(
+	ledgerRecords: readonly AckLedgerRecord[],
+	projTabs: Iterable<{ tab: string; unacked: Map<string, AckEventRecord> }>,
+): AckCandidate[] {
+	// 按 tab 分组台账记录，与各 tab 事件侧候选走同一 mergeAckCandidates 合并口径
+	const ledgerByTab = new Map<string, AckLedgerRecord[]>();
+	for (const r of ledgerRecords) {
+		if (!r?.id) continue;
+		const key = r.tab || "";
+		const list = ledgerByTab.get(key);
+		if (list) list.push(r);
+		else ledgerByTab.set(key, [r]);
+	}
+	const tabs = new Set([...ledgerByTab.keys(), ...[...projTabs].map((t) => t.tab)]);
+	const eventByTab = new Map([...projTabs].map((t) => [t.tab, t]));
+	const out: AckCandidate[] = [];
+	for (const tab of tabs) {
+		out.push(...mergeAckCandidates(tab, undefined, ledgerByTab.get(tab) ?? [], eventByTab.get(tab)?.unacked ? [...eventByTab.get(tab)!.unacked.values()] : []));
+	}
+	return out;
+}
+
+export type AckBatchFromResolution = { ok: true; targets: AckCandidate[] } | { ok: false; error: string };
+
+/**
+ * from=<label> 一键同判：该 label 名下全部**待处置**（死信、已处置不在列）。
+ * 空 → 明确报错（不空转）；按 settledAt 倒序逐笔处置（新账先销）。
+ */
+export function resolveAckBatchFrom(label: string, candidates: readonly AckCandidate[]): AckBatchFromResolution {
+	const of = candidates.filter((c) => c.tab === label && !c.voided);
+	const pool = pendingOnly(of).sort(bySettledDesc);
+	if (pool.length === 0) {
+		return { ok: false, error: `no pending deliveries for tab ${label}（已处置/死信不在 from= 批量范围；逐笔重判请用 deliveryId）` };
+	}
+	return { ok: true, targets: pool };
 }

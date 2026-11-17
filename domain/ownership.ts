@@ -36,6 +36,10 @@ export interface TabRecord {
 	 *  steer/abort 的 ctl socket 路径由此派生，不依赖 sessionFile。 */
 	sessionId?: string;
 	createdAt: string;
+	/** 席位标记（SEAT-SINGLE-PM 拍板①③，2026-11-16）：pm=项目管家席位
+	 *  （route 自动供给等无任务书供给）；worker=任务工人（带任务书派遣）。
+	 *  向后兼容硬约束：老记录无此字段 → 视为普通会话，读路径不得报错。 */
+	seat?: "pm" | "worker";
 }
 
 const REGISTRY_PATH = join(
@@ -129,6 +133,61 @@ export function holderOfSessionFile(
 ): TabRecord | undefined {
 	if (!sessionFile) return undefined;
 	return tabs.find((t) => t.sessionFile === sessionFile);
+}
+
+export type PinnedSeat = "pm" | "worker";
+
+/**
+ * 读点：会话钉死的席位（补录三十·方案 2 拍板 2026-11-17）。按 sessionId 匹配
+ * registry 记录（sessionFile 文件名内含 uuid 段，或 attached 记录的 sessionId）。
+ * 无匹配或老记录无 seat 字段 → undefined（调用方保守回退 env+来件判定）。
+ */
+export function pinnedSeatOf(
+	records: TabRecord[],
+	sessionId: string | undefined,
+): PinnedSeat | undefined {
+	if (!sessionId) return undefined;
+	const rec = records.find(
+		(t) => t.sessionId === sessionId || (t.sessionFile?.includes(sessionId) ?? false),
+	);
+	return rec?.seat;
+}
+
+/**
+ * 写点：钉死席位 set-if-absent（幂等）。同一会话文件在首次供给时定席，后续
+ * 再供给（任务书 / route adopt）不得翻转——已钉 pm 的会话再接任务书仍是 pm，
+ * 已钉 worker 的会话再被 adopt 仍是 worker。无钉 → 写入本次供给形态。
+ */
+export function pinSeat(
+	records: TabRecord[],
+	sessionFile: string,
+	incoming: PinnedSeat,
+): PinnedSeat {
+	const rec = records.find((t) => t.sessionFile === sessionFile);
+	return rec?.seat ?? incoming;
+}
+
+/**
+ * 副席标注（SEAT-SINGLE-PM 拍板①）：同项目（路径归一）存在活正席（seat=pm 且
+ * 未 released）时，该项目其余记录是「副席」。纯函数，零 LLM；渲染层消费。
+ * 无 pm 席的项目不产生副席标注（手动窗不拦，只是不当正席）。
+ */
+export function deputyLabels(tabs: TabRecord[]): Set<string> {
+	const byProject = new Map<string, TabRecord[]>();
+	for (const t of tabs) {
+		if (t.releasedAt) continue;
+		const key = t.project.replace(/\/+$/, "") || "/";
+		const list = byProject.get(key) ?? [];
+		list.push(t);
+		byProject.set(key, list);
+	}
+	const out = new Set<string>();
+	for (const list of byProject.values()) {
+		const pmIds = new Set(list.filter((t) => t.seat === "pm").map((t) => t.windowId));
+		if (pmIds.size === 0) continue;
+		for (const t of list) if (!pmIds.has(t.windowId)) out.add(t.label);
+	}
+	return out;
 }
 
 /** Records for windows that no longer appear in `alive`. Pure helper. */

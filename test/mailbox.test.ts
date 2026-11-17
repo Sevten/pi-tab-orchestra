@@ -110,8 +110,18 @@ test("startPolling: delivers mail once per session id, then stops", async () => 
 
 test("formatReportMessage prefixes sender identity", () => {
 	const text = formatReportMessage({ ...BASE, id: "i" });
+	// 老式报告邮件无载荷：无 sid 可带，如实退回旧格式
 	assert.match(text, /^\[report from tab api-1234 \(api\)\]/);
 	assert.match(text, /RETURN REPORT/);
+});
+
+test("formatReportMessage：新格式回执头带 sid（2026-11-17 拍板，解析层精确归属）", () => {
+	const text = formatReportMessage({
+		...BASE,
+		id: "i2",
+		from: { label: "api-1234", project: "api", sessionId: "01a1e531-9d2a-77ba" },
+	});
+	assert.match(text, /^\[report from tab api-1234 \(api\) sid:01a1e531-9d2a-77ba\]/, "新格式示例：[report from tab <label> (<project>) sid:<sessionId>]");
 });
 
 /* P1 evidence --------------------------------------------------------- */
@@ -124,7 +134,7 @@ test("formatReportMessage: evidence block appended, none noted, legacy untouched
 		report: "r",
 		at: "t",
 	};
-	// legacy mail (older extension): no evidence key → unchanged text
+	// legacy mail (older extension): no evidence key → unchanged text（无载荷 → 旧格式头）
 	assert.equal(formatReportMessage({ ...base }), "[report from tab l (p)]\n\nr");
 	// non-git project: explicit none note
 	assert.match(

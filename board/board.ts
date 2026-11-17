@@ -35,15 +35,12 @@ import {
 	BOARD_RECENT_ENV_VAR,
 	resolveRecentWindowMs,
 	BOARD_TICK_ENV_VAR,
-	COMPACT_IDLE_ENV_VAR,
 	resolveIdlePushMin,
 	presentedAnomaly,
 	allowWakeTurn,
-	maintenanceDue,
-	resolveCompactRetryMs,
 	resolveBoardTickMs,
-	resolveCompactIdleMin,
 	extractTabRecords,
+	dropStaleLabelReport,
 	mergeIntoLedger,
 	mergeSnapshots,
 	portfolioView,
@@ -59,6 +56,7 @@ import {
 	splitLocatablePending,
 	mechPhaseOf,
 	emptyLedger,
+	idleSeatGate,
 	type BoardLedger,
 	type TabRecord,
 	type TabStatus,
@@ -70,7 +68,8 @@ import { readEvents, emitEvent, projectForTab } from "../core/events.ts";
 import { resolveThresholds } from "../domain/watchdog-core.ts";
 import { execTmux, parseListWindows, LIST_FORMAT, TAB_ENV_VAR } from "../infra/tabs.ts";
 import { parseTabMarker } from "../dispatch/dispatch.ts";
-import { registryPath, openRegistry } from "../domain/ownership.ts";
+import { readPinnedSeat } from "./pm-charter.ts";
+import { registryPath, openRegistry, deputyLabels } from "../domain/ownership.ts";
 import { snapshotFreshLabels } from "./reconcile.ts";
 import {
 	applyAutoFollowUp,
@@ -79,7 +78,7 @@ import {
 	type DeliveryRecord,
 } from "../domain/dispositions.ts";
 // BOARD-EVENTS-UNIFY P2：读侧投影（TabView/DebtView 由事件日志 fold；degraded 保守降级）
-import { readProjection, unansweredQuestions, TERMINAL_PHASES, type ProjectionResult } from "../domain/projection.ts";
+import { readProjection, projectionRowFor, unansweredQuestions, TERMINAL_PHASES, type ProjectionResult } from "../domain/projection.ts";
 import type { TabCounts } from "../domain/board-core.ts"; // §15 门铃行带名差集（进/出计数）
 import { applyEventOverlay } from "../domain/dispositions.ts";
 import { reconcileDeliveryEvents } from "../delivery/delivery-reconcile.ts"; // 单 1 必修 3
@@ -243,12 +242,12 @@ export function readMergedLedger(sessionId: string): BoardLedger {
 
 /** 本机全部状态快照压成看板需要的最小形状（含补录二在跑统计字段 + 补录四错误栏 + 补录十一来源判定）。 */
 export function currentSnapshots(): {
-	label: string; project: string; phase: string; lastEventAt?: string;
+	label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string;
 	turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string;
 	errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean;
 }[] {
 	const out: {
-		label: string; project: string; phase: string; lastEventAt?: string;
+		label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string;
 		turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string;
 		errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean;
 	}[] = [];
@@ -261,6 +260,7 @@ export function currentSnapshots(): {
 			const last = s.lastTools[s.lastTools.length - 1];
 			out.push({
 				label: s.label,
+				sessionId: s.sessionId,
 				project: basename(s.project || "") || s.project,
 				phase: s.phase,
 				lastEventAt: s.lastEventAt,
@@ -359,7 +359,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			const fp = `anom:${s.kind}:${s.tabLabel}`;
 			const presented = presentedAnomaly.get(fp);
 			if (!presented) continue;
-			const lr = proj?.tabs.get(s.tabLabel)?.lastReadAt;
+			const lr = projectionRowFor(proj, { label: s.tabLabel })?.lastReadAt;
 			if (lr && lr >= presented) continue;
 			anomalyUnread.set(s.tabLabel, (anomalyUnread.get(s.tabLabel) ?? 0) + 1);
 		}
@@ -389,7 +389,20 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		for (const r of merged) {
 			const list = byTab.get(r.label);
 			if (list) r.deliveries = tabDispositions(list, now.getTime());
-			const pt = proj?.tabs.get(r.label);
+			// 2026-11-16 标签碰撞：叠加前先剔上一代同 label 残留回执（提取层按 label 折叠，
+			// 同 label 旧窗的 Outcome/Changes 会残留在新单行上）。2026-11-17 起新格式回执头
+			// 带 sid 精确归属，本时点判据降为老格式回执（无 sid）的兜底路径
+			const pt0 = projectionRowFor(proj, { label: r.label, sessionId: r.sessionId });
+			if (pt0?.startedAt) {
+				const cleaned = dropStaleLabelReport(r, pt0.startedAt);
+				if (cleaned !== r) {
+					r.outcome = cleaned.outcome;
+					r.changes = cleaned.changes;
+					r.openItems = cleaned.openItems;
+					r.summary = cleaned.summary;
+				}
+			}
+			const pt = pt0;
 			if (pt) {
 				// 机械摘要（v2 · S3）：最新一笔投递的首行摘要进看板行（正文不推送）
 				if (pt.unacked.size > 0) {
@@ -475,7 +488,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		const rowLabels = new Set(annotated.records.map((r) => r.label));
 		for (const [label, list] of byTab) {
 			if (rowLabels.has(label)) continue;
-			const pt = proj?.tabs.get(label);
+			const pt = projectionRowFor(proj, { label });
 			const unackedList = pt ? [...pt.unacked.values()] : [];
 			// 单 5 · 台账兜底：孤儿行同样取并集（台账有、事件无的死账必须可发现可 ack）
 			const orphanLedgerPending = list.filter(
@@ -535,13 +548,31 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
  * 渲染单一来源：collectRecords + renderBoard（提取+落盘+渲染）。allHistory=全史
  * （/tab-board --full）。
  */
+/**
+ * 副席标注（SEAT-SINGLE-PM 拍板①，2026-11-16）：同项目活正席（seat=pm）存在时，
+ * 该项目其余行项目名缀「·副席」。纯渲染层标注（不改创建行为、不改台账）；
+ * registry 不可读时静默不标（保守不虚标）。
+ */
+export function annotateDeputies<R extends { label: string; project: string }>(records: R[]): R[] {
+	let deputies: Set<string>;
+	try {
+		deputies = deputyLabels(openRegistry(registryPath()).load());
+	} catch {
+		return records;
+	}
+	if (deputies.size === 0) return records;
+	return records.map((r) => (deputies.has(r.label) ? { ...r, project: `${r.project || "?"}·副席` } : r));
+}
+
 export function buildBoardText(
 	entries: unknown[],
 	sessionId: string,
-	opts?: { allHistory?: boolean },
+	opts?: { allHistory?: boolean; project?: string },
 ): string {
 	const now = new Date();
-	const { ledger, records: merged, ownership, projectionDegraded } = collectRecords(entries, sessionId, cachedOwnershipContext());
+	const { ledger, records: merged0, ownership, projectionDegraded } = collectRecords(entries, sessionId, cachedOwnershipContext());
+	// 副席标注（渲染层）：非正席行项目名缀「·副席」，一眼看出谁是正席。
+	const merged = annotateDeputies(merged0);
 	// P3a：台账不再落盘（只读回放；投影快照承担缓存）
 	// §15 定稿：默认视图 = 活窗口行 + 欠账行（renderBoard collapse 折叠历史行）；
 	// --all 普查视图全量（collapse:false）。承诺清单视图退役为过滤条件。
@@ -552,6 +583,9 @@ export function buildBoardText(
 		ownership,
 		...(projectionDegraded ? { projectionDegraded } : {}),
 		...(opts?.allHistory ? { collapse: false as const } : {}),
+		// P1 1.5 PM 镜头：被派遣会话（含 1.3 供给的项目管家）自动 project=本项目 过滤；
+		// origin（大管家/普通用户会话）不过滤，行为不变。
+		...(opts?.project ? { project: opts.project } : {}),
 	});
 }
 
@@ -582,9 +616,50 @@ let lastStructureKey = "";
  * 无限回路（@130 现场实证：待处置 1→7 全是自己被自己叫醒产生的回复）。tab 侧保留
  * /tab-board 手动查询。
  */
-let dispatchedTab = false;
+let dispatchedTab = false; // 仅统计/兼容保留：唤醒权已改按席位判定（idleSeatGate）
 /** 本进程自己的会话 id：通用防线用——本会话自己产生的 deliver 不算「有事发生」。 */
 let ownSessionId: string | undefined;
+
+/**
+ * 唤醒席位门禁输入采集（补录三十·追加单）：纯函数 idleSeatGate（board-core）的
+ * 现场取数。name下活工人 = registry originSessionId=本会话 ∧ 窗口存活 ∧ 未释放；
+ * name下待处置 = 投影 unacked（含⚑提问）落在自家派遣的 tab 上。取数失败按 0
+ * 计（保守禁言，不误放）；投影降级时 pushBoard 内部另有 gate-error 留痕。
+ */
+function seatGateInputs(sid: string | undefined): {
+	dispatched: boolean;
+	pinned: "pm" | "worker" | undefined;
+	ownLiveWorkers: number;
+	ownPending: number;
+} {
+	const marker = parseTabMarker(process.env[TAB_ENV_VAR]);
+	const dispatched = Boolean(marker);
+	let pinned: "pm" | "worker" | undefined;
+	try {
+		pinned = readPinnedSeat(sid);
+	} catch {
+		/* 读不到 = 老记录语义：保守禁言 */
+	}
+	let ownLiveWorkers = 0;
+	let ownPending = 0;
+	try {
+		if (sid) {
+			const alive = cachedOwnershipContext()?.aliveWindowIds;
+			const mine = openRegistry(registryPath()).load().filter((r) => r.originSessionId === sid);
+			ownLiveWorkers = mine.filter((r) => r.seat === "worker" && !r.releasedAt && (!alive || alive.has(r.windowId))).length;
+			const mineLabels = new Set(mine.map((r) => r.label));
+			const proj = readProjection();
+			if (!proj.degraded) {
+				for (const t of proj.tabs.values()) {
+					if (mineLabels.has(t.tab)) ownPending += t.unacked.size;
+				}
+			}
+		}
+	} catch {
+		/* 取数失败按 0：保守禁言 */
+	}
+	return { dispatched, pinned, ownLiveWorkers, ownPending };
+}
 /**
  * 唤醒指纹基线（单 10 P0 判变单源化）：上次推送时的事件投影指纹。
  * undefined = 尚未锚定（首个合格 tick 锚定，不回溯轰炸）。
@@ -627,7 +702,7 @@ export function logGateDebug(msg: string): void {
 	}
 }
 
-export function logWakeGate(reason: string, detail?: string): void {
+export function logWakeGate(reason: string, detail?: string, source: "idle" | "input" = "idle"): void {
 	try {
 		const now = Date.now();
 		const key = reason.split(":")[0] ?? reason;
@@ -638,7 +713,7 @@ export function logWakeGate(reason: string, detail?: string): void {
 			{
 				type: "wake-gate",
 				reason,
-				source: "idle",
+				source,
 				...(detail ? { signature: detail.slice(0, 200) } : {}),
 				by: "board",
 			},
@@ -658,17 +733,12 @@ export function resetWakeGate(): void {
 	lastWakeFp = undefined;
 	wakeGateTraceLast.clear(); // 留痕节流窗一并复位：测试间互不吞事件
 }
-/** 最近活动时刻（活跃期绝不碰前缀）。 */
+/** 最近活动时刻（idle 判变注入与空闲判定的唯一时间源）。 */
 let lastActivityMs = Date.now();
-/** 本空闲窗是否已请求过维护压缩。 */
-let compactRequested = false;
 /** 弱引用当前会话操作面（ticker 用；stale 全兜底）。 */
 let sessionRef: {
 	getSessionId(): string;
 	getEntries(): unknown[];
-	compact(options?: unknown): void;
-	/** compact 的 promise 形态：catch 内核同步拒绝（维护重试语义依赖）。 */
-	compactP(): Promise<unknown>;
 } | null = null;
 let ticker: ReturnType<typeof setInterval> | undefined;
 
@@ -794,7 +864,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const sid = lastSessionId ?? ctx.getSessionId();
 		// 先经 buildBoardText 合并+落盘台账（保 ticker 路径的台账持久化语义）
 		buildBoardText(ctx.getEntries(), sid);
-		const { records } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext());
+		const { records, ownership } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext());
 		const anomalyLabels = activeAnomalyFingerprints();
 		const sig = boardSignatureOf(records, anomalyLabels);
 		// 事件投影：唤醒判变唯一权威源（降级 → 本轮不推、基线不动、留痕；恢复后变化照常带出）
@@ -820,7 +890,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			if (lastWakeFp === undefined) {
 				lastWakeFp = fp!;
 				lastBoardSignature = sig;
-				lastStates = countsStateOf(records);
+				lastStates = countsStateOf(records, { ownership });
 				logWakeGate("anchored", fp!);
 				return;
 			}
@@ -834,6 +904,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const line = countsRoster(records, source === "input" ? lastStates : undefined, {
 			anomalyLabels,
 			usurge: evidence,
+			ownership,
 		});
 		const now = new Date().toISOString();
 		const content = evidence?.length ? `${line}\n${evidence.join("\n")}` : line;
@@ -873,7 +944,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 注入成功即推进基线（含唤醒指纹）；异常呈现登记催办时钟（首报时刻，不随重复推送重置）
 		if (fp !== undefined) lastWakeFp = fp;
 		lastBoardSignature = sig;
-		lastStates = countsStateOf(records);
+		lastStates = countsStateOf(records, { ownership });
 		try {
 			const liveRoot = process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT;
 			const own = cachedOwnershipContext();
@@ -894,7 +965,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		}
 	};
 
-	/** ticker：检出 tab 状态变化（仅变化才动）+ TTL 对齐维护窗判定。 */
+	/** ticker：检出 tab 状态变化（仅变化才动）+ idle 判变注入。 */
 	const tick = (): void => {
 		// 自动档无主快照 GC（补录二十）：默认关（env 未设零开销）；1h 节流
 		maybeAutoGcSnapshots(debugLogger("[pi-project-switcher snapshot-gc]"));
@@ -902,36 +973,21 @@ export default function boardExtension(pi: ExtensionAPI) {
 		maybeRefreshOwnership();
 		const ctx = sessionRef;
 		if (!ctx) return;
-		try {
-			if (maintenanceDue(lastActivityMs, Date.now(), resolveCompactIdleMin(process.env), compactRequested)) {
-				compactRequested = true; // 先锁（防在途重复点火）
-				unified.requestUnified();
-				// 编程式真压缩 → session_before_compact unified 管线。
-				// 必须 catch：pi 内核 compact 会同步拒绝（"Already compacted"/
-				// "Nothing to compact (session too small)"/无模型/handler 异常），
-				// 不接住则冷却锁永不释放，整个空闲窗静默卡死无重试。
-				void ctx.compactP().then(() => {
-					compactRequested = true;
-				}).catch((e) => {
-					// 失败（内核同步拒绝）：保持冷却锁，重试窗（默认 10min）后
-					// 解锁重试——既不静默卡死整窗，也不按 30s tick 连打失败压缩
-					logGateDebug(`unified compact failed, retry window armed: ${e instanceof Error ? e.message : String(e)}`);
-					setTimeout(() => {
-						compactRequested = false;
-					}, resolveCompactRetryMs(process.env)).unref?.();
-				});
-			}
-		} catch {
-			/* stale / 无 compact 能力：静默 */
-		}
 		// 判变定时注入（2026-11-11 拍板：敲门退役改判变定时注入）：origin 空闲满
 		// 阈且计数判变（countsKey ≠ 上次注入基线）→ 注入默认视图全量行（同搭便车
 		// 管线同信封）；注入后基线更新，同一次变化终身注入一次；无变化零注入；
 		// origin 活跃（回合内/刚输入）时不注入，等空闲窗判（不打断）。
 		try {
-			// 唤醒主体限定：被派遣 tab 不做 idle 推送（自我唤醒回路防线，§5.0 P0）
-			if (!dispatchedTab && Date.now() - lastActivityMs >= resolveIdlePushMin(process.env) * 60000) {
-				pushBoard({ getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() }, "idle");
+			// 唤醒权按席位判定（补录三十·追加单，2026-11-17 拍板 B）：原「被派遣 tab 不做
+			// idle 推送」一刀切改为 idleSeatGate——PM/origin 席放行；纯工人禁言（自我
+			// 唤醒回路防线实质保留）；无钉座老记录回退 seatOf 来件语义；否决一律留痕。
+			if (Date.now() - lastActivityMs >= resolveIdlePushMin(process.env) * 60000) {
+				const gate = idleSeatGate(seatGateInputs(ctx.getSessionId()));
+				if (gate.allow) {
+					pushBoard({ getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() }, "idle");
+				} else {
+					logWakeGate(`seat-gate:${gate.reason}`, undefined, "idle");
+				}
 			}
 		} catch (e) {
 			/* 投影不可用：下个 tick 重判；不再全哑（单 12：同分钟节流诊断） */
@@ -944,7 +1000,6 @@ export default function boardExtension(pi: ExtensionAPI) {
 		dispatchedTab = Boolean(parseTabMarker(process.env[TAB_ENV_VAR])); // 与 watchdog 同口径
 		ownSessionId = lastSessionId;
 		lastActivityMs = Date.now();
-		compactRequested = false;
 		unified.resetFlag();
 		lastBoardSignature = undefined; // 基线=现势（首个 input 搭便车时锚定，不回溯轰炸）
 		lastStates = undefined;
@@ -954,26 +1009,17 @@ export default function boardExtension(pi: ExtensionAPI) {
 		sessionRef = {
 			getSessionId: () => ctx.sessionManager.getSessionId(),
 			getEntries: () => ctx.sessionManager.getEntries(),
-			compact: (options?: unknown) => ctx.compact(options as never),
-			compactP: () => {
-				try {
-					return Promise.resolve((ctx.compact as unknown as (o?: unknown) => unknown)());
-				} catch (e) {
-					return Promise.reject(e); // 内核同步抛出（如 compact 能力缺失）
-				}
-			},
 		};
 		// 单实例语义：session_start 只保留一个 ticker（扩展重载/重复装载不堆叠）。
-		// 被派遣 tab 仍挂 ticker（GC/维护压缩），但 tick 内的 idle 推送按 dispatchedTab 禁用。
+		// 被派遣 tab 仍挂 ticker（快照 GC/归属 TTL）；tick 内 idle 推送按席位门禁 idleSeatGate 判。
 		if (ticker) clearInterval(ticker);
 		ticker = setInterval(tick, resolveBoardTickMs(process.env));
 		ticker.unref?.();
 	});
 
-	// 活动信号：输入/回合结束即刷新活动时刻，并解除本窗维护锁
+	// 活动信号：输入/回合结束即刷新活动时刻（idle 判变注入的空闲窗起点）
 	const markActivity = (): void => {
 		lastActivityMs = Date.now();
-		compactRequested = false;
 	};
 
 	pi.on("input", (_event, ctx) => {
@@ -982,9 +1028,14 @@ export default function boardExtension(pi: ExtensionAPI) {
 		//（triggerTurn:false，随当前回合入上下文，不独立起回合）；计数没变零注入。
 		// 替代退役的 ticker 周期门铃行——watchdog 恢复唯一主动敲门。
 		try {
-			// 被派遣 tab 不做搭便车（看板是 origin 面向物；tab 侧只留 /tab-board 手动查询）
-			if (!dispatchedTab) {
+			// 搭便车线同用席位门禁（同一根因第二面，2026-11-17 用户实证：派遣来源的 PM 席
+			// 搭便车看板也被禁）：PM/origin 放行，纯工人禁言（tab 侧仍可 /tab-board 手动查询），
+			// 否决留痕 source=input。
+			const gate = idleSeatGate(seatGateInputs(ctx.sessionManager.getSessionId()));
+			if (gate.allow) {
 				pushBoard({ getSessionId: () => ctx.sessionManager.getSessionId(), getEntries: () => ctx.sessionManager.getEntries() }, "input");
+			} else {
+				logWakeGate(`seat-gate:${gate.reason}`, undefined, "input");
 			}
 		} catch {
 			/* 投影不可用：放弃本次页脚，不干扰用户回合 */
@@ -1090,7 +1141,11 @@ export default function boardExtension(pi: ExtensionAPI) {
 			}
 			return;
 		}
-		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", { allHistory: full });
+		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", {
+		allHistory: full,
+		// P1 1.5 PM 镜头：被派遣会话拉看板自动过滤本项目（复用 board-filter）
+		...(parseTabMarker(process.env[TAB_ENV_VAR]) ? { project: process.cwd() } : {}),
+	});
 		notifyQuiet(ui, text);
 	};
 
@@ -1165,12 +1220,21 @@ export default function boardExtension(pi: ExtensionAPI) {
 			name: "portfolio",
 		label: "Task portfolio ledger (read-only)",
 		description:
-			"Read-only structured view of the deterministic tab lifecycle ledger (§7 Phase 7): every dispatched tab incl. exited ones, " +
-			"with per-tab status (running/reported/exited), report outcome & changes (commit), open items, pending questions, and an event " +
+			"Read-only structured view of the deterministic tab lifecycle ledger (§7 Phase 7): per-tab status " +
+			"(running/reported/exited/closed), report outcome & changes (commit), open items, pending questions, and an event " +
 			"timeline (question/answered/report/exited). Zero-LLM; rebuilt from session entries + persisted board ledgers + live snapshots, " +
-			"so it survives restarts and context compaction. Pass tab=<label> to narrow to one tab (exact or prefix match); omit for all.",
+			"so it survives restarts and context compaction. " +
+			"默认视图收敛为工作集（在跑 + 欠账/待处置/追问 + 待答），其余历史折一行计数；full=true 展开历史但受 limit " +
+			"（默认 50，按 recency 倒序取最新）与 since（ISO 日期）约束，单次封顶 500（超限报错，改用筛选或 grep " +
+			"events.jsonl 考古）。Outcome/Changes/Open items 单字段截 ~120 字（全文 tab_history 兜底）。 " +
+			"tab=<label> 定点查询：命中即全量展开（含已结 tab）。status/debt 筛选与 tab_board 同名参数对齐。",
 		parameters: Type.Object({
-			tab: Type.Optional(Type.String({ description: "Optional tab label filter (exact or prefix match)." })),
+			tab: Type.Optional(Type.String({ description: "Optional tab label filter (exact or prefix match); matched tabs are shown in full." })),
+			full: Type.Optional(Type.Boolean({ description: "Expand settled history (bounded: default limit 50, cap 500, newest first). Default: workset only + one history-count line." })),
+			limit: Type.Optional(Type.Number({ description: "Full mode: max settled tabs returned (default 50, cap 500; over cap errors)." })),
+			since: Type.Optional(Type.String({ description: "Full mode: only tabs with recency (lastAt/exitedAt/…) >= this ISO date; stacks with limit." })),
+			status: Type.Optional(Type.String({ description: 'Filter by status: "running" | "reported" | "exited" | "closed" | "dead-inferred" | "orphan-snapshot".' })),
+			debt: Type.Optional(Type.Boolean({ description: "Only tabs with 待处置/有欠账/需追问 deliveries (语义与 tab_board debt=true 对齐)." })),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			try {
@@ -1178,13 +1242,21 @@ export default function boardExtension(pi: ExtensionAPI) {
 				await refreshOwnershipContext(); // 活窗计数现势化（2026-11-11 拍板：只数真实活跃窗口）
 				const entries = ctx.sessionManager.getEntries();
 				const { records } = collectRecords(entries, lastSessionId ?? ctx.sessionManager.getSessionId(), cachedOwnershipContext()); // 只读：不落盘台账
+				// 副席标注（SEAT-SINGLE-PM）：与 /tab-board 同口径的渲染层标注
+				const annotated = annotateDeputies(records);
 				const filter = params.tab?.trim();
 				const selected = filter
-					? records.filter((r) => r.label === filter || r.label.startsWith(filter))
-					: records;
+					? annotated.filter((r) => r.label === filter || r.label.startsWith(filter))
+					: annotated;
 				// §6 投递→处置时间线（补录十七）：处置账本记录并入时间线
 				const dispositions = Object.values(loadMergedDeliveryLedger(lastSessionId ?? "unknown").deliveries);
-				const view = portfolioView(selected, extractTabEvents(entries), new Date().toISOString(), dispositions);
+				// 补录三十一：默认收敛为工作集（full=false）；定点查询（tab=）命中即全量展开；
+				// full 展开受 limit（默认 50 封顶 500，超限报错）+ since 约束。验证错误
+				// （limit 超封顶/since 非法）由 portfolioView 抛出、catch 统一回报。
+				const bounded = filter
+					? { full: true } // 定点查询 = 全量展开该 tab（小结果集，不折行）
+					: { full: params.full === true, ...(params.limit != null ? { limit: params.limit } : {}), ...(params.since ? { since: params.since } : {}), ...(params.status ? { status: params.status } : {}), ...(params.debt === true ? { debt: true } : {}) };
+				const view = portfolioView(selected, extractTabEvents(entries), new Date().toISOString(), dispositions, bounded);
 				if (filter && selected.length === 0) {
 					const known = records.map((r) => r.label).join(", ") || "(none)";
 					return textResult(`No tab matches "${filter}". Known labels: ${known}`);
@@ -1195,7 +1267,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 					const proj = readProjection();
 					if (!proj.degraded) {
 						for (const r of selected) {
-							const t = proj.tabs.get(r.label);
+							const t = projectionRowFor(proj, { label: r.label, sessionId: r.sessionId });
 							if (!t) continue;
 							// tab 级 read（2026-11-11 复审附带）：经 portfolio 定点查看同样要销
 							// 异常未读/退场未读（非投递类），与「拉取实际返回即销」同口径。
@@ -1228,8 +1300,11 @@ export default function boardExtension(pi: ExtensionAPI) {
 								...(rec.skipped ? { skipped: rec.skipped } : {}),
 							},
 						}
-					: view;
-				return textResult(JSON.stringify(withReconcile, null, 2));
+						: view;
+				// 补录三十一：考古指引随回报（历史真源不在本工具，全量考古走事件日志/定点回放）
+				const guide =
+					"考古指引：历史真源 = events.jsonl + 处置台账文件；全量考古 grep 事件日志，定点回放用 tab_history（label/sessionId）。";
+				return textResult(JSON.stringify(withReconcile, null, 2) + "\n" + guide);
 			} catch (err) {
 				return textResult(`Error building portfolio: ${err instanceof Error ? err.message : String(err)}`);
 			}
