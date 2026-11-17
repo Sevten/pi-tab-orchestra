@@ -30,6 +30,7 @@ import { projectHolder, pmSeatHolder, pmWorkerCoexistAllowed } from "../core/gua
 /** P6: policy 走独立 env（所有派遣都受限，契约已统一为 return） */
 export const POLICY_ENV_VAR = "PI_PROJECT_SWITCHER_POLICY";
 import type { TabRegistry, TabRecord } from "../domain/ownership.ts";
+import { pinSeat } from "../domain/ownership.ts";
 import { MAILBOX_DIR } from "../core/tab-env.ts";
 import { buildDownlinkEnv, DOWNLINK_ENV_VAR, writeDownlink } from "../core/tab-env.ts";
 import { EXPECTED_SILENCE_ENV_VAR, sessionIdFromSessionFile } from "../domain/snapshot.ts";

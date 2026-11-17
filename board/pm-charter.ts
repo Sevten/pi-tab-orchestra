@@ -23,6 +23,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { TAB_ENV_VAR } from "../infra/tabs.ts";
 import { parseTabMarker, type TabMarker } from "../dispatch/dispatch.ts";
 import { listDownlinksFor } from "../delivery/downlink.ts";
+import { openRegistry, pinnedSeatOf, type PinnedSeat } from "../domain/ownership.ts";
 import type { ExtensionState } from "../context.ts";
 import { Box, Text } from "@earendil-works/pi-tui";
 
@@ -33,7 +34,23 @@ export const CHARTER_DOC_PATH = "/opt/workspace/projects/pi-project-switcher/doc
 export type Seat = "origin" | "worker" | "pm";
 
 /**
- * 席位判定（纯函数；mailboxDir 可注入便于单测，缺省用 marker 自带的邮箱目录）。
+ * 缺省钉座读点：读用户级 registry（tabs.json），按 sessionId 找本会话记录的
+ * seat 字段。测试可注入替身；读不到（老记录无 seat/读文件失败）→ undefined。
+ */
+export const readPinnedSeat = (sessionId: string | undefined): PinnedSeat | undefined => {
+	try {
+		return pinnedSeatOf(openRegistry().load(), sessionId);
+	} catch {
+		return undefined;
+	}
+};
+
+/**
+ * 席位判定（纯函数；listDownlinks/readPin 均可注入便于单测）。
+ * 补录三十·方案 2（2026-11-17 拍板）：registry 有钉座（seat 字段）时席位恒
+ * 定——来件形态只决定任务内容，不再决定席位（PM 收 task:true 任务书仍是
+ * pm；worker 收无任务书 route 仍是 worker）。无钉座（老记录/读不到）→ 保守
+ * 维持既有 env+邮箱机械判据，不误判。
  * 判据：任务书 = 邮箱里 address 到本会话且 task:true 的下行（dispatchToTab 在
  * spawn 前落账，session_start 时必已就位；PM 供给无任务书 = 无此件）。
  */
@@ -41,9 +58,12 @@ export function seatOf(
 	env: Record<string, string | undefined>,
 	mySessionId: string | undefined,
 	listDownlinks: (dir: string, sessionId: string) => { task?: boolean }[] = listDownlinksFor as never,
+	readPin: (sessionId: string | undefined) => PinnedSeat | undefined = readPinnedSeat,
 ): Seat {
 	const marker: TabMarker | null = parseTabMarker(env[TAB_ENV_VAR]);
 	if (!marker) return "origin";
+	const pinned = readPin(mySessionId);
+	if (pinned) return pinned;
 	const dir = marker.mailbox;
 	const mails = mySessionId ? listDownlinks(dir, mySessionId) : [];
 	const hasTaskBook = mails.some((m) => m.task === true);
@@ -60,7 +80,8 @@ export function buildPmCharterBlock(): string {
 	return [
 		"[项目管家章程·常驻块]（指针形态，2026-11-17 削薄：细则以全文为准）",
 		"",
-		"你是项目管家（PM 席）：有派遣标记且无任务书的对话席位——协调者不是工人，",
+		"你是项目管家（PM 席）：registry 钉座 seat=pm 的对话席位——协调者不是工人，",
+		"无钉座时＝有派遣标记且无任务书的供给形态；钉座后收任务书只改任务不降席。",,
 		"具体干活的只有 tab；你的产出物是判断、任务书、催办、验收、向上汇报。",
 		"",
 		"接 route / 派人纪律 / 向上汇报 / 禁区等全部细则，以章程正本全文为准，动手前先读：",
