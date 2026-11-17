@@ -1187,6 +1187,9 @@ export interface SkeletonAudit {
 	violations: string[];
 	/** 毕业指针超 7 天未处置、标 ⚠️超期沉底 的条目数（TTL 机械兜底）。 */
 	expiredCount: number;
+	/** 失败原因分类（补录三十三③）：`empty-claim` = 取料非空而卡片自称对话为空（空卡）。
+	 *  调用方据此产显式声明骨架而非 clamp 那张误导文本。 */
+	failure?: "empty-claim" | "format";
 }
 
 interface SkeletonParsed {
@@ -1281,6 +1284,19 @@ function isExpiredPointer(entry: string, now: Date): boolean {
 	return Number.isFinite(at) && now.getTime() - at > EXPIRE_DAYS * 86_400_000;
 }
 
+/** 机械审计可选参数（补录三十三③：取料交叉核对）。 */
+export interface SkeletonAuditOptions {
+	/** 本次压缩取到的原料条数（preparation 两窗口合计）。>0 而卡片声称对话为空 → 判失败。 */
+	materialCount?: number;
+}
+
+/**
+ * 卡片自述「对话为空」的机械识图（仅在 materialCount > 0 时才用；宽容命中即判，
+ * 宁可多报一个降级也不让空卡静静落盘）。
+ */
+const EMPTY_CLAIM_RE = /(对话|上下文|本轮|会话)(内容)?\s*(为|是)?\s*空|无任何(用户消息|对话)|没有(任何)?(可摘要|对话)(内容)?|(对话|内容|输入)为空/;
+export { EMPTY_CLAIM_RE };
+
 /**
  * 机械审计（补录三第 4 条 + 第 5 条 TTL 兜底）：
  * ① 格式：主线段缺失/为空，或三去向段全缺 → 分拣失败（ok=false，降级骨架空）。
@@ -1289,16 +1305,36 @@ function isExpiredPointer(entry: string, now: Date): boolean {
  * ③ 去向核对（措辞宽容）：旧卡条目在新卡三去向段**找不到相似着落**才计入 violations，
  *    并以 `⚠️去向存疑` 标注回卡内（判断软：改写措辞算着落；审计硬：真丢条必须可见）。
  * ④ TTL：毕业段指针带 (YYYY-MM-DD) 且超 7 天 → 标 ⚠️超期沉底（沉底候选）。
+ * ⑤ 取料交叉核对（补录三十三③）：`materialCount > 0`（确实取到了料）而卡片
+ *    主线仍声称「对话为空」→ 取料口径再错或模型偷懒，判分拣失败（降级 clamp）。
  */
-export function auditSkeleton(newText: string, prevText?: string, now: Date = new Date()): SkeletonAudit {
+export function auditSkeleton(
+	newText: string,
+	prevText?: string,
+	now: Date = new Date(),
+	opts?: SkeletonAuditOptions,
+): SkeletonAudit {
 	const fresh = parseSkeleton(newText);
 	const mainline = (fresh.sections["主线"] ?? []).join(" ").trim();
 	if (!mainline) {
-		return { ok: false, reason: `主线段缺失或为空`, skeleton: "", staleCount: 0, violations: [], expiredCount: 0 };
+		return { ok: false, reason: `主线段缺失或为空`, skeleton: "", staleCount: 0, violations: [], expiredCount: 0, failure: "format" };
+	}
+	// ⑤ 取料非空而卡片自称「对话为空」→ 空卡（补录三十三③）；先于三去向判定，
+	// 因空卡往往连去向段都是「无」，避免被后续判据误归为格式问题。
+	if ((opts?.materialCount ?? 0) > 0 && EMPTY_CLAIM_RE.test(mainline)) {
+		return {
+			ok: false,
+			reason: `取料 ${opts?.materialCount} 条但主线声称对话为空（空卡）`,
+			skeleton: "",
+			staleCount: 0,
+			violations: [],
+			expiredCount: 0,
+			failure: "empty-claim",
+		};
 	}
 	const dest = (["工作台", "毕业", "丢弃"] as const).some((s) => (fresh.sections[s] ?? []).length > 0);
 	if (!dest) {
-		return { ok: false, reason: `三去向段（工作台/毕业/丢弃）全缺`, skeleton: "", staleCount: 0, violations: [], expiredCount: 0 };
+		return { ok: false, reason: `三去向段（工作台/毕业/丢弃）全缺`, skeleton: "", staleCount: 0, violations: [], expiredCount: 0, failure: "format" };
 	}
 
 	// ② 陈账：新旧工作台条目归一化比对
