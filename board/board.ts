@@ -60,6 +60,7 @@ import {
 	splitLocatablePending,
 	mechPhaseOf,
 	emptyLedger,
+	idleSeatGate,
 	type BoardLedger,
 	type TabRecord,
 	type TabStatus,
@@ -71,6 +72,7 @@ import { readEvents, emitEvent, projectForTab } from "../core/events.ts";
 import { resolveThresholds } from "../domain/watchdog-core.ts";
 import { execTmux, parseListWindows, LIST_FORMAT, TAB_ENV_VAR } from "../infra/tabs.ts";
 import { parseTabMarker } from "../dispatch/dispatch.ts";
+import { readPinnedSeat } from "./pm-charter.ts";
 import { registryPath, openRegistry, deputyLabels } from "../domain/ownership.ts";
 import { snapshotFreshLabels } from "./reconcile.ts";
 import {
@@ -618,9 +620,50 @@ let lastStructureKey = "";
  * 无限回路（@130 现场实证：待处置 1→7 全是自己被自己叫醒产生的回复）。tab 侧保留
  * /tab-board 手动查询。
  */
-let dispatchedTab = false;
+let dispatchedTab = false; // 仅统计/兼容保留：唤醒权已改按席位判定（idleSeatGate）
 /** 本进程自己的会话 id：通用防线用——本会话自己产生的 deliver 不算「有事发生」。 */
 let ownSessionId: string | undefined;
+
+/**
+ * 唤醒席位门禁输入采集（补录三十·追加单）：纯函数 idleSeatGate（board-core）的
+ * 现场取数。name下活工人 = registry originSessionId=本会话 ∧ 窗口存活 ∧ 未释放；
+ * name下待处置 = 投影 unacked（含⚑提问）落在自家派遣的 tab 上。取数失败按 0
+ * 计（保守禁言，不误放）；投影降级时 pushBoard 内部另有 gate-error 留痕。
+ */
+function seatGateInputs(sid: string | undefined): {
+	dispatched: boolean;
+	pinned: "pm" | "worker" | undefined;
+	ownLiveWorkers: number;
+	ownPending: number;
+} {
+	const marker = parseTabMarker(process.env[TAB_ENV_VAR]);
+	const dispatched = Boolean(marker);
+	let pinned: "pm" | "worker" | undefined;
+	try {
+		pinned = readPinnedSeat(sid);
+	} catch {
+		/* 读不到 = 老记录语义：保守禁言 */
+	}
+	let ownLiveWorkers = 0;
+	let ownPending = 0;
+	try {
+		if (sid) {
+			const alive = cachedOwnershipContext()?.aliveWindowIds;
+			const mine = openRegistry(registryPath()).load().filter((r) => r.originSessionId === sid);
+			ownLiveWorkers = mine.filter((r) => r.seat === "worker" && !r.releasedAt && (!alive || alive.has(r.windowId))).length;
+			const mineLabels = new Set(mine.map((r) => r.label));
+			const proj = readProjection();
+			if (!proj.degraded) {
+				for (const t of proj.tabs.values()) {
+					if (mineLabels.has(t.tab)) ownPending += t.unacked.size;
+				}
+			}
+		}
+	} catch {
+		/* 取数失败按 0：保守禁言 */
+	}
+	return { dispatched, pinned, ownLiveWorkers, ownPending };
+}
 /**
  * 唤醒指纹基线（单 10 P0 判变单源化）：上次推送时的事件投影指纹。
  * undefined = 尚未锚定（首个合格 tick 锚定，不回溯轰炸）。
@@ -663,7 +706,7 @@ export function logGateDebug(msg: string): void {
 	}
 }
 
-export function logWakeGate(reason: string, detail?: string): void {
+export function logWakeGate(reason: string, detail?: string, source: "idle" | "input" = "idle"): void {
 	try {
 		const now = Date.now();
 		const key = reason.split(":")[0] ?? reason;
@@ -674,7 +717,7 @@ export function logWakeGate(reason: string, detail?: string): void {
 			{
 				type: "wake-gate",
 				reason,
-				source: "idle",
+				source,
 				...(detail ? { signature: detail.slice(0, 200) } : {}),
 				by: "board",
 			},
@@ -966,9 +1009,16 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 管线同信封）；注入后基线更新，同一次变化终身注入一次；无变化零注入；
 		// origin 活跃（回合内/刚输入）时不注入，等空闲窗判（不打断）。
 		try {
-			// 唤醒主体限定：被派遣 tab 不做 idle 推送（自我唤醒回路防线，§5.0 P0）
-			if (!dispatchedTab && Date.now() - lastActivityMs >= resolveIdlePushMin(process.env) * 60000) {
-				pushBoard({ getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() }, "idle");
+			// 唤醒权按席位判定（补录三十·追加单，2026-11-17 拍板 B）：原「被派遣 tab 不做
+			// idle 推送」一刀切改为 idleSeatGate——PM/origin 席放行；纯工人禁言（自我
+			// 唤醒回路防线实质保留）；无钉座老记录回退 seatOf 来件语义；否决一律留痕。
+			if (Date.now() - lastActivityMs >= resolveIdlePushMin(process.env) * 60000) {
+				const gate = idleSeatGate(seatGateInputs(ctx.getSessionId()));
+				if (gate.allow) {
+					pushBoard({ getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() }, "idle");
+				} else {
+					logWakeGate(`seat-gate:${gate.reason}`, undefined, "idle");
+				}
 			}
 		} catch (e) {
 			/* 投影不可用：下个 tick 重判；不再全哑（单 12：同分钟节流诊断） */
@@ -1001,7 +1051,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			},
 		};
 		// 单实例语义：session_start 只保留一个 ticker（扩展重载/重复装载不堆叠）。
-		// 被派遣 tab 仍挂 ticker（GC/维护压缩），但 tick 内的 idle 推送按 dispatchedTab 禁用。
+		// 被派遣 tab 仍挂 ticker（GC/维护压缩）；tick 内 idle 推送按席位门禁 idleSeatGate 判。
 		if (ticker) clearInterval(ticker);
 		ticker = setInterval(tick, resolveBoardTickMs(process.env));
 		ticker.unref?.();
@@ -1019,9 +1069,14 @@ export default function boardExtension(pi: ExtensionAPI) {
 		//（triggerTurn:false，随当前回合入上下文，不独立起回合）；计数没变零注入。
 		// 替代退役的 ticker 周期门铃行——watchdog 恢复唯一主动敲门。
 		try {
-			// 被派遣 tab 不做搭便车（看板是 origin 面向物；tab 侧只留 /tab-board 手动查询）
-			if (!dispatchedTab) {
+			// 搭便车线同用席位门禁（同一根因第二面，2026-11-17 用户实证：派遣来源的 PM 席
+			// 搭便车看板也被禁）：PM/origin 放行，纯工人禁言（tab 侧仍可 /tab-board 手动查询），
+			// 否决留痕 source=input。
+			const gate = idleSeatGate(seatGateInputs(ctx.sessionManager.getSessionId()));
+			if (gate.allow) {
 				pushBoard({ getSessionId: () => ctx.sessionManager.getSessionId(), getEntries: () => ctx.sessionManager.getEntries() }, "input");
+			} else {
+				logWakeGate(`seat-gate:${gate.reason}`, undefined, "input");
 			}
 		} catch {
 			/* 投影不可用：放弃本次页脚，不干扰用户回合 */
