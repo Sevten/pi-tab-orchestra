@@ -105,6 +105,48 @@ test("watcher: timeout + ready screen → paste fallback + discard", async () =>
 	assert.match(notified[0], /pasted as a fallback/);
 });
 
+test("watcher: paste fallback also persists a system event (软链消失单 方向③)", async () => {
+	const root = mkdtempSync("/tmp/pps-ko-ev-");
+	const prev = process.env["PI_PROJECT_SWITCHER_STATE_ROOT"];
+	process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] = root;
+	process.env["PI_PPS_EVENTS_PROJECT"] = "ko-junk";
+	try {
+		const { deps } = makeDeps({});
+		await watchKickoff(deps);
+		const { readEvents, resolveEventsRoot } = await import("../core/events.ts");
+		const evs = readEvents(resolveEventsRoot("ko-junk", root));
+		const fb = evs.filter((e) => e.type === "system" && e.subtype === "kickoff-fallback");
+		assert.equal(fb.length, 1);
+		assert.match(String(fb[0].detail ?? ""), /did not self-pick/);
+		assert.equal(fb[0].tab, "b");
+	} finally {
+		if (prev === undefined) delete process.env["PI_PROJECT_SWITCHER_STATE_ROOT"];
+		else process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] = prev;
+		delete process.env["PI_PPS_EVENTS_PROJECT"];
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("watcher: paste-failed fallback also persists (subtype=kickoff-fallback-failed)", async () => {
+	const root = mkdtempSync("/tmp/pps-ko-ev2-");
+	const prev = process.env["PI_PROJECT_SWITCHER_STATE_ROOT"];
+	process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] = root;
+	process.env["PI_PPS_EVENTS_PROJECT"] = "ko-junk2";
+	try {
+		const { deps } = makeDeps({ paste: async () => false });
+		await watchKickoff(deps);
+		const { readEvents, resolveEventsRoot } = await import("../core/events.ts");
+		const evs = readEvents(resolveEventsRoot("ko-junk2", root));
+		const fb = evs.filter((e) => e.type === "system" && e.subtype === "kickoff-fallback-failed");
+		assert.equal(fb.length, 1);
+	} finally {
+		if (prev === undefined) delete process.env["PI_PROJECT_SWITCHER_STATE_ROOT"];
+		else process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] = prev;
+		delete process.env["PI_PPS_EVENTS_PROJECT"];
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test("watcher: timeout + paste fails → manual guidance", async () => {
 	const { deps, notified } = makeDeps({
 		paste: async () => false,

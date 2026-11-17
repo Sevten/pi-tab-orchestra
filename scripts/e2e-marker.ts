@@ -21,7 +21,14 @@ const TMP = mkdtempSync(join(tmpdir(), "pps-marker-"));
 
 async function main() {
 	// 1. Temporarily install the extension user-level (real usage shape).
-	if (!existsSync(GLOBAL_EXT)) symlinkSync(REPO, GLOBAL_EXT);
+	// 软链消失单（2026-11-18 根因修复）：只在自己创建过软链时才允许拆除——
+	// 旧实现无条件 unlinkSync(GLOBAL_EXT)，若软链已存在（真实用户级安装）
+	// 会把生产软链静默删掉（2026-11-17 两次删链事故的元凶）。
+	let weCreatedLink = false;
+	if (!existsSync(GLOBAL_EXT)) {
+		symlinkSync(REPO, GLOBAL_EXT);
+		weCreatedLink = true;
+	}
 	try {
 		// 2. Fresh session file (clean-mode prep).
 		const sm = SessionManager.create(REPO);
@@ -62,7 +69,7 @@ async function main() {
 		if (!hit) throw new Error("enter breadcrumb missing");
 		console.log("E2E-MARKER-OK");
 	} finally {
-		if (existsSync(GLOBAL_EXT)) unlinkSync(GLOBAL_EXT);
+		if (weCreatedLink && existsSync(GLOBAL_EXT)) unlinkSync(GLOBAL_EXT);
 		rmSync(TMP, { recursive: true, force: true });
 	}
 }
