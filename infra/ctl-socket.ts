@@ -4,7 +4,8 @@
  * 设计（DESIGN-final §3.3.4，▲已决 2026-11-04）：
  * - 协议对齐 pi RPC（rpc-types）：请求 {id?, type: 命令, ...参数}，
  *   响应 {type:"response", command, success, data?|error}；白名单 getState/steer/abort/remodel。
- * - 无 hello（版本并入 getState 响应）；无 send（注入走 B1 邮件，socket 只管干预）；
+ * - 无 hello（版本并入 getState 响应——`version` 字段 = 本进程加载的代码版本，补录五十）；
+ *   无 send（注入走 B1 邮件，socket 只管干预）；
  * - 管理闸门在 origin 工具层（registry 有账的受管 tab），传输层只靠 ctl/ 目录 0700；
  * - 无降级矩阵：打不通 = tab 不在控制面，如实报错（无旧版扩展需要兼容）；
  * - 原则 15：一问一答毫秒级，客户端 2s 超时。
@@ -13,6 +14,7 @@
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
+import { LOADED_CODE_VERSION } from "../core/version.ts";
 
 export const CTL_PROTOCOL_VERSION = 1;
 
@@ -60,6 +62,17 @@ export interface CtlDeps {
 	declareSilence(minutes: number): void;
 }
 
+/**
+ * getState 响应的版本指纹（补录五十，2026-11-18）：始终注入目标进程**实际加载**的代码版本
+ * （`core/version.ts` 的 `LOADED_CODE_VERSION`，模块首载冻结）。spawn 侧据此判断目标窗进程
+ * 是不是在跑旧代码（ESM 缓存不随仓库更新失效）。在此处兜底注入而非依赖 `deps.getState`
+ * 的组装处：任何调用方（含测试站替）都天然带版本，不会漏接。
+ */
+function withCodeVersion(data: Record<string, unknown>): Record<string, unknown> {
+	if (typeof data.version === "string" && data.version) return data; // 调用方显式给出则以其为准
+	return { ...data, version: LOADED_CODE_VERSION };
+}
+
 /** 纯函数：处理一行请求 → 一行响应（单测直接打这里；remodel 依赖异步，允许返回 Promise） */
 export function handleCtlRequest(line: string, deps: CtlDeps): string | Promise<string> {
 	const respond = (r: CtlResponse): string => JSON.stringify(r);
@@ -90,7 +103,7 @@ export function handleCtlRequest(line: string, deps: CtlDeps): string | Promise<
 	try {
 		switch (req.type) {
 			case "getState":
-				return echo({ command: "getState", success: true, data: deps.getState() });
+				return echo({ command: "getState", success: true, data: withCodeVersion(deps.getState()) });
 			case "steer":
 				if (typeof req.message !== "string" || !req.message.trim()) {
 					return echo({

@@ -369,6 +369,14 @@ async function main() {
 			);
 			const probe = await callCtl(ctlSocketPath(sid, STATE_ROOT), { type: "getState" }, 500);
 			check("③b 站替 ctl 应答 getState 且自报 windowId", probe.success && (probe.data as { windowId?: string })?.windowId === a.windowId, JSON.stringify(probe).slice(0, 200));
+			// 补录五十：getState 响应必须带 version（= 站替进程实际加载的代码版本）——spawn 侧
+			// 版本校验就是靠这个字段判目标窗有没有跑旧代码。缺字段 = 该窗扩展早于本单。
+			const ver = (probe.data as { version?: string })?.version;
+			check(
+				"③c getState 响应自带 version 字段（spawn 侧版本校验出口）",
+				typeof ver === "string" && ver.length > 0,
+				String(ver),
+			);
 			await surface.runCommand("detach", a.windowId); // 先确保处于排除态
 			const reNote2 = (await surface.runCommand("attach", a.windowId)).join(" ");
 			const row2 = registry.load().find((r) => r.windowId === a.windowId);

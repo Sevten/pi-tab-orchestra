@@ -11,7 +11,7 @@
 
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { textResult } from "../core/ui-util.ts";
+import { notifyQuiet, textResult } from "../core/ui-util.ts";
 import {
 	TAB_SPAWN_DESCRIPTION,
 	SWITCH_PROJECT_DESCRIPTION,
@@ -34,6 +34,8 @@ import { emitEvent } from "../core/events.ts";
 import { downlinkPending, discardDownlink } from "../delivery/downlink.ts";
 import { watchKickoff } from "../dispatch/kickoff.ts";
 import { piSend, requireDirInfo, tmuxUnavailableMessage, type ExtensionState } from "../context.ts";
+import { makeSpawnVersionDeps, startSpawnVersionCheck } from "../core/spawn-version-check.ts";
+import { resolveStateRoot } from "../domain/dispositions.ts";
 
 const MAX_TABS = 8;
 
@@ -69,6 +71,18 @@ export async function runDispatch(
 			...(opts?.manual ? { manual: true } : {}),
 			// B1: the watcher runs in the extension's event loop; its only
 			// turn-cost is a followUp when something needs attention.
+			// 补录五十：spawn 侧扩展版本校验——只读问一句新 tab 的 ctl「你加载的是什么版本」，
+			// 异步、不阻塞、不抛、每窗只报一次；测不出保守跳过（测不出 ≠ 不一致）。
+			// 与 attach 认窗同源（ctl/ 枚举 + getState 自报 paneId 归属）。
+			spawnVersionHook: (info) =>
+				startSpawnVersionCheck(
+					makeSpawnVersionDeps({
+						tmux,
+						root: resolveStateRoot(),
+						notify: (msg) => notifyQuiet(s.lastCtx, msg, "warning"),
+					}),
+					info,
+				),
 			onKickoff: (info) => {
 				void watchKickoff({
 					...info,

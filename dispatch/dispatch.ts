@@ -265,6 +265,9 @@ export interface DispatchDeps {
 	holderOf?: typeof projectHolder;
 	/** 席位唯一防护钩子（SEAT-SINGLE-PM，注入便于单测；缺省 guards.pmSeatHolder）。 */
 	pmSeatOf?: typeof pmSeatHolder;
+	/** spawn 侧扩展版本校验（补录五十）：**在返回结果之后**异步起跑，不参与本次派遣的成败。
+	 *  缺省不装（纯单测无需真实 ctl 面）；生产由 tools/spawn 与 tools/lifecycle 注入。 */
+	spawnVersionHook?: (info: { windowId: string; label: string }) => void;
 }
 
 export async function dispatchToTab(
@@ -442,6 +445,15 @@ export async function dispatchToTab(
 			label: prepared.label,
 			mailboxDir: downlinkEnv.env.mailbox,
 		});
+	}
+
+	// 补录五十：spawn 主路径到此已成败已定——版本校验只做「事后问一句」，异步起跑。
+	// 放在 return 之前是为了让「窗口存在」的事件顺序不变（注册/下行都已就位），
+	// 但它本身从不被 await（`startSpawnVersionCheck` 内部 setImmediate）。
+	try {
+		deps.spawnVersionHook?.({ windowId: spawn.windowId, label: prepared.label });
+	} catch {
+		/* 诊断钩子绝不参与派遣成败 */
 	}
 
 	return {

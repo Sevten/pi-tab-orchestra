@@ -43,6 +43,8 @@ import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from ".
 import { readProjection, inheritGoal } from "../domain/projection.ts";
 import { projectName } from "../dispatch/dispatch.ts";
 import { emitEvent } from "../core/events.ts";
+import { notifyQuiet } from "../core/ui-util.ts";
+import { makeSpawnVersionDeps, startSpawnVersionCheck } from "../core/spawn-version-check.ts";
 import { readMergedLedger } from "../board/board.ts";
 import { openRegistry } from "../domain/ownership.ts";
 import {
@@ -410,6 +412,16 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 					createdAt: new Date().toISOString(),
 				});
 			}
+			// 补录五十：版本校验同样覆盖「重开既有会话」——重开的窗最容易按旧 ESM 缓存跑。
+			// 纯读、异步、不抛、每窗只报一次；不参与摆窗成败。
+			startSpawnVersionCheck(
+				makeSpawnVersionDeps({
+					tmux,
+					root: resolveStateRoot(),
+					notify: (msg) => notifyQuiet(s.lastCtx ?? s, msg, "warning"),
+				}),
+				{ windowId: spawn.windowId, label },
+			);
 			// 事件日志双写（P1）：reopen（复用既有会话）
 			// P3b 承诺清单：goal 从原会话继承（读事件日志最新非空；失败留空回退 tab 名）。
 			const reopenGoal = inheritGoal(sessionIdFromSessionFile(resolved.file));

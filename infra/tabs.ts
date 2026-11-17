@@ -296,6 +296,58 @@ async function spawnTab(
 }
 
 /* ------------------------------------------------------------------ */
+/* spawn 侧版本指纹：把新窗的 ctl socket 与作证进程对上                 */
+/* ------------------------------------------------------------------ */
+
+/** 一条 ctl/ 候选与它自报的事实（只保留与认窗相关的两个字段）。 */
+export interface CtlCandidate {
+	sessionId: string;
+	live: boolean;
+	/** getState 自报的 tmux windowId / paneId（旧版扩展无这两个字段）。 */
+	windowId?: string;
+	paneId?: string;
+	/** 自报的代码版本（旧版扩展无此字段 → undefined）。 */
+	version?: string;
+}
+
+export type PaneMatch =
+	/** 初始探测就命中了归属（同一轮 `discover` 顺手完成） */
+	| { kind: "probe"; candidate: CtlCandidate }
+	| { kind: "no-candidates" }
+	/** 有候选但没有一个自报 paneId → 「测不出」，不是「不一致」。 */
+	| { kind: "undecidable"; tried: number }
+	| { kind: "not-yours"; foreign: CtlCandidate[] };
+
+/**
+ * 从 ctl 候选集里找出**住在 pane 里的作证进程**（纯函数）。
+ *
+ * 为什么要过 pane 这一道：`ctlSocketPath(sessionId)` 是按 prepare 阶段派生的 id 命名的，
+ * 而 tab 侧 socket 实际按该进程真实 sessionId 命名（`--session` 指向既有文件时两者不同）。
+ * 直接拨派生路径 = 常常拨空，比不校验还坏。paneId 由 tmux 分配且**在窗口生命周期内唯一**，
+ * 目标窗里唯一能有 socket 的 pi 进程就是新起的那个——只有自报 paneId == 新窗 paneId 的
+ * 候选才有资格代表它。旧版扩展不自报 paneId → 一律 `undecidable`（保守跳过，不误报）。
+ *
+ * 只按 paneId 归属判定的另一半好处：多个候选同时自报（如 origin 自己、别的 tab）时，
+ * 归属是机械确定的，不需要「猜最近的那个」。
+ *
+ * `probes` = 本轮实际拨过的候选（默认 = candidates）：旧版扩展的 socket 会「能连但不答
+ * getState」，那类候选只出现在 candidates 里，不算探过。`probes` 为空（一个都没答）时
+ * 结论是 `undecidable`——「没人应答」不是「别的进程住在这里」。
+ */
+export function resolveCtlByPane(
+	candidates: CtlCandidate[],
+	paneId: string | undefined,
+	probes: CtlCandidate[] = candidates,
+): PaneMatch {
+	const mine = paneId ? probes.find((c) => c.live && c.paneId === paneId) : undefined;
+	if (candidates.length === 0) return { kind: "no-candidates" };
+	if (mine) return { kind: "probe", candidate: mine };
+	const foreign = probes.filter((c) => c.live);
+	if (foreign.length === 0) return { kind: "undecidable", tried: candidates.length };
+	return { kind: "not-yours", foreign };
+}
+
+/* ------------------------------------------------------------------ */
 /* readiness detection before injecting text                           */
 /* ------------------------------------------------------------------ */
 

@@ -556,6 +556,13 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					isIdle: ctx.isIdle(),
 					// P10 /attach 认窗判据：本会话自报所在窗口（旧版无此字段）
 					...(s.myTmuxWindowId ? { windowId: s.myTmuxWindowId } : {}),
+					// 补录五十 spawn 侧归属判据（比 windowId 更精确）：paneId 由 tmux 分配、
+					// 窗口生命周期内唯一，派遣方据此把「本窗的 ctl 应答」与其他候选区分开
+					// （同一窗里换会话/共存多 socket 时 windowId 会撞，paneId 不会）。
+					...(() => {
+						const pane = process.env["TMUX_PANE"];
+						return pane && pane.startsWith("%") ? { paneId: pane } : {};
+					})(),
 					...(snap()?.render() ?? { sessionId: s.mySessionId }),
 				}),
 				steer: (message) => {
