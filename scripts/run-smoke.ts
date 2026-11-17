@@ -40,14 +40,14 @@ interface Case {
 const CASES: Case[] = [
 	{ file: "smoke-17.ts", minMarks: 12, guards: "信封结构化 / 处置台账 / 系统通知入队（补录十七）" },
 	{ file: "smoke-align.ts", minMarks: 6, guards: "COMM-ARCH-V2 对齐：接收人 / 懒注入折叠 / 死信 / 作者标记" },
-	{ file: "smoke-board.ts", minMarks: 0, guards: "tab_board 工具路径 ≡ /tab-board 路径（逐行一致）" },
+	{ file: "smoke-board.ts", minMarks: 3, guards: "tab_board ≡ /tab-board 逐行一致 + 否定对照" },
 	{ file: "smoke-board-zones.ts", minMarks: 3, guards: "看板三区呈现 + 存活核对（补录二十八）" },
-	{ file: "smoke-counts.ts", minMarks: 0, guards: "注入面零改写 + 计数真源（补录八）" },
+	{ file: "smoke-counts.ts", minMarks: 7, guards: "注入面零改写 + 计数真源（补录八）" },
 	{ file: "smoke-delivery.ts", minMarks: 0, guards: "settle 自动投递机制全回路（补录十三①）" },
-	{ file: "smoke-downlink.ts", minMarks: 9, guards: "下行队列建窗/投递分离 + 队列隔离 + TTL 收尾" },
+	{ file: "smoke-downlink.ts", minMarks: 12, guards: "下行队列建窗/投递分离 + 队列隔离 + TTL 收尾" },
 	{ file: "smoke-guard20-coexist.ts", minMarks: 3, guards: "护栏 20 收窄 × 席位唯一（PM/工人同仓共存）" },
 	{ file: "smoke-origin-budget.ts", minMarks: 0, guards: "origin 回合预算：无配置场地软提醒、长动作不拦截" },
-	{ file: "smoke-retire.ts", minMarks: 6, guards: "退役面接线核校（return_project / ask_user / harvest / settle）" },
+	{ file: "smoke-retire.ts", minMarks: 7, guards: "退役面接线核校 + 反向（不得静默复活）" },
 	{ file: "smoke-seat-pm.ts", minMarks: 2, guards: "SEAT-SINGLE-PM 路径 A：正席唯一 + go 零下行" },
 	{ file: "events-smoke.ts", minMarks: 0, guards: "事件日志与旧存储真机对照（BOARD §12 P1）" },
 ];
