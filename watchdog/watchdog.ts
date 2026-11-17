@@ -2,9 +2,12 @@
  * watchdog — 扩展常驻的 tab 异常看门狗调度器（DESIGN-final §7 Phase 9，
  * ▲已决 2026-11-08：形态定为扩展常驻 setInterval，外部脚本/cron 形态退役）。
  *
- * 与邮箱轮询同级的 setInterval，随 pps 扩展生命周期启停；只在**非派遣**
- * 会话（origin 侧）启动——被派遣 tab 的进程不参与轮询（它是被观察对象，
- * 也省一份 IO；多 origin 并存时共享磁盘冷却状态天然去重）。
+ * 与邮箱轮询同级的 setInterval，随 pps 扩展生命周期启停；启用口径按**席位**
+ * （handlers 的 supervisionSeatGate，2026-11-17 家族收口单）：origin 席与钉座
+ * pm 席启动（PM 席名下 ⚑/欠账须有人催办），纯工人席不启动（被观察对象，也省
+ * 一份 IO；tab 侧自身异常走 errorWatcher 原路），无钉座老记录回退不启动。
+ * 注意 tick 内的 `dispatched` 维度是「派遣 vs origin」的收件人语义，与启动
+ * 门禁的席位维度是两回事。多 origin 并存时共享磁盘冷却状态天然去重。
  *
  * 取舍（用户知情接受）：pi 未运行时 watchdog 不工作。异常恰好发生在全部
  * pi 进程都不在的窗口，只能等下一个会话启动后的首扫补报（冷却状态在

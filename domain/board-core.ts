@@ -1693,3 +1693,38 @@ export function idleSeatGate(i: IdleSeatGateInput): { allow: boolean; reason: st
 	}
 	return { allow: false, reason: "legacy-no-seat" };
 }
+
+/* ------------------------------------------------------------------ */
+/* 监督席门禁（origin 席位件：回合预算 / watchdog，2026-11-17 家族收口单） */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 监督席门禁（纯函数）：判定本进程是否该启用「origin 侧自我监督组件」
+ * （回合预算软提醒、watchdog 常驻扫描）。
+ *
+ * 背景（「派遣标记一刀切」家族，2026-11-17 用户拍板收口）：这些组件原用
+ * `!parseTabMarker(env)` 一刀切——派遣 tab 升格为 PM/origin 席后仍被当作
+ * 工人禁用，实证后果：①PM 席零预算提醒 ②PM 席名下 ⚑ 滞留 1.5h 无人催办
+ * （watchdog 缺位）。拍板口径 = 按**席位**判，与 idleSeatGate 同一套钉座语义：
+ *   ① 无派遣标记 → origin 席：启用；
+ *   ② 钉座 seat=pm → 启用（PM 收任务书仍是 pm，钉座恒定性见 seatOf）；
+ *   ③ 钉座 seat=worker → 不启用（工人受 toolPolicy 约束，预算管的是指挥席；
+ *      tab 侧自身异常走 errorWatcher 原路）；
+ *   ④ 无 seat 字段老记录/读不到 → 保守回退现行为（不启用），下次被供给写钉座
+ *      后自然获得新语义（写点只 set-if-absent，不改历史）。
+ * 注意 watchdog 的 `dispatched` 维度（派遣 vs origin）与席位维度是两回事，
+ * 本函数只回答「要不要起监督件」，不动 dispatched 的任何含义。
+ */
+export interface SupervisionSeatGateInput {
+	/** env 派遣标记在身（parseTabMarker 结果）。false = origin 席，恒启用。 */
+	dispatched: boolean;
+	/** registry 钉座（readPinnedSeat）；undefined = 老记录/读不到 → 保守不启用。 */
+	pinned: "pm" | "worker" | undefined;
+}
+
+export function supervisionSeatGate(i: SupervisionSeatGateInput): { enabled: boolean; reason: string } {
+	if (!i.dispatched) return { enabled: true, reason: "origin" };
+	if (i.pinned === "pm") return { enabled: true, reason: "pinned-pm" };
+	if (i.pinned === "worker") return { enabled: false, reason: "worker-pinned" };
+	return { enabled: false, reason: "legacy-no-seat" };
+}

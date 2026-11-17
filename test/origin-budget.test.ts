@@ -3,6 +3,11 @@ import assert from "node:assert/strict";
 import {
 	OriginBudget,
 	DEFAULT_ORIGIN_BUDGET,
+	DEFAULT_EXEMPT_TOOLS,
+	DEFAULT_EXEMPT_READONLY,
+	DEFAULT_EXEMPT_SELF_TOOLS,
+	budgetNoticeText,
+	budgetStatusText,
 	parseOriginBudgetConfig,
 	resolveOriginBudget,
 	type OriginBudgetConfig,
@@ -22,6 +27,25 @@ test("计数：长动作（bash/edit/write）计数，轻只读（read/grep/ls�
 	assert.equal(b.onToolCall("bash"), true);
 	assert.equal(b.onToolCall("edit"), true);
 	assert.equal(b.onToolCall("write"), true);
+});
+
+test("豁免制（2026-11-17 翻转）：只读与本扩展工具豁免，未列出一律计数（含第三方扩展工具）", () => {
+	const b = new OriginBudget(cfg());
+	// 纯只读 + 本扩展自有工具：不计数
+	for (const t of ["read", "grep", "find", "ls", "tab_board", "tab_history", "portfolio", "tab_ack", "tab_spawn", "tab_message", "tab_steer", "tab_abort", "tab_close", "tab_note", "tab_urgent", "tab_handoff", "tab_reopen", "tab_remodel", "list_tabs", "list_sessions", "watchdog_events", "switch_here", "migrate_sessions", "route", "go"]) {
+		assert.equal(b.onToolCall(t), false, `${t} 应在豁免清单内（不计数）`);
+	}
+	// 黑名单时代的三种长动作照旧计数
+	for (const t of ["bash", "edit", "write"]) assert.equal(b.onToolCall(t), true, `${t} 应计数`);
+	// 第三方扩展工具（旧黑名单口径下完全不计 = 实证盲区）：一律计数
+	for (const t of ["web_search", "fetch_content", "mcp__github__search", "custom_thing"]) {
+		assert.equal(b.onToolCall(t), true, `${t}（未豁免）应计数`);
+	}
+	// 第三方工具的结果尾部同样会拿到软提醒（提醒面与计数面同口径）
+	const b2 = new OriginBudget(cfg({ softThreshold: 1 }));
+	assert.equal(b2.onToolCall("web_search"), true);
+	assert.ok(b2.onToolResult("web_search")?.includes("tab_spawn"));
+	assert.equal(b2.onToolResult("read"), null);
 });
 
 test("计数：codemode 嵌套子调用不计数（父调用已计）", () => {
@@ -50,13 +74,13 @@ test("软阈值：第 3 次起在工具结果尾部附提醒，之前不附", ()
 	assert.ok(b.onToolResult("write")?.includes("4")); // 第 4 次仍提醒（计数递增）
 });
 
-test("软提醒只加长动作工具的结果，轻只读不加", () => {
+test("软提醒只加计数工具的结果，轻只读不加", () => {
 	const b = new OriginBudget(cfg());
 	b.onToolCall("bash");
 	b.onToolCall("bash");
 	b.onToolCall("bash"); // 3 次
 	b.onToolResult("bash");
-	assert.equal(b.onToolResult("read"), null); // read 不是长动作，不附提醒
+	assert.equal(b.onToolResult("read"), null); // read 豁免，不附提醒
 });
 
 test("纯软模式：长动作永不拦截（连续多次也只提醒）", () => {
@@ -83,9 +107,10 @@ test("回合清零：onInput 后计数复位，提醒从新回合重新算", () 
 test("parseOriginBudgetConfig：默认值与合法覆盖", () => {
 	const r = parseOriginBudgetConfig({});
 	assert.ok("config" in r && r.config.softThreshold === 3 && r.config.enabled === true);
-	assert.deepEqual("config" in r && r.config.longTools, ["bash", "edit", "write"]);
-	const r2 = parseOriginBudgetConfig({ softThreshold: 5, longTools: ["bash"] });
-	assert.ok("config" in r2 && r2.config.softThreshold === 5 && r2.config.longTools.length === 1);
+	assert.deepEqual("config" in r && r.config.exemptTools, DEFAULT_EXEMPT_TOOLS);
+	assert.ok("config" in r && (r.config.exemptTools as string[]).includes("read") && (r.config.exemptTools as string[]).includes("tab_spawn"));
+	const r2 = parseOriginBudgetConfig({ softThreshold: 5, exemptTools: ["read"] });
+	assert.ok("config" in r2 && r2.config.softThreshold === 5 && r2.config.exemptTools.length === 1);
 });
 
 test("向后兼容：退役字段 hardThreshold/maxConsecutiveBlocks 容忍并静默忽略", () => {
@@ -109,6 +134,7 @@ test("parseOriginBudgetConfig：非法配置返回 error", () => {
 	assert.ok("error" in parseOriginBudgetConfig({ softThreshold: 1.5 }));
 	assert.ok("error" in parseOriginBudgetConfig({ longTools: [] }));
 	assert.ok("error" in parseOriginBudgetConfig({ longTools: ["bash", ""] }));
+	assert.ok("error" in parseOriginBudgetConfig({ exemptTools: [1] }));
 });
 
 test("resolveOriginBudget：无任何来源 = 按默认启用（defaultConfig 兜底）", () => {
@@ -151,4 +177,71 @@ test("summary 透出回合内计数", () => {
 	b.onToolCall("bash");
 	b.onToolCall("bash");
 	assert.ok(b.summary.includes("2"));
+});
+
+/* --------------------- 老格式兼容（黑名单 → 豁免制） --------------------- */
+
+test("老格式 longTools（黑名单语义）兼容：按并集转 exemptTools，不崩、不全豁免、语义与老场地一致", () => {
+	// 老场地文件：只数 bash/edit/write（其余按老口径「不计」）
+	const legacyFile = JSON.stringify({ softThreshold: 3, longTools: ["bash", "edit", "write"], hardThreshold: 999 });
+	const r = resolveOriginBudget({ fileRaw: legacyFile, defaultConfig: DEFAULT_ORIGIN_BUDGET });
+	assert.ok(r.config, "老格式不得导致不启用/崩溃");
+	assert.deepEqual(r.warnings, [], "老字段静默容忍，不警告");
+	const exempt = r.config!.exemptTools;
+	// 老清单里的每一条都进了豁免集（并集语义），默认豁免也在
+	for (const t of ["bash", "edit", "write", ...DEFAULT_EXEMPT_TOOLS]) assert.ok(exempt.includes(t), `${t} 应豁免`);
+	// 老场地预期：老清单里的工具不计数、清单外的照常计数
+	const b = new OriginBudget(r.config!);
+	for (const t of ["bash", "edit", "write", "read", "tab_board"]) assert.equal(b.onToolCall(t), false, `${t} 按老配置豁免`);
+	assert.equal(b.onToolCall("web_search"), true);
+	// 不等于「全豁免」：未列出的仍计数
+	assert.ok(!("web_search" in r.config!));
+});
+
+test("老格式 longTools 与 exemptTools 并存：并集（不覆盖、不丢）；重复项去重", () => {
+	const r = parseOriginBudgetConfig({ exemptTools: ["read"], longTools: ["bash", "read"] });
+	assert.ok("config" in r);
+	if ("config" in r) {
+		assert.deepEqual([...r.config.exemptTools].sort(), ["bash", "read"]);
+	}
+});
+
+test("配置向后兼容：老配置仍能关闭（enabled:false + 老 longTools 并存）", () => {
+	const r = resolveOriginBudget({
+		envRaw: JSON.stringify({ enabled: false, longTools: ["bash"] }),
+		defaultConfig: DEFAULT_ORIGIN_BUDGET,
+	});
+	assert.equal(r.config, null);
+	assert.deepEqual(r.warnings, []);
+});
+
+/* ------------------ 用户可见形态（2026-11-17 拍板） ------------------ */
+
+test("⑤ 用户可见形态：状态栏预算行随计数产出，0 次不占位，达阈带 ⚠", () => {
+	assert.equal(budgetStatusText(0, 3), null, "0 次不占状态栏");
+	assert.equal(budgetStatusText(1, 3), "预算 1/3");
+	assert.equal(budgetStatusText(2, 3), "预算 2/3");
+	assert.equal(budgetStatusText(3, 3), "预算 3/3 ⚠", "达软阈值有可见标记（用户能看见我被提醒过）");
+	assert.equal(budgetStatusText(7, 3), "预算 7/3 ⚠");
+	// 执行器同源透出（状态栏与计数同一份数）
+	const b = new OriginBudget(cfg());
+	assert.equal(b.statusText, null);
+	b.onToolCall("bash");
+	b.onToolCall("bash");
+	b.onToolCall("bash");
+	assert.equal(b.statusText, "预算 3/3 ⚠");
+	b.onInput();
+	assert.equal(b.statusText, null, "新回合归零");
+});
+
+test("⑤ 用户可见提醒文案：与模型侧提醒同数同阈值，单行", () => {
+	const note = budgetNoticeText(3, 3);
+	assert.ok(note.includes("3") && note.includes("tab_spawn"));
+	assert.equal(note.split("\n").filter((l) => l.trim()).length, 1);
+});
+
+test("豁免清单可用导出常量核对（单一真源，工具实现自查用）", () => {
+	assert.ok(DEFAULT_EXEMPT_READONLY.includes("read"));
+	assert.ok(DEFAULT_EXEMPT_SELF_TOOLS.includes("tab_board") && DEFAULT_EXEMPT_SELF_TOOLS.includes("route"));
+	assert.deepEqual(DEFAULT_EXEMPT_TOOLS, [...DEFAULT_EXEMPT_READONLY, ...DEFAULT_EXEMPT_SELF_TOOLS]);
 });
