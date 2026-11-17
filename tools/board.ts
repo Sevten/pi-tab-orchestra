@@ -130,8 +130,10 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			"(the injected kickoff/steer counts as a turn start). Views: 'summary' (last assistant reply — " +
 			"also how you pull an exited tab's final report), " +
 			"'messages' (user/assistant dialogue), 'full' (also tool calls and results), 'tree' (list all " +
-			"/tree branches with turn counts and last-message snippets). Content search: pass 'q' with " +
-			"messages/full to keep only turns mentioning it (e.g. q='Error' to locate a failure). " +
+			"/tree branches with turn counts and last-message snippets), 'raw' (per-entry JSONL view: " +
+			"type/id/timestamp + key fields per line — compaction shows summary/tokensBefore/firstKeptEntryId/details, " +
+			"custom shows customType/data; for compaction/event debugging). Content search: pass 'q' with " +
+			"messages/full/raw to keep only turns (raw: entries) mentioning it (e.g. q='Error' to locate a failure). " +
 			"Range via fromTurn/toTurn (inclusive, 1-based, machine coordinates from the result footer — " +
 			"the footer always reports totalRounds and the incremental cursor: next fromTurn + branchLeaf; " +
 			"copy those, don't guess numbers). tail keeps the newest N turns of the selection (default 20). " +
@@ -141,7 +143,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			label: Type.Optional(Type.String({ description: "Tab label, exact or prefix (from tab_board). Resolves via registry, then the event log — works for exited/closed tabs. A prefix matching several tabs is an explicit error." })),
 			sessionId: Type.Optional(Type.String({ description: "Session id of the tab (from list_sessions or tab_history footer). Locates the session file read-only." })),
 			view: Type.Optional(
-				Type.String({ description: '"summary" | "messages" | "full" | "tree". Default "summary".' }),
+				Type.String({ description: '"summary" | "messages" | "full" | "tree" | "raw". Default "summary".' }),
 			),
 			fromTurn: Type.Optional(Type.Number({ description: "First turn to include (inclusive, 1-based)." })),
 			toTurn: Type.Optional(Type.Number({ description: "Last turn to include (inclusive)." })),
@@ -151,7 +153,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			),
 			q: Type.Optional(
 				Type.String({
-					description: "Content filter for messages/full: keep only turns mentioning this text (case-insensitive).",
+					description: "Content filter for messages/full/raw: keep only turns (raw: entries) mentioning this text (case-insensitive).",
 				}),
 			),
 			from: Type.Optional(
@@ -163,11 +165,11 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 		async execute(_id, params) {
 			const readAndRender = (sessionFile: string, display: string) => {
 				const view: HistoryView =
-					params.view === "messages" || params.view === "full" || params.view === "tree"
+					params.view === "messages" || params.view === "full" || params.view === "tree" || params.view === "raw"
 						? params.view
 						: "summary";
-				if (params.q && view !== "messages" && view !== "full") {
-					return textResult('Error: "q" content filter only applies to view "messages" or "full".');
+				if (params.q && view !== "messages" && view !== "full" && view !== "raw") {
+					return textResult('Error: "q" content filter only applies to view "messages", "full" or "raw".');
 				}
 				if (params.from && params.from !== "user") {
 					return textResult('Error: "from" only accepts "user" (direct user\u2194tab replies).');

@@ -20,7 +20,7 @@ import {
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { readFileSync } from "node:fs";
 
-export type HistoryView = "summary" | "messages" | "full" | "tree";
+export type HistoryView = "summary" | "messages" | "full" | "tree" | "raw";
 
 export interface TurnMessage {
 	role: "user" | "assistant" | "toolResult" | "compaction";
@@ -38,6 +38,17 @@ export interface TurnMessage {
 export interface TurnRecord {
 	turn: number;
 	messages: TurnMessage[];
+}
+
+/** raw 视图条目（补录二十九：压缩/事件类排查显影）：活动路径逐 entry 一行。 */
+export interface RawEntryRecord {
+	/** 所在轮次（第 N 个 user 消息所在轮，1 起；首个 user 消息之前为 0） */
+	turn: number;
+	id: string;
+	type: string;
+	timestamp?: string;
+	/** 按类型渲染的关键字段行 */
+	text: string;
 }
 
 export interface BranchInfo {
@@ -59,6 +70,8 @@ export interface SessionReading {
 	branches: BranchInfo[];
 	/** 不在所读路径上的 entry 条数（tree 视图枚举用） */
 	offPathEntries: number;
+	/** 活动路径逐条 entry（raw 视图取数；顺序 = 上下文重建顺序） */
+	rawEntries: RawEntryRecord[];
 	/** 解析时跳过的损坏行数 */
 	parseSkipped: number;
 }
@@ -120,6 +133,53 @@ function textBlocks(content: unknown): string {
 export function clipMessage(text: string): string {
 	const lines = text.split("\n").map((l) => capLine(l));
 	return truncateMiddle(lines.join("\n"), BUDGET.message);
+}
+
+// ---- raw 视图（补录二十九：compaction/custom 等条目显影）----
+
+function briefJson(value: unknown): string {
+	try {
+		return clipMessage(JSON.stringify(value ?? null));
+	} catch {
+		return clipMessage(String(value));
+	}
+}
+
+/** 按 entry 类型渲染关键字段行（纯函数，单测直打）。 */
+export function rawEntryLine(entry: SessionEntry): string {
+	switch (entry.type) {
+		case "message": {
+			const msg = entry.message as { role?: string; content?: unknown; stopReason?: string };
+			const first = textBlocks(msg.content).split("\n")[0] ?? "";
+			const stop = msg.stopReason && msg.stopReason !== "stop" ? ` stopReason=${msg.stopReason}` : "";
+			return `role=${msg.role ?? "?"}${stop} ${clipMessage(first)}`;
+		}
+		case "compaction": {
+			const c = entry as { summary?: string; tokensBefore?: number; firstKeptEntryId?: string; details?: unknown };
+			const summaryFirst = (c.summary ?? "").split("\n")[0] ?? "";
+			return (
+				`tokensBefore=${c.tokensBefore ?? "?"} firstKeptEntryId=${c.firstKeptEntryId ?? "?"} ` +
+				`summary=${clipMessage(summaryFirst)}` +
+				(c.details != null ? ` details=${briefJson(c.details)}` : "")
+			);
+		}
+		case "custom": {
+			const c = entry as { customType?: string; data?: unknown };
+			return `customType=${c.customType ?? "?"} data=${briefJson(c.data)}`;
+		}
+		case "custom_message": {
+			const c = entry as { customType?: string; content?: unknown };
+			return `customType=${c.customType ?? "?"} ${clipMessage(textBlocks(c.content).split("\n")[0] ?? "")}`;
+		}
+		case "branch_summary": {
+			const c = entry as { fromId?: string; summary?: string };
+			return `fromId=${c.fromId ?? "?"} summary=${clipMessage((c.summary ?? "").split("\n")[0] ?? "")}`;
+		}
+		default: {
+			const { id: _i, parentId: _p, timestamp: _t, ...rest } = entry as unknown as Record<string, unknown>;
+			return `${entry.type} ${briefJson(rest)}`.trim();
+		}
+	}
 }
 
 // ---- 路径与轮次 ----
@@ -269,12 +329,27 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 	}
 
 	const offPathEntries = entries.filter((e) => !readingPathIds.has(e.id)).length;
+	// raw 视图取数（补录二十九）：活动路径逐条 entry（上下文重建顺序），轮次归属 =
+	// 此前出现的 user 消息数（首个 user 前为 0）。compaction/custom 等在此显影。
+	const rawEntries: RawEntryRecord[] = [];
+	let rawTurn = 0;
+	for (const e of ctxEntries) {
+		if (sessionEntryToContextMessages(e).some((m) => m.role === "user")) rawTurn++;
+		rawEntries.push({
+			turn: rawTurn,
+			id: e.id,
+			type: e.type,
+			timestamp: typeof (e as { timestamp?: unknown }).timestamp === "string" ? (e as { timestamp: string }).timestamp : undefined,
+			text: rawEntryLine(e),
+		});
+	}
 	return {
 		turns,
 		totalRounds: turns.length,
 		branchLeaf: leafId ?? (entries.length ? entries[entries.length - 1].id : null),
 		branches: enumerateBranches(entries, leafId),
 		offPathEntries,
+		rawEntries,
 		parseSkipped: skipped,
 	};
 }
@@ -357,6 +432,41 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 			);
 		}
 		return { text: lines.join("\n"), droppedRange: null, truncated: false };
+	}
+
+	if (view === "raw") {
+		// 补录二十九：逐条目视图——compaction/custom 等事件条目显影，压缩类排查
+		// 不再手写脚本扫 JSONL。轮次窗口/q/tail 与 messages/full 同口径。
+		const all = reading.rawEntries;
+		const fromT = Math.max(0, opts.fromTurn ?? 0);
+		const maxTurn = all.length ? all[all.length - 1].turn : 0;
+		const toT = opts.toTurn ?? Math.max(maxTurn, fromT);
+		let sel = all.filter((e) => e.turn >= fromT && e.turn <= toT);
+		const lines: string[] = [];
+		let truncatedRaw = false;
+		let droppedRaw: [number, number] | null = null;
+		if (opts.q) {
+			const needle = opts.q.toLowerCase();
+			const before = sel.length;
+			sel = sel.filter((e) => `${e.type} ${e.text}`.toLowerCase().includes(needle));
+			lines.push(`（q="${opts.q}"：${before} 条中命中 ${sel.length} 条）`);
+		}
+		if (opts.tail != null && sel.length > opts.tail) {
+			droppedRaw = [sel[0].turn, sel[sel.length - opts.tail].turn - 1];
+			sel = sel.slice(-opts.tail);
+		}
+		let blocks = sel.map((e) => `[#${e.id}] t${e.turn} ${e.timestamp ?? "?"} ${e.type} · ${e.text}`);
+		while (
+			blocks.length > 1 &&
+			(blocks.reduce((n, b) => n + b.split("\n").length, 0) > BUDGET.totalLines ||
+				Buffer.byteLength(blocks.join("\n"), "utf8") > BUDGET.totalBytes)
+		) {
+			blocks.shift();
+			truncatedRaw = true;
+		}
+		const outRaw = [...lines, ...blocks];
+		outRaw.push(`— raw 共 ${all.length} 条（显示 ${blocks.length} 条；轮次窗 ${fromT}–${toT}）`);
+		return { text: outRaw.join("\n"), droppedRange: droppedRaw, truncated: truncatedRaw };
 	}
 
 	if (reading.turns.length === 0) {
