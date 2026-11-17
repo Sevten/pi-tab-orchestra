@@ -924,14 +924,34 @@ test("来源区分三路径：/unified→unified 摘要；原生压缩→不拦�
 			},
 		};
 		await handlers.get("session_start")!({}, ctx);
+		// 本用例考的是「来源区分」（标志 vs 原生），不是取材口径——因此 preparation
+		// 必须带真实原料：补录三十三后，两窗口皆空 = 不拦截（走原生摘要），
+		// 空窗语义由 test/compaction-split-turn.test.ts 专测。
+		const preparable = {
+			messagesToSummarize: [{ role: "user", content: "[report from tab api-9 (api)]\n\nOutcome: ok" }],
+			firstKeptEntryId: "e1",
+			tokensBefore: 100,
+			settings: { reserveTokens: 4096 },
+		};
 		const beforeCompact = async () =>
 			(await handlers.get("session_before_compact")!(
-				{ preparation: { messagesToSummarize: [], firstKeptEntryId: "e1", tokensBefore: 100, settings: { reserveTokens: 4096 } }, branchEntries: entries, signal: undefined },
+				{ preparation: { ...preparable }, branchEntries: entries, signal: undefined },
 				ctx,
 			)) as unknown as { compaction?: { summary?: string; details?: { unified?: boolean } } } | undefined;
 
 		// 路径1：原生压缩（/compact、自动溢出）——不拦截，内置摘要照常
 		assert.equal(await beforeCompact(), undefined);
+		// 补录三十三②：即使标志置位，两窗口皆空也不拦截（不调 LLM、不落空卡）
+		await commands.get("unified")!.handler("", ctx);
+		compactCalls = 0;
+		assert.equal(
+			await handlers.get("session_before_compact")!(
+				{ preparation: { messagesToSummarize: [], firstKeptEntryId: "e0", tokensBefore: 1, settings: { reserveTokens: 4096 } }, branchEntries: entries, signal: undefined },
+				ctx,
+			),
+			undefined,
+			"空窗：标志置位也不拦截",
+		);
 
 		// 路径2：/unified → 置标志 + ctx.compact；紧随的压缩被拦截为 unified 摘要
 		await commands.get("unified")!.handler("", ctx);

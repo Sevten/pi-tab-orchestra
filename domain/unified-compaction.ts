@@ -25,11 +25,28 @@ import {
 	clampSkeleton,
 } from "./board-core.ts";
 
+/**
+ * 分拣失败时的显式声明骨架（补录三十三③）：不伪造内容、不落空卡，把
+ * 「本次分拣未完成」写成可追溯的一条，工作台记待办，活看板卡仍然兜底明细。
+ */
+function emptyMaterialDeclaration(material: CompactionMaterial): string {
+	return [
+		"【主线】本轮压缩分拣未完成（模型对非空原料声称对话为空，已拦截空卡落盘）；明细见活看板卡。",
+		`【工作台】重跑 /unified 或检查摘要模型取材（本次取料 ${material.totalAvailable} 条，mode=${material.mode}）。`,
+	].join("\n");
+}
+
 /** 结构化事件类型（与新旧版 pi 的 SessionBeforeCompactEvent 均兼容；本仓
- * node_modules 是 0.85.1 旧类型，不导出该事件类型，故本地声明 + 注册处收窄） */
+ * node_modules 是 0.85.1 旧类型，不导出该事件类型，故本地声明 + 注册处收窄）。
+ * `turnPrefixMessages`/`isSplitTurn` 在旧版可能缺省——按空数组/假处理（见
+ * selectCompactionMessages），不因字段缺失改变既有行为。 */
 export type CompactEvent = {
 	preparation: {
 		messagesToSummarize: unknown[];
+		/** split-turn 的轮前缀段（cut 点落在轮中时，本轮轮头到 cut 点之间的消息）。 */
+		turnPrefixMessages?: unknown[];
+		/** 本次压缩是否切在轮中（pi findCutPoint 的 isSplitTurn）。 */
+		isSplitTurn?: boolean;
 		firstKeptEntryId: string;
 		tokensBefore: number;
 		previousSummary?: string;
@@ -38,6 +55,46 @@ export type CompactEvent = {
 	branchEntries: unknown[];
 	signal?: AbortSignal;
 };
+
+/** 摘要取材判定结果（纯函数，便于单测钉住 split-turn 口径）。 */
+export interface CompactionMaterial {
+	/** 送进摘要 LLM 的消息序列（history 段 + 轮前缀段，按时间序拼接）。 */
+	messages: unknown[];
+	/** 两窗口合计条数（0 = 真空窗，调用方不调 LLM）。 */
+	totalAvailable: number;
+	/** 本次是否走 split-turn 拼接口径（诊断/测试用）。 */
+	mode: "history" | "turn-prefix" | "split-turn" | "empty";
+}
+
+/**
+ * 取材窗口判定（2026-11-17 压缩空卡修复，补录三十三）。
+ *
+ * **背景**：pi 原生 `prepareCompaction` 按**轮次**取材——split-turn（cut 点落在
+ * 轮中）时 `historyEnd = turnStartIndex`，于是 `messagesToSummarize = 0`，真正
+ * 的料全在 `turnPrefixMessages` 里。原实现只读 `messagesToSummarize`，摘要 LLM
+ * 收到空对话 → 诚实回答「本轮对话为空」→ 空卡落盘（audit 无对照判 ok）。
+ *
+ * **口径**（对齐 pi 原生 `compact()` 的 history+turnPrefix 双段拼接）：
+ * - history 与轮前缀都有 → 按时间序拼接（history 在前），一次填槽完整卡片；
+ * - 只有轮前缀（split-turn 取空的主症状）→ 用轮前缀填槽；
+ * - 只有 history → 原行为，零变化；
+ * - 两窗口皆空 → `mode:"empty"`，调用方**不得**调 LLM（走原生摘要兜底）。
+ */
+export function selectCompactionMessages(prep: {
+	messagesToSummarize?: unknown[];
+	turnPrefixMessages?: unknown[];
+	isSplitTurn?: boolean;
+}): CompactionMaterial {
+	const history = prep.messagesToSummarize ?? [];
+	const turnPrefix = prep.isSplitTurn ? (prep.turnPrefixMessages ?? []) : [];
+	const totalAvailable = history.length + turnPrefix.length;
+	if (history.length > 0 && turnPrefix.length > 0) {
+		return { messages: [...history, ...turnPrefix], totalAvailable, mode: "split-turn" };
+	}
+	if (history.length > 0) return { messages: history, totalAvailable, mode: "history" };
+	if (turnPrefix.length > 0) return { messages: turnPrefix, totalAvailable, mode: "turn-prefix" };
+	return { messages: [], totalAvailable: 0, mode: "empty" };
+}
 
 export interface UnifiedCompactionDeps {
 	/** 看板侧会话 id（原 board.ts 模块级 lastSessionId 的读写通道）。 */
@@ -71,12 +128,29 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 
 	/**
 	 * unified 管线：骨架四段由受控 LLM 调用填槽（累积式，继承上一张卡）。
+	 *
+	 * 取材走 `selectCompactionMessages`（split-turn 口径，补录三十三）：
+	 * 只看 `messagesToSummarize` 会在 cut 点落轮中时取空 → 空卡。
+	 * 返回 `undefined` = 本管线不接（真空窗走原生摘要，不调 LLM）。
 	 */
 	const buildUnified = async (
 		event: CompactEvent,
 		ctx: ExtensionContext,
-	): Promise<{ skeleton: string; usage?: unknown }> => {
+	): Promise<{ skeleton: string; usage?: unknown } | undefined> => {
 		deps.buildBoardText(event.branchEntries, deps.getLastSessionId() ?? "unknown"); // 顺带合并台账（活看板卡注入时取现势）
+		const material = selectCompactionMessages(event.preparation);
+		if (material.mode === "empty") {
+			// 兜底①（补录三十三）：两窗口皆空 → 不调 LLM（空输入只会得空卡），
+			// 不拦截 → 返回 undefined 让原生摘要路径决策。
+			debugLog("[pi-project-switcher]", `unified 取材空窗（split=${event.preparation.isSplitTurn === true}），不拦截`);
+			return undefined;
+		}
+		if (material.mode === "turn-prefix" || material.mode === "split-turn") {
+			debugLog(
+				"[pi-project-switcher]",
+				`unified 取材 split-turn 口径：mode=${material.mode} history=${event.preparation.messagesToSummarize?.length ?? 0} turnPrefix=${event.preparation.turnPrefixMessages?.length ?? 0}`,
+			);
+		}
 		const model = ctx.model;
 		if (!model) return { skeleton: "" }; // 无模型：骨架空，明细由活看板卡兜底
 		const prevCard = previousSkeleton(event.preparation.previousSummary);
@@ -85,7 +159,7 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 			const apiKey = auth && typeof auth === "object" && "ok" in auth && auth.ok ? auth.apiKey : undefined;
 			const headers = auth && typeof auth === "object" && "ok" in auth && auth.ok ? auth.headers : undefined;
 			const { text, usage } = await generateSummaryWithUsage(
-				convertToLlm(event.preparation.messagesToSummarize as never[]),
+				convertToLlm(material.messages as never[]),
 				model,
 				event.preparation.settings.reserveTokens,
 				apiKey,
@@ -103,10 +177,19 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 			// 分拣员机械审计（补录三第 4 条）：缺段/空主线 → 本轮分拣失败，
 			// 兜底 clamp 原文不清空（摘要内容保住，标注/分拣降级）；通过则回填 ⚠️ 标注，
 			// 违规（旧条目未申报去向）记日志。
-			const audit = auditSkeleton(text, prevCard);
+			// 交叉核对（补录三十三③）：preparation 两窗口合计 >0 条而卡片主线声称
+			// 「对话为空」→ 取料口径再错（空输入幻觉/模型偷懒），判分拣失败。
+			const audit = auditSkeleton(text, prevCard, undefined, { materialCount: material.totalAvailable });
 			if (!audit.ok) {
-				debugLog("[pi-project-switcher]", `骨架审计未过，clamp 原文兑底：${audit.reason}`);
-				return { skeleton: clampSkeleton(text), usage };
+				debugLog("[pi-project-switcher]", `骨架审计未过：${audit.reason}`);
+				// 空卡不得落盘（补录三十三③）：模型对非空原料回「对话为空」时，
+				// 既不能保留这个误导性文本，也不能假装骨架成功——换成显式声明段，
+				// 让下一届 /unified 或人工能看见「这次分拣没做」。
+				if (audit.failure === "empty-claim") return { skeleton: emptyMaterialDeclaration(material), usage };
+				// 其余失败（缺段/空主线）：clamp 原文兑底，内容不丢
+				const clamped = clampSkeleton(text);
+				if (!clamped.trim()) return { skeleton: emptyMaterialDeclaration(material), usage };
+				return { skeleton: clamped, usage };
 			}
 			// 去向存疑条目已由 auditSkeleton 标进卡内（⚠️去向存疑）；此处只留调试级诊断
 			for (const v of audit.violations) debugLog("[pi-project-switcher]", `去向存疑：${v}`);
@@ -128,7 +211,13 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 			// 压缩后由 session_compact 追加活看板卡兜底）。
 			if (!consumeUnified()) return undefined;
 			deps.setLastSessionId(ctx.sessionManager.getSessionId());
-			const { skeleton, usage } = await buildUnified(event, ctx);
+			const built = await buildUnified(event, ctx);
+			if (!built) {
+				// 真空窗：本管线不接，撤销拦截标志，交回原生摘要（补录三十三②）
+				unifiedNextCompactAt = 0;
+				return undefined;
+			}
+			const { skeleton, usage } = built;
 			return {
 				compaction: {
 					summary: buildUnifiedCard(skeleton, ""), // 只含骨架段；明细段=活看板卡
