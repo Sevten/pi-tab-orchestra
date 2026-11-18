@@ -217,16 +217,29 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		const ctx = s.lastCtx;
 		if (!ctx) return;
 		const marker = parseTabMarker(process.env[TAB_ENV_VAR]);
-		const outcome = await deliverOnSettle({
-			originSessionId: resolveOriginSessionId(
+		// 陈旧 ctx 防御（2026-11-19 route-adopt 消亡排查）：ctx 在 session 替换/reload 后
+		// invalidate，读 sessionManager 会同步抛错 —— 曾把 tab 进程直接打死（agent_settled
+		// → settleDelivery → ReferenceError/stale-ctx uncaught → exit 129）。这里改为：
+		// 读取失败时降级用 env marker（origin 身份）与启动时缓存的会话坐标，投递照常。
+		let originSessionId: string | null = null;
+		let sessionFile = "";
+		try {
+			originSessionId = resolveOriginSessionId(
 				() => ctx.sessionManager.getEntries() as never[],
 				marker,
-			),
+			);
+			sessionFile = ctx.sessionManager.getSessionFile() ?? "";
+		} catch {
+			originSessionId = marker?.origin.sessionId ?? null;
+			sessionFile = s.mySessionFile;
+		}
+		const outcome = await deliverOnSettle({
+			originSessionId,
 			tabSessionId: s.mySessionId,
 			tabCwd: process.cwd(),
 			...(marker?.label ? { label: marker.label } : {}),
 			mailboxDir: marker?.mailbox ?? s.mailboxDir,
-			sessionFile: ctx.sessionManager.getSessionFile() ?? "",
+			sessionFile,
 			skipSameAs: s.lastDeliveredText,
 		});
 		if (outcome.delivered && outcome.text) s.lastDeliveredText = outcome.text;
