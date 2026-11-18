@@ -30,6 +30,8 @@ import {
 	type DispatchPlan,
 } from "../dispatch/dispatch.ts";
 import { readProjection, releasedLabels, inheritGoal } from "../domain/projection.ts";
+import { readFileSync } from "node:fs";
+import { pmSeatsToDemote, resolveSeat, seatSetPatch } from "../domain/ownership.ts";
 import { emitEvent } from "../core/events.ts";
 import { downlinkPending, discardDownlink } from "../delivery/downlink.ts";
 import { watchKickoff } from "../dispatch/kickoff.ts";
@@ -38,6 +40,82 @@ import { makeSpawnVersionDeps, startSpawnVersionCheck } from "../core/spawn-vers
 import { resolveStateRoot } from "../domain/dispositions.ts";
 
 const MAX_TABS = 8;
+
+/* ------------------------------------------------------------------ */
+/* 显式建席单（2026-11-18）：tab_spawn seat:"pm" 建席通路               */
+/* ------------------------------------------------------------------ */
+
+/**
+ * seat 参数校验（纯函数）：只有 "pm"（大小写不敏感）；只能走无任务书 clean
+ * 供给（带任务书 = 工人，与建席契约冲突）；无 seat 返回 undefined（普通派遣）。
+ */
+export function seatSpawnError(
+	seat: string | undefined,
+	concreteMode: "adopt" | "clean" | "carry",
+	briefing?: string,
+): string | undefined {
+	const normalized = (seat ?? "").toLowerCase();
+	if (!seat) return undefined;
+	if (normalized !== "pm") {
+		return `Error: seat only accepts "pm" (got "${seat}"). A worker seat is created by dispatching with a briefing/kickoff instead.`;
+	}
+	if (concreteMode !== "clean" || Boolean(briefing?.trim())) {
+		return 'Error: seat:"pm" creates the project\'s PM seat via a clean spawn WITHOUT a task book — a task book makes the session a worker. Drop briefing (and use mode clean), or drop seat.';
+	}
+	return undefined;
+}
+
+/** Demotion result row. */
+export interface DemotedSeat {
+	label: string;
+	windowId: string;
+	/** Prior seat verdict, "pm(explicit)" style. */
+	from: string;
+}
+
+/**
+ * 同动作降席：目标项目已有活正席（显式/钉座，启发式不参与）→ 逐席写
+ * seatExplicit:"worker" + system(seat-set) 事件留痕。任一席消失（列表与补丁
+ * 之间窗口关了）→ 如实报错，调用方中止建席（不留两席）。
+ */
+export async function demoteExistingPmSeats(
+	s: Pick<ExtensionState, "tmux" | "registry">,
+	targetCwd: string,
+): Promise<{ demoted: DemotedSeat[]; error?: undefined } | { demoted: []; error: string }> {
+	const readText = (f: string) => {
+		try {
+			return readFileSync(f, "utf8");
+		} catch {
+			return "";
+		}
+	};
+	const alive = await s.tmux.listWindows();
+	const aliveIds = new Set(alive.filter((w) => !w.dead).map((w) => w.windowId));
+	const tabs = s.registry.reconcile(alive).filter((t) => aliveIds.has(t.windowId));
+	const targets = pmSeatsToDemote(tabs, targetCwd, undefined, readText);
+	const demoted: DemotedSeat[] = [];
+	for (const t of targets) {
+		const before = resolveSeat(t.record, readText);
+		const next = s.registry.patch(t.record.windowId, seatSetPatch("worker"));
+		if (!next) {
+			return { demoted: [], error: `Error: could not demote existing PM seat "${t.record.label}" (${t.record.windowId}) — it vanished between listing and patching; retry.` };
+		}
+		emitEvent({
+			type: "system",
+			subtype: "seat-set",
+			tab: t.record.label,
+			project: t.record.project,
+			...(t.record.sessionId ? { sessionId: t.record.sessionId } : {}),
+			windowId: t.record.windowId,
+			action: "worker",
+			from: { seat: before.seat, source: before.source },
+			to: resolveSeat(next, readText),
+			by: "agent:tab_spawn seat=pm",
+		});
+		demoted.push({ label: t.record.label, windowId: t.record.windowId, from: `${before.seat}(${before.source})` });
+	}
+	return { demoted };
+}
 
 /** Validated dispatch common to the tool and the manual command. */
 export async function runDispatch(
@@ -152,6 +230,12 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 				description:
 					'Absolute path of the target project directory. Must already exist and look like a project (e.g. contains .git, AGENTS.md/CLAUDE.md, package.json, or .pi).',
 			}),
+			seat: Type.Optional(
+				Type.String({
+					description:
+						'"pm" = explicitly create this project\'s PM seat: clean spawn WITHOUT a task book, recorded seatExplicit:"pm" at supply time. If the project already has a live PM seat, it is demoted (seatExplicit:"worker") in the same action — one project holds one PM seat. Only pm is accepted; a task book (briefing/kickoff) combined with seat is rejected.',
+				}),
+			),
 			mode: Type.Optional(
 				Type.String({ description: '"auto" | "adopt" | "clean" | "carry". Default "auto".' }),
 			),
@@ -253,6 +337,12 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 				return textResult("Error: adopt mode requires a kickoff message.");
 			}
 
+			// 显式建席单（2026-11-18）：seat:"pm" 只能走「无任务书 clean 供给」通路——
+			// 带任务书即工人，显式建席与任务书契约冲突，schema 上不可表达。
+			const seatParam = (params.seat ?? "").toLowerCase();
+			const seatErr = seatSpawnError(params.seat, concreteMode, params.briefing);
+			if (seatErr) return textResult(seatErr);
+
 			let adoptFile: string | undefined;
 			if (concreteMode === "adopt" && params.sessionId) {
 				const resolved = await resolveAdoptTarget(params.path, params.sessionId);
@@ -294,16 +384,51 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 				...(toolPolicy ? { toolPolicy } : {}),
 			};
 
+			// 显式建席降席（同一动作内）：同项目已有活正席（显式/钉座，启发式不参与）→
+			// 先降 seatExplicit:"worker"（system seat-set 事件留痕）再派遣，SEAT-SINGLE-PM
+			// 不变量不破。降席失败如实报错（不留两席）。
+			let demoted: { label: string; windowId: string; from: string }[] = [];
+			if (seatParam === "pm") {
+				const r = await demoteExistingPmSeats(s, plan.targetCwd);
+				if (r.error) return textResult(r.error);
+				demoted = r.demoted;
+			}
+
 			const outcome = await runDispatch(s, plan, {
 				cwd: ctx.cwd,
 				sessionId: ctx.sessionManager.getSessionId(),
 				file: ctx.sessionManager.getSessionFile(),
 			});
 
+			// 显式建席写点：供给成功后写 seatExplicit:"pm"（last-write-wins；钉座
+			// seatOfPlan 已记 pm，显式席使其不被后续 clear/重判翻转歧义）+ 事件留痕。
+			if (outcome.ok && seatParam === "pm" && outcome.windowId) {
+				const patched = s.registry.patch(outcome.windowId, seatSetPatch("pm"));
+				emitEvent({
+					type: "system",
+					subtype: "seat-set",
+					tab: outcome.label ?? plan.targetCwd,
+					project: plan.targetCwd,
+					...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
+					windowId: outcome.windowId,
+					action: "pm",
+					from: { seat: "pm", source: "pinned" },
+					to: patched ? resolveSeat(patched) : { seat: "pm", source: "explicit" },
+					by: "agent:tab_spawn seat=pm",
+				});
+			}
+
 			const contractNote = outcome.ok
 				? `\nThe dispatch contract was appended to the injected message. You may continue your work here; use /tabs to switch focus.`
 				: "";
-			return textResult(outcome.message + contractNote);
+			const seatNote = outcome.ok && seatParam === "pm"
+				? `\nPM seat created (seatExplicit="pm") for ${plan.targetCwd}` +
+					(demoted.length
+						? `; previous PM seat(s) demoted to worker in the same action: ${demoted.map((d) => `"${d.label}" (${d.windowId}, was ${d.from})`).join(", ")}`
+						: "") +
+					"."
+				: "";
+			return textResult(outcome.message + contractNote + seatNote);
 		},
 	};
 

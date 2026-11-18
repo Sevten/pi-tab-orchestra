@@ -355,6 +355,27 @@ export function deputyLabels(tabs: TabRecord[]): Set<string> {
 	return out;
 }
 
+/**
+ * 显式建席降席目标（显式建席单，2026-11-18，纯函数）：同项目（路径归一）且未
+ * released、排除指定窗（新建席本身）的活正席——统一尺 resolveSeat，但启发式
+ * 来源不参与裁决（与 route 多窗同口径：无标记老记录不凭空降席）。老席只有一个
+ * 是常态；多席返回全降（调用方逐一 patch）。
+ */
+export function pmSeatsToDemote(
+	tabs: TabRecord[],
+	project: string,
+	excludeWindowId: string | undefined,
+	readText: (file: string) => string = () => "",
+): { record: TabRecord; source: SeatSource }[] {
+	const key = project.replace(/\/+$/, "") || "/";
+	return tabs
+		.filter((t) => !t.releasedAt && t.windowId !== excludeWindowId)
+		.filter((t) => (t.project.replace(/\/+$/, "") || "/") === key)
+		.map((t) => ({ record: t, verdict: resolveSeat(t, readText) }))
+		.filter((x) => x.verdict.seat === "pm" && x.verdict.source !== "heuristic")
+		.map((x) => ({ record: x.record, source: x.verdict.source }));
+}
+
 /** Records for windows that no longer appear in `alive`. Pure helper. */
 export function deadRecords(tabs: TabRecord[], alive: WindowInfo[]): TabRecord[] {
 	const aliveIds = new Set(alive.map((w) => w.windowId));

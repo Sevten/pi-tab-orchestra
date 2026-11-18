@@ -168,6 +168,8 @@ kickoff/briefing: relay the user's instruction (in the user's language) plus any
 
 Same-repo concurrency (guard 20): if another live tab already holds the target repo, the spawn is rejected unless you pass branch="<branch-or-worktree declaration>" stating the isolation; prefer spawning a branch/worktree path instead.
 
+Explicit PM-seat creation (seat:"pm", 2026-11-18): clean spawn WITHOUT a task book that records seatExplicit:"pm" — the way to create/replace a project's project-manager seat on the user's behalf. If the project already has a live PM seat, it is demoted to worker (seatExplicit:"worker") in the same action; one project holds one PM seat. Cannot be combined with a task book (briefing/kickoff).
+
 Multiple tabs may be spawned in parallel within limits; list_tabs shows current ones.`;
 
 /** 补录十四命名决策：v2 收窄后此工具只派生新子 tab，不再"切换"；`switch_project`
