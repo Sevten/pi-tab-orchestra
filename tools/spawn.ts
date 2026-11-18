@@ -350,7 +350,7 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			// （workerSpawnBlockers，含启发式正席，宽于 pmSeatsToDemote）。
 			const hasTaskBook = Boolean(params.briefing?.trim()) || Boolean(params.kickoff?.trim());
 			if (seatParam !== "pm" && hasTaskBook) {
-				const aliveNow = await tmux.listWindows();
+				const aliveNow = await s.tmux.listWindows();
 				const liveTabs = s.registry.reconcile(aliveNow);
 				const blockers = workerSpawnBlockers(liveTabs, params.path);
 				if (blockers.length > 0) {
