@@ -381,3 +381,17 @@ export function deadRecords(tabs: TabRecord[], alive: WindowInfo[]): TabRecord[]
 	const aliveIds = new Set(alive.map((w) => w.windowId));
 	return tabs.filter((t) => !aliveIds.has(t.windowId));
 }
+
+/**
+ * 工人派遣硬拦截目标（补录五十四，2026-11-18 用户拍板，纯函数）：目标项目
+ * （路径归一）存在任何活席（未 released，含启发式正席——口径比 pmSeatsToDemote
+ * 更宽：有标记/无标记一概算活席）→ tab_spawn 带任务书的工人派遣改道项目管家
+ * （route / tab_message），保证一项目一管家。豁免（调用方判定，本函数不管）：
+ * seat:"pm" 建席本身；项目无任何活席（返回空数组即放行）。
+ */
+export function workerSpawnBlockers(tabs: TabRecord[], project: string): TabRecord[] {
+	const key = project.replace(/\/+$/, "") || "/";
+	return tabs.filter(
+		(t) => !t.releasedAt && (t.project.replace(/\/+$/, "") || "/") === key,
+	);
+}

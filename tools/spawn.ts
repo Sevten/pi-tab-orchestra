@@ -31,7 +31,7 @@ import {
 } from "../dispatch/dispatch.ts";
 import { readProjection, releasedLabels, inheritGoal } from "../domain/projection.ts";
 import { readFileSync } from "node:fs";
-import { pmSeatsToDemote, resolveSeat, seatSetPatch } from "../domain/ownership.ts";
+import { pmSeatsToDemote, resolveSeat, seatSetPatch, workerSpawnBlockers } from "../domain/ownership.ts";
 import { emitEvent } from "../core/events.ts";
 import { downlinkPending, discardDownlink } from "../delivery/downlink.ts";
 import { watchKickoff } from "../dispatch/kickoff.ts";
@@ -342,6 +342,23 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			const seatParam = (params.seat ?? "").toLowerCase();
 			const seatErr = seatSpawnError(params.seat, concreteMode, params.briefing);
 			if (seatErr) return textResult(seatErr);
+
+			// 工人派遣硬拦截（补录五十四，2026-11-18 用户拍板）：带任务书（briefing/
+			// kickoff）的工人派遣，目标项目存在任何活席 → 直接拒绝，指路 route/
+			// tab_message 交项目管家派单（一项目一管家）。豁免：seat:"pm" 建席本身；
+			// 项目无任何活席。判据复用 domain/ownership.ts 优先级链口径
+			// （workerSpawnBlockers，含启发式正席，宽于 pmSeatsToDemote）。
+			const hasTaskBook = Boolean(params.briefing?.trim()) || Boolean(params.kickoff?.trim());
+			if (seatParam !== "pm" && hasTaskBook) {
+				const aliveNow = await tmux.listWindows();
+				const liveTabs = s.registry.reconcile(aliveNow);
+				const blockers = workerSpawnBlockers(liveTabs, params.path);
+				if (blockers.length > 0) {
+					return textResult(
+						`Error: target project already has a live seat (${blockers.map((b) => `"${b.label}" (${b.windowId})`).join(", ")}) — dispatch workers through the project's manager, not directly. Use route (hand the task envelope to its PM seat) or tab_message (append to a live tab). 补录五十四：一项目一管家。`,
+					);
+				}
+			}
 
 			let adoptFile: string | undefined;
 			if (concreteMode === "adopt" && params.sessionId) {
