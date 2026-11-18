@@ -63,7 +63,14 @@ import {
 	writeSnapshotFile,
 	EXPECTED_SILENCE_ENV_VAR,
 } from "./domain/snapshot.ts";
-import { currentSnapshots, noteInboundEvent, ownSessionIdForGate, errorPauseRejectReason } from "./board/board.ts";
+import { currentSnapshots, noteInboundEvent, ownSessionIdForGate, errorPauseRejectReason, MSG_VIOLATION_RECALL as MSG_VIOLATION_RECALL_TYPE } from "./board/board.ts";
+import {
+	effectiveViolationState,
+	endTurnViolationState,
+	readViolationState,
+	violationRecallText,
+	writeViolationState,
+} from "./domain/violation-state.ts";
 import { deliverOnSettle, resolveOriginSessionId } from "./delivery/delivery.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
 import {
@@ -106,6 +113,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	const IDLE_STATUS_KEY = "tab-idle";
 	/** 回合预算状态栏 key（origin/PM 席；2026-11-17 软提醒用户可见）。 */
 	const BUDGET_STATUS_KEY = "origin-budget";
+	/** 纪律回顾卡片类型（补录五十二层 A：session_start 注入的上一回合违规回顾）。 */
+	const MSG_VIOLATION_RECALL = MSG_VIOLATION_RECALL_TYPE;
 
 	/**
 	 * 监督席门禁取数（2026-11-17 家族收口单）：dispatch 标记 × registry 钉座。
@@ -128,6 +137,22 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		}
 		if (notify && b.count >= b.threshold) {
 			notifyQuiet(s.lastCtx, budgetNoticeText(b.count, b.threshold), "info");
+		}
+	};
+
+	/**
+	 * 补录五十二层 A：回合收尾把本回合最终违规计数落盘（STATE_ROOT/violation-state.json）。
+	 * 仅指挥席（origin/PM，originBudget 非空）写；工人席不管预算也不写。
+	 * 写失败只打日志（治理面不得反噬主路径：治理文件掉线 → 下次按零违规）。
+	 */
+	const persistTurnViolations = () => {
+		const b = s.originBudget;
+		if (!b) return;
+		try {
+			const root = resolveStateRoot();
+			writeViolationState(root, endTurnViolationState(readViolationState(root), b.endTurn()));
+		} catch (err) {
+			debugLog("[pi-project-switcher]", `violation-state write failed: ${err instanceof Error ? err.message : String(err)}`);
 		}
 	};
 
@@ -615,6 +640,24 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		} else {
 			s.originBudget = null;
 		}
+		// 补录五十二层 A：启动注入纪律回顾（治「回合间失忆」——软提醒是回合内信号，
+		// `onInput` 一清零、下回合开工对模型就不可见，实证 16 连违规）。条件 = 上一回合
+		// 已跨过升级档（违规 ≥ 软阈值+2，即已吃过纪律原文级提醒仍硬扛）；注入形态同
+		// 自检/座位卡：`sendMessage{triggerTurn:false}`（零新回合、零唤醒预算）。
+		// 计数清零点：新回合落盘（agent_settled）即覆盖；本注入只陈述「上一回合」。
+		if (supervisionGate().enabled) {
+			try {
+				const recall = violationRecallText(effectiveViolationState(readViolationState(resolveStateRoot())));
+				if (recall) {
+					pi.sendMessage(
+						{ customType: MSG_VIOLATION_RECALL, content: recall, display: true, details: { at: new Date().toISOString() } },
+						{ triggerTurn: false },
+					);
+				}
+			} catch (err) {
+				debugLog("[pi-project-switcher]", `violation recall inject failed: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		}
 		// P9 watchdog（▲已决 2026-11-08：扩展常驻形态）：常驻扫描台账+快照，异常信号
 		// 经邮箱管道唤醒。启用口径按**席位**（2026-11-17 家族收口单，supervisionSeatGate）：
 		// origin 席与钉座 pm 席启动——PM 席名下待答/欠账须有人催办（实证 ⚑ 幽灵滞留
@@ -789,8 +832,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		refreshIdleStatus();
 		// P6 回合归属制：interactive=人开车（不受限），extension/rpc=派遣指令（受限）
 		s.policyEnforcer?.onTurnSource(event.source);
-		// origin 回合预算：回合边界同 P6（input = 新回合起点），计数清零
-		s.originBudget?.onInput();
+		// origin 回合预算：回合边界同 P6（input = 新回合起点），计数清零；同时记下
+		// 本回合是否**用户真实输入**发起（补录五十二层 B 回春判据：用户输入起回合永不拦）。
+		s.originBudget?.onInput(event.source);
 		s.lastCtx?.ui?.setStatus?.(BUDGET_STATUS_KEY, undefined); // 新回合：预算行归零（0 次不占位）
 	});
 	pi.on("tool_call", (event) => {
@@ -840,6 +884,10 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		refreshIdleStatus();
 		snap()?.onSettled();
 		flushSnapshot();
+		// 补录五十二层 A：回合收尾落盘本回合最终违规计数（跨回合存活）。
+		// 写入点选 agent_settled 而非 agent_end：settled = 本回合真正结束（含重试/继续），
+		// 「上回合几次」的口径必须在回合完全停下来之后再拍。零违规回合写零 → 门回春。
+		persistTurnViolations();
 		// 补录十三①/COMM-ARCH-V2 §2：邮箱 = 唯一通信总线——每回合收尾，扩展
 		// 零 LLM 打包最后一条正式回复为信封（kind: 结论/提问/中间叙述，忘标兜底
 		// 结论+未分类）投邮箱。投递是扩展的机械职责。

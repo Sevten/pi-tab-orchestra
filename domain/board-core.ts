@@ -1782,6 +1782,43 @@ export function errorPauseGate(i: ErrorPauseGateInput): { paused: boolean; reaso
 }
 
 /* ------------------------------------------------------------------ */
+/* 违规降级门（补录五十二，2026-11-18）                                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 违规降级门（纯函数；与 errorPauseGate 同架构三件套：board idle 短路 +
+ * watchdog 唤醒同判 + 拒绝必留痕）。
+ *
+ * 背景（2026-11-18 上午实证）：PM 席连续 16 次长动作硬扛只读查证，吃满软提醒仍
+ * 不收敛。软提醒是**回合内**信号、零代价；层 A（启动注入，violation-state.ts）
+ * 治「回合间失忆」，本门治「知道但不动」——把升级档之后的 idle 唤醒**降级**：
+ * 仍放行唤醒（变化不该被吞），但少给一句「请处置或继续」的继续硬扛许可，改写为
+ * 「本回合限派单/只读」，长动作明确指向后台/派单。
+ *
+ * 边界（克制，2026-11-18 PM 拍板）：
+ *  ① 门只看**上一回合**的持久化违规计数（跨回合存活，见 violation-state.ts），
+ *     priorViolations ≥ threshold+2（= 升级档文案已触发过的量）才落门；
+ *  ② **用户真实输入起的回合永不拦**——用户在场即用户主导，硬拦会误伤正常对话；
+ *     故本门只在 idle 唤醒线生效，且不否决唤醒本身（不 short-circuit 推送）；
+ *  ③ 回春：一次「用户真实输入 + 本回合零违规」即清零，门自动抬起（不搞终身惩罚）。
+ */
+export interface ViolationGateInput {
+	/** 上一回合（跨回合持久化）的最终违规计数；0 = 干净。 */
+	priorViolations: number;
+	/** 该计数对应的软阈值（升级档 = threshold+2）。 */
+	threshold: number;
+}
+
+export function violationGate(i: ViolationGateInput): { allow: boolean; reason: string } {
+	// 取整+夹零：状态文件是观察面，坏数据按「无违规」处理（治理面不得反噬主路径）。
+	const n = Number.isFinite(i.priorViolations) ? Math.max(0, Math.floor(i.priorViolations)) : 0;
+	const t = Number.isFinite(i.threshold) ? Math.floor(i.threshold) : 0;
+	if (t <= 0) return { allow: true, reason: "no-threshold" };
+	if (t + 2 > n) return { allow: true, reason: "below-escalation" };
+	return { allow: false, reason: "violation-escalation" };
+}
+
+/* ------------------------------------------------------------------ */
 /* 看板唤醒投递形态门禁（补录五十一，2026-11-18）                        */
 /* ------------------------------------------------------------------ */
 

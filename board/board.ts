@@ -60,6 +60,7 @@ import {
 	emptyLedger,
 	idleSeatGate,
 	errorPauseGate,
+	violationGate,
 	errStreakHighWaterMark,
 	type AnomalyWindowContext,
 	type BoardLedger,
@@ -74,6 +75,7 @@ import { resolveThresholds } from "../domain/watchdog-core.ts";
 import { execTmux, parseListWindows, LIST_FORMAT, TAB_ENV_VAR } from "../infra/tabs.ts";
 import { parseTabMarker } from "../dispatch/dispatch.ts";
 import { readPinnedSeat } from "./pm-charter.ts";
+import { readViolationState, violationWakeHint, type ViolationState } from "../domain/violation-state.ts";
 import { registryPath, openRegistry, deputyLabels, resolveSeat } from "../domain/ownership.ts";
 import { snapshotFreshLabels } from "./reconcile.ts";
 import {
@@ -100,6 +102,8 @@ import { voidStaleDeliveries, type VoidStaleResult } from "../infra/void-stale.t
 export const MSG_BOARD = "tab-board";
 /** 门铃计数行消息类型（补录八：常态注入唯一载体，贴尾追加不原地改）。 */
 export const MSG_COUNTS = "tab-counts";
+/** 纪律回顾卡（补录五十二层 A：session_start 注入的上一回合违规回顾；triggerTurn:false）。 */
+export const MSG_VIOLATION_RECALL = "tab-violation-recall";
 
 /** 台账目录覆盖（集成测试/场地隔离用）。 */
 export const BOARD_DIR_ENV_VAR = "PI_PROJECT_SWITCHER_BOARD_DIR";
@@ -766,6 +770,45 @@ export function errorPauseRejectReason(sid: string | undefined): string | undefi
 }
 
 /**
+ * 违规降级门取数（补录五十二）：上一回合的跨回合持久化违规计数（STATE_ROOT 下
+ * violation-state.json，见 domain/violation-state.ts）。读不到/坏掉 → 零违规
+ * （治理面自己的状态文件坏了不得反过来锁住唤醒）。
+ */
+function violationInputs(): { priorViolations: number; threshold: number } {
+	const st = readViolationState(process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT);
+	return { priorViolations: st.lastTurnViolations, threshold: st.lastTurnSoftThreshold };
+}
+
+/**
+ * 违规降级门判定（idle 线专用）：门落时返回 {reason, hint}，放行返回 undefined。
+ *
+ * 语义（克制，2026-11-18 PM 拍板）：门**不否决唤醒**——世界有变化仍要叫醒人，
+ * 只是把「请处置或继续」换成「本回合限派单/只读」。用户真实输入起的回合永不经过
+ * 本门（input 搭便车线不调它）：用户在场即用户主导。门落必须留痕（wake-gate
+ * `violation-gate:N`）。
+ */
+export function violationGateOutcome(): { reason: string; hint: string } | undefined {
+	try {
+		const inputs = violationInputs();
+		const g = violationGate(inputs);
+		if (g.allow) return undefined;
+		return { reason: `violation-gate:${inputs.priorViolations}`, hint: violationWakeHint(inputs.priorViolations) };
+	} catch {
+		/* 状态读失败：按放行（保守不误限） */
+		return undefined;
+	}
+}
+
+/** 当前持久化违规状态（handlers 启动注入/落盘判据读同此源）。 */
+export function currentViolationState(): ViolationState {
+	try {
+		return readViolationState(process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT);
+	} catch {
+		return { lastTurnViolations: 0, lastTurnSoftThreshold: 0, streak: 0 };
+	}
+}
+
+/**
  * 唤醒指纹基线（单 10 P0 判变单源化）：上次推送时的事件投影指纹。
  * undefined = 尚未锚定（首个合格 tick 锚定，不回溯轰炸）。
  */
@@ -1052,6 +1095,16 @@ export default function boardExtension(pi: ExtensionAPI) {
 			lastStates = countsStateOf(records, { ownership });
 			return;
 		}
+		// 唤醒尾巴（补录五十二）：违规降级门落时不给「继续硬扛」的许可，改写限派单/只读。
+		// 门只作用于 idle 线（用户真实输入起的回合永不拦）；门落留痕 wake-gate `violation-gate:N`。
+		let violationTail = `（看板唤醒：用户已沉默 ≥${resolveIdlePushMin(process.env)} 分钟且看板有变化，请处置或继续）`;
+		if (source === "idle") {
+			const vg = violationGateOutcome();
+			if (vg) {
+				violationTail = vg.hint;
+				logWakeGate(vg.reason, fp ?? sig, "idle");
+			}
+		}
 		try {
 			if (source === "idle") {
 				if (form === "tail") {
@@ -1078,7 +1131,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 						return; // S8 超限：不唤醒不注入，基线不动（下次搭便车带出）
 					}
 					(activePi as unknown as { sendUserMessage?: (c: string, o?: unknown) => void })?.sendUserMessage?.(
-						`${line}\n（看板唤醒：用户已沉默 ≥${resolveIdlePushMin(process.env)} 分钟且看板有变化，请处置或继续）`,
+						`${line}\n${violationTail}`,
 						{ deliverAs: "followUp" },
 					);
 					lastPushedBoardText = line;
@@ -1248,6 +1301,14 @@ export default function boardExtension(pi: ExtensionAPI) {
 
 	// 门铃计数行（补录八）：单行紧凑呈现，与快照卡同底色
 	pi.registerMessageRenderer<{ at?: string }>(MSG_COUNTS, (message, { outputPad }, theme) => {
+		const raw = typeof message.content === "string" ? message.content : "";
+		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
+		box.addChild(new Text(raw, 0, 0));
+		return box;
+	});
+
+	// 纪律回顾卡（补录五十二层 A）：与看板卡同底色，一眼可辨「开工看到的是系统回顾」
+	pi.registerMessageRenderer<{ at?: string }>(MSG_VIOLATION_RECALL, (message, { outputPad }, theme) => {
 		const raw = typeof message.content === "string" ? message.content : "";
 		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
 		box.addChild(new Text(raw, 0, 0));

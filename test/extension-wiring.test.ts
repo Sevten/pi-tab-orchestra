@@ -82,6 +82,10 @@ interface Steward {
 	stateRoot: string;
 	/** Mail as the tab would send it (then wait for the poller to pick it up). */
 	mail(body: Omit<Mail, "id">): Promise<void>;
+	/** 已注册的全部事件处理器（补录五十二接线测试直接驱动）。 */
+	rawHandlers: Map<string, Array<(event: unknown, ctx: unknown) => unknown>>;
+	/** 处理器收到的同一 ctx。 */
+	rawCtx: unknown;
 	/** 跑一次 tab_board 工具（与 /tab-board 同取数管线），返回渲染文本。 */
 	board(params?: Record<string, unknown>): Promise<string>;
 	input(text: string, source?: "interactive" | "rpc" | "extension"): Promise<unknown>;
@@ -226,6 +230,8 @@ async function withSteward(
 		renderers,
 		tools,
 		stateRoot,
+		rawHandlers: handlers,
+		rawCtx: ctx,
 		async mail(body) {
 			writeMail(mailbox, body);
 			await sleep(150); // poller interval is 40ms
@@ -1060,3 +1066,97 @@ test("tab_ack 处置 kind:提问 的投递 → @N 登记簿条目清除、⚑ �
 import { projectionRowFor } from "../domain/projection.ts";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const rowOf = (p: any, label: string) => (!p || p.degraded) ? undefined : projectionRowFor(p, { label });
+
+/* 补录五十二层 A：启动注入走真实接线（session_start 条件触发 + 回合收尾落盘） */
+
+test("层 A 接线：上一回合升级档违规 → session_start 注入纪律回顾卡（triggerTurn:false）", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-violation-wire-"));
+	const prev = process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+	try {
+		// setup 在 session_start 之前执行：先把「上一回合 16 连违规」种进隔离状态根
+		await withSteward(
+			async (s) => {
+				const recalls = s.sent.filter((m) => m.customType === "tab-violation-recall");
+				assert.equal(recalls.length, 1, "应注入一张纪律回顾卡");
+				assert.match(recalls[0]!.content, /16 次/);
+				assert.equal(recalls[0]!.options?.triggerTurn, false, "不触发起回合");
+			},
+			() => {
+				process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir;
+				writeFileSync(
+					join(dir, "violation-state.json"),
+					JSON.stringify({ lastTurnViolations: 16, lastTurnSoftThreshold: 3, lastTurnAt: "2026-11-18T01:24:00.000Z", streak: 6 }),
+					"utf8",
+				);
+			},
+		);
+	} finally {
+		if (prev === undefined) delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+		else process.env.PI_PROJECT_SWITCHER_STATE_ROOT = prev;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("层 A 接线：未过升级档（低频违规/零违规）→ 不注入", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-violation-wire-clean-"));
+	const prev = process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+	try {
+		await withSteward(
+			async (s) => {
+				assert.equal(s.sent.filter((m) => m.customType === "tab-violation-recall").length, 0, "未过升级档不敲打");
+			},
+			() => {
+				process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir;
+				writeFileSync(
+					join(dir, "violation-state.json"),
+					JSON.stringify({ lastTurnViolations: 4, lastTurnSoftThreshold: 3, lastTurnAt: "2026-11-18T01:24:00.000Z", streak: 1 }),
+					"utf8",
+				);
+			},
+		);
+	} finally {
+		if (prev === undefined) delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+		else process.env.PI_PROJECT_SWITCHER_STATE_ROOT = prev;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("层 A 接线：回合收尾把最终违规计数落盘（agent_settled → violation-state.json）", async () => {
+	await withSteward(async (s) => {
+		// 用户发话（新回合）+ 4 次长动作，然后回合收尾
+		await s.input("干活", "interactive");
+		// tool_call 事件由 handlers.ts（预算计数）与 board.ts（活动时刻）各挂一个；
+		// 逐个驱动 = 真实事件面（fake api 不自动 dispatch）。
+		for (let i = 0; i < 4; i++) {
+			for (const h of s.rawHandlers.get("tool_call") ?? []) await h({ type: "tool_call", toolName: "bash" }, s.rawCtx);
+		}
+		for (const h of s.rawHandlers.get("agent_settled") ?? []) await h({ type: "agent_settled" }, s.rawCtx);
+		const st = JSON.parse(readFileSync(join(s.stateRoot, "violation-state.json"), "utf8")) as {
+			lastTurnViolations: number;
+			lastTurnSoftThreshold: number;
+		};
+		assert.equal(st.lastTurnViolations, 4);
+		assert.equal(st.lastTurnSoftThreshold, 3);
+	});
+});
+
+test("补录五十二：纪律回顾卡渲染器由 board 扩展注册（board.ts 装到独立 api）", async () => {
+	const renderers = new Set<string>();
+	const boardExt = (await import("../board/board.ts")).default as unknown as (a: unknown) => void;
+	boardExt({
+		on() {},
+		registerTool() {},
+		registerCommand() {},
+		registerMessageRenderer(t: string) {
+			renderers.add(t);
+		},
+		registerEntryRenderer() {},
+		registerMarkdownTransformer() {},
+		registerToolRenderer() {},
+		sendMessage() {},
+		sendUserMessage() {},
+		appendEntry() {},
+	});
+	assert.ok(renderers.has("tab-violation-recall"), "渲染器已注册");
+	assert.ok(renderers.has("tab-counts"), "对照：既有渲染器仍在");
+});

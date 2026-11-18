@@ -17,6 +17,8 @@
  *   且**同时**经用户可见面（状态栏预算行 + 达阈值时的通知）告知——2026-11-17 实证：
  *   提醒只进模型上下文，用户看不见自己被提醒过。
  * - 回合边界与 P6 回合归属判定一致（input 事件即新回合起点），回合开始计数清零；
+ *   回合**收尾**的最终计数落盘跨回合存活（补录五十二：见 file 尾 endTurn 与
+ *   domain/violation-state.ts——一个回合内清不掉的历史，下一个回合开工要看得见）；
  * - 启用与否按**席位**判（supervisionSeatGate，2026-11-17 家族收口单）：origin 席与
  *   PM 席启用，纯工人席不启用（工人受 toolPolicy 约束，预算管的是指挥席）。
  *
@@ -198,25 +200,45 @@ export function budgetNoticeText(count: number, threshold: number): string {
  * origin 回合预算执行器（origin 进程内状态）。
  * 回合边界由调用方经 onInput() 驱动（input 事件 = 新回合起点，同 P6 回合归属判定）。
  * 纯软模式：只计数与提醒，从不拦截。
+ *
+ * 回合收尾（补录五十二，2026-11-18）：`endTurn()` 把本回合最终计数交给调用方
+ * 落盘（violation-state.ts），使「上一回合的违规」跨回合存活——原实现只在回合
+ * 内存活，新回合开工就对模型不可见（回合间失忆，16 连违规的根因之一）。
  */
 export class OriginBudget {
 	private readonly exemptTools: Set<string>;
 	private readonly cfg: OriginBudgetConfig;
 	private countedCalls = 0;
+	/** 本回合是否由**用户真实输入**发起（interactive source）：层 B 回春判据。 */
+	private byUserInput = false;
 
 	constructor(cfg: OriginBudgetConfig) {
 		this.cfg = cfg;
 		this.exemptTools = new Set(cfg.exemptTools);
 	}
 
-	/** 回合边界：新输入到达，计数清零 */
-	onInput(): void {
+	/**
+	 * 回合边界：新输入到达，计数清零。
+	 * `source === "interactive"` 记为用户真实输入的回合（扩展注入/派遣指令不算）。
+	 */
+	onInput(source?: string): void {
 		this.countedCalls = 0;
+		this.byUserInput = source === "interactive";
 	}
 
 	/** 本回合已计数次数 */
 	get count(): number {
 		return this.countedCalls;
+	}
+
+	/** 本回合由用户真实输入发起 */
+	get isUserInputTurn(): boolean {
+		return this.byUserInput;
+	}
+
+	/** 回合收尾快照（调用方落盘用）：本回合最终计数 + 当时阈值 + 是否用户输入起回合。 */
+	endTurn(): { violations: number; threshold: number; userInput: boolean } {
+		return { violations: this.countedCalls, threshold: this.cfg.softThreshold, userInput: this.byUserInput };
 	}
 
 	/** 软阈值 */
