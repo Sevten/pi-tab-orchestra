@@ -1782,6 +1782,53 @@ export function errorPauseGate(i: ErrorPauseGateInput): { paused: boolean; reaso
 }
 
 /* ------------------------------------------------------------------ */
+/* 看板唤醒投递形态门禁（补录五十一，2026-11-18）                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 唤醒投递形态（纯函数；pushBoard 发送前的最后一次机械判定）。
+ *
+ * 背景（2026-11-18 实证「收官静默期空唤醒」，补录五十一）：idle 唤醒原以
+ * `sendUserMessage(正文, {deliverAs:"followUp"})` 发送。pi 内核
+ * （`agent-session.js#sendUserMessage` → `prompt()`）对 sendUserMessage 只有一种
+ * 语义——**总是起回合**（注释原文 "Always triggers a turn"）；`deliverAs` 仅在
+ * 流式中决定排队方式，空闲时它就是一个普通用户消息。于是空闲唤醒落盘形态为
+ * `message:user`（不是 `custom_message`），且这条 user 消息本身会触发 `input`
+ * 事件 → 本扩展的搭便车线给它配一张 `tab-counts source=input` 卡。
+ * 副作用链：①这条 user 消息进上下文即用掉唤醒预算 ②LLM 回合结束后基线已推进，
+ * 用户「回复」这次唤醒时是**纯人话、零变化** —— 新回合无变化可带、下次 tick 也
+ * 判 no-change，于是「问了没人回」的空唤醒每小时一次空转（且真实变化被埋进对话
+ * 噪音）。
+ *
+ * 形态三选一：
+ *  ① `"turn"`（起回合）：看板行**相对上次静默投递有变化**——只有「有事发生」才
+ *     配得上一次 LLM 回合（判变门禁的语义补全：此前 idle 线只判「投影指纹变了」，
+ *     没判「看板行本身是否变了」，两者在 user 回复/销读等过程事件上会分叉）；
+ *  ② `"tail"`（搭便车尾巴，`sendMessage{triggerTurn:false}`）：无变化且本回合尚未
+ *     免检投递过——把看板挂进当前回合的回复尾部（零新回合、零唤醒预算）；
+ *     同一回合只投一次（`tailSentThisTurn`），否则每 tick 都往上下文塞一份。
+ *  ③ `"silent"`：无变化且本回合已投过——**什么都不发**（收官静默期的正确形态：
+ *     用户没说话、世界没变化，就没有任何该注入的理由）。
+ * 空白看板（用户自己已销账）在 idle 线永不起回合：无信息可读，起了也是噪音。
+ */
+export interface WakeDeliveryDecisionInput {
+	/** 当前看板行（countsRoster 实测产出，已去空白）。 */
+	boardText: string;
+	/** 本进程上次静默投递的看板行（undefined = 本会话尚未投递过）。 */
+	lastPushed?: string;
+	/** 本回合内是否已投过免检尾巴。 */
+	tailSentThisTurn: boolean;
+}
+
+export function wakeDeliveryForm(i: WakeDeliveryDecisionInput): "turn" | "tail" | "silent" {
+	const blank = i.boardText.trim().length === 0;
+	const changed = i.lastPushed === undefined || i.boardText !== i.lastPushed;
+	if (!blank && changed) return "turn";
+	if (i.tailSentThisTurn) return "silent";
+	return "tail";
+}
+
+/* ------------------------------------------------------------------ */
 /* 监督席门禁（origin 席位件：回合预算 / watchdog，2026-11-17 家族收口单） */
 /* ------------------------------------------------------------------ */
 

@@ -98,6 +98,25 @@ test("分级：软阈 3 下 ×3/×4 一档点动作，×5 起升级档引 CHARTE
 	assert.ok(b.onToolResult("bash")?.includes("CHARTER-PM 三·9"), "第 5 次起升级档");
 });
 
+test("用户侧 notify 同源分级（补录五十一补记之一）：≥软阈+2 档不再说「考虑派 tab」，与模型侧同口径", async () => {
+	const { budgetNoticeText } = await import("../domain/origin-budget.ts");
+	// 一档（未升级）：保留「考虑 tab_spawn 派遣」的温和措辞 + 明示软阈值
+	for (const n of [3, 4]) {
+		const t = budgetNoticeText(n, 3);
+		assert.ok(t.includes(`本回合已 ${n} 次非只读工具调用`) && t.includes("考虑 tab_spawn"), t);
+	}
+	// 升级档（≥ softThreshold+2）：照抄模型侧口径——「仍前台硬扛」+ CHARTER-PM 三·9 + 「继续即违反纪律」
+	for (const n of [5, 6]) {
+		const t = budgetNoticeText(n, 3);
+		assert.ok(t.includes(`已 ${n} 次长动作仍前台硬扛`), t);
+		assert.ok(t.includes("CHARTER-PM 三·9") && t.includes("违反纪律"), t);
+		assert.ok(!t.includes("考虑 tab_spawn 派遣"), "升级档不得回退旧温和措辞");
+	}
+	// 软阈值不是 3 时同域：阈 5 → ×6 仍一档、×7 升级
+	assert.ok(budgetNoticeText(6, 5).includes("考虑 tab_spawn"), budgetNoticeText(6, 5));
+	assert.ok(budgetNoticeText(7, 5).includes("违反纪律"), budgetNoticeText(7, 5));
+});
+
 test("软提醒只加计数工具的结果，轻只读不加", () => {
 	const b = new OriginBudget(cfg());
 	b.onToolCall("bash");

@@ -51,6 +51,8 @@ import {
 	countsStateOf,
 	countsKey,
 	countsOf,
+	boardZones,
+	wakeDeliveryForm,
 	isLiveOrDebtRow,
 	unionPendingDeliveries,
 	splitLocatablePending,
@@ -659,6 +661,14 @@ let lastBoardSignature: string | undefined;
 /** 最近一次推送时的 label→五态映射（门铃行带名：变化单名取差集，P3b）。 */
 let lastStates: Map<string, TabCounts> | undefined;
 /**
+ * 呈现面判变基线（补录五十一）：本会话上次**静默投递**（唤醒/免检尾巴）的看板行原文。
+ * undefined = 本会话尚未投递过（首次判定按「有变化」放行一次，只投不发回合）。
+ * 只在 idle 线推进（搭便车线每条真人消息都重投，不构成「新信息」）。
+ */
+let lastPushedBoardText: string | undefined;
+/** 本回合内是否已投过免检尾巴（同一回合不重复塞看板；input 事件=新回合即复位）。 */
+let tailSentThisTurn = false;
+/**
  * 入向修订号（已退役）：旧双轨判变的轨道之一（2026-11-12 单 10 P0 拆除）。
  * 旧 gate 要求「entries 派生 sig 翻转 + 修订号升」双轨同时成立才唤醒，任一轨
  * 失明即静默（现场实测 26 分钟空窗）。新判变单源化到事件投影指纹，本计数仅
@@ -827,6 +837,8 @@ export function resetWakeGate(): void {
 	lastStates = undefined;
 	lastWakeFp = undefined;
 	lastUserInputAt = undefined; // 测试间互不污染（席位修复单②）
+	lastPushedBoardText = undefined; // 呈现面基线（补录五十一）
+	tailSentThisTurn = false;
 	wakeGateTraceLast.clear(); // 留痕节流窗一并复位：测试间互不吞事件
 }
 /** 最近活动时刻（idle 判变注入与空闲判定的唯一时间源）。 */
@@ -962,6 +974,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 	 *   **且**看板相对上次推送有变化 → 注入看板并起回合；无变化零动作（不烧 token）。
 	 *   唤醒预算（allowWakeTurn，S8）超限 → 不唤醒、不注入，基线不动，等下一次
 	 *   搭便车把变化带出（变化不丢）。
+	 *   注："有变化"由**两道**门禁合并判定——投影指纹（上面，事件面）+ 看板行
+	 *   相对上次投递（补录五十一，呈现面，见下方 wakeDeliveryForm）。后者修的是
+	 *   「收官静默期空唤醒」：回执/销读这类过程事件会把指纹翻转但看板行没变，
+	 *   此时起回合换来的只是一句「无变化」；且搭便车尾巴已把同一行带进过上下文。
 	 * 内容物只有看板：正文永不进入本函数（正文由 origin 按需 tab_history 拉取）。
 	 */
 	const pushBoard = (ctx: { getSessionId(): string; getEntries(): unknown[] }, source: "input" | "idle", evidence?: string[]): void => {
@@ -1006,6 +1022,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 			}
 			// 有变化 → 走下方推送（预算限流在发送前判定）
 		}
+		// 呈现面判变（补录五十一，**渲染后**才判）：idle 线走到这里 = 指纹已翻转（或 evidence
+		// 直推），但看板**行本身**可能没变（回执/销读这类过程事件）——那种情况下不再起回合，
+		// 最多当一次免检尾巴；本回合已投过则彻底静默。见 wakeDeliveryForm 三选一注释。
+		let form: "turn" | "tail" | "silent" = "turn";
 		const line = countsRoster(records, source === "input" ? lastStates : undefined, {
 			anomalyLabels,
 			anomalyWindows,
@@ -1013,28 +1033,58 @@ export default function boardExtension(pi: ExtensionAPI) {
 			ownership,
 		});
 		const now = new Date().toISOString();
-		const content = evidence?.length ? `${line}\n${evidence.join("\n")}` : line;
+		if (source === "idle" && !evidence?.length) {
+			// blank = 看板无活窗无欠账（用户自己已销账）：永不起回合——无信息可读，起回合就是噪音。
+			// 行集合与 countsRoster 同源（boardZones 两区），故「行非空」⇔ countsRoster 不是空白行。
+			const zones = boardZones(records, ownership);
+			const blank = zones.live.length + zones.debt.length === 0;
+			form = wakeDeliveryForm({ boardText: blank ? "" : line, lastPushed: lastPushedBoardText, tailSentThisTurn });
+			if (form !== "turn") {
+				// 指纹变了但呈现面没变：免检尾巴 / 彻底静默，两条都留痕（可归因）
+				logWakeGate(form === "tail" ? "no-change:tail" : "no-change:pushed", fp ?? sig);
+			}
+		}
+		if (form === "silent") {
+			// 收官静默期正确形态：用户没说话、世界没变化 → 不注入、不唤醒、不烧 token。
+			// 指纹基线照旧推进（本 tick 的变化已无从可带；下次真变化另有一次指纹翻转）。
+			if (fp !== undefined) lastWakeFp = fp;
+			lastBoardSignature = sig;
+			lastStates = countsStateOf(records, { ownership });
+			return;
+		}
 		try {
 			if (source === "idle") {
-				if (!allowWakeTurn()) {
-					// 单 1 必修 6：唤醒被预算抑制也要留痕（到了、有变化、但没醒——可归因）
-					emitEvent(
-						{
-							type: "wake-suppressed",
-							reason: "budget",
-							source,
-							signature: sig.slice(0, 200),
-							by: "board",
-						},
-						{ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT },
+				if (form === "tail") {
+					// 免检尾巴：定制卡 + triggerTurn:false（不新开回合、不消耗唤醒预算）
+					(activePi ?? pi).sendMessage(
+						{ customType: MSG_COUNTS, content: line, display: true, details: { at: now, source, tail: true } },
+						{ triggerTurn: false },
 					);
-					return; // S8 超限：不唤醒不注入，基线不动（下次搭便车带出）
+					tailSentThisTurn = true;
+					lastPushedBoardText = line;
+				} else {
+					if (!allowWakeTurn()) {
+						// 单 1 必修 6：唤醒被预算抑制也要留痕（到了、有变化、但没醒——可归因）
+						emitEvent(
+							{
+								type: "wake-suppressed",
+								reason: "budget",
+								source,
+								signature: sig.slice(0, 200),
+								by: "board",
+							},
+							{ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT },
+						);
+						return; // S8 超限：不唤醒不注入，基线不动（下次搭便车带出）
+					}
+					(activePi as unknown as { sendUserMessage?: (c: string, o?: unknown) => void })?.sendUserMessage?.(
+						`${line}\n（看板唤醒：用户已沉默 ≥${resolveIdlePushMin(process.env)} 分钟且看板有变化，请处置或继续）`,
+						{ deliverAs: "followUp" },
+					);
+					lastPushedBoardText = line;
 				}
-				(activePi as unknown as { sendUserMessage?: (c: string, o?: unknown) => void })?.sendUserMessage?.(
-					`${content}\n（看板唤醒：用户已沉默 ≥${resolveIdlePushMin(process.env)} 分钟且有看板变化，请处置或继续）`,
-					{ deliverAs: "followUp" },
-				);
 			} else {
+				const content = evidence?.length ? `${line}\n${evidence.join("\n")}` : line;
 				(activePi ?? pi).sendMessage(
 					{ customType: MSG_COUNTS, content, display: true, details: { at: now, source } },
 					{ triggerTurn: false },
@@ -1120,6 +1170,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 		lastStates = undefined;
 		lastStructureKey = "";
 		lastWakeFp = undefined; // 新会话基线：既有入向事件不回溯唤醒（首个合格 tick 锚定）
+		lastPushedBoardText = undefined; // 呈现面基线：新会话首次判定不接上一会话的旧行
+		tailSentThisTurn = false;
 		void refreshOwnershipContext();
 		sessionRef = {
 			getSessionId: () => ctx.sessionManager.getSessionId(),
@@ -1139,6 +1191,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 
 	pi.on("input", (event, ctx) => {
 		markActivity();
+		// 新回合起点（补录五十一）：免检尾巴的「每回合只投一次」窗口从此重开。
+		// 必须在搭便车投递之前复位——本次 input 本身就是这一回合的起点。
+		tailSentThisTurn = false;
 		// 真人输入时点（席位修复单②）：interactive = 用户真实输入，是异常态暂停的
 		// 恢复判据（错误后用户发话 → 暂停解除）。扩展注入不算——那是任务书/steer。
 		if ((event as { source?: string }).source === "interactive") {
