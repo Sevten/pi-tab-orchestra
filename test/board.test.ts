@@ -23,6 +23,37 @@ import {
 	emptyLedger,
 } from "../domain/board-core.ts";
 
+
+/** 确定性等待：轮询直到 cond 成立或超时（替代依赖真实 tick 相位的固定 sleep——全量并发负载下 250ms tick 可能被推迟，固定 300ms 窗偶发漏拍）。 */
+async function waitUntil(cond: () => boolean, timeoutMs = 5000, step = 50): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (cond()) return;
+		await sleepMs(step);
+	}
+	throw new Error("waitUntil 超时（tick 驱动条件未在时限内成立）");
+}
+
+/** 轮询等待 pushBoard 首个合格 tick 已带基线判定（anchored 或 no-change 留痕任一——
+ *  进程级 lastWakeFp 跨用例续存时首 tick 走 no-change 分支，基线同样已现势）。 */
+async function waitAnchored(h: { dir: string }, timeoutMs = 5000): Promise<void> {
+	const { readdirSync, readFileSync } = await import("node:fs");
+	const root = join(h.dir, "events");
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		try {
+			for (const slug of readdirSync(root)) {
+				try {
+					const t = readFileSync(join(root, slug, "events.jsonl"), "utf8");
+					if (t.includes('"reason":"anchored"') || t.includes('"reason":"no-change"')) return;
+				} catch { /* slug 无日志：继续 */ }
+			}
+		} catch { /* events 根未建：继续 */ }
+		await sleepMs(50);
+	}
+	throw new Error("waitAnchored 超时：首个合格 tick 未锚定基线");
+}
+
 function reportMsg(label: string, project: string, body: string): unknown {
 	return {
 		type: "message",
@@ -664,13 +695,13 @@ test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板
 		}));
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget(); // 模块级小时窗预算：测试间共享；session_start 之后再清零（残留 ticker 可能抢先消耗）
-		// 首个 tick 只锚定基线（不把「从未推送」当变化）
-		await sleepMs(280);
+		// 首个 tick 只锚定基线（不把「从未推送」当变化）——确定性等待锚定落痕
+		await waitAnchored(h);
 		assert.equal(h.sent.length, 0, "基线锚定：不假唤醒");
 		// 有变化但空闲窗未满（刚过 280ms < 300ms 阈？此处已满，故用「变化紧随已锚定基线」验证 S2 正向）
 		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d9", kind: "提问", summary: "A 还是 B？" }) + "\n");
 		// 空闲窗满 + 看板实质变化（⚑ 出现）→ 注入看板并起回合
-		await sleepMs(300);
+		await waitUntil(() => h.sent.length >= 1);
 		assert.equal(h.sent.length, 1, "S2：沉默满 + 有变化 → 唤醒");
 		assert.equal(h.sent[0]!.customType, "user-message", "S2 走 sendUserMessage（起回合）");
 		const content = (h.sent[0] as unknown as { content: string }).content;
@@ -692,7 +723,7 @@ test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板
 		assert.equal(h.sent.length, 1, "轮次/运行龄/ctx 变化不算实质变化（不唤醒）");
 		// 真状态变化（退场）→ 唤醒
 		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "exit", tab: "web-2", sessionId: "s-web2" }) + "\n");
-		await sleepMs(300);
+		await waitUntil(() => h.sent.length >= 2);
 		assert.equal(h.sent.length, 2, "相位变化（退场）= 实质变化 → 唤醒");
 	} finally {
 		delete process.env.PI_PPS_IDLE_PUSH_MIN;
@@ -702,6 +733,7 @@ test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板
 
 test("S8 预算兜底：唤醒超限 → 不唤醒不注入、基线不动；预算恢复后同一变化照常带出（不丢）", async () => {
 	const { allowWakeTurn, resetWakeBudget } = await import("../domain/board-core.ts");
+	const { resetWakeGate } = await import("../board/board.ts");
 	const { WAKE_MAX_PER_HOUR_ENV_VAR } = await import("../domain/board-core.ts");
 	process.env.PI_PPS_WAKE_MAX_PER_HOUR = "1"; // 一小时只许唤醒一次
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
@@ -720,11 +752,13 @@ test("S8 预算兜底：唤醒超限 → 不唤醒不注入、基线不动；预
 		writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-3", sessionId: "s-web3" }) + "\n");
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget();
+		resetWakeGate(); // 清留痕节流窗：上一用例的 anchored/no-change 留痕（60s 节流）不吞本用例首 tick 的锚定留痕
+		// 确定性等待「首 tick 锚定基线」已发生（必须在预算耗尽之前等：预算耗尽期间
+		// tick 走静默抑制线，不落 wake-gate 留痕，锚定等待无从判定）
+		await waitAnchored(h);
 		// 确定性地把预算用尽（不依赖 ticker 竞态）：cap=1 → 一次即满
 		assert.equal(allowWakeTurn(), true);
 		assert.equal(allowWakeTurn(), false, "预算已用尽");
-		// 等两拍确保「首 tick 锚定基线」已发生（ticker 相位继承自前序用例）
-		await sleepMs(650);
 		assert.equal(h.sent.length, 0, "锚定基线不唤醒");
 		// 看板实质变化 + 预算超限 → 不唤醒、不注入（基线不动）
 		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e2", type: "deliver", tab: "web-3", sessionId: "s-web3", deliveryId: "d1", kind: "提问", summary: "q1" }) + "\n");
@@ -732,7 +766,7 @@ test("S8 预算兜底：唤醒超限 → 不唤醒不注入、基线不动；预
 		assert.equal(h.sent.length, 0, "S8：超限降级为不唤醒（不烧 token，基线不推进）");
 		// 预算恢复 → 同一未带出的变化仍在（基线未推进）→ 唤醒并带出
 		resetWakeBudget();
-		await sleepMs(400);
+		await waitUntil(() => h.sent.length >= 1);
 		assert.equal(h.sent.length, 1, "预算恢复后同一变化照常带出（变化不丢）");
 		assert.match((h.sent[0] as unknown as { content: string }).content, /q1/, "带出的正是那次未推送的变化");
 	} finally {
@@ -1606,7 +1640,7 @@ test("P2 唤醒门禁：ack/销读只推基线不唤醒；新 deliver 才唤醒�
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget();
 		resetWakeGate(); // 进程级判变状态：与上一个用例隔离
-		await sleepMs(320);
+		await waitAnchored(h);
 		assert.equal(h.sent.length, 0, "首个 tick 只锚定基线");
 
 		// ① origin 自己 ack 一笔（待处置 1→0）：签名变了，但没有任何入向事件 → 不唤醒
@@ -1641,7 +1675,7 @@ test("P2 唤醒门禁：ack/销读只推基线不唤醒；新 deliver 才唤醒�
 
 		// ③ 真有新 deliver 且空闲满阈值 → 唤醒，且带出这笔
 		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e5", type: "deliver", tab: "web-p2", sessionId: "s-p2", deliveryId: "d2", kind: "结论", summary: "第二轮验收" }) + "\n");
-		await sleepMs(320);
+		await waitUntil(() => h.sent.length >= 1);
 		assert.equal(h.sent.length, 1, "③ 新 deliver = 入向事件 → 唤醒");
 		const content = (h.sent[0] as unknown as { content: string }).content;
 		assert.match(content, /\[tab 看板\]/);
@@ -1663,6 +1697,7 @@ test("wake-gate 留痕：锚定/无变化分支落结构化事件，同 reason �
 	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness();
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
+	process.env.PI_PPS_FOREGROUND_GATE = "off"; // 显式双保险（文件顶部已置）：防门禁否决挤掉 wake-gate 留痕
 	const evDir = join(h.dir, "events", "test-wg");
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-wg", ...e });
@@ -1678,8 +1713,8 @@ test("wake-gate 留痕：锚定/无变化分支落结构化事件，同 reason �
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget();
 		resetWakeGate();
-		// 锚定 tick + 连续多个无变化 tick
-		await sleepMs(900);
+		// 锚定 tick + 连续多个无变化 tick（2s：全量并发负载下 250ms tick 仍稳落 ≥2 拍）
+		await sleepMs(2000);
 		// emitEvent 无 project 时按 cwd slug 落盘（resolveEventsRoot）——扫描全部 slug 找 wake-gate
 		const lines: Record<string, string>[] = [];
 		const eventsRoot = join(h.dir, "events");
@@ -1694,13 +1729,14 @@ test("wake-gate 留痕：锚定/无变化分支落结构化事件，同 reason �
 		assert.ok(lines.some((l) => l.reason === "anchored"), "锚定分支留痕 reason=anchored");
 		const noChange = lines.filter((l) => l.reason === "no-change");
 		assert.ok(noChange.length >= 1, "无变化分支留痕 reason=no-change");
-		assert.ok(noChange.length <= 2, `同 reason 节流：900ms 内无变化 tick 不刷屏（实发 ${noChange.length} 条）`);
+		assert.ok(noChange.length <= 2, `同 reason 节流：观察窗内无变化 tick 不刷屏（实发 ${noChange.length} 条）`);
 		const anchored = lines.find((l) => l.reason === "anchored");
 		
 		assert.ok(anchored && typeof anchored.signature === "string" && anchored.signature.length > 0, "留痕带指纹（可归因到具体状态）");
 		assert.equal(anchored!.source, "idle", "留痕标注来源通道");
 	} finally {
 		delete process.env.PI_PPS_IDLE_PUSH_MIN;
+		process.env.PI_PPS_FOREGROUND_GATE = "off"; // 恢复文件级口径（后续用例仍依赖 tick 注入）
 		cleanupLive(h);
 	}
 });
@@ -1785,7 +1821,7 @@ test("P0 通用防线：本会话自己产生的 deliver 不改唤醒判定（�
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget();
 		resetWakeGate();
-		await sleepMs(320);
+		await waitAnchored(h);
 		assert.equal(h.sent.length, 0, "锚定基线不唤醒");
 		// 本会话自己产生的 deliver：签名变了（待处置 1），但不算「有事发生」→ 不唤醒
 		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "deliver", tab: "self-tab", sessionId: "sess-live-1", deliveryId: "d1", kind: "结论", summary: "自投递" }) + "\n");
@@ -1793,7 +1829,7 @@ test("P0 通用防线：本会话自己产生的 deliver 不改唤醒判定（�
 		assert.equal(h.sent.length, 0, "P0：自投递不唤醒（通用防线，与 tab 标记无关）");
 		// 他方 tab 的 deliver：入向事件 → 唤醒
 		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e4", type: "deliver", tab: "other-tab", sessionId: "s-other", deliveryId: "d2", kind: "结论", summary: "他方交活" }) + "\n");
-		await sleepMs(400);
+		await waitUntil(() => h.sent.length >= 1);
 		assert.equal(h.sent.length, 1, "P0：他方 deliver 照常唤醒（防线不误伤）");
 		assert.match((h.sent[0] as unknown as { content: string }).content, /他方交活/);
 	} finally {
@@ -1829,12 +1865,12 @@ test("单源化：跨进程 deliver 落账（相位不变）→ 下一个合格 
 		await h.handlers.get("session_start")!({}, ctx);
 	resetWakeBudget();
 	resetWakeGate();
-	await sleepMs(300);
+	await waitAnchored(h);
 	assert.equal(h.sent.length, 0, "锚定基线不唤醒");
 	// 跨进程 deliver（kind:结论，tab 仍 running）：旧双轨下 sig 轨可能失明；
 	// 单源化后 deliverCount 翻转 → 下一个合格 tick 必推
 		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e2", type: "deliver", tab: "run-ss", sessionId: "s-ss", deliveryId: "d1", kind: "结论", summary: "跨进程交活落账" }) + "\n");
-		await sleepMs(300);
+		await waitUntil(() => h.sent.length >= 1);
 		assert.equal(h.sent.length, 1, "跨进程 deliver → 下一个合格 tick 必推（单源指纹直翻）");
 		assert.match((h.sent[0] as unknown as { content: string }).content, /跨进程交活落账/);
 		// 投影降级：events.jsonl 变目录 → readProjection degraded → 本轮不推、基线不动
@@ -1849,7 +1885,7 @@ test("单源化：跨进程 deliver 落账（相位不变）→ 下一个合格 
 		// 投影恢复：同一变化（exit 相位）仍在 → 照常带出（变化不丢）
 		rmSync(join(evDir, "events.jsonl"), { recursive: true });
 		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "exit", tab: "run-ss", sessionId: "s-ss" }) + "\n");
-		await sleepMs(300);
+		await waitUntil(() => h.sent.length >= 2);
 		assert.equal(h.sent.length, 2, "投影恢复后同一变化照常带出（变化不丢）");
 	} finally {
 		process.env.PATH = realPath;
@@ -1889,11 +1925,10 @@ test("send-error：唤醒发送抛错 → wake-gate 留痕、基线不动；下�
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget();
 		resetWakeGate();
-		await sleepMs(300);
+		await waitAnchored(h);
 		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e2", type: "deliver", tab: "web-se", sessionId: "s-se", deliveryId: "d1", kind: "结论", summary: "发送失败重试用例" }) + "\n");
-		await sleepMs(300);
 		// 首次发送已抛错；基线未推进 → 下个 tick 重试同一变化 → 成功带出
-		await sleepMs(300);
+		await waitUntil(() => h.sent.length >= 1);
 		assert.equal(h.sent.length, 1, "发送失败不丢变化：下个 tick 重试成功");
 		assert.match((h.sent[0] as unknown as { content: string }).content, /发送失败重试用例/);
 		// 留痕：send-error 事件已落盘（可归因）
