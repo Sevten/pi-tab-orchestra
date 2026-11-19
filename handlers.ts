@@ -268,6 +268,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		q: PendingQuestion,
 		answer: string,
 	): Promise<{ ok: boolean; error?: string }> => {
+		// M3 传声筒计数（补录六十二拍板）：对席投递 = 替用户送话的协作信号，
+		// 计一次（信息层；回执消化/机械台账动作不计入）。
+		megaphone.noteDelivery(q.tabProject, q.tabLabel);
 		const message = answerForTab(q, answer, projectName(process.cwd()));
 		try {
 			const resp = await callCtl(ctlSocketPath(q.tabSessionId), { type: "steer", message }, 4000);
@@ -852,6 +855,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 
 	pi.on("input", async (event, ctx) => {
 		s.lastCtx = ctx;
+		// M3：本回合是否有用户消息穿插（真人输入置位；同一回旦内位，turn_end 结算）。
+		if (event.source === "interactive") userMessageInTurn = true;
 		// 问答通道：有挂起问题时，真人输入默认是“答案”而不是给管家的提示。
 		// 扩展注入的消息（source=extension）绝不拦截——那是报告/kickoff/steer 的通道。
 		if (event.source === "interactive") {
@@ -919,6 +924,32 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	});
 	pi.on("turn_start", () => snap()?.onTurnStart());
 	pi.on("agent_start", () => snap()?.onAgentStart());
+	// M3 传声筒计数（补录六十二拍板，信息层——红线：永不进 watchdog 告警五信号）：
+	// 回旦结束时结算：本回旦内无用户消息 → 计一回合；有用户消息穿插 → 窗口重开
+	// （rounds 归零、标记在场）。达阈值（同项目往返 ≥3 且穿插在场）注入一次性
+	// 信息层提示，提示用户「是否召集」（软判断档：拿不准先问，不静默切也不静默留）。
+	// 回执消化/机械台账动作（tab_ack 等）不经此处，天然不计入。
+	pi.on("turn_end", (_event, ctx) => {
+		const inTurn = userMessageInTurn;
+		userMessageInTurn = false;
+		const before = megaphone.snapshot();
+		if (!before.project && !inTurn) return undefined; // 无协作线且本回旦无穿插 → 无从判定
+		const proj = projectName(process.cwd());
+		// 对席投递已在 deliverAnswer 计数（noteDelivery）；此处只结算回旦维度。
+		megaphone.onTurnEnd(proj, { userMessageInTurn: inTurn, sameProject: true });
+		if (megaphone.shouldHint(proj, { sameProject: true })) {
+			megaphone.markHinted();
+			const snap1 = megaphone.snapshot();
+			const hint = megaphoneHint(proj, snap1.label, snap1.rounds);
+			try {
+				pi.sendUserMessage(hint, { deliverAs: "followUp" });
+				notifyQuiet(ctx, "传声筒计数达阈：已注入一次性「是否召集」信息层提示（非告警）。", "info");
+			} catch {
+				/* ctx stale：提示丢弃（信息层可丢） */
+			}
+		}
+		return undefined;
+	});
 	pi.on("agent_end", () => {
 		snap()?.onAgentEnd();
 		flushSnapshot(); // turn boundary: always flush

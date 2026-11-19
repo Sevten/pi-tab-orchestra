@@ -243,8 +243,10 @@ export class MegaphoneCounter {
 	): void {
 		if (opts.userMessageInTurn) {
 			// 用户消息穿插：窗口重开（从零计数），标记在场（此后 ≥3 即提示）。
+			// 无协作线时以本席 cwd 开线（同项目判据由此承接）。
 			this.rounds = 0;
 			this.sawUser = true;
+			if (!this.project) this.project = strip(project);
 			return;
 		}
 		if (opts.sameProject && strip(project) === strip(this.project ?? "")) {
