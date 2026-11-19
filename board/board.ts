@@ -1242,7 +1242,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		lastActivityMs = Date.now();
 	};
 
-	pi.on("input", (event, ctx) => {
+	pi.on("input", async (event, ctx) => {
 		markActivity();
 		// 新回合起点（补录五十一）：免检尾巴的「每回合只投一次」窗口从此重开。
 		// 必须在搭便车投递之前复位——本次 input 本身就是这一回合的起点。
@@ -1261,6 +1261,13 @@ export default function boardExtension(pi: ExtensionAPI) {
 			// 否决留痕 source=input。异常态不拦搭便车线（用户在场，看板随回合无害）。
 			const gate = idleSeatGate(seatGateInputs(ctx.sessionManager.getSessionId()));
 			if (gate.allow) {
+				// 归属上下文现势化（2026-11-19 缺口单）：与 /tab-board、tab_board 同口径——
+				// 渲染前 await refreshOwnershipContext()。此前只读 session_start fire-and-forget
+				// 的缓存（有竞态）+ ticker TTL 刷新，窗口刚关闭、缓存未转新时注入看板把已关
+				// tab 当活窗渲染（2026-11-19 实证：会话开头注入块含已关窗残影行）。await
+				// 同时天然闭合 session_start 竞态：首注入必在刷新完成后。同步刷失败时
+				// refreshOwnershipContext 内部落 available=false（保守不误判），行为同旧版。
+				await refreshOwnershipContext();
 				pushBoard({ getSessionId: () => ctx.sessionManager.getSessionId(), getEntries: () => ctx.sessionManager.getEntries() }, "input");
 			} else {
 				logWakeGate(`seat-gate:${gate.reason}`, undefined, "input");
@@ -1284,8 +1291,11 @@ export default function boardExtension(pi: ExtensionAPI) {
 	// 一次性恢复基线，之后不原地刷新；后续变化靠贴尾门铃计数行，明细看板
 	// tab_board/portfolio 按需拉取。历史条目不再被 context_edit 改写，前缀
 	// 缓存不再被看板打破。mailbox 注入管道（行动层）不受影响——本卡是显示层。
-	pi.on("session_compact", (_event, ctx) => {
+	pi.on("session_compact", async (_event, ctx) => {
 		lastSessionId = ctx.sessionManager.getSessionId();
+		// 归属上下文现势化（同 input 搭便车线，2026-11-19 缺口单）：冻结快照渲染前刷新，
+		// 不把已关 tab 当活窗渲染进压缩后基线。
+		await refreshOwnershipContext();
 		injectFrozenSnapshot(ctx);
 	});
 

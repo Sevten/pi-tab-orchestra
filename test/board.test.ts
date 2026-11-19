@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { TAB_ENV_VAR } from "../infra/tabs.ts";
@@ -205,6 +205,10 @@ test("renderBoard: 空看板", () => {
 
 test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线冒烟）", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-board-"));
+	const emptyPath = mkdtempSync(join(tmpdir(), "pps-board-nopath-"));
+	const realPath = process.env.PATH;
+	process.env.PATH = emptyPath; // 归属现势化（2026-11-19 缺口单）后 session_compact 也刷新：
+	// 断言「tmux 不可用 → 页脚保守标注」须确定性无 tmux（否则真机 tmux 可用时刷新成功、标注消失）
 	try {
 		// 隔离场地：台账目录与 TTL 走环境变量；快照目录为空目录则无 running 占位
 		delete process.env.PI_PROJECT_SWITCHER_TAB; // P1 1.5：PM 过滤按派遣标记，origin 用例一律无标记
@@ -277,10 +281,12 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		);
 		assert.equal(native, undefined);
 	} finally {
+		process.env.PATH = realPath;
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
 		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
 		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
 		rmSync(dir, { recursive: true, force: true });
+		rmSync(emptyPath, { recursive: true, force: true });
 	}
 });
 
@@ -1926,5 +1932,50 @@ test("ownership TTL：过期触发刷新、未过期跳过；刷新失败也计�
 	} finally {
 		process.env.PATH = realPath;
 		rmSync(emptyPath, { recursive: true, force: true });
+	}
+});
+
+/* 归属上下文现势化（2026-11-19 缺口单）：input 搭便车注入线渲染前必须刷新归属上下文——
+ * 窗口刚关闭、session_start 缓存未转新时，注入看板不得把已关 tab 当活窗渲染。 */
+test("input 注入线：窗口关闭后缓存陈旧 → 下一次注入不再把已关 tab 渲染为活窗行", async () => {
+	const h = makeLiveHarness();
+	// 假 tmux（见下）：list-windows 输出可变（模拟窗口关闭）；其余命令空过
+	const binDir = join(h.dir, "fakebin");
+	mkdirSync(binDir, { recursive: true });
+	const listFile = join(h.dir, "fake-list.txt");
+	const fakeLine = "@9\t%9\t3\tghost-1\t0\t1\tzsh\t/tmp";
+	writeFileSync(listFile, fakeLine + "\n");
+	writeFileSync(join(binDir, "tmux"), `#!/bin/sh\nif [ "$1" = "list-windows" ]; then cat "${listFile}"; exit 0; fi\nexit 0\n`);
+	chmodSync(join(binDir, "tmux"), 0o755);
+	// 假 registry：ghost-1 → @9 映射（真机 registry 不可污染）
+	const regFile = join(h.dir, "registry.json");
+	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "ghost-1", project: "g", windowId: "@9", sessionId: "s-ghost" }] }));
+	// 台账行：ghost-1 running（S1 同款造数路径）
+	writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
+		v: 1, updatedAt: new Date().toISOString(),
+		tabs: { "ghost-1": { label: "ghost-1", project: "g", status: "running", lastAt: new Date().toISOString() } },
+	}));
+	const realPath = process.env.PATH;
+	process.env.PATH = `${binDir}:${realPath}`;
+	process.env.PI_PROJECT_SWITCHER_REGISTRY = regFile;
+	try {
+		const mod = await import("../board/board.ts");
+		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
+		const ctx = liveCtx(h, []);
+		await h.handlers.get("session_start")!({}, ctx);
+		await sleepMs(50); // session_start fire-and-forget 刷新落地（缓存：@9 存活）
+		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
+		assert.equal(h.sent.length, 1, "基线：input 附看板");
+		const first = (h.sent[0] as unknown as { content: string }).content;
+		assert.match(first, /ghost-1/, "窗口存活时 ghost-1 是活窗行");
+		// 窗口关闭（tmux 列表移除 @9）；归属上下文缓存仍是旧的（陈旧场景）
+		writeFileSync(listFile, "");
+		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
+		const second = (h.sent[1] as unknown as { content: string }).content;
+		assert.doesNotMatch(second, /ghost-1/, "下一次注入不得再把已关 tab 渲染为活窗行（渲染前现势化）");
+	} finally {
+		process.env.PATH = realPath;
+		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		cleanupLive(h);
 	}
 });
