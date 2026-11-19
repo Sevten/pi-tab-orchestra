@@ -83,10 +83,8 @@ test("M3 接线：同项目往返 ≥3 且穿插在场 → 一次性 sendUserMes
 		}
 		assert.equal(userMessages.length, 0, "纯自主协作（窗口内无用户消息）不触发");
 
-		// 用户消息穿插（开穿插窗口）+ 其后同项目自主往返 ≥3 → 达阈注入一次性提示。
-		// 注：对席投递经 deliverAnswer 走真实 ctl socket，接线层无活 tab——拍板口径
-		// 「同项目往返 ≥3 且穿插在场」由穿插窗口 + 同项目回合计数承载；noteDelivery
-		// 的投递计数在真实使用中与回合同线累计。
+		// 自指回归（D 核心判据）：用户消息穿插 + 本席项目（cwd）回合 ≥3 → **不注入**。
+		// 旧接线在此恰注入一次——把 PM 席自己项目的常规回路误计成传声。
 		await fire("input", { type: "input", text: "问一下进度", source: "interactive" });
 		await fire("turn_start", {});
 		await fire("agent_start", {});
@@ -96,18 +94,16 @@ test("M3 接线：同项目往返 ≥3 且穿插在场 → 一次性 sendUserMes
 			await fire("turn_start", {});
 			await fire("agent_start", {});
 			await fire("agent_end", {});
-			await fire("turn_end", {}); // 自主协作 1..3
+			await fire("turn_end", {}); // 本席项目回合 1..3
 		}
-		assert.equal(userMessages.length, 1, "达阈 → 恰一次注入");
-		assert.match(userMessages[0]!, /信息层提示，非告警/);
-		assert.match(userMessages[0]!, /route 召集/);
+		assert.equal(userMessages.length, 0, "自指豁免：本席项目往返不计数、不注入");
 
-		// 一次性：继续往返不再注入
+		// 继续本席项目回合：依旧不注入（豁免是恒等的，不是一次性消费）
 		await fire("input", { type: "input", text: "再问一次", source: "interactive" });
 		for (let i = 0; i < 3; i++) {
 			await fire("turn_end", {});
 		}
-		assert.equal(userMessages.length, 1, "一次性：已提示不再提示");
+		assert.equal(userMessages.length, 0, "本席项目往返持续豁免");
 	} finally {
 		await fire("session_shutdown", { type: "session_shutdown" });
 		await new Promise((r) => setTimeout(r, 120)); // 轮询器/定时器收尾窗口

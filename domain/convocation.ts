@@ -207,6 +207,17 @@ export function convocationToolError(
 
 export const MEGAPHONE_ROUND_THRESHOLD = 3;
 
+/**
+ * M3 自指豁免判定口径（2026-11-20 排查单 D）：对面席位归属项目 == 本会话归属
+ * 项目（本进程 cwd 的归一化项目名）时不计数——与自动认领「本席不自认领」同款
+ * 自指豁免。理由：PM 席与自己项目的工人 tab 往返是召集制的常规回路（交付卡片
+ * 回流/回执消化），不是「替用户跨项目传声」；真机首例触发即为该误报。
+ */
+export function isSelfProject(target: string | undefined, ownProject: string | undefined): boolean {
+	if (!target || !ownProject) return false;
+	return strip(target) === strip(ownProject);
+}
+
 export class MegaphoneCounter {
 	private rounds = 0;
 	private project?: string;
@@ -214,19 +225,26 @@ export class MegaphoneCounter {
 	/** 窗口内是否出现过用户消息（拍板：穿插才提示；纯自主协作不触发）。 */
 	private sawUser = false;
 	private hinted = false;
+	/** 本席归属项目（自指豁免用；缺省 = 不豁免，旧行为不变）。 */
+	private readonly ownProject?: string;
+
+	constructor(ownProject?: string) {
+		this.ownProject = ownProject;
+	}
 
 	/** 回执消化/机械台账动作：不计入（no-op）。显式命名调用点自证口径。 */
 	consumeMechanical(): void {
 		/* 机械动作不计数：tab_ack / 看板 / 对账等只读记账面 */
 	}
 
-	/** 对席投递（替用户送话）：计一次协作信号。 */
+	/** 对席投递（替用户送话）：计一次协作信号。自指（对面席 = 本席项目）不计数。 */
 	noteDelivery(project: string, label: string): void {
+		if (isSelfProject(project, this.ownProject)) return; // 自指豁免：交付卡片回流不是传声
 		if (strip(project) === strip(this.project ?? "")) {
 			this.rounds += 1;
 		} else {
 			// 跨项目：换线重开窗口（sawUser 保留——用户在场的事实不因换线消失；
-			// 调用方 onTurnEnd 的 sameProject=false 分支同样不跨线累计）。
+			// onTurnEnd 只结算当前线，不跨线累计）。
 			this.rounds = 1;
 			this.project = strip(project);
 			this.label = label;
@@ -234,24 +252,24 @@ export class MegaphoneCounter {
 	}
 
 	/**
-	 * 回合结束：本回合有用户消息穿插（= 用户在场指挥该席）→ 窗口重开且标记
-	 * 「穿插在场」；无用户消息的同项目协作回合 → 计一回合。跨项目不累计。
+	 * 回合结束（2026-11-20 排查单 D 收口）：结算维度改为**当前协作线**（本线 =
+	 * 最近一次跨项目 noteDelivery 开出的线），不再以本席 cwd 项目开线计数——
+	 * 旧接线 turn_end 恒传 cwd 项目，唯一能累积的恰是自指线（PM 席与自己项目
+	 * 工人 tab 的往返），真机首例触发即为该误报。现在：
+	 * - 用户消息穿插 → 窗口重开（rounds 归零）+ 标记在场；
+	 * - 无协作线 → 不计数；
+	 * - 有跨项目协作线且本回合无穿插 → 计一回合（自指线被豁免，防御性双保险）。
 	 */
-	onTurnEnd(
-		project: string,
-		opts: { userMessageInTurn: boolean; sameProject: boolean },
-	): void {
+	onTurnEnd(opts: { userMessageInTurn: boolean }): void {
 		if (opts.userMessageInTurn) {
 			// 用户消息穿插：窗口重开（从零计数），标记在场（此后 ≥3 即提示）。
-			// 无协作线时以本席 cwd 开线（同项目判据由此承接）。
 			this.rounds = 0;
 			this.sawUser = true;
-			if (!this.project) this.project = strip(project);
 			return;
 		}
-		if (opts.sameProject && strip(project) === strip(this.project ?? "")) {
-			this.rounds += 1;
-		}
+		if (!this.project) return; // 无协作线：无从计数
+		if (isSelfProject(this.project, this.ownProject)) return; // 自指豁免（线已开不出，防御性双保险）
+		this.rounds += 1;
 	}
 
 	/** 用户直接在该席项目现场输入（off-ramp）：计数清零（inWindow 置在场）。 */
@@ -260,14 +278,11 @@ export class MegaphoneCounter {
 		if (inWindow) this.sawUser = true;
 	}
 
-	/** 是否达提示条件：同项目往返 ≥3 且窗口内有用户消息穿插；一次性。 */
-	shouldHint(
-		project: string,
-		opts: { sameProject: boolean },
-	): boolean {
+	/** 是否达提示条件：跨项目协作线往返 ≥3 且窗口内有用户消息穿插；一次性。 */
+	shouldHint(): boolean {
 		if (this.hinted) return false; // 一次性：已提示不再提示
-		if (strip(project) !== strip(this.project ?? "")) return false;
-		if (!opts.sameProject) return false;
+		if (!this.project) return false; // 无协作线
+		if (isSelfProject(this.project, this.ownProject)) return false; // 自指豁免
 		if (!this.sawUser) return false; // 窗口内无用户消息（纯自主协作）不触发
 		return this.rounds >= MEGAPHONE_ROUND_THRESHOLD;
 	}

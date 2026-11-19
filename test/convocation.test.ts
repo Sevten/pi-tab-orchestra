@@ -115,51 +115,58 @@ test("convocation · 引导文案含召集/上交两路", () => {
 
 /* ---------------- M3 传声筒 ---------------- */
 
-test("convocation · M3：同项目往返 ≥3 次且窗口内有用户消息穿插触发；穿插回合不计但开窗口", () => {
-	const c = new MegaphoneCounter();
-	const proj = "/proj/b";
+test("convocation · M3：跨项目协作线往返 ≥3 次且窗口内有用户消息穿插触发；穿插回合不计但标记在场", () => {
+	const c = new MegaphoneCounter("/proj/b");
 	// 穿插回合：窗口重开 + 标记在场（不计回合）
-	c.onTurnEnd(proj, { userMessageInTurn: true, sameProject: true });
+	c.onTurnEnd({ userMessageInTurn: true });
 	assert.equal(c.snapshot().rounds, 0);
 	assert.equal(c.snapshot().sawUser, true);
-	// 此后自主协作 1..3
-	c.noteDelivery(proj, "tts-pm"); // 替用户送话 +1
-	c.onTurnEnd(proj, { userMessageInTurn: false, sameProject: true });
+	// 跨项目协作线：开线 + 此后自主协作
+	c.noteDelivery("/proj/c", "llm-pm"); // 替用户送话 +1（开线）
+	c.onTurnEnd({ userMessageInTurn: false });
 	assert.equal(c.snapshot().rounds, 2);
-	assert.equal(c.shouldHint(proj, { sameProject: true }), false);
-	c.onTurnEnd(proj, { userMessageInTurn: false, sameProject: true });
+	assert.equal(c.shouldHint(), false);
+	c.onTurnEnd({ userMessageInTurn: false });
 	assert.equal(c.snapshot().rounds, 3);
-	assert.equal(c.shouldHint(proj, { sameProject: true }), true, "≥3 且穿插在场 → 提示");
+	assert.equal(c.shouldHint(), true, "≥3 且穿插在场 → 提示");
 	// 一次性：已提示不再提示
 	c.markHinted();
-	assert.equal(c.shouldHint(proj, { sameProject: true }), false);
+	assert.equal(c.shouldHint(), false);
 	c.rehint();
-	assert.equal(c.shouldHint(proj, { sameProject: true }), true);
-	// 跨项目 → 换线（计数归 1，不在新线达阈值）
-	c.noteDelivery("/proj/c", "llm-pm");
-	assert.equal(c.snapshot().project, "/proj/c");
-	assert.equal(c.shouldHint("/proj/b", { sameProject: true }), false);
+	assert.equal(c.shouldHint(), true);
+	// 换线 → 计数归 1，不在新线达阈值
+	c.noteDelivery("/proj/d", "ops-pm");
+	assert.equal(c.snapshot().project, "/proj/d");
+	assert.equal(c.shouldHint(), false);
 });
 
 test("convocation · M3：纯自主协作（窗口内无用户消息）永不触发", () => {
-	const c = new MegaphoneCounter();
-	const proj = "/proj/b";
-	c.noteDelivery(proj, "t");
-	c.onTurnEnd(proj, { userMessageInTurn: false, sameProject: true });
-	c.onTurnEnd(proj, { userMessageInTurn: false, sameProject: true });
+	const c = new MegaphoneCounter("/proj/b");
+	c.noteDelivery("/proj/c", "t");
+	c.onTurnEnd({ userMessageInTurn: false });
+	c.onTurnEnd({ userMessageInTurn: false });
 	assert.equal(c.snapshot().rounds, 3);
-	assert.equal(c.shouldHint(proj, { sameProject: true }), false, "无穿插 → 不提示（拍板口径）");
+	assert.equal(c.shouldHint(), false, "无穿插 → 不提示（拍板口径）");
 });
 
 test("convocation · M3：用户消息穿插重开窗口（rounds 归零）", () => {
-	const c = new MegaphoneCounter();
-	c.noteDelivery("/proj/b", "tts-pm");
-	c.onTurnEnd("/proj/b", { userMessageInTurn: false, sameProject: true });
-	c.onTurnEnd("/proj/b", { userMessageInTurn: false, sameProject: true });
+	const c = new MegaphoneCounter("/proj/b");
+	c.noteDelivery("/proj/c", "t");
+	c.onTurnEnd({ userMessageInTurn: false });
+	c.onTurnEnd({ userMessageInTurn: false });
 	assert.equal(c.snapshot().rounds, 3);
-	c.onTurnEnd("/proj/b", { userMessageInTurn: true, sameProject: true });
+	c.onTurnEnd({ userMessageInTurn: true });
 	assert.equal(c.snapshot().rounds, 0);
 	assert.equal(c.snapshot().sawUser, true);
+});
+
+test("convocation · M3：无协作线时回合结束不计数（自指线开不出来，D 修复核心）", () => {
+	const c = new MegaphoneCounter("/proj/b");
+	// 旧接线 turn_end 恒以 cwd 项目开线 → 自指线累积 → 真机首例即误报。
+	// 现在线只能由跨项目 noteDelivery 开出；无线的回合一律不计。
+	for (let i = 0; i < 5; i++) c.onTurnEnd({ userMessageInTurn: false });
+	assert.equal(c.snapshot().rounds, 0);
+	assert.equal(c.shouldHint(), false);
 });
 
 test("convocation · M3：回执消化/机械台账动作不计入（consumeMechanical no-op 显式口径）", () => {
@@ -171,7 +178,7 @@ test("convocation · M3：回执消化/机械台账动作不计入（consumeMech
 
 test("convocation · M3：阈值常量 = 3（拍板口径），提示文案信息层措辞", () => {
 	assert.equal(MEGAPHONE_ROUND_THRESHOLD, 3);
-	const h = megaphoneHint("/proj/b", "tts-pm", 3);
+	const h = megaphoneHint("/proj/c", "llm-pm", 3);
 	assert.match(h, /信息层提示，非告警/);
 	assert.match(h, /route 召集/);
 	assert.match(h, /软判断档/);
