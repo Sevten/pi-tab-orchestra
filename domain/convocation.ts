@@ -1,0 +1,297 @@
+/**
+ * convocation — 召集制机械面（补录六十二拍板，2026-11-20）：M1 席位文件边界护栏、
+ * M2 tab_spawn 越界拒绝、M3 传声筒计数、M4 /route 命令的**共享机械判定**层。
+ *
+ * 设计要点（全部纯函数/进程内状态，零 LLM、零告警）：
+ * - 席位判定口径（选型，见回执）：**registry 席位标记优先，会话归属兜底**——
+ *   调用者会话命中本项目活席记录且 resolveSeat 判 pm（显式 > 钉座 > 启发式，
+ *   ownership.ts 同一把尺）→ 本项目管家席；否则按 enter 面包屑回溯的派遣方
+ *   目录（isStewardLens 同款「无 enter + 无派遣标记 = origin」口径）判大管家席。
+ *   不裸信 env/启发式单一信号，与 SEAT-SINGLE-PM 优先级链一致。
+ * - 拦截面（M1/M2）：registry 已知项目清单 ∩ 非本席自身项目。ops/services/
+ *   research 等机器运维域不在 registry 清单里，天然不拦；清单来源统一
+ *   knownProjects()，测试可注入。
+ * - 逃生口（沿用仓内 PI_PPS_* 惯例）：PI_PPS_CONVOCTION_GUARD=off 关 M1/M2
+ *   护栏（拼写修正别名一并接受）。护栏定位=教学性反馈，非安全边界，逃生口
+ *   是拍板设计的一部分。
+ * - 红线：M3 只做信息层提示（sendUserMessage 一次 + notify），**绝不触碰
+ *   watchdog 五信号**（2026-11-11 收缩口径）。
+ */
+
+import { resolveSeat, type TabRecord } from "./ownership.ts";
+
+const strip = (p: string): string => p.replace(/[\\/]+$/, "") || "/";
+
+/** 路径等价（尾斜杠无关）。 */
+export function sameProject(a: string, b: string): boolean {
+	return strip(a) === strip(b);
+}
+
+/** 护栏开关（PI_PPS_CONVOCTION_GUARD=off 逃生口；缺省开）。 */
+export function guardEnabled(env: Record<string, string | undefined> = process.env): boolean {
+	const v = (env.PI_PPS_CONVOCTION_GUARD ?? "").trim().toLowerCase();
+	return v !== "off";
+}
+
+/**
+ * registry 已知项目清单（去重 + 尾斜杠归一）。拦截面口径：只认 registry 在册
+ * 项目（活窗 reconcile 后仍保留的记录也含，本读点不做存活过滤——历史在册项目
+ * 同属「已知项目」）；ops/services/research 机器运维域不在册，天然不拦。
+ */
+export function knownProjects(tabs: TabRecord[]): string[] {
+	return [...new Set(tabs.map((t) => strip(t.project)))];
+}
+
+/** 本进程自身项目目录（steward 席口径；归一化）。 */
+export function selfProject(cwd: string): string {
+	return strip(cwd);
+}
+
+/**
+ * 调用者席位的归属项目（席位判定口径的落点）：调用会话命中本项目活席记录
+ * （sessionId 或 sessionFile uuid 段匹配，callerIsProjectPm 同款匹配）即视为
+ * 该项目席位——无论席别（pm 席与普通 worker 席都守自己的项目边界；
+ * 大管家席另由 no-enter 口径判定，见 isStewardSeatSession）。
+ */
+export function sessionHomeProject(
+	tabs: TabRecord[],
+	callerSessionId: string | undefined,
+): string | undefined {
+	if (!callerSessionId) return undefined;
+	const hit = tabs.find(
+		(t) =>
+			!t.releasedAt &&
+			(t.sessionId === callerSessionId ||
+				(t.sessionFile?.includes(callerSessionId) ?? false)),
+	);
+	return hit ? strip(hit.project) : undefined;
+}
+
+/** 席位判定读点（M1/M2 共用）：返回调用者的席位身份。 */
+export interface CallerSeat {
+	kind: "pm" | "worker" | "steward" | "none";
+	/** 席位归属项目目录（归一化）。 */
+	project?: string;
+}
+
+/**
+ * 席位判定（选型说明见文件头）：
+ * ① 调用会话命中活席记录 → 该项目席（pm 由 resolveSeat 判：显式 > 钉座 >
+ *    启发式；worker 席同样在本席项目内不受 M1/M2 拦截——工人派遣是合法形态，
+ *    边界由任务书管辖）；
+ * ② 无席记录 + 无 enter 面包屑 + 无派遣标记 → 大管家席（steward，
+ *    isStewardLens 同款口径）；
+ * ③ 其余（enter 回溯有指针 = 被派遣 tab 自身）→ none（不参与 M1/M2 判定，
+ *    worker 护栏由 toolPolicy 管）。
+ */
+export function callerSeat(
+	tabs: TabRecord[],
+	opts: {
+		callerSessionId?: string;
+		/** enter 面包屑回溯（resolveStewardRef 结果；null = 无指针）。 */
+		stewardRef: unknown;
+		env?: Record<string, string | undefined>;
+	},
+): CallerSeat {
+	const home = sessionHomeProject(tabs, opts.callerSessionId);
+	if (home) {
+		const rec = tabs.find(
+			(t) => !t.releasedAt && strip(t.project) === home,
+		);
+		const verdict = rec ? resolveSeat(rec) : undefined;
+		return { kind: verdict?.seat === "worker" ? "worker" : "pm", project: home };
+	}
+	if (!opts.stewardRef) return { kind: "steward" };
+	return { kind: "none" };
+}
+
+/**
+ * 目标是否越界（M1/M2 共用判定）：拦截 = 目标属 registry 已知项目目录 且
+ * 不是本席自身项目。ops/services/research 不在清单 → 不拦；本席自家目录 → 不拦。
+ */
+export function isForeignProject(
+	tabs: TabRecord[],
+	seat: CallerSeat,
+	targetPath: string,
+): boolean {
+	if (!seat.project) return false; // 大管家 steward 席另行全拦（M1 用 steward 参数）
+	const t = strip(targetPath);
+	if (sameProject(t, seat.project)) return false;
+	return knownProjects(tabs).includes(t);
+}
+
+/** M1 大管家席拦截：对一切 registry 已知项目目录零接触（自身目录除外）。 */
+export function stewardBlockedTarget(
+	tabs: TabRecord[],
+	seatProject: string,
+	targetPath: string,
+): boolean {
+	const t = strip(targetPath);
+	if (sameProject(t, seatProject)) return false;
+	return knownProjects(tabs).includes(t);
+}
+
+/** M1/M2 统一引导文案（拍板原文 + 教学性定位）。 */
+export function boundaryGuide(target: string): string {
+	return (
+		`目标属其他项目：先 route 召集该项目管家（带三段信封）；` +
+		`无管家席项目/不可分割跨项目整体 → 上交大管家，由其在自己目录派 worker。` +
+		`（召集制护栏·教学性反馈，非安全边界。目标：${target}）`
+	);
+}
+
+/* ------------------------------------------------------------------ */
+/* M1 席位文件边界护栏（教学性）                                         */
+/* ------------------------------------------------------------------ */
+
+/** M1 拦截面：文件路径工具 + 命令工具（bash 子串形态）。 */
+const M1_FILE_TOOLS = new Set(["read", "write", "edit"]);
+const M1_COMMAND_TOOLS = new Set(["bash", "powershell"]);
+
+/** 从工具入参提取文件路径（read/write/edit 的 file_path/path 字段）。 */
+function filePathOf(input: unknown): string {
+	if (typeof input !== "object" || input === null) return "";
+	const i = input as { file_path?: unknown; path?: unknown };
+	return typeof i.file_path === "string" ? i.file_path : typeof i.path === "string" ? i.path : "";
+}
+
+/** 从工具入参提取命令串（bash/powershell 的 command 字段）。 */
+function commandOfInput(input: unknown): string {
+	if (typeof input !== "object" || input === null) return "";
+	const c = (input as { command?: unknown }).command;
+	return typeof c === "string" ? c : "";
+}
+
+/**
+ * M1 工具调用判定（纯函数，可单测）：
+ * - read/write/edit：目标文件落在其他已知项目目录 → 拒+引导（改道召集对应管家）；
+ * - bash/powershell：命令含其他已知项目路径子串 → 拒（常见形态子串挡，不追求全封）。
+ * 拦截面 = registry 已知项目清单；ops/services/research 不在册不拦。
+ * 返回 undefined = 放行。
+ */
+export function convocationToolError(
+	tabs: TabRecord[],
+	opts: {
+		toolName: string;
+		input: unknown;
+		/** 本席归属项目（归一化）；无席位身份 → 不拦。steward 席传本进程 cwd。 */
+		seatProject?: string;
+		env?: Record<string, string | undefined>;
+	},
+): string | undefined {
+	if (!guardEnabled(opts.env)) return undefined;
+	if (!opts.seatProject) return undefined; // 无席位身份（被派遣 tab 等）→ 不拦
+	if (M1_FILE_TOOLS.has(opts.toolName)) {
+		const p = filePathOf(opts.input);
+		if (!p) return undefined;
+		// 命中判据：路径前缀属于某已知项目目录（非本席自身项目）。
+		const hit = knownProjects(tabs).find(
+			(k) => k !== opts.seatProject && (p === k || p.startsWith(k + "/")),
+		);
+		return hit ? `Error: ${boundaryGuide(p)}` : undefined;
+	}
+	if (M1_COMMAND_TOOLS.has(opts.toolName)) {
+		const cmd = commandOfInput(opts.input);
+		if (!cmd) return undefined;
+		const hit = knownProjects(tabs).find(
+			(k) => k !== opts.seatProject && cmd.includes(k),
+		);
+		return hit ? `Error: ${boundaryGuide(opts.toolName)}（命令含项目路径子串）` : undefined;
+	}
+	return undefined;
+}
+
+/* ------------------------------------------------------------------ */
+/* M3 传声筒计数（信息层，永不告警）                                     */
+/* ------------------------------------------------------------------ */
+
+export const MEGAPHONE_ROUND_THRESHOLD = 3;
+
+export class MegaphoneCounter {
+	private rounds = 0;
+	private project?: string;
+	private label?: string;
+	/** 窗口内是否出现过用户消息（拍板：穿插才提示；纯自主协作不触发）。 */
+	private sawUser = false;
+	private hinted = false;
+
+	/** 回执消化/机械台账动作：不计入（no-op）。显式命名调用点自证口径。 */
+	consumeMechanical(): void {
+		/* 机械动作不计数：tab_ack / 看板 / 对账等只读记账面 */
+	}
+
+	/** 对席投递（替用户送话）：计一次协作信号。 */
+	noteDelivery(project: string, label: string): void {
+		if (strip(project) === strip(this.project ?? "")) {
+			this.rounds += 1;
+		} else {
+			// 跨项目：换线重开窗口（sawUser 保留——用户在场的事实不因换线消失；
+			// 调用方 onTurnEnd 的 sameProject=false 分支同样不跨线累计）。
+			this.rounds = 1;
+			this.project = strip(project);
+			this.label = label;
+		}
+	}
+
+	/**
+	 * 回合结束：本回合有用户消息穿插（= 用户在场指挥该席）→ 窗口重开且标记
+	 * 「穿插在场」；无用户消息的同项目协作回合 → 计一回合。跨项目不累计。
+	 */
+	onTurnEnd(
+		project: string,
+		opts: { userMessageInTurn: boolean; sameProject: boolean },
+	): void {
+		if (opts.userMessageInTurn) {
+			// 用户消息穿插：窗口重开（从零计数），标记在场（此后 ≥3 即提示）。
+			// 无协作线时以本席 cwd 开线（同项目判据由此承接）。
+			this.rounds = 0;
+			this.sawUser = true;
+			if (!this.project) this.project = strip(project);
+			return;
+		}
+		if (opts.sameProject && strip(project) === strip(this.project ?? "")) {
+			this.rounds += 1;
+		}
+	}
+
+	/** 用户直接在该席项目现场输入（off-ramp）：计数清零（inWindow 置在场）。 */
+	reset(inWindow = true): void {
+		this.rounds = 0;
+		if (inWindow) this.sawUser = true;
+	}
+
+	/** 是否达提示条件：同项目往返 ≥3 且窗口内有用户消息穿插；一次性。 */
+	shouldHint(
+		project: string,
+		opts: { sameProject: boolean },
+	): boolean {
+		if (this.hinted) return false; // 一次性：已提示不再提示
+		if (strip(project) !== strip(this.project ?? "")) return false;
+		if (!opts.sameProject) return false;
+		if (!this.sawUser) return false; // 窗口内无用户消息（纯自主协作）不触发
+		return this.rounds >= MEGAPHONE_ROUND_THRESHOLD;
+	}
+
+	/** 提示消费（调用方注入后置位，保证一次性）。 */
+	markHinted(): void {
+		this.hinted = true;
+	}
+
+	/** 重新武装（用户明确说「继续在这」后允许未来再提示）。 */
+	rehint(): void {
+		this.hinted = false;
+	}
+
+	snapshot(): { rounds: number; project?: string; label?: string; sawUser: boolean } {
+		return { rounds: this.rounds, project: this.project, label: this.label, sawUser: this.sawUser };
+	}
+}
+
+/** M3 提示文案（信息层；明示不告警）。 */
+export function megaphoneHint(project: string, label: string | undefined, rounds: number): string {
+	return (
+		`[召集制·信息层提示，非告警] 你与项目 ${project} 的席位「${label ?? "?"}」已往返 ${rounds} 次，` +
+		`且期间有用户消息穿插——你可能正替用户传声。考虑 route 召集该项目管家，把对话连同用户一起带过去；` +
+		`拿不准就先问用户一句「要不要召集」（软判断档，不静默切也不静默留）。`
+	);
+}

@@ -31,7 +31,9 @@ import {
 } from "../dispatch/dispatch.ts";
 import { readProjection, releasedLabels, inheritGoal } from "../domain/projection.ts";
 import { readFileSync } from "node:fs";
-import { callerIsProjectPm, pmSeatsToDemote, resolveSeat, seatSetPatch, workerSpawnBlockers } from "../domain/ownership.ts";
+import { callerIsProjectPm, pmSeatsToDemote, resolveSeat, seatSetPatch, workerSpawnBlockers, type TabRecord } from "../domain/ownership.ts";
+import { boundaryGuide, callerSeat, guardEnabled, isForeignProject } from "../domain/convocation.ts";
+import { resolveStewardRef, type EntryLike } from "../core/breadcrumbs.ts";
 import { emitEvent } from "../core/events.ts";
 import { downlinkPending, discardDownlink } from "../delivery/downlink.ts";
 import { watchKickoff } from "../dispatch/kickoff.ts";
@@ -40,6 +42,35 @@ import { makeSpawnVersionDeps, startSpawnVersionCheck } from "../core/spawn-vers
 import { resolveStateRoot } from "../domain/dispositions.ts";
 
 const MAX_TABS = 8;
+
+/**
+ * M2 召集制越界拒绝（补录六十二拍板，2026-11-20）：项目管家席（含大管家席）
+ * 向**非自身项目目录** spawn 被拒，报错附引导文案。纯函数（可单测）：
+ * - route 自动供给建席路径不受影响（route 走 runRoute 的 supply 通路，不经过
+ *   本判定；且供给是路由层行为不是席位 spawn）；
+ * - 非席位普通会话（callerSeat 判 none）spawn 行为不变；
+ * - 本项目内派 worker 不拦（席位的职责）；worker 席在本席项目内同样不拦。
+ */
+export function convocationSpawnError(
+	tabs: TabRecord[],
+	opts: { targetCwd: string; callerSessionId?: string; stewardRef: unknown; env?: Record<string, string | undefined> },
+): string | undefined {
+	if (!guardEnabled(opts.env)) return undefined;
+	const seat = callerSeat(tabs, { callerSessionId: opts.callerSessionId, stewardRef: opts.stewardRef, env: opts.env });
+	if (seat.kind === "steward") {
+		// 大管家席：对一切 registry 已知项目目录 spawn 被拒（自身项目零接触由
+		// known 清单同款归一判定；route/go 路由层供给不在本判定路径）。
+		const t = opts.targetCwd.replace(/[\\/]+$/, "") || "/";
+		const known = (tabs as { project: string }[]).map((p) => p.project.replace(/[\\/]+$/, "") || "/");
+		return known.includes(t) ? `Error: ${boundaryGuide(opts.targetCwd)}` : undefined;
+	}
+	if (seat.kind === "pm" || seat.kind === "worker") {
+		return isForeignProject(tabs, seat, opts.targetCwd)
+			? `Error: ${boundaryGuide(opts.targetCwd)}`
+			: undefined;
+	}
+	return undefined; // none：非席位普通会话，行为不变
+}
 
 /* ------------------------------------------------------------------ */
 /* 显式建席单（2026-11-18）：tab_spawn seat:"pm" 建席通路               */
@@ -332,6 +363,18 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 
 			const concreteMode = resolveMode(params.mode as SwitchMode | undefined, Boolean(params.sessionId));
 			const seatParam = (params.seat ?? "").toLowerCase();
+
+			// M2 召集制越界拒绝（补录六十二拍板）：项目管家席/大管家席向非自身
+			// 项目目录 spawn 被拒+引导（route 召集目标管家 / 上交大管家）。route
+			// 自动供给建席走 runRoute 的 supply 通路不经过此处，不受影响；非席位
+			// 普通会话行为不变。名单读点：registry 在册项目（含活窗 reconcile）。
+			const convoTabs = s.registry.reconcile(await s.tmux.listWindows());
+			const convoErr = convocationSpawnError(convoTabs, {
+				targetCwd: params.path,
+				callerSessionId: ctx.sessionManager.getSessionId(),
+				stewardRef: resolveStewardRef(ctx.sessionManager.getEntries() as EntryLike[]),
+			});
+			if (convoErr) return textResult(convoErr);
 
 			if (concreteMode === "adopt" && !params.sessionId) {
 				return textResult("Error: adopt mode requires sessionId (from list_sessions).");

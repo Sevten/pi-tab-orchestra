@@ -23,6 +23,7 @@ import { registerLifecycleTools } from "./tools/lifecycle.ts";
 import { registerSupervisionTools } from "./tools/supervision.ts";
 import { registerProjectTools } from "./tools/project.ts";
 import { registerCommands } from "./commands.ts";
+import { registerConvocationCommands } from "./commands-convocation.ts";
 
 export default function (pi: ExtensionAPI) {
 	const s = createState(pi);
@@ -42,7 +43,9 @@ export default function (pi: ExtensionAPI) {
 
 	// 工具群：派遣 / 通信 / 看板与历史 / 生命周期 / 监督 / 项目迁移。
 	registerSpawnTools(pi, s);
-	registerRouteTools(pi, s);
+	// M4：/route 用户命令需 route 工具侧的共用 deps 管线（registerRouteTools 返回）。
+	const { depsFor } = registerRouteTools(pi, s);
+	registerConvocationCommands(pi, s, { depsFor });
 	registerCommunicationTools(pi, s);
 	registerBoardTools(pi, s);
 	registerLifecycleTools(pi, s);

@@ -55,6 +55,7 @@ import { supervisionSeatGate } from "./domain/board-core.ts";
 import { readPinnedSeat } from "./board/pm-charter.ts";
 import { POLICY_ENV_VAR, type EntryLike } from "./dispatch/dispatch.ts";
 import { loadMergedDeliveryLedger } from "./domain/dispositions.ts";
+import { MegaphoneCounter, callerSeat, convocationToolError, guardEnabled, megaphoneHint, selfProject } from "./domain/convocation.ts";
 import {
 	SnapshotState,
 	ctlSocketPath,
@@ -83,7 +84,7 @@ import {
 } from "./infra/idle-exit.ts";
 import { emitEvent, readEvents, resolveEventsRoot } from "./core/events.ts";
 import { selfCheckExtension } from "./core/self-check.ts";
-import { findLastEnter } from "./core/breadcrumbs.ts";
+import { findLastEnter, resolveStewardRef } from "./core/breadcrumbs.ts";
 import { parseTabMarker, projectName, writeTabEnterBreadcrumb } from "./dispatch/dispatch.ts";
 import {
 	claimKickoffMail,
@@ -105,6 +106,23 @@ import { deliveryRenderMode } from "./domain/projection.ts"; // BOARD-EVENTS-UNI
 
 export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	const { tmux, board } = s;
+
+	/** M1/M3 共用读点：调用者席位身份（registry 席位标记优先 + enter 回溯 steward 兑底）。 */
+	const seatIdentity = (ctx: { sessionManager: { getSessionId(): string | undefined; getEntries(): unknown[] } }) => {
+		try {
+			const inReg = s.registry.reconcile([]); // 零 tmux 读点：只读在册记录
+			return callerSeat(inReg, {
+				callerSessionId: ctx.sessionManager.getSessionId(),
+				stewardRef: resolveStewardRef(ctx.sessionManager.getEntries() as EntryLike[]),
+			});
+		} catch {
+			return { kind: "none" as const };
+		}
+	};
+	/** M3 传声筒计数器（信息层；本进程态，拍板永不告警、不进 watchdog）。 */
+	const megaphone = new MegaphoneCounter();
+	/** 本回合是否有用户消息穿插（M3 窗口判据；input 置位，turn_end 结算）。 */
+	let userMessageInTurn = false;
 
 	/** §6 自动需追问周期 tick（origin 侧；10min）。 */
 	const AUTO_FOLLOW_TICK_MS = 10 * 60 * 1000;
@@ -250,6 +268,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		q: PendingQuestion,
 		answer: string,
 	): Promise<{ ok: boolean; error?: string }> => {
+		// M3 传声筒计数（补录六十二拍板）：对席投递 = 替用户送话的协作信号，
+		// 计一次（信息层；回执消化/机械台账动作不计入）。
+		megaphone.noteDelivery(q.tabProject, q.tabLabel);
 		const message = answerForTab(q, answer, projectName(process.cwd()));
 		try {
 			const resp = await callCtl(ctlSocketPath(q.tabSessionId), { type: "steer", message }, 4000);
@@ -834,6 +855,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 
 	pi.on("input", async (event, ctx) => {
 		s.lastCtx = ctx;
+		// M3：本回合是否有用户消息穿插（真人输入置位；同一回旦内位，turn_end 结算）。
+		if (event.source === "interactive") userMessageInTurn = true;
 		// 问答通道：有挂起问题时，真人输入默认是“答案”而不是给管家的提示。
 		// 扩展注入的消息（source=extension）绝不拦截——那是报告/kickoff/steer 的通道。
 		if (event.source === "interactive") {
@@ -850,7 +873,26 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		s.originBudget?.onInput(event.source);
 		s.lastCtx?.ui?.setStatus?.(BUDGET_STATUS_KEY, undefined); // 新回合：预算行归零（0 次不占位）
 	});
-	pi.on("tool_call", (event) => {
+	pi.on("tool_call", (event, ctx) => {
+		// M1 席位文件边界护栏（补录六十二拍板，教学性反馈非安全边界）：管家席/
+		// 大管家席对其他 registry 项目目录的 read/write/edit 机械拒绝+引导；
+		// bash/powershell 以路径子串挡常见形态（不追求全封）。逃生口
+		// PI_PPS_CONVOCTION_GUARD=off；拦截面=registry 已知项目清单，
+		// ops/services/research 运维域不在册不拦。读点失败（reconcile 无 tmux
+		// 活窗集）时 callerSeat 仍按 registry 席位标记/enter 回溯判定，与 M2 同款。
+		if (guardEnabled()) {
+			const seat = seatIdentity(ctx);
+			if (seat.kind === "steward" || seat.kind === "pm" || seat.kind === "worker") {
+				const err = convocationToolError(s.registry.reconcile([]), {
+					toolName: event.toolName,
+					input: (event as { input?: unknown }).input,
+					// steward 席本席项目 = 本进程 cwd（M1：对一切已知项目目录零接触，
+					// 自身目录与状态目录除外——状态目录不在 registry 清单，天然不拦）。
+					seatProject: seat.kind === "steward" ? selfProject(ctx.cwd) : seat.project,
+				});
+				if (err) return { block: true, reason: err };
+			}
+		}
 		if (s.policyEnforcer) {
 			const d = s.policyEnforcer.onToolCall(event.toolName, (event as { input?: unknown }).input);
 			if (d?.block) return { block: true, reason: `${d.reason} [origin instruction turn]`, ...(d.terminate ? { terminate: true } : {}) };
@@ -882,6 +924,32 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	});
 	pi.on("turn_start", () => snap()?.onTurnStart());
 	pi.on("agent_start", () => snap()?.onAgentStart());
+	// M3 传声筒计数（补录六十二拍板，信息层——红线：永不进 watchdog 告警五信号）：
+	// 回旦结束时结算：本回旦内无用户消息 → 计一回合；有用户消息穿插 → 窗口重开
+	// （rounds 归零、标记在场）。达阈值（同项目往返 ≥3 且穿插在场）注入一次性
+	// 信息层提示，提示用户「是否召集」（软判断档：拿不准先问，不静默切也不静默留）。
+	// 回执消化/机械台账动作（tab_ack 等）不经此处，天然不计入。
+	pi.on("turn_end", (_event, ctx) => {
+		const inTurn = userMessageInTurn;
+		userMessageInTurn = false;
+		const before = megaphone.snapshot();
+		if (!before.project && !inTurn) return undefined; // 无协作线且本回旦无穿插 → 无从判定
+		const proj = projectName(process.cwd());
+		// 对席投递已在 deliverAnswer 计数（noteDelivery）；此处只结算回旦维度。
+		megaphone.onTurnEnd(proj, { userMessageInTurn: inTurn, sameProject: true });
+		if (megaphone.shouldHint(proj, { sameProject: true })) {
+			megaphone.markHinted();
+			const snap1 = megaphone.snapshot();
+			const hint = megaphoneHint(proj, snap1.label, snap1.rounds);
+			try {
+				pi.sendUserMessage(hint, { deliverAs: "followUp" });
+				notifyQuiet(ctx, "传声筒计数达阈：已注入一次性「是否召集」信息层提示（非告警）。", "info");
+			} catch {
+				/* ctx stale：提示丢弃（信息层可丢） */
+			}
+		}
+		return undefined;
+	});
 	pi.on("agent_end", () => {
 		snap()?.onAgentEnd();
 		flushSnapshot(); // turn boundary: always flush
