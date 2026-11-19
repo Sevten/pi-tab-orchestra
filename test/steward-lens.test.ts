@@ -260,3 +260,27 @@ test("buildStewardLensText: 端到端——事件投影 + registry → 含计数
 	assert.ok(text.includes("⚠") || text.includes("异常"), "ghost flagged");
 	assert.ok(text.includes("近期路由边"), "ledger block present");
 });
+
+test("buildStewardLensText: activeLabels=registry 活窗集——边涉及活窗全列，活窗空则折叠计数", () => {
+	// STATE_ROOT events fixture 有两条边：S→X、X→Y（collectRouteEdges 测试写入）
+	const writeReg = (labels: string[]) => {
+		process.env.PI_PROJECT_SWITCHER_REGISTRY = join(STATE_ROOT, "tabs-active.json");
+		writeFileSync(
+			process.env.PI_PROJECT_SWITCHER_REGISTRY,
+			JSON.stringify({ tabs: labels.map((label) => ({ windowId: "@1", label, project: "/p", sessionId: `s-${label}`, createdAt: "t" })) }),
+		);
+	};
+	// 活窗空：无边全列，只留折叠计数行
+	writeReg([]);
+	const empty = buildStewardLensText([], Date.now(), STATE_ROOT);
+	assert.ok(empty.includes("近期路由边 0 条"), "no live edges header");
+	assert.ok(empty.includes("另有历史路由边 2 条"), "stale collapsed");
+	assert.ok(!empty.includes("→ X"), "stale edge not listed");
+	// 边涉及活窗 label（to=Y）：该边全列，另一条仍折叠
+	writeReg(["Y"]);
+	const live = buildStewardLensText([], Date.now(), STATE_ROOT);
+	assert.ok(live.includes("→ Y"), "live edge listed");
+	assert.ok(!live.includes("→ X"), "other edge still collapsed");
+	assert.ok(live.includes("另有历史路由边 1 条"), "stale count excludes live");
+	process.env.PI_PROJECT_SWITCHER_REGISTRY = REG_OVERRIDE;
+});

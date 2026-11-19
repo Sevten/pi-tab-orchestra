@@ -51,12 +51,11 @@ export function buildStewardLensText(
 		.map((r) => ({ label: r.label, project: r.project, sessionId: r.sessionId, windowId: r.windowId }));
 	const proj = readProjection(stateRoot);
 	const edges = collectRouteEdges(stateRoot);
-	// 活席集（展示层口径）：投影 phase=running 的标签（卡路径不拉 tmux，真活窗判定留给
-	// tab_board 全量；此处只用于折叠陈旧路由边，2026-11-19）。活窗为 0 时不全列任何边。
-	const activeLabels = new Set<string>([
-		...[...proj.tabs.values()].filter((t) => t.phase === "running").map((t) => t.tab ?? ""),
-	]);
-	activeLabels.delete("");
+	// 活席集（展示层口径）：registry 未释放记录的 label 集 = 当前实际打开的窗口；
+	// 卡路径不拉 tmux（真活窗判定留给 tab_board 全量），此处只用于折叠陈旧路由边
+	// （2026-11-19 用户拍板收紧：弃投影 phase=running，改 registry 活窗集）。活窗为 0
+	// 时不会全列任何边。
+	const activeLabels = new Set<string>(records.map((r) => r.label));
 	const ledger = renderLedgerBlock(edges, { activeLabels });
 	if (proj.degraded) {
 		return `[管家看板] 投影降级：${proj.reason}\n${ledger}`;
