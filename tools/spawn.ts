@@ -35,7 +35,7 @@ import { callerIsProjectPm, pmSeatsToDemote, resolveSeat, seatSetPatch, workerSp
 import { emitEvent } from "../core/events.ts";
 import { downlinkPending, discardDownlink } from "../delivery/downlink.ts";
 import { watchKickoff } from "../dispatch/kickoff.ts";
-import { piSend, requireDirInfo, tmuxUnavailableMessage, type ExtensionState } from "../context.ts";
+import { piSend, requireDirInfo, tmuxUnavailableMessage, type ExtensionState, type RegistryApi, type TmuxApi } from "../context.ts";
 import { makeSpawnVersionDeps, startSpawnVersionCheck } from "../core/spawn-version-check.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
 
@@ -79,7 +79,12 @@ export interface DemotedSeat {
  * 之间窗口关了）→ 如实报错，调用方中止建席（不留两席）。
  */
 export async function demoteExistingPmSeats(
-	s: Pick<ExtensionState, "tmux" | "registry">,
+	// fresh-seat 单（2026-11-19）放宽为结构化窄依赖：route seat:"pm" 同动作降席
+	// 复用本函数（route 侧 deps 只有 tmux.listWindows + registry.reconcile/patch）。
+	s: {
+		tmux: Pick<TmuxApi, "listWindows">;
+		registry: Pick<RegistryApi, "reconcile" | "patch">;
+	},
 	targetCwd: string,
 ): Promise<{ demoted: DemotedSeat[]; error?: undefined } | { demoted: []; error: string }> {
 	const readText = (f: string) => {
