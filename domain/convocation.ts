@@ -42,6 +42,11 @@ export function knownProjects(tabs: TabRecord[]): string[] {
 	return [...new Set(tabs.map((t) => strip(t.project)))];
 }
 
+/** 本进程自身项目目录（steward 席口径；归一化）。 */
+export function selfProject(cwd: string): string {
+	return strip(cwd);
+}
+
 /**
  * 调用者席位的归属项目（席位判定口径的落点）：调用会话命中本项目活席记录
  * （sessionId 或 sessionFile uuid 段匹配，callerIsProjectPm 同款匹配）即视为
@@ -133,6 +138,67 @@ export function boundaryGuide(target: string): string {
 		`无管家席项目/不可分割跨项目整体 → 上交大管家，由其在自己目录派 worker。` +
 		`（召集制护栏·教学性反馈，非安全边界。目标：${target}）`
 	);
+}
+
+/* ------------------------------------------------------------------ */
+/* M1 席位文件边界护栏（教学性）                                         */
+/* ------------------------------------------------------------------ */
+
+/** M1 拦截面：文件路径工具 + 命令工具（bash 子串形态）。 */
+const M1_FILE_TOOLS = new Set(["read", "write", "edit"]);
+const M1_COMMAND_TOOLS = new Set(["bash", "powershell"]);
+
+/** 从工具入参提取文件路径（read/write/edit 的 file_path/path 字段）。 */
+function filePathOf(input: unknown): string {
+	if (typeof input !== "object" || input === null) return "";
+	const i = input as { file_path?: unknown; path?: unknown };
+	return typeof i.file_path === "string" ? i.file_path : typeof i.path === "string" ? i.path : "";
+}
+
+/** 从工具入参提取命令串（bash/powershell 的 command 字段）。 */
+function commandOfInput(input: unknown): string {
+	if (typeof input !== "object" || input === null) return "";
+	const c = (input as { command?: unknown }).command;
+	return typeof c === "string" ? c : "";
+}
+
+/**
+ * M1 工具调用判定（纯函数，可单测）：
+ * - read/write/edit：目标文件落在其他已知项目目录 → 拒+引导（改道召集对应管家）；
+ * - bash/powershell：命令含其他已知项目路径子串 → 拒（常见形态子串挡，不追求全封）。
+ * 拦截面 = registry 已知项目清单；ops/services/research 不在册不拦。
+ * 返回 undefined = 放行。
+ */
+export function convocationToolError(
+	tabs: TabRecord[],
+	opts: {
+		toolName: string;
+		input: unknown;
+		/** 本席归属项目（归一化）；无席位身份 → 不拦。steward 席传本进程 cwd。 */
+		seatProject?: string;
+		env?: Record<string, string | undefined>;
+	},
+): string | undefined {
+	if (!guardEnabled(opts.env)) return undefined;
+	if (!opts.seatProject) return undefined; // 无席位身份（被派遣 tab 等）→ 不拦
+	if (M1_FILE_TOOLS.has(opts.toolName)) {
+		const p = filePathOf(opts.input);
+		if (!p) return undefined;
+		// 命中判据：路径前缀属于某已知项目目录（非本席自身项目）。
+		const hit = knownProjects(tabs).find(
+			(k) => k !== opts.seatProject && (p === k || p.startsWith(k + "/")),
+		);
+		return hit ? `Error: ${boundaryGuide(p)}` : undefined;
+	}
+	if (M1_COMMAND_TOOLS.has(opts.toolName)) {
+		const cmd = commandOfInput(opts.input);
+		if (!cmd) return undefined;
+		const hit = knownProjects(tabs).find(
+			(k) => k !== opts.seatProject && cmd.includes(k),
+		);
+		return hit ? `Error: ${boundaryGuide(opts.toolName)}（命令含项目路径子串）` : undefined;
+	}
+	return undefined;
 }
 
 /* ------------------------------------------------------------------ */
