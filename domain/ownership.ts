@@ -177,12 +177,20 @@ export function openRegistry(path = registryPath()) {
 		 * Drop records whose window no longer exists on the tmux server and
 		 * persist. Returns the reconciled list. Callers pass the authoritative
 		 * list-windows output.
+		 *
+		 * 【空活窗集不落盘（2026-11-20 排查单 A/C 根因修复）】alive.length === 0
+		 * 无法区分「tmux 真的没有窗」与「调用方根本没读 tmux」——历史上
+		 * seatIdentity 曾以 reconcile([]) 当只读读点用，实际把整份 registry
+		 * 清空；下一个认领拍把派遣窗重新记为 auto-adopted（报告契约/席位标记/
+		 * originSessionId 全丢 → tab_ack 失账、tab_close "unknown or gone"）。
+		 * 现在空集只读不写：真正的清账由带非空活窗集的 reconcile 完成。
 		 */
 		reconcile(alive: WindowInfo[]): TabRecord[] {
 			const aliveIds = new Set(alive.map((w) => w.windowId));
-			const stale = loadFrom(path).filter((t) => aliveIds.has(t.windowId));
-			// Only write when something actually changed (poll-friendly).
 			const current = loadFrom(path);
+			if (alive.length === 0) return current; // 空活窗集 = 不可信清账依据：只读不写
+			const stale = current.filter((t) => aliveIds.has(t.windowId));
+			// Only write when something actually changed (poll-friendly).
 			if (current.length !== stale.length) saveTo(path, stale);
 			return stale;
 		},

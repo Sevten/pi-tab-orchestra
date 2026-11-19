@@ -110,7 +110,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	/** M1/M3 共用读点：调用者席位身份（registry 席位标记优先 + enter 回溯 steward 兑底）。 */
 	const seatIdentity = (ctx: { sessionManager: { getSessionId(): string | undefined; getEntries(): unknown[] } }) => {
 		try {
-			const inReg = s.registry.reconcile([]); // 零 tmux 读点：只读在册记录
+			const inReg = s.registry.load(); // 只读在册记录——reconcile([]) 会把整份 registry 清空（2026-11-20 排查单根因，勿改回）
 			return callerSeat(inReg, {
 				callerSessionId: ctx.sessionManager.getSessionId(),
 				stewardRef: resolveStewardRef(ctx.sessionManager.getEntries() as EntryLike[]),
@@ -119,8 +119,10 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			return { kind: "none" as const };
 		}
 	};
-	/** M3 传声筒计数器（信息层；本进程态，拍板永不告警、不进 watchdog）。 */
-	const megaphone = new MegaphoneCounter();
+	/** M3 传声筒计数器（信息层；本进程态，拍板永不告警、不进 watchdog）。
+	 *  自指豁免：本席归属项目（进程 cwd 归一化）的席位往返不计数——
+	 *  交付卡片回流不是传声（2026-11-20 排查单 D）。 */
+	const megaphone = new MegaphoneCounter(projectName(process.cwd()));
 	/** 本回合是否有用户消息穿插（M3 窗口判据；input 置位，turn_end 结算）。 */
 	let userMessageInTurn = false;
 
@@ -883,7 +885,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		if (guardEnabled()) {
 			const seat = seatIdentity(ctx);
 			if (seat.kind === "steward" || seat.kind === "pm" || seat.kind === "worker") {
-				const err = convocationToolError(s.registry.reconcile([]), {
+				// 只读在册记录（不 reconcile([])：空活窗集曾是整份清账事故源，2026-11-20 排查单）
+				const err = convocationToolError(s.registry.load(), {
 					toolName: event.toolName,
 					input: (event as { input?: unknown }).input,
 					// steward 席本席项目 = 本进程 cwd（M1：对一切已知项目目录零接触，
@@ -934,13 +937,13 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		userMessageInTurn = false;
 		const before = megaphone.snapshot();
 		if (!before.project && !inTurn) return undefined; // 无协作线且本回旦无穿插 → 无从判定
-		const proj = projectName(process.cwd());
-		// 对席投递已在 deliverAnswer 计数（noteDelivery）；此处只结算回旦维度。
-		megaphone.onTurnEnd(proj, { userMessageInTurn: inTurn, sameProject: true });
-		if (megaphone.shouldHint(proj, { sameProject: true })) {
+		// 对席投递已在 deliverAnswer 计数（noteDelivery）；此处只结算回旦维度
+		//（结算维度 = 当前协作线；自指豁免在计数器内部，2026-11-20 排查单 D）。
+		megaphone.onTurnEnd({ userMessageInTurn: inTurn });
+		if (megaphone.shouldHint()) {
 			megaphone.markHinted();
 			const snap1 = megaphone.snapshot();
-			const hint = megaphoneHint(proj, snap1.label, snap1.rounds);
+			const hint = megaphoneHint(snap1.project!, snap1.label, snap1.rounds);
 			try {
 				pi.sendUserMessage(hint, { deliverAs: "followUp" });
 				notifyQuiet(ctx, "传声筒计数达阈：已注入一次性「是否召集」信息层提示（非告警）。", "info");
