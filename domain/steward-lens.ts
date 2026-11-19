@@ -82,11 +82,23 @@ export function collectRouteEdges(stateRoot: string): StewardEdge[] {
  * 台账块渲染（§6）：近期 N 条全显 + 更早归档为按项目计数行。
  * 纯函数：同输入同输出（无随时钟漂移字段）。
  */
-export function renderLedgerBlock(edges: StewardEdge[], opts?: { recentN?: number }): string {
+export function renderLedgerBlock(
+	edges: StewardEdge[],
+	opts?: { recentN?: number; /** 活席标签集：只全列涉及活席的边，其余折叠为一行计数（2026-11-19）。 */
+	activeLabels?: ReadonlySet<string> },
+): string {
 	const n = opts?.recentN ?? LEDGER_RECENT_N;
-	if (edges.length === 0) return "── 近期路由边 0 条 ──";
-	const recent = edges.slice(-n);
-	const older = edges.slice(0, -n);
+	const active = opts?.activeLabels;
+	// 活席过滤（展示层口径）：涉及活席（to 或 from 在活席集）的边全列，陈旧边折叠计数；不传则维持旧行为。
+	const live = active ? edges.filter((e) => active.has(e.to) || active.has(e.from)) : edges;
+	const staleCount = active ? edges.length - live.length : 0;
+	if (live.length === 0) {
+		return staleCount > 0
+			? `── 近期路由边 0 条 ──\n（另有历史路由边 ${staleCount} 条）`
+			: "── 近期路由边 0 条 ──";
+	}
+	const recent = live.slice(-n);
+	const older = live.slice(0, -n);
 	const lines = [`── 近期路由边 ${recent.length}${older.length > 0 ? `/${edges.length}` : ""} 条 ──`];
 	for (const e of recent) {
 		const t = `${e.at.slice(5, 10)} ${e.at.slice(11, 16)}`;
@@ -101,6 +113,7 @@ export function renderLedgerBlock(edges: StewardEdge[], opts?: { recentN?: numbe
 		const counts = [...byProject.entries()].sort((a, b) => a[0] < b[0] ? -1 : 1).map(([k, c]) => `${k}×${c}`).join(" / ");
 		lines.push(`（更早归档 ${older.length} 条：${counts}）`);
 	}
+	if (staleCount > 0) lines.push(`（另有历史路由边 ${staleCount} 条）`);
 	return lines.join("\n");
 }
 

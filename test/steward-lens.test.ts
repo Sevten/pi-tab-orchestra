@@ -61,6 +61,27 @@ test("renderLedgerBlock: 纯函数——同输入同输出；近期 N 全显 + �
 	assert.ok(!renderLedgerBlock([]).includes("归档"));
 });
 
+test("renderLedgerBlock: activeLabels 过滤——只全列涉及活席的边，陈旧边折叠为一行计数", () => {
+	const edges: StewardEdge[] = [
+		{ at: "2026-11-15T10:00:00.000Z", from: "steward", to: "old-a", project: "/proj/a" },
+		{ at: "2026-11-15T10:01:00.000Z", from: "steward", to: "old-b", project: "/proj/b" },
+		{ at: "2026-11-19T10:00:00.000Z", from: "steward", to: "live-1", project: "/proj/live" },
+	];
+	// 活席为空：无活席 → 头行零条 + 折叠计数，不逐条列出陈旧边
+	const none = renderLedgerBlock(edges, { activeLabels: new Set() });
+	assert.ok(none.includes("近期路由边 0 条"), "no live edges header");
+	assert.ok(none.includes("另有历史路由边 3 条"), "stale collapse line");
+	assert.ok(!none.includes("old-a"), "stale edge not listed");
+	// 活席命中（to 端）：只全列该边
+	const live = renderLedgerBlock(edges, { activeLabels: new Set(["live-1"]) });
+	assert.ok(live.includes("live-1"), "live edge listed");
+	assert.ok(!live.includes("old-a"), "stale edges still collapsed");
+	assert.ok(live.includes("另有历史路由边 2 条"), "stale count excludes live");
+	// from 端命中也算涉及活席；不传 activeLabels 维持旧行为
+	assert.ok(renderLedgerBlock(edges, { activeLabels: new Set(["steward"]) }).includes("old-a"));
+	assert.equal(renderLedgerBlock(edges), renderLedgerBlock(edges), "legacy behavior unchanged");
+});
+
 test("foldRouteEdges: 只取 route 事件、跨 slug 合并、at 稳定排序", () => {
 	const events = [
 		routeEv({ at: "2026-11-15T10:02:00.000Z", routeFrom: { label: "S" }, routeTo: { label: "B", cwd: "/b" }, project: "slug-x" }),
