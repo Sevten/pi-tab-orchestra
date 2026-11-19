@@ -58,7 +58,8 @@ type CompactEvent = {
 import { notifyQuiet } from "../core/ui-util.ts";
 import type { ExtensionState, RegistryApi, TmuxApi } from "../context.ts";
 import type { TabRecord } from "../domain/ownership.ts";
-import { resolveSeat } from "../domain/ownership.ts";
+import { resolveSeat, seatSetPatch } from "../domain/ownership.ts";
+import { demoteExistingPmSeats } from "./spawn.ts";
 
 /** 单侧会话指针（面包屑 源/经/达 共用形状）。 */
 export interface RouteEndpoint {
@@ -88,7 +89,8 @@ export interface ProvisionOutcome {
 
 export interface RouteDeps {
 	tmux: Pick<TmuxApi, "listWindows" | "focusTab">;
-	registry: Pick<RegistryApi, "load">;
+	// fresh-seat：seat:"pm" 通路需要 reconcile（同动作降席清单）+ patch（seatExplicit 写点）。
+	registry: Pick<RegistryApi, "load" | "reconcile" | "patch">;
 	mailboxDir: string;
 	/** 路由发起方（当前会话）身份。 */
 	self: RouteEndpoint;
@@ -115,6 +117,12 @@ export interface RouteDeps {
 export interface RoutePlan {
 	/** 绝对项目目录路径，或目标 tab 的 label（精确/唯一前缀）。 */
 	target: string;
+	/**
+	 * 强制新建席位（fresh-seat 单，2026-11-19）："pm" = 不路由到既有活席，机械
+	 * 降席重建——先降既有活正席（同 tab_spawn seat:"pm"），再全新 clean spawn
+	 * （无任务书）+ seatExplicit:"pm" 写点。不传 = 现行为完全不变。
+	 */
+	seat?: string;
 	/** 接力信封（用户原话/任务/交接说明三段署名）。可空 = 纯切现场（go 工具
 	 *  走此形态；route 工具层强制必填）。 */
 	message?: string;
@@ -256,6 +264,10 @@ export async function planAutoProvision(
 	records: TabRecord[],
 	target: string,
 	aliveWindowIds: ReadonlySet<string>,
+	// fresh-seat 单（2026-11-19）：route seat:"pm" 时自动供给拒绝 adopt（建席 =
+	// 全新 clean spawn，保记忆的复活会让旧席语义残留），机械判据 = 显式参数，
+	// 不做信封语义猜测（建议方向②否决理由见 DESIGN-final 补录）。
+	opts?: { forceSpawn?: boolean },
 ): Promise<{ ok: true; plan: ProvisionPlan } | { ok: false; error: string }> {
 	const isPath = target.startsWith("/");
 	let project: string;
@@ -315,6 +327,9 @@ export async function planAutoProvision(
 	} catch {
 		/* 列举失败：退回死记录候选（保守，仍可复活） */
 	}
+	if (opts?.forceSpawn) {
+		return { ok: true, plan: { mode: "spawn", targetCwd: project } };
+	}
 	candidates.sort((a, b) => b.m - a.m);
 	let best: string | undefined;
 	for (const c of candidates) {
@@ -345,6 +360,9 @@ export async function runRoute(
 	// SEAT-SINGLE-PM 拍板②·两工具方案（2026-11-16 用户改拍）：route 强制信封，
 	// 纯切现场走 go 工具（runRoute 的空 message 形态仅供 go 复用）。
 	const hasMessage = Boolean(plan.message && plan.message.trim());
+	// fresh-seat 单（2026-11-19）：seat:"pm" = 强制新建席位（与 tab_spawn
+	// seat:"pm" 同语义：先降既有活正席，再全新 clean spawn + seatExplicit:"pm"）。
+	const seatPm = (plan.seat ?? "").toLowerCase() === "pm";
 
 	// 目标解析（机械，不猜）：存活集来自单次 list-windows（不信 registry 滞后态）
 	const records = deps.registry.load();
@@ -356,17 +374,31 @@ export async function runRoute(
 	});
 	let target: RouteEndpoint;
 	let provisioned: ProvisionPlan["mode"] | undefined;
+	let demoted: { label: string; windowId: string; from: string }[] = [];
 	if (resolved.ok) {
 		const record = resolved.record;
 		if (deps.self.windowId && record.windowId === deps.self.windowId) {
 			return { ok: false, message: "Error: target is the current window — the user is already talking to this session." };
 		}
-		target = endpointOf(record);
-	} else {
+		if (!seatPm) {
+			target = endpointOf(record);
+		}
+	}
+	if (!resolved.ok || seatPm) {
 		// P1 1.3 自动供给：项目无活会话 → 机械 spawn/adopt（§9 生命周期），路由不因
 		// 「那边还没人」而失败；失败如实报告不静默。
-		const provisioned1 = await planAutoProvision(deps, records, plan.target, aliveWindowIds);
-		if (!provisioned1.ok) return { ok: false, message: `Error: ${resolved.error} ${provisioned1.error}` };
+		// fresh-seat：seat:"pm" 时同动作降席（tab_spawn seat:"pm" 同序：先降再派），
+		// 降席失败如实报错中止（不留两席）；建席目标项目取活记录路径（label 目标
+		// 在活席命中时失去路径信息）。
+		const provTarget = seatPm && resolved.ok ? resolved.record.project : plan.target;
+		if (seatPm) {
+			const r = await demoteExistingPmSeats(deps, provTarget);
+			if (r.error) return { ok: false, message: r.error };
+			demoted = r.demoted;
+		}
+		const provisioned1 = await planAutoProvision(deps, records, provTarget, aliveWindowIds,
+			seatPm ? { forceSpawn: true } : undefined);
+		if (!provisioned1.ok) return { ok: false, message: `Error: ${resolved.ok ? "freshSeat request conflicts with the resolved live seat" : resolved.error} ${provisioned1.error}` };
 		const provision = deps.provision;
 		if (!provision) return { ok: false, message: "Error: auto-provision unavailable in this context." };
 		const prov = await provision(provisioned1.plan);
@@ -374,13 +406,31 @@ export async function runRoute(
 			return { ok: false, message: `Error: auto-provision failed (${provisioned1.plan.mode} ${provisioned1.plan.targetCwd}) — ${prov.message}` };
 		}
 		provisioned = provisioned1.plan.mode;
+		const seatProject = provisioned1.plan.targetCwd;
 		target = {
-			label: prov.label ?? projectName(provisioned1.plan.targetCwd),
-			project: provisioned1.plan.targetCwd,
+			label: prov.label ?? projectName(seatProject),
+			project: seatProject,
 			...(prov.sessionId ? { sessionId: prov.sessionId } : {}),
 			...(prov.sessionFile ? { file: prov.sessionFile } : {}),
 			windowId: prov.windowId,
 		};
+		// fresh-seat 显式建席写点（tab_spawn seat:"pm" 同款）：供给成功后写
+		// seatExplicit:"pm"（last-write-wins，不被后续 clear/重判翻转）+ 事件留痕。
+		if (seatPm) {
+			const patched = deps.registry.patch(target.windowId!, seatSetPatch("pm"));
+			emitEvent({
+				type: "system",
+				subtype: "seat-set",
+				tab: target.label,
+				project: seatProject,
+				...(prov.sessionId ? { sessionId: prov.sessionId } : {}),
+				windowId: target.windowId,
+				action: "pm",
+				from: { seat: "pm", source: "pinned" },
+				to: patched ? resolveSeat(patched) : { seat: "pm", source: "explicit" },
+				by: "agent:route seat=pm",
+			});
+		}
 	}
 
 	const targetSessionId = target.sessionId ?? sessionIdFromSessionFile(target.file ?? "");
@@ -467,6 +517,15 @@ export async function runRoute(
 			"Your reply stays in this session (steward) — do not send commentary to the target; the user's original words travel down only.",
 		);
 	}
+	if (seatPm) {
+		lines.push(
+			`Fresh PM seat created (seatExplicit="pm") for ${target.project}` +
+				(demoted.length
+					? `; previous PM seat(s) demoted to worker in the same action: ${demoted.map((d) => `"${d.label}" (${d.windowId}, was ${d.from})`).join(", ")}`
+					: "") +
+				".",
+		);
+	}
 	return { ok: true, message: lines.join("\n"), marker };
 }
 
@@ -478,7 +537,8 @@ Mechanics:
 - envelope carries the relay envelope verbatim (组装纪律见 CHARTER-PM「接 route」节) — typically three signed sections: [交接说明·给用户] / [任务·给项目管家] / [原话引用·用户]. Never rewritten, never annotated; your commentary stays in your own session. The target receives "[routed-in·<time>·<your-label>]" + the envelope text.
 - A route breadcrumb (源/经/达) is written to your session; "go back to the previous one" resolves mechanically from it.
 - The route edge is recorded mechanically in the event log (steward-side ledger).
-- Ambiguity and self-routing errors are explicit; auto-provisioning failures are reported honestly (no half-created session is hidden). When several live tabs hold the target project, only the PM seat (seat=pm) is recognized; without one, pass the exact tab label.`;
+- Ambiguity and self-routing errors are explicit; auto-provisioning failures are reported honestly (no half-created session is hidden). When several live tabs hold the target project, only the PM seat (seat=pm) is recognized; without one, pass the exact tab label.
+- seat: "pm" = force-create the project's PM seat (freshSeat): never routes to an existing live seat — live PM seat(s) are demoted to worker in the same action (mirrors tab_spawn seat:"pm"), then a fresh clean spawn (no task book) is created and recorded seatExplicit:"pm"; auto-provision refuses adopt under this flag. Existing behavior is unchanged when seat is omitted.`;
 
 const GO_DESCRIPTION = `Pure focus switch to a target project's live session, without carrying any message (纯切换到目标项目现场，不携带任何消息).
 
@@ -487,6 +547,20 @@ Resolves the target exactly like route (registry project path → label → uniq
 /** route 空信封拒绝（两工具方案：没话就没信封——纯切现场请用 go）。 */
 export function emptyEnvelopeError(): string {
 	return "Error: route requires a relay envelope (message must not be empty) — it carries the user's words / task / handover note to the target session. For a pure focus switch with nothing to deliver, use the `go` tool instead.";
+}
+
+/**
+ * fresh-seat 单（2026-11-19）：route seat 参数校验（纯函数）。只有 "pm"
+ * （大小写不敏感）；不传/空 = 现行为完全不变。语义与 tab_spawn seat:"pm"
+ * 对齐：显式建席（降席重建），遇冲突如实报错，不猜不降级。
+ */
+export function routeSeatError(seat: string | undefined): string | undefined {
+	if (!seat) return undefined;
+	const normalized = seat.trim().toLowerCase();
+	if (normalized !== "pm") {
+		return `Error: route seat only accepts "pm" (got "${seat}") — it force-creates the project's PM seat (demote live PM seats, fresh clean spawn, seatExplicit="pm"). For routing to the existing seat, omit seat; for a pure focus switch, use the ` + "`go` tool instead.";
+	}
+	return undefined;
 }
 
 
@@ -579,6 +653,12 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): void {
 			description:
 				"The relay envelope, verbatim — the exact text to hand over (接力信封；组装纪律见 CHARTER-PM「接 route」节，典型三段署名：[交接说明·给用户]/[任务·给项目管家]/[原话引用·用户]). Do not paraphrase, summarize, or append your own commentary; commentary stays in your session. For a pure focus switch with nothing to deliver, use the `go` tool instead.",
 		}),
+		seat: Type.Optional(
+			Type.String({
+				description:
+					'"pm" = force-create this project\'s PM seat (freshSeat): never routes to an existing live seat — live PM seat(s) are demoted to worker in the same action (mirrors tab_spawn seat:"pm"), then a fresh clean spawn (no task book) is created and recorded seatExplicit:"pm"; auto-provision refuses adopt under this flag. Only "pm" is accepted; omit for the existing routing behavior.',
+			}),
+		),
 	});
 
 	/** 共用 deps 组装（route 与 go 同一解析/供给/面包屑/焦点管线）。 */
@@ -644,7 +724,13 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): void {
 			if (!p.envelope || !p.envelope.trim()) {
 				return textResult(emptyEnvelopeError());
 			}
-			const outcome = await runRoute(depsFor(ctx), { target: p.target, message: p.envelope });
+			const seatErr = routeSeatError(p.seat as string | undefined);
+			if (seatErr) return textResult(seatErr);
+			const outcome = await runRoute(depsFor(ctx), {
+				target: p.target,
+				message: p.envelope,
+				...(p.seat ? { seat: p.seat as string } : {}),
+			});
 			return textResult(outcome.message);
 		},
 	};
