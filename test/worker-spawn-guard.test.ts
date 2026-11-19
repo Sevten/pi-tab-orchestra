@@ -59,3 +59,27 @@ test("⑤ 路径归一：尾斜杠不影响判定", () => {
 	assert.equal(workerSpawnBlockers(tabs, "/proj/b").length, 1);
 	assert.equal(workerSpawnBlockers([rec({ project: "/proj/b" })], "/proj/b///").length, 1);
 });
+
+test("⑥ callerIsProjectPm：调用者本人即该项目活管家席 → 豁免补录五十四拦截（2026-11-19 用户拍板）", async () => {
+	const { callerIsProjectPm } = await import("../domain/ownership.ts");
+		const pm = rec({ windowId: "@1", label: "pm", seat: "pm", sessionId: "sess-pm" });
+		// 本人 = 该项目 pm → true
+		assert.equal(callerIsProjectPm([pm], "/proj/b", "sess-pm"), true);
+		// 显式席也算
+		assert.equal(
+			callerIsProjectPm([rec({ windowId: "@1", label: "pm", seatExplicit: "pm", sessionId: "s" })], "/proj/b", "s"),
+			true,
+		);
+		// sessionFile 内含 uuid 段匹配（pinnedSeatOf 同口径）
+		assert.equal(
+			callerIsProjectPm([rec({ windowId: "@1", label: "pm", seat: "pm", sessionFile: "/x/2026_abc-sess-9.jsonl" })], "/proj/b", "sess-9"),
+			true,
+		);
+		// 他人（worker / 他项目 / released）→ false
+		assert.equal(callerIsProjectPm([rec({ sessionId: "sess-w", seat: "worker" })], "/proj/b", "sess-w"), false);
+		assert.equal(callerIsProjectPm([pm], "/proj/c", "sess-pm"), false);
+		assert.equal(callerIsProjectPm([rec({ seat: "pm", sessionId: "s", releasedAt: "x" })], "/proj/b", "s"), false);
+		// 无 sessionId / 无席可匹 → false
+		assert.equal(callerIsProjectPm([pm], "/proj/b", undefined), false);
+		assert.equal(callerIsProjectPm([], "/proj/b", "sess-pm"), false);
+});

@@ -172,3 +172,10 @@ test("⑤ 降席写入后，同项目新 PM 供给过席位唯一守门（换岗
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("⑦ 建席矛盾修复（2026-11-19）：seatSpawnError 语义不变——pm+clean 无任务书放行，pm 带任务书/adopt 拒", () => {
+	assert.equal(seatSpawnError("pm", "clean", undefined), undefined);
+	assert.equal(seatSpawnError("pm", "clean", "  "), undefined);
+	assert.match(seatSpawnError("pm", "clean", "brief")!, /WITHOUT a task book/);
+	assert.match(seatSpawnError("pm", "adopt", undefined)!, /WITHOUT a task book/);
+});

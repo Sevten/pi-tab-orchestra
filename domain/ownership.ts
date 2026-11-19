@@ -395,3 +395,27 @@ export function workerSpawnBlockers(tabs: TabRecord[], project: string): TabReco
 		(t) => !t.releasedAt && (t.project.replace(/\/+$/, "") || "/") === key,
 	);
 }
+
+/**
+ * 调用者本人即该项目活管家席（补录五十四豁免，2026-11-19 用户拍板，纯函数）：
+ * 调用会话（按 sessionId / sessionFile 内含 uuid 段匹配，同 pinnedSeatOf 口径）
+ * 对应目标项目的未 released 活席，且 resolveSeat 判为 pm → 管家本人派工人放行
+ * （章程第一条职责；否则 PM 席一旦落地即无法派人，自指死锁）。
+ */
+export function callerIsProjectPm(
+	tabs: TabRecord[],
+	project: string,
+	callerSessionId: string | undefined,
+	readText: (file: string) => string = () => "",
+): boolean {
+	if (!callerSessionId) return false;
+	const key = project.replace(/\/+$/, "") || "/";
+	return tabs.some(
+		(t) =>
+			!t.releasedAt &&
+			(t.project.replace(/\/+$/, "") || "/") === key &&
+			(t.sessionId === callerSessionId ||
+				(t.sessionFile?.includes(callerSessionId) ?? false)) &&
+			resolveSeat(t, readText).seat === "pm",
+	);
+}

@@ -31,7 +31,7 @@ import {
 } from "../dispatch/dispatch.ts";
 import { readProjection, releasedLabels, inheritGoal } from "../domain/projection.ts";
 import { readFileSync } from "node:fs";
-import { pmSeatsToDemote, resolveSeat, seatSetPatch, workerSpawnBlockers } from "../domain/ownership.ts";
+import { callerIsProjectPm, pmSeatsToDemote, resolveSeat, seatSetPatch, workerSpawnBlockers } from "../domain/ownership.ts";
 import { emitEvent } from "../core/events.ts";
 import { downlinkPending, discardDownlink } from "../delivery/downlink.ts";
 import { watchKickoff } from "../dispatch/kickoff.ts";
@@ -326,11 +326,14 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			if (!check.ok) return textResult(`Error: ${check.error}`);
 
 			const concreteMode = resolveMode(params.mode as SwitchMode | undefined, Boolean(params.sessionId));
+			const seatParam = (params.seat ?? "").toLowerCase();
 
 			if (concreteMode === "adopt" && !params.sessionId) {
 				return textResult("Error: adopt mode requires sessionId (from list_sessions).");
 			}
-			if (concreteMode === "clean" && !params.briefing) {
+			// seat:"pm" 豁免 clean briefing 强制（建席矛盾修复 2026-11-19）：无任务书
+			// clean 正是 seat:"pm" 的规定形态；带任务书的冲突由 seatSpawnError 专责报错。
+			if (concreteMode === "clean" && !params.briefing && seatParam !== "pm") {
 				return textResult("Error: clean mode requires a self-contained briefing.");
 			}
 			if (concreteMode === "adopt" && !params.kickoff) {
@@ -338,25 +341,27 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			}
 
 			// 显式建席单（2026-11-18）：seat:"pm" 只能走「无任务书 clean 供给」通路——
-			// 带任务书即工人，显式建席与任务书契约冲突，schema 上不可表达。
-			const seatParam = (params.seat ?? "").toLowerCase();
 			const seatErr = seatSpawnError(params.seat, concreteMode, params.briefing);
 			if (seatErr) return textResult(seatErr);
 
 			// 工人派遣硬拦截（补录五十四，2026-11-18 用户拍板）：带任务书（briefing/
 			// kickoff）的工人派遣，目标项目存在任何活席 → 直接拒绝，指路 route/
 			// tab_message 交项目管家派单（一项目一管家）。豁免：seat:"pm" 建席本身；
-			// 项目无任何活席。判据复用 domain/ownership.ts 优先级链口径
+			// 项目无任何活席；调用者本人即该项目活管家席（callerIsProjectPm，
+			// 2026-11-19 用户拍板——管家派人乃章程第一条职责，否则自指死锁）。
+			// 判据复用 domain/ownership.ts 优先级链口径
 			// （workerSpawnBlockers，含启发式正席，宽于 pmSeatsToDemote）。
 			const hasTaskBook = Boolean(params.briefing?.trim()) || Boolean(params.kickoff?.trim());
 			if (seatParam !== "pm" && hasTaskBook) {
 				const aliveNow = await s.tmux.listWindows();
 				const liveTabs = s.registry.reconcile(aliveNow);
-				const blockers = workerSpawnBlockers(liveTabs, params.path);
-				if (blockers.length > 0) {
-					return textResult(
-						`Error: target project already has a live seat (${blockers.map((b) => `"${b.label}" (${b.windowId})`).join(", ")}) — dispatch workers through the project's manager, not directly. Use route (hand the task envelope to its PM seat) or tab_message (append to a live tab). 补录五十四：一项目一管家。`,
-					);
+				if (!callerIsProjectPm(liveTabs, params.path, ctx.sessionManager.getSessionId())) {
+					const blockers = workerSpawnBlockers(liveTabs, params.path);
+					if (blockers.length > 0) {
+						return textResult(
+							`Error: target project already has a live seat (${blockers.map((b) => `"${b.label}" (${b.windowId})`).join(", ")}) — dispatch workers through the project's manager, not directly. Use route (hand the task envelope to its PM seat) or tab_message (append to a live tab). 补录五十四：一项目一管家。`,
+						);
+					}
 				}
 			}
 
