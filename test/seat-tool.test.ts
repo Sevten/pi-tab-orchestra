@@ -101,7 +101,7 @@ describe("tab_seat 变更语义（seatSetPatch + 事件留痕）", () => {
 		assert.deepEqual(deps.patched, [{ seatExplicit: "worker" }]);
 		assert.match(out.message, /set to worker for proj-a-abc123 .* → worker（explicit）/);
 	});
-	test("clear：摘显式席回退（钉座保留，resolveSeat 链）", async () => {
+	test("clear：摘显式席与钉座（补录五十七），回退启发式重判", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "pps-seattool-reg-"));
 		try {
 			const reg = openRegistry(join(dir, "tabs.json"));
@@ -115,7 +115,10 @@ describe("tab_seat 变更语义（seatSetPatch + 事件留痕）", () => {
 			};
 			const out = await setTabSeat(deps, "@7", "clear", "user:/seat");
 			assert.ok(out.ok);
-			assert.deepEqual(resolveSeat(reg.load().find((t) => t.windowId === "@7") as TabRecord), { seat: "worker", source: "pinned" }, "clear = 回退钉座");
+			const after = reg.load().find((t) => t.windowId === "@7") as TabRecord;
+			assert.equal(after.seatExplicit, undefined, "显式席摘除");
+			assert.equal(after.seat, undefined, "钉座一并清（补录五十七）");
+			assert.deepEqual(resolveSeat(after), { seat: "pm", source: "heuristic" }, "clear = 回退启发式（空文件=干净）");
 			assert.match(out.message, /cleared/);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });

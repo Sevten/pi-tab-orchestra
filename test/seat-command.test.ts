@@ -47,10 +47,10 @@ describe("优先级链：resolveSeat（显式 > 钉座 > 启发式）", () => {
 			source: "heuristic",
 		});
 	});
-	test("seatSetPatch：set 覆盖 / clear 摘除（钉座保留）", () => {
+	test("seatSetPatch：set 覆盖 / clear 摘显式+清钉（补录五十七）", () => {
 		assert.deepEqual(seatSetPatch("pm"), { seatExplicit: "pm" });
 		assert.deepEqual(seatSetPatch("worker"), { seatExplicit: "worker" });
-		assert.deepEqual(seatSetPatch("clear"), { seatExplicit: undefined });
+		assert.deepEqual(seatSetPatch("clear"), { seatExplicit: undefined, seat: undefined });
 	});
 });
 
@@ -68,11 +68,11 @@ describe("/seat 语义（registry 写点 + 事件 + 审计）", () => {
 		const demoted = rec({ seat: "pm", ...seatSetPatch("worker") });
 		assert.equal(resolveRouteTarget([demoted], "/proj/a", live).ok, false);
 	});
-	test("clear 后回退启发式重判（钉座保留）", () => {
+	test("clear 后回退启发式重判（钉座一并清，补录五十七）", () => {
 		const cleared = { ...rec({ seat: "worker", seatExplicit: "pm" }), ...seatSetPatch("clear") };
 		assert.equal(cleared.seatExplicit, undefined, "显式席摘除");
-		assert.equal(cleared.seat, "worker", "钉座保留");
-		assert.deepEqual(resolveSeat(cleared), { seat: "worker", source: "pinned" }, "clear = 回退钉座");
+		assert.equal(cleared.seat, undefined, "钉座一并清");
+		assert.deepEqual(resolveSeat(cleared), { seat: "pm", source: "heuristic" }, "clear = 回退启发式");
 	});
 	test("registry 写点 roundtrip：patch 显式席 → 读回 → 事件留痕 seat-set", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pps-seatcmd-reg-"));
@@ -85,7 +85,8 @@ describe("/seat 语义（registry 写点 + 事件 + 审计）", () => {
 			// clear roundtrip
 			const cleared = reg.patch("@7", seatSetPatch("clear"));
 			assert.equal(cleared?.seatExplicit, undefined);
-			assert.deepEqual(resolveSeat(cleared!), { seat: "worker", source: "pinned" });
+			assert.equal(cleared?.seat, undefined, "钉座一并清");
+			assert.deepEqual(resolveSeat(cleared!), { seat: "pm", source: "heuristic" });
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

@@ -321,14 +321,16 @@ export function resolveSeat(
 /**
  * 显式改席写点（/seat 三职之声明+修复）：last-write-wins 覆盖钉座，历史由
  * system(subtype=seat-set) 事件与 seat-set 次数留痕（调用方落账）。clear =
- * 摘除显式席，回退启发式重判（钉座保留——它记载供给形态史）。
+ * 摘除显式席**并清钉座残留**（补录五十七，2026-11-19 用户拍板：钉座 seat 字段
+ * 属供给形态史，但 clear 的语义是「回退启发式重判」——钉座残留会让重判永远
+ * 落回 pinned，故一并摘除，registry 里该窗回到无钉无显式态）。
  * 纯函数：返回补丁字段，调用方负责写 registry 与事件。
  */
 export function seatSetPatch(
 	incoming: "pm" | "worker" | "clear",
 ): Partial<TabRecord> {
 	return incoming === "clear"
-		? { seatExplicit: undefined }
+		? { seatExplicit: undefined, seat: undefined }
 		: { seatExplicit: incoming };
 }
 
