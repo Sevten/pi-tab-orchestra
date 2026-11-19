@@ -564,7 +564,7 @@ export function routeSeatError(seat: string | undefined): string | undefined {
 }
 
 
-export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): void {
+export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsFor: (ctx: ExtensionContext) => RouteDeps } {
 	// P1 1.4 turn_end 结算：本回合若路由过（PM 身份），机械上交大管家 + 本地
 	// 立即清标记。上交失败如实通知，不影响路由本身（边已落、话已传——上交是
 	// 记忆补充不是链路依赖）。
@@ -661,21 +661,21 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): void {
 		),
 	});
 
-	/** 共用 deps 组装（route 与 go 同一解析/供给/面包屑/焦点管线）。 */
-	const depsFor = (ctx: ExtensionContext): RouteDeps => ({
+	/** 共用 deps 组装（route/go 工具与 /route 用户命令同一解析/供给/面包屑/焦点管线）。 */
+	const depsFor = (depsCtx: ExtensionContext): RouteDeps => ({
 		tmux: s.tmux,
 		registry: s.registry,
 		mailboxDir: s.mailboxDir,
 		self: {
-			label: projectName(ctx.cwd),
-			project: ctx.cwd,
-			sessionId: ctx.sessionManager.getSessionId(),
-			file: ctx.sessionManager.getSessionFile(),
+			label: projectName(depsCtx.cwd),
+			project: depsCtx.cwd,
+			sessionId: depsCtx.sessionManager.getSessionId(),
+			file: depsCtx.sessionManager.getSessionFile(),
 			windowId: s.myTmuxWindowId,
 		},
 		appendRouteEntry: (type, data) => pi.appendEntry(type, data),
 		// P1 1.4：enter 面包屑回溯大管家指针（无 enter = steward 自路由，不上交）
-		stewardRef: resolveStewardRef(ctx.sessionManager.getEntries() as EntryLike[]),
+		stewardRef: resolveStewardRef(depsCtx.sessionManager.getEntries() as EntryLike[]),
 		onRouteClear: (info) => {
 			s.routeClearPending = info;
 		},
@@ -691,9 +691,9 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): void {
 					? { mode: "adopt", targetCwd: pp.targetCwd, adoptFile: pp.adoptFile }
 					: { mode: "clean", targetCwd: pp.targetCwd },
 				{
-					cwd: ctx.cwd,
-					sessionId: ctx.sessionManager.getSessionId(),
-					file: ctx.sessionManager.getSessionFile(),
+					cwd: depsCtx.cwd,
+					sessionId: depsCtx.sessionManager.getSessionId(),
+					file: depsCtx.sessionManager.getSessionFile(),
 				},
 			);
 			if (!res.ok || !res.windowId) return { ok: false, message: res.message };
@@ -755,4 +755,8 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): void {
 		},
 	};
 	pi.registerTool(goTool);
+
+	// M4（补录六十二拍板）：/route 用户命令复用同一 deps 管线（commands-convocation
+	// 经 deps 注入；不提升为模块级单例，闭包态红线同 commands-project 先例）。
+	return { depsFor };
 }
