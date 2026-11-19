@@ -1,5 +1,5 @@
 /**
- * 补录五十五：ctl server 对端存活防御（route-adopt 消亡根因回归）。
+ * 补录五十五B：ctl server 对端存活防御（route-adopt 消亡根因回归）。
  *
  * 根因：探针方（auto-adopt/session-hint 认窗探测、callCtl 短超时）会在应答
  * 到达前 destroy 连接；被探 tab 事件循环忙（启动期）时迟到的 socket.write

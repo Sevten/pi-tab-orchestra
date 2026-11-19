@@ -40,6 +40,9 @@ import {
 } from "../watchdog/watchdog.ts";
 import { projectName } from "../dispatch/dispatch.ts";
 import { tmuxUnavailableMessage, refreshQuestionStatus, type ExtensionState } from "../context.ts";
+import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
+import { readFileSync } from "node:fs";
+import { setTabSeat, isSeatAction, SEAT_ACTIONS, type SeatAction } from "../domain/seat-op.ts";
 
 export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): void {
 	pi.registerTool({
@@ -387,6 +390,60 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			return textResult(
 				(lines.length ? lines.join("\n") : "No watchdog events recorded yet.") + note,
 			);
+		},
+	});
+
+	// tab_seat（2026-11-19 用户拍板）：agent 侧席操作。语义与 /seat 命令同一共享核心
+	// （domain/seat-op.ts setTabSeat）：一项目一 PM（重复时提示不硬拒，显式席 last-write-wins）、
+	// 每次改动 emitEvent system(seat-set) 留痕（by:"agent:tab_seat"，人侧为 "user:/seat"——
+	// 两署名共用同一事件流，即本地审计形态）。覆盖 tab_spawn seat:"pm" 之外的
+	// 「只罢黜/降级不重建」场景。
+	const TAB_SEAT_DESCRIPTION =
+		"Set / demote / clear a managed tab's seat: action pm | worker | clear. " +
+		'Semantics identical to the human-side /seat command (shared core): one project holds one PM seat — ' +
+		"pinning pm while another live PM exists warns but proceeds (explicit seat is last-write-wins); " +
+		"every change emits a system(seat-set) event signed by agent:tab_seat; the human /seat command signs " +
+		"user:/seat — both feed the same local audit stream. Seat priority chain: explicit seat > pinned seat > " +
+		"heuristic; clear removes the explicit seat and falls back to pin/heuristic. " +
+		'Demote-only scenarios that tab_spawn seat:"pm" (demote + rebuild combo) does not cover.';
+	pi.registerTool({
+		name: "tab_seat",
+		label: "Set / clear a tab's seat (agent-side /seat)",
+		description: TAB_SEAT_DESCRIPTION,
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board); '@' prefix optional." }),
+			action: Type.Union(
+				SEAT_ACTIONS.map((a) => Type.Literal(a)),
+				{ description: "pm = pin as project manager seat (one per project, warns on coexistence); worker = demote to worker; clear = remove explicit seat, fall back to pin/heuristic." },
+			),
+		}),
+		async execute(_id, params) {
+			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			const action: string = params.action;
+			if (!isSeatAction(action)) {
+				return textResult(`Error: seat action takes pm | worker | clear (got "${action}").`);
+			}
+			const alive = await s.tmux.listWindows();
+			const readText = (f: string) => {
+				try {
+					return readFileSync(f, "utf8");
+				} catch {
+					return "";
+				}
+			};
+			const outcome = await setTabSeat(
+				{
+					listTabs: () => s.registry.reconcile(alive),
+					patch: (id, patch) => s.registry.patch(id, patch),
+					currentWindowId: () => s.tmux.currentWindowId(),
+					excluded: (id) => loadUnmanagedConfig().excluded.has(id),
+					readText,
+				},
+				params.windowId,
+				action as SeatAction,
+				"agent:tab_seat",
+			);
+			return textResult(outcome.message);
 		},
 	});
 }

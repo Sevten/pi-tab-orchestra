@@ -192,7 +192,7 @@ export class CtlServer {
 			let buf = "";
 			// remodel 可能异步出答：按到达顺序串行应答，保持一问一答的确定性
 			let queue: Promise<void> = Promise.resolve();
-			// 对端存活防御（补录五十五，route-adopt 消亡根因修复）：探针方
+			// 对端存活防御（补录五十五B，route-adopt 消亡根因修复）：探针方
 			// （callCtl 150ms/750ms 超时、auto-adopt/session-hint 认窗探测）会在
 			// 应答到达前 destroy 连接；本席事件循环忙（启动期尤其如此）时迟到的
 			// socket.write 撞 EPIPE——旧代码连接 socket 未接 error 监听 →

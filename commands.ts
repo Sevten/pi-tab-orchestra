@@ -35,7 +35,8 @@ import {
 	type HandoffCandidate,
 } from "./infra/handoff.ts";
 import { projectName, type DispatchPlan } from "./dispatch/dispatch.ts";
-import { seatSetPatch, resolveSeat, type TabRecord } from "./domain/ownership.ts";
+import { resolveSeat, type TabRecord } from "./domain/ownership.ts";
+import { setTabSeat } from "./domain/seat-op.ts";
 import { buildHandoffBrief } from "./dispatch/templates.ts";
 import { makeHandoffHelpers } from "./tools/lifecycle.ts";
 import { runDispatch } from "./tools/spawn.ts";
@@ -233,54 +234,20 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 				notifyQuiet(ctx, seatLine(record), "info");
 				return;
 			}
-			if (action !== "pm" && action !== "worker" && action !== "clear") {
-				notifyQuiet(ctx, `Error: /seat takes pm | worker | clear (got "${action}"). Usage: /seat <windowId> pm|worker|clear`, "error");
-				return;
-			}
-			// 本席不可自改席（改自家席位是自我拔插，避免自指翻转；用 /tabs 切过去后由对方席面管）
-			const selfId = await tmux.currentWindowId();
-			if (selfId && selfId === windowId) {
-				notifyQuiet(ctx, "Error: cannot change this session's own seat (/seat targets other tabs only).", "error");
-				return;
-			}
-			// 同项目唯一 pm 落点保护：把目标钉成 pm 时，若该项目已有另一活 pm（显式/钉座），
-			// 提示而不硬拒（显式席是用户意志，last-write-wins；但事前可见）。
-			if (action === "pm") {
-				const others = tabs.filter(
-					(t) => t.windowId !== windowId && t.project.replace(/\/+$/, "") === record.project.replace(/\/+$/, "") && resolveSeat(t, readText).seat === "pm" && !t.releasedAt,
-				);
-				if (others.length > 0) {
-					notifyQuiet(
-						ctx,
-						`note: project ${record.project} already has live PM-seat tab(s): ${others.map((t) => `${t.label} (${t.windowId})`).join(", ")} — one project holds one PM seat; consider /seat ${others[0]!.windowId} clear first.`,
-						"warning",
-					);
-				}
-			}
-			const patch = seatSetPatch(action);
-			const next = registry.patch(windowId, patch);
-			if (!next) {
-				notifyQuiet(ctx, `Error: window ${windowId} vanished between listing and patching — try again.`, "error");
-				return;
-			}
-			const before = resolveSeat(record, readText);
-			emitEvent({
-				type: "system",
-				subtype: "seat-set",
-				tab: record.label,
-				...(record.project ? { project: record.project } : {}),
-				...(record.sessionId ? { sessionId: record.sessionId } : {}),
-				windowId,
-				action,
-				from: { seat: before.seat, source: before.source },
-				to: resolveSeat(next, readText),
-				by: "user:/seat",
-			});
-			notifyQuiet(
-				ctx,
-				`seat ${action === "clear" ? "cleared" : `set to ${action}`} for ${record.label} (${windowId}): ${before.seat}（${before.source}） → ${resolveSeat(next, readText).seat}（${resolveSeat(next, readText).source}）. History: system(seat-set) events, last-write-wins.`,
-				"info",
+			// 变更段 = 共享核心 seat-op（tab_seat 工具同款，2026-11-19 抽取；护栏与事件留痕都在 seat-op 里）。
+			const outcome = await setTabSeat(
+				{
+					listTabs: () => registry.reconcile(alive),
+					patch: (id, patch) => registry.patch(id, patch),
+					currentWindowId: () => tmux.currentWindowId(),
+					excluded: (id) => loadUnmanagedConfig().excluded.has(id),
+					readText,
+				},
+				parts[0]!,
+				action as "pm" | "worker" | "clear",
+				"user:/seat",
 			);
+			notifyQuiet(ctx, outcome.message, outcome.level);
 		},
 	});
 
