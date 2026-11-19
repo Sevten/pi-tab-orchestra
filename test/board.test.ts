@@ -9,6 +9,9 @@ import { TAB_ENV_VAR } from "../infra/tabs.ts";
 // import board.ts 时冻结，必须在任何动态 import 之前设好（补录十八：GC 的
 // legacy 路径会真写台账，不隔离会污染真机状态并造成跨用例计数漂移）。
 process.env.PI_PROJECT_SWITCHER_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-boardtest-root-"));
+// 前台门禁（2026-11-19）：本文件历史用例依赖 ticker idle 注入现实行为，测试进程非前台
+// 激活窗——门禁逃生口整体关闭（门禁真值表在 test/foreground-gate.test.ts 专项覆盖）。
+process.env.PI_PPS_FOREGROUND_GATE = "off";
 import {
 	extractTabRecords,
 	type TabRecord,

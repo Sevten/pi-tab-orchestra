@@ -72,7 +72,7 @@ import { MAILBOX_DIR } from "../delivery/mailbox.ts";
 import { scanAnomalySignals } from "../watchdog/watchdog.ts";
 import { readEvents, emitEvent, projectForTab } from "../core/events.ts";
 import { resolveThresholds } from "../domain/watchdog-core.ts";
-import { execTmux, parseListWindows, LIST_FORMAT, TAB_ENV_VAR } from "../infra/tabs.ts";
+import { execTmux, parseListWindows, LIST_FORMAT, TAB_ENV_VAR, insideTmux } from "../infra/tabs.ts";
 import { parseTabMarker } from "../dispatch/dispatch.ts";
 import { readPinnedSeat } from "./pm-charter.ts";
 import { readViolationState, violationWakeHint, type ViolationState } from "../domain/violation-state.ts";
@@ -97,6 +97,14 @@ import { reconcileLedgersFireAndForget, pruneLegacyLedgers, type PruneLegacyResu
 import { gcOrphanSnapshots, maybeAutoGcSnapshots, type GcSnapshotsResult } from "../infra/gc-snapshots.ts";
 import { gcBlobs, type BlobGcResult } from "../infra/gc-blobs.ts";
 import { voidStaleDeliveries, type VoidStaleResult } from "../infra/void-stale.ts";
+// 前台门禁（2026-11-19 用户实证单）：ticker idle 注入线只在前台激活窗 + attach 会话时触发
+import {
+	FOREGROUND_LIST_FORMAT,
+	FOREGROUND_GATE_ENV_VAR,
+	parseForegroundProbe,
+	foregroundGateDecision,
+	type ForegroundProbe,
+} from "../domain/foreground.ts";
 
 /** 自定义消息类型（registerMessageRenderer 共用）。 */
 export const MSG_BOARD = "tab-board";
@@ -652,6 +660,29 @@ export function buildBoardText(
 	});
 }
 
+/* ---- 前台门禁（2026-11-19 用户实证单）：ticker idle 注入线只在前台激活窗 + attach 会话时触发。
+   真实现走 tmux list-windows -a 按本进程 TMUX_PANE 定位本窗；测试经 setForegroundProbeStub
+   注入桩覆盖真值表，undefined = 走真实探测。模块级状态：跨 session_start 存续（与 ticker 同级）。 */
+let foregroundProbeStub: (() => ForegroundProbe) | undefined;
+
+/** 测试面：注入前台探测桩；undefined 恢复真实 tmux 探测。 */
+export function setForegroundProbeStub(stub: (() => ForegroundProbe) | undefined): void {
+	foregroundProbeStub = stub;
+}
+
+/** 真实探测：非 tmux 进程直接 no-tmux；否则一次 list-windows -a 定位本窗。失败=probe-failed 口径。 */
+async function probeForeground(): Promise<ForegroundProbe> {
+	if (foregroundProbeStub) return foregroundProbeStub();
+	if (!insideTmux()) return { insideTmux: false, found: false, windowActive: false, sessionAttached: false };
+	try {
+		const r = await execTmux(["list-windows", "-a", "-F", FOREGROUND_LIST_FORMAT]);
+		if (r.code !== 0) return { insideTmux: true, found: false, windowActive: false, sessionAttached: false };
+		return parseForegroundProbe(r.stdout, process.env.TMUX_PANE);
+	} catch {
+		return { insideTmux: true, found: false, windowActive: false, sessionAttached: false };
+	}
+}
+
 /** 当前活跃扩展实例（ticker 跨 session_start 复用；pi 实例可能被重建——扩展重载/
  *  测试多实例——闭包捕获旧 pi 会把空闲唤醒发到旧会话面）。 */
 let activePi: ExtensionAPI | undefined;
@@ -1175,7 +1206,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 	};
 
 	/** ticker：检出 tab 状态变化（仅变化才动）+ idle 判变注入。 */
-	const tick = (): void => {
+	const tick = async (): Promise<void> => {
 		// 自动档无主快照 GC（补录二十）：默认关（env 未设零开销）；1h 节流
 		maybeAutoGcSnapshots(debugLogger("[pi-project-switcher snapshot-gc]"));
 		// 归属上下文 TTL 刷新（单 13）：到期才真刷新，成本一次时间比较
@@ -1198,11 +1229,20 @@ export default function boardExtension(pi: ExtensionAPI) {
 				if (pauseReason) {
 					logWakeGate(`error-pause:${pauseReason}`, undefined, "idle");
 				} else {
-					const gate = idleSeatGate(seatGateInputs(ctx.getSessionId()));
-					if (gate.allow) {
-						pushBoard({ getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() }, "idle");
+					// 前台门禁（2026-11-19 用户实证单）：后台窗/detach/非 tmux 一律不注入
+					// ——无人看就不烧 token；变化不丢（基线不动，回前台后下一 tick 带出）。
+					// 手动窗/自动认领窗同判（都按本进程所在窗现实状态，不区分来路）；
+					// S1 搭便车与 watchdog 告警线不经此门。PI_PPS_FOREGROUND_GATE=off 逃生。
+					const fg = foregroundGateDecision(await probeForeground());
+					if (!fg.allow) {
+						logWakeGate(`foreground-gate:${fg.reason}`, undefined, "idle");
 					} else {
-						logWakeGate(`seat-gate:${gate.reason}`, undefined, "idle");
+						const gate = idleSeatGate(seatGateInputs(ctx.getSessionId()));
+						if (gate.allow) {
+							await pushBoard({ getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() }, "idle");
+						} else {
+							logWakeGate(`seat-gate:${gate.reason}`, undefined, "idle");
+						}
 					}
 				}
 			}

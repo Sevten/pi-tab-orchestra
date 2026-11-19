@@ -33,6 +33,10 @@ import { join } from "node:path";
 import { wakeDeliveryForm } from "../domain/board-core.ts";
 import { makeLiveHarness, liveCtx, sleepMs, cleanupLive } from "./helpers/live-harness.ts";
 
+// 前台门禁（2026-11-19）：本文件用例依赖 ticker idle 注入现实行为，测试进程非前台
+// 激活窗——门禁逃生口整体关闭（门禁真值表在 test/foreground-gate.test.ts 专项覆盖）。
+process.env.PI_PPS_FOREGROUND_GATE = "off";
+
 describe("wakeDeliveryForm（纯函数三选一）", () => {
 	const BLANK = "[tab 计数] 活窗 0 · 无欠账（明细 tab_board / portfolio）";
 	const ROW = "[tab 看板] 活窗 1 · 挂账 0 · 待处置 1 · 未读 0\nweb-1 (a) · 空闲 · 3 · 2m · 40% · 待处置";
