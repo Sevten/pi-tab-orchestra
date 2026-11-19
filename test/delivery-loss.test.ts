@@ -160,24 +160,39 @@ describe("单 1 必修 4：孤儿投递立即转死信", () => {
 
 	it("origin 不在已知集合 → 搬到 dead-letter 并打 voided；已知 origin 不动", () => {
 		const dir = tmpRoot();
-		writeFileSync(join(dir, "orphan.json"), JSON.stringify(mail("orphan", "dead-origin")));
-		writeFileSync(join(dir, "live.json"), JSON.stringify(mail("live", "live-origin")));
+		const now = 1_800_000_000_000;
+		// 文件名仿 writeMail 命名（中段 = 落地毫秒），落地远早于 now → 超宽限窗
+		writeFileSync(join(dir, "deadorigin-1799999940000-aaaa1111.json"), JSON.stringify(mail("orphan", "dead-origin")));
+		writeFileSync(join(dir, "liveorigin-1799999940000-bbbb2222.json"), JSON.stringify(mail("live", "live-origin")));
 		const voided: Mail[] = [];
-		const swept = sweepOrphanDeliveries(dir, ["live-origin"], (m) => voided.push(m));
+		const swept = sweepOrphanDeliveries(dir, ["live-origin"], (m) => voided.push(m), now);
 		assert.equal(swept.length, 1);
 		assert.equal(swept[0]!.id, "orphan");
 		assert.equal(swept[0]!.voided?.reason, "unknown-origin");
 		assert.equal(voided.length, 1, "回调供调用方落 void 事件");
-		assert.equal(existsSync(join(dir, "orphan.json")), false, "不再粘在邮箱里");
-		assert.ok(existsSync(join(dir, "dead-letter", "orphan.json")), "死信目录留证");
-		assert.ok(existsSync(join(dir, "live.json")), "已知 origin 的投递不受影响");
+		assert.equal(existsSync(join(dir, "deadorigin-1799999940000-aaaa1111.json")), false, "不再粘在邮箱里");
+		assert.ok(existsSync(join(dir, "dead-letter", "deadorigin-1799999940000-aaaa1111.json")), "死信目录留证");
+		assert.ok(existsSync(join(dir, "liveorigin-1799999940000-bbbb2222.json")), "已知 origin 的投递不受影响");
 	});
 
 	it("已作废的投递不重复清收（幂等）", () => {
 		const dir = tmpRoot();
 		const m = mail("orphan2", "dead-origin");
-		writeFileSync(join(dir, "orphan2.json"), JSON.stringify({ ...m, voided: { at: "x", reason: "unknown-origin" } }));
-		assert.equal(sweepOrphanDeliveries(dir, ["live-origin"]).length, 0);
+		writeFileSync(join(dir, "deadorigin-1799999940000-cccc3333.json"), JSON.stringify({ ...m, voided: { at: "x", reason: "unknown-origin" } }));
+		assert.equal(sweepOrphanDeliveries(dir, ["live-origin"], undefined, 1_800_000_000_000).length, 0);
+	});
+
+	it("排查单补道 · 宽限期：落地不足 SWEEP_GRACE_MS 的未知 origin 信不作废（跨进程误杀防线）", () => {
+		const dir = tmpRoot();
+		const now = 1_800_000_000_000;
+		// writeMail 命名 `${sanitizeId(origin)}-${now}-${hex4}`：中段 = 落地毫秒
+		const fresh = `deadorigin-${now - 5_000}-aaaa1111.json`;
+		const aged = `deadorigin-${now - 60_000}-bbbb2222.json`;
+		writeFileSync(join(dir, fresh), JSON.stringify(mail("fresh", "dead-origin")));
+		writeFileSync(join(dir, aged), JSON.stringify(mail("aged", "dead-origin")));
+		const swept = sweepOrphanDeliveries(dir, [], undefined, now);
+		assert.deepEqual(swept.map((m) => m.id), ["aged"], "新信受宽限窗保护，老信照常清收");
+		assert.ok(existsSync(join(dir, fresh)), "新信仍在邮箱等待真正的收件 origin 轮询取信");
 	});
 });
 

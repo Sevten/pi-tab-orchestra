@@ -275,13 +275,24 @@ export function deleteMail(dir: string, id: string): void {
 /* 死信（COMM-ARCH-V2 §8-3：接收人已死的未决投递转挂账清单）            */
 /* ------------------------------------------------------------------ */
 
+/** 孤儿清收宽限期（2026-11-20 排查单补道实证）：信必须存活这么久才可作废。
+ *  邮箱是全体 pi 进程共享的，而每个进程的「已知集合」只含自己的会话——
+ *  真机实证：verify tab 的投递（origin 仍活着且正在 3s 轮询）落地 10 秒内
+ *  被另一个进程的清收拍作废（unknown-origin）→ origin 永远收不到 deliver
+ *  事件（@69 失账的另一半）。邮件文件名带落地毫秒时间戳，据此机械判定。 */
+export const SWEEP_GRACE_MS = 30_000;
+
 /**
  * 孤儿投递清收（单 1 必修 4，2026-11-11）：`kind=delivery` 的来信方
- * （originSessionId）不在已知集合（注册表手头会话 + 当前会话）时，**立即**
- * 转死信目录并作废（voided 标记），不再永久滞留邮箱、也不再被当成待处置。
+ * （originSessionId）不在已知集合（注册表手头会话 + 当前会话）时，转死信
+ * 目录并作废（voided 标记），不再永久滞留邮箱、也不再被当成待处置。
  *
  * 之所以必须机械清收：这类投递的 origin 已经没了，永远等不到销读/处置，
  * 旧行为是粘住不删（cleanExpired 里 delivery 是 sticky）——积成假欠账。
+ * 【宽限期（2026-11-20）】清收不再「立即」：邮件落地后 SWEEP_GRACE_MS 内
+ * 不作废——已知集合是「本进程视角」，天然看不到其它活 origin；宽限窗给
+ * 真正的收件 origin 足够的轮询拍（默认 3s）取信。跨进程竞态的观测口径：
+ * 收件人在宽限窗内取信 = 正常投递；窗满仍无人取 = 孤儿，转死信留证。
  * 返回本轮清收的邮件；`onVoid` 供调用方落 void 事件（本模块不依赖事件层）。
  */
 export function sweepOrphanDeliveries(
@@ -307,6 +318,11 @@ export function sweepOrphanDeliveries(
 		if (!mail || mail.kind !== "delivery") continue;
 		if (mail.voided) continue;
 		if (mail.originSessionId && known.has(mail.originSessionId)) continue;
+		// 宽限期：落地时间取邮件 id 中段毫秒（writeMail 命名 `${sanitizeId(origin)}-${now}-${hex4}`），
+		// 解析失败保守当作刚落地（下一拍再判）。
+		const parts = name.replace(/\.json$/, "").split("-");
+		const mtime = Number(parts.length >= 2 ? parts[parts.length - 2] : NaN);
+		if (!Number.isFinite(mtime) || now - mtime < SWEEP_GRACE_MS) continue;
 		const marked: Mail = {
 			...mail,
 			voided: { at: new Date(now).toISOString(), reason: "unknown-origin" },
