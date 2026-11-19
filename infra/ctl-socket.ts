@@ -192,6 +192,22 @@ export class CtlServer {
 			let buf = "";
 			// remodel 可能异步出答：按到达顺序串行应答，保持一问一答的确定性
 			let queue: Promise<void> = Promise.resolve();
+			// 对端存活防御（补录五十五，route-adopt 消亡根因修复）：探针方
+			// （callCtl 150ms/750ms 超时、auto-adopt/session-hint 认窗探测）会在
+			// 应答到达前 destroy 连接；本席事件循环忙（启动期尤其如此）时迟到的
+			// socket.write 撞 EPIPE——旧代码连接 socket 未接 error 监听 →
+			// uncaughtException → 宿主 pi 整进程退出（tab 拉起 ~3s 静默消亡）。
+			// 控制面是尽力而为面：对端消失即静默清场，绝不拖垮宿主。
+			socket.on("error", () => {
+				try {
+					socket.destroy();
+				} catch {
+					/* already destroyed */
+				}
+			});
+			socket.on("close", () => {
+				buf = "";
+			});
 			socket.on("data", (chunk) => {
 				buf += chunk.toString("utf8");
 				let nl: number;
@@ -200,9 +216,27 @@ export class CtlServer {
 					buf = buf.slice(nl + 1);
 					if (!line) continue;
 					queue = queue.then(() => {
-						const out = handleCtlRequest(line, this.deps);
-						if (out instanceof Promise) void out.then((s) => socket.write(`${s}\n`));
-						else socket.write(`${out}\n`);
+						if (socket.destroyed) return; // 对端已走：不写，宁丢一答不丢一进程
+						let out: string | Promise<string>;
+						try {
+							out = handleCtlRequest(line, this.deps);
+						} catch (err) {
+							out = JSON.stringify({
+								command: line,
+								success: false,
+								error: { code: "E_INTERNAL", message: err instanceof Error ? err.message : String(err) },
+							});
+						}
+						const write = (s: string) => {
+							if (socket.destroyed) return;
+							try {
+								socket.write(`${s}\n`);
+							} catch {
+								/* 同步写失败（EPIPE 等）：对端已走，静默丢弃 */
+							}
+						};
+						if (out instanceof Promise) void out.then(write, () => {/* 异步出答失败：静默 */});
+						else write(out);
 					});
 				}
 			});
