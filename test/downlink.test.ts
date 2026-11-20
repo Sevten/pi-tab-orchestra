@@ -7,7 +7,8 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync, utimesSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync, statSync as statSyncDirect } from "node:fs";
+import * as nodeFs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -191,4 +192,35 @@ test("resolveDownlinkTtlMs: env 覆盖，非法回退默认", () => {
 	assert.equal(resolveDownlinkTtlMs({ PI_PPS_DOWNLINK_TTL_MS: "60000" }), 60000);
 	assert.equal(resolveDownlinkTtlMs({}), DEFAULT_DOWNLINK_TTL_MS);
 	assert.equal(resolveDownlinkTtlMs({ PI_PPS_DOWNLINK_TTL_MS: "bogus" }), DEFAULT_DOWNLINK_TTL_MS);
+});
+
+// 2026-11-20 夜真机实证修正单（缺陷② tab_message 落盘假成功）：writeDownlink
+// 的 fs 异常必须如实透出为抛错（写失败≠投递成功），不得静默返回假成功。
+// 的 fs 异常必须如实透出为抛错（写失败≠投递成功），不得静默返回假成功。
+test("writeDownlink: mailbox path blocked by regular file → throws with path (NOT silent success)", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-dl-bad-"));
+	try {
+		// 邮箱路径本身是一个普通文件：mkdirSync 必失败（EEXIST/ENOTDIR）。
+		const blocker = join(dir, "blocker");
+		writeFileSync(blocker, "not a dir");
+		assert.throws(
+			() => writeDownlink(blocker, { targetSessionId: "t", sender: FROM, text: "x", at: "t" }),
+			/NOT delivered/,
+			"写失败必须抛错并标记 NOT delivered",
+		);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("writeDownlink: success path leaves a real non-empty file on disk (post-write verify)", () => {
+	const dir = tempDir();
+	try {
+		const dl = writeDownlink(dir, { targetSessionId: "verify", sender: FROM, text: "hi", at: "t" });
+		
+		const st = statSyncDirect(join(dir, `dl-${dl.id}.json`));
+		assert.ok(st.size > 0, "信封文件必须真实落盘且非空");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

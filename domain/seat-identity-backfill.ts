@@ -51,9 +51,11 @@ export interface BackfillDeps {
 	patch(windowId: string, fields: Partial<TabRecord>): TabRecord | undefined;
 	emit(record: TabRecord, sessionId: string): void;
 	/**
-	 * 再锚定判据③：旧 sessionFile 是否已终结（不存在于磁盘，或 mtime 早于
-	 * 本进程 sessionFile 创建时间）。由调用方注入 fs 实现，纯函数可单测；
-	 * 未提供 = 无机械证据 → 拒触。
+	 * 再锚定判据③：旧 sessionFile 是否已终结（不存在于磁盘；或 mtime 早于
+	 * 本进程 sessionFile 创建时间；或 mtime 距今超过空闲阈值——默认 15 分钟，
+	 * env PI_PPS_REANCHOR_IDLE_MIN 可调。mtime 会被交付/读端 touch，不证明
+	 * 活跃，「长时间不再增长」才是可机械判定的终结信号）。由调用方注入 fs
+	 * 实现，纯函数可单测；未提供 = 无机械证据 → 拒触。
 	 */
 	oldSessionTerminated?(oldSessionFile: string, ownSessionFile: string): boolean;
 }

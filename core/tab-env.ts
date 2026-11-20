@@ -4,7 +4,7 @@
  * 纯数据形状、下行队列写原语。零行为依赖，供 dispatch/delivery/infra 共用，
  * 消解 dispatch→delivery、domain→infra 两条上引边。
  */
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -101,7 +101,30 @@ export function writeDownlink(
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 	const id = `${sanitizeId(mail.targetSessionId)}-${now}-${randomBytes(4).toString("hex")}`;
 	const full: DownlinkEnvelope = { ...mail, id, kind: "downlink" };
-	writeFileSync(filePath(dir, id), JSON.stringify(full, null, "\t"));
+	const target = filePath(dir, id);
+	try {
+		writeFileSync(target, JSON.stringify(full, null, "\t"));
+	} catch (err) {
+		// 2026-11-20 夜真机实证（缺陷②）：写失败被吞 → 上游报「Queued」假成功，
+		// 收件席邮箱无文件、死信箱亦无。写失败≠投递成功，如实透出 errno/路径。
+		const e = err instanceof Error ? err : new Error(String(err));
+		throw new Error(
+			`downlink write failed (NOT delivered): path=${target} errno=${(e as NodeJS.ErrnoException).errno ?? "-"}: ${e.message}`,
+		);
+	}
+	// 写后 existsSync 双保险：极端 fs 抖动下 writeFileSync 不拋但文件未落盘
+	//（如 NFS/overlay 延迟、磁盘满被上层吞拋）同样视为失败。
+	let stat: { size: number } | undefined;
+	try {
+		stat = statSync(target);
+	} catch {
+		/* fallthrough */
+	}
+	if (!stat || stat.size <= 0) {
+		throw new Error(
+			`downlink post-write verification failed (NOT delivered): path=${target} missing or empty after writeFileSync`,
+		);
+	}
 	// 事件日志双写（BOARD-EVENTS-UNIFY P1）：downlink（tab 侧机器行为，写失败不致命）
 	emitEvent({
 		type: "downlink",

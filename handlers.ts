@@ -10,7 +10,8 @@
  */
 
 import type { ExtensionAPI, ExtensionContext, InputEventResult } from "@earendil-works/pi-coding-agent";
-import { readFileSync, existsSync, statSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
+import { oldSessionTerminated } from "./domain/reanchor-probe.ts";
 import { basename, join } from "node:path";
 import { debugLog, debugLogger } from "./core/debug.ts";
 import { notifyQuiet } from "./core/ui-util.ts";
@@ -660,19 +661,11 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						registryLoad: () => reg.load(),
 						patch: (id, fields) => reg.patch(id, fields),
 						emit: (record, sessionId) => emitBackfillEvent(record, sessionId, "session_start"),
-						// 再锚定判据③（缺陷②）：旧 sessionFile 是否已终结——文件不存在，
-						// 或 mtime 早于本进程 sessionFile 创建时间（同窗 reload 后旧会话
-						// 先写先停，新会话后创建）。探针不可用（如旧文件存在且更新）如实
-						// 拒触，机械证据不足不猜。
-						oldSessionTerminated: (oldSessionFile, ownSessionFile) => {
-							try {
-								if (!existsSync(oldSessionFile)) return true;
-								const ownBirth = statSync(ownSessionFile).birthtimeMs;
-								return statSync(oldSessionFile).mtimeMs < ownBirth;
-							} catch {
-								return false;
-							}
-						},
+						// 再锚定判据③（缺陷②）：真实探针在 domain/reanchor-probe.ts（三条件
+						// 任一即终结：不存在 / mtime<birthtime / mtime 距今>15min 可调；
+						// 可单测）。fs 异常如实拒触，机械证据不足不猜。
+						oldSessionTerminated: (oldSessionFile, ownSessionFile) =>
+							oldSessionTerminated(oldSessionFile, ownSessionFile),
 					},
 					{
 						sessionId: s.mySessionId || undefined,

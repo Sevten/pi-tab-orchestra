@@ -17,7 +17,8 @@
  */
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { statSync, readFileSync } from "node:fs";
+import { statSync, readFileSync, existsSync } from "node:fs";
+import { filePath as downlinkFilePath, type DownlinkEnvelope } from "../core/tab-env.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import { assertDownlinkTargetAnchored } from "../context.ts";
 import { listSessions } from "../infra/discovery.ts";
@@ -484,6 +485,20 @@ export async function runRoute(
 				text: `${inMarker}\n${plan.message}`,
 		  })
 		: undefined;
+
+	// 写后落盘确认（2026-11-20 夜真机实证：tab_message 同源假成功，route 落信
+	// 口径对齐）：信文件必须真实存在于 deps.mailboxDir，否则如实报错——不记
+	// 面包屑、不落账、不切焦点，不留「信丢了但链路显示成功」。
+	if (hasMessage && mail) {
+		const mailPath = downlinkFilePath(deps.mailboxDir, mail.id);
+		if (!existsSync(mailPath))
+			return {
+				ok: false,
+				message:
+					`Error: route delivery failed — envelope NOT written to mailbox (resolved sessionId '${targetSessionId}', ` +
+					`expected ${mailPath}). Post-write verification failed; no breadcrumb, no ledger, no focus switch.`,
+			};
+	}
 
 	// 路由链面包屑（源/经/达）写入路由发起方会话——机械首录（1.1 同思路：落笔不依赖对方）
 	const source: BreadcrumbRef = {
