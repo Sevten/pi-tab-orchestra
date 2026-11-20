@@ -19,13 +19,16 @@ test("源码层：handlers 的 onDownlink 先注入再检测（顺序锁）", ()
 	const onDownlinkAt = src.indexOf("onDownlink(dl)");
 	assert.ok(onDownlinkAt > 0, "应能找到 onDownlink 回调");
 	const body = src.slice(onDownlinkAt, onDownlinkAt + 2000);
-	const injectAt = body.indexOf("pi.sendUserMessage(formatDownlinkMessage(dl)");
+	// 注入事务化后注入经 processDownlinkTx 调度；事务层内部仍是「先 pending
+	// 标记 + inject，后（poll 层确认才 discard）」——顺序锁改锁事务调用在
+	// 版本检测之前（注入路径不再有裸 pi.sendUserMessage(formatDownlinkMessage(dl)）。
+	const txAt = body.indexOf("processDownlinkTx(dl");
 	const checkAt = body.indexOf("reportDownlinkVersionDrift(dl");
-	assert.ok(injectAt > 0, "注入调用应在回调内");
+	assert.ok(txAt > 0, "注入事务调用应在回调内");
 	assert.ok(checkAt > 0, "版本检测调用应在回调内");
 	assert.ok(
-		injectAt < checkAt,
-		"注入必须先于版本检测：下行消费即删，任何前置工作失败都会永久丢消息",
+		txAt < checkAt,
+		"注入必须先于版本检测：任何前置工作失败都会拖住注入",
 	);
 });
 

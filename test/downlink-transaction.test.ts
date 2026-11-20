@@ -1,0 +1,263 @@
+/**
+ * downlink 注入事务化单测（2026-11-20 事故单）。
+ *
+ * 验收映射：
+ *   ① 注入确认成功才删（确认失败文件保留）→ tx-consume-retained / tx-confirm-deletes
+ *   ② compaction 模拟（pending 存在、entries 无记录）→ 重注入幂等 → tx-compaction-reinject
+ *   ③ consume/retry 事件断言 → tx-events
+ *   ④ §2.1「恰好一次」→「恰好一次落地」回归（poll 层）→ tx-exactly-once-landed
+ */
+
+import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, rmSync, utimesSync } from "node:fs";
+import { tmpdir, tmpdir as stateTmpdir } from "node:os";
+import { mkdtempSync as mkStateTmp, rmSync as rmState } from "node:fs";
+import { join } from "node:path";
+import { test, after as afterAll } from "node:test";
+import { writeDownlink, listDownlinksFor } from "../delivery/downlink.ts";
+import { startPolling } from "../delivery/mailbox.ts";
+import {
+	processDownlinkTx,
+	reconcilePendingMarkers,
+	messageTextInEntries,
+	collectConfirmedIds,
+	DL_PENDING_ENTRY,
+	DL_CONFIRM_ENTRY,
+	makeTestMarkerSink,
+	type EntryLike,
+} from "../delivery/downlink-transaction.ts";
+
+// 事件写路径须有显式状态根（测试绝不写生产根），同 downlink.test.ts 口径。
+const TEST_STATE_ROOT = mkStateTmp(join(stateTmpdir(), "pps-dl-tx-state-"));
+process.env.PI_PROJECT_SWITCHER_STATE_ROOT = TEST_STATE_ROOT;
+process.env.PI_PPS_EVENTS_PROJECT = process.env.PI_PPS_EVENTS_PROJECT ?? "test-junk";
+afterAll(() => rmState(TEST_STATE_ROOT, { recursive: true, force: true }));
+
+const FROM = { label: "origin", project: "/p", sessionId: "origin-session" };
+
+function tempDir(): string {
+	return mkdtempSync(join(tmpdir(), "pps-dl-tx-"));
+}
+
+/** 组装最小事务环境：可注入注入器失败、可控 entries。 */
+function makeEnv(entries: EntryLike[], injectError?: Error) {
+	const events: Record<string, unknown>[] = [];
+	// 标记条目写进同一 entries 数组（模拟 pi.appendEntry 落会话）。
+	const sink = makeTestMarkerSink();
+	sink.entries.push(...entries);
+	let injectCount = 0;
+	return {
+		entries: sink.entries,
+		events,
+		sink,
+		injectCount: () => injectCount,
+		opts: {
+			getEntries: () => sink.entries,
+			inject: () => {
+				if (injectError) throw injectError;
+				injectCount++;
+			},
+			appendPending: (id: string, text?: string) => sink.pi.appendEntry(DL_PENDING_ENTRY, { downlinkId: id, at: new Date().toISOString(), ...(text ? { text } : {}) }),
+			appendConfirm: (id: string) => sink.pi.appendEntry(DL_CONFIRM_ENTRY, { downlinkId: id, at: new Date().toISOString() }),
+			discard: () => {}, // 删除由 poll 层做（同生产）
+			pending: () => true,
+			emit: (ev: Record<string, unknown>) => events.push(ev),
+		},
+	};
+}
+
+const DL = { targetSessionId: "tab-s", sender: FROM, text: "事务化任务书正文", at: "t" } as const;
+
+test("tx-confirm-deletes ①注入确认成功才删：landed（entries 有正文）→ consumed + confirm + consume 事件", () => {
+	const entries: EntryLike[] = [
+		{ type: "message", message: { role: "user", content: "[downlink from dispatcher /p] 事务化任务书正文" } },
+	];
+	const { opts, events, entries: merged } = makeEnv(entries);
+	const r = processDownlinkTx({ ...DL, id: "dl-confirm" }, opts);
+	assert.equal(r.state, "consumed");
+	assert.equal(r.reason, "landed");
+	const confirms = collectConfirmedIds(merged);
+	assert.ok(confirms.has("dl-confirm"));
+	assert.equal(events.filter((e) => e["type"] === "consume").length, 1);
+	assert.equal(events[0]["by"], "origin-poll");
+});
+
+test("tx-confirm-deletes ①b already-confirmed：核销标记在、文件残留 → 补偿删除（consumed）", () => {
+	const entries: EntryLike[] = [
+		{ type: "custom", customType: DL_CONFIRM_ENTRY, data: { downlinkId: "dl-res", at: "t" } },
+	];
+	let discarded = 0;
+	const { opts, events } = makeEnv(entries);
+	const r = processDownlinkTx({ ...DL, id: "dl-res" }, { ...opts, discard: () => discarded++ });
+	assert.equal(r.state, "consumed");
+	assert.equal(r.reason, "already-confirmed");
+	assert.equal(discarded, 1);
+	assert.equal(events.length, 0, "不重复落 consume 事件（幂等收尾）");
+});
+
+test("tx-consume-retained ①注入失败（inject 抛错）→ retry，文件保留（poll 层不 discard）", async () => {
+	const dir = tempDir();
+	try {
+		const dl = writeDownlink(dir, { targetSessionId: "tab-s", sender: FROM, text: "会失败的任务", at: "t" });
+		const seen: string[] = [];
+		const h = startPolling({
+			dir,
+			intervalMs: 5,
+			getSessionId: () => "tab-s",
+			onMail: () => {},
+			onDownlink: () => {
+				seen.push("attempt");
+				throw new Error("inject failed");
+			},
+			setTimer: (fn, ms) => setInterval(fn, ms),
+		});
+		await new Promise((r) => setTimeout(r, 30));
+		h.stop();
+		assert.ok(seen.length >= 1, "至少尝试注入一次");
+		assert.equal(listDownlinksFor(dir, "tab-s").length, 1, "确认失败文件必须保留（重注入判据）");
+		void dl;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("tx-compaction-reinject ②compaction 模拟：pending 存在、entries 无正文、空闲 → 重注入（幂等防双投）", () => {
+	const entries: EntryLike[] = [
+		{ type: "custom", customType: DL_PENDING_ENTRY, data: { downlinkId: "dl-swallow", at: "t", text: "被吞的任务书" } },
+		// compaction 之后的会话：无该正文用户消息，无 confirm。
+		{ type: "message", message: { role: "user", content: "别的输入" } },
+	];
+	const { opts, events, injectCount } = makeEnv(entries);
+	let gateOpen = true;
+	opts["mayReinject"] = () => gateOpen; // 空闲且队列空：排队的消息已被吞
+	const r1 = processDownlinkTx({ ...DL, id: "dl-swallow", text: "被吞的任务书" }, opts);
+	assert.equal(r1.state, "retry");
+	assert.equal(r1.reason, "injected-await-confirm");
+	assert.equal(injectCount(), 1, "重注入一次");
+	// 门关上（回合在跑）→ 不向队列重复灌副本
+	gateOpen = false;
+	const r2 = processDownlinkTx({ ...DL, id: "dl-swallow", text: "被吞的任务书" }, opts);
+	assert.equal(r2.state, "retry");
+	assert.equal(r2.reason, "awaiting-confirm");
+	assert.equal(injectCount(), 1, "门关时不重复注入");
+	assert.equal(events.filter((e) => e["subtype"] === "reinjected").length, 1);
+});
+
+test("tx-exactly-once-landed ④poll 层「恰好一次落地」回归：确认前不删、确认后删且不再触发", async () => {
+	const dir = tempDir();
+	try {
+		writeDownlink(dir, { targetSessionId: "tab-s", sender: FROM, text: "恰好一次落地的任务", at: "t" });
+		const seen: string[] = [];
+		let landed = false;
+		const h = startPolling({
+			dir,
+			intervalMs: 5,
+			getSessionId: () => "tab-s",
+			onMail: () => {},
+			onDownlink: () => {
+				seen.push("attempt");
+				return landed ? "consumed" : "retry";
+			},
+			setTimer: (fn, ms) => setInterval(fn, ms),
+		});
+		await new Promise((r) => setTimeout(r, 20));
+		assert.ok(seen.length >= 1, "至少尝试一次");
+		assert.equal(listDownlinksFor(dir, "tab-s").length, 1, "未确认：文件保留");
+		const before = seen.length;
+		landed = true; // 模拟消息落地确认
+		await new Promise((r) => setTimeout(r, 20));
+		h.stop();
+		assert.equal(listDownlinksFor(dir, "tab-s").length, 0, "确认后才删（恰好一次落地）");
+		assert.equal(seen.length, before + 1, "确认后收口一次，不再触发");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("tx-exactly-once-landed ④b 确认后文件消失，不重复注入（exactly once）", async () => {
+	const dir = tempDir();
+	try {
+		const dl = writeDownlink(dir, { targetSessionId: "tab-s", sender: FROM, text: "once", at: "t" });
+		const seen: string[] = [];
+		const h = startPolling({
+			dir,
+			intervalMs: 5,
+			getSessionId: () => "tab-s",
+			onMail: () => {},
+			onDownlink: () => {
+				seen.push("attempt");
+				return "consumed";
+			},
+			setTimer: (fn, ms) => setInterval(fn, ms),
+		});
+		await new Promise((r) => setTimeout(r, 30));
+		h.stop();
+		assert.equal(seen.length, 1, "消费一次");
+		assert.equal(listDownlinksFor(dir, "tab-s").length, 0);
+		void dl;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("tx-events ③consume/retry 事件断言（事务层全路径）", () => {
+	// 落地路径 → consume(by origin-poll)
+	const landed: EntryLike[] = [{ type: "message", message: { role: "user", content: "hello tx" } }];
+	const a = makeEnv(landed);
+	processDownlinkTx({ ...DL, id: "dl-e1", text: "hello tx" }, a.opts);
+	assert.deepEqual(
+		a.events.map((e) => [e["type"], e["by"], e["messageId"]]),
+		[["consume", "origin-poll", "dl-e1"]],
+	);
+	// 注入抛错路径 → downlink/retry（error 携带）
+	const b = makeEnv([], new Error("boom"));
+	processDownlinkTx({ ...DL, id: "dl-e2" }, b.opts);
+	assert.deepEqual(
+		b.events.map((e) => [e["type"], e["subtype"], e["error"]]),
+		[["downlink", "retry", "boom"]],
+	);
+	// 注入成功待确认路径 → downlink/retry(note injected-await-confirm)
+	const c = makeEnv([]);
+	processDownlinkTx({ ...DL, id: "dl-e3" }, c.opts);
+	assert.deepEqual(
+		c.events.map((e) => [e["type"], e["subtype"], e["note"]]),
+		[["downlink", "retry", "injected-await-confirm"]],
+	);
+});
+
+test("tx-reconcile：agent_start 核销只在正文真落地时发生（吞掉的不核销）", () => {
+	const sink = makeTestMarkerSink();
+	const entries: EntryLike[] = sink.entries;
+	// pending 标记（存证正文），正文尚未落地
+	sink.pi.appendEntry(DL_PENDING_ENTRY, { downlinkId: "dl-r1", at: "t", text: "任务书正文X" });
+	let n = reconcilePendingMarkers(sink.pi, () => entries);
+	assert.equal(n, 0, "正文未落地：不核销");
+	// 消息落地
+	entries.push({ type: "message", message: { role: "user", content: "[downlink from dispatcher /p] 任务书正文X" } });
+	n = reconcilePendingMarkers(sink.pi, () => entries);
+	assert.equal(n, 1, "正文落地：补核销");
+	assert.equal(collectConfirmedIds(entries).has("dl-r1"), true);
+	// 幂等
+	assert.equal(reconcilePendingMarkers(sink.pi, () => entries), 0);
+});
+
+test("tx-helpers：messageTextInEntries 覆盖 string 与 content 数组两种形态", () => {
+	const entries: EntryLike[] = [
+		{ type: "message", message: { role: "user", content: [{ type: "text", text: "前缀：目标正文片段" }] } },
+	];
+	assert.equal(messageTextInEntries(entries, "目标正文片段"), true);
+	assert.equal(messageTextInEntries(entries, "不存在的正文"), false);
+});
+
+test("tx-no-double-delivery：正文已落地时即使 mayReinject 放行也不重注入（防双投）", () => {
+	const entries: EntryLike[] = [
+		{ type: "custom", customType: DL_PENDING_ENTRY, data: { downlinkId: "dl-dd", at: "t", text: "已落地任务" } },
+		{ type: "message", message: { role: "user", content: "[downlink from dispatcher /p] 已落地任务" } },
+	];
+	const { opts, injectCount } = makeEnv(entries);
+	opts["mayReinject"] = () => true;
+	const r = processDownlinkTx({ ...DL, id: "dl-dd", text: "已落地任务" }, opts);
+	assert.equal(r.state, "consumed");
+	assert.equal(r.reason, "landed");
+	assert.equal(injectCount(), 0, "不重复注入");
+});

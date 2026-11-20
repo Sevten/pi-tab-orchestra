@@ -88,6 +88,7 @@ import {
 	writeViolationState,
 } from "./domain/violation-state.ts";
 import { deliverOnSettle, resolveOriginSessionId } from "./delivery/delivery.ts";
+import { processDownlinkTx, writePendingMarker, writeConfirmMarker, reconcilePendingMarkers } from "./delivery/downlink-transaction.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
 import {
 	IDLE_CONFIG_FILE,
@@ -1033,6 +1034,16 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	});
 	pi.on("turn_start", () => snap()?.onTurnStart());
 	pi.on("agent_start", () => snap()?.onAgentStart());
+	// 注入事务化（2026-11-20 事故单）②：注入后机械核销——消息落地进入本回合
+	// 时，把 pending 标记升级为 confirm（幂等：已 confirm 跳过）。零 LLM，
+	// 下轮 tick 的 mayReinject 门/重注入判定据此不再误判为未注入。
+	pi.on("agent_start", (_event, ctx) => {
+		try {
+			reconcilePendingMarkers(pi, () => ctx.sessionManager.getEntries() as EntryLike[]);
+		} catch (err) {
+			debugLog("[pi-project-switcher]", `downlink confirm reconcile failed: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	});
 	// M3 传声筒计数（补录六十二拍板，信息层——红线：永不进 watchdog 告警五信号）：
 	// 回旦结束时结算：本回旦内无用户消息 → 计一回合；有用户消息穿插 → 窗口重开
 	// （rounds 归零、标记在场）。达阈值（同项目往返 ≥3 且穿插在场）注入一次性
@@ -1325,17 +1336,41 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// §2.1/§8-9：本会话作为 tab 收到的下行消息（任务书/追加任务）
 		// 立即注入为用户回合；上行投递仍在 onMail。
 		onDownlink(dl) {
-			// **注入优先**（补录四十五硬纪律）：下行队列消费即删（tick 里 onDownlink 返回后
-			// 立即 discardDownlink），故注入必须是本回调的第一件事。任何前置工作抛错或阻塞
-			// = 这条下行永久丢失，且症状与「tab 没自领 kickoff」无法区分——早期版本把版本
-			// 检测插在这里（同步 fork git）曾造成该故障。
-			piSend(() => pi.sendUserMessage(formatDownlinkMessage(dl), { deliverAs: "followUp" }));
+			// **注入优先**（补录四十五硬纪律）+ 注入事务化（2026-11-20 事故单）：
+			// 返回 "consumed" 才删队列文件（mailbox tick）；"retry" = 文件保留
+			// 下一 tick 幂等重注入（downlinkId 去重防双投，mayReinject 门防
+			// 队列重复灌副本）。注入失败/被 compaction 吞不再永久丢失。
+			// 注入仍是本回调第一件事：任何前置工作抛错或阻塞 = 注入被拖住，
+			// 早期版本把版本检测插在这里（同步 fork git）曾造成该故障。
+			return processDownlinkTx(dl, {
+				getEntries: () => (s.lastCtx?.sessionManager.getEntries() as EntryLike[] | undefined) ?? [],
+				inject: (envelope) =>
+					piSend(() => pi.sendUserMessage(formatDownlinkMessage(envelope), { deliverAs: "followUp" })),
+				appendPending: (id, text) => piSend(() => writePendingMarker(pi, id, text)),
+				appendConfirm: (id) => piSend(() => writeConfirmMarker(pi, id)),
+				discard: () => {}, // 删除由 mailbox tick 在 consumed 后执行
+				pending: () => true, // 文件仍在（tick 正在处理它）；重注入去重靠 pending 标记 + mayReinject 门
+				mayReinject: () => {
+					const c = s.lastCtx;
+					if (!c) return false;
+					try {
+						return Boolean(c.isIdle() && !(c.hasPendingMessages?.() ?? false));
+					} catch {
+						return false; // ctx 异常：宁可不重注入（文件还在，不丢）
+					}
+				},
+				emit: (ev) => emitEvent(ev as never, { stateRoot: resolveStateRoot() }),
+			}).state === "consumed"
+				? "consumed"
+				: "retry";
 			// 陈旧进程可检测（补录四十，进程内、无外部探针）：注入之后再比版本指纹。
 			// 该调用内部 setImmediate + 全 try/catch，绝不阻塞/抛出投递路径。
 			reportDownlinkVersionDrift(dl, {
-				notify: (msg) =>
-					notifyQuiet(s.lastCtx, msg, "warning"),
+				notify: (msg) => notifyQuiet(s.lastCtx, msg, "warning"),
 			});
+		},
+		onTxEvent(ev) {
+			emitEvent(ev as never, { stateRoot: resolveStateRoot() });
 		},
 	});
 

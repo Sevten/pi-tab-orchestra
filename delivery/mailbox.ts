@@ -398,9 +398,12 @@ export interface PollingOptions {
 	getSessionId(): string | undefined;
 	onMail(mail: Mail): void;
 	/** Tab-side downlink handler (messages addressed to this session as a tab).
-	 *  Downlink is consumed immediately (§2 downlink direction): inject the
-	 *  message into the session; the queue entry is deleted after the call. */
-	onDownlink?(downlink: DownlinkEnvelope): void;
+	 *  注入事务化（2026-11-20）：回调返回 "consumed" = 注入已确认落地（或
+	 *  已在会话里）——tick 才删队列文件；返回 "retry" = 文件保留，下一 tick
+	 *  幂等重注入（downlinkId/正文去重防双投）。事件对账由事务层负责。 */
+	onDownlink?(downlink: DownlinkEnvelope): "consumed" | "retry";
+	/** 注入事务事件落点（consume/downlink-retry 双写，损失可对账）；缺省 = 只删不落。 */
+	onTxEvent?(ev: Record<string, unknown>): void;
 	/** 每 tick 先跑一次的机械维护钩子（单 1 必修 4：孤儿投递清收等）。 */
 	onTick?(sessionId: string): void;
 	/** Injected for tests; defaults to global setInterval. */
@@ -417,6 +420,7 @@ export function startPolling(opts: PollingOptions): PollingHandle {
 	const ttl = opts.ttlMs ?? 7 * 24 * 3600 * 1000;
 	const kickTtl = opts.kickTtlMs ?? resolveKickTtlMs();
 	const setTimer = opts.setTimer ?? setInterval;
+	const onTxEvent = opts.onTxEvent;
 
 	const tick = () => {
 		const sessionId = opts.getSessionId();
@@ -429,11 +433,29 @@ export function startPolling(opts: PollingOptions): PollingHandle {
 			}
 			if (opts.onDownlink) {
 				for (const dl of listDownlinksFor(dir, sessionId)) {
+					// 注入事务化（2026-11-20 事故单）：**确认后删**。旧实现
+					// `finally { discardDownlink }` 消费即删——注入被 compaction
+					// 吞掉/抛错时消息永久丢失且不可对账。现在：注入成功（会话
+					// entries 已见落地证据或核销标记）才 discard；未确认的文件
+					// 保留，下一 tick 重注入（downlinkId 去重防双投）。
+					let outcome: "consumed" | "retry";
 					try {
-						opts.onDownlink(dl);
-					} finally {
-						discardDownlink(dir, dl.id); // 消费即删（恰好一次）
+						outcome = opts.onDownlink(dl);
+					} catch (err) {
+						// 回调抛错 = 未注入：文件保留下一 tick 重试（不再吞账）。
+						outcome = "retry";
+						onTxEvent?.({
+							type: "downlink",
+							subtype: "retry",
+							sessionId: dl.targetSessionId,
+							tab: dl.sender.label,
+							downlinkId: dl.id,
+							by: "origin-poll",
+							error: err instanceof Error ? err.message : String(err),
+						});
 					}
+					if (outcome === "consumed") discardDownlink(dir, dl.id); // 确认后才删
+					// retry：文件保留，下一 tick 幂等重注入（事件已由回调/事务层落）。
 				}
 			}
 			cleanExpired(dir, ttl, Date.now(), kickTtl);

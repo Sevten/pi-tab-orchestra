@@ -106,7 +106,11 @@ test("§8-5 队列隔离：多 origin/多 tab 各自独立，互不消费", asyn
 				intervalMs: 5,
 				getSessionId: () => id,
 				onMail: (m) => seen[id].push(`mail:${m.report}`),
-				onDownlink: (d) => seen[id].push(`dl:${d.text}`),
+				// 注入事务化后回调须返回 consumed 才删文件：测试替身立即确认。
+				onDownlink: (d) => {
+					seen[id].push(`dl:${d.text}`);
+					return "consumed";
+				},
 				setTimer: (fn, ms) => setInterval(fn, ms),
 			}),
 		);
@@ -146,7 +150,10 @@ test("§8-4 旧邮件保持原路径：tombstone/watchdog 仍由 onMail 消费�
 			intervalMs: 5,
 			getSessionId: () => "s1",
 			onMail: (m) => got.push(String(m.kind)),
-			onDownlink: () => got.push("downlink"),
+			onDownlink: () => {
+				got.push("downlink");
+				return "consumed";
+			},
 			setTimer: (fn, ms) => setInterval(fn, ms),
 		});
 		await new Promise((r) => setTimeout(r, 30));

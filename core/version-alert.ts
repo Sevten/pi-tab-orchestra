@@ -8,9 +8,12 @@
  *
  * ## 硬纪律（2026-11-18 实测事故后立的规矩）
  *
- * 下行队列**消费即删**：`startPolling` 的 tick 里 `onDownlink(dl)` 执行完就
- * `discardDownlink`。因此 `onDownlink` 里`抛错或长时间阻塞 = 这条下行**永久丢失**，
- * 且表现与「tab 没自领 kickoff / 没有活动」完全一致——极难归因。
+ * 下行队列旧实现为**消费即删**：`startPolling` 的 tick 里 `onDownlink(dl)` 返回后
+ * 立即 `discardDownlink`。2026-11-20 真机事故（route 信被 compaction 吞、会话零
+ * 落地零对账）后已改为**注入事务化**（delivery/downlink-transaction.ts）：
+ * `onDownlink` 返回 "consumed" 才删文件；"retry" 文件保留下一 tick 幂等重注入。
+ * 因此旧硬纪律「回内抛错 = 永久丢失」已解除，但注入优先/不阻塞/不抛的约束
+ * 仍然成立——前置工作失败照样拖住注入，只是不再丢信。
  *
  * 早期实现在注入**之前**同步调 `computeCodeVersion()`（`execFileSync("git")`，
  * timeout 3s）。git 变慢/索引锁/异常时整条注入被拖住或跳过，实测表现为

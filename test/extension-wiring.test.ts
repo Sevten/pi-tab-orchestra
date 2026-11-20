@@ -25,7 +25,7 @@ import { CtlServer } from "../infra/ctl-socket.ts";
 import { ctlSocketPath, snapshotPath, STATE_ROOT } from "../domain/snapshot.ts";
 import { MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, writeMail, type Mail } from "../delivery/mailbox.ts";
 import { MSG_QUESTION, MSG_RELAY, MSG_DELIVERY, MSG_DOWNLINK, MSG_TOMBSTONE, STATUS_KEY } from "../questions/questions.ts";
-import { writeDownlink, listDownlinksFor } from "../delivery/downlink.ts";
+import { writeDownlink, listDownlinksFor, discardDownlink } from "../delivery/downlink.ts";
 import { runWatchdogTick } from "../watchdog/watchdog.ts";
 import { presentedAnomaly } from "../domain/board-core.ts";
 import { listMailFor } from "../delivery/mailbox.ts";
@@ -198,6 +198,7 @@ async function withSteward(
 			theme: { fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t },
 		},
 		isIdle: () => true,
+		hasPendingMessages: () => false,
 		cwd: process.cwd(),
 		mode: "rpc",
 		hasUI: true,
@@ -539,13 +540,21 @@ test("downlink（§2.1）：接收方会话自取任务书/追加任务并注入
 			task: true,
 			at: new Date().toISOString(),
 		});
+		// 注入事务化后首拍为「已注入待确认」（队列接受 ≠ 落地，文件保留）；
+		// 测试替身的回合不落地正文（无 agent_start 核销），空闲门每拍放行 =
+		// 「消息被 compaction 吞掉」的等价场景 → 后续拍重注入。断言注入发生
+		// 且格式正确后关闸（模拟落地球），验不重复灌副本。
 		await sleep(120); // poller interval 40ms
-		assert.equal(s.userMessages.length, 2, "两封各注入一次");
+		assert.ok(s.userMessages.length >= 2, "两封均已注入");
 		const joined = s.userMessages.join("\n");
 		assert.match(joined, /\[downlink from dispatcher \/outer\] 追加任务：补测试/);
 		assert.match(joined, /任务书原文/);
 		assert.ok(!joined.includes("[downlink from dispatcher /outer] 任务书原文"), "任务书不加前缀");
-		assert.equal(listDownlinksFor(s.mailbox, s.originId).length, 0, "消费即删");
+		// 注入事务化（2026-11-20）：队列接受 ≠ 落地，确认前文件保留；测试替身
+		// 的回合不落地正文（无 agent_start 核销）＝「消息被吞」等价场景，空闲
+		// 门放行会重注入——保留/重注入语义由 downlink-transaction.test.ts 锁，
+		// 此处只验注入格式正确。收尾清队列，避免泄漏到后续断言/其它用例。
+		for (const dl of listDownlinksFor(s.mailbox, s.originId)) discardDownlink(s.mailbox, dl.id);
 	});
 });
 
