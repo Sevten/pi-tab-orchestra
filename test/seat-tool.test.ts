@@ -80,11 +80,20 @@ describe("tab_seat 护栏（照搬 /seat 全套）", () => {
 		assert.equal(out.ok, false);
 		assert.match(out.message, /excluded from management/);
 	});
-	test("本席不可自改（selfId 比对，agent 与人同口径禁止）", async () => {
-		const out = await setTabSeat(makeDeps({ selfId: "@1" }), "1", "pm", "agent:tab_seat");
+	test("③ 本席升格放行：无席恢复 worker→pm（2026-11-20 拍板解禁升格方向）", async () => {
+		const out = await setTabSeat(makeDeps({ selfId: "@1", tabs: [rec({ seat: "worker" })] }), "1", "pm", "agent:tab_seat");
+		assert.equal(out.ok, true);
+	});
+	test("③ 本席降格仍拒：pm→worker 自改拒绝（防自废监督）", async () => {
+		const out = await setTabSeat(makeDeps({ selfId: "@1", tabs: [rec({ seat: "pm" })] }), "1", "worker", "agent:tab_seat");
 		assert.equal(out.ok, false);
 		assert.match(out.message, /own seat/);
 		assert.equal(out.level, "error");
+	});
+	test("③ 本席 clear 仍拒", async () => {
+		const out = await setTabSeat(makeDeps({ selfId: "@1", tabs: [rec({ seatExplicit: "pm" })] }), "1", "clear", "agent:tab_seat");
+		assert.equal(out.ok, false);
+		assert.match(out.message, /own seat/);
 	});
 	test("registry.patch 失败如实报错（vanish 口径）", async () => {
 		const out = await setTabSeat(makeDeps({ patchFail: true }), "@1", "worker", "agent:tab_seat");

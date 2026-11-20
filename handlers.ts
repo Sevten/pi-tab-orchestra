@@ -99,6 +99,7 @@ import {
 	takeDownlink,
 } from "./delivery/downlink.ts";
 import { startWatchdog, type WatchdogHandle } from "./watchdog/watchdog.ts";
+import { backfillOwnIdentity, emitBackfillEvent } from "./domain/seat-identity-backfill.ts";
 import { reportDownlinkVersionDrift } from "./core/version-alert.ts";
 import { reconcileLedgersFireAndForget } from "./board/reconcile.ts";
 import { piSend, refreshQuestionStatus, type ExtensionState } from "./context.ts";
@@ -611,6 +612,32 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		s.ctlServer?.stop();
 		if (s.mySessionId) {
 			s.myTmuxWindowId = await tmux.currentWindowId();
+			// ① 残留裸行收编（2026-11-20 拍板）：本窗 registry 行存在但缺 sessionId 时，
+			// 用自身会话事实（会话 id、sessionFile 路径）回写。判据纯机械自证
+			// （目标窗 == 本进程 pane；缺身份才动）；已有 sessionId 的行绝不触碰
+			// （ownership 不变量）；实际回写落 system(seat-identity-backfill) 事件留痕、
+			// 幂等。回填后 seat 门禁（readPinnedSeat 按 sessionId 匹配）立即可解析——
+			// 本进程 session_start 早于任何门禁装配，监督面当场恢复。
+			try {
+				const reg = openRegistry();
+				const res = backfillOwnIdentity(
+					{
+						registryLoad: () => reg.load(),
+						patch: (id, fields) => reg.patch(id, fields),
+						emit: (record, sessionId) => emitBackfillEvent(record, sessionId, "session_start"),
+					},
+					{
+						sessionId: s.mySessionId || undefined,
+						sessionFile: s.mySessionFile || undefined,
+						windowId: s.myTmuxWindowId,
+					},
+				);
+				if (res.backfilled) {
+					debugLog("[pi-project-switcher]", `seat-identity-backfill: bare row ${s.myTmuxWindowId} adopted with own session identity`);
+				}
+			} catch (err) {
+				debugLog("[pi-project-switcher]", `seat-identity-backfill failed: ${err instanceof Error ? err.message : String(err)}`);
+			}
 			s.ctlServer = new CtlServer(ctlSocketPath(s.mySessionId), {
 				getState: () => ({
 					v: CTL_PROTOCOL_VERSION,

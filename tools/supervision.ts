@@ -43,8 +43,25 @@ import { tmuxUnavailableMessage, refreshQuestionStatus, type ExtensionState } fr
 import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { readFileSync } from "node:fs";
 import { setTabSeat, isSeatAction, SEAT_ACTIONS, type SeatAction } from "../domain/seat-op.ts";
+import { type OwnIdentityFacts } from "../domain/seat-identity-backfill.ts";
 
 export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): void {
+	/** ② 钉座写点身份回填（2026-11-20 拍板）：本进程会话事实（tab_seat 工具侧；
+	 *  与 /seat 命令侧同口径）。tmux 不可用/窗 id 取不到时 undefined，行为同旧版。 */
+	const ownIdentity = async (): Promise<OwnIdentityFacts | undefined> => {
+		try {
+			const windowId = await s.tmux.currentWindowId();
+			return windowId
+				? {
+						windowId,
+						sessionId: s.mySessionId || undefined,
+						sessionFile: s.mySessionFile || undefined,
+					}
+				: undefined;
+		} catch {
+			return undefined;
+		}
+	};
 	pi.registerTool({
 		name: "tab_ack",
 		label: "Acknowledge a tab delivery in the §6 disposition ledger",
@@ -438,6 +455,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 					currentWindowId: () => s.tmux.currentWindowId(),
 					excluded: (id) => loadUnmanagedConfig().excluded.has(id),
 					readText,
+					...(await (async () => { const oi = await ownIdentity(); return oi ? { ownIdentity: oi } : {}; })()),
 				},
 				params.windowId,
 				action as SeatAction,

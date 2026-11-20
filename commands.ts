@@ -37,6 +37,7 @@ import {
 import { projectName, type DispatchPlan } from "./dispatch/dispatch.ts";
 import { resolveSeat, type TabRecord } from "./domain/ownership.ts";
 import { setTabSeat } from "./domain/seat-op.ts";
+import { type OwnIdentityFacts } from "./domain/seat-identity-backfill.ts";
 import { buildHandoffBrief } from "./dispatch/templates.ts";
 import { makeHandoffHelpers } from "./tools/lifecycle.ts";
 import { runDispatch } from "./tools/spawn.ts";
@@ -49,6 +50,22 @@ type CommandCtx = Parameters<
 
 export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 	const { tmux, registry } = s;
+	/** ② 钉座写点身份回填（2026-11-20 拍板）：本进程会话事实（/seat 与 tab_seat
+	 *  共用；tmux 不可用/窗 id 取不到时 undefined，行为同旧版）。 */
+	const ownIdentity = async (): Promise<OwnIdentityFacts | undefined> => {
+		try {
+			const windowId = await tmux.currentWindowId();
+			return windowId
+				? {
+						windowId,
+						sessionId: s.mySessionId || undefined,
+						sessionFile: s.mySessionFile || undefined,
+					}
+				: undefined;
+		} catch {
+			return undefined;
+		}
+	};
 	const { handoffFactsFor, performHandoff, handoffReceipt } = makeHandoffHelpers(s);
 
 	/**
@@ -242,6 +259,7 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 					currentWindowId: () => tmux.currentWindowId(),
 					excluded: (id) => loadUnmanagedConfig().excluded.has(id),
 					readText,
+					...(await (async () => { const oi = await ownIdentity(); return oi ? { ownIdentity: oi } : {}; })()),
 				},
 				parts[0]!,
 				action as "pm" | "worker" | "clear",

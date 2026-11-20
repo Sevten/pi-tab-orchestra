@@ -16,6 +16,7 @@
  */
 import { emitEvent } from "../core/events.ts";
 import { seatSetPatch, resolveSeat, type TabRecord } from "./ownership.ts";
+import { backfillForSeatWrite, emitBackfillEvent, type OwnIdentityFacts } from "./seat-identity-backfill.ts";
 
 export type SeatAction = "pm" | "worker" | "clear";
 export const SEAT_ACTIONS: readonly SeatAction[] = ["pm", "worker", "clear"];
@@ -48,6 +49,9 @@ export interface SeatOpDeps {
 	/** 该窗是否在 /detach 排除清单内。 */
 	excluded(windowId: string): boolean;
 	readText(f: string): string;
+	/** ② 钉座写点身份回填（2026-11-20 拍板）：本进程会话事实（可选——注入方
+	 *  无自证能力时省略，行为同旧版）。 */
+	ownIdentity?: OwnIdentityFacts;
 }
 
 /**
@@ -61,8 +65,8 @@ export async function setTabSeat(
 	by: string,
 ): Promise<SeatChangeOutcome> {
 	const windowId = normalizeSeatWindowId(windowIdRaw);
-	const tabs = deps.listTabs();
-	const record = tabs.find((t) => t.windowId === windowId);
+	let tabs = deps.listTabs();
+	let record = tabs.find((t) => t.windowId === windowId);
 	if (!record) {
 		return {
 			ok: false,
@@ -84,14 +88,53 @@ export async function setTabSeat(
 			message: `Error: seat action takes pm | worker | clear (got "${action}").`,
 		};
 	}
-	// 本席不可自改席（改自家席位是自我拔插，避免自指翻转；用 /tabs 切过去后由对方席面管）
+	// ② 钉座写点身份回填（2026-11-20 拍板）：目标行缺 sessionId 且目标窗 ==
+	// 本进程 pane → 按同①自证口径回填；他窗缺身份 → 如实报「无法锚定」不猜；
+	// 已有 sessionId → 无动作放行。回填后再走正常护栏（本席判比也才有依据）。
+	let selfBackfillNote = "";
+	if (deps.ownIdentity) {
+		const bf = backfillForSeatWrite(
+			{
+				registryLoad: () => deps.listTabs(),
+				patch: (id, fields) => deps.patch(id, fields),
+				emit: (record2, sessionId) => emitBackfillEvent(record2, sessionId, by),
+			},
+			deps.ownIdentity,
+			windowId,
+			by,
+		);
+		// 回填被拒（他窗缺身份）= 无法锚定，如实报错不猜；回填成功则记一句说明
+		// 附在最终 message 里（不是错误）。
+		if (!bf.backfilled && bf.message) {
+			return { ok: false, level: "error", message: `Error: ${bf.message}` };
+		}
+		if (bf.backfilled) selfBackfillNote = bf.message;
+		// 回填成功后重读目标行：后续 seat-set 事件的 sessionId 留痕与“同项目 pm
+		// 共存”判定都以补齐身份后的记录为准。
+		const refreshed = deps.listTabs().find((t) => t.windowId === windowId);
+		if (refreshed) {
+			record = refreshed;
+			tabs = deps.listTabs();
+		}
+	}
+	// 本席自改护栏（③，2026-11-20 用户拍板解禁升格方向）：改自家席位原是自我拔插
+	// 全禁；现允许升格/恢复方向（无席恢复→pm/worker、worker→pm），降格（pm→worker）
+	// 与 clear 仍禁止自改（防自废监督）。动作照常落 seat-set 事件。
 	const selfId = await deps.currentWindowId();
 	if (selfId && selfId === windowId) {
-		return {
-			ok: false,
-			level: "error",
-			message: "Error: cannot change this session's own seat (seat ops target other tabs only).",
-		};
+		const resolve = (r: TabRecord | undefined) => (r ? resolveSeat(r, deps.readText) : undefined);
+		const beforeVerdict = resolve(record);
+		const upgrade =
+			(action === "pm" || action === "worker") &&
+			(!beforeVerdict || beforeVerdict.source === "heuristic" || beforeVerdict.seat === "worker");
+		if (!upgrade) {
+			return {
+				ok: false,
+				level: "error",
+				message:
+					"Error: cannot demote or clear this session's own seat (self-demote is self-defeating supervision; promote/recover directions are allowed since 2026-11-20).",
+			};
+		}
 	}
 	// 同项目唯一 pm 落点保护：把目标钉成 pm 时，若该项目已有另一活 pm（显式/钉座），
 	// 提示而不硬拒（显式席是操作者意志，last-write-wins；但事前可见）。
@@ -138,6 +181,7 @@ export async function setTabSeat(
 		level: notes.length > 0 ? "warning" : "info",
 		message:
 			`seat ${action === "clear" ? "cleared" : `set to ${action}`} for ${record.label} (${windowId}): ${before.seat}（${before.source}） → ${after.seat}（${after.source}）. History: system(seat-set) events, last-write-wins.` +
-			(notes.length > 0 ? `\n${notes.join("\n")}` : ""),
+			(notes.length > 0 ? `\n${notes.join("\n")}` : "") +
+			(selfBackfillNote ? `\n${selfBackfillNote}` : ""),
 	};
 }
