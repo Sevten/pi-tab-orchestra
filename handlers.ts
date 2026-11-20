@@ -14,6 +14,20 @@ import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { debugLog, debugLogger } from "./core/debug.ts";
 import { notifyQuiet } from "./core/ui-util.ts";
+import {
+	readStewardReadQuotaState,
+	writeStewardReadQuotaState,
+	stewardReadGate,
+	stewardReadQuota,
+	stewardReadQuotaHintText,
+} from "./domain/steward-read-quota.ts";
+
+/** steward read 配额接线：从 read 工具入参提取目标路径（M1 filePathOf 同款）。 */
+function filePathOfStewardRead(input: unknown): string {
+	if (typeof input !== "object" || input === null) return "";
+	const i = input as { file_path?: unknown; path?: unknown };
+	return typeof i.file_path === "string" ? i.file_path : typeof i.path === "string" ? i.path : "";
+}
 import { TAB_ENV_VAR } from "./infra/tabs.ts";
 import { openRegistry } from "./domain/ownership.ts";
 import { autoAdoptEnabled } from "./infra/adopt-auto.ts";
@@ -933,13 +947,46 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		if (guardEnabled()) {
 			const seat = seatIdentity(ctx);
 			if (seat.kind === "steward" || seat.kind === "pm" || seat.kind === "worker") {
+				const seatProject = seat.kind === "steward" ? selfProject(ctx.cwd) : seat.project;
+				// steward read 配额放行（2026-11-20 拍板收窄）：M1 对 steward 的 read
+				// 豁免拦截，改走跨项目配额（前 N 次放行，STATE_ROOT/steward-read-quota.json
+				// 按 sessionId 持久化；本席项目/清单外不计数；PI_PPS_STEWARD_READ_QUOTA=0
+				// = 不限制）。达限首拍信息层提示一次（notifyQuiet，非告警），后续拒+引导。
+				if (seat.kind === "steward" && event.toolName === "read") {
+					const target = filePathOfStewardRead((event as { input?: unknown }).input);
+					if (target) {
+						const sid = ctx.sessionManager.getSessionId() ?? "unknown";
+						const state = readStewardReadQuotaState(resolveStateRoot());
+						const cur = state.sessions[sid]?.count ?? 0;
+						const verdict = stewardReadGate(s.registry.load(), {
+							toolName: "read",
+							targetPath: target,
+							stewardProject: seatProject!,
+							count: cur,
+						});
+						if (!verdict.allowed) return { block: true, reason: verdict.reason };
+						if (verdict.foreign) {
+							const quota = stewardReadQuota();
+							if (verdict.count === quota) {
+								// 刚达限：信息层提示一次（状态记 hinted，非告警）。
+								if (!state.sessions[sid]?.hinted) notifyQuiet(ctx, stewardReadQuotaHintText(quota), "info");
+								state.sessions[sid] = { count: verdict.count, hinted: true };
+							} else {
+								state.sessions[sid] = { count: verdict.count, hinted: state.sessions[sid]?.hinted };
+							}
+							writeStewardReadQuotaState(resolveStateRoot(), state); // 落盘跨回合存活
+						}
+						// 放行：跳过 M1 read 拦截（write/edit/bash 仍走下方统一拦截面）。
+						return undefined;
+					}
+				}
 				// 只读在册记录（不 reconcile([])：空活窗集曾是整份清账事故源，2026-11-20 排查单）
 				const err = convocationToolError(s.registry.load(), {
 					toolName: event.toolName,
 					input: (event as { input?: unknown }).input,
 					// steward 席本席项目 = 本进程 cwd（M1：对一切已知项目目录零接触，
 					// 自身目录与状态目录除外——状态目录不在 registry 清单，天然不拦）。
-					seatProject: seat.kind === "steward" ? selfProject(ctx.cwd) : seat.project,
+					seatProject,
 				});
 				if (err) return { block: true, reason: err };
 			}

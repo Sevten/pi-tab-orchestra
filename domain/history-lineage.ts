@@ -29,7 +29,8 @@ function projectMatches(a: string, b: string): boolean {
  * steward 席豁免（2026-11-20 用户拍板；与 convocation-action.stewardExempt
  * 同款机械判据，注释互引）：调用者席位归属项目 = /opt/workspace/steward
  * （大管家正席）→ 直接放行（监督他项目会话历史是大管家正权监督面）。
- * 只给 steward 项目归属的席，不给普通窗。
+ * 只给 steward 项目归属的席，不给普通窗。豁免不动（拍板保留：监督+治席）；
+ * M1 处 steward 豁免已收窄为仅 read 配额（domain/steward-read-quota.ts）。
  */
 function stewardExempt(callerProject: string | undefined): boolean {
 	if (!callerProject) return false;

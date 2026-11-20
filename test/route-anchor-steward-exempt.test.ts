@@ -158,14 +158,14 @@ test("B① steward 席 read 他项目文件放行（M1）", () => {
 	assert.equal(err, undefined);
 });
 
-test("B①b steward 席 bash 含他项目路径放行（M1 命令面同口径）", () => {
+test("B①b steward 席 bash 含他项目路径：M1 收窄后照拦（2026-11-20 拍板：仅 read 配额豁免）", () => {
 	const err = convocationToolError(otherRows as never, {
 		toolName: "bash",
 		input: { command: `tail -20 ${OTHER}/code/a.ts` },
 		seatProject: STEWARD,
 		env: {},
 	});
-	assert.equal(err, undefined);
+	assert.ok(err, "steward 跨项目 bash 应恢复拦截");
 });
 
 test("B② steward 席 tab_history 他项目行放行（history-lineage）", () => {

@@ -78,7 +78,9 @@ export function callerOwnsRow(
  * /opt/workspace/steward（大管家正席）→ 直接放行。判据机械（seatProject
  * 字符串比对，与既有 callerProject/seatProject 同尺：全路径归一等价 或
  * 末段 slug 等价），不做语义猜测；豁免只给 steward 项目归属的席，不给普通窗。
- * 与 history-lineage / convocation（M1）两处豁免口径一致，注释互引。
+ * 与 history-lineage 豁免口径一致，注释互引；M1（convocation.ts）的 steward
+ * 豁免已于 2026-11-20 收窄为仅 read 配额放行（steward-read-quota.ts），本处
+ * M5 豁免不动（拍板保留：监督+治席）。
  */
 export function stewardExempt(seatProject: string | undefined): boolean {
 	if (!seatProject) return false;
