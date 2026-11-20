@@ -74,10 +74,17 @@ interface SetupOpts {
 
 function setup(dir: string, opts: SetupOpts = {}) {
 	const tmux = fakeTmux(opts.extraWindows);
-	const registry = fakeRegistry(opts.records ?? [
+	const registryRows = opts.records ?? [
 		rec({ windowId: "@self", label: "steward", project: "/steward" }),
 		rec({ windowId: "@tgt", label: "proj-a-abc123", project: "/proj/a", sessionId: "a-1", sessionFile: "/s/a.jsonl", seatExplicit: "pm" }),
-	]);
+	];
+	const registry = fakeRegistry(registryRows);
+	// seat=pm 建席路径：供给产物自身补进真身校验读点（fakeRegistry 无 @new 行——
+	// 供给返回即视为已锦定的新真身行）。
+	const provRow: Partial<TabRecord> = {
+		windowId: "@new", label: "proj-a-fresh123", project: "/proj/a",
+		sessionId: "new-1", sessionFile: "/s/new.jsonl",
+	};
 	if (opts.demotePatchFails) {
 		const orig = registry.patch;
 		registry.patch = (windowId: string, fields: Partial<TabRecord>) =>
@@ -92,6 +99,9 @@ function setup(dir: string, opts: SetupOpts = {}) {
 		tmux,
 		registry,
 		mailboxDir: dir,
+		// seat=pm 建席路径：供给后的新行由 fakeRegistry patch 落笔（真身校验按行读）。
+		registryRowOf: (windowId: string) =>
+			([...registryRows, provRow as TabRecord].find((r) => r.windowId === windowId)) as never,
 		self: { label: "steward", project: "/steward", sessionId: "steward-1", file: "/s/steward.jsonl", windowId: "@self" },
 		appendRouteEntry: (_type: string, _data?: unknown) => undefined,
 		now: () => new Date("2026-11-19T10:00:00.000Z"),

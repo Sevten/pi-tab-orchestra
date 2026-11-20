@@ -19,6 +19,7 @@ import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-w
 import { Type } from "typebox";
 import { statSync, readFileSync } from "node:fs";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
+import { assertDownlinkTargetAnchored } from "../context.ts";
 import { listSessions } from "../infra/discovery.ts";
 import { runDispatch } from "./spawn.ts";
 import { writeDownlink } from "../delivery/downlink.ts";
@@ -104,6 +105,12 @@ export interface RouteDeps {
 	existsDir?: (p: string) => boolean;
 	/** 项目会话列举（默认 listSessions，按 modified 降序；测试注入）。 */
 	listSessionsFn?: (project: string) => Promise<{ file: string; modified: string }[]>;
+	/** 发件真身校验的 registry 单行读点（A 项 2026-11-20）：按 windowId 现读
+	 *  一行（建席供给后的行必须现读，非派遣时快照）。缺省未注入时跳过校验
+	 *  （向后兼容旧测试/调用方）；生产接线 depsFor 必注入。 */
+	registryRowOf?: (windowId: string) =>
+		| { windowId: string; label?: string; sessionId?: string; sessionFile?: string; releasedAt?: string }
+		| undefined;
 	/** 候选会话文件全文读取（SEAT-SINGLE-PM 拍板③启发式扫描；缺省 readFileSync；
 	 *  测试注入。读不到返回 ""）。 */
 	readSessionText?: (file: string) => string;
@@ -442,6 +449,27 @@ export async function runRoute(
 	const sourceLabel = deps.self.label || projectName(deps.self.project);
 	const inMarker = hasMessage ? buildRouteInMarker(sourceLabel, at) : "";
 
+	// 发件寻址真身校验（2026-11-20 route 落信校验补装单；与 tab_message 的
+	// assertDownlinkTargetAnchored 同款，真机首例：steward→PM route 声称成功但
+	// 信未落邮箱，dead-letter 出现 targetSessionId:None 幽灵信）。带话路由时，
+	// 寻址产物必须锦定 registry 真身——活行（未 release）且 sessionId/sessionFile
+	// 与之匹配；单行读点走 deps.registryRowOf（接线层注入，向后兼容旧测试/调用方：
+	// 未注入时跳过校验；生产接线 depsFor 必注入）。校验不过 → route 如实报错：
+	// 信未落盘、不记面包屑、不落账、不切焦点，不留「面包屑记了链路但信丢了」的
+	// 假成功。纯切现场（go 形态）无落信，不在此扩口径（送达另一层——活窗但无
+	// ctl——按现状保留）。
+	if (hasMessage && deps.registryRowOf) {
+		const row = deps.registryRowOf(target.windowId!);
+		const anchorError = assertDownlinkTargetAnchored(row ? [row] : [], target.windowId!, targetSessionId);
+		if (anchorError)
+			return {
+				ok: false,
+				message:
+					`Error: route delivery failed — envelope NOT written to mailbox (target ${target.label}, ` +
+					`project ${target.project}, resolved sessionId '${targetSessionId}'). ${anchorError}`,
+			};
+	}
+
 	// 入站下行（仅带话路由）：标记行 + 用户原话 verbatim（原话只下行，路由者评论不下传）；
 	// 纯切现场零下行——机械原语不带任何内容。
 	const mail = hasMessage
@@ -679,6 +707,10 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 		onRouteClear: (info) => {
 			s.routeClearPending = info;
 		},
+		// A 项（2026-11-20）：发件真身校验的 registry 行读点（单行即时读，非
+		// 派遣时的 records 快照——建席路径供给后的行必须现读）。
+		registryRowOf: (windowId: string) =>
+			s.registry.load().find((r) => r.windowId === windowId),
 		// P1 1.3 默认供给：复用 runDispatch（tab_spawn 机制，不改语义）。
 		// clean 无 briefing / adopt 无 kickoff → buildDispatchMessage 为空 →
 		// 无任务书、无 kickoff watcher——窗口开了就等人说话，行为由项目

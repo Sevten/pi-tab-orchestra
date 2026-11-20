@@ -16,13 +16,24 @@
  * 红线：纯函数、零 LLM、零写路径；registry 格式零变更。
  */
 
-import { sameProject, guardEnabled } from "./convocation.ts";
+import { sameProject, guardEnabled, STEWARD_HOME_PROJECT } from "./convocation.ts";
 
 const lastSeg = (p: string): string => p.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).pop() ?? p;
 
 /** 项目等价：全路径等价 或 末段 slug 等价（事件日志 project 存 slug）。 */
 function projectMatches(a: string, b: string): boolean {
 	return sameProject(a, b) || lastSeg(a) === lastSeg(b);
+}
+
+/**
+ * steward 席豁免（2026-11-20 用户拍板；与 convocation-action.stewardExempt
+ * 同款机械判据，注释互引）：调用者席位归属项目 = /opt/workspace/steward
+ * （大管家正席）→ 直接放行（监督他项目会话历史是大管家正权监督面）。
+ * 只给 steward 项目归属的席，不给普通窗。
+ */
+function stewardExempt(callerProject: string | undefined): boolean {
+	if (!callerProject) return false;
+	return sameProject(callerProject, STEWARD_HOME_PROJECT);
 }
 
 /** registry 行的只读投影（TabRecord 子集，测试可注入）。 */
@@ -132,6 +143,8 @@ export function checkHistoryLineage(
 	// 拼写正名别名一并接受（任务口径 PI_PPS_CONVOCATION_GUARD；仓内历史键 CONVOCTION 同义）
 	const off = (key: string) => (env[key] ?? "").trim().toLowerCase() === "off";
 	if (off("PI_PPS_CONVOCATION_GUARD") || off("PI_PPS_CONVOCTION_GUARD")) return { ok: true };
+	// steward 席豁免：大管家监督他项目会话历史属正权监督面，放行。
+	if (stewardExempt(deriveCallerProject(opts.registryRows, opts.callerSessionId))) return { ok: true };
 	const display =
 		target.label ?? target.sessionId ?? (target.windowId ? `window ${target.windowId}` : "target");
 	const callerProject = deriveCallerProject(opts.registryRows, opts.callerSessionId);

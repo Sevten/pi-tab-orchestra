@@ -48,6 +48,13 @@ export function selfProject(cwd: string): string {
 }
 
 /**
+ * steward 大管家正席归属项目（2026-11-20 用户拍板「steward 席豁免」的机械
+ * 判据锚点）：本席归属项目 = /opt/workspace/steward → M1 / M5 / history-lineage
+ * 三道门禁直接放行（正权监督面）。豁免只给 steward 项目归属的席，不给普通窗。
+ */
+export const STEWARD_HOME_PROJECT = "/opt/workspace/steward";
+
+/**
  * 调用者席位的归属项目（席位判定口径的落点）：调用会话命中本项目活席记录
  * （sessionId 或 sessionFile uuid 段匹配，callerIsProjectPm 同款匹配）即视为
  * 该项目席位——无论席别（pm 席与普通 worker 席都守自己的项目边界；
@@ -181,6 +188,12 @@ export function convocationToolError(
 ): string | undefined {
 	if (!guardEnabled(opts.env)) return undefined;
 	if (!opts.seatProject) return undefined; // 无席位身份（被派遣 tab 等）→ 不拦
+	// steward 席豁免（2026-11-20 用户拍板；与 convocation-action.stewardExempt /
+	// history-lineage.stewardExempt 口径一致，注释互引）：本席归属项目 =
+	// /opt/workspace/steward → 大管家正权监督面（跨项目 read/write/edit 与
+	// 运维命令）直接放行。判据机械（seatProject 字符串比对，含末段 slug 等价）。
+	const seatP = opts.seatProject.replace(/[\\/]+$/, "");
+	if (sameProject(seatP, STEWARD_HOME_PROJECT)) return undefined;
 	if (M1_FILE_TOOLS.has(opts.toolName)) {
 		const p = filePathOf(opts.input);
 		if (!p) return undefined;

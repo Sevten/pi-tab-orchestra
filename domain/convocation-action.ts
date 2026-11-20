@@ -23,7 +23,7 @@
  * 红线：纯函数、零 LLM、零写路径；registry 格式零变更。
  */
 
-import { sameProject, guardEnabled, sessionHomeProject, selfProject } from "./convocation.ts";
+import { sameProject, guardEnabled, sessionHomeProject, selfProject, STEWARD_HOME_PROJECT } from "./convocation.ts";
 
 /** registry 行的只读投影（TabRecord 子集，测试可注入）。 */
 export interface ActionRegistryRow {
@@ -74,6 +74,18 @@ export function callerOwnsRow(
 }
 
 /**
+ * steward 席豁免（2026-11-20 用户拍板「steward 席豁免」）：本席归属项目 =
+ * /opt/workspace/steward（大管家正席）→ 直接放行。判据机械（seatProject
+ * 字符串比对，与既有 callerProject/seatProject 同尺：全路径归一等价 或
+ * 末段 slug 等价），不做语义猜测；豁免只给 steward 项目归属的席，不给普通窗。
+ * 与 history-lineage / convocation（M1）两处豁免口径一致，注释互引。
+ */
+export function stewardExempt(seatProject: string | undefined): boolean {
+	if (!seatProject) return false;
+	return sameProject(seatProject, STEWARD_HOME_PROJECT);
+}
+
+/**
  * M5 动手面门禁（纯函数）。返回 undefined = 放行；字符串 = 拒绝文案。
  *
  * 判定顺序：
@@ -104,6 +116,8 @@ export function checkHandsOnTarget(
 	const env = opts.env ?? {};
 	const off = (key: string) => (env[key] ?? "").trim().toLowerCase() === "off";
 	if (off("PI_PPS_CONVOCATION_GUARD") || off("PI_PPS_CONVOCTION_GUARD")) return undefined;
+	// steward 席豁免（本文件头 stewardExempt 注释）：大管家正权监督面放行。
+	if (stewardExempt(opts.callerProject)) return undefined;
 
 	const row = opts.registryRows.find((r) => r.windowId === windowId);
 	if (!row || !opts.callerSessionId) return undefined; // 无主行不拦；调用者身份不可知不拦（M1 同款）

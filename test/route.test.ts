@@ -338,6 +338,10 @@ test("1.3 失活复活：route 走 adopt 唯一死记录的最新会话，历史
 				],
 			},
 			mailboxDir: dir,
+			// adopt 复活路径：供给产物 sessionId 与失活行真身一致（行可锦定），
+			// 真身校验按行读通过。
+			registryRowOf: (windowId: string) =>
+				({ windowId: "@revived", label: "proj-a-abc123", sessionId: "a-old", sessionFile: "/s/a-old.jsonl" }),
 			self: { label: "steward", project: "/steward", sessionId: "steward-1", file: "/s/steward.jsonl", windowId: "@self" },
 			now: () => new Date("2026-11-15T12:00:00.000Z"),
 			existsDir: () => true,
