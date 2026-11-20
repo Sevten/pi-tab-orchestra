@@ -40,6 +40,7 @@ import { resolveOriginSessionId } from "../delivery/delivery.ts";
 import {
 	piSend,
 	refreshQuestionStatus,
+	assertDownlinkTargetAnchored,
 	resolveManagedSocket,
 	tmuxUnavailableMessage,
 	unreachableHint,
@@ -112,6 +113,10 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			const tabs = registry.reconcile(await s.tmux.listWindows());
 			const resolved = resolveManagedSocket(tabs, params.windowId);
 			if ("error" in resolved) return textResult(String(resolved.error));
+			// 发件寻址真身校验（2026-11-20 最小修复单）：解析产物必须锚定 registry 真身，
+			// 否则拒发不落邮箱（幽灵地址邮件永不可取且无任何可见信号）。
+			const anchorError = assertDownlinkTargetAnchored(tabs, params.windowId, resolved.sessionId);
+			if (anchorError) return textResult(anchorError);
 			// 源会话坐标（2026-11-17 拍板「无条件附加」）：task:true 任务书与 tab_spawn
 			// 同口径，尾部机械追加定位坐标；task:false 通知类不占版面。
 			const text = params.task

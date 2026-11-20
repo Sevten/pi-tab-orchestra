@@ -186,5 +186,42 @@ export const resolveManagedSocket = (
 	return { sessionId, label: tab.label ?? windowId } as const;
 };
 
+/**
+ * 发件寻址真身校验（2026-11-20 最小修复单，用户拍板口径）：tab_message 解析出的
+ * targetSessionId 必须锚定 registry 真身——活行（未 release）且 sessionId/sessionFile
+ * 与之匹配，或（防窗口行时序）目标行存在且行内 sessionId 即该 id。解析产物无真身
+ * 锚定（陈旧线路测试态 id 等幽灵地址）→ 拒发，不落邮箱——本案形态：邮件永不可取、
+ * 无死信、无可见信号，宁可发件时报错。
+ */
+export const assertDownlinkTargetAnchored = (
+	tabs: { windowId: string; label?: string; sessionFile?: string; sessionId?: string; releasedAt?: string }[],
+	windowId: string,
+	targetSessionId: string,
+) => {
+	const tab = tabs.find((t) => t.windowId === windowId);
+	if (!tab)
+		return (
+			`Error: window ${windowId} is not a managed tab (unknown, closed, or excluded from management). ` +
+			`Run list_tabs to see what is managed; a newly opened pi window is auto-adopted within ~15 s.`
+		);
+	const liveMatch =
+		!tab.releasedAt &&
+		(tab.sessionId === targetSessionId ||
+			(tab.sessionFile?.includes(targetSessionId) ?? false));
+	const rowMatch = tab.sessionId === targetSessionId;
+	if (!liveMatch && !rowMatch) {
+		const known = tab.sessionId ?? (tab.sessionFile ? sessionIdFromSessionFile(tab.sessionFile) : null);
+		return (
+			`Error: refusing to queue downlink — resolved targetSessionId '${targetSessionId}' does not anchor to ` +
+			`the registry identity of tab ${tab.label ?? windowId}` +
+			(known ? ` (its live session id is '${known}')` : " (its live session id is not recorded)") +
+			(!tab.releasedAt ? "." : " and the row is released.") +
+			" This looks like a stale/ghost address; retry with the tab's windowId (from tab_board) so the target " +
+			"resolves to its real session. Nothing was written to the mailbox."
+		);
+	}
+	return null;
+};
+
 export const unreachableHint = (label: string, what: string) =>
 	`Error: ${label}'s control plane is unreachable (no ctl socket / not answering). It may be a dead process or not a pi-project-switcher tab. Report this honestly; ${what} requires the tab to be alive.`;
