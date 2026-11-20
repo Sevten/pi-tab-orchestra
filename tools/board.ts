@@ -8,6 +8,8 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { Type } from "typebox";
 import { debugLogger } from "../core/debug.ts";
 import { textResult } from "../core/ui-util.ts";
@@ -18,6 +20,8 @@ import { sourceLabel } from "../infra/manage-scope.ts";
 import { openRegistry } from "../domain/ownership.ts";
 import { renderHistory, readSessionReading, type HistoryView } from "../domain/session-reader.ts";
 import { resolveHistoryTarget } from "../domain/history-resolve.ts";
+import { checkHistoryLineage, type LineageEvent } from "../domain/history-lineage.ts";
+import { readEvents, resolveEventsRoot, UNKNOWN_PROJECT_SLUG, DEGRADED_DIR_NAME } from "../core/events.ts";
 import { collectRecords, currentSnapshots, refreshOwnershipContext } from "../board/board.ts";
 import { annotateSnapshotRunning } from "../domain/reconcile-core.ts";
 import { applyBoardFilter, validateBoardFilter, zeroHitNote } from "../domain/board-filter.ts";
@@ -168,7 +172,38 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				}),
 			),
 		}),
-		async execute(_id, params) {
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			const callerSessionId = ctx.sessionManager.getSessionId();
+			const lineageDeny = (display: string, reason: string) =>
+				textResult(`Error: ${reason}`);
+			// 血缘门禁（2026-11-20 拍板）：深度内容读取限本席血缘；台账级（tab_board/
+			// portfolio/list_sessions）不受限。逃生口 PI_PPS_CONVOCATION_GUARD=off。
+			const lineageCheck = (): { display: string; deny?: string } => {
+				try {
+					const rows = openRegistry().load();
+					// 事件血缘读点：stateRoot/events/<slug>/events.jsonl 全 slug 合并（读，不加锁、不写）。
+					const events: LineageEvent[] = [];
+					const stateRoot = process.env["PI_PROJECT_SWITCHER_STATE_ROOT"]?.trim() || undefined;
+					const eventsDir = join(resolveEventsRoot(undefined, stateRoot), "..");
+					if (existsSync(eventsDir)) {
+						for (const d of readdirSync(eventsDir, { withFileTypes: true })) {
+							if (!d.isDirectory() || d.name === DEGRADED_DIR_NAME || d.name === UNKNOWN_PROJECT_SLUG) continue;
+							try {
+								events.push(...(readEvents(join(eventsDir, d.name)) as LineageEvent[]));
+							} catch { /* 单 slug 损坏跳过 */ }
+						}
+					}
+					const verdict = checkHistoryLineage(
+						{ ...(params.windowId ? { windowId: params.windowId } : {}), ...(params.label ? { label: params.label } : {}), ...(params.sessionId ? { sessionId: params.sessionId } : {}) },
+						{ callerSessionId, registryRows: rows, events },
+					);
+					if (!verdict.ok) {
+						const display = params.label ?? params.sessionId ?? params.windowId ?? "target";
+						return { display, deny: verdict.reason };
+					}
+				} catch { /* 门禁读点异常：保守不拦（护栏是教学性反馈，非安全边界） */ }
+				return { display: params.label ?? params.sessionId ?? params.windowId ?? "target" };
+			};
 			const readAndRender = (sessionFile: string, display: string) => {
 				const view: HistoryView =
 					params.view === "messages" || params.view === "full" || params.view === "tree" || params.view === "raw"
@@ -204,6 +239,9 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				}
 			};
 			if (params.windowId && insideTmux()) {
+				// 血缘门禁（2026-11-20 拍板）：先判后读，两路径共守
+				const lin = lineageCheck();
+				if (lin.deny) return lineageDeny(lin.display, lin.deny);
 				// 补录二十二④不回归：原 tmux 路径（权威名单 + registry 对账）原样保留。
 				const registry = openRegistry();
 				const alive = await s.tmux.listWindows();
@@ -236,6 +274,8 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			}
 			// 补录二十二①③：文件回退路径——tmux 不可达，或按 label/sessionId 定位
 			// （含已自退/已回执 tab：registry 已被 reconcile 清掉时走事件日志）。只读，不写目标会话。
+			const lin = lineageCheck();
+			if (lin.deny) return lineageDeny(lin.display, lin.deny);
 			const resolved = resolveHistoryTarget(
 				{ windowId: params.windowId, label: params.label, sessionId: params.sessionId },
 				{ registryTabs: openRegistry().load() },
