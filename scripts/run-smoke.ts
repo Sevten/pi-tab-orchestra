@@ -36,7 +36,7 @@ interface Case {
 	guards: string;
 }
 
-/** 零模型冒烟清单（12 个；顺序 = 由基础到集成）。 */
+/** 零模型冒烟清单（13 个；顺序 = 由基础到集成）。 */
 const CASES: Case[] = [
 	{ file: "smoke-17.ts", minMarks: 12, guards: "信封结构化 / 处置台账 / 系统通知入队（补录十七）" },
 	{ file: "smoke-align.ts", minMarks: 6, guards: "COMM-ARCH-V2 对齐：接收人 / 懒注入折叠 / 死信 / 作者标记" },
@@ -49,6 +49,7 @@ const CASES: Case[] = [
 	{ file: "smoke-origin-budget.ts", minMarks: 0, guards: "origin 回合预算：无配置场地软提醒、长动作不拦截" },
 	{ file: "smoke-retire.ts", minMarks: 10, guards: "退役≠移除：真实注册面 + 顾问行为面 + 反向" },
 	{ file: "smoke-seat-pm.ts", minMarks: 2, guards: "SEAT-SINGLE-PM 路径 A：正席唯一 + go 零下行" },
+	{ file: "smoke-seat-backfill.ts", minMarks: 10, guards: "裸行收编+钉座回填+本席自认领解禁（2026-11-20 拍板①②③）" },
 	{ file: "events-smoke.ts", minMarks: 0, guards: "事件日志与旧存储真机对照（BOARD §12 P1）" },
 ];
 
