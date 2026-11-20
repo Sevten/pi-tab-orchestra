@@ -261,7 +261,11 @@ export type PinnedSeat = "pm" | "worker";
 /**
  * 读点：会话钉死的席位（补录三十·方案 2 拍板 2026-11-17）。按 sessionId 匹配
  * registry 记录（sessionFile 文件名内含 uuid 段，或 attached 记录的 sessionId）。
- * 无匹配或老记录无 seat 字段 → undefined（调用方保守回退 env+来件判定）。
+ * 吸收优先级链的显式与钉座两层（⑤号修复 2026-11-20：此前裸读 .seat 漏掉
+ * seatExplicit，用户 /seat 改席后门禁仍按旧钉座/无席判定——回退优先级链最
+ * 高层 explicit）。无显式无钉 → undefined（保守回退 env+来件判定）：不动用
+ * seatHeuristic，因 seatOf 的无钉语义是「回退邮箱机械判据」，若在此返回启发
+ * 式席会把启发式结果固化成「恒定席」，改变门禁回退语义（差异记入回执）。
  */
 export function pinnedSeatOf(
 	records: TabRecord[],
@@ -271,7 +275,8 @@ export function pinnedSeatOf(
 	const rec = records.find(
 		(t) => t.sessionId === sessionId || (t.sessionFile?.includes(sessionId) ?? false),
 	);
-	return rec?.seat;
+	if (!rec) return undefined;
+	return rec.seatExplicit ?? rec.seat;
 }
 
 /**

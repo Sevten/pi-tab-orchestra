@@ -74,6 +74,10 @@ describe("pinnedSeatOf（registry 读点，按 sessionId 匹配）", () => {
 		reg.save([rec({ windowId: "@2", label: "b", sessionId: "aaa", seat: "worker" })]);
 		assert.equal(pinnedSeatOf(reg.load(), "aaa"), "worker");
 	});
+	test("seatExplicit 优先于钉座（⑤号修复：/seat 改席后门禁立即可解析）", () => {
+		reg.save([rec({ windowId: "@4", label: "d", sessionId: "exp-1", seat: "worker", seatExplicit: "pm" })]);
+		assert.equal(pinnedSeatOf(reg.load(), "exp-1"), "pm");
+	});
 	test("无匹配 / 无 seat 字段 / 无 sessionId → undefined（保守回退）", () => {
 		reg.save([rec({ windowId: "@3", label: "c" })]);
 		assert.equal(pinnedSeatOf(reg.load(), "nope"), undefined);
