@@ -9,8 +9,8 @@
  * 回填口径（纯机械自证，非猜测）：
  *   - 仅限「目标窗 == 本进程所在窗（$TMUX_PANE 解析）」的场景——本进程对自身
  *     env/会话事实（PI 会话 id + sessionFile 路径）有第一手知识；
- *   - 仅回填缺 sessionId 的行；**已有 sessionId 的行绝不触碰**（ownership 不变量：
- *     一个会话文件同时只能被一个 pi 进程打开，回写即越权改账）；
+ *   - 缺 sessionId 的行：直接回填；已有 sessionId 但 ≠ 本进程的行：走再锚定
+ *     判据（见下方 re-anchor 注释块），机械自证同一窗才更新；
  *   - sessionFile 也不回写已有值（同不变量）；sessionId 与 sessionFile 一并补齐；
  *   - 幂等：行已带身份 = 无动作；行不存在 = 无动作（如实报告）；
  *   - 每次实际回写落 system(subtype=seat-identity-backfill) 事件留痕。
@@ -20,6 +20,21 @@
 
 import { emitEvent } from "../core/events.ts";
 import type { TabRecord } from "./ownership.ts";
+
+/**
+ * 同窗会话轮换再锚定（2026-11-20 缺陷②拍板）：本窗行 sessionId 过期（大管家窗
+ * reload 后新会话接管）时，机械自证同一窗后更新行身份。判据三重：
+ *   ① 目标窗 == 本 pane（既有）；
+ *   ② 行 sessionFile 与本进程 sessionFile 的编码项目目录段一致
+ *      （session 目录名形如 `--<encoded-cwd>--/…jsonl`，中段同段即同项目家）；
+ *   ③ 旧 sessionFile 已终结（文件不存在，或 mtime 早于本进程 sessionFile 创建）。
+ * 三者齐备才动；任一不满足 → 拒触（不猜、无目录段可比对不猜、clear 不碰）。
+ *
+ * 「绝不触碰」收窄口径：**不同窗绝不触碰，同窗换会话 = 合法再锚定**
+ * （2026-11-20 用户实证拍板：大管家 reload 后旧 sessionId 锁行导致
+ * deriveCallerProject 落空、route/history 校验拒）。ownership 不变量
+ * 「一个会话文件同时只能被一个 pi 进程打开」不受影响——旧会话已终结才写。
+ */
 
 export interface OwnIdentityFacts {
 	/** 本进程 PI 会话 id（ctx.sessionManager.getSessionId() / PI_SESSION_ID 口径）。 */
@@ -35,6 +50,12 @@ export interface BackfillDeps {
 	/** registry.patch（锁内定点补丁）；缺 sessionId 行的回写走这里。 */
 	patch(windowId: string, fields: Partial<TabRecord>): TabRecord | undefined;
 	emit(record: TabRecord, sessionId: string): void;
+	/**
+	 * 再锚定判据③：旧 sessionFile 是否已终结（不存在于磁盘，或 mtime 早于
+	 * 本进程 sessionFile 创建时间）。由调用方注入 fs 实现，纯函数可单测；
+	 * 未提供 = 无机械证据 → 拒触。
+	 */
+	oldSessionTerminated?(oldSessionFile: string, ownSessionFile: string): boolean;
 }
 
 export interface BackfillOutcome {
@@ -47,12 +68,33 @@ export interface BackfillOutcome {
 		| "no-row"
 		| "already-identified"
 		| "row-vanished"
-		| "backfilled";
+		| "backfilled"
+		// 再锚定专属（缺陷②）：
+		| "reanchored"
+		| "reanchor-same-id"
+		| "reanchor-no-sessionfile"
+		| "reanchor-dir-segment-mismatch"
+		| "reanchor-dir-segment-unavailable"
+		| "reanchor-old-still-active"
+		| "reanchor-no-probe";
+}
+
+/**
+ * 提取 pi 会话文件的编码项目目录段：sessionFile 形如
+ * `<state>/sessions/--<encoded-cwd>--/<ts>_<uuid>.jsonl`，取父目录名去掉首尾
+ * `--` 即编码段。任一侧取不到 → undefined（不可比对，不猜）。
+ */
+export function sessionDirSegment(sessionFile: string | undefined): string | undefined {
+	if (!sessionFile) return undefined;
+	const dir = sessionFile.replace(/[\\/]+$/, "").split(/[\\/]/).slice(0, -1).pop();
+	if (!dir || !dir.startsWith("--") || !dir.endsWith("--")) return undefined;
+	return dir.slice(2, -2);
 }
 
 /**
  * 本席自证回填：本窗行存在且缺 sessionId 时，用自身会话事实回写
- * sessionId/sessionFile。已有 sessionId 的行绝不触碰。
+ * sessionId/sessionFile；行 sessionId 与本进程不同（同窗会话轮换）且三重机械
+ * 自证齐备时，合法再锚定（更新 sessionId/sessionFile，事件留痕 action=re-anchor）。
  */
 export function backfillOwnIdentity(deps: BackfillDeps, facts: OwnIdentityFacts): BackfillOutcome {
 	if (!facts.windowId) return { backfilled: false, reason: "no-window-id" };
@@ -60,9 +102,28 @@ export function backfillOwnIdentity(deps: BackfillDeps, facts: OwnIdentityFacts)
 	const rows = deps.registryLoad();
 	const record = rows.find((t) => t.windowId === facts.windowId);
 	if (!record) return { backfilled: false, reason: "no-row" };
-	if (typeof record.sessionId === "string" && record.sessionId.trim() !== "") {
-		// 已有身份：ownership 不变量优先，绝不回写（哪怕内容与本进程不同——那是账的
-		// 问题，不是本函数的授权范围；如实报告即可）。
+	const rowSid = typeof record.sessionId === "string" ? record.sessionId.trim() : "";
+	if (rowSid && rowSid !== facts.sessionId) {
+		// 已有 sessionId 但与本进程不同 → 再锚定判据（缺陷②）。同 id 幂等。
+		if (!facts.sessionFile) return { backfilled: false, reason: "reanchor-no-sessionfile" };
+		const ownSeg = sessionDirSegment(facts.sessionFile);
+		const rowSeg = sessionDirSegment(record.sessionFile);
+		if (!ownSeg || !rowSeg) return { backfilled: false, reason: "reanchor-dir-segment-unavailable" };
+		if (ownSeg !== rowSeg) return { backfilled: false, reason: "reanchor-dir-segment-mismatch" };
+		if (!deps.oldSessionTerminated) return { backfilled: false, reason: "reanchor-no-probe" };
+		if (!record.sessionFile || !deps.oldSessionTerminated(record.sessionFile, facts.sessionFile)) {
+			return { backfilled: false, reason: "reanchor-old-still-active" };
+		}
+		const next = deps.patch(facts.windowId, {
+			sessionId: facts.sessionId,
+			sessionFile: facts.sessionFile,
+		});
+		if (!next) return { backfilled: false, reason: "row-vanished" };
+		emitReanchorEvent(next, facts.sessionId);
+		return { backfilled: true, reason: "reanchored" };
+	}
+	if (rowSid) {
+		// 同 id：幂等无动作。
 		return { backfilled: false, reason: "already-identified" };
 	}
 	const next = deps.patch(facts.windowId, {
@@ -90,6 +151,31 @@ export function emitBackfillEvent(
 			sessionId,
 			windowId: record.windowId,
 			by,
+		},
+		...(stateRoot ? [{ stateRoot }] : []),
+	);
+}
+
+/**
+ * 再锚定事件留痕：system(subtype=seat-identity-backfill, action=re-anchor)。
+ * 记录旧 sessionId → 新 sessionId 换防轨迹，供回溯审计（缺陷②拍板：留痕必达）。
+ */
+export function emitReanchorEvent(
+	record: TabRecord,
+	sessionId: string,
+	stateRoot?: string,
+): void {
+	emitEvent(
+		{
+		type: "system",
+		subtype: "seat-identity-backfill",
+		action: "re-anchor",
+		tab: record.label,
+		...(record.project ? { project: record.project } : {}),
+		...(record.sessionId ? { oldSessionId: record.sessionId } : {}),
+		sessionId,
+		windowId: record.windowId,
+		by: "re-anchor",
 		},
 		...(stateRoot ? [{ stateRoot }] : []),
 	);

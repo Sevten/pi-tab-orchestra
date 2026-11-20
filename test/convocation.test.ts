@@ -10,12 +10,14 @@ import { test } from "node:test";
 import {
 	boundaryGuide,
 	callerSeat,
+	convocationToolError,
 	guardEnabled,
 	isForeignProject,
 	MegaphoneCounter,
 	megaphoneHint,
 	MEGAPHONE_ROUND_THRESHOLD,
 	sameProject,
+	sameHome,
 	sessionHomeProject,
 	stewardBlockedTarget,
 	knownProjects,
@@ -28,6 +30,46 @@ const rec = (over: Partial<TabRecord>): TabRecord => ({
 	project: "/proj/b",
 	createdAt: "t",
 	...over,
+});
+
+test("convocation · sameHome 同家判定（缺陷①）：root/code 互认同家，真他项目不认", () => {
+	assert.equal(sameHome("/p/r", "/p/r/code"), true);
+	assert.equal(sameHome("/p/r/code", "/p/r"), true);
+	assert.equal(sameHome("/p/r/", "/p/r/code/"), true);
+	assert.equal(sameHome("/p/r", "/p/r"), true);
+	assert.equal(sameHome("/p/r", "/p/rx"), false, "前缀非目录边界不算同家");
+	assert.equal(sameHome("/p/r", "/p/other/code"), false);
+});
+
+test("convocation · 缺陷①：root 席 spawn/读写 code 子目录放行，反向亦然，真他项目仍拦", () => {
+	const tabs = [rec({ project: "/p/r" }), rec({ project: "/p/r/code" }), rec({ project: "/proj/c" })];
+	const rootSeat: ReturnType<typeof callerSeat> = { kind: "pm", project: "/p/r" };
+	const codeSeat: ReturnType<typeof callerSeat> = { kind: "pm", project: "/p/r/code" };
+	assert.equal(isForeignProject(tabs, rootSeat, "/p/r/code"), false);
+	assert.equal(isForeignProject(tabs, rootSeat, "/p/r/code/sub/file.ts"), false);
+	assert.equal(isForeignProject(tabs, codeSeat, "/p/r"), false);
+	assert.equal(isForeignProject(tabs, codeSeat, "/proj/c"), true, "真他项目仍拦");
+	assert.equal(stewardBlockedTarget(tabs, "/p/r", "/p/r/code"), false);
+	// M1 文件/命令子串：同家子目录放行、真外国拦
+	const tabs2 = [rec({ project: "/p/r/code" }), rec({ project: "/proj/c" })];
+	assert.equal(
+		convocationToolError(tabs2, { toolName: "read", input: { path: "/p/r/x.ts" }, seatProject: "/p/r/code" }),
+		undefined,
+		"M1 read 同家父项目放行",
+	);
+	assert.ok(
+		convocationToolError(tabs2, { toolName: "read", input: { path: "/proj/c/x.ts" }, seatProject: "/p/r/code" }),
+		"M1 read 真外国拦",
+	);
+	assert.equal(
+		convocationToolError(tabs2, { toolName: "bash", input: { command: "ls /p/r" }, seatProject: "/p/r/code" }),
+		undefined,
+		"M1 bash 子串同家放行",
+	);
+	assert.ok(
+		convocationToolError(tabs2, { toolName: "bash", input: { command: "ls /proj/c" }, seatProject: "/p/r/code" }),
+		"M1 bash 子串真外国拦",
+	);
 });
 
 test("convocation · 席位判定：registry 席位记录优先——命中活席记录即该项目席", () => {

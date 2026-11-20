@@ -10,7 +10,7 @@
  */
 
 import type { ExtensionAPI, ExtensionContext, InputEventResult } from "@earendil-works/pi-coding-agent";
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { debugLog, debugLogger } from "./core/debug.ts";
 import { notifyQuiet } from "./core/ui-util.ts";
@@ -660,6 +660,19 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						registryLoad: () => reg.load(),
 						patch: (id, fields) => reg.patch(id, fields),
 						emit: (record, sessionId) => emitBackfillEvent(record, sessionId, "session_start"),
+						// 再锚定判据③（缺陷②）：旧 sessionFile 是否已终结——文件不存在，
+						// 或 mtime 早于本进程 sessionFile 创建时间（同窗 reload 后旧会话
+						// 先写先停，新会话后创建）。探针不可用（如旧文件存在且更新）如实
+						// 拒触，机械证据不足不猜。
+						oldSessionTerminated: (oldSessionFile, ownSessionFile) => {
+							try {
+								if (!existsSync(oldSessionFile)) return true;
+								const ownBirth = statSync(ownSessionFile).birthtimeMs;
+								return statSync(oldSessionFile).mtimeMs < ownBirth;
+							} catch {
+								return false;
+							}
+						},
 					},
 					{
 						sessionId: s.mySessionId || undefined,
@@ -668,7 +681,12 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					},
 				);
 				if (res.backfilled) {
-					debugLog("[pi-project-switcher]", `seat-identity-backfill: bare row ${s.myTmuxWindowId} adopted with own session identity`);
+					const note = res.reason === "reanchored"
+						? `session re-anchored (was: stale sessionId, same window + terminated old session verified)`
+						: `bare row ${s.myTmuxWindowId} adopted with own session identity`;
+					debugLog("[pi-project-switcher]", `seat-identity-backfill: ${note}`);
+				} else if (res.reason.startsWith("reanchor-")) {
+					debugLog("[pi-project-switcher]", `seat-identity-backfill: re-anchor refused (${res.reason}) for row ${s.myTmuxWindowId}`);
 				}
 			} catch (err) {
 				debugLog("[pi-project-switcher]", `seat-identity-backfill failed: ${err instanceof Error ? err.message : String(err)}`);

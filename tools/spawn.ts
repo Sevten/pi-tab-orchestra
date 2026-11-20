@@ -32,7 +32,7 @@ import {
 import { readProjection, releasedLabels, inheritGoal } from "../domain/projection.ts";
 import { readFileSync } from "node:fs";
 import { callerIsProjectPm, pmSeatsToDemote, resolveSeat, seatSetPatch, workerSpawnBlockers, type TabRecord } from "../domain/ownership.ts";
-import { boundaryGuide, callerSeat, guardEnabled, isForeignProject } from "../domain/convocation.ts";
+import { boundaryGuide, callerSeat, guardEnabled, isForeignProject, sameHome } from "../domain/convocation.ts";
 import { resolveStewardRef, type EntryLike } from "../core/breadcrumbs.ts";
 import { emitEvent } from "../core/events.ts";
 import { downlinkPending, discardDownlink } from "../delivery/downlink.ts";
@@ -62,7 +62,9 @@ export function convocationSpawnError(
 		// known 清单同款归一判定；route/go 路由层供给不在本判定路径）。
 		const t = opts.targetCwd.replace(/[\\/]+$/, "") || "/";
 		const known = (tabs as { project: string }[]).map((p) => p.project.replace(/[\\/]+$/, "") || "/");
-		return known.includes(t) ? `Error: ${boundaryGuide(opts.targetCwd)}` : undefined;
+		// 缺险①：steward 席自家项目（含子目录）零接触豁免；其他已知项目仍拦。
+		const knownForeign = known.filter((k) => !sameHome(k, process.cwd()));
+		return knownForeign.includes(t) ? `Error: ${boundaryGuide(opts.targetCwd)}` : undefined;
 	}
 	if (seat.kind === "pm" || seat.kind === "worker") {
 		return isForeignProject(tabs, seat, opts.targetCwd)

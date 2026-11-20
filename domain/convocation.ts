@@ -27,6 +27,17 @@ export function sameProject(a: string, b: string): boolean {
 	return strip(a) === strip(b);
 }
 
+/**
+ * 同家判定（2026-11-20 缺陷①拍板）：目标与席项目共享路径前缀（一方向另一方
+ * 的直接子路径）→ 同一项目家，不算外国。root 席 spawn code 子目录、code 席
+ * spawn root 均放行；真他项目仍拦。sameProject（精确等价）语义保留不动。
+ */
+export function sameHome(a: string, b: string): boolean {
+	const x = strip(a);
+	const y = strip(b);
+	return x === y || x.startsWith(y + "/") || y.startsWith(x + "/");
+}
+
 /** 护栏开关（PI_PPS_CONVOCTION_GUARD=off 逃生口；缺省开）。 */
 export function guardEnabled(env: Record<string, string | undefined> = process.env): boolean {
 	const v = (env.PI_PPS_CONVOCTION_GUARD ?? "").trim().toLowerCase();
@@ -123,7 +134,7 @@ export function isForeignProject(
 ): boolean {
 	if (!seat.project) return false; // 大管家 steward 席另行全拦（M1 用 steward 参数）
 	const t = strip(targetPath);
-	if (sameProject(t, seat.project)) return false;
+	if (sameHome(t, seat.project)) return false; // 同家（含子目录）放行（缺陷①）
 	return knownProjects(tabs).includes(t);
 }
 
@@ -134,7 +145,7 @@ export function stewardBlockedTarget(
 	targetPath: string,
 ): boolean {
 	const t = strip(targetPath);
-	if (sameProject(t, seatProject)) return false;
+	if (sameHome(t, seatProject)) return false; // 同家（含子目录）放行（缺陷①）
 	return knownProjects(tabs).includes(t);
 }
 
@@ -200,9 +211,9 @@ export function convocationToolError(
 	if (M1_FILE_TOOLS.has(opts.toolName)) {
 		const p = filePathOf(opts.input);
 		if (!p) return undefined;
-		// 命中判据：路径前缀属于某已知项目目录（非本席自身项目）。
+		// 命中判据：路径前缀属于某已知项目目录（非本席同家）。
 		const hit = knownProjects(tabs).find(
-			(k) => k !== opts.seatProject && (p === k || p.startsWith(k + "/")),
+			(k) => !sameHome(k, seatP) && (p === k || p.startsWith(k + "/")),
 		);
 		return hit ? `Error: ${boundaryGuide(p)}` : undefined;
 	}
@@ -210,7 +221,7 @@ export function convocationToolError(
 		const cmd = commandOfInput(opts.input);
 		if (!cmd) return undefined;
 		const hit = knownProjects(tabs).find(
-			(k) => k !== opts.seatProject && cmd.includes(k),
+			(k) => !sameHome(k, seatP) && cmd.includes(k),
 		);
 		return hit ? `Error: ${boundaryGuide(opts.toolName)}（命令含项目路径子串）` : undefined;
 	}
