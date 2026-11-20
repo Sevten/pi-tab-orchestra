@@ -1,0 +1,134 @@
+/**
+ * convocation-action — 召集制 M5：动手面工具跨项目行机械拒（2026-11-20 拍板，
+ * BACKLOG「召集制边界第二层」）。
+ *
+ * 口径：PM 席对他项目窗的动手面操作（tab_close / tab_seat / tab_abort /
+ * tab_steer / tab_message）物理可行但属席位治理越权 → 机械拒 + 召集引导。
+ * 目标窗命中**他项目行**（行 project ≠ 本席项目 且 非本席血缘）才拒——
+ * 血缘判据与 history-lineage（9b11b0a）同款三支：
+ * ① 行 originSessionId === 调用者会话 id（本席派出）；
+ * ② 行归属本席项目（project 等价）；
+ * ③ 调用者会话 id 本身出现在该行 sessionId / sessionFile uuid 段（本席席位行）。
+ *
+ * 边界（拍板明确不做）：
+ * - 无主快照/挂账行不拦（无窗可动，台账销账是本席正事）——本门禁只对
+ *   registry 在册行判定，windowId 寻址不到行时直接放行交由原寻址报错；
+ * - tmux 直杀拦不住——定位 = 教学性反馈，非安全边界（M1 头注同款口径，
+ *   引导文案与注释保持一致）；
+ * - 纯机械判据，不做信封语义猜测。
+ *
+ * 逃生口：PI_PPS_CONVOCATION_GUARD=off（guardEnabled 同源，拼写修正别名
+ * PI_PPS_CONVOCTION_GUARD 一并接受）。
+ *
+ * 红线：纯函数、零 LLM、零写路径；registry 格式零变更。
+ */
+
+import { sameProject, guardEnabled, sessionHomeProject, selfProject } from "./convocation.ts";
+
+/** registry 行的只读投影（TabRecord 子集，测试可注入）。 */
+export interface ActionRegistryRow {
+	windowId: string;
+	label?: string;
+	project?: string;
+	sessionId?: string;
+	sessionFile?: string;
+	originSessionId?: string;
+}
+
+/** 动手面工具家族（五件套）。 */
+export const HANDS_ON_TOOLS = new Set([
+	"tab_close",
+	"tab_seat",
+	"tab_abort",
+	"tab_steer",
+	"tab_message",
+]);
+
+/** 引导文案（拍板口径：①越权事实 ②召集引导 ③逃生口）。 */
+export function handsOnBoundaryGuide(
+	targetLabel: string,
+	targetProject: string | undefined,
+): string {
+	return (
+		`目标窗「${targetLabel}」（项目 ${targetProject ?? "未知"}）非本席项目、亦非本席血缘，` +
+		"动手面操作（治理越权）拒绝。引导：route 召集该项目管家，或由 steward 处置。" +
+		"如确需越界操作，可设 PI_PPS_CONVOCATION_GUARD=off 关闭本护栏" +
+		"（教学性反馈，非安全边界；tmux 直杀不在本护栏拦截面）。"
+	);
+}
+
+/**
+ * 调用者会话 id 是否锚定该行（originSessionId / sessionId / sessionFile uuid 段，
+ * history-lineage 同款匹配口径）。
+ */
+export function callerOwnsRow(
+	row: ActionRegistryRow,
+	callerSessionId: string | undefined,
+): boolean {
+	if (!callerSessionId) return false;
+	return (
+		row.originSessionId === callerSessionId ||
+		row.sessionId === callerSessionId ||
+		(row.sessionFile?.includes(callerSessionId) ?? false)
+	);
+}
+
+/**
+ * M5 动手面门禁（纯函数）。返回 undefined = 放行；字符串 = 拒绝文案。
+ *
+ * 判定顺序：
+ * ① 非动手面工具 → 放行（read 类台账工具不在家族内）；
+ * ② 逃生口关 → 放行；
+ * ③ windowId 寻址不到 registry 行 → 放行（无主快照/挂账行不拦，原寻址报错兜底）；
+ * ④ 行命中本席血缘（originSessionId / sessionId / sessionFile 段）→ 放行；
+ * ⑤ 行 project 等价本席项目 → 放行（本席自家工人，无 originSessionId 行）；
+ * ⑥ 其余（他项目行）→ 拒 + 三段引导文案。
+ *
+ * callerSessionId 为 undefined（调用者身份不可知，如测试/裸环境）时不拦——
+ * 与 M1「无席位身份 → 不拦」同款口径（身份不可证不罚，护栏由任务书/其他层管）。
+ */
+export function checkHandsOnTarget(
+	toolName: string,
+	windowId: string,
+	opts: {
+		callerSessionId?: string;
+		/** 调用者席位归属项目（末段 slug 等价亦认可，同 history-lineage 口径）。 */
+		callerProject?: string;
+		registryRows: ActionRegistryRow[];
+		env?: Record<string, string | undefined>;
+	},
+): string | undefined {
+	if (!HANDS_ON_TOOLS.has(toolName)) return undefined;
+	if (!guardEnabled(opts.env)) return undefined;
+	// 拼写正名别名一并接受（任务口径 PI_PPS_CONVOCATION_GUARD；仓内历史键 CONVOCTION 同义）
+	const env = opts.env ?? {};
+	const off = (key: string) => (env[key] ?? "").trim().toLowerCase() === "off";
+	if (off("PI_PPS_CONVOCATION_GUARD") || off("PI_PPS_CONVOCTION_GUARD")) return undefined;
+
+	const row = opts.registryRows.find((r) => r.windowId === windowId);
+	if (!row || !opts.callerSessionId) return undefined; // 无主行不拦；调用者身份不可知不拦（M1 同款）
+	if (callerOwnsRow(row, opts.callerSessionId)) return undefined; // 本席血缘（派出/席位行）
+	if (row.project && opts.callerProject) {
+		const a = row.project.replace(/[\\/]+$/, "");
+		const b = opts.callerProject.replace(/[\\/]+$/, "");
+		if (sameProject(a, b) || a.split("/").pop() === b.split("/").pop()) return undefined; // 本席项目归属
+	}
+	return `Error: ${handsOnBoundaryGuide(row.label ?? windowId, row.project)}`;
+}
+
+/* ------------------------------------------------------------------ */
+/* 工具接线 helper（工具 execute 侧共用的调用者身份推导）               */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 调用者项目归属推导（接线侧）：registry 命中本席席位行（sessionHomeProject
+ * 同款匹配）优先，回退本进程 cwd（自家项目——PM/origin 会话的 cwd 即其项目）。
+ */
+export function deriveActionCallerProject(
+	rows: ActionRegistryRow[],
+	callerSessionId: string | undefined,
+	cwd: string,
+): string {
+	const viaRegistry = sessionHomeProject(rows as never, callerSessionId);
+	return viaRegistry ?? selfProject(cwd);
+}

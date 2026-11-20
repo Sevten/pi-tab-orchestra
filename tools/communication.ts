@@ -21,6 +21,7 @@ import {
 } from "../dispatch/templates.ts";
 import { insideTmux, TAB_ENV_VAR } from "../infra/tabs.ts";
 import { openRegistry } from "../domain/ownership.ts";
+import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
 import { URGENT_REASONS, sendUrgentWake } from "../delivery/urgent.ts";
 import { callCtl } from "../infra/ctl-socket.ts";
 import { ctlSocketPath } from "../domain/snapshot.ts";
@@ -56,10 +57,17 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
 			message: Type.String({ description: "The steering message; delivered into the tab's current turn." }),
 		}),
-		async execute(_id, params) {
+		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
+			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
+			const m5Deny = checkHandsOnTarget("tab_steer", params.windowId, {
+				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
+				callerProject: deriveActionCallerProject(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
+				registryRows: tabs,
+			});
+			if (m5Deny) return textResult(m5Deny);
 			const resolved = resolveManagedSocket(tabs, params.windowId);
 			if ("error" in resolved) return textResult(String(resolved.error));
 			const prefixed = `[steer from dispatcher ${basename(process.cwd())}] ${params.message}`;
@@ -107,10 +115,17 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				}),
 			),
 		}),
-		async execute(_id, params) {
+		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
+			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
+			const m5Deny = checkHandsOnTarget("tab_message", params.windowId, {
+				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
+				callerProject: deriveActionCallerProject(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
+				registryRows: tabs,
+			});
+			if (m5Deny) return textResult(m5Deny);
 			const resolved = resolveManagedSocket(tabs, params.windowId);
 			if ("error" in resolved) return textResult(String(resolved.error));
 			// 发件寻址真身校验（2026-11-20 最小修复单）：解析产物必须锚定 registry 真身，
@@ -181,10 +196,17 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 		parameters: Type.Object({
 			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
 		}),
-		async execute(_id, params) {
+		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
+			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
+			const m5Deny = checkHandsOnTarget("tab_abort", params.windowId, {
+				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
+				callerProject: deriveActionCallerProject(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
+				registryRows: tabs,
+			});
+			if (m5Deny) return textResult(m5Deny);
 			const resolved = resolveManagedSocket(tabs, params.windowId);
 			if ("error" in resolved) return textResult(String(resolved.error));
 			try {

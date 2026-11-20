@@ -1,0 +1,143 @@
+/**
+ * convocation-action 单测（2026-11-20 拍板，M5 召集制边界第二层）：
+ * 动手面工具（close/seat/abort/steer/message）跨项目行机械拒+召集引导。
+ * ①血缘窗放行 ②他项目行拒+引导文案（close/seat/message 各至少一例）
+ * ③无主行不拦 ④逃生口关闭全放行。
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+	checkHandsOnTarget,
+	callerOwnsRow,
+	handsOnBoundaryGuide,
+	HANDS_ON_TOOLS,
+} from "../domain/convocation-action.ts";
+
+const ME = "aaaa0000-0000-4000-8000-0000000000aa";
+const SELF = "/opt/workspace/projects/pi-project-switcher";
+const rows = [
+	// 本席派出的工人（血缘行，originSessionId 匹配）
+	{
+		windowId: "@0",
+		label: "tts-worker",
+		project: "/opt/workspace/projects/tts",
+		sessionId: "bbbb0000-0000-4000-8000-0000000000bb",
+		originSessionId: ME,
+	},
+	// 他项目管家席（pi-time-context-PM 实证形态）
+	{
+		windowId: "@1",
+		label: "pi-time-context-PM",
+		project: "/opt/workspace/projects/pi-time-context",
+		sessionId: "cccc0000-0000-4000-8000-0000000000cc",
+		seat: "pm",
+	},
+	// 本席自家项目的无 originSessionId 行（项目归属放行）
+	{
+		windowId: "@2",
+		label: "home-row",
+		project: SELF + "/",
+		sessionId: "dddd0000-0000-4000-8000-0000000000dd",
+	},
+];
+
+const opts = { callerSessionId: ME, callerProject: SELF, registryRows: rows, env: {} };
+
+test("① 血缘窗（本席派出，originSessionId 匹配）五件套全放行", () => {
+	for (const tool of HANDS_ON_TOOLS) {
+		assert.equal(
+			checkHandsOnTarget(tool, "@0", opts),
+			undefined,
+			`${tool} 对血缘窗应放行`,
+		);
+	}
+});
+
+test("①b 本席自家项目行（无 originSessionId）放行", () => {
+	assert.equal(checkHandsOnTarget("tab_close", "@2", opts), undefined);
+	assert.equal(checkHandsOnTarget("tab_message", "@2", opts), undefined);
+});
+
+test("①c 本席席位行（sessionFile uuid 段匹配）放行", () => {
+	const meRows = [
+		{
+			windowId: "@me",
+			label: "me-seat",
+			project: "/opt/workspace/projects/tts",
+			sessionFile: `/x/2026-11-20T00-00-00-000Z_${ME}.jsonl`,
+		},
+	];
+	assert.equal(
+		checkHandsOnTarget("tab_seat", "@me", { ...opts, registryRows: meRows }),
+		undefined,
+	);
+});
+
+test("② 他项目行拒 + 三段引导文案（close/seat/message 各至少一例）", () => {
+	for (const tool of ["tab_close", "tab_seat", "tab_message"]) {
+		const err = checkHandsOnTarget(tool, "@1", opts);
+		assert.ok(err, `${tool} 应拒`);
+		assert.match(err!, /pi-time-context-PM/); // 目标行
+		assert.match(err!, /pi-time-context/); // 所属项目
+		assert.match(err!, /route 召集该项目管家/); // 召集引导
+		assert.match(err!, /PI_PPS_CONVOCATION_GUARD=off/); // 逃生口
+		assert.match(err!, /非安全边界/); // 教学性定位
+	}
+	// steer/abort 同口径
+	assert.ok(checkHandsOnTarget("tab_steer", "@1", opts));
+	assert.ok(checkHandsOnTarget("tab_abort", "@1", opts));
+});
+
+test("②b 调用者身份不可知（无 callerSessionId）不拦——M1 同款口径", () => {
+	assert.equal(
+		checkHandsOnTarget("tab_close", "@1", {
+			registryRows: rows,
+			env: {},
+		}),
+		undefined,
+	);
+});
+
+test("③ 无主行（windowId 寻址不到 registry 行）不拦", () => {
+	assert.equal(checkHandsOnTarget("tab_close", "@99", opts), undefined);
+	assert.equal(checkHandsOnTarget("tab_message", "@99", opts), undefined);
+});
+
+test("③b 非动手面工具不在门禁拦截面（read 类台账工具放行）", () => {
+	assert.equal(checkHandsOnTarget("tab_history", "@1", opts), undefined);
+	assert.equal(checkHandsOnTarget("tab_board", "@1", opts), undefined);
+	assert.equal(checkHandsOnTarget("tab_ack", "@1", opts), undefined);
+});
+
+test("④ 逃生口 PI_PPS_CONVOCATION_GUARD=off 全放行（含他项目行）", () => {
+	for (const envKey of ["PI_PPS_CONVOCATION_GUARD", "PI_PPS_CONVOCTION_GUARD"]) {
+		assert.equal(
+			checkHandsOnTarget("tab_close", "@1", {
+				...opts,
+				env: { [envKey]: "off" },
+			}),
+			undefined,
+			`${envKey}=off 应全放行`,
+		);
+	}
+	// OFF 大小写不敏感
+	assert.equal(
+		checkHandsOnTarget("tab_seat", "@1", { ...opts, env: { PI_PPS_CONVOCATION_GUARD: "OFF" } }),
+		undefined,
+	);
+});
+
+test("辅助：callerOwnsRow 三支匹配口径", () => {
+	assert.ok(callerOwnsRow({ windowId: "@x", originSessionId: ME }, ME));
+	assert.ok(callerOwnsRow({ windowId: "@x", sessionId: ME }, ME));
+	assert.ok(callerOwnsRow({ windowId: "@x", sessionFile: `/x/x_${ME}.jsonl` }, ME));
+	assert.equal(callerOwnsRow({ windowId: "@x", originSessionId: "other" }, ME), false);
+	assert.equal(callerOwnsRow({ windowId: "@x" }, undefined), false);
+});
+
+test("辅助：引导文案三段齐备（含 tmux 直杀教学性口径与注释一致）", () => {
+	const g = handsOnBoundaryGuide("pi-time-context-PM", "/opt/workspace/projects/pi-time-context");
+	assert.ok(g.includes("route 召集该项目管家，或由 steward 处置"));
+	assert.match(g, /PI_PPS_CONVOCATION_GUARD=off/);
+	assert.match(g, /tmux 直杀不在本护栏拦截面/);
+});

@@ -47,6 +47,7 @@ import { notifyQuiet } from "../core/ui-util.ts";
 import { makeSpawnVersionDeps, startSpawnVersionCheck } from "../core/spawn-version-check.ts";
 import { readMergedLedger } from "../board/board.ts";
 import { openRegistry } from "../domain/ownership.ts";
+import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
 import {
 	piSend,
 	refreshQuestionStatus,
@@ -239,11 +240,19 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 				Type.Boolean({ description: "Kill the window even mid-run (append-only session files keep everything written). Default false." }),
 			),
 		}),
-		async execute(_id, params) {
+		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const reason = params.reason?.trim();
 			const alive = await tmux.listWindows();
 			const tabs = registry.reconcile(alive);
+			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导；血缘窗/
+			// 本席项目行/无主行放行。逃生口 PI_PPS_CONVOCATION_GUARD=off。
+			const closeDeny = checkHandsOnTarget("tab_close", params.windowId, {
+				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
+				callerProject: deriveActionCallerProject(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
+				registryRows: tabs,
+			});
+			if (closeDeny) return textResult(closeDeny);
 			const tab = tabs.find((t) => t.windowId === params.windowId);
 			// 台账相位（reported/exited/closed = 已交付）
 			const ledger = s.mySessionId ? readMergedLedger(s.mySessionId) : null;

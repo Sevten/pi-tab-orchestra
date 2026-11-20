@@ -43,6 +43,7 @@ import { tmuxUnavailableMessage, refreshQuestionStatus, type ExtensionState } fr
 import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { readFileSync } from "node:fs";
 import { setTabSeat, isSeatAction, SEAT_ACTIONS, type SeatAction } from "../domain/seat-op.ts";
+import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
 import { type OwnIdentityFacts } from "../domain/seat-identity-backfill.ts";
 
 export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): void {
@@ -434,12 +435,20 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				{ description: "pm = pin as project manager seat (one per project, warns on coexistence); worker = demote to worker; clear = remove explicit seat, fall back to pin/heuristic." },
 			),
 		}),
-		async execute(_id, params) {
+		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const action: string = params.action;
 			if (!isSeatAction(action)) {
 				return textResult(`Error: seat action takes pm | worker | clear (got "${action}").`);
 			}
+			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行改席 = 席位治理越权，机械拒+召集引导。
+			const seatTabs = s.registry.reconcile(await s.tmux.listWindows());
+			const m5Deny = checkHandsOnTarget("tab_seat", params.windowId, {
+				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
+				callerProject: deriveActionCallerProject(seatTabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
+				registryRows: seatTabs,
+			});
+			if (m5Deny) return textResult(m5Deny);
 			const alive = await s.tmux.listWindows();
 			const readText = (f: string) => {
 				try {
