@@ -100,6 +100,7 @@ import {
 } from "./delivery/downlink.ts";
 import { startWatchdog, type WatchdogHandle } from "./watchdog/watchdog.ts";
 import { backfillOwnIdentity, emitBackfillEvent } from "./domain/seat-identity-backfill.ts";
+import { SeatGateVisibilityCounter, resolveSeatGateVisibilityN, SEAT_GATE_VISIBILITY_HINT } from "./domain/seat-gate-visibility.ts";
 import { reportDownlinkVersionDrift } from "./core/version-alert.ts";
 import { reconcileLedgersFireAndForget } from "./board/reconcile.ts";
 import { piSend, refreshQuestionStatus, type ExtensionState } from "./context.ts";
@@ -124,6 +125,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	 *  自指豁免：本席归属项目（进程 cwd 归一化）的席位往返不计数——
 	 *  交付卡片回流不是传声（2026-11-20 排查单 D）。 */
 	const megaphone = new MegaphoneCounter(projectName(process.cwd()));
+	/** ④ seat-gate 连续拒绝可见性计数器（信息层；idle/input/supervision 三线共用）。 */
+	const seatGateVisibility = new SeatGateVisibilityCounter(resolveSeatGateVisibilityN());
 	/** 本回合是否有用户消息穿插（M3 窗口判据；input 置位，turn_end 结算）。 */
 	let userMessageInTurn = false;
 
@@ -141,11 +144,29 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	 * 监督席门禁取数（2026-11-17 家族收口单）：dispatch 标记 × registry 钉座。
 	 * 钉座读失败按「无钉座」算（conservative：老记录语义）。
 	 */
-	const supervisionGate = () =>
-		supervisionSeatGate({
+	const supervisionGate = () => {
+		const g = supervisionSeatGate({
 			dispatched: Boolean(parseTabMarker(process.env[TAB_ENV_VAR])),
 			pinned: readPinnedSeat(s.mySessionId),
 		});
+		// ④ seat-gate 连续拒绝可见性（2026-11-20 拍板，信息层）：监督面禁用连续达阈
+		// 时打一行状态栏/debug 提示（legacy-no-seat 是本单①②要根治的场景，但仍兜底）；
+		// 启用即复位。信息层永不进 watchdog 告警。
+		if (g.enabled) {
+			seatGateVisibility.reset();
+		} else {
+			const v = seatGateVisibility.record();
+			if (v.reached) {
+				try {
+					s.lastCtx?.ui?.setStatus?.("seat-gate-visibility", `seat-gate ×${v.streak}：监督面失效（本席无席位身份，考虑 /seat）`);
+				} catch {
+					/* 无 UI：降级 debug */
+				}
+				debugLog("[pi-project-switcher]", SEAT_GATE_VISIBILITY_HINT);
+			}
+		}
+		return g;
+	};
 
 	/** 回合预算的用户可见形态：状态栏行（每次计数刷新）+ 达阈时一次性 notify。 */
 	const refreshBudgetStatus = (notify = false) => {

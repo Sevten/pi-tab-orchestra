@@ -25,6 +25,7 @@
 
 import { debugLog, debugLogger } from "../core/debug.ts";
 import { notifyQuiet, textResult } from "../core/ui-util.ts";
+import { SeatGateVisibilityCounter, resolveSeatGateVisibilityN, SEAT_GATE_VISIBILITY_HINT as SEAT_GATE_HINT } from "../domain/seat-gate-visibility.ts";
 import { createUnifiedCompaction } from "../domain/unified-compaction.ts";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -881,6 +882,20 @@ export function logGateDebug(msg: string): void {
 	}
 }
 
+/** seat-gate 连续拒绝可见性（④，2026-11-20 拍板）：信息层计数器（idle+input 两线共用；
+ *  达阈提示一次，放行即复位；永不进 watchdog 告警）。 */
+const seatGateVisibility = new SeatGateVisibilityCounter(resolveSeatGateVisibilityN());
+/** 可见性提示的呈现面：状态栏（有 UI）+ debug 行；取不到 UI 静默降级 debug。 */
+function notifySeatGateVisibility(ui: unknown, streak: number): void {
+	try {
+		const u = ui as { setStatus?: (k: string, v?: string) => void } | undefined;
+		u?.setStatus?.("seat-gate-visibility", `seat-gate ×${streak}：监督面失效（本席无席位身份，考虑 /seat）`);
+	} catch {
+		/* 无 UI：降级 debug */
+	}
+	logGateDebug(SEAT_GATE_HINT);
+}
+
 export function logWakeGate(reason: string, detail?: string, source: "idle" | "input" = "idle"): void {
 	try {
 		const now = Date.now();
@@ -1237,11 +1252,16 @@ export default function boardExtension(pi: ExtensionAPI) {
 					if (!fg.allow) {
 						logWakeGate(`foreground-gate:${fg.reason}`, undefined, "idle");
 					} else {
-						const gate = idleSeatGate(seatGateInputs(ctx.getSessionId()));
+							const gate = idleSeatGate(seatGateInputs(ctx.getSessionId()));
 						if (gate.allow) {
 							await pushBoard({ getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() }, "idle");
+							seatGateVisibility.reset();
+							try { (ctx as unknown as { ui?: { setStatus?: (k: string, v?: string) => void } }).ui?.setStatus?.("seat-gate-visibility", undefined); } catch { /* 无 UI */ }
 						} else {
 							logWakeGate(`seat-gate:${gate.reason}`, undefined, "idle");
+							// ④ 连续拒绝可见性（信息层）：达阈提示一次（状态栏+debug），永不进告警。
+							const v = seatGateVisibility.record();
+							if (v.reached) notifySeatGateVisibility((ctx as unknown as { ui?: unknown }).ui, v.streak);
 						}
 					}
 				}
@@ -1309,8 +1329,13 @@ export default function boardExtension(pi: ExtensionAPI) {
 				// refreshOwnershipContext 内部落 available=false（保守不误判），行为同旧版。
 				await refreshOwnershipContext();
 				pushBoard({ getSessionId: () => ctx.sessionManager.getSessionId(), getEntries: () => ctx.sessionManager.getEntries() }, "input");
+				seatGateVisibility.reset();
+				try { (ctx as unknown as { ui?: { setStatus?: (k: string, v?: string) => void } }).ui?.setStatus?.("seat-gate-visibility", undefined); } catch { /* 无 UI */ }
 			} else {
 				logWakeGate(`seat-gate:${gate.reason}`, undefined, "input");
+				// ④ 连续拒绝可见性（信息层）：达阈提示一次（状态栏+debug），永不进告警。
+				const v = seatGateVisibility.record();
+				if (v.reached) notifySeatGateVisibility((ctx as unknown as { ui?: unknown }).ui, v.streak);
 			}
 		} catch {
 			/* 投影不可用：放弃本次页脚，不干扰用户回合 */
