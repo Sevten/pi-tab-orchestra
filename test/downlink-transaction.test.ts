@@ -18,6 +18,7 @@ import { writeDownlink, listDownlinksFor } from "../delivery/downlink.ts";
 import { startPolling } from "../delivery/mailbox.ts";
 import {
 	processDownlinkTx,
+	downlinkAlreadyInjected,
 	reconcilePendingMarkers,
 	messageTextInEntries,
 	collectConfirmedIds,
@@ -66,7 +67,7 @@ function makeEnv(entries: EntryLike[], injectError?: Error) {
 	};
 }
 
-const DL = { targetSessionId: "tab-s", sender: FROM, text: "事务化任务书正文", at: "t" } as const;
+const DL = { kind: "downlink", targetSessionId: "tab-s", sender: FROM, text: "事务化任务书正文", at: "t" } as const;
 
 test("tx-confirm-deletes ①注入确认成功才删：landed（entries 有正文）→ consumed + confirm + consume 事件", () => {
 	const entries: EntryLike[] = [
@@ -260,4 +261,54 @@ test("tx-no-double-delivery：正文已落地时即使 mayReinject 放行也不�
 	assert.equal(r.state, "consumed");
 	assert.equal(r.reason, "landed");
 	assert.equal(injectCount(), 0, "不重复注入");
+});
+
+/* ---------- 2026-11-21 双投修复单：claim 与 poll 竞态去重 ---------- */
+
+test("tx-claim-race ①claim 路径去重判定：poll 已注入（pending 在、正文未落地）→ downlinkAlreadyInjected=true，claim 跳过", () => {
+	const entries: EntryLike[] = [
+		{ type: "custom", customType: DL_PENDING_ENTRY, data: { downlinkId: "dl-race", at: "t", text: "竞态任务书" } },
+	];
+	// 真机形态：poll 注入成功（retry/injected-await-confirm，文件保留），
+	// fresh spawn 的 session_start claim 随后看到同一封 downlink。
+	assert.equal(downlinkAlreadyInjected(entries, "dl-race", "竞态任务书"), true, "pending 痕迹在：claim 必须跳过");
+});
+
+test("tx-claim-race ②claim 先注入（claim 自身不落 pending，正文落地）→ poll 侧 landed 收口不重注入", () => {
+	// claim 路径注入后正文已进入会话（无 pending/confirm 标记——老实例形态）。
+	const entries: EntryLike[] = [
+		{ type: "message", message: { role: "user", content: "[downlink from dispatcher /p] 竞态任务书" } },
+	];
+	assert.equal(downlinkAlreadyInjected(entries, "dl-race", "竞态任务书"), true, "正文落地：poll 不重注入");
+	const { opts, injectCount, events } = makeEnv(entries);
+	const r = processDownlinkTx({ ...DL, id: "dl-race", text: "竞态任务书" }, opts);
+	assert.equal(r.state, "consumed");
+	assert.equal(r.reason, "landed");
+	assert.equal(injectCount(), 0, "poll 侧零注入（防双投）");
+	assert.equal(events.filter((e) => e["type"] === "consume").length, 1);
+});
+
+test("tx-claim-race ③先后模拟：claim 注入（无标记）→ poll 事务按 landed 收口；claim 晚到按 pending 跳过", () => {
+	const sink = makeTestMarkerSink();
+	const entries: EntryLike[] = sink.entries;
+	const TEXT = "竞态任务书3";
+	// poll 先注入：pending 标记 + 正文落地
+	processDownlinkTx({ ...DL, id: "dl-race3", text: TEXT }, {
+		getEntries: () => entries,
+		inject: (envelope) => entries.push({ type: "message", message: { role: "user", content: `[downlink from dispatcher /p] ${envelope.text}` } }),
+		appendPending: (id, text) => sink.pi.appendEntry(DL_PENDING_ENTRY, { downlinkId: id, at: new Date().toISOString(), ...(text ? { text } : {}) }),
+		appendConfirm: (id) => sink.pi.appendEntry(DL_CONFIRM_ENTRY, { downlinkId: id, at: new Date().toISOString() }),
+		discard: () => {},
+		pending: () => true,
+		emit: () => {},
+	});
+	// 下一 tick：poll 收口（landed → consumed），不重注入
+	const { opts, injectCount } = makeEnv(entries);
+	const r = processDownlinkTx({ ...DL, id: "dl-race3", text: TEXT }, opts);
+	assert.equal(r.state, "consumed");
+	assert.equal(injectCount(), 0);
+	// 反向竞态：fresh spawn claim 看到同一封 → downlinkAlreadyInjected 跳过
+	assert.equal(downlinkAlreadyInjected(entries, "dl-race3", TEXT), true);
+	// 干净会话：claim 正常放行
+	assert.equal(downlinkAlreadyInjected([], "dl-race3", TEXT), false);
 });

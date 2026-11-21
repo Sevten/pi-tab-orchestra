@@ -88,6 +88,31 @@ function lastPending(entries: readonly EntryLike[], downlinkId: string): DlMarke
 /** 快照式 entries 供给（每 tick 现取，绝缓存 stale 引用）。 */
 export type EntriesProvider = () => readonly EntryLike[];
 
+/** 某条 downlink 在会话 entries 侧的注入痕迹（claim 与 poll 共用判定，2026-11-21 双投修复单）。 */
+export interface DownlinkInjectionState {
+	/** 已有 confirm 核销标记。 */
+	confirmed: boolean;
+	/** 注入正文已落地为用户消息。 */
+	landed: boolean;
+	/** 已有 pending 注入标记（上一 tick/上一实例已尝试注入、待核销）。 */
+	pending: boolean;
+}
+
+/** 按会话 entries 判定某 downlink 的注入痕迹状态（claim/poll 两条路径共用）。 */
+export function downlinkInjectionState(entries: readonly EntryLike[], downlinkId: string, text: string): DownlinkInjectionState {
+	return {
+		confirmed: collectConfirmedIds(entries).has(downlinkId),
+		landed: messageTextInEntries(entries, text),
+		pending: lastPending(entries, downlinkId) !== null,
+	};
+}
+
+/** 是否已有同 downlinkId 的注入痕迹（pending/confirm/正文任一在即视为已注入，防双投）。 */
+export function downlinkAlreadyInjected(entries: readonly EntryLike[], downlinkId: string, text: string): boolean {
+	const st = downlinkInjectionState(entries, downlinkId, text);
+	return st.confirmed || st.landed || st.pending;
+}
+
 /** 注入执行器（生产 = pi.sendUserMessage(followUp)）。抛错/拒绝即注入失败。 */
 export type InjectFn = (dl: import("./downlink.ts").DownlinkEnvelope) => void;
 
@@ -134,15 +159,14 @@ export function processDownlinkTx(
 	opts: DownlinkTxOptions,
 ): DownlinkTxResult {
 	const entries = opts.getEntries();
-	const confirmed = collectConfirmedIds(entries);
+	// 注入痕迹一次判定（claim/poll 共用判定，2026-11-21 双投修复单）。
+	const inj = downlinkInjectionState(entries, dl.id, dl.text);
 	// ③ 补偿删除：已确认但文件残留（确认与删除之间崩溃的窗口）。
-	if (confirmed.has(dl.id)) {
+	if (inj.confirmed) {
 		if (opts.pending(dl.id)) opts.discard(dl.id);
 		return { downlinkId: dl.id, state: "consumed", reason: "already-confirmed" };
 	}
-	const text = dl.text;
-	const landed = messageTextInEntries(entries, text);
-	if (landed) {
+	if (inj.landed) {
 		// 消息已落地但核销标记缺失（注入后进程在 turn 核销前重启）：
 		// 补核销 + 补偿删除，不重注入（downlinkId/正文去重防双投）。
 		opts.appendConfirm(dl.id);
@@ -162,12 +186,12 @@ export function processDownlinkTx(
 	// 重复 tick 去重：已有 pending 标记 = 上一 tick 已尝试注入，仅当
 	// mayReinject() 放行（空闲且队列空 = 排队的消息已被 compaction 吞掉）
 	// 才重注入；回合在跑/队列非空时保持待确认，不向队列重复灌副本。
-	const alreadyAttempted = lastPending(entries, dl.id) !== null;
+	const alreadyAttempted = inj.pending;
 	if (alreadyAttempted && !(opts.mayReinject?.() ?? true)) {
 		return { downlinkId: dl.id, state: "retry", reason: "awaiting-confirm" };
 	}
 	try {
-		opts.appendPending(dl.id, text.length > 200 ? `${text.slice(0, 200)}…` : text);
+		opts.appendPending(dl.id, dl.text.length > 200 ? `${dl.text.slice(0, 200)}…` : dl.text);
 		opts.inject(dl);
 	} catch (err) {
 		opts.emit({

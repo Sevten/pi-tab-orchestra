@@ -88,7 +88,7 @@ import {
 	writeViolationState,
 } from "./domain/violation-state.ts";
 import { deliverOnSettle, resolveOriginSessionId } from "./delivery/delivery.ts";
-import { processDownlinkTx, writePendingMarker, writeConfirmMarker, reconcilePendingMarkers } from "./delivery/downlink-transaction.ts";
+import { processDownlinkTx, writePendingMarker, writeConfirmMarker, reconcilePendingMarkers, downlinkAlreadyInjected } from "./delivery/downlink-transaction.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
 import {
 	IDLE_CONFIG_FILE,
@@ -910,6 +910,20 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			MAILBOX_DIR;
 		if (s.mySessionId) {
 			for (const dl of listDownlinksFor(s.mailboxDir, s.mySessionId)) {
+				// 注入痕迹去重（2026-11-21 双投修复单）：fresh spawn 的 session_start
+				// claim 可能与上一个实例的 origin-poll 注入竞态——poll 注入成功但
+				// 未核销时队列文件故意保留（injected-await-confirm），claim 若不查
+				// 痕迹就会把同封 downlink 再注一次（真机实证：条目 7d6205e0/588606e7）。
+				// pending/confirm/正文落地任一在即跳过（skip-claimed-injected），
+				// 由 poll 层事务收口；仅当痕迹全无时才 claim 注入。
+				const entries = ctx.sessionManager.getEntries() as EntryLike[];
+				if (downlinkAlreadyInjected(entries, dl.id, dl.text)) {
+					emitEvent(
+						{ type: "downlink", subtype: "skip", sessionId: dl.targetSessionId, tab: dl.sender.label, downlinkId: dl.id, by: "session_start-claim", note: "already-injected-skip" },
+						{ stateRoot: resolveStateRoot() },
+					);
+					continue;
+				}
 				const taken = takeDownlink(s.mailboxDir, dl.id);
 				if (taken) {
 					piSend(() => pi.sendUserMessage(formatDownlinkMessage(taken), { deliverAs: "followUp" }));
