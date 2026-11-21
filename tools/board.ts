@@ -18,6 +18,11 @@ import { insideTmux, unmanagedPiWindows } from "../infra/tabs.ts";
 import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { sourceLabel } from "../infra/manage-scope.ts";
 import { openRegistry } from "../domain/ownership.ts";
+import { resolveBoardScope, filterBoardRowsByScope } from "../domain/board-scope.ts";
+import { globalCountsLine } from "../domain/board-core.ts";
+import { resolveStewardRef } from "../core/breadcrumbs.ts";
+import { TAB_ENV_VAR } from "../infra/tabs.ts";
+import { parseTabMarker } from "../dispatch/dispatch.ts";
 import { renderHistory, readSessionReading, type HistoryView } from "../domain/session-reader.ts";
 import { resolveHistoryTarget } from "../domain/history-resolve.ts";
 import { checkHistoryLineage, type LineageEvent } from "../domain/history-lineage.ts";
@@ -317,6 +322,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			label: Type.Optional(Type.String({ description: 'Filter by tab label prefix (e.g. "api-" matches api-1a2b3c4d). Empty result says so explicitly.' })),
 			status: Type.Optional(Type.String({ description: 'Filter by board five-state: "在跑" | "已结束" | "待答" | "异常" | "挂账".' })),
 			q: Type.Optional(Type.String({ description: "Fuzzy filter over label/project/outcome/changes/open items/note/last action (case-insensitive substring)." })),
+			scope: Type.Optional(Type.String({ description: '"global" = PM seat opts in to the full cross-project board (default: own project lineage). steward seats are always global; plain tabs unaffected. env PI_PPS_BOARD_SCOPE=global is the persistent equivalent.' })),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			try {
@@ -327,6 +333,22 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				// 归属判定上下文现势化（补录十九）：tmux 不可用时降级保守
 				const ownership = await refreshOwnershipContext();
 				const { records, ownership: summary, unlocatableDeliveries } = collectRecords(entries, sid, ownership); // 与 /tab-board、活卡同一取数管线
+				// 看板作用域分档（2026-11-21「PM 席默认本项目」拍板单）：PM 席默认域 = 本席血缘；
+				// scope="global" 参数或 env PI_PPS_BOARD_SCOPE=global 显式看全量；steward 席全局；
+				// 普通 tab/none 不过滤（红线）。渲染列结构不动，全局水位行附末行。
+				const boardScope = resolveBoardScope({
+					tabMarkerPresent: Boolean(parseTabMarker(process.env[TAB_ENV_VAR])),
+					stewardRef: resolveStewardRef(entries as never),
+					registryRows: (() => {
+						try {
+							return openRegistry().load() as never;
+						} catch {
+							return [];
+						}
+					})(),
+					...(sid ? { callerSessionId: sid } : {}),
+					...(process.cwd() ? { cwd: process.cwd() } : {}),
+				});
 				// 自发会话兜底：近窗内有快照但台账无记录的（手工/reopen 的 pi 会话）
 				// 也以在跑行呈现——tab_status 的可见性职责由看板口径继承。
 				const known = new Set(records.map((r) => r.label));
@@ -388,6 +410,18 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 						boundNote = `历史限量：限显 ${b.shown}/${b.total} 单（limit=${lim}${params.since ? ` · since=${params.since}` : ""}）；全量考古 grep events.jsonl，定点回放用 tab_history`;
 					}
 				}
+				// 作用域取数域过滤（拍板单）：filter 在 label/status/q 筛选与限量之后，只收窄展示域；
+				// 全量行集留作全局水位行取数（只计数不含他项目行明细）。
+				const scopeFiltered = filterBoardRowsByScope(boardRows, {
+					scope: boardScope,
+					...(params.scope === "global" ? { globalRequested: true } : {}),
+					...(sid ? { callerSessionId: sid } : {}),
+				});
+				boardRows = scopeFiltered.rows;
+				const globalTailLine = scopeFiltered.narrowed
+					? globalCountsLine(annotated.records, { ownership: summary, anomalyWindows }) +
+						"（他项目只计数不展开；scope=global 或 env PI_PPS_BOARD_SCOPE=global 看全量）"
+					: undefined;
 				const text = renderBoard(boardRows, {
 					now: new Date().toISOString(),
 					nowMs,
@@ -413,7 +447,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 					unloc.length > 0
 						? `不可定位投递 ${unloc.length} 笔（无会话归属，不计未读/不唤醒${full || detail ? `：${unloc.slice(0, 5).map((d) => `${d.tab}/${d.id.slice(-8)}`).join(" · ")}` : ""}；可 --void-stale 清理）`
 						: undefined;
-				const tail = [boundNote, reconcileLine, failLine, unlocLine].filter(Boolean).join("\n");
+				const tail = [globalTailLine, boundNote, reconcileLine, failLine, unlocLine].filter(Boolean).join("\n");
 				return textResult(tail ? `${text}\n${tail}` : text);
 			} catch (err) {
 				return textResult(`Error building tab board: ${err instanceof Error ? err.message : String(err)}`);

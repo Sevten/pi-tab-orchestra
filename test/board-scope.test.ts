@@ -1,0 +1,125 @@
+/**
+ * board-scope 单测（2026-11-21「看板作用域——PM 席默认本项目」拍板单）：
+ * 分档判定（PM 默认域 / 显式 global / steward 全局 / tab 不变）、取数域过滤、
+ * 全局水位行与 countsKey 分域。纯函数注入，零进程副作用（不触 registry/tmux）。
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+	resolveBoardScope,
+	filterBoardRowsByScope,
+	scopeGlobalRequested,
+	BOARD_SCOPE_ENV_VAR,
+	type ScopeRegistryRow,
+} from "../domain/board-scope.ts";
+import { globalCountsLine, countsKey } from "../domain/board-core.ts";
+
+const row = (over: Partial<ScopeRegistryRow>): ScopeRegistryRow => ({
+	windowId: "@1",
+	label: "t-1",
+	project: "/opt/workspace/projects/demo",
+	...over,
+});
+
+test("作用域分档：PM 席（registry 会话归属 + 钉座 pm）默认域 = 本席血缘", () => {
+	const scope = resolveBoardScope({
+		tabMarkerPresent: false,
+		stewardRef: { project: "/somewhere" }, // 有 enter 指针（被派遣形态）
+		registryRows: [
+			row({ windowId: "@pm", label: "pm-demo", seat: "pm", sessionId: "ORIGIN", originSessionId: "GRAND" }),
+		],
+		callerSessionId: "ORIGIN",
+	});
+	assert.deepEqual(scope, { kind: "pm", project: "/opt/workspace/projects/demo" });
+});
+
+test("作用域分档：显席优先（seatExplicit=pm 覆盖钉座 worker）", () => {
+	const scope = resolveBoardScope({
+		tabMarkerPresent: false,
+		stewardRef: null,
+		registryRows: [row({ windowId: "@x", sessionId: "S1", seat: "worker", seatExplicit: "pm", originSessionId: "O1" })],
+		callerSessionId: "S1",
+	});
+	assert.equal(scope.kind, "pm");
+});
+
+test("作用域分档：启发式来源不裁决（无钉无显 → none，不虚判 PM 域）", () => {
+	const scope = resolveBoardScope({
+		tabMarkerPresent: false,
+		stewardRef: null,
+		registryRows: [row({ windowId: "@h", sessionId: "S2" })],
+		callerSessionId: "S2",
+	});
+	assert.deepEqual(scope, { kind: "none" });
+});
+
+test("作用域分档：无席记录 + 无 enter 指针 = steward 席（全局）", () => {
+	const scope = resolveBoardScope({
+		tabMarkerPresent: false,
+		stewardRef: null,
+		registryRows: [row({ originSessionId: "OTHER" })],
+		callerSessionId: "S3",
+	});
+	assert.deepEqual(scope, { kind: "steward" });
+});
+
+test("作用域分档：派遣标记在身 = worker（普通 tab，红线：不过滤）", () => {
+	const scope = resolveBoardScope({
+		tabMarkerPresent: true,
+		stewardRef: null,
+		registryRows: [],
+		callerSessionId: "S4",
+		cwd: "/opt/workspace/projects/demo",
+	});
+	assert.deepEqual(scope, { kind: "worker", project: "/opt/workspace/projects/demo" });
+});
+
+test("取数域过滤：PM 默认域 = 本项目行 + 本席派出行（originSessionId 血缘）", () => {
+	const rows = [
+		{ project: "/opt/workspace/projects/demo", originSessionId: "P" },
+		{ project: "/opt/workspace/projects/other/", originSessionId: "P" }, // 他项目但他席派出 → 血缘保留
+		{ project: "/opt/workspace/projects/other", originSessionId: "Q" }, // 纯他项目行 → 过滤
+	];
+	const res = filterBoardRowsByScope(rows, {
+		scope: { kind: "pm", project: "/opt/workspace/projects/demo" },
+		callerSessionId: "P",
+	});
+	assert.equal(res.narrowed, true);
+	assert.deepEqual(res.rows, rows.slice(0, 2));
+});
+
+test("取数域过滤：显式 global（参数/env）看全量；steward/tab 原样返回", () => {
+	const rows = [
+		{ project: "/opt/workspace/projects/demo", originSessionId: "P" },
+		{ project: "/opt/workspace/projects/other", originSessionId: "Q" },
+	];
+	for (const scope of [{ kind: "steward" as const }, { kind: "none" as const }, { kind: "worker" as const, project: "/x" }]) {
+		assert.equal(filterBoardRowsByScope(rows, { scope }).narrowed, false);
+		assert.equal(filterBoardRowsByScope(rows, { scope }).rows.length, 2);
+	}
+	assert.equal(
+		filterBoardRowsByScope(rows, { scope: { kind: "pm", project: "/demo" }, globalRequested: true, callerSessionId: "P" }).narrowed,
+		false,
+	);
+	assert.equal(scopeGlobalRequested({}, "global"), true);
+	assert.equal(scopeGlobalRequested({ [BOARD_SCOPE_ENV_VAR]: "global" }), true);
+	assert.equal(scopeGlobalRequested({ [BOARD_SCOPE_ENV_VAR]: "no" }, "global"), true);
+	assert.equal(scopeGlobalRequested({}), false);
+});
+
+test("全局水位一行：跨项目聚合计数；键分域（countsKey 分域计算，键变判据不变）", () => {
+	const mk = (label: string, status: string, extra: Record<string, unknown> = {}) =>
+		({ label, project: "p", status, ...extra }) as never;
+	const full = [
+		mk("a", "running"),
+		mk("b", "running", { counts: { inCount: 2, inQuestions: 1, outCount: 0, unread: 0 } }),
+	];
+	const line = globalCountsLine(full);
+	assert.match(line, /全局 · 活窗 2 · ⚑ 1 · 异常 0 · 挂账 0/);
+	// 挂账 = 无主快照但仍有处置欠账（orphan-snapshot 不进活窗区，欠账成行）
+	assert.match(globalCountsLine([mk("a", "running"), mk("b", "orphan-snapshot", { deliveries: { pending: 1 } })]), /挂账 1/);
+	// 分域键：域内子集的键 ≠ 全量键；同域内计数不变 = 键不变（判据不变）
+	const pmRows = [full[0]];
+	assert.notEqual(countsKey(full), countsKey(pmRows));
+	assert.equal(countsKey(pmRows), countsKey([mk("a", "running")]));
+});

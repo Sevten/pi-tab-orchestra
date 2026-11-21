@@ -79,6 +79,9 @@ import { parseTabMarker } from "../dispatch/dispatch.ts";
 import { readPinnedSeat } from "./pm-charter.ts";
 import { readViolationState, violationWakeHint, type ViolationState } from "../domain/violation-state.ts";
 import { registryPath, openRegistry, deputyLabels, resolveSeat } from "../domain/ownership.ts";
+import { resolveBoardScope, filterBoardRowsByScope } from "../domain/board-scope.ts";
+import { globalCountsLine } from "../domain/board-core.ts";
+import { resolveStewardRef } from "../core/breadcrumbs.ts";
 import { snapshotFreshLabels } from "./reconcile.ts";
 import {
 	applyAutoFollowUp,
@@ -688,10 +691,36 @@ export function identityTagResolver(selfSessionIds?: ReadonlySet<string>): (labe
 export function buildBoardText(
 	entries: unknown[],
 	sessionId: string,
-	opts?: { allHistory?: boolean; project?: string; detail?: boolean; detailKind?: string; stewardView?: boolean },
+	opts?: { allHistory?: boolean; project?: string; detail?: boolean; detailKind?: string; stewardView?: boolean; scopeGlobal?: boolean },
 ): string {
 	const now = new Date();
-	const { ledger, records: merged0, ownership, projectionDegraded } = collectRecords(entries, sessionId, cachedOwnershipContext());
+	const collected = collectRecords(entries, sessionId, cachedOwnershipContext());
+	// 看板作用域分档（2026-11-21「PM 席默认本项目」拍板）：PM 席默认域 = 本席血缘；
+	// 显式 scope=global（参数/env）看全量；steward 席全局；普通 tab/none 不过滤
+	//（既有 dispatch project 过滤在下游不变）。零 LLM，registry 不可读退 none。
+	const boardScope = resolveBoardScope({
+		tabMarkerPresent: Boolean(parseTabMarker(process.env[TAB_ENV_VAR])),
+		stewardRef: resolveStewardRef(entries as never),
+		registryRows: (() => {
+			try {
+				return openRegistry(registryPath()).load() as never;
+			} catch {
+				return [];
+			}
+		})(),
+		...(sessionId ? { callerSessionId: sessionId } : {}),
+		...(process.cwd() ? { cwd: process.cwd() } : {}),
+	});
+	const scopeFiltered = filterBoardRowsByScope(collected.records, {
+		scope: boardScope,
+		...(opts?.scopeGlobal ? { globalRequested: true } : {}),
+		...(sessionId ? { callerSessionId: sessionId } : {}),
+	});
+	// 全量行集留作全局水位行取数（只计数不含他项目行明细）；域未收窄时不渲染。
+	const globalTail = scopeFiltered.narrowed
+		? globalCountsLine(collected.records, { ownership: collected.ownership })
+		: undefined;
+	const { ledger, records: merged0, ownership, projectionDegraded } = collected;
 	// 副席标注（渲染层）：非正席行项目名缀「·副席」，一眼看出谁是正席。
 	const merged = annotateDeputies(merged0);
 	// ③ 身份标签（registry 机械取）+ [本席] 自监控首行（快照取，缺省省略）。
@@ -722,7 +751,15 @@ export function buildBoardText(
 	// P3a：台账不再落盘（只读回放；投影快照承担缓存）
 	// §15 定稿：默认视图 = 活窗口行 + 欠账行（renderBoard collapse 折叠历史行）；
 	// --all 普查视图全量（collapse:false）。承诺清单视图退役为过滤条件。
-	return renderBoard(merged, {
+	// 作用域过滤（拍板单）：PM 默认域收窄在 renderBoard 之前（取数域过滤不动列结构）；
+	// 域内行才进身份/副席标注，全局水位行经 globalTailLine 附在末行。
+	const scoped = scopeFiltered.rows;
+	const mergedScoped = annotateDeputies(scoped);
+	const globalTailLine = globalTail
+		? `${globalTail}（他项目只计数不展开；scope=global 或 env PI_PPS_BOARD_SCOPE=global 看全量）`
+		: undefined;
+	return (
+		renderBoard(mergedScoped, {
 		now: now.toISOString(),
 		nowMs: now.getTime(),
 		recentWindowMs: resolveRecentWindowMs(process.env),
@@ -738,7 +775,8 @@ export function buildBoardText(
 		// P1 1.5 PM 镜头：被派遣会话（含 1.3 供给的项目管家）自动 project=本项目 过滤；
 		// origin（大管家/普通用户会话）不过滤，行为不变。
 		...(opts?.project ? { project: opts.project } : {}),
-	});
+			})
+	) + (globalTailLine ? `\n${globalTailLine}` : "");
 }
 
 /* ---- 前台门禁（2026-11-19 用户实证单）：ticker idle 注入线只在前台激活窗 + attach 会话时触发。
@@ -1536,6 +1574,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 		allHistory: full,
 		// P1 1.5 PM 镜头：被派遣会话拉看板自动过滤本项目（复用 board-filter）
 		...(parseTabMarker(process.env[TAB_ENV_VAR]) ? { project: process.cwd() } : {}),
+		// 看板作用域（2026-11-21 拍板单）：--scope-global 显式看全量（env PI_PPS_BOARD_SCOPE=global 同效，
+		// buildBoardText 内读 env）。
+		...(flags.includes("--scope-global") ? { scopeGlobal: true } : {}),
 	});
 		notifyQuiet(ui, text);
 	};

@@ -777,6 +777,20 @@ export function countsKey(records: TabRecord[], opts?: { ownership?: OwnershipSu
 
 /** 行异常判定（看板合一口径）：无主快照 / errStreak 高水位（窗口持有前提）/
  *  信号面命中（anomalyLabels）任一成立。 */
+/**
+ * 全局水位一行（2026-11-21「看板作用域」拍板）：PM 域收窄视图末行的跨项目聚合计数——
+ * 只计数不含他项目行明细（水位置观：他项目有沒有事一眼可知，细节按血缘纪律经 route
+ * 召集处置，不在本席看板展开）。fullRecords 必须是**未过滤全量行**；空集时不渲染
+ * （无信息不刷行）。
+ */
+export function globalCountsLine(fullRecords: TabRecord[], opts?: { ownership?: OwnershipSummary; anomalyLabels?: Set<string>; anomalyWindows?: AnomalyWindowContext }): string {
+	const zones = boardZones(fullRecords, opts?.ownership);
+	const view = [...zones.live, ...zones.debt];
+	const t = totalsCounts(view);
+	const anom = view.filter((r) => isAnomalousRow(r, opts)).length;
+	return `全局 · 活窗 ${zones.live.length} · ⚑ ${t.inQuestions} · 异常 ${anom} · 挂账 ${zones.debt.length}`;
+}
+
 export function isAnomalousRow(r: TabRecord, opts?: { anomalyLabels?: Set<string>; anomalyWindows?: AnomalyWindowContext }): boolean {
 	if (r.status === "orphan-snapshot") return true;
 	if (opts?.anomalyLabels?.has(r.label)) return true;
