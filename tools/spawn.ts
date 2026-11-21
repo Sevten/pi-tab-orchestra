@@ -230,6 +230,11 @@ export async function runDispatch(
 				// 单 1 必修 2：显式项目（上行事件不得靠 cwd 推断）
 				project: plan.targetCwd,
 				...(res.sessionId ? { sessionId: res.sessionId } : {}),
+				// 契约标记（2026-11-21 看板合一拍板⑥）：派遣流（非 manual）记
+				// originSessionId = 本席会话 id——账面三态「open 派遣契约」的事件面真源，
+				// 投影按此判 contractOpen（对话型投递零入账）。与 registry upsert 同判
+				//（dispatch/dispatch.ts：!deps.manual && marker && origin.sessionId）。
+				...(!opts?.manual && origin.sessionId ? { originSessionId: origin.sessionId } : {}),
 				mode: plan.mode,
 				...(goal ? { goal } : {}),
 				...(plan.branch ? { branch: plan.branch } : {}),

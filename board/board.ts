@@ -475,7 +475,13 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			);
 			const { locatable, unlocatable } = splitLocatablePending(union.all);
 			for (const d of unlocatable) unlocatableDeliveries.push({ id: d.id, tab: r.label, kind: d.kind });
-			const inCount = locatable.filter((d) => d.kind === "结论").length;
+			// 账面三态归位（2026-11-21 看板合一拍板⑥）：**对话型投递零入账**——
+			// 待处置 N 只计 open 派遣契约在身的结论投递。契约在身 = 快照
+			// dispatched 标记（tab 侧自报）∨ 投影 spawn 事件 originSessionId
+			// 在身（事件面真源，跨进程可见）。非派遣（手动/对话型）tab 的
+			// 回合收尾只更新看板摘要槽，不入契约账。
+			const contractOpen = Boolean(r.dispatched) || Boolean(pt?.originSessionId);
+			const inCount = contractOpen ? locatable.filter((d) => d.kind === "结论").length : 0;
 			const inQuestions = Math.max(inQ, locatable.filter((d) => d.kind === "提问").length);
 			// 未读层（2026-11-11 拍板）：M = 未销读实质事件数——未读投递（按 id 精确销读）
 			// + 未查看异常（presentedAnomaly 晚于 lastReadAt）+ 退场未读（终态且无 tab 级查看）。
@@ -535,6 +541,8 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			);
 			const { locatable, unlocatable } = splitLocatablePending(union.all);
 			for (const d of unlocatable) unlocatableDeliveries.push({ id: d.id, tab: label, kind: d.kind });
+			// 孤儿行（单 2）：契约可发现性优先——死账必须可见可 ack，不受零入账约束
+			//（行本身即「退出契约未收」的挂账形态）。
 			const inCount = locatable.filter((d) => d.kind === "结论").length;
 			const inQuestions = Math.max(pt ? unansweredQuestions(pt) : 0, locatable.filter((d) => d.kind === "提问").length);
 			if (inCount === 0 && inQuestions === 0) continue;

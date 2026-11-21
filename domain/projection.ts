@@ -61,7 +61,9 @@ export interface ProjectionTab {
 	note?: string;
 	/** P3b 承诺清单：任务一句话（spawn 提取写入；adopt/reopen 继承；fold 取首个非空，不可原地改写）。 */
 	goal?: string;
-	/** P3b 承诺清单：首个生命周期事件时间（spawn/adopt/reopen at；「已等多久」取数）。 */
+	/** 契约标记（拍板⑥）：派遣流 spawn 的 originSessionId=派遣席会话 id；在身 ⇒ open 契约。 */
+	originSessionId?: string;
+	/** P3b 承诺清单：首个生命周期事件时间（spawn/adopt/reopen at；「已等时长」取数）。 */
 	startedAt?: string;
 	deliverCount: number;
 	ackCount: number;
@@ -392,6 +394,11 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 				// P3b 承诺清单：goal（取首个非空，不可原地改写）+ startedAt（已等时长取数）
 				if (!t.startedAt) t.startedAt = e.at;
 				if (!t.goal && typeof e["goal"] === "string" && (e["goal"] as string).trim()) t.goal = (e["goal"] as string).trim();
+				// 契约标记（2026-11-21 看板合一拍板⑥）：spawn 事件的 originSessionId =
+				// 派遣契约的事件面真源（fold 取首个非空，不可原地改写）。
+				if (!t.originSessionId && typeof e["originSessionId"] === "string" && (e["originSessionId"] as string).trim()) {
+					t.originSessionId = (e["originSessionId"] as string).trim();
+				}
 				break;
 			default:
 				break; // spawn/adopt/reopen/system：不改相位（system 另算）
@@ -519,6 +526,7 @@ interface SnapshotTabJson {
 	tab: string;
 	sessionId?: string;
 	phase: ProjectionTab["phase"];
+	originSessionId?: string;
 	unacked: [string, { id: string; kind: string; settledAt: string; summary?: string }][];
 	readIds?: string[];
 	lastReadAt?: string;
@@ -576,6 +584,7 @@ function projectionToSnapshot(proj: Projection, stamps: Record<string, [number, 
 			...(t.note !== undefined ? { note: t.note } : {}),
 			...(t.goal !== undefined ? { goal: t.goal } : {}),
 			...(t.startedAt !== undefined ? { startedAt: t.startedAt } : {}),
+			...(t.originSessionId ? { originSessionId: t.originSessionId } : {}),
 			deliverCount: t.deliverCount,
 			ackCount: t.ackCount,
 			downlinkCount: t.downlinkCount,
@@ -606,6 +615,7 @@ function snapshotToProjection(s: SnapshotFileJson): Projection {
 				...(t.note !== undefined ? { note: t.note } : {}),
 				...(t.goal !== undefined ? { goal: t.goal } : {}),
 				...(t.startedAt !== undefined ? { startedAt: t.startedAt } : {}),
+				...((t as { originSessionId?: string }).originSessionId ? { originSessionId: (t as { originSessionId?: string }).originSessionId } : {}),
 				deliverCount: t.deliverCount,
 				ackCount: t.ackCount,
 				downlinkCount: t.downlinkCount,

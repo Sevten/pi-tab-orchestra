@@ -614,7 +614,7 @@ test("S1 搭便车：每次 input 始终附一份看板；无正文、无事件�
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-ev", ...e });
 	writeFileSync(join(evDir, "events.jsonl"), [
-		evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2" }),
+		evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1" }),
 		evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", kind: "结论", summary: "验收清单已落地" }),
 	].join("\n") + "\n");
 	try {
@@ -641,6 +641,7 @@ test("S1 搭便车：每次 input 始终附一份看板；无正文、无事件�
 		assert.equal(h.sent.length, 2, "无变化也照样附看板（S1「始终」）");
 		// 新交付 → 看板字段变化（进 2 + 新摘要），正文仍不出现
 		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d2", kind: "结论", summary: "第二件事完成" }) + "\n");
+		// 账面三态（拍板⑥）：契约在身（originSessionId=本席）才入待处置；已注入 spawn 事件补契约标记
 		await h.handlers.get("input")!({ type: "input", text: "hi3", source: "interactive" }, ctx);
 		const third = h.sent[2] as unknown as { content: string };
 		assert.match(third.content, /待处置 2/, "待处置 N 随交付增加");
@@ -1382,8 +1383,9 @@ test("未读层+kind 分流（2026-11-11 拍板）：结论进 N、通知仅未�
 		mkdirSync(evDir, { recursive: true });
 		const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-unread", ...e }) + "\n";
 		writeFileSync(join(evDir, "events.jsonl"), [
-			evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2" }),
+			evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-unread" }),
 			// E1 结论（带机械摘要）+ 中间叙述（不进 N 仅未读）+ E3 提问（⚑ 不进 N）
+			// 契约标记（拍板⑥）：spawn 带 originSessionId=本席 ⇒ open 契约 ⇒ 结论进 N
 			evLine({ id: "d1", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", kind: "结论", summary: "验收清单：行集收敛已落地" }),
 			evLine({ id: "d2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d2", kind: "中间叙述" }),
 			evLine({ id: "d3", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d3", kind: "提问" }),
