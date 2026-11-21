@@ -1224,6 +1224,13 @@ export default function boardExtension(pi: ExtensionAPI) {
 			...(sid ? { callerSessionId: sid } : {}),
 		});
 		const records = scopeFiltered.rows;
+		// board-scope 留痕（2026-11-22 排查单）：作用域分档+收窄结果每次推送均落 wake-gate，
+		// 实机复核不再靠猜（60s 节流同 logGateDebug 口径）。
+		logWakeGate(
+			`board-scope:${boardScope.kind}${"project" in boardScope && boardScope.project ? `:${boardScope.project.replace(/[\\/]+$/, "")}` : ""}`,
+			`narrowed=${scopeFiltered.narrowed} rows=${records.length}/${allRecords.length}${scopeFiltered.narrowed ? ` caller=${sid}` : ""}`,
+			source,
+		);
 		const globalTailLine = scopeFiltered.narrowed
 			? `${globalCountsLine(allRecords, { ownership })}（他项目只计数不展开；scope=global 或 env PI_PPS_BOARD_SCOPE=global 看全量）`
 			: undefined;

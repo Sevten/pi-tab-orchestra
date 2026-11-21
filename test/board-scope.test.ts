@@ -63,12 +63,39 @@ test("作用域分档：无席记录 + 无 enter 指针 = steward 席（全局�
 	assert.deepEqual(scope, { kind: "steward" });
 });
 
-test("作用域分档：派遣标记在身 = worker（普通 tab，红线：不过滤）", () => {
+test("作用域分档：派遣标记在身、无席记录 = worker（普通 tab，红线：不过滤）", () => {
 	const scope = resolveBoardScope({
 		tabMarkerPresent: true,
 		stewardRef: null,
 		registryRows: [],
 		callerSessionId: "S4",
+		cwd: "/opt/workspace/projects/demo",
+	});
+	assert.deepEqual(scope, { kind: "worker", project: "/opt/workspace/projects/demo" });
+});
+
+// 2026-11-22 实证回归：PM 席经 tab_spawn seat:"pm" 供给时 env 派遣标记在身是合法
+// 形态（旧顺序标记先行 → PM 域永不生效 → 推送卡恒全量）。registry 显席/钉座 pm
+// 必须优先于标记。
+test("作用域分档：显席/钉座 pm 优先于派遣标记（2026-11-22 推送卡恒全量根因）", () => {
+	const scope = resolveBoardScope({
+		tabMarkerPresent: true, // PM 席进程 env 里标记未清（合法形态）
+		stewardRef: null,
+		registryRows: [
+			row({ windowId: "@89", label: "pps-pm", sessionId: "PM-SID", seat: "pm", seatExplicit: "pm", originSessionId: "ORIGIN" }),
+		],
+		callerSessionId: "PM-SID",
+		cwd: "/opt/workspace/projects/demo",
+	});
+	assert.deepEqual(scope, { kind: "pm", project: "/opt/workspace/projects/demo" });
+});
+
+test("作用域分档：派遣标记 + 不可靠席记录 → 仍 worker（不因标记+启发式升 PM）", () => {
+	const scope = resolveBoardScope({
+		tabMarkerPresent: true,
+		stewardRef: null,
+		registryRows: [row({ windowId: "@h", sessionId: "S5" })], // 无席无显：启发式
+		callerSessionId: "S5",
 		cwd: "/opt/workspace/projects/demo",
 	});
 	assert.deepEqual(scope, { kind: "worker", project: "/opt/workspace/projects/demo" });

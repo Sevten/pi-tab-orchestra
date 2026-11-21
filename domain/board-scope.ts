@@ -57,23 +57,29 @@ export interface ResolveBoardScopeInput {
 
 /**
  * 看板作用域分档（纯函数）。判定顺序与 callerSeat 同构：
- * ① 派遣标记在身 → worker（普通 tab，红线不动）；
- * ② registry 会话归属命中 + 显席/钉座 pm → PM 席（启发式来源不裁决，落 none 保守不过滤）；
- *    命中且显席/钉座 worker → worker（罕见：无标记的显式工人席，也不过滤）；
+ * ⓪ registry 本席记录显席/钉座 pm → PM 席（优先于派遣标记：PM 席经 tab_spawn
+ *    seat:"pm" 供给时 env 标记在身是合法形态——标记只证「曾被派遣」，不证
+ *    「现为工人」；2026-11-22 实证：PM 席标记未清致推送卡恒全量）；
+ * ① 派遣标记在身（且非 PM 席）→ worker（普通 tab，红线不动）；
+ * ② registry 会话归属命中 + 显席/钉座 worker → worker（罕见：无标记的显式
+ *    工人席，也不过滤）；命中但席位来源不可靠 → none（启发式来源不裁决，
+ *    保守不过滤，不虚判 PM 域）；
  * ③ 无席记录 + 无 enter 指针 → steward 席（全局）；
  * ④ 其余 → none（不过滤，维持现状）。
  */
 export function resolveBoardScope(input: ResolveBoardScopeInput): BoardScope {
+	const home = sessionHomeProject(input.registryRows as never, input.callerSessionId);
+	const rec = home
+		? input.registryRows.find((r) => !r.releasedAt && sameProject(r.project, home))
+		: undefined;
+	const seat = rec ? resolveSeat(rec) : undefined;
+	const reliable = Boolean(rec?.seatExplicit || rec?.seat);
+	if (reliable && seat?.seat === "pm") return { kind: "pm", project: home! };
 	if (input.tabMarkerPresent) {
 		return { kind: "worker", ...(input.cwd ? { project: strip(input.cwd) } : {}) };
 	}
-	const home = sessionHomeProject(input.registryRows as never, input.callerSessionId);
 	if (home) {
-		const rec = input.registryRows.find((r) => !r.releasedAt && sameProject(r.project, home));
-		const seat = rec ? resolveSeat(rec) : undefined;
-		const reliable = Boolean(rec?.seatExplicit || rec?.seat);
 		if (reliable && seat?.seat === "worker") return { kind: "worker", project: home };
-		if (reliable && seat?.seat === "pm") return { kind: "pm", project: home };
 		return { kind: "none" }; // 启发式来源不裁决：保守不过滤（不虚判 PM 域）
 	}
 	if (input.stewardRef === null) return { kind: "steward" };
