@@ -79,7 +79,7 @@ import { parseTabMarker } from "../dispatch/dispatch.ts";
 import { readPinnedSeat } from "./pm-charter.ts";
 import { readViolationState, violationWakeHint, type ViolationState } from "../domain/violation-state.ts";
 import { registryPath, openRegistry, deputyLabels, resolveSeat } from "../domain/ownership.ts";
-import { resolveBoardScope, filterBoardRowsByScope } from "../domain/board-scope.ts";
+import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested } from "../domain/board-scope.ts";
 import { globalCountsLine } from "../domain/board-core.ts";
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
 import { snapshotFreshLabels } from "./reconcile.ts";
@@ -1148,12 +1148,15 @@ export default function boardExtension(pi: ExtensionAPI) {
 	const wakeFingerprintOf = (
 		pr: Extract<ProjectionResult, { degraded: false }>,
 		anomalyLabels: Set<string>,
+		globalTailLine?: string,
 	): string => {
 		const rows = [...pr.tabs.values()]
 			.filter((t) => !ownSessionId || t.sessionId !== ownSessionId)
 			.map((t) => `${t.tab}|${t.phase}|d${t.deliverCount}`)
 			.sort();
-		return [...rows, `anom:${[...anomalyLabels].sort().join(",")}`].join("\n");
+		// board-scope（@97 单）：指纹基于收窄后行集（PM 视角的「变化」），但水位行文本
+		// 也入指纹——他项目行变化在水位行计数体现时不被漏判（收窄时才非空）。
+		return [...rows, `anom:${[...anomalyLabels].sort().join(",")}`, ...(globalTailLine ? [globalTailLine] : [])].join("\n");
 	};
 
 	/** 当前成立的异常信号指纹集（E2；同时用于看板行标异常与 presentedAnomaly 登记）。 */
@@ -1198,7 +1201,32 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const sid = lastSessionId ?? ctx.getSessionId();
 		// 先经 buildBoardText 合并+落盘台账（保 ticker 路径的台账持久化语义）
 		buildBoardText(ctx.getEntries(), sid);
-		const { records, ownership } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext());
+		const { records: allRecords, ownership } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext());
+		// board-scope 推送路径接线（@97 单验收漏洞补修）：推送卡与 /tab-board 同口径——
+		// PM 席默认域收窄后再喂 countsRoster/boardZones/boardSignatureOf/countsStateOf；
+		// 收窄时全量行集只进全局水位行（计数不含他项目行明细），随尾行注入。
+		const boardScope = resolveBoardScope({
+			tabMarkerPresent: Boolean(parseTabMarker(process.env[TAB_ENV_VAR])),
+			stewardRef: resolveStewardRef(ctx.getEntries() as never),
+			registryRows: (() => {
+				try {
+					return openRegistry(registryPath()).load() as never;
+				} catch {
+					return [];
+				}
+			})(),
+			...(sid ? { callerSessionId: sid } : {}),
+			...(process.cwd() ? { cwd: process.cwd() } : {}),
+		});
+		const scopeFiltered = filterBoardRowsByScope(allRecords, {
+			scope: boardScope,
+			...(scopeGlobalRequested(process.env) ? { globalRequested: true } : {}),
+			...(sid ? { callerSessionId: sid } : {}),
+		});
+		const records = scopeFiltered.rows;
+		const globalTailLine = scopeFiltered.narrowed
+			? `${globalCountsLine(allRecords, { ownership })}（他项目只计数不展开；scope=global 或 env PI_PPS_BOARD_SCOPE=global 看全量）`
+			: undefined;
 		const anomalyLabels = activeAnomalyFingerprints();
 		const anomalyWindows = anomalyWindowContext();
 		const sig = boardSignatureOf(records, anomalyLabels, anomalyWindows);
@@ -1212,7 +1240,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		} catch (e) {
 			projErr = e instanceof Error ? e.message : String(e);
 		}
-		const fp = proj ? wakeFingerprintOf(proj, anomalyLabels) : undefined;
+		const fp = proj ? wakeFingerprintOf(proj, anomalyLabels, globalTailLine) : undefined;
 		// 唤醒门禁（单 10 P0 判变单源化）：idle 只认投影指纹——「有事发生了」才算变化。
 		// 旧双轨（entries 派生 sig 翻转 + 修订号升，须同时成立）拆除：跨进程 deliver
 		// 不经本进程会话即可见，任一轨失明不再可能静默吞掉唤醒。
@@ -1240,12 +1268,13 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 直推），但看板**行本身**可能没变（回执/销读这类过程事件）——那种情况下不再起回合，
 		// 最多当一次免检尾巴；本回合已投过则彻底静默。见 wakeDeliveryForm 三选一注释。
 		let form: "turn" | "tail" | "silent" = "turn";
-		const line = countsRoster(records, source === "input" ? lastStates : undefined, {
+		const line0 = countsRoster(records, source === "input" ? lastStates : undefined, {
 			anomalyLabels,
 			anomalyWindows,
 			usurge: evidence,
 			ownership,
 		});
+		const line = globalTailLine ? `${line0}\n${globalTailLine}` : line0;
 		const now = new Date().toISOString();
 		if (source === "idle" && !evidence?.length) {
 			// blank = 看板无活窗无欠账（用户自己已销账）：永不起回合——无信息可读，起回合就是噪音。

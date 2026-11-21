@@ -2090,3 +2090,59 @@ test("input 注入线：窗口关闭后缓存陈旧 → 下一次注入不再把
 		cleanupLive(h);
 	}
 });
+
+/* ---- board-scope 推送路径接线（@97 单验收漏洞补修） ---- */
+
+test("board-scope 推送路径：PM 域会话 pushBoard 注入卡只含本席血缘行 + 全局水位行（他项目行不展开）", async () => {
+	const h = makeLiveHarness();
+	const evDir = join(h.dir, "events", "scope-push");
+	mkdirSync(evDir, { recursive: true });
+	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "scope-push", ...e });
+	// 事件定位（emitEvent 根解析顺序）：registry 在前、env 兑底；测试里 registry 已含两个
+	// tab 的 project —— 无需 env。但 events dir 的项目 slug 分档由 emit 时的 project 决定，
+	// 这两条事件直接手写进同一 scope-push 日志（与 readProjection 的全 slug 合并读口径一致）。
+	handWriteEvents();
+	function handWriteEvents(): void {
+		mkdirSync(evDir, { recursive: true });
+		writeFileSync(join(evDir, "events.jsonl"), [
+			evLine({ id: "e1", type: "spawn", tab: "web-mine", project: "/opt/workspace/projects/demo", sessionId: "s-mine", originSessionId: "sess-live-1" }),
+			evLine({ id: "e2", type: "spawn", tab: "web-foreign", project: "/opt/workspace/projects/other", sessionId: "s-fgn", originSessionId: "other-origin" }),
+			evLine({ id: "e3", type: "deliver", tab: "web-mine", project: "/opt/workspace/projects/demo", sessionId: "s-mine", deliveryId: "d1", kind: "结论", summary: "本席血继行待处置" }),
+		].join("\n") + "\n");
+	}
+	// registry：本席会话 = demo 项目钉座 PM（PM 默认域 = demo 血缘）
+	const regFile = join(h.dir, "registry.json");
+	writeFileSync(regFile, JSON.stringify({
+		tabs: [{ label: "pm-demo", project: "/opt/workspace/projects/demo", windowId: "@5", sessionId: "sess-live-1", originSessionId: "grand", seat: "pm" }],
+	}));
+	process.env.PI_PROJECT_SWITCHER_REGISTRY = regFile;
+	process.env.PI_PPS_FOREGROUND_GATE = "off";
+	// tmux 不可用（PATH 摘除）：归属判定降级保守（available=false）→ 行不过
+	// 无主消亡推断，PM 域过滤本身得以隔离验证（窗口归属真值表另有专项覆盖）。
+	const realPath = process.env.PATH;
+	process.env.PATH = "/nonexistent";
+	try {
+		const mod = await import("../board/board.ts");
+		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
+		const ctx = {
+			sessionManager: { getSessionId: () => "sess-live-1", getEntries: () => h.entries },
+			ui: { notify: () => {} },
+		};
+		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
+			v: 1, updatedAt: new Date().toISOString(),
+			tabs: { "web-mine": { label: "web-mine", project: "/opt/workspace/projects/demo", status: "running", lastAt: new Date().toISOString() }, "web-foreign": { label: "web-foreign", project: "/opt/workspace/projects/other", status: "running", lastAt: new Date().toISOString() } },
+		}));
+		await h.handlers.get("session_start")!({}, ctx);
+		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
+		assert.equal(h.sent.length, 1, "基线：input 附看板");
+		const content = (h.sent[0] as unknown as { content: string }).content;
+		assert.match(content, /web-mine/, "本席血缘行保留");
+		assert.doesNotMatch(content, /web-foreign/, "他项目行被作用域过滤，不展开");
+		assert.match(content, /全局 · /, "收窄时附全局水位行（他项目只计数）");
+		assert.match(content, /活窗 2/, "水位行计数取全量行集（含他项目）");
+	} finally {
+		process.env.PATH = realPath;
+		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		cleanupLive(h);
+	}
+});
