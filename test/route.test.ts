@@ -127,6 +127,75 @@ test("resolveRouteTarget: 多 tab 同项目 → 歧义报错列出候选 label",
 
 /* 3) runRoute 全流程 --------------------------------------------------- */
 
+/* 三缺陷单（2026-11-21 真机实证）-------------------------------------- */
+
+test("三缺陷① windowId 直达：@N/%N 命中活窗绕过席位过滤（worker 也直达）", () => {
+	const live = new Set(["@0", "@79"]);
+	const records = [
+		rec({ windowId: "@0", label: "pi", project: "/opt/workspace/steward" }),
+		rec({ windowId: "@79", label: "pi", project: "/proj/x", seat: "worker", sessionId: "x-1", sessionFile: "/s/x.jsonl" }),
+	];
+	for (const wid of ["@0", "@79"]) {
+		const r = resolveRouteTarget(records, wid, live);
+		assert.ok(r.ok, wid);
+		assert.equal(r.ok ? r.record.windowId : "", wid);
+	}
+	const pct = resolveRouteTarget(records, "%2", live);
+	assert.equal(pct.ok, false); // registry 记的是 @N，%N 未命中 → 如实报错
+	assert.match(pct.ok ? "" : pct.error, /no live window %2/);
+	// windowId 不存在 → 如实报错并列活窗
+	const missing = resolveRouteTarget(records, "@99", live);
+	assert.equal(missing.ok, false);
+	assert.match(missing.ok ? "" : missing.error, /@0, @79/);
+});
+
+test("三缺陷② 活窗在但席位不合格：runRoute 如实报错含引导，不落 auto-provision", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-route-seatblock-"));
+	try {
+		let provisionCalled = 0;
+		const deps = {
+			tmux: fakeTmux(["@1"]),
+			registry: { load: () => [
+				rec({ windowId: "@self", label: "steward", project: "/steward" }),
+				rec({ windowId: "@1", label: "pi", project: "/opt/workspace/steward", seat: "worker", sessionId: "w-1", sessionFile: "/s/w.jsonl" }),
+			] },
+			mailboxDir: dir,
+			self: { label: "other", project: "/proj/other", sessionId: "o-1", file: "/s/o.jsonl", windowId: "@9" },
+			appendRouteEntry: () => {},
+			now: () => new Date("2026-11-21T10:00:00.000Z"),
+			existsDir: () => true,
+			listSessionsFn: async () => [],
+			provision: async () => {
+				provisionCalled++;
+				return { ok: true, message: "should not be called", windowId: "@new" };
+			},
+		};
+		const out = await runRoute(deps as never, { target: "/opt/workspace/steward", message: "hi" });
+		assert.equal(out.ok, false);
+		assert.match(out.message, /live tab exists/);
+		assert.match(out.message, /\/seat pm/);
+		assert.match(out.message, /route <windowId>/);
+		assert.equal(provisionCalled, 0, "不落供给");
+		assert.equal(readdirSync(dir).filter((f) => f.startsWith("dl-")).length, 0, "不投递");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("三缺陷③ 同 label 两窗：歧义报错列 project + windowId，引导直达", () => {
+	const live = new Set(["@0", "@79"]);
+	const records = [
+		rec({ windowId: "@0", label: "pi", project: "/opt/workspace/steward" }),
+		rec({ windowId: "@79", label: "pi", project: "/proj/x" }),
+	];
+	const r = resolveRouteTarget(records, "pi", live);
+	assert.equal(r.ok, false);
+	assert.match(r.error, /ambiguous label pi/);
+	assert.match(r.error, /@0, \/opt\/workspace\/steward/);
+	assert.match(r.error, /@79, \/proj\/x/);
+	assert.match(r.error, /route <windowId>/);
+});
+
 function fakeTmux(extraWindows: string[] = []) {
 	const calls: string[] = [];
 	const extras = extraWindows.map((w, i) => ({
