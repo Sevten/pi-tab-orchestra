@@ -42,7 +42,7 @@ import type { TabDispositions, DeliveryRecord } from "./dispositions.ts";
 import { fmtDuration } from "../core/ui-util.ts";
 import { debugLog } from "../core/debug.ts";
 import type { OwnershipSummary } from "./reconcile-core.ts";
-import { ownershipVerdict, type LegacyAliveContext, type WindowIdByLabel } from "./reconcile-core.ts";
+import { ownershipVerdict, type LegacyAliveContext, type WindowIdByLabel, type WindowIndexByLabel } from "./reconcile-core.ts";
 import type { BoardFiveState } from "./projection.ts";
 
 /** §15 定稿：每行欠账两计数——进 N（tab→origin 未处置投递）/ 出 N（origin→tab 未消费下行）。 */
@@ -980,8 +980,16 @@ export function renderBoard(
 	}
 	// 定宽对齐列（④）：先拼原始列，再按各列最大显示宽度补空格（汉字宽 2）。
 	const identityOf = opts?.identityOf ?? (() => "" as IdentityTag);
+	// 拍板单③：序号列只在提供了 windowIndexByLabel 时出现（tab_board 全量视图）。
+	const showIndex = opts?.windowIndexByLabel instanceof Map;
+	const indexCol = (label: string): string => {
+		if (!showIndex) return "";
+		const idx = opts!.windowIndexByLabel!.get(label);
+		return idx === undefined ? "—" : String(idx);
+	};
 	const lc0 = opts?.selfRow;
 	interface RowCols {
+		index: string;
 		identity: string;
 		label: string;
 		project: string;
@@ -995,6 +1003,7 @@ export function renderBoard(
 	// [本席] 固定首行：本行状态恒空（模型对自身轮数/ctx 无内感，此行即自监控）。
 	if (lc0) {
 		rows.push({
+			index: indexCol(lc0.label ?? ""),
 			identity: "[本席]",
 			label: lc0.label ?? "—",
 			project: showProject ? "—" : "",
@@ -1016,6 +1025,7 @@ export function renderBoard(
 		const status = countsCol(r, { full: opts?.collapse === false }) + (isAnomalousRow(r, opts) ? " · ⚠异常" : "") + (r.summary ? ` · ${oneLineN(r.summary, 40)}` : "");
 		const phase = `${mechPhaseOf(r)}${r.status === "orphan-snapshot" ? "（快照）" : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}${registrySeatTag(r)}`;
 		rows.push({
+			index: indexCol(r.label),
 			identity: tag ? `[${tag}]` : "—",
 			// 副席标注：项目列隐藏时缀到标签后（标注可见性不随列退役消失）。
 			label: showProject ? r.label : r.project?.endsWith("·副席") ? `${r.label}·副席` : r.label,
@@ -1029,9 +1039,14 @@ export function renderBoard(
 	}
 	// 列宽 = 各列最大显示宽度（表头参与计量）。
 	const headCells = showProject
-		? ["身份", "标签", "项目", "相位", "轮数", "龄", "ctx", "本行状态"]
-		: ["身份", "标签", "相位", "轮数", "龄", "ctx", "本行状态"];
-	const cellOf = (row: RowCols, i: number): string => (showProject ? [row.identity, row.label, row.project, row.phase, row.turns, row.age, row.ctx, row.status][i] : [row.identity, row.label, row.phase, row.turns, row.age, row.ctx, row.status][i]);
+		? [showIndex ? "序号" : "", "身份", "标签", "项目", "相位", "轮数", "龄", "ctx", "本行状态"].filter(Boolean)
+		: [showIndex ? "序号" : "", "身份", "标签", "相位", "轮数", "龄", "ctx", "本行状态"].filter(Boolean);
+	const cellOf = (row: RowCols, i: number): string => {
+		const all = [row.index, row.identity, row.label, row.project, row.phase, row.turns, row.age, row.ctx, row.status];
+		const slim = [row.index, row.identity, row.label, row.phase, row.turns, row.age, row.ctx, row.status];
+		const picked = (showProject ? all : slim).filter((_, j) => (j === 0 ? showIndex : true));
+		return picked[i];
+	};
 	const widths = headCells.map((h, i) => Math.max(dispWidth(h), ...rows.map((row) => dispWidth(cellOf(row, i)))));
 	const renderCols = (cells: string[]): string => cells.map((c, i) => padCol(c, widths[i])).join(" | ").trimEnd();
 	const lines: string[] = [header, `  ${BOARD_LEGEND}`, renderCols(headCells)];

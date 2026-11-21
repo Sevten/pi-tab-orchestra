@@ -148,7 +148,7 @@ test("explainAdoptSkip: 逐类归因（excluded / self / already-managed / not-p
 test("buildAutoAdoptRecord: 标 type=auto-adopted，来源可辨（与派遣/手动区分）", () => {
 	const rec = buildAutoAdoptRecord(win({ windowId: "@5", name: "demo", currentPath: "/p/demo" }), "2026-11-18T00:00:00.000Z");
 	assert.equal(rec.type, "auto-adopted");
-	assert.equal(rec.label, "demo");
+	assert.equal(rec.label, "demo-adhoc", "拍板单①：自动认领 label 分层规范 <proj>-adhoc");
 	assert.equal(rec.project, "/p/demo");
 	assert.equal(sourceLabel(rec), "自动");
 	assert.equal(sourceLabel({ ...rec, type: undefined, manual: true }), "手动");

@@ -115,7 +115,7 @@ import {
 	takeDownlink,
 } from "./delivery/downlink.ts";
 import { startWatchdog, type WatchdogHandle } from "./watchdog/watchdog.ts";
-import { backfillOwnIdentity, emitBackfillEvent } from "./domain/seat-identity-backfill.ts";
+import { backfillOwnIdentity, emitBackfillEvent, renameOwnWindowToLabel } from "./domain/seat-identity-backfill.ts";
 import { SeatGateVisibilityCounter, resolveSeatGateVisibilityN, SEAT_GATE_VISIBILITY_HINT } from "./domain/seat-gate-visibility.ts";
 import { reportDownlinkVersionDrift } from "./core/version-alert.ts";
 import { reconcileLedgersFireAndForget } from "./board/reconcile.ts";
@@ -711,6 +711,28 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				}
 			} catch (err) {
 				debugLog("[pi-project-switcher]", `seat-identity-backfill failed: ${err instanceof Error ? err.message : String(err)}`);
+			}
+			// 存量窗口名收编（拍板单④，2026-11-21）：按 registry 身份机械 rename-window
+			// 到分层规范名（只改本窗、幂等、不碰他窗；失败不抛，显示层不阻断监督）。
+			try {
+				const reg2 = openRegistry();
+				const rn = await renameOwnWindowToLabel(
+					{
+						currentName: async () => {
+							const wins = await tmux.listWindows();
+							return wins.find((w) => w.windowId === s.myTmuxWindowId)?.name;
+						},
+						rename: async (name) => {
+							const r = await tmux.renameWindow(s.myTmuxWindowId!, name);
+							return r.ok;
+						},
+					},
+					() => reg2.load(),
+					{ windowId: s.myTmuxWindowId },
+				);
+				if (rn.reason === "renamed") debugLog("[pi-project-switcher]", `rename-window: ${s.myTmuxWindowId} -> ${rn.name}`);
+			} catch (err) {
+				debugLog("[pi-project-switcher]", `rename-window failed: ${err instanceof Error ? err.message : String(err)}`);
 			}
 			s.ctlServer = new CtlServer(ctlSocketPath(s.mySessionId), {
 				getState: () => ({

@@ -427,6 +427,10 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 					nowMs,
 					recentWindowMs: resolveRecentWindowMs(process.env),
 					ownership: summary,
+					// 拍板单③：tab_board 工具路径已拉 tmux → 序号列在此出现。
+					...(ownership.available && ownership.windowIndexByLabel
+						? { windowIndexByLabel: ownership.windowIndexByLabel }
+						: {}),
 					...(full || detail ? { collapse: false } : {}),
 					...(detail ? { detail: true } : {}),
 					...(params.kind ? { detailKind: params.kind } : {}),

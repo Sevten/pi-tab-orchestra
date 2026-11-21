@@ -180,6 +180,8 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 			aliveWindowIds: new Set(wins.map((w) => w.windowId)),
 			legacy: { windowNames: new Set(wins.map((w) => w.name)), freshLabels: snapshotFreshLabels() },
 			available: true,
+			// 拍板单③：序号列取数（list-windows 已取 window_index，同源零额外成本）。
+			windowIndexByLabel: new Map(wins.map((w) => [w.windowId, w.index])),
 		};
 		ownershipCtxFetchedAt = Date.now();
 	} catch (e) {
@@ -764,6 +766,11 @@ export function buildBoardText(
 		nowMs: now.getTime(),
 		recentWindowMs: resolveRecentWindowMs(process.env),
 		ownership,
+		// 拍板单③：tab_board 渲染路径已拉 tmux（cachedOwnershipContext）→ 序号列在此出现；
+		// 无 tmux 上下文不出现（卡路径不拉 tmux 的纪律不变）。
+		...(cachedOwnershipContext()?.windowIndexByLabel
+			? { windowIndexByLabel: cachedOwnershipContext()!.windowIndexByLabel }
+			: {}),
 		...(projectionDegraded ? { projectionDegraded } : {}),
 		...(opts?.allHistory ? { collapse: false as const } : {}),
 		...(opts?.detail ? { detail: true } : {}),

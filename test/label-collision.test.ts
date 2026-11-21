@@ -50,7 +50,7 @@ test("① name 参数生效：label 与会话名、registry 同源", async () =>
 	}
 });
 
-test("② name 缺失回落标签：取 uuid 段，不再同月同名（旧 bug 形态=项目名-2026-11-）", async () => {
+test("② name 缺失回落标签：分层规范（拍板单①：工人取任务名，无任务名回落 adhoc）", async () => {
 	const fs = await import("node:fs/promises");
 	const dir = await fs.mkdtemp("/tmp/pps-label-fb-");
 	try {
@@ -60,7 +60,9 @@ test("② name 缺失回落标签：取 uuid 段，不再同月同名（旧 bug 
 			plan(),
 		);
 		assert.equal(outcome.ok, true);
-		assert.match(outcome.label ?? "", /^lc-[0-9a-f]{8}$/, "回落标签 = 项目名-uuid 前 8 位（准唯一）");
+		assert.match(outcome.label ?? "", /^lc-/, "回落标签以项目名开头");
+		assert.doesNotMatch(outcome.label ?? "", /2026-11/, "不再出现日期段（旧 bug 形态）");
+		assert.doesNotMatch(outcome.label ?? "", /[0-9a-f]{8}$/, "会话尾号哈希不再示人（拍板单①）");
 		assert.notEqual(
 			sessionIdFromSessionFile(registry.load()[0].sessionFile!).slice(0, 8),
 			"",

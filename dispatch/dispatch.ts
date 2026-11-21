@@ -26,6 +26,7 @@ export type { EntryLike };
 import { TAB_ENV_VAR, type Tmux } from "../infra/tabs.ts";
 import { irreversibleSection } from "./templates.ts";
 import { policyClause, type ToolPolicy } from "../core/policy.ts";
+import { sanitizeLabel } from "../core/ui-util.ts";
 import { projectHolder, pmSeatHolder, pmWorkerCoexistAllowed } from "../core/guards.ts";
 
 /** P6: policy 走独立 env（所有派遣都受限，契约已统一为 return） */
@@ -168,7 +169,7 @@ export function prepareSession(plan: DispatchPlan, originCwd: string, originFile
 			touch(plan.adoptFile);
 			return {
 				file: plan.adoptFile,
-				label: plan.name ?? tabLabel(plan.adoptFile, plan.targetCwd),
+				label: plan.name ?? tabLabel(plan),
 				sessionId: sessionIdFromSessionFile(plan.adoptFile),
 			};
 		}
@@ -177,7 +178,7 @@ export function prepareSession(plan: DispatchPlan, originCwd: string, originFile
 			const forked = SessionManager.forkFrom(originFile, plan.targetCwd);
 			if (plan.name) forked.appendSessionInfo(plan.name);
 			const file = requireFile(forked);
-			return { file, label: plan.name ?? tabLabel(file, plan.targetCwd), sessionId: sessionIdFromSessionFile(file) };
+			return { file, label: plan.name ?? tabLabel(plan), sessionId: sessionIdFromSessionFile(file) };
 		}
 		case "clean":
 		default: {
@@ -191,18 +192,42 @@ export function prepareSession(plan: DispatchPlan, originCwd: string, originFile
 			// until an assistant message exists, and `pi --session` needs the
 			// header on disk (v1 §9.1 lesson — still true for tab spawn).
 			const file = flushSessionFile(created);
-			return { file, label: plan.name ?? tabLabel(file, plan.targetCwd), sessionId: sessionIdFromSessionFile(file) };
+			return { file, label: plan.name ?? tabLabel(plan), sessionId: sessionIdFromSessionFile(file) };
 		}
 	}
 }
 
-function tabLabel(file: string, cwd: string): string {
-	const id = file.split("/").pop()?.replace(/\.jsonl$/, "") ?? "tab";
-	// 2026-11-16 标签碰撞修复：pi 会话文件名是「ISO 时间戳_uuid」，slice(0,8)
-	// 只取到「2026-11-」——同月内所有回落标签都同名，看板按 label 关联必然串档。
-	// 改取 uuid 段（无 _ 分隔则退回整个 id）前 8 位，回落标签恢复准唯一。
-	const unique = id.includes("_") ? id.split("_").pop()! : id;
-	return `${projectName(cwd)}-${unique.slice(0, 8)}`;
+/** 任务名截短口径（拍板单①）：按显示宽 2 折算（CJK=2），截到 20 显示列，尾部加 …。 */
+function clipTaskName(name: string, max = 20): string {
+	let w = 0;
+	let out = "";
+	for (const ch of name) {
+		const cw = ch.charCodeAt(0) > 0xff ? 2 : 1;
+		if (w + cw > max) return out + "…";
+		w += cw;
+		out += ch;
+	}
+	return out;
+}
+
+/**
+ * 分层回落标签（拍板单①，纯函数）：label 未显式指定时的生成规范——
+ *   PM 席（无任务书供给）`<proj>-pm`；工人（带任务书）`<proj>-任务名`；
+ *   自动认领 `<proj>-adhoc`（见 buildAutoAdoptRecord）。
+ * 会话尾号哈希不再示人（registry 主键/寻址不受影响，只改显示名）。
+ * 任务名取自任务书首个像目标句的行（extractGoal，零 LLM），截短防超宽；
+ * 提取不到（空/全样板）回落 `<proj>-adhoc`。
+ */
+export function layeredLabel(plan: DispatchPlan): string {
+	const proj = sanitizeLabel(projectName(plan.targetCwd));
+	if (seatOfPlan(plan) === "pm") return `${proj}-pm`;
+	const task = clipTaskName(sanitizeLabel(extractGoal(plan.mode === "adopt" ? plan.kickoff : plan.briefing)));
+	// sanitizeLabel 全非 ASCII 折叠后回落 "tab"（core/ui-util 兜底）——同样视作无任务名。
+	return task && task !== "…" && task !== "tab" ? `${proj}-${task}` : `${proj}-adhoc`;
+}
+
+function tabLabel(plan: DispatchPlan): string {
+	return layeredLabel(plan);
 }
 
 function touch(file: string): void {
@@ -389,6 +414,8 @@ export async function dispatchToTab(
 		piArgs: [
 			"--session",
 			prepared.file,
+			// 拍板单②：会话语义名与窗口 label 同源同传（pi --name/-n 官方参数）。
+			...(prepared.label ? ["--name", prepared.label] : []),
 			...(plan.model ? ["--model", plan.model] : []),
 		],
 		...(marker || downlinkEnv || policyEnv || silenceEnv

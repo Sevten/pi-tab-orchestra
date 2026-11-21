@@ -27,6 +27,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { WindowInfo } from "./tabs.ts";
 import { unmanagedPiWindows } from "./tabs.ts";
+import { sanitizeLabel } from "../core/ui-util.ts";
 import type { TabRecord } from "../domain/ownership.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
 import { UNMANAGED_FILE_NAME } from "./manage-scope.ts";
@@ -135,11 +136,15 @@ export function autoAdoptEnabled(env: Record<string, string | undefined> = proce
 	return env[AUTO_ADOPT_ENV_VAR] !== "0";
 }
 
-/** 认领记录构造（纯）。sessionId/sessionFile 在认领后由 ctl 探测补齐（尽力，缺失不伪造）。 */
+/** 认领记录构造（纯）。sessionId/sessionFile 在认领后由 ctl 探测补齐（尽力，缺失不伪造）。
+ *  拍板单①：自动认领 label 分层规范 `<proj>-adhoc`——从 tmux 窗口现名收编到规范名；
+ *  项目名取窗 currentPath 尾段（与 projectName 同口径），取不到退窗名（不猜）。 */
 export function buildAutoAdoptRecord(window: WindowInfo, now: string): TabRecord {
+	const proj = window.currentPath ? window.currentPath.replace(/\/+$/, "").split("/").filter(Boolean).pop() : undefined;
+	const label = proj ? `${sanitizeLabel(proj)}-adhoc` : sanitizeLabel(window.name || window.windowId);
 	return {
 		windowId: window.windowId,
-		label: window.name || window.windowId,
+		label,
 		project: window.currentPath || "",
 		type: "auto-adopted",
 		createdAt: now,

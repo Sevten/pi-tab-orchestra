@@ -64,6 +64,10 @@ const toolText = renderBoard(records, {
 	nowMs: Date.now(),
 	recentWindowMs: resolveRecentWindowMs(process.env),
 	ownership: summary,
+	// 拍板单③：与 tools/board.ts 同源装配（tmux 可用时序号列两入口一致出现）。
+	...(ownership.available && ownership.windowIndexByLabel
+		? { windowIndexByLabel: ownership.windowIndexByLabel }
+		: {}),
 });
 
 /** 归一化：时间戳随时钟漂移，逐行比较前统一为 NOW（其余字符一律参与比较）。 */

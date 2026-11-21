@@ -19,6 +19,7 @@
  */
 
 import { emitEvent } from "../core/events.ts";
+import { sanitizeLabel } from "../core/ui-util.ts";
 import type { TabRecord } from "./ownership.ts";
 
 /**
@@ -223,4 +224,48 @@ export function backfillForSeatWrite(
 		return { backfilled: true, message: `已按本进程会话事实回填 ${targetWindowId} 的 sessionId/sessionFile（seat-identity-backfill 留痕）。` };
 	}
 	return { backfilled: false, message: "" };
+}
+
+/* ------------------------------------------------------------------ */
+/* 存量窗口名收编（拍板单④，2026-11-21）                                  */
+/* ------------------------------------------------------------------ */
+
+export interface RenameDeps {
+	/** 本窗现名（tmux rename-window 前提事实；取不到 = 无从对比，不猜）。 */
+	currentName(): string | undefined | Promise<string | undefined>;
+	/** tmux rename-window 执行器（返回是否成功）。 */
+	rename(name: string): Promise<boolean> | boolean;
+}
+
+export interface RenameOutcome {
+	/** 是否执行了 rename（实际改名或幂等跳过都不算改）。 */
+	named: boolean;
+	/** 机械判据明细（诊断/单测断言用）。 */
+	reason: "no-window-id" | "no-row" | "no-label" | "already-conformant" | "renamed" | "rename-failed";
+	/** 最终生效名（成功时）。 */
+	name?: string;
+}
+
+/**
+ * 存量收编：session_start/adopt 时按 registry 身份机械 rename-window 到分层
+ * 规范名（拍板单④，参照 66f7669 自回填先例的克制口径）：
+ *   - 只改本窗（facts.windowId 即本 pane 所在窗）；
+ *   - 目标名 = registry 行的 label（供给路径已按分层规范生成）；
+ *   - 幂等：窗名已等于规范名 → 无动作；行不存在/无 label → 如实不动；
+ *   - 绝不碰他窗；rename 失败不抛（名字是显示层，监督不受影响）。
+ */
+export async function renameOwnWindowToLabel(
+	deps: RenameDeps,
+	registryLoad: () => TabRecord[],
+	facts: { windowId: string | undefined },
+): Promise<RenameOutcome> {
+	if (!facts.windowId) return { named: false, reason: "no-window-id" };
+	const rec = registryLoad().find((t) => t.windowId === facts.windowId);
+	if (!rec) return { named: false, reason: "no-row" };
+	const label = typeof rec.label === "string" ? rec.label.trim() : "";
+	if (!label) return { named: false, reason: "no-label" };
+	const target = sanitizeLabel(label);
+	if ((await deps.currentName() ?? "").trim() === target) return { named: false, reason: "already-conformant", name: target };
+	const ok = await deps.rename(target);
+	return ok ? { named: true, reason: "renamed", name: target } : { named: false, reason: "rename-failed" };
 }
