@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { TAB_ENV_VAR } from "../infra/tabs.ts";
+import { TAB_ENV_VAR } from "../core/tab-env.ts";
+import { openRegistry } from "../domain/ownership.ts";
 
 // 本文件全部用例的模块级状态根隔离：snapshot.ts 的 STATE_ROOT 常量在首次
 // import board.ts 时冻结，必须在任何动态 import 之前设好（补录十八：GC 的
@@ -1819,12 +1820,16 @@ test("P0 唤醒主体限定：被派遣 tab 不启动 idle 推送、不搭便车
 	const { resetWakeBudget } = await import("../domain/board-core.ts");
 	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness();
-	process.env[TAB_ENV_VAR] = JSON.stringify({
-		v: 1,
-		origin: { cwd: "/tmp/origin-proj", sessionId: "origin-9" },
-		label: "tab-selfwake",
+	// 身份单账本迁移（2026-11-22）：派遣身份改经 registry 行表达（env 标记已退役）。
+	// sessionFile 内含本会话 uuid（"s-selfwake" 段）→ selfTabRecordBySession 命中。
+	const SID_SELFWAKE = "selfwake-1111-2222-3333-444444444444";
+	openRegistry(join(h.dir, "tabs.json")).upsert({
+		windowId: "@w", label: "tab-selfwake", project: process.cwd(), createdAt: "t",
+		sessionFile: `${h.dir}/sess-sess-live-1-${SID_SELFWAKE}.jsonl`,
+		originSessionId: "origin-9",
 		mailbox: join(h.dir, "mailbox"),
 	});
+	process.env.PI_PROJECT_SWITCHER_REGISTRY = join(h.dir, "tabs.json");
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 	const evDir = join(h.dir, "events", "test-selfwake");
 	mkdirSync(evDir, { recursive: true });
@@ -1855,6 +1860,7 @@ test("P0 唤醒主体限定：被派遣 tab 不启动 idle 推送、不搭便车
 		assert.equal(h.sent.length, 0, "P0：被派遣 tab 无 idle 唤醒（自我唤醒回路已断）");
 	} finally {
 		delete process.env[TAB_ENV_VAR];
+		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
 		delete process.env.PI_PPS_IDLE_PUSH_MIN;
 		cleanupLive(h);
 	}

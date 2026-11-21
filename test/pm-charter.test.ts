@@ -10,9 +10,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 
-import { seatOf, buildPmCharterBlock, buildPmCharterFullText, type Seat } from "../board/pm-charter.ts";
+import { seatOf, buildPmCharterBlock, buildPmCharterFullText } from "../board/pm-charter.ts";
+import { openRegistry, type TabRecord } from "../domain/ownership.ts";
+
+/** 临时 registry 写行替身（身份单账本：席位判定读 registry）。 */
+function registryUpsert(record: TabRecord): void {
+	const file = join(TMP, "tabs-inject.json");
+	process.env.PI_PROJECT_SWITCHER_REGISTRY = file;
+	openRegistry(file).upsert(record);
+}
 import { listDownlinksFor } from "../delivery/downlink.ts";
-import { TAB_ENV_VAR } from "../infra/tabs.ts";
+import { selfTabRecordBySession, type SelfTabIdentity } from "../core/self-tab.ts";
+import type { TabRecord } from "../domain/ownership.ts";
 
 const TMP = mkdtempSync(join(tmpdir(), "pps-pm-charter-"));
 after(() => rmSync(TMP, { recursive: true, force: true }));
@@ -30,9 +39,19 @@ function depositDownlink(dir: string, sessionId: string, id: string, task: boole
 	);
 }
 
-const markerEnv = (mailbox: string): Record<string, string | undefined> => ({
-	[TAB_ENV_VAR]: JSON.stringify({ v: 1, origin: { cwd: "/steward", sessionId: "o-1" }, label: "t-1", mailbox }),
-});
+/** 身份行替身（env 标记退役后 seatOf 的入参形态；mailbox 指向测试邮箱）。 */
+const markerEnv = (mailbox: string, sessionId = "o-1"): SelfTabIdentity => {
+	const record: TabRecord = {
+		windowId: "@t",
+		label: "t-1",
+		project: "/steward",
+		sessionFile: undefined,
+		createdAt: "t",
+		originSessionId: sessionId,
+		mailbox,
+	};
+	return { record, label: record.label, mailbox, originSessionId: sessionId, originCwd: "/steward" };
+};
 
 /** 真 listDownlinksFor（走文件系统，锁文件名契约不漂移）。 */
 const realList = (dir: string, sid: string): { task?: boolean }[] => listDownlinksFor(dir, sid);
@@ -48,9 +67,8 @@ describe("席位三分法", () => {
 		depositDownlink(workerMailbox, "w-1", "tb-1", true);
 		assert.equal(seatOf(markerEnv(workerMailbox), "w-1", realList), "worker");
 	});
-	test("origin 席（阴性对照）：无派遣标记 → 不注入（用户席/手工 reopen）", () => {
-		assert.equal(seatOf({}, "any", realList), "origin");
-		assert.equal(seatOf({ [TAB_ENV_VAR]: "not-json" }, "any", realList), "origin");
+	test("origin 席（阴性对照）：无派遣身份 → 不注入（用户席/手工 reopen）", () => {
+		assert.equal(seatOf(null, "any", realList), "origin");
 	});
 	test("边界：adopt 到曾是工人的会话——旧任务书已消费删除 → 无任务书 → PM", () => {
 		depositDownlink(workerMailbox, "w-1", "tb-1", true); // 若未删除则判 worker
@@ -100,9 +118,18 @@ describe("注入行为（session_start / session_compact 同一判定）", () =>
 	/** 最小 ExtensionContext 替身：只提供 seatOf 需要的 getSessionId。 */
 	const fakeCtx = (sessionId: string | undefined) => ({ sessionManager: { getSessionId: () => sessionId } }) as never;
 
-	/** 捕获 sendMessage 的 pi 替身。 */
-	function fakePi(env: Record<string, string | undefined>, sessionId: string | undefined): { sent: string[]; pi: never } {
+	/** 捕获 sendMessage 的 pi 替身。workerMailbox 时注入带 mailbox 的工人身份行。 */
+	function fakePi(sessionId: string | undefined, mailbox?: string): { sent: string[]; pi: never } {
 		const sent: string[] = [];
+		// 身份单账本：席位判定读 registry（selfTabRecordBySession）；测试经
+		// PI_PROJECT_SWITCHER_REGISTRY 注入临时 registry 文件。
+		if (mailbox && sessionId) {
+			registryUpsert({
+				windowId: "@t", label: sessionId, project: TMP, createdAt: "t",
+				sessionFile: join(TMP, `${sessionId}.jsonl`),
+				originSessionId: "o-1", mailbox,
+			});
+		}
 		const pi = {
 			on: (_: string, handler: (e: unknown, ctx: unknown) => void) => handler(null, fakeCtx(sessionId)),
 			sendMessage: (msg: { content?: string }) => {
@@ -116,58 +143,39 @@ describe("注入行为（session_start / session_compact 同一判定）", () =>
 
 	test("压缩重注后块仍在：session_compact 触发同一注入路径（PM 席）", async () => {
 		const { registerPmCharter } = await import("../board/pm-charter.ts");
-		const env = markerEnv(pmMailbox);
-		const savedEnv = process.env[TAB_ENV_VAR];
-		process.env[TAB_ENV_VAR] = env[TAB_ENV_VAR];
-		const restore = (): void => {
-			if (savedEnv === undefined) delete process.env[TAB_ENV_VAR];
-			else process.env[TAB_ENV_VAR] = savedEnv;
-		};
-		try {
-			const { sent, pi } = fakePi(env, "pm-1");
-			registerPmCharter(pi, {} as never);
-			assert.equal(sent.length, 2, "session_start + session_compact 各注入一次（替身同步触发两 handler）");
-			assert.ok(sent[0].includes("[项目管家章程·常驻块]"));
-			// 模拟压缩：再次触发 session_compact（同 handler）→ 块重注
-			// registerPmCharter 内部 session_compact 与 session_start 同用 injectPmCharter，
-			// 这里直接再跑一次 handler 验证确定性（同输入同输出）。
-			const again = buildPmCharterBlock();
-			assert.equal(sent[0], again, "重注内容与首注确定性一致");
-		} finally {
-			if (savedEnv === undefined) delete process.env[TAB_ENV_VAR];
-			else process.env[TAB_ENV_VAR] = savedEnv;
-		}
+		process.env.PI_PROJECT_SWITCHER_REGISTRY = join(TMP, "tabs-inject.json");
+		const { openRegistry } = await import("../domain/ownership.ts");
+		openRegistry(join(TMP, "tabs-inject.json")).upsert({
+			windowId: "@t", label: "pm-1", project: TMP, createdAt: "t",
+			sessionFile: join(TMP, "pm-1.jsonl"),
+			originSessionId: "o-1", mailbox: pmMailbox,
+		});
+		const { sent, pi } = fakePi("pm-1");
+		registerPmCharter(pi, {} as never);
+		assert.equal(sent.length, 2, "session_start + session_compact 各注入一次（替身同步触发两 handler）");
+		assert.ok(sent[0].includes("[项目管家章程·常驻块]"));
+		const again = buildPmCharterBlock();
+		assert.equal(sent[0], again, "重注内容与首注确定性一致");
+		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
 	});
 	test("工人席/origin 席零注入（阴性对照）", async () => {
 		const { registerPmCharter } = await import("../board/pm-charter.ts");
 		depositDownlink(workerMailbox, "w-1", "tb-1", true); // 前面 adopt 边界测试删过，重放
-		const saved = process.env[TAB_ENV_VAR];
-		const restore = (): void => {
-			if (saved === undefined) delete process.env[TAB_ENV_VAR];
-			else process.env[TAB_ENV_VAR] = saved;
-		};
-		// 工人席：marker 指向含任务书的邮箱
-		process.env[TAB_ENV_VAR] = markerEnv(workerMailbox)[TAB_ENV_VAR];
+		// 工人席：身份行 mailbox 指向含任务书的邮箱
 		try {
-			const { sent, pi } = fakePi(markerEnv(workerMailbox), "w-1");
+			const { sent, pi } = fakePi("w-1", workerMailbox);
 			registerPmCharter(pi, {} as never);
 			assert.equal(sent.length, 0, "工人席不得注入");
 		} finally {
-			restore();
+			unlinkSync(join(workerMailbox, "dl-w-1-tb-1.json"));
 		}
-		// origin 席：无派遣标记（env 必须真的清空——注入读的是 process.env）
-		delete process.env[TAB_ENV_VAR];
-		try {
-			const { sent: sent2, pi: pi2 } = fakePi({}, "o-1");
-			registerPmCharter(pi2, {} as never);
-			assert.equal(sent2.length, 0, "origin 席不得注入");
-		} finally {
-			restore();
-		}
+		// origin 席：无派遣身份（registry 无行）
+		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		const { sent: sent2, pi: pi2 } = fakePi("o-1");
+		registerPmCharter(pi2, {} as never);
+		assert.equal(sent2.length, 0, "origin 席不得注入");
+		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
 	});
 });
 
-// Seat 类型只做编译期存在性检查
-const _seatTypeCheck: Seat = "pm";
-void _seatTypeCheck;
 void depositDownlink;

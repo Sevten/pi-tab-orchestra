@@ -2,7 +2,7 @@
  * steward-card — P1 1.5：大管家镜头卡 + 台账块注入（DESIGN-STEWARDS §6/§10）。
  *
  * 镜头判定选型（渲染视角，非 1.4 的寻址问题）：**无派遣身份的会话** ——
- * 身上无 TAB_ENV_VAR 派遣标记 且 自己会话里无 enter 面包屑（resolveStewardRef
+ * 无派遣身份（dispatchedForm=false，registry 行无 originSessionId）且自己会话里无 enter 面包屑（resolveStewardRef
  * 同口径）＝「没人派我、我不是任何 tab」＝ origin 席位 → 大管家镜头。
  * 被派遣会话（任务 tab / 1.3 供给的项目管家）不渲染本卡：tab 保持既有看板
  * 不变（红线），项目管家走 PM 镜头 = 现有看板 + 自动 project 过滤（board.ts）。
@@ -12,8 +12,7 @@
  * 零 LLM）。全部数据 = 事件投影 fold，单一数据源，无新事件类型。
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { TAB_ENV_VAR } from "../infra/tabs.ts";
-import { parseTabMarker } from "../dispatch/dispatch.ts";
+import { dispatchedForm, selfTabRecordBySession } from "../core/self-tab.ts";
 import { openRegistry } from "../domain/ownership.ts";
 import { fixedStateRoot } from "../core/events.ts";
 import { readProjection } from "../domain/projection.ts";
@@ -29,9 +28,17 @@ import { Box, Text } from "@earendil-works/pi-tui";
 
 export const MSG_STEWARD_BOARD = "steward-board";
 
-/** 本会话是否按大管家镜头渲染（机械判定；见文件头选型说明）。 */
-export function isStewardLens(entries: unknown[], env: Record<string, string | undefined> = process.env): boolean {
-	if (parseTabMarker(env[TAB_ENV_VAR])) return false;
+/**
+ * 本会话是否按大管家镜头渲染（机械判定；见文件头选型说明）。
+ * 身份单账本迁移（2026-11-22）：非派遣形态 = dispatchedForm=false（registry 行无
+ * originSessionId），env 派遣标记已退役；sessionId 取会话文件内含 uuid 口径
+ *（selfTabRecordBySession 同 pinnedSeatOf）。 */
+export function isStewardLens(
+	entries: unknown[],
+	_env: Record<string, string | undefined> = process.env,
+	sessionId?: string,
+): boolean {
+	if (dispatchedForm(selfTabRecordBySession(sessionId))) return false;
 	return resolveStewardRef(entries as EntryLike[]) === null;
 }
 
@@ -72,8 +79,8 @@ export function buildStewardLensText(
 }
 
 /** 注入大管家镜头卡（triggerTurn:false；失败静默——显示层，与看板卡同纪律）。 */
-const injectStewardCard = (pi: ExtensionAPI, entries: unknown[]): void => {
-	if (!isStewardLens(entries)) return;
+const injectStewardCard = (pi: ExtensionAPI, entries: unknown[], sessionId?: string): void => {
+	if (!isStewardLens(entries, undefined, sessionId)) return;
 	try {
 		const text = buildStewardLensText(entries);
 		pi.sendMessage(
@@ -101,7 +108,9 @@ export function registerStewardCard(pi: ExtensionAPI, _s: ExtensionState): void 
 	pi.registerCommand("steward-board", {
 		description: "Render the steward-lens board (ledger of route edges + per-project rollup) on demand.",
 		handler: async (_args, ctx) => {
+			const sid = ctx.sessionManager.getSessionId();
 			const text = buildStewardLensText(ctx.sessionManager.getEntries());
+			void sid;
 			pi.sendMessage(
 				{ customType: MSG_STEWARD_BOARD, content: text, display: true, details: { at: new Date().toISOString(), manual: true } },
 				{ triggerTurn: false },

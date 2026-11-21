@@ -29,8 +29,8 @@ function filePathOfStewardRead(input: unknown): string {
 	const i = input as { file_path?: unknown; path?: unknown };
 	return typeof i.file_path === "string" ? i.file_path : typeof i.path === "string" ? i.path : "";
 }
-import { TAB_ENV_VAR } from "./infra/tabs.ts";
 import { openRegistry } from "./domain/ownership.ts";
+import { selfTabRecordBySession, selfTabRecord, dispatchedForm, seatOf, markerFromIdentity, type SelfTabIdentity } from "./core/self-tab.ts";
 import { autoAdoptEnabled } from "./infra/adopt-auto.ts";
 import { startAutoAdopt } from "./infra/adopt-ticker.ts";
 import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, startPolling, sweepOrphanDeliveries, wantsWake, type Mail, type PollingHandle } from "./delivery/mailbox.ts";
@@ -67,7 +67,6 @@ import {
 	resolveOriginBudget,
 } from "./domain/origin-budget.ts";
 import { supervisionSeatGate } from "./domain/board-core.ts";
-import { readPinnedSeat } from "./board/pm-charter.ts";
 import { POLICY_ENV_VAR, type EntryLike } from "./dispatch/dispatch.ts";
 import { loadMergedDeliveryLedger } from "./domain/dispositions.ts";
 import { MegaphoneCounter, callerSeat, convocationToolError, guardEnabled, megaphoneHint, selfProject } from "./domain/convocation.ts";
@@ -101,7 +100,7 @@ import {
 import { emitEvent, readEvents, resolveEventsRoot } from "./core/events.ts";
 import { selfCheckExtension } from "./core/self-check.ts";
 import { findLastEnter, resolveStewardRef } from "./core/breadcrumbs.ts";
-import { parseTabMarker, projectName, writeTabEnterBreadcrumb } from "./dispatch/dispatch.ts";
+import { projectName, writeTabEnterBreadcrumb, type TabMarker } from "./dispatch/dispatch.ts";
 import {
 	claimKickoffMail,
 	KICKOFF_ENV_VAR,
@@ -174,13 +173,18 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	const MSG_VIOLATION_RECALL = MSG_VIOLATION_RECALL_TYPE;
 
 	/**
-	 * 监督席门禁取数（2026-11-17 家族收口单）：dispatch 标记 × registry 钉座。
-	 * 钉座读失败按「无钉座」算（conservative：老记录语义）。
+	 * 监督席门禁取数（2026-11-17 家族收口单；身份单账本迁移）：dispatchedForm
+	 * （纪律面：行有 originSessionId 即派遣出生，PM 供给也受管）× seatOf（角色面：
+	 * resolveSeat 口径）。
 	 */
 	const supervisionGate = () => {
+		const self = selfTabRecordBySession(s.mySessionId);
 		const g = supervisionSeatGate({
-			dispatched: Boolean(parseTabMarker(process.env[TAB_ENV_VAR])),
-			pinned: readPinnedSeat(s.mySessionId),
+			// 身份单账本：dispatched 维度 = 本会话有 registry 行（self !== null，无行 = origin 席）；
+			// 钉座维度 = 行内显席/钉座（resolveSeat 口径的读侧投影）。旧行为（env 标记）等价：
+			// 派遣必有行，origin 无行。
+			dispatched: self !== null,
+			pinned: self ? (self.seatExplicit ?? self.seat) : undefined,
 		});
 		// ④ seat-gate 连续拒绝可见性（2026-11-20 拍板，信息层）：监督面禁用连续达阈
 		// 时打一行状态栏/debug 提示（legacy-no-seat 是本单①②要根治的场景，但仍兜底）；
@@ -249,8 +253,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	 * 不寄信封零唤醒；origin 下次拉看板自然看到）。
 	 */
 	const selfExitTab = (ctx: ExtensionContext, idleMinutes: number) => {
-		const meta = parseTabMarker(process.env[TAB_ENV_VAR]);
-		const label = meta?.label ?? basename(process.cwd());
+		const label = selfTabRecordBySession(s.mySessionId)?.label ?? basename(process.cwd());
 		const tombText = tombstoneEventText({ tabLabel: label, idleMinutes });
 		// 事件日志双写（P1）：exit 留痕 + system(subtype=tombstone) 看板事件
 		emitEvent({
@@ -291,29 +294,29 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	const settleDelivery = async (): Promise<void> => {
 		const ctx = s.lastCtx;
 		if (!ctx) return;
-		const marker = parseTabMarker(process.env[TAB_ENV_VAR]);
+		const self = selfTabRecordBySession(s.mySessionId);
 		// 陈旧 ctx 防御（2026-11-19 route-adopt 消亡排查）：ctx 在 session 替换/reload 后
 		// invalidate，读 sessionManager 会同步抛错 —— 曾把 tab 进程直接打死（agent_settled
 		// → settleDelivery → ReferenceError/stale-ctx uncaught → exit 129）。这里改为：
-		// 读取失败时降级用 env marker（origin 身份）与启动时缓存的会话坐标，投递照常。
+		// 读取失败时降级用 registry 身份行（origin 身份）与启动时缓存的会话坐标，投递照常。
 		let originSessionId: string | null = null;
 		let sessionFile = "";
 		try {
 			originSessionId = resolveOriginSessionId(
 				() => ctx.sessionManager.getEntries() as never[],
-				marker,
+				markerFromIdentity(self),
 			);
 			sessionFile = ctx.sessionManager.getSessionFile() ?? "";
 		} catch {
-			originSessionId = marker?.origin.sessionId ?? null;
+			originSessionId = self?.originSessionId ?? null;
 			sessionFile = s.mySessionFile;
 		}
 		const outcome = await deliverOnSettle({
 			originSessionId,
 			tabSessionId: s.mySessionId,
 			tabCwd: process.cwd(),
-			...(marker?.label ? { label: marker.label } : {}),
-			mailboxDir: marker?.mailbox ?? s.mailboxDir,
+			...(self?.label ? { label: self.label } : {}),
+			mailboxDir: self?.mailbox ?? s.mailboxDir,
 			sessionFile,
 			skipSameAs: s.lastDeliveredText,
 		});
@@ -555,12 +558,14 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 
 	const snap = () => {
 		if (!s.snapState && s.mySessionId) {
-			const marker = parseTabMarker(process.env[TAB_ENV_VAR]);
+			// 快照的 dispatched 是纪律面出生标记：dispatchedForm（行有 originSessionId，
+			// PM 供给形态也 true）；label 兜底经身份行。
+			const self = selfTabRecordBySession(s.mySessionId);
 			s.snapState = new SnapshotState({
 				sessionId: s.mySessionId,
-				label: marker?.label ?? basename(process.cwd()),
+				label: self?.label ?? basename(process.cwd()),
 				project: process.cwd(),
-				dispatched: Boolean(marker),
+				dispatched: dispatchedForm(self),
 				...(s.policyEnforcer ? { policy: s.policyEnforcer.summary } : {}),
 				now: () => new Date().toISOString(),
 			});
@@ -879,15 +884,17 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				registryWindows: () => openRegistry().load().map((t) => t.windowId),
 			});
 		}
-		// 空闲计时自杀（§3.3.3 ④）：只在被派遣的 tab 里装表；场地属性不绑会话，
-		// startup/resume 都重读。装表 ≠ 启动：return_project 才 arm。
+		// 空闲计时自杀（§3.3.3 ④）：只在**工人角色**的 tab 里装表（身份单账本迁移，
+		// 2026-11-22 用户拍板：seatOf 角色面判定——PM 供给席/origin 席不装，行为变化
+		// 显式测试锁住 test/self-tab.test.ts）。场地属性不绑会话，startup/resume 都重读。
+		// 装表 ≠ 启动：return_project 才 arm。
 		s.idleWatchdog?.stop();
 		if (s.idleTimer) {
 			clearInterval(s.idleTimer);
 			s.idleTimer = undefined;
 		}
 		s.idleWatchdog = null;
-		if (parseTabMarker(process.env[TAB_ENV_VAR])) {
+		if (seatOf(selfTabRecordBySession(s.mySessionId)) === "worker") {
 			let idleFileRaw: string | undefined;
 			try {
 				idleFileRaw = readFileSync(join(process.cwd(), IDLE_CONFIG_FILE), "utf8");
@@ -933,9 +940,10 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// after startup. The mailbox location comes from the per-dispatch env,
 		// the parent marker, or the process-level default.
 		const dlEnv = parseDownlinkEnv(process.env[DOWNLINK_ENV_VAR]);
+		// 纯数据消费：mailbox 目录下行队列 env 优先，身份行 mailbox 兜底，再退进程级/默认。
 		const dlDir =
 			dlEnv?.mailbox ??
-			parseTabMarker(process.env[TAB_ENV_VAR])?.mailbox ??
+			selfTabRecordBySession(s.mySessionId)?.mailbox ??
 			process.env[MAILBOX_DIR_ENV_VAR] ??
 			MAILBOX_DIR;
 		if (s.mySessionId) {
@@ -978,8 +986,11 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		publishModel(ctx);
 		flushSnapshot();
 
-		const marker = parseTabMarker(process.env[TAB_ENV_VAR]);
-		// 补录四②：被派遣 tab 装配错误风暴监视器（origin 地址取面包屑/env 标记）。
+		// 纪律面装配：error-watcher 对派遣形态（dispatchedForm，含 PM 供给）装配；
+		// enter 面包屑更新（去重）对派遣形态照常执行（机制保留，独立于 env）。
+		const self = selfTabRecordBySession(s.mySessionId);
+		const marker = markerFromIdentity(self);
+		// 补录四②：被派遣 tab 装配错误风暴监视器（origin 地址取面包屑/身份行）。
 		s.errorWatcher = null;
 		if (marker) {
 			const originSessionId =

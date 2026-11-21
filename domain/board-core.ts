@@ -1964,7 +1964,7 @@ export function refreshNeeded(liveCardText: string | undefined, freshText: strin
  * 注入内容防线不在此函数：推送内容仍只含看板、不携带正文（pushBoard 既有纪律）。
  */
 export interface IdleSeatGateInput {
-	/** env 派遣标记在身（parseTabMarker 结果）。false = origin 席，恒放行。 */
+	/** 派遣形态在身（身份单账本：selfTabRecord 命中行；false = origin 席，恒放行）。 */
 	dispatched: boolean;
 	/** registry 钉座（readPinnedSeat）；undefined = 老记录/读不到 → 保守禁言。 */
 	pinned: "pm" | "worker" | undefined;
@@ -2111,7 +2111,7 @@ export function wakeDeliveryForm(i: WakeDeliveryDecisionInput): "turn" | "tail" 
  * （回合预算软提醒、watchdog 常驻扫描）。
  *
  * 背景（「派遣标记一刀切」家族，2026-11-17 用户拍板收口）：这些组件原用
- * `!parseTabMarker(env)` 一刀切——派遣 tab 升格为 PM/origin 席后仍被当作
+ * `!dispatched`（env 标记时代的一刀切）——派遣 tab 升格为 PM/origin 席后仍被当作
  * 工人禁用，实证后果：①PM 席零预算提醒 ②PM 席名下 ⚑ 滞留 1.5h 无人催办
  * （watchdog 缺位）。拍板口径 = 按**席位**判，与 idleSeatGate 同一套钉座语义：
  *   ① 无派遣标记 → origin 席：启用；
@@ -2124,7 +2124,7 @@ export function wakeDeliveryForm(i: WakeDeliveryDecisionInput): "turn" | "tail" 
  * 本函数只回答「要不要起监督件」，不动 dispatched 的任何含义。
  */
 export interface SupervisionSeatGateInput {
-	/** env 派遣标记在身（parseTabMarker 结果）。false = origin 席，恒启用。 */
+	/** 派遣形态在身（身份单账本：selfTabRecord 命中行；false = origin 席，恒启用）。 */
 	dispatched: boolean;
 	/** registry 钉座（readPinnedSeat）；undefined = 老记录/读不到 → 保守不启用。 */
 	pinned: "pm" | "worker" | undefined;

@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 import { supervisionSeatGate, type SupervisionSeatGateInput } from "../domain/board-core.ts";
-import { TAB_ENV_VAR } from "../infra/tabs.ts";
+import { TAB_ENV_VAR } from "../core/tab-env.ts";
 import { openRegistry, pinSeat, type TabRecord } from "../domain/ownership.ts";
 
 const base: SupervisionSeatGateInput = { dispatched: true, pinned: undefined };

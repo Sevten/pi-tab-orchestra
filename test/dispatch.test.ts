@@ -3,7 +3,6 @@ import { test } from "node:test";
 import {
 	buildContract,
 	buildDispatchMessage,
-	parseTabMarker,
 	projectName,
 	resolveMode,
 	writeTabEnterBreadcrumb,
@@ -68,19 +67,17 @@ test("projectName", () => {
 	assert.equal(projectName("/"), "/");
 });
 
-/* tab marker --------------------------------------------------------- */
+/* tab marker（已退役）：markerFromIdentity 由 registry 行构造面包屑入参 ------ */
 
-test("parseTabMarker: valid json accepted, malformed rejected", () => {
-	const good = parseTabMarker(
-		JSON.stringify({ v: 1, origin: { cwd: "/a", sessionId: "s1", file: "/f" }, label: "l", mailbox: "/m" }),
-	);
+test("markerFromIdentity: identity row shapes breadcrumb input; null without origin", async () => {
+	const { markerFromIdentity } = await import("../core/self-tab.ts");
+	const good = markerFromIdentity({
+		record: { windowId: "@1", label: "l", project: "/p", createdAt: "t", originSessionId: "s1", mailbox: "/m" },
+		label: "l", mailbox: "/m", originSessionId: "s1", originCwd: "/a",
+	});
 	assert.equal(good?.origin.sessionId, "s1");
-	assert.equal(parseTabMarker(undefined), null);
-	assert.equal(parseTabMarker("not json"), null);
-	assert.equal(
-		parseTabMarker(JSON.stringify({ v: 1, origin: { cwd: "/a" }, label: "l", mailbox: "/m" })),
-		null, // missing sessionId
-	);
+	assert.equal(markerFromIdentity(null), null);
+	assert.equal(markerFromIdentity({ record: { windowId: "@1", label: "l", project: "/p", createdAt: "t" }, label: "l" }), null); // 无 originSessionId = 非派遣
 });
 
 /* tab enter breadcrumb ----------------------------------------------- */

@@ -23,7 +23,7 @@ import {
 	type EntryLike,
 } from "../core/breadcrumbs.ts";
 export type { EntryLike };
-import { TAB_ENV_VAR, type Tmux } from "../infra/tabs.ts";
+import { type Tmux } from "../infra/tabs.ts";
 import { irreversibleSection } from "./templates.ts";
 import { policyClause, type ToolPolicy } from "../core/policy.ts";
 import { sanitizeLabel } from "../core/ui-util.ts";
@@ -372,21 +372,12 @@ export async function dispatchToTab(
 		});
 	}
 
-	// Env marker: the tab-side extension reads it at session_start to write
-	// the enter breadcrumb and route return_project through the mailbox.
-	// Manual tabs carry no marker (B3 后所有派遣 tab 都有身份与回程路由)。
-	const marker =
+	// 身份单账本（BACKLOG 3b45982）：派遣身份只写 registry 行（mailbox/originCwd/
+	// originFile 随行），env 派遣标记已退役——tab 侧经 self-tab resolver 读行。
+	// 面包屑机制保留：spawn 前写会话文件的 origin 指针，独立于 env。
+	const dispatchIdentity =
 		!deps.manual && deps.origin.sessionId
-			? JSON.stringify({
-					v: 1,
-					origin: {
-						cwd: deps.origin.cwd,
-						sessionId: deps.origin.sessionId,
-						...(deps.origin.file ? { file: deps.origin.file } : {}),
-					},
-					label: prepared.label,
-					mailbox: deps.mailboxDir ?? MAILBOX_DIR,
-				})
+			? { originSessionId: deps.origin.sessionId }
 			: undefined;
 
 	// B1 unified path: the task book is a downlink message, not a paste — spawn
@@ -418,10 +409,9 @@ export async function dispatchToTab(
 			...(prepared.label ? ["--name", prepared.label] : []),
 			...(plan.model ? ["--model", plan.model] : []),
 		],
-		...(marker || downlinkEnv || policyEnv || silenceEnv
+		...(dispatchIdentity || downlinkEnv || policyEnv || silenceEnv
 			? {
 					envJson: {
-						...(marker ? { [TAB_ENV_VAR]: marker } : {}),
 						...(downlinkEnv ? { [DOWNLINK_ENV_VAR]: JSON.stringify(downlinkEnv.env) } : {}),
 						...(policyEnv ? { [POLICY_ENV_VAR]: policyEnv } : {}),
 						...(silenceEnv ? { [EXPECTED_SILENCE_ENV_VAR]: silenceEnv } : {}),
@@ -441,7 +431,15 @@ export async function dispatchToTab(
 		project: plan.targetCwd,
 		sessionFile: prepared.file,
 		...(deps.manual ? { manual: true } : {}),
-		...(!deps.manual && marker && deps.origin.sessionId ? { originSessionId: deps.origin.sessionId } : {}),
+		...(!deps.manual && dispatchIdentity
+			? {
+					...dispatchIdentity,
+					// tab 身份单账本：mailbox/origin cwd/file 落行（tab 侧 self-tab resolver 读）。
+					mailbox: mailboxDir,
+					originCwd: deps.origin.cwd,
+					...(deps.origin.file ? { originFile: deps.origin.file } : {}),
+				}
+			: {}),
 		...(plan.branch?.trim() ? { branch: plan.branch.trim() } : {}),
 		// 席位标记（SEAT-SINGLE-PM 拍板③）：只记派遣路径；手动窗无 seat（普通会话）。
 		...(!deps.manual ? { seat: seatOfPlan(plan) } : {}),
@@ -516,23 +514,15 @@ export function writeOriginEnterBreadcrumb(file: string, from: BreadcrumbRef): b
 	return true;
 }
 
-/** Parsed PI_PROJECT_SWITCHER_TAB env marker. */
+/**
+ * 面包屑来源形状（tab 身份单账本迁移后由 registry 行构造；env 标记已退役）。
+ * 仅 writeTabEnterBreadcrumb 的入参投影。
+ */
 export interface TabMarker {
 	v: number;
 	origin: { cwd: string; sessionId: string; file?: string };
 	label: string;
 	mailbox: string;
-}
-
-export function parseTabMarker(raw: string | undefined): TabMarker | null {
-	if (!raw) return null;
-	try {
-		const parsed = JSON.parse(raw) as TabMarker;
-		if (parsed?.origin?.sessionId && parsed.origin.cwd && parsed.label) return parsed;
-	} catch {
-		// malformed marker: treat as absent
-	}
-	return null;
 }
 
 /* ------------------------------------------------------------------ */

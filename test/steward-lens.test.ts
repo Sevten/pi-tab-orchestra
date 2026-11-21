@@ -237,13 +237,30 @@ test("renderBoard: project 过滤只留本项（PM 镜头）；不传不过滤�
 
 /* 6) 镜头判定 + 端到端文本 --------------------------------------------- */
 
-test("isStewardLens: 无派遣标记且无 enter 指针 = 大管家镜头；派遣 tab / PM 会话不是", () => {
+test("isStewardLens: 无派遣身份且无 enter 指针 = 大管家镜头；派遣 tab / PM 会话不是", async () => {
 	const none: EntryLike0[] = [];
-	assert.equal(isStewardLens(none, {}), true, "origin without dispatch marker");
-	const withMarker = isStewardLens([], {
-		PI_PROJECT_SWITCHER_TAB: '{"v":1,"origin":{"cwd":"/steward","sessionId":"s1","file":"/f.jsonl"},"label":"L","mailbox":"/m"}',
+	assert.equal(isStewardLens(none, {}), true, "origin without dispatch identity");
+	// 身份单账本迁移（2026-11-22）：派遣身份经 registry 行表达（env 标记已退役）。
+	const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const { join } = await import("node:path");
+	const dir = mkdtempSync(join(tmpdir(), "pps-lens-"));
+	const regFile = join(dir, "tabs.json");
+	const { openRegistry } = await import("../domain/ownership.ts");
+	openRegistry(regFile).upsert({
+		windowId: "@1", label: "L", project: "/p", createdAt: "t",
+		sessionFile: "/f-dispatched-s1.jsonl", originSessionId: "o-1",
 	});
-	assert.equal(withMarker, false, "dispatched session never steward lens");
+	const saved = process.env.PI_PROJECT_SWITCHER_REGISTRY;
+	process.env.PI_PROJECT_SWITCHER_REGISTRY = regFile;
+	try {
+		const withRow = isStewardLens([], {}, "dispatched-s1");
+		assert.equal(withRow, false, "dispatched session never steward lens");
+	} finally {
+		if (saved === undefined) delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		else process.env.PI_PROJECT_SWITCHER_REGISTRY = saved;
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 type EntryLike0 = { type: string; customType?: string; data?: unknown };
 

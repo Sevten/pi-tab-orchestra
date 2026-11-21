@@ -3,7 +3,7 @@
  * docs/CHARTER-PM.md 附录 A 案 (a) 用户拍板）。
  *
  * 席位三分法（复用 1.3 供给签名与 1.5 镜头判定的既有零件）：
- *   origin 席（无派遣标记 parseTabMarker=null）        → 不注入（大管家镜头管）；
+ *   origin 席（无派遣身份 dispatchedForm=false）        → 不注入（大管家镜头管）；
  *   工人席（有派遣标记 且 邮箱里有 task:true 任务书）  → 不注入（tab 保持既有行为）；
  *   PM 席（有派遣标记 且 无任务书 = 1.3 供给的 clean 无 briefing /
  *          adopt 无 kickoff 对话席位）                → 注入章程块。
@@ -20,8 +20,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { TAB_ENV_VAR } from "../infra/tabs.ts";
-import { parseTabMarker, type TabMarker } from "../dispatch/dispatch.ts";
+import { selfTabRecordBySession, markerFromIdentity, type SelfTabIdentity } from "../core/self-tab.ts";
 import { listDownlinksFor } from "../delivery/downlink.ts";
 import { openRegistry, pinnedSeatOf, type PinnedSeat } from "../domain/ownership.ts";
 import type { ExtensionState } from "../context.ts";
@@ -54,15 +53,22 @@ export const readPinnedSeat = (sessionId: string | undefined): PinnedSeat | unde
  * 判据：任务书 = 邮箱里 address 到本会话且 task:true 的下行（dispatchToTab 在
  * spawn 前落账，session_start 时必已就位；PM 供给无任务书 = 无此件）。
  */
+/**
+ * 席位判定（纯函数；self/readPin 均可注入便于单测）。
+ * 身份单账本迁移（2026-11-22，BACKLOG 3b45982）：判定入参从 env 标记改为
+ * self-tab 身份行（selfTabRecordBySession 结果）——marker 非空 ⇔ 行有
+ * originSessionId（dispatchedForm）。优先级不变：registry 有钉座/显席时席位恒定；
+ * 无钉座（老记录/读不到）→ 保守维持既有邮箱机械判据，不误判。
+ */
 export function seatOf(
-	env: Record<string, string | undefined>,
+	self: SelfTabIdentity | null,
 	mySessionId: string | undefined,
 	listDownlinks: (dir: string, sessionId: string) => { task?: boolean }[] = listDownlinksFor as never,
 	readPin: (sessionId: string | undefined) => PinnedSeat | undefined = readPinnedSeat,
-): Seat {
-	const marker: TabMarker | null = parseTabMarker(env[TAB_ENV_VAR]);
+): "origin" | "pm" | "worker" {
+	const marker = markerFromIdentity(self);
 	if (!marker) return "origin";
-	const pinned = readPin(mySessionId);
+	const pinned = self?.seatExplicit ?? self?.seat ?? readPin(mySessionId);
 	if (pinned) return pinned;
 	const dir = marker.mailbox;
 	const mails = mySessionId ? listDownlinks(dir, mySessionId) : [];
@@ -91,7 +97,8 @@ export function buildPmCharterBlock(): string {
 
 /** 注入章程块（triggerTurn:false；显示层失败静默，与看板卡同纪律）。 */
 const injectPmCharter = (pi: ExtensionAPI, ctx: ExtensionContext): void => {
-	const seat = seatOf(process.env, ctx.sessionManager.getSessionId());
+	const sid = ctx.sessionManager.getSessionId();
+	const seat = seatOf(selfTabRecordBySession(sid), sid);
 	if (seat !== "pm") return;
 	try {
 		pi.sendMessage(

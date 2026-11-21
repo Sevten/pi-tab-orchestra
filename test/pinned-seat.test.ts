@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 import { seatOf } from "../board/pm-charter.ts";
-import { TAB_ENV_VAR } from "../infra/tabs.ts";
+import { selfTabRecordBySession, type SelfTabIdentity } from "../core/self-tab.ts";
 import { openRegistry, pinnedSeatOf, pinSeat, type TabRecord } from "../domain/ownership.ts";
 
 const TMP = mkdtempSync(join(tmpdir(), "pinned-seat-"));
@@ -28,8 +28,17 @@ function deposit(sessionId: string, id: string, task: boolean): void {
 	);
 }
 
-const markerEnv: Record<string, string | undefined> = {
-	[TAB_ENV_VAR]: JSON.stringify({ v: 1, origin: { cwd: "/steward", sessionId: "o-1" }, label: "t-1", mailbox }),
+/** 身份行替身（env 标记退役后 seatOf 的入参形态；mailbox 指向测试邮箱）。 */
+const identityRow = (over: Partial<TabRecord> = {}): SelfTabIdentity => {
+	const record: TabRecord = {
+		windowId: "@1", label: "t-1", project: "/steward", createdAt: "t",
+		originSessionId: "o-1", mailbox, ...over,
+	};
+	return {
+		record, label: record.label, mailbox, originSessionId: "o-1",
+		...(record.seat ? { seat: record.seat } : {}),
+		...(record.seatExplicit ? { seatExplicit: record.seatExplicit } : {}),
+	};
 };
 
 /** 钉座读点替身（不走真实 tabs.json）。 */
@@ -37,21 +46,21 @@ const pinOf = (map: Record<string, "pm" | "worker" | undefined>) =>
 	(sid?: string) => (sid ? map[sid] : undefined);
 
 describe("钉座判定（seatOf 优先读 registry）", () => {
-	test("① PM 钉死后收 task:true 任务书席位仍 pm", () => {
+	test("① PM 显席后收 task:true 任务书席位仍 pm", () => {
 		deposit("pm-1", "tb-late", true); // 来件形态=任务书（现状会翻成 worker）
-		assert.equal(seatOf(markerEnv, "pm-1", () => [{ task: true }], pinOf({ "pm-1": "pm" })), "pm");
+		assert.equal(seatOf(identityRow({ seatExplicit: "pm" }), "pm-1", () => [{ task: true }], pinOf({})), "pm");
 	});
 	test("② worker 钉死后收无任务书 route 仍 worker", () => {
-		assert.equal(seatOf(markerEnv, "w-1", () => [], pinOf({ "w-1": "worker" })), "worker");
+		assert.equal(seatOf(identityRow({ seat: "worker" }), "w-1", () => [], pinOf({})), "worker");
 	});
-	test("③ 无 seat 字段老记录：保守维持 env+来件判定（不误判）", () => {
+	test("③ 无 seat 字段老记录：保守维持邮箱来件判定（不误判）", () => {
 		// 无钉 + 任务书 → worker（现状）；无钉 + 无任务书 → pm（现状）
-		assert.equal(seatOf(markerEnv, "x-1", () => [{ task: true }], pinOf({ "x-1": undefined })), "worker");
-		assert.equal(seatOf(markerEnv, "x-2", () => [], pinOf({ "x-2": undefined })), "pm");
-		assert.equal(seatOf(markerEnv, "x-3", () => [], pinOf({})), "pm");
+		assert.equal(seatOf(identityRow(), "x-1", () => [{ task: true }], pinOf({ "x-1": undefined })), "worker");
+		assert.equal(seatOf(identityRow(), "x-2", () => [], pinOf({ "x-2": undefined })), "pm");
+		assert.equal(seatOf(identityRow(), "x-3", () => [], pinOf({})), "pm");
 	});
-	test("origin 席不受钉座影响：无派遣标记恒 origin", () => {
-		assert.equal(seatOf({}, "pm-1", () => [], pinOf({ "pm-1": "pm" })), "origin");
+	test("origin 席不受钉座影响：无派遣身份（null 行）恒 origin", () => {
+		assert.equal(seatOf(null, "pm-1", () => [], pinOf({ "pm-1": "pm" })), "origin");
 	});
 });
 

@@ -10,7 +10,9 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { emitEvent } from "./events.ts";
 
-/** 派遣 tab 自知标记（spawn 窗口命令内联 env）。 */
+/** 派遣 tab 自知标记（退役 2026-11-22，BACKLOG 3b45982：身份单账本收敛——
+ *  registry 行是唯一身份对象，env 标记不再写入也不被读取；常量保留仅供
+ *  隔离清扫测试环境用）。 */
 export const TAB_ENV_VAR = "PI_PROJECT_SWITCHER_TAB";
 
 /** Information tmux can tell us about a window. */

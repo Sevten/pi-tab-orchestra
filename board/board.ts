@@ -74,8 +74,8 @@ import { MAILBOX_DIR } from "../delivery/mailbox.ts";
 import { scanAnomalySignals } from "../watchdog/watchdog.ts";
 import { readEvents, emitEvent, projectForTab } from "../core/events.ts";
 import { resolveThresholds } from "../domain/watchdog-core.ts";
-import { execTmux, parseListWindows, LIST_FORMAT, TAB_ENV_VAR, insideTmux } from "../infra/tabs.ts";
-import { parseTabMarker } from "../dispatch/dispatch.ts";
+import { execTmux, parseListWindows, LIST_FORMAT, insideTmux } from "../infra/tabs.ts";
+import { dispatchedForm, selfTabRecordBySession } from "../core/self-tab.ts";
 import { readPinnedSeat } from "./pm-charter.ts";
 import { readViolationState, violationWakeHint, type ViolationState } from "../domain/violation-state.ts";
 import { registryPath, openRegistry, deputyLabels, resolveSeat } from "../domain/ownership.ts";
@@ -701,7 +701,7 @@ export function buildBoardText(
 	// 显式 scope=global（参数/env）看全量；steward 席全局；普通 tab/none 不过滤
 	//（既有 dispatch project 过滤在下游不变）。零 LLM，registry 不可读退 none。
 	const boardScope = resolveBoardScope({
-		tabMarkerPresent: Boolean(parseTabMarker(process.env[TAB_ENV_VAR])),
+		tabMarkerPresent: dispatchedForm(selfTabRecordBySession(sessionId)),
 		stewardRef: resolveStewardRef(entries as never),
 		registryRows: (() => {
 			try {
@@ -863,11 +863,11 @@ function seatGateInputs(sid: string | undefined): {
 	ownLiveWorkers: number;
 	ownPending: number;
 } {
-	const marker = parseTabMarker(process.env[TAB_ENV_VAR]);
-	const dispatched = Boolean(marker);
+	const self = selfTabRecordBySession(sid);
+	const dispatched = dispatchedForm(self);
 	let pinned: "pm" | "worker" | undefined;
 	try {
-		pinned = readPinnedSeat(sid);
+		pinned = self?.seatExplicit ?? self?.seat ?? readPinnedSeat(sid);
 	} catch {
 		/* 读不到 = 老记录语义：保守禁言 */
 	}
@@ -1206,7 +1206,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// PM 席默认域收窄后再喂 countsRoster/boardZones/boardSignatureOf/countsStateOf；
 		// 收窄时全量行集只进全局水位行（计数不含他项目行明细），随尾行注入。
 		const boardScope = resolveBoardScope({
-			tabMarkerPresent: Boolean(parseTabMarker(process.env[TAB_ENV_VAR])),
+			tabMarkerPresent: dispatchedForm(selfTabRecordBySession(sid)),
 			stewardRef: resolveStewardRef(ctx.getEntries() as never),
 			registryRows: (() => {
 				try {
@@ -1435,7 +1435,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 
 	pi.on("session_start", (_event, ctx) => {
 		lastSessionId = ctx.sessionManager.getSessionId();
-		dispatchedTab = Boolean(parseTabMarker(process.env[TAB_ENV_VAR])); // 与 watchdog 同口径
+		dispatchedTab = dispatchedForm(selfTabRecordBySession(lastSessionId)); // 纪律面出生标记（单账本）
 		ownSessionId = lastSessionId;
 		lastActivityMs = Date.now();
 		lastUserInputAt = undefined; // 新会话基线：异常态暂停状态不跨会话携带
@@ -1616,7 +1616,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", {
 		allHistory: full,
 		// P1 1.5 PM 镜头：被派遣会话拉看板自动过滤本项目（复用 board-filter）
-		...(parseTabMarker(process.env[TAB_ENV_VAR]) ? { project: process.cwd() } : {}),
+		...(dispatchedForm(selfTabRecordBySession(lastSessionId)) ? { project: process.cwd() } : {}),
 		// 看板作用域（2026-11-21 拍板单）：--scope-global 显式看全量（env PI_PPS_BOARD_SCOPE=global 同效，
 		// buildBoardText 内读 env）。
 		...(flags.includes("--scope-global") ? { scopeGlobal: true } : {}),

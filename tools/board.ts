@@ -21,8 +21,7 @@ import { openRegistry } from "../domain/ownership.ts";
 import { resolveBoardScope, filterBoardRowsByScope } from "../domain/board-scope.ts";
 import { globalCountsLine } from "../domain/board-core.ts";
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
-import { TAB_ENV_VAR } from "../infra/tabs.ts";
-import { parseTabMarker } from "../dispatch/dispatch.ts";
+import { dispatchedForm, selfTabRecordBySession } from "../core/self-tab.ts";
 import { renderHistory, readSessionReading, type HistoryView } from "../domain/session-reader.ts";
 import { resolveHistoryTarget } from "../domain/history-resolve.ts";
 import { checkHistoryLineage, type LineageEvent } from "../domain/history-lineage.ts";
@@ -337,7 +336,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				// scope="global" 参数或 env PI_PPS_BOARD_SCOPE=global 显式看全量；steward 席全局；
 				// 普通 tab/none 不过滤（红线）。渲染列结构不动，全局水位行附末行。
 				const boardScope = resolveBoardScope({
-					tabMarkerPresent: Boolean(parseTabMarker(process.env[TAB_ENV_VAR])),
+					tabMarkerPresent: dispatchedForm(selfTabRecordBySession(sid)),
 					stewardRef: resolveStewardRef(entries as never),
 					registryRows: (() => {
 						try {

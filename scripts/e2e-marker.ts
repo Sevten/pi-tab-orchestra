@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync, symlinkSync, existsSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { makeTmux, TAB_ENV_VAR } from "../infra/tabs.ts";
+import { makeTmux } from "../infra/tabs.ts";
 
 const REPO = process.cwd();
 // 事件写入隔离（2026-11-11）：e2e 造数不得落生产事件日志（曾以 sender label "steward"
@@ -37,19 +37,28 @@ async function main() {
 		const lines = [JSON.stringify(sm.getHeader()), ...sm.getEntries().map((e) => JSON.stringify(e))];
 		writeFileSync(file, lines.join("\n") + "\n", { flag: "wx" });
 
-		// 3. Spawn with the dispatch env marker.
+		// 3. Spawn as a dispatched tab: identity lives in the registry row
+		// (env marker retired 2026-11-22). sessionFile name carries the session
+		// uuid so selfTabRecordBySession resolves the row in the spawned pi.
+		const { openRegistry } = await import("../domain/ownership.ts");
 		const tmux = makeTmux();
-		const marker = JSON.stringify({
-			v: 1,
-			origin: { cwd: "/tmp", sessionId: "fake-origin-sid", file: "/tmp/origin.jsonl" },
-			label: "e2e-marker",
-			mailbox: TMP,
+		const sid = file.split("/").pop()!.replace(/\.jsonl$/, "").split("_").pop()!;
+		openRegistry(join(TMP, "tabs.json")).upsert({
+			windowId: "@e2e", label: "e2e-marker", project: REPO, createdAt: new Date().toISOString(),
+			sessionFile: file, originSessionId: "fake-origin-sid", mailbox: TMP,
 		});
+		process.env.PI_PROJECT_SWITCHER_REGISTRY = join(TMP, "tabs.json");
 		const spawn = await tmux.spawnTab({
 			cwd: REPO,
 			label: "e2e marker",
 			piArgs: ["--session", file],
-			envJson: { [TAB_ENV_VAR]: marker },
+			envJson: {
+				// 身份单账本：tab 侧 selfTabRecordBySession 读 registry——测试隔离的
+				// registry 路径必须显式传进子进程（父进程 env 不会自动继承）。
+				PI_PROJECT_SWITCHER_REGISTRY: join(TMP, "tabs.json"),
+				PI_PROJECT_SWITCHER_STATE_ROOT: join(TMP, "state"),
+				PI_PPS_EVENTS_PROJECT: "e2e-junk",
+			},
 		});
 		console.log("spawn:", spawn.ok, spawn.windowId);
 		if (!spawn.ok || !spawn.windowId) throw new Error("spawn failed");

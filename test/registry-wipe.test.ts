@@ -32,7 +32,7 @@ const dispatchedRow = (windowId: string): TabRecord => ({
 	sessionFile: "/sessions/2026-11-19T16-46-xx_01a1f4b4.jsonl",
 	sessionId: "01a1f4b4-135c-735c-a905-34779c965117",
 	originSessionId: "01a1f345-876c-70d6-a001-be841442cd86",
-	seat: { seat: "worker", source: "heuristic" },
+	seat: "worker",
 	createdAt: "2026-11-19T16:46:44.000Z",
 });
 
@@ -92,7 +92,7 @@ test("排查单 B · 竞态另一序：认领先写、派遣 upsert 后到 → �
 	const row = reg.load().find((t) => t.windowId === "@69")!;
 	assert.equal(row.type, undefined);
 	assert.equal(row.originSessionId, "01a1f345-876c-70d6-a001-be841442cd86");
-	assert.equal(row.seat?.seat, "worker");
+	assert.equal(row.seat, "worker");
 });
 
 test("排查单 C · 修复后真序复现（事故时间线）：派遣登记 → 空集读点 → 认领拍，行保持派遣形态", () => {

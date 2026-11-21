@@ -46,6 +46,14 @@ export interface TabRecord {
 	/** 显式席（席位修复单③，2026-11-18）：/seat 命令写入，last-write-wins，
 	 *  优先级高于钉座 seat。undefined = 无显式覆盖（clear 后即此态）。 */
 	seatExplicit?: "pm" | "worker";
+	/** tab 身份单账本（BACKLOG 3b45982，2026-11-22 用户拍板「不做兼容层」）：
+	 *  本 tab 的邮箱目录。不可由 originSessionId 确定性推导（deps.mailboxDir 可注入），
+	 *  故为行字段；dispatch 在 spawn 后写行时补齐。 */
+	mailbox?: string;
+	/** 派遣 origin 的 cwd（enter 面包屑重建用；env 标记退役后 tab 侧唯一来源）。 */
+	originCwd?: string;
+	/** 派遣 origin 的会话文件路径（可选）。 */
+	originFile?: string;
 }
 
 const REGISTRY_PATH = join(

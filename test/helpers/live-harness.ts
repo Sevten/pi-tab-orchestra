@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { TAB_ENV_VAR } from "../../infra/tabs.ts";
+import { TAB_ENV_VAR } from "../../core/tab-env.ts";
 
 export interface LiveHarness {
 	dir: string;

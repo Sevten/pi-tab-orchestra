@@ -4,7 +4,8 @@
  * 口径（复用既有机械面，勿重造）：
  * - 席位判定：callerSeat（domain/convocation.ts）同款——registry 会话归属命中
  *   （sessionHomeProject）+ resolveSeat（显式 > 钉座；启发式不参与裁决，不虚判 PM）
- *   → PM 席；TAB_ENV_VAR 派遣标记在身 → tab（普通 tab，红线：看板不变）；
+ *   → PM 席；派遣形态在身（tabMarkerPresent=dispatchedForm，身份单账本迁移后仍
+ *   保留布尔入参）→ tab（普通 tab，红线：看板不变）；
  *   无席记录 + 无 enter 面包屑 → steward 席（isStewardLens 现口径，board/steward-card.ts）；
  *   其余 → none（不过滤，维持现状）。
  * - 取数域：PM 默认域 = 本席血缘（行 project === 席项目 ∨ 行 originSessionId === 本席
@@ -46,7 +47,7 @@ export type BoardScope =
 	| { kind: "none" };
 
 export interface ResolveBoardScopeInput {
-	/** TAB_ENV_VAR 派遣标记在身（parseTabMarker 命中）。 */
+	/** 派遣形态在身（身份单账本：调用方经 dispatchedForm(selfTabRecordBySession) 供给）。 */
 	tabMarkerPresent: boolean;
 	/** enter 面包屑回溯（resolveStewardRef 结果；null = 无指针 = 大管家镜头判据）。 */
 	stewardRef: unknown;
