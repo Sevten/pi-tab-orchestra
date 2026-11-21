@@ -86,15 +86,10 @@ const injectStewardCard = (pi: ExtensionAPI, entries: unknown[]): void => {
 };
 
 export function registerStewardCard(pi: ExtensionAPI, _s: ExtensionState): void {
-	// input 搭便车：大管家说话时镜头随回合入上下文（不独立起回合）
-	pi.on("input", (_event, ctx) => {
-		injectStewardCard(pi, ctx.sessionManager.getEntries());
-		return undefined;
-	});
-	// 压缩后重注：台账块「不参与压缩」的实现形态——确定性重注，零 LLM
-	pi.on("session_compact", (_event, ctx) => {
-		injectStewardCard(pi, ctx.sessionManager.getEntries());
-	});
+	// 2026-11-21 看板合一拍板①②：镜头卡与台账块的**常态注入撤除**（input 搭便车
+	// 与 session_compact 重注退役）——统一 [tab 看板] 是唯一常态注入面；镜头视角
+	// 与台账经 /steward-board 手动按需拉取，正文 tab_history 按需拉。
+	void injectStewardCard;
 	// 渲染器：与看板卡同款 Box 风格
 	pi.registerMessageRenderer<{ at?: string }>(MSG_STEWARD_BOARD, (message, { outputPad }, theme) => {
 		const raw = typeof message.content === "string" ? message.content : "";
