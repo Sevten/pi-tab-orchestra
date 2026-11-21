@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { layeredLabel, seatOfPlan, type DispatchPlan } from "../dispatch/dispatch.ts";
 import { buildAutoAdoptRecord } from "../infra/adopt-auto.ts";
 import { renderBoard } from "../domain/board-core.ts";
-import { renameOwnWindowToLabel } from "../domain/seat-identity-backfill.ts";
+import { recalcWindowName, renameOwnWindowToLabel } from "../domain/seat-identity-backfill.ts";
 import type { TabRecord } from "../domain/ownership.ts";
 
 function plan(over: Partial<DispatchPlan> = {}): DispatchPlan {
@@ -167,4 +167,81 @@ test("renameOwnWindowToLabel: rename 失败如实报告不抛", async () => {
 		{ windowId: "@1" },
 	);
 	assert.equal(r.reason, "rename-failed");
+});
+
+/* ④b 存量 PM 行窗名重算（2026-11-22 修复：老格式 label 不再阻塞收编） ---- */
+
+// seatHeuristic 工人痕迹：会话文件带派遗契约标记 = worker；无痕 = pm 候选。
+const WORKER_TEXT = '---- Dispatch contract:';
+
+async function renameWithDeps(rows: TabRecord[], deps: Record<string, unknown>) {
+	return renameOwnWindowToLabel(deps as never, regRows(rows), { windowId: "@1" });
+}
+
+function nameDeps(cur: string, renamed: string[], readText?: (f: string) => string) {
+	return {
+		currentName: async () => cur,
+		rename: (n: string) => {
+			renamed.push(n);
+			return true;
+		},
+		...(readText ? { readText } : {}),
+	};
+}
+
+const pmRow = (extra: Partial<TabRecord> = {}) =>
+	({ windowId: "@1", label: "pi-project-switcher-01a1fcc1", project: "/opt/workspace/projects/pi-project-switcher", ...extra }) as unknown as TabRecord;
+
+const workerRow = (extra: Partial<TabRecord> = {}) =>
+	({ windowId: "@1", label: "proj-fix-login", project: "/opt/workspace/projects/proj", ...extra }) as unknown as TabRecord;
+
+test("存量 PM 行窗名重算收编：老格式 label 的 pm 行 → <proj>-pm", async () => {
+	const renamed: string[] = [];
+	// 钉座 pm：老格式 label，窗名 != 目标 → 收编为 pi-project-switcher-pm
+	const r = await renameWithDeps(
+		[pmRow({ seat: "pm" })],
+		nameDeps("pi-project-switcher-01a1fcc1", renamed, () => WORKER_TEXT),
+	);
+	assert.deepEqual(r, { named: true, reason: "renamed", name: "pi-project-switcher-pm" });
+	assert.deepEqual(renamed, ["pi-project-switcher-pm"]);
+	// 显席 pm：seatExplicit 优先于钉座
+	const r2 = await renameWithDeps(
+		[pmRow({ seat: "worker", seatExplicit: "pm" })],
+		nameDeps("old-name", [], () => WORKER_TEXT),
+	);
+	assert.equal(r2.name, "pi-project-switcher-pm");
+	// 启发式 pm：无钉无显 + 会话无工人痕迹
+	const r3 = await renameWithDeps(
+		[pmRow({ sessionFile: "/s/abc.jsonl" })],
+		nameDeps("old-name", [], () => "clean session"),
+	);
+	assert.equal(r3.name, "pi-project-switcher-pm");
+	// 幂等：窗名已是规范名 → 无动作
+	const r4 = await renameWithDeps(
+		[pmRow({ seat: "pm" })],
+		nameDeps("pi-project-switcher-pm", [], () => WORKER_TEXT),
+	);
+	assert.equal(r4.reason, "already-conformant");
+});
+
+test("已合规工人行不动；label 保留老格式不回写 registry", async () => {
+	const renamed: string[] = [];
+	// 工人痕迹 + 合规 label → 保持 label 原样
+	const r = await renameWithDeps(
+		[workerRow({ seat: "worker" })],
+		nameDeps("proj-fix-login", renamed, () => WORKER_TEXT),
+	);
+	assert.equal(r.reason, "already-conformant");
+	assert.deepEqual(renamed, []);
+	// 工人行窗名 != label → rename 到 label 原样（老格式 worker label 不重算）
+	const r2 = await renameWithDeps(
+		[workerRow({ seat: "worker", label: "legacy-worker-name" })],
+		nameDeps("whatever", renamed, () => WORKER_TEXT),
+	);
+	assert.deepEqual(r2, { named: true, reason: "renamed", name: "legacy-worker-name" });
+	// registry label 本身从不被修改：重算只算窗名（纯函数，无写副作用）
+	const row = pmRow({ seat: "pm" });
+	const target = recalcWindowName(row, () => WORKER_TEXT);
+	assert.equal(target, "pi-project-switcher-pm");
+	assert.equal(row.label, "pi-project-switcher-01a1fcc1", "label 原样不变");
 });

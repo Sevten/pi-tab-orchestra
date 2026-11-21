@@ -20,7 +20,7 @@
 
 import { emitEvent } from "../core/events.ts";
 import { sanitizeLabel } from "../core/ui-util.ts";
-import type { TabRecord } from "./ownership.ts";
+import { resolveSeat, type TabRecord } from "./ownership.ts";
 
 /**
  * 同窗会话轮换再锚定（2026-11-20 缺陷②拍板）：本窗行 sessionId 过期（大管家窗
@@ -235,6 +235,12 @@ export interface RenameDeps {
 	currentName(): string | undefined | Promise<string | undefined>;
 	/** tmux rename-window 执行器（返回是否成功）。 */
 	rename(name: string): Promise<boolean> | boolean;
+	/**
+	 * 会话文件文本读取（存量 PM 行席位判定用，经 resolveSeat 启发式兜底；
+	 * 读不到 = 空串 = pm 候选，与 seatHeuristic 既有口径一致）。未提供时不做
+	 * PM 重算（工人/老格式行一律保持 label 原样，克制优先）。
+	 */
+	readText?(file: string): string;
 }
 
 export interface RenameOutcome {
@@ -247,10 +253,38 @@ export interface RenameOutcome {
 }
 
 /**
+ * 目标窗名重算（存量收编修复 2026-11-22）：存量行的 label 供给于分层规范
+ * 落地（c35a504）之前，原样用作窗名目标 = 收编只对「已经合名」的窗生效，
+ * 自相矛盾。重算口径（只算窗名，**不改 registry label**——label 兼作看板
+ * 显示与寻址键的一部分，改之牵连面大，窗名是纯显示层）：
+ *   - PM 席行（resolveSeat 统一尺：显席/钉座/启发式）→ `<proj>-pm`
+ *     （proj 取行 project 路径尾段，projectName 同款）；
+ *   - 其余（工人/自动认领/判不了席）→ 既有 label 原样（spawn 时已合规）。
+ */
+export function recalcWindowName(rec: TabRecord, readText?: (file: string) => string): string {
+	if (readText) {
+		try {
+			if (resolveSeat(rec, readText).seat === "pm") {
+				const proj = sanitizeLabel(
+					(rec.project.replace(/\/+$/, "").split("/").pop() || rec.project) || "tab",
+				);
+				return `${proj}-pm`;
+			}
+		} catch {
+			// 判席异常不猜：回落 label 原样
+		}
+	}
+	const trimmed = typeof rec.label === "string" ? rec.label.trim() : "";
+	// sanitizeLabel 对空串回落 "tab"——无 label 无从判定时保持空（调用方报 no-label）
+	return trimmed ? sanitizeLabel(trimmed) : "";
+}
+
+/**
  * 存量收编：session_start/adopt 时按 registry 身份机械 rename-window 到分层
  * 规范名（拍板单④，参照 66f7669 自回填先例的克制口径）：
  *   - 只改本窗（facts.windowId 即本 pane 所在窗）；
- *   - 目标名 = registry 行的 label（供给路径已按分层规范生成）；
+ *   - 目标名 = recalcWindowName 重算（存量老格式 label 的 PM 行收编为
+ *     `<proj>-pm`；工人行保持 label 原样；registry label 不回写）；
  *   - 幂等：窗名已等于规范名 → 无动作；行不存在/无 label → 如实不动；
  *   - 绝不碰他窗；rename 失败不抛（名字是显示层，监督不受影响）。
  */
@@ -262,9 +296,8 @@ export async function renameOwnWindowToLabel(
 	if (!facts.windowId) return { named: false, reason: "no-window-id" };
 	const rec = registryLoad().find((t) => t.windowId === facts.windowId);
 	if (!rec) return { named: false, reason: "no-row" };
-	const label = typeof rec.label === "string" ? rec.label.trim() : "";
-	if (!label) return { named: false, reason: "no-label" };
-	const target = sanitizeLabel(label);
+	const target = recalcWindowName(rec, deps.readText);
+	if (!target) return { named: false, reason: "no-label" };
 	if ((await deps.currentName() ?? "").trim() === target) return { named: false, reason: "already-conformant", name: target };
 	const ok = await deps.rename(target);
 	return ok ? { named: true, reason: "renamed", name: target } : { named: false, reason: "rename-failed" };

@@ -726,6 +726,14 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 							const r = await tmux.renameWindow(s.myTmuxWindowId!, name);
 							return r.ok;
 						},
+						// 存量 PM 行重算（2026-11-22）：判席经 resolveSeat 需会话文本
+						readText: (file) => {
+							try {
+								return readFileSync(file, "utf8");
+							} catch {
+								return "";
+							}
+						},
 					},
 					() => reg2.load(),
 					{ windowId: s.myTmuxWindowId },
