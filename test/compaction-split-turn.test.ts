@@ -115,7 +115,7 @@ test("审计⑤不误杀：取料 >0 且卡片正常 → 通过（原判据不�
 		{ materialCount: 99 },
 	);
 	assert.equal(ok.ok, true);
-	assert.equal(ok.staleCount, 0);
+	assert.ok(!("staleCount" in ok));
 });
 
 test("审计⑤不误杀：真空窗（materialCount=0）时模型如实说空 → 不判空卡", () => {

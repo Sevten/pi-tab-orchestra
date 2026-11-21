@@ -1510,14 +1510,38 @@ export function previousSkeleton(previousSummary: string | undefined): string | 
  * 【毕业】（去文件/章程的指针与待写清单），新增【丢弃】（声明理由）。
  * 有界双保险之一：字数约束写进 prompt（渲染端 clamp 兜底）。
  */
+/**
+ * 基线喂料剥段（机械蒸发 1a）：上一张卡里的【丢弃】段条目已核销——不再分拣、
+ * 不再喂给下一届（丢弃即蒸发，不永驻坟场）；机械附录【文件清单】每届重算，
+ * 也不继承。其余段（含约束与决策）原样进累积基线。
+ */
+export const EVAPORATED_SECTIONS = ["丢弃", "文件清单"] as const;
+
+/** 从上一张卡剥掉已蒸发段，返回喂料基线（无上一张卡/剥完为空 → undefined）。 */
+export function extractSkeletonBaseline(previousCard?: string): string | undefined {
+	const card = previousCard?.trim();
+	if (!card) return undefined;
+	const kept = card
+		.split(/(?=【)/)
+		.filter((section) => {
+			const head = section.match(/^【([^】]+)】/)?.[1];
+			return !head || !(EVAPORATED_SECTIONS as readonly string[]).includes(head);
+		})
+		.join("")
+		.trim();
+	return kept || undefined;
+}
+
 export function skeletonInstructions(previousCard?: string): string {
-	const prev = previousCard?.trim()
-		? `\n\n## 上一张压缩看板（累积基线）\n逐条分拣其条目：仍要动的留工作台（措辞有更新，禁原样照抄）、已固化/已交付的毕业（留指针）、不再相关的丢弃（附理由）。上一张卡里已标 ⚠️陈账 的条目若仍要保留，必须换措辞并说明为什么这届还不处置。输出全量合并后的卡，不是增量。\n---\n${previousCard.trim()}\n---`
+	const baseline = extractSkeletonBaseline(previousCard);
+	const prev = baseline
+		? `\n\n## 上一张压缩看板（累积基线）\n逐条分拣其条目：仍要动的留工作台（措辞有更新，禁原样照抄）、已固化/已交付的毕业（留指针）、不再相关的丢弃（附理由）。上一张卡的【丢弃】段已机械蒸发，不在基线里。输出全量合并后的卡，不是增量。\n---\n${baseline}\n---`
 		: "";
-	return `你在为一次上下文压缩担任“分拣员”：把候选内容逐条分拣申报去向，填入固定骨架。严格按以下四段输出，段序固定；【主线】必填；【工作台】【毕业】【丢弃】某段没有内容就整段省略（不要输出空段标题）。每条一行；这是全量合并卡，不是本次增量。无申报去向的内容不得入卡；禁止把上一张卡的条目原样抄写进来。
+	return `你在为一次上下文压缩担任“分拣员”：把候选内容逐条分拣申报去向，填入固定骨架。严格按以下五段输出，段序固定；【主线】必填；【工作台】【约束与决策】【毕业】【丢弃】某段没有内容就整段省略（不要输出空段标题）。每条一行；这是全量合并卡，不是本次增量。无申报去向的内容不得入卡；禁止把上一张卡的条目原样抄写进来。保留精确文件路径、函数名、报错原文。
 
 【主线】两三行叙事帽：①一句话阶段弧线（这几轮在干什么、走到哪）②当前讨论线头（正在讨论什么）③用户悬而未决的意图（提了但还没落实/没答的）。总长 ≤120 字。
 【工作台】近期真要动的事项（原“挂账”）——只有近期确实会动手的才留这里，每条 ≤60 字，并尽量写明下一步动作。对账心态：BACKLOG.md 有而对话无进展的标“（对话无进展）”。
+【约束与决策】用户约束/偏好/红线/关键决策/拍板，每条 ≤60 字。本段条目默认全量保留——这是压缩卡里唯一「禁自动出清」的段；确需移出（毕业/丢弃）必须显式说明被取代或失效。
 【毕业】离开卡片、固化进文件的条目（原“决定/偏好/线索”合并）：已交付的决定只留方向+一句理由+commit/文件指针；用户偏好毕业进章程，写成“待写 AGENTS.md: <一句话>”；线索只留指针（正本在哪）。注意：本管线没有写文件的工具权限，“当场固化”以明确的“待写 <文件>: <内容>”待写清单呈现，由下回合执行落盘。每条 ≤80 字。
 【丢弃】本轮决定不再保留的内容 + 一句丢弃理由（已过时/已由文件承载/噪声）。每条 ≤60 字。
 
@@ -1528,8 +1552,8 @@ export function skeletonInstructions(previousCard?: string): string {
 /* 分拣员机械审计（补录三第 4 条：判断软、审计硬）                        */
 /* ------------------------------------------------------------------ */
 
-/** v2 骨架段名（段序固定；工作台/毕业/丢弃为三去向段）。 */
-export const SKELETON_SECTIONS = ["主线", "工作台", "毕业", "丢弃"] as const;
+/** v2 骨架段名（段序固定；工作台/毕业/丢弃为三去向段，约束与决策为全量保留段）。 */
+export const SKELETON_SECTIONS = ["主线", "工作台", "约束与决策", "毕业", "丢弃"] as const;
 export type SkeletonSection = (typeof SKELETON_SECTIONS)[number];
 /** 传统段名 → v2 分拣语义映射（继承旧卡时口径对齐用）。 */
 export const LEGACY_SECTION_MAP: Record<string, SkeletonSection> = {
@@ -1545,10 +1569,9 @@ export interface SkeletonAudit {
 	reason?: string;
 	/** 审计后的骨架（ok 时 = 原文 + ⚠️ 标注；!ok 时为空串）。 */
 	skeleton: string;
-	/** 机械标 ⚠️陈账 的条目数（连续留工作台且措辞未变）。 */
-	staleCount: number;
-	/** 旧卡条目在新卡三去向段**找不到任何相似着落**的清单（已容忍措辞改写）；
-	 *  这些条目已以 `⚠️去向存疑` 标注在卡内（可见、可追溯），调用方只记诊断日志。 */
+	/** 上一届【丢弃】段与被机械蒸发条目之外的旧卡条目在新卡三去向段**找不到任何相似着落**
+	 *  的清单（已容忍措辞改写）；这些条目已以 `⚠️内容丢失` 标注在卡内（可见、可追溯，
+	 *  防静默蒸发旧记忆），调用方只记诊断日志。 */
 	violations: string[];
 	/** 毕业指针超 7 天未处置、标 ⚠️超期沉底 的条目数（TTL 机械兜底）。 */
 	expiredCount: number;
@@ -1566,7 +1589,7 @@ interface SkeletonParsed {
 function normalizeEntry(line: string): string {
 	return line
 		.replace(/^[-*•\s]+/, "")
-		.replace(/\s*⚠️(?:陈账|超期沉底|去向存疑[^\s]*)\s*$/, "")
+		.replace(/\s*⚠️(?:超期沉底|内容丢失[^\s]*)\s*$/, "")
 		.trim();
 }
 
@@ -1665,10 +1688,11 @@ export { EMPTY_CLAIM_RE };
 /**
  * 机械审计（补录三第 4 条 + 第 5 条 TTL 兜底）：
  * ① 格式：主线段缺失/为空，或三去向段全缺 → 分拣失败（ok=false，降级骨架空）。
- * ② 陈账：上一张卡工作台（旧卡挂账）条目在本卡工作台原样保留（措辞未变）
- *    → 机械标 ⚠️陈账（累积卡语义：出现即已连续 ≥2 届）。
- * ③ 去向核对（措辞宽容）：旧卡条目在新卡三去向段**找不到相似着落**才计入 violations，
- *    并以 `⚠️去向存疑` 标注回卡内（判断软：改写措辞算着落；审计硬：真丢条必须可见）。
+ * ② 陈账检查已撤销（改进族 2026-11-21 拍板：时间盲+指导意义弱）；保鲜交还出处
+ *    申报纪律（禁原样照抄+全量合并）与毕业 TTL。
+ * ③ 防丢核对（措辞宽容）：旧卡条目在新卡三去向段**找不到相似着落**才计入 violations，
+ *    并以 `⚠️内容丢失` 标注回卡内（判断软：改写措辞算着落；审计硬：真丢条必须可见，
+ *    防静默蒸发旧记忆）。上一届【丢弃】段条目与毕业超期被蒸发条目豁免。
  * ④ TTL：毕业段指针带 (YYYY-MM-DD) 且超 7 天 → 标 ⚠️超期沉底（沉底候选）。
  * ⑤ 取料交叉核对（补录三十三③）：`materialCount > 0`（确实取到了料）而卡片
  *    主线仍声称「对话为空」→ 取料口径再错或模型偷懒，判分拣失败（降级 clamp）。
@@ -1682,7 +1706,7 @@ export function auditSkeleton(
 	const fresh = parseSkeleton(newText);
 	const mainline = (fresh.sections["主线"] ?? []).join(" ").trim();
 	if (!mainline) {
-		return { ok: false, reason: `主线段缺失或为空`, skeleton: "", staleCount: 0, violations: [], expiredCount: 0, failure: "format" };
+		return { ok: false, reason: `主线段缺失或为空`, skeleton: "", violations: [], expiredCount: 0, failure: "format" };
 	}
 	// ⑤ 取料非空而卡片自称「对话为空」→ 空卡（补录三十三③）；先于三去向判定，
 	// 因空卡往往连去向段都是「无」，避免被后续判据误归为格式问题。
@@ -1691,7 +1715,6 @@ export function auditSkeleton(
 			ok: false,
 			reason: `取料 ${opts?.materialCount} 条但主线声称对话为空（空卡）`,
 			skeleton: "",
-			staleCount: 0,
 			violations: [],
 			expiredCount: 0,
 			failure: "empty-claim",
@@ -1699,35 +1722,32 @@ export function auditSkeleton(
 	}
 	const dest = (["工作台", "毕业", "丢弃"] as const).some((s) => (fresh.sections[s] ?? []).length > 0);
 	if (!dest) {
-		return { ok: false, reason: `三去向段（工作台/毕业/丢弃）全缺`, skeleton: "", staleCount: 0, violations: [], expiredCount: 0, failure: "format" };
+		return { ok: false, reason: `三去向段（工作台/毕业/丢弃）全缺`, skeleton: "", violations: [], expiredCount: 0, failure: "format" };
 	}
 
-	// ② 陈账：新旧工作台条目归一化比对
-	const staleKeys = new Set<string>();
-	let staleCount = 0;
-	const prevWorkbench = prevText ? (parseSkeleton(prevText).sections["工作台"] ?? []) : [];
-	const prevKeys = new Set(prevWorkbench.map(normalizeEntry));
-	for (const entry of fresh.sections["工作台"] ?? []) {
-		const key = normalizeEntry(entry);
-		if (prevKeys.has(key)) {
-			staleKeys.add(key);
-			staleCount++;
-		}
-	}
-
-	// ③ 去向核对（措辞宽容）：旧卡三去向条目在新卡全部去向中找「相似着落」——
+	// ③ 去向核对（措辞宽容，防丢核对）：旧卡三去向条目在新卡全部去向中找「相似着落」——
 	// 精确比对会与 prompt 的「禁原样照抄」自相矛盾（改写即假违规）。找不到着落
-	// 的才记违规，并以 ⚠️去向存疑 标注回卡内（可见、可追溯；不再只靠 stderr 日志）。
+	// 的才记违规，并以 ⚠️内容丢失 标注回卡内（可见、可追溯；不再只靠 stderr 日志）。
 	const violations: string[] = [];
 	if (prevText) {
 		const prevParsed = parseSkeleton(prevText);
-		const newKeys = (["工作台", "毕业", "丢弃"] as const)
+		// 机械蒸发豁免（改进族 1c）：上一届【丢弃】段条目已核销、不再要求着落；
+		// 新卡组装前已剔除毕业超期条目（clampSkeleton），新卡三去向里找不到它们的
+		// 着落是蒸发的预期结果，不是丢条——两者都豁免，否则机械蒸发自己触发 ⚠️。
+		const evaporatedKeys = new Set(
+			(prevParsed.sections["丢弃"] ?? [])
+				.map(normalizeEntry)
+				.filter((k) => k.length > 0),
+		);
+		const newKeys = (["工作台", "约束与决策", "毕业", "丢弃"] as const)
 			.flatMap((s) => (fresh.sections[s] ?? []).map(normalizeEntry))
 			.filter((k) => k.length > 0);
-		for (const s of ["工作台", "毕业", "丢弃"] as const) {
+		for (const s of ["工作台", "约束与决策", "毕业", "丢弃"] as const) {
 			for (const entry of prevParsed.sections[s] ?? []) {
 				const key = normalizeEntry(entry);
 				if (!key) continue;
+				if (isExpiredPointer(key, now)) continue; // 毕业 TTL 蒸发豁免
+				if (evaporatedKeys.has(key)) continue; // 上一届已申报丢弃的条目
 				if (newKeys.some((n) => entriesSimilar(key, n))) continue;
 				violations.push(`旧卡【${s}】条目未见去向: ${key}`);
 			}
@@ -1745,14 +1765,13 @@ export function auditSkeleton(
 		}
 	}
 
-	// 重组：逐行标注（陈账/超期；已带 ⚠️ 的行不重复标）
+	// 重组：逐行标注（超期；已带 ⚠️ 的行不重复标）
 	const out: string[] = [];
 	for (const { head, text: line } of fresh.lines) {
 		let rendered = line;
 		if (head === "工作台" || head === "毕业") {
 			const key = normalizeEntry((line.match(/^【[^】]+】\s*(.*)$/)?.[1] ?? line) || "");
 			const marks: string[] = [];
-			if (head === "工作台" && staleKeys.has(key)) marks.push("⚠️陈账");
 			if (head === "毕业" && expired.has(key)) marks.push("⚠️超期沉底");
 			if (marks.length && !line.includes("⚠️")) rendered = `${line} ${marks.join("")}`;
 		}
@@ -1761,15 +1780,18 @@ export function auditSkeleton(
 	if (violations.length > 0) {
 		// 卡内标注（2026-11-11）：判「去向缺失」的旧条目可见、可追溯，不静默丢弃
 		out.push("【工作台】");
-		for (const v of violations) out.push(`- ${v.replace(/^旧卡【[^】]+】条目未见去向:\s*/, "")} ⚠️去向存疑（旧卡条目在新卡无着落，需人工确认）`);
+		for (const v of violations) out.push(`- ${v.replace(/^旧卡【[^】]+】条目未见去向:\s*/, "")} ⚠️内容丢失（旧卡条目在新卡无着落，需人工确认）`);
 	}
-	return { ok: true, skeleton: out.join("\n"), staleCount, violations, expiredCount };
+	return { ok: true, skeleton: out.join("\n"), violations, expiredCount };
 }
 
 /**
  * 有界双保险之二：渲染端截断——空段整段省略、单行 clamp、线索段封顶 8 条。
+ * 机械蒸发 1b：毕业段条目超期（isExpiredPointer，EXPIRE_DAYS=7）在卡组装落盘前
+ * 机械剔除（零 LLM）——此前只标 ⚠️超期沉底、永沉坟场，现在真正毕业。
+ * 约束与决策段禁自动出清（唯一例外段），不做任何机械剔除。
  */
-export function clampSkeleton(text: string): string {
+export function clampSkeleton(text: string, now: Date = new Date()): string {
 	const out: string[] = [];
 	for (const section of text.split(/(?=【)/)) {
 		const lines = section.split("\n").map((l) => l.trim()).filter((l) => l);
@@ -1778,7 +1800,10 @@ export function clampSkeleton(text: string): string {
 		const headMatch = lines[0].match(/^(【[^】]*】)\s*(.*)$/);
 		if (!headMatch) continue;
 		const head = headMatch[1];
-		const body = (headMatch[2] ? [headMatch[2], ...lines.slice(1)] : lines.slice(1)).map((l) => clampLine(l));
+		let body = (headMatch[2] ? [headMatch[2], ...lines.slice(1)] : lines.slice(1)).map((l) => clampLine(l));
+		if (head === "【毕业】") {
+			body = body.filter((l) => !isExpiredPointer(l, now));
+		}
 		if (!head.startsWith("【") || body.length === 0) continue; // 非段文本或空段：省略
 		const capped =
 			head === "【线索】" ? body.slice(0, 8)
@@ -1790,10 +1815,61 @@ export function clampSkeleton(text: string): string {
 }
 
 /** v2 分拣骨架段封顶（有界双保险：主线两三行、其余段防长尾）。 */
-const SKELETON_SECTION_CAPS: Record<string, number> = { "【主线】": 3, "【工作台】": 12, "【毕业】": 12, "【丢弃】": 12 };
+const SKELETON_SECTION_CAPS: Record<string, number> = { "【主线】": 3, "【工作台】": 12, "【约束与决策】": 12, "【毕业】": 12, "【丢弃】": 12 };
 
 function clampLine(line: string, max = 200): string {
 	return line.length > max ? line.slice(0, max - 1) + "…" : line;
+}
+
+/* ------------------------------------------------------------------ */
+/* 文件清单机械附录（改进族 3b，仿 pi 内核 computeFileLists）             */
+/* ------------------------------------------------------------------ */
+
+export interface FileOps {
+	read: Set<string>;
+	written: Set<string>;
+	edited: Set<string>;
+}
+
+export function createFileOps(): FileOps {
+	return { read: new Set(), written: new Set(), edited: new Set() };
+}
+
+/** 从 assistant 消息的工具调用块提取 read/write/edit 文件操作（对齐 pi 内核 extractFileOpsFromMessage）。 */
+export function extractFileOpsFromMessage(message: unknown, fileOps: FileOps): void {
+	const m = message as { role?: string; content?: unknown } | undefined;
+	if (!m || m.role !== "assistant" || !Array.isArray(m.content)) return;
+	for (const block of m.content) {
+		if (typeof block !== "object" || block === null) continue;
+		const b = block as { type?: string; name?: string; arguments?: Record<string, unknown> };
+		if (b.type !== "toolCall" || !b.name) continue;
+		const path = typeof b.arguments?.path === "string" ? b.arguments.path : undefined;
+		if (!path) continue;
+		if (b.name === "read") fileOps.read.add(path);
+		else if (b.name === "write") fileOps.written.add(path);
+		else if (b.name === "edit") fileOps.edited.add(path);
+	}
+}
+
+/** 去重排序：modified = write∪edit，readFiles = read 中未被改的（对齐内核 computeFileLists）。 */
+export function computeFileLists(fileOps: FileOps): { readFiles: string[]; modifiedFiles: string[] } {
+	const modified = new Set([...fileOps.edited, ...fileOps.written]);
+	return {
+		readFiles: [...fileOps.read].filter((f) => !modified.has(f)).sort(),
+		modifiedFiles: [...modified].sort(),
+	};
+}
+
+/**
+ * 文件清单机械附录（改进族 3b）：卡尾两行清单，零 LLM、确定性。
+ * 空（两清单皆无）→ 空串，不附空段。
+ */
+export function formatFileAppendix(fileOps: FileOps): string {
+	const { readFiles, modifiedFiles } = computeFileLists(fileOps);
+	const lines: string[] = [];
+	if (readFiles.length > 0) lines.push(`【文件清单】读：${readFiles.join("、")}`);
+	if (modifiedFiles.length > 0) lines.push(`${lines.length ? "" : "【文件清单】"}改：${modifiedFiles.join("、")}`);
+	return lines.join("\n");
 }
 
 /** 组装 unified 卡：标记头 + 骨架四段（LLM 填槽，clamp 后）+ tab 明细段（零 LLM 渲染器）。 */

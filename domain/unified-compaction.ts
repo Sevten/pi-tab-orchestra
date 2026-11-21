@@ -2,7 +2,7 @@
  * unified-compaction — unified 压缩管线接线（纯搬移自 board.ts，2026-11-13 重构单 A）。
  *
  * 职责：session_before_compact 拦截 + /unified 命令 + 拦截标志态。
- * 骨架四段由受控 LLM 调用填槽（累积式，继承上一张卡），累积式继承上一张卡。
+ * 骨架五段由受控 LLM 调用填槽（累积式，继承上一张卡），累积式继承上一张卡。
  * 摘要落盘只含骨架段——明细段唯一载体是压缩后注入的活看板卡（自定义
  * 消息条目，可被 context_edit 原地刷新；compaction 条目本身不是
  * ContextEditableContent，无法原地刷新）。LLM 失败时骨架段为空，压缩
@@ -23,6 +23,9 @@ import {
 	skeletonInstructions,
 	auditSkeleton,
 	clampSkeleton,
+	createFileOps,
+	extractFileOpsFromMessage,
+	formatFileAppendix,
 } from "./board-core.ts";
 
 /**
@@ -127,7 +130,8 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 	};
 
 	/**
-	 * unified 管线：骨架四段由受控 LLM 调用填槽（累积式，继承上一张卡）。
+	 * unified 管线：骨架五段由受控 LLM 调用填槽（累积式，继承上一张卡，上一届
+	 * 丢弃段与文件清单已机械蒸发不继承）。
 	 *
 	 * 取材走 `selectCompactionMessages`（split-turn 口径，补录三十三）：
 	 * 只看 `messagesToSummarize` 会在 cut 点落轮中时取空 → 空卡。
@@ -180,6 +184,10 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 			// 交叉核对（补录三十三③）：preparation 两窗口合计 >0 条而卡片主线声称
 			// 「对话为空」→ 取料口径再错（空输入幻觉/模型偷懒），判分拣失败。
 			const audit = auditSkeleton(text, prevCard, undefined, { materialCount: material.totalAvailable });
+			// 文件清单机械附录（改进族 3b）：对被压缩消息统计 read/modified 文件，零 LLM
+			const fileOps = createFileOps();
+			for (const m of material.messages) extractFileOpsFromMessage(m, fileOps);
+			const fileAppendix = formatFileAppendix(fileOps);
 			if (!audit.ok) {
 				debugLog("[pi-project-switcher]", `骨架审计未过：${audit.reason}`);
 				// 空卡不得落盘（补录三十三③）：模型对非空原料回「对话为空」时，
@@ -189,11 +197,11 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 				// 其余失败（缺段/空主线）：clamp 原文兑底，内容不丢
 				const clamped = clampSkeleton(text);
 				if (!clamped.trim()) return { skeleton: emptyMaterialDeclaration(material), usage };
-				return { skeleton: clamped, usage };
+				return { skeleton: [clamped, fileAppendix].filter((s) => s.trim()).join("\n"), usage };
 			}
-			// 去向存疑条目已由 auditSkeleton 标进卡内（⚠️去向存疑）；此处只留调试级诊断
-			for (const v of audit.violations) debugLog("[pi-project-switcher]", `去向存疑：${v}`);
-			return { skeleton: audit.skeleton, usage };
+			// 内容丢失条目已由 auditSkeleton 标进卡内（⚠️内容丢失）；此处只留调试级诊断
+			for (const v of audit.violations) debugLog("[pi-project-switcher]", `内容丢失：${v}`);
+			return { skeleton: [audit.skeleton, fileAppendix].filter((s) => s.trim()).join("\n"), usage };
 		} catch {
 			// LLM 不可用/失败：骨架空，压缩照常完成（活看板卡兜底明细）
 			return { skeleton: "" };
