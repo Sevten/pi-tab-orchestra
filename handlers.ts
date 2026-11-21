@@ -33,7 +33,7 @@ import { TAB_ENV_VAR } from "./infra/tabs.ts";
 import { openRegistry } from "./domain/ownership.ts";
 import { autoAdoptEnabled } from "./infra/adopt-auto.ts";
 import { startAutoAdopt } from "./infra/adopt-ticker.ts";
-import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, startPolling, sweepOrphanDeliveries, wantsWake, type Mail } from "./delivery/mailbox.ts";
+import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, startPolling, sweepOrphanDeliveries, wantsWake, type Mail, type PollingHandle } from "./delivery/mailbox.ts";
 import { formatUrgentWakeBody } from "./delivery/urgent.ts";
 import { ErrorWatcher, formatErrorMailBody, resolveErrorWatchThreshold, ERROR_WATCH_THRESHOLD_ENV_VAR } from "./watchdog/error-watcher.ts";
 import {
@@ -124,6 +124,23 @@ import { deliveryRenderMode } from "./domain/projection.ts"; // BOARD-EVENTS-UNI
 
 export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	const { tmux, board } = s;
+
+	/** stale-ctx 事故特征（2026-11-21 僵尸轮询器修复单：注入则旧 pi 抛）。 */
+	const STALE_CTX_MARK = "stale after session replacement or reload";
+
+	/**
+	 * piSend 的 downlink 变体（僵尸轮询器修复单）：吞掉普通写失败（与 piSend 同），
+	 * 但 stale-ctx 错误**向上抛**——否则失效 ctx 的注入被静默吞、事务层永远
+	 * 「injected-await-confirm」，僵尸自毙永不触发（真机实证单的 retry 循环形态）。
+	 */
+	const piSendStale = (fn: () => void): void => {
+		try {
+			fn();
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : String(err);
+			if (msg.includes(STALE_CTX_MARK)) throw err;
+		}
+	};
 
 	/** M1/M3 共用读点：调用者席位身份（registry 席位标记优先 + enter 回溯 steward 兑底）。 */
 	const seatIdentity = (ctx: { sessionManager: { getSessionId(): string | undefined; getEntries(): unknown[] } }) => {
@@ -591,6 +608,16 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		s.mySessionId = ctx.sessionManager.getSessionId();
 		s.mySessionFile = ctx.sessionManager.getSessionFile() ?? "";
 		s.lastCtx = ctx;
+		// 僵尸轮询器修复单（2026-11-21 03:25Z）：轮询器闭包捕获注册时的 pi/ctx，
+		// 实例被复用（ESM 缓存下的 reload）时闭包永远 stale。session_start 一律
+		// 重绑：停旧轮询器（若有）→ 回调读 s 状态，重绑无副作用；下一行 §2.1 自取
+		// 与轮询器的新鲜引用同代。首次启动（s.mailboxPoll 为 null）照常走下文启动。
+		if (s.mailboxPoll) {
+			debugLog("[pi-project-switcher mailbox]", "session_start with existing poller — rebinding (stop + restart)");
+			s.mailboxPoll.stop();
+			s.mailboxPoll = null;
+		}
+		startMailboxPoll(); // 重绑（或首启）：闭包重捕当前 s/lastCtx，句柄回写 s.mailboxPoll
 		// 软链消失单（2026-11-18）：扩展自检加载来源——本进程代码目录 + 用户级安装
 		// 软链。异常不静默：写 system(subtype=self-check) 事件 + notifyQuiet 用户可见。
 		// （背景：e2e-marker.ts 会无提醒删除用户级软链，新派 tab 全部 fallback，
@@ -1147,6 +1174,10 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		s.ctlServer = null;
 		s.watchdogHandle?.stop();
 		s.watchdogHandle = null;
+		// 僵尸轮询器修复单（2026-11-21）：reload 也走 session_shutdown——不停轮询器
+		// 则旧轮询器带失效 ctx 继续 tick，注入只 retry、终态吞文件（真机实证）。
+		s.mailboxPoll?.stop();
+		s.mailboxPoll = null;
 		if (s.idleTimer) {
 			clearInterval(s.idleTimer);
 			s.idleTimer = undefined;
@@ -1232,7 +1263,11 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	/* Origin-side: mailbox polling                                     */
 	/* -------------------------------------------------------------- */
 
-	startPolling({
+	// 僵尸轮询器修复单（2026-11-21）：句柄入 s（session_shutdown 全停 / session_start
+	// 重绑 / onDownlink stale 自毙三者的操作面）；启动动作色装成函数侭 session_start 重绑。
+	const startMailboxPoll = (): void => {
+		s.mailboxPoll?.stop();
+		s.mailboxPoll = startPolling({
 		dir: s.mailboxDir,
 		...(s.mailboxIntervalMs ? { intervalMs: s.mailboxIntervalMs } : {}),
 		getSessionId: () => s.mySessionId || undefined,
@@ -1342,37 +1377,70 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			// 队列重复灌副本）。注入失败/被 compaction 吞不再永久丢失。
 			// 注入仍是本回调第一件事：任何前置工作抛错或阻塞 = 注入被拖住，
 			// 早期版本把版本检测插在这里（同步 fork git）曾造成该故障。
-			return processDownlinkTx(dl, {
-				getEntries: () => (s.lastCtx?.sessionManager.getEntries() as EntryLike[] | undefined) ?? [],
-				inject: (envelope) =>
-					piSend(() => pi.sendUserMessage(formatDownlinkMessage(envelope), { deliverAs: "followUp" })),
-				appendPending: (id, text) => piSend(() => writePendingMarker(pi, id, text)),
-				appendConfirm: (id) => piSend(() => writeConfirmMarker(pi, id)),
-				discard: () => {}, // 删除由 mailbox tick 在 consumed 后执行
-				pending: () => true, // 文件仍在（tick 正在处理它）；重注入去重靠 pending 标记 + mayReinject 门
-				mayReinject: () => {
-					const c = s.lastCtx;
-					if (!c) return false;
+			let txState: "consumed" | "retry";
+			try {
+				txState =
+					processDownlinkTx(dl, {
+						getEntries: () => (s.lastCtx?.sessionManager.getEntries() as EntryLike[] | undefined) ?? [],
+						inject: (envelope) =>
+							piSendStale(() => pi.sendUserMessage(formatDownlinkMessage(envelope), { deliverAs: "followUp" })),
+						appendPending: (id, text) => piSendStale(() => writePendingMarker(pi, id, text)),
+						appendConfirm: (id) => piSendStale(() => writeConfirmMarker(pi, id)),
+						discard: () => {}, // 删除由 mailbox tick 在 consumed 后执行
+						pending: () => true, // 文件仍在（tick 正在处理它）；重注入去重靠 pending 标记 + mayReinject 门
+						mayReinject: () => {
+							const c = s.lastCtx;
+							if (!c) return false;
+							try {
+								return Boolean(c.isIdle() && !(c.hasPendingMessages?.() ?? false));
+							} catch {
+								return false; // ctx 异常：宁可不重注入（文件还在，不丢）
+							}
+						},
+						emit: (ev) => emitEvent(ev as never, { stateRoot: resolveStateRoot() }),
+					}).state === "consumed"
+						? "consumed"
+						: "retry";
+			} catch (err) {
+				// 僵尸自毙（2026-11-21 修复单）：processDownlinkTx 的 getEntries 等
+				// 访问旧 ctx 抛 stale 特征错 = 本实例的运行时已被替换，继续 tick
+				// 只会反复 retry 并终态吞文件。自 retire（停轮询器），留 debugLog；
+				// 文件保留，由复活后的新实例（session_start 重绑）接管注入。
+				const msg = err instanceof Error ? err.message : String(err);
+				if (msg.includes(STALE_CTX_MARK)) {
+					// 自毙优先于事件落盘（2026-11-21 修复单实测修正）：emit 若抛错
+					// 不能阻止 retire——否则僵尸只留日志不停 tick。先停再说，事件尽力而为。
+					debugLog(
+						"[pi-project-switcher mailbox]",
+						`stale-ctx injected failure — retiring zombie poller (downlink ${dl.id} left for next runtime)`,
+					);
+					s.mailboxPoll?.stop();
+					s.mailboxPoll = null;
 					try {
-						return Boolean(c.isIdle() && !(c.hasPendingMessages?.() ?? false));
-					} catch {
-						return false; // ctx 异常：宁可不重注入（文件还在，不丢）
+						emitEvent(
+							{ type: "downlink", subtype: "retry", sessionId: dl.targetSessionId, tab: dl.sender.label, downlinkId: dl.id, by: "origin-poll", error: msg, note: "stale-poller-retired" },
+							{ stateRoot: resolveStateRoot() },
+						);
+					} catch (evErr) {
+						debugLog("[pi-project-switcher mailbox]", `stale-retry event write failed: ${evErr instanceof Error ? evErr.message : String(evErr)}`);
 					}
-				},
-				emit: (ev) => emitEvent(ev as never, { stateRoot: resolveStateRoot() }),
-			}).state === "consumed"
-				? "consumed"
-				: "retry";
+					return "retry";
+				}
+				throw err;
+			}
 			// 陈旧进程可检测（补录四十，进程内、无外部探针）：注入之后再比版本指纹。
 			// 该调用内部 setImmediate + 全 try/catch，绝不阻塞/抛出投递路径。
 			reportDownlinkVersionDrift(dl, {
 				notify: (msg) => notifyQuiet(s.lastCtx, msg, "warning"),
 			});
+			return txState;
 		},
 		onTxEvent(ev) {
 			emitEvent(ev as never, { stateRoot: resolveStateRoot() });
 		},
-	});
+		});
+	};
+	startMailboxPoll(); // 注册即首启（无会话时 getSessionId 为空，tick 空转，行为同旧版）
 
 	// 机械摘要（2026-11-11 未读层）：正文首非空行截断 ~40 字，零 LLM。
 	function mechanicalSummary(text: string): string {

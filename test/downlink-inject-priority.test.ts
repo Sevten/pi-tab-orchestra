@@ -18,7 +18,7 @@ test("源码层：handlers 的 onDownlink 先注入再检测（顺序锁）", ()
 	const src = readFileSync(join(import.meta.dirname, "..", "handlers.ts"), "utf8");
 	const onDownlinkAt = src.indexOf("onDownlink(dl)");
 	assert.ok(onDownlinkAt > 0, "应能找到 onDownlink 回调");
-	const body = src.slice(onDownlinkAt, onDownlinkAt + 2000);
+	const body = src.slice(onDownlinkAt, onDownlinkAt + 3000); // 僵尸轮询器修复单后加长（try/catch 包裹注入事务）
 	// 注入事务化后注入经 processDownlinkTx 调度；事务层内部仍是「先 pending
 	// 标记 + inject，后（poll 层确认才 discard）」——顺序锁改锁事务调用在
 	// 版本检测之前（注入路径不再有裸 pi.sendUserMessage(formatDownlinkMessage(dl)）。

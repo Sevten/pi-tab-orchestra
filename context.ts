@@ -14,7 +14,7 @@ import { readdirSync, statSync } from "node:fs";
 import { makeTmux } from "./infra/tabs.ts";
 import { openRegistry } from "./domain/ownership.ts";
 
-import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR } from "./delivery/mailbox.ts";
+import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, type PollingHandle } from "./delivery/mailbox.ts";
 import { DOWNLINK_ENV_VAR, parseDownlinkEnv } from "./delivery/downlink.ts";
 import { QuestionBoard, STATUS_KEY } from "./questions/questions.ts";
 import type { SnapshotState } from "./domain/snapshot.ts";
@@ -61,6 +61,9 @@ export interface ExtensionState {
 	originBudget: OriginBudget | null;
 	/** P9 watchdog（扩展常驻，origin 侧）。 */
 	watchdogHandle: WatchdogHandle | null;
+	/** 邮箱轮询器句柄（僵尸轮询器修复单 2026-11-21：reload 后全停/重绑，见
+	 *  handlers.ts session_start / session_shutdown / onDownlink 自毙）。 */
+	mailboxPoll: PollingHandle | null;
 	/** 默认全纳管：自动认领回路（补录四十七；session_start 装配，进程常驻）。 */
 	autoAdopt: { stop(): void } | null;
 	/** 空闲自退看门狗：只在被派遣的 tab 里存；装表 ≠ 启动。 */
@@ -106,6 +109,7 @@ export function createState(pi: ExtensionAPI): ExtensionState {
 		policyEnforcer: null,
 		originBudget: null,
 		watchdogHandle: null,
+		mailboxPoll: null,
 		autoAdopt: null,
 		idleWatchdog: null,
 		idleTimer: undefined,
