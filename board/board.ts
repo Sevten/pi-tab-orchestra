@@ -461,6 +461,11 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 				// P3b 承诺清单：goal/startedAt（事件层投影；提取失败留空展示回退 tab 名）
 				if (pt.goal) r.goal = pt.goal;
 				if (pt.startedAt) r.startedAt = pt.startedAt;
+				// 血缘标记回填（@103 回归修复，2026-11-22）：spawn 事件的 originSessionId
+				// （派遣契约的事件面真源）此前只进契约判定（contractOpen），未回填行——
+				// board-scope 血缘判据 r.originSessionId === 本席会话 id 恒 false，PM 域
+				// 收窄把本席派出行全滤掉（活窗 0）。fold 取首个非空，同口径回填。
+				if (!r.originSessionId && pt.originSessionId) r.originSessionId = pt.originSessionId;
 			}
 			// 待处置层按 kind 分流（2026-11-11 拍板）：kind:结论 → 进 N（逐条 ack 消）；
 			// kind:提问 → ⚑ pendingQuestions（不进 N）；中间叙述/系统通知 → 仅进未读。

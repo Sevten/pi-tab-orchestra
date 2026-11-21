@@ -146,9 +146,10 @@ export function violationEscalated(state: ViolationState): boolean {
  * 才注入——只吃了第 1 次点动作级提醒的回合不值得开工就敲打（过度噪音会让
  * 提醒本身贬值）。返回 null = 不注入。
  *
- * 文案要点（对症四层根因）：
+ * 文案要点（改写单 2026-11-22：去黑话三要素版；对症四层根因）：
  * ① 把「上回合」的具体次数摆到本回合开头（治回合间失忆）；
- * ② 点明纪律原文（CHARTER-PM 三·9：无交付物=后台跑，有交付物=派 tab_spawn）；
+ * ② 三要素直白：「你在替工人干活」（角色错位）+「已连跑 N 条命令」（数字事实）+
+ *    「改后台或派 tab_spawn」（明确动作）——不再引用 CHARTER-PM 三·9 黑话；
  * ③ 用户在场时「快」的收益归你、代价归用户（治不对称感，2026-11-18 PM 自省第三层）；
  * ④ 一句「先想哪些该后台、哪些该派」把决策前移（治任务引力压过治理信号）。
  */
@@ -156,8 +157,8 @@ export function violationRecallText(state: ViolationState): string | null {
 	if (!violationEscalated(state)) return null;
 	const n = state.lastTurnViolations;
 	return (
-		`【纪律回顾】上回合你已连吃 ${n} 次长动作提醒仍在前台硬扛（软阈值 ${state.lastTurnSoftThreshold}）。` +
-		`按 CHARTER-PM 三·9：无交付物=后台跑（cmd > /tmp/xxx.log 2>&1 &），有交付物=派 tab_spawn。` +
+		`【纪律回顾】上回合你已连跑 ${n} 条命令、被提醒 ${n} 次仍在替工人干活（软阈值 ${state.lastTurnSoftThreshold}）。` +
+		`立即改后台（cmd > /tmp/xxx.log 2>&1 &）或派 tab_spawn。` +
 		`用户在场时「快」的收益归你、代价归用户。本回合开工前先想：哪些活该后台、哪些该派单。` +
 		`（本条只记上一回合；你本回合守纪律，下回合就不会再出现。）`
 	);

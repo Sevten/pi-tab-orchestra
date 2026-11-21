@@ -80,16 +80,17 @@ describe("层 B violationGate：阈值边界（升级档 = threshold+2）", () =
 /* ================================================================== */
 
 describe("层 A violationRecallText：注入条件与文案", () => {
-	test("② 已过升级档才注入：文案含次数、阈值、CHARTER-PM 三·9 与决策前置", () => {
+	test("② 已过升级档才注入：文案含次数、阈值、三要素（角色错位+数字+动作）与决策前置", () => {
 		const text = violationRecallText({ lastTurnViolations: T + 2, lastTurnSoftThreshold: T, streak: 1 });
 		assert.ok(text, "过升级档应注入");
 		assert.match(text!, /【纪律回顾】/);
-		assert.match(text!, new RegExp(`连吃 ${T + 2} 次`));
+		assert.match(text!, new RegExp(`连跑 ${T + 2} 条命令`));
 		assert.match(text!, new RegExp(`软阈值 ${T}`));
-		assert.match(text!, /CHARTER-PM 三·9/);
-		assert.match(text!, /后台跑/);
+		assert.match(text!, /替工人干活/);
+		assert.match(text!, /改后台/);
 		assert.match(text!, /tab_spawn/);
 		assert.match(text!, /哪些活该后台、哪些该派单/);
+		assert.ok(!text!.includes("CHARTER-PM"), "去黑话（改写单 2026-11-22）");
 		// 诚实边界：只说上回合，并给出出路（不是永久的污点）
 		assert.match(text!, /只记上一回合/);
 	});
@@ -242,7 +243,7 @@ describe("violation-state 持久化（STATE_ROOT 下 json；老文件无字段=�
 		try {
 			writeViolationState(dir, { lastTurnViolations: 16, lastTurnSoftThreshold: 3, lastTurnAt: "2026-11-18T01:24:00.000Z", streak: 6 });
 			const st = readViolationState(dir);
-			assert.ok(violationRecallText(st)?.includes("16 次"));
+			assert.ok(violationRecallText(st)?.includes("连跑 16 条命令"));
 			assert.equal(violationGate({ priorViolations: st.lastTurnViolations, threshold: st.lastTurnSoftThreshold }).allow, false);
 			// 用户发话（新回合未落盘）→ 启动注入不再抱怨
 			assert.equal(violationRecallText(effectiveViolationState(st, "2026-11-18T01:30:00.000Z")), null);

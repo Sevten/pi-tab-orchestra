@@ -8,8 +8,9 @@
  *   保留布尔入参）→ tab（普通 tab，红线：看板不变）；
  *   无席记录 + 无 enter 面包屑 → steward 席（isStewardLens 现口径，board/steward-card.ts）；
  *   其余 → none（不过滤，维持现状）。
- * - 取数域：PM 默认域 = 本席血缘（行 project === 席项目 ∨ 行 originSessionId === 本席
- *   会话 id，history-lineage 同款两条血缘判据的看板取数侧投影）；steward/none = 全量；
+ * - 取数域：PM 默认域 = 本席血缘（行 project === 席项目（basename 归一，@103 回归
+ *   修复）∨ 行 originSessionId === 本席会话 id，history-lineage 同款两条血缘判据
+ *   的看板取数侧投影）；steward/none = 全量；
  *   tab = 不过滤（既有 dispatch project 过滤在下游不变）。
  * - 显式开关：tab_board 参数 scope="global" 或 env PI_PPS_BOARD_SCOPE=global——PM 显式
  *   看全量（steward 席默认全局，豁免不泛滥口径同 @80 单）。
@@ -18,10 +19,16 @@
  *
  * 红线：纯函数、零 LLM、零写路径；不判唤醒、不碰 watchdog；registry 格式零变更。
  */
-import { sameProject, sessionHomeProject } from "./convocation.ts";
+import { sessionHomeProject } from "./convocation.ts";
 import { resolveSeat } from "./ownership.ts";
 
 const strip = (p: string): string => p.replace(/[\\/]+$/, "") || "/";
+
+/** 项目键归一：绝对路径与 basename 视为同一键（@103 回归修复，2026-11-22）。
+ *  病灶：看板行的 project 是 basename（快照/事件侧写入口径），席项目是绝对路径
+ *  （registry home）——精确等价比较恒 false，PM 域收窄把本席派出行全滤掉（活窗 0）。
+ *  键 = 末段 basename；两侧同键即同项目。 */
+const projectKey = (p: string): string => strip(p).split(/[\\/]/).pop() ?? strip(p);
 
 /** 显式全局开关 env 键（tab_board 参数 scope="global" 之外的逃生口）。 */
 export const BOARD_SCOPE_ENV_VAR = "PI_PPS_BOARD_SCOPE";
@@ -71,7 +78,7 @@ export interface ResolveBoardScopeInput {
 export function resolveBoardScope(input: ResolveBoardScopeInput): BoardScope {
 	const home = sessionHomeProject(input.registryRows as never, input.callerSessionId);
 	const rec = home
-		? input.registryRows.find((r) => !r.releasedAt && sameProject(r.project, home))
+		? input.registryRows.find((r) => !r.releasedAt && projectKey(r.project) === projectKey(home))
 		: undefined;
 	const seat = rec ? resolveSeat(rec) : undefined;
 	const reliable = Boolean(rec?.seatExplicit || rec?.seat);
@@ -107,7 +114,7 @@ export interface ScopeFilterResult<R> {
 
 /**
  * 取数域过滤（纯函数）：只改取数域，不动行结构与渲染列。
- * PM 默认域 = 本席血缘：行 project === 席项目（sameProject 归一）∨ 行
+ * PM 默认域 = 本席血缘：行 project === 席项目（basename 归一；@103 回归修复）∨ 行
  * originSessionId === 本席会话 id（history-lineage ①②判据的取数侧投影）。
  */
 export function filterBoardRowsByScope<R extends { project?: string; originSessionId?: string }>(
@@ -123,9 +130,11 @@ export function filterBoardRowsByScope<R extends { project?: string; originSessi
 		return { rows, scope, narrowed: false };
 	}
 	const home = scope.project;
+	// 行项目匹配（@103 回归修复）：basename 归一后比较——行 project 是 basename
+	//（快照/事件侧口径），席项目是绝对路径，精确等价恒 false 曾致活窗 0。
 	const filtered = rows.filter(
 		(r) =>
-			(r.project ? sameProject(r.project, home) : false) ||
+			(r.project ? projectKey(r.project) === projectKey(home) : false) ||
 			(opts.callerSessionId ? r.originSessionId === opts.callerSessionId : false),
 	);
 	return { rows: filtered, scope, narrowed: true };

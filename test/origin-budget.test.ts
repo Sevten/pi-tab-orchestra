@@ -81,21 +81,22 @@ test("软阈值：第 3 次起在工具结果尾部附提醒，之前不附", ()
 
 import { budgetReminderText } from "../domain/origin-budget.ts";
 
-test("分级：软阈 3 下 ×3/×4 一档点动作，×5 起升级档引 CHARTER-PM 三·9", () => {
+test("分级：软阈 3 下 ×3/×4 一档点动作，×5 起升级档切三要素直白版", () => {
 	const one = budgetReminderText(3, 3);
 	assert.ok(one.includes("长动作 ×3") && one.includes("后台跑") && one.includes("/tmp/xxx.log"), one);
 	assert.ok(!one.includes("tab_spawn"), "一档不点派 tab");
 	const two = budgetReminderText(4, 3);
 	assert.ok(two.includes("长动作 ×4") && two.includes("后台跑"), two);
 	const three = budgetReminderText(5, 3);
-	assert.ok(three.includes("已 5 次长动作仍前台硬扛") && three.includes("CHARTER-PM 三·9") && three.includes("派 tab_spawn") && three.includes("违反纪律"), three);
+	assert.ok(three.includes("你在替工人干活") && three.includes("已连跑 5 条命令") && three.includes("派 tab_spawn") && three.includes("改后台"), three);
+	assert.ok(!three.includes("CHARTER-PM") && !three.includes("长动作仍前台硬扛"), "升级档去黑话（改写单 2026-11-22）");
 	const four = budgetReminderText(6, 3);
-	assert.ok(four.includes("已 6 次") && four.includes("违反纪律"), four);
+	assert.ok(four.includes("已连跑 6 条命令") && four.includes("替工人干活"), four);
 	// 执行器同源：onToolResult 第 softThreshold+2 次起给升级档
 	const b = new OriginBudget(cfg()); // soft=3
 	for (let i = 0; i < 5; i++) b.onToolCall("bash");
 	for (let i = 0; i < 4; i++) b.onToolResult("bash");
-	assert.ok(b.onToolResult("bash")?.includes("CHARTER-PM 三·9"), "第 5 次起升级档");
+	assert.ok(b.onToolResult("bash")?.includes("你在替工人干活"), "第 5 次起升级档（三要素版）");
 });
 
 test("用户侧 notify 同源分级（补录五十一补记之一）：≥软阈+2 档不再说「考虑派 tab」，与模型侧同口径", async () => {
@@ -105,16 +106,17 @@ test("用户侧 notify 同源分级（补录五十一补记之一）：≥软阈
 		const t = budgetNoticeText(n, 3);
 		assert.ok(t.includes(`本回合已 ${n} 次非只读工具调用`) && t.includes("考虑 tab_spawn"), t);
 	}
-	// 升级档（≥ softThreshold+2）：照抄模型侧口径——「仍前台硬扛」+ CHARTER-PM 三·9 + 「继续即违反纪律」
+	// 升级档（≥ softThreshold+2）：三要素直白版（改写单 2026-11-22）——角色错位+数字事实+明确动作
 	for (const n of [5, 6]) {
 		const t = budgetNoticeText(n, 3);
-		assert.ok(t.includes(`已 ${n} 次长动作仍前台硬扛`), t);
-		assert.ok(t.includes("CHARTER-PM 三·9") && t.includes("违反纪律"), t);
+		assert.ok(t.includes(`你在替工人干活`) && t.includes(`已连跑 ${n} 条命令`), t);
+		assert.ok(t.includes("改后台") && t.includes("tab_spawn"), t);
 		assert.ok(!t.includes("考虑 tab_spawn 派遣"), "升级档不得回退旧温和措辞");
+		assert.ok(!t.includes("CHARTER-PM"), "升级档去黑话");
 	}
 	// 软阈值不是 3 时同域：阈 5 → ×6 仍一档、×7 升级
 	assert.ok(budgetNoticeText(6, 5).includes("考虑 tab_spawn"), budgetNoticeText(6, 5));
-	assert.ok(budgetNoticeText(7, 5).includes("违反纪律"), budgetNoticeText(7, 5));
+	assert.ok(budgetNoticeText(7, 5).includes("替工人干活"), budgetNoticeText(7, 5));
 });
 
 test("软提醒只加计数工具的结果，轻只读不加", () => {

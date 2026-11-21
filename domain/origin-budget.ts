@@ -171,17 +171,21 @@ export function budgetStatusText(count: number, threshold: number): string | nul
 }
 
 /**
- * 模型侧软提醒文案（看板呈现修复单 C，2026-11-18 拍板：分级）。
+ * 模型侧软提醒文案（看板呈现修复单 C，2026-11-18 拍板：分级；
+ * 纪律提醒词改写 2026-11-22 拍板：去黑话，三要素直白版）。
  *
  * 病灶：PM 席连吃 10 次旧文案「考虑 tab_spawn 派遣」仍前台硬扛（2026-11-18 凌晨实证）
  * ——文案太温和，没说清纪律本身。分级：
  *  - 第 1 次（达到软阈值的那一次）：点动作（后台跑命令）；
- *  - ≥3 次（= 连吃 3 次仍在扛）：点破 CHARTER-PM 三·9 纪律原文，明确「继续即违反」。
+ *  - ≥3 次（= 连吃 3 次仍在扛）：三要素点破（改写单拍板）——
+ *    ①「你在替工人干活」（角色错位，不再引用 CHARTER-PM 三·9 黑话）；
+ *    ②「本回合已连跑 N 条命令」（数字事实，不说「长动作」「预算」）；
+ *    ③「立即改后台或派 tab_spawn」（明确动作，含后台语法）。
  * 单行（现有换行断言依赖）。
  */
 export function budgetReminderText(count: number, threshold: number): string {
 	if (count >= threshold + 2) {
-		return `【origin 回合预算】已 ${count} 次长动作仍前台硬扛。按 CHARTER-PM 三·9：无交付物=后台跑（cmd > /tmp/xxx.log 2>&1 &），有交付物=派 tab_spawn。继续即违反纪律`;
+		return `【角色错位提醒】你在替工人干活：本回合已连跑 ${count} 条命令。立即改后台（cmd > /tmp/xxx.log 2>&1 &）或派 tab_spawn；继续前台跑将再次提醒`;
 	}
 	return `【origin 回合预算】长动作 ×${count}：若无独立交付物，改后台跑（cmd > /tmp/xxx.log 2>&1 &）`;
 }
@@ -191,7 +195,7 @@ export function budgetReminderText(count: number, threshold: number): string {
  */
 export function budgetNoticeText(count: number, threshold: number): string {
 	if (count >= threshold + 2) {
-		return `【origin 回合预算】已 ${count} 次长动作仍前台硬扛（软阈值 ${threshold}）。按 CHARTER-PM 三·9：无交付物=后台，有交付物=派 tab。继续即违反纪律`;
+		return `【角色错位提醒】你在替工人干活：本回合已连跑 ${count} 条命令（软阈值 ${threshold}）。应改后台跑或派 tab_spawn。`;
 	}
 	return `【origin 回合预算】本回合已 ${count} 次非只读工具调用（软阈值 ${threshold}）：考虑 tab_spawn 派遣，保持 origin 回合秒级返回。`;
 }
