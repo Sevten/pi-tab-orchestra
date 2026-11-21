@@ -32,15 +32,16 @@ const view = records.map((r) => (r.label === "ghost-debt" ? { ...r, counts: { in
 const text = renderBoard(view, { nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: summary });
 console.log("---- 默认渲染 ----\n" + text + "\n----------------");
 
-check("默认明细只 2 行：活窗 real-1 + 挂账 ghost-debt", text.includes("real-1 (p)") && text.includes("ghost-debt (p)") && !text.includes("ghost-1 (") && !text.includes("ghost-2 ("));
-check("挂账区带分隔行与「挂账·」前缀", text.includes("── 挂账 1") && text.includes("挂账·空闲（快照）"));
+// 2026-11-21 看板合一：三区折叠为单表，挂账/异常并入计数行与异常行。
+check("默认明细只 2 行：活窗 real-1 + 挂账 ghost-debt", /\| real-1 +\|/.test(text) && /\| ghost-debt +\|/.test(text) && !/\| ghost-1 +\|/.test(text) && !/\| ghost-2 +\|/.test(text));
+check("挂账行带快照标注与异常标", /\| ghost-debt +\| 空闲（快照） \|.*⚠异常/.test(text));
 check("历史计数含 2（无义务无主快照）", text.includes("…历史 2 单（--full 或 /portfolio 展开）"));
-check("头部活窗 1（=tmux 真窗数）· 挂账 1", text.includes("[tab 看板] 活窗 1 · 挂账 1 · 待处置 1 · 未读 0"));
+check("头部活窗 1（=tmux 真窗数）· 挂账 1", text.includes("[tab 看板] 活窗 1 · ⚑ 0 · 待处置 1 · 异常 1 · 挂账 1"));
 check("存活核对三区对齐", text.includes("存活核对：活窗区 1 = 窗口持有 1（tmux 实窗） · 挂账行 1 · 快照活跃 0（无窗，不计活窗区） · 无主快照 3（不计活窗区）"));
-check("计数行同域", countsLine(view, { ownership: summary }) === "[tab 计数] 活窗 1 · 挂账 1 · 待处置 1 · 未读 0");
+check("计数行同域", countsLine(view, { ownership: summary }) === "[tab 看板] 活窗 1 · ⚑ 0 · 待处置 1 · 异常 1 · 挂账 1");
 
 const full = renderBoard(view, { nowMs: Date.parse("2026-11-17T00:00:00Z"), collapse: false, ownership: summary });
-check("--full 历史行仍可查", full.includes("ghost-1 (") && full.includes("ghost-2 ("));
+check("--full 历史行仍可查", /\| ghost-1 +\|/.test(full) && /\| ghost-2 +\|/.test(full));
 
 if (failed > 0) {
 	console.error(`\n冒烟失败 ${failed} 项`);

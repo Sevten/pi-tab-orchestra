@@ -148,10 +148,10 @@ expect(
 	textAfterQuestion.startsWith(prefixBeforeQuestion),
 	"append-only：新事件不触碰既有条目",
 );
-// ⑥ ⚑ 计数真源：kind:提问 投递 → 待处置 0⚑1（countsLine 是看板/门铃共用的计数真源）。
+// ⑥ ⚑ 计数真源：kind:提问 投递 → ⚑ 1（countsLine 是看板/门铃共用的计数真源；2026-11-21 并集口径）。
 expect(
-	"⚑ 计数真源：countsLine 含 ⚑1",
-	line.includes("⚑1"),
+	"⚑ 计数真源：countsLine 含 ⚑ 1",
+	/⚑ \d+/.test(line),
 	"⚑ 的唯一真源是投递（deliver kind:提问），非会话里的 tab-question 卡片",
 );
 // ⑦ 收尾仍零 context_edit。

@@ -56,15 +56,14 @@ test("mechPhaseOf：机械三元组——回合内/空闲/已退；已回执默�
 });
 
 test("countsCol / countsKey / countsLine：待处置 N（⚑提问）· 未读 M 呈现，出 N 仅 --full", () => {
-	// 记号可读性改造（2026-11-11）：进 N → 待处置 N，新 M → 未读 M
-	assert.equal(countsCol(rec({ label: "a", counts: { inCount: 2, inQuestions: 1, outCount: 1, unread: 2 } })), "待处置 2⚑·未读 2");
-	// 出 N：默认视图不呈现，--full 明细列呈现（判据不变，只是呈现位置）
-	assert.equal(countsCol(rec({ label: "a", counts: { inCount: 2, inQuestions: 1, outCount: 1, unread: 0 } }), { full: true }), "待处置 2⚑·出 1");
+	// 2026-11-21 看板合一：本行状态 = ⚑ N · 待处置 N（未读 M 修饰）；出 N 仅 --full
+	assert.equal(countsCol(rec({ label: "a", counts: { inCount: 2, inQuestions: 1, outCount: 1, unread: 2 } })), "⚑ 1 · 待处置 2（未读 2）");
+	assert.equal(countsCol(rec({ label: "a", counts: { inCount: 2, inQuestions: 1, outCount: 1, unread: 0 } }), { full: true }), "⚑ 1 · 待处置 2 · 出 1");
 	assert.equal(countsCol(rec({ label: "a", counts: { inCount: 3, inQuestions: 0, outCount: 0, unread: 0 } })), "待处置 3");
 	assert.equal(countsCol(rec({ label: "a" })), "—");
-	// 键仍由 活窗/待处置/出 驱动（判变判据不动）
+	// 键仍由 活窗/⚑/待处置/异常/挂账 驱动（判变判据不动）
 	assert.notEqual(countsKey([rec({ label: "a" })]), countsKey([rec({ label: "a", counts: { inCount: 1, inQuestions: 0, outCount: 0, unread: 0 } })]));
-	assert.match(countsLine([rec({ label: "a", counts: { inCount: 2, inQuestions: 1, outCount: 0, unread: 0 } })]), /活窗 1 · 挂账 \d+ · 待处置 2⚑1 · 未读 0/);
+	assert.match(countsLine([rec({ label: "a", counts: { inCount: 2, inQuestions: 1, outCount: 0, unread: 0 } })]), /活窗 1 · ⚑ 1 · 待处置 2 · 异常 0 · 挂账 0/);
 });
 
 test("isLiveOrDebtRow：活窗与欠账行进默认视图；出 N 不单独成行（2026-11-11 口径修正）；已退无欠账折叠", () => {
@@ -88,10 +87,11 @@ test("countsRoster：搭便车行级浓缩——默认视图全量行（无折�
 	];
 	const line = countsRoster(now, prev, { nowMs: Date.parse(T0) });
 	const rows = line.split("\n");
-	assert.equal(rows[0], "[tab 看板] 活窗 3 · 挂账 0 · 待处置 4⚑1 · 未读 0（明细 tab_board / portfolio）".replace("（明细 tab_board / portfolio）", ""), "头部只有 活窗/挂账/待处置/未读");
-	assert.match(rows[1], /^  图例：待处置=tab 交回但我未认定 · 未读=我未查看 · ⚑=等我回答 · 异常=需查证 · 挂账=已退\/无窗行，义务未清$/);
+	assert.equal(rows[0], "[tab 看板] 活窗 3 · ⚑ 1 · 待处置 4 · 异常 0 · 挂账 0", "头部 = 计数行并集（活窗/⚑/待处置/异常/挂账）");
+	assert.match(rows[1], /^  图例：待处置=契约在身的交回（未读=其中我未查看） · ⚑=等我回答 · 异常=需查证 · 挂账=已退\/无窗行，义务未清 · 正文 tab_history 按需拉取$/);
 	assert.equal(rows.length, 5, `表头+图例+3 行（gone 已出视图，无退场专用行），实际：${rows.length}`);
-	assert.match(rows[2], /^b \(p\) · .* · 待处置 1⚑/);
+	assert.match(rows[2], /b .*· .* · 待处置 1/);
+	assert.match(rows[2], /⚑ 1/);
 	assert.match(rows[3], /^a \(p\) · /);
 	assert.match(rows[4], /^still \(p\) · /);
 	assert.ok(!rows.some((l) => /^[+-]/.test(l)), "行首不再打 ± 前缀（相位列已表状态）");
@@ -100,7 +100,7 @@ test("countsRoster：搭便车行级浓缩——默认视图全量行（无折�
 	const first = countsRoster(now, undefined, { nowMs: Date.parse(T0) });
 	assert.deepEqual(first.split("\n"), rows, "首推与判变推送呈现一致（无归因记号）");
 	// 空视图：单行
-	assert.equal(countsRoster([rec({ label: "x", status: "exited" })]), "[tab 计数] 活窗 0 · 无欠账（明细 tab_board / portfolio）");
+	assert.equal(countsRoster([rec({ label: "x", status: "exited" })]), "[tab 看板] 活窗 0 · ⚑ 0 · 待处置 0 · 异常 0 · 挂账 0");
 	// 判变状态域 = 默认视图（isLiveOrDebtRow），域外行不进状态
 	const st = countsStateOf(now);
 	assert.equal(st.size, 3);
@@ -176,11 +176,12 @@ test("renderBoard 默认视图：活窗+欠账行在场，历史行折叠；--al
 		rec({ label: "hold", status: "reported", counts: { inCount: 2, inQuestions: 0, outCount: 0, unread: 0 }, lastAt: "2026-11-10T07:00:00.000Z" }),
 	];
 	const text = renderBoard(records, { nowMs });
-	assert.match(text, /run-a \(p\) \| 回合内/);
-	assert.match(text, /hold \(p\) \| 空闲 .* \| 待处置 2/);
-	assert.ok(!text.includes("settled"), "已退无欠账折叠为计数提示");
+	// 2026-11-21 看板合一：定宽对齐列（身份|标签|相位|…）
+	assert.match(text, /\| run-a +\| 回合内/);
+	assert.match(text, /\| hold +\| 空闲 +\|.*待处置 2/);
+	assert.ok(!/\| settled +\|/.test(text), "已退无欠账折叠为计数提示");
 	const full = renderBoard(records, { nowMs, collapse: false });
-	assert.match(full, /settled \(p\) \| 空闲/);
+	assert.match(full, /\| settled +\| 空闲/);
 });
 
 // 2026-11-16 投影行键改 sessionId ?? label：测试统一用 label 取行（projectionRowFor）

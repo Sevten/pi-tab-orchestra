@@ -86,7 +86,7 @@ expect(
 // ② 输出非空且是看板形态（防「两边都空」的空跑式通过）。
 expect(
 	"看板文本非空且含表头与计数行",
-	boardText.includes("名称(项目) | 相位") && boardText.includes("[tab 计数]"),
+	boardText.includes("身份 | 标签") && boardText.includes("[tab 看板] 活窗"),
 	"夹具必须真进渲染（防空跑：两边都空也能 deepEqual）",
 );
 

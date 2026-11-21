@@ -69,6 +69,7 @@ import {
 	type TabStatus,
 } from "../domain/board-core.ts";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR, listSnapshotSessionIds, readSnapshotFile } from "../domain/snapshot.ts";
+import { fmtDuration } from "../core/ui-util.ts";
 import { MAILBOX_DIR } from "../delivery/mailbox.ts";
 import { scanAnomalySignals } from "../watchdog/watchdog.ts";
 import { readEvents, emitEvent, projectForTab } from "../core/events.ts";
@@ -87,7 +88,7 @@ import {
 } from "../domain/dispositions.ts";
 // BOARD-EVENTS-UNIFY P2：读侧投影（TabView/DebtView 由事件日志 fold；degraded 保守降级）
 import { readProjection, projectionRowFor, unansweredQuestions, TERMINAL_PHASES, type ProjectionResult } from "../domain/projection.ts";
-import type { TabCounts } from "../domain/board-core.ts"; // §15 门铃行带名差集（进/出计数）
+import type { TabCounts, IdentityTag } from "../domain/board-core.ts"; // §15 门铃行带名差集（进/出计数）
 import { applyEventOverlay } from "../domain/dispositions.ts";
 import { reconcileDeliveryEvents } from "../delivery/delivery-reconcile.ts"; // 单 1 必修 3
 
@@ -636,15 +637,80 @@ export function annotateDeputies<R extends { label: string; project: string }>(r
 	return records.map((r) => (deputies.has(r.label) ? { ...r, project: `${r.project || "?"}·副席` } : r));
 }
 
+/**
+ * 身份标签取数（③ 2026-11-21 看板合一）：label → [本席]/[PM席]/[工人]/[副席]/[认领]，
+ * 机械取 registry（席位解析 + 副席集 + 本席会话 id），不推断。
+ * registry 不可读时退空标签（看板仍可用，只不标身份）。
+ */
+export function identityTagResolver(selfSessionIds?: ReadonlySet<string>): (label: string) => IdentityTag {
+	let tagByLabel = new Map<string, IdentityTag>();
+	try {
+		const reg = openRegistry(registryPath()).load();
+		const deputies = deputyLabels(reg);
+		for (const rec of reg) {
+			let tag: IdentityTag = "";
+			try {
+				const seat = resolveSeat(rec, (f) => {
+					try {
+						return readFileSync(f, "utf8");
+					} catch {
+						return "";
+					}
+				});
+				// 启发式判定（无显式无钉座）不可靠：sessionFile 读不到时一律启发为 pm——
+				// 此类记录只认显席/钉席/副席，不虚标 PM席。
+				const seatReliable = rec.seatExplicit || rec.seat;
+				if (seat?.seat === "pm" && seatReliable) tag = "PM席";
+				else if (seat?.seat === "worker" && seatReliable) tag = "工人";
+				else if (deputies.has(rec.label)) tag = "副席";
+				else if (rec.type === "auto-adopted" || rec.type === "attached" || rec.manual) tag = "认领";
+				else if (rec.originSessionId) tag = "工人";
+			} catch {
+				/* 席位判定失败不虚标 */
+			}
+			if (tag) tagByLabel.set(rec.label, tag);
+		}
+		if (selfSessionIds) for (const sid of selfSessionIds) tagByLabel.set(sid, "本席");
+	} catch {
+		/* registry 不可读：空标签（保守不虚标） */
+	}
+	return (label: string): IdentityTag => tagByLabel.get(label) ?? "";
+}
+
 export function buildBoardText(
 	entries: unknown[],
 	sessionId: string,
-	opts?: { allHistory?: boolean; project?: string },
+	opts?: { allHistory?: boolean; project?: string; detail?: boolean; detailKind?: string; stewardView?: boolean },
 ): string {
 	const now = new Date();
 	const { ledger, records: merged0, ownership, projectionDegraded } = collectRecords(entries, sessionId, cachedOwnershipContext());
 	// 副席标注（渲染层）：非正席行项目名缀「·副席」，一眼看出谁是正席。
 	const merged = annotateDeputies(merged0);
+	// ③ 身份标签（registry 机械取）+ [本席] 自监控首行（快照取，缺省省略）。
+	const selfIds = new Set([sessionId, ...(lastSessionId && lastSessionId !== sessionId ? [lastSessionId] : [])]);
+	const snap = lastSessionId ? readSnapshotFile(process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT, lastSessionId) : null;
+	const identityOf = identityTagResolver(selfIds);
+	// 幽灵检测（§13.1 口径并入异常行）：registry 有 sessionId、投影无此单 → 异常。
+	const ghostLabels: string[] = (() => {
+		try {
+			const proj = readProjection();
+			if (proj.degraded) return [];
+			return merged
+				.filter((r) => r.sessionId && !projectionRowFor(proj, { label: r.label, sessionId: r.sessionId }))
+				.map((r) => r.label);
+		} catch {
+			return [];
+		}
+	})();
+	const anomalyLabels = new Set(ghostLabels);
+	const selfRow = snap
+		? {
+				...(snap.label ? { label: snap.label } : {}),
+				turns: snap.turnCount,
+				...(Number.isFinite(Date.parse(snap.startedAt)) ? { age: fmtDuration(now.getTime() - Date.parse(snap.startedAt)) } : {}),
+				...(snap.usage.contextLevel != null ? { ctx: `${Math.round(snap.usage.contextLevel * 100)}%` } : {}),
+			}
+		: undefined;
 	// P3a：台账不再落盘（只读回放；投影快照承担缓存）
 	// §15 定稿：默认视图 = 活窗口行 + 欠账行（renderBoard collapse 折叠历史行）；
 	// --all 普查视图全量（collapse:false）。承诺清单视图退役为过滤条件。
@@ -655,6 +721,12 @@ export function buildBoardText(
 		ownership,
 		...(projectionDegraded ? { projectionDegraded } : {}),
 		...(opts?.allHistory ? { collapse: false as const } : {}),
+		...(opts?.detail ? { detail: true } : {}),
+		...(opts?.detailKind ? { detailKind: opts.detailKind } : {}),
+		...(opts?.stewardView ? { stewardView: true, showProject: true } : {}),
+		identityOf,
+		anomalyLabels,
+		...(selfRow ? { selfRow } : {}),
 		// P1 1.5 PM 镜头：被派遣会话（含 1.3 供给的项目管家）自动 project=本项目 过滤；
 		// origin（大管家/普通用户会话）不过滤，行为不变。
 		...(opts?.project ? { project: opts.project } : {}),

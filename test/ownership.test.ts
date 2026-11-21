@@ -114,11 +114,11 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		);
 		const text = renderBoard(records, { now: "2026-11-09T00:00:00Z", nowMs: Date.parse("2026-11-09T00:00:00Z"), ownership: summary });
 		assert.match(text, /活窗 1 ·/);
-		assert.match(text, /live-1 \(p\) \| 回合内 \|/);
+		assert.match(text, /\| live-1 +\| 回合内 \|/);
 		assert.match(text, /无主快照 2（不计活窗区）/);
-		assert.ok(!text.includes("stale-1 ("), "行集收敛（2026-11-11）：无主快照僵尸行不进默认视图");
+		assert.ok(!/\| stale-1 +\|/.test(text), "行集收敛（2026-11-11）：无主快照僵尸行不进默认视图");
 		const full = renderBoard(records, { now: "2026-11-09T00:00:00Z", nowMs: Date.parse("2026-11-09T00:00:00Z"), collapse: false, ownership: summary });
-		assert.match(full, /stale-1 \(p\) \| 空闲（快照） \|/, "--all 全史仍可见；无主快照行相位列后缀（快照）标注，不与真窗混浨");
+		assert.match(full, /\| stale-1 +\| 空闲（快照） \|/, "--all 全史仍可见；无主快照行相位列后缀（快照）标注，不与真窗混淆");
 		assert.match(text, /存活核对：活窗区 1 = 窗口持有 1（tmux 实窗） · 挂账行 0 · 快照活跃 0（无窗，不计活窗区） · 无主快照 2（不计活窗区）/);
 	});
 
@@ -233,22 +233,22 @@ describe("补录二十八 三区呈现", () => {
 	it("①默认视图 = 活窗区 + 挂账区；无义务无主快照进历史计数", () => {
 		const { records, summary } = zoneScene();
 		const text = renderBoard(records, { nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: summary });
-		assert.match(text, /real-1 \(p\) \| 回合内 \|/, "活窗区行在场");
-		assert.match(text, /── 挂账 \d+（进程已退\/无主，义务未清）──/, "挂账区分隔行在场");
-		assert.match(text, /debt-exited \(p\) \| 挂账·已退 \|/, "已退有义务行在挂账区且带「挂账·」前缀");
-		assert.match(text, /ghost-debt \(p\) \| 挂账·空闲（快照） \|/, "无主快照带义务 → 挂账区，前缀+（快照）标注");
-		assert.ok(!text.includes("ghost-1 ("), "无义务无主快照行默认不出明细");
-		assert.ok(!text.includes("ghost-2 ("), "无义务无主快照行默认不出明细");
+		// 2026-11-21 看板合一：三区折叠为单表（身份|标签|相位|…|本行状态），挂账/异常进异常行与挂账计数
+		assert.match(text, /\| real-1 +\| 回合内 +\|/, "活窗区行在场");
+		assert.match(text, /\| debt-exited +\| 已退 +\|.*⚑ 1 · 待处置 2/, "已退有义务行在挂账区（计数行挂账 2 兜底）");
+		assert.match(text, /\| ghost-debt +\| 空闲（快照） \|.*待处置 1 · ⚠异常/, "无主快照带义务 → 异常行（快照标注在相位列）");
+		assert.ok(!/\| ghost-1 +\|/.test(text), "无义务无主快照行默认不出明细");
+		assert.ok(!/\| ghost-2 +\|/.test(text), "无义务无主快照行默认不出明细");
 		assert.match(text, /…历史 2 单（--full 或 \/portfolio 展开）/, "无义务无主快照折进历史计数");
-		assert.match(text, /\[tab 看板\] 活窗 1 · 挂账 2 · /, "头部：活窗 1（=tmux 真窗数）· 挂账 2");
+		assert.match(text, /\[tab 看板\] 活窗 1 · ⚑ 1 · 待处置 3 · 异常 1 · 挂账 2/, "头部：活窗 1（=tmux 真窗数）· 挂账 2");
 	});
 
 	it("②--full 展开包含历史行（无义务无主快照可查）", () => {
 		const { records, summary } = zoneScene();
 		const full = renderBoard(records, { nowMs: Date.parse("2026-11-17T00:00:00Z"), collapse: false, ownership: summary });
-		assert.ok(full.includes("ghost-1 ("), "--full 全史：无义务无主快照行仍可查");
-		assert.ok(full.includes("ghost-2 ("), "--full 全史：无义务无主快照行仍可查");
-		assert.ok(full.includes("ghost-debt ("), "--full 全史：挂账区行仍在");
+		assert.ok(/\| ghost-1 +\|/.test(full), "--full 全史：无义务无主快照行仍可查");
+		assert.ok(/\| ghost-2 +\|/.test(full), "--full 全史：无义务无主快照行仍可查");
+		assert.ok(/\| ghost-debt +\|/.test(full), "--full 全史：挂账区行仍在");
 	});
 
 	it("③存活核对行三区计数对齐：活窗区=窗口持有，快照活跃/无主不再硬凑「=」", () => {
@@ -263,16 +263,16 @@ describe("补录二十八 三区呈现", () => {
 	it("④待处置/⚑ 义务标记在挂账区正确呈现", () => {
 		const { records, summary } = zoneScene();
 		const text = renderBoard(records, { nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: summary });
-		assert.match(text, /ghost-debt \(p\) \|.*\| 待处置 1$/m, "挂账区行带待处置 N 计数列");
-		assert.match(text, /debt-exited \(p\) \|.*\| 待处置 2⚑$/m, "已退有义务行带待处置 N⚑ 计数列");
+		assert.match(text, /\| ghost-debt +\|.*待处置 1/m, "挂账区行带待处置 N 状态");
+		assert.match(text, /\| debt-exited +\|.*⚑ 1 · 待处置 2/m, "已退有义务行带 ⚑/待处置 状态");
 	});
 
 	it("⑤计数函数与三区同域：countsLine/countsKey 认 ownership", () => {
 		const { records, summary } = zoneScene();
 		const line = countsLine(records, { ownership: summary });
-		assert.equal(line, "[tab 计数] 活窗 1 · 挂账 2 · 待处置 3⚑1 · 未读 0");
+		assert.equal(line, "[tab 看板] 活窗 1 · ⚑ 1 · 待处置 3 · 异常 1 · 挂账 2");
 		const key = countsKey(records, { ownership: summary });
-		assert.equal(key, "1|3|0");
+		assert.equal(key, "1|1|3|1|2");
 	});
 });
 
@@ -294,14 +294,12 @@ describe("看板呈现修复单 A：renderBoard 页脚计数带 ownership（0 vs
 		);
 		const text = renderBoard(records, { nowMs: Date.parse("2026-11-18T02:00:00Z"), ownership: summary });
 		assert.match(text, /\[tab 看板\] 活窗 3 /, "头部活窗 3（含 auto-adopted）");
-		assert.match(text, /\[tab 计数\] 活窗 3 /, "页脚活窗 3——与头部一致，不再 0 vs 4");
 		assert.match(text, /存活核对：活窗区 3 = 窗口持有 3（tmux 实窗）/, "三区对账行对齐");
-		assert.match(text, /自动 \|/, "来源列如实标「自动」");
+		assert.match(text, /\| win-1 +\|/, "auto-adopted 行照排（身份标签随 registry）");
 	});
 
 	it("②缺省 ownership（tmux 不可用）页脚保守回退旧行为：全计活窗", () => {
 		const text = renderBoard([snapRow("a"), snapRow("b")], { nowMs: Date.parse("2026-11-18T02:00:00Z") });
-		assert.match(text, /\[tab 看板\] 活窗 2 /);
-		assert.match(text, /\[tab 计数\] 活窗 2 /, "无归属信息 = 保守全计（行为同旧版）");
+		assert.match(text, /\[tab 看板\] 活窗 2 /, "无归属信息 = 保守全计（行为同旧版）");
 	});
 });

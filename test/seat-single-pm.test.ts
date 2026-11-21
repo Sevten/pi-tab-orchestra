@@ -19,6 +19,7 @@ after(() => rmSync(STATE_ROOT, { recursive: true, force: true }));
 
 import { dispatchToTab, seatOfPlan, type DispatchPlan } from "../dispatch/dispatch.ts";
 import { openRegistry, deputyLabels, type TabRecord } from "../domain/ownership.ts";
+import { identityTagResolver } from "../board/board.ts";
 import { pmSeatHolder } from "../core/guards.ts";
 import { resolveRouteTarget, planAutoProvision, runRoute, qualifiesForPmSeat, emptyEnvelopeError } from "../tools/route.ts";
 import { annotateDeputies } from "../board/board.ts";
@@ -309,20 +310,21 @@ test("副席标注：同项目存在 seat=pm 正席 → 其余行项目名缀「
 		rec({ windowId: "@2", label: "deputy-1", project: "/proj/a" }),
 		rec({ windowId: "@3", label: "solo", project: "/proj/b" }),
 	];
-	assert.deepEqual([...deputyLabels(registryTabs)], ["deputy-1"]);
-
 	// renderBoard 层：deputy 行项目列带标注，正席与无正席项目不带
 	const tmpReg = join(STATE_ROOT, "deputy-tabs.json");
 	writeFileSync(tmpReg, JSON.stringify({ tabs: registryTabs }));
 	process.env.PI_PROJECT_SWITCHER_REGISTRY = tmpReg;
 	try {
-		const annotated = annotateDeputies(rows);
-		assert.equal(annotated[0].project, "/proj/a");
-		assert.match(annotated[1].project, /·副席$/);
-		assert.equal(annotated[2].project, "/proj/b");
-		const text = renderBoard(annotated as never);
-		assert.match(text, /deputy-1 \(\/proj\/a·副席\)/);
-		assert.match(text, /pm-seat \(\/proj\/a\)\s*\|/);
+		// 2026-11-21 看板合一：同项目单项目 → 项目列隐藏，副席标注缀到标签后（deputyLabels 判定不变）。
+		assert.deepEqual([...deputyLabels(registryTabs)], ["deputy-1"]);
+		const identityOf = identityTagResolver();
+		assert.equal(identityOf("deputy-1"), "副席", "registry 机械取：副席行身份标签");
+		assert.equal(identityOf("pm-seat"), "PM席", "正席行身份标签");
+		const annotated = rows;
+		const text = renderBoard(annotated as never, { identityOf });
+		// 2026-11-21 看板合一：项目列仅在异构（多项目）视图显示；身份列标 PM席/副席。
+		assert.match(text, /\[PM席\] +\| pm-seat/);
+		assert.match(text, /\[副席\] +\| deputy-1/);
 	} finally {
 		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
 	}

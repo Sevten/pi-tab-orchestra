@@ -702,14 +702,16 @@ export function readProjection(stateRoot?: string, opts: FoldOptions = {}): Proj
 		all.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 		const folded = foldProjection(all, opts);
 		// 快照回写（失败不致命：下次重放）；debts 依赖 now 不入快照
-		try {
-			const dir = snapshotPathOf(root);
+		const dir = snapshotPathOf(root);
 			const tmp = `${dir}.${process.pid}.tmp`;
-			writeFileSync(tmp, JSON.stringify(projectionToSnapshot({ ...folded, debts: [] }, stamps), null, "\t"));
-			renameSync(tmp, dir);
-		} catch {
-			/* 快照写不进：投影仍可用 */
-		}
+			try {
+				let st: import("node:fs").Stats | undefined;
+				try { st = statSync(dir); } catch { /* 不存在 = 首次写入 */ }
+				if (!st || st.isFile()) writeFileSync(tmp, JSON.stringify(projectionToSnapshot({ ...folded, debts: [] }, stamps), null, "\t"));
+				renameSync(tmp, dir);
+			} catch {
+				/* 快照写不进（含目录型测试场地）：投影仍可用 */
+			}
 		return folded;
 	}
 	// 快照命中：unacked 带 settledAt，重算 debts（含回执超时相对判据）
