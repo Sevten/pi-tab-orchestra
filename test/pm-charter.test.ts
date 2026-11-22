@@ -2,7 +2,8 @@
  * pm-charter.test.ts — P2 第二单：章程常驻块注入。
  * 锁住：席位三分法（PM 注入 / 工人不注入 / origin 不注入，阴性对照必须有）、
  * 边界（reopen 无标记=origin、adopt 到曾是工人的会话=PM）、压缩重注后块仍在、
- * 块 ≤80 行（防膨胀）、指针形态（2026-11-17 削薄：指针指向正本 + 正文副本不内嵌）。
+ * 块 ≤120 行（防膨胀）、全文注入形态（2026-11-22 拍板：运行时读正本全文注入，
+ * 含关键节标题；读不到正本时退化为内置指针块）。
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, unlinkSync } from "node:fs";
@@ -10,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 
-import { seatOf, buildPmCharterBlock, buildPmCharterFullText } from "../board/pm-charter.ts";
+import { seatOf, buildPmCharterBlock, buildPmCharterFallbackBlock, buildPmCharterFullText, CHARTER_DOC_PATH } from "../board/pm-charter.ts";
 import { openRegistry, type TabRecord } from "../domain/ownership.ts";
 
 /** 临时 registry 写行替身（身份单账本：席位判定读 registry）。 */
@@ -89,28 +90,25 @@ describe("席位三分法", () => {
 	});
 });
 
-describe("章程块", () => {
+describe("章程块（全文注入形态，2026-11-22）", () => {
 	const block = buildPmCharterBlock();
-	test("行数锁 ≤80（防膨胀）", () => {
-		assert.ok(block.split("\n").length <= 80, `块 ${block.split("\n").length} 行超预算`);
+	test("行数锁 ≤120（全文形态预算，防膨胀）且非空", () => {
+		assert.ok(block.length > 0, "块为空");
+		assert.ok(block.split("\n").length <= 120, `块 ${block.split("\n").length} 行超预算`);
 	});
-	test("内容指针形态（2026-11-17 削薄）：指针存在且指向正本路径；正文副本不再内嵌", () => {
-		for (const phrase of [
-			"协调者不是工人",
-			"细则以全文为准",
-			"动手前先读：",
-			"/opt/workspace/projects/pi-project-switcher/docs/CHARTER-PM.md",
-		]) {
-			assert.ok(block.includes(phrase), `块缺指针/职责句：${phrase}`);
+	test("全文形态：含章程关键节标题，不再含指针文案", () => {
+		for (const phrase of ["## 一、角色定位", "## 四、派人纪律", "## 七、禁区", "## 八、接 route 的读信规则", "协调者席位", "具体干活的只有 tab"]) {
+			assert.ok(block.includes(phrase), `块缺章程全文内容：${phrase}`);
 		}
-		// 消灭副本漂移面：旧副本内的具体条文不再内嵌（正本更新无需同步代码）
-		for (const gone of ["[CHARTER §二]", "[steward 补注]", "WHAT 不写 HOW", "工人不得再派人", "决定权上交"]) {
-			assert.ok(!block.includes(gone), `块仍内嵌正文副本条文：${gone}`);
-		}
+		assert.ok(!block.includes("动手前先读"), "全文形态不得再含指针文案");
 	});
-	test("全文字数：正本可读时 /pm-charter 读正本", () => {
-		const full = buildPmCharterFullText();
-		assert.ok(full.includes("## 一、角色定位") || full.includes("[项目管家章程]"), "全文应为正本或退化块");
+	test("降级路径：正本不可读 → 内置指针块（旧形态保留）", () => {
+		const fallback = buildPmCharterFallbackBlock();
+		assert.ok(fallback.includes("动手前先读：") && fallback.includes(CHARTER_DOC_PATH), "降级块应为指针形态");
+		assert.ok(fallback.split("\n").length <= 80, "降级块 ≤80 行");
+	});
+	test("正本可读时 /pm-charter 与常驻块同源（同一全文）", () => {
+		assert.equal(buildPmCharterFullText(), block);
 	});
 });
 
@@ -153,7 +151,7 @@ describe("注入行为（session_start / session_compact 同一判定）", () =>
 		const { sent, pi } = fakePi("pm-1");
 		registerPmCharter(pi, {} as never);
 		assert.equal(sent.length, 2, "session_start + session_compact 各注入一次（替身同步触发两 handler）");
-		assert.ok(sent[0].includes("[项目管家章程·常驻块]"));
+		assert.ok(sent[0].includes("# CHARTER-PM"));
 		const again = buildPmCharterBlock();
 		assert.equal(sent[0], again, "重注内容与首注确定性一致");
 		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;

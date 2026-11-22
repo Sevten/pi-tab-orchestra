@@ -15,8 +15,8 @@
  * ——与 1.5 的 input 注册序契约无关；与 1.4 before_compact（改写摘要物）正交；
  * session_compact 各自 sendMessage 追加，互不覆盖。
  *
- * 块内容为指针形态（2026-11-17 削薄拍板）：席位判定 + 核心职责 + 正本指针；
- * 细则以 CHARTER-PM.md 全文为准。行数锁 ≤80（test/pm-charter.test.ts）。
+ * 块内容为全文注入形态（2026-11-22 拍板）：运行时读 CHARTER_DOC_PATH 全文注入；
+ * 读不到时退化为内置指针块。行数锁 ≤120（test/pm-charter.test.ts，含关键节标题断言）。
  */
 import { existsSync, readFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -77,14 +77,11 @@ export function seatOf(
 }
 
 /**
- * 章程常驻块（2026-11-17 削薄拍板）：指针形态——只留席位判定说明 + 核心职责一句
- * + 正本指针。正文文本副本已清空（消灭副本漂移面：正本 CHARTER-PM.md 更新时
- * 无需再同步代码）；席位判定（seatOf）本身依赖的是 env+邮箱机械判据，与章程
- * 具体条文无代码依赖，无可删条款。
+ * 内置降级块（正本读不到时才用）：指针形态，指向正本路径。
  */
-export function buildPmCharterBlock(): string {
+export function buildPmCharterFallbackBlock(): string {
 	return [
-		"[项目管家章程·常驻块]（指针形态，2026-11-17 削薄：细则以全文为准）",
+		"[项目管家章程·常驻块]（正本当前不可读，以下为内置降级块）",
 		"",
 		"你是项目管家（PM 席）：registry 钉座 seat=pm 的对话席位——协调者不是工人，",
 		"无钉座时＝有派遣标记且无任务书的供给形态；钉座后收任务书只改任务不降席。",,
@@ -93,6 +90,21 @@ export function buildPmCharterBlock(): string {
 		"接 route / 派人纪律 / 向上汇报 / 禁区等全部细则，以章程正本全文为准，动手前先读：",
 		CHARTER_DOC_PATH,
 	].join("\n");
+}
+
+/**
+ * 章程常驻块（2026-11-22 拍板：全文注入形态）：运行时读正本全文，消除削薄指针
+ * 形态的「动手前先读」二次跳转；读不到正本 → 退化为内置指针块（保留旧形态）。
+ */
+export function buildPmCharterBlock(): string {
+	try {
+		if (existsSync(CHARTER_DOC_PATH)) {
+			return readFileSync(CHARTER_DOC_PATH, "utf8").trim();
+		}
+	} catch {
+		/* fall through */
+	}
+	return buildPmCharterFallbackBlock();
 }
 
 /** 注入章程块（triggerTurn:false；显示层失败静默，与看板卡同纪律）。 */
@@ -110,16 +122,11 @@ const injectPmCharter = (pi: ExtensionAPI, ctx: ExtensionContext): void => {
 	}
 };
 
-/** /pm-charter 全文（正本读不到 → 退化为内置块，如实标注）。 */
+/** /pm-charter 全文（与常驻块同源；正本读不到 → 退化为内置块，如实标注）。 */
 export function buildPmCharterFullText(): string {
-	try {
-		if (existsSync(CHARTER_DOC_PATH)) {
-			return readFileSync(CHARTER_DOC_PATH, "utf8");
-		}
-	} catch {
-		/* fall through */
-	}
-	return `[项目管家章程]（正本 ${CHARTER_DOC_PATH} 当前不可读，以下为内置块）\n${buildPmCharterBlock()}`;
+	const block = buildPmCharterBlock();
+	if (block !== buildPmCharterFallbackBlock()) return block;
+	return `[项目管家章程]（正本 ${CHARTER_DOC_PATH} 当前不可读，以下为内置块）\n${block}`;
 }
 
 export function registerPmCharter(pi: ExtensionAPI, _s: ExtensionState): void {
