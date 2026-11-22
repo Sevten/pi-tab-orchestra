@@ -32,6 +32,7 @@ import {
 	resolveDownlinkTtlMs,
 	type DownlinkEnvelope,
 } from "./downlink.ts";
+import { debugLog } from "../core/debug.ts";
 import { MAILBOX_DIR } from "../core/tab-env.ts";
 
 export {
@@ -229,7 +230,92 @@ function sanitizeId(id: string): string {
 }
 
 /* ------------------------------------------------------------------ */
-/* Write (tab side)                                                    */
+/* Write (tab side) — chokepoint（2026-11-22 漏网审计单）               */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 发射层 chokepoint——所有上行投递写点（deliverOnSettle / watchdog / error-watcher /
+ * urgent，及未来新增）的**唯一**入箱口：writeMailChecked 判自产/无血统投递不入箱。
+ *
+ * 背景：2c76dbe 把豁免散布在 deliverOnSettle/settleDelivery 分支，PM 席“看板唤醒
+ * 起回合”路径的 origin 兜底解析命中 registry 身份行（PM 行 originSessionId ==
+ * 本席自身 id），origin==self 判定恒 false → 漏网（15:29–15:51 四条）。拍板：
+ * 判定上收到 mailbox 写点这个全部投递的必经汇聚处——新分支天然继承豁免，
+ * 不再逐路径打补丁。配合 resolveTrueOrigin（面包屑真值，身份行不再兜底）
+ * 双保险。
+ *
+ * deps.selfSessionId 由 host（handlers session_start）注入；缺省（无会话场地）
+ * 时仅无血统指针（originSessionId 缺）被拦，带 id 的投递照常落箱。
+ */
+export interface MailWriteDeps {
+	/** 本进程会话 id（host 注入；测试可注入/复位）。 */
+	selfSessionId?: string | null;
+}
+
+let mailWriteDeps: MailWriteDeps = {};
+
+/** host（handlers session_start）注入本进程会话 id；测试可注入。 */
+export function configureMailWrite(deps: MailWriteDeps): void {
+	mailWriteDeps = { ...deps };
+}
+
+/** 测试复位。 */
+export function resetMailWrite(): void {
+	mailWriteDeps = {};
+}
+
+/**
+ * chokepoint 判定（纯函数核心）：自产投递 = 收件会话 id 与发信进程会话 id 相同
+ * （同会话回环）∨ 收件 origin 无血统指针（originSessionId 缺 = 无从证明不是
+ * 自产，保守不入箱——真外席投递必带血统面包屑，见 resolveTrueOrigin）。
+ */
+export function mailWriteSuppressed(i: {
+	originSessionId?: string | null;
+	selfSessionId?: string | null;
+}): boolean {
+	if (!i.originSessionId) return true; // 无血统指针：保守不入箱
+	return Boolean(i.selfSessionId) && i.originSessionId === i.selfSessionId;
+}
+
+/**
+ * writeMail chokepoint：**所有**上行投递写点必须经此函数落邮箱（grep 纪律：
+ * 禁 direct writeMail 调用到 mailbox 写路径——scripts/smoke-retire.ts 守卫）。
+ * 自产/无血统投递静默不入箱（零邮件、零事件、零台账），返回 null 供调用方
+ * 诚实报告；非自产投递原样落箱。
+ */
+export function writeMailChecked(
+	mail: Omit<Mail, "id">,
+	opts?: { dir?: string; now?: number },
+): Mail | null {
+	if (mailWriteSuppressed({ originSessionId: mail.originSessionId, selfSessionId: mailWriteDeps.selfSessionId })) {
+		debugLog(
+			"[pi-project-switcher mailbox]",
+			`self-delivery suppressed at chokepoint: origin=${mail.originSessionId ?? "null"} kind=${mail.kind}`,
+		);
+		return null;
+	}
+	return writeMail(opts?.dir ?? MAILBOX_DIR, mail, opts?.now);
+}
+
+/**
+ * watchdog 例外（2026-11-22 漏网审计单）：催办/首报邮件由 watchdog 管线**在本
+ * origin 进程内**产生并定向到各 tab 的 origin——收件人可以是本进程自身（PM 席
+ * 是工人 tab 的 origin，S6 催办合法自达），不算自产回环。allowSelf 跳过
+ * selfSuppressed 判定（无血统指针拦截保留——watchdog 地址恒有 origin，不受影响）。
+ */
+export function writeWatchdogMail(
+	mail: Omit<Mail, "id">,
+	opts?: { dir?: string; now?: number },
+): Mail | null {
+	return writeMail(mailWatchdogDir(opts?.dir), mail, opts?.now);
+}
+
+function mailWatchdogDir(dir?: string): string {
+	return dir ?? MAILBOX_DIR;
+}
+
+/* ------------------------------------------------------------------ */
+/* Write (tab side) primitive                                          */
 /* ------------------------------------------------------------------ */
 
 export function writeMail(dir: string, mail: Omit<Mail, "id">, now = Date.now()): Mail {

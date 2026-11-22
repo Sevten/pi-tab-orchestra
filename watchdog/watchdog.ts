@@ -21,7 +21,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { writeMail, listMailFor } from "../delivery/mailbox.ts";
+import { writeWatchdogMail, listMailFor } from "../delivery/mailbox.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import type { DownlinkEnvelope } from "../delivery/downlink.ts";
 import { execTmux, parseListWindows, LIST_FORMAT } from "../infra/tabs.ts";
@@ -991,7 +991,7 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	});
 	for (const [originSessionId, box] of byOrigin) {
 		const lines = box.lines;
-		writeMail(deps.mailboxDir, {
+		const mail = writeWatchdogMail({
 			kind: "delivery",
 			originSessionId,
 			from: { label: "watchdog", project: "pps-watchdog" },
@@ -1010,7 +1010,8 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 				tabSessionId: "",
 			},
 			at: new Date(now).toISOString(),
-		});
+		}, { dir: deps.mailboxDir });
+		if (!mail) continue; // chokepoint 拦截（自产/无血统）：零邮件零事件
 		log(`reported/urged ${lines.length} anomaly line(s) -> ${originSessionId}`);
 	}
 	mkdirSync(wdDir(deps.stateRoot), { recursive: true });

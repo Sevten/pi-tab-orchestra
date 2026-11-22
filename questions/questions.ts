@@ -17,7 +17,7 @@
  */
 
 import { findLastEnter, type EntryLike } from "../core/breadcrumbs.ts";
-import { MAILBOX_DIR, writeMail, type Mail, type QuestionPayload, type SystemNotice } from "../delivery/mailbox.ts";
+import { MAILBOX_DIR, writeMailChecked, type Mail, type QuestionPayload, type SystemNotice } from "../delivery/mailbox.ts";
 import { fmtDuration } from "../core/ui-util.ts";
 import type { TabMarker } from "../dispatch/dispatch.ts";
 
@@ -405,7 +405,7 @@ export function askOrigin(deps: AskDeps, getEntries: () => EntryLike[]): AskOutc
 		text: question,
 		tabSessionId: deps.tabSessionId,
 	};
-	writeMail(deps.tabMeta?.mailbox ?? deps.mailboxDir ?? MAILBOX_DIR, {
+	const mail = writeMailChecked({
 		kind: "question",
 		originSessionId,
 		from: {
@@ -414,7 +414,11 @@ export function askOrigin(deps: AskDeps, getEntries: () => EntryLike[]): AskOutc
 		},
 		question: payload,
 		at: deps.now ?? new Date().toISOString(),
-	});
+	}, { dir: deps.tabMeta?.mailbox ?? deps.mailboxDir ?? MAILBOX_DIR });
+	if (!mail) {
+		// chokepoint 拦截（自产/无血统）：PM 席问自己 = 零邮件，回复同话直谈
+		return { ok: false, message: "question suppressed at chokepoint: this session is its own origin (talk to the user here)" };
+	}
 
 	return {
 		ok: true,

@@ -11,7 +11,7 @@
  * 原文」，不做错误诊断文案。
  */
 
-import { MAILBOX_DIR, writeMail } from "../delivery/mailbox.ts";
+import { MAILBOX_DIR, writeMailChecked } from "../delivery/mailbox.ts";
 
 /** 阈值 env（连续模型调用错误次数，≥1；默认 2）。 */
 export const ERROR_WATCH_THRESHOLD_ENV_VAR = "PI_PPS_TAB_ERR_THRESHOLD";
@@ -66,7 +66,7 @@ export class ErrorWatcher {
 		// 补录十七（§8-4）：迁入统一队列——delivery 信封（sender=system，kind=系统
 		// 通知，system.type=tab-error）；正文保留 [tab-error] 抬头与错误原文；
 		// at 参数仍是错误风暴起始时间（保留原口径）。
-		writeMail(this.deps.mailboxDir ?? MAILBOX_DIR, {
+		const mail = writeMailChecked({
 			kind: "delivery",
 			originSessionId: this.deps.originSessionId,
 			from: { label: this.deps.tabLabel, project: this.deps.tabProject },
@@ -77,7 +77,8 @@ export class ErrorWatcher {
 				tabSessionId: "",
 			},
 			at: mailedAt,
-		});
+		}, { dir: this.deps.mailboxDir ?? MAILBOX_DIR });
+		if (!mail) return false; // chokepoint 拦截（自产/无血统）：零邮件零事件，不算已投
 		return true;
 	}
 }

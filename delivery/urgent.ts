@@ -18,7 +18,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { writeMail, URGENT_REASONS, isUrgentReason, type UrgentPayload } from "./mailbox.ts";
+import { writeMailChecked, URGENT_REASONS, isUrgentReason, type UrgentPayload } from "./mailbox.ts";
 import { assertNotProductionStateRoot } from "../core/test-guard.ts";
 
 // 封闭理由码正本在 mailbox.ts（邮箱收侧校验同源）；此处转出口供工具/测试引用。
@@ -178,14 +178,21 @@ export function sendUrgentWake(deps: UrgentWakeDeps): UrgentWakeOutcome {
 		fact: deps.fact,
 		tabSessionId: deps.sessionId,
 	};
-	writeMail(deps.mailboxDir, {
+	const mail = writeMailChecked({
 		kind: "urgent",
 		originSessionId: deps.originSessionId,
 		to: ["用户面", "origin(lazy)"],
 		from: { label: deps.label, project: deps.project },
 		urgent: payload,
 		at: new Date(nowMs).toISOString(),
-	});
+	}, { dir: deps.mailboxDir });
+	if (!mail) {
+		return {
+			sent: false,
+			count: entry.count,
+			message: "urgent wake suppressed at chokepoint (self/no-lineage delivery): no mail.",
+		};
+	}
 	return {
 		sent: true,
 		count: entry.count,

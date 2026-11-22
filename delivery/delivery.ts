@@ -14,7 +14,7 @@
  * lastFormalReply / oneLineOutcome（同一取数口径）。
  */
 
-import { MAILBOX_DIR, writeMail, DELIVERY_KINDS, type DeliveryKind, type DeliveryPayload, type Mail } from "./mailbox.ts";
+import { MAILBOX_DIR, writeMailChecked, DELIVERY_KINDS, type DeliveryKind, type DeliveryPayload, type Mail } from "./mailbox.ts";
 import { readSessionReading, clipMessage } from "../domain/session-reader.ts";
 import { collectEvidence, execGit, type GitRunner } from "../domain/evidence.ts";
 import { findLastEnter, type EntryLike } from "../core/breadcrumbs.ts";
@@ -117,8 +117,23 @@ export function selfDeliverSuppressed(i: {
 	return Boolean(i.origin) && i.origin === i.selfSessionId;
 }
 
+/**
+ * origin 身份修正器（chokepoint 同单，2026-11-22 漏网审计）：PM 供给席的 registry
+ * 行 originSessionId 恒为本席自身会话 id（供给时刻 originate 上下文 == 本席），是
+ * 「行值身份」而非「血统身份」——直接兜底会把自产投递的 origin 解析成 self，令
+ * selfDeliverSuppressed 恒 false（2c76dbe 后 15:29–15:51 四条漏网 deliver 的根因）。
+ * 面包屑（会话文件内持久 enter 标记）才是血统真值；身份行不再兜底，缺面包屑 =
+ * 无血统指针（null，诚实降级不猜）。纯函数。
+ */
+export function resolveTrueOrigin(i: {
+	breadcrumbOrigin?: string | null;
+	identityOrigin?: string | null;
+}): string | null {
+	return i.breadcrumbOrigin ?? null;
+}
+
 export interface SettleDeliveryDeps {
-	/** origin 会话 id（面包屑/env 标记解析结果）；null = 非派遣会话，不投。 */
+	/** origin 会话 id（血统面包屑解析结果，resolveTrueOrigin 修正后；null = 无血统指针，不投）。 */
 	originSessionId: string | null;
 	/** 本 tab 会话 id（回程 @tab 路由寻址）。 */
 	tabSessionId: string;
@@ -178,7 +193,7 @@ export async function deliverOnSettle(deps: SettleDeliveryDeps): Promise<SettleD
 		tabSessionId: deps.tabSessionId,
 		turn: reply.turn,
 	};
-	writeMail(deps.mailboxDir ?? MAILBOX_DIR, {
+	const mail = writeMailChecked({
 		kind: "delivery",
 		originSessionId: deps.originSessionId,
 		// COMM-ARCH-V2 §8-1（按建议值）：接收人列表——一封消息一个路由表：
@@ -188,7 +203,11 @@ export async function deliverOnSettle(deps: SettleDeliveryDeps): Promise<SettleD
 		delivery: payload,
 		evidence,
 		at,
-	});
+	}, { dir: deps.mailboxDir ?? MAILBOX_DIR });
+	if (!mail) {
+		// chokepoint 拦截（自产/无血统）：与前置 selfDeliverSuppressed 同口径的诚实报告
+		return { ok: false, message: "self-delivery suppressed at chokepoint: no mail, no deliver event, no ledger" };
+	}
 	return {
 		ok: true,
 		delivered: true,

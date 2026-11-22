@@ -33,7 +33,7 @@ import { openRegistry } from "./domain/ownership.ts";
 import { selfTabRecordBySession, selfTabRecord, dispatchedForm, seatOf, markerFromIdentity, type SelfTabIdentity } from "./core/self-tab.ts";
 import { autoAdoptEnabled } from "./infra/adopt-auto.ts";
 import { startAutoAdopt } from "./infra/adopt-ticker.ts";
-import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, startPolling, sweepOrphanDeliveries, wantsWake, type Mail, type PollingHandle } from "./delivery/mailbox.ts";
+import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, configureMailWrite, startPolling, sweepOrphanDeliveries, wantsWake, type Mail, type PollingHandle } from "./delivery/mailbox.ts";
 import { formatUrgentWakeBody } from "./delivery/urgent.ts";
 import { ErrorWatcher, formatErrorMailBody, resolveErrorWatchThreshold, ERROR_WATCH_THRESHOLD_ENV_VAR } from "./watchdog/error-watcher.ts";
 import {
@@ -89,7 +89,7 @@ import {
 	violationRecallText,
 	writeViolationState,
 } from "./domain/violation-state.ts";
-import { deliverOnSettle, resolveOriginSessionId, selfDeliverSuppressed } from "./delivery/delivery.ts";
+import { deliverOnSettle, resolveTrueOrigin, selfDeliverSuppressed } from "./delivery/delivery.ts";
 import { processDownlinkTx, writePendingMarker, writeConfirmMarker, reconcilePendingMarkers, downlinkAlreadyInjected } from "./delivery/downlink-transaction.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
 import {
@@ -307,13 +307,16 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		let originSessionId: string | null = null;
 		let sessionFile = "";
 		try {
-			originSessionId = resolveOriginSessionId(
-				() => ctx.sessionManager.getEntries() as never[],
-				markerFromIdentity(self),
-			);
+			originSessionId = resolveTrueOrigin({
+				breadcrumbOrigin: findLastEnter(ctx.sessionManager.getEntries() as never[])?.from.sessionId ?? null,
+				identityOrigin: self?.originSessionId ?? null,
+			});
 			sessionFile = ctx.sessionManager.getSessionFile() ?? "";
 		} catch {
-			originSessionId = self?.originSessionId ?? null;
+			// 陈旧 ctx 降级：身份行不再兜底 origin（PM 供给行 origin==self，兜底会把
+			// 自产投递的 origin 解析成 self 令豁免失效——15:29–15:51 漏网根因）；
+			// null = 无血统指针，交 chokepoint 保守拦零。
+			originSessionId = null;
 			sessionFile = s.mySessionFile;
 		}
 		// 发射层根治（2026-11-22 自产回执零 deliver 事件单）：投递目标会话 == 发起
@@ -628,6 +631,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		s.mySessionId = ctx.sessionManager.getSessionId();
 		s.mySessionFile = ctx.sessionManager.getSessionFile() ?? "";
 		s.lastCtx = ctx;
+		// 发射层 chokepoint（2026-11-22 漏网审计单）：host 注入本进程会话 id——
+		// mailbox 写点的自产豁免判定据此识别同会话回环投递并拦零。
+		configureMailWrite({ selfSessionId: s.mySessionId });
 		// 僵尸轮询器修复单（2026-11-21 03:25Z）：轮询器闭包捕获注册时的 pi/ctx，
 		// 实例被复用（ESM 缓存下的 reload）时闭包永远 stale。session_start 一律
 		// 重绑：停旧轮询器（若有）→ 回调读 s 状态，重绑无副作用；下一行 §2.1 自取
@@ -1060,8 +1066,14 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// 补录四②：被派遣 tab 装配错误风暴监视器（origin 地址取面包屑/身份行）。
 		s.errorWatcher = null;
 		if (marker) {
-			const originSessionId =
-				findLastEnter(ctx.sessionManager.getEntries() as never[])?.from.sessionId ?? marker.origin.sessionId;
+			// origin 地址走血统面包屑真值（resolveTrueOrigin 口径）：PM 供给行
+			// origin==self，身份行兑底会把错误邮件地址定到本席自身（chokepoint 拦零
+			// 反而正确——但血统真值优先，非 PM 场地身份行仍有效）。
+			const originSessionId = resolveTrueOrigin({
+				breadcrumbOrigin: findLastEnter(ctx.sessionManager.getEntries() as never[])?.from.sessionId ?? null,
+				identityOrigin: marker.origin.sessionId,
+			});
+			if (!originSessionId) return; // 无血统指针：不装（错误邮件无从投）
 			s.errorWatcher = new ErrorWatcher({
 				originSessionId,
 				...(marker.mailbox ? { mailboxDir: marker.mailbox } : {}),
