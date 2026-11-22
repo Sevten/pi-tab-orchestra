@@ -98,6 +98,25 @@ export function resolveOriginSessionId(
 /* settle 自动投递（tab 侧，agent_settled 接线）                        */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* 发射层自产豁免（2026-11-22 自产回执零 deliver 事件单）                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 发射层自产豁免判定（纯函数）：投递目标会话（origin）== 发起会话自身 → 抑制投递
+ * ——零邮件、零 deliver 事件、零台账、零 deliverCount。自产回执对账面零信息增量
+ * （正文本就在本会话 session 文件），一刀清掉所有观察者视角的 deliverCount 噪音
+ *（读侧三处排除保留为防御纵深）。origin 取值由调用方供给（面包屑优先、身份行
+ * 兜底，禁直读 env）；selfSessionId 缺 = 非会话场地，不抑制。
+ */
+export function selfDeliverSuppressed(i: {
+	selfSessionId?: string | null;
+	origin: string | null;
+}): boolean {
+	if (!i.selfSessionId) return false;
+	return Boolean(i.origin) && i.origin === i.selfSessionId;
+}
+
 export interface SettleDeliveryDeps {
 	/** origin 会话 id（面包屑/env 标记解析结果）；null = 非派遣会话，不投。 */
 	originSessionId: string | null;
@@ -133,6 +152,11 @@ export interface SettleDeliveryOutcome {
 export async function deliverOnSettle(deps: SettleDeliveryDeps): Promise<SettleDeliveryOutcome> {
 	if (!deps.originSessionId) {
 		return { ok: false, message: "no dispatch breadcrumb/env marker: settle delivery only works in a dispatched tab" };
+	}
+	// 发射层自产豁免（2026-11-22 自产回执零 deliver 事件单）：目标 == 发起方自身
+	// → 零邮件（下游零 deliver 事件/零台账/零 deliverCount）。判定纯函数可单测。
+	if (selfDeliverSuppressed({ selfSessionId: deps.tabSessionId, origin: deps.originSessionId })) {
+		return { ok: false, message: "self-delivery suppressed at emit layer: target session == origin (own session); no mail, no deliver event, no ledger" };
 	}
 	if (!deps.tabSessionId) {
 		return { ok: false, message: "current session has no id; cannot route replies back" };

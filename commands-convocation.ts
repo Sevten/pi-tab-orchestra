@@ -82,6 +82,9 @@ export function registerConvocationCommands(
 			const outcome = await runRoute(deps.depsFor(ctx), {
 				target: m[1],
 				message: m[2],
+				// 回发弹确认（2026-11-22）：用户命令由用户本人发起（无静默 agent 失误
+				// 风险），显式确认放行，不吃确认门。
+				confirm: true,
 			});
 			notifyQuiet(ctx, outcome.message, outcome.ok ? "info" : "error");
 		},

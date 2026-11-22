@@ -30,6 +30,7 @@ import { textResult } from "../core/ui-util.ts";
 import {
 	BREADCRUMB_ROUTE,
 	buildRouteInMarker,
+	resolveRouteBack,
 	writeRoute,
 	type BreadcrumbRef,
 	type RouteMarker,
@@ -90,6 +91,9 @@ export interface RouteDeps {
 	registryRowOf?: (windowId: string) =>
 		| { windowId: string; label?: string; sessionId?: string; sessionFile?: string; releasedAt?: string }
 		| undefined;
+	/** 本会话条目读取（route 回发弹确认，2026-11-22：resolveRouteBack 取回切指针。
+	 *  缺省未注入时跳过确认门（向后兼容旧测试）；生产接线 depsFor 必注入。 */
+	routeBackEntries?: () => unknown[];
 	/** 候选会话文件全文读取（SEAT-SINGLE-PM 拍板③启发式扫描；缺省 readFileSync；
 	 *  测试注入。读不到返回 ""）。 */
 	readSessionText?: (file: string) => string;
@@ -107,6 +111,9 @@ export interface RoutePlan {
 	/** 接力信封（用户原话/任务/交接说明三段署名）。可空 = 纯切现场（go 工具
 	 *  走此形态；route 工具层强制必填）。 */
 	message?: string;
+	/** 回发弹确认（2026-11-22 d953bcc 条目②）：目标=回切指针来源且带信封时，
+	 *  显式确认才放行。工具层由用户参数供给。 */
+	confirm?: boolean;
 }
 
 const stripSlashes = (p: string): string => p.replace(/[\\/]+$/, "");
@@ -376,6 +383,26 @@ function endpointOf(r: TabRecord): RouteEndpoint {
 	};
 }
 
+const ROUTE_BACK_CONFIRM_TEXT =
+		"CONFIRM REQUIRED: 目标 = 你的回切指针来源（派遣方），疑似把活转回派活方。「结论交付 = 本席回复 + 看板可见，不 route 回任何人」（CHARTER-PM 主循环第 5 步，2026-11-22 拍板）；若确是派遣方追加的新任务，请带 confirm: true 重发。";
+
+/**
+ * route 回发弹确认（d953bcc 条目②，2026-11-22 拍板，纯弹确认防线）：目标解析
+ * 结果 == 本会话回切指针来源（resolveRouteBack）且带信封时 → 拒绝静默执行，
+ * 返回确认提示；用户显式 confirm 才放行。纯函数（可单测）。
+ */
+export function routeBackConfirmNeeded(i: {
+	resolvedTargetSessionId?: string;
+	resolvedTargetCwd?: string;
+	/** resolveRouteBack(entries, self) 的结果（null = 无回切指针）。 */
+	back: { sessionId?: string; cwd?: string } | null;
+}): boolean {
+	if (!i.back) return false;
+	if (i.resolvedTargetSessionId && i.back.sessionId) return i.resolvedTargetSessionId === i.back.sessionId;
+	if (i.resolvedTargetCwd && i.back.cwd) return i.resolvedTargetCwd === i.back.cwd;
+	return false;
+}
+
 export async function runRoute(
 	deps: RouteDeps,
 	plan: RoutePlan,
@@ -426,6 +453,24 @@ export async function runRoute(
 		const record = resolved.record;
 		if (deps.self.windowId && record.windowId === deps.self.windowId) {
 			return { ok: false, message: "Error: target is the current window — the user is already talking to this session." };
+		}
+		// 回发弹确认（d953bcc 条目②，2026-11-22）：带信封 route 的目标 = 本会话回切
+		// 指针来源（resolveRouteBack）→ 疑似把活递回派活方（实错型 2026-11-22）。
+		// 不静默执行：返回确认提示，显式 confirm 才放行。纯切现场（go）不带信、
+		// 不受此门（go 的 runRoute message 为空，门内不查）。
+		if (hasMessage && !plan.confirm && deps.routeBackEntries) {
+			const back = resolveRouteBack(deps.routeBackEntries() as never[], {
+				...(deps.self.sessionId ? { sessionId: deps.self.sessionId } : {}),
+				...(deps.self.project ? { cwd: deps.self.project } : {}),
+			});
+			const targetSessionGuess = record.sessionId ?? sessionIdFromSessionFile(record.sessionFile ?? "");
+			if (routeBackConfirmNeeded({
+				...(targetSessionGuess ? { resolvedTargetSessionId: targetSessionGuess } : {}),
+				resolvedTargetCwd: record.project,
+				back,
+			})) {
+				return { ok: false, message: `Error: ${ROUTE_BACK_CONFIRM_TEXT}` };
+			}
 		}
 		if (!seatPm) {
 			target = endpointOf(record);
@@ -651,6 +696,12 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 					'"pm" = force-create this project\'s PM seat (freshSeat): never routes to an existing live seat — live PM seat(s) are demoted to worker in the same action (mirrors tab_spawn seat:"pm"), then a fresh clean spawn (no task book) is created and recorded seatExplicit:"pm"; auto-provision refuses adopt under this flag. Only "pm" is accepted; omit for the existing routing behavior.',
 			}),
 		),
+		confirm: Type.Optional(
+			Type.Boolean({
+				description:
+					"Explicit confirmation to route BACK to your dispatcher (target == your route-back pointer source while carrying an envelope). Without it the tool returns a confirmation prompt instead of executing — conclusion delivery = your own reply + board visibility, never route back to the dispatcher (CHARTER-PM 主循环第 5 步). Confirm ONLY when the dispatcher genuinely appended a new task.",
+			}),
+		),
 	});
 
 	/** 共用 deps 组装（route/go 工具与 /route 用户命令同一解析/供给/面包屑/焦点管线）。 */
@@ -670,6 +721,8 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 		// 派遣时的 records 快照——建席路径供给后的行必须现读）。
 		registryRowOf: (windowId: string) =>
 			s.registry.load().find((r) => r.windowId === windowId),
+		// 回发弹确认读点（2026-11-22 d953bcc 条目②）：本会话条目 → resolveRouteBack。
+		routeBackEntries: () => depsCtx.sessionManager.getEntries(),
 		// P1 1.3 默认供给：复用 runDispatch（tab_spawn 机制，不改语义）。
 		// clean 无 briefing / adopt 无 kickoff → buildDispatchMessage 为空 →
 		// 无任务书、无 kickoff watcher——窗口开了就等人说话，行为由项目
@@ -721,6 +774,7 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 				target: p.target,
 				message: p.envelope,
 				...(p.seat ? { seat: p.seat as string } : {}),
+				...(p.confirm === true ? { confirm: true } : {}),
 			});
 			return textResult(outcome.message);
 		},

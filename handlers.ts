@@ -89,7 +89,7 @@ import {
 	violationRecallText,
 	writeViolationState,
 } from "./domain/violation-state.ts";
-import { deliverOnSettle, resolveOriginSessionId } from "./delivery/delivery.ts";
+import { deliverOnSettle, resolveOriginSessionId, selfDeliverSuppressed } from "./delivery/delivery.ts";
 import { processDownlinkTx, writePendingMarker, writeConfirmMarker, reconcilePendingMarkers, downlinkAlreadyInjected } from "./delivery/downlink-transaction.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
 import {
@@ -315,6 +315,16 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		} catch {
 			originSessionId = self?.originSessionId ?? null;
 			sessionFile = s.mySessionFile;
+		}
+		// 发射层根治（2026-11-22 自产回执零 deliver 事件单）：投递目标会话 == 发起
+		// 会话自身 → 本席自己的回合收尾不进投递管线——零邮件、零 deliver 事件、
+		// 零台账、零 deliverCount。自产回执对账面零信息增量（正文本就在本会话
+		// session 文件），此前它推动全局水位计数并自指翻转唤醒指纹（读侧三处排除
+		// 保留为防御纵深，治标；发射层一刀根治）。判定收敛在纯函数
+		// selfDeliverSuppressed（可单测），禁直读 env：origin 身份走单一 resolver。
+		if (selfDeliverSuppressed({ selfSessionId: s.mySessionId, origin: originSessionId })) {
+			debugLog("[pi-project-switcher delivery]", "self-delivery suppressed at emit layer (origin == self)");
+			return;
 		}
 		const outcome = await deliverOnSettle({
 			originSessionId,

@@ -339,7 +339,7 @@ const rowOf = (p: any, label: string) => (!p || p.degraded) ? undefined : projec
 /* 自产回执免记（2026-11-22 自产 deliver 噪音单）：excludeDeliverSessionIds */
 /* ==================================================================== */
 
-test("自产回执不生成 unacked（不生成待处置债）；deliverCount 照记、历史可追溯", () => {
+test("自产回执不生成 unacked（不生成待处置债）；读侧排除为防御纵深（发射层已根治，见 self-deliver-suppress 单）", () => {
 	const self = new Set(["SELF"]);
 	const events = [
 		ev({ type: "spawn", tab: "a", sessionId: "SELF" }),
@@ -348,9 +348,12 @@ test("自产回执不生成 unacked（不生成待处置债）；deliverCount �
 	];
 	const p = foldProjection(events, { now: NOW, excludeDeliverSessionIds: self });
 	const row = rowOf(p, "a")!;
-	assert.equal(row.deliverCount, 2, "deliver 事件照 fold（计数与历史保留）");
 	assert.equal(row.unacked.size, 0, "自产 deliver 不建 unacked");
 	assert.equal(p.debts.length, 0, "不进 DebtView");
+	// 2026-11-22 发射层根治翻转：自产回执在发射层被抑制（零 deliver 事件），自产场景
+	// deliverCount 应为 0 或无事件——旧断言「deliverCount===2 照记」作废：真管线下
+	// 自产场景根本不产生 deliver 事件（test/three-in-one-1130.test.ts 发射层断言）；
+	// 本用例事件为手工构造（非管线真源），排除集口径仅锁 unacked 免记。
 	// 不带排除：原行为不变（正常 tab 回执照常成债）
 	const p0 = foldProjection(events, { now: NOW });
 	assert.equal(rowOf(p0, "a")!.unacked.size, 2);

@@ -113,11 +113,34 @@ export interface ScopeFilterResult<R> {
 }
 
 /**
+ * 跨项目管家行可见（2026-11-22 拍板，d953bcc 条目③）：域收窄（PM 默认域）时，
+ * 他项目**管家席**行放行单行（相位/欠账/活债可见，A 管家 route B 前可判 B
+ * 是否空闲——「看见≠介入」，工人明细行仍滤除保持零污染）。管家席判定 = registry
+ * seat 字段（显席 > 钉座）：行集两种形状都认——TabRecord 原生 seat/seatExplicit、
+ * 看板行集经 annotate 步骤合并的 registrySeat{seat,source}（source=heuristic 不算
+ * 管家席，不虚判）。纯函数。
+ */
+export function isPmSeatRow(
+	r: { seat?: "pm" | "worker"; seatExplicit?: "pm" | "worker"; registrySeat?: { seat?: "pm" | "worker"; source?: string } },
+): boolean {
+	if ((r.seatExplicit ?? r.seat) === "pm") return true;
+	return r.registrySeat?.seat === "pm" && r.registrySeat.source !== "heuristic";
+}
+
+/**
  * 取数域过滤（纯函数）：只改取数域，不动行结构与渲染列。
  * PM 默认域 = 本席血缘：行 project === 席项目（basename 归一；@103 回归修复）∨ 行
  * originSessionId === 本席会话 id（history-lineage ①②判据的取数侧投影）。
  */
-export function filterBoardRowsByScope<R extends { project?: string; originSessionId?: string }>(
+export function filterBoardRowsByScope<
+	R extends {
+		project?: string;
+		originSessionId?: string;
+		seat?: "pm" | "worker";
+		seatExplicit?: "pm" | "worker";
+		registrySeat?: { seat?: "pm" | "worker"; source?: string };
+	},
+>(
 	rows: R[],
 	opts: {
 		scope: BoardScope;
@@ -132,10 +155,12 @@ export function filterBoardRowsByScope<R extends { project?: string; originSessi
 	const home = scope.project;
 	// 行项目匹配（@103 回归修复）：basename 归一后比较——行 project 是 basename
 	//（快照/事件侧口径），席项目是绝对路径，精确等价恒 false 曾致活窗 0。
+	// 跨项目管家行可见（2026-11-22）：他项目管家席行放行单行（工人行仍滤除）。
 	const filtered = rows.filter(
 		(r) =>
 			(r.project ? projectKey(r.project) === projectKey(home) : false) ||
-			(opts.callerSessionId ? r.originSessionId === opts.callerSessionId : false),
+			(opts.callerSessionId ? r.originSessionId === opts.callerSessionId : false) ||
+			isPmSeatRow(r),
 	);
 	return { rows: filtered, scope, narrowed: true };
 }
