@@ -1,6 +1,6 @@
 /**
  * e2e-route — P1 1.6 验收冒烟（DESIGN-STEWARDS §13 1.6）：
- * route → 自动供给 → 入站标记 → 回切解析 → 上交标记 → 双镜头渲染。
+ * * route → 自动供给 → 入站标记 → 回切解析 → PM 带话单封回归 → 双镜头渲染。
  *
  * 隔离纪律（crashes.json 里有 /tmp/pps-e2e-XXX 下 state/ctl EACCES 一批的前车之鉴）：
  * - 独立 tmux socket（tmux -S <tmpsock>）：spawn/select-window 全部发生在隔离
@@ -12,7 +12,7 @@
  */
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, mkdirSync } from "node:fs"; // writeFileSync kept for flushSafe
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -37,12 +37,7 @@ import {
  } from "../tools/route.ts";
 import { 
 	findLastEnter,
-	messageText as messageTextOf,
 	resolveRouteBack,
-	buildRouteHandoverText,
-	isRouteHandoverText,
-	collectRouteClearTexts,
-	applyRouteClear,
 	type EntryLike,
  } from "../core/breadcrumbs.ts";
 import {  listDownlinksFor  } from "../delivery/downlink.ts";
@@ -192,15 +187,13 @@ async function main() {
 	const mails2 = listDownlinksFor(MAILBOX, sessionIdFromSessionFile(recA2.sessionFile!));
 	ok(mails2.some((m) => m.text.includes("继续刚才的话题")), "verbatim delivered to revived session");
 
-	// 8. 上交标记：PM（projB 预先供给 + enter 指针回溯）路由出去 → handover 文本入大管家 mailbox + 本地清标记
+	// 8. PM 带话路由回归（上交退役 2026-11-22）：PM（projB 供给，enter 指针在）
+	// route 回 projA 活席——直达信单封，大管家 mailbox 零上交信。
 	const provB = await defaultProvision({ mode: "spawn", targetCwd: projB });
 	ok(provB.ok, "second project provisioned");
 	const recB = registry.load().find((r) => r.project === projB)!;
-	// PM 自路由：以 PM 身份路由到 projA 的活会话；enter 回溯给出大管家指针
 	const pmEntries: EntryLike[] = SessionManager.open(recB.sessionFile!).getEntries() as EntryLike[];
-	const stewardRef = findLastEnter(pmEntries)?.from ?? null;
-	ok(stewardRef?.sessionId === origin.sessionId, "PM enter breadcrumb resolves steward pointer (1.3-provisioned session)");
-	let armed: { userText: string } | null = null;
+	ok(findLastEnter(pmEntries)?.from.sessionId === origin.sessionId, "PM enter breadcrumb resolves steward pointer (1.3-provisioned session)");
 	const out3 = await runRoute(
 		{
 			tmux,
@@ -208,35 +201,16 @@ async function main() {
 			mailboxDir: MAILBOX,
 			self: { label: "proj-b", project: projB, sessionId: sessionIdFromSessionFile(recB.sessionFile!), file: recB.sessionFile, windowId: recB.windowId },
 			provision: defaultProvision,
-			stewardRef,
-			onRouteClear: (info) => {
-				armed = info;
-			},
 		},
 		{ target: projA, message: "这个跑题了，交给 projA" },
 	);
 	flushSafe(originSm);
-	ok(out3.ok && armed !== null, "route from PM armed the handover (steward pointer present)");
-	// 镜像 turn_end 结算（tools/route.ts 同口径）：上交 downlink + 本地清标记
-	const replyText = "已交给 projA，回切指针在面包屑";
-	const handover = buildRouteHandoverText("proj-b", "2026-11-15T19:30:00.000Z", armed!.userText, replyText);
-	ok(isRouteHandoverText(handover), "handover text greppable [经X-管家上交·时间]");
-	writeFileSync(join(MAILBOX, `dl-e2e-origin-1-handover.json`), JSON.stringify({ id: "handover-e2e", kind: "downlink", targetSessionId: origin.sessionId, sender: { label: "proj-b", project: projB }, text: handover, at: "2026-11-15T19:30:00.000Z" }));
+	ok(out3.ok, "route from PM succeeded (handover retirement: no arming, no second write)");
+	// 单封断言：目标会话 mailbox 只收这一封直达信，大管家 mailbox 零新信。
 	const stewardMails = listDownlinksFor(MAILBOX, origin.sessionId);
-	ok(stewardMails.some((m) => isRouteHandoverText(m.text)), "handover landed in steward mailbox with attributable marker");
-	const sm = SessionManager.open(recB.sessionFile!);
-	sm.appendCustomEntry("project-switch-route-clear", { at: "2026-11-15T19:30:00.000Z", userText: armed!.userText, assistantText: replyText, target: recA2.label });
-	const pmEntries2: EntryLike[] = sm.getEntries() as EntryLike[];
-	const texts = collectRouteClearTexts(pmEntries2);
-	ok(texts.userTexts.includes(armed!.userText) && texts.assistantTexts.includes(replyText), "local clear marker persisted (append-only)");
-	const msgs = [
-		{ role: "user", content: "早前的正常问题" },
-		{ role: "assistant", content: "正常回答，必须保留" },
-		{ role: "user", content: armed!.userText },
-		{ role: "assistant", content: replyText },
-	];
-	const cleared = applyRouteClear(msgs, texts, "[路由回合已上交大管家]");
-	ok(cleared.removed === 2 && messageTextOf(cleared.messages[0]) === "早前的正常问题", "compaction hook clears marked span, unmarked turns untouched");
+	ok(stewardMails.length === 0, "retired handover: steward mailbox receives nothing (writeDownlink called once, single envelope)");
+	const targetMails = listDownlinksFor(MAILBOX, sessionIdFromSessionFile(recA2.sessionFile!));
+	ok(targetMails.filter((m) => m.text.includes("这个跑题了")).length === 1, "PM relay delivered verbatim exactly once (direct letter only)");
 
 	// 9. 双镜头渲染
 	const lens = buildStewardLensText([], Date.now(), STATE_ROOT);

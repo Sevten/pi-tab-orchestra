@@ -18,8 +18,6 @@ export const BREADCRUMB_ENTER = "project-switch-enter";
 export const BREADCRUMB_LEAVE = "project-switch-leave";
 /** P1 1.2：路由边面包屑（route 原语）——记一条路由的 源/经/达，回切逆向解析依据。 */
 export const BREADCRUMB_ROUTE = "project-switch-route";
-/** P1 1.4：跑题回合立即清标记——本回合内容已上交大管家，压缩时跳过（§7）。 */
-export const BREADCRUMB_ROUTE_CLEAR = "project-switch-route-clear";
 
 export interface BreadcrumbRef {
 	cwd: string;
@@ -46,15 +44,6 @@ export interface RouteMarker {
 	via: BreadcrumbRef;
 	target: BreadcrumbRef;
 	at: string;
-}
-
-/** 立即清标记（§7 PM 侧）：本回合的用户原话与（可选）本地回复要点；
- *  压缩钩子据此跳过该块，session append-only 不删条目。 */
-export interface RouteClearMarker {
-	at: string;
-	userText: string;
-	assistantText?: string;
-	target?: string;
 }
 
 /** Minimal structural view of a session entry (decoupled from pi types). */
@@ -162,23 +151,6 @@ export function resolveRouteBack(
 	return null;
 }
 
-/** 收集会话里全部立即清标记的匹配文本（用户原话 + 本地回复要点）。 */
-export function collectRouteClearTexts(entries: EntryLike[]): {
-	userTexts: string[];
-	assistantTexts: string[];
-} {
-	const userTexts: string[] = [];
-	const assistantTexts: string[] = [];
-	for (const e of entries) {
-		if (e.type !== "custom" || e.customType !== BREADCRUMB_ROUTE_CLEAR) continue;
-		const m = e.data as RouteClearMarker | undefined;
-		if (!m) continue;
-		if (m.userText) userTexts.push(m.userText);
-		if (m.assistantText) assistantTexts.push(m.assistantText);
-	}
-	return { userTexts, assistantTexts };
-}
-
 /** LLM 消息的纯文本投影（content 为 string 或 {type:"text",text} 数组）。 */
 export function messageText(msg: unknown): string {
 	const m = msg as { role?: string; content?: unknown } | undefined;
@@ -191,61 +163,6 @@ export function messageText(msg: unknown): string {
 			.join("");
 	}
 	return "";
-}
-
-/**
- * 压缩钩子核心（P1 1.4，§7 PM 侧立即清；纯函数可单测）：把命中已标记 span
- * 的消息（含用户原话或本地回复要点者，保守用包含匹配——标记文本由路由工具
- * 机械记录，非启发式）替换为一条面包屑占位（保留「此回合存在且已上交」的
- * 摘要线索）。未命中消息一律原样（阴性：其余压缩行为不碰）。占位至多一条。
- */
-export function applyRouteClear(
-	messages: unknown[],
-	texts: { userTexts: string[]; assistantTexts: string[] },
-	placeholder: string,
-): { messages: unknown[]; removed: number } {
-	if (texts.userTexts.length === 0 && texts.assistantTexts.length === 0) {
-		return { messages, removed: 0 };
-	}
-	const out: unknown[] = [];
-	let removed = 0;
-	let placeholderInserted = false;
-	for (const m of messages) {
-		const t = messageText(m);
-		const hit =
-			t.length > 0 &&
-			(texts.userTexts.some((u) => u.length > 0 && t.includes(u)) ||
-				texts.assistantTexts.some((a) => a.length > 0 && t.includes(a)));
-		if (!hit) {
-			out.push(m);
-			continue;
-		}
-		removed++;
-		if (!placeholderInserted) {
-			placeholderInserted = true;
-			out.push({ role: "user", content: placeholder });
-		}
-	}
-	return { messages: out, removed };
-}
-
-/**
- * 上交正文（§7 出处标记格式）：`[经X-管家上交·时间] 用户："…" X-管家："…"`。
- * 机械拼装、可 grep——归因存活于大管家侧压缩摘要，不会变成大管家原话。
- */
-export function buildRouteHandoverText(
-	pmLabel: string,
-	at: string,
-	userText: string,
-	replyText: string,
-): string {
-	return `[经${pmLabel}-管家上交·${at}] 用户："${userText}" ${pmLabel}-管家："${replyText}"`;
-}
-
-export const ROUTE_HANDOVER_RE = /\[经[^·\]]+-管家上交·[^·\]]+\]/;
-
-export function isRouteHandoverText(text: string | undefined): boolean {
-	return typeof text === "string" && ROUTE_HANDOVER_RE.test(text);
 }
 
 /**
