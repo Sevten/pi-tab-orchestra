@@ -21,7 +21,7 @@ import type { SnapshotState } from "./domain/snapshot.ts";
 import type { ErrorWatcher } from "./watchdog/error-watcher.ts";
 import type { PolicyEnforcer } from "./core/policy.ts";
 import type { OriginBudget } from "./domain/origin-budget.ts";
-import { DEFAULT_BASH_BUDGET, type BashBudgetState, type BashBudgetConfig } from "./domain/bash-budget.ts";
+import { DEFAULT_BASH_BUDGET, DEFAULT_TIME_BUDGET, type BashBudgetState, type BashBudgetConfig, type TimeBudgetState, type TimeBudgetConfig } from "./domain/bash-budget.ts";
 import type { WatchdogHandle } from "./watchdog/watchdog.ts";
 import type { IdleWatchdog } from "./infra/idle-exit.ts";
 import { sessionIdFromSessionFile } from "./domain/snapshot.ts";
@@ -64,6 +64,10 @@ export interface ExtensionState {
 	bashBudget: BashBudgetState | null;
 	/** bash 预算闸门配置（测试可注入覆盖）。 */
 	bashBudgetConfig: BashBudgetConfig;
+	/** bash 预算闸门·时间维状态（2026-11-23 拍板补装）：origin/PM 席才持有；null = worker 不受限。 */
+	timeBudget: TimeBudgetState | null;
+	/** 时间维配置（env 可调；测试可注入覆盖）。 */
+	timeBudgetConfig: TimeBudgetConfig;
 	/** P9 watchdog（扩展常驻，origin 侧）。 */
 	watchdogHandle: WatchdogHandle | null;
 	/** 邮箱轮询器句柄（僵尸轮询器修复单 2026-11-21：reload 后全停/重绑，见
@@ -113,6 +117,8 @@ export function createState(pi: ExtensionAPI): ExtensionState {
 		originBudget: null,
 		bashBudget: null,
 		bashBudgetConfig: DEFAULT_BASH_BUDGET,
+		timeBudget: null,
+		timeBudgetConfig: DEFAULT_TIME_BUDGET,
 		watchdogHandle: null,
 		mailboxPoll: null,
 		autoAdopt: null,

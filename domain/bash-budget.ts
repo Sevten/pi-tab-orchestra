@@ -114,3 +114,97 @@ export interface BashBudgetEventFields {
 	/** 被拒/豁免的命令首行（截断；拒绝时才填命令摘要）。 */
 	command?: string;
 }
+
+/* ------------------------------------------------------------------ */
+/* 时间维（2026-11-23 拍板补装）：前台 wall-time 预算                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 时间维配置：回合前台执行时间预算。只计命令前台 wall time 累计（命令真跑
+ * 时间）；`&` 后台命令立即返回、不计入；模型思考不计入。env 可调：
+ * PI_PPS_TURN_TIME_BUDGET_MS（硬顶，默认 60000）/ PI_PPS_TURN_TIME_WARN_MS
+ * （警戒线，默认 30000）。
+ */
+export interface TimeBudgetConfig {
+	/** 硬顶毫秒：超过即拒绝新调用。 */
+	budgetMs: number;
+	/** 警戒线毫秒：跨过即一次性提示（不拦）。 */
+	warnMs: number;
+}
+
+export const DEFAULT_TIME_BUDGET: TimeBudgetConfig = { budgetMs: 60_000, warnMs: 30_000 };
+
+/** 从 env 解析时间预算配置（坏值/非正回退默认；warn > budget 时钳到 budget）。 */
+export function resolveTimeBudgetConfig(env: Record<string, string | undefined> = process.env): TimeBudgetConfig {
+	const num = (v: string | undefined, dflt: number): number => {
+		const n = Number(v);
+		return Number.isFinite(n) && n > 0 ? n : dflt;
+	};
+	const budgetMs = num(env["PI_PPS_TURN_TIME_BUDGET_MS"], DEFAULT_TIME_BUDGET.budgetMs);
+	const warnMs = Math.min(num(env["PI_PPS_TURN_TIME_WARN_MS"], DEFAULT_TIME_BUDGET.warnMs), budgetMs);
+	return { budgetMs, warnMs };
+}
+
+export interface TimeBudgetState {
+	/** 本回合前台 wall time 累计（毫秒；仅已结束的前台执行）。 */
+	frontMs: number;
+	/** 警戒提示是否已发过（每回合一次，不重复唠叨）。 */
+	warned: boolean;
+	/** 本回合时间维拒绝次数。 */
+	rejects: number;
+}
+
+export const timeBudgetReset = (): TimeBudgetState => ({ frontMs: 0, warned: false, rejects: 0 });
+
+/** 30s 警戒文案（下次工具调用入口附提示，不拦）。 */
+export function timeBudgetWarnText(cfg: TimeBudgetConfig, frontMs: number): string {
+	return `⏱ 时间预算提醒：本回合前台执行已累计 ${Math.round(frontMs / 1000)}s（警戒线 ${Math.round(cfg.warnMs / 1000)}s）。剩余命令建议转后台（& 立即返回，不计入预算）或派单执行。`;
+}
+
+/** 60s 硬顶拒绝文案。 */
+export function timeBudgetRejectText(cfg: TimeBudgetConfig, frontMs: number): string {
+	return `回合前台时间预算尽（已累计 ${Math.round(frontMs / 1000)}s ≥ ${Math.round(cfg.budgetMs / 1000)}s）。剩余命令转后台（& 立即返回）或派单，然后回复用户。`;
+}
+
+export type TimeBudgetVerdict =
+	| { action: "allow" }
+	| { action: "allow-warn"; note: string }
+	| { action: "reject"; reason: string };
+
+/**
+ * 时间维闸门一步（调用入口判；入参 frontMs = 到本次调用为止的累计毫秒，
+ * 正在跑的命令绝不被掐）。无豁免参数——`&` 转后台是逃生门；极端情况走用户
+ * 显式放宽（env 调整留痕）。more:true 只买次数额度，不解时间锁。
+ */
+export function timeBudgetStep(
+	state: TimeBudgetState,
+	frontMs: number,
+	cfg: TimeBudgetConfig = DEFAULT_TIME_BUDGET,
+): TimeBudgetVerdict {
+	if (frontMs >= cfg.budgetMs) {
+		state.rejects += 1;
+		return { action: "reject", reason: timeBudgetRejectText(cfg, frontMs) };
+	}
+	if (!state.warned && frontMs >= cfg.warnMs) {
+		state.warned = true;
+		return { action: "allow-warn", note: timeBudgetWarnText(cfg, frontMs) };
+	}
+	return { action: "allow" };
+}
+
+/** 命令结束后的记账（前台执行才计；后台命令调用方不记账）。 */
+export function timeBudgetRecord(state: TimeBudgetState, elapsedMs: number): void {
+	if (elapsedMs > 0) state.frontMs += elapsedMs;
+}
+
+/**
+ * 后台命令判定：命令含 shell 后台符（` &` / `& ` 结尾尾段）视为转后台——
+ * 立返、不计入预算。机械判定：末个未引号段以 `&` 收尾。这里做保守
+ * （近似）判定：剥掉引号段后检查裸 `&` 是否为命令分隔/收尾符。
+ */
+export function isBackgroundedCommand(command: string): boolean {
+	// 去引号段（'…' 与 "…"），防字符串里的 & 误判
+	const stripped = command.replace(/'[^']*'|"[^"]*"/g, (m) => " ".repeat(m.length));
+	// 裸 & 存在且命令以它收尾（允许尾随空白/重定向?/子 shell 复杂形态保守不算）
+	return /(^|[\s;(|])&[\s]*(?:$|[;)])/.test(stripped.trimEnd()) || stripped.trimEnd().endsWith("&");
+}

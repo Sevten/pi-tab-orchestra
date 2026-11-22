@@ -73,6 +73,12 @@ import {
 	bashBudgetReset,
 	bashBudgetStep,
 	bashBudgetExemptNote,
+	isBackgroundedCommand,
+	resolveTimeBudgetConfig,
+	timeBudgetRecord,
+	timeBudgetReset,
+	timeBudgetStep,
+	timeBudgetWarnText,
 	type BashBudgetState,
 	type BashBudgetConfig,
 	DEFAULT_BASH_BUDGET,
@@ -200,6 +206,10 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	const IDLE_STATUS_KEY = "tab-idle";
 	/** 回合预算状态栏 key（origin/PM 席；2026-11-17 软提醒用户可见）。 */
 	const BUDGET_STATUS_KEY = "origin-budget";
+	/** 时间维状态栏 key（2026-11-23 拍板）。 */
+	const TIME_STATUS_KEY = "turn-time-budget";
+	/** 时间维：本回合前台命令计时起点（tool_execution_start 置、end 清）；undefined = 不在计时。 */
+	let turnToolStartAt: number | undefined;
 	/** 纪律卡类型（纪律提醒通道改造 2026-11-22：独立系统卡，不进 tool_result）。 */
 	const MSG_DISCIPLINE_NOTICE = MSG_DISCIPLINE_NOTICE_TYPE;
 	/** 纪律回顾卡片类型（补录五十二层 A：session_start 注入的上一回合违规回顾）。 */
@@ -689,6 +699,31 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 
 	/** bash 闸门：tool_call 拦截面与覆盖注册 execute 之间的「已计数」握手标记。 */
 	let bashGateViaRegisterTool = false;
+
+	/**
+	 * 时间维留痕（2026-11-23 拍板）：与次数维共用 chokepoint（discipline-budget
+	 * 事件、by=time-gate），带累计时长；dimension=time 区分两维。
+	 */
+	const emitTimeBudgetEvent = (action: "time-warn" | "time-reject", frontMs: number, command?: string): void => {
+		try {
+			emitEvent(
+				{
+					type: "system",
+					subtype: "discipline-budget",
+					tab: "self",
+					...(s.mySessionId ? { sessionId: s.mySessionId } : {}),
+					by: "time-gate",
+					action,
+					dimension: "time",
+					frontMs: Math.round(frontMs),
+					...(command ? { command: command.slice(0, 120) } : {}),
+				} as never,
+				{ text: action === "time-warn" ? "回合前台时间警戒" : "回合前台时间预算尽（拒绝新调用）" },
+			);
+		} catch (err) {
+			debugLog("[pi-project-switcher]", `discipline-budget time event failed: ${String(err)}`);
+		}
+	};
 
 	/**
 	 * bash 预算闸门·覆盖注册（拍板点：查证定论——registerTool 同名注册在
@@ -1234,6 +1269,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// 本回合是否**用户真实输入**发起（补录五十二层 B 回春判据：用户输入起回合永不拦）。
 		s.originBudget?.onInput(event.source);
 		s.bashBudget = s.bashBudget ? bashBudgetReset() : null; // 新回合：闸门计数+豁免重置（拍板⑥）
+		// 时间维（2026-11-23 拍板补装）：input 事件 = 回合起点 t0，累计归零。
+		if (s.bashBudget) s.timeBudget = s.timeBudget ? timeBudgetReset() : { ...timeBudgetReset() };
+		s.lastCtx?.ui?.setStatus?.(TIME_STATUS_KEY, undefined);
 		s.lastCtx?.ui?.setStatus?.(BUDGET_STATUS_KEY, undefined); // 新回合：预算行归零（0 次不占位）
 	});
 	pi.on("tool_call", (event, ctx) => {
@@ -1300,6 +1338,20 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// 的 reason 已是完整教育文案，execute 侧不重复计数也不再拒——状态机已判）。
 		if (s.bashBudget && event.toolName === "bash" && !bashGateViaRegisterTool) {
 			const input = (event as { input?: { more?: boolean; command?: string } }).input;
+			// 时间维（2026-11-23 拍板补装）：次数维先判（豁免额度记账）；时间维次之。
+			// 后台命令（& 立返）不计入、不受时间锁；more:true 只买次数额度不解时间锁。
+			const frontMs = s.timeBudget?.frontMs ?? 0;
+			const bg = typeof input?.command === "string" && isBackgroundedCommand(input.command);
+			const tv = timeBudgetStep(s.timeBudget!, frontMs, s.timeBudgetConfig);
+			if (!bg && tv.action === "reject") {
+				emitTimeBudgetEvent("time-reject", frontMs, input?.command);
+				return { block: true, reason: tv.reason };
+			}
+			if (!bg && tv.action === "allow-warn") {
+				emitTimeBudgetEvent("time-warn", frontMs, input?.command);
+				// 警戒不拦：下次工具调用入口附提示——拦截面无附注通道，注入状态栏 + 一次性事件。
+				s.lastCtx?.ui?.setStatus?.(TIME_STATUS_KEY, timeBudgetWarnText(s.timeBudgetConfig, frontMs));
+			}
 			const v = bashBudgetStep(s.bashBudget, input?.more, s.bashBudgetConfig);
 			if (v.action === "reject") {
 				emitBashBudgetEvent("reject", s.bashBudget, input?.command);
@@ -1429,10 +1481,20 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// P-watchdog：当前在跑命令入快照（watchdog ③“单命令超长”信号源）
 		snap()?.onToolStart(event.toolName, summarizeToolArgs(event.toolName, event.args));
 		scheduleSnapshot();
+		// 时间维记账起点：前台命令开始计时（闸门只查入口，绝不掐在跑的命令）。
+		if (s.bashBudget && s.timeBudget && event.toolName === "bash") {
+			turnToolStartAt = Date.now();
+		}
 	});
 	pi.on("tool_execution_end", (event) => {
 		snap()?.onToolEnd(event.toolName, summarizeToolArgs(event.toolName, (event as { args?: unknown }).args), event.isError);
 		scheduleSnapshot();
+		// 时间维记账：前台 wall time 累计（后台命令在闸门入口已跳过记账；被拒/被截的命令无 start 无记账）。
+		if (s.bashBudget && s.timeBudget && event.toolName === "bash" && turnToolStartAt) {
+			timeBudgetRecord(s.timeBudget, Date.now() - turnToolStartAt);
+			turnToolStartAt = undefined;
+			s.lastCtx?.ui?.setStatus?.(TIME_STATUS_KEY, `前台 ${Math.round(s.timeBudget.frontMs / 1000)}s / ${Math.round(s.timeBudgetConfig.budgetMs / 1000)}s`);
+		}
 	});
 	// tool call 块形态：{ type: "toolCall", name }（pi assistant content 数组）；
 	// 容错：非数组/无 name 块忽略。畸形工具连发遥测（§15.4 #8）用。

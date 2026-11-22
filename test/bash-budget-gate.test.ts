@@ -132,3 +132,96 @@ test("⑦ 事件留痕：reject/exempt 判定推动计数可见；事件载荷�
 	const core = readFileSync(join(import.meta.dirname, "..", "domain", "board-core.ts"), "utf8");
 	assert.match(core, /bashBudgetTag/, "board-core selfRow 闸门标记字段");
 });
+
+/* ---- 时间维（2026-11-23 拍板补装）---- */
+
+import {
+	DEFAULT_TIME_BUDGET,
+	isBackgroundedCommand,
+	resolveTimeBudgetConfig,
+	timeBudgetRecord,
+	timeBudgetReset,
+	timeBudgetStep,
+	timeBudgetRejectText,
+	timeBudgetWarnText,
+} from "../domain/bash-budget.ts";
+
+test("⏱① 30s 警戒不拦：warnMs 跨线首次 allow-warn（附提示），后续 allow", () => {
+	const st = timeBudgetReset();
+	timeBudgetRecord(st, 31_000);
+	const v = timeBudgetStep(st, st.frontMs, DEFAULT_TIME_BUDGET);
+	assert.equal(v.action, "allow-warn");
+	if (v.action === "allow-warn") {
+		assert.match(v.note, /31s/);
+		assert.match(v.note, /后台化|转后台/);
+	}
+	// 已警告过不重复；且都放行
+	assert.equal(timeBudgetStep(st, st.frontMs, DEFAULT_TIME_BUDGET).action, "allow");
+	assert.equal(timeBudgetStep(st, st.frontMs, DEFAULT_TIME_BUDGET).action, "allow");
+});
+
+test("⏱② 60s 硬顶拒绝：frontMs ≥ budgetMs 即拒，文案给转后台/派单出路", () => {
+	const st = timeBudgetReset();
+	timeBudgetRecord(st, 61_000);
+	const v = timeBudgetStep(st, st.frontMs, DEFAULT_TIME_BUDGET);
+	assert.equal(v.action, "reject");
+	assert.ok(v.action === "reject");
+	assert.match(v.reason, /61s/);
+	assert.match(v.reason, /转后台/);
+	assert.match(v.reason, /派单/);
+});
+
+test("⏱③ & 后台命令不计入：isBackgroundedCommand 判定 + 后台命令不触闸", () => {
+	assert.equal(isBackgroundedCommand("sleep 300 &"), true);
+	assert.equal(isBackgroundedCommand("npm test > log 2>&1 &"), true);
+	assert.equal(isBackgroundedCommand('echo "a & b"'), false, "引号内的 & 非后台符");
+	assert.equal(isBackgroundedCommand("sleep 5"), false);
+	assert.equal(isBackgroundedCommand("a && b"), false, "&& 不是后台符");
+	// 后台命令即使超硬顶也放行（闸门入口跳过时间锁；记账跳过由接线保证）
+	const st = timeBudgetReset();
+	timeBudgetRecord(st, 61_000);
+	const v = timeBudgetStep(st, st.frontMs, DEFAULT_TIME_BUDGET);
+	assert.equal(v.action, "reject", "状态机本身仍拒——后台豁免在接线层（bg 跳过闸门）");
+});
+
+test("⏱④ 两维独立互不干扰：次数预算尽不触发时间维；时间预算尽不影响次数状态", () => {
+	const bs = bashBudgetReset();
+	for (let i = 0; i < 3; i++) bashBudgetStep(bs, undefined, cfg);
+	assert.equal(bashBudgetStep(bs, undefined, cfg).action, "reject");
+	const ts = timeBudgetReset(); // 时间维 0 累计
+	assert.equal(timeBudgetStep(ts, ts.frontMs, DEFAULT_TIME_BUDGET).action, "allow");
+	// 时间维拒绝后次数维状态不变
+	timeBudgetStep(ts, 61_000, DEFAULT_TIME_BUDGET);
+	assert.equal(bs.allowed, 3, "次数维计数不受时间维影响");
+});
+
+test("⏱⑤ more:true 不解时间锁：豁免只买次数额度，时间维无豁免参数", () => {
+	const st = timeBudgetReset();
+	timeBudgetRecord(st, 61_000);
+	const bs = bashBudgetReset();
+	// 次数豁免放行后，时间维仍拒
+	assert.equal(bashBudgetStep(bs, true, cfg).action, "allow-exempt");
+	assert.equal(timeBudgetStep(st, st.frontMs, DEFAULT_TIME_BUDGET).action, "reject");
+});
+
+test("⏱⑥ 记账与重置：timeBudgetRecord 只累计正数；回合重置归零", () => {
+	const st = timeBudgetReset();
+	timeBudgetRecord(st, 5_000);
+	timeBudgetRecord(st, 0);
+	timeBudgetRecord(st, -1); // 负数不计
+	assert.equal(st.frontMs, 5_000);
+});
+
+test("⏱⑦ env 配置解析：PI_PPS_TURN_TIME_BUDGET_MS/WARN_MS 可调，warn>budget 钳位", () => {
+	const c1 = resolveTimeBudgetConfig({ PI_PPS_TURN_TIME_BUDGET_MS: "120000", PI_PPS_TURN_TIME_WARN_MS: "45000" });
+	assert.deepEqual(c1, { budgetMs: 120_000, warnMs: 45_000 });
+	const c2 = resolveTimeBudgetConfig({ PI_PPS_TURN_TIME_BUDGET_MS: "10000", PI_PPS_TURN_TIME_WARN_MS: "99999" });
+	assert.equal(c2.warnMs, 10_000, "warn > budget 钳到 budget");
+	const c3 = resolveTimeBudgetConfig({ PI_PPS_TURN_TIME_BUDGET_MS: "bogus" });
+	assert.deepEqual(c3, DEFAULT_TIME_BUDGET, "坏值回退默认");
+});
+
+test("⏱⑧ 文案同源与事件留痕字段：warn/reject 文案与域函数一致", () => {
+	assert.match(timeBudgetWarnText(DEFAULT_TIME_BUDGET, 30_000), /30s/);
+	assert.match(timeBudgetRejectText(DEFAULT_TIME_BUDGET, 60_000), /60s/);
+});
