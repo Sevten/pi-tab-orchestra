@@ -17,13 +17,13 @@ const cfg = (over: Partial<OriginBudgetConfig> = {}) => ({ ...DEFAULT_ORIGIN_BUD
 
 /* ------------------------------- 计数 ------------------------------- */
 
-test("计数：长动作（bash/edit/write）计数，轻只读（read/grep/ls）不计", () => {
+test("计数：非豁免工具计数（bash/edit/write 及任意第三方），轻只读不计", () => {
 	const b = new OriginBudget(cfg());
 	// 轻只读一律 false：不计数
 	for (const t of ["read", "grep", "find", "ls", "tab_board", "tab_spawn"]) {
 		for (let i = 0; i < 20; i++) assert.equal(b.onToolCall(t), false, `${t} should not count`);
 	}
-	// 长动作计数
+	// 非豁免工具计数
 	assert.equal(b.onToolCall("bash"), true);
 	assert.equal(b.onToolCall("edit"), true);
 	assert.equal(b.onToolCall("write"), true);
@@ -35,116 +35,128 @@ test("豁免制（2026-11-17 翻转）：只读与本扩展工具豁免，未列
 	for (const t of ["read", "grep", "find", "ls", "tab_board", "tab_history", "portfolio", "tab_ack", "tab_spawn", "tab_message", "tab_steer", "tab_abort", "tab_close", "tab_note", "tab_urgent", "tab_handoff", "tab_reopen", "tab_remodel", "list_tabs", "list_sessions", "watchdog_events", "switch_here", "migrate_sessions", "route", "go"]) {
 		assert.equal(b.onToolCall(t), false, `${t} 应在豁免清单内（不计数）`);
 	}
-	// 黑名单时代的三种长动作照旧计数
+	// 黑名单时代的三种工具照旧计数（非豁免即计）
 	for (const t of ["bash", "edit", "write"]) assert.equal(b.onToolCall(t), true, `${t} 应计数`);
 	// 第三方扩展工具（旧黑名单口径下完全不计 = 实证盲区）：一律计数
 	for (const t of ["web_search", "fetch_content", "mcp__github__search", "custom_thing"]) {
 		assert.equal(b.onToolCall(t), true, `${t}（未豁免）应计数`);
 	}
-	// 第三方工具的结果尾部同样会拿到软提醒（提醒面与计数面同口径）
+	// 第三方工具的结果尾部不再拿提醒（通道改造 2026-11-22：工具结果纯净）；计数面不变
 	const b2 = new OriginBudget(cfg({ softThreshold: 1 }));
-	// 软阈 1 → 第 1 次提醒 = 一档（点动作，后台跑）；连吃 3 次达升级档（≥阈值+2）仍含派 tab 指引
 	assert.equal(b2.onToolCall("web_search"), true);
-	assert.ok(b2.onToolResult("web_search")?.includes("后台跑"), "一档文案点动作");
-	for (const _ of [1, 2]) b2.onToolCall("fetch_content");
-	assert.ok(b2.onToolResult("fetch_content")?.includes("tab_spawn"), "升级档文案仍指引派 tab");
-	assert.equal(b2.onToolResult("read"), null);
+	assert.equal(b2.onToolCall("fetch_content"), true);
+	assert.equal(b2.onToolCall("read"), false);
 });
 
 test("计数：codemode 嵌套子调用不计数（父调用已计）", () => {
 	const b = new OriginBudget(cfg({ softThreshold: 1 }));
 	assert.equal(b.onToolCall("bash", { nested: true }), false);
 	assert.equal(b.onToolCall("bash", { nested: true }), false);
-	// 嵌套的没算进来，第 1 次真实长动作计数
+	// 嵌套的没算进来，第 1 次真实非豁免工具计数
 	assert.equal(b.onToolCall("bash"), true);
 });
 
-/* ------------------------------ 软阈值 ------------------------------ */
+/* ------------------------------ 软阈值（计数面） ------------------------------ */
 
-test("软阈值：第 3 次起在工具结果尾部附提醒，之前不附", () => {
+test("软阈值：第 3 次起达阈（count >= threshold），之前未达", () => {
 	const b = new OriginBudget(cfg()); // soft=3
 	b.onToolCall("bash");
-	assert.equal(b.onToolResult("bash"), null); // 第 1 次：无提醒
+	assert.ok(b.count < b.threshold); // 第 1 次：未达阈
 	b.onToolCall("bash");
-	assert.equal(b.onToolResult("bash"), null); // 第 2 次：无提醒
+	assert.ok(b.count < b.threshold); // 第 2 次：未达阈
 	b.onToolCall("edit");
-	const note = b.onToolResult("edit"); // 第 3 次：附提醒（一档：点动作，无 tab_spawn）
-	assert.ok(note && note.includes("×3") && note.includes("后台跑"));
-	// 软提醒一行、不含已退役的硬阈值措辞
-	assert.ok(!note.includes("硬阈值") && !note.includes("拦") && !note.includes("不该派遣"));
-	assert.equal(note.split("\n").filter((l) => l.trim()).length, 1);
+	assert.ok(b.count >= b.threshold); // 第 3 次：达阈（提醒改走独立系统卡，接线层验）
 	b.onToolCall("write");
-	assert.ok(b.onToolResult("write")?.includes("×4")); // 第 4 次仍提醒（计数递增）
+	assert.equal(b.count, 4); // 第 4 次：仍计数
 });
 
-/* --- 看板呈现修复单 C：软提醒分级（1 次=点动作；≥软阈+2 次=纪律原文） --- */
+/* ------------------ 纪律警告卡文案（通道改造 2026-11-22） ------------------ */
 
-import { budgetReminderText } from "../domain/origin-budget.ts";
+import { budgetReminderText, disciplineRecallText } from "../domain/origin-budget.ts";
 
-test("分级：软阈 3 下 ×3/×4 一档点动作，×5 起升级档切三要素直白版", () => {
+/* ------------------------- 禁词检查（纪律纪律） ------------------------- */
+const FORBIDDEN = ["预算", "origin", "长动作", "软阈值", "非只读工具调用"];
+const noForbidden = (t: string) => {
+	for (const w of FORBIDDEN) assert.ok(!t.includes(w), `禁词「${w}」不得出现：${t}`);
+};
+
+test("纪律警告卡文案：达阈起每次（系统纪律警告），禁词检查 + 具体动作", () => {
 	const one = budgetReminderText(3, 3);
-	assert.ok(one.includes("长动作 ×3") && one.includes("后台跑") && one.includes("/tmp/xxx.log"), one);
-	assert.ok(!one.includes("tab_spawn"), "一档不点派 tab");
+	noForbidden(one);
+	assert.ok(one.includes("系统纪律警告") && one.includes("连续执行 3 次") && one.includes("替工人干活"), one);
+	assert.ok(one.includes("cmd > /tmp/xxx.log 2>&1 &") && one.includes("tab_spawn"), "动作指令必须具体");
 	const two = budgetReminderText(4, 3);
-	assert.ok(two.includes("长动作 ×4") && two.includes("后台跑"), two);
-	const three = budgetReminderText(5, 3);
-	assert.ok(three.includes("你在替工人干活") && three.includes("已连跑 5 条命令") && three.includes("派 tab_spawn") && three.includes("改后台"), three);
-	assert.ok(!three.includes("CHARTER-PM") && !three.includes("长动作仍前台硬扛"), "升级档去黑话（改写单 2026-11-22）");
-	const four = budgetReminderText(6, 3);
-	assert.ok(four.includes("已连跑 6 条命令") && four.includes("替工人干活"), four);
-	// 执行器同源：onToolResult 第 softThreshold+2 次起给升级档
-	const b = new OriginBudget(cfg()); // soft=3
-	for (let i = 0; i < 5; i++) b.onToolCall("bash");
-	for (let i = 0; i < 4; i++) b.onToolResult("bash");
-	assert.ok(b.onToolResult("bash")?.includes("你在替工人干活"), "第 5 次起升级档（三要素版）");
+	noForbidden(two);
+	assert.ok(two.includes("连续执行 4 次"), two);
 });
 
-test("用户侧 notify 同源分级（补录五十一补记之一）：≥软阈+2 档不再说「考虑派 tab」，与模型侧同口径", async () => {
+test("纪律警告卡文案：≥阈值+2 次升级级（再次警告，语气加重）", () => {
+	const three = budgetReminderText(5, 3);
+	noForbidden(three);
+	assert.ok(three.includes("系统纪律警告·再次") && three.includes("连续执行 5 次"), three);
+	assert.ok(three.includes("秒级返回") && three.includes("tab_spawn") && three.includes("转后台"), three);
+	const four = budgetReminderText(6, 3);
+	noForbidden(four);
+	assert.ok(four.includes("连续执行 6 次"), four);
+});
+
+test("回合开头回顾卡文案：上回合纪律回顾，禁词检查 + 决策前移", () => {
+	const t = disciplineRecallText(7);
+	noForbidden(t);
+	assert.ok(t.includes("上回合纪律回顾") && t.includes("连续执行了 7 次操作没有派遣"), t);
+	assert.ok(t.includes("tab_spawn") && t.includes("只留协调与验收在前台"), t);
+});
+
+test("用户侧 notify 同源分级：第一级/升级级去黑话定稿，禁词检查", async () => {
 	const { budgetNoticeText } = await import("../domain/origin-budget.ts");
-	// 一档（未升级）：保留「考虑 tab_spawn 派遣」的温和措辞 + 明示软阈值
+	// 第一级
 	for (const n of [3, 4]) {
 		const t = budgetNoticeText(n, 3);
-		assert.ok(t.includes(`本回合已 ${n} 次非只读工具调用`) && t.includes("考虑 tab_spawn"), t);
+		noForbidden(t);
+		assert.ok(t.includes(`连续执行 ${n} 次操作未派遣`) && t.includes("tab_spawn"), t);
 	}
-	// 升级档（≥ softThreshold+2）：三要素直白版（改写单 2026-11-22）——角色错位+数字事实+明确动作
+	// 升级级：角色错位 + 明确动作
 	for (const n of [5, 6]) {
 		const t = budgetNoticeText(n, 3);
-		assert.ok(t.includes(`你在替工人干活`) && t.includes(`已连跑 ${n} 条命令`), t);
+		noForbidden(t);
+		assert.ok(t.includes("替工人干活") && t.includes(`连续执行 ${n} 次操作未派遣`), t);
 		assert.ok(t.includes("改后台") && t.includes("tab_spawn"), t);
-		assert.ok(!t.includes("考虑 tab_spawn 派遣"), "升级档不得回退旧温和措辞");
-		assert.ok(!t.includes("CHARTER-PM"), "升级档去黑话");
 	}
-	// 软阈值不是 3 时同域：阈 5 → ×6 仍一档、×7 升级
-	assert.ok(budgetNoticeText(6, 5).includes("考虑 tab_spawn"), budgetNoticeText(6, 5));
-	assert.ok(budgetNoticeText(7, 5).includes("替工人干活"), budgetNoticeText(7, 5));
+	// 阈值不是 3 时同域
+	noForbidden(budgetNoticeText(6, 5));
+	noForbidden(budgetNoticeText(7, 5));
 });
 
-test("软提醒只加计数工具的结果，轻只读不加", () => {
+test("执行器退役 onToolResult：计数器不再暴露结果尾部追加通道", () => {
+	const b = new OriginBudget(cfg());
+	assert.equal((b as unknown as { onToolResult?: unknown }).onToolResult, undefined, "onToolResult 已删除（工具结果纯净）");
+});
+
+test("工具结果纯净：豁免与非豁免工具结果均不再被改写（onToolResult 已退役）", () => {
+	// 通道改造 2026-11-22：tool_result 钩子不再追加提醒（handlers 层已验），
+	// 计数器层面 = onToolResult 方法已删除；此处验豁免工具计数面不变。
 	const b = new OriginBudget(cfg());
 	b.onToolCall("bash");
 	b.onToolCall("bash");
 	b.onToolCall("bash"); // 3 次
-	b.onToolResult("bash");
-	assert.equal(b.onToolResult("read"), null); // read 豁免，不附提醒
+	assert.equal(b.onToolCall("read"), false); // read 豁免，不计数
+	assert.equal(b.count, 3);
 });
-
-test("纯软模式：长动作永不拦截（连续多次也只提醒）", () => {
+test("纯软模式：连续多次也只计数提醒，永不拦截（无 block 路径）", () => {
 	const b = new OriginBudget(cfg());
 	for (let i = 0; i < 30; i++) assert.equal(b.onToolCall("bash"), true);
-	// 30 次长动作全部放行：只会在结果尾部提醒，无 block/release 路径存在
-	const note = b.onToolResult("bash");
-	assert.ok(note && note.includes("tab_spawn"));
+	assert.ok(budgetReminderText(b.count, b.threshold).includes("tab_spawn"));
 });
 
 /* ------------------------------ 回合清零 ------------------------------ */
 
-test("回合清零：onInput 后计数复位，提醒从新回合重新算", () => {
+test("回合清零：onInput 后计数复位，新回合重新算", () => {
 	const b = new OriginBudget(cfg());
 	for (let i = 0; i < 5; i++) b.onToolCall("bash");
-	assert.ok(b.onToolResult("bash"));
+	assert.ok(b.count >= b.threshold);
 	b.onInput(); // 新回合
 	b.onToolCall("bash");
-	assert.equal(b.onToolResult("bash"), null); // 新回合第 1 次：无提醒
+	assert.ok(b.count < b.threshold, "新回合第 1 次：未达阈");
 });
 
 /* ------------------------------ 配置解析 ------------------------------ */
@@ -262,24 +274,24 @@ test("配置向后兼容：老配置仍能关闭（enabled:false + 老 longTools
 
 /* ------------------ 用户可见形态（2026-11-17 拍板） ------------------ */
 
-test("⑤ 用户可见形态：状态栏预算行随计数产出，0 次不占位，达阈带 ⚠", () => {
+test("⑤ 用户可见形态：状态栏纪律行随计数产出，0 次不占位，达阈带 ⚠", () => {
 	assert.equal(budgetStatusText(0, 3), null, "0 次不占状态栏");
-	assert.equal(budgetStatusText(1, 3), "预算 1/3");
-	assert.equal(budgetStatusText(2, 3), "预算 2/3");
-	assert.equal(budgetStatusText(3, 3), "预算 3/3 ⚠", "达软阈值有可见标记（用户能看见我被提醒过）");
-	assert.equal(budgetStatusText(7, 3), "预算 7/3 ⚠");
+	assert.equal(budgetStatusText(1, 3), "纪律 1/3");
+	assert.equal(budgetStatusText(2, 3), "纪律 2/3");
+	assert.equal(budgetStatusText(3, 3), "纪律 3/3 ⚠", "达阈有可见标记（用户能看见我被提醒过）");
+	assert.equal(budgetStatusText(7, 3), "纪律 7/3 ⚠");
 	// 执行器同源透出（状态栏与计数同一份数）
 	const b = new OriginBudget(cfg());
 	assert.equal(b.statusText, null);
 	b.onToolCall("bash");
 	b.onToolCall("bash");
 	b.onToolCall("bash");
-	assert.equal(b.statusText, "预算 3/3 ⚠");
+	assert.equal(b.statusText, "纪律 3/3 ⚠");
 	b.onInput();
 	assert.equal(b.statusText, null, "新回合归零");
 });
 
-test("⑤ 用户可见提醒文案：与模型侧提醒同数同阈值，单行", () => {
+test("⑤ 用户可见提醒文案：与模型侧提醒同数，单行", () => {
 	const note = budgetNoticeText(3, 3);
 	assert.ok(note.includes("3") && note.includes("tab_spawn"));
 	assert.equal(note.split("\n").filter((l) => l.trim()).length, 1);

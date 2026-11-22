@@ -117,6 +117,8 @@ export const MSG_BOARD = "tab-board";
 export const MSG_COUNTS = "tab-counts";
 /** 纪律回顾卡（补录五十二层 A：session_start 注入的上一回合违规回顾；triggerTurn:false）。 */
 export const MSG_VIOLATION_RECALL = "tab-violation-recall";
+/** 纪律提醒卡类型（纪律提醒通道改造 2026-11-22：独立系统卡，不进 tool_result）。 */
+export const MSG_DISCIPLINE_NOTICE = "discipline-notice";
 
 /** 台账目录覆盖（集成测试/场地隔离用）。 */
 export const BOARD_DIR_ENV_VAR = "PI_PROJECT_SWITCHER_BOARD_DIR";
@@ -1550,6 +1552,15 @@ export default function boardExtension(pi: ExtensionAPI) {
 
 	// 纪律回顾卡（补录五十二层 A）：与看板卡同底色，一眼可辨「开工看到的是系统回顾」
 	pi.registerMessageRenderer<{ at?: string }>(MSG_VIOLATION_RECALL, (message, { outputPad }, theme) => {
+		const raw = typeof message.content === "string" ? message.content : "";
+		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
+		box.addChild(new Text(raw, 0, 0));
+		return box;
+	});
+
+	// 纪律提醒卡（纪律提醒通道改造 2026-11-22）：独立系统卡（discipline-notice），
+	// 与看板卡同底色样板——回合内警告与回合开头回顾共用此类型
+	pi.registerMessageRenderer<{ at?: string }>(MSG_DISCIPLINE_NOTICE, (message, { outputPad }, theme) => {
 		const raw = typeof message.content === "string" ? message.content : "";
 		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
 		box.addChild(new Text(raw, 0, 0));

@@ -64,6 +64,8 @@ import {
 	ORIGIN_BUDGET_CONFIG_FILE,
 	ORIGIN_BUDGET_ENV_VAR,
 	budgetNoticeText,
+	budgetReminderText,
+	disciplineRecallText,
 	resolveOriginBudget,
 } from "./domain/origin-budget.ts";
 import { supervisionSeatGate } from "./domain/board-core.ts";
@@ -78,7 +80,7 @@ import {
 	writeSnapshotFile,
 	EXPECTED_SILENCE_ENV_VAR,
 } from "./domain/snapshot.ts";
-import { currentSnapshots, noteInboundEvent, ownSessionIdForGate, errorPauseRejectReason, MSG_VIOLATION_RECALL as MSG_VIOLATION_RECALL_TYPE } from "./board/board.ts";
+import { currentSnapshots, noteInboundEvent, ownSessionIdForGate, errorPauseRejectReason, MSG_VIOLATION_RECALL as MSG_VIOLATION_RECALL_TYPE, MSG_DISCIPLINE_NOTICE as MSG_DISCIPLINE_NOTICE_TYPE } from "./board/board.ts";
 import {
 	effectiveViolationState,
 	endTurnViolationState,
@@ -169,6 +171,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	const IDLE_STATUS_KEY = "tab-idle";
 	/** 回合预算状态栏 key（origin/PM 席；2026-11-17 软提醒用户可见）。 */
 	const BUDGET_STATUS_KEY = "origin-budget";
+	/** 纪律卡类型（纪律提醒通道改造 2026-11-22：独立系统卡，不进 tool_result）。 */
+	const MSG_DISCIPLINE_NOTICE = MSG_DISCIPLINE_NOTICE_TYPE;
 	/** 纪律回顾卡片类型（补录五十二层 A：session_start 注入的上一回合违规回顾）。 */
 	const MSG_VIOLATION_RECALL = MSG_VIOLATION_RECALL_TYPE;
 
@@ -1095,27 +1099,49 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			});
 			// 用户可见形态（2026-11-17）：状态栏预算行随计数刷新；达软阈即 notify 一次。
 			// 刚达阈那一次才发通知（count === threshold 且本次计数把它推上去）。
-			if (countedNow) {
-				const b = s.originBudget;
-				refreshBudgetStatus(b.count === b.threshold);
+			const b = s.originBudget;
+			// 纪律提醒通道改造拍板①：达软阈值（含达阈后每次）→ 独立系统卡注入
+			//（不进 tool_result）；状态栏纪律行照旧刷新。卡文分级在 budgetReminderText。
+			if (countedNow && b.count >= b.threshold) {
+				try {
+					pi.sendMessage(
+						{ customType: MSG_DISCIPLINE_NOTICE, content: budgetReminderText(b.count, b.threshold), display: true, details: { at: new Date().toISOString(), count: b.count } },
+						{ triggerTurn: false },
+					);
+				} catch (err) {
+					debugLog("[pi-project-switcher]", `discipline notice inject failed: ${err instanceof Error ? err.message : String(err)}`);
+				}
 			}
+			if (countedNow) refreshBudgetStatus(b.count === b.threshold);
 		}
 	});
-	pi.on("tool_result", (event) => {
-		// origin 回合预算软提醒：追加到该次工具结果尾部（不拦截，只提醒）
-		if (!s.originBudget) return;
-		const note = s.originBudget.onToolResult(event.toolName);
-		if (!note) return;
-		return {
-			content: [...event.content, { type: "text" as const, text: note }],
-			// 保留 structuredContent（本地类型版本可能未声明该字段，故取而转之）
-			...((event as { structuredContent?: unknown }).structuredContent !== undefined
-				? { structuredContent: (event as { structuredContent?: unknown }).structuredContent }
-				: {}),
-		};
+	pi.on("tool_result", () => {
+		// 纪律提醒通道改造（2026-11-22 拍板）：工具结果纯净——不再在此追加提醒。
+		// 提醒改为独立系统卡：tool_call 计数达软阈值（含达阈后每次）时经
+		// sendMessage{triggerTurn:false} 注入 discipline-notice 卡（见 tool_call 钩子内）。
+		return undefined;
 	});
 	pi.on("turn_start", () => snap()?.onTurnStart());
 	pi.on("agent_start", () => snap()?.onAgentStart());
+	pi.on("agent_start", () => {
+		// 纪律提醒通道改造拍板②：回合开头回顾——上一回合最终计数达软阈值时，
+		// 新回合开头注入「上回合纪律回顾」卡（决策位前移）。数据源 = violation-state
+		// 已落盘的 lastTurnViolations（不新建第二套落盘）。门槛与启动注入同口径：
+		// 未达软阈不敲打（过度噪音会让提醒贬值）。
+		const b = s.originBudget;
+		if (!b) return;
+		try {
+			const st = effectiveViolationState(readViolationState(resolveStateRoot()));
+			if (st.lastTurnViolations >= b.threshold && st.lastTurnViolations > 0) {
+				pi.sendMessage(
+					{ customType: MSG_DISCIPLINE_NOTICE, content: disciplineRecallText(st.lastTurnViolations), display: true, details: { at: new Date().toISOString(), recall: true } },
+					{ triggerTurn: false },
+				);
+			}
+		} catch (err) {
+			debugLog("[pi-project-switcher]", `discipline recall inject failed: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	});
 	// 注入事务化（2026-11-20 事故单）②：注入后机械核销——消息落地进入本回合
 	// 时，把 pending 标记升级为 confirm（幂等：已 confirm 跳过）。零 LLM，
 	// 下轮 tick 的 mayReinject 门/重注入判定据此不再误判为未注入。

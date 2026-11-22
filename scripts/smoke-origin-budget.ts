@@ -1,9 +1,9 @@
 /**
- * 冒烟：无配置文件场地，第三次长动作出现软提醒（不拦截）。
+ * 冒烟：无配置文件场地默认启用；达阈纪律警告卡分级文案纯函数验证。
  *
- * 纯机械验证（不发模型请求）：模拟 handlers.ts 的接线——无文件 + 无 env →
- * resolveOriginBudget 落到 DEFAULT_ORIGIN_BUDGET → OriginBudget 计数，
- * 第 1/2 次 tool_result 无提醒，第 3 次有；长动作永不拦截。
+ * 纯机械验证（不发模型请求）：无文件 + 无 env →
+ * resolveOriginBudget 落到 DEFAULT_ORIGIN_BUDGET；达阈文案分级
+ *（一档点动作/升级档加重）；长动作永不拦截（无 block 路径）。
  * 同时验老配置文件（带退役字段）容忍忽略不报错不警告。
  *
  * 跑法：cd code && npx tsx scripts/smoke-origin-budget.ts
@@ -15,6 +15,7 @@ import {
 	ORIGIN_BUDGET_CONFIG_FILE,
 	ORIGIN_BUDGET_ENV_VAR,
 	OriginBudget,
+	budgetReminderText,
 	resolveOriginBudget,
 } from "../domain/origin-budget.ts";
 
@@ -38,23 +39,21 @@ assert.deepEqual(budget.warnings, []);
 assert.ok(!("hardThreshold" in (budget.config as Record<string, unknown>)), "归一化配置不含退役字段");
 
 const b = new OriginBudget(budget.config);
-const results: (string | null)[] = [];
-for (let i = 0; i < 4; i++) {
-	b.onToolCall("bash"); // 计数路径不含拦截分支；第 N 次照常放行
-	results.push(b.onToolResult("bash"));
-}
-assert.equal(results[0], null);
-assert.equal(results[1], null);
-// 看板呈现修复单 C：分级文案——×3/×4 一档（点动作），第 5 次起升级档（CHARTER-PM 三·9）
-assert.match(results[2]!, /长动作 ×3/);
-assert.match(results[2]!, /后台跑/);
-assert.match(results[3]!, /长动作 ×4/);
-assert.doesNotMatch(results[3]!, /tab_spawn/, "一档不点派 tab");
+for (let i = 0; i < 4; i++) b.onToolCall("bash"); // 计数路径不含拦截分支；第 N 次照常放行
+// 纪律提醒通道改造（2026-11-22）：tool_result 钩子退役，提醒改独立系统卡；
+// smoke 改验达阈文案分级（通道接线属单测/真机面，纯函数面在此验）。
+const t3 = budgetReminderText(3, 3);
+const t5 = budgetReminderText(5, 3);
+assert.match(t3, /系统纪律警告/);
+assert.match(t3, /后台/);
+assert.doesNotMatch(t3, /预算|origin|长动作|软阈值/, "禁词");
+assert.match(t5, /系统纪律警告·再次/);
+assert.match(t5, /tab_spawn/);
 
 // 老格式场地文件容忍忽略
 const old = resolveOriginBudget({ fileRaw: '{"softThreshold":3,"hardThreshold":999,"maxConsecutiveBlocks":3}', defaultConfig: DEFAULT_ORIGIN_BUDGET });
 assert.ok(old.config && old.config.softThreshold === 3);
 assert.deepEqual(old.warnings, []);
 
-console.log("smoke OK: 无配置文件场地第 3 次长动作出现软提醒（不拦截，分级文案一档），老配置字段容忍忽略");
-console.log("提醒样例:", results[2]!.trim());
+console.log("smoke OK: 无配置文件场地默认启用；达阈纪律警告卡分级文案（一档点动作/升级档加重），老配置字段容忍忽略");
+console.log("提醒样例:", t3);

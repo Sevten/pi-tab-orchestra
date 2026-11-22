@@ -160,44 +160,53 @@ export function resolveOriginBudget(sources: {
 }
 
 /**
- * 状态栏预算行（origin 席位件，2026-11-17 拍板：软提醒必须用户可见）。
+ * 状态栏纪律行（origin 席位件，2026-11-17 拍板：软提醒必须用户可见；
+ * 纪律提醒通道改造 2026-11-22：状态栏「预算 N/3」改「纪律 N/3」）。
  * 用户可见形态复用既有 `ctx.ui.setStatus` 面（与自退计时 `tab-idle` 同一注入面，
- * 不引入新通道）：`预算 2/3`（未达阈）/ `预算 3/3 ⚠`（达阈）。
+ * 不引入新通道）：`纪律 2/3`（未达阈）/ `纪律 3/3 ⚠`（达阈）。
  * 计数 0 时返回 null（不占状态栏——回合刚开始不必打扰）。
  */
 export function budgetStatusText(count: number, threshold: number): string | null {
 	if (!Number.isFinite(count) || count <= 0) return null;
-	return count >= threshold ? `预算 ${count}/${threshold} ⚠` : `预算 ${count}/${threshold}`;
+	return count >= threshold ? `纪律 ${count}/${threshold} ⚠` : `纪律 ${count}/${threshold}`;
 }
 
 /**
- * 模型侧软提醒文案（看板呈现修复单 C，2026-11-18 拍板：分级；
- * 纪律提醒词改写 2026-11-22 拍板：去黑话，三要素直白版）。
+ * 模型侧纪律警告卡文案（纪律提醒通道改造 2026-11-22 拍板：独立系统卡，
+ * 不再追加到工具结果尾部；文案去黑话，用户拍板定稿）。
  *
- * 病灶：PM 席连吃 10 次旧文案「考虑 tab_spawn 派遣」仍前台硬扛（2026-11-18 凌晨实证）
- * ——文案太温和，没说清纪律本身。分级：
- *  - 第 1 次（达到软阈值的那一次）：点动作（后台跑命令）；
- *  - ≥3 次（= 连吃 3 次仍在扛）：三要素点破（改写单拍板）——
- *    ①「你在替工人干活」（角色错位，不再引用 CHARTER-PM 三·9 黑话）；
- *    ②「本回合已连跑 N 条命令」（数字事实，不说「长动作」「预算」）；
- *    ③「立即改后台或派 tab_spawn」（明确动作，含后台语法）。
- * 单行（现有换行断言依赖）。
+ * 病灶：PM 席连吃 10 次旧文案仍前台硬扛（2026-11-18 凌晨实证）——文案太温和、
+ * 且藏在工具结果尾部不够醒目。分级：
+ *  - 达阈起每次（系统纪律警告）：角色错位点破 + 明确动作（后台语法/派 tab）；
+ *  - ≥阈值+2 次（系统纪律警告·再次）：语气加重——协调者回合应秒级返回。
+ * 多行系统卡（独立呈现，非一行尾巴）。
  */
 export function budgetReminderText(count: number, threshold: number): string {
 	if (count >= threshold + 2) {
-		return `【角色错位提醒】你在替工人干活：本回合已连跑 ${count} 条命令。立即改后台（cmd > /tmp/xxx.log 2>&1 &）或派 tab_spawn；继续前台跑将再次提醒`;
+		return `━━━ 系统纪律警告·再次 ━━━\n你本回合已连续执行 ${count} 次操作且仍未派遣。协调者的回合应该秒级返回，工人活在后台 tab 干。现在就派 tab_spawn 或把命令转后台，不要再继续前台执行。━━━━━━━━━━━━━━━━━`;
 	}
-	return `【origin 回合预算】长动作 ×${count}：若无独立交付物，改后台跑（cmd > /tmp/xxx.log 2>&1 &）`;
+	return `━━━ 系统纪律警告 ━━━\n本回合你已连续执行 ${count} 次操作（bash/编辑/搜索等）且未派遣任何后台任务。你在替工人干活。立即：cmd > /tmp/xxx.log 2>&1 & 或 tab_spawn 派后台 tab。━━━━━━━━━━━━━━━━━`;
 }
 
 /**
- * 用户可见提醒文案（notify 行）：与模型侧软提醒同源同数，一眼可辨"我被提醒过"。
+ * 用户可见提醒文案（notify 行）：与模型侧纪律警告卡同源同数，一眼可辨"我被提醒过"。
+ * 纪律提醒通道改造 2026-11-22：去黑话定稿两级文案。
  */
 export function budgetNoticeText(count: number, threshold: number): string {
 	if (count >= threshold + 2) {
-		return `【角色错位提醒】你在替工人干活：本回合已连跑 ${count} 条命令（软阈值 ${threshold}）。应改后台跑或派 tab_spawn。`;
+		return `【纪律提醒】你在替工人干活：本回合已连续执行 ${count} 次操作未派遣。应改后台或派 tab_spawn`;
 	}
-	return `【origin 回合预算】本回合已 ${count} 次非只读工具调用（软阈值 ${threshold}）：考虑 tab_spawn 派遣，保持 origin 回合秒级返回。`;
+	return `【纪律提醒】本回合已连续执行 ${count} 次操作未派遣。应改后台跑或派 tab_spawn`;
+}
+
+/**
+ * 回合开头回顾卡文案（纪律提醒通道改造 2026-11-22 拍板②：决策位前移）。
+ * 上一回合最终计数达软阈值时，新回合开头注入——把「哪些活派后台」的决策
+ * 放在回合开始，而不是第 N 次操作之后才敲打。数据源 = violation-state.ts
+ * 已落盘的 lastTurnViolations（不新建第二套落盘）。
+ */
+export function disciplineRecallText(lastTurnViolations: number): string {
+	return `━━━ 上回合纪律回顾 ━━━\n上个回合你连续执行了 ${lastTurnViolations} 次操作没有派遣。本回合开始时请先决定：哪些活派给后台 tab（tab_spawn），只留协调与验收在前台。━━━━━━━━━━━━━━━━━`;
 }
 
 /**
@@ -263,19 +272,6 @@ export class OriginBudget {
 		if (!this.shouldCount(toolName) || opts?.nested) return false;
 		this.countedCalls += 1;
 		return true;
-	}
-
-	/**
-	 * tool_result 钩子：返回要追加到该次结果尾部的提醒文本，或 null。
-	 * 软阈值提醒（第 softThreshold 次起每次附），一行、不拦截。
-	 */
-	onToolResult(toolName: string): string | null {
-		if (!this.shouldCount(toolName)) return null;
-		if (this.countedCalls >= this.cfg.softThreshold) {
-			// 分级文案（看板呈现修复单 C）：1 次=点动作，≥阈值+2 次升级到纪律原文
-			return "\n\n" + budgetReminderText(this.countedCalls, this.cfg.softThreshold);
-		}
-		return null;
 	}
 
 	/** 状态栏文本（用户可见；0 次 = null 不占位） */

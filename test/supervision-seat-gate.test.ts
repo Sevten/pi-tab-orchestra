@@ -58,6 +58,7 @@ const SID_ORIGIN = "origin-0";
 
 /** 真实装配：createState + registerHandlers（其余注册面不需要，本单只考 handlers 的 session_start 装配）。 */
 async function startupWith(opts: { sessionId: string; marker: boolean; stateRoot: string }) {
+	const sent: Array<{ customType: string; content: string; details?: unknown; options?: { triggerTurn?: boolean } }> = [];
 	const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
 	const api = {
 		on(event: string, handler: (event: unknown, ctx: unknown) => unknown) {
@@ -73,7 +74,9 @@ async function startupWith(opts: { sessionId: string; marker: boolean; stateRoot
 		registerEntryRenderer() {},
 		registerMarkdownTransformer() {},
 		registerToolRenderer() {},
-		sendMessage() {},
+		sendMessage(message: { customType: string; content: string; details?: unknown }, options?: { triggerTurn?: boolean }) {
+			sent.push({ customType: message.customType, content: message.content, details: (message.details ?? undefined) as never, options });
+		},
 		sendUserMessage() {},
 		appendEntry() {},
 		getAllTools: () => [],
@@ -116,7 +119,7 @@ async function startupWith(opts: { sessionId: string; marker: boolean; stateRoot
 		return out;
 	};
 	await fire("session_start", { type: "session_start", reason: "startup" });
-	const snap = { budget: s.originBudget, watchdog: s.watchdogHandle, s, statuses, notifications, fire };
+	const snap = { budget: s.originBudget, watchdog: s.watchdogHandle, s, sent, statuses, notifications, fire };
 	const shutdown = async () => {
 		await fire("session_shutdown", { type: "session_shutdown", reason: "quit" });
 		s.ctlServer?.stop();
@@ -218,10 +221,10 @@ describe("接线端到端：session_start 按席位装配预算/watchdog（真�
 
 /* -------------- ⑤ 软提醒用户可见形态（接线层：setStatus + notify） -------------- */
 
-describe("⑤ 软提醒用户可见：tool_call 计数驱动状态栏预算行并在达阈时 notify", () => {
+describe("⑤ 纪律提醒用户可见：tool_call 计数驱动状态栏纪律行并在达阈时 notify + 独立系统卡", () => {
 	const saved = new Map(KEY.map((k) => [k, process.env[k]]));
 	try {
-		test("计数逐次可见：状态栏「预算 1/3」→「2/3」；第三次「3/3 ⚠」+ notify；豁免工具不驱动", async () => {
+		test("计数逐次可见：状态栏「纪律 1/3」→「2/3」；第三次「3/3 ⚠」+ notify + discipline-notice 卡；tool_result 纯净", async () => {
 			openRegistry(regFile).save([]);
 			setEnv({
 				PI_PROJECT_SWITCHER_REGISTRY: regFile,
@@ -234,25 +237,62 @@ describe("⑤ 软提醒用户可见：tool_call 计数驱动状态栏预算行�
 				const statuses = h.statuses;
 				const notices = h.notifications;
 				await h.fire("input", { type: "input", text: "干活", source: "interactive" });
-				assert.equal(statuses.get("origin-budget"), undefined, "新回合：预算行归零不占位");
+				assert.equal(statuses.get("origin-budget"), undefined, "新回合：纪律行归零不占位");
 				await h.fire("tool_call", { toolName: "bash", input: {} });
-				assert.equal(statuses.get("origin-budget"), "预算 1/3", "第 1 次计数即用户可见");
+				assert.equal(statuses.get("origin-budget"), "纪律 1/3", "第 1 次计数即用户可见（通道改造 2026-11-22：改纪律口径）");
 				await h.fire("tool_call", { toolName: "web_search", input: {} }); // 第三方工具也计数
-				assert.equal(statuses.get("origin-budget"), "预算 2/3");
+				assert.equal(statuses.get("origin-budget"), "纪律 2/3");
 				assert.equal(notices.length, 0, "未达阈不打扰");
+				const sent = h.sent as Array<{ customType: string; content: string; options?: { triggerTurn?: boolean } }>;
+				const noticesBefore = sent.filter((m) => m.customType === "discipline-notice").length;
 				await h.fire("tool_call", { toolName: "edit", input: {} });
-				assert.equal(statuses.get("origin-budget"), "预算 3/3 ⚠", "达阈状态行带标记");
+				assert.equal(statuses.get("origin-budget"), "纪律 3/3 ⚠", "达阈状态行带标记");
 				assert.equal(notices.length, 1, "达阈 notify 一次（用户能看见我被提醒过）");
 				assert.ok(notices[0].includes("tab_spawn"), "通知文案与模型侧提醒同源");
+				assert.ok(notices[0].includes("纪律提醒") && !notices[0].includes("预算"), "notify 去黑话");
+				// 独立系统卡（通道改造拍板①）：达阈那一次注入 discipline-notice 卡，不触新回合
+				const cards = sent.filter((m) => m.customType === "discipline-notice");
+				assert.equal(cards.length, noticesBefore + 1, "达阈注入一张纪律警告卡");
+				assert.match(cards.at(-1)!.content, /系统纪律警告/);
+				assert.ok(!cards.at(-1)!.content.includes("预算") && !cards.at(-1)!.content.includes("长动作"), "卡文禁词");
+				assert.equal(cards.at(-1)!.options?.triggerTurn, false, "零新回合");
 				// 未达阈/豁免工具不刷新预算行：豁免工具本身不计数
 				await h.fire("tool_call", { toolName: "read", input: {} });
 				await h.fire("tool_call", { toolName: "tab_spawn", input: {} });
 				assert.equal(h.budget.count, 3, "read/tab_spawn 豁免：计数不变");
-				// 模型侧软提醒照旧追加到计数工具的结果尾部
+				// 工具结果纯净（通道改造拍板①）：tool_result 钩子不再改写结果
 				const res = (await h.fire("tool_result", { toolName: "edit", content: [{ type: "text", text: "ok" }] })) as
 					| { content?: Array<{ text?: string }> }
 					| undefined;
-				assert.ok(res?.content?.some((c) => (c.text ?? "").includes("origin 回合预算")), "模型侧软提醒仍在");
+				assert.ok(res === undefined || res?.content?.every((c) => c.text === "ok"), "tool_result 不再被追加提醒");
+			} finally {
+				await h.shutdown();
+				for (const [k, v] of saved) v === undefined ? delete process.env[k] : (process.env[k] = v);
+			}
+		});
+		test("回合开头回顾卡（通道改造拍板②）：上回合达阈落盘 → agent_start 注入上回合纪律回顾卡", async () => {
+			const dir = join(TMP, "state-recall");
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(
+				join(dir, "violation-state.json"),
+				JSON.stringify({ lastTurnViolations: 5, lastTurnSoftThreshold: 3, lastTurnAt: "2026-11-22T00:00:00.000Z", streak: 2 }),
+				"utf8",
+			);
+			openRegistry(regFile).save([]);
+			setEnv({
+				PI_PROJECT_SWITCHER_REGISTRY: regFile,
+				PI_PROJECT_SWITCHER_STATE_ROOT: dir,
+				PI_PROJECT_SWITCHER_MAILBOX_DIR: mailbox,
+			});
+			const h = await startupWith({ sessionId: SID_ORIGIN, marker: false, stateRoot: dir });
+			try {
+				await h.fire("agent_start", { type: "agent_start" });
+				const sent = h.sent as Array<{ customType: string; content: string; options?: { triggerTurn?: boolean } }>;
+				const recalls = sent.filter((m) => m.customType === "discipline-notice" && m.content.includes("上回合纪律回顾"));
+				assert.equal(recalls.length, 1, "agent_start 注入一张回顾卡");
+				assert.match(recalls[0]!.content, /连续执行了 5 次操作没有派遣/);
+				assert.ok(!recalls[0]!.content.includes("预算") && !recalls[0]!.content.includes("长动作"), "回顾卡禁词");
+				assert.equal(recalls[0]!.options?.triggerTurn, false, "零新回合");
 			} finally {
 				await h.shutdown();
 				for (const [k, v] of saved) v === undefined ? delete process.env[k] : (process.env[k] = v);
