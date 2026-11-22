@@ -1229,8 +1229,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 
 	/**
 	 * 看板推送（v2，双触发点共用）：
-	 * - source="input"（S1 搭便车）：**始终**注入一份看板（活窗 + 欠账 + ⚑ + 异常标记 +
-	 *   机械摘要），不判变、不唤醒；作为回复尾巴进上下文（triggerTurn:false）。
+	 * - source="input"（S1 搭便车）：看板相对呈现面基线（lastPushedBoardText，与 idle 线共用）
+	 *   有变化才注入（2026-11-22 拍板呈现面去重；首见必投）；作为回复尾巴进上下文
+	 *   （triggerTurn:false）。无变化零注入。
 	 * - source="idle"（S2 空闲唤醒）：用户沉默 ≥ PI_PPS_IDLE_PUSH_MIN（tick 侧判定）
 	 *   **且**看板相对上次推送有变化 → 注入看板并起回合；无变化零动作（不烧 token）。
 	 *   唤醒预算（allowWakeTurn，S8）超限 → 不唤醒、不注入，基线不动，等下一次
@@ -1396,10 +1397,25 @@ export default function boardExtension(pi: ExtensionAPI) {
 				}
 			} else {
 				const content = evidence?.length ? `${line}\n${evidence.join("\n")}` : line;
+				// 呈现面去重（2026-11-22 拍板）：搭便车线与 idle 线共用呈现面基线
+				// lastPushedBoardText——上次投递后看板文本没变 → 后来者 silent（呈现冗余
+				// 不重投，ctx 慢性膨胀收敛）；变了 → 照发（变化不丢）。首见必投。
+				// evidence 直推（watchdog 告警等免检通道）不经此门，永远照发。
+				if (
+					!evidence?.length &&
+					wakeDeliveryForm({ boardText: line, lastPushed: lastPushedBoardText, tailSentThisTurn }) === "silent"
+				) {
+					logWakeGate("no-change:pushed", fp ?? sig, "input");
+					lastBoardSignature = sig;
+					lastStates = countsStateOf(records, { ownership });
+					return;
+				}
 				(activePi ?? pi).sendMessage(
 					{ customType: MSG_COUNTS, content, display: true, details: { at: now, source } },
 					{ triggerTurn: false },
 				);
+				tailSentThisTurn = true;
+				lastPushedBoardText = line;
 			}
 		} catch (e) {
 			/* stale：放弃（下个 tick/消息重判），留痕可归因；基线不动（变化不丢） */

@@ -2086,6 +2086,9 @@ export function violationGate(i: ViolationGateInput): { allow: boolean; reason: 
  *  ② `"tail"`（搭便车尾巴，`sendMessage{triggerTurn:false}`）：无变化且本回合尚未
  *     免检投递过——把看板挂进当前回合的回复尾部（零新回合、零唤醒预算）；
  *     同一回合只投一次（`tailSentThisTurn`），否则每 tick 都往上下文塞一份。
+ *     呈现面去重（2026-11-22 拍板）：**两条投递线共用呈现面基线 `lastPushed`**——
+ *     看板行相对上次投递没变 → 后来者 silent（呈现冗余不重投，ctx 慢性膨胀收敛）；
+ *     变了 → 照发（变化不丢）。首见（lastPushed undefined）必投。
  *  ③ `"silent"`：无变化且本回合已投过——**什么都不发**（收官静默期的正确形态：
  *     用户没说话、世界没变化，就没有任何该注入的理由）。
  * 空白看板（用户自己已销账）在 idle 线永不起回合：无信息可读，起了也是噪音。
@@ -2104,6 +2107,10 @@ export function wakeDeliveryForm(i: WakeDeliveryDecisionInput): "turn" | "tail" 
 	const changed = i.lastPushed === undefined || i.boardText !== i.lastPushed;
 	if (!blank && changed) return "turn";
 	if (i.tailSentThisTurn) return "silent";
+	// 呈现面去重（2026-11-22 拍板）：看板行相对上次投递没变 → 后来者 silent。
+	// lastPushedBoardText 由 input 搭便车线与 idle 线共用（board.ts），任一线发出
+	// 后基线即推进，另一线再遇同文本不再重投。
+	if (i.lastPushed !== undefined && i.boardText === i.lastPushed) return "silent";
 	return "tail";
 }
 

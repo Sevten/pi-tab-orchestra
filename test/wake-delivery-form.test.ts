@@ -48,12 +48,16 @@ describe("wakeDeliveryForm（纯函数三选一）", () => {
 		assert.equal(wakeDeliveryForm({ boardText: ROW, lastPushed: "OLD ROW", tailSentThisTurn: true }), "turn");
 	});
 
-	test("② 行没变且本回合未投过 → 免检尾巴（零新回合、零唤醒预算）", () => {
-		assert.equal(wakeDeliveryForm({ boardText: ROW, lastPushed: ROW, tailSentThisTurn: false }), "tail");
+	test("② 行没变 → 呈现面去重 silent（2026-11-22 拍板：两条投递线共用呈现面基线，同文本不重投）", () => {
+		assert.equal(wakeDeliveryForm({ boardText: ROW, lastPushed: ROW, tailSentThisTurn: false }), "silent");
 	});
 
-	test("③ 行没变且本回合已投过 → 彻底静默（收官静默期正确形态）", () => {
+	test("②′ 行没变且本回合已投过 → 彻底静默（收官静默期正确形态）", () => {
 		assert.equal(wakeDeliveryForm({ boardText: ROW, lastPushed: ROW, tailSentThisTurn: true }), "silent");
+	});
+
+	test("②″ 首见必投：lastPushed undefined 非空行恒 turn（起回合），不落 tail 分支", () => {
+		assert.equal(wakeDeliveryForm({ boardText: ROW, lastPushed: undefined, tailSentThisTurn: true }), "turn");
 	});
 
 	test("④ 空白看板（用户已销账）永不起回合——最多一次尾巴，之后静默", () => {
@@ -63,6 +67,7 @@ describe("wakeDeliveryForm（纯函数三选一）", () => {
 		// 接线层传的是 boardZones 判空后的 ""（不是计数行原文）——契约只认空白文本，别传计数行
 		void BLANK;
 		assert.equal(wakeDeliveryForm({ boardText: "", lastPushed: undefined, tailSentThisTurn: true }), "silent");
+		assert.equal(wakeDeliveryForm({ boardText: "", lastPushed: BLANK, tailSentThisTurn: true }), "silent");
 	});
 });
 
@@ -118,6 +123,69 @@ describe("idle 线接线：空唤醒不再起回合（源会话实证形态回�
 
 			// ③ 尾巴形态细节：卡片带 details.tail=true（与搭便车卡区分，看板/日志可辨）
 			for (const t of tails) assert.equal((t.details as { tail?: boolean } | undefined)?.tail, true, "免检尾巴卡自标 tail:true");
+		} finally {
+			delete process.env.PI_PPS_IDLE_PUSH_MIN;
+			cleanupLive(h);
+		}
+	});
+
+	test("呈现面去重（2026-11-22 拍板）：idle 投递后无变化 → 用户 input 不重投同文本；变化后 input 照发且基线推进", async () => {
+		const { resetWakeBudget } = await import("../domain/board-core.ts");
+		const { resetWakeGate } = await import("../board/board.ts");
+		const h = makeLiveHarness();
+		process.env.PI_PPS_IDLE_PUSH_MIN = "0.0001";
+		const evDir = join(h.dir, "events", "test-wdf2");
+		mkdirSync(evDir, { recursive: true });
+		const ev = (e: Record<string, unknown>): string =>
+			JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-wdf2", ...e });
+		try {
+			const mod = await import("../board/board.ts");
+			(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
+			const ctx = liveCtx(h, []);
+			// 场地：一笔真交付（看板行非空）
+			writeFileSync(
+				join(evDir, "events.jsonl"),
+				[
+					ev({ id: "e1", type: "spawn", tab: "web-wdf2", sessionId: "s-wdf2" }),
+					ev({ id: "e2", type: "deliver", tab: "web-wdf2", sessionId: "s-wdf2", deliveryId: "d1", kind: "结论", summary: "首笔交付" }),
+				].join("\n") + "\n",
+			);
+			writeFileSync(
+				join(h.dir, "sess-live-1.json"),
+				JSON.stringify({ v: 1, updatedAt: new Date().toISOString(), tabs: { "web-wdf2": { label: "web-wdf2", project: "b", status: "reported", lastAt: new Date().toISOString() } } }),
+			);
+			await h.handlers.get("session_start")!({}, ctx);
+			resetWakeBudget();
+			resetWakeGate();
+			await sleepMs(400); // 锚定 tick（首 tick 只锚基线）
+			assert.equal(h.sent.length, 0, "锚定 tick 不投递");
+
+			// ① idle 真变化 → 起回合一次（基线锁定为当前看板行）
+			const fs = await import("node:fs");
+			fs.appendFileSync(join(evDir, "events.jsonl"), ev({ id: "e3", type: "deliver", tab: "web-wdf2", sessionId: "s-wdf2", deliveryId: "d2", kind: "结论", summary: "第二笔" }) + "\n");
+			await sleepMs(400);
+			assert.equal(h.sent.length, 1, "真变化 → idle 起一次回合");
+			const idleTurnCount = h.sent.filter((s) => s.customType === "user-message").length;
+			assert.equal(idleTurnCount, 1);
+
+			// ② idle 注入后无变化 → 用户 input（搭便车线）→ 同文本不重投（去重核心断言）
+			const cardsBefore = h.sent.filter((s) => s.customType === "tab-counts").length;
+			await h.handlers.get("input")!({ source: "interactive" }, ctx);
+			const cardsAfter = h.sent.filter((s) => s.customType === "tab-counts").length;
+			assert.equal(cardsAfter, cardsBefore, "同文本搭便车不重投（呈现面去重）");
+
+			// ③ 变化后 input → 照发（变化不丢），且基线推进：再来一次同文本 input 又静默
+			fs.appendFileSync(join(evDir, "events.jsonl"), ev({ id: "e4", type: "deliver", tab: "web-wdf2", sessionId: "s-wdf2", deliveryId: "d3", kind: "结论", summary: "第三笔" }) + "\n");
+			await sleepMs(400); // idle 线可能先带出；无论谁带，基线都已推进
+			const mid = h.sent.filter((s) => s.customType === "tab-counts").length + h.sent.filter((s) => s.customType === "user-message").length;
+			assert.ok(mid > 0 + idleTurnCount, "变化后至少一条投递");
+			const before2 = h.sent.length;
+			await h.handlers.get("input")!({ source: "interactive" }, ctx);
+			assert.equal(
+				h.sent.filter((s) => s.customType === "tab-counts").length,
+				h.sent.slice(0, before2).filter((s) => s.customType === "tab-counts").length,
+				"基线推进后同文本再 input 又静默",
+			);
 		} finally {
 			delete process.env.PI_PPS_IDLE_PUSH_MIN;
 			cleanupLive(h);
