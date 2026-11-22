@@ -169,7 +169,7 @@ test("tail 二级裁剪：超 tail 丢最老轮并标注区间", () => {
 		f.add("assistant", `回答${i}`);
 	}
 	const out = renderHistory(loadReading(contentOf(f.lines)), { view: "messages", tail: 2 }).text;
-	assert.ok(out.includes("第 1–3 轮因体积省略"));
+	assert.ok(out.includes("第 1–3 轮因全局体积预算省略"), "透明化标注（含原因与绕行建议）");
 	assert.ok(out.includes("问题4"));
 	assert.ok(!out.includes("问题1\n"));
 });
@@ -195,7 +195,7 @@ test("全局预算：超体积从最老轮丢起并标注", () => {
 	const r = loadReading(contentOf(f.lines));
 	assert.ok(r.turns.length === 12);
 	const out = renderHistory(r, { view: "messages" }).text;
-	assert.ok(out.includes("轮因体积省略"));
+	assert.ok(out.includes("轮因全局体积预算省略"));
 	assert.ok(out.includes("问题12")); // 最新轮保留
 	assert.ok(!out.includes("问题1\n")); // 最老轮被丢
 	assert.ok(Buffer.byteLength(out, "utf8") < BUDGET.totalBytes * 1.5);

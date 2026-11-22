@@ -227,6 +227,9 @@ export function recipientLine(r: WatchRecipient | undefined): string {
 /* 信号判定（纯函数）                                                  */
 /* ------------------------------------------------------------------ */
 
+/** 分钟级时长（watchdog detail 用）：不足 1 分钟记秒。 */
+const fmtDurMin = (ms: number): string => (ms < 60000 ? `${Math.round(ms / 1000)}s` : `${Math.round(ms / 60000)}m`);
+
 const ageMin = (at: string | undefined, now: number): number => {
 	const t = Date.parse(at ?? "");
 	if (!Number.isFinite(t)) return NaN;
@@ -277,7 +280,24 @@ export function evaluateSignals(
 		// 第 3 单：预期沉默期预报——有效预报内阈值抬到 max(基线， 预报时长)+grace，
 		// 超过才报（事件留痕「超预报沉默」）；预报到期立即恢复基线（真实沉默照报）。
 		const hung = resolveTurnHungThreshold(th, snap, now);
-		if (snap.phase !== "idle" && Number.isFinite(silentAge) && silentAge >= hung.thresholdMin) {
+		// 单 B #4（2026-11-23 拍板）：watchdog timeout 感知——调用明确带长 timeout
+		// 的不判 hung（「hung vs 长调用」误诊根治）；「无 timeout 声明又无事件」才告警。
+		// 判据：currentTool 在场且已进行时长未超过其声明 timeout（机械提取自快照
+		// summary 的 timeout Ns 字段，snapshot.summarizeToolArgs 原样携带）→ 静默
+		// 视为命令真跑中，跳过 turn-hung。
+		const toolQuiet = ((): { quiet: boolean; note: string } => {
+			const ct = snap.currentTool;
+			if (!ct?.startedAt) return { quiet: false, note: "" };
+			const started = Date.parse(ct.startedAt);
+			if (!Number.isFinite(started)) return { quiet: false, note: "" };
+			const runningMs = now - started;
+			const m = /timeout[ =:]?(\d+)s?/i.exec(ct.summary ?? "");
+			if (!m) return { quiet: false, note: `；当前在跑 ${ct.tool}（无 timeout 声明，已 ${fmtDurMin(runningMs)}）` };
+			const timeoutMs = Number(m[1]) * 1000;
+			if (runningMs <= timeoutMs) return { quiet: true, note: `；当前在跑 ${ct.tool}（timeout ${m[1]}s，已 ${fmtDurMin(runningMs)}，未超）` };
+			return { quiet: false, note: `；当前在跑 ${ct.tool}（timeout ${m[1]}s，已 ${fmtDurMin(runningMs)}，超时未回）` };
+		})();
+		if (snap.phase !== "idle" && Number.isFinite(silentAge) && silentAge >= hung.thresholdMin && !toolQuiet.quiet) {
 			const trail = hung.activeDeclared
 				? `；预期沉默期 ${hung.activeDeclared} 分钟（${snap.expectedSilence?.declaredAt} 申报，grace ${th.silenceGraceMin}）——超预报沉默`
 				: snap.expectedSilence
@@ -289,7 +309,7 @@ export function evaluateSignals(
 				tabSessionId: snap.sessionId,
 				tabLabel: snap.label,
 				tabProject: snap.project,
-				detail: `${snap.label} (${snap.project}) 回合内（phase=${snap.phase}）已 ${Math.round(silentAge)} 分钟无任何事件（阈值 ${hung.thresholdMin}）${trail}${coord}`,
+				detail: `${snap.label} (${snap.project}) 回合内（phase=${snap.phase}）已 ${Math.round(silentAge)} 分钟无任何事件（阈值 ${hung.thresholdMin}）${trail}${toolQuiet.note}${coord}`,
 				at: snap.lastEventAt ?? "",
 			});
 		}

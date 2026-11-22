@@ -203,6 +203,8 @@ export interface LiveStat {
 	errStreak?: number;
 	/** 错误原文（截断）+ 起始时间。 */
 	lastError?: { message: string; at: string };
+	/** 当前在跑的工具调用（单 B #3：看板行调用态，2026-11-23 拍板）。 */
+	currentTool?: { tool: string; summary: string; startedAt: string };
 }
 
 /** 持久化台账（每 origin 会话一份 JSON）。 */
@@ -418,7 +420,7 @@ function userText(content: unknown): string {
  */
 export function mergeSnapshots(
 	records: TabRecord[],
-	snapshots: { label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string; turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string; errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean }[],
+	snapshots: { label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string; turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string; errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean; currentTool?: { tool: string; summary: string; startedAt: string } }[],
 	opts?: { now?: number; freshCutoffMs?: number },
 ): TabRecord[] {
 	const now = opts?.now ?? Date.now();
@@ -435,6 +437,7 @@ export function mergeSnapshots(
 			...(s.model ? { model: s.model } : {}),
 			...(s.errStreak ? { errStreak: s.errStreak } : {}),
 			...(s.lastError ? { lastError: s.lastError } : {}),
+			...(s.currentTool ? { currentTool: s.currentTool } : {}),
 		};
 		const rec = byLabel.get(s.label);
 		if (rec) {
@@ -814,7 +817,22 @@ function liveCols(live: LiveStat | undefined, nowMs: number): { turns: string; a
 	};
 }
 
-/** 明细行排序：⚑提问 > 活窗 > 欠账 > 其余（§15：机械计数排序）。 */
+/**
+ * 看板行调用态（单 B #3，2026-11-23 拍板）：回合内且快照报 currentTool 时，
+ * 相位列缀「（tool: 摘要首段, 已进行时长）」。数据源 = activity-facts 的
+ * currentTool（snapshot.ts tool_execution_start 记录，end 即清）。零 LLM。
+ */
+export function toolRunningTag(live: LiveStat | undefined, nowMs: number): string {
+	const ct = live?.currentTool;
+	if (!ct?.startedAt) return "";
+	const started = Date.parse(ct.startedAt);
+	if (!Number.isFinite(started)) return "";
+	const brief = (ct.summary || ct.tool).replace(/\s+/g, " ").slice(0, 30);
+	return `（${ct.tool}: ${brief}, ${fmtDuration(nowMs - started)}）`;
+}
+
+/**
+ * 明细行排序：⚑提问 > 活窗 > 欠账 > 其余（§15：机械计数排序）。 */
 function urgencyRank(r: TabRecord): number {
 	if ((r.pendingQuestions ?? 0) > 0 || countsOf(r).inQuestions > 0) return 0;
 	if (r.status === "running") return 1;
@@ -1029,7 +1047,7 @@ export function renderBoard(
 		const lc = liveCols(r.live, nowMs);
 		const tag = identityOf(r.label);
 		const status = countsCol(r, { full: opts?.collapse === false }) + (isAnomalousRow(r, opts) ? " · ⚠异常" : "") + (r.summary ? ` · ${oneLineN(r.summary, 40)}` : "");
-		const phase = `${mechPhaseOf(r)}${r.status === "orphan-snapshot" ? "（快照）" : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}${registrySeatTag(r)}`;
+		const phase = `${mechPhaseOf(r)}${mechPhaseOf(r) === "回合内" ? toolRunningTag(r.live, nowMs) : ""}${r.status === "orphan-snapshot" ? "（快照）" : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}${registrySeatTag(r)}`;
 		rows.push({
 			index: indexCol(r.label),
 			identity: tag ? `[${tag}]` : "—",

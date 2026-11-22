@@ -29,6 +29,8 @@ export interface TurnMessage {
 	/** 模型调用错误（stopReason=error）：原文 + 起始（补录四④兜底） */
 	errorMessage?: string;
 	at?: string;
+	/** 来源 entry id（toolResult：完整内容 entryId 直达拉取，单 B #8） */
+	entryId?: string;
 	/** assistant 的工具调用（full 视图展开） */
 	toolCalls?: Array<{ name: string; args: string }>;
 	toolName?: string;
@@ -78,6 +80,8 @@ export interface SessionReading {
 	archivedEntries: RawEntryRecord[];
 	/** 解析时跳过的损坏行数 */
 	parseSkipped: number;
+	/** 活动路径末条 entry 时间（ISO）；空文件 undefined。判活元信号（单 B #12）。 */
+	lastEntryAt?: string;
 }
 
 export interface HistoryOptions {
@@ -135,10 +139,38 @@ function textBlocks(content: unknown): string {
 		.join("\n");
 }
 
+/** 单 B #8：单条 toolResult 结果体最大字符数（超限截断+提示，防 ctx 爆炸）。 */
+export const TOOL_RESULT_MAX_CHARS = 4000;
+
+/** 结果体截断保护：超限中段截断并附「完整内容可按 entryId 拉取」提示。 */
+export function clipToolResult(text: string, entryId?: string): string {
+	if (text.length <= TOOL_RESULT_MAX_CHARS) return text;
+	const hint = entryId
+		? `…[toolResult 截断：原 ${text.length} 字符；完整内容用 view="raw" + entryId="${entryId}" 拉取]`
+		: `…[toolResult 截断：原 ${text.length} 字符；完整内容用 view="raw" 定位 entryId 后拉取]`;
+	const half = Math.floor(TOOL_RESULT_MAX_CHARS / 2);
+	return `${text.slice(0, half)}\n${hint}\n${text.slice(text.length - half)}`;
+}
+
 /** 截断单条消息文本：先单行限长，再中段截断。 */
 export function clipMessage(text: string): string {
 	const lines = text.split("\n").map((l) => capLine(l));
 	return truncateMiddle(lines.join("\n"), BUDGET.message);
+}
+
+// ---- 本地时区渲染（单 B #1，2026-11-23 拍板）：全视图时间戳本地时区化。----
+// pi 无时区配置项；扩展侧渲染层转换。形态 `01:54:40+08`（HH:MM:SS+偏移小时）。
+
+/** ISO/可解析时间 → 本地时区短形态 `HH:MM:SS+H`（同日省日期；不可解析原样返回）。 */
+export function fmtLocalTime(ts: string | number | undefined): string {
+	if (ts == null || ts === "") return "?";
+	const d = new Date(ts);
+	if (Number.isNaN(d.getTime())) return String(ts);
+	const p = (n: number) => String(n).padStart(2, "0");
+	const offMin = -d.getTimezoneOffset();
+	const sign = offMin >= 0 ? "+" : "-";
+	const offH = Math.abs(Math.round(offMin / 60));
+	return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}${sign}${offH}`;
 }
 
 // ---- raw 视图（补录二十九：compaction/custom 等条目显影）----
@@ -158,7 +190,22 @@ export function rawEntryLine(entry: SessionEntry): string {
 			const msg = entry.message as { role?: string; content?: unknown; stopReason?: string };
 			const first = textBlocks(msg.content).split("\n")[0] ?? "";
 			const stop = msg.stopReason && msg.stopReason !== "stop" ? ` stopReason=${msg.stopReason}` : "";
-			return `role=${msg.role ?? "?"}${stop} ${clipMessage(first)}`;
+			// 单 B #2（2026-11-23 拍板）：assistant 摘要补 toolCall 名+参数摘要（含
+			// timeout）——「僵死 vs 长调用」误诊根治：看 raw 行即知模型宣布了什么调用。
+			let calls = "";
+			if (msg.role === "assistant" && Array.isArray(msg.content)) {
+				const parts = msg.content
+					.filter((b): b is { type: string; name?: string; arguments?: Record<string, unknown> } =>
+						typeof b === "object" && b !== null && (b as { type?: string }).type === "toolCall" && typeof (b as { name?: unknown }).name === "string")
+					.map((b) => {
+						const args = b.arguments ?? {};
+						const to = args["timeout"];
+						const argBrief = typeof to === "number" ? `timeout ${to}s` : Object.keys(args).slice(0, 2).join(",") || "";
+						return `${b.name}${argBrief ? `(${argBrief})` : ""}`;
+					});
+				if (parts.length) calls = ` toolCall: ${parts.join(" + ")}`;
+			}
+			return `role=${msg.role ?? "?"}${stop}${calls} ${clipMessage(first)}`;
 		}
 		case "compaction": {
 			const c = entry as { summary?: string; tokensBefore?: number; firstKeptEntryId?: string; details?: unknown };
@@ -275,9 +322,23 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 	const skipped = parsed.length - entries.length;
 	// leaf 缺省 = 文件末条 entry（pi 的缺省逻辑在 SessionManager 层，builder 需要显式传入）
 	const defaultLeaf = entries.length ? entries[entries.length - 1].id : null;
-	const leaf = branchLeaf ?? defaultLeaf;
-	// 校验 branchLeaf 存在（不存在时诚实报错，不静默回退活动路径）
+	// 单 B #10（2026-11-23 拍板）：branchLeaf 前缀容错——只给前 8 位等短前缀时，
+	// 在全部分支 leaf 唯一匹配时自动补全（与 entryId 可选 # 前缀同类容错）。
+	let leaf = branchLeaf ?? defaultLeaf;
 	if (branchLeaf && !entries.some((e) => e.id === branchLeaf)) {
+		// 叶子 = 无孩子的 entry；前缀唯一命中才自动补全（多义/零命中保持原样走报错）。
+		const leafIds = entries.filter((e) => !entries.some((x) => x.parentId === e.id)).map((e) => e.id);
+		const matches = leafIds.filter((id) => id.startsWith(branchLeaf));
+		if (matches.length === 1) {
+			leaf = matches[0];
+		} else if (matches.length === 0) {
+			// 叶子无命中时放宽到全体 entry 前缀（树中非叶条目也可能是合法 leaf 目标）
+			const all = entries.filter((e) => e.id.startsWith(branchLeaf)).map((e) => e.id);
+			if (all.length === 1) leaf = all[0];
+		}
+	}
+	// 校验 branchLeaf 存在（不存在时诚实报错，不静默回退活动路径）
+	if (branchLeaf && !entries.some((e) => e.id === leaf)) {
 		throw new Error(`branchLeaf "${branchLeaf}" not found in session file`);
 	}
 	const leafId = leaf;
@@ -291,10 +352,12 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 		const msgs = sessionEntryToContextMessages(entry);
 		for (const msg of msgs) {
 			const role = msg.role;
+			const entryId = typeof (entry as { id?: unknown }).id === "string" ? (entry as { id: string }).id : undefined;
 			if (role === "user") {
 				current = { turn: turns.length + 1, messages: [] };
 				turns.push(current);
-				current.messages.push({ role: "user", text: textBlocks((msg as { content?: unknown }).content) });
+				const uts = typeof (msg as { timestamp?: unknown }).timestamp === "string" || typeof (msg as { timestamp?: unknown }).timestamp === "number" ? String((msg as { timestamp?: unknown }).timestamp) : undefined;
+				current.messages.push({ role: "user", text: textBlocks((msg as { content?: unknown }).content), ...(uts ? { at: uts } : {}) });
 			} else if (role === "assistant" && current) {
 				const content = (msg as { content?: unknown }).content;
 				const text = textBlocks(content);
@@ -312,11 +375,13 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 				// 补录四④：末回合 stopReason=error 的错误原文兜底（直显而非空白）
 				const stopReason = (msg as { stopReason?: string }).stopReason;
 				const errorMessage = typeof (msg as { errorMessage?: unknown }).errorMessage === "string" ? (msg as { errorMessage: string }).errorMessage : undefined;
+				const ts = typeof (msg as { timestamp?: unknown }).timestamp === "string" || typeof (msg as { timestamp?: unknown }).timestamp === "number" ? String((msg as { timestamp?: unknown }).timestamp) : "";
 				current.messages.push({
 					role: "assistant",
 					text,
-					...(errorMessage ? { errorMessage, at: typeof (msg as { timestamp?: unknown }).timestamp === "string" || typeof (msg as { timestamp?: unknown }).timestamp === "number" ? String((msg as { timestamp?: unknown }).timestamp) : "" } : {}),
+					...(errorMessage ? { errorMessage, at: ts } : {}),
 					...(stopReason === "error" && !errorMessage ? { errorMessage: "(provider error, no message)", at: "" } : {}),
+					...(ts ? { at: ts } : {}),
 					...(calls ? { toolCalls: calls } : {}),
 				});
 			} else if (role === "toolResult" && current) {
@@ -326,6 +391,7 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 					text: textBlocks(r.content),
 					toolName: r.toolName,
 					isError: r.isError,
+					...(entryId ? { entryId } : {}),
 				});
 			} else if (role === "system" && current) {
 				// 压缩摘要等系统级注入：如实标注，不冒充对话
@@ -357,6 +423,11 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 		offPathEntries,
 		rawEntries,
 		parseSkipped: skipped,
+		/** 单 B #12：活动路径末条 entry 时间（ISO，渲染层本地时区化）——判活元信号。 */
+		lastEntryAt: (() => {
+			const last = ctxEntries[ctxEntries.length - 1] as { timestamp?: unknown } | undefined;
+			return typeof last?.timestamp === "string" ? last.timestamp : undefined;
+		})(),
 		compaction: (() => {
 			// 活动路径上最后一次压缩（与 buildContextEntries 的取口径一致）
 			const onPath = pathToRoot(entries, leafId);
@@ -413,23 +484,26 @@ export function countActiveTurnsFile(sessionFile: string): number {
 function renderTurn(turn: TurnRecord, view: HistoryView): string {
 	const lines: string[] = [];
 	for (const m of turn.messages) {
-		const body = clipMessage(m.text);
+		// 单 B #8：toolResult 先过结果体截断保护（原始文本口径），再常规限长。
+		const body = m.role === "toolResult" ? clipMessage(clipToolResult(m.text, m.entryId)) : clipMessage(m.text);
+		const at = m.at ? ` · ${fmtLocalTime(m.at)}` : "";
 		if (m.role === "user") {
-			lines.push(`[turn ${turn.turn}] 用户:`);
+			lines.push(`[turn ${turn.turn}] 用户:${at}`);
 			lines.push(body);
 		} else if (m.role === "assistant") {
 			if (body) {
-				lines.push(`[turn ${turn.turn}] 助手:`);
+				lines.push(`[turn ${turn.turn}] 助手:${at}`);
 				lines.push(body);
 			}
 			// 补录四④：错误回合兜底——无正文但带错误原文时直显原文，不渲染空白
-			else if (m.errorMessage) lines.push(`[turn ${turn.turn}] 助手（错误回合）：${clipMessage(m.errorMessage)}${m.at ? ` · ${m.at}` : ""}`);
+			else if (m.errorMessage) lines.push(`[turn ${turn.turn}] 助手（错误回合）：${clipMessage(m.errorMessage)}${m.at ? ` · ${fmtLocalTime(m.at)}` : ""}`);
 			if (view === "full" && m.toolCalls?.length) {
 				for (const c of m.toolCalls) lines.push(`  ⚙ ${c.name}(${c.args})`);
 			}
 		} else if (m.role === "toolResult") {
 			if (view === "full") {
 				lines.push(`  ↳ ${m.toolName ?? "tool"}${m.isError ? " [错误]" : ""}: ${body.split("\n")[0].slice(0, 200)}`);
+				if (body.includes("toolResult 截断")) lines.push(...body.split("\n").slice(1).map((l) => `  ↳ ${l}`));
 			}
 		} else if (m.role === "compaction") {
 			lines.push(`[turn ${turn.turn}]（压缩摘要，非对话原文）:`);
@@ -515,7 +589,7 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 			const needle = opts.q.toLowerCase();
 			sel = sel.filter((e) => `${e.type} ${e.text}`.toLowerCase().includes(needle));
 		}
-		let blocks = sel.map((e) => `[#${e.id}] t${e.turn} ${e.timestamp ?? "?"} ${e.type} · ${e.text}`);
+		let blocks = sel.map((e) => `[#${e.id}] t${e.turn} ${fmtLocalTime(e.timestamp)} ${e.type} · ${e.text}`);
 		while (
 			blocks.length > 1 &&
 			(blocks.reduce((n, b) => n + b.split("\n").length, 0) > BUDGET.totalLines ||
@@ -548,7 +622,7 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 			droppedRaw = [sel[0].turn, sel[sel.length - opts.tail].turn - 1];
 			sel = sel.slice(-opts.tail);
 		}
-		let blocks = sel.map((e) => `[#${e.id}] t${e.turn} ${e.timestamp ?? "?"} ${e.type} · ${e.text}`);
+		let blocks = sel.map((e) => `[#${e.id}] t${e.turn} ${fmtLocalTime(e.timestamp)} ${e.type} · ${e.text}`);
 		while (
 			blocks.length > 1 &&
 			(blocks.reduce((n, b) => n + b.split("\n").length, 0) > BUDGET.totalLines ||
@@ -569,16 +643,27 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 	if (view === "summary") {
 		// 结论级：最后一条 assistant 文本；错误回合兜底（补录四④）：无正文但带
 		// 错误原文时直显原文，而非空白——错误从「埋在文件里等考古」变状态牌可见。
+		// 单 B #5：summary 支持 q 过滤（只取命中轮的末条 assistant 回复）。
+		const needle = opts.q?.toLowerCase();
+		const hit = (t: TurnRecord): boolean =>
+			!needle ||
+			t.messages.some((m) => {
+				const corpus = [m.text, m.toolName ?? ""];
+				for (const c of m.toolCalls ?? []) corpus.push(c.name, c.args);
+				return corpus.join("\n").toLowerCase().includes(needle);
+			});
 		let last: string | null = null;
 		for (let t = reading.turns.length - 1; t >= 0 && last === null; t--) {
+			if (!hit(reading.turns[t])) continue;
 			for (const m of reading.turns[t].messages) {
 				if (m.role !== "assistant") continue;
 				if (m.text.trim()) last = `第 ${reading.turns[t].turn} 轮：\n${clipMessage(m.text)}`;
-				else if (m.errorMessage) last = `第 ${reading.turns[t].turn} 轮（错误回合，无正文）：\n${clipMessage(m.errorMessage)}${m.at ? ` · 起于 ${m.at}` : ""}`;
+				else if (m.errorMessage) last = `第 ${reading.turns[t].turn} 轮（错误回合，无正文）：\n${clipMessage(m.errorMessage)}${m.at ? ` · 起于 ${fmtLocalTime(m.at)}` : ""}`;
 			}
 		}
+		const qNote = needle ? `；q="${opts.q}"（命中轮的末条回复，无命中为空）` : "";
 		return {
-			text: [...head, last ?? "（尚无 assistant 回复）", `— 当前共 ${reading.totalRounds} 轮（branchLeaf=${reading.branchLeaf ?? "?"}）`].join("\n"),
+			text: [...head, last ?? (needle ? `（q="${opts.q}"：无命中轮）` : "（尚无 assistant 回复）"), `— 当前共 ${reading.totalRounds} 轮（branchLeaf=${reading.branchLeaf ?? "?"}${qNote}）`].join("\n"),
 			droppedRange: null,
 			truncated: last !== null && last.length > BUDGET.message,
 		};
@@ -631,7 +716,7 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 			});
 		const before = sliced.length;
 		sliced = sliced.filter(hit);
-		matchNote = `（q="${opts.q}"：${before} 轮中命中 ${sliced.length} 轮）`;
+		matchNote = `（q="${opts.q}"：${before} 轮中命中 ${sliced.length} 轮${opts.fromTurn == null && before > 30 ? `；命中偏多，建议加 fromTurn 收窄或加大 tail` : ""}）`;
 		if (sliced.length === 0) {
 			return {
 				text: [...head, matchNote, "（无命中；可放宽范围或换关键词）"].join("\n"),
@@ -664,9 +749,17 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 	}
 
 	const out = [...head];
-	if (matchNote) out.push(matchNote);
-	if (droppedRange) out.push(`（第 ${droppedRange[0]}–${droppedRange[1]} 轮因体积省略）`);
-	out.push(...blocks);
+	// 单 B #6：footer 头部化——总轮数+增量游标提一行到结果头（长结果第一眼可见）。
 	out.push(`— 当前共 ${reading.totalRounds} 轮（branchLeaf=${reading.branchLeaf ?? "?"}）；增量游标：下次 fromTurn=${reading.totalRounds + 1} 携带本 branchLeaf`);
+	if (matchNote) out.push(matchNote);
+	if (droppedRange) {
+		// 单 B #7：体积省略透明化——附原因与绕行建议（改用 raw/entryId 直达）。
+		out.push(`（第 ${droppedRange[0]}–${droppedRange[1]} 轮因全局体积预算省略——结果超 ${BUDGET.totalLines} 行/${Math.round(BUDGET.totalBytes / 1024)}KB 上限，最老轮先丢；绕行：缩窄 fromTurn/toTurn、加大 tail 前先用 q 过滤，或 view="raw" + entryId 直达目标条目）`);
+	}
+	out.push(...blocks);
+	// 单 B #12：liveness 元信号——末条 entry 时间 + 文件仍在增长提示（排障判活用）。
+	if (reading.lastEntryAt) {
+		out.push(`— 末条 entry：${fmtLocalTime(reading.lastEntryAt)}（本地时区；若远晚于当前时间，文件可能已停增——tab 或已退/挂死）`);
+	}
 	return { text: out.join("\n"), droppedRange, truncated };
 }

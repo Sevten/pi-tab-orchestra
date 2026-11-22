@@ -287,11 +287,14 @@ export function currentSnapshots(): {
 	label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string;
 	turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string;
 	errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean;
+	/** 当前在跑的工具调用（单 B #3：看板行调用态数据源，2026-11-23 拍板）。 */
+	currentTool?: { tool: string; summary: string; startedAt: string };
 }[] {
 	const out: {
 		label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string;
 		turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string;
 		errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean;
+		currentTool?: { tool: string; summary: string; startedAt: string };
 	}[] = [];
 	// 现取 env（STATE_ROOT 常量模块首载冻结：测试/换根场地会读到错误目录）
 	const root = process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT;
@@ -314,6 +317,7 @@ export function currentSnapshots(): {
 				...(s.apiFailStreak > 0 ? { errStreak: s.apiFailStreak } : {}),
 				...(s.lastError ? { lastError: s.lastError } : {}),
 				...(s.dispatched ? { dispatched: true } : {}),
+				...(s.currentTool ? { currentTool: { ...s.currentTool } } : {}),
 			});
 		}
 	} catch {

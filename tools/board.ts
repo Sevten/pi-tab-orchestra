@@ -146,12 +146,15 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			"'messages' (user/assistant dialogue), 'full' (also tool calls and results), 'tree' (list all " +
 			"/tree branches with turn counts and last-message snippets), 'raw' (per-entry JSONL view: " +
 			"type/id/timestamp + key fields per line — compaction shows summary/tokensBefore/firstKeptEntryId/details, " +
-			"custom shows customType/data; for compaction/event debugging). Content search: pass 'q' with " +
-			"messages/full/raw to keep only turns (raw: entries) mentioning it (e.g. q='Error' to locate a failure). " +
-			"Range via fromTurn/toTurn (inclusive, 1-based, machine coordinates from the result footer — " +
-			"the footer always reports totalRounds and the incremental cursor: next fromTurn + branchLeaf; " +
-			"copy those, don't guess numbers). tail keeps the newest N turns of the selection (default 20). " +
-			"Default branch = active path; branchLeaf selects another branch from the tree view.",
+			"custom shows customType/data; for compaction/event debugging; assistant lines include declared " +
+			"toolCall names + timeout so long calls are distinguishable from hangs). All timestamps are " +
+			"rendered in the local timezone (HH:MM:SS+H). Content search: pass 'q' with " +
+			"summary/messages/full/raw to keep only turns (raw: entries) mentioning it (e.g. q='Error' to locate a failure). " +
+			"Range via fromTurn/toTurn (inclusive, 1-based, machine coordinates from the result header — " +
+			"the header always reports totalRounds and the incremental cursor: next fromTurn + branchLeaf; " +
+			"copy those, don't guess numbers). tail keeps the newest N of the selection (default 20; " +
+			"summary/messages/full count turns, raw counts entries). " +
+			"Default branch = active path; branchLeaf selects another branch from the tree view (short unique prefixes OK).",
 		parameters: Type.Object({
 			windowId: Type.Optional(Type.String({ description: "tmux window id of the tab (from tab_board). Requires tmux; for tmux-less origins or exited tabs use label or sessionId." })),
 			label: Type.Optional(Type.String({ description: "Tab label, exact or prefix (from tab_board). Resolves via registry, then the event log — works for exited/closed tabs. A prefix matching several tabs is an explicit error." })),
@@ -161,13 +164,13 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			),
 			fromTurn: Type.Optional(Type.Number({ description: "First turn to include (inclusive, 1-based)." })),
 			toTurn: Type.Optional(Type.Number({ description: "Last turn to include (inclusive)." })),
-			tail: Type.Optional(Type.Number({ description: "Keep only the newest N turns of the selection (default 20)." })),
+			tail: Type.Optional(Type.Number({ description: "Keep only the newest N of the selection (default 20). Semantics by view: summary/messages/full = number of TURNS; raw = number of ENTRIES." })),
 			branchLeaf: Type.Optional(
-				Type.String({ description: "Entry id of a branch leaf (from tree view) to replay that branch." }),
+				Type.String({ description: "Entry id of a branch leaf (from tree view) to replay that branch. Prefix tolerance: first 8+ chars suffice — uniquely-matched leaf ids are auto-completed." }),
 			),
 			q: Type.Optional(
 				Type.String({
-					description: "Content filter for messages/full/raw: keep only turns (raw: entries) mentioning this text (case-insensitive).",
+					description: "Content filter for summary/messages/full/raw: keep only turns (raw: entries) mentioning this text (case-insensitive).",
 				}),
 			),
 			from: Type.Optional(
@@ -213,8 +216,8 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 					params.view === "messages" || params.view === "full" || params.view === "tree" || params.view === "raw"
 						? params.view
 						: "summary";
-				if (params.q && view !== "messages" && view !== "full" && view !== "raw") {
-					return textResult('Error: "q" content filter only applies to view "messages", "full" or "raw".');
+				if (params.q && view !== "messages" && view !== "full" && view !== "raw" && view !== "summary") {
+					return textResult('Error: "q" content filter only applies to view "summary", "messages", "full" or "raw".');
 				}
 				if (params.from && params.from !== "user") {
 					return textResult('Error: "from" only accepts "user" (direct user\u2194tab replies).');
@@ -235,7 +238,8 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 						...(params.from === "user" ? { from: "user" as const } : {}),
 					});
 					// 未读层销读：summary 拉取只销最新一条，full/messages 全销（机械，零 LLM）
-					emitReadEvents(display, view === "summary" ? "summary" : "full");
+					// 未读层销读：summary 拉取只销最新一条，full/messages 全销（机械，零 LLM）
+				emitReadEvents(display, view === "summary" ? "summary" : "full");
 					return textResult(out.text);
 				} catch (err) {
 					return textResult(
