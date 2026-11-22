@@ -31,7 +31,6 @@ import { selfTabRecordBySession, markerFromIdentity } from "../core/self-tab.ts"
 import { sourceCoordsLine } from "../dispatch/templates.ts";
 import { countActiveTurnsFile } from "../domain/session-reader.ts";
 import { emitEvent, projectForTab } from "../core/events.ts";
-import { resolveStateRoot } from "../domain/dispositions.ts";
 import {
 	MSG_DELIVERY,
 	MSG_DOWNLINK,
@@ -39,6 +38,8 @@ import {
 	type DownlinkDetails,
 } from "../questions/questions.ts";
 import { resolveOriginSessionId } from "../delivery/delivery.ts";
+import { findDeadTabIdentity, readAllTabEvents, formatDeadTabMessage } from "../domain/dead-tab-lookup.ts";
+import { resolveStateRoot } from "../domain/dispositions.ts";
 import {
 	piSend,
 	refreshQuestionStatus,
@@ -50,6 +51,22 @@ import {
 } from "../context.ts";
 
 export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState): void {
+	/**
+	 * 死 tab 结构化报错（2026-11-22 拍板单）：寻址失败时查 registry 全量行 + 事件
+	 * 日志 close/exit，能定位目标会话身份则返回结构化建议（三选一）替代裸报错；
+	 * 定位不到（真未知窗口）返回 null，调用方沿用原报错。只读，不复活不寄存。
+	 */
+	const deadTabError = (windowId: string, tabs: { windowId: string; label?: string; sessionFile?: string; sessionId?: string }[]): string | null => {
+		// 先看 reconcile 后的活行集——行在但无 socket 身份是另一条报错路径，不混入。
+		if (tabs.some((t) => t.windowId === windowId)) return null;
+		try {
+			const all = openRegistry().load();
+			const hit = findDeadTabIdentity(windowId, all, readAllTabEvents(resolveStateRoot()));
+			return hit ? formatDeadTabMessage(hit) : null;
+		} catch {
+			return null; // 身份查证失败：裸报错兜底，不虚构
+		}
+	};
 	pi.registerTool({
 		name: "tab_steer",
 		label: "Steer tab mid-run",
@@ -70,7 +87,11 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			});
 			if (m5Deny) return textResult(m5Deny);
 			const resolved = resolveManagedSocket(tabs, params.windowId);
-			if ("error" in resolved) return textResult(String(resolved.error));
+			if ("error" in resolved) {
+				const dead = deadTabError(params.windowId, tabs);
+				if (dead) return textResult(dead);
+				return textResult(String(resolved.error));
+			}
 			const prefixed = `[steer from dispatcher ${basename(process.cwd())}] ${params.message}`;
 			try {
 				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "steer", message: prefixed });
@@ -128,7 +149,11 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			});
 			if (m5Deny) return textResult(m5Deny);
 			const resolved = resolveManagedSocket(tabs, params.windowId);
-			if ("error" in resolved) return textResult(String(resolved.error));
+			if ("error" in resolved) {
+				const dead = deadTabError(params.windowId, tabs);
+				if (dead) return textResult(dead);
+				return textResult(String(resolved.error));
+			}
 			// 发件寻址真身校验（2026-11-20 最小修复单）：解析产物必须锚定 registry 真身，
 			// 否则拒发不落邮箱（幽灵地址邮件永不可取且无任何可见信号）。
 			const anchorError = assertDownlinkTargetAnchored(tabs, params.windowId, resolved.sessionId);
@@ -209,7 +234,11 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			});
 			if (m5Deny) return textResult(m5Deny);
 			const resolved = resolveManagedSocket(tabs, params.windowId);
-			if ("error" in resolved) return textResult(String(resolved.error));
+			if ("error" in resolved) {
+				const dead = deadTabError(params.windowId, tabs);
+				if (dead) return textResult(dead);
+				return textResult(String(resolved.error));
+			}
 			try {
 				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "abort" });
 				if (!resp.success) return textResult(`Error: abort rejected by ${resolved.label}: ${resp.error?.message ?? "unknown"}`);
