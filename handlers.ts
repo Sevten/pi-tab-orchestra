@@ -80,7 +80,8 @@ import {
 	writeSnapshotFile,
 	EXPECTED_SILENCE_ENV_VAR,
 } from "./domain/snapshot.ts";
-import { currentSnapshots, noteInboundEvent, ownSessionIdForGate, errorPauseRejectReason, MSG_VIOLATION_RECALL as MSG_VIOLATION_RECALL_TYPE, MSG_DISCIPLINE_NOTICE as MSG_DISCIPLINE_NOTICE_TYPE } from "./board/board.ts";
+import { currentSnapshots, noteInboundEvent, ownSessionIdForGate, errorPauseRejectReason, takeCompactRequest, isCompactingNow, setCompacting, MSG_VIOLATION_RECALL as MSG_VIOLATION_RECALL_TYPE, MSG_DISCIPLINE_NOTICE as MSG_DISCIPLINE_NOTICE_TYPE } from "./board/board.ts";
+import type { CompactResult } from "./infra/ctl-socket.ts";
 import {
 	effectiveViolationState,
 	endTurnViolationState,
@@ -755,6 +756,10 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				getState: () => ({
 					v: CTL_PROTOCOL_VERSION,
 					isIdle: ctx.isIdle(),
+					// 遥控压缩（2026-11-22 拍板单）：压缩在途自报（origin 门禁/看板可见）
+					isCompacting: isCompactingNow(),
+					// 遥控压缩门禁辅助：pi 会话在跑流式回合（比 phase 更实时）
+					isStreaming: !ctx.isIdle(),
 					// P10 /attach 认窗判据：本会话自报所在窗口（旧版无此字段）
 					...(s.myTmuxWindowId ? { windowId: s.myTmuxWindowId } : {}),
 					// 补录五十 spawn 侧归属判据（比 windowId 更精确）：paneId 由 tmux 分配、
@@ -787,6 +792,54 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					if (!s.snapState) return;
 					s.snapState.declareExpectedSilence(minutes, new Date().toISOString());
 					scheduleSnapshot();
+				},
+				// 遥控压缩（tab_compact，2026-11-22 拍板单）：置 unified 拦截标志 + ctx.compact。
+				// 门禁：isIdle（忙碌回 E_BUSY 不排队——手动压缩会 abort 在跑回合且不续跑，
+				// 绝不腰斉工人）+ compacting 重入拒绝。回执只报 tokensBefore/estimatedTokensAfter/
+				// summaryLen/unified（第一版不暴露 customInstructions）。
+				compact: () => {
+					if (!ctx.isIdle()) {
+						return Promise.reject(new Error("E_BUSY: tab is mid-run — compact refused (never abort a running worker); retry when idle"));
+					}
+					if (isCompactingNow()) {
+						return Promise.reject(new Error("E_COMPACTING: a compaction is already in progress"));
+					}
+					const request = takeCompactRequest();
+					if (!request) {
+						return Promise.reject(new Error("compact pipeline not ready (board extension not wired)"));
+					}
+					const tokensBefore = ctx.getContextUsage()?.tokens ?? null;
+					setCompacting(true);
+					return new Promise<CompactResult>((resolve, reject) => {
+						let settled = false;
+						const finish = (fn: () => void) => {
+							if (settled) return;
+							settled = true;
+							setCompacting(false);
+							fn();
+						};
+						request(); // 置 unified 拦截标志；session_before_compact 命中即走骨架卡
+						try {
+							ctx.compact({
+								onComplete: (result) => {
+									finish(() =>
+										resolve({
+											tokensBefore,
+											estimatedTokensAfter: result.estimatedTokensAfter ?? null,
+											summaryLen: typeof result.summary === "string" ? result.summary.length : null,
+											unified: Boolean((result.details as { unified?: boolean } | undefined)?.unified),
+										}),
+									);
+								},
+								onError: (error) => {
+									finish(() => reject(error instanceof Error ? error : new Error(String(error))));
+								},
+							});
+						} catch (err) {
+							// 发起同步失败（ctx 失效等）：撤销拦截标志，不劫持原生压缩
+							finish(() => reject(err instanceof Error ? err : new Error(String(err))));
+						}
+					});
 				},
 			});
 			s.ctlServer.start();

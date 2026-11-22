@@ -821,6 +821,39 @@ async function probeForeground(): Promise<ForegroundProbe> {
  *  测试多实例——闭包捕获旧 pi 会把空闲唤醒发到旧会话面）。 */
 let activePi: ExtensionAPI | undefined;
 
+/* ---- 遥控压缩（tab_compact，2026-11-22 拍板单）进程级单例态 ----
+ * boardExtension（本文件）是 unified 工厂实例的唯一宿主；handlers.ts 的 ctl
+ * deps 经此桥接 requestUnified 与压缩在途态。压缩完成/失败时置回 idle。 */
+let compactRequest: (() => boolean) | null = null; // unified.requestUnified（boardExtension 装配）
+let compacting = false; // 压缩在途（重入拒绝）
+
+/** handlers.ts（ctl deps）取 compact 发起函数；未装配时 null（如实报 unreachable）。 */
+export function takeCompactRequest(): (() => boolean) | null {
+	return compactRequest;
+}
+
+/** 压缩在途态（ctl getState isCompacting 自报 + compact 重入拒绝判据）。 */
+export function isCompactingNow(): boolean {
+	return compacting;
+}
+
+/** handlers.ts（ctl deps）在压缩发起/收尾时置/清在途态。 */
+export function setCompacting(v: boolean): void {
+	compacting = v;
+}
+
+/** boardExtension 装配 unified 发起函数（进程级单例，重载即重绑）。 */
+function bindCompactRequest(request: () => boolean): void {
+	compactRequest = request;
+}
+
+/** 测试专用注入口（NODE_ENV=test 才可用；生产调用为 no-op 返回 false）。 */
+export function __bindCompactRequestForTest(request: () => boolean): boolean {
+	if (process.env["NODE_ENV"] !== "test") return false;
+	bindCompactRequest(request);
+	return true;
+}
+
 /* ---- 进程级单例状态（ticker 与判变基线跨 session_start 复用；扩展重载/重复装载
    不得堆叠 ticker，也不得让旧闭包把唤醒发到旧会话面） ---- */
 let lastSessionId: string | undefined;
@@ -1085,6 +1118,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 		},
 		buildBoardText,
 	});
+	// 遥控压缩（tab_compact 2026-11-22 拍板单）：unified 发起函数桥接给 handlers
+	// 的 ctl deps（同进程单例态，模块级导出 takeCompactRequest/isCompactingNow）。
+	bindCompactRequest(unified.requestUnified);
 
 	/* ------------------------------------------------------------ */
 	/* 门铃计数：压缩后冻结全量快照 + 常态贴尾单行计数（补录八拍板）     */

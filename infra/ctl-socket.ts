@@ -3,7 +3,7 @@
  *
  * 设计（DESIGN-final §3.3.4，▲已决 2026-11-04）：
  * - 协议对齐 pi RPC（rpc-types）：请求 {id?, type: 命令, ...参数}，
- *   响应 {type:"response", command, success, data?|error}；白名单 getState/steer/abort/remodel。
+ *   响应 {type:"response", command, success, data?|error}；白名单 getState/steer/abort/remodel/expected-silence/compact。
  * - 无 hello（版本并入 getState 响应——`version` 字段 = 本进程加载的代码版本，补录五十）；
  *   无 send（注入走 B1 邮件，socket 只管干预）；
  * - 管理闸门在 origin 工具层（registry 有账的受管 tab），传输层只靠 ctl/ 目录 0700；
@@ -26,7 +26,11 @@ export type CtlRequest =
 	/** 补录五：运行时换当前会话模型（tab 扩展侧 registry 解析 + pi.setModel） */
 	| { id?: string; type: "remodel"; model: string }
 	/** 第 3 单：预期沉默期自报/续报（分钟）；快照自报，watchdog turn-hung 据此抬阈 */
-	| { id?: string; type: "expected-silence"; minutes: number };
+	| { id?: string; type: "expected-silence"; minutes: number }
+	/** 遥控压缩（2026-11-22 拍板单）：遥控目标会话执行 /unified（置 unified 拦截标志 +
+	 *  ctx.compact，走 unified 骨架卡管线）。isIdle 门禁：忙碌回 E_BUSY 不排队——
+	 *  铁律：手动压缩会 abort 在跑回合且不续跑，绝不腰斉工人。isCompacting 判重入。 */
+	| { id?: string; type: "compact" };
 
 /** remodel 成功回执：实际生效的 provider/id（+ 可选 thinking 档位） */
 export interface RemodelResult {
@@ -34,8 +38,26 @@ export interface RemodelResult {
 	thinkingLevel?: string;
 }
 
+/** compact 成功回执：只报四个字段（拍板口径，第一版不暴露 customInstructions）。 */
+export interface CompactResult {
+	tokensBefore: number | null;
+	estimatedTokensAfter?: number | null;
+	summaryLen: number | null;
+	/** true = 走了 unified 骨架卡管线（拦截命中）；false = 落回原生摘要。 */
+	unified: boolean;
+}
+
 export interface CtlError {
-	code: "E_UNKNOWN_COMMAND" | "E_BAD_REQUEST" | "E_INTERNAL" | "E_TIMEOUT" | "E_CONNECT";
+	code:
+		| "E_UNKNOWN_COMMAND"
+		| "E_BAD_REQUEST"
+		| "E_INTERNAL"
+		| "E_TIMEOUT"
+		| "E_CONNECT"
+		/** compact 专属（2026-11-22 拍板单）：目标在跑回合——不排队，绝不腰斉工人 */
+		| "E_BUSY"
+		/** compact 专属：压缩已在进行中（重入拒绝）或上一笔未收尾 */
+		| "E_COMPACTING";
 	message: string;
 }
 
@@ -60,6 +82,9 @@ export interface CtlDeps {
 	remodel(model: string): Promise<RemodelResult>;
 	/** 第 3 单：预期沉默期自报（分钟）；写快照 expectedSilence（重复调用即续报） */
 	declareSilence(minutes: number): void;
+	/** 遥控压缩（2026-11-22 拍板单）：置 unified 标志 + ctx.compact；忙碌/重入 reject，
+	 *  压缩完成（或失败）才 resolve/reject——消息如实上报 origin。 */
+	compact(): Promise<CompactResult>;
 }
 
 /**
@@ -147,13 +172,24 @@ export function handleCtlRequest(line: string, deps: CtlDeps): string | Promise<
 				deps.declareSilence(req.minutes);
 				return echo({ command: "expected-silence", success: true, data: { minutes: req.minutes } });
 			}
+			case "compact": {
+				// 门禁在 deps（tab 侧 knows isIdle/compacting 真值）；此处只负责异步直通。
+				return deps.compact().then(
+					(result) => echo({ command: "compact", success: true, data: { ...result } }),
+					(err: unknown) => {
+						const msg = err instanceof Error ? err.message : String(err);
+						const code = /E_BUSY|E_COMPACTING/.test(msg) ? (msg.includes("E_COMPACTING") ? "E_COMPACTING" : "E_BUSY") : "E_INTERNAL";
+						return echo({ command: "compact", success: false, error: { code, message: msg } });
+					},
+				);
+			}
 			default:
 				return echo({
 					command: String(req.type),
 					success: false,
 					error: {
 						code: "E_UNKNOWN_COMMAND",
-						message: `command "${String(req.type)}" not in whitelist (getState/steer/abort/remodel/expected-silence)`,
+						message: `command "${String(req.type)}" not in whitelist (getState/steer/abort/remodel/expected-silence/compact)`,
 					},
 				});
 		}

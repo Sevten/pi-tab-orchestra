@@ -20,6 +20,11 @@ function fakeDeps() {
 				return { model: `zai/${m}` };
 			},
 			declareSilence: (m: number) => void calls.push(`silence:${m}`),
+			// 遥控压缩（2026-11-22 拍板单）：异步替身，按名字成功/E_BUSY/E_COMPACTING 分路
+			compact: async () => {
+				calls.push("compact");
+				return { tokensBefore: 100000, estimatedTokensAfter: 20000, summaryLen: 3500, unified: true };
+			},
 		},
 	};
 }

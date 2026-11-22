@@ -18,6 +18,7 @@ import {
 	TAB_CLOSE_DESCRIPTION,
 	TAB_REOPEN_DESCRIPTION,
 	TAB_REMODEL_DESCRIPTION,
+	TAB_COMPACT_DESCRIPTION,
 	TAB_HANDOFF_DESCRIPTION,
 	handoffMarker,
 	buildHandoffBrief,
@@ -202,6 +203,48 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 				return textResult(`Remodeled ${resolved.label} → ${applied}${level}. Session history untouched; only the model backing subsequent turns changed.`);
 			} catch (err) {
 				return textResult(unreachableHint(resolved.label, "remodeling") + ` (${err instanceof Error ? err.message : String(err)})`);
+			}
+		},
+	});
+
+	pi.registerTool({
+		name: "tab_compact",
+		label: "Remotely compact a tab's context",
+		description: TAB_COMPACT_DESCRIPTION,
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
+		}),
+		async execute(_id, params) {
+			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			const tabs = registry.reconcile(await tmux.listWindows());
+			const resolved = resolveManagedSocket(tabs, params.windowId);
+			if ("error" in resolved) return textResult(String(resolved.error));
+			try {
+				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "compact" });
+				if (!resp.success) {
+					const code = resp.error?.code ?? "?";
+					const msg = resp.error?.message ?? "unknown";
+					if (code === "E_BUSY")
+						return textResult(
+							`Error: ${resolved.label} is mid-run — compact refused (E_BUSY). A manual compaction aborts the running turn and it will NOT resume; retry when the tab is idle.`,
+						);
+					if (code === "E_COMPACTING")
+						return textResult(`Error: ${resolved.label} is already compacting (E_COMPACTING); wait for it to finish.`);
+					return textResult(`Error: compact rejected by ${resolved.label}: ${msg}`);
+				}
+				const d = (resp.data ?? {}) as {
+					tokensBefore?: number | null;
+					estimatedTokensAfter?: number | null;
+					summaryLen?: number | null;
+					unified?: boolean;
+				};
+				return textResult(
+					`Compacted ${resolved.label}: tokensBefore=${d.tokensBefore ?? "?"} → estimatedTokensAfter=${d.estimatedTokensAfter ?? "?"}, ` +
+						`summaryLen=${d.summaryLen ?? "?"}, unified=${d.unified === true ? "yes (skeleton card + live board landed)" : "no (native fallback)"}. ` +
+						"Post-compaction context = summary + live tab board card.",
+				);
+			} catch (err) {
+				return textResult(unreachableHint(resolved.label, "compacting") + ` (${err instanceof Error ? err.message : String(err)})`);
 			}
 		},
 	});
