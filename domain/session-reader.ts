@@ -72,6 +72,10 @@ export interface SessionReading {
 	offPathEntries: number;
 	/** 活动路径逐条 entry（raw 视图取数；顺序 = 上下文重建顺序） */
 	rawEntries: RawEntryRecord[];
+	/** 活动路径上最后一次压缩点（无压缩为 null）——entryId 寻址与压缩感知报错用 */
+	compaction: { id: string; firstKeptEntryId?: string; tokensBefore?: number } | null;
+	/** 压缩归档段条目（路径上 firstKeptEntryId 之前的部分，重建上下文已省略；raw+entryId 直达用） */
+	archivedEntries: RawEntryRecord[];
 	/** 解析时跳过的损坏行数 */
 	parseSkipped: number;
 }
@@ -80,6 +84,8 @@ export interface HistoryOptions {
 	view: HistoryView;
 	fromTurn?: number;
 	toTurn?: number;
+	/** 条目寻址起点（raw 视图 `[#id]` 前缀里的 id，免疫压缩重排；可带可不带 `#` 前缀） */
+	entryId?: string;
 	tail?: number;
 	branchLeaf?: string;
 	/** 内容锚定过滤：只保留命中的轮（大小写不敏感，匹配消息文本/工具调用/工具结果） */
@@ -351,6 +357,37 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 		offPathEntries,
 		rawEntries,
 		parseSkipped: skipped,
+		compaction: (() => {
+			// 活动路径上最后一次压缩（与 buildContextEntries 的取口径一致）
+			const onPath = pathToRoot(entries, leafId);
+			let last: SessionEntry | null = null;
+			for (const e of onPath) if (e.type === "compaction") last = e;
+			if (!last) return null;
+			const c = last as unknown as { id: string; firstKeptEntryId?: string; tokensBefore?: number };
+			return { id: c.id, ...(c.firstKeptEntryId != null ? { firstKeptEntryId: c.firstKeptEntryId } : {}), ...(c.tokensBefore != null ? { tokensBefore: c.tokensBefore } : {}) };
+		})(),
+		archivedEntries: (() => {
+			// 归档段：压缩点 firstKeptEntryId 之前的路径条目（含压缩点本身不算）。
+			// 仅 raw 视图 + entryId 命中归档段时展示（已归档不冒充现行上下文）。
+			const onPath = pathToRoot(entries, leafId);
+			const comp = onPath.filter((e) => e.type === "compaction").at(-1) as
+				| { id: string; firstKeptEntryId?: string }
+				| undefined;
+			if (!comp?.firstKeptEntryId) return [];
+			const keptIdx = onPath.findIndex((e) => e.id === comp.firstKeptEntryId);
+			if (keptIdx < 0) return [];
+			let t = 0;
+			return onPath.slice(0, keptIdx).map((e) => {
+				if (sessionEntryToContextMessages(e).some((m) => m.role === "user")) t++;
+				return {
+					turn: t,
+					id: e.id,
+					type: e.type,
+					...(typeof (e as { timestamp?: unknown }).timestamp === "string" ? { timestamp: (e as { timestamp: string }).timestamp } : {}),
+					text: rawEntryLine(e),
+				};
+			});
+		})(),
 	};
 }
 
@@ -412,6 +449,30 @@ export interface RenderResult {
 export function renderHistory(reading: SessionReading, opts: HistoryOptions): RenderResult {
 	const { view } = opts;
 	const head: string[] = [];
+	// entryId 寻址（2026-11-22 拍板）：按条目 ID 定位起点，免疫压缩轮号重排。
+	// raw 视图 `[#id]` 前缀直接可拷。压缩点之前的条目在重建上下文里已被归档，
+	// 只有 raw 视图可见；压缩点之后 messages/full 照常回放。
+	let entryFrom: number | undefined;
+	let entryPreCompaction = false;
+	if (opts.entryId) {
+		const want = opts.entryId.startsWith("#") ? opts.entryId.slice(1) : opts.entryId;
+		const idx = reading.rawEntries.findIndex((e) => e.id === want);
+		const archIdx = reading.archivedEntries.findIndex((e) => e.id === want);
+		if (idx < 0 && archIdx < 0 && reading.compaction?.id !== want) {
+			return {
+				text: `Error: entryId "${opts.entryId}" 在活动路径上不存在（可能属于别的分支或拼写有误；raw 视图逐条列出可用 id）`,
+				droppedRange: null,
+				truncated: false,
+			};
+		}
+		const compIdx = reading.rawEntries.findIndex((e) => e.type === "compaction");
+		entryPreCompaction =
+			(compIdx >= 0 && idx < compIdx) ||
+			// 压缩点本身与归档段条目不在重建上下文里（rawEntries 首个即压缩点或其后）
+			reading.archivedEntries.some((e) => e.id === want) ||
+			reading.compaction?.id === want;
+		entryFrom = reading.rawEntries[idx]?.turn;
+	}
 	if (reading.branches.length > 1) {
 		const note = reading.branches
 			.filter((b) => !b.isCurrent)
@@ -434,11 +495,43 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 		return { text: lines.join("\n"), droppedRange: null, truncated: false };
 	}
 
+	// entryId 命中压缩归档段：只 raw 视图直达（归档条目已不在重建上下文，messages/full 无法回放）
+	if (entryPreCompaction) {
+		if (view !== "raw") {
+			return {
+				text: `Error: entryId "${opts.entryId}" 位于压缩归档段（该条目已被摘要，不在现行上下文重建里）。用 view="raw" + entryId 可直达归档原文；压缩点之后的内容用 messages/full。`,
+				droppedRange: null,
+				truncated: false,
+			};
+		}
+		// 归档段 raw 直达：从该条目到压缩点为止
+		const want = opts.entryId!.startsWith("#") ? opts.entryId!.slice(1) : opts.entryId!;
+		const all = [...reading.archivedEntries, ...reading.rawEntries];
+		const startIdx = all.findIndex((e) => e.id === want);
+		const endIdx = all.findIndex((e) => e.type === "compaction");
+		let sel = all.slice(startIdx, endIdx + 1);
+		const lines: string[] = [`（entryId=${opts.entryId} 命中压缩归档段：以下为该条目到压缩点的归档原文）`];
+		if (opts.q) {
+			const needle = opts.q.toLowerCase();
+			sel = sel.filter((e) => `${e.type} ${e.text}`.toLowerCase().includes(needle));
+		}
+		let blocks = sel.map((e) => `[#${e.id}] t${e.turn} ${e.timestamp ?? "?"} ${e.type} · ${e.text}`);
+		while (
+			blocks.length > 1 &&
+			(blocks.reduce((n, b) => n + b.split("\n").length, 0) > BUDGET.totalLines ||
+				Buffer.byteLength(blocks.join("\n"), "utf8") > BUDGET.totalBytes)
+		) {
+			blocks.shift();
+		}
+		lines.push(...blocks);
+		return { text: lines.join("\n"), droppedRange: null, truncated: false };
+	}
+
 	if (view === "raw") {
 		// 补录二十九：逐条目视图——compaction/custom 等事件条目显影，压缩类排查
 		// 不再手写脚本扫 JSONL。轮次窗口/q/tail 与 messages/full 同口径。
 		const all = reading.rawEntries;
-		const fromT = Math.max(0, opts.fromTurn ?? 0);
+		const fromT = Math.max(0, opts.fromTurn ?? entryFrom ?? 0);
 		const maxTurn = all.length ? all[all.length - 1].turn : 0;
 		const toT = opts.toTurn ?? Math.max(maxTurn, fromT);
 		let sel = all.filter((e) => e.turn >= fromT && e.turn <= toT);
@@ -492,13 +585,23 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 	}
 
 	// messages / full：范围 → tail → 单轮预算 → 全局预算
-	const from = Math.max(1, opts.fromTurn ?? 1);
+	const from = Math.max(1, opts.fromTurn ?? entryFrom ?? 1);
 	const to = Math.min(reading.totalRounds, opts.toTurn ?? reading.totalRounds);
 	let sliced = reading.turns.filter((t) => t.turn >= from && t.turn <= to);
 	let droppedRange: [number, number] | null = null;
 	if (sliced.length === 0) {
+		// 压缩感知报错（2026-11-22 拍板②）：轮号在压缩后重排，旧 fromTurn 常
+		// 落在压缩点之前 → 误导性空区间。改为指向 entryId/q 直达。
+		const comp = reading.compaction;
+		const staleNote = comp
+			? `当前会话有压缩点（#${comp.id}，tokensBefore=${comp.tokensBefore ?? "?"}），压缩后轮号自压缩点重排：旧 fromTurn 可能已失效。`
+			: "";
 		return {
-			text: [...head, `（第 ${from}–${to} 轮无记录；当前共 ${reading.totalRounds} 轮）`].join("\n"),
+			text: [
+				...head,
+				`（第 ${from}–${to} 轮无记录；当前共 ${reading.totalRounds} 轮）${staleNote ? "\n" + staleNote : ""}`,
+				comp ? '建议：用 view="raw" + q 过滤定位目标后拿 entryId 直达（entryId 免疫压缩重排），或用 tail 取最新 N 轮。' : "",
+			].filter(Boolean).join("\n"),
 			droppedRange: null,
 			truncated: false,
 		};

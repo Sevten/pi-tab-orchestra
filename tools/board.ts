@@ -229,6 +229,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 						view,
 						...(params.fromTurn != null ? { fromTurn: params.fromTurn } : {}),
 						...(params.toTurn != null ? { toTurn: params.toTurn } : {}),
+						...(params.entryId ? { entryId: params.entryId } : {}),
 						...(tail != null ? { tail } : {}),
 						...(params.q ? { q: params.q } : {}),
 						...(params.from === "user" ? { from: "user" as const } : {}),
