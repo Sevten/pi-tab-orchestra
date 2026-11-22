@@ -107,14 +107,29 @@ export function buildPmCharterBlock(): string {
 	return buildPmCharterFallbackBlock();
 }
 
-/** 注入章程块（triggerTurn:false；显示层失败静默，与看板卡同纪律）。 */
-const injectPmCharter = (pi: ExtensionAPI, ctx: ExtensionContext): void => {
+/**
+ * 幂等守卫（2026-11-22 拍板）：本会话已含同源 MSG_PM_CHARTER 条目（custom_message，
+ * content 与本次将注入内容机械相等 = 正本未变）→ 跳过；内容不同（正本更新过）→ 照注。
+ * 只挂 session_start 线——压缩重注路径无条件补注（旧条目已被收编）。
+ */
+const charterAlreadyPresent = (entries: unknown[], incoming: string): boolean => {
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const e = entries[i] as { type?: string; customType?: string; content?: unknown };
+		if (e?.type === "custom_message" && e.customType === MSG_PM_CHARTER && e.content === incoming) return true;
+	}
+	return false;
+};
+
+/** 注入章程块（triggerTurn:false；显示层失败静默，与看板卡同纪律）。idempotent：session_start 线查在场跳过。 */
+const injectPmCharter = (pi: ExtensionAPI, ctx: ExtensionContext, idempotent = false): void => {
 	const sid = ctx.sessionManager.getSessionId();
 	const seat = seatOf(selfTabRecordBySession(sid), sid);
 	if (seat !== "pm") return;
+	const block = buildPmCharterBlock();
+	if (idempotent && charterAlreadyPresent(ctx.sessionManager.getEntries(), block)) return;
 	try {
 		pi.sendMessage(
-			{ customType: MSG_PM_CHARTER, content: buildPmCharterBlock(), display: true, details: { at: new Date().toISOString() } },
+			{ customType: MSG_PM_CHARTER, content: block, display: true, details: { at: new Date().toISOString() } },
 			{ triggerTurn: false },
 		);
 	} catch {
@@ -130,9 +145,10 @@ export function buildPmCharterFullText(): string {
 }
 
 export function registerPmCharter(pi: ExtensionAPI, _s: ExtensionState): void {
-	// session_start：PM 席入座即章程在场（任务 tab / origin 不注入）
+	// session_start：PM 席入座即章程在场（任务 tab / origin 不注入）；
+	// 幂等守卫：reload/adopt/reopen 亦发 session_start，同源条目在场则跳过（2026-11-22 拍板）
 	pi.on("session_start", (_event, ctx) => {
-		injectPmCharter(pi, ctx);
+		injectPmCharter(pi, ctx, true);
 	});
 	// 压缩后重注：确定性重注，零 LLM（steward-card 同形态；两卡各自 sendMessage，互不覆盖）
 	pi.on("session_compact", (_event, ctx) => {

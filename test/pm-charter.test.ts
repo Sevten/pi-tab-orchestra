@@ -113,11 +113,15 @@ describe("章程块（全文注入形态，2026-11-22）", () => {
 });
 
 describe("注入行为（session_start / session_compact 同一判定）", () => {
-	/** 最小 ExtensionContext 替身：只提供 seatOf 需要的 getSessionId。 */
-	const fakeCtx = (sessionId: string | undefined) => ({ sessionManager: { getSessionId: () => sessionId } }) as never;
+	/**
+	 * 最小 ExtensionContext 替身：getSessionId + getEntries（幂等守卫读在场条目）。
+	 * entries 形态为 custom_message 条目（CustomMessageEntry：type/customType/content）。
+	 */
+	const fakeCtx = (sessionId: string | undefined, entries: unknown[] = []) =>
+		({ sessionManager: { getSessionId: () => sessionId, getEntries: () => entries } }) as never;
 
 	/** 捕获 sendMessage 的 pi 替身。workerMailbox 时注入带 mailbox 的工人身份行。 */
-	function fakePi(sessionId: string | undefined, mailbox?: string): { sent: string[]; pi: never } {
+	function fakePi(sessionId: string | undefined, mailbox?: string, entries: unknown[] = []): { sent: string[]; pi: never } {
 		const sent: string[] = [];
 		// 身份单账本：席位判定读 registry（selfTabRecordBySession）；测试经
 		// PI_PROJECT_SWITCHER_REGISTRY 注入临时 registry 文件。
@@ -129,7 +133,7 @@ describe("注入行为（session_start / session_compact 同一判定）", () =>
 			});
 		}
 		const pi = {
-			on: (_: string, handler: (e: unknown, ctx: unknown) => void) => handler(null, fakeCtx(sessionId)),
+			on: (_: string, handler: (e: unknown, ctx: unknown) => void) => handler(null, fakeCtx(sessionId, entries)),
 			sendMessage: (msg: { content?: string }) => {
 				sent.push(msg.content ?? "");
 			},
@@ -154,6 +158,36 @@ describe("注入行为（session_start / session_compact 同一判定）", () =>
 		assert.ok(sent[0].includes("# CHARTER-PM"));
 		const again = buildPmCharterBlock();
 		assert.equal(sent[0], again, "重注内容与首注确定性一致");
+		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+	});
+
+	/** 在场章程条目替身（custom_message 形态，与 pi.sendMessage 落账同构）。 */
+	const presentEntry = (content: string) => ({ type: "custom_message", customType: "pm-charter", content, display: true });
+
+	test("幂等守卫 ①：新会话无在场条目 → 注入", async () => {
+		const { registerPmCharter } = await import("../board/pm-charter.ts");
+		const { sent, pi } = fakePi("pm-1", pmMailbox);
+		registerPmCharter(pi, {} as never);
+		assert.equal(sent.length, 2, "无在场条目，session_start + compact 均注入");
+		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+	});
+
+	test("幂等守卫 ②：会话已含同源条目 → session_start 跳过，压缩照注", async () => {
+		const { registerPmCharter } = await import("../board/pm-charter.ts");
+		const block = buildPmCharterBlock();
+		const { sent, pi } = fakePi("pm-1", pmMailbox, [presentEntry(block)]);
+		registerPmCharter(pi, {} as never);
+		assert.equal(sent.length, 1, "session_start 跳过，仅 session_compact 无条件补注");
+		assert.equal(sent[0], block, "压缩补注内容同源");
+		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+	});
+
+	test("幂等守卫 ③：在场条目但内容不同（正本已改）→ 照注", async () => {
+		const { registerPmCharter } = await import("../board/pm-charter.ts");
+		const { sent, pi } = fakePi("pm-1", pmMailbox, [presentEntry("旧版本章程全文")]);
+		registerPmCharter(pi, {} as never);
+		assert.equal(sent.length, 2, "内容不同照注：session_start + compact 均注入");
+		assert.equal(sent[0], buildPmCharterBlock());
 		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
 	});
 	test("工人席/origin 席零注入（阴性对照）", async () => {
