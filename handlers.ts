@@ -69,6 +69,33 @@ import {
 	resolveOriginBudget,
 } from "./domain/origin-budget.ts";
 import { supervisionSeatGate } from "./domain/board-core.ts";
+import {
+	bashBudgetReset,
+	bashBudgetStep,
+	bashBudgetExemptNote,
+	type BashBudgetState,
+	type BashBudgetConfig,
+	DEFAULT_BASH_BUDGET,
+} from "./domain/bash-budget.ts";
+
+/**
+ * pi-coding-agent 取用（bash 覆盖注册的 native 实现源）。动态 import：
+ * ESM 顶层 await 不入同步初始化路径；失败诚实抛（native bash 不可得 = 闸门
+ * 不装，拦截面 tool_call 仍在）。
+ */
+export interface NativeBashTool {
+	label?: string;
+	description?: string;
+	execute: (id: string, params: unknown, signal: unknown, onUpdate: unknown, ctx: unknown) => Promise<unknown>;
+}
+let piCodingAgentMod: { createBashTool: (cwd: string) => NativeBashTool } | null = null;
+export function requirePiCodingAgent(): { createBashTool: (cwd: string) => NativeBashTool } {
+	if (!piCodingAgentMod) throw new Error("pi-coding-agent module not loaded: call loadPiCodingAgent() first");
+	return piCodingAgentMod;
+}
+export async function loadPiCodingAgent(): Promise<void> {
+	if (!piCodingAgentMod) piCodingAgentMod = (await import("@earendil-works/pi-coding-agent")) as never;
+}
 import { POLICY_ENV_VAR, type EntryLike } from "./dispatch/dispatch.ts";
 import { loadMergedDeliveryLedger } from "./domain/dispositions.ts";
 import { MegaphoneCounter, callerSeat, convocationToolError, guardEnabled, megaphoneHint, selfProject } from "./domain/convocation.ts";
@@ -80,6 +107,7 @@ import {
 	writeSnapshotFile,
 	EXPECTED_SILENCE_ENV_VAR,
 } from "./domain/snapshot.ts";
+import { Type } from "typebox";
 import { currentSnapshots, noteInboundEvent, ownSessionIdForGate, errorPauseRejectReason, takeCompactRequest, isCompactingNow, setCompacting, MSG_VIOLATION_RECALL as MSG_VIOLATION_RECALL_TYPE, MSG_DISCIPLINE_NOTICE as MSG_DISCIPLINE_NOTICE_TYPE } from "./board/board.ts";
 import type { CompactResult } from "./infra/ctl-socket.ts";
 import {
@@ -627,6 +655,97 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		s.policyEnforcer = new PolicyEnforcer(policy);
 	};
 
+	/**
+	 * bash 预算闸门事件留痕（拍板④）：拒绝与豁免各写一条 discipline-budget
+	 * 事件（带计数与豁免状态），进看板/状态层最小呈现。
+	 */
+	const emitBashBudgetEvent = (
+		verdict: "reject" | "exempt",
+		st: BashBudgetState,
+		command?: string,
+	): void => {
+		// 快照自报（拍板④：看板/状态层最小呈现）：本席行「豁免 N / 拒 N」标记。
+		snap()?.setBashBudget({ allowed: st.allowed, exempt: st.exemptCount, rejects: st.rejects });
+		flushSnapshot();
+		try {
+			emitEvent(
+				{
+					type: "system",
+					subtype: "discipline-budget",
+					tab: "self",
+					...(s.mySessionId ? { sessionId: s.mySessionId } : {}),
+					by: "bash-gate",
+					action: verdict,
+					allowed: st.allowed,
+					exemptUsed: st.exemptUsed,
+					...(command ? { command: command.slice(0, 120) } : {}),
+				} as never,
+				{ text: verdict === "reject" ? "bash 预算拒绝" : "bash 预算豁免放行" },
+			);
+		} catch (err) {
+			debugLog("[pi-project-switcher]", `discipline-budget event failed: ${String(err)}`);
+		}
+	};
+
+	/** bash 闸门：tool_call 拦截面与覆盖注册 execute 之间的「已计数」握手标记。 */
+	let bashGateViaRegisterTool = false;
+
+	/**
+	 * bash 预算闸门·覆盖注册（拍板点：查证定论——registerTool 同名注册在
+	 * _refreshToolRegistry 中晚于 builtin 落键，覆盖生效；execute 先走闸门状态机
+	 * 再透传原生实现。schema 同 builtin + more 可选布尔，模型可自省豁免参数）。
+	 */
+	const registerBashGateTool = async (api: { registerTool?: (tool: never) => void }): Promise<void> => {
+		if (typeof api.registerTool !== "function") return; // 老测试桩/降级环境：拦截面仍在 tool_call
+		await loadPiCodingAgent(); // 预热未完成时在此等齐（fire-and-forget 兜底）
+		const { createBashTool } = requirePiCodingAgent();
+		const native = createBashTool(process.cwd());
+		api.registerTool({
+			// TS: registerTool 是泛型接口（ToolDefinition<TSchema>），本工具 schema 与
+			// 原生 execute 形状经运行时透传，静态侧以 narrow 别名绕开泛型逆变。
+			name: "bash",
+			label: native.label ?? "bash",
+			// 描述带预算规则（模型第一次读工具描述就知道闸门存在）
+			description:
+				`${native.description ?? "Execute bash commands"} ` +
+				`(预算：每回合 ${s.bashBudgetConfig.budget} 次；尽后带 more:true 豁免 +${s.bashBudgetConfig.exemptGrant} 次，1 次/回合，计入纪律台账)。`,
+			parameters: Type.Object({
+				command: Type.String({ description: "Shell command to execute" }),
+				timeout: Type.Optional(Type.Number({ description: "Timeout in seconds (optional, no default timeout)" })),
+				more: Type.Optional(
+					Type.Boolean({ description: `预算豁免：追加 ${s.bashBudgetConfig.exemptGrant} 次额度（每回合 1 次豁免机会，计入纪律台账）` }),
+				),
+			}),
+			execute: async (_id: string, params: { command: string; timeout?: number; more?: boolean }, signal: unknown, onUpdate: unknown, ctx2: unknown) => {
+				// 计数与拒绝判定单一在 tool_call 拦截面（同一 pi 内同一次调用先过拦截
+				// 再进 execute；拦截面用 bashGateViaRegisterTool 标记告知本层已计）。
+				// 本层只在拦截面缺席（老测试桩/非标路径）时补判，保证闸门无绕行面。
+				if (s.bashBudget) {
+					if (!bashGateViaRegisterTool) {
+						const v = bashBudgetStep(s.bashBudget, params.more, s.bashBudgetConfig);
+						if (v.action === "reject") {
+							emitBashBudgetEvent("reject", s.bashBudget, params.command);
+							return { content: [{ type: "text", text: v.reason }], isError: true } as never;
+						}
+						if (v.action === "allow-exempt") emitBashBudgetEvent("exempt", s.bashBudget);
+					} else if (params.more === true) {
+						// 拦截面已判过：豁免尾注附到原生结果（额度可见性，拍板④最小呈现）。
+						const res = (await native.execute(_id, params, signal as never, onUpdate as never, ctx2 as never)) as {
+							content?: Array<{ type: string; text?: string }>;
+						};
+						const note = bashBudgetExemptNote(s.bashBudgetConfig, s.bashBudget.allowed);
+						const last = res.content?.length ? res.content[res.content.length - 1] : undefined;
+						if (last?.type === "text" && last.text) last.text = `${last.text}\n${note}`;
+						else res.content = [...(res.content ?? []), { type: "text", text: note }];
+						return res as never;
+					}
+					bashGateViaRegisterTool = false; // 消费标记（下一次调用重新走拦截面计数）
+				}
+				return (await native.execute(_id, params, signal as never, onUpdate as never, ctx2 as never)) as never;
+			},
+		} as never);
+	};
+
 	pi.on("session_start", async (event, ctx) => {
 		s.mySessionId = ctx.sessionManager.getSessionId();
 		s.mySessionFile = ctx.sessionManager.getSessionFile() ?? "";
@@ -885,6 +1004,12 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		} else {
 			s.originBudget = null;
 		}
+		// bash 预算闸门（2026-11-22 拍板，方案 A）：seatOf 角色面判定——origin/PM 席
+		// 才持有状态（worker tab 不受限，受 toolPolicy 约束面）。软提醒对 origin 席
+		// 随本单退役（闸门拒绝文案承载全部教育），worker 侧 originBudget 软提醒不动。
+		// worker 席 originBudget 保持装配（纪律面照旧），bashBudget 恒 null。
+		s.bashBudget = seatOf(selfTabRecordBySession(s.mySessionId)) === "worker" ? null : bashBudgetReset();
+		await registerBashGateTool(pi);
 		// 补录五十二层 A：启动注入纪律回顾（治「回合间失忆」——软提醒是回合内信号，
 		// `onInput` 一清零、下回合开工对模型就不可见，实证 16 连违规）。条件 = 上一回合
 		// 已跨过升级档（违规 ≥ 软阈值+2，即已吃过纪律原文级提醒仍硬扛）；注入形态同
@@ -1108,6 +1233,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// origin 回合预算：回合边界同 P6（input = 新回合起点），计数清零；同时记下
 		// 本回合是否**用户真实输入**发起（补录五十二层 B 回春判据：用户输入起回合永不拦）。
 		s.originBudget?.onInput(event.source);
+		s.bashBudget = s.bashBudget ? bashBudgetReset() : null; // 新回合：闸门计数+豁免重置（拍板⑥）
 		s.lastCtx?.ui?.setStatus?.(BUDGET_STATUS_KEY, undefined); // 新回合：预算行归零（0 次不占位）
 	});
 	pi.on("tool_call", (event, ctx) => {
@@ -1164,20 +1290,40 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				if (err) return { block: true, reason: err };
 			}
 		}
+		// bash 预算闸门·拦截面（2026-11-22 拍板，方案 A）：原生 bash 的调用（未经
+		// 覆盖注册的 execute，如 Codemode 直调）也走同一状态机——闸门在 tool_call
+		// 层先判，拒绝即教育（不跑命令）。s.bashBudget 仅 origin/PM 席非空，
+		// worker 自然不受限。同一 pi 里的同一次 bash 调用会先过 tool_call 拦截面、
+		// 再进覆盖注册的 execute（agent-session beforeToolCall hook 先于执行）：
+		// 计数已在拦截面完成，execute 侧凭 bashGateViaRegisterTool 标记（tool_call
+		// 层设、execute 层清）防双计；execute 层只负责拒绝文案的返回形态（block
+		// 的 reason 已是完整教育文案，execute 侧不重复计数也不再拒——状态机已判）。
+		if (s.bashBudget && event.toolName === "bash" && !bashGateViaRegisterTool) {
+			const input = (event as { input?: { more?: boolean; command?: string } }).input;
+			const v = bashBudgetStep(s.bashBudget, input?.more, s.bashBudgetConfig);
+			if (v.action === "reject") {
+				emitBashBudgetEvent("reject", s.bashBudget, input?.command);
+				return { block: true, reason: v.reason };
+			}
+			if (v.action === "allow-exempt") emitBashBudgetEvent("exempt", s.bashBudget);
+			bashGateViaRegisterTool = true; // execute 侧不再计数（同一次调用）
+		}
 		if (s.policyEnforcer) {
 			const d = s.policyEnforcer.onToolCall(event.toolName, (event as { input?: unknown }).input);
 			if (d?.block) return { block: true, reason: `${d.reason} [origin instruction turn]`, ...(d.terminate ? { terminate: true } : {}) };
 		}
+		// bash 预算闸门（2026-11-22 拍板⑤）：软提醒（discipline-notice 事前卡 +
+		// 升级警告）对 origin/PM 席退役——闸门拒绝文案承载全部教育；worker tab
+		// 纪律面不动（originBudget 软提醒仍仅对 worker 席生效）。
+		// 计数与层 A 违规落盘保持全席（软提醒退役 ≠ 计数退役：violation-state
+		// 跨回合存活依赖 endTurn() 快照，闸门只接管提醒/拦截，不接管记账）。
 		if (s.originBudget) {
 			const countedNow = s.originBudget.onToolCall(event.toolName, {
 				nested: Boolean((event as { parentToolCallId?: unknown }).parentToolCallId),
 			});
-			// 用户可见形态（2026-11-17）：状态栏预算行随计数刷新；达软阈即 notify 一次。
-			// 刚达阈那一次才发通知（count === threshold 且本次计数把它推上去）。
 			const b = s.originBudget;
-			// 纪律提醒通道改造拍板①：达软阈值（含达阈后每次）→ 独立系统卡注入
-			//（不进 tool_result）；状态栏纪律行照旧刷新。卡文分级在 budgetReminderText。
-			if (countedNow && b.count >= b.threshold) {
+			const remind = s.bashBudget === null; // origin/PM 席只记账不提醒；worker 照旧
+			if (remind && countedNow && b.count >= b.threshold) {
 				try {
 					pi.sendMessage(
 						{ customType: MSG_DISCIPLINE_NOTICE, content: budgetReminderText(b.count, b.threshold), display: true, details: { at: new Date().toISOString(), count: b.count } },
@@ -1187,7 +1333,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					debugLog("[pi-project-switcher]", `discipline notice inject failed: ${err instanceof Error ? err.message : String(err)}`);
 				}
 			}
-			if (countedNow) refreshBudgetStatus(b.count === b.threshold);
+			if (countedNow && remind) refreshBudgetStatus(b.count === b.threshold);
 		}
 	});
 	pi.on("tool_result", () => {
@@ -1204,7 +1350,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// 已落盘的 lastTurnViolations（不新建第二套落盘）。门槛与启动注入同口径：
 		// 未达软阈不敲打（过度噪音会让提醒贬值）。
 		const b = s.originBudget;
-		if (!b) return;
+		if (!b || s.bashBudget !== null) return; // origin/PM 席退役（闸门文案承载教育）；worker 保留
 		try {
 			const st = effectiveViolationState(readViolationState(resolveStateRoot()));
 			if (st.lastTurnViolations >= b.threshold && st.lastTurnViolations > 0) {

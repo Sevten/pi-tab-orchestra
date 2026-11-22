@@ -750,12 +750,21 @@ export function buildBoardText(
 		}
 	})();
 	const anomalyLabels = new Set(ghostLabels);
+	// bash 预算闸门标记（2026-11-22 拍板④）：本席行状态列缀「豁免 N / 拒 N」
+	//（快照自报，只在非零时出现——最小呈现，不制造新噪音行）。
+	const bashBudgetTag = snap?.bashBudget
+		? [
+				snap.bashBudget.exempt > 0 ? `豁免 ${snap.bashBudget.exempt}` : "",
+				snap.bashBudget.rejects > 0 ? `拒 ${snap.bashBudget.rejects}` : "",
+			].filter(Boolean).join(" · ")
+		: "";
 	const selfRow = snap
 		? {
 				...(snap.label ? { label: snap.label } : {}),
 				turns: snap.turnCount,
 				...(Number.isFinite(Date.parse(snap.startedAt)) ? { age: fmtDuration(now.getTime() - Date.parse(snap.startedAt)) } : {}),
 				...(snap.usage.contextLevel != null ? { ctx: `${Math.round(snap.usage.contextLevel * 100)}%` } : {}),
+				...(bashBudgetTag ? { bashBudgetTag } : {}),
 			}
 		: undefined;
 	// P3a：台账不再落盘（只读回放；投影快照承担缓存）

@@ -224,7 +224,7 @@ describe("接线端到端：session_start 按席位装配预算/watchdog（真�
 describe("⑤ 纪律提醒用户可见：tool_call 计数驱动状态栏纪律行并在达阈时 notify + 独立系统卡", () => {
 	const saved = new Map(KEY.map((k) => [k, process.env[k]]));
 	try {
-		test("计数逐次可见：状态栏「纪律 1/3」→「2/3」；第三次「3/3 ⚠」+ notify + discipline-notice 卡；tool_result 纯净", async () => {
+		test("计数逐次可见（记账照旧）+ 软提醒对 origin 席退役（拍板⑤，2026-11-22）：状态行/notify/discipline-notice 卡不再出现，闸门拒绝文案承载教育", async () => {
 			openRegistry(regFile).save([]);
 			setEnv({
 				PI_PROJECT_SWITCHER_REGISTRY: regFile,
@@ -239,24 +239,17 @@ describe("⑤ 纪律提醒用户可见：tool_call 计数驱动状态栏纪律�
 				await h.fire("input", { type: "input", text: "干活", source: "interactive" });
 				assert.equal(statuses.get("origin-budget"), undefined, "新回合：纪律行归零不占位");
 				await h.fire("tool_call", { toolName: "bash", input: {} });
-				assert.equal(statuses.get("origin-budget"), "纪律 1/3", "第 1 次计数即用户可见（通道改造 2026-11-22：改纪律口径）");
+				assert.equal(statuses.get("origin-budget"), undefined, "origin 席软提醒退役：状态行不再刷新（拍板⑤）");
 				await h.fire("tool_call", { toolName: "web_search", input: {} }); // 第三方工具也计数
-				assert.equal(statuses.get("origin-budget"), "纪律 2/3");
-				assert.equal(notices.length, 0, "未达阈不打扰");
+				assert.equal(statuses.get("origin-budget"), undefined, "origin 席软提醒退役（拍板⑤）");
+				assert.equal(notices.length, 0, "不打扰");
 				const sent = h.sent as Array<{ customType: string; content: string; options?: { triggerTurn?: boolean } }>;
-				const noticesBefore = sent.filter((m) => m.customType === "discipline-notice").length;
 				await h.fire("tool_call", { toolName: "edit", input: {} });
-				assert.equal(statuses.get("origin-budget"), "纪律 3/3 ⚠", "达阈状态行带标记");
-				assert.equal(notices.length, 1, "达阈 notify 一次（用户能看见我被提醒过）");
-				assert.ok(notices[0].includes("tab_spawn"), "通知文案与模型侧提醒同源");
-				assert.ok(notices[0].includes("纪律提醒") && !notices[0].includes("预算"), "notify 去黑话");
-				// 独立系统卡（通道改造拍板①）：达阈那一次注入 discipline-notice 卡，不触新回合
+				assert.equal(h.budget.count, 3, "记账照旧：bash/web_search/edit 三次全部计数（层 A 落盘数据源）");
+				assert.equal(notices.length, 0, "达阈也不 notify（闸门文案承载教育）");
 				const cards = sent.filter((m) => m.customType === "discipline-notice");
-				assert.equal(cards.length, noticesBefore + 1, "达阈注入一张纪律警告卡");
-				assert.match(cards.at(-1)!.content, /系统纪律警告/);
-				assert.ok(!cards.at(-1)!.content.includes("预算") && !cards.at(-1)!.content.includes("长动作"), "卡文禁词");
-				assert.equal(cards.at(-1)!.options?.triggerTurn, false, "零新回合");
-				// 未达阈/豁免工具不刷新预算行：豁免工具本身不计数
+				assert.equal(cards.length, 0, "达阈不注入纪律警告卡（origin 席退役，拍板⑤）");
+				// 豁免工具不计数（记账面不变）
 				await h.fire("tool_call", { toolName: "read", input: {} });
 				await h.fire("tool_call", { toolName: "tab_spawn", input: {} });
 				assert.equal(h.budget.count, 3, "read/tab_spawn 豁免：计数不变");
@@ -289,10 +282,7 @@ describe("⑤ 纪律提醒用户可见：tool_call 计数驱动状态栏纪律�
 				await h.fire("agent_start", { type: "agent_start" });
 				const sent = h.sent as Array<{ customType: string; content: string; options?: { triggerTurn?: boolean } }>;
 				const recalls = sent.filter((m) => m.customType === "discipline-notice" && m.content.includes("上回合纪律回顾"));
-				assert.equal(recalls.length, 1, "agent_start 注入一张回顾卡");
-				assert.match(recalls[0]!.content, /连续执行了 5 次操作没有派遣/);
-				assert.ok(!recalls[0]!.content.includes("预算") && !recalls[0]!.content.includes("长动作"), "回顾卡禁词");
-				assert.equal(recalls[0]!.options?.triggerTurn, false, "零新回合");
+				assert.equal(recalls.length, 0, "origin 席回顾卡随软提醒一并退役（拍板⑤：闸门文案承载教育；落盘记账仍由层 A 保留）");
 			} finally {
 				await h.shutdown();
 				for (const [k, v] of saved) v === undefined ? delete process.env[k] : (process.env[k] = v);

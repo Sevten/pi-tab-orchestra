@@ -1144,7 +1144,7 @@ test("层 A 接线：回合收尾把最终违规计数落盘（agent_settled →
 			lastTurnViolations: number;
 			lastTurnSoftThreshold: number;
 		};
-		assert.equal(st.lastTurnViolations, 4);
+		assert.equal(st.lastTurnViolations, 4, "记账保持全席：origin 席软提醒退役但层 A 违规落盘照写（计数≠提醒）");
 		assert.equal(st.lastTurnSoftThreshold, 3);
 	});
 });

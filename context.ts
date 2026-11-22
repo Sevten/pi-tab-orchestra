@@ -21,6 +21,7 @@ import type { SnapshotState } from "./domain/snapshot.ts";
 import type { ErrorWatcher } from "./watchdog/error-watcher.ts";
 import type { PolicyEnforcer } from "./core/policy.ts";
 import type { OriginBudget } from "./domain/origin-budget.ts";
+import { DEFAULT_BASH_BUDGET, type BashBudgetState, type BashBudgetConfig } from "./domain/bash-budget.ts";
 import type { WatchdogHandle } from "./watchdog/watchdog.ts";
 import type { IdleWatchdog } from "./infra/idle-exit.ts";
 import { sessionIdFromSessionFile } from "./domain/snapshot.ts";
@@ -59,6 +60,10 @@ export interface ExtensionState {
 	policyEnforcer: PolicyEnforcer | null;
 	/** origin 回合预算（§7 Backlog）：反向约束 origin 自身的长动作回合。 */
 	originBudget: OriginBudget | null;
+	/** bash 预算闸门（2026-11-22 拍板，方案 A）：本回合状态（origin/PM 席才持有）；null = worker 不受限。 */
+	bashBudget: BashBudgetState | null;
+	/** bash 预算闸门配置（测试可注入覆盖）。 */
+	bashBudgetConfig: BashBudgetConfig;
 	/** P9 watchdog（扩展常驻，origin 侧）。 */
 	watchdogHandle: WatchdogHandle | null;
 	/** 邮箱轮询器句柄（僵尸轮询器修复单 2026-11-21：reload 后全停/重绑，见
@@ -106,6 +111,8 @@ export function createState(pi: ExtensionAPI): ExtensionState {
 		ctlServer: null,
 		policyEnforcer: null,
 		originBudget: null,
+		bashBudget: null,
+		bashBudgetConfig: DEFAULT_BASH_BUDGET,
 		watchdogHandle: null,
 		mailboxPoll: null,
 		autoAdopt: null,

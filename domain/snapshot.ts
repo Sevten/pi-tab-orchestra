@@ -77,6 +77,8 @@ export interface StatusSnapshot {
 	errorMailedAt?: string;
 	/** 第 3 单：预期沉默期预报（origin 派遣声明 env / tab 中途 ctl 自报，两路同归此处）。 */
 	expectedSilence?: { minutes: number; declaredAt: string };
+	/** bash 预算闸门本回合状态（2026-11-22 拍板④：看板「豁免 N / 拒 N」标记数据源）。 */
+	bashBudget?: { allowed: number; exempt: number; rejects: number };
 	usage: {
 		turns: number;
 		inputTokens: number;
@@ -152,6 +154,7 @@ export class SnapshotState {
 	private lastError: { message: string; at: string } | null = null;
 	private errorMailedAt: string | null = null;
 	/** 第 3 单：预期沉默期预报（origin env 声明 / ctl 自报续报）。 */
+	private bashBudget: { allowed: number; exempt: number; rejects: number } | null = null;
 	private expectedSilence: { minutes: number; declaredAt: string } | null = null;
 	private lastAgentEndAt: string | null = null;
 	private model: string | undefined = undefined;
@@ -227,6 +230,12 @@ export class SnapshotState {
 	 */
 	markErrorMailed(now: string): void {
 		this.errorMailedAt = now;
+		this.dirty = true;
+	}
+
+	/** bash 预算闸门本回合状态（调用方在闸门状态变化时自报；render 原样带出）。 */
+	setBashBudget(st: { allowed: number; exempt: number; rejects: number } | null): void {
+		this.bashBudget = st ?? null;
 		this.dirty = true;
 	}
 
@@ -327,6 +336,7 @@ export class SnapshotState {
 			...(this.lastError ? { lastError: { ...this.lastError } } : {}),
 			...(this.errorMailedAt ? { errorMailedAt: this.errorMailedAt } : {}),
 			...(this.expectedSilence ? { expectedSilence: { ...this.expectedSilence } } : {}),
+			...(this.bashBudget ? { bashBudget: { ...this.bashBudget } } : {}),
 			usage: {
 				turns: this.usageTurns,
 				inputTokens: this.usageTokens.input,

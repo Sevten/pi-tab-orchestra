@@ -951,7 +951,7 @@ export function renderBoard(
 		anomalyLabels?: Set<string>;
 		anomalyWindows?: AnomalyWindowContext;
 		/** 自监控首行数据（本席快照）：undefined = 无首行。 */
-		selfRow?: { label?: string; turns?: number; age?: string; ctx?: string };
+		selfRow?: { label?: string; turns?: number; age?: string; ctx?: string; bashBudgetTag?: string };
 	},
 ): string {
 	const nowMs = opts?.nowMs ?? Date.now();
@@ -1016,7 +1016,8 @@ export function renderBoard(
 			turns: typeof lc0.turns === "number" ? `${lc0.turns}轮` : "—",
 			age: lc0.age ?? "—",
 			ctx: lc0.ctx ?? "—",
-			status: "",
+			// bash 预算闸门标记（拍板④）：非零才出现，最小呈现。
+			status: lc0.bashBudgetTag ?? "",
 		});
 	}
 	const debtDividerPending = false;
