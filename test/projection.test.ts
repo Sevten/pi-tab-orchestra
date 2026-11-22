@@ -14,6 +14,7 @@ import {
 	deliveryRenderMode,
 	foldProjection,
 	readProjection,
+	selfDeliverSessionIds,
 	stateCountsLine,
 	stateOf,
 	unansweredQuestions,
@@ -333,3 +334,58 @@ test("单 10：簿记事件（wake-gate/wake-suppressed）不建行——无 tab
 import { projectionRowFor } from "../domain/projection.ts";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const rowOf = (p: any, label: string) => (!p || p.degraded) ? undefined : projectionRowFor(p, { label });
+
+/* ==================================================================== */
+/* 自产回执免记（2026-11-22 自产 deliver 噪音单）：excludeDeliverSessionIds */
+/* ==================================================================== */
+
+test("自产回执不生成 unacked（不生成待处置债）；deliverCount 照记、历史可追溯", () => {
+	const self = new Set(["SELF"]);
+	const events = [
+		ev({ type: "spawn", tab: "a", sessionId: "SELF" }),
+		ev({ type: "deliver", tab: "a", sessionId: "SELF", deliveryId: "d1", kind: "结论", settledAt: AT }),
+		ev({ type: "deliver", tab: "a", sessionId: "SELF", deliveryId: "d2", kind: "提问", settledAt: AT }),
+	];
+	const p = foldProjection(events, { now: NOW, excludeDeliverSessionIds: self });
+	const row = rowOf(p, "a")!;
+	assert.equal(row.deliverCount, 2, "deliver 事件照 fold（计数与历史保留）");
+	assert.equal(row.unacked.size, 0, "自产 deliver 不建 unacked");
+	assert.equal(p.debts.length, 0, "不进 DebtView");
+	// 不带排除：原行为不变（正常 tab 回执照常成债）
+	const p0 = foldProjection(events, { now: NOW });
+	assert.equal(rowOf(p0, "a")!.unacked.size, 2);
+	// 他席 deliver 不受本席排除影响
+	const p2 = foldProjection(
+		[ev({ type: "spawn", tab: "b", sessionId: "OTHER" }), ev({ type: "deliver", tab: "b", sessionId: "OTHER", deliveryId: "d3", kind: "结论", settledAt: AT })],
+		{ now: NOW, excludeDeliverSessionIds: self },
+	);
+	assert.equal(rowOf(p2, "b")!.unacked.size, 1);
+	// selfDeliverSessionIds：空入参 = 空集（不排除）；带 id = 单元素集
+	assert.equal(selfDeliverSessionIds(undefined).size, 0);
+	assert.deepEqual([...selfDeliverSessionIds("X")], ["X"]);
+});
+
+test("readProjection 快照路径同样排除自产回执（excludeDeliverSessionIds 贯通快照命中）", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-selfdel-"));
+	try {
+		mkdirSync(join(dir, "events", "proj"), { recursive: true });
+		writeFileSync(
+			join(dir, "events", "proj", "events.jsonl"),
+			[
+				JSON.stringify({ v: 1, id: "x1", at: AT, type: "spawn", tab: "t", sessionId: "SELF" }),
+				JSON.stringify({ v: 1, id: "x2", at: AT, type: "deliver", tab: "t", sessionId: "SELF", deliveryId: "d1", kind: "结论", settledAt: AT }),
+			].join("\n") + "\n",
+		);
+		const self = new Set(["SELF"]);
+		const p1 = readProjection(dir, { excludeDeliverSessionIds: self });
+		assert.equal((p1 as { tabs: Map<string, { unacked: Map<string, unknown> }> }).tabs.get("SELF")!.unacked.size, 0);
+		// 快照已落盘；第二次读走快照命中路径，排除仍生效
+		const p2 = readProjection(dir, { excludeDeliverSessionIds: self });
+		assert.equal((p2 as { tabs: Map<string, { unacked: Map<string, unknown> }> }).tabs.get("SELF")!.unacked.size, 0);
+		// 不排除：unacked 出现（原行为；快照命中路径无排除时不滤）
+		const p3 = readProjection(dir);
+		assert.equal((p3 as { tabs: Map<string, { unacked: Map<string, unknown> }> }).tabs.get("SELF")!.unacked.size, 1);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

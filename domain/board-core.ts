@@ -783,8 +783,13 @@ export function countsKey(records: TabRecord[], opts?: { ownership?: OwnershipSu
  * 召集处置，不在本席看板展开）。fullRecords 必须是**未过滤全量行**；空集时不渲染
  * （无信息不刷行）。
  */
-export function globalCountsLine(fullRecords: TabRecord[], opts?: { ownership?: OwnershipSummary; anomalyLabels?: Set<string>; anomalyWindows?: AnomalyWindowContext }): string {
-	const zones = boardZones(fullRecords, opts?.ownership);
+export function globalCountsLine(fullRecords: TabRecord[], opts?: { ownership?: OwnershipSummary; anomalyLabels?: Set<string>; anomalyWindows?: AnomalyWindowContext; excludeSessionIds?: ReadonlySet<string> }): string {
+	// 本席行排除（2026-11-22 自产 deliver 噪音单）：水位行入唤醒指纹，本席行计入会
+	// 自指翻转指纹形成唤醒回路；与 wakeFingerprintOf 的 ownSessionId 过滤同口径。
+	const records = opts?.excludeSessionIds?.size
+		? fullRecords.filter((r) => !opts!.excludeSessionIds!.has(r.sessionId ?? ""))
+		: fullRecords;
+	const zones = boardZones(records, opts?.ownership);
 	const view = [...zones.live, ...zones.debt];
 	const t = totalsCounts(view);
 	const anom = view.filter((r) => isAnomalousRow(r, opts)).length;

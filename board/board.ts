@@ -76,6 +76,7 @@ import { readEvents, emitEvent, projectForTab } from "../core/events.ts";
 import { resolveThresholds } from "../domain/watchdog-core.ts";
 import { execTmux, parseListWindows, LIST_FORMAT, insideTmux } from "../infra/tabs.ts";
 import { dispatchedForm, selfTabRecordBySession } from "../core/self-tab.ts";
+import { selfDeliverSessionIds } from "../domain/projection.ts";
 import { readPinnedSeat } from "./pm-charter.ts";
 import { readViolationState, violationWakeHint, type ViolationState } from "../domain/violation-state.ts";
 import { registryPath, openRegistry, deputyLabels, resolveSeat } from "../domain/ownership.ts";
@@ -1208,6 +1209,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const sid = lastSessionId ?? ctx.getSessionId();
 		// 先经 buildBoardText 合并+落盘台账（保 ticker 路径的台账持久化语义）
 		buildBoardText(ctx.getEntries(), sid);
+		// 自产回执排除集（2026-11-22 自产 deliver 噪音单）：判据收敛在 self-tab 单一 resolver
+		// （selfTabRecordBySession）；registry 未命中（origin/未派遣席）不排除——派遣席位才存在
+		// 「自己经投递管线回写自己」的回路；origin 席的指纹本就过滤自身行。
+		const selfExclude = selfTabRecordBySession(sid) ? selfDeliverSessionIds(sid) : new Set<string>();
 		const { records: allRecords, ownership } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext());
 		// board-scope 推送路径接线（@97 单验收漏洞补修）：推送卡与 /tab-board 同口径——
 		// PM 席默认域收窄后再喂 countsRoster/boardZones/boardSignatureOf/countsStateOf；
@@ -1238,8 +1243,11 @@ export default function boardExtension(pi: ExtensionAPI) {
 			`narrowed=${scopeFiltered.narrowed} rows=${records.length}/${allRecords.length}${scopeFiltered.narrowed ? ` caller=${sid}` : ""}`,
 			source,
 		);
+		// 全局水位行排除本席行（2026-11-22 自产 deliver 噪音单）：水位行入唤醒指纹，
+		// 本席行计入会自指翻转指纹形成唤醒回路（排除口径收敛在 globalCountsLine 的
+		// excludeSessionIds 参数，与 wakeFingerprintOf 的 ownSessionId 过滤同口径）。
 		const globalTailLine = scopeFiltered.narrowed
-			? `${globalCountsLine(allRecords, { ownership })}（他项目只计数不展开；scope=global 或 env PI_PPS_BOARD_SCOPE=global 看全量）`
+			? `${globalCountsLine(allRecords, { ownership, excludeSessionIds: selfExclude })}（他项目只计数不展开；scope=global 或 env PI_PPS_BOARD_SCOPE=global 看全量）`
 			: undefined;
 		const anomalyLabels = activeAnomalyFingerprints();
 		const anomalyWindows = anomalyWindowContext();
@@ -1248,7 +1256,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		let proj: Extract<ProjectionResult, { degraded: false }> | undefined;
 		let projErr: string | undefined;
 		try {
-			const p = readProjection();
+			const p = readProjection(undefined, { excludeDeliverSessionIds: selfExclude });
 			if (p.degraded) projErr = p.reason;
 			else proj = p;
 		} catch (e) {

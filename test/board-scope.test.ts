@@ -179,3 +179,23 @@ test("@103 回归②：originSessionId 血缘——投影回填后行带派遣�
 	});
 	assert.deepEqual(res.rows.map((r) => r.label), ["mine-dispatched"]);
 });
+
+/* ==================================================================== */
+/* 自产 deliver 噪音单（2026-11-22）：全局水位行排除本席行               */
+/* ==================================================================== */
+
+test("全局水位行排除本席行（excludeSessionIds）：本席行不进全局计数（指纹不自指翻转）", () => {
+	const mk = (label: string, sessionId: string, status: string, extra: Record<string, unknown> = {}) =>
+		({ label, sessionId, project: "p", status, ...extra }) as never;
+	const full = [
+		mk("self", "SELF", "running", { counts: { inCount: 3, inQuestions: 0, outCount: 0, unread: 3 } }),
+		mk("other", "OTHER", "running", { counts: { inCount: 1, inQuestions: 1, outCount: 0, unread: 0 } }),
+	];
+	const line = globalCountsLine(full, { excludeSessionIds: new Set(["SELF"]) });
+	assert.match(line, /活窗 1 · ⚑ 1/, "本席行（活窗+待处置+未读）不计入全局水位");
+	assert.equal(globalCountsLine(full, { excludeSessionIds: new Set(["SELF"]) }), globalCountsLine([full[1]], {}));
+	// 不排除 = 原行为（两行全计）
+	assert.match(globalCountsLine(full), /活窗 2 · ⚑ 1/);
+	// 空/缺省排除集 = 原行为
+	assert.equal(globalCountsLine(full, { excludeSessionIds: new Set() }), globalCountsLine(full));
+});

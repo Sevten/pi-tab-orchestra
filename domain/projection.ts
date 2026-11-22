@@ -85,6 +85,15 @@ export interface Projection {
 export const TERMINAL_PHASES: ReadonlySet<string> = new Set(["exited", "closed", "dead-inferred"]);
 
 /**
+ * 自产回执排除集（2026-11-22 自产 deliver 噪音单）：本席会话的 deliver 事件不建
+ * unacked（不生成待处置债）。判据收敛在单一 resolver：本席 = selfTabRecordBySession
+ * 命中的 registry 行（或本进程自身会话 id）。无 id = 空集（不排除）。
+ */
+export function selfDeliverSessionIds(sessionId: string | undefined): Set<string> {
+	return new Set(sessionId ? [sessionId] : []);
+}
+
+/**
  * 拉取即销读的写入判据（2026-11-11 复审附带）：只有当确实有「未读内容要销」时才
  * 发 tab 级 read —— 未读投递 / 退场未读（退场晚于上次查看）/ 异常未读（异常首次
  * 呈现晚于上次查看）。全都没有时零写入（避免每次 tab_history 都刷一条无意义事件）。
@@ -195,6 +204,10 @@ export interface FoldOptions {
 	now?: number;
 	/** 回执未处置超时（挂账判据），默认 24h。 */
 	receiptStaleMs?: number;
+	/** 自产回执排除（2026-11-22 自产 deliver 噪音单）：这些 sessionId 的 deliver
+	 *  事件照 fold 进 deliverCount（历史可追溯），但不建 unacked——本席自己回给自己的
+	 *  投递不生成待处置债（见 projection.test.ts「自产回执不生成 unacked」）。 */
+	excludeDeliverSessionIds?: ReadonlySet<string>;
 }
 
 export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Projection {
@@ -339,6 +352,9 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 			case "deliver": {
 				t.deliverCount++;
 				const id = (e["deliveryId"] as string) ?? e.id;
+				// 自产回执免记（2026-11-22 单）：本席自己经投递管线回写自己的 deliver 不建
+				// unacked（事件照 fold，deliverCount/历史照记，只是不生成待处置债）。
+				if (opts.excludeDeliverSessionIds?.has(e.sessionId ?? "")) break;
 				t.unacked.set(id, {
 					id,
 					kind: (e["kind"] as string) ?? "结论",
@@ -688,6 +704,17 @@ export function readProjection(stateRoot?: string, opts: FoldOptions = {}): Proj
 			JSON.stringify(parsed.stamps) === JSON.stringify(stamps)
 		) {
 			cached = snapshotToProjection(parsed);
+			// 自产回执排除（2026-11-22 单）：快照回放不掺入排除逻辑（fold 侧无此状态），
+			// 命中路径在此补滤——unacked 层仅此一处消费排除集；排除读不回写快照（见下），
+			// 快照内 unacked 永远是完整态，本滤幂等无损。
+			if (opts.excludeDeliverSessionIds?.size) {
+				for (const t of cached.tabs.values()) {
+					if (t.sessionId && opts.excludeDeliverSessionIds.has(t.sessionId)) {
+						for (const id of t.unacked.keys()) t.readDeliveryIds.add(id);
+						t.unacked.clear();
+					}
+				}
+			}
 		}
 	} catch {
 		/* 无快照/坏快照：全量重放重建（可丢弃可重建） */
@@ -711,17 +738,20 @@ export function readProjection(stateRoot?: string, opts: FoldOptions = {}): Proj
 		}
 		all.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 		const folded = foldProjection(all, opts);
-		// 快照回写（失败不致命：下次重放）；debts 依赖 now 不入快照
+		// 快照回写（失败不致命：下次重放）；debts 依赖 now 不入快照。
+		// 自产回执排除读不回写快照（排除集是读视角，不是事件态——回写会把排除后的
+		// unacked 固化进缓存，无排除的读会丢账；见命中路径的幂等补滤）。
 		const dir = snapshotPathOf(root);
-			const tmp = `${dir}.${process.pid}.tmp`;
-			try {
-				let st: import("node:fs").Stats | undefined;
-				try { st = statSync(dir); } catch { /* 不存在 = 首次写入 */ }
-				if (!st || st.isFile()) writeFileSync(tmp, JSON.stringify(projectionToSnapshot({ ...folded, debts: [] }, stamps), null, "\t"));
-				renameSync(tmp, dir);
-			} catch {
-				/* 快照写不进（含目录型测试场地）：投影仍可用 */
-			}
+		const skipSnapshotWrite = Boolean(opts.excludeDeliverSessionIds?.size);
+		const tmp = `${dir}.${process.pid}.tmp`;
+		try {
+			let st: import("node:fs").Stats | undefined;
+			try { st = statSync(dir); } catch { /* 不存在 = 首次写入 */ }
+			if (!skipSnapshotWrite && (!st || st.isFile())) writeFileSync(tmp, JSON.stringify(projectionToSnapshot({ ...folded, debts: [] }, stamps), null, "\t"));
+			renameSync(tmp, dir);
+		} catch {
+			/* 快照写不进（含目录型测试场地）：投影仍可用 */
+		}
 		return folded;
 	}
 	// 快照命中：unacked 带 settledAt，重算 debts（含回执超时相对判据）
