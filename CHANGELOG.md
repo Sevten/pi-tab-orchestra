@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- Self-delivered deliveries resurrected as pending/unread on the board (2026-11-24 regression): the presentation layer's `collectRecords` called `readProjection` without `excludeDeliverSessionIds`, so while `pushBoard`'s fingerprint layer excluded the seat's own deliver events, `buildBoardText`/`tab_board` counted them at full value — a PM seat's own replies (written to the project event log by the origin-side recipient) kept reappearing as pending/unread despite the 2026-11-22 fix. The exclusion set is now threaded from `pushBoard` and the `tab_board` tool into `collectRecords` (new opts) and on to `readProjection`; all three read paths share one口径. Not sessionId blindness: the registry row's sessionId was already re-anchored and the resolver matched. Regression: two new cases in `test/board.test.ts` (red without exclusion, green with); full suite 1154 green, tsc 0 errors.
+
 ### Removed
 - Discipline recall card retired (2026-11-23 user decision): the bash budget hard gate (read 6 / write 3, rejection forces an explicit `more:true` reflection point) has proven sufficient — post-hoc soft recalls produced more false-positive noise than signal (today's consecutive misfires on "2×"/"1×" read-only streaks). All recall presentation/injection is gone: the session_start violation-recall card, the board-card tail attachment on both the input piggyback and idle wake lines, and the tail-exemption in the presentation dedup gate. Tiered counting and persistence (violation-state / OriginBudget read/write splits) are kept unchanged as a zero-cost baseline for future revival; the MSG_VIOLATION_RECALL renderer stays so old sessions still replay their historical cards. The hard gate's rejection text is untouched.
 

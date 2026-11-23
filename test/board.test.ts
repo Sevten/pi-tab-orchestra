@@ -2179,3 +2179,80 @@ test("board-scope 推送路径：PM 域会话 pushBoard 注入卡只含本席血
 		cleanupLive(h);
 	}
 });
+
+/* ---- 自产 delivery 待处置回归（2026-11-24 单）：呈现层排除贯通 ---- */
+/* 场景：PM 席（seatExplicit=pm）+ reload 换 sessionId 后 registry 行 sessionId 已
+ * 跟随重锚（selfTabRecordBySession 命中），但呈现层 collectRecords→readProjection
+ * 此前未传 excludeDeliverSessionIds —— 指纹层排除而呈现层全量入账，本席自产
+ * delivery 在 tab_board/搭便车看板复活为待处置/未读。修复：呈现层取数与指纹层
+ * 同一排除集。 */
+
+test("自产 delivery 回归：collectRecords 传排除集后本席行待处置/未读归零（修前红修后绿）", async () => {
+	const h = makeLiveHarness();
+	const evDir = join(h.dir, "events", "self-reg");
+	mkdirSync(evDir, { recursive: true });
+	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "self-reg", ...e });
+	// 本席自产 deliver 事件（大管家收件侧代写口径：sessionId=本席）
+	writeFileSync(join(evDir, "events.jsonl"), [
+		evLine({ id: "s1", type: "spawn", tab: "self-pm", project: "/opt/workspace/projects/self-reg", sessionId: "sess-self", originSessionId: "origin-x" }),
+		evLine({ id: "d1", type: "deliver", tab: "self-pm", project: "/opt/workspace/projects/self-reg", sessionId: "sess-self", deliveryId: "d1", kind: "结论", summary: "本席自产回执" }),
+	].join("\n") + "\n");
+	// registry：本席行 seatExplicit=pm、sessionId 命中（reload 重锚后形态）
+	const regFile = join(h.dir, "registry.json");
+	writeFileSync(regFile, JSON.stringify({
+		tabs: [{ label: "self-pm", project: "/opt/workspace/projects/self-reg", windowId: "@7", sessionId: "sess-self", originSessionId: "origin-x", seat: "pm", seatExplicit: "pm" }],
+	}));
+	process.env.PI_PROJECT_SWITCHER_REGISTRY = regFile;
+	try {
+		const { collectRecords } = await import("../board/board.ts");
+		// 修前口径（不传排除集）：本席自产 delivery 入账（回归复现面）
+		const before = collectRecords([], "sess-self");
+		const rowBefore = before.records.find((x) => x.label === "self-pm");
+		assert.ok(rowBefore);
+		assert.equal(rowBefore.counts?.unread ?? 0, 1, "不排除：本席自产 delivery 计未读（回归面，修前行为）");
+		// 修后口径（传排除集）：待处置/未读归零
+		const self = new Set(["sess-self"]);
+		const after = collectRecords([], "sess-self", undefined, { excludeDeliverSessionIds: self });
+		const rowAfter = after.records.find((x) => x.label === "self-pm");
+		if (rowAfter) {
+			assert.equal(rowAfter.counts?.inCount ?? 0, 0, "排除生效：本席待处置归零");
+			assert.equal(rowAfter.counts?.inQuestions ?? 0, 0, "排除生效：本席 ⚑ 归零");
+			assert.equal(rowAfter.counts?.unread ?? 0, 0, "排除生效：本席未读归零");
+		} else {
+			assert.ok(true, "排除生效：无债孤儿行不再成行（更强排除终态）");
+		}
+	} finally {
+		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		cleanupLive(h);
+	}
+});
+
+test("自产 delivery 回归：buildBoardText/呈现面排除贯通（本席行待处置/未读不进看板文本）", async () => {
+	const h = makeLiveHarness();
+	const evDir = join(h.dir, "events", "self-reg2");
+	mkdirSync(evDir, { recursive: true });
+	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "self-reg2", ...e });
+	writeFileSync(join(evDir, "events.jsonl"), [
+		evLine({ id: "s1", type: "spawn", tab: "self-pm2", project: "/opt/workspace/projects/self-reg2", sessionId: "sess-self2", originSessionId: "origin-y" }),
+		evLine({ id: "d1", type: "deliver", tab: "self-pm2", project: "/opt/workspace/projects/self-reg2", sessionId: "sess-self2", deliveryId: "d1", kind: "结论", summary: "本席自产回执二" }),
+	].join("\n") + "\n");
+	const regFile = join(h.dir, "registry.json");
+	writeFileSync(regFile, JSON.stringify({
+		tabs: [{ label: "self-pm2", project: "/opt/workspace/projects/self-reg2", windowId: "@8", sessionId: "sess-self2", originSessionId: "origin-y", seat: "pm", seatExplicit: "pm" }],
+	}));
+	process.env.PI_PROJECT_SWITCHER_REGISTRY = regFile;
+	try {
+		const { buildBoardText } = await import("../board/board.ts");
+		const self = new Set(["sess-self2"]);
+		const text = buildBoardText([], "sess-self2", { excludeDeliverSessionIds: self });
+		assert.doesNotMatch(text, /待处置 1/, "自产结论不进待处置");
+		assert.doesNotMatch(text, /未读 1/, "自产结论不进未读");
+		assert.doesNotMatch(text, /挂账 1/, "排除生效：自产债行不成行（默认视图不折挂账）");
+		// 不排除对照：同取数入账（修前红面）——本席自产债折入挂账计数
+		const textBefore = buildBoardText([], "sess-self2");
+		assert.match(textBefore, /挂账 1/, "不排除：本席自产 delivery 入看板（回归复现面）");
+	} finally {
+		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		cleanupLive(h);
+	}
+});

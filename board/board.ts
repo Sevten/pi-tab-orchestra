@@ -335,7 +335,7 @@ export function currentSnapshots(): {
  * 任何视图的字段口径（含 ctx%）从这里出发，不再各自拼装。只读不落盘；
  * 落盘由 renderBoardText（渲染路径）负责。
  */
-export function collectRecords(entries: unknown[], sessionId: string, ownership?: OwnershipContext): {
+export function collectRecords(entries: unknown[], sessionId: string, ownership?: OwnershipContext, opts?: { excludeDeliverSessionIds?: ReadonlySet<string> }): {
 	ledger: BoardLedger;
 	records: TabRecord[];
 	ownership?: OwnershipSummary;
@@ -380,7 +380,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	let projectionDegraded: string | undefined;
 	let proj: Extract<ProjectionResult, { degraded: false }> | undefined;
 	try {
-		const p: ProjectionResult = readProjection();
+		const p: ProjectionResult = readProjection(undefined, { excludeDeliverSessionIds: opts?.excludeDeliverSessionIds });
 		if (p.degraded) {
 			projectionDegraded = p.reason;
 		} else {
@@ -708,10 +708,10 @@ export function identityTagResolver(selfSessionIds?: ReadonlySet<string>): (labe
 export function buildBoardText(
 	entries: unknown[],
 	sessionId: string,
-	opts?: { allHistory?: boolean; project?: string; detail?: boolean; detailKind?: string; stewardView?: boolean; scopeGlobal?: boolean },
+	opts?: { allHistory?: boolean; project?: string; detail?: boolean; detailKind?: string; stewardView?: boolean; scopeGlobal?: boolean; excludeDeliverSessionIds?: ReadonlySet<string> },
 ): string {
 	const now = new Date();
-	const collected = collectRecords(entries, sessionId, cachedOwnershipContext());
+	const collected = collectRecords(entries, sessionId, cachedOwnershipContext(), { excludeDeliverSessionIds: opts?.excludeDeliverSessionIds });
 	// 看板作用域分档（2026-11-21 拍板）→ 单一装配出口（2026-11-23 三修③ + 视角
 	// 统一 #6）：prepareBoard 一次组装 resolveBoardScope + filterBoardRowsByScope，
 	// 与 pushBoard / tab_board / steward-card 同源。registry 行无钉座/显席时经
@@ -1338,13 +1338,16 @@ export default function boardExtension(pi: ExtensionAPI) {
 	 */
 	const pushBoard = (ctx: { getSessionId(): string; getEntries(): unknown[] }, source: "input" | "idle", evidence?: string[]): void => {
 		const sid = lastSessionId ?? ctx.getSessionId();
-		// 先经 buildBoardText 合并+落盘台账（保 ticker 路径的台账持久化语义）
-		buildBoardText(ctx.getEntries(), sid);
 		// 自产回执排除集（2026-11-22 自产 deliver 噪音单）：判据收敛在 self-tab 单一 resolver
 		// （selfTabRecordBySession）；registry 未命中（origin/未派遣席）不排除——派遣席位才存在
 		// 「自己经投递管线回写自己」的回路；origin 席的指纹本就过滤自身行。
 		const selfExclude = selfTabRecordBySession(sid) ? selfDeliverSessionIds(sid) : new Set<string>();
-		const { records: allRecords, ownership } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext());
+		// 先经 buildBoardText 合并+落盘台账（保 ticker 路径的台账持久化语义）——
+		// 呈现层取数与指纹层同一排除集（2026-11-24 回归单：呈现层 readProjection 未传
+		// excludeDeliverSessionIds，指纹层排除而呈现/台账层全量入账，PM 席自产
+		// delivery 在看板复活为待处置/未读）。
+		buildBoardText(ctx.getEntries(), sid, { excludeDeliverSessionIds: selfExclude });
+		const { records: allRecords, ownership } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext(), { excludeDeliverSessionIds: selfExclude });
 		// board-scope 推送路径接线（@97 单）→ 单一装配出口（2026-11-23 三修③）：
 		// prepareBoard 同源组装，与 buildBoardText / tab_board / steward-card 一致。
 		const prepared = prepareBoard(allRecords, {

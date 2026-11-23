@@ -32,7 +32,7 @@ import { applyBoardFilter, validateBoardFilter, zeroHitNote } from "../domain/bo
 import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../domain/dispositions.ts";
 import { emitEvent, projectForTab, readEmitFailures } from "../core/events.ts";
 import { deliveryReconcileLine, reconcileDeliveryEvents } from "../delivery/delivery-reconcile.ts";
-import { readProjection, projectionRowFor, tabLevelReadNeeded } from "../domain/projection.ts";
+import { readProjection, projectionRowFor, tabLevelReadNeeded, selfDeliverSessionIds } from "../domain/projection.ts";
 import { presentedAnomaly, renderBoard, resolveRecentWindowMs, resolveFullLimit, boundHistoryRows, BOARD_FULL_LIMIT_DEFAULT, BOARD_FULL_LIMIT_CAP } from "../domain/board-core.ts";
 import type { AnomalyWindowContext } from "../domain/board-core.ts";
 import { reconcileLedgersFireAndForget } from "../board/reconcile.ts";
@@ -339,7 +339,10 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				const entries = ctx.sessionManager.getEntries();
 				// 归属判定上下文现势化（补录十九）：tmux 不可用时降级保守
 				const ownership = await refreshOwnershipContext();
-				const { records, ownership: summary, unlocatableDeliveries } = collectRecords(entries, sid, ownership); // 与 /tab-board、活卡同一取数管线
+				// 自产回执排除（2026-11-24 回归单）：tab_board 与推送同口径——本席自产
+				// delivery（ sessionId==本席）不入呈现层待处置/未读。
+				const selfExclude = selfTabRecordBySession(sid) ? selfDeliverSessionIds(sid) : new Set<string>();
+				const { records, ownership: summary, unlocatableDeliveries } = collectRecords(entries, sid, ownership, { excludeDeliverSessionIds: selfExclude }); // 与 /tab-board、活卡同一取数管线
 				// 视角统一（2026-11-23 追加拍板 #6）：调用者席位判定复用 caller 侧同款管线——
 				// registry 行按会话 id/sessionFile 匹配（resolveBoardScope 内 sessionHomeProject
 				// 同款），行无钉座/显席时经 resolveSeat 启发式补判（PM/origin 席的 sessionFile
