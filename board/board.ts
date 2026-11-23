@@ -80,7 +80,7 @@ import { selfDeliverSessionIds } from "../domain/projection.ts";
 import { readPinnedSeat } from "./pm-charter.ts";
 import { readViolationState, violationWakeHint, disciplineRecallTiered, type ViolationState } from "../domain/violation-state.ts";
 import { registryPath, openRegistry, deputyLabels, resolveSeat } from "../domain/ownership.ts";
-import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepareBoard, filterWakeRowsByScope, type BoardScope } from "../domain/board-scope.ts";
+import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepareBoard, filterWakeRowsByScope, filterAnomalyLabelsByScope, wakeRowKey, type BoardScope } from "../domain/board-scope.ts";
 
 /** 尾斜杠归一（board-scope projectKey 同款前段；指纹反查用最小实现）。 */
 const stripTail = (p: string): string => p.replace(/[\\/]+$/, "");
@@ -1292,13 +1292,23 @@ export default function boardExtension(pi: ExtensionAPI) {
 			ownSessionId,
 			...(projectByLabel ? { projectByLabel } : {}),
 		})
-			.map((t) => `${t.tab}|${t.phase}|d${t.deliverCount}`)
+			.map((t) =>
+				// 拍板重申（2026-11-23 唤醒域严格化）：行键生成收敛到 domain 纯函数
+				// wakeRowKey——PM 域剔除提问贡献（他项目 ⚑ 1↔2 摆动不翻转指纹），其余域不变。
+				wakeRowKey(t, scope),
+			)
 			.sort();
 		// board-scope（@97 单）→ 2026-11-23 三修⑤修订：水位行**不入指纹**。收窄域内
 		// 他项目行变化只在水位行计数体现，而水位行入指纹会把「可见不可打扰」又变成
 		// 「被唤醒」——语义冲突。取舍：水位行退回呈现文本（countsRoster/lastPushedBoardText
 		// 已含），指纹只认域内血缘行。
-		return [...rows, `anom:${[...anomalyLabels].sort().join(",")}`].join("\n");
+		// 拍板重申（2026-11-23 唤醒域严格化 a）：异常信号集按域过滤——他项目来源的
+		// 异常信号不得进 PM 域指纹（否则他项目 err-burst 也翻转本席指纹触发注入）。
+		// 判据同 filterWakeRowsByScope：信号 tab 项目 ∈ 本域，或 origin = 本席。
+		const inScopeAnomalies = scope?.kind === "pm"
+			? filterAnomalyLabelsByScope(anomalyLabels, scope, projectByLabel)
+			: anomalyLabels;
+		return [...rows, `anom:${[...inScopeAnomalies].sort().join(",")}`].join("\n");
 	};
 
 	/** 当前成立的异常信号指纹集（E2；同时用于看板行标异常与 presentedAnomaly 登记）。 */

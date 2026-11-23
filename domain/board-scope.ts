@@ -250,3 +250,41 @@ export function filterBoardRowsByScope<
 	);
 	return { rows: filtered, scope, narrowed: true };
 }
+
+/**
+ * 唤醒域严格化（2026-11-23 拍板重申，纯函数）：
+ * a) PM 域异常信号集按域过滤——他项目来源的异常信号（anom:tabLabel）不得进指纹；
+ *    判据同 filterWakeRowsByScope：信号 tab 项目 ∈ 本域血缘，registry 失明
+ *    （pByLabel undefined）→ 保守保留（不因治理面失明漏真异常）。
+ * b) PM 域行键剔除提问贡献——提问投递（⚑ 来自他项目 PM 的提问）不走看板唤醒，
+ *    他项目 ⚑ 1↔2 摆动不得翻转指纹；steward/none/global 维持原口径不变。
+ */
+export function filterAnomalyLabelsByScope(
+	labels: Iterable<string>,
+	scope: BoardScope & { kind: "pm" },
+	pByLabel: Map<string, string> | undefined,
+): Set<string> {
+	if (!pByLabel) return new Set(labels); // registry 失明：保守不过滤
+	const home = projectKey(scope.project);
+	const out = new Set<string>();
+	for (const lb of labels) {
+		const p = pByLabel.get(lb);
+		if (p && projectKey(p) === home) out.add(lb);
+	}
+	return out;
+}
+
+export function wakeRowKey(
+	t: { tab: string; phase: string; deliverCount: number; unacked?: Iterable<{ kind: string }> | Map<string, { kind: string }> },
+	scope?: BoardScope,
+): string {
+	if (scope?.kind === "pm") {
+		// PM 域行键完全剥离提问维度：d{非提问未处置数}——提问投递与 ⚑ ack 摆动
+		// （1↔2）都不翻转指纹（提问是 route/投递通道的事，不走看板唤醒）；
+		// 本域工人结论投递/处置/相位变化照常翻转。
+		const vals = t.unacked instanceof Map ? [...t.unacked.values()] : [...(t.unacked ?? [])];
+		const n = vals.filter((d) => d.kind !== "提问").length;
+		return `${t.tab}|${t.phase}|d${n}`;
+	}
+	return `${t.tab}|${t.phase}|d${t.deliverCount}`;
+}
