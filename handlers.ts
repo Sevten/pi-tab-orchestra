@@ -110,10 +110,14 @@ import {
 	sessionIdFromSessionFile,
 	summarizeToolArgs,
 	writeSnapshotFile,
+	readSnapshotFile,
+	STATE_ROOT,
+	STATE_ROOT_ENV_VAR,
 	EXPECTED_SILENCE_ENV_VAR,
 } from "./domain/snapshot.ts";
 import { Type } from "typebox";
 import { currentSnapshots, noteInboundEvent, ownSessionIdForGate, errorPauseRejectReason, takeCompactRequest, isCompactingNow, setCompacting, setReanchorRetry, MSG_VIOLATION_RECALL as MSG_VIOLATION_RECALL_TYPE, MSG_DISCIPLINE_NOTICE as MSG_DISCIPLINE_NOTICE_TYPE } from "./board/board.ts";
+import { assembleEnvelopeFacts, collectExitedSessionIds } from "./domain/delivery-details.ts";
 import type { CompactResult } from "./infra/ctl-socket.ts";
 import {
 	endTurnViolationState,
@@ -426,11 +430,21 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				at: mail.at,
 			});
 		}
-		// 补录十七：结构化信封字段（registry/快照机械取；缺 = 诚实留 —）。
-		const regTab = s.registry.load().find(
-			(t) => t.sessionFile && sessionIdFromSessionFile(t.sessionFile) === p.tabSessionId,
-		) ?? s.registry.load().find((t) => t.label === mail.from.label);
-		const snapRow = currentSnapshots().find((sh) => sh.label === mail.from.label);
+		// 补录十七：结构化信封字段。装配抽到 domain/delivery-details（watchdog 邮件卡
+		// 字段填充单 2026-11-24）：旧行为只按 label 找 registry/内存快照，watchdog 通知
+		// 的 from.label = "watchdog" 自然全空。新装配按 tabSessionId 精确配对 registry
+		// 行（windowId）与收方快照文件（phase/model/轮次/ctx，含已退残留）；快照也没
+		// 有且投影判退时相位如实标「已退」而非「—」。缺字段仍诚实留 —。
+		const envelopeFacts = assembleEnvelopeFacts(
+			{ tabSessionId: p.tabSessionId, tabLabel: mail.from.label, sessionIdOf: sessionIdFromSessionFile },
+			{
+				registryRows: s.registry.load(),
+				readSnapshot: (sid) => readSnapshotFile(process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT, sid),
+				exitedSessionIds: collectExitedSessionIds(resolveStateRoot()),
+			},
+		);
+		// 兜底：信封既有 evidence（tab 侧机械取）照旧优先 commit（装配不含 commit）。
+		const snapRow = currentSnapshots().find((sh) => sh.label === mail.from.label || sh.sessionId === p.tabSessionId);
 		const d: DeliveryDetails = {
 			n: q?.n ?? ++s.deliverySeq,
 			mailId: mail.id,
@@ -441,12 +455,16 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			tabLabel: mail.from.label,
 			tabProject: mail.from.project,
 			at: mail.at,
-			...(p.turn != null ? { turn: p.turn } : {}),
+			...(p.turn != null ? { turn: p.turn } : envelopeFacts.turn != null ? { turn: envelopeFacts.turn } : {}),
 			...(p.system ? { system: p.system } : {}),
-			...(regTab?.windowId ? { windowId: regTab.windowId } : {}),
-			...(snapRow?.phase ? { phase: snapRow.phase } : {}),
-			...(snapRow?.ctxPercent != null ? { ctxPercent: snapRow.ctxPercent } : {}),
-			...(snapRow?.model ? { model: snapRow.model } : {}),
+			...(envelopeFacts.windowId ? { windowId: envelopeFacts.windowId } : {}),
+			...(envelopeFacts.phase ? { phase: envelopeFacts.phase } : snapRow?.phase ? { phase: snapRow.phase } : {}),
+			...(envelopeFacts.ctxPercent != null
+				? { ctxPercent: envelopeFacts.ctxPercent }
+				: snapRow?.ctxPercent != null
+					? { ctxPercent: snapRow.ctxPercent }
+					: {}),
+			...(envelopeFacts.model ? { model: envelopeFacts.model } : snapRow?.model ? { model: snapRow.model } : {}),
 			...(mail.evidence?.head ? { commit: mail.evidence.head } : {}),
 			seq: ++s.envelopeSeq,
 			totalLines: p.text.split("\n").length,
