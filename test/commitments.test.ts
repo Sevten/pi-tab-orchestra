@@ -11,7 +11,6 @@ import { join } from "node:path";
 import { foldProjection, inheritGoal, readProjection } from "../domain/projection.ts";
 import {
 	countsCol,
-	countsRoster,
 	countsStateOf,
 	countsKey,
 	countsLine,
@@ -63,7 +62,7 @@ test("countsCol / countsKey / countsLine：待处置 N（⚑提问）· 未读 M
 	assert.equal(countsCol(rec({ label: "a" })), "—");
 	// 键仍由 活窗/⚑/待处置/异常/挂账 驱动（判变判据不动）
 	assert.notEqual(countsKey([rec({ label: "a" })]), countsKey([rec({ label: "a", counts: { inCount: 1, inQuestions: 0, outCount: 0, unread: 0 } })]));
-	assert.match(countsLine([rec({ label: "a", counts: { inCount: 2, inQuestions: 1, outCount: 0, unread: 0 } })]), /活窗 1 · ⚑ 1 · 待处置 2 · 异常 0 · 挂账 0/);
+	assert.match(countsLine([rec({ label: "a", counts: { inCount: 2, inQuestions: 1, outCount: 0, unread: 0 } })]), /活窗 1 · 待处置 2 · 待我回答 1 · 异常 0/);
 });
 
 test("isLiveOrDebtRow：活窗与欠账行进默认视图；出 N 不单独成行（2026-11-11 口径修正）；已退无欠账折叠", () => {
@@ -73,7 +72,7 @@ test("isLiveOrDebtRow：活窗与欠账行进默认视图；出 N 不单独成�
 	assert.equal(isLiveOrDebtRow(rec({ label: "settled", status: "reported" })), false);
 });
 
-test("countsRoster：搭便车行级浓缩——默认视图全量行（无折叠）、无 ± 前缀、空视图单行", () => {
+test("renderBoard：搭便车行级浓缩——默认视图全量行（无折叠）、无 ± 前缀、空视图单行", () => {
 	const c = (i: number, qi = 0, o = 0) => ({ inCount: i, inQuestions: qi, outCount: o, unread: 0 });
 	const prev = new Map<string, ReturnType<typeof c>>([
 		["a", c(1)],
@@ -85,29 +84,31 @@ test("countsRoster：搭便车行级浓缩——默认视图全量行（无折�
 		rec({ label: "still", status: "reported", counts: c(1) }), // 欠账行=空闲活窗
 		rec({ label: "gone", status: "reported", counts: c(0) }), // 出视图
 	];
-	const line = countsRoster(now, prev, { nowMs: Date.parse(T0) });
+	const line = renderBoard(now, { nowMs: Date.parse(T0) });
 	const rows = line.split("\n");
-	assert.equal(rows[0], "[tab 看板] 活窗 3 · ⚑ 1 · 待处置 4 · 异常 0 · 挂账 0", "头部 = 计数行并集（活窗/⚑/待处置/异常/挂账）");
-	assert.match(rows[1], /^  图例：待处置=契约在身的交回（未读=其中我未查看） · ⚑=等我回答 · 异常=需查证 · 挂账=已退\/无窗行，义务未清 · 正文 tab_history 按需拉取$/);
-	assert.equal(rows.length, 5, `表头+图例+3 行（gone 已出视图，无退场专用行），实际：${rows.length}`);
-	assert.match(rows[2], /b .*· .* · 待处置 1/);
+	assert.equal(rows[0], "[tab 看板] 活窗 3 · 待处置 4 · 待我回答 1 · 异常 0", "头部 = 计数行四段终稿（活窗/待处置/待我回答/异常）");
+	assert.match(rows[1], /^身份 \| 标签/, "表格形态（2026-11-24 三视图归一：紧凑行式退役）");
+	assert.equal(rows.length, 7, `头部+表头+3 行+历史计数+页脚（gone 已出视图，无退场专用行），实际：${rows.length}`);
+	assert.match(rows[2], /b .*待处置 1/);
 	assert.match(rows[2], /⚑ 1/);
-	assert.match(rows[3], /^a \(p\) · /);
-	assert.match(rows[4], /^still \(p\) · /);
+	assert.match(rows[3], /\| a /);
+	assert.match(rows[4], /\| still /);
+	assert.match(rows[5], /…历史 1 单/);
 	assert.ok(!rows.some((l) => /^[+-]/.test(l)), "行首不再打 ± 前缀（相位列已表状态）");
 	assert.ok(!rows.some((l) => l.includes("出 1")), "出 N 不推送（只 --full 明细）");
 	// prev 缺省（会话首推）：同样纯呈现
-	const first = countsRoster(now, undefined, { nowMs: Date.parse(T0) });
+	const first = renderBoard(now, { nowMs: Date.parse(T0) });
 	assert.deepEqual(first.split("\n"), rows, "首推与判变推送呈现一致（无归因记号）");
-	// 空视图：单行
-	assert.equal(countsRoster([rec({ label: "x", status: "exited" })]), "[tab 看板] 活窗 0 · ⚑ 0 · 待处置 0 · 异常 0 · 挂账 0");
+	// 空视图：头部+历史计数（表格形态：无活窗无欠账时仍诚实呈现「没有 tab 记录」形态）
+	const empty = renderBoard([rec({ label: "x", status: "exited" })]);
+	assert.match(empty, /^\[tab 看板\] 活窗 0 · 待处置 0 · 待我回答 0 · 异常 0\n/, "空视图头部四段终稿");
 	// 判变状态域 = 默认视图（isLiveOrDebtRow），域外行不进状态
 	const st = countsStateOf(now);
 	assert.equal(st.size, 3);
 	assert.deepEqual(st.get("a"), { inCount: 2, inQuestions: 0, outCount: 1, unread: 0 });
 	assert.equal(st.has("gone"), false, "出视图行不进状态域");
 	// 无变化：marks 全空（判变键层拦截注入；此处验证渲染层一致性）
-	const same = countsRoster(now, countsStateOf(now), { nowMs: Date.parse(T0) });
+	const same = renderBoard(now, { nowMs: Date.parse(T0) });
 	assert.ok(!same.split("\n").slice(1).some((l) => /^[+-]/.test(l)), same);
 });
 

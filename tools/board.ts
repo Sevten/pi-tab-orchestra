@@ -19,21 +19,20 @@ import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { sourceLabel } from "../infra/manage-scope.ts";
 import { openRegistry, resolveSeat } from "../domain/ownership.ts";
 import { filterBoardRowsByScope, prepareBoard } from "../domain/board-scope.ts";
-import { globalCountsLine } from "../domain/board-core.ts";
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
 import { dispatchedForm, selfTabRecordBySession } from "../core/self-tab.ts";
 import { renderHistory, readSessionReading, type HistoryView } from "../domain/session-reader.ts";
 import { resolveHistoryTarget } from "../domain/history-resolve.ts";
 import { checkHistoryLineage, type LineageEvent } from "../domain/history-lineage.ts";
 import { readEvents, resolveEventsRoot, UNKNOWN_PROJECT_SLUG, DEGRADED_DIR_NAME } from "../core/events.ts";
-import { collectRecords, currentSnapshots, refreshOwnershipContext } from "../board/board.ts";
+import { collectRecords, currentSnapshots, refreshOwnershipContext, renderBoardUnified } from "../board/board.ts";
 import { annotateSnapshotRunning } from "../domain/reconcile-core.ts";
 import { applyBoardFilter, validateBoardFilter, zeroHitNote } from "../domain/board-filter.ts";
 import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../domain/dispositions.ts";
 import { emitEvent, projectForTab, readEmitFailures } from "../core/events.ts";
 import { deliveryReconcileLine, reconcileDeliveryEvents } from "../delivery/delivery-reconcile.ts";
-import { readProjection, projectionRowFor, tabLevelReadNeeded } from "../domain/projection.ts";
-import { presentedAnomaly, renderBoard, resolveRecentWindowMs, resolveFullLimit, boundHistoryRows, BOARD_FULL_LIMIT_DEFAULT, BOARD_FULL_LIMIT_CAP } from "../domain/board-core.ts";
+import { readProjection, projectionRowFor, tabLevelReadNeeded, selfDeliverSessionIds } from "../domain/projection.ts";
+import { presentedAnomaly, resolveRecentWindowMs, resolveFullLimit, boundHistoryRows, BOARD_FULL_LIMIT_DEFAULT, BOARD_FULL_LIMIT_CAP } from "../domain/board-core.ts";
 import type { AnomalyWindowContext } from "../domain/board-core.ts";
 import { reconcileLedgersFireAndForget } from "../board/reconcile.ts";
 import { tmuxUnavailableMessage, type ExtensionState } from "../context.ts";
@@ -339,7 +338,10 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				const entries = ctx.sessionManager.getEntries();
 				// 归属判定上下文现势化（补录十九）：tmux 不可用时降级保守
 				const ownership = await refreshOwnershipContext();
-				const { records, ownership: summary, unlocatableDeliveries } = collectRecords(entries, sid, ownership); // 与 /tab-board、活卡同一取数管线
+				// 自产回执排除（2026-11-24 回归单）：tab_board 与推送同口径——本席自产
+				// delivery（ sessionId==本席）不入呈现层待处置/未读。
+				const selfExclude = selfTabRecordBySession(sid) ? selfDeliverSessionIds(sid) : new Set<string>();
+				const { records, ownership: summary, unlocatableDeliveries } = collectRecords(entries, sid, ownership, { excludeDeliverSessionIds: selfExclude }); // 与 /tab-board、活卡同一取数管线
 				// 视角统一（2026-11-23 追加拍板 #6）：调用者席位判定复用 caller 侧同款管线——
 				// registry 行按会话 id/sessionFile 匹配（resolveBoardScope 内 sessionHomeProject
 				// 同款），行无钉座/显席时经 resolveSeat 启发式补判（PM/origin 席的 sessionFile
@@ -446,24 +448,22 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 					...(sid ? { callerSessionId: sid } : {}),
 				});
 				boardRows = scopeRes.rows;
-				const globalTailLine = scopeRes.narrowed
-					? globalCountsLine(annotated.records, { ownership: summary, anomalyWindows }) +
-						"（他项目只计数不展开；scope=global 或 env PI_PPS_BOARD_SCOPE=global 看全量）"
-					: undefined;
-				const text = renderBoard(boardRows, {
-					now: new Date().toISOString(),
-					nowMs,
-					recentWindowMs: resolveRecentWindowMs(process.env),
-					ownership: summary,
-					// 拍板单③：tab_board 工具路径已拉 tmux → 序号列在此出现。
-					...(ownership.available && ownership.windowIndexByLabel
-						? { windowIndexByLabel: ownership.windowIndexByLabel }
-						: {}),
-					...(full || detail ? { collapse: false } : {}),
-					...(detail ? { detail: true } : {}),
-					...(params.kind ? { detailKind: params.kind } : {}),
-					...(params.debt === true ? { debtOnly: true } : {}),
-				});
+				// 全局水位行退役（2026-11-24 拍板）：他项目信息走 --full/--scope-global 参数路径。
+				// 三视图归一（2026-11-24 单）：工具路径与注入卡/命令同一渲染真源
+				// renderBoardUnified（表格形态+身份标注+存活核对唯一格式），
+				// 自监控首行/身份解析/幽灵异常集取数不再分路径。
+				const text = renderBoardUnified(
+					{ ledger: { tabs: {} } as never, records: annotated.records, ownership: summary, projectionDegraded: undefined },
+					boardRows,
+					{
+						sessionId: sid,
+						selfIds: new Set([sid, ...(s.mySessionId && s.mySessionId !== sid ? [s.mySessionId] : [])]),
+						...(full || detail ? { allHistory: true } : {}),
+						...(detail ? { detail: true } : {}),
+						...(params.kind ? { detailKind: params.kind } : {}),
+						...(params.debt === true ? { debtOnly: true } : {}),
+					},
+				);
 				// 单 1 必修 3：账实对账（账本有投递、事件里没有）——缺口计数直接随
 				// 看板回报，不漏在日志里；无缺口不刷行。
 				const reconcile = reconcileDeliveryEvents({ stateRoot: resolveStateRoot() });
@@ -479,7 +479,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 					unloc.length > 0
 						? `不可定位投递 ${unloc.length} 笔（无会话归属，不计未读/不唤醒${full || detail ? `：${unloc.slice(0, 5).map((d) => `${d.tab}/${d.id.slice(-8)}`).join(" · ")}` : ""}；可 --void-stale 清理）`
 						: undefined;
-				const tail = [globalTailLine, boundNote, reconcileLine, failLine, unlocLine].filter(Boolean).join("\n");
+				const tail = [boundNote, reconcileLine, failLine, unlocLine].filter(Boolean).join("\n");
 				return textResult(tail ? `${text}\n${tail}` : text);
 			} catch (err) {
 				return textResult(`Error building tab board: ${err instanceof Error ? err.message : String(err)}`);

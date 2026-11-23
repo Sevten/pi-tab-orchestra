@@ -12,7 +12,7 @@ import {
 	BOARD_SCOPE_ENV_VAR,
 	type ScopeRegistryRow,
 } from "../domain/board-scope.ts";
-import { globalCountsLine, countsKey, dispWidth, padCol } from "../domain/board-core.ts";
+import { countsKey, dispWidth, padCol } from "../domain/board-core.ts";
 import { prepareBoard } from "../domain/board-scope.ts";
 
 /** 序号列单元（与 board-core renderBoard indexCol 同判据的只读提取，供对齐快照断言）。 */
@@ -148,10 +148,7 @@ test("全局水位一行：跨项目聚合计数；键分域（countsKey 分域�
 		mk("a", "running"),
 		mk("b", "running", { counts: { inCount: 2, inQuestions: 1, outCount: 0, unread: 0 } }),
 	];
-	const line = globalCountsLine(full);
-	assert.match(line, /全局 · 活窗 2 · ⚑ 1 · 异常 0 · 挂账 0/);
-	// 挂账 = 无主快照但仍有处置欠账（orphan-snapshot 不进活窗区，欠账成行）
-	assert.match(globalCountsLine([mk("a", "running"), mk("b", "orphan-snapshot", { deliveries: { pending: 1 } })]), /挂账 1/);
+	// 全局水位行退役（2026-11-24）：原水位行断言随之退役；分域键判据保留。
 	// 分域键：域内子集的键 ≠ 全量键；同域内计数不变 = 键不变（判据不变）
 	const pmRows = [full[0]];
 	assert.notEqual(countsKey(full), countsKey(pmRows));
@@ -191,21 +188,7 @@ test("@103 回归②：originSessionId 血缘——投影回填后行带派遣�
 /* 自产 deliver 噪音单（2026-11-22）：全局水位行排除本席行               */
 /* ==================================================================== */
 
-test("全局水位行排除本席行（excludeSessionIds）：本席行不进全局计数（指纹不自指翻转）", () => {
-	const mk = (label: string, sessionId: string, status: string, extra: Record<string, unknown> = {}) =>
-		({ label, sessionId, project: "p", status, ...extra }) as never;
-	const full = [
-		mk("self", "SELF", "running", { counts: { inCount: 3, inQuestions: 0, outCount: 0, unread: 3 } }),
-		mk("other", "OTHER", "running", { counts: { inCount: 1, inQuestions: 1, outCount: 0, unread: 0 } }),
-	];
-	const line = globalCountsLine(full, { excludeSessionIds: new Set(["SELF"]) });
-	assert.match(line, /活窗 1 · ⚑ 1/, "本席行（活窗+待处置+未读）不计入全局水位");
-	assert.equal(globalCountsLine(full, { excludeSessionIds: new Set(["SELF"]) }), globalCountsLine([full[1]], {}));
-	// 不排除 = 原行为（两行全计）
-	assert.match(globalCountsLine(full), /活窗 2 · ⚑ 1/);
-	// 空/缺省排除集 = 原行为
-	assert.equal(globalCountsLine(full, { excludeSessionIds: new Set() }), globalCountsLine(full));
-});
+/* 全局水位行用例退役（2026-11-24 拍板：水位行整个删除，excludeSessionIds 判据随消费点消失）。 */
 
 /* ==================================================================== */
 /* 视角统一（2026-11-23 追加拍板 #6）：用户命令 == PM 工具视图            */

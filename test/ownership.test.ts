@@ -240,7 +240,7 @@ describe("补录二十八 三区呈现", () => {
 		assert.ok(!/\| ghost-1 +\|/.test(text), "无义务无主快照行默认不出明细");
 		assert.ok(!/\| ghost-2 +\|/.test(text), "无义务无主快照行默认不出明细");
 		assert.match(text, /…历史 2 单（--full 或 \/portfolio 展开）/, "无义务无主快照折进历史计数");
-		assert.match(text, /\[tab 看板\] 活窗 1 · ⚑ 1 · 待处置 3 · 异常 1 · 挂账 2/, "头部：活窗 1（=tmux 真窗数）· 挂账 2");
+		assert.match(text, /\[tab 看板\] 活窗 1 · 待处置 3 · 待我回答 1 · 异常 1/, "头部四段终稿：活窗 1（=tmux 真窗数）· 待处置 3");
 	});
 
 	it("②--full 展开包含历史行（无义务无主快照可查）", () => {
@@ -270,7 +270,7 @@ describe("补录二十八 三区呈现", () => {
 	it("⑤计数函数与三区同域：countsLine/countsKey 认 ownership", () => {
 		const { records, summary } = zoneScene();
 		const line = countsLine(records, { ownership: summary });
-		assert.equal(line, "[tab 看板] 活窗 1 · ⚑ 1 · 待处置 3 · 异常 1 · 挂账 2");
+		assert.equal(line, "[tab 看板] 活窗 1 · 待处置 3 · 待我回答 1 · 异常 1");
 		const key = countsKey(records, { ownership: summary });
 		assert.equal(key, "1|1|3|1|2");
 	});
