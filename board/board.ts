@@ -78,7 +78,7 @@ import { execTmux, parseListWindows, LIST_FORMAT, insideTmux } from "../infra/ta
 import { dispatchedForm, selfTabRecordBySession } from "../core/self-tab.ts";
 import { selfDeliverSessionIds } from "../domain/projection.ts";
 import { readPinnedSeat } from "./pm-charter.ts";
-import { readViolationState, violationWakeHint, type ViolationState } from "../domain/violation-state.ts";
+import { readViolationState, violationWakeHint, disciplineRecallTiered, type ViolationState } from "../domain/violation-state.ts";
 import { registryPath, openRegistry, deputyLabels, resolveSeat } from "../domain/ownership.ts";
 import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepareBoard, filterWakeRowsByScope, type BoardScope } from "../domain/board-scope.ts";
 
@@ -1027,9 +1027,9 @@ export function errorPauseRejectReason(sid: string | undefined): string | undefi
  * violation-state.json，见 domain/violation-state.ts）。读不到/坏掉 → 零违规
  * （治理面自己的状态文件坏了不得反过来锁住唤醒）。
  */
-function violationInputs(): { priorViolations: number; threshold: number } {
+function violationInputs(): { priorViolations: number; threshold: number; state: ViolationState } {
 	const st = readViolationState(process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT);
-	return { priorViolations: st.lastTurnViolations, threshold: st.lastTurnSoftThreshold };
+	return { priorViolations: st.lastTurnViolations, threshold: st.lastTurnSoftThreshold, state: st };
 }
 
 /**
@@ -1040,15 +1040,42 @@ function violationInputs(): { priorViolations: number; threshold: number } {
  * 本门（input 搭便车线不调它）：用户在场即用户主导。门落必须留痕（wake-gate
  * `violation-gate:N`）。
  */
-export function violationGateOutcome(): { reason: string; hint: string } | undefined {
+export function violationGateOutcome(): { reason: string; hint: string; recall?: string } | undefined {
 	try {
 		const inputs = violationInputs();
 		const g = violationGate(inputs);
 		if (g.allow) return undefined;
-		return { reason: `violation-gate:${inputs.priorViolations}`, hint: violationWakeHint(inputs.priorViolations) };
+		return {
+			reason: `violation-gate:${inputs.priorViolations}`,
+			hint: violationWakeHint(inputs.priorViolations, tierNoteOf(inputs.state)),
+			...(disciplineRecallTiered(inputs.state) ? { recall: disciplineRecallTiered(inputs.state)! } : {}),
+		};
 	} catch {
 		/* 状态读失败：按放行（保守不误限） */
 		return undefined;
+	}
+}
+
+/** 分档档位标注（纯读）：有分档计数时返回档位描述，供文案如实标注。 */
+function tierNoteOf(st: ViolationState): "read" | "write" | { read: number; write: number } | undefined {
+	if (st.lastTurnReadViolations === undefined && st.lastTurnWriteViolations === undefined) return undefined;
+	const read = st.lastTurnReadViolations ?? 0;
+	const write = st.lastTurnWriteViolations ?? 0;
+	if (read > 0 && write === 0) return "read";
+	if (write > 0 && read === 0) return "write";
+	return { read, write };
+}
+
+/**
+ * 纪律回顾挂尾文案（拍板 1b）：上一回合违规计数达软阈即返回回顾文本，供看板卡
+ * 尾巴携带（input 搭便车线与 idle 线都挂；无变化未注入时免检尾巴送达）。读失败
+ * → null（治理面不得反噬主路径）。
+ */
+export function disciplineRecallFromState(): string | null {
+	try {
+		return disciplineRecallTiered(violationInputs().state);
+	} catch {
+		return null;
 	}
 }
 
@@ -1435,6 +1462,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 		}
 		// 唤醒尾巴（补录五十二）：违规降级门落时不给「继续硬扛」的许可，改写限派单/只读。
 		// 门只作用于 idle 线（用户真实输入起的回合永不拦）；门落留痕 wake-gate `violation-gate:N`。
+		// 呈现挂尾（2026-11-23 拍板 1b）：纪律回顾不再独立起卡打断对话流——随看板卡
+		// 尾巴携带（input 搭便车线与 idle 线都挂 recall）；模型侧可见性不变。
+		const recall = disciplineRecallFromState();
 		let violationTail = `（看板唤醒：用户已沉默 ≥${resolveIdlePushMin(process.env)} 分钟且看板有变化，请处置或继续）`;
 		if (source === "idle") {
 			const vg = violationGateOutcome();
@@ -1444,11 +1474,15 @@ export default function boardExtension(pi: ExtensionAPI) {
 			}
 		}
 		try {
+			// 挂尾拼装（拍板 1b）：recall 挂所有看板卡尾巴（模型侧可见）；无 recall 时
+			// idle turn 形态保持原 violationTail，其余形态不加空尾。
+			const tailText = recall ? (source === "idle" ? `${violationTail}\n${recall}` : `${recall}\n${violationTail}`) : source === "idle" ? violationTail : undefined;
 			if (source === "idle") {
 				if (form === "tail") {
 					// 免检尾巴：定制卡 + triggerTurn:false（不新开回合、不消耗唤醒预算）
+					const tailContent = recall ? `${line}\n${recall}` : line;
 					(activePi ?? pi).sendMessage(
-						{ customType: MSG_COUNTS, content: line, display: true, details: { at: now, source, tail: true } },
+						{ customType: MSG_COUNTS, content: tailContent, display: true, details: { at: now, source, tail: true } },
 						{ triggerTurn: false },
 					);
 					tailSentThisTurn = true;
@@ -1469,19 +1503,22 @@ export default function boardExtension(pi: ExtensionAPI) {
 						return; // S8 超限：不唤醒不注入，基线不动（下次搭便车带出）
 					}
 					(activePi as unknown as { sendUserMessage?: (c: string, o?: unknown) => void })?.sendUserMessage?.(
-						`${line}\n${violationTail}`,
+						`${line}\n${tailText}`,
 						{ deliverAs: "followUp" },
 					);
 					lastPushedBoardText = line;
 				}
 			} else {
-				const content = evidence?.length ? `${line}\n${evidence.join("\n")}` : line;
+				const baseContent = evidence?.length ? `${line}\n${evidence.join("\n")}` : line;
 				// 呈现面去重（2026-11-22 拍板）：搭便车线与 idle 线共用呈现面基线
 				// lastPushedBoardText——上次投递后看板文本没变 → 后来者 silent（呈现冗余
 				// 不重投，ctx 慢性膨胀收敛）；变了 → 照发（变化不丢）。首见必投。
 				// evidence 直推（watchdog 告警等免检通道）不经此门，永远照发。
+				// 挂尾豁免（拍板 1b）：纪律回顾在身时看板卡即便无变化也照发——自查依据
+				// 不得因呈现去重被静默丢失；免检尾巴形态（同 idle tail）送达。
 				if (
 					!evidence?.length &&
+					!recall &&
 					wakeDeliveryForm({ boardText: line, lastPushed: lastPushedBoardText, tailSentThisTurn }) === "silent"
 				) {
 					logWakeGate("no-change:pushed", fp ?? sig, "input");
@@ -1489,8 +1526,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 					lastStates = countsStateOf(records, { ownership });
 					return;
 				}
+				const content = recall && !evidence?.length ? `${baseContent}\n${recall}` : baseContent;
 				(activePi ?? pi).sendMessage(
-					{ customType: MSG_COUNTS, content, display: true, details: { at: now, source } },
+					{ customType: MSG_COUNTS, content, display: true, details: { at: now, source, ...(recall && !evidence?.length ? { tail: true } : {}) } },
 					{ triggerTurn: false },
 				);
 				tailSentThisTurn = true;

@@ -33,6 +33,10 @@ export interface ViolationState {
 	lastTurnViolations: number;
 	/** 该计数对应的软阈值（超阈门槛 = lastTurnViolations ≥ softThreshold+2）。 */
 	lastTurnSoftThreshold: number;
+	/** 分档计数（2026-11-23 拍板）：只读串次数（软阈放宽档）。缺省 = 未分档的旧记录。 */
+	lastTurnReadViolations?: number;
+	/** 分档计数：写操作次数（软阈 3）。 */
+	lastTurnWriteViolations?: number;
 	/** 上一回合收尾时点（ISO）。 */
 	lastTurnAt?: string;
 	/** 连续违规回合数（可读镜像，不参与机械判定）。 */
@@ -59,6 +63,8 @@ export function parseViolationState(raw: unknown): ViolationState {
 	return {
 		lastTurnViolations: violations,
 		lastTurnSoftThreshold: threshold ?? 0,
+		...(nonNegInt(r.lastTurnReadViolations) !== null ? { lastTurnReadViolations: nonNegInt(r.lastTurnReadViolations)! } : {}),
+		...(nonNegInt(r.lastTurnWriteViolations) !== null ? { lastTurnWriteViolations: nonNegInt(r.lastTurnWriteViolations)! } : {}),
 		...(typeof r.lastTurnAt === "string" && r.lastTurnAt ? { lastTurnAt: r.lastTurnAt } : {}),
 		streak: nonNegInt(r.streak) ?? 0,
 	};
@@ -114,17 +120,26 @@ export function effectiveViolationState(state: ViolationState, lastUserInputAt?:
  */
 export function endTurnViolationState(
 	prior: ViolationState,
-	turn: { violations: number; threshold: number; userInput: boolean },
+	turn: { violations: number; threshold: number; userInput: boolean; readViolations?: number; writeViolations?: number },
 	now: string = new Date().toISOString(),
 ): ViolationState {
 	const violations = Math.max(0, Math.floor(turn.violations || 0));
-	if (violations === 0) return { lastTurnViolations: 0, lastTurnSoftThreshold: turn.threshold, lastTurnAt: now, streak: 0 };
+	const tiered =
+		nonNegInt(turn.readViolations) !== null || nonNegInt(turn.writeViolations) !== null
+			? {
+					lastTurnReadViolations: nonNegInt(turn.readViolations) ?? 0,
+					lastTurnWriteViolations: nonNegInt(turn.writeViolations) ?? 0,
+				}
+			: {};
+	if (violations === 0)
+		return { lastTurnViolations: 0, lastTurnSoftThreshold: turn.threshold, lastTurnAt: now, streak: 0, ...tiered };
 	const reachedSoftThreshold = turn.threshold > 0 && violations >= turn.threshold;
 	return {
 		lastTurnViolations: violations,
 		lastTurnSoftThreshold: turn.threshold,
 		lastTurnAt: now,
 		streak: reachedSoftThreshold ? (prior.streak || 0) + 1 : 0,
+		...tiered,
 	};
 }
 
@@ -156,8 +171,13 @@ export function violationEscalated(state: ViolationState): boolean {
 export function violationRecallText(state: ViolationState): string | null {
 	if (!violationEscalated(state)) return null;
 	const n = state.lastTurnViolations;
+	// 分档如实标注（2026-11-23 拍板）：有分档计数时在次数后括号标注构成。
+	const tierNote =
+		state.lastTurnReadViolations !== undefined || state.lastTurnWriteViolations !== undefined
+			? `（只读 ${state.lastTurnReadViolations ?? 0} + 写 ${state.lastTurnWriteViolations ?? 0}）`
+			: "";
 	return (
-		`【纪律回顾】上回合你已连跑 ${n} 条命令、被提醒 ${n} 次仍在替工人干活（软阈值 ${state.lastTurnSoftThreshold}）。` +
+		`【纪律回顾】上回合你已连跑 ${n} 条命令${tierNote}、被提醒 ${n} 次仍在替工人干活（软阈值 ${state.lastTurnSoftThreshold}）。` +
 		`立即改后台（cmd > /tmp/xxx.log 2>&1 &）或派 tab_spawn。` +
 		`用户在场时「快」的收益归你、代价归用户。本回合开工前先想：哪些活该后台、哪些该派单。` +
 		`（本条只记上一回合；你本回合守纪律，下回合就不会再出现。）`
@@ -165,9 +185,24 @@ export function violationRecallText(state: ViolationState): string | null {
 }
 
 /**
+ * 回合开头回顾文案——分档版（2026-11-23 拍板：呈现挂尾后由看板卡尾巴携带，不再独立
+ * 起卡打断对话流；模型侧可见性不变）。与 origin-budget.disciplineRecallText 同口径，
+ * 另带分档构成。达软阈才返回文案；未达返回 null（不敲打）。
+ */
+export function disciplineRecallTiered(state: ViolationState): string | null {
+	if (state.lastTurnViolations <= 0) return null;
+	const read = state.lastTurnReadViolations;
+	const write = state.lastTurnWriteViolations;
+	const tierNote = read !== undefined || write !== undefined ? `（只读 ${read ?? 0} + 写 ${write ?? 0}）` : "";
+	return `【纪律回顾】上回合你连续执行了 ${state.lastTurnViolations} 次操作${tierNote}没有派遣。本回合开始时请先决定：哪些活派给后台 tab（tab_spawn），只留协调与验收在前台。`;
+}
+
+/**
  * 层 B 门禁下的看板唤醒尾巴（替补「请处置或继续」那句）。只放行派单/只读语义的
  * 提示，把长动作明确指向后台/派单——门槛是「不收走唤醒」，是收走「继续硬扛的许可」。
+ * `tier` 分档拍板：文案如实标注档位（如「（只读档）」）。
  */
-export function violationWakeHint(n: number): string {
-	return `（上回合违规 ${n} 次，本回合限派单/只读——如需长动作请后台跑或派 tab）`;
+export function violationWakeHint(n: number, tier?: "read" | "write" | { read: number; write: number }): string {
+	const label = tier === "read" ? "（只读档）" : tier === "write" ? "（写操作档）" : "";
+	return `（上回合违规 ${n} 次${label}，本回合限派单/只读——如需长动作请后台跑或派 tab）`;
 }

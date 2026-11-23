@@ -1419,8 +1419,10 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// 计数与层 A 违规落盘保持全席（软提醒退役 ≠ 计数退役：violation-state
 		// 跨回合存活依赖 endTurn() 快照，闸门只接管提醒/拦截，不接管记账）。
 		if (s.originBudget) {
+			const input = (event as { input?: unknown }).input;
 			const countedNow = s.originBudget.onToolCall(event.toolName, {
 				nested: Boolean((event as { parentToolCallId?: unknown }).parentToolCallId),
+				input,
 			});
 			const b = s.originBudget;
 			const remind = s.bashBudget === null; // origin/PM 席只记账不提醒；worker 照旧
@@ -1445,25 +1447,10 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	});
 	pi.on("turn_start", () => snap()?.onTurnStart());
 	pi.on("agent_start", () => snap()?.onAgentStart());
-	pi.on("agent_start", () => {
-		// 纪律提醒通道改造拍板②：回合开头回顾——上一回合最终计数达软阈值时，
-		// 新回合开头注入「上回合纪律回顾」卡（决策位前移）。数据源 = violation-state
-		// 已落盘的 lastTurnViolations（不新建第二套落盘）。门槛与启动注入同口径：
-		// 未达软阈不敲打（过度噪音会让提醒贬值）。
-		const b = s.originBudget;
-		if (!b || s.bashBudget !== null) return; // origin/PM 席退役（闸门文案承载教育）；worker 保留
-		try {
-			const st = effectiveViolationState(readViolationState(resolveStateRoot()));
-			if (st.lastTurnViolations >= b.threshold && st.lastTurnViolations > 0) {
-				pi.sendMessage(
-					{ customType: MSG_DISCIPLINE_NOTICE, content: disciplineRecallText(st.lastTurnViolations), display: true, details: { at: new Date().toISOString(), recall: true } },
-					{ triggerTurn: false },
-				);
-			}
-		} catch (err) {
-			debugLog("[pi-tab-orchestra]", `discipline recall inject failed: ${err instanceof Error ? err.message : String(err)}`);
-		}
-	});
+	// 呈现挂尾（2026-11-23 拍板 1b）：上条「回合开头回顾」独立起卡（打断对话流）退役——
+	// 纪律回顾改随看板卡尾巴携带（board.ts pushBoard 挂尾 + 免检尾巴兜底）；模型侧
+	// 可见性不变（自查依据不丢）。session_start 启动注入（violation recall 卡）保留
+	// ——那是会话开工一次性形态，不在回合流内。
 	// 注入事务化（2026-11-20 事故单）②：注入后机械核销——消息落地进入本回合
 	// 时，把 pending 标记升级为 confirm（幂等：已 confirm 跳过）。零 LLM，
 	// 下轮 tick 的 mayReinject 门/重注入判定据此不再误判为未注入。

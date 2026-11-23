@@ -39,8 +39,10 @@ export const ORIGIN_BUDGET_CONFIG_FILE = ".pi/origin-budget.json";
 
 export interface OriginBudgetConfig {
 	enabled: boolean;
-	/** 软阈值：第 N 次计数动作起，在该次工具结果尾部附提醒 */
+	/** 软阈值：第 N 次计数动作起，在该次工具结果尾部附提醒（写操作档）。 */
 	softThreshold: number;
+	/** 只读串软阈值（分档拍板 2026-11-23）：只读类命令放宽到此值；0/缺省 = 不分档（回退用 softThreshold）。 */
+	readSoftThreshold?: number;
 	/** 豁免清单：这些工具不计数；**未在清单内的一切工具计数**（豁免制） */
 	exemptTools: string[];
 }
@@ -87,6 +89,71 @@ export const DEFAULT_ORIGIN_BUDGET: OriginBudgetConfig = {
 /** 兼容期别名（老代码/老测试引用的 longTools 默认值仍可用）。 */
 export const DEFAULT_LONG_TOOLS = LEGACY_LONG_TOOLS;
 
+/* ------------------------------------------------------------------ */
+/* 计数分档（2026-11-23 拍板）：只读串软阈放宽到 6，写操作维持 3          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * bash 命令串的分档判定（纯函数，零 LLM）。按命令串首个词元判档：
+ * - "read"：只读命令串（cat/ls/grep/head/tail/find/git log/status/diff/show 等）
+ * - "write"：其余（mv/rm/commit/push/编辑写盘类，含未知命令——保守按写档）
+ * 非命令串（非 bash 工具）一律 "write"（保守不放宽）。
+ * 判据：**串内全部**命元都属只读清单才算只读（cat x && rm y 是写）。
+ */
+export const READONLY_BASH_TOKENS = new Set([
+	"cat", "ls", "grep", "rg", "head", "tail", "find", "wc", "which", "stat", "du", "df",
+	"pwd", "echo", "ps", "env", "whoami", "hostname", "uname", "date", "less", "more",
+	"cut", "sort", "uniq", "tr", "jq", "yq", "diff", "cmp", "md5sum", "sha256sum",
+	"file", "tree", "nl", "basename", "dirname", "realpath", "readlink", "type", "command",
+	"git", // git 的子命令再分：log/status/diff/show/branch 只读；其余按写
+]);
+
+/** git 只读子命令（其余 git 子命令按写档）。 */
+const GIT_READONLY_SUBS = new Set(["log", "status", "diff", "show", "branch", "blame", "ls-files", "ls-remote", "describe", "rev-parse", "shortlog"]);
+
+/** pi 只读工具（工具面非 bash 串，工具名直接判）。 */
+export const READONLY_TOOL_NAMES = new Set(["read", "grep", "find", "ls"]);
+
+/** 分档结果。 */
+export type BudgetTier = "read" | "write";
+
+export function classifyCommand(command: unknown): BudgetTier {
+	if (typeof command !== "string" || !command.trim()) return "write";
+	// && ; || | 分段，每段取首个词元判档；任一段写档 → 整串写档
+	const segs = command.split(/&&|\|\||;|\|/);
+	for (const seg of segs) {
+		const tokens = seg.trim().split(/\s+/).filter(Boolean);
+		if (!tokens.length) continue;
+		let i = 0;
+		// 前导赋值/env 跳过
+		while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) i++;
+		if (i >= tokens.length) continue;
+		const cmd0 = tokens[i];
+		if (!READONLY_BASH_TOKENS.has(cmd0)) return "write";
+		// 重定向写意（> >> 落盘）：保守按写档（echo hi > f 是写）
+		if (/>>|(^|[\s\d])>(?!\S*&)[^|>&]/.test(seg)) return "write";
+		if (cmd0 === "git") {
+			const sub = tokens[i + 1];
+			if (!sub || !GIT_READONLY_SUBS.has(sub)) return "write";
+			// git config/tag/remote/worktree 保守按写（带参多为写；无参读不值得放行）
+			if (sub === "config" || sub === "tag" || sub === "remote" || sub === "worktree") return "write";
+		}
+	}
+	return "read";
+}
+
+/** 工具调用分档：bash 看命令串，其它工具按工具名（read/grep/find/ls 只读）。 */
+export function classifyToolCall(toolName: string, input?: unknown): BudgetTier {
+	if (toolName === "bash") return classifyCommand((input as { command?: unknown } | undefined)?.command);
+	return READONLY_TOOL_NAMES.has(toolName) ? "read" : "write";
+}
+
+/** 阈值取档：read 档用 readSoftThreshold（缺省回退 softThreshold），write 档用 softThreshold。 */
+export function tierThreshold(cfg: OriginBudgetConfig, tier: BudgetTier): number {
+	if (tier === "read") return cfg.readSoftThreshold && cfg.readSoftThreshold > 0 ? cfg.readSoftThreshold : cfg.softThreshold;
+	return cfg.softThreshold;
+}
+
 /**
  * 校验并归一化配置；返回问题描述或归一化后的配置。
  * 退役字段（hardThreshold / maxConsecutiveBlocks）静默容忍并忽略，不报错不警告。
@@ -107,6 +174,11 @@ export function parseOriginBudgetConfig(raw: unknown): { config: OriginBudgetCon
 		const v = posInt(r.softThreshold);
 		if (v === null) return { error: "softThreshold must be a positive integer" };
 		cfg.softThreshold = v;
+	}
+	if (r.readSoftThreshold !== undefined) {
+		const v = posInt(r.readSoftThreshold);
+		if (v === null) return { error: "readSoftThreshold must be a positive integer" };
+		cfg.readSoftThreshold = v;
 	}
 	if (r.exemptTools !== undefined) {
 		if (!Array.isArray(r.exemptTools) || r.exemptTools.some((t) => typeof t !== "string" || !t.trim()))
@@ -222,6 +294,9 @@ export class OriginBudget {
 	private readonly exemptTools: Set<string>;
 	private readonly cfg: OriginBudgetConfig;
 	private countedCalls = 0;
+	/** 分档计数（2026-11-23 拍板）：只读串与写操作串分开计。countedCalls = 两者之和。 */
+	private readCalls = 0;
+	private writeCalls = 0;
 	/** 本回合是否由**用户真实输入**发起（interactive source）：层 B 回春判据。 */
 	private byUserInput = false;
 
@@ -236,6 +311,8 @@ export class OriginBudget {
 	 */
 	onInput(source?: string): void {
 		this.countedCalls = 0;
+		this.readCalls = 0;
+		this.writeCalls = 0;
 		this.byUserInput = source === "interactive";
 	}
 
@@ -244,14 +321,29 @@ export class OriginBudget {
 		return this.countedCalls;
 	}
 
+	/** 本回合只读串违规次数（分档拍板） */
+	get readCount(): number {
+		return this.readCalls;
+	}
+
+	/** 本回合写操作违规次数（分档拍板） */
+	get writeCount(): number {
+		return this.writeCalls;
+	}
+
 	/** 本回合由用户真实输入发起 */
 	get isUserInputTurn(): boolean {
 		return this.byUserInput;
 	}
 
-	/** 回合收尾快照（调用方落盘用）：本回合最终计数 + 当时阈值 + 是否用户输入起回合。 */
-	endTurn(): { violations: number; threshold: number; userInput: boolean } {
-		return { violations: this.countedCalls, threshold: this.cfg.softThreshold, userInput: this.byUserInput };
+	/** 回合收尾快照（调用方落盘用）：本回合最终计数（分档）+ 当时阈值 + 是否用户输入起回合。 */
+	endTurn(): { violations: number; threshold: number; userInput: boolean; readViolations?: number; writeViolations?: number } {
+		return {
+			violations: this.countedCalls,
+			threshold: this.cfg.softThreshold,
+			userInput: this.byUserInput,
+			...(this.cfg.readSoftThreshold ? { readViolations: this.readCalls, writeViolations: this.writeCalls } : {}),
+		};
 	}
 
 	/** 软阈值 */
@@ -265,12 +357,14 @@ export class OriginBudget {
 	}
 
 	/**
-	 * tool_call 计数。返回 false 表示不计数（豁免工具）。
+	 * tool_call 计数。返回 false 表示不计数（豁免工具）；返回计数档位表示计入。
 	 * nested（codemode 子调用）不计——父调用已计。
 	 */
-	onToolCall(toolName: string, opts?: { nested?: boolean }): boolean {
+	onToolCall(toolName: string, opts?: { nested?: boolean; input?: unknown }): boolean {
 		if (!this.shouldCount(toolName) || opts?.nested) return false;
 		this.countedCalls += 1;
+		if (classifyToolCall(toolName, opts?.input) === "read") this.readCalls += 1;
+		else this.writeCalls += 1;
 		return true;
 	}
 
