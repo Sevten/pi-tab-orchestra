@@ -18,7 +18,7 @@ import { insideTmux, unmanagedPiWindows } from "../infra/tabs.ts";
 import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { sourceLabel } from "../infra/manage-scope.ts";
 import { openRegistry } from "../domain/ownership.ts";
-import { resolveBoardScope, filterBoardRowsByScope } from "../domain/board-scope.ts";
+import { filterBoardRowsByScope, prepareBoard } from "../domain/board-scope.ts";
 import { globalCountsLine } from "../domain/board-core.ts";
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
 import { dispatchedForm, selfTabRecordBySession } from "../core/self-tab.ts";
@@ -337,10 +337,9 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				// 归属判定上下文现势化（补录十九）：tmux 不可用时降级保守
 				const ownership = await refreshOwnershipContext();
 				const { records, ownership: summary, unlocatableDeliveries } = collectRecords(entries, sid, ownership); // 与 /tab-board、活卡同一取数管线
-				// 看板作用域分档（2026-11-21「PM 席默认本项目」拍板单）：PM 席默认域 = 本席血缘；
-				// scope="global" 参数或 env PI_PPS_BOARD_SCOPE=global 显式看全量；steward 席全局；
-				// 普通 tab/none 不过滤（红线）。渲染列结构不动，全局水位行附末行。
-				const boardScope = resolveBoardScope({
+				// 看板作用域分档 → 单一装配出口（2026-11-23 三修③）：prepareBoard 同源组装，
+				// 与 buildBoardText / pushBoard / steward-card 口径一致，消除三路并行装配漂移。
+				const prepared = prepareBoard(records, {
 					tabMarkerPresent: dispatchedForm(selfTabRecordBySession(sid)),
 					stewardRef: resolveStewardRef(entries as never),
 					registryRows: (() => {
@@ -351,8 +350,10 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 						}
 					})(),
 					...(sid ? { callerSessionId: sid } : {}),
-					...(process.cwd() ? { cwd: process.cwd() } : {}),
+					cwd: process.cwd(),
+					...(params.scope === "global" ? { globalRequested: true } : {}),
 				});
+				
 				// 自发会话兜底：近窗内有快照但台账无记录的（手工/reopen 的 pi 会话）
 				// 也以在跑行呈现——tab_status 的可见性职责由看板口径继承。
 				const known = new Set(records.map((r) => r.label));
@@ -414,15 +415,15 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 						boundNote = `历史限量：限显 ${b.shown}/${b.total} 单（limit=${lim}${params.since ? ` · since=${params.since}` : ""}）；全量考古 grep events.jsonl，定点回放用 tab_history`;
 					}
 				}
-				// 作用域取数域过滤（拍板单）：filter 在 label/status/q 筛选与限量之后，只收窄展示域；
-				// 全量行集留作全局水位行取数（只计数不含他项目行明细）。
-				const scopeFiltered = filterBoardRowsByScope(boardRows, {
-					scope: boardScope,
+				// 作用域取数域过滤（单一装配出口，2026-11-23 三修③）：prepareBoard 已同源组装
+				// resolve+filter，此处只消费收窄结果；全量行集（annotated.records）留作全局水位行取数。
+				const scopeRes = filterBoardRowsByScope(boardRows, {
+					scope: prepared.scope,
 					...(params.scope === "global" ? { globalRequested: true } : {}),
 					...(sid ? { callerSessionId: sid } : {}),
 				});
-				boardRows = scopeFiltered.rows;
-				const globalTailLine = scopeFiltered.narrowed
+				boardRows = scopeRes.rows;
+				const globalTailLine = scopeRes.narrowed
 					? globalCountsLine(annotated.records, { ownership: summary, anomalyWindows }) +
 						"（他项目只计数不展开；scope=global 或 env PI_PPS_BOARD_SCOPE=global 看全量）"
 					: undefined;

@@ -14,6 +14,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { dispatchedForm, selfTabRecordBySession } from "../core/self-tab.ts";
 import { openRegistry } from "../domain/ownership.ts";
+import { prepareBoard } from "../domain/board-scope.ts";
 import { fixedStateRoot } from "../core/events.ts";
 import { readProjection } from "../domain/projection.ts";
 import {
@@ -52,10 +53,26 @@ export function buildStewardLensText(
 	const windowsAlive = new Set<string>(); // 活窗集在卡路径不可得（不拉 tmux，纯投影）；
 	// 相位以投影/registry 推导：活窗判定留给 tab_board 全量，镜头行给相位三态近似。
 	void windowsAlive;
-	const records = registry
+	// 单一装配出口（2026-11-23 三修③）：镜头卡行集与 buildBoardText/tab_board 同源——
+	// prepareBoard 一次组装 resolve+filter。镜头卡（/steward-board）本就是手动拉取，
+	// 语义 = 全量目视；PM 域下经 prepareBoard 收窄到本席血缘（与其他入口同口径）。
+	const allRows = registry
 		.load()
 		.filter((r) => !r.releasedAt)
 		.map((r) => ({ label: r.label, project: r.project, sessionId: r.sessionId, windowId: r.windowId }));
+	const prepared = prepareBoard(allRows as never, {
+		tabMarkerPresent: dispatchedForm(selfTabRecordBySession(undefined)),
+		stewardRef: resolveStewardRef(entries as EntryLike[]),
+		registryRows: (() => {
+			try {
+				return registry.load() as never;
+			} catch {
+				return [];
+			}
+		})(),
+		cwd: process.cwd(),
+	});
+	const records = prepared.rows as typeof allRows;
 	const proj = readProjection(stateRoot);
 	const edges = collectRouteEdges(stateRoot);
 	// 活席集（展示层口径）：registry 未释放记录的 label 集 = 当前实际打开的窗口；

@@ -230,26 +230,36 @@ test("② routeBackEntries 未注入（旧测试/旧调用方）→ 不吃门（
 
 const row = (over: Record<string, unknown>) => over as never;
 
-test("③ 域收窄时他项目管家席行放行单行；工人行仍滤除", () => {
+test("③ 域收窄时他项目管家席行放行单行；工人行仍滤除（2026-11-23 三修① fail-closed：只认行自身显席/钉座）", () => {
 	const rows = [
 		row({ label: "mine", project: "/opt/workspace/projects/demo", originSessionId: "P" }),
 		row({ label: "b-pm", project: "adaptixc2", seat: "pm" }), // 他项目管家席（钉座）
 		row({ label: "b-pm-explicit", project: "gamma", seatExplicit: "pm" }), // 显席
-		row({ label: "b-registry", project: "delta", registrySeat: { seat: "pm", source: "pinned" } }), // 看板行合并形状
 		row({ label: "b-worker", project: "adaptixc2", seat: "worker" }), // 他项目工人
 		row({ label: "plain", project: "epsilon" }), // 他项目无席行
 	];
 	const res = filterBoardRowsByScope(rows, { scope: { kind: "pm", project: "/opt/workspace/projects/demo" }, callerSessionId: "P" });
 	assert.equal(res.narrowed, true);
 	const labels = res.rows.map((r: { label: string }) => r.label);
-	assert.deepEqual(labels, ["mine", "b-pm", "b-pm-explicit", "b-registry"], "他项目管家行可见（三种 seat 形状），工人/无席行滤除");
+	assert.deepEqual(labels, ["mine", "b-pm", "b-pm-explicit"], "他项目管家行可见（显席/钉座），工人/无席行滤除");
 });
 
-test("③ isPmSeatRow：显席/钉座 pm = true；工人/启发式/无标记 = false", () => {
+test("③ 回归（2026-11-23 三修①）：registrySeat 来源行不放行（PM 域过滤不含他项目 seat 非 pm 的行）", () => {
+	const rows = [
+		row({ label: "mine", project: "/opt/workspace/projects/demo", originSessionId: "P" }),
+		row({ label: "b-registry-pinned", project: "delta", registrySeat: { seat: "pm", source: "pinned" } }),
+		row({ label: "b-registry-heur", project: "delta", registrySeat: { seat: "pm", source: "heuristic" } }),
+		row({ label: "b-registry-worker", project: "delta", registrySeat: { seat: "worker", source: "explicit" } }),
+	];
+	const res = filterBoardRowsByScope(rows, { scope: { kind: "pm", project: "/opt/workspace/projects/demo" }, callerSessionId: "P" });
+	assert.deepEqual(res.rows.map((r: { label: string }) => r.label), ["mine"], "registrySeat 反查来源一律不放行（fail-closed）");
+});
+
+test("③ isPmSeatRow：显席/钉座 pm = true；工人/启发式/无标记/registrySeat 反查形态 = false（2026-11-23 三修① fail-closed）", () => {
 	assert.equal(isPmSeatRow({ seat: "pm" }), true);
 	assert.equal(isPmSeatRow({ seatExplicit: "pm", seat: "worker" }), true, "显席优先");
 	assert.equal(isPmSeatRow({ seat: "worker" }), false);
-	assert.equal(isPmSeatRow({ registrySeat: { seat: "pm", source: "pinned" } }), true);
+	assert.equal(isPmSeatRow({ registrySeat: { seat: "pm", source: "pinned" } }), false, "registrySeat 反查来源不再放行（label 碰撞时可能错配他窗，fail-closed）");
 	assert.equal(isPmSeatRow({ registrySeat: { seat: "pm", source: "heuristic" } }), false, "启发式不虚判管家席");
 	assert.equal(isPmSeatRow({}), false);
 });

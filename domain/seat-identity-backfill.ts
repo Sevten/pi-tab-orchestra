@@ -44,6 +44,14 @@ export interface OwnIdentityFacts {
 	sessionFile: string | undefined;
 	/** 本进程所在 tmux 窗口 id（$TMUX_PANE 解析）。 */
 	windowId: string | undefined;
+	/**
+	 * 本进程上一会话 id（/new 同进程轮换，2026-11-23 三修②）：s.mySessionId
+	 * 旧值在身 ∧ 行 sessionId === 旧值 → 同窗同进程轮换铁证，直接重锚（不经
+	 * fs 探针——/new 后老文件 mtime 是几秒前，15min 静默判据结构性不满足；
+	 * mtime<birthtime 又被 /new 后写动作打穿）。只在【进程内】可信：旧 id 是
+	 * 本进程自己记住的，不是猜的。
+	 */
+	prevSessionId?: string;
 }
 
 export interface BackfillDeps {
@@ -108,14 +116,20 @@ export function backfillOwnIdentity(deps: BackfillDeps, facts: OwnIdentityFacts)
 	const rowSid = typeof record.sessionId === "string" ? record.sessionId.trim() : "";
 	if (rowSid && rowSid !== facts.sessionId) {
 		// 已有 sessionId 但与本进程不同 → 再锚定判据（缺陷②）。同 id 幂等。
+		// 2026-11-23 三修②：进程内同窗轮换（prevSessionId 在身且命中行旧值）
+		// 直通——fs 探针三条件在 /new 场景结构性不可达（旧 mtime 几秒前既晚于
+		// 新文件 birthtime、又远小于 15min 静默），铁证 = 旧 id 是本进程自己记住的。
+		const sameRotation = Boolean(facts.prevSessionId && rowSid === facts.prevSessionId);
 		if (!facts.sessionFile) return { backfilled: false, reason: "reanchor-no-sessionfile" };
-		const ownSeg = sessionDirSegment(facts.sessionFile);
-		const rowSeg = sessionDirSegment(record.sessionFile);
-		if (!ownSeg || !rowSeg) return { backfilled: false, reason: "reanchor-dir-segment-unavailable" };
-		if (ownSeg !== rowSeg) return { backfilled: false, reason: "reanchor-dir-segment-mismatch" };
-		if (!deps.oldSessionTerminated) return { backfilled: false, reason: "reanchor-no-probe" };
-		if (!record.sessionFile || !deps.oldSessionTerminated(record.sessionFile, facts.sessionFile)) {
-			return { backfilled: false, reason: "reanchor-old-still-active" };
+		if (!sameRotation) {
+			const ownSeg = sessionDirSegment(facts.sessionFile);
+			const rowSeg = sessionDirSegment(record.sessionFile);
+			if (!ownSeg || !rowSeg) return { backfilled: false, reason: "reanchor-dir-segment-unavailable" };
+			if (ownSeg !== rowSeg) return { backfilled: false, reason: "reanchor-dir-segment-mismatch" };
+			if (!deps.oldSessionTerminated) return { backfilled: false, reason: "reanchor-no-probe" };
+			if (!record.sessionFile || !deps.oldSessionTerminated(record.sessionFile, facts.sessionFile)) {
+				return { backfilled: false, reason: "reanchor-old-still-active" };
+			}
 		}
 		const next = deps.patch(facts.windowId, {
 			sessionId: facts.sessionId,

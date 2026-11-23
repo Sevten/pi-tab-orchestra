@@ -114,7 +114,7 @@ import {
 	EXPECTED_SILENCE_ENV_VAR,
 } from "./domain/snapshot.ts";
 import { Type } from "typebox";
-import { currentSnapshots, noteInboundEvent, ownSessionIdForGate, errorPauseRejectReason, takeCompactRequest, isCompactingNow, setCompacting, MSG_VIOLATION_RECALL as MSG_VIOLATION_RECALL_TYPE, MSG_DISCIPLINE_NOTICE as MSG_DISCIPLINE_NOTICE_TYPE } from "./board/board.ts";
+import { currentSnapshots, noteInboundEvent, ownSessionIdForGate, errorPauseRejectReason, takeCompactRequest, isCompactingNow, setCompacting, setReanchorRetry, MSG_VIOLATION_RECALL as MSG_VIOLATION_RECALL_TYPE, MSG_DISCIPLINE_NOTICE as MSG_DISCIPLINE_NOTICE_TYPE } from "./board/board.ts";
 import type { CompactResult } from "./infra/ctl-socket.ts";
 import {
 	effectiveViolationState,
@@ -782,7 +782,12 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	};
 
 	pi.on("session_start", async (event, ctx) => {
-		s.mySessionId = ctx.sessionManager.getSessionId();
+		const newSid = ctx.sessionManager.getSessionId();
+		// 进程内同窗轮换铁证（2026-11-23 三修②）：覆写前暂存旧会话 id——backfill
+		// 重锚判据「行锚旧 id ∧ 本进程记住旧 id」即同窗同进程轮换，直接重锚
+		//（/new 后 fs 探针三条件结构性不可达，真机实证）。首启（旧值为空串）不设。
+		s.prevSessionId = s.mySessionId && s.mySessionId !== newSid ? s.mySessionId : undefined;
+		s.mySessionId = newSid;
 		s.mySessionFile = ctx.sessionManager.getSessionFile() ?? "";
 		s.lastCtx = ctx;
 		// 发射层 chokepoint（2026-11-22 漏网审计单）：host 注入本进程会话 id——
@@ -878,6 +883,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					{
 						sessionId: s.mySessionId || undefined,
 						sessionFile: s.mySessionFile || undefined,
+						// 进程内同窗轮换铁证（2026-11-23 三修②）：旧 id 在身且命中行旧值即
+						// 直接重锚，不经 fs 探针（/new 后老文件 mtime 几秒前，判据③结构性不满足）。
+						...(s.prevSessionId ? { prevSessionId: s.prevSessionId } : {}),
 						windowId: s.myTmuxWindowId,
 					},
 				);
@@ -891,6 +899,40 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				}
 			} catch (err) {
 				debugLog("[pi-project-switcher]", `seat-identity-backfill failed: ${err instanceof Error ? err.message : String(err)}`);
+			}
+			// 重锚安全网（2026-11-23 三修②）：ticker 拍频补试闭包——覆盖「session_start
+			// 时旧会话尚未终结（拒触）而稍后终结」的进程重启场景。闭包内每次重跑
+			// backfillOwnIdentity（同窗事实 + reanchor-probe 机械判定），成功即 true。
+			try {
+				setReanchorRetry(() => {
+					try {
+						const regR = openRegistry();
+						const r2 = backfillOwnIdentity(
+							{
+								registryLoad: () => regR.load(),
+								patch: (id, fields) => regR.patch(id, fields),
+								emit: (record, sid2) => emitBackfillEvent(record, sid2, "ticker-retry"),
+								oldSessionTerminated: (oldSessionFile, ownSessionFile) =>
+									oldSessionTerminated(oldSessionFile, ownSessionFile),
+							},
+							{
+								sessionId: s.mySessionId || undefined,
+								sessionFile: s.mySessionFile || undefined,
+								windowId: s.myTmuxWindowId,
+							},
+						);
+						if (r2.backfilled) {
+							debugLog("[pi-project-switcher]", `seat-identity-backfill: ticker retry re-anchored row ${s.myTmuxWindowId}`);
+							s.prevSessionId = undefined; // 已重锚：旧值线索消费掉
+							return true;
+						}
+						return false;
+					} catch {
+						return false; // registry/fs 异常：下拍再试
+					}
+				});
+			} catch {
+				/* 注入失败：安全网缺席（主修 session_start 路径仍在） */
 			}
 			// 存量窗口名收编（拍板单④，2026-11-21）：按 registry 身份机械 rename-window
 			// 到分层规范名（只改本窗、幂等、不碰他窗；失败不抛，显示层不阻断监督）。
