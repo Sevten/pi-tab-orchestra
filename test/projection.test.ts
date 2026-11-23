@@ -260,7 +260,7 @@ test("出 N：造数/兜底行不进页脚——countsLine/countsKey 只取默�
 	const live = mk({ label: "live", status: "running", counts: { inCount: 1, inQuestions: 0, outCount: 0 } });
 	assert.equal(isLiveOrDebtRow(junk), false, "纯出向造数行不进默认视图");
 	const line = countsLine([junk, live]);
-	assert.match(line, /活窗 1 · ⚑ 0 · 待处置 1 · 异常 0 · 挂账 0/, "页脚总计只计默认视图行，兜底造数不虚增（出 N 不进页脚）");
+	assert.match(line, /活窗 1 · 待处置 1 · 待我回答 0 · 异常 0/, "页脚总计只计默认视图行，兜底造数不虚增（出 N 不进页脚）");
 	assert.equal(countsKey([junk, live]), countsKey([live]), "域外造数行不影响判变键（与无造数完全一致）");
 });
 

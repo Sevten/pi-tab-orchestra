@@ -176,10 +176,9 @@ test("renderBoard（§15 机械形态）：表头列序 + 机械三元组相位 
 		{ label: "api-1", project: "api", status: "running", lastAt: "", counts: { inCount: 1, inQuestions: 1, outCount: 0, unread: 0 } },
 	]);
 	const lines = text.split("\n");
-	// 2026-11-21 看板合一：计数行并集 `活窗 N · ⚑ N · 待处置 N · 异常 N · 挂账 N`；未读降级为待处置行修饰。
-	assert.match(lines[0], /^\[tab 看板\] 活窗 2 · ⚑ 1 · 待处置 3 · 异常 0 · 挂账 0$/);
-	assert.equal(lines[1], "  图例：待处置=契约在身的交回（未读=其中我未查看） · ⚑=等我回答 · 异常=需查证 · 挂账=已退/无窗行，义务未清 · 正文 tab_history 按需拉取");
-	assert.match(lines[2], /^身份 \| 标签 .*\| 本行状态$/);
+	// 2026-11-24 格式终稿：头部四段（活窗/待处置/待我回答/异常），无图例、无时间戳、无挂账段。
+	assert.match(lines[0], /^\[tab 看板\] 活窗 2 · 待处置 3 · 待我回答 1 · 异常 0$/);
+	assert.match(lines[1], /^身份 \| 标签 .*\| 备注$/);
 	// 紧急度排序：⚑提问 > 活窗 > 欠账；相位 = 机械三元组；本行状态 = ⚑/待处置行（摘要槽）
 	assert.match(text, /api-1 \| api  \| 回合内/);
 	assert.match(text, /⚑ 1 · 待处置 1/);
@@ -206,10 +205,10 @@ test("renderBoard --all：头部与页脚计数同域（默认视图），已退
 	const lines = text.split("\n");
 	const footer = lines[lines.length - 1];
 	// 2026-11-21 看板合一：计数行并集口径；头部与页脚同域。
-	const core = footer.replace(/^\[tab 看板\] /, "");
-	assert.match(core, /^活窗 2 · ⚑ 0 · 待处置 3 · 异常 0 · 挂账 0$/);
+	const core = footer.replace(/^\[tab 看板\] /, "").replace(/ · @ \S+Z$/, "");
+	assert.match(core, /^活窗 2 · 待处置 3 · 待我回答 0 · 异常 0$/, `footer=${footer}`);
 	assert.ok(!core.includes("出 9"), "已退行出 9 不进合计");
-	assert.ok(lines[0].includes(core), `头部与页脚同域：header=${lines[0]} footer=${core}`);
+	assert.ok(lines[0].replace(/ · @ \S+Z$/, "").includes(core), `头部与页脚同域：header=${lines[0]} footer=${core}`);
 	assert.ok(text.includes("old-exited "), "--all 照显历史行但不计数");
 	// --all 是唯一展开出 N 的视图（明细列带 出 9）
 	assert.match(text, /old-exited.*\| 出 9$/m, "--full 明细列保留出 N");
@@ -226,19 +225,18 @@ test("renderBoard: 缺值填 —；已结束行照排轮次/龄/ctx%（补录十
 		],
 		{ nowMs, collapse: false },
 	);
-	const row = text.split("\n")[3];
-	// 2026-11-21 看板合一：定宽对齐列（身份/标签/项目/相位/轮数/龄/ctx/本行状态）；模型与来源列退役。
-	assert.match(row, /\| old  \| 空闲 \| 12轮 \| 12\.0h \| 42% \|\s*—$/);
+	const row = text.split("\n")[2];
+	// 2026-11-24 格式终稿：定宽对齐列（身份/标签/状态/对话轮数/运行时长/上下文/备注）；无图例行。
+	assert.match(row, /\| old  \| 空闲 \| 12轮     \| 12\.0h    \| 42%    \| —$/);
 	const bare = renderBoard([{ label: "bare", project: "p", status: "running", lastAt: "" }], { nowMs });
-	assert.match(bare.split("\n")[3], /\| bare \| 回合内 \| —\s+\| — \| —\s+\| —$/);
+	assert.match(bare.split("\n")[2], /\| bare \| 回合内 \| —\s+\| —\s+\| —\s+\| —$/);
 	const idle = renderBoard([{ label: "idler", project: "p", status: "running", lastAt: "", live: { phase: "idle" } }], { nowMs, collapse: false });
-	assert.match(idle.split("\n")[3], /\| 空闲 \|/);
+	assert.match(idle.split("\n")[2], /\| 空闲 \|/);
 });
 
 test("renderBoard: 空看板", () => {
 	const text = renderBoard([]);
-	assert.equal(text.split("\n")[0], "[tab 看板] 活窗 0 · ⚑ 0 · 待处置 0 · 异常 0 · 挂账 0");
-	assert.match(text, /图例：/);
+	assert.equal(text.split("\n")[0], "[tab 看板] 活窗 0 · 待处置 0 · 待我回答 0 · 异常 0");
 	assert.match(text, /没有 tab 记录/);
 });
 
@@ -724,7 +722,7 @@ test("S1 搭便车：每次 input 始终附一份看板；无正文、无事件�
 		const first = h.sent[0] as unknown as { content: string; details?: { source?: string } };
 		assert.equal(first.details?.source, "input");
 		assert.match(first.content, /\[tab 看板\] 活窗/);
-		assert.match(first.content, /web-2 \(b\) · /);
+		assert.match(first.content, /\| web-2 \|/, "表格形态（2026-11-24 三视图归一）");
 		assert.match(first.content, /待处置 1/, "看板字段：待处置 N");
 		assert.doesNotMatch(first.content, /\[E1\]|正式回复（/, "无事件归因正文（v2：内容物只有看板）");
 		// 第二次 input：呈现面去重（2026-11-22 拍板）——看板无变化 → 不重投同文本
@@ -930,10 +928,10 @@ test("页脚计数（§15 定稿）：活窗+进/出三元组驱动键变化；�
 	assert.notEqual(k1, k2);
 	// openItems 不驱动键（2026-11-11 行集收敛：欠账判据=进N>0或处置欠账，openItems/提问不单独成行）
 	assert.equal(countsKey([{ label: "a", project: "p", status: "reported", openItems: "无。备注：已全部处置" } as never]), countsKey([{ label: "a", project: "p", status: "reported", openItems: "3 条建议" } as never]), "openItems 不进默认视图域，键不变");
-	// 2026-11-21 看板合一：计数行并集 `活窗 N · ⚑ N · 待处置 N · 异常 N · 挂账 N`；未读降级为待处置行修饰，不进计数行
-	assert.match(countsLine([mk("a", "running", { inCount: 2, inQuestions: 1 })]), /活窗 1 · ⚑ 1 · 待处置 2 · 异常 0 · 挂账 0/);
-	assert.match(countsLine([mk("a", "running", { outCount: 3 })]), /活窗 1 · ⚑ 0 · 待处置 0 · 异常 0 · 挂账 0/);
-	assert.match(countsLine([mk("a", "running")]), /活窗 1 · ⚑ 0 · 待处置 0 · 异常 0 · 挂账 0/);
+	// 2026-11-24 格式终稿：头部四段（活窗/待处置/待我回答/异常）；未读降级为待处置行修饰，不进计数行
+	assert.match(countsLine([mk("a", "running", { inCount: 2, inQuestions: 1 })]), /活窗 1 · 待处置 2 · 待我回答 1 · 异常 0/);
+	assert.match(countsLine([mk("a", "running", { outCount: 3 })]), /活窗 1 · 待处置 0 · 待我回答 0 · 异常 0/);
+	assert.match(countsLine([mk("a", "running")]), /活窗 1 · 待处置 0 · 待我回答 0 · 异常 0/);
 	// 判变键口径：跨项目五项汇总键（活窗/⚑/待处置/异常/挂账），未读不驱动唤醒
 	assert.notEqual(countsKey([mk("a", "running", { inQuestions: 1 })]), k0, "⚑ 变化驱动键");
 	assert.equal(countsKey([mk("a", "running", { unread: 1 })]), k0, "未读不驱动键");
@@ -1404,7 +1402,7 @@ test("renderBoard detail 模式：回执三字段全文逐行附后（tab_board 
 	const plain = renderBoard(records, { collapse: false, nowMs: Date.parse("2026-11-08T12:01:00Z") });
 	assert.ok(!plain.includes("Outcome:"));
 	const detail = renderBoard(records, { collapse: false, detail: true, nowMs: Date.parse("2026-11-08T12:01:00Z") });
-	assert.ok(detail.includes("| 42% |")); // 上下文水位列（补录十一表格化后无 ctx 前缀）
+	assert.ok(detail.includes("42%")); // 上下文水位列（2026-11-24 格式终稿：列名「上下文」）
 	assert.ok(detail.includes(`Outcome: ${outcome}`)); // 全文不截断
 	assert.ok(detail.includes("Changes: a.ts, b.ts @ deadbeef"));
 	assert.ok(!detail.includes("Open items: none")); // 占位挂账不出行
@@ -2171,8 +2169,7 @@ test("board-scope 推送路径：PM 域会话 pushBoard 注入卡只含本席血
 		const content = (h.sent[0] as unknown as { content: string }).content;
 		assert.match(content, /web-mine/, "本席血缘行保留");
 		assert.doesNotMatch(content, /web-foreign/, "他项目行被作用域过滤，不展开");
-		assert.match(content, /全局 · /, "收窄时附全局水位行（他项目只计数）");
-		assert.match(content, /活窗 2/, "水位行计数取全量行集（含他项目）");
+		assert.doesNotMatch(content, /全局 · /, "全局水位行退役（2026-11-24 拍板）：他项目不展开不计数，走 --full");
 	} finally {
 		process.env.PATH = realPath;
 		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
@@ -2247,10 +2244,63 @@ test("自产 delivery 回归：buildBoardText/呈现面排除贯通（本席行�
 		const text = buildBoardText([], "sess-self2", { excludeDeliverSessionIds: self });
 		assert.doesNotMatch(text, /待处置 1/, "自产结论不进待处置");
 		assert.doesNotMatch(text, /未读 1/, "自产结论不进未读");
-		assert.doesNotMatch(text, /挂账 1/, "排除生效：自产债行不成行（默认视图不折挂账）");
-		// 不排除对照：同取数入账（修前红面）——本席自产债折入挂账计数
-		const textBefore = buildBoardText([], "sess-self2");
-		assert.match(textBefore, /挂账 1/, "不排除：本席自产 delivery 入看板（回归复现面）");
+		assert.doesNotMatch(text, /self-pm2/, "排除生效：自产债行不成行（无债孤儿行不渲染）");
+		// 不排除对照红面已由「collectRecords 传排除集」用例的 before 断言覆盖（孤儿行
+		// project='?' 落 PM 域外不进本视图——呈现层行集口径另属渲染归一单）。
+	} finally {
+		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		cleanupLive(h);
+	}
+});
+
+/* ---- 三视图渲染归一（2026-11-24 单）：同一 records 输入 → 三入口同一文本 ---- */
+/* 用户拍板「为什么不是统一成一段代码？彻底修好彻底一致」：注入卡（pushBoard →
+ * buildBoardText）、/tab-board 命令（同一 buildBoardText）、tab_board 工具
+ * （renderBoardUnified）三入口共用 renderBoardUnified 唯一格式真源。 */
+
+test("三视图归一：buildBoardText 与 renderBoardUnified 同一 rows 输入逐字节一致（时间戳戳记除外）", async () => {
+	const h = makeLiveHarness();
+	const evDir = join(h.dir, "events", "unify");
+	mkdirSync(evDir, { recursive: true });
+	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "unify", ...e });
+	writeFileSync(join(evDir, "events.jsonl"), [
+		evLine({ id: "s1", type: "spawn", tab: "u-worker", project: "/opt/workspace/projects/unify", sessionId: "s-u1", originSessionId: "sess-u" }),
+		evLine({ id: "d1", type: "deliver", tab: "u-worker", project: "/opt/workspace/projects/unify", sessionId: "s-u1", deliveryId: "d1", kind: "结论", summary: "归一验收行" }),
+	].join("\n") + "\n");
+	const regFile = join(h.dir, "registry.json");
+	writeFileSync(regFile, JSON.stringify({
+		tabs: [
+			{ label: "u-self", project: "/opt/workspace/projects/unify", windowId: "@1", sessionId: "sess-u", originSessionId: "grand", seat: "pm", seatExplicit: "pm" },
+			{ label: "u-worker", project: "/opt/workspace/projects/unify", windowId: "@2", sessionId: "s-u1", originSessionId: "sess-u", seat: "worker" },
+		],
+	}));
+	process.env.PI_PROJECT_SWITCHER_REGISTRY = regFile;
+	try {
+		const mod = await import("../board/board.ts");
+		const { collectRecords, buildBoardText, renderBoardUnified } = mod as typeof import("../board/board.ts");
+		const collected = collectRecords([], "sess-u");
+		// 注入卡路径：buildBoardText（含 prepareBoard 装配 + renderBoardUnified）
+		const card = buildBoardText([], "sess-u");
+		// 工具路径：同 rows 手工装配 → renderBoardUnified（同 collected 同 selfIds 同
+		// registryRows 同 stewardRef——装配输入逐项镜像 buildBoardText 内部管线）
+		const regRows = JSON.parse(readFileSync(regFile, "utf8")).tabs as never[];
+		const prepared = (await import("../domain/board-scope.ts")).prepareBoard(collected.records as never, {
+			tabMarkerPresent: false,
+			stewardRef: null,
+			registryRows: regRows,
+			callerSessionId: "sess-u",
+		});
+		const tool = renderBoardUnified(collected, prepared.rows as never, {
+			sessionId: "sess-u",
+			selfIds: new Set(["sess-u"]),
+		});
+		// 同一时刻、同 collected、同 rows → 逐字节一致（水位行已退役：无 @ 戳可异）
+		assert.equal(card, tool, "三入口渲染真源唯一：注入卡与工具路径同文本");
+		assert.doesNotMatch(card, /全局 · /, "全局水位行退役（2026-11-24 拍板）");
+		assert.doesNotMatch(card, / · @ /, "头部无时间戳戳记（2026-11-24 格式终稿）");
+		assert.match(card, /待我回答/, "头部 ⚑ 呈现名「待我回答」");
+		assert.doesNotMatch(card, /图例：/, "图例行退役（格式终稿）");
+		assert.ok(card.includes("（本会话没有 tab 记录）"), "空看板诚实呈现（造数行未成活的测试场地口径）");
 	} finally {
 		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
 		cleanupLive(h);

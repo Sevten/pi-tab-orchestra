@@ -84,7 +84,6 @@ import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepar
 
 /** 尾斜杠归一（board-scope projectKey 同款前段；指纹反查用最小实现）。 */
 const stripTail = (p: string): string => p.replace(/[\\/]+$/, "");
-import { globalCountsLine } from "../domain/board-core.ts";
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
 import { snapshotFreshLabels } from "./reconcile.ts";
 import {
@@ -745,22 +744,65 @@ export function buildBoardText(
 	});
 	const scopeFiltered = { rows: prepared.rows, narrowed: prepared.narrowed, scope: prepared.scope };
 	// 全量行集留作全局水位行取数（只计数不含他项目行明细）；域未收窄时不渲染。
-	const globalTail = scopeFiltered.narrowed
-		? globalCountsLine(collected.records, { ownership: collected.ownership })
-		: undefined;
-	const { ledger, records: merged0, ownership, projectionDegraded } = collected;
+	const { ownership, projectionDegraded } = collected;
 	// 副席标注（渲染层）：非正席行项目名缀「·副席」，一眼看出谁是正席。
-	const merged = annotateDeputies(merged0);
+	const mergedScoped = annotateDeputies(scopeFiltered.rows);
 	// ③ 身份标签（registry 机械取）+ [本席] 自监控首行（快照取，缺省省略）。
 	const selfIds = new Set([sessionId, ...(lastSessionId && lastSessionId !== sessionId ? [lastSessionId] : [])]);
 	const snap = lastSessionId ? readSnapshotFile(process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT, lastSessionId) : null;
-	const identityOf = identityTagResolver(selfIds);
+	return renderBoardUnified(collected, mergedScoped, {
+		sessionId,
+		selfIds,
+		snap,
+		globalRequested: opts?.scopeGlobal,
+		allHistory: opts?.allHistory,
+		detail: opts?.detail,
+		detailKind: opts?.detailKind,
+		stewardView: opts?.stewardView,
+		project: opts?.project,
+		projectionDegraded,
+	});
+}
+
+/* ---- 渲染单一真源（2026-11-24 三视图归一单）----
+ * 用户拍板「为什么不是统一成一段代码？彻底修好彻底一致」：三入口（自动注入卡/
+ * /tab-board 命令/tab_board 工具）此前渲染层三张脸——注入卡紧凑式、命令表格
+ * 但无身份标注且陈旧 ownership 缓存丢行、工具全量。本函数 = 表格形态+身份标注+
+ * 存活核对+水位行的唯一格式真源：自监控首行/身份解析/幽灵异常集/bash 预算
+ * 标记取数全部收据在此，三入口只供 rows 与显示形态差异参数。
+ * 丢行根因同单修复：/tab-board 命令路径渲染前未现势化 ownership（session_start
+ * 陈旧缓存缺新开窗 → verdict=none → running 行被判无主折出视图）。
+ */
+interface UnifiedRenderInput {
+	sessionId: string;
+	selfIds?: ReadonlySet<string>;
+	snap?: ReturnType<typeof readSnapshotFile>;
+	globalRequested?: boolean;
+	allHistory?: boolean;
+	detail?: boolean;
+	detailKind?: string;
+	stewardView?: boolean;
+	project?: string;
+	/** --debt 筛选（tab_board debt=true）：只看有处置欠账者（renderBoard debtOnly 透传）。 */
+	debtOnly?: boolean;
+	projectionDegraded?: string;
+}
+
+export function renderBoardUnified(
+	collected: ReturnType<typeof collectRecords>,
+	rows: TabRecord[],
+	input: UnifiedRenderInput,
+): string {
+	const now = new Date();
+	const { ownership, projectionDegraded } = collected;
+	const snap = input.snap ?? null;
+	const identityOf = identityTagResolver(input.selfIds);
 	// 幽灵检测（§13.1 口径并入异常行）：registry 有 sessionId、投影无此单 → 异常。
 	const ghostLabels: string[] = (() => {
 		try {
 			const proj = readProjection();
 			if (proj.degraded) return [];
-			return merged
+			return rows
 				.filter((r) => r.sessionId && !projectionRowFor(proj, { label: r.label, sessionId: r.sessionId }))
 				.map((r) => r.label);
 		} catch {
@@ -785,18 +827,7 @@ export function buildBoardText(
 				...(bashBudgetTag ? { bashBudgetTag } : {}),
 			}
 		: undefined;
-	// P3a：台账不再落盘（只读回放；投影快照承担缓存）
-	// §15 定稿：默认视图 = 活窗口行 + 欠账行（renderBoard collapse 折叠历史行）；
-	// --all 普查视图全量（collapse:false）。承诺清单视图退役为过滤条件。
-	// 作用域过滤（拍板单）：PM 默认域收窄在 renderBoard 之前（取数域过滤不动列结构）；
-	// 域内行才进身份/副席标注，全局水位行经 globalTailLine 附在末行。
-	const scoped = scopeFiltered.rows;
-	const mergedScoped = annotateDeputies(scoped);
-	const globalTailLine = globalTail
-		? `${globalTail}（他项目只计数不展开；scope=global 或 env PI_PPS_BOARD_SCOPE=global 看全量）`
-		: undefined;
-	return (
-		renderBoard(mergedScoped, {
+	return renderBoard(rows, {
 		now: now.toISOString(),
 		nowMs: now.getTime(),
 		recentWindowMs: resolveRecentWindowMs(process.env),
@@ -807,18 +838,18 @@ export function buildBoardText(
 			? { windowIndexByLabel: cachedOwnershipContext()!.windowIndexByLabel }
 			: {}),
 		...(projectionDegraded ? { projectionDegraded } : {}),
-		...(opts?.allHistory ? { collapse: false as const } : {}),
-		...(opts?.detail ? { detail: true } : {}),
-		...(opts?.detailKind ? { detailKind: opts.detailKind } : {}),
-		...(opts?.stewardView ? { stewardView: true, showProject: true } : {}),
+		...(input.allHistory ? { collapse: false as const } : {}),
+		...(input.detail ? { detail: true } : {}),
+		...(input.detailKind ? { detailKind: input.detailKind } : {}),
+		...(input.stewardView ? { stewardView: true, showProject: true } : {}),
 		identityOf,
 		anomalyLabels,
 		...(selfRow ? { selfRow } : {}),
 		// P1 1.5 PM 镜头：被派遣会话（含 1.3 供给的项目管家）自动 project=本项目 过滤；
 		// origin（大管家/普通用户会话）不过滤，行为不变。
-		...(opts?.project ? { project: opts.project } : {}),
-			})
-	) + (globalTailLine ? `\n${globalTailLine}` : "");
+		...(input.project ? { project: input.project } : {}),
+		...(input.debtOnly ? { debtOnly: true as const } : {}),
+	});
 }
 
 /* ---- 前台门禁（2026-11-19 用户实证单）：ticker idle 注入线只在前台激活窗 + attach 会话时触发。
@@ -1260,7 +1291,6 @@ export default function boardExtension(pi: ExtensionAPI) {
 	const wakeFingerprintOf = (
 		pr: Extract<ProjectionResult, { degraded: false }>,
 		anomalyLabels: Set<string>,
-		globalTailLine?: string,
 		scope?: BoardScope,
 	): string => {
 		// 唤醒主体作用域（2026-11-23 三修⑤，「可见 ≠ 可打扰」）：行集过滤判定收敛在
@@ -1385,12 +1415,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 			`narrowed=${prepared.narrowed} rows=${records.length}/${allRecords.length}${prepared.narrowed ? ` caller=${sid}` : ""}`,
 			source,
 		);
-		// 全局水位行排除本席行（2026-11-22 自产 deliver 噪音单）：水位行随呈现文本投出，
-		// 本席行计入会自指翻转指纹形成唤醒回路（排除口径收敛在 globalCountsLine 的
-		// excludeSessionIds 参数）。
-		const globalTailLine = prepared.narrowed
-			? `${globalCountsLine(allRecords, { ownership, excludeSessionIds: selfExclude })}（他项目只计数不展开；scope=global 或 env PI_PPS_BOARD_SCOPE=global 看全量）`
-			: undefined;
+		// 全局水位行退役（2026-11-24 拍板）：管家席异常本就在管家席行状态上可见，
+		// 全局行统计冗余；他项目信息走 --full/--scope-global 参数路径。指纹也不再
+		// 有水位行维度（原「水位行不入指纹」的语义冲突随之消解）。
 		const anomalyLabels = activeAnomalyFingerprints();
 		const anomalyWindows = anomalyWindowContext();
 		const sig = boardSignatureOf(records, anomalyLabels, anomalyWindows);
@@ -1404,7 +1431,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		} catch (e) {
 			projErr = e instanceof Error ? e.message : String(e);
 		}
-		const fp = proj ? wakeFingerprintOf(proj, anomalyLabels, globalTailLine, boardScope) : undefined;
+		const fp = proj ? wakeFingerprintOf(proj, anomalyLabels, boardScope) : undefined;
 		// 唤醒门禁（单 10 P0 判变单源化）：idle 只认投影指纹——「有事发生了」才算变化。
 		// 旧双轨（entries 派生 sig 翻转 + 修订号升，须同时成立）拆除：跨进程 deliver
 		// 不经本进程会话即可见，任一轨失明不再可能静默吞掉唤醒。
@@ -1438,7 +1465,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			usurge: evidence,
 			ownership,
 		});
-		const line = globalTailLine ? `${line0}\n${globalTailLine}` : line0;
+		const line = line0;
 		const now = new Date().toISOString();
 		if (source === "idle" && !evidence?.length) {
 			// blank = 看板无活窗无欠账（用户自己已销账）：永不起回合——无信息可读，起回合就是噪音。
@@ -1817,6 +1844,11 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// buildBoardText 内部走 prepareBoard 同一条管线（caller 席位判定 + PM 默认域
 		// 收窄 + 全局水位行同款文案），拒绝双轨；--scope-global / --full 语义与
 		// tab_board 工具 scope="global" / full=true 镜像一致。
+		// 丢行根因修复（2026-11-24 三视图归一单）：渲染前现势化 ownership——命令路径
+		// 原先用 session_start 的陈旧缓存（缺新开窗 → verdict=none → running 行被判
+		// 无主折出视图，16:51 现场实证 self-deliver-fix 行丢失），与 input 搭便车线
+		// 同款 await（board/board.ts 注释同口径）。
+		await refreshOwnershipContext();
 		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", {
 			allHistory: full,
 			// P1 1.5 PM 镜头：被派遣会话拉看板自动过滤本项目（复用 board-filter）

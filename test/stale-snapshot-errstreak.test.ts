@@ -41,7 +41,7 @@ test("① 陈旧快照 errStreak>0 但无窗 → 活窗行不出 ⚠（steward �
 	const ctx = winCtx({ steward: "@3" }, ["@9"]); // @3 已死
 	const line = countsRoster(records, undefined, { nowMs: NOW, anomalyWindows: ctx });
 	assert.ok(!line.includes("⚠异常"), `陈旧快照不得外溢 ⚠：\n${line}`);
-	assert.match(line, /^steward \(p\)/m, "行本身仍在（修的是标记不是行集）");
+	assert.match(line, /\| steward \|/m, "行本身仍在（修的是标记不是行集；2026-11-24 表格形态）");
 });
 
 test("① 缺省上下文（旧调用点）保持旧行为：errStreak>0 照标（零回归）", () => {

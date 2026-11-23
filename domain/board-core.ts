@@ -789,8 +789,8 @@ export function countsLine(records: TabRecord[], opts?: { ownership?: OwnershipS
 	const live = zones.live.length;
 	const t = totalsCounts(view);
 	const anom = view.filter((r) => isAnomalousRow(r, opts)).length;
-	const unread = t.unread > 0 ? `（未读 ${t.unread}）` : "";
-	return `[tab 看板] 活窗 ${live} · ⚑ ${t.inQuestions} · 待处置 ${t.inCount}${unread} · 异常 ${anom} · 挂账 ${zones.debt.length}`;
+	// 2026-11-24 格式终稿：头部四段（活窗/待处置/待我回答/异常），无挂账段无时间戳。
+	return `[tab 看板] 活窗 ${live} · 待处置 ${t.inCount} · 待我回答 ${t.inQuestions} · 异常 ${anom}`;
 }
 
 /** 计数判变键（§15 定稿）：默认视图域的 活窗+进/出 三元组，计数没变 = 零注入。 */
@@ -1013,9 +1013,11 @@ export function renderBoard(
 	const showProject = opts?.showProject ?? projects.size > 1;
 	const unread = t.unread > 0 ? `（未读 ${t.unread}）` : "";
 	const header =
-		`[tab 看板] 活窗 ${live} · ⚑ ${t.inQuestions} · 待处置 ${t.inCount}${unread} · 异常 ${anomalous} · 挂账 ${zones.debt.length}` +
-		(opts?.stewardView ? ` · 项目 ${projects.size}` : "") +
-		(opts?.now ? ` · @ ${opts.now}` : "");
+		// 头部格式终稿（2026-11-24 拍板）：活窗/待处置/待我回答/异常四段，无时间戳戳记、
+		// 无挂账段（看板恒为实时装配；挂账区义务仍折历史行可见，只是不进头部计数）；
+		// ⚑ 呈现名「待我回答」（本域 ⚑ 计数合法）。
+		`[tab 看板] 活窗 ${live} · 待处置 ${t.inCount} · 待我回答 ${t.inQuestions} · 异常 ${anomalous}` +
+		(opts?.stewardView ? ` · 项目 ${projects.size}` : "");
 	if (prefiltered.length === 0 && !opts?.selfRow) {
 		const o = opts?.ownership;
 		const ownershipLine = o
@@ -1024,7 +1026,8 @@ export function renderBoard(
 				: `存活核对不可用（tmux 不可用；活窗计数保守沿用，未做归属判定）`
 			: undefined;
 		return (
-			`${header}\n  ${BOARD_LEGEND}\n（本会话没有 tab 记录${opts?.project ? `（project 过滤：${opts.project}）` : ""}）` +
+			// 图例行退役（2026-11-24 格式终稿）：两行搞定——头部计数+表体。
+			`${header}\n（本会话没有 tab 记录${opts?.project ? `（project 过滤：${opts.project}）` : ""}）` +
 			(ownershipLine ? `\n${ownershipLine}` : "") +
 			`\n${countsLine(prefiltered, { ownership: opts?.ownership, ...opts })}`
 		);
@@ -1090,9 +1093,11 @@ export function renderBoard(
 		});
 	}
 	// 列宽 = 各列最大显示宽度（表头参与计量）。
+	// 表头列终稿（2026-11-24 拍板）：序号|身份|标签|状态|对话轮数|运行时长|上下文|备注
+	//（状态列含项目信息缺失时的标注——项目列退役，他项目信息走 --full）。
 	const headCells = showProject
-		? [showIndex ? "序号" : "", "身份", "标签", "项目", "相位", "轮数", "龄", "ctx", "本行状态"].filter(Boolean)
-		: [showIndex ? "序号" : "", "身份", "标签", "相位", "轮数", "龄", "ctx", "本行状态"].filter(Boolean);
+		? [showIndex ? "序号" : "", "身份", "标签", "项目", "状态", "对话轮数", "运行时长", "上下文", "备注"].filter(Boolean)
+		: [showIndex ? "序号" : "", "身份", "标签", "状态", "对话轮数", "运行时长", "上下文", "备注"].filter(Boolean);
 	const cellOf = (row: RowCols, i: number): string => {
 		const all = [row.index, row.identity, row.label, row.project, row.phase, row.turns, row.age, row.ctx, row.status];
 		const slim = [row.index, row.identity, row.label, row.phase, row.turns, row.age, row.ctx, row.status];
@@ -1101,7 +1106,8 @@ export function renderBoard(
 	};
 	const widths = headCells.map((h, i) => Math.max(dispWidth(h), ...rows.map((row) => dispWidth(cellOf(row, i)))));
 	const renderCols = (cells: string[]): string => cells.map((c, i) => padCol(c, widths[i])).join(" | ").trimEnd();
-	const lines: string[] = [header, `  ${BOARD_LEGEND}`, renderCols(headCells)];
+	// 图例行退役（2026-11-24 格式终稿：两行搞定——头部计数+表体；图例语义并入列名）。
+	const lines: string[] = [header, renderCols(headCells)];
 	for (const row of rows) lines.push(renderCols(headCells.map((_, i) => cellOf(row, i))));
 	// ⚑/异常/欠账非零项目 rollup 行（仅 steward 视角展开；零项项目 rollup 行不出现）。
 	const rollup = new Map<string, { flag: number; anom: number; debt: number }>();
@@ -1202,6 +1208,11 @@ export function countsStateOf(records: TabRecord[], opts?: { ownership?: Ownersh
  * 只读投影元数据（相位/轮次/龄/水位/进出来自 counts/live，不读正文——红线）。
  * 无任何活窗且无欠账时单行 `活窗 0 · 无欠账`。周期推送退役：只挂 input 事件判变注入。
  */
+/**
+ * 搭便车注入内容（2026-11-24 三视图归一单）：紧凑行式退役——直接复用 renderBoard
+ * 表格形态（同一格式真源，三入口逐字节同文）。prev/usurge 参数保留签名兼容
+ * （归因记号/+/- 前缀此前已退役，本就不再消费）。
+ */
 export function countsRoster(
 	records: TabRecord[],
 	prev?: Map<string, TabCounts>,
@@ -1218,41 +1229,14 @@ export function countsRoster(
 		selfRow?: { label?: string; turns?: number; age?: string; ctx?: string };
 	},
 ): string {
-	const nowMs = opts?.nowMs ?? Date.now();
-	const zones = boardZones(records, opts?.ownership);
-	const view = [...zones.live, ...zones.debt];
-	if (view.length === 0 && !opts?.selfRow) return countsLine(records, opts);
-	const line0 = countsLine(records, opts);
-	const lines: string[] = [line0, `  ${BOARD_LEGEND}`];
-	// [本席] 自监控首行（③）：模型对自身轮数/ctx 无内感，此行即自监控。
-	const sr = opts?.selfRow;
-	if (sr) {
-		lines.push(
-			`[本席] ${sr.label ?? "—"} · 相位 — · ${typeof sr.turns === "number" ? `${sr.turns}轮` : "—"} · ${sr.age ?? "—"} · ${sr.ctx ?? "—"} · —`,
-		);
-	}
-	for (const r of [...view].sort((a, b) => urgencyRank(a) - urgencyRank(b))) {
-		const lc = liveCols(r.live, nowMs);
-		// 异常标记（看板推送口径 v2 · S6，双面可见）：信号面命中或快照自报 errStreak
-		// 都算异常态；异常细节本身由 watchdog 推送（不是正文）。
-		// 补录四十一：errStreak 一路加**窗口持有前提**（`errStreakHighWaterMark`）——陈旧/无窗
-		// 快照的 errStreak 不计，与三区「活窗区=窗口持有」对齐；信号面命中（watchdog 现扫
-		// 活信号）本就有存活核对，不再二次门禁。
-		const anom =
-			opts?.anomalyLabels?.has(r.label) || errStreakHighWaterMark(r, opts?.anomalyWindows)
-				? " · ⚠异常"
-				: "";
-		// 机械摘要（v2 · S3）：回复正文首非空行截断 ~40 字，零 LLM；正文本身不推送
-		const sum = r.summary ? ` · ${oneLineN(r.summary, 40)}` : "";
-		// 记号可读性改造：去掉行首 +/-（相位列已表状态）；出 N 不推送（只 --full 明细）
-		const cc = countsCol(r);
-		const tag = opts?.identityOf?.(r.label);
-		const head = tag ? `[${tag}] ` : "";
-		lines.push(
-			`${head}${r.label} (${r.project || "?"}) · ${mechPhaseOf(r)} · ${lc.turns} · ${lc.age} · ${lc.ctx}${cc === "—" ? "" : ` · ${cc}`}${anom}${sum}`,
-		);
-	}
-	return lines.join("\n");
+	return renderBoard(records, {
+		...(opts?.nowMs ? { nowMs: opts.nowMs } : {}),
+		ownership: opts?.ownership,
+		...(opts?.anomalyLabels ? { anomalyLabels: opts.anomalyLabels } : {}),
+		...(opts?.anomalyWindows ? { anomalyWindows: opts.anomalyWindows } : {}),
+		...(opts?.identityOf ? { identityOf: opts.identityOf } : {}),
+		...(opts?.selfRow ? { selfRow: opts.selfRow } : {}),
+	});
 }
 
 /* ------------------------------------------------------------------ */

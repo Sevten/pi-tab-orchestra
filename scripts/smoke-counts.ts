@@ -150,8 +150,8 @@ expect(
 );
 // ⑥ ⚑ 计数真源：kind:提问 投递 → ⚑ 1（countsLine 是看板/门铃共用的计数真源；2026-11-21 并集口径）。
 expect(
-	"⚑ 计数真源：countsLine 含 ⚑ 1",
-	/⚑ \d+/.test(line),
+	"⚑ 计数真源：countsLine 含 待我回答 1（2026-11-24 格式终稿呈现名）",
+	/待我回答 \d+/.test(line),
 	"⚑ 的唯一真源是投递（deliver kind:提问），非会话里的 tab-question 卡片",
 );
 // ⑦ 收尾仍零 context_edit。
