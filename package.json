@@ -5,7 +5,7 @@
 	"type": "module",
 	"main": "index.ts",
 	"scripts": {
-		"test": "NODE_ENV=test PI_PPS_EVENTS_PROJECT=test-junk node --test test/*.test.ts",
+		"test": "NODE_ENV=test PI_PPS_EVENTS_PROJECT=test-junk node --test --test-timeout=120000 test/*.test.ts",
 		"smoke": "npx tsx scripts/run-smoke.ts"
 	},
 	"pi": {
