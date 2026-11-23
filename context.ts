@@ -46,6 +46,9 @@ export interface ExtensionState {
 	/** This process's session identity, captured on session_start. */
 	mySessionId: string;
 	mySessionFile: string;
+	/** 进程内上一会话 id（/new 同进程轮换，2026-11-23 三修②）：session_start 覆写前暂存，
+	 *  backfill 重锚铁证「行锚旧 id ∧ 本进程记住旧 id」用；非轮换时 undefined。 */
+	prevSessionId?: string;
 	/** 本进程所在 tmux 窗口（P10：getState 自报，/attach 据此认窗）。 */
 	myTmuxWindowId?: string;
 	/** 最近一次事件上下文（mailbox 轮询定时器拿不到 handler ctx，靠它出 UI）。 */

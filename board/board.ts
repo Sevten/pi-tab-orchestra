@@ -80,7 +80,10 @@ import { selfDeliverSessionIds } from "../domain/projection.ts";
 import { readPinnedSeat } from "./pm-charter.ts";
 import { readViolationState, violationWakeHint, type ViolationState } from "../domain/violation-state.ts";
 import { registryPath, openRegistry, deputyLabels, resolveSeat } from "../domain/ownership.ts";
-import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested } from "../domain/board-scope.ts";
+import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepareBoard, filterWakeRowsByScope, type BoardScope } from "../domain/board-scope.ts";
+
+/** 尾斜杠归一（board-scope projectKey 同款前段；指纹反查用最小实现）。 */
+const stripTail = (p: string): string => p.replace(/[\\/]+$/, "");
 import { globalCountsLine } from "../domain/board-core.ts";
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
 import { snapshotFreshLabels } from "./reconcile.ts";
@@ -709,10 +712,10 @@ export function buildBoardText(
 ): string {
 	const now = new Date();
 	const collected = collectRecords(entries, sessionId, cachedOwnershipContext());
-	// 看板作用域分档（2026-11-21「PM 席默认本项目」拍板）：PM 席默认域 = 本席血缘；
-	// 显式 scope=global（参数/env）看全量；steward 席全局；普通 tab/none 不过滤
-	//（既有 dispatch project 过滤在下游不变）。零 LLM，registry 不可读退 none。
-	const boardScope = resolveBoardScope({
+	// 看板作用域分档（2026-11-21 拍板）→ 单一装配出口（2026-11-23 三修③）：
+	// prepareBoard 一次组装 resolveBoardScope + filterBoardRowsByScope，与
+	// pushBoard / tab_board / steward-card 同源，消除三路并行装配的口径漂移。
+	const prepared = prepareBoard(collected.records, {
 		tabMarkerPresent: dispatchedForm(selfTabRecordBySession(sessionId)),
 		stewardRef: resolveStewardRef(entries as never),
 		registryRows: (() => {
@@ -723,13 +726,10 @@ export function buildBoardText(
 			}
 		})(),
 		...(sessionId ? { callerSessionId: sessionId } : {}),
-		...(process.cwd() ? { cwd: process.cwd() } : {}),
-	});
-	const scopeFiltered = filterBoardRowsByScope(collected.records, {
-		scope: boardScope,
+		cwd: process.cwd(),
 		...(opts?.scopeGlobal ? { globalRequested: true } : {}),
-		...(sessionId ? { callerSessionId: sessionId } : {}),
 	});
+	const scopeFiltered = { rows: prepared.rows, narrowed: prepared.narrowed, scope: prepared.scope };
 	// 全量行集留作全局水位行取数（只计数不含他项目行明细）；域未收窄时不渲染。
 	const globalTail = scopeFiltered.narrowed
 		? globalCountsLine(collected.records, { ownership: collected.ownership })
@@ -901,6 +901,34 @@ let lastStructureKey = "";
 let dispatchedTab = false; // 仅统计/兼容保留：唤醒权已改按席位判定（idleSeatGate）
 /** 本进程自己的会话 id：通用防线用——本会话自己产生的 deliver 不算「有事发生」。 */
 let ownSessionId: string | undefined;
+/** 本进程上一会话 id（/new 同进程轮换，2026-11-23 三修②安全网）：session_start
+ *  覆写前暂存；同轮换铁证在 handlers 侧主修，此处只作 ticker 补试的旧值线索。 */
+let prevOwnSessionId: string | undefined;
+/** 本进程所在 tmux 窗口 id（ticker 重锚安全网定位本窗行用；session_start 捕获）。 */
+let ownWindowId: string | undefined;
+/**
+ * ticker 重锚补试桩（2026-11-23 三修②安全网）：handlers 侧注入真实补试闭包
+ * （backfillOwnIdentity + reanchor-probe），board 层只负责拍频调用。未注入 =
+ * 无安全网（如实静默，不猜）。返回是否已重锚（供基线推进判定）。
+ */
+let reanchorRetry: (() => boolean) | undefined;
+/** 测试/装配面：注入 ticker 重锚补试闭包；undefined 恢复无安全网。 */
+export function setReanchorRetry(fn: (() => boolean) | undefined): void {
+	reanchorRetry = fn;
+}
+
+/**
+ * 本窗 registry 行的当前 sessionId（重锚安全网判据用；读不到/无窗 = undefined，
+ * 与 ownSessionId 相等性判定退化为 false 不触发补试——保守不多试）。
+ */
+function reanchorRowSid(): string | undefined {
+	if (!ownWindowId) return undefined;
+	try {
+		return openRegistry(registryPath()).load().find((t) => t.windowId === ownWindowId)?.sessionId;
+	} catch {
+		return undefined;
+	}
+}
 
 /** 本会话最近一次真人输入时点（席位修复单②：异常态暂停的恢复判据）。 */
 let lastUserInputAt: string | undefined;
@@ -1206,14 +1234,30 @@ export default function boardExtension(pi: ExtensionAPI) {
 		pr: Extract<ProjectionResult, { degraded: false }>,
 		anomalyLabels: Set<string>,
 		globalTailLine?: string,
+		scope?: BoardScope,
 	): string => {
-		const rows = [...pr.tabs.values()]
-			.filter((t) => !ownSessionId || t.sessionId !== ownSessionId)
+		// 唤醒主体作用域（2026-11-23 三修⑤，「可见 ≠ 可打扰」）：行集过滤判定收敛在
+		// domain/filterWakeRowsByScope 纯函数（与 filterBoardRowsByScope 同尺），此处
+		// 只注入 registry label→project 反查。PM 默认域 = 本席血缘；他项目工人/管家行
+		// 不进指纹（看板可见但不唤醒）。steward/none/global 维持全量指纹不变。
+		let projectByLabel: Map<string, string> | undefined;
+		try {
+			projectByLabel = new Map(openRegistry(registryPath()).load().map((r) => [r.label, r.project]));
+		} catch {
+			projectByLabel = undefined; // registry 不可读：行 project 缺失 = 不判血缘（保守不唤醒）
+		}
+		const rows = filterWakeRowsByScope([...pr.tabs.values()], {
+			scope,
+			ownSessionId,
+			...(projectByLabel ? { projectByLabel } : {}),
+		})
 			.map((t) => `${t.tab}|${t.phase}|d${t.deliverCount}`)
 			.sort();
-		// board-scope（@97 单）：指纹基于收窄后行集（PM 视角的「变化」），但水位行文本
-		// 也入指纹——他项目行变化在水位行计数体现时不被漏判（收窄时才非空）。
-		return [...rows, `anom:${[...anomalyLabels].sort().join(",")}`, ...(globalTailLine ? [globalTailLine] : [])].join("\n");
+		// board-scope（@97 单）→ 2026-11-23 三修⑤修订：水位行**不入指纹**。收窄域内
+		// 他项目行变化只在水位行计数体现，而水位行入指纹会把「可见不可打扰」又变成
+		// 「被唤醒」——语义冲突。取舍：水位行退回呈现文本（countsRoster/lastPushedBoardText
+		// 已含），指纹只认域内血缘行。
+		return [...rows, `anom:${[...anomalyLabels].sort().join(",")}`].join("\n");
 	};
 
 	/** 当前成立的异常信号指纹集（E2；同时用于看板行标异常与 presentedAnomaly 登记）。 */
@@ -1264,10 +1308,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 「自己经投递管线回写自己」的回路；origin 席的指纹本就过滤自身行。
 		const selfExclude = selfTabRecordBySession(sid) ? selfDeliverSessionIds(sid) : new Set<string>();
 		const { records: allRecords, ownership } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext());
-		// board-scope 推送路径接线（@97 单验收漏洞补修）：推送卡与 /tab-board 同口径——
-		// PM 席默认域收窄后再喂 countsRoster/boardZones/boardSignatureOf/countsStateOf；
-		// 收窄时全量行集只进全局水位行（计数不含他项目行明细），随尾行注入。
-		const boardScope = resolveBoardScope({
+		// board-scope 推送路径接线（@97 单）→ 单一装配出口（2026-11-23 三修③）：
+		// prepareBoard 同源组装，与 buildBoardText / tab_board / steward-card 一致。
+		const prepared = prepareBoard(allRecords, {
 			tabMarkerPresent: dispatchedForm(selfTabRecordBySession(sid)),
 			stewardRef: resolveStewardRef(ctx.getEntries() as never),
 			registryRows: (() => {
@@ -1278,25 +1321,22 @@ export default function boardExtension(pi: ExtensionAPI) {
 				}
 			})(),
 			...(sid ? { callerSessionId: sid } : {}),
-			...(process.cwd() ? { cwd: process.cwd() } : {}),
-		});
-		const scopeFiltered = filterBoardRowsByScope(allRecords, {
-			scope: boardScope,
+			cwd: process.cwd(),
 			...(scopeGlobalRequested(process.env) ? { globalRequested: true } : {}),
-			...(sid ? { callerSessionId: sid } : {}),
 		});
-		const records = scopeFiltered.rows;
+		const boardScope = prepared.scope;
+		const records = prepared.rows;
 		// board-scope 留痕（2026-11-22 排查单）：作用域分档+收窄结果每次推送均落 wake-gate，
 		// 实机复核不再靠猜（60s 节流同 logGateDebug 口径）。
 		logWakeGate(
 			`board-scope:${boardScope.kind}${"project" in boardScope && boardScope.project ? `:${boardScope.project.replace(/[\\/]+$/, "")}` : ""}`,
-			`narrowed=${scopeFiltered.narrowed} rows=${records.length}/${allRecords.length}${scopeFiltered.narrowed ? ` caller=${sid}` : ""}`,
+			`narrowed=${prepared.narrowed} rows=${records.length}/${allRecords.length}${prepared.narrowed ? ` caller=${sid}` : ""}`,
 			source,
 		);
-		// 全局水位行排除本席行（2026-11-22 自产 deliver 噪音单）：水位行入唤醒指纹，
+		// 全局水位行排除本席行（2026-11-22 自产 deliver 噪音单）：水位行随呈现文本投出，
 		// 本席行计入会自指翻转指纹形成唤醒回路（排除口径收敛在 globalCountsLine 的
-		// excludeSessionIds 参数，与 wakeFingerprintOf 的 ownSessionId 过滤同口径）。
-		const globalTailLine = scopeFiltered.narrowed
+		// excludeSessionIds 参数）。
+		const globalTailLine = prepared.narrowed
 			? `${globalCountsLine(allRecords, { ownership, excludeSessionIds: selfExclude })}（他项目只计数不展开；scope=global 或 env PI_PPS_BOARD_SCOPE=global 看全量）`
 			: undefined;
 		const anomalyLabels = activeAnomalyFingerprints();
@@ -1312,7 +1352,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		} catch (e) {
 			projErr = e instanceof Error ? e.message : String(e);
 		}
-		const fp = proj ? wakeFingerprintOf(proj, anomalyLabels, globalTailLine) : undefined;
+		const fp = proj ? wakeFingerprintOf(proj, anomalyLabels, globalTailLine, boardScope) : undefined;
 		// 唤醒门禁（单 10 P0 判变单源化）：idle 只认投影指纹——「有事发生了」才算变化。
 		// 旧双轨（entries 派生 sig 翻转 + 修订号升，须同时成立）拆除：跨进程 deliver
 		// 不经本进程会话即可见，任一轨失明不再可能静默吞掉唤醒。
@@ -1467,6 +1507,14 @@ export default function boardExtension(pi: ExtensionAPI) {
 		maybeAutoGcSnapshots(debugLogger("[pi-project-switcher snapshot-gc]"));
 		// 归属上下文 TTL 刷新（单 13）：到期才真刷新，成本一次时间比较
 		maybeRefreshOwnership();
+		// 重锚安全网（2026-11-23 三修②）：本窗行 sessionId 与当前会话 id 不一致
+		// 时补试一次 backfillOwnIdentity——覆盖进程重启场景（旧会话已终结：
+		// 不存在/mtime<birthtime/静默>15min 任一，经 reanchor-probe 机械判定）。
+		// 注入闭包未在身（老测试桩）或已重锚成功则零开销；每次拍最多试一次，
+		// 拒触原因由 handlers 侧留痕。
+		if (reanchorRetry && ownSessionId && ownSessionId !== (ownWindowId ? reanchorRowSid() : undefined)) {
+			if (reanchorRetry()) lastBoardSignature = undefined; // 行集变了：基线重锚，防旧指纹误判
+		}
 		const ctx = sessionRef;
 		if (!ctx) return;
 		// 判变定时注入（2026-11-11 拍板：敲门退役改判变定时注入）：origin 空闲满
@@ -1514,8 +1562,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 	};
 
 	pi.on("session_start", (_event, ctx) => {
+		// 覆写前暂存旧会话 id（2026-11-23 三修②安全网）：同进程会话轮换的旧值线索。
+		prevOwnSessionId = lastSessionId && lastSessionId !== ctx.sessionManager.getSessionId() ? lastSessionId : undefined;
 		lastSessionId = ctx.sessionManager.getSessionId();
-		dispatchedTab = dispatchedForm(selfTabRecordBySession(lastSessionId)); // 纪律面出生标记（单账本）
 		ownSessionId = lastSessionId;
 		lastActivityMs = Date.now();
 		lastUserInputAt = undefined; // 新会话基线：异常态暂停状态不跨会话携带
@@ -1526,6 +1575,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 		lastWakeFp = undefined; // 新会话基线：既有入向事件不回溯唤醒（首个合格 tick 锚定）
 		lastPushedBoardText = undefined; // 呈现面基线：新会话首次判定不接上一会话的旧行
 		tailSentThisTurn = false;
+		// 本窗 windowId（2026-11-23 三修②安全网）：ticker 重锚补试定位本窗行用；
+		// TMUX_PANE 直接可解（currentWindowId 同款判定），取不到 = 非 tmux = 无安全网。
+		const pane = process.env.TMUX_PANE;
+		ownWindowId = pane && pane.startsWith("%") ? pane : undefined;
 		void refreshOwnershipContext();
 		sessionRef = {
 			getSessionId: () => ctx.sessionManager.getSessionId(),

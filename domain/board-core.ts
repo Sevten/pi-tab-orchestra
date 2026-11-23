@@ -127,6 +127,9 @@ export interface TabRecord {
 	label: string;
 	/** 归属 sessionId（2026-11-16 标签碰撞修复）：快照行携带；看板叠加按 sessionId 精确取投影行。 */
 	sessionId?: string;
+	/** 派遣血缘（@103 回归修复单，2026-11-22）：投影 spawn 事件 originSessionId 回填，
+	 *  board-scope 血缘判据（行 originSessionId === 本席会话 id）的取数面。 */
+	originSessionId?: string;
 	/** 项目名（cwd basename）。 */
 	project: string;
 	/** 生命周期状态：在跑 / 已回执 / 已自退。 */
@@ -440,7 +443,20 @@ export function mergeSnapshots(
 			...(s.currentTool ? { currentTool: s.currentTool } : {}),
 		};
 		const rec = byLabel.get(s.label);
-		if (rec) {
+		// 同名新旧席让位（2026-11-23 看板一致性三修④）：台账终态行（旧席退场）按
+		// label 压住同名新席的在跑快照，新管家在板上被渲染成「已退」（真机实证：
+		// llm 项目旧席关闭后重开同名新席，活窗 0）。机械判据：台账行已终态 ∧ 快照
+		// 带 sessionId ∧ 两者身份不同（或台账行无 sessionId 无法证同）→ 旧终态行
+		// 让位，快照新席行照常入列；旧席退场事实仍在事件日志/投影（tab_history
+		// 可考），其欠账由投递叠加层（byTab/孤儿行）独立呈现，不随行消失。
+		// 身份相同（同会话重放/同 id 快照）不变：台账相位为准的既有语义不动。
+		const recTerminal = rec?.status === "exited" || rec?.status === "closed" || rec?.status === "dead-inferred";
+		const identityRotated = Boolean(recTerminal && s.sessionId && (!rec!.sessionId || rec!.sessionId !== s.sessionId));
+		if (rec && identityRotated) {
+			const i = out.indexOf(rec);
+			if (i >= 0) out.splice(i, 1);
+			byLabel.delete(s.label);
+		} else if (rec) {
 			// 已有记录：台账相位为准，快照只补在跑统计（渲染增强）+ 来源判定
 			rec.live = Object.keys(stat).length ? stat : undefined;
 			if (s.dispatched) rec.dispatched = true;
@@ -482,7 +498,17 @@ export function emptyLedger(now: string): BoardLedger {
 
 /** 合并提取结果进台账（新事件覆盖旧状态）。 */
 export function mergeIntoLedger(ledger: BoardLedger, records: TabRecord[], now: string): BoardLedger {
-	for (const r of records) ledger.tabs[r.label] = { ...(ledger.tabs[r.label] ?? {}), ...r };
+	// 同名新旧席让位配套（2026-11-23 三修④）：mergeSnapshots 已把旧终态行剔掉，
+	// 这里再守一道——写入前若同 label 已有终态旧行且新行身份不同（ sessionId
+	// 不同或旧行无 id），旧行让位（删除）再写入，防止会话轮换后旧退场状态
+	// 经台账回放重新盖住新席。同 id（同会话重放）合并语义不变。
+	for (const r of records) {
+		const prev = ledger.tabs[r.label];
+		const prevTerminal = prev?.status === "exited" || prev?.status === "closed" || prev?.status === "dead-inferred";
+		const rotated = Boolean(prevTerminal && r.sessionId && (!prev.sessionId || prev.sessionId !== r.sessionId));
+		if (rotated) delete ledger.tabs[r.label];
+		ledger.tabs[r.label] = { ...(ledger.tabs[r.label] ?? {}), ...r };
+	}
 	ledger.updatedAt = now;
 	return ledger;
 }

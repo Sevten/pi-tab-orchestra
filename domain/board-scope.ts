@@ -113,18 +113,104 @@ export interface ScopeFilterResult<R> {
 }
 
 /**
- * 跨项目管家行可见（2026-11-22 拍板，d953bcc 条目③）：域收窄（PM 默认域）时，
- * 他项目**管家席**行放行单行（相位/欠账/活债可见，A 管家 route B 前可判 B
- * 是否空闲——「看见≠介入」，工人明细行仍滤除保持零污染）。管家席判定 = registry
- * seat 字段（显席 > 钉座）：行集两种形状都认——TabRecord 原生 seat/seatExplicit、
- * 看板行集经 annotate 步骤合并的 registrySeat{seat,source}（source=heuristic 不算
- * 管家席，不虚判）。纯函数。
+ * 跨项目管家行可见（2026-11-22 拍板 d953bcc③；2026-11-23 看板一致性三修 fail-closed）：
+ * 域收窄（PM 默认域）时，他项目**管家席**行放行单行（相位/欠账/活债可见）；工人行
+ * 仍滤除。fail-closed 修法：只认行自身携带的显席/钉座字段（seatExplicit > seat），
+ * 二者皆非 pm 一律不放行——annotate 侧注入的 registrySeat（board/board.ts
+ * annotateRegistrySource：windowId 优先、label 兜底匹配）在老行 label 碰撞时可能
+ * 错配他窗记录，来源不可靠，缺失或 source=heuristic（乃至任何 registrySeat 形态）
+ * 都不作为放行依据。纯函数。
  */
 export function isPmSeatRow(
 	r: { seat?: "pm" | "worker"; seatExplicit?: "pm" | "worker"; registrySeat?: { seat?: "pm" | "worker"; source?: string } },
 ): boolean {
-	if ((r.seatExplicit ?? r.seat) === "pm") return true;
-	return r.registrySeat?.seat === "pm" && r.registrySeat.source !== "heuristic";
+	return (r.seatExplicit ?? r.seat) === "pm";
+}
+
+/**
+ * prepareBoard — 看板装配单一来源（2026-11-23 看板一致性三修③）：
+ * resolveBoardScope → filterBoardRowsByScope 一次组装，三条并行入口
+ * （board/board.ts buildBoardText / pushBoard、tools/board.ts tab_board、
+ * board/steward-card.ts）统一消费，只保留展示形态差异——此前三处各自
+ * resolve + 过滤，口径漂移曾致 PM 卡与 tab_board 查询结果不一致。
+ * 纯函数：不读 registry/env/cwd，全部事实由调用方注入。
+ */
+export interface PrepareBoardInput {
+	/** 派遣形态在身（dispatchedForm 口径，同 resolveBoardScope）。 */
+	tabMarkerPresent: boolean;
+	/** enter 面包屑回溯（resolveStewardRef 结果；null = 无指针 = 大管家镜头判据）。 */
+	stewardRef: unknown;
+	registryRows: ScopeRegistryRow[];
+	callerSessionId?: string;
+	cwd?: string;
+	/** 显式全局开关（tab_board 参数 scope="global" / env / --scope-global 归一后传入）。 */
+	globalRequested?: boolean;
+}
+
+export interface PreparedBoard<R> {
+	/** 本会话作用域分档（渲染层留痕/全局水位行判据）。 */
+	scope: BoardScope;
+	/** 域内行集（PM 收窄后；其余域原样）。 */
+	rows: R[];
+	/** 全量行集（全局水位行取数：只计数不含他项目行明细）。 */
+	allRows: R[];
+	/** 域是否被收窄（PM 默认域生效）。 */
+	narrowed: boolean;
+}
+
+export function prepareBoard<
+	R extends {
+		project?: string;
+		originSessionId?: string;
+		seat?: "pm" | "worker";
+		seatExplicit?: "pm" | "worker";
+		registrySeat?: { seat?: "pm" | "worker"; source?: string };
+	},
+>(allRows: R[], input: PrepareBoardInput): PreparedBoard<R> {
+	const scope = resolveBoardScope({
+		tabMarkerPresent: input.tabMarkerPresent,
+		stewardRef: input.stewardRef,
+		registryRows: input.registryRows,
+		...(input.callerSessionId ? { callerSessionId: input.callerSessionId } : {}),
+		...(input.cwd ? { cwd: input.cwd } : {}),
+	});
+	const res = filterBoardRowsByScope(allRows, {
+		scope,
+		...(input.globalRequested ? { globalRequested: true } : {}),
+		...(input.callerSessionId ? { callerSessionId: input.callerSessionId } : {}),
+	});
+	return { scope, rows: res.rows, allRows, narrowed: res.narrowed };
+}
+
+/**
+ * 唤醒指纹行集作用域过滤（2026-11-23 三修⑤，「可见 ≠ 可打扰」纯函数）：
+ * 判变注入只响应本席血缘变化——PM 默认域 = 本席派出行（originSessionId ===
+ * 本席会话 id）∨ 行项目 === 席项目（projectByLabel 反查，basename 归一）；
+ * 本席自身行剔除（既有口径）；他项目工人/管家行不进指纹（看板可见但不唤醒）。
+ * scope 缺省或非 pm 域 = 全量（steward/global 维持旧口径）。行 project 缺失且
+ * 反查不到 = 不判血缘（保守不唤醒）。
+ */
+export function filterWakeRowsByScope<
+	T extends { tab: string; sessionId?: string; originSessionId?: string },
+>(
+	rows: T[],
+	opts: {
+		scope?: BoardScope;
+		ownSessionId?: string;
+		/** label → 项目路径（registry 反查由调用方注入，纯函数不读盘）。 */
+		projectByLabel?: Map<string, string>;
+	},
+): T[] {
+	// 本席行剔除是全城口径（P0 通用防线：自产 deliver 不算「有事发生」，不随域变）。
+	const base = opts.ownSessionId ? rows.filter((t) => t.sessionId !== opts.ownSessionId) : rows;
+	const scope = opts.scope;
+	if (!scope || scope.kind !== "pm") return base;
+	const home = projectKey(scope.project);
+	return base.filter((t) => {
+		if (opts.ownSessionId && t.originSessionId === opts.ownSessionId) return true; // 本席派出
+		const p = opts.projectByLabel?.get(t.tab);
+		return p ? projectKey(p) === home : false;
+	});
 }
 
 /**
