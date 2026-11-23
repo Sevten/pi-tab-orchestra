@@ -433,18 +433,61 @@ export interface OutStuckView {
 
 
 /**
+ * 收方相位视图（out-stuck 假阳性修复单，2026-11-24 追加任务 A）：out-stuck 判定
+ * 加收方快照相位检查所需的收方事实。三态：
+ *   - 回合内且健康（phase ≠ idle 且未被 turn-hung 判挂死）→ 不告警（信会在收工
+ *     后被领，这是正常排队——今天实证：worker 回合内健康长跑时排队信 38 分钟
+ *     触发 out-stuck，实为 real-but-self-healing 假阳性）；
+ *   - 空闲（phase = idle）且信龄超阈 → 告警（真 out-stuck：claim 轮询坏了/信件
+ *     路径错误）；
+ *   - 已退/无快照 → 维持告警（「未知·xxx」口径：收方不存在 = 投递真的没人收）。
+ */
+export interface OutStuckReceiverPhase {
+	/** 收方会话 id（与 OutStuckView.toSessionId 配对）。 */
+	sessionId: string;
+	/** 机械相位（快照 phase；"idle" = 空闲等待输入）。 */
+	phase: string;
+	/** 收方最近事件时间（ISO；「健康」判据 = 距今未超 turn-hung 阈）。 */
+	lastEventAt?: string;
+}
+
+/**
+ * 收方相位健康判定（纯函数）：回合内且健康 = phase 非 idle 且最近事件未超
+ * turn-hung 有效阈值（含预期沉默期预报抬阈，与 ② turn-hung 同判据——避免
+ * 「turn-hung 不报但 out-stuck 报」的口径分裂）。
+ */
+export function receiverBusyAndHealthy(
+	r: OutStuckReceiverPhase,
+	th: WatchdogThresholds,
+	now: number,
+): boolean {
+	if (r.phase === "idle") return false;
+	const silentAge = ageMin(r.lastEventAt, now);
+	if (!Number.isFinite(silentAge)) return false; // 无事件时间不可判：不按健康豁免
+	const hung = resolveTurnHungThreshold(th, { sessionId: r.sessionId, label: "", project: "", dispatched: true, phase: r.phase, ...(r.lastEventAt ? { lastEventAt: r.lastEventAt } : {}) }, now);
+	return silentAge < hung.thresholdMin;
+}
+
+/**
  * ⑩ 出向超时（§15.4 #9）：下行投递后超 N 分钟未被领取/消费 → 告警（冷却去重，
  * 通道 2 纪律：空闲才注/终身一次）；文本带 downlink id 坐标便于 tab_history 直达。
+ * 2026-11-24 假阳性修复：收方回合内且健康时不告警（正常排队，信会在收工后被
+ * 领）；空闲超阈或收方已退/无快照（含收方不在 receivers 里）才告警。
  */
 export function evaluateOutStuckSignals(
 	downlinks: OutStuckView[],
 	th: WatchdogThresholds,
 	now: number,
+	receivers?: readonly OutStuckReceiverPhase[],
 ): WatchSignal[] {
 	const out: WatchSignal[] = [];
+	const receiverBySession = new Map((receivers ?? []).map((r) => [r.sessionId, r]));
 	for (const d of downlinks) {
 		const age = ageMin(d.queuedAt, now);
 		if (!Number.isFinite(age) || age < th.outStuckMin) continue;
+		// 收方相位检查（2026-11-24 假阳性修复）：回合内且健康 = 正常排队，不告警。
+		const receiver = receiverBySession.get(d.toSessionId);
+		if (receiver && receiverBusyAndHealthy(receiver, th, now)) continue;
 		// 字段完整性（补录四十，补录四十六收紧口径）：四个归心字段一律机械可解析，
 		// **禁止 `?`**（`?` 分不清「没取到」还是「取到了是问号」）。
 		// 解析不到的命名口径（用户 2026-11-18 拍板）：`未知·<deliveryId 前 8 位>`——

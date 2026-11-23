@@ -790,14 +790,20 @@ export function scanAnomalySignals(
 		);
 		// 2026-11-11 收缩：状态提醒类（⚑/回执挂账/轮次/龄/ctx/单命令/silent-idle）
 		// 全部移入看板信息层，不再评信号——此处只留纯异常五信号。
+		// ⑩ 出向超时（§15.4 #9）+ 收方相位检查（2026-11-24 假阳性修复）：快照集
+		// 转收方相位视图——回合内且健康不告警（正常排队），空闲超阈/已退才告警。
+		const receiverPhases = snapshots.map((sh) => ({
+			sessionId: sh.sessionId,
+			phase: sh.phase,
+			...(sh.lastEventAt ? { lastEventAt: sh.lastEventAt } : {}),
+		}));
 		const out = filterDeadSignals(
 			evaluateSignals(ledgers, snapshots, th, now),
 			deps.windowIdByLabel,
 			deps.aliveWindowIds,
 			deps.legacy,
 		)
-		// ⑩ 出向超时（§15.4 #9）
-		.concat(evaluateOutStuckSignals(scanStuckDownlinks(deps.mailboxDir, deps.stateRoot), th, now));
+		.concat(evaluateOutStuckSignals(scanStuckDownlinks(deps.mailboxDir, deps.stateRoot), th, now, receiverPhases));
 		// origin 地址由 registry 直接供（不再逐会话解析面包屑）
 		for (const s of out) {
 			if (!s.originSessionId) {

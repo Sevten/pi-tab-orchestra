@@ -326,6 +326,61 @@ test("出向超时：队列下行龄 ≥ N → 告警（带 id 坐标）；< N �
 	assert.equal(evaluateOutStuckSignals([mk("dl-x", "not-a-time")], th, now).length, 0);
 });
 
+/* out-stuck 假阳性修复（2026-11-24 追加任务 A）：收方相位检查三态 */
+
+test("out-stuck 收方相位：回合内且健康不告警（正常排队，收工后被领）", () => {
+	const th = { ...TH, outStuckMin: 30, turnHungMin: 20 };
+	const now = Date.parse("2026-11-24T12:00:00Z");
+	const mk = (id: string, at: string): OutStuckView => ({
+		id, toSessionId: "tab-1", toLabel: "api-1", queuedAt: at, originSessionId: "origin-1",
+	});
+	// 收方 streaming、最近事件 5 分钟前（远小于 turn-hung 阈）→ 健康豁免
+	const sigs = evaluateOutStuckSignals(
+		[mk("dl-a2", "2026-11-24T11:20:00Z")], th, now,
+		[{ sessionId: "tab-1", phase: "streaming", lastEventAt: "2026-11-24T11:55:00Z" }],
+	);
+	assert.equal(sigs.length, 0, "回合内健康长跑时排队信不告警");
+});
+
+test("out-stuck 收方相位：空闲且信龄超阈 → 告警（真 out-stuck）", () => {
+	const th = { ...TH, outStuckMin: 30 };
+	const now = Date.parse("2026-11-24T12:00:00Z");
+	const sigs = evaluateOutStuckSignals(
+		[{ id: "dl-b", toSessionId: "tab-2", toLabel: "api-2", queuedAt: "2026-11-24T11:00:00Z", originSessionId: "origin-1" }],
+		th, now,
+		[{ sessionId: "tab-2", phase: "idle", lastEventAt: "2026-11-24T11:00:00Z" }],
+	);
+	assert.equal(sigs.length, 1, "空闲收方 + 信龄超阈 = 真 out-stuck（claim 轮询坏/信件路径错）");
+	assert.equal(sigs[0]!.kind, "out-stuck");
+});
+
+test("out-stuck 收方相位：已退/无快照 → 维持告警（未知·xxx 口径）", () => {
+	const th = { ...TH, outStuckMin: 30 };
+	const now = Date.parse("2026-11-24T12:00:00Z");
+	const view = { id: "dl-c", toSessionId: "tab-dead", queuedAt: "2026-11-24T11:00:00Z", originSessionId: "origin-1" };
+	assert.equal(evaluateOutStuckSignals([view], th, now, []).length, 1);
+	assert.equal(evaluateOutStuckSignals([view], th, now).length, 1, "不传 receivers = 旧行为");
+});
+
+test("out-stuck 边界：回合内但事件停超 turn-hung 阈 → 不豁免（收方可能挂死，照报）", () => {
+	const th = { ...TH, outStuckMin: 30, turnHungMin: 20 };
+	const now = Date.parse("2026-11-24T12:00:00Z");
+	const view = { id: "dl-d", toSessionId: "tab-4", toLabel: "api-4", queuedAt: "2026-11-24T11:20:00Z", originSessionId: "origin-1" };
+	const sigs = evaluateOutStuckSignals(
+		[view], th, now,
+		[{ sessionId: "tab-4", phase: "streaming", lastEventAt: "2026-11-24T11:35:00Z" }],
+	);
+	assert.equal(sigs.length, 1, "turn-hung 判挂死的收方不按健康豁免");
+});
+
+test("out-stuck 边界：收方刚收工领信 → 队列已清不再触发（传输层事实不变）", () => {
+	const th = { ...TH, outStuckMin: 30 };
+	const now = Date.parse("2026-11-24T12:00:00Z");
+	// 信被领走即从队列消失（downlink 消费即删），scanStuckDownlinks 无此条 → 无信号；
+	// 这里直接断言空队列零信号（与既有 scanStuckDownlinks 用例互补）。
+	assert.equal(evaluateOutStuckSignals([], th, now, [{ sessionId: "t", phase: "idle" }]).length, 0);
+});
+
 test("出向超时：scanStuckDownlinks 只收队列里未决下行（消费即删的传输层事实）", async () => {
 	const { mkdirSync, rmSync, writeFileSync } = await import("node:fs");
 	const { tmpdir } = await import("node:os");
