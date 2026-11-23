@@ -14,7 +14,7 @@ import {
 } from "../domain/convocation-action.ts";
 
 const ME = "aaaa0000-0000-4000-8000-0000000000aa";
-const SELF = "/opt/workspace/projects/pi-project-switcher";
+const SELF = "/opt/workspace/projects/pi-tab-orchestra";
 const rows = [
 	// 本席派出的工人（血缘行，originSessionId 匹配）
 	{

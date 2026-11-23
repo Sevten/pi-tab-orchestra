@@ -164,11 +164,11 @@ test("全局水位一行：跨项目聚合计数；键分域（countsKey 分域�
 
 test("@103 回归①：行 project=basename（快照/事件口径）≠ 席项目绝对路径 → 仍应命中本席项目域", () => {
 	const rows = [
-		{ label: "pps-identity-ledger", project: "pi-project-switcher", status: "running", originSessionId: undefined }, // basename 行
+		{ label: "pps-identity-ledger", project: "pi-tab-orchestra", status: "running", originSessionId: undefined }, // basename 行
 		{ label: "foreign", project: "adaptixc2", status: "running" }, // 真他项目 → 过滤
 	];
 	const res = filterBoardRowsByScope(rows, {
-		scope: { kind: "pm", project: "/opt/workspace/projects/pi-project-switcher" },
+		scope: { kind: "pm", project: "/opt/workspace/projects/pi-tab-orchestra" },
 		callerSessionId: "01a1fcc1",
 	});
 	assert.equal(res.narrowed, true);
@@ -181,7 +181,7 @@ test("@103 回归②：originSessionId 血缘——投影回填后行带派遣�
 		{ label: "not-mine", project: "foreign-project", status: "running", originSessionId: "SOMEONE-ELSE" },
 	];
 	const res = filterBoardRowsByScope(rows, {
-		scope: { kind: "pm", project: "/opt/workspace/projects/pi-project-switcher" },
+		scope: { kind: "pm", project: "/opt/workspace/projects/pi-tab-orchestra" },
 		callerSessionId: "ORIGIN-SID",
 	});
 	assert.deepEqual(res.rows.map((r) => r.label), ["mine-dispatched"]);

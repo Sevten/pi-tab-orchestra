@@ -30,7 +30,7 @@ const rows = [
 	{
 		windowId: "@2",
 		label: "home-row",
-		project: "/opt/workspace/projects/pi-project-switcher/",
+		project: "/opt/workspace/projects/pi-tab-orchestra/",
 		sessionId: "dddd0000-0000-4000-8000-0000000000dd",
 	},
 ];
@@ -58,7 +58,7 @@ test("①c 本席项目行（无 originSessionId 的自家工人）放行", () =
 			callerSessionId: ME,
 			registryRows: [
 				...rows,
-				{ windowId: "@me", label: "me-seat", project: "/opt/workspace/projects/pi-project-switcher", sessionFile: `/x/x_${ME}.jsonl` },
+				{ windowId: "@me", label: "me-seat", project: "/opt/workspace/projects/pi-tab-orchestra", sessionFile: `/x/x_${ME}.jsonl` },
 			],
 			env: {},
 		},
@@ -95,9 +95,9 @@ test("③b 无主快照但事件血缘（本项目 slug 事件引用该 label）
 		{
 			callerSessionId: ME,
 			registryRows: [
-				{ windowId: "@me", label: "me-seat", project: "/opt/workspace/projects/pi-project-switcher", sessionFile: `/x/x_${ME}.jsonl` },
+				{ windowId: "@me", label: "me-seat", project: "/opt/workspace/projects/pi-tab-orchestra", sessionFile: `/x/x_${ME}.jsonl` },
 			],
-			events: [{ type: "spawn", tab: "exited-tab", project: "pi-project-switcher" }],
+			events: [{ type: "spawn", tab: "exited-tab", project: "pi-tab-orchestra" }],
 			env: {},
 		},
 	);
@@ -110,7 +110,7 @@ test("③c 已退行事件属他项目 → 拒", () => {
 		{
 			callerSessionId: ME,
 			registryRows: [
-				{ windowId: "@me", label: "me-seat", project: "/opt/workspace/projects/pi-project-switcher", sessionFile: `/x/x_${ME}.jsonl` },
+				{ windowId: "@me", label: "me-seat", project: "/opt/workspace/projects/pi-tab-orchestra", sessionFile: `/x/x_${ME}.jsonl` },
 			],
 			events: [{ type: "exit", tab: "foreign-exited", project: "pi-time-context" }],
 			env: {},

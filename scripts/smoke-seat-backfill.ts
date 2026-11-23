@@ -74,7 +74,7 @@ async function main() {
 
 	// 3) 钉座写点回填：本窗放行 / 他窗缺身份拒
 	const reg3 = openRegistry(`${join(STATE, "seatwrite")}/tabs.json`);
-	reg3.upsert(rec({ windowId: "@68", label: "pi-project-switcher-01a1f354", project: "/opt/workspace/projects/pi-project-switcher" }));
+	reg3.upsert(rec({ windowId: "@68", label: "pi-tab-orchestra-pm", project: "/opt/workspace/projects/pi-tab-orchestra" }));
 	const facts = { sessionId: "sess-68", sessionFile: "/s/sess-68.jsonl", windowId: "@68" };
 	const bf3 = backfillForSeatWrite(
 		{ registryLoad: () => reg3.load(), patch: (id, fields) => reg3.patch(id, fields), emit: () => {} },

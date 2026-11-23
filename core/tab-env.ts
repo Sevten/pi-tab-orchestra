@@ -139,6 +139,8 @@ export function writeDownlink(
 	return full;
 }
 
+// 沿革注（2026-11-23 项目改名）：pi-project-switcher → pi-tab-orchestra。状态目录与
+// env 前缀保留旧名——跨进程契约，改了要停机迁移（见 docs/BACKLOG.md「状态目录迁移」条）。
 /** origin→tab 邮箱根（与 mailbox.ts 共用；覆盖走 MAILBOX_DIR_ENV_VAR）。 */
 export const MAILBOX_DIR = join(
 	homedir(),
