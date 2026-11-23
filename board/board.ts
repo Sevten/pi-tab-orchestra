@@ -48,7 +48,6 @@ import {
 	extractTabEvents,
 	pruneLedger,
 	renderBoard,
-	countsRoster,
 	countsStateOf,
 	countsKey,
 	countsOf,
@@ -612,9 +611,9 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
  * （/tab-board --full）。
  */
 /**
- * 副席标注（SEAT-SINGLE-PM 拍板①，2026-11-16）：同项目活正席（seat=pm）存在时，
- * 该项目其余行项目名缀「·副席」。纯渲染层标注（不改创建行为、不改台账）；
- * registry 不可读时静默不标（保守不虚标）。
+ * 副席标注（SEAT-SINGLE-PM 拍板①）：同项目活正席（seat=pm）存在时，该项目其余行
+ * 经 identityTagResolver 在身份列标 [副席]（2026-11-24 严格归一：项目名缀「·副席」
+ * 旧标注层退役，单一标注面）。registry 不可读时静默不标（保守不虚标）。
  */
 /**
  * 来源列叠（补录四十七，默认全纳管）：把 registry 的 `type`/`manual` 并到台账行，
@@ -651,17 +650,6 @@ export function annotateRegistrySource<R extends { label: string; windowId?: str
 		}
 		return Object.keys(extra).length ? { ...r, ...extra } : r;
 	});
-}
-
-export function annotateDeputies<R extends { label: string; project: string }>(records: R[]): R[] {
-	let deputies: Set<string>;
-	try {
-		deputies = deputyLabels(openRegistry(registryPath()).load());
-	} catch {
-		return records;
-	}
-	if (deputies.size === 0) return records;
-	return records.map((r) => (deputies.has(r.label) ? { ...r, project: `${r.project || "?"}·副席` } : r));
 }
 
 /**
@@ -745,8 +733,9 @@ export function buildBoardText(
 	const scopeFiltered = { rows: prepared.rows, narrowed: prepared.narrowed, scope: prepared.scope };
 	// 全量行集留作全局水位行取数（只计数不含他项目行明细）；域未收窄时不渲染。
 	const { ownership, projectionDegraded } = collected;
-	// 副席标注（渲染层）：非正席行项目名缀「·副席」，一眼看出谁是正席。
-	const mergedScoped = annotateDeputies(scopeFiltered.rows);
+	// 副席标注收编（2026-11-24 严格归一单）：项目名缀「·副席」旧标注层退役——副席
+	// 身份由 identityTagResolver 的 [副席] 标签在身份列呈现（单一标注面）。
+	const mergedScoped = scopeFiltered.rows;
 	// ③ 身份标签（registry 机械取）+ [本席] 自监控首行（快照取，缺省省略）。
 	const selfIds = new Set([sessionId, ...(lastSessionId && lastSessionId !== sessionId ? [lastSessionId] : [])]);
 	const snap = lastSessionId ? readSnapshotFile(process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT, lastSessionId) : null;
@@ -841,7 +830,7 @@ export function renderBoardUnified(
 		...(input.allHistory ? { collapse: false as const } : {}),
 		...(input.detail ? { detail: true } : {}),
 		...(input.detailKind ? { detailKind: input.detailKind } : {}),
-		...(input.stewardView ? { stewardView: true, showProject: true } : {}),
+		...(input.stewardView ? { stewardView: true } : {}),
 		identityOf,
 		anomalyLabels,
 		...(selfRow ? { selfRow } : {}),
@@ -1255,7 +1244,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 	 * 计算集合 = tab 相位 + 异常状态 + 进 N + 新 M + ⚑（有序、逐 tab）。
 	 * **内部名（进/新/出）与展示名（待处置/未读）故意不同名，勿同步改**：签名是稳定
 	 * 标识，改字面会让既有基线全部失效（同一状态被判成变化 → 假唤醒/漏唤醒）。
-	 * 可读性改动只发生在展示层（countsCol/countsLine/countsRoster 文案）。
+	 * 可读性改动只发生在展示层（countsCol/countsLine 文案）。
 	 * **不含**轮次、运行龄、ctx 水位、最近动作、机械摘要——「还在干活」不算变化，
 	 * 「有事发生了」才算（在跑→空闲、起跑、退场、异常出现/解除、欠账/未读/⚑ 变化）。
 	 * 补录四十一：errStreak 一路与渲染同源（`errStreakHighWaterMark` 窗口持有前提）——
@@ -1316,7 +1305,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			.sort();
 		// board-scope（@97 单）→ 2026-11-23 三修⑤修订：水位行**不入指纹**。收窄域内
 		// 他项目行变化只在水位行计数体现，而水位行入指纹会把「可见不可打扰」又变成
-		// 「被唤醒」——语义冲突。取舍：水位行退回呈现文本（countsRoster/lastPushedBoardText
+		// 「被唤醒」——语义冲突。水位行已整体退役（2026-11-24），该冲突随之消解（lastPushedBoardText
 		// 已含），指纹只认域内血缘行。
 		// 拍板重申（2026-11-23 唤醒域严格化 a）：异常信号集按域过滤——他项目来源的
 		// 异常信号不得进 PM 域指纹（否则他项目 err-burst 也翻转本席指纹触发注入）。
@@ -1459,17 +1448,16 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 直推），但看板**行本身**可能没变（回执/销读这类过程事件）——那种情况下不再起回合，
 		// 最多当一次免检尾巴；本回合已投过则彻底静默。见 wakeDeliveryForm 三选一注释。
 		let form: "turn" | "tail" | "silent" = "turn";
-		const line0 = countsRoster(records, source === "input" ? lastStates : undefined, {
+		const line0 = renderBoard(records, {
 			anomalyLabels,
-			anomalyWindows,
-			usurge: evidence,
+			...(anomalyWindows ? { anomalyWindows } : {}),
 			ownership,
 		});
 		const line = line0;
 		const now = new Date().toISOString();
 		if (source === "idle" && !evidence?.length) {
 			// blank = 看板无活窗无欠账（用户自己已销账）：永不起回合——无信息可读，起回合就是噪音。
-			// 行集合与 countsRoster 同源（boardZones 两区），故「行非空」⇔ countsRoster 不是空白行。
+			// 行集合与 renderBoard 同源（boardZones 两区），故「行非空」⇔ 看板不是空白行。
 			const zones = boardZones(records, ownership);
 			const blank = zones.live.length + zones.debt.length === 0;
 			form = wakeDeliveryForm({ boardText: blank ? "" : line, lastPushed: lastPushedBoardText, tailSentThisTurn });
@@ -1952,11 +1940,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 				const entries = ctx.sessionManager.getEntries();
 				const { records } = collectRecords(entries, lastSessionId ?? ctx.sessionManager.getSessionId(), cachedOwnershipContext()); // 只读：不落盘台账
 				// 副席标注（SEAT-SINGLE-PM）：与 /tab-board 同口径的渲染层标注
-				const annotated = annotateDeputies(records);
 				const filter = params.tab?.trim();
 				const selected = filter
-					? annotated.filter((r) => r.label === filter || r.label.startsWith(filter))
-					: annotated;
+					? records.filter((r) => r.label === filter || r.label.startsWith(filter))
+					: records;
 				// §6 投递→处置时间线（补录十七）：处置账本记录并入时间线
 				const dispositions = Object.values(loadMergedDeliveryLedger(lastSessionId ?? "unknown").deliveries);
 				// 补录三十一：默认收敛为工作集（full=false）；定点查询（tab=）命中即全量展开；

@@ -11,7 +11,6 @@ import { join } from "node:path";
 import { foldProjection, inheritGoal, readProjection } from "../domain/projection.ts";
 import {
 	countsCol,
-	countsRoster,
 	countsStateOf,
 	countsKey,
 	countsLine,
@@ -73,7 +72,7 @@ test("isLiveOrDebtRow：活窗与欠账行进默认视图；出 N 不单独成�
 	assert.equal(isLiveOrDebtRow(rec({ label: "settled", status: "reported" })), false);
 });
 
-test("countsRoster：搭便车行级浓缩——默认视图全量行（无折叠）、无 ± 前缀、空视图单行", () => {
+test("renderBoard：搭便车行级浓缩——默认视图全量行（无折叠）、无 ± 前缀、空视图单行", () => {
 	const c = (i: number, qi = 0, o = 0) => ({ inCount: i, inQuestions: qi, outCount: o, unread: 0 });
 	const prev = new Map<string, ReturnType<typeof c>>([
 		["a", c(1)],
@@ -85,7 +84,7 @@ test("countsRoster：搭便车行级浓缩——默认视图全量行（无折�
 		rec({ label: "still", status: "reported", counts: c(1) }), // 欠账行=空闲活窗
 		rec({ label: "gone", status: "reported", counts: c(0) }), // 出视图
 	];
-	const line = countsRoster(now, prev, { nowMs: Date.parse(T0) });
+	const line = renderBoard(now, { nowMs: Date.parse(T0) });
 	const rows = line.split("\n");
 	assert.equal(rows[0], "[tab 看板] 活窗 3 · 待处置 4 · 待我回答 1 · 异常 0", "头部 = 计数行四段终稿（活窗/待处置/待我回答/异常）");
 	assert.match(rows[1], /^身份 \| 标签/, "表格形态（2026-11-24 三视图归一：紧凑行式退役）");
@@ -98,10 +97,10 @@ test("countsRoster：搭便车行级浓缩——默认视图全量行（无折�
 	assert.ok(!rows.some((l) => /^[+-]/.test(l)), "行首不再打 ± 前缀（相位列已表状态）");
 	assert.ok(!rows.some((l) => l.includes("出 1")), "出 N 不推送（只 --full 明细）");
 	// prev 缺省（会话首推）：同样纯呈现
-	const first = countsRoster(now, undefined, { nowMs: Date.parse(T0) });
+	const first = renderBoard(now, { nowMs: Date.parse(T0) });
 	assert.deepEqual(first.split("\n"), rows, "首推与判变推送呈现一致（无归因记号）");
 	// 空视图：头部+历史计数（表格形态：无活窗无欠账时仍诚实呈现「没有 tab 记录」形态）
-	const empty = countsRoster([rec({ label: "x", status: "exited" })]);
+	const empty = renderBoard([rec({ label: "x", status: "exited" })]);
 	assert.match(empty, /^\[tab 看板\] 活窗 0 · 待处置 0 · 待我回答 0 · 异常 0\n/, "空视图头部四段终稿");
 	// 判变状态域 = 默认视图（isLiveOrDebtRow），域外行不进状态
 	const st = countsStateOf(now);
@@ -109,7 +108,7 @@ test("countsRoster：搭便车行级浓缩——默认视图全量行（无折�
 	assert.deepEqual(st.get("a"), { inCount: 2, inQuestions: 0, outCount: 1, unread: 0 });
 	assert.equal(st.has("gone"), false, "出视图行不进状态域");
 	// 无变化：marks 全空（判变键层拦截注入；此处验证渲染层一致性）
-	const same = countsRoster(now, countsStateOf(now), { nowMs: Date.parse(T0) });
+	const same = renderBoard(now, { nowMs: Date.parse(T0) });
 	assert.ok(!same.split("\n").slice(1).some((l) => /^[+-]/.test(l)), same);
 });
 

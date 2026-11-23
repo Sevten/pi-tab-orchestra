@@ -15,7 +15,7 @@
  * - 显式开关：tab_board 参数 scope="global" 或 env PI_PPS_BOARD_SCOPE=global——PM 显式
  *   看全量（steward 席默认全局，豁免不泛滥口径同 @80 单）。
  * - 全局水位一行：PM 视图末行跨项目聚合计数（只计数不含他项目行明细），board-core
- *   globalCountsLine 提供；本仓持有一行提示（域被收窄时）随尾行注入。
+ *   （全局水位行已退役——2026-11-24 拍板；收窄域不再附带他项目计数行）。
  *
  * 红线：纯函数、零 LLM、零写路径；不判唤醒、不碰 watchdog；registry 格式零变更。
  */

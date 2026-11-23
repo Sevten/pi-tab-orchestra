@@ -12,7 +12,7 @@
       改为实在 Open items（真实待办）。
    ③ 「⚑/挂账出现 → pushCountsIfChanged 贴尾计数行」这条路径已退役：补录八的
       ticker 周期门铃退役后，turn_end 只剩 markActivity（board.ts turn_end 注释），
-      门铃计数行只在空闲唤醒/搭便车时由 countsRoster 产出。故断言改为产品现行路径：
+      门铃计数行只在空闲唤醒/搭便车时由 renderBoard 产出（countsRoster 已退役，2026-11-24 归一单）。故断言改为产品现行路径：
       turn_end 零注入（不原地改、不新增），且计数真源 countsLine 为 ⚑1。 */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

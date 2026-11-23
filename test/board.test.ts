@@ -180,11 +180,11 @@ test("renderBoard（§15 机械形态）：表头列序 + 机械三元组相位 
 	assert.match(lines[0], /^\[tab 看板\] 活窗 2 · 待处置 3 · 待我回答 1 · 异常 0$/);
 	assert.match(lines[1], /^身份 \| 标签 .*\| 备注$/);
 	// 紧急度排序：⚑提问 > 活窗 > 欠账；相位 = 机械三元组；本行状态 = ⚑/待处置行（摘要槽）
-	assert.match(text, /api-1 \| api  \| 回合内/);
+	assert.match(text, /\| api-1 \| 回合内/);
 	assert.match(text, /⚑ 1 · 待处置 1/);
-	assert.match(text, /web-2 \| web  \| 空闲/);
+	assert.match(text, /\| web-2 \| 空闲/);
 	const lines2 = text.split("\n");
-	const order = [lines2.findIndex((l) => l.includes("| api-1 | api")), lines2.findIndex((l) => l.includes("| web-2 | web"))];
+	const order = [lines2.findIndex((l) => l.includes("| api-1 |")), lines2.findIndex((l) => l.includes("| web-2 |"))];
 	assert.ok(order[0] < order[1], `排序 ⚑>活窗>欠账：${order}`);
 	assert.ok(!text.includes("doc-3 "), "已退有提问无待处置 N 不成行（行集收敛：欠账判据=待处置N>0或处置欠账，⚑是待处置N子计数）");
 	assert.ok(!text.includes("done-4 "), "历史行折叠为计数提示（默认视图只列活窗+欠账）");
@@ -873,12 +873,12 @@ test("S8 预算兜底：唤醒超限 → 不唤醒不注入、基线不动；预
 });
 
 test("S6 双面可见：看板行标异常（信号/errStreak 两路）；异常信息本身由 watchdog 推送", async () => {
-	const { countsRoster } = await import("../domain/board-core.ts");
+	const { renderBoard } = await import("../domain/board-core.ts");
 	// 纯函数层：异常态进看板行（不依赖归属判定）
 	const rows = [{ label: "api-1", project: "p", status: "running" as const, lastAt: "t", live: { errStreak: 3 } }];
-	assert.match(countsRoster(rows), /api-1 .*⚠异常/, "errStreak>0 行标异常");
+	assert.match(renderBoard(rows), /api-1 .*⚠异常/, "errStreak>0 行标异常");
 	const rows2 = [{ label: "api-2", project: "p", status: "running" as const, lastAt: "t" }];
-	assert.match(countsRoster(rows2, undefined, { anomalyLabels: new Set(["api-2"]) }), /api-2 .*⚠异常/, "信号面命中行标异常");
+	assert.match(renderBoard(rows2, { anomalyLabels: new Set(["api-2"]) }), /api-2 .*⚠异常/, "信号面命中行标异常");
 	// 集成层：快照 err-burst 成立 → presentedAnomaly 登记（watchdog 催办时钟起点）
 	const h = makeLiveHarness();
 	const evDir = join(h.dir, "events", "test-e2");

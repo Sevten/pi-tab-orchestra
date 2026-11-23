@@ -24,7 +24,6 @@ import { openRegistry, deputyLabels, type TabRecord } from "../domain/ownership.
 import { identityTagResolver } from "../board/board.ts";
 import { pmSeatHolder } from "../core/guards.ts";
 import { resolveRouteTarget, planAutoProvision, runRoute, qualifiesForPmSeat, emptyEnvelopeError } from "../tools/route.ts";
-import { annotateDeputies } from "../board/board.ts";
 import { readdirSync } from "node:fs";
 import { renderBoard } from "../domain/board-core.ts";
 import { BREADCRUMB_ENTER } from "../core/breadcrumbs.ts";
@@ -299,9 +298,9 @@ test("③ 向后兼容：老记录无 seat 字段 → 合格普通会话，读�
 	}
 });
 
-/* 副席标注（渲染层） ----------------------------------------------------- */
+/* 副席标注（身份列，2026-11-24 严格归一：·副席后缀退役） ------------------ */
 
-test("副席标注：同项目存在 seat=pm 正席 → 其余行项目名缀「·副席」；无正席不标", () => {
+test("副席标注：同项目存在 seat=pm 正席 → 其余行身份列 [副席]；无正席不标", () => {
 	const rows = [
 		{ label: "pm-seat", project: "/proj/a", status: "running" as const, lastAt: "t" },
 		{ label: "deputy-1", project: "/proj/a", status: "running" as const, lastAt: "t" },
@@ -322,9 +321,8 @@ test("副席标注：同项目存在 seat=pm 正席 → 其余行项目名缀「
 		const identityOf = identityTagResolver();
 		assert.equal(identityOf("deputy-1"), "副席", "registry 机械取：副席行身份标签");
 		assert.equal(identityOf("pm-seat"), "PM席", "正席行身份标签");
-		const annotated = rows;
-		const text = renderBoard(annotated as never, { identityOf });
-		// 2026-11-21 看板合一：项目列仅在异构（多项目）视图显示；身份列标 PM席/副席。
+		const text = renderBoard(rows as never, { identityOf });
+		// 2026-11-24 严格归一：副席只在身份列呈现（[副席]），无项目后缀双轨。
 		assert.match(text, /\[PM席\] +\| pm-seat/);
 		assert.match(text, /\[副席\] +\| deputy-1/);
 	} finally {

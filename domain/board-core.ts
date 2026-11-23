@@ -615,7 +615,7 @@ export function countsOf(r: TabRecord): TabCounts {
 }
 
 /* ⚠ 命名分叉是**故意的**，勿同步改（2026-11-11 用户拍板）：
- *  - 展示名（本文件的 countsCol/countsLine/countsRoster 文案）= 待处置/未读/⚑/⚠异常；
+ *  - 展示名（本文件的 countsCol/countsLine 文案）= 待处置/未读/⚑/⚠异常；
  *  - 内部判据名（boardSignatureOf 的签名段、countsKey 的三元组、TabCounts 字段
  *    inCount/unread/outCount）= 进/新/出 的原始语义。
  *  签名与判变键是**稳定标识**：改字面会让全部既有基线失效、把「同一状态」判成变化，
@@ -806,24 +806,6 @@ export function countsKey(records: TabRecord[], opts?: { ownership?: OwnershipSu
 
 /** 行异常判定（看板合一口径）：无主快照 / errStreak 高水位（窗口持有前提）/
  *  信号面命中（anomalyLabels）任一成立。 */
-/**
- * 全局水位一行（2026-11-21「看板作用域」拍板）：PM 域收窄视图末行的跨项目聚合计数——
- * 只计数不含他项目行明细（水位置观：他项目有沒有事一眼可知，细节按血缘纪律经 route
- * 召集处置，不在本席看板展开）。fullRecords 必须是**未过滤全量行**；空集时不渲染
- * （无信息不刷行）。
- */
-export function globalCountsLine(fullRecords: TabRecord[], opts?: { ownership?: OwnershipSummary; anomalyLabels?: Set<string>; anomalyWindows?: AnomalyWindowContext; excludeSessionIds?: ReadonlySet<string> }): string {
-	// 本席行排除（2026-11-22 自产 deliver 噪音单）：水位行入唤醒指纹，本席行计入会
-	// 自指翻转指纹形成唤醒回路；与 wakeFingerprintOf 的 ownSessionId 过滤同口径。
-	const records = opts?.excludeSessionIds?.size
-		? fullRecords.filter((r) => !opts!.excludeSessionIds!.has(r.sessionId ?? ""))
-		: fullRecords;
-	const zones = boardZones(records, opts?.ownership);
-	const view = [...zones.live, ...zones.debt];
-	const t = totalsCounts(view);
-	const anom = view.filter((r) => isAnomalousRow(r, opts)).length;
-	return `全局 · 活窗 ${zones.live.length} · ⚑ ${t.inQuestions} · 异常 ${anom} · 挂账 ${zones.debt.length}`;
-}
 
 export function isAnomalousRow(r: TabRecord, opts?: { anomalyLabels?: Set<string>; anomalyWindows?: AnomalyWindowContext }): boolean {
 	if (r.status === "orphan-snapshot") return true;
@@ -987,8 +969,6 @@ export function renderBoard(
 		detailKind?: string;
 		/** 身份标签集（registry 机械取）：label → tag；缺省不标身份列（空串）。 */
 		identityOf?: (label: string) => IdentityTag;
-		/** 项目列：仅异构（多项目）/steward 视图显示。 */
-		showProject?: boolean;
 		/** steward 视角：计数行加 `项目 N` + rollup 行展开。 */
 		stewardView?: boolean;
 		/** 异常信号集（watchdog 五信号现扫）；errStreak 窗口前提上下文。 */
@@ -1009,15 +989,14 @@ export function renderBoard(
 	const live = zones.live.length;
 	const t = totalsCounts(view);
 	const anomalous = view.filter((r) => isAnomalousRow(r, opts)).length;
-	const projects = new Set(view.map((r) => r.project || "?"));
-	const showProject = opts?.showProject ?? projects.size > 1;
+	void view;
 	const unread = t.unread > 0 ? `（未读 ${t.unread}）` : "";
 	const header =
 		// 头部格式终稿（2026-11-24 拍板）：活窗/待处置/待我回答/异常四段，无时间戳戳记、
 		// 无挂账段（看板恒为实时装配；挂账区义务仍折历史行可见，只是不进头部计数）；
 		// ⚑ 呈现名「待我回答」（本域 ⚑ 计数合法）。
 		`[tab 看板] 活窗 ${live} · 待处置 ${t.inCount} · 待我回答 ${t.inQuestions} · 异常 ${anomalous}` +
-		(opts?.stewardView ? ` · 项目 ${projects.size}` : "");
+		(opts?.stewardView ? ` · 项目 ${new Set(view.map((r) => r.project || "?")).size}` : "");
 	if (prefiltered.length === 0 && !opts?.selfRow) {
 		const o = opts?.ownership;
 		const ownershipLine = o
@@ -1046,7 +1025,6 @@ export function renderBoard(
 		index: string;
 		identity: string;
 		label: string;
-		project: string;
 		phase: string;
 		turns: string;
 		age: string;
@@ -1060,7 +1038,6 @@ export function renderBoard(
 			index: indexCol(lc0.label ?? ""),
 			identity: "[本席]",
 			label: lc0.label ?? "—",
-			project: showProject ? "—" : "",
 			phase: "—",
 			turns: typeof lc0.turns === "number" ? `${lc0.turns}轮` : "—",
 			age: lc0.age ?? "—",
@@ -1082,9 +1059,7 @@ export function renderBoard(
 		rows.push({
 			index: indexCol(r.label),
 			identity: tag ? `[${tag}]` : "—",
-			// 副席标注：项目列隐藏时缀到标签后（标注可见性不随列退役消失）。
-			label: showProject ? r.label : r.project?.endsWith("·副席") ? `${r.label}·副席` : r.label,
-			project: showProject ? r.project || "?" : "",
+			label: r.label,
 			phase,
 			turns: lc.turns,
 			age: lc.age,
@@ -1093,15 +1068,11 @@ export function renderBoard(
 		});
 	}
 	// 列宽 = 各列最大显示宽度（表头参与计量）。
-	// 表头列终稿（2026-11-24 拍板）：序号|身份|标签|状态|对话轮数|运行时长|上下文|备注
-	//（状态列含项目信息缺失时的标注——项目列退役，他项目信息走 --full）。
-	const headCells = showProject
-		? [showIndex ? "序号" : "", "身份", "标签", "项目", "状态", "对话轮数", "运行时长", "上下文", "备注"].filter(Boolean)
-		: [showIndex ? "序号" : "", "身份", "标签", "状态", "对话轮数", "运行时长", "上下文", "备注"].filter(Boolean);
+	// 表头列终稿（2026-11-24 拍板严格归一）：序号|身份|标签|状态|对话轮数|运行时长|上下文|备注
+	// 单一列集，无项目列双轨（他项目信息走 --full）；序号列由 windowIndexByLabel 在场与否决定。
+	const headCells = [showIndex ? "序号" : "", "身份", "标签", "状态", "对话轮数", "运行时长", "上下文", "备注"].filter(Boolean);
 	const cellOf = (row: RowCols, i: number): string => {
-		const all = [row.index, row.identity, row.label, row.project, row.phase, row.turns, row.age, row.ctx, row.status];
-		const slim = [row.index, row.identity, row.label, row.phase, row.turns, row.age, row.ctx, row.status];
-		const picked = (showProject ? all : slim).filter((_, j) => (j === 0 ? showIndex : true));
+		const picked = [row.index, row.identity, row.label, row.phase, row.turns, row.age, row.ctx, row.status].filter((_, j) => (j === 0 ? showIndex : true));
 		return picked[i];
 	};
 	const widths = headCells.map((h, i) => Math.max(dispWidth(h), ...rows.map((row) => dispWidth(cellOf(row, i)))));
@@ -1208,37 +1179,6 @@ export function countsStateOf(records: TabRecord[], opts?: { ownership?: Ownersh
  * 只读投影元数据（相位/轮次/龄/水位/进出来自 counts/live，不读正文——红线）。
  * 无任何活窗且无欠账时单行 `活窗 0 · 无欠账`。周期推送退役：只挂 input 事件判变注入。
  */
-/**
- * 搭便车注入内容（2026-11-24 三视图归一单）：紧凑行式退役——直接复用 renderBoard
- * 表格形态（同一格式真源，三入口逐字节同文）。prev/usurge 参数保留签名兼容
- * （归因记号/+/- 前缀此前已退役，本就不再消费）。
- */
-export function countsRoster(
-	records: TabRecord[],
-	prev?: Map<string, TabCounts>,
-	opts?: {
-		nowMs?: number;
-		anomalyLabels?: Set<string>;
-		usurge?: string[];
-		ownership?: OwnershipSummary;
-		/** 异常标记的窗口持有前提（补录四十一；缺省 = 保守全认，行为同旧版）。 */
-		anomalyWindows?: AnomalyWindowContext;
-		/** 身份标签集（registry 机械取，③）：label → tag；缺省不标。 */
-		identityOf?: (label: string) => IdentityTag;
-		/** 自监控首行（③）：[本席] 固定首行，本行状态恒空。 */
-		selfRow?: { label?: string; turns?: number; age?: string; ctx?: string };
-	},
-): string {
-	return renderBoard(records, {
-		...(opts?.nowMs ? { nowMs: opts.nowMs } : {}),
-		ownership: opts?.ownership,
-		...(opts?.anomalyLabels ? { anomalyLabels: opts.anomalyLabels } : {}),
-		...(opts?.anomalyWindows ? { anomalyWindows: opts.anomalyWindows } : {}),
-		...(opts?.identityOf ? { identityOf: opts.identityOf } : {}),
-		...(opts?.selfRow ? { selfRow: opts.selfRow } : {}),
-	});
-}
-
 /* ------------------------------------------------------------------ */
 /* portfolio 只读工具（DESIGN-final §7 Phase 7）                      */
 /* ------------------------------------------------------------------ */
@@ -2148,7 +2088,7 @@ export function violationGate(i: ViolationGateInput): { allow: boolean; reason: 
  * 空白看板（用户自己已销账）在 idle 线永不起回合：无信息可读，起了也是噪音。
  */
 export interface WakeDeliveryDecisionInput {
-	/** 当前看板行（countsRoster 实测产出，已去空白）。 */
+	/** 当前看板行（renderBoard 实测产出，已去空白）。 */
 	boardText: string;
 	/** 本进程上次静默投递的看板行（undefined = 本会话尚未投递过）。 */
 	lastPushed?: string;
