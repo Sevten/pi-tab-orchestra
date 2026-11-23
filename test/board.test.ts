@@ -415,6 +415,31 @@ test("机械蒸发 1a：基线喂料剥段——上一张卡【丢弃】段与�
 	assert.ok(!instr.includes("旧偏好已过时"));
 });
 
+test("unified v3 质量单：进度/下一步/关键上下文 三段入骨架，审计与钳制认段", async () => {
+	const { SKELETON_SECTIONS, auditSkeleton, clampSkeleton, parseSkeleton, skeletonInstructions } = await import("../domain/board-core.ts");
+	for (const s of ["进度", "下一步", "关键上下文"]) assert.ok((SKELETON_SECTIONS as readonly string[]).includes(s), s);
+	// 段序：主线→进度→工作台→约束与决策→下一步→关键上下文→毕业→丢弃
+	const order = SKELETON_SECTIONS.map((s) => String(s));
+	assert.ok(order.indexOf("进度") === order.indexOf("主线") + 1);
+	assert.ok(order.indexOf("下一步") === order.indexOf("约束与决策") + 1);
+	assert.ok(order.indexOf("关键上下文") === order.indexOf("下一步") + 1);
+	// parse + 审计：只有新段内容也算实质内容（不再判三去向全缺）
+	const text = "【主线】做 unified 质量优化\n【进度】- [x] 任务A done\n- [ ] 任务B 进行中\n【下一步】1. 真机复验";
+	const audit = auditSkeleton(text);
+	assert.ok(audit.ok, audit.reason);
+	const parsed = parseSkeleton(text);
+	assert.deepEqual(parsed.sections["进度"], ["- [x] 任务A done", "- [ ] 任务B 进行中"]);
+	// 钳制：新段有封顶
+	const long = Array.from({ length: 20 }, (_, i) => `条目${i}`).join("\n");
+	const clamped = clampSkeleton(`【主线】x\n【进度】${long}`);
+	assert.equal(clamped.split("【进度】\n")[1]?.split("\n").length, 18, "进度段封顶 18 条");
+	// prompt 红线：硬坐标 verbatim / 禁异质合句 / 宁长勿丢
+	const instr = skeletonInstructions();
+	assert.ok(instr.includes("逐字保留"));
+	assert.ok(instr.includes("一事一行"));
+	assert.ok(instr.includes("宁可摘要长一点，不可丢决策依据"));
+});
+
 test("机械蒸发 1b：clampSkeleton 剔除毕业超期条目（零 LLM），约束与决策段豁免", async () => {
 	const { clampSkeleton } = await import("../domain/board-core.ts");
 	const now = new Date("2026-11-08T12:00:00Z");
@@ -437,7 +462,8 @@ test("约束与决策段：进 SKELETON_SECTIONS、prompt 有填槽指引与禁�
 	const instr = skeletonInstructions();
 	assert.ok(instr.includes("【约束与决策】"));
 	assert.ok(instr.includes("禁自动出清"));
-	assert.ok(instr.includes("保留精确文件路径、函数名、报错原文"), "3c 填槽纪律");
+	assert.ok(instr.includes("硬坐标必须逐字保留"), "3c 填槽纪律（v3：硬坐标 verbatim 红线）");
+	assert.ok(instr.includes("【进度】") && instr.includes("【下一步】") && instr.includes("【关键上下文】"), "v3 对齐 /compact 结构");
 	const parsed = parseSkeleton("【主线】a\n【约束与决策】用户偏好 pnpm");
 	assert.deepEqual(parsed.sections["约束与决策"], ["用户偏好 pnpm"]);
 });
