@@ -34,20 +34,19 @@ test("① 3 次放行：普通调用前 3 次 allow", () => {
 	assert.equal(st.exemptUsed, false);
 });
 
-test("② 第 4 次拒绝：教育文案完整（豁免出路+派单出路），且不执行命令（reject 形态）", () => {
+test("② 第 4 次拒绝（首拒①）：定稿全文文案（规则/出路/例外三段），不带黑话", () => {
 	const st = bashBudgetReset();
 	for (let i = 0; i < 3; i++) assert.equal(bashBudgetStep(st, undefined, cfg).action, "allow");
 	const v = bashBudgetStep(st, undefined, cfg);
-	assert.equal(v.action, "reject");
 	assert.ok(v.action === "reject");
-	// 文案一次性完整：预算数、豁免参数与额度、豁免机会数、台账后果、派单出路全在
-	assert.match(v.reason, /预算尽（3\/3）/);
+	assert.match(v.reason, /没有被执行/);
+	assert.match(v.reason, /限 3 条，你已经用完 3 条/);
+	assert.match(v.reason, /写任务书派给 tab/);
+	assert.match(v.reason, /cmd &/);
 	assert.match(v.reason, /more:true/);
-	assert.match(v.reason, /追加 2 次额度/);
-	assert.match(v.reason, /1 次.*豁免机会/);
-	assert.match(v.reason, /纪律台账/);
-	assert.match(v.reason, /写任务书派单/);
-	assert.equal(v.reason, bashBudgetRejectText(cfg, false), "文案与域函数同源");
+	assert.match(v.reason, /追加 2 条额度/);
+	assert.match(v.reason, /不带 `more:true` 的重发仍会被拒绝/);
+	assert.equal(v.reason, bashBudgetRejectText(cfg, st), "文案与域函数同源");
 });
 
 test("③ 豁免放行 4-of-5：more:true 追加 2 次，第 4、5 次 allow", () => {
@@ -63,7 +62,7 @@ test("③ 豁免放行 4-of-5：more:true 追加 2 次，第 4、5 次 allow", (
 	assert.equal(st.exemptCount, 1);
 });
 
-test("④ 豁免尽硬拒绝：第 6 次带不带 more 都拒（豁免机会一次性）", () => {
+test("④ 豁免尽硬拒绝：第 6 次带不带 more 都拒；再撞两次进④极短版", () => {
 	const st = bashBudgetReset();
 	for (let i = 0; i < 3; i++) bashBudgetStep(st, undefined, cfg);
 	bashBudgetStep(st, true, cfg); // 豁免用掉
@@ -71,14 +70,60 @@ test("④ 豁免尽硬拒绝：第 6 次带不带 more 都拒（豁免机会一�
 	const v6a = bashBudgetStep(st, undefined, cfg);
 	assert.equal(v6a.action, "reject");
 	assert.ok(v6a.action === "reject");
-	assert.match(v6a.reason, /已用尽，不可再用/);
-	const st2 = bashBudgetReset();
-	for (let i = 0; i < 3; i++) bashBudgetStep(st2, undefined, cfg);
-	bashBudgetStep(st2, true, cfg);
-	bashBudgetStep(st2, undefined, cfg);
-	const v6b = bashBudgetStep(st2, true, cfg);
+	// ③ 豁免已用尽文案
+	assert.match(v6a.reason, /不可能再执行任何 bash 命令/);
+	assert.match(v6a.reason, /限额 3 条加豁免追加的 2 条已全部用完/);
+	assert.match(v6a.reason, /都会被同样拒绝/);
+	assert.match(v6a.reason, /写进本回合回复的最后一条/);
+	assert.equal(v6a.reason, bashBudgetRejectText(cfg, st), "文案与域函数同源（③）");
+	// 再撞两次：rejects 累计到 3 → ④ 极短版
+	const v7 = bashBudgetStep(st, undefined, cfg);
+	assert.equal(v7.action, "reject");
+	const v8 = bashBudgetStep(st, undefined, cfg);
+	assert.ok(v8.action === "reject");
+	assert.match((v8 as { reason: string }).reason, /这条命令又被拒绝了/);
+	assert.match((v8 as { reason: string }).reason, /请立即结束本回合/);
+	assert.match((v8 as { reason: string }).reason, /继续尝试只会继续收到这条拒绝/);
+	assert.equal((v8 as { reason: string }).reason, bashBudgetRejectText(cfg, st), "文案与域函数同源（④）");
+	// 已豁免后再带 more:true 也硬拒（③ 文案）
+	const st2b = bashBudgetReset();
+	for (let i = 0; i < 3; i++) bashBudgetStep(st2b, undefined, cfg);
+	bashBudgetStep(st2b, true, cfg);
+	bashBudgetStep(st2b, undefined, cfg);
+	const v6b = bashBudgetStep(st2b, true, cfg);
 	assert.equal(v6b.action, "reject", "已豁免后再带 more:true 也硬拒");
-	assert.match((v6b as { reason: string }).reason, /已用尽/);
+	assert.match((v6b as { reason: string }).reason, /不可能再执行任何 bash 命令/);
+});
+
+test("②b 再拒②：豁免未用、第 2 次撞闸走短版文案", () => {
+	const st = bashBudgetReset();
+	for (let i = 0; i < 3; i++) bashBudgetStep(st, undefined, cfg);
+	const v1 = bashBudgetStep(st, undefined, cfg); // 首拒（rejects=1）
+	assert.match((v1 as { reason: string }).reason, /规则：本回合前台 bash 命令限 3 条/);
+	const v2 = bashBudgetStep(st, undefined, cfg); // 再拒（rejects=2）
+	assert.ok(v2.action === "reject");
+	assert.match(v2.reason, /原因和第 1 次相同/);
+	assert.match(v2.reason, /你还没有使用豁免/);
+	assert.match(v2.reason, /出路只有两条/);
+	assert.match(v2.reason, /除此之外没有其他路径/);
+	assert.equal(v2.reason, bashBudgetRejectText(cfg, st), "文案与域函数同源（②）");
+});
+
+test("②c 无黑话残留：五段文案均不含「预算尽」「计纪律台账」「收束本回合」", () => {
+	const st = bashBudgetReset();
+	for (let i = 0; i < 3; i++) bashBudgetStep(st, undefined, cfg);
+	const texts: string[] = [];
+	for (let i = 0; i < 8; i++) {
+		const v = bashBudgetStep(st, undefined, cfg);
+		if (v.action === "reject") texts.push(v.reason);
+	}
+	texts.push(bashBudgetRejectText(cfg, { exemptUsed: false, rejects: 0 }));
+	texts.push(bashBudgetRejectText(cfg, { exemptUsed: true, rejects: 3 }));
+	for (const t of texts) {
+		assert.doesNotMatch(t, /预算尽/);
+		assert.doesNotMatch(t, /计纪律台账/);
+		assert.doesNotMatch(t, /收束本回合/);
+	}
 });
 
 test("⑤ 回合重置：新回合（bashBudgetReset）计数与豁免状态归零", () => {
@@ -166,9 +211,11 @@ test("⏱② 60s 硬顶拒绝：frontMs ≥ budgetMs 即拒，文案给转后台
 	const v = timeBudgetStep(st, st.frontMs, DEFAULT_TIME_BUDGET);
 	assert.equal(v.action, "reject");
 	assert.ok(v.action === "reject");
-	assert.match(v.reason, /61s/);
-	assert.match(v.reason, /转后台/);
-	assert.match(v.reason, /派单/);
+	assert.match(v.reason, /累计运行已达 61 秒/);
+	assert.match(v.reason, /超过 60 秒上限/);
+	assert.match(v.reason, /后台执行/);
+	assert.match(v.reason, /派给后台 tab/);
+	assert.equal(v.reason, timeBudgetRejectText(DEFAULT_TIME_BUDGET, st.frontMs), "时间闸文案与域函数同源");
 });
 
 test("⏱③ & 后台命令不计入：isBackgroundedCommand 判定 + 后台命令不触闸", () => {
@@ -223,5 +270,8 @@ test("⏱⑦ env 配置解析：PI_PPS_TURN_TIME_BUDGET_MS/WARN_MS 可调，warn
 
 test("⏱⑧ 文案同源与事件留痕字段：warn/reject 文案与域函数一致", () => {
 	assert.match(timeBudgetWarnText(DEFAULT_TIME_BUDGET, 30_000), /30s/);
-	assert.match(timeBudgetRejectText(DEFAULT_TIME_BUDGET, 60_000), /60s/);
+	const t = timeBudgetRejectText(DEFAULT_TIME_BUDGET, 45_000);
+	assert.match(t, /累计运行已达 45 秒/);
+	assert.match(t, /60 秒上限/);
+	assert.doesNotMatch(t, /预算尽/);
 });

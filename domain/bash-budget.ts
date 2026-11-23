@@ -41,15 +41,44 @@ export interface BashBudgetConfig {
 
 export const DEFAULT_BASH_BUDGET: BashBudgetConfig = { budget: 3, exemptGrant: 2 };
 
-/**
- * 拒绝文案（一次性完整教育，定稿文案）：拒绝即教育——预算尽时告诉模型
- * 全部出路，不留半截信息逼它瞎试。
- */
-export function bashBudgetRejectText(cfg: BashBudgetConfig, exemptUsed: boolean): string {
+/** 拒绝文案（按状态五段分发，2026-11-24 用户逐字定稿；数字由 cfg 插值）。 */
+export function bashBudgetRejectText(
+	cfg: BashBudgetConfig,
+	st: { exemptUsed: boolean; rejects: number },
+): string {
+	const { budget, exemptGrant } = cfg;
+	if (st.exemptUsed) {
+		// ④ 豁免用尽后连续第 3 次撞闸：极短版
+		if (st.rejects >= 3) {
+			return (
+				`这条命令又被拒绝了——本回合 bash 已经不可能执行（限额与豁免全部用完），这一点不会改变。\n` +
+				`请立即结束本回合：把未完成的工作写进回复末尾，或写任务书派单。继续尝试只会继续收到这条拒绝。`
+			);
+		}
+		// ③ 豁免已用尽
+		return (
+			`这条 bash 命令**没有被执行**，并且**本回合内不可能再执行任何 bash 命令**：` +
+			`限额 ${budget} 条加豁免追加的 ${exemptGrant} 条已全部用完。重发这条命令、改写后重发、或换任何变体，都会被同样拒绝。\n` +
+			`现在该做的：结束本回合。把没做完的事写进本回合回复的最后一条（下回合开头先补做），或写任务书派给后台 tab 执行。`
+		);
+	}
+	// ② 再拒（豁免未用）：短版
+	if (st.rejects > 1) {
+		return (
+			`这条 bash 命令**没有被执行**，原因和第 1 次相同：本回合 bash 限 ${budget} 条已用完，而你还没有使用豁免。\n` +
+			`出路只有两条：重发并带 \`more:true\`（追加 ${exemptGrant} 条额度，本回合仅一次）；` +
+			`或结束本回合，把剩余工作转后台、派单、留待下回合。除此之外没有其他路径。`
+		);
+	}
+	// ① 首拒（豁免未用）：全文
 	return (
-		`预算尽（${cfg.budget}/${cfg.budget}）。确需继续：重发本命令并带 more:true 豁免` +
-		`（=追加 ${cfg.exemptGrant} 次额度，本回合仅 ${exemptUsed ? "已用尽，不可再用" : "1 次"}豁免机会，计入纪律台账）；` +
-		`或收束本回合，剩余问题写任务书派单。`
+		`这条 bash 命令**没有被执行**。\n` +
+		`规则：本回合前台 bash 命令限 ${budget} 条，你已经用完 ${budget} 条。` +
+		`这个限制针对协调席位：前台保留少量命令是给你做验收核对的，成串执行命令说明你在替后台 worker 干活——` +
+		`实施工作应写任务书派给 tab，长命令应转后台（\`cmd &\` 立即返回）。\n` +
+		`现在该做的（默认）：结束本回合。剩余工作改用读文件/编辑工具完成、转后台执行、写进本回合回复末尾留待下回合，或写任务书派单。\n` +
+		`例外：如果这条命令非跑不可，重发它并带参数 \`more:true\`，可追加 ${exemptGrant} 条额度（本回合只能这样豁免一次）。` +
+		`不带 \`more:true\` 的重发仍会被拒绝。`
 	);
 }
 
@@ -80,7 +109,7 @@ export function bashBudgetStep(
 	if (more === true) {
 		if (state.exemptUsed) {
 			state.rejects += 1;
-			return { action: "reject", reason: bashBudgetRejectText(cfg, true) };
+			return { action: "reject", reason: bashBudgetRejectText(cfg, state) };
 		}
 		state.exemptUsed = true;
 		state.exemptCount += 1;
@@ -93,9 +122,9 @@ export function bashBudgetStep(
 	}
 	state.rejects += 1;
 	if (!state.exemptUsed) {
-		return { action: "reject", reason: bashBudgetRejectText(cfg, false) };
+		return { action: "reject", reason: bashBudgetRejectText(cfg, state) };
 	}
-	return { action: "reject", reason: bashBudgetRejectText(cfg, true) };
+	return { action: "reject", reason: bashBudgetRejectText(cfg, state) };
 }
 
 /** 回合边界重置（input 事件 = 新回合起点）。 */
@@ -161,9 +190,15 @@ export function timeBudgetWarnText(cfg: TimeBudgetConfig, frontMs: number): stri
 	return `⏱ 时间预算提醒：本回合前台执行已累计 ${Math.round(frontMs / 1000)}s（警戒线 ${Math.round(cfg.warnMs / 1000)}s）。剩余命令建议转后台（& 立即返回，不计入预算）或派单执行。`;
 }
 
-/** 60s 硬顶拒绝文案。 */
+/** 60s 硬顶拒绝文案（2026-11-24 用户逐字定稿第⑤段，秒数插值）。 */
 export function timeBudgetRejectText(cfg: TimeBudgetConfig, frontMs: number): string {
-	return `回合前台时间预算尽（已累计 ${Math.round(frontMs / 1000)}s ≥ ${Math.round(cfg.budgetMs / 1000)}s）。剩余命令转后台（& 立即返回）或派单，然后回复用户。`;
+	const elapsed = Math.round(frontMs / 1000);
+	const limitSec = Math.round(cfg.budgetMs / 1000);
+	return (
+		`这条 bash 命令**没有被执行**。\n` +
+		`规则：本回合前台命令累计运行已达 ${elapsed} 秒，超过 ${limitSec} 秒上限——前台每多运行一秒，等你回复的用户就多等一秒。\n` +
+		`现在该做的：预计耗时的命令改为后台执行（命令末尾加 \`&\`，立即返回，结果下一回合读取），或写任务书派给后台 tab；然后结束本回合回复用户。`
+	);
 }
 
 export type TimeBudgetVerdict =

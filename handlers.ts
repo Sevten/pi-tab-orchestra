@@ -733,7 +733,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					frontMs: Math.round(frontMs),
 					...(command ? { command: command.slice(0, 120) } : {}),
 				} as never,
-				{ text: action === "time-warn" ? "回合前台时间警戒" : "回合前台时间预算尽（拒绝新调用）" },
+				{ text: action === "time-warn" ? "回合前台时间警戒" : "回合前台时间上限（拒绝新调用）" },
 			);
 		} catch (err) {
 			debugLog("[pi-tab-orchestra]", `discipline-budget time event failed: ${String(err)}`);
