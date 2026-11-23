@@ -729,7 +729,7 @@ export function buildBoardText(
 		stewardRef: resolveStewardRef(entries as never),
 		registryRows: (() => {
 			try {
-				return (openRegistry(registryPath()).load() as Array<Record<string, unknown>>).map((r) => {
+				return (openRegistry(registryPath()).load() as unknown as Array<Record<string, unknown>>).map((r) => {
 					const sf = typeof r["sessionFile"] === "string" ? (r["sessionFile"] as string) : undefined;
 					if (!sf || r["seat"] || r["seatExplicit"]) return r; // 已有可靠席位来源：不补判
 					const seat = resolveSeat({ seat: undefined, seatExplicit: undefined, sessionFile: sf }, seatReadText);
@@ -1336,7 +1336,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 							return "";
 						}
 					};
-					return (openRegistry(registryPath()).load() as Array<Record<string, unknown>>).map((r) => {
+					return (openRegistry(registryPath()).load() as unknown as Array<Record<string, unknown>>).map((r) => {
 						const sf = typeof r["sessionFile"] === "string" ? (r["sessionFile"] as string) : undefined;
 						if (!sf || r["seat"] || r["seatExplicit"]) return r; // 已有可靠席位来源：不补判
 						const seat = resolveSeat({ seat: undefined, seatExplicit: undefined, sessionFile: sf }, seatReadText);

@@ -59,7 +59,7 @@ export interface ExtensionState {
 	snapTimer: ReturnType<typeof setTimeout> | undefined;
 	/** 补录四②：tab 侧错误风暴监视器（session_start 装配）。 */
 	errorWatcher: ErrorWatcher | null;
-	ctlServer: { stop(): void } | null;
+	ctlServer: { start(): void; stop(): void } | null;
 	policyEnforcer: PolicyEnforcer | null;
 	/** origin 回合预算（§7 Backlog）：反向约束 origin 自身的长动作回合。 */
 	originBudget: OriginBudget | null;

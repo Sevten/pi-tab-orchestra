@@ -142,7 +142,11 @@ test("② 催办与首报同一收件人（同一异常不拆到两个席位）"
 		const urged = got(mailbox, "pm-2", "[watchdog·催办]");
 		assert.equal(urged.length, 1, "催办投到同一 PM 席");
 		assert.match(urged[0].delivery?.text ?? "", /PM 席解析命中/, "催办正文同样标注收件人");
-		assert.equal(urged[0].delivery?.system?.subtype, "urge", "催办子类不变（结构化判据不破）");
+		assert.equal(
+			(urged[0].delivery?.system as { subtype?: string } | undefined)?.subtype,
+			"urge",
+			"催办子类不变（结构化判据不破）",
+		);
 	} finally {
 		presentedAnomaly.clear();
 		rmSync(root, { recursive: true, force: true });

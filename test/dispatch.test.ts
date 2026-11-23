@@ -172,7 +172,7 @@ test("dispatchToTab: kickoff mailed, no blocking injection, no hidden ledger", a
 		// watcher handed to the caller; registry has no baseline ledger
 		assert.equal(watched?.nonce, first.id);
 		assert.equal(watched?.windowId, "@5");
-		assert.equal("baseline" in (registry.load()[0] as Record<string, unknown>), false);
+		assert.equal("baseline" in (registry.load()[0] as unknown as Record<string, unknown>), false);
 	} finally {
 		await fs.rm(dir, { recursive: true, force: true });
 	}

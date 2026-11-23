@@ -56,12 +56,12 @@ test("②b 行已 release 且 id 无法真身匹配 → 拒发（活行判据）
 	// sessionId 即行内 id：行存在即真身，放行（口径「目标行存在且行内 sessionId 即该 id」）
 	assert.equal(
 		assertDownlinkTargetAnchored(tabs, "73", "01a1f6a1-aaaa-4bbb-8ccc-ddddeeeeffff"),
-		null,
-	);
+		null as string | null,
+	) as unknown as boolean;
 	// 但幽灵 id 拒发
-	assert.match(assertDownlinkTargetAnchored(tabs, "73", "ghost-id"), /refusing/);
+	assert.match(assertDownlinkTargetAnchored(tabs, "73", "ghost-id") as string, /refusing/);
 });
 
 test("③窗不在册 → 既有纳管口径报错不变", () => {
-	assert.match(assertDownlinkTargetAnchored([], "99", realId), /not a managed tab/);
+	assert.match(assertDownlinkTargetAnchored([], "99", realId) as string, /not a managed tab/);
 });

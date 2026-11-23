@@ -78,8 +78,8 @@ test("① 他席投递照常落邮件（豁免不误伤正常 tab 回执）", as
  *  读侧口径同 board.ts wakeFingerprintOf：foldProjection 后行集
  *  `${tab}|${phase}|d${deliverCount}` 排序（观察者非本席 → 排除集为空）。 */
 const observerFingerprint = (events: object[]): string => {
-	const p = foldProjection(events as never[], { now: "2026-11-22T11:00:00.000Z" });
-	if (p.degraded) throw new Error(p.reason);
+	const p = foldProjection(events as never[], { now: Date.parse("2026-11-22T11:00:00.000Z") });
+	if (p.degraded) throw new Error("degraded");
 	return [...p.tabs.values()].map((t) => `${t.tab}|${t.phase}|d${t.deliverCount}`).sort().join("\n");
 };
 

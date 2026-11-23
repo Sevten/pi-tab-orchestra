@@ -130,7 +130,7 @@ test("tx-compaction-reinject ②compaction 模拟：pending 存在、entries 无
 	];
 	const { opts, events, injectCount } = makeEnv(entries);
 	let gateOpen = true;
-	opts["mayReinject"] = () => gateOpen; // 空闲且队列空：排队的消息已被吞
+	(opts as Record<string, unknown>)["mayReinject"] = () => gateOpen; // 空闲且队列空：排队的消息已被吞
 	const r1 = processDownlinkTx({ ...DL, id: "dl-swallow", text: "被吞的任务书" }, opts);
 	assert.equal(r1.state, "retry");
 	assert.equal(r1.reason, "injected-await-confirm");
@@ -256,7 +256,7 @@ test("tx-no-double-delivery：正文已落地时即使 mayReinject 放行也不�
 		{ type: "message", message: { role: "user", content: "[downlink from dispatcher /p] 已落地任务" } },
 	];
 	const { opts, injectCount } = makeEnv(entries);
-	opts["mayReinject"] = () => true;
+	(opts as Record<string, unknown>)["mayReinject"] = () => true;
 	const r = processDownlinkTx({ ...DL, id: "dl-dd", text: "已落地任务" }, opts);
 	assert.equal(r.state, "consumed");
 	assert.equal(r.reason, "landed");

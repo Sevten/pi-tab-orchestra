@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { layeredLabel, seatOfPlan, type DispatchPlan } from "../dispatch/dispatch.ts";
 import { buildAutoAdoptRecord } from "../infra/adopt-auto.ts";
-import { renderBoard } from "../domain/board-core.ts";
+import { renderBoard, type TabRecord as BoardTabRecord } from "../domain/board-core.ts";
 import { recalcWindowName, renameOwnWindowToLabel } from "../domain/seat-identity-backfill.ts";
 import type { TabRecord } from "../domain/ownership.ts";
 import { mkdtempSync } from "node:fs";
@@ -104,8 +104,8 @@ test("spawn piArgs 带 --name（会话语义名与窗口 label 同源）", async
 
 /* ③ 看板序号列 ----------------------------------------------------------- */
 
-const baseRow = (label: string, project: string): TabRecord =>
-	({ label, project, status: "running", lastAt: "2026-11-21T00:00:00Z", createdAt: "2026-11-21T00:00:00Z" }) as TabRecord;
+const baseRow = (label: string, project: string): BoardTabRecord =>
+	({ label, project, status: "running", lastAt: "2026-11-21T00:00:00Z", createdAt: "2026-11-21T00:00:00Z", windowId: label }) as unknown as BoardTabRecord;
 
 function dispLen(s: string): number {
 	let w = 0;
@@ -117,7 +117,7 @@ test("renderBoard 序号列：windowIndexByLabel 提供时行首出现，缺序�
 	const idx = new Map([["w1", 3]]);
 	const text = renderBoard([baseRow("w1", "/p"), baseRow("w2", "/p")], {
 		windowIndexByLabel: idx,
-	});
+	} as unknown as Parameters<typeof renderBoard>[1]);
 	assert.ok(text.includes("序号 | 身份"), `表头含序号列：${text.split("\n")[2]}`);
 	const rowLine = text.split("\n").find((l) => l.includes("w1"));
 	assert.ok(rowLine?.trimStart().startsWith("3"), `w1 行首序号 3：${rowLine}`);
@@ -126,7 +126,7 @@ test("renderBoard 序号列：windowIndexByLabel 提供时行首出现，缺序�
 });
 
 test("renderBoard 序号列：未提供 windowIndexByLabel（注入卡路径）→ 无序号列", () => {
-	const text = renderBoard([baseRow("w1", "/p")], {});
+	const text = renderBoard([baseRow("w1", "/p")], {} as unknown as Parameters<typeof renderBoard>[1]);
 	assert.doesNotMatch(text, /序号 \| 身份/, "卡路径不拉 tmux 的纪律不变");
 });
 

@@ -996,6 +996,8 @@ export function renderBoard(
 		anomalyWindows?: AnomalyWindowContext;
 		/** 自监控首行数据（本席快照）：undefined = 无首行。 */
 		selfRow?: { label?: string; turns?: number; age?: string; ctx?: string; bashBudgetTag?: string };
+		/** 拍板单③：序号列数据（tab_board 全量视图）；缺省 = 不显示序号列。 */
+		windowIndexByLabel?: Map<string, number>;
 	},
 ): string {
 	const nowMs = opts?.nowMs ?? Date.now();

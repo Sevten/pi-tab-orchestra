@@ -79,7 +79,7 @@ test("M4 /route：补全=registry 项目清单；执行=信封 verbatim 下行�
 
 	try {
 		(createExtension as unknown as (a: ExtensionAPI) => void)(api as unknown as ExtensionAPI);
-		await (handlers.get("session_start") ?? []).reduce(async (_p, h) => h({ type: "session_start" }, ctx), Promise.resolve());
+		for (const h of (handlers.get("session_start") ?? []) as unknown as ((e: unknown, c: unknown) => unknown)[]) await h({ type: "session_start" }, ctx);
 
 		const cmd = commands.get("route");
 		assert.ok(cmd, "/route 已注册");
@@ -104,7 +104,7 @@ test("M4 /route：补全=registry 项目清单；执行=信封 verbatim 下行�
 		await cmd.handler(`${projDir}/nonexistent-sibling 你好`, ctx);
 		assert.ok(notifications.at(-1)!.text.length > 0, "有机械回执");
 	} finally {
-		await (handlers.get("session_shutdown") ?? []).reduce(async (_p, h) => h({ type: "session_shutdown" }, ctx), Promise.resolve());
+		for (const h of (handlers.get("session_shutdown") ?? []) as unknown as ((e: unknown, c: unknown) => unknown)[]) await h({ type: "session_shutdown" }, ctx);
 		await new Promise((r) => setTimeout(r, 120));
 		if (savedRoot !== undefined) process.env.PI_PROJECT_SWITCHER_STATE_ROOT = savedRoot;
 		else delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;

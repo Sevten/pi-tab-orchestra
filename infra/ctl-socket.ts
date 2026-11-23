@@ -123,7 +123,7 @@ export function handleCtlRequest(line: string, deps: CtlDeps): string | Promise<
 	}
 
 	const echo = (r: Omit<CtlResponse, "id" | "type">): string =>
-		respond({ ...r, ...(req.id != null ? { id: req.id } : {}) });
+		respond({ type: "response", ...r, ...(req.id != null ? { id: req.id } : {}) });
 
 	try {
 		switch (req.type) {
@@ -185,11 +185,11 @@ export function handleCtlRequest(line: string, deps: CtlDeps): string | Promise<
 			}
 			default:
 				return echo({
-					command: String(req.type),
+					command: String((req as { type: unknown }).type),
 					success: false,
 					error: {
 						code: "E_UNKNOWN_COMMAND",
-						message: `command "${String(req.type)}" not in whitelist (getState/steer/abort/remodel/expected-silence/compact)`,
+						message: `command "${String((req as { type: unknown }).type)}" not in whitelist (getState/steer/abort/remodel/expected-silence/compact)`,
 					},
 				});
 		}

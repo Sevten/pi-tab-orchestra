@@ -118,14 +118,14 @@ describe("#4 同名新旧席让位（2026-11-23 三修④）", () => {
 		assert.equal(out.find((r) => r.label === "w")!.status, "exited", "同会话不轮换：台账为准");
 	});
 	test("mergeIntoLedger 同步守一道：终态旧行 × 新 id 新行 → 旧行让位", () => {
-		const ledger = emptyLedger();
+		const ledger = emptyLedger("now");
 		ledger.tabs["llm-pm"] = { label: "llm-pm", project: "/p", status: "exited", lastAt: "t0" };
 		mergeIntoLedger(ledger, [{ label: "llm-pm", project: "/p", status: "running", lastAt: "t1", sessionId: "new-sess" }], "now");
 		assert.equal(ledger.tabs["llm-pm"]!.status, "running");
 		assert.equal(ledger.tabs["llm-pm"]!.sessionId, "new-sess");
 	});
 	test("mergeIntoLedger 同 id 合并语义不变（回归）", () => {
-		const ledger = emptyLedger();
+		const ledger = emptyLedger("now");
 		ledger.tabs["w"] = { label: "w", project: "/p", status: "exited", lastAt: "t0", sessionId: "s1" };
 		mergeIntoLedger(ledger, [{ label: "w", project: "/p", status: "reported", lastAt: "t1", sessionId: "s1" }], "now");
 		assert.equal(ledger.tabs["w"]!.status, "reported", "同 id 正常合并");

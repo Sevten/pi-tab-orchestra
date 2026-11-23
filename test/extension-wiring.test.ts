@@ -133,6 +133,7 @@ async function withSteward(
 		abort: () => {},
 		remodel: async () => ({ model: "stub/model" }),
 		declareSilence: () => {},
+		compact: async () => ({ tokensBefore: null, estimatedTokensAfter: null, summaryLen: null, unified: false }),
 	});
 	tabCtl.start();
 	// Second tab, for tests where two tabs ask at once.
@@ -144,6 +145,7 @@ async function withSteward(
 		abort: () => {},
 		remodel: async () => ({ model: "stub/model" }),
 		declareSilence: () => {},
+		compact: async () => ({ tokensBefore: null, estimatedTokensAfter: null, summaryLen: null, unified: false }),
 	});
 	tabCtl2.start();
 

@@ -36,6 +36,7 @@ function slowDeps(release: () => void) {
 				return { model: `zai/${m}` };
 			},
 			declareSilence: (_m: number) => {},
+			compact: async () => ({ tokensBefore: null, estimatedTokensAfter: null, summaryLen: null, unified: false }),
 		},
 		release: () => {
 			release();
@@ -73,5 +74,5 @@ test("对端在慢应答前 destroy → 不崩、不写、后续连接照常应�
 	// 探针 2：同 server 后续连接必须照常一问一答（修复后 server 存活）
 	const resp = await callCtl(path, { id: "after", type: "getState" });
 	assert.equal(resp.success, true);
-	assert.equal(resp.data.phase, "idle");
+	assert.equal(resp.data!.phase, "idle");
 });

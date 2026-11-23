@@ -22,7 +22,6 @@ function registryUpsert(record: TabRecord): void {
 }
 import { listDownlinksFor } from "../delivery/downlink.ts";
 import { selfTabRecordBySession, type SelfTabIdentity } from "../core/self-tab.ts";
-import type { TabRecord } from "../domain/ownership.ts";
 
 const TMP = mkdtempSync(join(tmpdir(), "pps-pm-charter-"));
 after(() => rmSync(TMP, { recursive: true, force: true }));

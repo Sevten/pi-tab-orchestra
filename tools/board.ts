@@ -168,6 +168,9 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			branchLeaf: Type.Optional(
 				Type.String({ description: "Entry id of a branch leaf (from tree view) to replay that branch. Prefix tolerance: first 8+ chars suffice — uniquely-matched leaf ids are auto-completed." }),
 			),
+			entryId: Type.Optional(
+				Type.String({ description: "Entry id of a branch leaf (from tree view) to replay that branch." }),
+			),
 			q: Type.Optional(
 				Type.String({
 					description: "Content filter for summary/messages/full/raw: keep only turns (raw: entries) mentioning this text (case-insensitive).",
@@ -356,7 +359,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 					stewardRef: resolveStewardRef(entries as never),
 					registryRows: (() => {
 						try {
-							return (openRegistry().load() as Array<Record<string, unknown>>).map((r) => {
+							return (openRegistry().load() as unknown as Array<Record<string, unknown>>).map((r) => {
 								const sf = typeof r["sessionFile"] === "string" ? (r["sessionFile"] as string) : undefined;
 								if (!sf || r["seat"] || r["seatExplicit"]) return r; // 已有可靠席位来源：不补判
 								const seat = resolveSeat(

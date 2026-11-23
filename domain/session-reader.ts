@@ -393,7 +393,7 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 					isError: r.isError,
 					...(entryId ? { entryId } : {}),
 				});
-			} else if (role === "system" && current) {
+			} else if ((msg as { role?: string }).role === "system" && current) {
 				// 压缩摘要等系统级注入：如实标注，不冒充对话
 				current.messages.push({ role: "compaction", text: textBlocks((msg as { content?: unknown }).content) });
 			}

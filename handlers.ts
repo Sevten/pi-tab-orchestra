@@ -1205,7 +1205,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		if (policyRaw) {
 			try {
 				const parsed = JSON.parse(policyRaw) as ToolPolicy;
-				if (!validatePolicy(parsed)) installPolicy(parsed, ctx);
+				if (!validatePolicy(parsed))
+					installPolicy(parsed, ctx as unknown as Parameters<typeof installPolicy>[1]);
 				else debugLog("[pi-tab-orchestra]", "invalid toolPolicy in env, ignored");
 			} catch {
 				debugLog("[pi-tab-orchestra]", "unparseable toolPolicy in env, ignored");

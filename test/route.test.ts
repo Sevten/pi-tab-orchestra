@@ -21,7 +21,7 @@ import {
 	type EntryLike,
 	type RouteMarker,
 } from "../core/breadcrumbs.ts";
-import { planAutoProvision, resolveRouteTarget, runRoute } from "../tools/route.ts";
+import { planAutoProvision, resolveRouteTarget, runRoute, type RouteDeps } from "../tools/route.ts";
 import type { TabRecord } from "../domain/ownership.ts";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-route-"));
@@ -229,7 +229,7 @@ function setup(dir: string, overrides: Record<string, TabRecord> = {}, extraWind
 	};
 	const deps = {
 		tmux,
-		registry,
+		registry: registry as unknown as RouteDeps["registry"],
 		mailboxDir: dir,
 		self: { label: "steward", project: "/steward", sessionId: "steward-1", file: "/s/steward.jsonl", windowId: "@self" },
 		appendRouteEntry: (type: string, data?: unknown) => {

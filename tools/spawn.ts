@@ -161,7 +161,7 @@ export async function runDispatch(
 	plan: DispatchPlan,
 	origin: { cwd: string; sessionId: string; file?: string },
 	opts?: { manual?: boolean },
-): Promise<{ ok: boolean; message: string; windowId?: string }> {
+): Promise<{ ok: boolean; message: string; windowId?: string; label?: string; sessionId?: string }> {
 	const { pi, tmux, registry } = s;
 	if (!insideTmux()) return { ok: false, message: tmuxUnavailableMessage() };
 	const alive = await tmux.listWindows();

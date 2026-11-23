@@ -17,7 +17,8 @@ import { foldProjection, readProjection, stateOf, stateCounts } from "../domain/
 import { readEvents, appendEvent } from "../core/events.ts";
 import { deadRowsInLedger, applyDeadRows, isTabAliveByLabel } from "../domain/reconcile-core.ts";
 import { reconcileLedgers } from "../board/reconcile.ts";
-import { filterDeadSignals, type WatchSignal } from "../watchdog/watchdog.ts";
+import { filterDeadSignals } from "../watchdog/watchdog.ts";
+import type { WatchSignal } from "../domain/watchdog-core.ts";
 import type { TabRecord } from "../domain/board-core.ts";
 import type { TabEvent } from "../domain/projection.ts";
 
@@ -42,6 +43,7 @@ function seedEvents(root: string, slug: string, events: TabEvent[]): void {
 
 function projectionFingerprint(root: string): string {
 	const p = readProjection(root);
+	if (p.degraded) throw new Error("degraded");
 	const tabs = [...p.tabs.values()].map((t) => ({
 		tab: t.tab, phase: t.phase, sessionId: t.sessionId,
 		deliverCount: t.deliverCount, ackCount: t.ackCount,
@@ -102,11 +104,15 @@ test("§11-2 渲染不读正文：删除 blobs/ 全部正文后，投影+五态�
 	}
 	const before = projectionFingerprint(root);
 	// 五态视图（模拟渲染取数）
-	const statesBefore = [...readProjection(root).tabs.values()].map((t) => stateOf(t, { alive: true }));
+	const beforeP = readProjection(root);
+	if (beforeP.degraded) throw new Error("degraded");
+	const statesBefore = [...beforeP.tabs.values()].map((t) => stateOf(t, { alive: true }));
 	// 全删 blob → 再读再渲染
 	rmSync(join(root, "events", "proj-a", "blobs"), { recursive: true });
 	assert.equal(projectionFingerprint(root), before, "删正文后投影必须不变（渲染路径不读 blob）");
-	const statesAfter = [...readProjection(root).tabs.values()].map((t) => stateOf(t, { alive: true }));
+	const afterP = readProjection(root);
+	if (afterP.degraded) throw new Error("degraded");
+	const statesAfter = [...afterP.tabs.values()].map((t) => stateOf(t, { alive: true }));
 	assert.deepEqual(statesAfter, statesBefore);
 });
 
@@ -156,7 +162,7 @@ test("§11-3 并发：20 个跨进程写者各 append 100 条 → 2000 行无丢
 	assert.equal(folded.tabs.size, N_WRITERS, "每写者一个 tab");
 	folded.tabs.forEach((_, k) => assert.ok(k.startsWith("w")));
 	const perTab = new Map<string, number>();
-	for (const e of parsed) perTab.set(e.tab, (perTab.get(e.tab) ?? 0) + 1);
+	for (const e of parsed as { tab?: string }[]) perTab.set(e.tab as string, (perTab.get(e.tab as string) ?? 0) + 1);
 	assert.equal(perTab.size, N_WRITERS, "每写者一个 tab");
 	assert.ok([...perTab.values()].every((n) => n === N_PER), "单 tab 事件数完整（无丢）");
 });
@@ -219,6 +225,7 @@ test("§11-6 性能：1 万条事件 重放 < 2s、快照命中读+五态 < 200m
 	// 快照命中读 + 五态判定计时
 	const t1 = performance.now();
 	const p2 = readProjection(root);
+	if (p2.degraded) throw new Error("degraded");
 	const states = [...p2.tabs.values()].map((t) => stateOf(t, { alive: true }));
 	const counts = stateCounts(states);
 	const snapMs = performance.now() - t1;

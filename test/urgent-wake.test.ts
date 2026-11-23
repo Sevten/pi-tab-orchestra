@@ -70,7 +70,7 @@ describe("紧急唤醒：封闭理由码枚举", () => {
 
 describe("紧急唤醒：节流 + 每日上限（纯判定）", () => {
 	it("首次放行；间隔不足 10min 节流；跨日自动清零", () => {
-		const state = {};
+		const state: import("../delivery/urgent.ts").UrgentState = {};
 		assert.equal(decideUrgent(state, "s1", T0).ok, true, "首日第一次放行");
 		// decideUrgent 是纯判定：记账（recordUrgent）由调用方负责，节流窗口靠上次成功时刻
 		state["s1"] = { date: utcDayOf(T0), count: 1, lastAt: T0 };

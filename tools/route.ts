@@ -427,7 +427,7 @@ export async function runRoute(
 		// 席位修复单①：单记录捷径的启发式扫描用同一读点（测试可注入）。
 		...(deps.readSessionText ? { readSessionText: deps.readSessionText } : {}),
 	});
-	let target: RouteEndpoint;
+	let target: RouteEndpoint | undefined;
 	let provisioned: ProvisionPlan["mode"] | undefined;
 	let demoted: { label: string; windowId: string; from: string }[] = [];
 	// 三缺陷单②（2026-11-21 真机实证）：活窗在但席位不合格时，runRoute 曾把失败
@@ -516,7 +516,7 @@ export async function runRoute(
 				tab: target.label,
 				project: seatProject,
 				...(prov.sessionId ? { sessionId: prov.sessionId } : {}),
-				windowId: target.windowId,
+				windowId: prov.windowId,
 				action: "pm",
 				from: { seat: "pm", source: "pinned" },
 				to: patched ? resolveSeat(patched) : { seat: "pm", source: "explicit" },
@@ -524,6 +524,7 @@ export async function runRoute(
 			});
 		}
 	}
+	if (!target) return { ok: false, message: "Error: target resolution failed without an error message (unreachable)." };
 
 	const targetSessionId = target.sessionId ?? sessionIdFromSessionFile(target.file ?? "");
 	if (!targetSessionId) {
