@@ -26,7 +26,6 @@ import {
 	parseViolationState,
 	readViolationState,
 	violationEscalated,
-	violationRecallText,
 	violationStatePath,
 	violationWakeHint,
 	writeViolationState,
@@ -79,31 +78,10 @@ describe("层 B violationGate：阈值边界（升级档 = threshold+2）", () =
 /* 层 A：启动注入文案与条件                                             */
 /* ================================================================== */
 
-describe("层 A violationRecallText：注入条件与文案", () => {
-	test("② 已过升级档才注入：文案含次数、阈值、三要素（角色错位+数字+动作）与决策前置", () => {
-		const text = violationRecallText({ lastTurnViolations: T + 2, lastTurnSoftThreshold: T, streak: 1 });
-		assert.ok(text, "过升级档应注入");
-		assert.match(text!, /【纪律回顾】/);
-		assert.match(text!, new RegExp(`连跑 ${T + 2} 条命令`));
-		assert.match(text!, new RegExp(`软阈值 ${T}`));
-		assert.match(text!, /替工人干活/);
-		assert.match(text!, /改后台/);
-		assert.match(text!, /tab_spawn/);
-		assert.match(text!, /哪些活该后台、哪些该派单/);
-		assert.ok(!text!.includes("CHARTER-PM"), "去黑话（改写单 2026-11-22）");
-		// 诚实边界：只说上回合，并给出出路（不是永久的污点）
-		assert.match(text!, /只记上一回合/);
-	});
-	test("② 未过升级档不注入：0 次 / 只吃第 1 次软提醒（=threshold）/ threshold+1", () => {
-		for (const n of [0, T, T + 1]) {
-			assert.equal(violationRecallText({ lastTurnViolations: n, lastTurnSoftThreshold: T, streak: 0 }), null, `n=${n} 不应注入`);
-		}
-	});
-	test("② 阈值缺失/坏数据 → 不注入（无法判升级档就不敲打）", () => {
-		assert.equal(violationRecallText(emptyViolationState()), null);
-		assert.equal(violationRecallText({ lastTurnViolations: 99, lastTurnSoftThreshold: 0, streak: 1 }), null);
-	});
-	test("violationEscalated 与 violationGate 同口径（注入说违规 ⇔ 门落）", () => {
+describe("层 A：violationEscalated 口径（启动注入已退役，判据保留供门禁同口径）", () => {
+	// 2026-11-23「纪律回顾卡退役」拍板：violationRecallText 注入文案退役；
+	// 升级档判据 violationEscalated 保留（violationGate 同口径）。
+	test("violationEscalated 与 violationGate 同口径（升级档 ⇔ 门落）", () => {
 		for (const n of [0, T, T + 1, T + 2, T + 5]) {
 			const st = { lastTurnViolations: n, lastTurnSoftThreshold: T, streak: 0 };
 			assert.equal(violationEscalated(st), !violationGate({ priorViolations: n, threshold: T }).allow, `n=${n} 两线口径应一致`);
@@ -114,7 +92,7 @@ describe("层 A violationRecallText：注入条件与文案", () => {
 		// 验收后用户发话、新回合还没落盘（lastTurnAt 仍是旧回合）：按零违规
 		const folded = effectiveViolationState(st, "2026-11-18T02:00:00.000Z");
 		assert.equal(folded.lastTurnViolations, 0);
-		assert.equal(violationRecallText(folded), null);
+		assert.equal(violationEscalated(folded), false);
 		// 没有新用户输入 → 原样注入
 		assert.equal(effectiveViolationState(st, undefined).lastTurnViolations, T + 3);
 		assert.equal(effectiveViolationState(st, "2026-11-18T00:30:00.000Z").lastTurnViolations, T + 3);
@@ -238,15 +216,15 @@ describe("violation-state 持久化（STATE_ROOT 下 json；老文件无字段=�
 			else process.env["NODE_ENV"] = prevEnv;
 		}
 	});
-	test("真实会话形态回归：16 连违规落盘 → 注入 + 门落；用户发话后清零", () => {
+	test("真实会话形态回归：16 连违规落盘 → 门落；用户发话后清零", () => {
 		const dir = mkdtempSync(join(tmpdir(), "violation-state-real-"));
 		try {
 			writeViolationState(dir, { lastTurnViolations: 16, lastTurnSoftThreshold: 3, lastTurnAt: "2026-11-18T01:24:00.000Z", streak: 6 });
 			const st = readViolationState(dir);
-			assert.ok(violationRecallText(st)?.includes("连跑 16 条命令"));
+			assert.ok(violationEscalated(st), "升级档成立");
 			assert.equal(violationGate({ priorViolations: st.lastTurnViolations, threshold: st.lastTurnSoftThreshold }).allow, false);
-			// 用户发话（新回合未落盘）→ 启动注入不再抱怨
-			assert.equal(violationRecallText(effectiveViolationState(st, "2026-11-18T01:30:00.000Z")), null);
+			// 用户发话（新回合未落盘）→ 升级档折弯不再成立
+			assert.equal(violationEscalated(effectiveViolationState(st, "2026-11-18T01:30:00.000Z")), false);
 			// 干净回合落盘 → 门抬起
 			writeViolationState(dir, endTurnViolationState(st, { violations: 0, threshold: 3, userInput: true }, "2026-11-18T01:31:00.000Z"));
 			const after = readViolationState(dir);

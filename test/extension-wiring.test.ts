@@ -1080,47 +1080,23 @@ const rowOf = (p: any, label: string) => (!p || p.degraded) ? undefined : projec
 
 /* 补录五十二层 A：启动注入走真实接线（session_start 条件触发 + 回合收尾落盘） */
 
-test("层 A 接线：上一回合升级档违规 → session_start 注入纪律回顾卡（triggerTurn:false）", async () => {
+// 层 A 启动注入接线（session_start 注入纪律回顾卡）已随 2026-11-23「纪律回顾卡退役」拍板退役：
+// 硬闸拒绝 + more:true 豁免已是强制反思点。接线用例退役；落盘记账（agent_settled）保留。
+
+test("层 A 接线：session_start 不再注入纪律回顾卡（退役拍板：硬闸承载反思点）", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-violation-wire-"));
 	const prev = process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
 	try {
-		// setup 在 session_start 之前执行：先把「上一回合 16 连违规」种进隔离状态根
+		// 上一回合 16 连违规种进隔离状态根：即便升级档成立也不再注入
 		await withSteward(
 			async (s) => {
-				const recalls = s.sent.filter((m) => m.customType === "tab-violation-recall");
-				assert.equal(recalls.length, 1, "应注入一张纪律回顾卡");
-				assert.match(recalls[0]!.content, /16 次/);
-				assert.equal(recalls[0]!.options?.triggerTurn, false, "不触发起回合");
+				assert.equal(s.sent.filter((m) => m.customType === "tab-violation-recall").length, 0, "回顾卡注入已退役");
 			},
 			() => {
 				process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir;
 				writeFileSync(
 					join(dir, "violation-state.json"),
 					JSON.stringify({ lastTurnViolations: 16, lastTurnSoftThreshold: 3, lastTurnAt: "2026-11-18T01:24:00.000Z", streak: 6 }),
-					"utf8",
-				);
-			},
-		);
-	} finally {
-		if (prev === undefined) delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-		else process.env.PI_PROJECT_SWITCHER_STATE_ROOT = prev;
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
-
-test("层 A 接线：未过升级档（低频违规/零违规）→ 不注入", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pps-violation-wire-clean-"));
-	const prev = process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-	try {
-		await withSteward(
-			async (s) => {
-				assert.equal(s.sent.filter((m) => m.customType === "tab-violation-recall").length, 0, "未过升级档不敲打");
-			},
-			() => {
-				process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir;
-				writeFileSync(
-					join(dir, "violation-state.json"),
-					JSON.stringify({ lastTurnViolations: 4, lastTurnSoftThreshold: 3, lastTurnAt: "2026-11-18T01:24:00.000Z", streak: 1 }),
 					"utf8",
 				);
 			},
@@ -1151,7 +1127,7 @@ test("层 A 接线：回合收尾把最终违规计数落盘（agent_settled →
 	});
 });
 
-test("补录五十二：纪律回顾卡渲染器由 board 扩展注册（board.ts 装到独立 api）", async () => {
+test("补录五十二：纪律回顾卡渲染器仍由 board 扩展注册（退役拍板：注入撤，渲染器保留供旧会话回放）", async () => {
 	const renderers = new Set<string>();
 	const boardExt = (await import("../board/board.ts")).default as unknown as (a: unknown) => void;
 	boardExt({
@@ -1168,6 +1144,6 @@ test("补录五十二：纪律回顾卡渲染器由 board 扩展注册（board.t
 		sendUserMessage() {},
 		appendEntry() {},
 	});
-	assert.ok(renderers.has("tab-violation-recall"), "渲染器已注册");
+	assert.ok(renderers.has("tab-violation-recall"), "渲染器保留（历史卡回放）");
 	assert.ok(renderers.has("tab-counts"), "对照：既有渲染器仍在");
 });

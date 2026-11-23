@@ -65,7 +65,6 @@ import {
 	ORIGIN_BUDGET_ENV_VAR,
 	budgetNoticeText,
 	budgetReminderText,
-	disciplineRecallText,
 	resolveOriginBudget,
 } from "./domain/origin-budget.ts";
 import { supervisionSeatGate } from "./domain/board-core.ts";
@@ -117,10 +116,8 @@ import { Type } from "typebox";
 import { currentSnapshots, noteInboundEvent, ownSessionIdForGate, errorPauseRejectReason, takeCompactRequest, isCompactingNow, setCompacting, setReanchorRetry, MSG_VIOLATION_RECALL as MSG_VIOLATION_RECALL_TYPE, MSG_DISCIPLINE_NOTICE as MSG_DISCIPLINE_NOTICE_TYPE } from "./board/board.ts";
 import type { CompactResult } from "./infra/ctl-socket.ts";
 import {
-	effectiveViolationState,
 	endTurnViolationState,
 	readViolationState,
-	violationRecallText,
 	writeViolationState,
 } from "./domain/violation-state.ts";
 import { deliverOnSettle, resolveTrueOrigin, selfDeliverSuppressed } from "./delivery/delivery.ts";
@@ -212,7 +209,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	let turnToolStartAt: number | undefined;
 	/** 纪律卡类型（纪律提醒通道改造 2026-11-22：独立系统卡，不进 tool_result）。 */
 	const MSG_DISCIPLINE_NOTICE = MSG_DISCIPLINE_NOTICE_TYPE;
-	/** 纪律回顾卡片类型（补录五十二层 A：session_start 注入的上一回合违规回顾）。 */
+	/** 纪律回顾卡片类型（回顾注入已退役；类型保留供旧会话回放）。 */
 	const MSG_VIOLATION_RECALL = MSG_VIOLATION_RECALL_TYPE;
 
 	/**
@@ -1093,24 +1090,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// worker 席 originBudget 保持装配（纪律面照旧），bashBudget 恒 null。
 		s.bashBudget = seatOf(selfTabRecordBySession(s.mySessionId)) === "worker" ? null : bashBudgetReset();
 		await registerBashGateTool(pi);
-		// 补录五十二层 A：启动注入纪律回顾（治「回合间失忆」——软提醒是回合内信号，
-		// `onInput` 一清零、下回合开工对模型就不可见，实证 16 连违规）。条件 = 上一回合
-		// 已跨过升级档（违规 ≥ 软阈值+2，即已吃过纪律原文级提醒仍硬扛）；注入形态同
-		// 自检/座位卡：`sendMessage{triggerTurn:false}`（零新回合、零唤醒预算）。
-		// 计数清零点：新回合落盘（agent_settled）即覆盖；本注入只陈述「上一回合」。
-		if (supervisionGate().enabled) {
-			try {
-				const recall = violationRecallText(effectiveViolationState(readViolationState(resolveStateRoot())));
-				if (recall) {
-					pi.sendMessage(
-						{ customType: MSG_VIOLATION_RECALL, content: recall, display: true, details: { at: new Date().toISOString() } },
-						{ triggerTurn: false },
-					);
-				}
-			} catch (err) {
-				debugLog("[pi-tab-orchestra]", `violation recall inject failed: ${err instanceof Error ? err.message : String(err)}`);
-			}
-		}
+		// 纪律回顾卡启动注入（补录五十二层 A）已于 2026-11-23「纪律回顾卡退役」拍板退役：
+		// bash 预算硬闸（拒绝 + more:true 显式豁免）已是强制反思点，事后软提醒噪声 > 信号。
+		// 分档计数与落盘（violation-state / OriginBudget）保留，将来可复活。
 		// P9 watchdog（▲已决 2026-11-08：扩展常驻形态）：常驻扫描台账+快照，异常信号
 		// 经邮箱管道唤醒。启用口径按**席位**（2026-11-17 家族收口单，supervisionSeatGate）：
 		// origin 席与钉座 pm 席启动——PM 席名下待答/欠账须有人催办（实证 ⚑ 幽灵滞留
@@ -1447,10 +1429,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	});
 	pi.on("turn_start", () => snap()?.onTurnStart());
 	pi.on("agent_start", () => snap()?.onAgentStart());
-	// 呈现挂尾（2026-11-23 拍板 1b）：上条「回合开头回顾」独立起卡（打断对话流）退役——
-	// 纪律回顾改随看板卡尾巴携带（board.ts pushBoard 挂尾 + 免检尾巴兜底）；模型侧
-	// 可见性不变（自查依据不丢）。session_start 启动注入（violation recall 卡）保留
-	// ——那是会话开工一次性形态，不在回合流内。
+	// 纪律回顾全量退役（2026-11-23 拍板）：旧「回合开头回顾」独立起卡与后续挂尾形态均已
+	// 退役——bash 硬闸拒绝 + more:true 豁免已是强制反思点，事后软提醒噪声 > 信号。
 	// 注入事务化（2026-11-20 事故单）②：注入后机械核销——消息落地进入本回合
 	// 时，把 pending 标记升级为 confirm（幂等：已 confirm 跳过）。零 LLM，
 	// 下轮 tick 的 mayReinject 门/重注入判定据此不再误判为未注入。

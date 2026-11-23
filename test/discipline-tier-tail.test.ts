@@ -2,7 +2,8 @@
  * 纪律卡两优化（2026-11-23 拍板「两个都做」）单测：
  * ①计数分档——只读命令串与写操作串分开计数；只读软阈放宽到 6、写维持 3；
  *   violation-state 记分档计数，文案如实标注档位。
- * ②呈现挂尾——disciplineRecallTiered 纯函数 + 挂尾文案形态（旧独立起卡退役）。
+ * ②呈现挂尾已退役（2026-11-23「纪律回顾卡退役」拍板）——回顾文案与挂尾形态用例一并退役；
+ *   分档计数与落盘用例保留（零成本基线，将来可复活）。
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -18,8 +19,6 @@ import {
 	endTurnViolationState,
 	emptyViolationState,
 	parseViolationState,
-	disciplineRecallTiered,
-	violationRecallText,
 	violationWakeHint,
 } from "../domain/violation-state.ts";
 
@@ -133,33 +132,5 @@ describe("文案档位标注", () => {
 		assert.ok(violationWakeHint(6, "read").includes("只读档"));
 		assert.ok(violationWakeHint(3, "write").includes("写操作档"));
 		assert.ok(!violationWakeHint(5).includes("档"), "无档位信息不加标注");
-	});
-	test("violationRecallText 带分档构成（只读 6 + 写 1）", () => {
-		const st = endTurnViolationState(emptyViolationState(), { violations: 7, threshold: 3, userInput: false, readViolations: 6, writeViolations: 1 }, "t1");
-		const text = violationRecallText(st);
-		assert.ok(text, "升级档必注入");
-		assert.ok(text!.includes("只读 6 + 写 1"));
-	});
-});
-
-/* ---------------- ② 呈现挂尾：disciplineRecallTiered ---------------- */
-
-describe("呈现挂尾：disciplineRecallTiered（纯函数）", () => {
-	test("达软阈返回回顾文案，带分档构成", () => {
-		const st = parseViolationState({ lastTurnViolations: 5, lastTurnSoftThreshold: 3, lastTurnReadViolations: 4, lastTurnWriteViolations: 1 });
-		const text = disciplineRecallTiered(st);
-		assert.ok(text);
-		assert.ok(text!.includes("5 次操作"));
-		assert.ok(text!.includes("只读 4 + 写 1"));
-		assert.ok(text!.includes("tab_spawn"), "动作指引保留（模型侧自查依据）");
-	});
-	test("未分档旧记录不加构成括号", () => {
-		const text = disciplineRecallTiered(parseViolationState({ lastTurnViolations: 5, lastTurnSoftThreshold: 3 }));
-		assert.ok(text);
-		assert.ok(text!.includes("5 次操作"));
-		assert.ok(!text!.includes("只读"));
-	});
-	test("零违规返回 null（不敲打）", () => {
-		assert.equal(disciplineRecallTiered(emptyViolationState()), null);
 	});
 });

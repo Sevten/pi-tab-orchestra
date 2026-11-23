@@ -6,7 +6,8 @@
  * origin-budget 的软提醒是回合内信号（tool_result 尾部追加），下个回合开始时
  * `OriginBudget.onInput()` 把计数清零——违规计数对新回合的模型是**不可见的**，
  * 「每次都像第一次被提醒」。层 A 修复 = 把上一回合的最终违规计数落盘，新回合
- * 开工（session_start）时按阈值注入一条系统级纪律回顾。
+ * 开工（session_start）时按阈值注入一条系统级纪律回顾（该注入已于 2026-11-23
+ * 「纪律回顾卡退役」拍板退役；落盘记账保留——零成本基线，将来可复活）。
  *
  * 落盘位置：`STATE_ROOT/violation-state.json`（场次级；STATE_ROOT 可由
  * `PI_PROJECT_SWITCHER_STATE_ROOT` 覆盖——测试因此天然隔离，写路径另过测试护栏）。
@@ -168,6 +169,7 @@ export function violationEscalated(state: ViolationState): boolean {
  * ③ 用户在场时「快」的收益归你、代价归用户（治不对称感，2026-11-18 PM 自省第三层）；
  * ④ 一句「先想哪些该后台、哪些该派」把决策前移（治任务引力压过治理信号）。
  */
+/** @deprecated 2026-11-23「纪律回顾卡退役」拍板：注入已撤，文案保留为死代码层（将来可复活）。 */
 export function violationRecallText(state: ViolationState): string | null {
 	if (!violationEscalated(state)) return null;
 	const n = state.lastTurnViolations;
@@ -186,9 +188,10 @@ export function violationRecallText(state: ViolationState): string | null {
 
 /**
  * 回合开头回顾文案——分档版（2026-11-23 拍板：呈现挂尾后由看板卡尾巴携带，不再独立
- * 起卡打断对话流；模型侧可见性不变）。与 origin-budget.disciplineRecallText 同口径，
- * 另带分档构成。达软阈才返回文案；未达返回 null（不敲打）。
+ * 起卡打断对话流；已随 2026-11-23 退役拍板撤除，无调用方）。与 origin-budget.disciplineRecallText
+ * 同口径，另带分档构成。达软阈才返回文案；未达返回 null（不敲打）。
  */
+/** @deprecated 2026-11-23「纪律回顾卡退役」拍板：挂尾已撤，文案保留为死代码层（将来可复活）。 */
 export function disciplineRecallTiered(state: ViolationState): string | null {
 	if (state.lastTurnViolations <= 0) return null;
 	const read = state.lastTurnReadViolations;

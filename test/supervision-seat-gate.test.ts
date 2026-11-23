@@ -263,7 +263,7 @@ describe("⑤ 纪律提醒用户可见：tool_call 计数驱动状态栏纪律�
 				for (const [k, v] of saved) v === undefined ? delete process.env[k] : (process.env[k] = v);
 			}
 		});
-		test("回合开头回顾卡（通道改造拍板②）：上回合达阈落盘 → agent_start 注入上回合纪律回顾卡", async () => {
+		test("回合开头回顾卡（已全量退役）：上回合达阈落盘 → agent_start 不再注入回顾卡", async () => {
 			const dir = join(TMP, "state-recall");
 			mkdirSync(dir, { recursive: true });
 			writeFileSync(
@@ -282,7 +282,7 @@ describe("⑤ 纪律提醒用户可见：tool_call 计数驱动状态栏纪律�
 				await h.fire("agent_start", { type: "agent_start" });
 				const sent = h.sent as Array<{ customType: string; content: string; options?: { triggerTurn?: boolean } }>;
 				const recalls = sent.filter((m) => m.customType === "discipline-notice" && m.content.includes("上回合纪律回顾"));
-				assert.equal(recalls.length, 0, "origin 席回顾卡随软提醒一并退役（拍板⑤：闸门文案承载教育；落盘记账仍由层 A 保留）");
+				assert.equal(recalls.length, 0, "回顾卡全量退役（2026-11-23 拍板：硬闸承载反思点；落盘记账仍由层 A 保留）");
 			} finally {
 				await h.shutdown();
 				for (const [k, v] of saved) v === undefined ? delete process.env[k] : (process.env[k] = v);

@@ -72,7 +72,7 @@ test("软阈值：第 3 次起达阈（count >= threshold），之前未达", ()
 
 /* ------------------ 纪律警告卡文案（通道改造 2026-11-22） ------------------ */
 
-import { budgetReminderText, disciplineRecallText } from "../domain/origin-budget.ts";
+import { budgetReminderText } from "../domain/origin-budget.ts";
 
 /* ------------------------- 禁词检查（纪律纪律） ------------------------- */
 const FORBIDDEN = ["预算", "origin", "长动作", "软阈值", "非只读工具调用"];
@@ -100,12 +100,8 @@ test("纪律警告卡文案：≥阈值+2 次升级级（再次警告，语气�
 	assert.ok(four.includes("连续执行 6 次"), four);
 });
 
-test("回合开头回顾卡文案：上回合纪律回顾，禁词检查 + 决策前移", () => {
-	const t = disciplineRecallText(7);
-	noForbidden(t);
-	assert.ok(t.includes("上回合纪律回顾") && t.includes("连续执行了 7 次操作没有派遣"), t);
-	assert.ok(t.includes("tab_spawn") && t.includes("只留协调与验收在前台"), t);
-});
+// 回合开头回顾卡文案（disciplineRecallText）已随 2026-11-23「纪律回顾卡退役」拍板退役；
+// 硬闸拒绝 + more:true 豁免已是强制反思点，事后软提醒噪声 > 信号。
 
 test("用户侧 notify 同源分级：第一级/升级级去黑话定稿，禁词检查", async () => {
 	const { budgetNoticeText } = await import("../domain/origin-budget.ts");

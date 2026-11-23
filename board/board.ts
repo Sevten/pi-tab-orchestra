@@ -78,7 +78,7 @@ import { execTmux, parseListWindows, LIST_FORMAT, insideTmux } from "../infra/ta
 import { dispatchedForm, selfTabRecordBySession } from "../core/self-tab.ts";
 import { selfDeliverSessionIds } from "../domain/projection.ts";
 import { readPinnedSeat } from "./pm-charter.ts";
-import { readViolationState, violationWakeHint, disciplineRecallTiered, type ViolationState } from "../domain/violation-state.ts";
+import { readViolationState, violationWakeHint, type ViolationState } from "../domain/violation-state.ts";
 import { registryPath, openRegistry, deputyLabels, resolveSeat } from "../domain/ownership.ts";
 import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepareBoard, filterWakeRowsByScope, filterAnomalyLabelsByScope, wakeRowKey, type BoardScope } from "../domain/board-scope.ts";
 
@@ -119,7 +119,7 @@ import {
 export const MSG_BOARD = "tab-board";
 /** 门铃计数行消息类型（补录八：常态注入唯一载体，贴尾追加不原地改）。 */
 export const MSG_COUNTS = "tab-counts";
-/** 纪律回顾卡（补录五十二层 A：session_start 注入的上一回合违规回顾；triggerTurn:false）。 */
+/** 纪律回顾卡类型（回顾注入已退役 2026-11-23 拍板；类型保留供旧会话回放渲染）。 */
 export const MSG_VIOLATION_RECALL = "tab-violation-recall";
 /** 纪律提醒卡类型（纪律提醒通道改造 2026-11-22：独立系统卡，不进 tool_result）。 */
 export const MSG_DISCIPLINE_NOTICE = "discipline-notice";
@@ -1040,7 +1040,7 @@ function violationInputs(): { priorViolations: number; threshold: number; state:
  * 本门（input 搭便车线不调它）：用户在场即用户主导。门落必须留痕（wake-gate
  * `violation-gate:N`）。
  */
-export function violationGateOutcome(): { reason: string; hint: string; recall?: string } | undefined {
+export function violationGateOutcome(): { reason: string; hint: string } | undefined {
 	try {
 		const inputs = violationInputs();
 		const g = violationGate(inputs);
@@ -1048,7 +1048,6 @@ export function violationGateOutcome(): { reason: string; hint: string; recall?:
 		return {
 			reason: `violation-gate:${inputs.priorViolations}`,
 			hint: violationWakeHint(inputs.priorViolations, tierNoteOf(inputs.state)),
-			...(disciplineRecallTiered(inputs.state) ? { recall: disciplineRecallTiered(inputs.state)! } : {}),
 		};
 	} catch {
 		/* 状态读失败：按放行（保守不误限） */
@@ -1064,19 +1063,6 @@ function tierNoteOf(st: ViolationState): "read" | "write" | { read: number; writ
 	if (read > 0 && write === 0) return "read";
 	if (write > 0 && read === 0) return "write";
 	return { read, write };
-}
-
-/**
- * 纪律回顾挂尾文案（拍板 1b）：上一回合违规计数达软阈即返回回顾文本，供看板卡
- * 尾巴携带（input 搭便车线与 idle 线都挂；无变化未注入时免检尾巴送达）。读失败
- * → null（治理面不得反噬主路径）。
- */
-export function disciplineRecallFromState(): string | null {
-	try {
-		return disciplineRecallTiered(violationInputs().state);
-	} catch {
-		return null;
-	}
 }
 
 /** 当前持久化违规状态（handlers 启动注入/落盘判据读同此源）。 */
@@ -1472,9 +1458,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 		}
 		// 唤醒尾巴（补录五十二）：违规降级门落时不给「继续硬扛」的许可，改写限派单/只读。
 		// 门只作用于 idle 线（用户真实输入起的回合永不拦）；门落留痕 wake-gate `violation-gate:N`。
-		// 呈现挂尾（2026-11-23 拍板 1b）：纪律回顾不再独立起卡打断对话流——随看板卡
-		// 尾巴携带（input 搭便车线与 idle 线都挂 recall）；模型侧可见性不变。
-		const recall = disciplineRecallFromState();
+		// 纪律回顾挂尾（拍板 1b）已随 2026-11-23「纪律回顾卡退役」拍板撤除——bash 硬闸
+		// 拒绝 + more:true 豁免已是强制反思点，事后软提醒噪声 > 信号。看板卡本体不动。
 		let violationTail = `（看板唤醒：用户已沉默 ≥${resolveIdlePushMin(process.env)} 分钟且看板有变化，请处置或继续）`;
 		if (source === "idle") {
 			const vg = violationGateOutcome();
@@ -1484,13 +1469,12 @@ export default function boardExtension(pi: ExtensionAPI) {
 			}
 		}
 		try {
-			// 挂尾拼装（拍板 1b）：recall 挂所有看板卡尾巴（模型侧可见）；无 recall 时
-			// idle turn 形态保持原 violationTail，其余形态不加空尾。
-			const tailText = recall ? (source === "idle" ? `${violationTail}\n${recall}` : `${recall}\n${violationTail}`) : source === "idle" ? violationTail : undefined;
+			// 挂尾拼装：纪律回顾尾巴已退役；idle turn 形态带 violationTail，其余形态不加尾。
+			const tailText = source === "idle" ? violationTail : undefined;
 			if (source === "idle") {
 				if (form === "tail") {
 					// 免检尾巴：定制卡 + triggerTurn:false（不新开回合、不消耗唤醒预算）
-					const tailContent = recall ? `${line}\n${recall}` : line;
+					const tailContent = line;
 					(activePi ?? pi).sendMessage(
 						{ customType: MSG_COUNTS, content: tailContent, display: true, details: { at: now, source, tail: true } },
 						{ triggerTurn: false },
@@ -1524,11 +1508,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 				// lastPushedBoardText——上次投递后看板文本没变 → 后来者 silent（呈现冗余
 				// 不重投，ctx 慢性膨胀收敛）；变了 → 照发（变化不丢）。首见必投。
 				// evidence 直推（watchdog 告警等免检通道）不经此门，永远照发。
-				// 挂尾豁免（拍板 1b）：纪律回顾在身时看板卡即便无变化也照发——自查依据
-				// 不得因呈现去重被静默丢失；免检尾巴形态（同 idle tail）送达。
 				if (
 					!evidence?.length &&
-					!recall &&
 					wakeDeliveryForm({ boardText: line, lastPushed: lastPushedBoardText, tailSentThisTurn }) === "silent"
 				) {
 					logWakeGate("no-change:pushed", fp ?? sig, "input");
@@ -1536,9 +1517,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 					lastStates = countsStateOf(records, { ownership });
 					return;
 				}
-				const content = recall && !evidence?.length ? `${baseContent}\n${recall}` : baseContent;
+				const content = baseContent;
 				(activePi ?? pi).sendMessage(
-					{ customType: MSG_COUNTS, content, display: true, details: { at: now, source, ...(recall && !evidence?.length ? { tail: true } : {}) } },
+					{ customType: MSG_COUNTS, content, display: true, details: { at: now, source } },
 					{ triggerTurn: false },
 				);
 				tailSentThisTurn = true;
@@ -1750,7 +1731,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		return box;
 	});
 
-	// 纪律回顾卡（补录五十二层 A）：与看板卡同底色，一眼可辨「开工看到的是系统回顾」
+	// 渲染器保留（tab-violation-recall）：回顾注入已退役，旧会话回放仍能渲染历史卡。
 	pi.registerMessageRenderer<{ at?: string }>(MSG_VIOLATION_RECALL, (message, { outputPad }, theme) => {
 		const raw = typeof message.content === "string" ? message.content : "";
 		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));

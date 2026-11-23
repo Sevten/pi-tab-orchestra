@@ -279,6 +279,7 @@ export function budgetNoticeText(count: number, threshold: number): string {
  * 放在回合开始，而不是第 N 次操作之后才敲打。数据源 = violation-state.ts
  * 已落盘的 lastTurnViolations（不新建第二套落盘）。
  */
+/** @deprecated 2026-11-23「纪律回顾卡退役」拍板：注入已撤，文案保留为死代码层（将来可复活）。 */
 export function disciplineRecallText(lastTurnViolations: number): string {
 	return `━━━ 上回合纪律回顾 ━━━\n上个回合你连续执行了 ${lastTurnViolations} 次操作没有派遣。本回合开始时请先决定：哪些活派给后台 tab（tab_spawn），只留协调与验收在前台。━━━━━━━━━━━━━━━━━`;
 }
