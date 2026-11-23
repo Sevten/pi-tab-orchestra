@@ -15,6 +15,8 @@ import { join } from "node:path";
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-seat-state-"));
 process.env.PI_PPS_TEST = "1";
 process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE_ROOT;
+process.env.PI_PROJECT_SWITCHER_MAILBOX = mkdtempSync(join(tmpdir(), "pps-seatsingle-mailbox-")); // 邮箱根隔离（2026-11-23 假提问事故防线）：downlink 不落生产邮箱
+
 after(() => rmSync(STATE_ROOT, { recursive: true, force: true }));
 
 import { dispatchToTab, seatOfPlan, type DispatchPlan } from "../dispatch/dispatch.ts";

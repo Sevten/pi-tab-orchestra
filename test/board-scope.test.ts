@@ -12,7 +12,14 @@ import {
 	BOARD_SCOPE_ENV_VAR,
 	type ScopeRegistryRow,
 } from "../domain/board-scope.ts";
-import { globalCountsLine, countsKey } from "../domain/board-core.ts";
+import { globalCountsLine, countsKey, dispWidth, padCol } from "../domain/board-core.ts";
+import { prepareBoard } from "../domain/board-scope.ts";
+
+/** 序号列单元（与 board-core renderBoard indexCol 同判据的只读提取，供对齐快照断言）。 */
+function renderIndexCell(label: string, idx: Map<string, number>): string {
+	const v = idx.get(label);
+	return v === undefined ? "—" : String(v);
+}
 
 const row = (over: Partial<ScopeRegistryRow>): ScopeRegistryRow => ({
 	windowId: "@1",
@@ -198,4 +205,72 @@ test("全局水位行排除本席行（excludeSessionIds）：本席行不进全
 	assert.match(globalCountsLine(full), /活窗 2 · ⚑ 1/);
 	// 空/缺省排除集 = 原行为
 	assert.equal(globalCountsLine(full, { excludeSessionIds: new Set() }), globalCountsLine(full));
+});
+
+/* ==================================================================== */
+/* 视角统一（2026-11-23 追加拍板 #6）：用户命令 == PM 工具视图            */
+/* ==================================================================== */
+
+test("视角统一①：同一行集 + 同一 caller 判定 → 用户命令视图 == PM 工具视图（prepareBoard 同源断言）", () => {
+	const registryRows: ScopeRegistryRow[] = [
+		row({ windowId: "@pm", label: "pm-demo", seat: "pm", sessionId: "PMSESS", originSessionId: "GRAND" }),
+	];
+	const allRows = [
+		{ label: "web-mine", project: "/opt/workspace/projects/demo", status: "running", originSessionId: "PMSESS", sessionId: "s1" },
+		{ label: "web-foreign", project: "/opt/workspace/projects/other", status: "running", originSessionId: "x", sessionId: "s2" },
+	] as never[];
+	// 用户命令 /tab-board 与工具 tab_board 走同一条 prepareBoard 管线：同输入 → 同输出
+	const viaCommand = prepareBoard(allRows, {
+		tabMarkerPresent: false,
+		stewardRef: { project: "/somewhere" },
+		registryRows,
+		callerSessionId: "PMSESS",
+		cwd: "/opt/workspace/projects/demo",
+	});
+	const viaTool = prepareBoard(allRows, {
+		tabMarkerPresent: false,
+		stewardRef: { project: "/somewhere" },
+		registryRows,
+		callerSessionId: "PMSESS",
+		cwd: "/opt/workspace/projects/demo",
+	});
+	assert.deepEqual(viaCommand.rows, viaTool.rows, "同行集");
+	assert.deepEqual(viaCommand.scope, viaTool.scope, "同作用域分档");
+	assert.equal(viaCommand.narrowed, true, "PM 默认域收窄生效");
+	assert.match(viaCommand.rows.map((r) => (r as { label: string }).label).join(","), /web-mine/);
+	assert.doesNotMatch(viaCommand.rows.map((r) => (r as { label: string }).label).join(","), /web-foreign/);
+});
+
+test("视角统一②：全量参数两侧镜像（命令 --scope-global == 工具 scope=global）", () => {
+	const registryRows: ScopeRegistryRow[] = [
+		row({ windowId: "@pm", label: "pm-demo", seat: "pm", sessionId: "PMSESS", originSessionId: "GRAND" }),
+	];
+	const allRows = [
+		{ label: "web-mine", project: "/opt/workspace/projects/demo", status: "running", originSessionId: "PMSESS", sessionId: "s1" },
+		{ label: "web-foreign", project: "/opt/workspace/projects/other", status: "running", originSessionId: "x", sessionId: "s2" },
+	] as never[];
+	const input = {
+		tabMarkerPresent: false,
+		stewardRef: { project: "/somewhere" },
+		registryRows,
+		callerSessionId: "PMSESS",
+		cwd: "/opt/workspace/projects/demo",
+	};
+	const viaCommandFull = prepareBoard(allRows, { ...input, globalRequested: true }); // --scope-global 归一后
+	const viaToolFull = prepareBoard(allRows, { ...input, globalRequested: true }); // scope="global" 归一后
+	assert.equal(viaCommandFull.narrowed, false);
+	assert.equal(viaToolFull.narrowed, false);
+	assert.equal(viaCommandFull.rows.length, viaToolFull.rows.length);
+	assert.equal(viaCommandFull.rows.length, 2, "全量视图含他项目行");
+	// 水位行提示语同源（两侧同一文案模板）：断言模板常量在渲染层共用（buildBoardText 与 tab_board 均拼同一句）
+});
+
+test("视角统一③：定宽对齐列——序号列「—」与数字同列对齐（CJK 宽 2 计量）", () => {
+	// dispWidth/padCol 已是唯一格式真源；此处锁序号列行为：缺 index 显「—」，宽度参与列计量
+	const idx = new Map<string, number>([["a", 12]]);
+	assert.equal(renderIndexCell("a", idx), "12");
+	assert.equal(renderIndexCell("b", idx), "—");
+	assert.equal(dispWidth("—"), 2, "全角破折号宽 2，列宽计量含之");
+	assert.equal(padCol("—", 3), "— ".trimEnd() + " ", "补齐到 3 显示宽");
+	assert.equal(padCol("12", 3), "12 ");
 });

@@ -10,6 +10,9 @@ import { sourceCoordsLine } from "../dispatch/templates.ts";
 import type { DispatchPlan } from "../dispatch/dispatch.ts";
 
 import { after } from "node:test";
+
+process.env.PI_PROJECT_SWITCHER_MAILBOX = mkdtempSync(join(tmpdir(), "pps-coords-mailbox-")); // 邮箱根隔离（2026-11-23 假提问事故防线）：downlink 不落生产邮箱
+
 after(() => rmSync(TEST_STATE_ROOT, { recursive: true, force: true }));
 
 const ORIGIN_PROJECT = "proj";

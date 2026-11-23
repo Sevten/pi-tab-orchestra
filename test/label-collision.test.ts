@@ -21,6 +21,8 @@ import { foldProjection, projectionRowFor } from "../domain/projection.ts";
 import { dropStaleLabelReport } from "../domain/board-core.ts";
 
 process.env.PI_PROJECT_SWITCHER_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-label-state-"));
+process.env.PI_PROJECT_SWITCHER_MAILBOX = mkdtempSync(join(tmpdir(), "pps-labelcol-mailbox-")); // 邮箱根隔离（2026-11-23 假提问事故防线）：downlink 不落生产邮箱
+
 process.env.PI_PPS_EVENTS_PROJECT = "label-collision-test";
 afterAll(() => rmSync(process.env.PI_PROJECT_SWITCHER_STATE_ROOT!, { recursive: true, force: true }));
 

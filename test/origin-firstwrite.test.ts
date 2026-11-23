@@ -22,6 +22,8 @@ import type { GitRunner } from "../domain/evidence.ts";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-origin-firstwrite-"));
 process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE_ROOT;
+process.env.PI_PROJECT_SWITCHER_MAILBOX = mkdtempSync(join(tmpdir(), "pps-originfw-mailbox-")); // 邮箱根隔离（2026-11-23 假提问事故防线）：downlink 不落生产邮箱
+
 after(() => rmSync(STATE_ROOT, { recursive: true, force: true }));
 
 const noGit: GitRunner = async () => null;

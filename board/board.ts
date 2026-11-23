@@ -712,15 +712,29 @@ export function buildBoardText(
 ): string {
 	const now = new Date();
 	const collected = collectRecords(entries, sessionId, cachedOwnershipContext());
-	// 看板作用域分档（2026-11-21 拍板）→ 单一装配出口（2026-11-23 三修③）：
-	// prepareBoard 一次组装 resolveBoardScope + filterBoardRowsByScope，与
-	// pushBoard / tab_board / steward-card 同源，消除三路并行装配的口径漂移。
+	// 看板作用域分档（2026-11-21 拍板）→ 单一装配出口（2026-11-23 三修③ + 视角
+	// 统一 #6）：prepareBoard 一次组装 resolveBoardScope + filterBoardRowsByScope，
+	// 与 pushBoard / tab_board / steward-card 同源。registry 行无钉座/显席时经
+		// resolveSeat 启发式补判（sessionFile 即本会话文件，读文本判工人痕迹），
+		// 调用者席位判定不依赖 stale 派遣标记缓存。
+	const seatReadText = (f: string): string => {
+		try {
+			return readFileSync(f, "utf8");
+		} catch {
+			return "";
+		}
+	};
 	const prepared = prepareBoard(collected.records, {
 		tabMarkerPresent: dispatchedForm(selfTabRecordBySession(sessionId)),
 		stewardRef: resolveStewardRef(entries as never),
 		registryRows: (() => {
 			try {
-				return openRegistry(registryPath()).load() as never;
+				return (openRegistry(registryPath()).load() as Array<Record<string, unknown>>).map((r) => {
+					const sf = typeof r["sessionFile"] === "string" ? (r["sessionFile"] as string) : undefined;
+					if (!sf || r["seat"] || r["seatExplicit"]) return r; // 已有可靠席位来源：不补判
+					const seat = resolveSeat({ seat: undefined, seatExplicit: undefined, sessionFile: sf }, seatReadText);
+					return { ...r, seat: seat.seat };
+				}) as never;
 			} catch {
 				return [];
 			}
@@ -1315,7 +1329,19 @@ export default function boardExtension(pi: ExtensionAPI) {
 			stewardRef: resolveStewardRef(ctx.getEntries() as never),
 			registryRows: (() => {
 				try {
-					return openRegistry(registryPath()).load() as never;
+					const seatReadText = (f: string): string => {
+						try {
+							return readFileSync(f, "utf8");
+						} catch {
+							return "";
+						}
+					};
+					return (openRegistry(registryPath()).load() as Array<Record<string, unknown>>).map((r) => {
+						const sf = typeof r["sessionFile"] === "string" ? (r["sessionFile"] as string) : undefined;
+						if (!sf || r["seat"] || r["seatExplicit"]) return r; // 已有可靠席位来源：不补判
+						const seat = resolveSeat({ seat: undefined, seatExplicit: undefined, sessionFile: sf }, seatReadText);
+						return { ...r, seat: seat.seat };
+					}) as never;
 				} catch {
 					return [];
 				}
@@ -1755,14 +1781,16 @@ export default function boardExtension(pi: ExtensionAPI) {
 			}
 			return;
 		}
+		// 视角统一（2026-11-23 追加拍板 #6）：用户命令与本席 PM 卡同源同过滤——
+		// buildBoardText 内部走 prepareBoard 同一条管线（caller 席位判定 + PM 默认域
+		// 收窄 + 全局水位行同款文案），拒绝双轨；--scope-global / --full 语义与
+		// tab_board 工具 scope="global" / full=true 镜像一致。
 		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown", {
-		allHistory: full,
-		// P1 1.5 PM 镜头：被派遣会话拉看板自动过滤本项目（复用 board-filter）
-		...(dispatchedForm(selfTabRecordBySession(lastSessionId)) ? { project: process.cwd() } : {}),
-		// 看板作用域（2026-11-21 拍板单）：--scope-global 显式看全量（env PI_PPS_BOARD_SCOPE=global 同效，
-		// buildBoardText 内读 env）。
-		...(flags.includes("--scope-global") ? { scopeGlobal: true } : {}),
-	});
+			allHistory: full,
+			// P1 1.5 PM 镜头：被派遣会话拉看板自动过滤本项目（复用 board-filter）
+			...(dispatchedForm(selfTabRecordBySession(lastSessionId)) ? { project: process.cwd() } : {}),
+			...(flags.includes("--scope-global") ? { scopeGlobal: true } : {}),
+		});
 		notifyQuiet(ui, text);
 	};
 

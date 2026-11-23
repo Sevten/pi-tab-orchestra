@@ -18,6 +18,9 @@ import { openRegistry, type TabRecord } from "../domain/ownership.ts";
 
 // 单 1 必修 2：派遣会落 spawn/downlink 事件——状态根必须显式隔离（绝不写生产根）。
 process.env.PI_PROJECT_SWITCHER_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-self-tab-state-")); // 派遣会落事件：状态根显式隔离
+// 测试越界防线（2026-11-23 假提问事故）：派遣写 downlink——邮箱根也必须显式隔离，
+// 否则 deps.mailboxDir 未传时落到生产 mailbox（~/.pi/agent/pi-project-switcher/mailbox）。
+process.env.PI_PROJECT_SWITCHER_MAILBOX = mkdtempSync(join(tmpdir(), "pps-self-tab-mailbox-"));
 process.env.PI_PPS_EVENTS_PROJECT = process.env.PI_PPS_EVENTS_PROJECT ?? "test-junk";
 
 const TMP = mkdtempSync(join(tmpdir(), "pps-self-tab-"));
@@ -129,6 +132,12 @@ describe("dispatchToTab：身份落行 + env 派遣标记退役", () => {
 		assert.equal(rec.originFile, "/origin-proj/o.jsonl");
 		assert.ok(capturedEnv, "envJson 存在（downlink）");
 		assert.equal(capturedEnv?.PI_PROJECT_SWITCHER_TAB, undefined, "env 派遣标记已退役：不再写入");
+		// 测试越界回归（2026-11-23 假提问事故）：downlink 落点必须是隔离邮箱，
+		// 绝不落生产 mailbox（~/.pi/agent/pi-project-switcher/mailbox）。
+		const envMailbox = JSON.parse(capturedEnv?.PI_PROJECT_SWITCHER_DOWNLINK ?? "{}")?.mailbox as string | undefined;
+		assert.ok(envMailbox, "downlink env 带 mailbox 位置");
+		assert.ok(!envMailbox.includes(join(".pi", "agent", "pi-project-switcher", "mailbox")), `downlink 落点 ${envMailbox} 不得是生产邮箱`);
+		assert.ok(existsSync(envMailbox!), "downlink 已写入隔离邮箱");
 	});
 });
 

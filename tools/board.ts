@@ -8,7 +8,7 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "typebox";
 import { debugLogger } from "../core/debug.ts";
@@ -17,7 +17,7 @@ import { LIST_TABS_DESCRIPTION } from "../dispatch/templates.ts";
 import { insideTmux, unmanagedPiWindows } from "../infra/tabs.ts";
 import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { sourceLabel } from "../infra/manage-scope.ts";
-import { openRegistry } from "../domain/ownership.ts";
+import { openRegistry, resolveSeat } from "../domain/ownership.ts";
 import { filterBoardRowsByScope, prepareBoard } from "../domain/board-scope.ts";
 import { globalCountsLine } from "../domain/board-core.ts";
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
@@ -337,14 +337,34 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				// 归属判定上下文现势化（补录十九）：tmux 不可用时降级保守
 				const ownership = await refreshOwnershipContext();
 				const { records, ownership: summary, unlocatableDeliveries } = collectRecords(entries, sid, ownership); // 与 /tab-board、活卡同一取数管线
-				// 看板作用域分档 → 单一装配出口（2026-11-23 三修③）：prepareBoard 同源组装，
-				// 与 buildBoardText / pushBoard / steward-card 口径一致，消除三路并行装配漂移。
+				// 视角统一（2026-11-23 追加拍板 #6）：调用者席位判定复用 caller 侧同款管线——
+				// registry 行按会话 id/sessionFile 匹配（resolveBoardScope 内 sessionHomeProject
+				// 同款），行无钉座/显席时经 resolveSeat 启发式补判（PM/origin 席的 sessionFile
+				// 即本会话文件，读文本无工人痕迹 → pm 候选；工人行有痕迹 → worker，不再虚
+				// 收窄 PM 域）。stale 派遣标记缓存不再参与 PM 域裁决的可靠性。
+				const readText = (f: string): string => {
+					try {
+						return readFileSync(f, "utf8");
+					} catch {
+						return "";
+					}
+				};
+				// 看板作用域分档 → 单一装配出口（2026-11-23 三修③ + 视角统一 #6）：
+				// prepareBoard 同源组装，registry 行席位判定带会话文本启发式。
 				const prepared = prepareBoard(records, {
 					tabMarkerPresent: dispatchedForm(selfTabRecordBySession(sid)),
 					stewardRef: resolveStewardRef(entries as never),
 					registryRows: (() => {
 						try {
-							return openRegistry().load() as never;
+							return (openRegistry().load() as Array<Record<string, unknown>>).map((r) => {
+								const sf = typeof r["sessionFile"] === "string" ? (r["sessionFile"] as string) : undefined;
+								if (!sf || r["seat"] || r["seatExplicit"]) return r; // 已有可靠席位来源：不补判
+								const seat = resolveSeat(
+									{ seat: undefined, seatExplicit: undefined, sessionFile: sf },
+									readText,
+								);
+								return { ...r, seat: seat.seat };
+							}) as never;
 						} catch {
 							return [];
 						}

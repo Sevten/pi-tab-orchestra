@@ -228,6 +228,8 @@ test("⑥ 派遣主路径：校验钩子抛错也不影响派造成败与返回�
 	const dir = await fs.mkdtemp("/tmp/pps-disp-spawnver-");
 	const prevRoot = process.env["PI_PROJECT_SWITCHER_STATE_ROOT"];
 	process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] = dir;
+process.env.PI_PROJECT_SWITCHER_MAILBOX = mkdtempSync(join(tmpdir(), "pps-spawnver-mailbox-")); // 邮箱根隔离（2026-11-23 假提问事故防线）：downlink 不落生产邮箱
+
 	try {
 		const registry = openRegistry(join(dir, "tabs.json"));
 		let hookCalled = 0;

@@ -394,7 +394,13 @@ export async function dispatchToTab(
 				deps.origin.file ? countActiveTurnsFile(deps.origin.file) : null,
 			)}`
 		: message;
-	const mailboxDir = deps.mailboxDir ?? MAILBOX_DIR;
+	// 测试越界防线（2026-11-23 假提问事故）：deps.mailboxDir 未传时，退到进程级
+	// env PI_PROJECT_SWITCHER_MAILBOX（测试隔离口径），最后才落生产 MAILBOX_DIR。
+	// 单测忘记传 mailboxDir 时若 env 已隔离则落临时目录，不再污染真实邮箱。
+	const mailboxDir =
+		deps.mailboxDir ??
+		process.env["PI_PROJECT_SWITCHER_MAILBOX"] ??
+		MAILBOX_DIR;
 	const downlinkEnv = message ? buildDownlinkEnv(mailboxDir) : null;
 
 	const policyEnv = plan.toolPolicy ? JSON.stringify(plan.toolPolicy) : undefined;

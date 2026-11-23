@@ -13,6 +13,12 @@ import { buildAutoAdoptRecord } from "../infra/adopt-auto.ts";
 import { renderBoard } from "../domain/board-core.ts";
 import { recalcWindowName, renameOwnWindowToLabel } from "../domain/seat-identity-backfill.ts";
 import type { TabRecord } from "../domain/ownership.ts";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// 邮箱根隔离（2026-11-23 假提问事故防线）：本文件派遣用例的 downlink 不落生产邮箱
+process.env.PI_PROJECT_SWITCHER_MAILBOX = mkdtempSync(join(tmpdir(), "pps-naming-mailbox-"));
 
 function plan(over: Partial<DispatchPlan> = {}): DispatchPlan {
 	return { mode: "clean", targetCwd: "/proj/b", briefing: "fix the login bug", ...over };
@@ -72,6 +78,7 @@ test("spawn piArgs 带 --name（会话语义名与窗口 label 同源）", async
 	const fs = await import("node:fs/promises");
 	const dir = await fs.mkdtemp("/tmp/pps-label-name2-");
 	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir;
+
 	try {
 		const seen: { piArgs?: string[]; label?: string }[] = [];
 		const tmux = {
