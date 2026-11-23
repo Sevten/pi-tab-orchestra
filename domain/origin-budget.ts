@@ -83,6 +83,8 @@ export const LEGACY_LONG_TOOLS = ["bash", "edit", "write"];
 export const DEFAULT_ORIGIN_BUDGET: OriginBudgetConfig = {
 	enabled: true,
 	softThreshold: 3,
+	// 分档拍板（2026-11-23）完整落地：只读串软阈缺省 6（寫操作维持 3）。
+	readSoftThreshold: 6,
 	exemptTools: DEFAULT_EXEMPT_TOOLS,
 };
 

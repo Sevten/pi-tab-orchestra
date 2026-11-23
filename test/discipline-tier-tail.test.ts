@@ -86,8 +86,11 @@ describe("计数分档：OriginBudget 分档计数", () => {
 		assert.equal(b.writeCount, 0);
 		assert.equal(b.count, 0);
 	});
-	test("未分档配置（readSoftThreshold 缺省）endTurn 不带分档字段（向后兼容）", () => {
-		const b = new OriginBudget({ ...DEFAULT_ORIGIN_BUDGET, exemptTools: [] });
+	test("缺省 readSoftThreshold=6（拍板完整落地）：DEFAULT_ORIGIN_BUDGET 自带分档", () => {
+		assert.equal(DEFAULT_ORIGIN_BUDGET.readSoftThreshold, 6);
+	});
+	test("未分档配置（显式 readSoftThreshold 去除）endTurn 不带分档字段（向后兼容）", () => {
+		const b = new OriginBudget({ ...DEFAULT_ORIGIN_BUDGET, exemptTools: [], readSoftThreshold: undefined });
 		b.onToolCall("bash", { input: { command: "ls" } });
 		const snap = b.endTurn();
 		assert.equal(snap.readViolations, undefined);
