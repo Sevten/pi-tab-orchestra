@@ -242,7 +242,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				} catch {
 					/* 无 UI：降级 debug */
 				}
-				debugLog("[pi-project-switcher]", SEAT_GATE_VISIBILITY_HINT);
+				debugLog("[pi-tab-orchestra]", SEAT_GATE_VISIBILITY_HINT);
 			}
 		}
 		return g;
@@ -274,7 +274,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			const root = resolveStateRoot();
 			writeViolationState(root, endTurnViolationState(readViolationState(root), b.endTurn()));
 		} catch (err) {
-			debugLog("[pi-project-switcher]", `violation-state write failed: ${err instanceof Error ? err.message : String(err)}`);
+			debugLog("[pi-tab-orchestra]", `violation-state write failed: ${err instanceof Error ? err.message : String(err)}`);
 		}
 	};
 
@@ -364,7 +364,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// 保留为防御纵深，治标；发射层一刀根治）。判定收敛在纯函数
 		// selfDeliverSuppressed（可单测），禁直读 env：origin 身份走单一 resolver。
 		if (selfDeliverSuppressed({ selfSessionId: s.mySessionId, origin: originSessionId })) {
-			debugLog("[pi-project-switcher delivery]", "self-delivery suppressed at emit layer (origin == self)");
+			debugLog("[pi-tab-orchestra delivery]", "self-delivery suppressed at emit layer (origin == self)");
 			return;
 		}
 		const outcome = await deliverOnSettle({
@@ -693,7 +693,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				{ text: verdict === "reject" ? "bash 预算拒绝" : "bash 预算豁免放行" },
 			);
 		} catch (err) {
-			debugLog("[pi-project-switcher]", `discipline-budget event failed: ${String(err)}`);
+			debugLog("[pi-tab-orchestra]", `discipline-budget event failed: ${String(err)}`);
 		}
 	};
 
@@ -721,7 +721,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				{ text: action === "time-warn" ? "回合前台时间警戒" : "回合前台时间预算尽（拒绝新调用）" },
 			);
 		} catch (err) {
-			debugLog("[pi-project-switcher]", `discipline-budget time event failed: ${String(err)}`);
+			debugLog("[pi-tab-orchestra]", `discipline-budget time event failed: ${String(err)}`);
 		}
 	};
 
@@ -798,7 +798,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// 重绑：停旧轮询器（若有）→ 回调读 s 状态，重绑无副作用；下一行 §2.1 自取
 		// 与轮询器的新鲜引用同代。首次启动（s.mailboxPoll 为 null）照常走下文启动。
 		if (s.mailboxPoll) {
-			debugLog("[pi-project-switcher mailbox]", "session_start with existing poller — rebinding (stop + restart)");
+			debugLog("[pi-tab-orchestra mailbox]", "session_start with existing poller — rebinding (stop + restart)");
 			s.mailboxPoll.stop();
 			s.mailboxPoll = null;
 		}
@@ -810,7 +810,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		{
 			const sc = selfCheckExtension();
 			if (!sc.ok) {
-				const text = `[pi-project-switcher] 自检异常：${sc.problem}`;
+				const text = `[pi-tab-orchestra] 自检异常：${sc.problem}`;
 				try {
 					emitEvent({
 						type: "system",
@@ -822,7 +822,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						loadedFrom: sc.loadedFrom,
 					}, { text });
 				} catch (err) {
-					debugLog("[pi-project-switcher]", `self-check event write failed: ${String(err)}`);
+					debugLog("[pi-tab-orchestra]", `self-check event write failed: ${String(err)}`);
 				}
 				notifyQuiet(ctx, text, "warning");
 			}
@@ -893,12 +893,12 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					const note = res.reason === "reanchored"
 						? `session re-anchored (was: stale sessionId, same window + terminated old session verified)`
 						: `bare row ${s.myTmuxWindowId} adopted with own session identity`;
-					debugLog("[pi-project-switcher]", `seat-identity-backfill: ${note}`);
+					debugLog("[pi-tab-orchestra]", `seat-identity-backfill: ${note}`);
 				} else if (res.reason.startsWith("reanchor-")) {
-					debugLog("[pi-project-switcher]", `seat-identity-backfill: re-anchor refused (${res.reason}) for row ${s.myTmuxWindowId}`);
+					debugLog("[pi-tab-orchestra]", `seat-identity-backfill: re-anchor refused (${res.reason}) for row ${s.myTmuxWindowId}`);
 				}
 			} catch (err) {
-				debugLog("[pi-project-switcher]", `seat-identity-backfill failed: ${err instanceof Error ? err.message : String(err)}`);
+				debugLog("[pi-tab-orchestra]", `seat-identity-backfill failed: ${err instanceof Error ? err.message : String(err)}`);
 			}
 			// 重锚安全网（2026-11-23 三修②）：ticker 拍频补试闭包——覆盖「session_start
 			// 时旧会话尚未终结（拒触）而稍后终结」的进程重启场景。闭包内每次重跑
@@ -922,7 +922,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 							},
 						);
 						if (r2.backfilled) {
-							debugLog("[pi-project-switcher]", `seat-identity-backfill: ticker retry re-anchored row ${s.myTmuxWindowId}`);
+							debugLog("[pi-tab-orchestra]", `seat-identity-backfill: ticker retry re-anchored row ${s.myTmuxWindowId}`);
 							s.prevSessionId = undefined; // 已重锚：旧值线索消费掉
 							return true;
 						}
@@ -960,9 +960,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					() => reg2.load(),
 					{ windowId: s.myTmuxWindowId },
 				);
-				if (rn.reason === "renamed") debugLog("[pi-project-switcher]", `rename-window: ${s.myTmuxWindowId} -> ${rn.name}`);
+				if (rn.reason === "renamed") debugLog("[pi-tab-orchestra]", `rename-window: ${s.myTmuxWindowId} -> ${rn.name}`);
 			} catch (err) {
-				debugLog("[pi-project-switcher]", `rename-window failed: ${err instanceof Error ? err.message : String(err)}`);
+				debugLog("[pi-tab-orchestra]", `rename-window failed: ${err instanceof Error ? err.message : String(err)}`);
 			}
 			s.ctlServer = new CtlServer(ctlSocketPath(s.mySessionId), {
 				getState: () => ({
@@ -1076,7 +1076,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				fileRaw,
 				defaultConfig: DEFAULT_ORIGIN_BUDGET,
 			});
-			for (const w of budget.warnings) debugLog("[pi-project-switcher]", w);
+			for (const w of budget.warnings) debugLog("[pi-tab-orchestra]", w);
 			s.originBudget = budget.config ? new OriginBudget(budget.config) : null;
 		} else {
 			s.originBudget = null;
@@ -1102,7 +1102,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					);
 				}
 			} catch (err) {
-				debugLog("[pi-project-switcher]", `violation recall inject failed: ${err instanceof Error ? err.message : String(err)}`);
+				debugLog("[pi-tab-orchestra]", `violation recall inject failed: ${err instanceof Error ? err.message : String(err)}`);
 			}
 		}
 		// P9 watchdog（▲已决 2026-11-08：扩展常驻形态）：常驻扫描台账+快照，异常信号
@@ -1117,12 +1117,12 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		if (supGate.enabled) {
 			s.watchdogHandle = startWatchdog({
 				mailboxDir: s.mailboxDir,
-				log: debugLogger("[pi-project-switcher watchdog]"),
+				log: debugLogger("[pi-tab-orchestra watchdog]"),
 				// 单 4：磁盘代码比本进程新（pi 未重载）→ watchdog 自停 + 明确告知用户。
 				// 旧版进程继续发告警是实测过的坑（重载后仍收到已退役 silent-idle 旧格式信）。
 				onVersionDrift: (loaded, onDisk) => {
 					const msg =
-						`pi-project-switcher 提交版本已更新（本进程加载 ${loaded}，磁盘 ${onDisk}；按提交 SHA 判定，工作树 dirty 不算漂移）：` +
+						`pi-tab-orchestra 提交版本已更新（本进程加载 ${loaded}，磁盘 ${onDisk}；按提交 SHA 判定，工作树 dirty 不算漂移）：` +
 						`watchdog 已自停以免发出旧口径告警。重载 pi 以启用新代码。`;
 					try {
 						pi.sendMessage(
@@ -1138,7 +1138,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			// running 行窗口消亡 →「已消亡(推断)」；顺带清过期快照缓存。fire-and-forget。
 			// 席位口径随 watchdog 同门禁（2026-11-17 家族收口单）：对账是 origin/PM 席的
 			// 监督动作；纯工人席不是收账方。
-			reconcileLedgersFireAndForget(debugLogger("[pi-project-switcher reconcile]"));
+			reconcileLedgersFireAndForget(debugLogger("[pi-tab-orchestra reconcile]"));
 			// §6 处置台账（P3a 退役）：origin 侧周期联动写盘退役——提问超时自动
 			// 需追问在读侧（collectRecords）内存视图机械套用；标红提示由渲染端
 			// 判 isStalePending（不自动处置）。
@@ -1177,7 +1177,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				/* 无配置文件 = 用默认 5min（§10 §15 定稿），正常 */
 			}
 			const idleCfg = resolveIdleConfig({ envRaw: process.env[IDLE_ENV_VAR], fileRaw: idleFileRaw });
-			for (const w of idleCfg.warnings) debugLog("[pi-project-switcher]", w);
+			for (const w of idleCfg.warnings) debugLog("[pi-tab-orchestra]", w);
 			if (idleCfg.minutes > 0) {
 				s.idleWatchdog = new IdleWatchdog({
 					minutes: idleCfg.minutes,
@@ -1200,9 +1200,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			try {
 				const parsed = JSON.parse(policyRaw) as ToolPolicy;
 				if (!validatePolicy(parsed)) installPolicy(parsed, ctx);
-				else debugLog("[pi-project-switcher]", "invalid toolPolicy in env, ignored");
+				else debugLog("[pi-tab-orchestra]", "invalid toolPolicy in env, ignored");
 			} catch {
-				debugLog("[pi-project-switcher]", "unparseable toolPolicy in env, ignored");
+				debugLog("[pi-tab-orchestra]", "unparseable toolPolicy in env, ignored");
 			}
 		} else {
 			const fromSession = findPolicyIn(ctx.sessionManager.getEntries() as EntryLike[]);
@@ -1424,7 +1424,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						{ triggerTurn: false },
 					);
 				} catch (err) {
-					debugLog("[pi-project-switcher]", `discipline notice inject failed: ${err instanceof Error ? err.message : String(err)}`);
+					debugLog("[pi-tab-orchestra]", `discipline notice inject failed: ${err instanceof Error ? err.message : String(err)}`);
 				}
 			}
 			if (countedNow && remind) refreshBudgetStatus(b.count === b.threshold);
@@ -1454,7 +1454,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				);
 			}
 		} catch (err) {
-			debugLog("[pi-project-switcher]", `discipline recall inject failed: ${err instanceof Error ? err.message : String(err)}`);
+			debugLog("[pi-tab-orchestra]", `discipline recall inject failed: ${err instanceof Error ? err.message : String(err)}`);
 		}
 	});
 	// 注入事务化（2026-11-20 事故单）②：注入后机械核销——消息落地进入本回合
@@ -1464,7 +1464,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		try {
 			reconcilePendingMarkers(pi, () => ctx.sessionManager.getEntries() as EntryLike[]);
 		} catch (err) {
-			debugLog("[pi-project-switcher]", `downlink confirm reconcile failed: ${err instanceof Error ? err.message : String(err)}`);
+			debugLog("[pi-tab-orchestra]", `downlink confirm reconcile failed: ${err instanceof Error ? err.message : String(err)}`);
 		}
 	});
 	// M3 传声筒计数（补录六十二拍板，信息层——红线：永不进 watchdog 告警五信号）：
@@ -1698,10 +1698,10 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						},
 						{ stateRoot: resolveStateRoot() },
 					);
-					debugLog("[pi-project-switcher mailbox]", `voided orphan delivery ${mail.id} (${mail.from.label})`);
+					debugLog("[pi-tab-orchestra mailbox]", `voided orphan delivery ${mail.id} (${mail.from.label})`);
 				});
 			} catch (err) {
-				debugLog("[pi-project-switcher mailbox]", `orphan sweep failed: ${err instanceof Error ? err.message : String(err)}`);
+				debugLog("[pi-tab-orchestra mailbox]", `orphan sweep failed: ${err instanceof Error ? err.message : String(err)}`);
 			}
 		},
 		onMail(mail) {
@@ -1817,7 +1817,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					// 自毙优先于事件落盘（2026-11-21 修复单实测修正）：emit 若抛错
 					// 不能阻止 retire——否则僵尸只留日志不停 tick。先停再说，事件尽力而为。
 					debugLog(
-						"[pi-project-switcher mailbox]",
+						"[pi-tab-orchestra mailbox]",
 						`stale-ctx injected failure — retiring zombie poller (downlink ${dl.id} left for next runtime)`,
 					);
 					s.mailboxPoll?.stop();
@@ -1828,7 +1828,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 							{ stateRoot: resolveStateRoot() },
 						);
 					} catch (evErr) {
-						debugLog("[pi-project-switcher mailbox]", `stale-retry event write failed: ${evErr instanceof Error ? evErr.message : String(evErr)}`);
+						debugLog("[pi-tab-orchestra mailbox]", `stale-retry event write failed: ${evErr instanceof Error ? evErr.message : String(evErr)}`);
 					}
 					return "retry";
 				}

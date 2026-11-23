@@ -1,5 +1,5 @@
 /**
- * pi-project-switcher — manage multiple pi processes (tabs) in one tmux
+ * pi-tab-orchestra — manage multiple pi processes (tabs) in one tmux
  * window set: manual create/switch/close, agent dispatch with contracts,
  * and mailbox-based report returns. See DESIGN-v2.md.
  *

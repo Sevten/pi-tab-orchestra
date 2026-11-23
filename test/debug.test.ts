@@ -33,8 +33,8 @@ test("debug：默认静默（未设 PI_PPS_DEBUG 时零输出）", () => {
 test("debug：PI_PPS_DEBUG=1 才输出（tag + 消息单行）", () => {
 	assert.equal(isDebugEnabled({ [DEBUG_ENV_VAR]: "1" }), true);
 	const out = capture(() => {
-		debugLog("[pi-project-switcher]", "分拣违规：x", { [DEBUG_ENV_VAR]: "1" } as NodeJS.ProcessEnv);
-		debugLogger("[pi-project-switcher reconcile]", { [DEBUG_ENV_VAR]: "1" } as NodeJS.ProcessEnv)("y");
+		debugLog("[pi-tab-orchestra]", "分拣违规：x", { [DEBUG_ENV_VAR]: "1" } as NodeJS.ProcessEnv);
+		debugLogger("[pi-tab-orchestra reconcile]", { [DEBUG_ENV_VAR]: "1" } as NodeJS.ProcessEnv)("y");
 	});
-	assert.deepEqual(out, ["[pi-project-switcher] 分拣违规：x", "[pi-project-switcher reconcile] y"]);
+	assert.deepEqual(out, ["[pi-tab-orchestra] 分拣违规：x", "[pi-tab-orchestra reconcile] y"]);
 });

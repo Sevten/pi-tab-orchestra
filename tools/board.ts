@@ -332,7 +332,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			try {
 				const sid = ctx.sessionManager.getSessionId();
 				// 台账对账 GC（补录十七，触发①看板渲染）：fire-and-forget，不阻塞渲染
-				reconcileLedgersFireAndForget(debugLogger("[pi-project-switcher reconcile]"));
+				reconcileLedgersFireAndForget(debugLogger("[pi-tab-orchestra reconcile]"));
 				const entries = ctx.sessionManager.getEntries();
 				// 归属判定上下文现势化（补录十九）：tmux 不可用时降级保守
 				const ownership = await refreshOwnershipContext();

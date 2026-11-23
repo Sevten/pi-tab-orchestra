@@ -1075,7 +1075,7 @@ const WAKE_GATE_TRACE_MIN_MS: Record<string, number> = { "no-change": 5 * 60_000
 const WAKE_GATE_TRACE_DEFAULT_MS = 60_000;
 
 /** 门禁诊断日志（单 12）：PI_PPS_DEBUG=1 才输出；同前缀同分钟节流，防 tick 连刷。 */
-const gateDebug = debugLogger("[pi-project-switcher wake-gate]");
+const gateDebug = debugLogger("[pi-tab-orchestra wake-gate]");
 const gateDebugLast = new Map<string, number>();
 export function logGateDebug(msg: string): void {
 	try {
@@ -1504,7 +1504,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 	/** ticker：检出 tab 状态变化（仅变化才动）+ idle 判变注入。 */
 	const tick = async (): Promise<void> => {
 		// 自动档无主快照 GC（补录二十）：默认关（env 未设零开销）；1h 节流
-		maybeAutoGcSnapshots(debugLogger("[pi-project-switcher snapshot-gc]"));
+		maybeAutoGcSnapshots(debugLogger("[pi-tab-orchestra snapshot-gc]"));
 		// 归属上下文 TTL 刷新（单 13）：到期才真刷新，成本一次时间比较
 		maybeRefreshOwnership();
 		// 重锚安全网（2026-11-23 三修②）：本窗行 sessionId 与当前会话 id 不一致
@@ -1697,7 +1697,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		lastSessionId = ctx.sessionManager.getSessionId();
 		// 台账对账 GC（补录十七，触发①看板渲染）：fire-and-forget，不阻塞渲染
 		reconcileLedgersFireAndForget(
-			debugLogger("[pi-project-switcher reconcile]"),
+			debugLogger("[pi-tab-orchestra reconcile]"),
 			process.env[BOARD_DIR_ENV_VAR],
 		);
 		// 归属判定上下文现势化（补录十九）：渲染前刷新，tmux 不可用降级保守
@@ -1735,7 +1735,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		if (flags.includes("--void-stale")) {
 			const confirm = flags.includes("--confirm");
 			try {
-				const res = voidStaleDeliveries({ confirm, log: debugLogger("[pi-project-switcher void-stale]") });
+				const res = voidStaleDeliveries({ confirm, log: debugLogger("[pi-tab-orchestra void-stale]") });
 				notifyQuiet(ui, voidStaleSummary(res));
 			} catch (err) {
 				notifyQuiet(ui, `void-stale 失败：${err instanceof Error ? err.message : String(err)}`);
@@ -1748,7 +1748,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		if (flags.includes("--gc-blobs")) {
 			const confirm = flags.includes("--confirm");
 			try {
-				const res = gcBlobs({ confirm, log: debugLogger("[pi-project-switcher gc-blobs]") });
+				const res = gcBlobs({ confirm, log: debugLogger("[pi-tab-orchestra gc-blobs]") });
 				notifyQuiet(ui, gcBlobsSummary(res));
 			} catch (err) {
 				notifyQuiet(ui, `gc-blobs 失败：${err instanceof Error ? err.message : String(err)}`);

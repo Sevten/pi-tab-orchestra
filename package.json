@@ -1,5 +1,5 @@
 {
-	"name": "pi-project-switcher",
+	"name": "pi-tab-orchestra",
 	"version": "0.2.0",
 	"description": "Manage multiple pi processes as tmux tabs: manual open/switch/close, agent dispatch with contracts, mailbox report returns",
 	"type": "module",

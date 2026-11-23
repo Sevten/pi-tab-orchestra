@@ -128,7 +128,7 @@ async function main(): Promise<void> {
 	const results: Result[] = [];
 	// 软链消失单（2026-11-18）：首查项——用户级安装软链存在且 resolve 到有效 index.ts。
 	// 这是「新派 tab 能否加载本扩展」的前提；缺失不 crash，明确报 FAILED（连同修复命令）。
-	// 注：检查的是**真实用户级安装面**（~/.pi/agent/extensions/pi-project-switcher），
+	// 注：检查的是**真实用户级安装面**（~/.pi/agent/extensions/pi-tab-orchestra），
 	// 不受测试 env/STATE_ROOT 影响。
 	{
 		const { userLevelExtensionLink } = await import("../core/self-check.ts");

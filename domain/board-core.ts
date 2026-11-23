@@ -274,7 +274,7 @@ export function parseReportMessage(text: string, fallbackAt = ""): Omit<TabRecor
 	// 老格式降级路径（不做兼容但如实兜底）：label 匹配 + dropStaleLabelReport 时点判据
 	const legacy = head.match(/^\[report from tab (\S+) \(([^\]]*)\)\]$/);
 	if (legacy) {
-		debugLog("[pi-project-switcher board]", `legacy report envelope without sid from "${legacy[1]}"（老格式降级：label+时点判据兜底）`);
+		debugLog("[pi-tab-orchestra board]", `legacy report envelope without sid from "${legacy[1]}"（老格式降级：label+时点判据兜底）`);
 		const body = nl >= 0 ? text.slice(nl + 2) : "";
 		return {
 			label: legacy[1],

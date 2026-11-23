@@ -289,7 +289,7 @@ export function writeMailChecked(
 ): Mail | null {
 	if (mailWriteSuppressed({ originSessionId: mail.originSessionId, selfSessionId: mailWriteDeps.selfSessionId })) {
 		debugLog(
-			"[pi-project-switcher mailbox]",
+			"[pi-tab-orchestra mailbox]",
 			`self-delivery suppressed at chokepoint: origin=${mail.originSessionId ?? "null"} kind=${mail.kind}`,
 		);
 		return null;

@@ -65,7 +65,7 @@ export function selfTabRecord(opts?: {
 		const rec = openRegistry(opts?.registryFile ?? registryPath()).load().find((t) => t.windowId === windowId);
 		return rec ? selfIdentityOf(rec) : null;
 	} catch (err) {
-		debugLog("[pi-project-switcher self-tab]", `registry read failed: ${err instanceof Error ? err.message : String(err)}`);
+		debugLog("[pi-tab-orchestra self-tab]", `registry read failed: ${err instanceof Error ? err.message : String(err)}`);
 		return null;
 	}
 }
@@ -82,7 +82,7 @@ export function selfTabRecordBySession(
 		);
 		return rec ? selfIdentityOf(rec) : null;
 	} catch (err) {
-		debugLog("[pi-project-switcher self-tab]", `registry read failed: ${err instanceof Error ? err.message : String(err)}`);
+		debugLog("[pi-tab-orchestra self-tab]", `registry read failed: ${err instanceof Error ? err.message : String(err)}`);
 		return null;
 	}
 }

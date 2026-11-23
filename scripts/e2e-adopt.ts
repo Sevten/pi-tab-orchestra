@@ -17,7 +17,7 @@
  *
  * 隔离红线（补录四十三的教训）：**真实 ~/.pi/agent 一个字节不写**。
  *   - mkdtemp 造临时 HOME + 独立 agent 目录（PI_CODING_AGENT_DIR，pi 官方重定位旋钮），
- *     其中造 extensions/pi-project-switcher → REPO 软链（隔离场地模拟「用户级可见」）；
+ *     其中造 extensions/pi-tab-orchestra → REPO 软链（隔离场地模拟「用户级可见」）；
  *   - STATE_ROOT / BOARD_DIR / MAILBOX / REGISTRY / EVENTS 全部指临时场地；
  *   - rev-parse 出当前 TMPDIR 对真实 tmux server 的 default socket 做默认排除
  *     （脚本在真实 tmux 里跑时不碰、也不认领真实窗口）；
@@ -197,7 +197,7 @@ function readEvents(): string {
 async function main() {
 	// 0. 隔离场地：agent 目录 + 扩展软链 + 凭据（只读拷贝）+ 第二个项目目录
 	mkdirSync(join(AGENT_DIR, "extensions"), { recursive: true });
-	symlinkSync(REPO, join(AGENT_DIR, "extensions", "pi-project-switcher"));
+	symlinkSync(REPO, join(AGENT_DIR, "extensions", "pi-tab-orchestra"));
 	mkdirSync(OTHER_PROJECT, { recursive: true });
 	try {
 		copyFileSync(join(REAL_AGENT_DIR, "auth.json"), join(AGENT_DIR, "auth.json"));

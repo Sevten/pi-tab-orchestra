@@ -25,7 +25,7 @@ test("self-check: healthy install (loaded dir + user-level link both loadable) �
 	const { home, cleanup } = fakeHome();
 	const { dir, cleanup: c2 } = fakeExt();
 	try {
-		const link = join(home, ".pi", "agent", "extensions", "pi-project-switcher");
+		const link = join(home, ".pi", "agent", "extensions", "pi-tab-orchestra");
 		symlinkSync(dir, link);
 		const r = selfCheckExtension({
 			env: { ...process.env, HOME: home },
@@ -57,7 +57,7 @@ test("self-check: user-level link dangling (target deleted) → not ok", () => {
 	const { home, cleanup } = fakeHome();
 	const { dir, cleanup: c2 } = fakeExt();
 	try {
-		const link = join(home, ".pi", "agent", "extensions", "pi-project-switcher");
+		const link = join(home, ".pi", "agent", "extensions", "pi-tab-orchestra");
 		symlinkSync(dir, link);
 		rmSync(dir, { recursive: true, force: true }); // target gone → dangling
 		const r = selfCheckExtension({ env: { ...process.env, HOME: home } });
@@ -73,7 +73,7 @@ test("self-check: link resolves to dir without index.ts → not ok (non-loadable
 	const { home, cleanup } = fakeHome();
 	const empty = mkdtempSync("/tmp/pps-selfcheck-empty-");
 	try {
-		const link = join(home, ".pi", "agent", "extensions", "pi-project-switcher");
+		const link = join(home, ".pi", "agent", "extensions", "pi-tab-orchestra");
 		symlinkSync(empty, link);
 		const r = selfCheckExtension({ env: { ...process.env, HOME: home } });
 		assert.equal(r.ok, false);

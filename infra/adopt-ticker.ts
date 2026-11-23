@@ -90,14 +90,14 @@ export function startAutoAdopt(
 							{},
 						);
 					} catch (err) {
-						log("[pi-project-switcher auto-adopt]", `event write failed for ${record.windowId}: ${String(err)}`);
+						log("[pi-tab-orchestra auto-adopt]", `event write failed for ${record.windowId}: ${String(err)}`);
 					}
 				},
 			});
-			for (const w of result.warnings) log("[pi-project-switcher auto-adopt]", w);
+			for (const w of result.warnings) log("[pi-tab-orchestra auto-adopt]", w);
 			if (result.adopted.length > 0) {
 				log(
-					"[pi-project-switcher auto-adopt]",
+					"[pi-tab-orchestra auto-adopt]",
 					`adopted ${result.adopted.length} window(s): ${result.adopted.map((r) => r.windowId).join(", ")}` +
 						(result.deferred.length ? ` (+${result.deferred.length} deferred to next tick)` : ""),
 				);
@@ -109,7 +109,7 @@ export function startAutoAdopt(
 			}
 			return result;
 		} catch (err) {
-			log("[pi-project-switcher auto-adopt]", `tick failed: ${err instanceof Error ? err.message : String(err)}`);
+			log("[pi-tab-orchestra auto-adopt]", `tick failed: ${err instanceof Error ? err.message : String(err)}`);
 			return { adopted: [], deferred: [], warnings: [] };
 		} finally {
 			running = false;

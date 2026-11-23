@@ -303,7 +303,7 @@ export function makeSpawnVersionDeps(opts: {
 		},
 		alive: async (windowId) => (await opts.tmux.listWindows()).some((w) => w.windowId === windowId),
 		...(opts.notify ? { notify: opts.notify } : {}),
-		log: opts.log ?? spawnVersionLogger("[pi-project-switcher spawn-version]"),
+		log: opts.log ?? spawnVersionLogger("[pi-tab-orchestra spawn-version]"),
 		...(opts.loaded ? { loaded: opts.loaded } : {}),
 		onDisk: opts.onDisk ?? (() => computeCodeVersion()),
 		...(opts.probeTimeoutMs !== undefined ? { probeTimeoutMs: opts.probeTimeoutMs } : {}),

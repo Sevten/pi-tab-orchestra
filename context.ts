@@ -241,4 +241,4 @@ export const assertDownlinkTargetAnchored = (
 };
 
 export const unreachableHint = (label: string, what: string) =>
-	`Error: ${label}'s control plane is unreachable (no ctl socket / not answering). It may be a dead process or not a pi-project-switcher tab. Report this honestly; ${what} requires the tab to be alive.`;
+	`Error: ${label}'s control plane is unreachable (no ctl socket / not answering). It may be a dead process or not a pi-tab-orchestra tab. Report this honestly; ${what} requires the tab to be alive.`;

@@ -1650,7 +1650,7 @@ test("分拣审计诊断静默：违规只走 debug 开关（默认不进用户�
 	const orig = console.error;
 	console.error = (...a: unknown[]) => out.push(a.map(String).join(" "));
 	try {
-		debugLog("[pi-project-switcher]", "分拣违规：旧卡【丢弃】条目未见去向: x", {});
+		debugLog("[pi-tab-orchestra]", "分拣违规：旧卡【丢弃】条目未见去向: x", {});
 	} finally {
 		console.error = orig;
 	}

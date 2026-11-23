@@ -1,4 +1,4 @@
-# pi-project-switcher
+# pi-tab-orchestra（沿革：曾名 pi-project-switcher，2026-11-23 改名）
 
 一个 pi 扩展：把多个 pi 进程当作 tmux 窗口里的 tab 来编排——agent 可以把任务派遣到后台 tab，tab 完成后自动回报，全程可监控、可干预。让一个会话同时推进多件事，而不丢监督。
 
@@ -14,7 +14,7 @@
 
 ```bash
 # 1. 用户级安装（tab 里的 pi 也靠它收契约、发报告）
-ln -s /path/to/pi-project-switcher ~/.pi/agent/extensions/pi-project-switcher
+ln -s /path/to/pi-tab-orchestra ~/.pi/agent/extensions/pi-tab-orchestra
 
 # 2. 始终在 tmux 里启动 pi（tab 功能的前提）
 alias pi='tmux new-session -A -s pi-main pi'

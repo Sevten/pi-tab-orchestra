@@ -146,12 +146,12 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 		if (material.mode === "empty") {
 			// 兜底①（补录三十三）：两窗口皆空 → 不调 LLM（空输入只会得空卡），
 			// 不拦截 → 返回 undefined 让原生摘要路径决策。
-			debugLog("[pi-project-switcher]", `unified 取材空窗（split=${event.preparation.isSplitTurn === true}），不拦截`);
+			debugLog("[pi-tab-orchestra]", `unified 取材空窗（split=${event.preparation.isSplitTurn === true}），不拦截`);
 			return undefined;
 		}
 		if (material.mode === "turn-prefix" || material.mode === "split-turn") {
 			debugLog(
-				"[pi-project-switcher]",
+				"[pi-tab-orchestra]",
 				`unified 取材 split-turn 口径：mode=${material.mode} history=${event.preparation.messagesToSummarize?.length ?? 0} turnPrefix=${event.preparation.turnPrefixMessages?.length ?? 0}`,
 			);
 		}
@@ -189,7 +189,7 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 			for (const m of material.messages) extractFileOpsFromMessage(m, fileOps);
 			const fileAppendix = formatFileAppendix(fileOps);
 			if (!audit.ok) {
-				debugLog("[pi-project-switcher]", `骨架审计未过：${audit.reason}`);
+				debugLog("[pi-tab-orchestra]", `骨架审计未过：${audit.reason}`);
 				// 空卡不得落盘（补录三十三③）：模型对非空原料回「对话为空」时，
 				// 既不能保留这个误导性文本，也不能假装骨架成功——换成显式声明段，
 				// 让下一届 /unified 或人工能看见「这次分拣没做」。
@@ -200,7 +200,7 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 				return { skeleton: [clamped, fileAppendix].filter((s) => s.trim()).join("\n"), usage };
 			}
 			// 内容丢失条目已由 auditSkeleton 标进卡内（⚠️内容丢失）；此处只留调试级诊断
-			for (const v of audit.violations) debugLog("[pi-project-switcher]", `内容丢失：${v}`);
+			for (const v of audit.violations) debugLog("[pi-tab-orchestra]", `内容丢失：${v}`);
 			return { skeleton: [audit.skeleton, fileAppendix].filter((s) => s.trim()).join("\n"), usage };
 		} catch {
 			// LLM 不可用/失败：骨架空，压缩照常完成（活看板卡兜底明细）

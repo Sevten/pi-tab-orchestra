@@ -1,7 +1,7 @@
 /**
  * self-check — 扩展自身加载来源健康检查（软链消失单，2026-11-18）。
  *
- * 背景：用户级安装软链 `~/.pi/agent/extensions/pi-project-switcher` 曾两次被
+ * 背景：用户级安装软链 `~/.pi/agent/extensions/pi-tab-orchestra（沿革：曾名 pi-project-switcher）` 曾两次被
  * `scripts/e2e-marker.ts` 的 finally 无条件 unlink 删除（运行中的进程不受影响，
  * 但新派 tab 加载不到扩展，kickoff 全部 paste fallback）。本模块让扩展在
  * session_start 时自检：
@@ -34,7 +34,7 @@ export function ownExtensionDir(): string {
 
 /** 用户级安装软链路径（约定安装位）。 */
 export function userLevelExtensionLink(env: NodeJS.ProcessEnv = process.env): string {
-	return join(env["HOME"] ?? homedir(), ".pi", "agent", "extensions", "pi-project-switcher");
+	return join(env["HOME"] ?? homedir(), ".pi", "agent", "extensions", "pi-tab-orchestra");
 }
 
 /** 一个目录是否承载可用的本扩展（index.ts 存在且非常规文件）。 */

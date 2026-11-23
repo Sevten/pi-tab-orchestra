@@ -28,7 +28,7 @@ import { Box, Text } from "@earendil-works/pi-tui";
 
 export const MSG_PM_CHARTER = "pm-charter";
 /** 章程全文正本（枢纽仓 docs；读不到时 /pm-charter 退化为内置块）。 */
-export const CHARTER_DOC_PATH = "/opt/workspace/projects/pi-project-switcher/docs/CHARTER-PM.md";
+export const CHARTER_DOC_PATH = "/opt/workspace/projects/pi-tab-orchestra/docs/CHARTER-PM.md";
 
 export type Seat = "origin" | "worker" | "pm";
 

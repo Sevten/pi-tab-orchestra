@@ -12,7 +12,7 @@ export function isDebugEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
 	return env[DEBUG_ENV_VAR] === "1";
 }
 
-/** 诊断输出（默认丢弃）。tag 形如 "[pi-project-switcher reconcile]"。 */
+/** 诊断输出（默认丢弃）。tag 形如 "[pi-tab-orchestra reconcile]"。 */
 export function debugLog(tag: string, msg: string, env: NodeJS.ProcessEnv = process.env): void {
 	if (!isDebugEnabled(env)) return;
 	console.error(`${tag} ${msg}`);

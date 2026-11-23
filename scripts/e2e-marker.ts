@@ -16,7 +16,7 @@ const REPO = process.cwd();
 // 事件写入隔离（2026-11-11）：e2e 造数不得落生产事件日志（曾以 sender label "steward"
 // 折入 origin 行，虚增出 N 至 414）。
 process.env["PI_PPS_EVENTS_PROJECT"] ??= "e2e-junk";
-const GLOBAL_EXT = join(homedir(), ".pi", "agent", "extensions", "pi-project-switcher");
+const GLOBAL_EXT = join(homedir(), ".pi", "agent", "extensions", "pi-tab-orchestra");
 const TMP = mkdtempSync(join(tmpdir(), "pps-marker-"));
 
 async function main() {
