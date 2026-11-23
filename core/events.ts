@@ -22,7 +22,7 @@ import { debugLog } from "./debug.ts";
 
 export const EVENT_TYPES = [
 	"spawn", "adopt", "reopen", "deliver", "read", "ack", "note", "downlink",
-	"consume", "exit", "close", "reconcile", "void", "system",
+	"consume", "exit", "close", "reconcile", "void", "revoke", "system",
 	// 2026-11-11 审计必修 4：干预事件（steer/abort）——催办解除判据需要机械时点，
 	// 只靠「欠账清零/退场」会漏掉「人已经干预了但欠账还在」的情形。
 	"intervene",

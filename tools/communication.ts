@@ -26,6 +26,8 @@ import { URGENT_REASONS, sendUrgentWake } from "../delivery/urgent.ts";
 import { callCtl } from "../infra/ctl-socket.ts";
 import { ctlSocketPath } from "../domain/snapshot.ts";
 import { writeDownlink } from "../delivery/downlink.ts";
+import { listDownlinksFor } from "../delivery/downlink.ts";
+import { planRevoke, executeRevoke, revokeResultText } from "../delivery/revoke.ts";
 import { projectName } from "../dispatch/dispatch.ts";
 import { selfTabRecordBySession, markerFromIdentity } from "../core/self-tab.ts";
 import { sourceCoordsLine } from "../dispatch/templates.ts";
@@ -210,6 +212,98 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			} catch (err) {
 				return textResult(
 					`Error: could not queue downlink to ${resolved.label}: ${err instanceof Error ? err.message : String(err)}`,
+				);
+			}
+		},
+	});
+
+	// dispatch-revoke 单（2026-11-24 用户拍板「现在派」+ 语义重定义）：作废已发出的
+	// 下行消息。未消费 = 无条件完全撤回（队列物理移除，worker 零感知）；已消费 =
+	// [revoke] 通知入队（机械层只保证标记可达，半成品处置由 worker 侧 LLM 判断）。
+	pi.registerTool({
+		name: "tab_revoke",
+		label: "Revoke a downlink message sent to a tab",
+		description:
+			"Revoke a downlink message you previously sent to a managed tab (tab_message / tab_spawn task book). " +
+			"Two tenses: UNCONSUMED (still in the queue, not yet claimed) = unconditionally fully retracted — the " +
+			"queue entry is physically removed and the tab will never see it (zero perception); you may then send a " +
+			"revised message via tab_message or nothing at all. CONSUMED (already injected/started) = a [revoke] " +
+			"notice is queued as an ordinary downlink; the tab-side agent decides how to handle any work in progress " +
+			"(mechanical layer only guarantees the marker arrives). Default: retracts the NEWEST unconsumed downlink " +
+			"of that tab (zero-arg quick form); pass deliveryId to target a specific one (or to send a revoke notice " +
+			"for an already-consumed downlink). Idempotent: re-revoking the same id is a no-op. Receipt distinguishes " +
+			"retracted (queue removal) vs notified ([revoke] notice queued) vs cannot-retract-only-notify (consumed).",
+		parameters: Type.Object({
+			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
+			deliveryId: Type.Optional(
+				Type.String({
+					description:
+						"Downlink id to revoke (from your earlier tab_message 'Queued downlink <id>' receipt or tab_board). " +
+						"Omit = retract the tab's newest unconsumed downlink.",
+				}),
+			),
+			reason: Type.Optional(Type.String({ description: "Optional reason, delivered verbatim in the [revoke] notice (consumed path) and echoed in the receipt." })),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			const registry = openRegistry();
+			const tabs = registry.reconcile(await s.tmux.listWindows());
+			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
+			const m5Deny = checkHandsOnTarget("tab_revoke", params.windowId, {
+				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
+				callerProject: deriveActionCallerProject(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
+				registryRows: tabs,
+			});
+			if (m5Deny) return textResult(m5Deny);
+			const resolved = resolveManagedSocket(tabs, params.windowId);
+			if ("error" in resolved) {
+				const dead = deadTabError(params.windowId, tabs);
+				if (dead) return textResult(dead);
+				return textResult(String(resolved.error));
+			}
+			try {
+				const decision = planRevoke({
+					pending: listDownlinksFor(s.mailboxDir, resolved.sessionId),
+					events: readAllTabEvents(resolveStateRoot()),
+					...(params.deliveryId ? { deliveryId: params.deliveryId } : {}),
+				});
+				if (!decision.ok) return textResult(`Error: ${decision.error}`);
+				const exec = executeRevoke({
+					dir: s.mailboxDir,
+					sessionId: resolved.sessionId,
+					decision,
+					sender: {
+						label: basename(process.cwd()),
+						project: process.cwd(),
+						...(s.mySessionId ? { sessionId: s.mySessionId } : {}),
+					},
+					...(params.reason ? { reason: params.reason } : {}),
+				});
+				// 事件留痕（BOARD-EVENTS-UNIFY P1）：revoke 事件供投影出 N 配对销账与幂等判定。
+				if (!decision.idempotent) {
+					emitEvent(
+						{
+							type: "revoke",
+							sessionId: resolved.sessionId,
+							tab: resolved.label,
+							downlinkId: exec.downlinkId,
+							outcome: exec.outcome,
+							...(params.reason ? { reason: params.reason } : {}),
+							by: "origin",
+						},
+						{ stateRoot: resolveStateRoot() },
+					);
+				}
+				return textResult(
+					revokeResultText(exec, {
+						label: resolved.label,
+						...(params.reason ? { reason: params.reason } : {}),
+						...(decision.idempotent ? { idempotent: true } : {}),
+					}),
+				);
+			} catch (err) {
+				return textResult(
+					`Error: revoke failed for ${resolved.label}: ${err instanceof Error ? err.message : String(err)}`,
 				);
 			}
 		},

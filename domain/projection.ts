@@ -287,7 +287,7 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 		// 会造出幽灵「_」running 行，污染 deliveryGeneration/结构指纹（实测：P2 门禁
 		// 用例被锚定留痕的自事件毒化，ack 误唤醒）。
 		if (e.type === "wake-suppressed" || e.type === "wake-gate" || e.type === "urgent-wake") continue;
-		if (e.type === "downlink" || e.type === "consume") {
+		if (e.type === "downlink" || e.type === "consume" || e.type === "revoke") {
 			// 出 N 口径：下行事件只计入收方 sessionId 有生命周期登记（spawn/adopt/reopen
 			// 等先于下行落盘）的 tab 行。无登记的下行不建行、不计数（实测：e2e 造数
 			// 561+ 条假下行曾借发方 label 兜底折入真实 origin 行，虚增出 N 至数百；
@@ -318,6 +318,14 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 				rt.downlinkCount++;
 				rt.outstandingDownlink++;
 				pendingDown.set((e["downlinkId"] as string) ?? e.id, row);
+			} else if (e.type === "revoke") {
+				// dispatch-revoke 单（2026-11-24）：未消费作废——队列条目已物理移除，
+				// 收方永远消费不到，按配对销账（worker 零感知，consume 不再来）。
+				const rid = (e["downlinkId"] as string) ?? "";
+				if (rid && pendingDown.has(rid)) {
+					pendingDown.delete(rid);
+					if (rt.outstandingDownlink > 0) rt.outstandingDownlink--;
+				}
 			} else {
 				// consume：按 id 配对销账；ack 蕴含 consume 的进 N 不在此处理
 				rt.consumeCount++;
