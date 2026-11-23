@@ -245,3 +245,49 @@ test("已合规工人行不动；label 保留老格式不回写 registry", async
 	assert.equal(target, "pi-project-switcher-pm");
 	assert.equal(row.label, "pi-project-switcher-01a1fcc1", "label 原样不变");
 });
+
+/* ④c 窗名内嵌序号（2026-11-23 拍板：目标名形如 `2·pi-tab-orchestra-pm`） ---- */
+
+test("recalcWindowName 带 index → `N·规范名` 前缀形态；缺 index 回落无序号形态", () => {
+	const row = pmRow({ seat: "pm", project: "/opt/workspace/projects/pi-tab-orchestra" });
+	// PM 行带 index：`2·pi-tab-orchestra-pm`（project 尾段 = pi-tab-orchestra）
+	assert.equal(recalcWindowName(row, () => WORKER_TEXT, 2), "2·pi-tab-orchestra-pm");
+	// 工人行带 index：序号加在 label 前（workerRow 项目尾段 proj，判成 pm → proj-pm；
+	// 换非 pm 判定：workerRow 的会话文本已是工人痕迹？resolveSeat 需 readText，
+	// 此处不加 seat 字段判不了——直接给 seat: "worker" 行为同工人）
+	const wrow = workerRow({ seat: "worker", label: "proj-fix-login" });
+	assert.equal(recalcWindowName(wrow, () => WORKER_TEXT, 7), "7·proj-fix-login");
+	// 缺省（undefined / 非法值）→ 无序号形态，不猜不硬编
+	assert.equal(recalcWindowName(row, () => WORKER_TEXT), "pi-tab-orchestra-pm");
+	assert.equal(recalcWindowName(wrow, () => WORKER_TEXT, undefined), "proj-fix-login");
+	assert.equal(recalcWindowName(wrow, () => WORKER_TEXT, Number.NaN), "proj-fix-login");
+	assert.equal(recalcWindowName(wrow, () => WORKER_TEXT, -1), "proj-fix-login");
+});
+
+test("renameOwnWindowToLabel 带 index：目标名带序号；序号漂移（窗名=旧规范名）→ 重命名刷新；幂等回归", async () => {
+	const renamed: string[] = [];
+	// 窗名已是规范名但带旧/无序号 → 带 index 重算后不等 → rename
+	const r = await renameWithDeps(
+		[pmRow({ seat: "pm" })],
+		nameDeps("pi-project-switcher-pm", renamed, () => WORKER_TEXT),
+	);
+	assert.equal(r.reason, "already-conformant"); // 无 index 传法保持旧行为
+	// 带序号的收编：renameWithDeps 不支持传 index，直接测纯函数 + 手工调入口
+	const deps = { ...nameDeps("pi-tab-orchestra-pm", renamed, () => WORKER_TEXT) };
+	const r2 = await renameOwnWindowToLabel(deps as never, regRows([pmRow({ seat: "pm", project: "/opt/workspace/projects/pi-tab-orchestra" })]), { windowId: "@1", index: 2 });
+	assert.deepEqual(r2, { named: true, reason: "renamed", name: "2·pi-tab-orchestra-pm" });
+	assert.deepEqual(renamed, ["2·pi-tab-orchestra-pm"]);
+	// 幂等：窗名已等于带序号目标名 → 无动作
+	const renamed3: string[] = [];
+	const r3 = await renameOwnWindowToLabel(
+		nameDeps("2·pi-tab-orchestra-pm", renamed3, () => WORKER_TEXT) as never,
+		regRows([pmRow({ seat: "pm", project: "/opt/workspace/projects/pi-tab-orchestra" })]),
+		{ windowId: "@1", index: 2 },
+	);
+	assert.equal(r3.reason, "already-conformant");
+	assert.deepEqual(renamed3, []);
+	// label 不被回写（序号只进窗名，registry 不动）
+	const row = pmRow({ seat: "pm" });
+	await renameOwnWindowToLabel(nameDeps("x", [], () => WORKER_TEXT) as never, regRows([row]), { windowId: "@1", index: 3 });
+	assert.equal(row.label, "pi-project-switcher-01a1fcc1", "registry label 原样");
+});

@@ -938,6 +938,12 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			// 到分层规范名（只改本窗、幂等、不碰他窗；失败不抛，显示层不阻断监督）。
 			try {
 				const reg2 = openRegistry();
+				// 窗名内嵌序号（2026-11-23 拍板）：window_index 从窗清单取，拿不到
+				// （清单异常）→ undefined = 无序号形态，不猜不硬编。
+				const myWinIndex = await tmux
+					.listWindows()
+					.then((wins) => wins.find((w) => w.windowId === s.myTmuxWindowId)?.index)
+					.catch(() => undefined);
 				const rn = await renameOwnWindowToLabel(
 					{
 						currentName: async () => {
@@ -958,7 +964,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						},
 					},
 					() => reg2.load(),
-					{ windowId: s.myTmuxWindowId },
+						{ windowId: s.myTmuxWindowId, index: myWinIndex },
 				);
 				if (rn.reason === "renamed") debugLog("[pi-tab-orchestra]", `rename-window: ${s.myTmuxWindowId} -> ${rn.name}`);
 			} catch (err) {
