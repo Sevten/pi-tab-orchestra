@@ -975,7 +975,7 @@ export function renderBoard(
 		anomalyLabels?: Set<string>;
 		anomalyWindows?: AnomalyWindowContext;
 		/** 自监控首行数据（本席快照）：undefined = 无首行。 */
-		selfRow?: { label?: string; turns?: number; age?: string; ctx?: string; bashBudgetTag?: string };
+		selfRow?: { label?: string; turns?: number; age?: string; ctx?: string; bashBudgetTag?: string; windowIndex?: number };
 		/** 拍板单③：序号列数据（tab_board 全量视图）；缺省 = 不显示序号列。 */
 		windowIndexByLabel?: Map<string, number>;
 	},
@@ -998,17 +998,17 @@ export function renderBoard(
 		`[tab 看板] 活窗 ${live} · 待处置 ${t.inCount} · 待我回答 ${t.inQuestions} · 异常 ${anomalous}` +
 		(opts?.stewardView ? ` · 项目 ${new Set(view.map((r) => r.project || "?")).size}` : "");
 	if (prefiltered.length === 0 && !opts?.selfRow) {
+		// 格式终稿残留清理①（2026-11-24）：头部行全链路唯一——空表也只头部一行，
+		// 不再追加 countsLine 同文重复；存活核对只在失平/tmux 不可用时输出（全平静默）。
 		const o = opts?.ownership;
 		const ownershipLine = o
 			? o.available
-				? ownershipCheckLine(0, 0, o)
+				? ownershipMismatchLine(0, 0, o)
 				: `存活核对不可用（tmux 不可用；活窗计数保守沿用，未做归属判定）`
 			: undefined;
 		return (
-			// 图例行退役（2026-11-24 格式终稿）：两行搞定——头部计数+表体。
 			`${header}\n（本会话没有 tab 记录${opts?.project ? `（project 过滤：${opts.project}）` : ""}）` +
-			(ownershipLine ? `\n${ownershipLine}` : "") +
-			`\n${countsLine(prefiltered, { ownership: opts?.ownership, ...opts })}`
+			(ownershipLine ? `\n${ownershipLine}` : "")
 		);
 	}
 	// 定宽对齐列（④）：先拼原始列，再按各列最大显示宽度补空格（汉字宽 2）。
@@ -1035,7 +1035,7 @@ export function renderBoard(
 	// [本席] 固定首行：本行状态恒空（模型对自身轮数/ctx 无内感，此行即自监控）。
 	if (lc0) {
 		rows.push({
-			index: indexCol(lc0.label ?? ""),
+			index: typeof lc0.windowIndex === "number" ? String(lc0.windowIndex) : indexCol(lc0.label ?? ""),
 			identity: "[本席]",
 			label: lc0.label ?? "—",
 			phase: "—",
@@ -1043,7 +1043,8 @@ export function renderBoard(
 			age: lc0.age ?? "—",
 			ctx: lc0.ctx ?? "—",
 			// bash 预算闸门标记（拍板④）：非零才出现，最小呈现。
-			status: lc0.bashBudgetTag ?? "",
+			// 格式终稿残留清理④（2026-11-24）：本席空闲时状态「空闲」非空串——空串曾渲染为「—」。
+			status: [lc0.bashBudgetTag || "", "空闲"].filter(Boolean).join(" · "),
 		});
 	}
 	const debtDividerPending = false;
@@ -1127,25 +1128,32 @@ export function renderBoard(
 	}
 	if (opts?.ownership) {
 		const o = opts.ownership;
-		lines.push(
-			o.available
-				? ownershipCheckLine(zones.live.length, zones.debt.length, o)
-				: `存活核对不可用（tmux 不可用；活窗计数保守沿用，未做归属判定）`,
-		);
+		// 格式终稿残留清理①③（2026-11-24）：存活核对行全平静默——仅失平（活窗区 ≠ 窗口持有，
+		// 或快照活跃/无主/死账/未判定非零）或 tmux 不可用时一行；头部行唯一，页脚不再拼 countsLine。
+		if (!o.available) {
+			lines.push(`存活核对不可用（tmux 不可用；活窗计数保守沿用，未做归属判定）`);
+		} else if (
+			zones.live.length !== o.window ||
+			o.fresh > 0 ||
+			o.orphaned > 0 ||
+			o.deadInferred > 0 ||
+			o.unknown > 0
+		) {
+			lines.push(ownershipMismatchLine(zones.live.length, zones.debt.length, o));
+		}
 	}
 	if (opts?.projectionDegraded) lines.push(`事件投影不可用（${opts.projectionDegraded}）：读数回退旧台账口径，未虚计`);
-	lines.push(countsLine(prefiltered, { ownership: opts?.ownership, ...opts }));
 	return lines.join("\n");
 }
 
 
 /**
- * 存活核对行（补录二十八三区对齐）：活窗区 N = 窗口持有 N（tmux 实窗，一一对应）；
- * 快照活跃/无主快照/台账死账不再与活窗计数硬凑一个「=」，各域单列；挂账行单列。
+ * 存活核对行——仅失平时输出（格式终稿残留清理①，2026-11-24）：全平（活窗区=窗口持有
+ * 且无快照活跃/无主/死账/未判定）时调用方静默，不输出此行。
  */
-function ownershipCheckLine(liveCount: number, debtCount: number, o: OwnershipSummary): string {
+function ownershipMismatchLine(liveCount: number, debtCount: number, o: OwnershipSummary): string {
 	return (
-		`存活核对：活窗区 ${liveCount} = 窗口持有 ${o.window}（tmux 实窗）${o.unknown > 0 ? ` + 未判定 ${o.unknown}（保守计活窗区）` : ""}` +
+		`存活核对：活窗区 ${liveCount} ${liveCount === o.window ? "=" : "≠"} 窗口持有 ${o.window}（tmux 实窗）${o.unknown > 0 ? ` + 未判定 ${o.unknown}（保守计活窗区）` : ""}` +
 		` · 挂账行 ${debtCount}` +
 		` · 快照活跃 ${o.fresh}（无窗，不计活窗区）` +
 		` · 无主快照 ${o.orphaned}${o.deadInferred > 0 ? ` + 台账死账 ${o.deadInferred}` : ""}（不计活窗区）`

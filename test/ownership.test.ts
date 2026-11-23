@@ -128,7 +128,8 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		available.fresh = 1;
 		// 空表（无任何记录）：早退路径也必须带存活核对行，否则无主快照歧义不可见
 		const empty = renderBoard([], { now: "2026-11-17T00:00:00Z", nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: available });
-		assert.match(empty, /存活核对：活窗区 0 = 窗口持有 1（tmux 实窗） · 挂账行 0 · 快照活跃 1（无窗，不计活窗区）/, "空表早退路径含存活核对行（⑤ 缺行修复回归锚）；补录二十八三区对齐口径");
+		// 格式终稿残留清理①（2026-11-24）：失平（活窗区 0 ≠ 窗口持有 1，快照活跃 1）→ 核对行照出；全平才静默
+		assert.match(empty, /存活核对：活窗区 0 ≠ 窗口持有 1（tmux 实窗） · 挂账行 0 · 快照活跃 1（无窗，不计活窗区）/, "空表失平含存活核对行（⑤ 缺行修复回归锚）；全平时此行静默（格式终稿拍板①）");
 		// 常规多模式：默认 / 折叠关闭(--all) / detail / debtOnly
 		const { records, summary } = annotateSnapshotRunning(
 			[snapRow("live-1"), snapRow("stale-1")],
@@ -294,7 +295,8 @@ describe("看板呈现修复单 A：renderBoard 页脚计数带 ownership（0 vs
 		);
 		const text = renderBoard(records, { nowMs: Date.parse("2026-11-18T02:00:00Z"), ownership: summary });
 		assert.match(text, /\[tab 看板\] 活窗 3 /, "头部活窗 3（含 auto-adopted）");
-		assert.match(text, /存活核对：活窗区 3 = 窗口持有 3（tmux 实窗）/, "三区对账行对齐");
+		// 格式终稿残留清理①（2026-11-24）：全平（活窗区=窗口持有 3=3）→ 存活核对行静默
+		assert.ok(!text.includes("存活核对"), "全平时存活核对行静默（格式终稿拍板①）");
 		assert.match(text, /\| win-1 +\|/, "auto-adopted 行照排（身份标签随 registry）");
 	});
 

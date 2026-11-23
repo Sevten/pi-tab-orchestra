@@ -138,6 +138,8 @@ const DEFAULT_TTL_MS = 14 * 24 * 3600 * 1000;
  * 初始/不可用时 available=false（保守：不做归属判定，页脚标注核对不可用）。
  */
 let ownershipCtxCache: OwnershipContext = { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
+/** 本席窗（TMUX_PANE）的 tmux 序号（拍板②：新建窗口即有行有 id；undefined = 非 tmux/未刷新）。 */
+let selfWindowIndex: number | undefined;
 /** 归属上下文最近一次刷新时刻（单 13 TTL 刷新用；0 = 从未刷新）。 */
 let ownershipCtxFetchedAt = 0;
 /** 归属上下文 TTL 默认：5 分钟。长空闲窗内 origin 不再持一次性快照跑到天荒地老。 */
@@ -179,17 +181,29 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 		}
 		const wins = parseListWindows(r.stdout).filter((w) => !w.dead);
 		const reg = openRegistry(registryPath()).load();
+		// 拍板单③修订（2026-11-24 终稿残留清理②）：序号列取数键统一为 label——
+		// 渲染层 indexCol 按行 label 取数，旧实现键=windowId 永远 miss（序号列恒「—」）。
+		const labelByWindowId = new Map(reg.map((t) => [t.windowId, t.label]));
+		// 本席窗序号（拍板②）：本席行不在 registry，按 TMUX_PANE 定位自身窗取 window_index。
+		const selfPane = process.env.TMUX_PANE;
+		selfWindowIndex = selfPane ? wins.find((w) => w.paneId === selfPane)?.index : undefined;
 		ownershipCtxCache = {
 			windowIdByLabel: new Map(reg.map((t) => [t.label, t.windowId])),
 			aliveWindowIds: new Set(wins.map((w) => w.windowId)),
 			legacy: { windowNames: new Set(wins.map((w) => w.name)), freshLabels: snapshotFreshLabels() },
 			available: true,
 			// 拍板单③：序号列取数（list-windows 已取 window_index，同源零额外成本）。
-			windowIndexByLabel: new Map(wins.map((w) => [w.windowId, w.index])),
+			windowIndexByLabel: new Map(
+				wins.flatMap((w) => {
+					const label = labelByWindowId.get(w.windowId);
+					return label ? ([[label, w.index] as const]) : [];
+				}),
+			),
 		};
 		ownershipCtxFetchedAt = Date.now();
 	} catch (e) {
 		logGateDebug(`ownership refresh failed: ${e instanceof Error ? e.message : String(e)}`);
+		selfWindowIndex = undefined;
 		ownershipCtxCache = { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
 		ownershipCtxFetchedAt = Date.now();
 	}
@@ -199,6 +213,11 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 /** 测试/诊断面：归属上下文最近一次刷新时刻（0 = 从未刷新）。 */
 export function ownershipCacheFetchedAt(): number {
 	return ownershipCtxFetchedAt;
+}
+
+/** 测试/诊断面：本席窗 tmux 序号（拍板②：序号列=实窗 id；undefined = 非 tmux/未刷新）。 */
+export function ownershipSelfWindowIndex(): number | undefined {
+	return selfWindowIndex;
 }
 
 /**
@@ -810,6 +829,8 @@ export function renderBoardUnified(
 	const selfRow = snap
 		? {
 				...(snap.label ? { label: snap.label } : {}),
+				// 拍板②（2026-11-24 终稿残留清理③）：本席行序号 = 本席 tmux 实窗 id（非 tmux/未刷新 → 缺省「—」）。
+				...(ownershipSelfWindowIndex() !== undefined ? { label: snap.label, windowIndex: ownershipSelfWindowIndex() } : {}),
 				turns: snap.turnCount,
 				...(Number.isFinite(Date.parse(snap.startedAt)) ? { age: fmtDuration(now.getTime() - Date.parse(snap.startedAt)) } : {}),
 				...(snap.usage.contextLevel != null ? { ctx: `${Math.round(snap.usage.contextLevel * 100)}%` } : {}),

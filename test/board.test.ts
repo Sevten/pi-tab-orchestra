@@ -203,12 +203,12 @@ test("renderBoard --all：头部与页脚计数同域（默认视图），已退
 	];
 	const text = renderBoard(records as never, { collapse: false });
 	const lines = text.split("\n");
-	const footer = lines[lines.length - 1];
-	// 2026-11-21 看板合一：计数行并集口径；头部与页脚同域。
-	const core = footer.replace(/^\[tab 看板\] /, "").replace(/ · @ \S+Z$/, "");
-	assert.match(core, /^活窗 2 · 待处置 3 · 待我回答 0 · 异常 0$/, `footer=${footer}`);
+	// 格式终稿残留清理②（2026-11-24）：页脚重复头部行退役——头部行全输出唯一，
+	// 「头部与页脚同域」由同一 counts 语义真源保证（头部即唯一计数行）。
+	assert.equal(lines.filter((l) => l.includes("[tab 看板]")).length, 1, "头部行全输出恰一次（双标题退役）");
+	const core = lines[0].replace(/^\[tab 看板\] /, "").replace(/ · @ \S+Z$/, "");
+	assert.match(core, /^活窗 2 · 待处置 3 · 待我回答 0 · 异常 0$/, `header=${lines[0]}`);
 	assert.ok(!core.includes("出 9"), "已退行出 9 不进合计");
-	assert.ok(lines[0].replace(/ · @ \S+Z$/, "").includes(core), `头部与页脚同域：header=${lines[0]} footer=${core}`);
 	assert.ok(text.includes("old-exited "), "--all 照显历史行但不计数");
 	// --all 是唯一展开出 N 的视图（明细列带 出 9）
 	assert.match(text, /old-exited.*\| 出 9$/m, "--full 明细列保留出 N");

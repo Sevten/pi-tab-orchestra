@@ -88,7 +88,9 @@ test("renderBoard：搭便车行级浓缩——默认视图全量行（无折叠
 	const rows = line.split("\n");
 	assert.equal(rows[0], "[tab 看板] 活窗 3 · 待处置 4 · 待我回答 1 · 异常 0", "头部 = 计数行四段终稿（活窗/待处置/待我回答/异常）");
 	assert.match(rows[1], /^身份 \| 标签/, "表格形态（2026-11-24 三视图归一：紧凑行式退役）");
-	assert.equal(rows.length, 7, `头部+表头+3 行+历史计数+页脚（gone 已出视图，无退场专用行），实际：${rows.length}`);
+	// 格式终稿残留清理②（2026-11-24）：头部行全链路唯一——页脚 countsLine 同文重复已退役
+	assert.equal(rows.filter((l) => l.includes("[tab 看板]")).length, 1, "头部行全输出恰一次（双标题退役）");
+	assert.equal(rows.length, 6, `头部+表头+3 行+历史计数（gone 已出视图，无退场专用行；页脚重复头部行退役），实际：${rows.length}`);
 	assert.match(rows[2], /b .*待处置 1/);
 	assert.match(rows[2], /⚑ 1/);
 	assert.match(rows[3], /\| a /);
