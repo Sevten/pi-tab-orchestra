@@ -478,8 +478,7 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 				file: ctx.sessionManager.getSessionFile(),
 			});
 
-			// 显式建席写点：供给成功后写 seatExplicit:"pm"（last-write-wins；钉座
-			// seatOfPlan 已记 pm，显式席使其不被后续 clear/重判翻转歧义）+ 事件留痕。
+			// 显式建席写点：供给成功后写 seat:"pm"（单字段，last-write-wins）+ 事件留痕。
 			if (outcome.ok && seatParam === "pm" && outcome.windowId) {
 				const patched = s.registry.patch(outcome.windowId, seatSetPatch("pm"));
 				emitEvent({
