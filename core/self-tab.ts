@@ -1,7 +1,7 @@
 /**
  * self-tab — tab 身份单账本收敛（BACKLOG 3b45982，2026-11-22 用户拍板）。
  *
- * 身份双账本病根（registry 行=系统侧活账本 vs PI_PROJECT_SWITCHER_TAB env=进程侧
+ * 身份双账本病根（registry 行=系统侧活账本 vs PI_TAB_ORCHESTRA_TAB env=进程侧
  * 出生快照）漂移三次翻车（11-17 门禁误伤、33e8a86 board-scope、handlers idle 自杀
  * 对 PM 供给席照装）。拍板：registry 行 = 唯一身份对象；env 派遣标记退役
  *（不做兼容层——不留 env 兜底链、不留双读迁移期）。

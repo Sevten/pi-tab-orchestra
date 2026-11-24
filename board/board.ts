@@ -124,9 +124,9 @@ export const MSG_VIOLATION_RECALL = "tab-violation-recall";
 export const MSG_DISCIPLINE_NOTICE = "discipline-notice";
 
 /** 台账目录覆盖（集成测试/场地隔离用）。 */
-export const BOARD_DIR_ENV_VAR = "PI_PROJECT_SWITCHER_BOARD_DIR";
+export const BOARD_DIR_ENV_VAR = "PI_TAB_ORCHESTRA_BOARD_DIR";
 /** 台账 TTL（毫秒）：环境变量可覆盖，默认 14 天。 */
-export const BOARD_TTL_ENV_VAR = "PI_PROJECT_SWITCHER_BOARD_TTL_MS";
+export const BOARD_TTL_ENV_VAR = "PI_TAB_ORCHESTRA_BOARD_TTL_MS";
 const DEFAULT_TTL_MS = 14 * 24 * 3600 * 1000;
 
 /* ------------------------------------------------------------ */
@@ -954,7 +954,7 @@ let inboundRevision = 0;
 let lastStructureKey = "";
 /**
  * 唤醒主体限定（§5.0 P0，2026-11-11 实证）：**空闲唤醒只属于 origin。**被派遣 tab
- * （PI_PROJECT_SWITCHER_TAB 在身）是「被观察对象」，不启动 idle 推送、不做搭便车——
+ * （PI_TAB_ORCHESTRA_TAB 在身）是「被观察对象」，不启动 idle 推送、不做搭便车——
  * 否则它每次交活产生的 deliver 进它自己的看板，判变→自我唤醒→再交活，10 分钟一次
  * 无限回路（@130 现场实证：待处置 1→7 全是自己被自己叫醒产生的回复）。tab 侧保留
  * /tab-board 手动查询。

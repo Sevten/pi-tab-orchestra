@@ -8,8 +8,8 @@ import {
 	type ModelListRunner,
 } from "../core/model.ts";
 
-test("MODEL_ENV_VAR naming follows the PI_PROJECT_SWITCHER_* family", () => {
-	assert.equal(MODEL_ENV_VAR, "PI_PROJECT_SWITCHER_MODEL");
+test("MODEL_ENV_VAR naming follows the PI_TAB_ORCHESTRA_* family", () => {
+	assert.equal(MODEL_ENV_VAR, "PI_TAB_ORCHESTRA_MODEL");
 });
 
 test("effectiveModel: explicit param wins, env default next, blank = unset", () => {

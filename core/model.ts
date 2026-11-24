@@ -7,7 +7,7 @@
  * what pi *exports to* subprocesses about the current selection, not an
  * input), so the CLI flag is the only supported way to pin the model.
  *
- * Default: `PI_PROJECT_SWITCHER_MODEL` env (set for the origin pi process)
+ * Default: `PI_TAB_ORCHESTRA_MODEL` env (set for the origin pi process)
  * applies to every dispatch that does not pass an explicit `model`.
  *
  * Invalid model names are REJECTED before spawning: pi exits at startup with
@@ -15,7 +15,7 @@
  * and an unclaimed kickoff mail. Fail-fast beats silent degradation.
  */
 
-export const MODEL_ENV_VAR = "PI_PROJECT_SWITCHER_MODEL";
+export const MODEL_ENV_VAR = "PI_TAB_ORCHESTRA_MODEL";
 
 /** Explicit param wins over the env default; empty/blank means unset. */
 export function effectiveModel(

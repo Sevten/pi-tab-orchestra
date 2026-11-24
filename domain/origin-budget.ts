@@ -24,7 +24,7 @@
  *
  * 配置（env 优先；无任何配置时按内置默认启用软提醒）：
  * - 项目级 `.pi/origin-budget.json`（场地显式配置，随项目走）；
- * - env `PI_PROJECT_SWITCHER_ORIGIN_BUDGET`（JSON，整体覆盖文件；测试/一次性提额用）；
+ * - env `PI_TAB_ORCHESTRA_ORIGIN_BUDGET`（JSON，整体覆盖文件；测试/一次性提额用）；
  * - 显式关闭：配置里 `{"enabled": false}`（env 同理）；
  * - 向后兼容：老场地文件带的 hardThreshold / maxConsecutiveBlocks 字段静默容忍并忽略
  *   （配置格式变更须向后兼容是项目章程硬约束）；老格式的 `longTools`（黑名单语义）
@@ -34,7 +34,7 @@
  *   覆盖了老清单的常见取值（read/grep/find/ls），实际效果与老场地预期一致。
  */
 
-export const ORIGIN_BUDGET_ENV_VAR = "PI_PROJECT_SWITCHER_ORIGIN_BUDGET";
+export const ORIGIN_BUDGET_ENV_VAR = "PI_TAB_ORCHESTRA_ORIGIN_BUDGET";
 export const ORIGIN_BUDGET_CONFIG_FILE = ".pi/origin-budget.json";
 
 export interface OriginBudgetConfig {

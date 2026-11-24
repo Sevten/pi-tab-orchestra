@@ -32,7 +32,7 @@ import type { Projection } from "./projection.ts";
  * 也能隔离——与 snapshot.STATE_ROOT 的加载期常量语义不同，这里逐调用读）。
  */
 export function resolveStateRoot(): string {
-	return process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] || STATE_ROOT;
+	return process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] || STATE_ROOT;
 }
 
 /* ------------------------------------------------------------------ */

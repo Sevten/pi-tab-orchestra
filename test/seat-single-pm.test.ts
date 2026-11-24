@@ -14,8 +14,8 @@ import { join } from "node:path";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-seat-state-"));
 process.env.PI_PPS_TEST = "1";
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE_ROOT;
-process.env.PI_PROJECT_SWITCHER_MAILBOX = mkdtempSync(join(tmpdir(), "pps-seatsingle-mailbox-")); // 邮箱根隔离（2026-11-23 假提问事故防线）：downlink 不落生产邮箱
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
+process.env.PI_TAB_ORCHESTRA_MAILBOX = mkdtempSync(join(tmpdir(), "pps-seatsingle-mailbox-")); // 邮箱根隔离（2026-11-23 假提问事故防线）：downlink 不落生产邮箱
 
 after(() => rmSync(STATE_ROOT, { recursive: true, force: true }));
 
@@ -314,7 +314,7 @@ test("副席标注：同项目存在 seat=pm 正席 → 其余行身份列 [副�
 	// renderBoard 层：deputy 行项目列带标注，正席与无正席项目不带
 	const tmpReg = join(STATE_ROOT, "deputy-tabs.json");
 	writeFileSync(tmpReg, JSON.stringify({ tabs: registryTabs }));
-	process.env.PI_PROJECT_SWITCHER_REGISTRY = tmpReg;
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = tmpReg;
 	try {
 		// 2026-11-21 看板合一：同项目单项目 → 项目列隐藏，副席标注缀到标签后（deputyLabels 判定不变）。
 		assert.deepEqual([...deputyLabels(registryTabs)], ["deputy-1"]);
@@ -326,7 +326,7 @@ test("副席标注：同项目存在 seat=pm 正席 → 其余行身份列 [副�
 		assert.match(text, /\[PM席\] +\| pm-seat/);
 		assert.match(text, /\[副席\] +\| deputy-1/);
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	}
 });
 

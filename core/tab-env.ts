@@ -13,7 +13,7 @@ import { emitEvent } from "./events.ts";
 /** 派遣 tab 自知标记（退役 2026-11-22，BACKLOG 3b45982：身份单账本收敛——
  *  registry 行是唯一身份对象，env 标记不再写入也不被读取；常量保留仅供
  *  隔离清扫测试环境用）。 */
-export const TAB_ENV_VAR = "PI_PROJECT_SWITCHER_TAB";
+export const TAB_ENV_VAR = "PI_TAB_ORCHESTRA_TAB";
 
 /** Information tmux can tell us about a window. */
 export interface WindowInfo {
@@ -28,7 +28,7 @@ export interface WindowInfo {
 }
 
 /** per-dispatch 邮箱位置（env 标记；与 kick 同一通道位置）。 */
-export const DOWNLINK_ENV_VAR = "PI_PROJECT_SWITCHER_DOWNLINK";
+export const DOWNLINK_ENV_VAR = "PI_TAB_ORCHESTRA_DOWNLINK";
 
 /** Information tmux can tell us about a window.（原 infra/tabs.ts，依赖图审计上收） */
 export interface WindowInfo {
@@ -139,16 +139,16 @@ export function writeDownlink(
 	return full;
 }
 
-// 沿革注（2026-11-23 项目改名）：pi-project-switcher → pi-tab-orchestra。状态目录与
-// env 前缀保留旧名——跨进程契约，改了要停机迁移（见 docs/BACKLOG.md「状态目录迁移」条）。
+// 状态目录沿革：原用 pi-project-switcher 名，2026-11-24 停机窗口整体迁至
+// pi-tab-orchestra（A 方案无兼容层，旧名 env/路径已不识别）。
 /** origin→tab 邮箱根（与 mailbox.ts 共用；覆盖走 MAILBOX_DIR_ENV_VAR）。 */
 export const MAILBOX_DIR = join(
 	homedir(),
 	".pi",
 	"agent",
-	"pi-project-switcher",
+	"pi-tab-orchestra",
 	"mailbox",
 );
 
-export const MAILBOX_DIR_ENV_VAR = "PI_PROJECT_SWITCHER_MAILBOX";
-export const MAILBOX_INTERVAL_ENV_VAR = "PI_PROJECT_SWITCHER_MAILBOX_INTERVAL_MS";
+export const MAILBOX_DIR_ENV_VAR = "PI_TAB_ORCHESTRA_MAILBOX";
+export const MAILBOX_INTERVAL_ENV_VAR = "PI_TAB_ORCHESTRA_MAILBOX_INTERVAL_MS";

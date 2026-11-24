@@ -102,8 +102,8 @@ test("buildNotePatch：覆盖写与空串清除", () => {
 
 test("tab_note 事件化（P3a）：note 落事件、投影 fold 取最新；不写台账文件", async () => {
 	const root = mkdtempSync(join(tmpdir(), "pps-note-"));
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
-	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = join(root, "board");
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = root;
+	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = join(root, "board");
 	const { emitEvent } = await import("../core/events.ts");
 	const { readProjection } = await import("../domain/projection.ts");
 	try {
@@ -116,8 +116,8 @@ test("tab_note 事件化（P3a）：note 落事件、投影 fold 取最新；不
 		// 台账文件不产生（P3a 红线：不再写旧格式）
 		assert.ok(!existsSync(join(root, "board", "s-note.json")));
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
 		rmSync(root, { recursive: true, force: true });
 	}
 });
@@ -147,8 +147,8 @@ test("reconcileLedgers：registry 有行但 tmux 无窗 → 台账 running 行�
 	const ctl = join(root, "ctl");
 	mkdirSync(boardDir, { recursive: true });
 	mkdirSync(ctl, { recursive: true });
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
-	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = boardDir;
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = root;
+	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = boardDir;
 	try {
 		// 台账：一行 running（窗口 @9 已消亡）、一行 reported（不动）
 		const ledgerPath = join(boardDir, "s-origin.json");
@@ -195,8 +195,8 @@ test("reconcileLedgers：registry 有行但 tmux 无窗 → 台账 running 行�
 		const res2 = await reconcileLedgers({ boardDir, registryFile, aliveWindowIds: new Set() });
 		assert.deepEqual(res2.marked, []);
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
 		rmSync(root, { recursive: true, force: true });
 	}
 });
@@ -296,8 +296,8 @@ test("prune-legacy ⑤：dry-run 不写盘只报数；confirm 才写盘；⑥ �
 	const root = mkdtempSync(join(tmpdir(), "pps-prune-"));
 	const boardDir = join(root, "board");
 	mkdirSync(boardDir, { recursive: true });
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
-	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = boardDir;
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = root;
+	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = boardDir;
 	try {
 		const ledgerPath = join(boardDir, "s-origin.json");
 		const ledger = {
@@ -339,8 +339,8 @@ test("prune-legacy ⑤：dry-run 不写盘只报数；confirm 才写盘；⑥ �
 		const afterAgain = JSON.parse(readFileSync(ledgerPath, "utf8"));
 		assert.deepEqual(afterAgain, afterWet);
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
 		rmSync(root, { recursive: true, force: true });
 	}
 });
@@ -349,8 +349,8 @@ test("tmux 失败 → reconcile 整轮跳过，台账一字不动", async () => 
 	const root = mkdtempSync(join(tmpdir(), "pps-notmux-"));
 	const boardDir = join(root, "board");
 	mkdirSync(boardDir, { recursive: true });
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
-	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = boardDir;
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = root;
+	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = boardDir;
 	const savedPath = process.env.PATH;
 	try {
 		const ledgerPath = join(boardDir, "s-origin.json");
@@ -364,8 +364,8 @@ test("tmux 失败 → reconcile 整轮跳过，台账一字不动", async () => 
 		assert.equal(after.tabs.ghost.status, "running", "tmux 不可用：不动任何行");
 	} finally {
 		process.env.PATH = savedPath;
-		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
 		rmSync(root, { recursive: true, force: true });
 	}
 });

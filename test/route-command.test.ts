@@ -20,12 +20,12 @@ const rand = () => randomBytes(4).toString("hex");
 test("M4 /route：补全=registry 项目清单；执行=信封 verbatim 下行；空信封指路 go；无参教学", async () => {
 	const mailbox = mkdtempSync(join(tmpdir(), "pps-m4-mailbox-"));
 	const stateRoot = mkdtempSync(join(tmpdir(), "pps-m4-state-"));
-	const savedRoot = process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-	const savedTab = process.env.PI_PROJECT_SWITCHER_TAB;
-	const savedDl = process.env.PI_PROJECT_SWITCHER_DOWNLINK;
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = stateRoot;
-	delete process.env.PI_PROJECT_SWITCHER_TAB;
-	delete process.env.PI_PROJECT_SWITCHER_DOWNLINK;
+	const savedRoot = process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+	const savedTab = process.env.PI_TAB_ORCHESTRA_TAB;
+	const savedDl = process.env.PI_TAB_ORCHESTRA_DOWNLINK;
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = stateRoot;
+	delete process.env.PI_TAB_ORCHESTRA_TAB;
+	delete process.env.PI_TAB_ORCHESTRA_DOWNLINK;
 
 	const notifications: { text: string; level?: string }[] = [];
 	const commands = new Map<string, { getArgumentCompletions?: (p: string) => unknown; handler: (args: string, ctx: unknown) => Promise<void> }>();
@@ -35,8 +35,8 @@ test("M4 /route：补全=registry 项目清单；执行=信封 verbatim 下行�
 	mkdirSync(projDir, { recursive: true });
 	// 种一个 registry 在册记录（openRegistry 读 tabs.json at stateRoot）。
 	const tabsJson = join(stateRoot, "tabs.json");
-	const savedReg = process.env.PI_PROJECT_SWITCHER_REGISTRY;
-	process.env.PI_PROJECT_SWITCHER_REGISTRY = tabsJson;
+	const savedReg = process.env.PI_TAB_ORCHESTRA_REGISTRY;
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = tabsJson;
 	writeFileSync(tabsJson, JSON.stringify({ tabs: [
 		{ windowId: "@9", label: "tts-pm", project: projDir, createdAt: new Date().toISOString(), seat: "pm" },
 	] }));
@@ -106,13 +106,13 @@ test("M4 /route：补全=registry 项目清单；执行=信封 verbatim 下行�
 	} finally {
 		for (const h of (handlers.get("session_shutdown") ?? []) as unknown as ((e: unknown, c: unknown) => unknown)[]) await h({ type: "session_shutdown" }, ctx);
 		await new Promise((r) => setTimeout(r, 120));
-		if (savedRoot !== undefined) process.env.PI_PROJECT_SWITCHER_STATE_ROOT = savedRoot;
-		else delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-		if (savedTab !== undefined) process.env.PI_PROJECT_SWITCHER_TAB = savedTab;
-		if (savedDl !== undefined) process.env.PI_PROJECT_SWITCHER_DOWNLINK = savedDl;
-		else delete process.env.PI_PROJECT_SWITCHER_DOWNLINK;
-		if (savedReg !== undefined) process.env.PI_PROJECT_SWITCHER_REGISTRY = savedReg;
-		else delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		if (savedRoot !== undefined) process.env.PI_TAB_ORCHESTRA_STATE_ROOT = savedRoot;
+		else delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		if (savedTab !== undefined) process.env.PI_TAB_ORCHESTRA_TAB = savedTab;
+		if (savedDl !== undefined) process.env.PI_TAB_ORCHESTRA_DOWNLINK = savedDl;
+		else delete process.env.PI_TAB_ORCHESTRA_DOWNLINK;
+		if (savedReg !== undefined) process.env.PI_TAB_ORCHESTRA_REGISTRY = savedReg;
+		else delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 		rmSync(mailbox, { recursive: true, force: true });
 		rmSync(stateRoot, { recursive: true, force: true });
 	}

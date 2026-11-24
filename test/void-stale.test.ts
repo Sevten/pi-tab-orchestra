@@ -71,8 +71,8 @@ test("①void 落盘（P3a 事件版）：只落 void 事件；旧文件不回�
 			JSON.stringify({ v: 1, updatedAt: OLD, tabs: { "api-abc": { label: "api-abc", status: "reported", lastAt: OLD } } }),
 		);
 		// events 根指向隔离场地（env 在调用时解析）
-		const prevEvents = process.env["PI_PROJECT_SWITCHER_STATE_ROOT"];
-		process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] = root;
+		const prevEvents = process.env["PI_TAB_ORCHESTRA_STATE_ROOT"];
+		process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] = root;
 		try {
 			const r1 = voidStaleDeliveries({ confirm: true, now: NOW, root });
 			assert.equal(r1.written, 2);
@@ -82,8 +82,8 @@ test("①void 落盘（P3a 事件版）：只落 void 事件；旧文件不回�
 			assert.equal(r2.written, 0);
 			assert.equal(r2.candidates.length, 0);
 		} finally {
-			if (prevEvents === undefined) delete process.env["PI_PROJECT_SWITCHER_STATE_ROOT"];
-			else process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] = prevEvents;
+			if (prevEvents === undefined) delete process.env["PI_TAB_ORCHESTRA_STATE_ROOT"];
+			else process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] = prevEvents;
 		}
 		// ④ 记录仍在：旧格式文件不被回写（P3a 红线：不再写旧格式），物理文件原样
 		const after = JSON.parse(readFileSync(join(dir, "origin-1.json"), "utf8"));

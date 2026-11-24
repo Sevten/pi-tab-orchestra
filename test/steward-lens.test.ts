@@ -28,9 +28,9 @@ import { renderBoard } from "../domain/board-core.ts";
 import { buildStewardLensText, isStewardLens } from "../board/steward-card.ts";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-lens-"));
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE_ROOT;
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
 const REG_OVERRIDE = join(STATE_ROOT, "tabs.json");
-process.env.PI_PROJECT_SWITCHER_REGISTRY = REG_OVERRIDE;
+process.env.PI_TAB_ORCHESTRA_REGISTRY = REG_OVERRIDE;
 after(() => rmSync(STATE_ROOT, { recursive: true, force: true }));
 
 const routeEv = (over: Record<string, unknown>) => ({
@@ -251,23 +251,23 @@ test("isStewardLens: 无派遣身份且无 enter 指针 = 大管家镜头；派�
 		windowId: "@1", label: "L", project: "/p", createdAt: "t",
 		sessionFile: "/f-dispatched-s1.jsonl", originSessionId: "o-1",
 	});
-	const saved = process.env.PI_PROJECT_SWITCHER_REGISTRY;
-	process.env.PI_PROJECT_SWITCHER_REGISTRY = regFile;
+	const saved = process.env.PI_TAB_ORCHESTRA_REGISTRY;
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
 		const withRow = isStewardLens([], {}, "dispatched-s1");
 		assert.equal(withRow, false, "dispatched session never steward lens");
 	} finally {
-		if (saved === undefined) delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
-		else process.env.PI_PROJECT_SWITCHER_REGISTRY = saved;
+		if (saved === undefined) delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
+		else process.env.PI_TAB_ORCHESTRA_REGISTRY = saved;
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
 type EntryLike0 = { type: string; customType?: string; data?: unknown };
 
 test("buildStewardLensText: 端到端——事件投影 + registry → 含计数行/项目行/台账块；幽灵行标注", () => {
-	process.env.PI_PROJECT_SWITCHER_REGISTRY = join(STATE_ROOT, "tabs-e2e.json");
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = join(STATE_ROOT, "tabs-e2e.json");
 	writeFileSync(
-		process.env.PI_PROJECT_SWITCHER_REGISTRY,
+		process.env.PI_TAB_ORCHESTRA_REGISTRY,
 		JSON.stringify({ tabs: [{ windowId: "@g", label: "ghost-1", project: "/ghost-proj", sessionId: "gs1", createdAt: "t" }] }),
 	);
 	// ghost-1 无投影事件 → 幽灵
@@ -281,9 +281,9 @@ test("buildStewardLensText: 端到端——事件投影 + registry → 含计数
 test("buildStewardLensText: activeLabels=registry 活窗集——边涉及活窗全列，活窗空则折叠计数", () => {
 	// STATE_ROOT events fixture 有两条边：S→X、X→Y（collectRouteEdges 测试写入）
 	const writeReg = (labels: string[]) => {
-		process.env.PI_PROJECT_SWITCHER_REGISTRY = join(STATE_ROOT, "tabs-active.json");
+		process.env.PI_TAB_ORCHESTRA_REGISTRY = join(STATE_ROOT, "tabs-active.json");
 		writeFileSync(
-			process.env.PI_PROJECT_SWITCHER_REGISTRY,
+			process.env.PI_TAB_ORCHESTRA_REGISTRY,
 			JSON.stringify({ tabs: labels.map((label) => ({ windowId: "@1", label, project: "/p", sessionId: `s-${label}`, createdAt: "t" })) }),
 		);
 	};
@@ -299,5 +299,5 @@ test("buildStewardLensText: activeLabels=registry 活窗集——边涉及活窗
 	assert.ok(live.includes("→ Y"), "live edge listed");
 	assert.ok(!live.includes("→ X"), "other edge still collapsed");
 	assert.ok(live.includes("另有历史路由边 1 条"), "stale count excludes live");
-	process.env.PI_PROJECT_SWITCHER_REGISTRY = REG_OVERRIDE;
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = REG_OVERRIDE;
 });

@@ -14,8 +14,8 @@ import { tmpdir } from "node:os";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-seatcmd-state-"));
 process.env.PI_PPS_TEST = "1";
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE_ROOT;
-process.env.PI_PROJECT_SWITCHER_REGISTRY = join(STATE_ROOT, "tabs.json");
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
+process.env.PI_TAB_ORCHESTRA_REGISTRY = join(STATE_ROOT, "tabs.json");
 
 import { resolveSeat, seatHeuristic, seatSetPatch, openRegistry, type TabRecord } from "../domain/ownership.ts";
 import { resolveRouteTarget, routeSeatEligible } from "../tools/route.ts";
@@ -95,7 +95,7 @@ describe("/seat 语义（registry 写点 + 事件 + 审计）", () => {
 
 describe("看板行席来源（显/钉/启发）", () => {
 	test("来源列叠注：显席/钉席/启席", async () => {
-		const KEY = "PI_PROJECT_SWITCHER_REGISTRY";
+		const KEY = "PI_TAB_ORCHESTRA_REGISTRY";
 		const prev = process.env[KEY];
 		const dir = mkdtempSync(join(tmpdir(), "pps-seatcmd-board-"));
 		process.env[KEY] = join(dir, "tabs.json");
@@ -128,7 +128,7 @@ describe("看板行席来源（显/钉/启发）", () => {
 
 describe("system(seat-set) 事件留痕", () => {
 	test("emitEvent subtype=seat-set 落事件文件", async () => {
-		const KEY = "PI_PROJECT_SWITCHER_STATE_ROOT";
+		const KEY = "PI_TAB_ORCHESTRA_STATE_ROOT";
 		const prev = process.env[KEY];
 		const dir = mkdtempSync(join(tmpdir(), "pps-seatcmd-evt-"));
 		process.env[KEY] = dir;

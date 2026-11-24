@@ -31,9 +31,9 @@ const STATE_ROOT = join(TMP, "state");
 
 /** 隔离状态目录：只共享 tabs.json registry（用完 remove，reconcile 自愈）。 */
 const ENV = {
-	PI_PROJECT_SWITCHER_STATE_ROOT: STATE_ROOT,
-	PI_PROJECT_SWITCHER_BOARD_DIR: join(TMP, "board"),
-	PI_PROJECT_SWITCHER_MAILBOX: join(TMP, "mailbox"),
+	PI_TAB_ORCHESTRA_STATE_ROOT: STATE_ROOT,
+	PI_TAB_ORCHESTRA_BOARD_DIR: join(TMP, "board"),
+	PI_TAB_ORCHESTRA_MAILBOX: join(TMP, "mailbox"),
 };
 
 const tmux = makeTmux();

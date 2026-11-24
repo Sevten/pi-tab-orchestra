@@ -34,9 +34,9 @@ test("buildWindowCommand: env assignments then exec pi, all single-quoted", () =
 		cwd: "/p",
 		label: "l",
 		piArgs: ["--session", "/p/s.jsonl"],
-		envJson: { PI_PROJECT_SWITCHER_TAB: '{"v":1}' },
+		envJson: { PI_TAB_ORCHESTRA_TAB: '{"v":1}' },
 	});
-	assert.equal(cmd, `PI_PROJECT_SWITCHER_TAB='{"v":1}' exec pi '--session' '/p/s.jsonl'`);
+	assert.equal(cmd, `PI_TAB_ORCHESTRA_TAB='{"v":1}' exec pi '--session' '/p/s.jsonl'`);
 });
 
 test("buildNewWindowArgs: -d detached, -c cwd, -n sanitized label, command last", () => {

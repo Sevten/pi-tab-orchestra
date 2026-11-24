@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-backfill-state-"));
 process.env.PI_PPS_TEST = "1";
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE_ROOT;
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
 
 import { backfillOwnIdentity, backfillForSeatWrite, emitBackfillEvent, sessionDirSegment } from "../domain/seat-identity-backfill.ts";
 import { setTabSeat } from "../domain/seat-op.ts";
@@ -105,7 +105,7 @@ describe("① 残留裸行收编（backfillOwnIdentity）", () => {
 });
 
 describe("②' 同窗会话轮换再锚定（缺陷②，2026-11-20 拍板）", () => {
-	const DIR = "--opt-workspace-projects-pi-project-switcher--";
+	const DIR = "--opt-workspace-projects-pi-tab-orchestra--";
 	const ownFacts = {
 		sessionId: "new-sess",
 		sessionFile: `/home/agent/.pi/agent/sessions/${DIR}/2026-11-20T10-00-00Z_new-sess.jsonl`,
@@ -159,7 +159,7 @@ describe("②' 同窗会话轮换再锚定（缺陷②，2026-11-20 拍板）", 
 		assert.equal(r.reason, "backfilled", "首填路径不变");
 	});
 	test("sessionDirSegment 编码段提取", () => {
-		assert.equal(sessionDirSegment(ownFacts.sessionFile), "opt-workspace-projects-pi-project-switcher");
+		assert.equal(sessionDirSegment(ownFacts.sessionFile), "opt-workspace-projects-pi-tab-orchestra");
 		assert.equal(sessionDirSegment("/s/plain/old.jsonl"), undefined);
 		assert.equal(sessionDirSegment(undefined), undefined);
 	});

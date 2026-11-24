@@ -19,14 +19,14 @@ export const SNAPSHOT_VERSION = 1;
 
 /** State root: same dir family as the registry and the mailbox. */
 /** 状态根 env 覆盖（测试隔离用）：避免测试把快照/ctl 残留写进真实 STATE_ROOT。 */
-export const STATE_ROOT_ENV_VAR = "PI_PROJECT_SWITCHER_STATE_ROOT";
+export const STATE_ROOT_ENV_VAR = "PI_TAB_ORCHESTRA_STATE_ROOT";
 
 /** 第 3 单：origin 派遣时的预期沉默期声明（分钟）——dispatch 写入 tab 进程 env，tab 侧 session_start 读入快照。 */
 export const EXPECTED_SILENCE_ENV_VAR = "PI_PPS_EXPECTED_SILENCE_MIN";
 
 export const STATE_ROOT = (() => {
 	const override = process.env[STATE_ROOT_ENV_VAR];
-	return override && override.trim() ? override : join(homedir(), ".pi", "agent", "pi-project-switcher");
+	return override && override.trim() ? override : join(homedir(), ".pi", "agent", "pi-tab-orchestra");
 })();
 
 export type Phase = "idle" | "streaming" | "settling";

@@ -42,7 +42,7 @@ export const SNAPSHOT_TTL_ENV_VAR = "PI_PPS_SNAPSHOT_TTL_MS";
 export const DEFAULT_SNAPSHOT_TTL_MS = 24 * 3600 * 1000;
 
 /** 台账目录覆盖（与 board.ts BOARD_DIR_ENV_VAR 同值；避免环 import 在此复述）。 */
-const BOARD_DIR_OVERRIDE = "PI_PROJECT_SWITCHER_BOARD_DIR";
+const BOARD_DIR_OVERRIDE = "PI_TAB_ORCHESTRA_BOARD_DIR";
 
 function boardDir(): string {
 	return process.env[BOARD_DIR_OVERRIDE] || join(STATE_ROOT, "board");

@@ -17,10 +17,10 @@ import { dispatchedForm, seatOf, selfTabRecordBySession, selfTabRecord, markerFr
 import { openRegistry, type TabRecord } from "../domain/ownership.ts";
 
 // 单 1 必修 2：派遣会落 spawn/downlink 事件——状态根必须显式隔离（绝不写生产根）。
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-self-tab-state-")); // 派遣会落事件：状态根显式隔离
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-self-tab-state-")); // 派遣会落事件：状态根显式隔离
 // 测试越界防线（2026-11-23 假提问事故）：派遣写 downlink——邮箱根也必须显式隔离，
-// 否则 deps.mailboxDir 未传时落到生产 mailbox（~/.pi/agent/pi-project-switcher/mailbox）。
-process.env.PI_PROJECT_SWITCHER_MAILBOX = mkdtempSync(join(tmpdir(), "pps-self-tab-mailbox-"));
+// 否则 deps.mailboxDir 未传时落到生产 mailbox（~/.pi/agent/pi-tab-orchestra/mailbox）。
+process.env.PI_TAB_ORCHESTRA_MAILBOX = mkdtempSync(join(tmpdir(), "pps-self-tab-mailbox-"));
 process.env.PI_PPS_EVENTS_PROJECT = process.env.PI_PPS_EVENTS_PROJECT ?? "test-junk";
 
 const TMP = mkdtempSync(join(tmpdir(), "pps-self-tab-"));
@@ -38,11 +38,11 @@ const row = (over: Partial<TabRecord>): TabRecord => ({
 /** 三形态 registry 行（工人/PM 供给/origin 无行）+ 临时 registry 注入。 */
 function withRows(rows: TabRecord[], fn: () => void): void {
 	openRegistry(regFile).save(rows);
-	process.env.PI_PROJECT_SWITCHER_REGISTRY = regFile;
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
 		fn();
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	}
 }
 
@@ -131,18 +131,18 @@ describe("dispatchToTab：身份落行 + env 派遣标记退役", () => {
 		assert.equal(rec.originCwd, "/origin-proj");
 		assert.equal(rec.originFile, "/origin-proj/o.jsonl");
 		assert.ok(capturedEnv, "envJson 存在（downlink）");
-		assert.equal(capturedEnv?.PI_PROJECT_SWITCHER_TAB, undefined, "env 派遣标记已退役：不再写入");
+		assert.equal(capturedEnv?.PI_TAB_ORCHESTRA_TAB, undefined, "env 派遣标记已退役：不再写入");
 		// 测试越界回归（2026-11-23 假提问事故）：downlink 落点必须是隔离邮箱，
-		// 绝不落生产 mailbox（~/.pi/agent/pi-project-switcher/mailbox）。
-		const envMailbox = JSON.parse(capturedEnv?.PI_PROJECT_SWITCHER_DOWNLINK ?? "{}")?.mailbox as string | undefined;
+		// 绝不落生产 mailbox（~/.pi/agent/pi-tab-orchestra/mailbox）。
+		const envMailbox = JSON.parse(capturedEnv?.PI_TAB_ORCHESTRA_DOWNLINK ?? "{}")?.mailbox as string | undefined;
 		assert.ok(envMailbox, "downlink env 带 mailbox 位置");
-		assert.ok(!envMailbox.includes(join(".pi", "agent", "pi-project-switcher", "mailbox")), `downlink 落点 ${envMailbox} 不得是生产邮箱`);
+		assert.ok(!envMailbox.includes(join(".pi", "agent", "pi-tab-orchestra", "mailbox")), `downlink 落点 ${envMailbox} 不得是生产邮箱`);
 		assert.ok(existsSync(envMailbox!), "downlink 已写入隔离邮箱");
 	});
 });
 
 describe("handlers session_start：idle 自杀装表按角色面（seatOf）判定", () => {
-	const KEY = ["PI_PROJECT_SWITCHER_REGISTRY", "PI_PROJECT_SWITCHER_STATE_ROOT", "PI_PROJECT_SWITCHER_MAILBOX_DIR", "PI_PROJECT_SWITCHER_DOWNLINK", "PI_PROJECT_SWITCHER_TAB"] as const;
+	const KEY = ["PI_TAB_ORCHESTRA_REGISTRY", "PI_TAB_ORCHESTRA_STATE_ROOT", "PI_TAB_ORCHESTRA_MAILBOX_DIR", "PI_TAB_ORCHESTRA_DOWNLINK", "PI_TAB_ORCHESTRA_TAB"] as const;
 
 	async function startupWith(opts: { sessionId: string; rows: TabRecord[] }) {
 		const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
@@ -189,9 +189,9 @@ describe("handlers session_start：idle 自杀装表按角色面（seatOf）判�
 		};
 		openRegistry(regFile).save(opts.rows);
 		const saved = new Map(KEY.map((k) => [k, process.env[k]]));
-		process.env.PI_PROJECT_SWITCHER_REGISTRY = regFile;
-		process.env.PI_PROJECT_SWITCHER_STATE_ROOT = join(TMP, "state-" + opts.sessionId);
-		process.env.PI_PROJECT_SWITCHER_MAILBOX_DIR = join(TMP, "mb");
+		process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
+		process.env.PI_TAB_ORCHESTRA_STATE_ROOT = join(TMP, "state-" + opts.sessionId);
+		process.env.PI_TAB_ORCHESTRA_MAILBOX_DIR = join(TMP, "mb");
 		await fire("session_start", { type: "session_start", reason: "startup" });
 		const shutdown = async () => {
 			await fire("session_shutdown", { type: "session_shutdown", reason: "quit" });

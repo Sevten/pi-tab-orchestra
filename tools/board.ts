@@ -192,7 +192,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 					const rows = openRegistry().load();
 					// 事件血缘读点：stateRoot/events/<slug>/events.jsonl 全 slug 合并（读，不加锁、不写）。
 					const events: LineageEvent[] = [];
-					const stateRoot = process.env["PI_PROJECT_SWITCHER_STATE_ROOT"]?.trim() || undefined;
+					const stateRoot = process.env["PI_TAB_ORCHESTRA_STATE_ROOT"]?.trim() || undefined;
 					const eventsDir = join(resolveEventsRoot(undefined, stateRoot), "..");
 					if (existsSync(eventsDir)) {
 						for (const d of readdirSync(eventsDir, { withFileTypes: true })) {

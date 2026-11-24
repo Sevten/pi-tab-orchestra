@@ -22,9 +22,9 @@ import { appendEvent, resolveEventsRoot } from "../core/events.ts";
 import { join } from "node:path";
 
 const root = mkdtempSync(join(tmpdir(), "pps-smoke-counts-"));
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
-process.env.PI_PROJECT_SWITCHER_BOARD_DIR = root;
-process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = root;
+process.env.PI_TAB_ORCHESTRA_BOARD_DIR = root;
+process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 process.env.PI_PPS_BOARD_TICK_MS = "250";
 
 const sent: { customType: string; content: string }[] = [];
@@ -161,7 +161,7 @@ expect(
 	"补录八：原地改写路径已退役",
 );
 
-for (const k of ["PI_PROJECT_SWITCHER_STATE_ROOT", "PI_PROJECT_SWITCHER_BOARD_DIR", "PI_PROJECT_SWITCHER_BOARD_TTL_MS", "PI_PPS_BOARD_TICK_MS"]) delete process.env[k];
+for (const k of ["PI_TAB_ORCHESTRA_STATE_ROOT", "PI_TAB_ORCHESTRA_BOARD_DIR", "PI_TAB_ORCHESTRA_BOARD_TTL_MS", "PI_PPS_BOARD_TICK_MS"]) delete process.env[k];
 rmSync(root, { recursive: true, force: true });
 if (failures.length) {
 	console.error(`---- smoke FAILED（${failures.length} 条）：${failures.join("；")} ----`);

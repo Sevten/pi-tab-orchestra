@@ -33,7 +33,7 @@ export const VOID_BY = "system:dead-letter-void";
 
 /** board 台账目录（与 board.ts ledgerDir 同口径：env 覆盖 + STATE_ROOT/board）。 */
 export function boardLedgerDir(root = resolveStateRoot()): string {
-	const override = process.env["PI_PROJECT_SWITCHER_BOARD_DIR"];
+	const override = process.env["PI_TAB_ORCHESTRA_BOARD_DIR"];
 	return override ? override : join(root, "board");
 }
 

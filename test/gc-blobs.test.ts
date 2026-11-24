@@ -43,8 +43,8 @@ test("selectBlobCandidates：被引用跳过 / 未超保留期跳过 / 零引用
 
 test("gcBlobs：dry-run 默认零删除；confirm 只删零引用 blob；事件日志/台账不碰；幂等", async () => {
 	const root = mkdtempSync(join(tmpdir(), "pps-gcblob-"));
-	const prevState = process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
+	const prevState = process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = root;
 	const prevAge = process.env[BLOB_GC_MAX_AGE_DAYS_ENV_VAR];
 	delete process.env[BLOB_GC_MAX_AGE_DAYS_ENV_VAR];
 	try {
@@ -78,8 +78,8 @@ test("gcBlobs：dry-run 默认零删除；confirm 只删零引用 blob；事件�
 		process.env[BLOB_GC_MAX_AGE_DAYS_ENV_VAR] = "60";
 		assert.equal(resolveBlobMaxAgeMs(), 60 * DAY);
 	} finally {
-		if (prevState === undefined) delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-		else process.env.PI_PROJECT_SWITCHER_STATE_ROOT = prevState;
+		if (prevState === undefined) delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		else process.env.PI_TAB_ORCHESTRA_STATE_ROOT = prevState;
 		if (prevAge === undefined) delete process.env[BLOB_GC_MAX_AGE_DAYS_ENV_VAR];
 		else process.env[BLOB_GC_MAX_AGE_DAYS_ENV_VAR] = prevAge;
 		rmSync(root, { recursive: true, force: true });

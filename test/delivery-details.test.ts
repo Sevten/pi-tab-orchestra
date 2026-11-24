@@ -18,7 +18,7 @@ import { assembleEnvelopeFacts, collectExitedSessionIds } from "../domain/delive
 import { emitEvent, readEvents, resolveEventsRoot } from "../core/events.ts";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-dlv-details-"));
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE_ROOT;
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
 process.env.PI_PPS_EVENTS_PROJECT = process.env.PI_PPS_EVENTS_PROJECT ?? "test-junk";
 after(() => rmSync(STATE_ROOT, { recursive: true, force: true }));
 

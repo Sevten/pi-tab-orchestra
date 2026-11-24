@@ -11,7 +11,7 @@ import { resolveEventsRoot, readEvents } from "../core/events.ts";
 
 const stateRoot = process.argv[2] ?? mkdtempSync(join(tmpdir(), "pps-events-smoke-"));
 // 事件日志根随 stateRoot env 解析（与 resolveEventsRoot 同口径）
-process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] = stateRoot;
+process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] = stateRoot;
 const boxDir = join(stateRoot, "smoke-mailbox");
 const targetSessionId = "smoke-target-session";
 

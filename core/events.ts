@@ -70,7 +70,7 @@ export const DEGRADED_FILE_NAME = "emit-failures.jsonl";
 
 /** 固定状态根：只认显式环境变量，不靠 cwd 推断（降级记录必须落在这里）。 */
 export function fixedStateRoot(): string {
-	return process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] || join(process.env["HOME"] || "~", ".pi/agent/pi-project-switcher");
+	return process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] || join(process.env["HOME"] || "~", ".pi/agent/pi-tab-orchestra");
 }
 
 /** 项目标识 → 事件 slug：路径取末段（已是裸名字则原样），统一清洗。 */

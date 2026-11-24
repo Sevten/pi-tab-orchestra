@@ -24,7 +24,7 @@ process.env.PI_PPS_TEST = "1";
 // 写路径隔离（test-guard 红线：拒绝写生产状态目录）——emitEvent/writeDownlink 落
 // STATE_ROOT/events，必须指临时根（test/route.test.ts 同款）。
 const TEST_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-three1130-state-"));
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = TEST_STATE_ROOT;
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = TEST_STATE_ROOT;
 process.env.PI_PPS_EVENTS_PROJECT = "three1130-junk";
 
 /* ============ ① 发射层自产豁免 ============ */

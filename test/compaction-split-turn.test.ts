@@ -15,7 +15,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-compactalign-root-"));
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-compactalign-root-"));
 
 import { createUnifiedCompaction, type CompactEvent } from "../domain/unified-compaction.ts";
 import { compact as nativeCompact } from "@earendil-works/pi-coding-agent";

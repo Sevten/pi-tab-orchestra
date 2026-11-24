@@ -19,7 +19,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-converge-root-"));
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-converge-root-"));
 
 import {
 	CONVERGE_HARD_CHARS,
@@ -137,7 +137,7 @@ test("10 轮累积压缩体积曲线不发散（拍板核心验收）", () => {
 		"1. 10 轮累积曲线单测钉住",
 		"## Critical Context",
 		"- 分支 ownership-refactor（a75c245）/ compact-align-main（03f7379）已推送未 merge",
-		"- 状态目录 ~/.pi/agent/pi-project-switcher 向后兼容红线",
+		"- 状态目录 ~/.pi/agent/pi-tab-orchestra 向后兼容红线",
 	].join("\n");
 	const sizes: number[] = [summary.length];
 	const roundGrowth = 2000;

@@ -47,7 +47,7 @@ async function main() {
 			windowId: "@e2e", label: "e2e-marker", project: REPO, createdAt: new Date().toISOString(),
 			sessionFile: file, originSessionId: "fake-origin-sid", mailbox: TMP,
 		});
-		process.env.PI_PROJECT_SWITCHER_REGISTRY = join(TMP, "tabs.json");
+		process.env.PI_TAB_ORCHESTRA_REGISTRY = join(TMP, "tabs.json");
 		const spawn = await tmux.spawnTab({
 			cwd: REPO,
 			label: "e2e marker",
@@ -55,8 +55,8 @@ async function main() {
 			envJson: {
 				// 身份单账本：tab 侧 selfTabRecordBySession 读 registry——测试隔离的
 				// registry 路径必须显式传进子进程（父进程 env 不会自动继承）。
-				PI_PROJECT_SWITCHER_REGISTRY: join(TMP, "tabs.json"),
-				PI_PROJECT_SWITCHER_STATE_ROOT: join(TMP, "state"),
+				PI_TAB_ORCHESTRA_REGISTRY: join(TMP, "tabs.json"),
+				PI_TAB_ORCHESTRA_STATE_ROOT: join(TMP, "state"),
 				PI_PPS_EVENTS_PROJECT: "e2e-junk",
 			},
 		});

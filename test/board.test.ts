@@ -9,7 +9,7 @@ import { openRegistry } from "../domain/ownership.ts";
 // 本文件全部用例的模块级状态根隔离：snapshot.ts 的 STATE_ROOT 常量在首次
 // import board.ts 时冻结，必须在任何动态 import 之前设好（补录十八：GC 的
 // legacy 路径会真写台账，不隔离会污染真机状态并造成跨用例计数漂移）。
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-boardtest-root-"));
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-boardtest-root-"));
 // 前台门禁（2026-11-19）：本文件历史用例依赖 ticker idle 注入现实行为，测试进程非前台
 // 激活窗——门禁逃生口整体关闭（门禁真值表在 test/foreground-gate.test.ts 专项覆盖）。
 process.env.PI_PPS_FOREGROUND_GATE = "off";
@@ -248,9 +248,9 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 	// 断言「tmux 不可用 → 页脚保守标注」须确定性无 tmux（否则真机 tmux 可用时刷新成功、标注消失）
 	try {
 		// 隔离场地：台账目录与 TTL 走环境变量；快照目录为空目录则无 running 占位
-		delete process.env.PI_PROJECT_SWITCHER_TAB; // P1 1.5：PM 过滤按派遣标记，origin 用例一律无标记
-		process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
-		process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
+		delete process.env.PI_TAB_ORCHESTRA_TAB; // P1 1.5：PM 过滤按派遣标记，origin 用例一律无标记
+		process.env.PI_TAB_ORCHESTRA_BOARD_DIR = dir;
+		process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 		const sent: unknown[] = [];
 		const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void> | void>();
 		const renderers = new Map<string, unknown>();
@@ -319,9 +319,9 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		assert.equal(native, undefined);
 	} finally {
 		process.env.PATH = realPath;
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
-		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS;
 		rmSync(dir, { recursive: true, force: true });
 		rmSync(emptyPath, { recursive: true, force: true });
 	}
@@ -386,8 +386,8 @@ function makeHarness(dir: string) {
 		sessionManager: { getSessionId: () => "sess-origin-1", getEntries: () => entries },
 		ui: { notify: (_t: string) => {} },
 	};
-	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
-	process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
+	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = dir;
+	process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 	return { sent, handlers, commands, fakePi, ctx, entries };
 }
 
@@ -408,8 +408,8 @@ test("回归①：会话替换后 ctx.ui 失效（notify 抛 stale）→ /unifie
 		};
 		await commands(h).get("unified")!.handler("", staleCtx); // 不得抛
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS;
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
@@ -423,8 +423,8 @@ test("回归②：/board 同路径——ui 失效不抛错", async () => {
 		const staleCtx = { ...h.ctx, ui: { notify: () => { throw new Error(STALE_ERR); } } };
 		await commands(h).get("tab-board")!.handler("", staleCtx);
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS;
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
@@ -444,8 +444,8 @@ test("回归③：session_compact 时捕获的 pi 已失效（sendMessage 抛 st
 		await h.handlers.get("session_start")!({}, h.ctx);
 		await h.handlers.get("session_compact")!({}, h.ctx); // 不得抛
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS;
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
@@ -494,17 +494,17 @@ function makeLiveHarness(): LiveHarness {
 	};
 	(harness as { fakePi?: unknown }).fakePi = fakePi;
 	delete process.env[TAB_ENV_VAR]; // 隔离派遣标记：测试进程可能跑在被派遣 tab 里（环境继承），origin 用例一律按 origin 判
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir; // 隔离真实状态根：registry/ctl/legacy 扫描不读真机
-	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
-	process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = dir; // 隔离真实状态根：registry/ctl/legacy 扫描不读真机
+	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = dir;
+	process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 	process.env.PI_PPS_BOARD_TICK_MS = "250";
 	return harness;
 }
 
 function cleanupLive(h: LiveHarness): void {
-	delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-	delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
-	delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
+	delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+	delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
+	delete process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS;
 	delete process.env.PI_PPS_BOARD_TICK_MS;
 	rmSync(h.dir, { recursive: true, force: true });
 }
@@ -805,8 +805,8 @@ test("/unified compact 异步失败经 onError 如实 notify（@95 根因回归�
 		registerMessageRenderer: () => {},
 		registerCommand: (name: string, def: { handler: (args: string, ctx: unknown) => Promise<void> }) => commands.set(name, def),
 	};
-	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
-	process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
+	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = dir;
+	process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 	try {
 		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default(fakePi);
@@ -832,8 +832,8 @@ test("/unified compact 异步失败经 onError 如实 notify（@95 根因回归�
 		await commands.get("unified")!.handler("", ctx);
 		assert.ok(notified.some((n) => /unified 压缩失败：provider 429/.test(n.text)));
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS;
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
@@ -859,8 +859,8 @@ test("来源区分三路径：/unified→unified 摘要；原生压缩→不拦�
 			commands.set(name, def);
 		},
 	};
-	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
-	process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
+	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = dir;
+	process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 	process.env.PI_PPS_BOARD_TICK_MS = "250"; // 必须在首个 session_start 前生效（ticker 周期届时定格）
 	try {
 		const mod = await import("../board/board.ts");
@@ -927,8 +927,8 @@ test("来源区分三路径：/unified→unified 摘要；原生压缩→不拦�
 		// 拦截一次后标志清除：后续原生压缩不再被劫持
 		assert.equal(await beforeCompact(), undefined);
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS;
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
@@ -994,11 +994,11 @@ test("回归：会话条目被压缩清空后，跨会话台账合并兜底（/b
 	try {
 		// 场地：真实用户场景——本会话台账为空（新会话/压缩清条目），
 		// 其他会话的台账持有历史 tab（含近窗、挂账豁免、超窗三类）
-		process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
+		process.env.PI_TAB_ORCHESTRA_BOARD_DIR = dir;
 		// 状态根隔离（单 2）：孤儿投递行会读处置台账——不隔离就会读到本机生产台账，
 		// 让断言随真实运维数据漂移（这正是要测的「台账合并」之外的噪音）。
-		process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir;
-		process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
+		process.env.PI_TAB_ORCHESTRA_STATE_ROOT = dir;
+		process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 		process.env.PI_PPS_BOARD_TICK_MS = "600000";
 		const now = new Date();
 		const recent = new Date(Date.now() - 3600000).toISOString(); // 近窗
@@ -1044,8 +1044,8 @@ test("回归：会话条目被压缩清空后，跨会话台账合并兜底（/b
 		// 记号改造后头部不再报「共 N」：合并兑底的证据改看折叠行计数（3 条历史行仍在）
 		assert.match(text, /…历史 3 单/, "跨会话台账合并兑底：3 条历史行仍在（未丢）");
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS;
 		delete process.env.PI_PPS_BOARD_TICK_MS;
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -1142,7 +1142,7 @@ test("input 侧收敛（§8 搭便车 2026-11-11）：input 只允许判变 MSG_
 			assert.ok(!s.content.includes("done-1 ("), "页脚不带明细行");
 		}
 	} finally {
-		for (const k of ["PI_PROJECT_SWITCHER_BOARD_DIR", "PI_PROJECT_SWITCHER_BOARD_TTL_MS", "PI_PPS_INPUT_BOARD"]) delete process.env[k];
+		for (const k of ["PI_TAB_ORCHESTRA_BOARD_DIR", "PI_TAB_ORCHESTRA_BOARD_TTL_MS", "PI_PPS_INPUT_BOARD"]) delete process.env[k];
 		cleanupLive(h);
 	}
 });
@@ -1301,8 +1301,8 @@ test("portfolioView：处置记录转 delivered/disposed 时间线（投递→�
 
 test("未读层+kind 分流（2026-11-11 拍板）：结论进 N、通知仅未读、提问走⚑；read 逐条销读；查看≠处置", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-unread-"));
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir;
-	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = dir;
+	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = dir;
 	try {
 		const evDir = join(dir, "events", "test-unread");
 		mkdirSync(evDir, { recursive: true });
@@ -1349,8 +1349,8 @@ test("未读层+kind 分流（2026-11-11 拍板）：结论进 N、通知仅未�
 
 test("审计必修3：tab 级 read（无 deliveryId）推进 lastReadAt——退场未读/异常未读可销", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-tabread-"));
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir;
-	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = dir;
+	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = dir;
 	try {
 		const evDir = join(dir, "events", "test-tabread");
 		mkdirSync(evDir, { recursive: true });
@@ -1373,16 +1373,16 @@ test("审计必修3：tab 级 read（无 deliveryId）推进 lastReadAt——退
 		r = collectRecords([], "sess-tabread");
 		assert.equal(r.records.find((x) => x.label === "gone-1")?.counts?.unread, 0, "tab 级 read 清退场未读（实测 doc-completeness-audit 的「未读 1」永不消）");
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
 
 test("审计必修3b：异常未读也只靠 tab 级 read 清（presentedAnomaly 晚于 lastReadAt 才计）", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-anomread-"));
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir;
-	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = dir;
+	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = dir;
 	try {
 		const evDir = join(dir, "events", "test-anomread");
 		mkdirSync(evDir, { recursive: true });
@@ -1412,8 +1412,8 @@ test("审计必修3b：异常未读也只靠 tab 级 read 清（presentedAnomaly
 		assert.equal(r.records.find((x) => x.label === "a-1")?.counts?.unread, 0, "投递级 read 补齐后全清");
 		presentedAnomaly.clear();
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
@@ -1442,7 +1442,7 @@ test("STATE_ROOT 护栏：测试环境写生产状态目录必失败；非测试
 
 test("审计必修2：真实写路径负向用例——测试环境直接写生产邮箱/事件目录必抛（不是空转护栏）", async () => {
 	const home = process.env["HOME"] ?? homedir();
-	const prod = join(home, ".pi/agent/pi-project-switcher");
+	const prod = join(home, ".pi/agent/pi-tab-orchestra");
 	const saved = { ...process.env };
 	process.env["NODE_ENV"] = "test";
 	try {
@@ -1659,7 +1659,7 @@ test("P0 唤醒主体限定：被派遣 tab 不启动 idle 推送、不搭便车
 		originSessionId: "origin-9",
 		mailbox: join(h.dir, "mailbox"),
 	});
-	process.env.PI_PROJECT_SWITCHER_REGISTRY = join(h.dir, "tabs.json");
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = join(h.dir, "tabs.json");
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 	const evDir = join(h.dir, "events", "test-selfwake");
 	mkdirSync(evDir, { recursive: true });
@@ -1690,7 +1690,7 @@ test("P0 唤醒主体限定：被派遣 tab 不启动 idle 推送、不搭便车
 		assert.equal(h.sent.length, 0, "P0：被派遣 tab 无 idle 唤醒（自我唤醒回路已断）");
 	} finally {
 		delete process.env[TAB_ENV_VAR];
-		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 		delete process.env.PI_PPS_IDLE_PUSH_MIN;
 		cleanupLive(h);
 	}
@@ -1904,7 +1904,7 @@ test("input 注入线：窗口关闭后缓存陈旧 → 下一次注入不再把
 	}));
 	const realPath = process.env.PATH;
 	process.env.PATH = `${binDir}:${realPath}`;
-	process.env.PI_PROJECT_SWITCHER_REGISTRY = regFile;
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
 		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
@@ -1922,7 +1922,7 @@ test("input 注入线：窗口关闭后缓存陈旧 → 下一次注入不再把
 		assert.doesNotMatch(second, /ghost-1/, "下一次注入不得再把已关 tab 渲染为活窗行（渲染前现势化）");
 	} finally {
 		process.env.PATH = realPath;
-		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 		cleanupLive(h);
 	}
 });
@@ -1951,7 +1951,7 @@ test("board-scope 推送路径：PM 域会话 pushBoard 注入卡只含本席血
 	writeFileSync(regFile, JSON.stringify({
 		tabs: [{ label: "pm-demo", project: "/opt/workspace/projects/demo", windowId: "@5", sessionId: "sess-live-1", originSessionId: "grand", seat: "pm" }],
 	}));
-	process.env.PI_PROJECT_SWITCHER_REGISTRY = regFile;
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	process.env.PI_PPS_FOREGROUND_GATE = "off";
 	// tmux 不可用（PATH 摘除）：归属判定降级保守（available=false）→ 行不过
 	// 无主消亡推断，PM 域过滤本身得以隔离验证（窗口归属真值表另有专项覆盖）。
@@ -1977,7 +1977,7 @@ test("board-scope 推送路径：PM 域会话 pushBoard 注入卡只含本席血
 		assert.doesNotMatch(content, /全局 · /, "全局水位行退役（2026-11-24 拍板）：他项目不展开不计数，走 --full");
 	} finally {
 		process.env.PATH = realPath;
-		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 		cleanupLive(h);
 	}
 });
@@ -2004,7 +2004,7 @@ test("自产 delivery 回归：collectRecords 传排除集后本席行待处置/
 	writeFileSync(regFile, JSON.stringify({
 		tabs: [{ label: "self-pm", project: "/opt/workspace/projects/self-reg", windowId: "@7", sessionId: "sess-self", originSessionId: "origin-x", seat: "pm", seatExplicit: "pm" }],
 	}));
-	process.env.PI_PROJECT_SWITCHER_REGISTRY = regFile;
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
 		const { collectRecords } = await import("../board/board.ts");
 		// 修前口径（不传排除集）：本席自产 delivery 入账（回归复现面）
@@ -2024,7 +2024,7 @@ test("自产 delivery 回归：collectRecords 传排除集后本席行待处置/
 			assert.ok(true, "排除生效：无债孤儿行不再成行（更强排除终态）");
 		}
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 		cleanupLive(h);
 	}
 });
@@ -2042,7 +2042,7 @@ test("自产 delivery 回归：buildBoardText/呈现面排除贯通（本席行�
 	writeFileSync(regFile, JSON.stringify({
 		tabs: [{ label: "self-pm2", project: "/opt/workspace/projects/self-reg2", windowId: "@8", sessionId: "sess-self2", originSessionId: "origin-y", seat: "pm", seatExplicit: "pm" }],
 	}));
-	process.env.PI_PROJECT_SWITCHER_REGISTRY = regFile;
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
 		const { buildBoardText } = await import("../board/board.ts");
 		const self = new Set(["sess-self2"]);
@@ -2053,7 +2053,7 @@ test("自产 delivery 回归：buildBoardText/呈现面排除贯通（本席行�
 		// 不排除对照红面已由「collectRecords 传排除集」用例的 before 断言覆盖（孤儿行
 		// project='?' 落 PM 域外不进本视图——呈现层行集口径另属渲染归一单）。
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 		cleanupLive(h);
 	}
 });
@@ -2079,7 +2079,7 @@ test("三视图归一：buildBoardText 与 renderBoardUnified 同一 rows 输入
 			{ label: "u-worker", project: "/opt/workspace/projects/unify", windowId: "@2", sessionId: "s-u1", originSessionId: "sess-u", seat: "worker" },
 		],
 	}));
-	process.env.PI_PROJECT_SWITCHER_REGISTRY = regFile;
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
 		const mod = await import("../board/board.ts");
 		const { collectRecords, buildBoardText, renderBoardUnified } = mod as typeof import("../board/board.ts");
@@ -2107,7 +2107,7 @@ test("三视图归一：buildBoardText 与 renderBoardUnified 同一 rows 输入
 		assert.doesNotMatch(card, /图例：/, "图例行退役（格式终稿）");
 		assert.ok(card.includes("（本会话没有 tab 记录）"), "空看板诚实呈现（造数行未成活的测试场地口径）");
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 		cleanupLive(h);
 	}
 });

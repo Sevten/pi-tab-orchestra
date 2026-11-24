@@ -12,14 +12,14 @@ import { tmpdir } from "node:os";
 process.env.PI_PPS_TEST = "1";
 // 事件留痕走 tmp 状态根（emitReanchorEvent 落盘；测试绝不写生产状态目录）
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-consistency-state-"));
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE_ROOT;
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
 
 import { backfillOwnIdentity, type BackfillDeps } from "../domain/seat-identity-backfill.ts";
 import { callerIsProjectPm, type TabRecord } from "../domain/ownership.ts";
 import { mergeSnapshots, mergeIntoLedger, emptyLedger } from "../domain/board-core.ts";
 import { filterWakeRowsByScope } from "../domain/board-scope.ts";
 
-const DIR = "--opt-workspace-projects-pi-project-switcher--";
+const DIR = "--opt-workspace-projects-pi-tab-orchestra--";
 
 /* ---------------- #2 再锚定（进程内自证 + 安全网 + 门禁命中） ---------------- */
 

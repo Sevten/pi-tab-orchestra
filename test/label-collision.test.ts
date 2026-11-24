@@ -20,11 +20,11 @@ import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import { foldProjection, projectionRowFor } from "../domain/projection.ts";
 import { dropStaleLabelReport } from "../domain/board-core.ts";
 
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-label-state-"));
-process.env.PI_PROJECT_SWITCHER_MAILBOX = mkdtempSync(join(tmpdir(), "pps-labelcol-mailbox-")); // 邮箱根隔离（2026-11-23 假提问事故防线）：downlink 不落生产邮箱
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-label-state-"));
+process.env.PI_TAB_ORCHESTRA_MAILBOX = mkdtempSync(join(tmpdir(), "pps-labelcol-mailbox-")); // 邮箱根隔离（2026-11-23 假提问事故防线）：downlink 不落生产邮箱
 
 process.env.PI_PPS_EVENTS_PROJECT = "label-collision-test";
-afterAll(() => rmSync(process.env.PI_PROJECT_SWITCHER_STATE_ROOT!, { recursive: true, force: true }));
+afterAll(() => rmSync(process.env.PI_TAB_ORCHESTRA_STATE_ROOT!, { recursive: true, force: true }));
 
 const tmux = {
 	spawnTab: async () => ({ ok: true, windowId: "@9", paneId: "%9", message: "" }),
@@ -78,14 +78,14 @@ test("③ 同 label 两个 sessionId：投影分行，各自投递/ack 不串", 
 	const AT = "2026-11-16T10:00:00.000Z";
 	const ev = (o: Record<string, unknown>) => ({ v: 1, at: AT, ...o } as never);
 	// 2026-11-08 旧窗与 2026-11-16 新窗回落标签同名
-	const old1 = ev({ id: "e1", type: "spawn", tab: "pi-project-switcher-2026-11-", sessionId: "s-old" });
-	const old2 = ev({ id: "e2", type: "deliver", tab: "pi-project-switcher-2026-11-", sessionId: "s-old", deliveryId: "d-old", kind: "结论", summary: "旧窗八天前的结论", settledAt: AT });
-	const old3 = ev({ id: "e3", type: "exit", tab: "pi-project-switcher-2026-11-", sessionId: "s-old", by: "idle-exit" });
-	const new1 = ev({ id: "e4", type: "spawn", tab: "pi-project-switcher-2026-11-", sessionId: "s-new" });
-	const new2 = ev({ id: "e5", type: "deliver", tab: "pi-project-switcher-2026-11-", sessionId: "s-new", deliveryId: "d-new", kind: "结论", summary: "新单的结论", settledAt: AT });
+	const old1 = ev({ id: "e1", type: "spawn", tab: "pi-tab-orchestra-2026-11-", sessionId: "s-old" });
+	const old2 = ev({ id: "e2", type: "deliver", tab: "pi-tab-orchestra-2026-11-", sessionId: "s-old", deliveryId: "d-old", kind: "结论", summary: "旧窗八天前的结论", settledAt: AT });
+	const old3 = ev({ id: "e3", type: "exit", tab: "pi-tab-orchestra-2026-11-", sessionId: "s-old", by: "idle-exit" });
+	const new1 = ev({ id: "e4", type: "spawn", tab: "pi-tab-orchestra-2026-11-", sessionId: "s-new" });
+	const new2 = ev({ id: "e5", type: "deliver", tab: "pi-tab-orchestra-2026-11-", sessionId: "s-new", deliveryId: "d-new", kind: "结论", summary: "新单的结论", settledAt: AT });
 	const p = foldProjection([old1, old2, old3, new1, new2]);
-	const oldRow = projectionRowFor(p, { label: "pi-project-switcher-2026-11-", sessionId: "s-old" });
-	const newRow = projectionRowFor(p, { label: "pi-project-switcher-2026-11-", sessionId: "s-new" });
+	const oldRow = projectionRowFor(p, { label: "pi-tab-orchestra-2026-11-", sessionId: "s-old" });
+	const newRow = projectionRowFor(p, { label: "pi-tab-orchestra-2026-11-", sessionId: "s-new" });
 	assert.ok(oldRow && newRow, "两代各自成行");
 	assert.ok(oldRow !== newRow);
 	assert.ok(oldRow.unacked.has("d-old") && !oldRow.unacked.has("d-new"), "旧窗行只含旧投递");
@@ -93,7 +93,7 @@ test("③ 同 label 两个 sessionId：投影分行，各自投递/ack 不串", 
 	assert.equal(newRow.phase, "running", "新单在跑不受旧窗 exit 影响");
 	assert.equal(oldRow.phase, "exited");
 	// 无 sessionId 时的消歧：非终态优先
-	assert.equal(projectionRowFor(p, { label: "pi-project-switcher-2026-11-" }), newRow);
+	assert.equal(projectionRowFor(p, { label: "pi-tab-orchestra-2026-11-" }), newRow);
 });
 
 test("④ dropStaleLabelReport：上一代同 label 残留回执早于本轮 startedAt 即剔除", () => {

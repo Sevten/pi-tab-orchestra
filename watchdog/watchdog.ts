@@ -78,7 +78,7 @@ export const DEFAULT_WD_INTERVAL_MS = 60_000;
 export function resolveWatchdogStateRoot(): string {
 	return (
 		process.env[WD_STATE_ROOT_ENV_VAR]?.trim() ||
-		join(homedir(), ".pi", "agent", "pi-project-switcher")
+		join(homedir(), ".pi", "agent", "pi-tab-orchestra")
 	);
 }
 
@@ -1050,7 +1050,7 @@ export function startWatchdog(opts: {
 	/** 版本不一致（磁盘代码比本进程新）时的通知回调；ticker 随后自停。 */
 	onVersionDrift?: (loaded: string, onDisk: string) => void;
 }): WatchdogHandle {
-	const stateRoot = opts.stateRoot || process.env[WD_STATE_ROOT_ENV_VAR] || join(homedir(), ".pi", "agent", "pi-project-switcher");
+	const stateRoot = opts.stateRoot || process.env[WD_STATE_ROOT_ENV_VAR] || join(homedir(), ".pi", "agent", "pi-tab-orchestra");
 	const raw = Number(process.env[WD_INTERVAL_ENV_VAR] ?? "");
 	const intervalMs =
 		opts.intervalMs ?? (Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_WD_INTERVAL_MS);

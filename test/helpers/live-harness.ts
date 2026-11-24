@@ -41,17 +41,17 @@ export function makeLiveHarness(): LiveHarness {
 	};
 	(harness as { fakePi?: unknown }).fakePi = fakePi;
 	delete process.env[TAB_ENV_VAR]; // 隔离派遣标记：测试进程可能跑在被派遣 tab 里（环境继承），origin 用例一律按 origin 判
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir; // 隔离真实状态根：registry/ctl/legacy 扫描不读真机
-	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = dir;
-	process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = dir; // 隔离真实状态根：registry/ctl/legacy 扫描不读真机
+	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = dir;
+	process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 	process.env.PI_PPS_BOARD_TICK_MS = "250";
 	return harness;
 }
 
 export function cleanupLive(h: LiveHarness): void {
-	delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-	delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
-	delete process.env.PI_PROJECT_SWITCHER_BOARD_TTL_MS;
+	delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+	delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
+	delete process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS;
 	delete process.env.PI_PPS_BOARD_TICK_MS;
 	rmSync(h.dir, { recursive: true, force: true });
 }

@@ -22,9 +22,9 @@ const SOCK = join(TMP, "tmux-sock.sock");
 const STATE_ROOT = join(TMP, "state");
 const REGISTRY = join(STATE_ROOT, "tabs.json");
 const MAILBOX = join(STATE_ROOT, "mailbox");
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE_ROOT;
-process.env.PI_PROJECT_SWITCHER_REGISTRY = REGISTRY;
-process.env.PI_PROJECT_SWITCHER_MAILBOX = MAILBOX;
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
+process.env.PI_TAB_ORCHESTRA_REGISTRY = REGISTRY;
+process.env.PI_TAB_ORCHESTRA_MAILBOX = MAILBOX;
 process.env.PI_PPS_EVENTS_PROJECT = "e2e-junk";
 mkdirSync(MAILBOX, { recursive: true });
 

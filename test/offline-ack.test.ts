@@ -216,10 +216,10 @@ function seedStateRoot(deadLabel: string, ledgerLabel: string): string {
 }
 
 test("S2/S4 验收：无 board 记录的孤儿投递合成「已退」行，逐条可见 id；逐条 ack 后 N 归零且不删投递", async () => {
-	const prevRoot = process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+	const prevRoot = process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 	const prevEventsProject = process.env.PI_PPS_EVENTS_PROJECT;
 	const root = seedStateRoot("dead-tab-124", "dead-tab-125");
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = root;
 	process.env.PI_PPS_EVENTS_PROJECT = "dead-proj";
 	try {
 		const { collectRecords } = await import("../board/board.ts");
@@ -248,8 +248,8 @@ test("S2/S4 验收：无 board 记录的孤儿投递合成「已退」行，逐�
 		// 台账侧那 2 笔记录必须仍在（ack 只加事件，不删投递）
 		for (const id of [REAL_DEAD_IDS[1]!, REAL_DEAD_IDS[3]!]) assert.ok(ledger.deliveries[id], `投递记录保留（非物理删除）: ${id}`);
 	} finally {
-		if (prevRoot === undefined) delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-		else process.env.PI_PROJECT_SWITCHER_STATE_ROOT = prevRoot;
+		if (prevRoot === undefined) delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		else process.env.PI_TAB_ORCHESTRA_STATE_ROOT = prevRoot;
 		if (prevEventsProject === undefined) delete process.env.PI_PPS_EVENTS_PROJECT;
 		else process.env.PI_PPS_EVENTS_PROJECT = prevEventsProject;
 		rmSync(root, { recursive: true, force: true });

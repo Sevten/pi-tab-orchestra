@@ -22,8 +22,8 @@ import { runWatchdogTick } from "../watchdog/watchdog.ts";
 import { LOADED_CODE_VERSION, WATCHDOG_SIGNAL_KINDS } from "../core/version.ts";
 
 const stateRoot =
-	process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] ?? join(homedir(), ".pi", "agent", "pi-project-switcher");
-const mailboxDir = process.env["PI_PROJECT_SWITCHER_MAILBOX"] ?? join(stateRoot, "mailbox");
+	process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] ?? join(homedir(), ".pi", "agent", "pi-tab-orchestra");
+const mailboxDir = process.env["PI_TAB_ORCHESTRA_MAILBOX"] ?? join(stateRoot, "mailbox");
 if (!existsSync(stateRoot)) mkdirSync(stateRoot, { recursive: true });
 
 const log = (msg: string): void => {

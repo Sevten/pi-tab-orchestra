@@ -30,7 +30,7 @@ import { sanitizeLabel } from "../core/ui-util.ts";
 import { projectHolder, pmSeatHolder, pmWorkerCoexistAllowed } from "../core/guards.ts";
 
 /** P6: policy 走独立 env（所有派遣都受限，契约已统一为 return） */
-export const POLICY_ENV_VAR = "PI_PROJECT_SWITCHER_POLICY";
+export const POLICY_ENV_VAR = "PI_TAB_ORCHESTRA_POLICY";
 import type { TabRegistry, TabRecord } from "../domain/ownership.ts";
 import { pinSeat } from "../domain/ownership.ts";
 import { MAILBOX_DIR } from "../core/tab-env.ts";
@@ -395,11 +395,11 @@ export async function dispatchToTab(
 			)}`
 		: message;
 	// 测试越界防线（2026-11-23 假提问事故）：deps.mailboxDir 未传时，退到进程级
-	// env PI_PROJECT_SWITCHER_MAILBOX（测试隔离口径），最后才落生产 MAILBOX_DIR。
+	// env PI_TAB_ORCHESTRA_MAILBOX（测试隔离口径），最后才落生产 MAILBOX_DIR。
 	// 单测忘记传 mailboxDir 时若 env 已隔离则落临时目录，不再污染真实邮箱。
 	const mailboxDir =
 		deps.mailboxDir ??
-		process.env["PI_PROJECT_SWITCHER_MAILBOX"] ??
+		process.env["PI_TAB_ORCHESTRA_MAILBOX"] ??
 		MAILBOX_DIR;
 	const downlinkEnv = message ? buildDownlinkEnv(mailboxDir) : null;
 

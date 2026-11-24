@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 // 邮箱根隔离（2026-11-23 假提问事故防线）：本文件派遣用例的 downlink 不落生产邮箱
-process.env.PI_PROJECT_SWITCHER_MAILBOX = mkdtempSync(join(tmpdir(), "pps-naming-mailbox-"));
+process.env.PI_TAB_ORCHESTRA_MAILBOX = mkdtempSync(join(tmpdir(), "pps-naming-mailbox-"));
 
 function plan(over: Partial<DispatchPlan> = {}): DispatchPlan {
 	return { mode: "clean", targetCwd: "/proj/b", briefing: "fix the login bug", ...over };
@@ -77,7 +77,7 @@ test("spawn piArgs 带 --name（会话语义名与窗口 label 同源）", async
 	const { openRegistry } = await import("../domain/ownership.ts");
 	const fs = await import("node:fs/promises");
 	const dir = await fs.mkdtemp("/tmp/pps-label-name2-");
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir;
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = dir;
 
 	try {
 		const seen: { piArgs?: string[]; label?: string }[] = [];
@@ -98,7 +98,7 @@ test("spawn piArgs 带 --name（会话语义名与窗口 label 同源）", async
 		assert.equal(seen[0]!.piArgs![i + 1], "my-worker", "--name 与窗口 label 同源");
 	} finally {
 		await fs.rm(dir, { recursive: true, force: true });
-		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 	}
 });
 
@@ -205,7 +205,7 @@ const workerRow = (extra: Partial<TabRecord> = {}) =>
 test("存量 PM 行窗名重算收编：老格式 label 的 pm 行 → <proj>-pm", async () => {
 	const renamed: string[] = [];
 	// 钉座 pm：老格式 label，窗名 != 目标 → 收编为 pi-tab-orchestra-pm
-	// （沿革：本用例曾断言旧项目名 pi-project-switcher-pm，2026-11-23 改名随行）
+	// （沿革：本用例曾断言旧项目名 pi-tab-orchestra-pm，2026-11-23 改名随行）
 	const r = await renameWithDeps(
 		[pmRow({ seat: "pm" })],
 		nameDeps("legacy-window-name", renamed, () => WORKER_TEXT),

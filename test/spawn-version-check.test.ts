@@ -228,9 +228,9 @@ test("⑥ 主路径不被阻塞：startSpawnVersionCheck 立即返回；onDisk/d
 test("⑥ 派遣主路径：校验钩子抛错也不影响派造成败与返回值", async () => {
 	const fs = await import("node:fs/promises");
 	const dir = await fs.mkdtemp("/tmp/pps-disp-spawnver-");
-	const prevRoot = process.env["PI_PROJECT_SWITCHER_STATE_ROOT"];
-	process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] = dir;
-process.env.PI_PROJECT_SWITCHER_MAILBOX = mkdtempSync(join(tmpdir(), "pps-spawnver-mailbox-")); // 邮箱根隔离（2026-11-23 假提问事故防线）：downlink 不落生产邮箱
+	const prevRoot = process.env["PI_TAB_ORCHESTRA_STATE_ROOT"];
+	process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] = dir;
+process.env.PI_TAB_ORCHESTRA_MAILBOX = mkdtempSync(join(tmpdir(), "pps-spawnver-mailbox-")); // 邮箱根隔离（2026-11-23 假提问事故防线）：downlink 不落生产邮箱
 
 	try {
 		const registry = openRegistry(join(dir, "tabs.json"));
@@ -258,8 +258,8 @@ process.env.PI_PROJECT_SWITCHER_MAILBOX = mkdtempSync(join(tmpdir(), "pps-spawnv
 		assert.equal(out.windowId, "@7");
 		assert.equal(hookCalled, 1);
 	} finally {
-		if (prevRoot === undefined) delete process.env["PI_PROJECT_SWITCHER_STATE_ROOT"];
-		else process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] = prevRoot;
+		if (prevRoot === undefined) delete process.env["PI_TAB_ORCHESTRA_STATE_ROOT"];
+		else process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] = prevRoot;
 		await fs.rm(dir, { recursive: true, force: true });
 	}
 });

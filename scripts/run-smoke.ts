@@ -89,7 +89,7 @@ function run(
 			cwd: root,
 			// 隔离场地兜底：脚本自己的 mkdtemp 仍优先（多数脚本内部会覆盖）；本 env 只防
 			// 「漏设的一方」（如写路径的 degraded 记录落在固定状态根）被测试护栏拦下。
-			env: { ...env, PI_PROJECT_SWITCHER_STATE_ROOT: process.env.PI_PROJECT_SWITCHER_STATE_ROOT ?? stateRoot },
+			env: { ...env, PI_TAB_ORCHESTRA_STATE_ROOT: process.env.PI_TAB_ORCHESTRA_STATE_ROOT ?? stateRoot },
 			stdio: ["ignore", "pipe", "pipe"],
 			detached: true, // 独立进程组：超时可整组杀（脚本可能起子进程）
 		});

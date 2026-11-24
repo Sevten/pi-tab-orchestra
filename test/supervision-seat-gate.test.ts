@@ -127,7 +127,7 @@ async function startupWith(opts: { sessionId: string; marker: boolean; stateRoot
 	return { ...snap, shutdown };
 }
 
-const KEY = ["PI_PROJECT_SWITCHER_TAB", "PI_PROJECT_SWITCHER_REGISTRY", "PI_PROJECT_SWITCHER_STATE_ROOT", "PI_PROJECT_SWITCHER_MAILBOX_DIR", "PI_PROJECT_SWITCHER_DOWNLINK"] as const;
+const KEY = ["PI_TAB_ORCHESTRA_TAB", "PI_TAB_ORCHESTRA_REGISTRY", "PI_TAB_ORCHESTRA_STATE_ROOT", "PI_TAB_ORCHESTRA_MAILBOX_DIR", "PI_TAB_ORCHESTRA_DOWNLINK"] as const;
 const setEnv = (env: Record<string, string | undefined>) => {
 	for (const k of KEY) delete process.env[k];
 	for (const [k, v] of Object.entries(env)) if (v !== undefined) process.env[k] = v;
@@ -144,10 +144,10 @@ describe("接线端到端：session_start 按席位装配预算/watchdog（真�
 				{ windowId: "@1", label: "pm-1", project: "/p", sessionFile: `${TMP}/${SID_PM}.jsonl`, createdAt: "t", seat: pinSeat([], `${TMP}/${SID_PM}.jsonl`, "pm") },
 			]);
 			setEnv({
-				PI_PROJECT_SWITCHER_TAB: marker("pm-1"),
-				PI_PROJECT_SWITCHER_REGISTRY: regFile,
-				PI_PROJECT_SWITCHER_STATE_ROOT: join(TMP, "state-pm"),
-				PI_PROJECT_SWITCHER_MAILBOX_DIR: mailbox,
+				PI_TAB_ORCHESTRA_TAB: marker("pm-1"),
+				PI_TAB_ORCHESTRA_REGISTRY: regFile,
+				PI_TAB_ORCHESTRA_STATE_ROOT: join(TMP, "state-pm"),
+				PI_TAB_ORCHESTRA_MAILBOX_DIR: mailbox,
 			});
 			const h = await startupWith({ sessionId: SID_PM, marker: true, stateRoot: join(TMP, "state-pm") });
 			try {
@@ -164,10 +164,10 @@ describe("接线端到端：session_start 按席位装配预算/watchdog（真�
 				{ windowId: "@2", label: "w-1", project: "/p", sessionFile: `${TMP}/${SID_WORKER}.jsonl`, createdAt: "t", seat: "worker" },
 			]);
 			setEnv({
-				PI_PROJECT_SWITCHER_TAB: marker("w-1"),
-				PI_PROJECT_SWITCHER_REGISTRY: regFile,
-				PI_PROJECT_SWITCHER_STATE_ROOT: join(TMP, "state-w"),
-				PI_PROJECT_SWITCHER_MAILBOX_DIR: mailbox,
+				PI_TAB_ORCHESTRA_TAB: marker("w-1"),
+				PI_TAB_ORCHESTRA_REGISTRY: regFile,
+				PI_TAB_ORCHESTRA_STATE_ROOT: join(TMP, "state-w"),
+				PI_TAB_ORCHESTRA_MAILBOX_DIR: mailbox,
 			});
 			const h = await startupWith({ sessionId: SID_WORKER, marker: true, stateRoot: join(TMP, "state-w") });
 			try {
@@ -184,10 +184,10 @@ describe("接线端到端：session_start 按席位装配预算/watchdog（真�
 				{ windowId: "@3", label: "legacy", project: "/p", sessionFile: `${TMP}/${SID_LEGACY}.jsonl`, createdAt: "t" },
 			]);
 			setEnv({
-				PI_PROJECT_SWITCHER_TAB: marker("legacy"),
-				PI_PROJECT_SWITCHER_REGISTRY: regFile,
-				PI_PROJECT_SWITCHER_STATE_ROOT: join(TMP, "state-legacy"),
-				PI_PROJECT_SWITCHER_MAILBOX_DIR: mailbox,
+				PI_TAB_ORCHESTRA_TAB: marker("legacy"),
+				PI_TAB_ORCHESTRA_REGISTRY: regFile,
+				PI_TAB_ORCHESTRA_STATE_ROOT: join(TMP, "state-legacy"),
+				PI_TAB_ORCHESTRA_MAILBOX_DIR: mailbox,
 			});
 			const h = await startupWith({ sessionId: SID_LEGACY, marker: true, stateRoot: join(TMP, "state-legacy") });
 			try {
@@ -201,9 +201,9 @@ describe("接线端到端：session_start 按席位装配预算/watchdog（真�
 		test("origin 席（无派遣标记）→ 预算启用 + watchdog 启动（原行为不变，防回归）", async () => {
 			const saved = new Map(KEY.map((k) => [k, process.env[k]]));
 			setEnv({
-				PI_PROJECT_SWITCHER_REGISTRY: regFile,
-				PI_PROJECT_SWITCHER_STATE_ROOT: join(TMP, "state-origin"),
-				PI_PROJECT_SWITCHER_MAILBOX_DIR: mailbox,
+				PI_TAB_ORCHESTRA_REGISTRY: regFile,
+				PI_TAB_ORCHESTRA_STATE_ROOT: join(TMP, "state-origin"),
+				PI_TAB_ORCHESTRA_MAILBOX_DIR: mailbox,
 			});
 			const h = await startupWith({ sessionId: SID_ORIGIN, marker: false, stateRoot: join(TMP, "state-origin") });
 			try {
@@ -227,9 +227,9 @@ describe("⑤ 纪律提醒用户可见：tool_call 计数驱动状态栏纪律�
 		test("计数逐次可见（记账照旧）+ 软提醒对 origin 席退役（拍板⑤，2026-11-22）：状态行/notify/discipline-notice 卡不再出现，闸门拒绝文案承载教育", async () => {
 			openRegistry(regFile).save([]);
 			setEnv({
-				PI_PROJECT_SWITCHER_REGISTRY: regFile,
-				PI_PROJECT_SWITCHER_STATE_ROOT: join(TMP, "state-ui"),
-				PI_PROJECT_SWITCHER_MAILBOX_DIR: mailbox,
+				PI_TAB_ORCHESTRA_REGISTRY: regFile,
+				PI_TAB_ORCHESTRA_STATE_ROOT: join(TMP, "state-ui"),
+				PI_TAB_ORCHESTRA_MAILBOX_DIR: mailbox,
 			});
 			const h = await startupWith({ sessionId: SID_ORIGIN, marker: false, stateRoot: join(TMP, "state-ui") });
 			try {
@@ -273,9 +273,9 @@ describe("⑤ 纪律提醒用户可见：tool_call 计数驱动状态栏纪律�
 			);
 			openRegistry(regFile).save([]);
 			setEnv({
-				PI_PROJECT_SWITCHER_REGISTRY: regFile,
-				PI_PROJECT_SWITCHER_STATE_ROOT: dir,
-				PI_PROJECT_SWITCHER_MAILBOX_DIR: mailbox,
+				PI_TAB_ORCHESTRA_REGISTRY: regFile,
+				PI_TAB_ORCHESTRA_STATE_ROOT: dir,
+				PI_TAB_ORCHESTRA_MAILBOX_DIR: mailbox,
 			});
 			const h = await startupWith({ sessionId: SID_ORIGIN, marker: false, stateRoot: dir });
 			try {

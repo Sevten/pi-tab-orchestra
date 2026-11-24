@@ -28,7 +28,7 @@ import { openRegistry, type TabRecord } from "../domain/ownership.ts";
 const dispatchedRow = (windowId: string): TabRecord => ({
 	windowId,
 	label: "pps-convocation-mech",
-	project: "/proj/pi-project-switcher",
+	project: "/proj/pi-tab-orchestra",
 	sessionFile: "/sessions/2026-11-19T16-46-xx_01a1f4b4.jsonl",
 	sessionId: "01a1f4b4-135c-735c-a905-34779c965117",
 	originSessionId: "01a1f345-876c-70d6-a001-be841442cd86",
@@ -45,7 +45,7 @@ test("排查单 A/C · reconcile 空活窗集只读不写：registry 不再被�
 	const file = tmpRegistryFile();
 	const reg = openRegistry(file);
 	reg.upsert(dispatchedRow("@69"));
-	reg.upsert({ windowId: "@68", label: "pm-seat", project: "/proj/pi-project-switcher", createdAt: "t" });
+	reg.upsert({ windowId: "@68", label: "pm-seat", project: "/proj/pi-tab-orchestra", createdAt: "t" });
 
 	// 事故形态：调用方没读 tmux，传空活窗集（旧代码在此把整份 registry 清空）
 	const out = reg.reconcile([]);
@@ -65,7 +65,7 @@ test("排查单 B · 认领不覆盖派遣行：set-if-absent 对在册派遣窗
 	const adopted = reg.adoptIfAbsent({
 		windowId: "@69",
 		label: "@69",
-		project: "/proj/pi-project-switcher",
+		project: "/proj/pi-tab-orchestra",
 		type: "auto-adopted",
 		createdAt: "2026-11-19T16:47:00.000Z",
 	});
@@ -82,7 +82,7 @@ test("排查单 B · 竞态另一序：认领先写、派遣 upsert 后到 → �
 	const won = reg.adoptIfAbsent({
 		windowId: "@69",
 		label: "@69",
-		project: "/proj/pi-project-switcher",
+		project: "/proj/pi-tab-orchestra",
 		type: "auto-adopted",
 		createdAt: "t",
 	});
@@ -106,7 +106,7 @@ test("排查单 C · 修复后真序复现（事故时间线）：派遣登记 �
 	const adopted = reg.adoptIfAbsent({
 		windowId: "@69",
 		label: "@69",
-		project: "/proj/pi-project-switcher",
+		project: "/proj/pi-tab-orchestra",
 		type: "auto-adopted",
 		createdAt: "t",
 	});

@@ -255,9 +255,9 @@ test("§11-7 对账：台账 running + tmux 无窗 → 标 dead-inferred；不�
 		{ label: "gone", windowId: "@9" },
 		{ label: "alive", windowId: "@1" },
 	]}));
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = root;
 	const r = await reconcileLedgers({ boardDir, registryFile, aliveWindowIds: new Set(["@1"]) });
-	delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+	delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 	assert.deepEqual(r.marked, ["gone"], "无窗 running 行标记消亡，存活行不动");
 	const after = JSON.parse(readFileSync(ledgerPath, "utf8"));
 	assert.equal(after.tabs.gone.status, "dead-inferred");

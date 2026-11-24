@@ -41,7 +41,7 @@ export const SNAPSHOT_GC_MAX_AGE_MIN_ENV_VAR = "PI_PPS_SNAPSHOT_GC_MAX_AGE_MIN";
 export const DEFAULT_SNAPSHOT_GC_MAX_AGE_MIN = 7 * 24 * 60;
 
 /** 台账目录覆盖（与 board.ts BOARD_DIR_ENV_VAR 同值；避免环 import 在此复述）。 */
-const BOARD_DIR_OVERRIDE = "PI_PROJECT_SWITCHER_BOARD_DIR";
+const BOARD_DIR_OVERRIDE = "PI_TAB_ORCHESTRA_BOARD_DIR";
 
 function boardDir(): string {
 	return process.env[BOARD_DIR_OVERRIDE] || join(STATE_ROOT, "board");

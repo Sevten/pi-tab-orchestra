@@ -163,7 +163,7 @@ describe("OriginBudget.endTurn：回合结算快照（层 A 落盘源 + 层 B �
 describe("violation-state 持久化（STATE_ROOT 下 json；老文件无字段=零违规）", () => {
 	test("写读往返；文件落在 STATE_ROOT 下", () => {
 		const dir = mkdtempSync(join(tmpdir(), "violation-state-"));
-		const KEY = "PI_PROJECT_SWITCHER_STATE_ROOT";
+		const KEY = "PI_TAB_ORCHESTRA_STATE_ROOT";
 		const prev = process.env[KEY];
 		process.env[KEY] = dir;
 		try {
@@ -208,7 +208,7 @@ describe("violation-state 持久化（STATE_ROOT 下 json；老文件无字段=�
 		process.env["HOME"] = "/home/tester";
 		process.env["NODE_ENV"] = "test";
 		try {
-			assert.equal(writeViolationState("/home/tester/.pi/agent/pi-project-switcher", emptyViolationState()), false);
+			assert.equal(writeViolationState("/home/tester/.pi/agent/pi-tab-orchestra", emptyViolationState()), false);
 		} finally {
 			if (prevHome === undefined) delete process.env["HOME"];
 			else process.env["HOME"] = prevHome;

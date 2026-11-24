@@ -45,17 +45,17 @@ const REPO = process.cwd();
 const TMP_HOME = mkdtempSync(join(tmpdir(), "pps-adopt-home-"));
 const AGENT_DIR = join(TMP_HOME, ".pi", "agent");
 const STATE_ROOT = join(TMP_HOME, "state");
-const MAILBOX = join(AGENT_DIR, "pi-project-switcher", "mailbox");
+const MAILBOX = join(AGENT_DIR, "pi-tab-orchestra", "mailbox");
 const REGISTRY = join(STATE_ROOT, "tabs.json");
 const EVENTS_ROOT = join(STATE_ROOT, "events");
 const OTHER_PROJECT = join(TMP_HOME, "other-project");
 
 // 认领拍要快：脚本自己驱动拍（adoptAuto 直接调），环境只是让场地一致。
 process.env["PI_PPS_EVENTS_PROJECT"] = "e2e-junk";
-process.env["PI_PROJECT_SWITCHER_STATE_ROOT"] = STATE_ROOT;
-process.env["PI_PROJECT_SWITCHER_BOARD_DIR"] = join(TMP_HOME, "board");
-process.env["PI_PROJECT_SWITCHER_MAILBOX"] = MAILBOX;
-process.env["PI_PROJECT_SWITCHER_REGISTRY"] = REGISTRY;
+process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] = STATE_ROOT;
+process.env["PI_TAB_ORCHESTRA_BOARD_DIR"] = join(TMP_HOME, "board");
+process.env["PI_TAB_ORCHESTRA_MAILBOX"] = MAILBOX;
+process.env["PI_TAB_ORCHESTRA_REGISTRY"] = REGISTRY;
 process.env["PI_CODING_AGENT_DIR"] = AGENT_DIR;
 
 const REAL_AGENT_DIR = join(process.env["HOME"] ?? "", ".pi", "agent");
@@ -63,7 +63,7 @@ const REAL_AGENT_DIR = join(process.env["HOME"] ?? "", ".pi", "agent");
 const E2E_PATHS_EXCLUSION = "E2E-PATHS-/tmp";
 const realTmpEver = Boolean(process.env["TMUX"]);
 /** 真实 stateRoot 的排除清单（只在我们写过的窗口里增删本文件）。 */
-const REAL_STATE_ROOT = join(REAL_AGENT_DIR, "pi-project-switcher");
+const REAL_STATE_ROOT = join(REAL_AGENT_DIR, "pi-tab-orchestra");
 const REAL_EXCLUDE_FILE = join(REAL_STATE_ROOT, "unmanaged-windows.json");
 const realExcludeBackupBytes = existsSync(REAL_EXCLUDE_FILE) ? readFileSync(REAL_EXCLUDE_FILE, "utf8") : undefined;
 const tmux = makeTmux();
@@ -99,10 +99,10 @@ async function spawnPi(cwd: string, label: string, sessionName: string): Promise
 		piArgs: ["--session", file],
 		envJson: {
 			PI_CODING_AGENT_DIR: AGENT_DIR,
-			PI_PROJECT_SWITCHER_STATE_ROOT: STATE_ROOT,
-			PI_PROJECT_SWITCHER_BOARD_DIR: join(TMP_HOME, "board"),
-			PI_PROJECT_SWITCHER_MAILBOX: MAILBOX,
-			PI_PROJECT_SWITCHER_REGISTRY: REGISTRY,
+			PI_TAB_ORCHESTRA_STATE_ROOT: STATE_ROOT,
+			PI_TAB_ORCHESTRA_BOARD_DIR: join(TMP_HOME, "board"),
+			PI_TAB_ORCHESTRA_MAILBOX: MAILBOX,
+			PI_TAB_ORCHESTRA_REGISTRY: REGISTRY,
 		},
 	});
 	if (!spawn.ok || !spawn.windowId) throw new Error(`spawn failed: ${spawn.message}`);

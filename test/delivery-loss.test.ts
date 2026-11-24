@@ -226,7 +226,7 @@ describe("单 1 必修 6：唤醒判据结构化（不靠正文子串）", () =>
 describe("单 1 验收补充：新代码下连续交付 3 次 → 台账/事件/看板三处计数一致", () => {
 	it("3 次交付：看板 待处置 3 = 投影未处置 3 = 账实缺口 0；ack 一封后三处同步降为 2", async () => {
 		const root = tmpRoot();
-		process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
+		process.env.PI_TAB_ORCHESTRA_STATE_ROOT = root;
 		process.env.PI_PPS_EVENTS_PROJECT = "consistency-proj";
 		try {
 			// 三次真实写入路径（emitEvent = deliver 落事件；台账侧由事件投影/叠加回放）
@@ -265,7 +265,7 @@ describe("单 1 验收补充：新代码下连续交付 3 次 → 台账/事件/
 			assert.equal(unackedCount(), 2, "投影：未处置 2");
 			assert.equal(missing(), 0, "缺口仍 0（ack 不制造缺口）");
 		} finally {
-			delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+			delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 			delete process.env.PI_PPS_EVENTS_PROJECT;
 		}
 	});

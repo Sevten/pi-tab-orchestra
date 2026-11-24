@@ -41,7 +41,7 @@ export function defaultSessionsRoot(): string {
 }
 
 export function defaultStateRoot(): string {
-	return join(homedir(), ".pi", "agent", "pi-project-switcher");
+	return join(homedir(), ".pi", "agent", "pi-tab-orchestra");
 }
 
 /** 全部事件根目录（stateRoot/events/<slug>，存在者）。 */

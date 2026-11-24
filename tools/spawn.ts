@@ -311,7 +311,7 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			model: Type.Optional(
 				Type.String({
 					description:
-					'Model for the tab process, passed as `pi --model <spec>` (id, "provider/id", glob, optional ":thinking"). Overrides PI_PROJECT_SWITCHER_MODEL; invalid names reject the dispatch.',
+					'Model for the tab process, passed as `pi --model <spec>` (id, "provider/id", glob, optional ":thinking"). Overrides PI_TAB_ORCHESTRA_MODEL; invalid names reject the dispatch.',
 				}),
 			),
 			toolPolicy: Type.Optional(

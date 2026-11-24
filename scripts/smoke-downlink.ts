@@ -66,7 +66,7 @@ const rec = registry.load()[0];
 const targetId = rec?.sessionFile ? sessionIdFromSessionFile(rec.sessionFile) : "";
 const queued = targetId ? listDownlinksFor(box, targetId) : [];
 ok(outcome.ok && queued.length === 1, "§2.1 dispatchToTab 任务书写成 downlink（接收方会话 id 寻址）");
-ok(Boolean(spawnedEnv?.PI_PROJECT_SWITCHER_DOWNLINK), "§2.1 tab env 只带 mailbox（无 kick nonce）");
+ok(Boolean(spawnedEnv?.PI_TAB_ORCHESTRA_DOWNLINK), "§2.1 tab env 只带 mailbox（无 kick nonce）");
 const book = queued[0];
 ok(
 	Boolean(book) && formatDownlinkMessage(book) === book.text && book.text.includes("do the task"),

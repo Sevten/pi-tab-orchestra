@@ -21,7 +21,7 @@ import { planRevoke, executeRevoke, formatRevokeNotice, revokeResultText } from 
 import { foldProjection, type TabEvent } from "../domain/projection.ts";
 
 const TEST_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-revoke-state-"));
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = TEST_STATE_ROOT;
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = TEST_STATE_ROOT;
 process.env.PI_PPS_EVENTS_PROJECT = process.env.PI_PPS_EVENTS_PROJECT ?? "test-junk";
 after(() => rmSync(TEST_STATE_ROOT, { recursive: true, force: true }));
 

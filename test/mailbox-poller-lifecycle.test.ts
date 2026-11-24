@@ -28,14 +28,14 @@ const mailboxFor = (n: string) => {
 const SID = "0f0e0d0c-1111-2222-3333-444455556666";
 const ENV_KEYS = [
 	"PI_PPS_TEST",
-	"PI_PROJECT_SWITCHER_TAB",
-	"PI_PROJECT_SWITCHER_REGISTRY",
-	"PI_PROJECT_SWITCHER_STATE_ROOT",
-	"PI_PROJECT_SWITCHER_MAILBOX",
-	"PI_PROJECT_SWITCHER_DOWNLINK",
-	"PI_PROJECT_SWITCHER_MAILBOX_INTERVAL_MS",
-	"PI_PROJECT_SWITCHER_DOWNLINK",
-	"PI_PROJECT_SWITCHER_BOARD_DIR",
+	"PI_TAB_ORCHESTRA_TAB",
+	"PI_TAB_ORCHESTRA_REGISTRY",
+	"PI_TAB_ORCHESTRA_STATE_ROOT",
+	"PI_TAB_ORCHESTRA_MAILBOX",
+	"PI_TAB_ORCHESTRA_DOWNLINK",
+	"PI_TAB_ORCHESTRA_MAILBOX_INTERVAL_MS",
+	"PI_TAB_ORCHESTRA_DOWNLINK",
+	"PI_TAB_ORCHESTRA_BOARD_DIR",
 ] as const;
 
 const STALE_MSG = "This extension ctx is stale after session replacement or reload";
@@ -144,10 +144,10 @@ describe("僵尸轮询器修复（真实装配生命周期）", () => {
 		const saved = ENV_KEYS.map((k) => [k, process.env[k]] as const);
 		process.env.PI_PPS_TEST = "1"; // 测试隔离护栏：拒绝写生产状态根
 		for (const k of ENV_KEYS) delete process.env[k];
-		process.env.PI_PROJECT_SWITCHER_STATE_ROOT = join(TMP, "s1");
+		process.env.PI_TAB_ORCHESTRA_STATE_ROOT = join(TMP, "s1");
 		const mailbox = mailboxFor("t1");
-		process.env.PI_PROJECT_SWITCHER_MAILBOX = mailbox;
-		process.env.PI_PROJECT_SWITCHER_MAILBOX_INTERVAL_MS = String(INTERVAL_MS);
+		process.env.PI_TAB_ORCHESTRA_MAILBOX = mailbox;
+		process.env.PI_TAB_ORCHESTRA_MAILBOX_INTERVAL_MS = String(INTERVAL_MS);
 		try {
 			const { s, fire, entries: hEntries, sent } = await assemble();
 			await fire("session_start", { type: "session_start", reason: "startup" }, false);
@@ -179,10 +179,10 @@ describe("僵尸轮询器修复（真实装配生命周期）", () => {
 		const saved = ENV_KEYS.map((k) => [k, process.env[k]] as const);
 		process.env.PI_PPS_TEST = "1"; // 测试隔离护栏：拒绝写生产状态根
 		for (const k of ENV_KEYS) delete process.env[k];
-		process.env.PI_PROJECT_SWITCHER_STATE_ROOT = join(TMP, "s2");
+		process.env.PI_TAB_ORCHESTRA_STATE_ROOT = join(TMP, "s2");
 		const mailbox = mailboxFor("t2");
-		process.env.PI_PROJECT_SWITCHER_MAILBOX = mailbox;
-		process.env.PI_PROJECT_SWITCHER_MAILBOX_INTERVAL_MS = String(INTERVAL_MS);
+		process.env.PI_TAB_ORCHESTRA_MAILBOX = mailbox;
+		process.env.PI_TAB_ORCHESTRA_MAILBOX_INTERVAL_MS = String(INTERVAL_MS);
 		try {
 			const { s, fire, entries: hEntries, sent } = await assemble();
 			await fire("session_start", { type: "session_start", reason: "startup" }, false);
@@ -224,10 +224,10 @@ describe("僵尸轮询器修复（真实装配生命周期）", () => {
 		process.env.PI_PPS_TEST = "1"; // 测试隔离护栏：拒绝写生产状态根
 		for (const k of ENV_KEYS) delete process.env[k];
 		const evRoot = join(TMP, "s3");
-		process.env.PI_PROJECT_SWITCHER_STATE_ROOT = evRoot;
+		process.env.PI_TAB_ORCHESTRA_STATE_ROOT = evRoot;
 		const mailbox = mailboxFor("t3");
-		process.env.PI_PROJECT_SWITCHER_MAILBOX = mailbox;
-		process.env.PI_PROJECT_SWITCHER_MAILBOX_INTERVAL_MS = String(INTERVAL_MS);
+		process.env.PI_TAB_ORCHESTRA_MAILBOX = mailbox;
+		process.env.PI_TAB_ORCHESTRA_MAILBOX_INTERVAL_MS = String(INTERVAL_MS);
 		try {
 			const { s, fire } = await assemble(true /* poison：pi 写路径与 ctx 读路径全抛 stale */);
 			await fire("session_start", { type: "session_start", reason: "startup" });
@@ -269,10 +269,10 @@ describe("僵尸轮询器修复（真实装配生命周期）", () => {
 		const saved = ENV_KEYS.map((k) => [k, process.env[k]] as const);
 		process.env.PI_PPS_TEST = "1"; // 测试隔离护栏：拒绝写生产状态根
 		for (const k of ENV_KEYS) delete process.env[k];
-		process.env.PI_PROJECT_SWITCHER_STATE_ROOT = join(TMP, "s4");
+		process.env.PI_TAB_ORCHESTRA_STATE_ROOT = join(TMP, "s4");
 		const mailbox = mailboxFor("t4");
-		process.env.PI_PROJECT_SWITCHER_MAILBOX = mailbox;
-		process.env.PI_PROJECT_SWITCHER_MAILBOX_INTERVAL_MS = String(INTERVAL_MS);
+		process.env.PI_TAB_ORCHESTRA_MAILBOX = mailbox;
+		process.env.PI_TAB_ORCHESTRA_MAILBOX_INTERVAL_MS = String(INTERVAL_MS);
 		try {
 			const { s, fire, entries: hEntries, sent } = await assemble();
 			assert.ok(s.mailboxPoll, "注册即首启（旧版行为保留）");

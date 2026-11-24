@@ -61,7 +61,7 @@ test("parseForegroundProbe：attached≥1 即算 attach（数值列非布尔）"
 /* ---- tick 集成：真值表驱动 ticker idle 注入线 ---- */
 
 // 本文件全部用例的模块级状态根隔离（同 board.test.ts 口径）
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-fg-gate-root-"));
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-fg-gate-root-"));
 
 const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "fg-gate", ...e });
 

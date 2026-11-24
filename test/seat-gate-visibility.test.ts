@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 process.env.PI_PPS_TEST = "1";
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-seatgate-vis-state-"));
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-seatgate-vis-state-"));
 
 import {
 	SeatGateVisibilityCounter,

@@ -10,7 +10,7 @@
  *
  * The answer's trip back to the tab is real too: a CtlServer stands in for the
  * tab's control plane on the real socket path, and the mailbox is a temp dir
- * (PI_PROJECT_SWITCHER_MAILBOX) so the test never touches the user's mailbox.
+ * (PI_TAB_ORCHESTRA_MAILBOX) so the test never touches the user's mailbox.
  */
 
 import assert from "node:assert/strict";
@@ -110,16 +110,16 @@ async function withSteward(
 	// STATE_ROOT isolation: snapshots/ctl sockets must never pollute the real state root.
 	const stateRoot = mkdtempSync(join(tmpdir(), "pps-wire-state-"));
 	process.env.STATE_ROOT_ENV_VAR = stateRoot;
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = stateRoot; // dispositions 账本逐调用读（场地隔离）
-	// 场地净化：测试可能在被派遣 tab 进程里跑（继承 PI_PROJECT_SWITCHER_TAB/
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = stateRoot; // dispositions 账本逐调用读（场地隔离）
+	// 场地净化：测试可能在被派遣 tab 进程里跑（继承 PI_TAB_ORCHESTRA_TAB/
 	// _DOWNLINK 等派遣 env），否则 mailboxDir 解析到真实邮箱、测试邮件永远
 	// 不被轮询到（2026-11-09 disposition-ledger tab 实证 14 例全红）。逐项
 	// 备份/恢复，只影响本测试进程。
 	const hermeticEnvVars = [
-		"PI_PROJECT_SWITCHER_TAB",
-		"PI_PROJECT_SWITCHER_DOWNLINK",
-		"PI_PROJECT_SWITCHER_POLICY",
-		"PI_PROJECT_SWITCHER_KICKOFF",
+		"PI_TAB_ORCHESTRA_TAB",
+		"PI_TAB_ORCHESTRA_DOWNLINK",
+		"PI_TAB_ORCHESTRA_POLICY",
+		"PI_TAB_ORCHESTRA_KICKOFF",
 	] as const;
 	const savedEnv = new Map(hermeticEnvVars.map((k) => [k, process.env[k]]));
 	for (const k of hermeticEnvVars) delete process.env[k];
@@ -274,7 +274,7 @@ async function withSteward(
 		rmSync(ctlSocketPath(originId), { force: true });
 		rmSync(stateRoot, { recursive: true, force: true });
 		delete process.env.STATE_ROOT_ENV_VAR;
-		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 		delete process.env[MAILBOX_DIR_ENV_VAR];
 		delete process.env[MAILBOX_INTERVAL_ENV_VAR];
 		for (const [k, v] of savedEnv) {
@@ -726,10 +726,10 @@ test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解
 	const win = wins[0];
 	if (!win) return;
 	const regFile = join(mkdtempSync(join(tmpdir(), "pps-wire-reg-")), "tabs.json");
-	process.env.PI_PROJECT_SWITCHER_REGISTRY = regFile;
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
 		await withSteward(async (s) => {
-			const stateRoot = process.env.PI_PROJECT_SWITCHER_STATE_ROOT!;
+			const stateRoot = process.env.PI_TAB_ORCHESTRA_STATE_ROOT!;
 			const now = Date.now();
 			const min = (n: number) => new Date(now - n * 60000).toISOString();
 			// 该窗口在本 registry 里是受管 tab（origin = 本测试 origin）
@@ -800,7 +800,7 @@ test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解
 			presentedAnomaly.clear();
 		});
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 		presentedAnomaly.clear();
 		rmSync(join(regFile, ".."), { recursive: true, force: true });
 	}
@@ -813,8 +813,8 @@ test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解
  */
 test("portfolio 定点查询发 tab 级 read（清异常/退场未读），不带 deliveryId", async () => {
 	const stateRoot = mkdtempSync(join(tmpdir(), "pps-pf-state-"));
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = stateRoot;
-	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = stateRoot;
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = stateRoot;
+	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = stateRoot;
 	const tools = new Map<string, { execute: (...a: never[]) => Promise<unknown> }>();
 	const api = {
 		on() {},
@@ -856,8 +856,8 @@ test("portfolio 定点查询发 tab 级 read（清异常/退场未读），不�
 		assert.ok(reads.some((r) => r["tab"] === "tab-pf" && r["deliveryId"] === undefined), "发了 tab 级 read（无 deliveryId）");
 		assert.ok(reads.some((r) => r["deliveryId"] === "pf-d1"), "未读投递同时逐条销读");
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-		delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
 		rmSync(stateRoot, { recursive: true, force: true });
 	}
 });
@@ -1085,7 +1085,7 @@ const rowOf = (p: any, label: string) => (!p || p.degraded) ? undefined : projec
 
 test("层 A 接线：session_start 不再注入纪律回顾卡（退役拍板：硬闸承载反思点）", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-violation-wire-"));
-	const prev = process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+	const prev = process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 	try {
 		// 上一回合 16 连违规种进隔离状态根：即便升级档成立也不再注入
 		await withSteward(
@@ -1093,7 +1093,7 @@ test("层 A 接线：session_start 不再注入纪律回顾卡（退役拍板：
 				assert.equal(s.sent.filter((m) => m.customType === "tab-violation-recall").length, 0, "回顾卡注入已退役");
 			},
 			() => {
-				process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir;
+				process.env.PI_TAB_ORCHESTRA_STATE_ROOT = dir;
 				writeFileSync(
 					join(dir, "violation-state.json"),
 					JSON.stringify({ lastTurnViolations: 16, lastTurnSoftThreshold: 3, lastTurnAt: "2026-11-18T01:24:00.000Z", streak: 6 }),
@@ -1102,8 +1102,8 @@ test("层 A 接线：session_start 不再注入纪律回顾卡（退役拍板：
 			},
 		);
 	} finally {
-		if (prev === undefined) delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-		else process.env.PI_PROJECT_SWITCHER_STATE_ROOT = prev;
+		if (prev === undefined) delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		else process.env.PI_TAB_ORCHESTRA_STATE_ROOT = prev;
 		rmSync(dir, { recursive: true, force: true });
 	}
 });

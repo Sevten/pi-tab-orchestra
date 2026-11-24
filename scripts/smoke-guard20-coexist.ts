@@ -15,7 +15,7 @@ import { openRegistry } from "../domain/ownership.ts";
 
 const STATE = mkdtempSync(join(tmpdir(), "pps-smoke-g20-"));
 process.env.PI_PPS_TEST = "1";
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE;
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE;
 
 let failed = 0;
 const check = (name: string, ok: boolean, detail = "") => {

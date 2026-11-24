@@ -10,7 +10,7 @@
  * 「纪律回顾卡退役」拍板退役；落盘记账保留——零成本基线，将来可复活）。
  *
  * 落盘位置：`STATE_ROOT/violation-state.json`（场次级；STATE_ROOT 可由
- * `PI_PROJECT_SWITCHER_STATE_ROOT` 覆盖——测试因此天然隔离，写路径另过测试护栏）。
+ * `PI_TAB_ORCHESTRA_STATE_ROOT` 覆盖——测试因此天然隔离，写路径另过测试护栏）。
  *
  * 向后兼容（章程硬约束）：文件不存在 / 解析失败 / 字段缺失或类型不对 → 一律按
  * 零违规处理（`emptyViolationState()`），绝不因状态文件坏掉而阻塞会话开工。

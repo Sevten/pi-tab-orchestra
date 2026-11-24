@@ -118,7 +118,7 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
   扩展工具如 web_search/MCP）。
 - **启用口径 = 席位**：origin 席与 registry 钉座 `seat=pm` 启用；纯 worker 席不启用
   （受 toolPolicy 约束）；无钉座老记录保守回退不启用。
-- 配置优先级：env `PI_PROJECT_SWITCHER_ORIGIN_BUDGET`（JSON 整体覆盖）>
+- 配置优先级：env `PI_TAB_ORCHESTRA_ORIGIN_BUDGET`（JSON 整体覆盖）>
   项目级 `.pi/origin-budget.json` > 内置默认；字段：`enabled` / `softThreshold` /
   `exemptTools`。**显式关闭**：`{"enabled": false}`（文件或 env）。
 - 老配置兼容：`longTools`（黑名单语义）按并集并入 `exemptTools`，不崩、不会变成全豁免；
@@ -205,10 +205,10 @@ node scripts/e2e-route.ts         # 真机 e2e（隔离 tmux socket，零模型�
 - 脚本断言写的是**产品现状**：产品口径变更（重构路径、解析口径、字段/入口退役）必须同单
   改脚本断言；断了无人复跑即「守卫自己坏了」（2026-11-17 体检：12 冒烟中 3 真坏）。
 - 不许为了让脚本通过改产品代码；发现产品缺陷上报，不在脚本单里动手。
-- 隔离场地是硬要求：`mkdtemp` + `PI_PROJECT_SWITCHER_STATE_ROOT`/台账目录指 tmp，禁写
-  `~/.pi/agent/pi-project-switcher`。
+- 隔离场地是硬要求：`mkdtemp` + `PI_TAB_ORCHESTRA_STATE_ROOT`/台账目录指 tmp，禁写
+  `~/.pi/agent/pi-tab-orchestra`。
 
-全回路验证靠真实模型调用与实际使用。新会话的标签、投递记录、面包屑等状态存于 `~/.pi/agent/pi-project-switcher/`，格式变更向后兼容（老 tab 进程可能仍在跑）。
+全回路验证靠真实模型调用与实际使用。新会话的标签、投递记录、面包屑等状态存于 `~/.pi/agent/pi-tab-orchestra/`，格式变更向后兼容（老 tab 进程可能仍在跑）。
 
 ## License
 

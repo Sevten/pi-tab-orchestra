@@ -21,7 +21,7 @@ import { assertNotProductionStateRoot, productionStateRoot } from "../core/test-
 // 1) 自声明：本进程后续所有写路径受护栏看管（结构性隔离，非约定隔离）
 process.env.PI_PPS_TEST = "1";
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-leak-sentinel-"));
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE_ROOT;
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
 after(() => rmSync(STATE_ROOT, { recursive: true, force: true }));
 
 /** 生产根全量清单：相对路径 → (size, mtimeMs)。含 events/tabs.json/snapshot 等一切。 */
@@ -91,7 +91,7 @@ test("泄漏哨兵：隔离根不触发护栏（阴性对照）", () => {
 /** 供 npm 外直跑验证：子进程模拟「忘记设 env 的裸 node --test」场景，护栏必须兜住。 */
 if (process.env["PPS_LEAK_SENTINEL_PROBE"] === "1") {
 	const r = spawnSync(process.execPath, ["--test", new URL(import.meta.url).pathname], {
-		env: { ...process.env, NODE_ENV: "test", PI_PPS_TEST: undefined, PPS_LEAK_SENTINEL_PROBE: undefined, PI_PROJECT_SWITCHER_STATE_ROOT: undefined },
+		env: { ...process.env, NODE_ENV: "test", PI_PPS_TEST: undefined, PPS_LEAK_SENTINEL_PROBE: undefined, PI_TAB_ORCHESTRA_STATE_ROOT: undefined },
 		encoding: "utf8",
 	});
 	console.log("probe exit:", r.status, /pps-test-guard/.test(r.stdout + r.stderr) ? "guard-fired" : "guard-MISSING");

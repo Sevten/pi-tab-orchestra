@@ -25,7 +25,7 @@ import type { TabRecord } from "../domain/ownership.ts";
 process.env.PI_PPS_TEST = "1";
 // 事件写点隔离（route 事件/downlink 双写落 eventsRoot，与 route.test.ts 同思路）
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-route-anchor-state-"));
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE_ROOT;
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
 
 const STEWARD = "/opt/workspace/steward";
 const OTHER = "/opt/workspace/projects/tts";

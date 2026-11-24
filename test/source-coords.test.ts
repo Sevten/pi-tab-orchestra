@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 // 测试隔离：事件/台账绝不写生产状态根（对齐 test/dispatch.test.ts 的做法）
 const TEST_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-coords-state-"));
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT ??= TEST_STATE_ROOT;
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT ??= TEST_STATE_ROOT;
 import { sourceCoordsLine } from "../dispatch/templates.ts";
 import type { DispatchPlan } from "../dispatch/dispatch.ts";
 
 import { after } from "node:test";
 
-process.env.PI_PROJECT_SWITCHER_MAILBOX = mkdtempSync(join(tmpdir(), "pps-coords-mailbox-")); // 邮箱根隔离（2026-11-23 假提问事故防线）：downlink 不落生产邮箱
+process.env.PI_TAB_ORCHESTRA_MAILBOX = mkdtempSync(join(tmpdir(), "pps-coords-mailbox-")); // 邮箱根隔离（2026-11-23 假提问事故防线）：downlink 不落生产邮箱
 
 after(() => rmSync(TEST_STATE_ROOT, { recursive: true, force: true }));
 

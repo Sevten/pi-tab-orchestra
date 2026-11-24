@@ -54,7 +54,7 @@ describe("idleSeatGate（两条注入线同一判定）", () => {
 describe("④ 门禁否决留痕（wake-gate 事件）", () => {
 	test("logWakeGate：否决 reason 落结构化事件，source 标明注入线", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "seat-gate-trace-"));
-		const KEY = "PI_PROJECT_SWITCHER_STATE_ROOT";
+		const KEY = "PI_TAB_ORCHESTRA_STATE_ROOT";
 		const prev = process.env[KEY];
 		process.env[KEY] = dir;
 		try {

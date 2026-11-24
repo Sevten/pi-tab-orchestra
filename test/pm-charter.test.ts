@@ -17,7 +17,7 @@ import { openRegistry, type TabRecord } from "../domain/ownership.ts";
 /** 临时 registry 写行替身（身份单账本：席位判定读 registry）。 */
 function registryUpsert(record: TabRecord): void {
 	const file = join(TMP, "tabs-inject.json");
-	process.env.PI_PROJECT_SWITCHER_REGISTRY = file;
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = file;
 	openRegistry(file).upsert(record);
 }
 import { listDownlinksFor } from "../delivery/downlink.ts";
@@ -123,7 +123,7 @@ describe("注入行为（session_start / session_compact 同一判定）", () =>
 	function fakePi(sessionId: string | undefined, mailbox?: string, entries: unknown[] = []): { sent: string[]; pi: never } {
 		const sent: string[] = [];
 		// 身份单账本：席位判定读 registry（selfTabRecordBySession）；测试经
-		// PI_PROJECT_SWITCHER_REGISTRY 注入临时 registry 文件。
+		// PI_TAB_ORCHESTRA_REGISTRY 注入临时 registry 文件。
 		if (mailbox && sessionId) {
 			registryUpsert({
 				windowId: "@t", label: sessionId, project: TMP, createdAt: "t",
@@ -144,7 +144,7 @@ describe("注入行为（session_start / session_compact 同一判定）", () =>
 
 	test("压缩重注后块仍在：session_compact 触发同一注入路径（PM 席）", async () => {
 		const { registerPmCharter } = await import("../board/pm-charter.ts");
-		process.env.PI_PROJECT_SWITCHER_REGISTRY = join(TMP, "tabs-inject.json");
+		process.env.PI_TAB_ORCHESTRA_REGISTRY = join(TMP, "tabs-inject.json");
 		const { openRegistry } = await import("../domain/ownership.ts");
 		openRegistry(join(TMP, "tabs-inject.json")).upsert({
 			windowId: "@t", label: "pm-1", project: TMP, createdAt: "t",
@@ -157,7 +157,7 @@ describe("注入行为（session_start / session_compact 同一判定）", () =>
 		assert.ok(sent[0].includes("# CHARTER-PM"));
 		const again = buildPmCharterBlock();
 		assert.equal(sent[0], again, "重注内容与首注确定性一致");
-		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	});
 
 	/** 在场章程条目替身（custom_message 形态，与 pi.sendMessage 落账同构）。 */
@@ -168,7 +168,7 @@ describe("注入行为（session_start / session_compact 同一判定）", () =>
 		const { sent, pi } = fakePi("pm-1", pmMailbox);
 		registerPmCharter(pi, {} as never);
 		assert.equal(sent.length, 2, "无在场条目，session_start + compact 均注入");
-		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	});
 
 	test("幂等守卫 ②：会话已含同源条目 → session_start 跳过，压缩照注", async () => {
@@ -178,7 +178,7 @@ describe("注入行为（session_start / session_compact 同一判定）", () =>
 		registerPmCharter(pi, {} as never);
 		assert.equal(sent.length, 1, "session_start 跳过，仅 session_compact 无条件补注");
 		assert.equal(sent[0], block, "压缩补注内容同源");
-		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	});
 
 	test("幂等守卫 ③：在场条目但内容不同（正本已改）→ 照注", async () => {
@@ -187,7 +187,7 @@ describe("注入行为（session_start / session_compact 同一判定）", () =>
 		registerPmCharter(pi, {} as never);
 		assert.equal(sent.length, 2, "内容不同照注：session_start + compact 均注入");
 		assert.equal(sent[0], buildPmCharterBlock());
-		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	});
 	test("工人席/origin 席零注入（阴性对照）", async () => {
 		const { registerPmCharter } = await import("../board/pm-charter.ts");
@@ -201,11 +201,11 @@ describe("注入行为（session_start / session_compact 同一判定）", () =>
 			unlinkSync(join(workerMailbox, "dl-w-1-tb-1.json"));
 		}
 		// origin 席：无派遣身份（registry 无行）
-		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 		const { sent: sent2, pi: pi2 } = fakePi("o-1");
 		registerPmCharter(pi2, {} as never);
 		assert.equal(sent2.length, 0, "origin 席不得注入");
-		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	});
 });
 

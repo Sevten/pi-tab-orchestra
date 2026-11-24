@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-seattool-state-"));
 process.env.PI_PPS_TEST = "1";
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE_ROOT;
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
 
 import { setTabSeat, isSeatAction, normalizeSeatWindowId, SEAT_ACTIONS, type SeatOpDeps } from "../domain/seat-op.ts";
 import { openRegistry, resolveSeat, type TabRecord } from "../domain/ownership.ts";
@@ -153,8 +153,8 @@ describe("tab_seat 变更语义（seatSetPatch + 事件留痕）", () => {
 	});
 	test("每次改动 emitEvent system(seat-set) 留痕，by 署名随调用方", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "pps-seattool-evt-"));
-		const prev = process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-		process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir;
+		const prev = process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		process.env.PI_TAB_ORCHESTRA_STATE_ROOT = dir;
 		try {
 			await setTabSeat(makeDeps(), "@1", "pm", "agent:tab_seat");
 			await setTabSeat(makeDeps({ tabs: [rec({ windowId: "@5", label: "w5" })] }), "@5", "clear", "user:/seat");
@@ -169,8 +169,8 @@ describe("tab_seat 变更语义（seatSetPatch + 事件留痕）", () => {
 			assert.ok(agentEvt, "agent 署名事件在案");
 			assert.ok(userEvt, "user 署名事件在案（同一事件流）");
 		} finally {
-			if (prev === undefined) delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-			else process.env.PI_PROJECT_SWITCHER_STATE_ROOT = prev;
+			if (prev === undefined) delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+			else process.env.PI_TAB_ORCHESTRA_STATE_ROOT = prev;
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});

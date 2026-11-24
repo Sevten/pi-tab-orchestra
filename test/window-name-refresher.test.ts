@@ -24,7 +24,7 @@ import type { TabRecord } from "../domain/ownership.ts";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-wnr-"));
 process.env.PI_PPS_TEST = "1";
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE_ROOT;
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
 after(() => rmSync(STATE_ROOT, { recursive: true, force: true }));
 
 const row = (over: Partial<TabRecord> = {}): TabRecord => ({

@@ -103,8 +103,8 @@ function mkGcFixture(): GcFixture {
 	const ctl = join(root, "ctl");
 	mkdirSync(boardDir, { recursive: true });
 	mkdirSync(ctl, { recursive: true });
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
-	process.env.PI_PROJECT_SWITCHER_BOARD_DIR = boardDir;
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = root;
+	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = boardDir;
 	// 台账：done-tab 已回执行（历史总账，不得碰）；orphan-1 无台账行
 	writeFileSync(join(boardDir, "origin.json"), JSON.stringify({
 		v: 1, updatedAt: NOW,
@@ -128,8 +128,8 @@ function mkGcFixture(): GcFixture {
 }
 
 function rmGcFixture(f: GcFixture): void {
-	delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-	delete process.env.PI_PROJECT_SWITCHER_BOARD_DIR;
+	delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+	delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
 	rmSync(f.root, { recursive: true, force: true });
 }
 

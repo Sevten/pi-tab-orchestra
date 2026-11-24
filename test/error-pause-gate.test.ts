@@ -62,7 +62,7 @@ describe("errorPauseGate（idle 线与 watchdog 线同一判定）", () => {
 describe("② 快照取数 → 留痕（board.errorPauseRejectReason）", () => {
 	test("快照含错误 → 暂停；wake-gate 留痕 reason=error-pause:llm-error-streak", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "pps-error-pause-"));
-		const KEY = "PI_PROJECT_SWITCHER_STATE_ROOT";
+		const KEY = "PI_TAB_ORCHESTRA_STATE_ROOT";
 		const prev = process.env[KEY];
 		process.env[KEY] = dir;
 		try {
@@ -110,7 +110,7 @@ describe("② 快照取数 → 留痕（board.errorPauseRejectReason）", () => 
 	});
 	test("正常快照（无错误）→ 放行", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "pps-error-clean-"));
-		const KEY = "PI_PROJECT_SWITCHER_STATE_ROOT";
+		const KEY = "PI_TAB_ORCHESTRA_STATE_ROOT";
 		const prev = process.env[KEY];
 		process.env[KEY] = dir;
 		try {

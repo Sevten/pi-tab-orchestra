@@ -30,7 +30,7 @@ import {
 
 // 事件写路径须有显式状态根（测试绝不写生产根），同 downlink.test.ts 口径。
 const TEST_STATE_ROOT = mkStateTmp(join(stateTmpdir(), "pps-dl-tx-state-"));
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = TEST_STATE_ROOT;
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = TEST_STATE_ROOT;
 process.env.PI_PPS_EVENTS_PROJECT = process.env.PI_PPS_EVENTS_PROJECT ?? "test-junk";
 afterAll(() => rmState(TEST_STATE_ROOT, { recursive: true, force: true }));
 

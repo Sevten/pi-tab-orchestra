@@ -22,8 +22,8 @@ import { buildBoardText, cachedOwnershipModel, collectRecords, refreshOwnershipC
 import { renderBoard, resolveRecentWindowMs } from "../domain/board-core.ts";
 
 const root = mkdtempSync(join(tmpdir(), "smoke-board-"));
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
-process.env.PI_PROJECT_SWITCHER_BOARD_DIR = join(root, "board");
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = root;
+process.env.PI_TAB_ORCHESTRA_BOARD_DIR = join(root, "board");
 
 const failures: string[] = [];
 const expect = (name: string, cond: boolean, invariant: string): void => {

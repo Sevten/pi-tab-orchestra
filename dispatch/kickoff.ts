@@ -31,7 +31,7 @@ import {
 import { join } from "node:path";
 import { emitEvent } from "../core/events.ts";
 
-export const KICKOFF_ENV_VAR = "PI_PROJECT_SWITCHER_KICKOFF";
+export const KICKOFF_ENV_VAR = "PI_TAB_ORCHESTRA_KICKOFF";
 
 export interface KickoffEnv {
 	nonce: string;
@@ -111,7 +111,7 @@ export function discardKickoffMail(dir: string, nonce: string): void {
 /* ------------------------------------------------------------------ */
 
 /** kick 邮件老化 TTL env（毫秒）。 */
-export const KICK_TTL_ENV_VAR = "PI_PROJECT_SWITCHER_KICK_TTL_MS";
+export const KICK_TTL_ENV_VAR = "PI_TAB_ORCHESTRA_KICK_TTL_MS";
 /** 默认 24h：kick 只在派遣后的就绪窗内有效（watcher 超时 90s），24h 后必是残留。 */
 export const DEFAULT_KICK_TTL_MS = 24 * 3600 * 1000;
 

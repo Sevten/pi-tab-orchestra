@@ -41,7 +41,7 @@ const type = (where, text) => {
 	sh(["send-keys", "-t", where, "Enter"]);
 };
 
-const CTL = join(homedir(), ".pi", "agent", "pi-project-switcher", "ctl");
+const CTL = join(homedir(), ".pi", "agent", "pi-tab-orchestra", "ctl");
 
 /**
  * The extension self-publishes a snapshot (with its project cwd) at
@@ -139,7 +139,7 @@ sh([
 	"-t",
 	`${SESS}:steward`,
 	"-l",
-	`PI_PROJECT_SWITCHER_MAILBOX=${MAILBOX} PI_PROJECT_SWITCHER_MAILBOX_INTERVAL_MS=300 pi`,
+	`PI_TAB_ORCHESTRA_MAILBOX=${MAILBOX} PI_TAB_ORCHESTRA_MAILBOX_INTERVAL_MS=300 pi`,
 ]);
 sh(["send-keys", "-t", `${SESS}:steward`, "Enter"]);
 
@@ -159,7 +159,7 @@ const marker = JSON.stringify({
 	mailbox: MAILBOX,
 });
 sh(["new-window", "-d", "-t", SESS, "-n", "tab", "-c", TAB]);
-sh(["send-keys", "-t", `${SESS}:tab`, "-l", `PI_PROJECT_SWITCHER_TAB='${marker}' pi`]);
+sh(["send-keys", "-t", `${SESS}:tab`, "-l", `PI_TAB_ORCHESTRA_TAB='${marker}' pi`]);
 sh(["send-keys", "-t", `${SESS}:tab`, "Enter"]);
 const tabReady = await waitForText(
 	() => Boolean(sessionIdFor(TAB)) && capture(`${SESS}:tab`).includes(TAB),

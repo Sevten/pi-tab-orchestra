@@ -7,7 +7,7 @@
  * origin 销毁工具。/return-project --close 的立即退出仍是显式手段。
  *
  * 配置（就近优先，0 = 禁用）：
- *   1. env PI_PROJECT_SWITCHER_TAB_IDLE_MINUTES（派遣方可 per-tab 覆盖）
+ *   1. env PI_TAB_ORCHESTRA_TAB_IDLE_MINUTES（派遣方可 per-tab 覆盖）
  *   2. 项目级 .pi/tab-idle.json 的 {"idleTimeoutMinutes": 20}
  *   3. 默认 1440 分钟 = 24h（2026-11-11 晨会拍板：5 分钟默认过激，idle-exit
  *      机制本身保留，只放宽时长；env/文件可调语义不变）
@@ -19,7 +19,7 @@
  * 本模块只做纯逻辑（配置解析、计时判定、留痕邮件）；pi/tmux 接线在 index.ts。
  */
 
-export const IDLE_ENV_VAR = "PI_PROJECT_SWITCHER_TAB_IDLE_MINUTES";
+export const IDLE_ENV_VAR = "PI_TAB_ORCHESTRA_TAB_IDLE_MINUTES";
 export const IDLE_CONFIG_FILE = ".pi/tab-idle.json";
 export const DEFAULT_IDLE_MINUTES = 1440;
 

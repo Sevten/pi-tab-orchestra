@@ -24,12 +24,12 @@ test("M3 接线：同项目往返 ≥3 且穿插在场 → 一次性 sendUserMes
 	const userMessages: string[] = [];
 	const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
 	const stateRoot = mkdtempSync(join(tmpdir(), "pps-m3-state-"));
-	const savedRoot = process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-	const savedTab = process.env.PI_PROJECT_SWITCHER_TAB;
-	const savedDl = process.env.PI_PROJECT_SWITCHER_DOWNLINK;
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = stateRoot;
-	delete process.env.PI_PROJECT_SWITCHER_TAB;
-	delete process.env.PI_PROJECT_SWITCHER_DOWNLINK;
+	const savedRoot = process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+	const savedTab = process.env.PI_TAB_ORCHESTRA_TAB;
+	const savedDl = process.env.PI_TAB_ORCHESTRA_DOWNLINK;
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = stateRoot;
+	delete process.env.PI_TAB_ORCHESTRA_TAB;
+	delete process.env.PI_TAB_ORCHESTRA_DOWNLINK;
 
 	const api = {
 		on(event: string, handler: (event: unknown, ctx: unknown) => unknown) {
@@ -107,11 +107,11 @@ test("M3 接线：同项目往返 ≥3 且穿插在场 → 一次性 sendUserMes
 	} finally {
 		await fire("session_shutdown", { type: "session_shutdown" });
 		await new Promise((r) => setTimeout(r, 120)); // 轮询器/定时器收尾窗口
-		if (savedRoot !== undefined) process.env.PI_PROJECT_SWITCHER_STATE_ROOT = savedRoot;
-		else delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-		if (savedTab !== undefined) process.env.PI_PROJECT_SWITCHER_TAB = savedTab;
-		if (savedDl !== undefined) process.env.PI_PROJECT_SWITCHER_DOWNLINK = savedDl;
-		else delete process.env.PI_PROJECT_SWITCHER_DOWNLINK;
+		if (savedRoot !== undefined) process.env.PI_TAB_ORCHESTRA_STATE_ROOT = savedRoot;
+		else delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		if (savedTab !== undefined) process.env.PI_TAB_ORCHESTRA_TAB = savedTab;
+		if (savedDl !== undefined) process.env.PI_TAB_ORCHESTRA_DOWNLINK = savedDl;
+		else delete process.env.PI_TAB_ORCHESTRA_DOWNLINK;
 		rmSync(mailbox, { recursive: true, force: true });
 		rmSync(stateRoot, { recursive: true, force: true });
 	}

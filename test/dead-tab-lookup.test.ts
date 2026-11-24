@@ -17,7 +17,7 @@ import type { TabEvent } from "../core/events.ts";
 
 function tempRoot(): string {
 	const dir = mkdtempSync(join(tmpdir(), "pps-dead-tab-"));
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = dir;
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = dir;
 	return dir;
 }
 
@@ -75,7 +75,7 @@ test("①registry 行 + close 事件 → 结构化身份命中（label/sessionId
 		assert.match(msg, /tab_spawn mode=clean/);
 		assert.match(msg, /Iron rule/);
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 		rmSync(root, { recursive: true, force: true });
 	}
 });
@@ -95,7 +95,7 @@ test("②registry 行已清但事件留身份（含 windowId 命中路径）→ 
 		const msg = formatDeadTabMessage(hit);
 		assert.match(msg, /tab_spawn mode=adopt/); // 三选一建议在场
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 		rmSync(root, { recursive: true, force: true });
 	}
 });
@@ -114,7 +114,7 @@ test("③close 优先于 exit（同会话两条终态事件取最新 close 的�
 		assert.equal(hit.closeReason, "origin 处置");
 		assert.equal(hit.forced, false);
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 		rmSync(root, { recursive: true, force: true });
 	}
 });
@@ -126,14 +126,14 @@ test("④真未知窗口（registry 与事件皆无）→ null，调用方保持
 		assert.equal(findDeadTabIdentity("@999", [], readAllTabEvents(root)), null);
 		assert.equal(findDeadTabIdentity("@999", [closedRow], readAllTabEvents(root)), null, "windowId 不匹配即未知");
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 		rmSync(root, { recursive: true, force: true });
 	}
 });
 
 test("⑤events 目录不存在 → 空事件流（不抛）；无事件但有行 → 身份命中无关闭信息", () => {
 	const root = mkdtempSync(join(tmpdir(), "pps-dead-tab-"));
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = root;
 	try {
 		assert.deepEqual(readAllTabEvents(root), []);
 		const hit = findDeadTabIdentity("@55", [closedRow], []);
@@ -144,7 +144,7 @@ test("⑤events 目录不存在 → 空事件流（不抛）；无事件但有�
 		assert.match(msg, /worker-a/);
 		assert.match(msg, new RegExp(DEAD_TAB_ADVICE.slice(0, 30).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 		rmSync(root, { recursive: true, force: true });
 	}
 });
@@ -159,7 +159,7 @@ test("⑥事件日志损坏 slug 跳过（宁缺勿假，不炸）", () => {
 		assert.ok(events.length >= 1);
 		assert.ok(findDeadTabIdentity("@77", [], events));
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 		rmSync(root, { recursive: true, force: true });
 	}
 });
@@ -172,7 +172,7 @@ test("⑦工具接线：tab_message 寻址死 tab → 结构化建议（含 labe
 	// 死 tab：registry 曾有行（已随 close 清账）+ close 事件留身份。
 	const root = tempRoot();
 	const regFile = join(root, "tabs.json");
-	process.env.PI_PROJECT_SWITCHER_REGISTRY = regFile;
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
 		const { openRegistry } = await import("../domain/ownership.ts");
 		const { appendEvent } = await import("../core/events.ts");
@@ -229,8 +229,8 @@ test("⑦工具接线：tab_message 寻址死 tab → 结构化建议（含 labe
 		assert.match(unknownMsg, /not a managed tab/);
 		assert.doesNotMatch(unknownMsg, /tab_reopen sessionId=/);
 	} finally {
-		delete process.env.PI_PROJECT_SWITCHER_REGISTRY;
-		delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 		rmSync(root, { recursive: true, force: true });
 	}
 });

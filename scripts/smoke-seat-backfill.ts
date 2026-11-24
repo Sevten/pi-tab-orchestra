@@ -19,7 +19,7 @@ import { join } from "node:path";
 
 const STATE = mkdtempSync(join(tmpdir(), "pps-smoke-backfill-"));
 process.env.PI_PPS_TEST = "1";
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = STATE;
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE;
 process.env.PI_PPS_EVENTS_PROJECT = "smoke-junk";
 
 let failed = 0;

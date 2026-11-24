@@ -20,8 +20,8 @@ import { after as afterAll } from "node:test";
 
 // 单 1 必修 2：派遣会落 spawn 事件——状态根必须显式隔离（绝不写生产根）。
 const TEST_STATE_ROOT = mkStateTmp(joinPath(stateTmpdir(), "pps-dispatch-state-"));
-process.env.PI_PROJECT_SWITCHER_STATE_ROOT = TEST_STATE_ROOT;
-process.env.PI_PROJECT_SWITCHER_MAILBOX = mkStateTmp(joinPath(stateTmpdir(), "pps-dispatch-mailbox-")); // 邮箱根隔离（2026-11-23 假提问事故防线）：downlink 不落生产邮箱
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = TEST_STATE_ROOT;
+process.env.PI_TAB_ORCHESTRA_MAILBOX = mkStateTmp(joinPath(stateTmpdir(), "pps-dispatch-mailbox-")); // 邮箱根隔离（2026-11-23 假提问事故防线）：downlink 不落生产邮箱
 
 process.env.PI_PPS_EVENTS_PROJECT = process.env.PI_PPS_EVENTS_PROJECT ?? "test-junk";
 afterAll(() => rmState(TEST_STATE_ROOT, { recursive: true, force: true }));

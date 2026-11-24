@@ -99,7 +99,7 @@ test("M1 · 状态目录不在 registry 清单，天然不拦（steward 自家�
 	assert.equal(
 		convocationToolError(tabs, {
 			toolName: "read",
-			input: { file_path: "/home/agent/.pi/agent/pi-project-switcher/tabs.json" },
+			input: { file_path: "/home/agent/.pi/agent/pi-tab-orchestra/tabs.json" },
 			seatProject: selfProject("/steward"),
 		}),
 		undefined,

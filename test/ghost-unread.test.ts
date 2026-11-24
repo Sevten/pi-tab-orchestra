@@ -24,15 +24,15 @@ function seedRoot(events: object[], ledger?: Record<string, unknown>): string {
 }
 
 function withRoot<T>(root: string, fn: () => T): T {
-	const prevRoot = process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
+	const prevRoot = process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 	const prevProj = process.env.PI_PPS_EVENTS_PROJECT;
-	process.env.PI_PROJECT_SWITCHER_STATE_ROOT = root;
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = root;
 	process.env.PI_PPS_EVENTS_PROJECT = "demo";
 	try {
 		return fn();
 	} finally {
-		if (prevRoot === undefined) delete process.env.PI_PROJECT_SWITCHER_STATE_ROOT;
-		else process.env.PI_PROJECT_SWITCHER_STATE_ROOT = prevRoot;
+		if (prevRoot === undefined) delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		else process.env.PI_TAB_ORCHESTRA_STATE_ROOT = prevRoot;
 		if (prevProj === undefined) delete process.env.PI_PPS_EVENTS_PROJECT;
 		else process.env.PI_PPS_EVENTS_PROJECT = prevProj;
 		rmSync(root, { recursive: true, force: true });
