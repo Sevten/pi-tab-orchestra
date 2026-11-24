@@ -15,6 +15,7 @@ import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileS
 import { join } from "node:path";
 import { registryPath, openRegistry } from "../domain/ownership.ts";
 import { execTmux, parseListWindows, LIST_FORMAT } from "../infra/tabs.ts";
+import { buildOwnershipModel } from "../domain/window-ownership.ts";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "../domain/snapshot.ts";
 import { emitEvent } from "../core/events.ts"; // BOARD-EVENTS-UNIFY P1：事件日志双写
 import {
@@ -79,11 +80,10 @@ export async function reconcileLedgers(opts?: {
 		if (r.code !== 0) {
 			return { marked: [], prunedSnapshots: [], skipped: "tmux list-windows failed" };
 		}
-		const wins = parseListWindows(r.stdout).filter((w) => !w.dead);
-		aliveWindowIds = new Set(wins.map((w) => w.windowId));
-		if (!legacy) {
-			legacy = { windowNames: new Set(wins.map((w) => w.name)), freshLabels: snapshotFreshLabels() };
-		}
+		// 归属模型单一装配器（2026-11-24 重构单）：存活三件套一次装配，不再手拼。
+		const m = buildOwnershipModel({ windows: parseListWindows(r.stdout), registryRows: [], freshLabels: snapshotFreshLabels() });
+		aliveWindowIds = m.aliveWindowIds;
+		if (!legacy) legacy = m.legacy;
 	}
 	// ② label→windowId 映射：registry（含已消亡行——映射以 windowId 为准）
 	const reg = openRegistry(opts?.registryFile ?? registryPath()).load();
@@ -236,11 +236,10 @@ export async function pruneLegacyLedgers(opts?: {
 		if (r.code !== 0) {
 			return { planned: [], skipped: [], written: false, skippedRound: "tmux list-windows failed" };
 		}
-		const wins = parseListWindows(r.stdout).filter((w) => !w.dead);
-		aliveWindowIds = new Set(wins.map((w) => w.windowId));
-		if (!legacy) {
-			legacy = { windowNames: new Set(wins.map((w) => w.name)), freshLabels: snapshotFreshLabels() };
-		}
+		// 归属模型单一装配器（2026-11-24 重构单）：存活三件套一次装配，不再手拼。
+		const m = buildOwnershipModel({ windows: parseListWindows(r.stdout), registryRows: [], freshLabels: snapshotFreshLabels() });
+		aliveWindowIds = m.aliveWindowIds;
+		if (!legacy) legacy = m.legacy;
 	}
 	// ② label→windowId 映射：registry
 	const reg = openRegistry(opts?.registryFile ?? registryPath()).load();

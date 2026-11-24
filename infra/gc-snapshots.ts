@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "../domain/snapshot.ts";
 import { registryPath, openRegistry } from "../domain/ownership.ts";
 import { execTmux, parseListWindows, LIST_FORMAT } from "./tabs.ts";
+import { buildOwnershipModel } from "../domain/window-ownership.ts";
 import {
 	freshLabelsFromSnapshots,
 	planSnapshotGc,
@@ -139,7 +140,11 @@ export async function gcOrphanSnapshots(opts?: {
 	log?: (msg: string) => void;
 }): Promise<GcSnapshotsResult> {
 	const log = opts?.log ?? (() => {});
+	const files = scanSnapshotFiles();
+	const freshMs = resolveLegacyFreshMs();
+	const nowMs = opts?.now?.getTime() ?? Date.now();
 	// ① 存活集合：tmux 失败 → 整轮跳过（与台账 GC 同口径，绝不误杀）。
+	// 归属模型单一装配器（2026-11-24 重构单）：存活三件套一次装配，不再手拼。
 	let aliveWindowIds = opts?.aliveWindowIds;
 	let legacy = opts?.legacy;
 	if (!aliveWindowIds) {
@@ -147,13 +152,10 @@ export async function gcOrphanSnapshots(opts?: {
 		if (r.code !== 0) {
 			return { candidates: [], skipped: [], written: false, skippedRound: "tmux list-windows failed" };
 		}
-		const wins = parseListWindows(r.stdout).filter((w) => !w.dead);
-		aliveWindowIds = new Set(wins.map((w) => w.windowId));
+		const m = buildOwnershipModel({ windows: parseListWindows(r.stdout), registryRows: [], freshLabels: freshLabelsFromSnapshots(files, freshMs, nowMs) });
+		aliveWindowIds = m.aliveWindowIds;
+		if (!legacy) legacy = m.legacy;
 	}
-	// ② 快照扫描 + 新鲜集（与渲染/watchdog 同一口径：freshLabelsFromSnapshots）
-	const files = scanSnapshotFiles();
-	const freshMs = resolveLegacyFreshMs();
-	const nowMs = opts?.now?.getTime() ?? Date.now();
 	if (!legacy) {
 		legacy = { windowNames: new Set<string>(), freshLabels: freshLabelsFromSnapshots(files, freshMs, nowMs) };
 	}

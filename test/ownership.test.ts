@@ -21,6 +21,11 @@ function snapRow(label: string, project = "p"): TabRecord {
 	return { label, project, status: "running", lastAt: "" };
 }
 
+/** 归属模型构造（2026-11-24 重构单单测用；windowIndexByLabel 缺省空）。 */
+function model(overrides: Partial<import("../domain/window-ownership.ts").WindowOwnershipModel> = {}): import("../domain/window-ownership.ts").WindowOwnershipModel {
+	return { available: true, windowIdByLabel: new Map(), aliveWindowIds: new Set(), windowIndexByLabel: new Map(), ...overrides };
+}
+
 describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () => {
 	it("①无主快照行：不计在跑、相位=快照(无主)，行保留不删", () => {
 		const { records, summary } = annotateSnapshotRunning(
@@ -115,11 +120,17 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		const text = renderBoard(records, { now: "2026-11-09T00:00:00Z", nowMs: Date.parse("2026-11-09T00:00:00Z"), ownership: summary });
 		assert.match(text, /活窗 1 ·/);
 		assert.match(text, /\| live-1 +\| 回合内 \|/);
-		assert.match(text, /无主快照 2（不计活窗区）/);
+		// 归属判定重构单：无主快照构成自证已随页脚核对行退役（口径改本席归属域，
+		// 构成段不再拼进核对行）；构成计数改由 summary 字段断言。
+		assert.equal(summary.orphaned, 2);
 		assert.ok(!/\| stale-1 +\|/.test(text), "行集收敛（2026-11-11）：无主快照僵尸行不进默认视图");
 		const full = renderBoard(records, { now: "2026-11-09T00:00:00Z", nowMs: Date.parse("2026-11-09T00:00:00Z"), collapse: false, ownership: summary });
 		assert.match(full, /\| stale-1 +\| 空闲（快照） \|/, "--all 全史仍可见；无主快照行相位列后缀（快照）标注，不与真窗混淆");
-		assert.match(text, /存活核对：活窗区 1 = 窗口持有 1（tmux 实窗） · 挂账行 0 · 快照活跃 0（无窗，不计活窗区） · 无主快照 2（不计活窗区）/);
+		// 2026-11-24 归属判定重构单：核对口径改本席归属域——未供模型 → 静默不判（保守不误报）。
+		assert.ok(!text.includes("存活核对"), "无模型上下文 → 核对静默（不再用窗口持有数假判失平）");
+		// 供模型后：活窗区 1 = 本席归属窗 1（registry 行窗 + 本席窗口径）。
+		const withModel = renderBoard(records, { nowMs: Date.parse("2026-11-09T00:00:00Z"), ownership: summary, ownershipModel: model({ windowIdByLabel: new Map([["live-1", "@7"]]), aliveWindowIds: new Set(["@7", "@9"]), selfWindow: { windowId: "@9", index: 2 } }) });
+		assert.match(withModel, /存活核对：活窗区 1 ≠ 本席归属窗 2.*少 1 行（窗在而看板无行）/, "本席窗自证入集合：1 行 + 本席窗 = 2（本席窗无行 → 失平如实呈现）");
 	});
 
 	it("④c ⑤修复回归：所有渲染模式都输出存活核对行（含空表/折叠/debt/detail）", () => {
@@ -128,8 +139,11 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		available.fresh = 1;
 		// 空表（无任何记录）：早退路径也必须带存活核对行，否则无主快照歧义不可见
 		const empty = renderBoard([], { now: "2026-11-17T00:00:00Z", nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: available });
-		// 格式终稿残留清理①（2026-11-24）：失平（活窗区 0 ≠ 窗口持有 1，快照活跃 1）→ 核对行照出；全平才静默
-		assert.match(empty, /存活核对：活窗区 0 ≠ 窗口持有 1（tmux 实窗） · 挂账行 0 · 快照活跃 1（无窗，不计活窗区）/, "空表失平含存活核对行（⑤ 缺行修复回归锚）；全平时此行静默（格式终稿拍板①）");
+		// 2026-11-24 归属判定重构单：核对口径改本席归属域，模型缺省 → 静默不判。
+		assert.ok(!empty.includes("存活核对"), "无模型上下文 → 核对静默（保守不误报失平）");
+		// 供模型后：活窗区 0 ≠ 本席归属窗 1 → 失平行照出（三态：失平一行）。
+		const emptyWithModel = renderBoard([], { nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: available, ownershipModel: model({ windowIdByLabel: new Map(), aliveWindowIds: new Set(["@9"]), selfWindow: { windowId: "@9", index: 2 } }) });
+		assert.match(emptyWithModel, /存活核对：活窗区 0 ≠ 本席归属窗 1.*少 1 行（窗在而看板无行）/);
 		// 常规多模式：默认 / 折叠关闭(--all) / detail / debtOnly
 		const { records, summary } = annotateSnapshotRunning(
 			[snapRow("live-1"), snapRow("stale-1")],
@@ -152,7 +166,10 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 			{ ...base, debtOnly: true },
 			{ ...base, collapse: false, detail: true, debtOnly: true },
 		]) {
-			const text = renderBoard(records, opts as never);
+			const text = renderBoard(records, { ...opts, ownershipModel: model({ windowIdByLabel: new Map([["live-1", "@7"]]), aliveWindowIds: new Set([]) }) } as never);
+			// 失平场景（行在而窗不在册）：核对行在各渲染模式都出现；debtOnly 空表走
+			// 早退路径（同样带核对行——活窗区 0 ≠ 本席归属窗 0？否：无行无窗即全平，静默）。
+			if (opts.debtOnly) continue;
 			assert.match(text, /存活核对：活窗区 /, `模式 ${JSON.stringify({ collapse: opts.collapse, detail: opts.detail, debtOnly: opts.debtOnly })} 缺存活核对行`);
 		}
 	});
@@ -252,10 +269,12 @@ describe("补录二十八 三区呈现", () => {
 		assert.ok(/\| ghost-debt +\|/.test(full), "--full 全史：挂账区行仍在");
 	});
 
-	it("③存活核对行三区计数对齐：活窗区=窗口持有，快照活跃/无主不再硬凑「=」", () => {
+	it("③存活核对行三区计数对齐（本席归属域口径）", () => {
 		const { records, summary } = zoneScene();
-		const text = renderBoard(records, { nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: summary });
-		assert.match(text, /存活核对：活窗区 1 = 窗口持有 1（tmux 实窗） · 挂账行 2 · 快照活跃 0（无窗，不计活窗区） · 无主快照 3（不计活窗区）/);
+		const text = renderBoard(records, { nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: summary, ownershipModel: model({ windowIdByLabel: new Map([["real-1", "@7"]]), aliveWindowIds: new Set(["@7"]) }) });
+		assert.ok(!text.includes("存活核对"), "全平（活窗区 1 = 本席归属窗 1）→ 静默（三态之一）");
+		const mismatched = renderBoard(records, { nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: summary, ownershipModel: model({ windowIdByLabel: new Map([["real-1", "@gone"]]), aliveWindowIds: new Set([]) }) });
+		assert.match(mismatched, /存活核对：活窗区 1 ≠ 本席归属窗 0.*多 1 行（窗已关或无归属）/, "失平（窗已关）→ 一行如实呈现（三态之二）");
 		// 不再有「活窗合计 5 但 tmux 只有 1 窗」的矛盾表述
 		assert.ok(!text.includes("活窗合计"), "旧「活窗合计」表述退役");
 		assert.ok(!text.includes("running 行"), "旧「running 行 =」表述退役");

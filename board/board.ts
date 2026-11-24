@@ -27,6 +27,7 @@ import { debugLog, debugLogger } from "../core/debug.ts";
 import { notifyQuiet, textResult } from "../core/ui-util.ts";
 import { SeatGateVisibilityCounter, resolveSeatGateVisibilityN, SEAT_GATE_VISIBILITY_HINT as SEAT_GATE_HINT } from "../domain/seat-gate-visibility.ts";
 import { createUnifiedCompaction } from "../domain/unified-compaction.ts";
+import { buildOwnershipModel, type WindowOwnershipModel } from "../domain/window-ownership.ts";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -179,35 +180,38 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 			ownershipCtxFetchedAt = Date.now();
 			return ownershipCtxCache;
 		}
-		const wins = parseListWindows(r.stdout).filter((w) => !w.dead);
+		const wins = parseListWindows(r.stdout);
 		const reg = openRegistry(registryPath()).load();
-		// 拍板单③修订（2026-11-24 终稿残留清理②）：序号列取数键统一为 label——
-		// 渲染层 indexCol 按行 label 取数，旧实现键=windowId 永远 miss（序号列恒「—」）。
-		const labelByWindowId = new Map(reg.map((t) => [t.windowId, t.label]));
-		// 本席窗序号（拍板②）：本席行不在 registry，按 TMUX_PANE 定位自身窗取 window_index。
-		const selfPane = process.env.TMUX_PANE;
-		selfWindowIndex = selfPane ? wins.find((w) => w.paneId === selfPane)?.index : undefined;
+		// 归属模型单一装配器（2026-11-24 归属判定重构单）：存活三件套 + 序号映射
+		// + 本席窗（TMUX_PANE 自证）一次装配，不再手拼（序号列键=label，反查补丁退役）。
+		const m = buildOwnershipModel({ windows: wins, registryRows: reg, selfPane: process.env.TMUX_PANE, freshLabels: snapshotFreshLabels() });
+		selfWindowIndex = m.selfWindow?.index;
+		lastOwnershipModel = m;
 		ownershipCtxCache = {
-			windowIdByLabel: new Map(reg.map((t) => [t.label, t.windowId])),
-			aliveWindowIds: new Set(wins.map((w) => w.windowId)),
-			legacy: { windowNames: new Set(wins.map((w) => w.name)), freshLabels: snapshotFreshLabels() },
+			windowIdByLabel: m.windowIdByLabel,
+			aliveWindowIds: m.aliveWindowIds,
+			legacy: m.legacy,
 			available: true,
-			// 拍板单③：序号列取数（list-windows 已取 window_index，同源零额外成本）。
-			windowIndexByLabel: new Map(
-				wins.flatMap((w) => {
-					const label = labelByWindowId.get(w.windowId);
-					return label ? ([[label, w.index] as const]) : [];
-				}),
-			),
+			// 拍板单③：序号列取数（模型 windowIndexByLabel，键=label）。
+			windowIndexByLabel: m.windowIndexByLabel,
 		};
 		ownershipCtxFetchedAt = Date.now();
 	} catch (e) {
 		logGateDebug(`ownership refresh failed: ${e instanceof Error ? e.message : String(e)}`);
 		selfWindowIndex = undefined;
+		lastOwnershipModel = undefined;
 		ownershipCtxCache = { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
 		ownershipCtxFetchedAt = Date.now();
 	}
 	return ownershipCtxCache;
+}
+
+/** 归属模型最近一次装配结果（2026-11-24 重构单；undefined = tmux 不可用/未刷新）。 */
+let lastOwnershipModel: WindowOwnershipModel | undefined;
+
+/** 测试/诊断面：归属模型单一真源出口（渲染核对三态/序号列取数消费）。 */
+export function cachedOwnershipModel(): WindowOwnershipModel | undefined {
+	return lastOwnershipModel;
 }
 
 /** 测试/诊断面：归属上下文最近一次刷新时刻（0 = 从未刷新）。 */
@@ -847,6 +851,8 @@ export function renderBoardUnified(
 		...(cachedOwnershipContext()?.windowIndexByLabel
 			? { windowIndexByLabel: cachedOwnershipContext()!.windowIndexByLabel }
 			: {}),
+		// 归属模型取数（2026-11-24 重构单）：本席归属窗核对三态走模型出口。
+		...(cachedOwnershipModel() ? { ownershipModel: cachedOwnershipModel()! } : {}),
 		...(projectionDegraded ? { projectionDegraded } : {}),
 		...(input.allHistory ? { collapse: false as const } : {}),
 		...(input.detail ? { detail: true } : {}),

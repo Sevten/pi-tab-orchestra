@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildBoardText, collectRecords, refreshOwnershipContext } from "../board/board.ts";
+import { buildBoardText, cachedOwnershipModel, collectRecords, refreshOwnershipContext } from "../board/board.ts";
 import { renderBoard, resolveRecentWindowMs } from "../domain/board-core.ts";
 
 const root = mkdtempSync(join(tmpdir(), "smoke-board-"));
@@ -64,6 +64,8 @@ const toolText = renderBoard(records, {
 	nowMs: Date.now(),
 	recentWindowMs: resolveRecentWindowMs(process.env),
 	ownership: summary,
+	// 归属模型同源装配（2026-11-24 重构单）：核对/序号列与命令路径同出口。
+	...(cachedOwnershipModel() ? { ownershipModel: cachedOwnershipModel()! } : {}),
 	// 拍板单③：与 tools/board.ts 同源装配（tmux 可用时序号列两入口一致出现）。
 	...(ownership.available && ownership.windowIndexByLabel
 		? { windowIndexByLabel: ownership.windowIndexByLabel }

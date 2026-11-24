@@ -61,6 +61,7 @@ import {
 	type WindowIdByLabel,
 } from "../domain/reconcile-core.ts";
 import { ctlDir } from "../domain/snapshot.ts";
+import { buildOwnershipModel } from "../domain/window-ownership.ts";
 import type { WatchSignal } from "../domain/watchdog-core.ts";
 import { computeCodeVersion, LOADED_CODE_VERSION, versionsDiffer, WATCHDOG_SIGNAL_KINDS } from "../core/version.ts";
 
@@ -1064,16 +1065,9 @@ export function startWatchdog(opts: {
 		try {
 			const r = await execTmux(["list-windows", "-a", "-F", LIST_FORMAT]);
 			if (r.code !== 0) return {};
-			const wins = parseListWindows(r.stdout).filter((w) => !w.dead);
-			const alive = new Set(wins.map((w) => w.windowId));
-			const byLabel: WindowIdByLabel = new Map(scanRegistryTabs(stateRoot).map((t) => [t.label, t.windowId]));
-			// 补录十八：无 windowId 行的第二判定路径——窗口名 + 会话新鲜度（快照
-			// mtime/lastEventAt 在阈值内 = 会话近期有活动）；扫描异常则新鲜集为空（保守）。
-			const legacy: LegacyAliveContext = {
-				windowNames: new Set(wins.map((w) => w.name)),
-				freshLabels: snapshotFreshLabels(stateRoot),
-			};
-			return { windowIdByLabel: byLabel, aliveWindowIds: alive, legacy };
+			// 归属模型单一装配器（2026-11-24 重构单）：存活三件套一次装配，不再手拼。
+			const m = buildOwnershipModel({ windows: parseListWindows(r.stdout), registryRows: scanRegistryTabs(stateRoot), freshLabels: snapshotFreshLabels(stateRoot) });
+			return { windowIdByLabel: m.windowIdByLabel, aliveWindowIds: m.aliveWindowIds, legacy: m.legacy };
 		} catch {
 			return {};
 		}

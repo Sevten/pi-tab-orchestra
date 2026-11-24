@@ -43,6 +43,7 @@ import { fmtDuration } from "../core/ui-util.ts";
 import { debugLog } from "../core/debug.ts";
 import type { OwnershipSummary } from "./reconcile-core.ts";
 import { ownershipVerdict, type LegacyAliveContext, type WindowIdByLabel, type WindowIndexByLabel } from "./reconcile-core.ts";
+import { selfOwnedWindowCount, windowIndexOf, type WindowOwnershipModel } from "./window-ownership.ts";
 import type { BoardFiveState } from "./projection.ts";
 
 /** §15 定稿：每行欠账两计数——进 N（tab→origin 未处置投递）/ 出 N（origin→tab 未消费下行）。 */
@@ -978,6 +979,8 @@ export function renderBoard(
 		selfRow?: { label?: string; turns?: number; age?: string; ctx?: string; bashBudgetTag?: string; windowIndex?: number };
 		/** 拍板单③：序号列数据（tab_board 全量视图）；缺省 = 不显示序号列。 */
 		windowIndexByLabel?: Map<string, number>;
+		/** 归属模型（2026-11-24 重构单）：本席归属窗核对（存活核对三态）取数；缺省 = 不判失平。 */
+		ownershipModel?: WindowOwnershipModel;
 	},
 ): string {
 	const nowMs = opts?.nowMs ?? Date.now();
@@ -1003,7 +1006,9 @@ export function renderBoard(
 		const o = opts?.ownership;
 		const ownershipLine = o
 			? o.available
-				? ownershipMismatchLine(0, 0, o)
+				? ownershipMismatch(opts.ownershipModel, { live: [] })
+					? selfOwnedMismatchLine(opts.ownershipModel!, { live: [] })
+					: undefined
 				: `存活核对不可用（tmux 不可用；活窗计数保守沿用，未做归属判定）`
 			: undefined;
 		return (
@@ -1017,9 +1022,13 @@ export function renderBoard(
 	const showIndex = opts?.windowIndexByLabel instanceof Map;
 	const indexCol = (label: string): string => {
 		if (!showIndex) return "";
-		const idx = opts!.windowIndexByLabel!.get(label);
+		// 归属模型出口（2026-11-24 重构单）：序号取数走单一真源，显式 map 优先。
+		const idx = opts!.windowIndexByLabel!.get(label) ?? modelIndexOf(label);
 		return idx === undefined ? "—" : String(idx);
 	};
+	// 序号列模型出口（归属模型在场时序号取数走单一真源）。
+	const modelIndexOf = (label: string): number | undefined =>
+		opts?.ownershipModel ? windowIndexOf(opts.ownershipModel, label) : undefined;
 	const lc0 = opts?.selfRow;
 	interface RowCols {
 		index: string;
@@ -1128,18 +1137,13 @@ export function renderBoard(
 	}
 	if (opts?.ownership) {
 		const o = opts.ownership;
-		// 格式终稿残留清理①③（2026-11-24）：存活核对行全平静默——仅失平（活窗区 ≠ 窗口持有，
-		// 或快照活跃/无主/死账/未判定非零）或 tmux 不可用时一行；头部行唯一，页脚不再拼 countsLine。
+		// 存活核对三态（2026-11-24 归属判定重构单，机械一致拍板①）：失平只在
+			// 本席归属窗集合内判定——活窗区行数 vs 本席归属窗数（registry 行窗 + 本席窗），
+		// 他项目窗/无关窗不进本席核对（旧口径数 tmux 全服务器窗 → 0≠6 式永久假失平，已废）。
 		if (!o.available) {
 			lines.push(`存活核对不可用（tmux 不可用；活窗计数保守沿用，未做归属判定）`);
-		} else if (
-			zones.live.length !== o.window ||
-			o.fresh > 0 ||
-			o.orphaned > 0 ||
-			o.deadInferred > 0 ||
-			o.unknown > 0
-		) {
-			lines.push(ownershipMismatchLine(zones.live.length, zones.debt.length, o));
+		} else if (ownershipMismatch(opts.ownershipModel, zones)) {
+			lines.push(selfOwnedMismatchLine(opts.ownershipModel!, zones));
 		}
 	}
 	if (opts?.projectionDegraded) lines.push(`事件投影不可用（${opts.projectionDegraded}）：读数回退旧台账口径，未虚计`);
@@ -1151,6 +1155,31 @@ export function renderBoard(
  * 存活核对行——仅失平时输出（格式终稿残留清理①，2026-11-24）：全平（活窗区=窗口持有
  * 且无快照活跃/无主/死账/未判定）时调用方静默，不输出此行。
  */
+/**
+ * 存活核对三态判定（2026-11-24 归属判定重构单）：失平 = 活窗区行数 ≠ 本席归属窗数。
+ * 本席归属窗集合 = registry 行持有的存活窗 + 本席窗（TMUX_PANE 自证）；他项目窗/
+ * 无关窗不进集合（机械一致拍板①：核对只在「本席可归属」域内）。模型缺省
+ *（tab_board 旧路径/单测未供）→ 不判（保守静默，不误报失平）。
+ */
+function ownershipMismatch(
+	m: WindowOwnershipModel | undefined,
+	zones: { live: TabRecord[] },
+): boolean {
+	if (!m?.available) return false;
+	return zones.live.length !== selfOwnedWindowCount(m, zones.live.map((r) => r.label));
+}
+
+/** 失平核对行（本席归属域口径）：活窗区 vs 本席归属窗，失平才输出。 */
+function selfOwnedMismatchLine(m: WindowOwnershipModel, zones: { live: TabRecord[] }): string {
+	const owned = selfOwnedWindowCount(m, zones.live.map((r) => r.label));
+	const live = zones.live.length;
+	return (
+		`存活核对：活窗区 ${live} ${live === owned ? "=" : "≠"} 本席归属窗 ${owned}` +
+		`（registry 行窗 + 本席窗；他项目窗不在核对域）` +
+		(live > owned ? ` · 多 ${live - owned} 行（窗已关或无归属）` : owned > live ? ` · 少 ${owned - live} 行（窗在而看板无行）` : "")
+	);
+}
+
 function ownershipMismatchLine(liveCount: number, debtCount: number, o: OwnershipSummary): string {
 	return (
 		`存活核对：活窗区 ${liveCount} ${liveCount === o.window ? "=" : "≠"} 窗口持有 ${o.window}（tmux 实窗）${o.unknown > 0 ? ` + 未判定 ${o.unknown}（保守计活窗区）` : ""}` +
