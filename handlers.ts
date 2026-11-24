@@ -152,7 +152,7 @@ import {
 	takeDownlink,
 } from "./delivery/downlink.ts";
 import { startWatchdog, type WatchdogHandle } from "./watchdog/watchdog.ts";
-import { backfillOwnIdentity, emitBackfillEvent, renameOwnWindowToLabel } from "./domain/seat-identity-backfill.ts";
+import { backfillOwnIdentity, emitBackfillEvent, renameOwnWindowToLabel, selfClaimRow } from "./domain/seat-identity-backfill.ts";
 import { SeatGateVisibilityCounter, resolveSeatGateVisibilityN, SEAT_GATE_VISIBILITY_HINT } from "./domain/seat-gate-visibility.ts";
 import { reportDownlinkVersionDrift } from "./core/version-alert.ts";
 import { reconcileLedgersFireAndForget } from "./board/reconcile.ts";
@@ -876,6 +876,10 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		s.ctlServer?.stop();
 		if (s.mySessionId) {
 			s.myTmuxWindowId = await tmux.currentWindowId();
+			if (!s.myTmuxWindowId) {
+				// 认领失败显式化（identity-backfill ④）：非 tmux 环境跑 pi，无窗可认领
+				debugLog("[pi-tab-orchestra]", "seat-identity-backfill: skipped (no-window-id; not inside tmux)");
+			}
 			// ① 残留裸行收编（2026-11-20 拍板）：本窗 registry 行存在但缺 sessionId 时，
 			// 用自身会话事实（会话 id、sessionFile 路径）回写。判据纯机械自证
 			// （目标窗 == 本进程 pane；缺身份才动）；已有 sessionId 的行绝不触碰
@@ -911,6 +915,28 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					debugLog("[pi-tab-orchestra]", `seat-identity-backfill: ${note}`);
 				} else if (res.reason.startsWith("reanchor-")) {
 					debugLog("[pi-tab-orchestra]", `seat-identity-backfill: re-anchor refused (${res.reason}) for row ${s.myTmuxWindowId}`);
+				} else if (res.reason === "no-row") {
+					// 认领建行（identity-backfill ①，2026-11-24）：本窗 registry 零落行
+					// （用户手动开的 pi 从来没有建行入口）→ 用自身第一手事实建行
+					//（manual 形态也落 worker；system(self-claim) 事件留痕）。幂等：
+					// 行已存在（竞态）不覆盖。
+					try {
+						const regC = openRegistry();
+						const myWin = await tmux.listWindows().then((wins) => wins.find((w) => w.windowId === s.myTmuxWindowId)).catch(() => undefined);
+						const claim = selfClaimRow(regC, {
+							windowId: s.myTmuxWindowId!,
+							...(myWin?.name ? { windowName: myWin.name } : {}),
+							sessionId: s.mySessionId!,
+							...(s.mySessionFile ? { sessionFile: s.mySessionFile } : {}),
+							cwd: process.cwd(),
+						});
+						debugLog("[pi-tab-orchestra]", `self-claim: ${claim.reason} row ${s.myTmuxWindowId} (label=${claim.record.label}, seat=${claim.record.seat})`);
+					} catch (err2) {
+						debugLog("[pi-tab-orchestra]", `self-claim failed for ${s.myTmuxWindowId}: ${err2 instanceof Error ? err2.message : String(err2)}`);
+					}
+				} else {
+					// 认领失败显式化（identity-backfill ④）：所有静默放弃点留 debugLog
+					debugLog("[pi-tab-orchestra]", `seat-identity-backfill: skipped (${res.reason}) for row ${s.myTmuxWindowId}`);
 				}
 			} catch (err) {
 				debugLog("[pi-tab-orchestra]", `seat-identity-backfill failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -953,12 +979,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			// 到分层规范名（只改本窗、幂等、不碰他窗；失败不抛，显示层不阻断监督）。
 			try {
 				const reg2 = openRegistry();
-				// 窗名内嵌序号（2026-11-23 拍板）：window_index 从窗清单取，拿不到
-				// （清单异常）→ undefined = 无序号形态，不猜不硬编。
-				const myWinIndex = await tmux
-					.listWindows()
-					.then((wins) => wins.find((w) => w.windowId === s.myTmuxWindowId)?.index)
-					.catch(() => undefined);
+				// 窗名 @N 前缀（2026-11-24 追加拍板）：目标名形态 `@N·规范名`，
+				// windowId 取自本窗自证，不猜不硬编。
 				const rn = await renameOwnWindowToLabel(
 					{
 						currentName: async () => {
@@ -979,7 +1001,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						},
 					},
 					() => reg2.load(),
-						{ windowId: s.myTmuxWindowId, index: myWinIndex },
+					{ windowId: s.myTmuxWindowId },
 				);
 				if (rn.reason === "renamed") debugLog("[pi-tab-orchestra]", `rename-window: ${s.myTmuxWindowId} -> ${rn.name}`);
 			} catch (err) {

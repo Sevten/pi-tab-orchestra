@@ -41,14 +41,17 @@ export interface OwnershipRegistryRow {
  * 归属模型：一次装配，处处取数。
  * - windowIdByLabel / aliveWindowIds / legacy：存活判定三件套（ownershipVerdict 入参，
  *   与 reconcile GC / watchdog / 渲染归属标注同函数同口径，不漂移）；
- * - windowIndexByLabel：label → tmux window_index（序号列唯一取数源；键=label，
- *   与渲染行键一致——反查补丁层退役）；
+ * - windowIndexByLabel：label → tmux window_index（@N 口径退役前遗留；保留兼容）；
+ * - windowIdByLabel：label → tmux windowId（@N，2026-11-24 追加拍板：序号列取数源，
+ *   所见即所寻址）；
  * - selfWindow：本席窗（TMUX_PANE 自证）。本席窗可能无 registry 行（origin 席），
  *   但它属于本席归属窗集合；序号列经 ownershipSelfWindowIndex 呈现。
  */
 export interface WindowOwnershipModel {
 	/** tmux 是否可用；false → 保守（不做归属判定，映射为空）。 */
 	available: boolean;
+	/** label → tmux windowId：存活判定三件套之一，兼 @N 口径序号列取数源
+	 *  （2026-11-24 追加拍板；不含本席窗——本席窗无 registry 行时序号列如实留缺）。 */
 	windowIdByLabel: WindowIdByLabel;
 	aliveWindowIds: Set<string>;
 	legacy?: LegacyAliveContext;

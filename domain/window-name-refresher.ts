@@ -2,14 +2,14 @@
  * window-name-refresher — 裸窗名补刷（2026-11-24 序号化三件套①，BACKLOG「窗口表述序号化」）。
  *
  * 病灶：本扩展管理的窗（registry 有行）窗名可能退化为裸窗名——手动 tab_reopen /
- * 用户手动 rename / 收编路径只在本窗 session_start 生效——`N·` 序号前缀（2026-11-23
- * 拍板的窗名形态 `{index}·{规范名}`）丢失，状态栏序号+窗名表述纪律失效。
+ * 用户手动 rename / 收编路径只在本窗 session_start 生效——`@N·` 前缀（2026-11-24
+ * 追加拍板：窗名形态 `@N·{规范名}`，取代 idx 序号口径）丢失，@N·窗名表述纪律失效。
  *
  * 补刷口径（reconcile/收编路径触发，机械幂等）：
- * - 只碰本扩展管理的窗（registry 有行；目标窗名 = recalcWindowName 同源重算，
- *   与 session_start 收编 renameOwnWindowToLabel 同一把尺）；
- * - 窗名已等于目标形态 → 无动作（幂等可重入；base-index 漂移时全量刷新由此覆盖）；
- * - 绝不碰无行窗（用户自开窗）；
+ * - registry 有行窗：目标窗名 = recalcWindowName 同源重算（与 session_start 收编
+ *   renameOwnWindowToLabel 同一把尺）；
+ * - 窗名已等于目标形态 → 无动作（幂等可重入）；
+ * - 无行窗直刷（identity-backfill ③）：裸缺前缀 → `@N·{现名}` 直刷，不猜 label；
  * - rename 失败不抛（窗名是显示层，监督不受影响），如实记入报告。
  *
  * 纯规划（computeRenameTasks）+ 一个执行器（applyWindowNameRefresh），tmux/registry
@@ -32,8 +32,10 @@ export interface WindowRenameTask {
 	project: string;
 	/** 现名（来自 tmux 清单）。 */
 	currentName: string;
-	/** recalcWindowName 重算目标名（带 `N·` 序号前缀）。 */
+	/** recalcWindowName 重算目标名（带 `@N·` 前缀）。 */
 	targetName: string;
+	/** 无行窗直刷标记（identity-backfill ③：目标名 = @N·现名，label 未重算）。 */
+	direct?: boolean;
 }
 
 export interface WindowRenamePlan {
@@ -45,15 +47,15 @@ export interface WindowRenamePlan {
 /** 上限（红线）：一轮补刷 rename 次数封顶 = registry 行数 ×2。 */
 export const RENAME_CAP_MULTIPLIER = 2;
 
-/** 序号前缀形态判定：窗名已带 `N·` 前缀（N = tmux window_index）。 */
-export function hasIndexPrefix(name: string, index: number): boolean {
-	return name.startsWith(`${index}·`);
+/** 序号前缀形态判定：窗名已带 `@N·` 前缀（N = tmux windowId）。 */
+export function hasIndexPrefix(name: string, windowId: string): boolean {
+	return name.startsWith(`${windowId}·`);
 }
 
 /**
  * 补刷规划（纯函数，零 IO）：扫 registry 有行窗的 tmux 现名——
- * 缺 `N·` 序号前缀（含退化为裸窗名、或序号漂移到旧 index）的 → 产出 rename
- * 任务（目标名 recalcWindowName 同源重算）；已合规 → 无动作。序号拿不到
+ * 缺 `@N·` 前缀（含退化为裸窗名、或漂移到旧 windowId）的 → 产出 rename
+ * 任务（目标名 recalcWindowName 同源重算）；已合规 → 无动作。windowId 拿不到
  * （tmux 清单缺行）→ 跳过不猜。
  */
 export function computeWindowNameRefreshPlan(
@@ -62,24 +64,32 @@ export function computeWindowNameRefreshPlan(
 	readText?: (file: string) => string,
 ): WindowRenamePlan {
 	const plan: WindowRenamePlan = { tasks: [], skipped: [] };
-	const winByRow = new Map(regRows.map((r) => [r.windowId, windows.find((w) => w.windowId === r.windowId)]));
-	for (const row of regRows) {
-		const win = winByRow.get(row.windowId);
-		if (!win) {
-			plan.skipped.push({ windowId: row.windowId, label: row.label, reason: "tmux 清单缺此窗（消亡/不可见），不猜" });
+	const rowByWindow = new Map(regRows.map((r) => [r.windowId, r]));
+	for (const win of windows) {
+		const row = rowByWindow.get(win.windowId);
+		if (!row) {
+			// 无行窗直刷（identity-backfill ③，2026-11-24）：tmux 有窗但 registry 无行、
+			// 窗名裸缺前缀 → 按 `@N·{现名}` 直刷（不猜 label，用现名）——手动窗至少有
+			// 序号，表述纪律（@N·窗名）对全 tmux 窗成立。
+			if (!hasIndexPrefix(win.name, win.windowId)) {
+				plan.tasks.push({
+					windowId: win.windowId,
+					label: win.name,
+					project: "",
+					currentName: win.name,
+					targetName: `${win.windowId}·${win.name}`,
+					direct: true,
+				});
+			}
 			continue;
 		}
-		if (typeof win.index !== "number" || !Number.isFinite(win.index)) {
-			plan.skipped.push({ windowId: row.windowId, label: row.label, reason: "window_index 拿不到，无序号形态不判合规" });
-			continue;
-		}
-		if (hasIndexPrefix(win.name, win.index)) continue; // 幂等：已带正确序号前缀
-		const target = recalcWindowName(row, readText, win.index);
+		if (hasIndexPrefix(win.name, win.windowId)) continue; // 幂等：已带正确 @N· 前缀
+		const target = recalcWindowName(row, readText, win.windowId);
 		if (!target) {
 			plan.skipped.push({ windowId: row.windowId, label: row.label, reason: "recalcWindowName 无目标名（无 label 且判不了席），不动" });
 			continue;
 		}
-		if (win.name === target) continue; // 已合规（仅序号判定防漂移，目标名相同则无需改）
+		if (win.name === target) continue; // 已合规（前缀判定防漂移，目标名相同则无需改）
 		plan.tasks.push({
 			windowId: row.windowId,
 			label: row.label,

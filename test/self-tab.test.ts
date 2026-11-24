@@ -225,10 +225,16 @@ describe("handlers session_start：idle 自杀装表按角色面（seatOf）判�
 			await h.shutdown();
 		}
 	});
-	test("origin 席（无行）不装 idle 自杀表（既有行为不变）", async () => {
+	test("origin 席（无行）：认领建行（identity-backfill ①）→ worker 行 → idle 表照装（不 arm）", async () => {
 		const h = await startupWith({ sessionId: "self-o", rows: [] });
 		try {
-			assert.equal(h.s.idleWatchdog, null, "origin 席不装");
+			// 2026-11-24 拍板①：手动/无行窗 session_start 自证建行（manual+worker）；
+			// 工人席默认装 idle 表（arm 只在 return_project，手动窗永不 arm——语义无害）。
+			const selfRow = openRegistry(process.env.PI_TAB_ORCHESTRA_REGISTRY!).load().find((t) => t.sessionId === "self-o");
+			assert.ok(selfRow, "无行窗已认领建行");
+			assert.equal(selfRow!.manual, true);
+			assert.equal(selfRow!.seat, "worker", "手动形态也落 worker（用户拍板）");
+			if (h.s.idleWatchdog) assert.equal(h.s.idleWatchdog.isArmed, false, "装表不 arm");
 		} finally {
 			await h.shutdown();
 		}

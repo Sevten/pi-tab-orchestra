@@ -320,10 +320,10 @@ test("副席标注：同项目存在 seat=pm 正席 → 其余行身份列 [副�
 		assert.deepEqual([...deputyLabels(registryTabs)], ["deputy-1"]);
 		const identityOf = identityTagResolver();
 		assert.equal(identityOf("deputy-1"), "副席", "registry 机械取：副席行身份标签");
-		assert.equal(identityOf("pm-seat"), "PM席", "正席行身份标签");
+		assert.equal(identityOf("pm-seat"), "管家", "正席行身份标签（席位标记全覆盖拍板：他席 PM → 管家）");
 		const text = renderBoard(rows as never, { identityOf });
 		// 2026-11-24 严格归一：副席只在身份列呈现（[副席]），无项目后缀双轨。
-		assert.match(text, /\[PM席\] +\| pm-seat/);
+		assert.match(text, /\[管家\] +\| pm-seat/);
 		assert.match(text, /\[副席\] +\| deputy-1/);
 	} finally {
 		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;

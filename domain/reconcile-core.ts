@@ -99,7 +99,9 @@ export interface OwnershipSummary {
 	window: number;
 	fresh: number;
 	unknown: number;
+	/** 快照来源行被判无主数（机械对账拍板 C 后 = 死亡；字段保留兼容，恒与快照无窗口径一致）。 */
 	orphaned: number;
+	/** 无主快照来源行 label（C 后即已标 dead-inferred 的行）。 */
 	orphanLabels: string[];
 	/** 窗口持有的 running 行 label（补录二十八三区呈现：活窗区成员；逐行分区取数）。 */
 	windowLabels: string[];
@@ -121,8 +123,8 @@ export function emptyOwnershipSummary(available: boolean): OwnershipSummary {
  * 归属标注（纯函数，补录十九；2026-11-11 拍板扩域）：对所有 running 行逐行判定
  * 持有者——活窗计「活窗」的前提是窗口持有或快照活跃（2026-11-11 拍板：无主
  * 快照/僵尸/造数行不得计入活窗与页脚计数）。
- * - 快照来源行（snapshotOrigin 集合内）：verdict=none → 「快照(无主)」（行保留
- *   可排查，不删快照文件）；
+ * - 快照来源行（snapshotOrigin 集合内）：verdict=none → 视为死亡（标 dead-inferred；
+ *   快照文件本身由 GC 移 trash）——orphan-snapshot 留板状态已退役（机械对账拍板 C）；
  * - 台账/投影来源 running 行：verdict=none → 内存视图标 dead-inferred（不写盘，
  *   事件写侧零改动；持久消亡判定仍归 reconcile GC）——e2e 造数残留在此折出
  *   活窗计数（13d228a 时期实测页脚 活窗 213 病灶）；
@@ -154,16 +156,17 @@ export function annotateSnapshotRunning(
 			summary.unknownLabels.push(r.label);
 			return r;
 		}
-		// verdict = none：无主。快照行标「快照(无主)」，台账/投影行内存视图标消亡推断
+		// verdict = none：无主 → 死亡（机械对账拍板 C：快照来源行与台账/投影行同归
+		// dead-inferred——快照无窗即死，orphan-snapshot 留板状态退役；快照文件本身
+		// 由 GC 移 trash。台账/投影行仍是内存视图口径，不写盘）。
+		summary.deadInferred++;
 		if (snapshotOrigin) {
 			summary.orphaned++;
 			summary.orphanLabels.push(r.label);
-			return { ...r, status: "orphan-snapshot" as TabStatus, orphanAt: new Date().toISOString(), orphanReason: ORPHAN_REASON_DEFAULT };
 		}
-		summary.deadInferred++;
-		return { ...r, status: "dead-inferred" as TabStatus, orphanAt: new Date().toISOString(), orphanReason: "无窗口持有且快照无近期活动（渲染时归属判定，内存视图）" };
+		return { ...r, status: "dead-inferred" as TabStatus, orphanAt: new Date().toISOString(), orphanReason: snapshotOrigin ? ORPHAN_REASON_DEFAULT : "无窗口持有且快照无近期活动（渲染时归属判定，内存视图）" };
 	});
-	// orphan-snapshot 行复判（窗口回来了 → 恢复 running，幂等自愈）
+	// 历史残留 orphan-snapshot 行（状态已退役）：有窗自愈回 running；无窗转 dead-inferred
 	const healed = out.map((r) => {
 		if (r.status !== "orphan-snapshot" || !ctx.available) return r;
 		const v = ownershipVerdict(r.label, ctx.windowIdByLabel, ctx.aliveWindowIds, ctx.legacy);
@@ -171,7 +174,7 @@ export function annotateSnapshotRunning(
 			const { orphanAt: _o, orphanReason: _r, ...rest } = r;
 			return { ...rest, status: "running" as TabStatus };
 		}
-		return r;
+		return { ...r, status: "dead-inferred" as TabStatus };
 	});
 	return { records: healed, summary };
 }
@@ -233,7 +236,6 @@ export const SNAPSHOT_GC_REASON_LEDGER =
 export const SNAPSHOT_GC_REASON_WINDOW = "有主（tmux 窗口持有）";
 export const SNAPSHOT_GC_REASON_FRESH = "有主（会话近期有活动）";
 export const SNAPSHOT_GC_REASON_UNKNOWN = "无从判定（tmux 不可用/上下文缺失，保守不清理）";
-export const SNAPSHOT_GC_REASON_TOO_YOUNG = "无主但未超龄（自动档阈值未到）";
 
 /**
  * 无主快照 GC 规划（纯函数，补录二十）：对 ctl 快照文件逐个判定——
@@ -242,8 +244,8 @@ export const SNAPSHOT_GC_REASON_TOO_YOUNG = "无主但未超龄（自动档阈�
  *   已自退/已关闭行天然不碰——本函数从不写台账文件）；
  * - verdict=window/fresh → 跳过（有主）；unknown → 跳过（保守）；
  * - verdict=none → 候选（可入 trash）。
- * opts.maxAgeMs 供自动档：候选还须文件自身超龄（lastEventAt/mtime 距今）；
- * 手动档不设阈值（verdict=none 即候选）。ctx.available=false → 空规划。
+ * 机械对账拍板 D（2026-11-24）：判据纯机械——无窗即候选；maxAgeMs 超龄
+ * 判据退役（opts 形参兼容保留，不再消费）。ctx.available=false → 空规划。
  */
 export function planSnapshotGc(
 	files: SnapshotGcFile[],
@@ -251,9 +253,9 @@ export function planSnapshotGc(
 	ctx: OwnershipContext,
 	opts?: { maxAgeMs?: number; nowMs?: number },
 ): SnapshotGcPlan {
+	void opts;
 	const plan: SnapshotGcPlan = { candidates: [], skipped: [] };
 	if (!ctx?.available) return plan; // 保守：无从判定不清理任何文件
-	const nowMs = opts?.nowMs ?? Date.now();
 	for (const f of files) {
 		if (!f.label) {
 			plan.skipped.push({ file: f.name, label: "?", reason: "快照缺 label 字段，跳过" });
@@ -276,15 +278,7 @@ export function planSnapshotGc(
 			plan.skipped.push({ file: f.name, label: f.label, reason: SNAPSHOT_GC_REASON_UNKNOWN });
 			continue;
 		}
-		// verdict=none：无主。自动档还要求文件自身超龄。
-		if (opts?.maxAgeMs !== undefined) {
-			const at = Date.parse(f.lastEventAt ?? "");
-			const ref = Number.isFinite(at) ? at : (f.mtimeMs ?? nowMs);
-			if (nowMs - ref < opts.maxAgeMs) {
-				plan.skipped.push({ file: f.name, label: f.label, reason: SNAPSHOT_GC_REASON_TOO_YOUNG });
-				continue;
-			}
-		}
+		// verdict=none：无主 → 候选（机械判据：无窗即候选，不再看超龄）
 		plan.candidates.push({ file: f.name, label: f.label, reason: ORPHAN_REASON_DEFAULT });
 	}
 	return plan;

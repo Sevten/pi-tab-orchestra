@@ -241,6 +241,177 @@ export function backfillForSeatWrite(
 }
 
 /* ------------------------------------------------------------------ */
+/* ① 认领建行（identity-backfill ①，2026-11-24）：无行窗自建行           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 本席自建行（backfillOwnIdentity 的 no-row 兑底）：session_start 时本窗在
+ * registry 零落行（用户手动开的 pi 从来没有建行入口，auto-adopted 行全部来自
+ * spawn/adopt 路径）→ 用自身第一手事实（TMUX_PANE、会话 id/file、cwd、tmux 现
+ * 窗名）落行。manual 形态也落 worker：无身份 ≠ PM（c53ca4a 拍板），手动窗默认
+ * 零约束工人席，用户要 PM 再 /seat pm 显式升格。与既有 auto-adopt 语义不冲突：
+ * type=auto-adopted 表「补录四十七默认全纳管」的来源；manual=true 表用户手开
+ * （board 消费逻辑两者同权进活窗区，仅来源列区分）。
+ * 纯函数：构造返回，registry.upsert 与事件由调用方执行（可单测）。
+ */
+export function buildSelfClaimRow(facts: {
+	windowId: string;
+	windowName?: string;
+	sessionId: string;
+	sessionFile?: string;
+	cwd: string;
+	now?: string;
+}): TabRecord {
+	const now = facts.now ?? new Date().toISOString();
+	return {
+		windowId: facts.windowId,
+		label: sanitizeLabel(facts.windowName || "pi"),
+		project: facts.cwd,
+		originCwd: facts.cwd,
+		sessionId: facts.sessionId,
+		...(facts.sessionFile ? { sessionFile: facts.sessionFile } : {}),
+		manual: true,
+		type: "auto-adopted",
+		seat: "worker" as const,
+		createdAt: now,
+	};
+}
+
+/**
+ * 认领建行写入口：本窗无行 → upsert 落行 + system(subtype=self-claim) 事件留痕。
+ * 幂等：行已存在（竞态/重复 session_start）→ 不覆盖，返回既有行为案。
+ * 返回机器可判定的 outcome（handlers 层 debugLog 显式化，禁静默）。
+ */
+export function selfClaimRow(
+	registry: { load(): TabRecord[]; upsert(record: TabRecord): TabRecord[] },
+	facts: Parameters<typeof buildSelfClaimRow>[0],
+	opts?: { stateRoot?: string },
+): { claimed: boolean; record: TabRecord; reason: "claimed" | "already-present" } {
+	const existing = registry.load().find((t) => t.windowId === facts.windowId);
+	if (existing) return { claimed: false, record: existing, reason: "already-present" };
+	const record = buildSelfClaimRow(facts);
+	registry.upsert(record);
+	emitEvent(
+		{
+			type: "system",
+			subtype: "self-claim",
+			tab: record.label,
+			...(record.project ? { project: record.project } : {}),
+			sessionId: facts.sessionId,
+			windowId: facts.windowId,
+			by: "session_start",
+		},
+		...(opts?.stateRoot ? [{ stateRoot: opts.stateRoot }] : []),
+	);
+	return { claimed: true, record, reason: "claimed" };
+}
+
+/* ------------------------------------------------------------------ */
+/* 窗名四段规范名（2026-11-24 窗名格式终稿拍板）                          */
+/* ------------------------------------------------------------------ */
+
+/** label 段机械截断阈值（@N 寻址段永不截）。 */
+export const WINDOW_NAME_LABEL_MAX = 24;
+
+/** proj 缩写最大长度。 */
+export const PROJ_ABBREV_MAX = 3;
+
+/** 项目路径尾段（与 projectName 同口径）。 */
+export function projectTail(project: string): string {
+	return (project.replace(/\/+$/, "").split("/").filter(Boolean).pop() || project) || "tab";
+}
+
+/**
+ * 项目名缩写（纯函数）：尾段 ≤3 字符 → 整段直用（llm→llm、b→b）；否则按 - 分词
+ * 取首字母拼接再截 ≤3（pi-tab-orchestra→pto、adaptixc2→a）。
+ */
+export function projAbbrevBase(project: string): string {
+	const tail = projectTail(project);
+	if (tail.length <= PROJ_ABBREV_MAX) return tail;
+	const letters = tail.split("-").filter(Boolean).map((t) => t[0]!).join("");
+	return letters.slice(0, PROJ_ABBREV_MAX) || "p";
+}
+
+/**
+ * 缩写冲突消解（纯函数，机械可测）：同码冲突 → 取更长前缀区分——用路径尾段
+ * 去分隔符后的扁平串逐字扩长，直到互不相同或一方耗尽（耗尽后尾缀序号免撞）。
+ * 返回 project → abbrev 映射（输入顺序无关：按 project 字典序处理，幂等稳定）。
+ */
+export function buildProjAbbrevs(projects: readonly string[]): Map<string, string> {
+	const sorted = [...new Set(projects)].sort();
+	const out = new Map<string, string>();
+	const groups = new Map<string, string[]>();
+	for (const p of sorted) {
+		const base = projAbbrevBase(p);
+		groups.set(base, [...(groups.get(base) ?? []), p]);
+	}
+	for (const [base, members] of groups) {
+		if (members.length === 1) {
+			out.set(members[0]!, base);
+			continue;
+		}
+		// 冲突：逐字扩长（扁平串 = 尾段去 '-'），直到互不相同或一方耗尽
+		const flat = new Map(members.map((m) => [m, projectTail(m).replace(/-/g, "")] as const));
+		const cur = new Map(members.map((m) => [m, base] as const));
+		for (let round = 0; round < 16; round++) {
+			const counts = new Map<string, number>();
+			for (const m of members) counts.set(cur.get(m)!, (counts.get(cur.get(m)!) ?? 0) + 1);
+			const collided = members.filter((m) => counts.get(cur.get(m)!)! > 1);
+			if (collided.length === 0) break;
+			let progressed = false;
+			for (const m of collided) {
+				const f = flat.get(m)!;
+				const c = cur.get(m)!;
+				if (c.length < f.length) {
+					cur.set(m, f.slice(0, c.length + 1));
+					progressed = true;
+				}
+			}
+			if (!progressed) {
+				// 全部耗尽仍撞（理论极例）：尾缀序号免撞
+				members.forEach((m, i) => cur.set(m, `${cur.get(m)}${i + 1}`));
+				break;
+			}
+		}
+		for (const m of members) out.set(m, cur.get(m)!);
+	}
+	return out;
+}
+
+/**
+ * 窗名四段规范名（终稿拍板）：`@N·<proj>·<seat>·<label>`——
+ * - @N：tmux windowId（wid 缺省 = 无前缀形态，纯函数单测/无 tmux 清单不猜）；
+ * - proj：项目缩写（projAbbrevBase；调用方可传 buildProjAbbrevs 产出的冲突消解映射）；
+ * - seat：pm / w（worker 缩写；resolveSeat 统一尺）；
+ * - label：PM 行 = 项目全名（尾段）；工人行 = 行 label（任务名）；>24 字符截断加 …。
+ * 拼装零 LLM，全部来自行字段；幂等。
+ */
+export function formatWindowName(
+	rec: TabRecord,
+	readText?: (file: string) => string,
+	wid?: string,
+	abbrevs?: Map<string, string>,
+): string {
+	let seat = "w";
+	if (readText) {
+		try {
+			seat = resolveSeat(rec, readText).seat === "pm" ? "pm" : "w";
+		} catch {
+			seat = "w"; // 判席异常不猜：按工人段呈现
+		}
+	}
+	const tail = projectTail(rec.project || "");
+	const proj = abbrevs?.get(rec.project || "") ?? projAbbrevBase(rec.project || "");
+	const rawLabel = seat === "pm" ? tail : (typeof rec.label === "string" ? rec.label.trim() : "");
+	if (!rawLabel) return ""; // 无 label 无从判定（调用方报 no-label）
+	const clean = sanitizeLabel(rawLabel);
+	// 截断在 sanitize 之后（… 不在 sanitize 白名单，先截会被剥掉）：@N 寻址段永不截
+	const label = clean.length > WINDOW_NAME_LABEL_MAX ? `${clean.slice(0, WINDOW_NAME_LABEL_MAX)}…` : clean;
+	const prefix = typeof wid === "string" && wid.trim() ? `${wid.trim()}·` : "";
+	return `${prefix}${proj}·${seat}·${label}`;
+}
+
+/* ------------------------------------------------------------------ */
 /* 存量窗口名收编（拍板单④，2026-11-21）                                  */
 /* ------------------------------------------------------------------ */
 
@@ -275,32 +446,18 @@ export interface RenameOutcome {
  *     （proj 取行 project 路径尾段，projectName 同款）；
  *   - 其余（工人/自动认领/判不了席）→ 既有 label 原样（spawn 时已合规）。
  *
- * 窗名内嵌序号（2026-11-23 拍板）：调用方传入 tmux window_index（index 参数，
- * 可选）时，目标名加序号前缀，形态 `2·pi-tab-orchestra-pm`（index · 规范名）。
- * 缺省（拿不到 index，如纯函数单测/无 tmux 清单）保持无序号形态——不猜不硬编。
+ * 窗名四段规范名（2026-11-24 窗名格式终稿拍板）：调用方传入 tmux windowId
+ * （wid 参数）时，目标名形态 `@4·pto·w·fix-login`——所见即所寻址。
+ * 缺省（纯函数单测/无 tmux 清单）保持无 @N 前缀形态——不猜不硬编。
+ * 残行兑底（identity-backfill ②）：seat 判不了席按工人段（w）呈现，
+ * status/originCwd 等身份字段缺失不再阻塞窗名产出（窗名是纯显示层）。
  */
 export function recalcWindowName(
 	rec: TabRecord,
 	readText?: (file: string) => string,
-	index?: number,
+	wid?: string,
 ): string {
-	const prefix =
-		typeof index === "number" && Number.isFinite(index) && index >= 0 ? `${index}·` : "";
-	if (readText) {
-		try {
-			if (resolveSeat(rec, readText).seat === "pm") {
-				const proj = sanitizeLabel(
-					(rec.project.replace(/\/+$/, "").split("/").pop() || rec.project) || "tab",
-				);
-				return `${prefix}${proj}-pm`;
-			}
-		} catch {
-			// 判席异常不猜：回落 label 原样
-		}
-	}
-	const trimmed = typeof rec.label === "string" ? rec.label.trim() : "";
-	// sanitizeLabel 对空串回落 "tab"——无 label 无从判定时保持空（调用方报 no-label）
-	return trimmed ? `${prefix}${sanitizeLabel(trimmed)}` : "";
+	return formatWindowName(rec, readText, wid);
 }
 
 /**
@@ -309,8 +466,8 @@ export function recalcWindowName(
  *   - 只改本窗（facts.windowId 即本 pane 所在窗）；
  *   - 目标名 = recalcWindowName 重算（存量老格式 label 的 PM 行收编为
  *     `<proj>-pm`；工人行保持 label 原样；registry label 不回写）；
- *   - 窗名内嵌序号（2026-11-23 拍板）：facts.index 可选传 tmux window_index，
- *     目标名形如 `2·pi-tab-orchestra-pm`；缺省保持无序号形态（不猜不硬编）。
+ *   - 窗名 @N 前缀（2026-11-24 追加拍板）：facts.windowId 即本窗 id，目标名形如
+ *     `@2·pi-tab-orchestra-pm`（所见即所寻址）。
  *   - 幂等：窗名已等于规范名 → 无动作；行不存在/无 label → 如实不动；
  *   - 绝不碰他窗；rename 失败不抛（名字是显示层，监督不受影响）。
  */
@@ -322,7 +479,7 @@ export async function renameOwnWindowToLabel(
 	if (!facts.windowId) return { named: false, reason: "no-window-id" };
 	const rec = registryLoad().find((t) => t.windowId === facts.windowId);
 	if (!rec) return { named: false, reason: "no-row" };
-	const target = recalcWindowName(rec, deps.readText, facts.index);
+	const target = recalcWindowName(rec, deps.readText, facts.windowId);
 	if (!target) return { named: false, reason: "no-label" };
 	if ((await deps.currentName() ?? "").trim() === target) return { named: false, reason: "already-conformant", name: target };
 	const ok = await deps.rename(target);

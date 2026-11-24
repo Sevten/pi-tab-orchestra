@@ -27,18 +27,18 @@ function model(overrides: Partial<import("../domain/window-ownership.ts").Window
 }
 
 describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () => {
-	it("①无主快照行：不计在跑、相位=快照(无主)，行保留不删", () => {
+	it("①无主快照行：无窗即死（机械对账拍板 C）——标 dead-inferred，不再标 orphan 留板", () => {
 		const { records, summary } = annotateSnapshotRunning(
 			[snapRow("stale-1")],
 			new Set(["stale-1"]),
 			ctx({ legacy: { windowNames: new Set(), freshLabels: new Set() } }),
 		);
-		assert.equal(records[0].status, "orphan-snapshot");
+		assert.equal(records[0].status, "dead-inferred");
 		assert.equal(records[0].orphanReason, ORPHAN_REASON_DEFAULT);
 		assert.ok(records[0].orphanAt);
-		assert.equal(summary.orphaned, 1);
+		assert.equal(summary.orphaned, 1, "orphaned 计数保留（快照来源无主数）");
+		assert.deepEqual(summary.orphanLabels, ["stale-1"]);
 		assert.equal(summary.window, 0);
-		// 计数口径（§15）：活窗=回合内+空闲，orphan 归空闲不计活窗
 		assert.equal(countsKey(records).split("|")[0], "0");
 		assert.match(countsLine(records), /活窗 0/);
 	});
@@ -107,7 +107,7 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		assert.deepEqual(summary, emptyOwnershipSummary(false));
 	});
 
-	it("④看板渲染：无主行显示「快照(无主)」+ 页脚构成自证；计数与实际一致", () => {
+	it("④看板渲染：无主快照行死亡后不进视图；计数与实际一致", () => {
 		const { records, summary } = annotateSnapshotRunning(
 			[snapRow("live-1"), snapRow("stale-1"), snapRow("stale-2")],
 			new Set(["live-1", "stale-1", "stale-2"]),
@@ -120,17 +120,14 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		const text = renderBoard(records, { now: "2026-11-09T00:00:00Z", nowMs: Date.parse("2026-11-09T00:00:00Z"), ownership: summary });
 		assert.match(text, /活窗 1 ·/);
 		assert.match(text, /\| live-1 +\| 回合内 \|/);
-		// 归属判定重构单：无主快照构成自证已随页脚核对行退役（口径改本席归属域，
-		// 构成段不再拼进核对行）；构成计数改由 summary 字段断言。
 		assert.equal(summary.orphaned, 2);
-		assert.ok(!/\| stale-1 +\|/.test(text), "行集收敛（2026-11-11）：无主快照僵尸行不进默认视图");
+		assert.ok(!/\| stale-1 +\|/.test(text), "无主快照行死亡后不进默认视图");
 		const full = renderBoard(records, { now: "2026-11-09T00:00:00Z", nowMs: Date.parse("2026-11-09T00:00:00Z"), collapse: false, ownership: summary });
-		assert.match(full, /\| stale-1 +\| 空闲（快照） \|/, "--all 全史仍可见；无主快照行相位列后缀（快照）标注，不与真窗混淆");
-		// 2026-11-24 归属判定重构单：核对口径改本席归属域——未供模型 → 静默不判（保守不误报）。
-		assert.ok(!text.includes("存活核对"), "无模型上下文 → 核对静默（不再用窗口持有数假判失平）");
-		// 供模型后：活窗区 1 = 本席归属窗 1（registry 行窗 + 本席窗口径）。
+		assert.match(full, /\| stale-1 +\| 已退 +\|/, "--all 全史可查；死亡行相位=已退（orphan（快照）标注退役）");
+		assert.ok(!full.includes("（快照）"), "（快照）相位列标注随 orphan-snapshot 状态退役");
+		assert.ok(!text.includes("存活核对"), "无模型上下文 → 核对静默");
 		const withModel = renderBoard(records, { nowMs: Date.parse("2026-11-09T00:00:00Z"), ownership: summary, ownershipModel: model({ windowIdByLabel: new Map([["live-1", "@7"]]), aliveWindowIds: new Set(["@7", "@9"]), selfWindow: { windowId: "@9", index: 2 } }) });
-		assert.match(withModel, /存活核对：活窗区 1 ≠ 本席归属窗 2.*少 1 行（窗在而看板无行）/, "本席窗自证入集合：1 行 + 本席窗 = 2（本席窗无行 → 失平如实呈现）");
+		assert.match(withModel, /存活核对：活窗区 1 ≠ 本席归属窗 2.*少 1 行（窗在而看板无行）/, "本席窗自证入集合：1 行 + 本席窗 = 2");
 	});
 
 	it("④c ⑤修复回归：所有渲染模式都输出存活核对行（含空表/折叠/debt/detail）", () => {
@@ -184,19 +181,19 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		assert.doesNotMatch(text, /无主/);
 	});
 
-	it("⑤幂等：orphan 行复判不变；窗口回归自动恢复 running", () => {
+	it("⑤幂等：死亡行复判不变；历史残留 orphan 行窗口回归自动恢复 running（自愈保留）", () => {
 		const c = ctx({ legacy: { windowNames: new Set(), freshLabels: new Set() } });
 		const first = annotateSnapshotRunning([snapRow("s")], new Set(["s"]), c);
 		const again = annotateSnapshotRunning(first.records, new Set(["s"]), c);
-		assert.equal(again.records[0].status, "orphan-snapshot");
+		assert.equal(again.records[0].status, "dead-inferred");
 		assert.equal(again.summary.orphaned, 0); // 非 running 行不再判定/计数
-		assert.equal(again.records[0].orphanAt, first.records[0].orphanAt);
 
-		// 窗口回归：orphan 行恢复 running（自愈），orphan 字段剥除
+		// 历史残留 orphan-snapshot 行（状态已退役）：窗口回归 → 恢复 running，orphan 字段剥除
+		const legacyOrphan = [{ ...snapRow("s2"), status: "orphan-snapshot" as const, orphanAt: "t", orphanReason: "legacy" }];
 		const back = annotateSnapshotRunning(
-			first.records,
-			new Set(["s"]),
-			ctx({ windowIdByLabel: new Map([["s", "@9"]]), aliveWindowIds: new Set(["@9"]) }),
+			legacyOrphan,
+			new Set(["s2"]),
+			ctx({ windowIdByLabel: new Map([["s2", "@9"]]), aliveWindowIds: new Set(["@9"]) }),
 		);
 		assert.equal(back.records[0].status, "running");
 		assert.equal(back.records[0].orphanAt, undefined);
@@ -254,19 +251,19 @@ describe("补录二十八 三区呈现", () => {
 		// 2026-11-21 看板合一：三区折叠为单表（身份|标签|相位|…|本行状态），挂账/异常进异常行与挂账计数
 		assert.match(text, /\| real-1 +\| 回合内 +\|/, "活窗区行在场");
 		assert.match(text, /\| debt-exited +\| 已退 +\|.*⚑ 1 · 待处置 2/, "已退有义务行在挂账区（计数行挂账 2 兜底）");
-		assert.match(text, /\| ghost-debt +\| 空闲（快照） \|.*待处置 1 · ⚠异常/, "无主快照带义务 → 异常行（快照标注在相位列）");
-		assert.ok(!/\| ghost-1 +\|/.test(text), "无义务无主快照行默认不出明细");
-		assert.ok(!/\| ghost-2 +\|/.test(text), "无义务无主快照行默认不出明细");
-		assert.match(text, /…历史 2 单（--full 或 \/portfolio 展开）/, "无义务无主快照折进历史计数");
-		assert.match(text, /\[tab 看板\] 活窗 1 · 待处置 3 · 待我回答 1 · 异常 1/, "头部四段终稿：活窗 1（=tmux 真窗数）· 待处置 3");
+		// 机械对账拍板 C（2026-11-24）：无主快照行无窗即死——ghost 三行全标 dead-inferred，
+		// 不再有「空闲（快照）」异常行；其待处置义务由 board.ts 孤儿投递行层呈现（非本纯函数层）。
+		assert.ok(!/\| ghost-1 +\|/.test(text) && !/\| ghost-2 +\|/.test(text) && !/\| ghost-debt +\|/.test(text), "无主快照行死亡后不进视图");
+		assert.match(text, /…历史 3 单（--full 或 \/portfolio 展开）/, "死亡快照行折进历史计数");
+		assert.match(text, /\[tab 看板\] 活窗 1 · 待处置 2 · 待我回答 1 · 异常 0/, "头部四段：活窗 1 · 待处置只余 debt-exited 的 2（无主快照已死，异常 0）");
 	});
 
 	it("②--full 展开包含历史行（无义务无主快照可查）", () => {
 		const { records, summary } = zoneScene();
 		const full = renderBoard(records, { nowMs: Date.parse("2026-11-17T00:00:00Z"), collapse: false, ownership: summary });
-		assert.ok(/\| ghost-1 +\|/.test(full), "--full 全史：无义务无主快照行仍可查");
-		assert.ok(/\| ghost-2 +\|/.test(full), "--full 全史：无义务无主快照行仍可查");
-		assert.ok(/\| ghost-debt +\|/.test(full), "--full 全史：挂账区行仍在");
+		assert.ok(/\| ghost-1 +\|/.test(full), "--full 全史：死亡快照行仍可查（dead-inferred）");
+		assert.ok(/\| ghost-2 +\|/.test(full), "--full 全史：死亡快照行仍可查");
+		assert.ok(/\| ghost-debt +\|/.test(full), "--full 全史：死亡快照带义务行仍可查");
 	});
 
 	it("③存活核对行三区计数对齐（本席归属域口径）", () => {
@@ -283,16 +280,15 @@ describe("补录二十八 三区呈现", () => {
 	it("④待处置/⚑ 义务标记在挂账区正确呈现", () => {
 		const { records, summary } = zoneScene();
 		const text = renderBoard(records, { nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: summary });
-		assert.match(text, /\| ghost-debt +\|.*待处置 1/m, "挂账区行带待处置 N 状态");
 		assert.match(text, /\| debt-exited +\|.*⚑ 1 · 待处置 2/m, "已退有义务行带 ⚑/待处置 状态");
 	});
 
 	it("⑤计数函数与三区同域：countsLine/countsKey 认 ownership", () => {
 		const { records, summary } = zoneScene();
 		const line = countsLine(records, { ownership: summary });
-		assert.equal(line, "[tab 看板] 活窗 1 · 待处置 3 · 待我回答 1 · 异常 1");
+		assert.equal(line, "[tab 看板] 活窗 1 · 待处置 2 · 待我回答 1 · 异常 0");
 		const key = countsKey(records, { ownership: summary });
-		assert.equal(key, "1|1|3|1|2");
+		assert.equal(key, "1|1|2|0|1");
 	});
 });
 

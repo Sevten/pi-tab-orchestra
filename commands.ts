@@ -36,7 +36,7 @@ import {
 } from "./infra/handoff.ts";
 import { projectName, type DispatchPlan } from "./dispatch/dispatch.ts";
 import { resolveSeat, type TabRecord } from "./domain/ownership.ts";
-import { setTabSeat, translateWindowIdsInMessage } from "./domain/seat-op.ts";
+import { setTabSeat, translateWindowIdsInMessage, isSeatAction } from "./domain/seat-op.ts";
 import { type OwnIdentityFacts } from "./domain/seat-identity-backfill.ts";
 import { buildHandoffBrief } from "./dispatch/templates.ts";
 import { makeHandoffHelpers } from "./tools/lifecycle.ts";
@@ -234,8 +234,19 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 				return;
 			}
 			const parts = raw.split(/\s+/);
-			const windowId = (parts[0]?.startsWith("@") ? parts[0] : `@${parts[0]}`) as string;
-			const action = (parts[1] ?? "").toLowerCase();
+			// /seat 隐式本窗（identity-backfill ④，2026-11-24）：动作词后缺目标 →
+			// 默认目标=本窗（TMUX_PANE 自证）；显式目标形态不变。此前 "pm" 被当
+			// 窗口寻址参数（报 "window @pm is not a managed tab"）。
+			const implicitSelf = isSeatAction(parts[0] ?? "") && parts.length === 1;
+			const targetRaw = implicitSelf
+				? await tmux.currentWindowId()
+				: parts[0]!;
+			if (!targetRaw) {
+				notifyQuiet(ctx, "Error: no target window and not inside tmux (cannot resolve this window).", "error");
+				return;
+			}
+			const windowId = (targetRaw.startsWith("@") ? targetRaw : `@${targetRaw}`) as string;
+			const action = (implicitSelf ? parts[0]! : (parts[1] ?? "")).toLowerCase();
 			const record = tabs.find((t) => t.windowId === windowId);
 			if (!record) {
 				notifyQuiet(ctx, `Error: window ${windowId} is not a managed tab — see /seat (no argument) for the list.`, "error");
@@ -261,7 +272,7 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 					readText,
 					...(await (async () => { const oi = await ownIdentity(); return oi ? { ownIdentity: oi } : {}; })()),
 				},
-				parts[0]!,
+				targetRaw,
 				action as "pm" | "worker" | "clear",
 				"user:/seat",
 			);

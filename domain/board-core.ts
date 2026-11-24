@@ -418,17 +418,15 @@ function userText(content: unknown): string {
 
 /**
  * 把快照（在跑的 tab）合并进记录：快照有、台账没有 → running 占位。
- * 新鲜度过滤（DESIGN 压缩骨架节已知待修①）：lastEventAt 早于 freshCutoffMs
- * 的快照视为残留（/tmp 冒烟场地等），不记“在跑”；台账已有记录的 tab
- * 以台账为准，快照不复活。
+ * 快照新鲜度已退役（2026-11-24 看板严格一致·机械对账拍板）：快照行存在与否只由
+ * tmux 窗口持有决定（活着就有行，没窗不成行——annotateSnapshotRunning 判定），
+ * 不再按 lastEventAt 距今过滤；freshCutoffMs 形参保留（旧调用点兼容，忽略）。
  */
 export function mergeSnapshots(
 	records: TabRecord[],
 	snapshots: { label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string; turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string; errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean; currentTool?: { tool: string; summary: string; startedAt: string } }[],
 	opts?: { now?: number; freshCutoffMs?: number },
 ): TabRecord[] {
-	const now = opts?.now ?? Date.now();
-	const freshMs = opts?.freshCutoffMs ?? 30 * 60 * 1000;
 	const out = records.map((r) => ({ ...r }));
 	const byLabel = new Map(out.map((r) => [r.label, r]));
 	for (const s of snapshots) {
@@ -463,8 +461,6 @@ export function mergeSnapshots(
 			if (s.dispatched) rec.dispatched = true;
 			continue;
 		}
-		const at = Date.parse(s.lastEventAt ?? "");
-		if (!Number.isFinite(at) || now - at > freshMs) continue; // 无时间戳=未知来源，保守跳过
 		const fresh: TabRecord = { label: s.label, project: s.project, status: "running", lastAt: "", ...(s.dispatched ? { dispatched: true } : {}) };
 		if (s.sessionId) fresh.sessionId = s.sessionId;
 		if (Object.keys(stat).length) fresh.live = stat;
@@ -558,7 +554,7 @@ export function isPlaceholderDebt(v: string | undefined | null): boolean {
 export function isAged(r: TabRecord, nowMs: number, recentWindowMs: number): boolean {
 	void nowMs;
 	void recentWindowMs;
-	if (r.status === "running" || r.status === "orphan-snapshot") return false;
+	if (r.status === "running") return false;
 	return isPlaceholderDebt(r.openItems) && (r.pendingQuestions ?? 0) === 0;
 }
 
@@ -570,12 +566,12 @@ export function isAged(r: TabRecord, nowMs: number, recentWindowMs: number): boo
  */
 export type MechPhase = "回合内" | "空闲" | "已退";
 
-const TERMINAL_STATUS: ReadonlySet<TabStatus> = new Set(["exited", "closed", "dead-inferred"]);
+const TERMINAL_STATUS: ReadonlySet<TabStatus> = new Set(["exited", "closed", "dead-inferred", "orphan-snapshot"]);
+// orphan-snapshot 状态退役（机械对账拍板 C，2026-11-24）：不再产生新行；历史残留行
+// 按终态口径呈现（已退/不活跃），不再有「空闲（快照）」第三态。
 
 export function mechPhaseOf(r: TabRecord): MechPhase {
 	if (TERMINAL_STATUS.has(r.status)) return "已退";
-	// 快照(无主)：归属异常可见可排查，按空闲呈现（不伪装成已退/回合内）
-	if (r.status === "orphan-snapshot") return "空闲";
 	// 已回执： settle 后停在提示符（默认空闲）；快照显示仍活跃才按回合内
 	if (r.status === "reported") return r.live?.phase && r.live.phase !== "idle" ? "回合内" : "空闲";
 	return r.live?.phase === "idle" ? "空闲" : "回合内";
@@ -587,13 +583,12 @@ export function mechPhaseOf(r: TabRecord): MechPhase {
  *
  * 补录四十一·追加（2026-11-18）：`errStreak → 异常` 一路可过**窗口持有前提**
  * （可选第二参，传入才生效；缺省保持旧行为，旧调用点零回归）。
- * 注意与上一行 `orphan-snapshot → 异常` 的**区别**（勿混）：那条判的是「行状态本身
- * 就是无主快照」（归属判定已经给出结论），不需要也不应再沾窗口前提；本条判的是
- * 「快照自报的 errStreak」，陈旧快照会外溢到有主的活窗行，故需要窗口前提。
+ * 「orphan-snapshot → 异常」特判已随 orphan-snapshot 状态退役（2026-11-24 机械
+ * 对账拍板 C）删除——本条判的是「快照自报的 errStreak」，陈旧快照会外溢到有主
+ * 的活窗行，故需要窗口前提。
  */
 export function fiveStateOf(r: TabRecord, windowCtx?: AnomalyWindowContext): BoardFiveState {
 	if (r.status === "running") return "在跑";
-	if (r.status === "orphan-snapshot") return "异常";
 	if ((r.pendingQuestions ?? 0) > 0) return "待答";
 	if (errStreakHighWaterMark(r, windowCtx)) return "异常";
 	const d = r.deliveries;
@@ -601,9 +596,9 @@ export function fiveStateOf(r: TabRecord, windowCtx?: AnomalyWindowContext): Boa
 	return "已结束";
 }
 
-/** 行是否计「活窗」（回合内/空闲；无主快照与已退不计——§11-5 一致性口径）。 */
+/** 行是否计「活窗」（回合内/空闲；已退不计——§11-5 一致性口径）。 */
 export function isLiveRow(r: TabRecord): boolean {
-	return r.status !== "orphan-snapshot" && mechPhaseOf(r) !== "已退";
+	return mechPhaseOf(r) !== "已退";
 }
 
 /** 记录的进/出计数（缺省视为 0）。 */
@@ -676,7 +671,7 @@ export function windowHeldLabels(o?: OwnershipSummary): Set<string> | undefined 
 
 /** 活窗区成员判定：非终态且（running 行须窗口持有；无归属信息时保守全计）。 */
 export function isWindowZoneRow(r: TabRecord, windowLabels?: Set<string>): boolean {
-	if (r.status === "orphan-snapshot" || mechPhaseOf(r) === "已退") return false;
+	if (mechPhaseOf(r) === "已退") return false;
 	if (!windowLabels) return true; // 无归属信息/tmux 不可用：保守（行为同旧版）
 	// running 行必须窗口持有才进活窗区；reported 等非终态行仍持窗（消亡者已被标 dead-inferred）
 	if (r.status === "running") return windowLabels.has(r.label);
@@ -709,7 +704,7 @@ export interface AnomalyWindowContext {
  *
  * **判据（与三区呈现的「活窗区 = 窗口持有」对齐）**：
  *  - 给了窗口上下文且**tmux 可用能判定**：仅当该 label 现持窗（或判据为 unknown 的保守
- *    情形）才认 errStreak；已退/无主快照（orphan-snapshot）/无窗 → 不标。
+ *    情形）才认 errStreak；已退（含历史残留的 orphan 行）/无窗 → 不标。
  *  - 未给窗口上下文（tmux 不可用 / 测试 / 无归属信息）：**保守回退旧行为**（全认）——
  *    tmux 一挂就整块静默比假告警更糟。
  * 口径实现复用 `ownershipVerdict`（与存活核对、reconcile GC、watchdog 同一函数，不漂移）。
@@ -718,7 +713,7 @@ export function errStreakHighWaterMark(r: TabRecord, windowCtx?: AnomalyWindowCo
 	const streak = r.live?.errStreak ?? 0;
 	if (streak <= 0) return false;
 	if (!windowCtx) return true; // 无归属信息/tmux 不可用：保守（行为同旧版）
-	if (r.status === "orphan-snapshot") return false; // 无主快照：进程已不在，errStreak 是残留
+	if (mechPhaseOf(r) === "已退") return false; // 已退（含历史残留 orphan 行）：进程已不在，errStreak 是残留
 	if (mechPhaseOf(r) === "已退") return false; // 已退/已关闭/已消亡：不对外告警
 	// 窗口持有前提（unknown = 无从判定 → 保守认，与行区口径一致）
 	return ownershipVerdict(r.label, windowCtx.windowIdByLabel, windowCtx.aliveWindowIds, windowCtx.legacy) !== "none";
@@ -767,9 +762,10 @@ export function totalsCounts(records: TabRecord[]): TabCounts {
  *  此前的 outCount>0 成行会把 fold 兜底行/造数行拖进默认视图与页脚总计）。
  *  2026-11-11 行集收敛（与计数字段同源，行渲染条件 = 真活跃 ∨ 欠账）：
  *  - dead-inferred（无主台账/投影行，annotateSnapshotRunning 渲染时判定）不渲染；
- *  - orphan-snapshot（无主快照僵尸）不算真活跃，只在欠账时成行；
  *  - 已退/已回执行只在欠账时成行——openItems/pendingQuestions 不再单独成行
- *    （定稿欠账判据只有两条；⚑提问是进 N 的子计数，有提问必有进 N>0）。 */
+ *    （定稿欠账判据只有两条；⚑提问是进 N 的子计数，有提问必有进 N>0）。
+ *  2026-11-24 机械对账拍板 C：orphan-snapshot 特判删除（该状态本身退役；若历史
+ *  残留出现，按终态口径 = 只在欠账时成行）。 */
 export function isLiveOrDebtRow(r: TabRecord): boolean {
 	if (r.status === "running") return true;
 	if (r.status === "dead-inferred") return false;
@@ -809,7 +805,8 @@ export function countsKey(records: TabRecord[], opts?: { ownership?: OwnershipSu
  *  信号面命中（anomalyLabels）任一成立。 */
 
 export function isAnomalousRow(r: TabRecord, opts?: { anomalyLabels?: Set<string>; anomalyWindows?: AnomalyWindowContext }): boolean {
-	if (r.status === "orphan-snapshot") return true;
+	// 「orphan-snapshot → 异常」特判已随该状态退役（机械对账拍板 C）：无窗行
+	// 由 annotateSnapshotRunning 判死，不再有 orphan 行；信号面与 errStreak 照旧。
 	if (opts?.anomalyLabels?.has(r.label)) return true;
 	return errStreakHighWaterMark(r, opts?.anomalyWindows);
 }
@@ -914,8 +911,17 @@ export function padCol(s: string, w: number): string {
 	return dw >= w ? s : s + " ".repeat(w - dw);
 }
 
-/** 身份文本标签机械取自 registry（③）：[本席]/[PM席]/[工人]/[副席]/[认领]；不推断。 */
-export type IdentityTag = "本席" | "PM席" | "工人" | "副席" | "认领" | "";
+/** 身份文本标签机械取自 registry（③ + 席位标记全覆盖拍板 2026-11-24）；不推断。 */
+export type IdentityTag =
+	| "本席=PM"
+	| "本席=工人"
+	| "本席"
+	| "管家"
+	| "PM席"
+	| "工人"
+	| "副席"
+	| "认领"
+	| "";
 
 export interface IdentityInput {
 	label: string;
@@ -937,9 +943,16 @@ export function identityTagOf(
 	selfSessionIds?: ReadonlySet<string>,
 	deputies?: ReadonlySet<string>,
 ): IdentityTag {
-	if (selfSessionIds?.has(r.sessionId ?? "") || selfSessionIds?.has(r.label)) return "本席";
+	const self = selfSessionIds?.has(r.sessionId ?? "") || selfSessionIds?.has(r.label);
 	const seat = r.registrySeat?.seat;
-	if (seat === "pm") return "PM席";
+	if (self) {
+		// 席位标记全覆盖（2026-11-24 拍板）：本席行带席位形态——本席钉 pm →
+		// [本席=PM]；本席显席 worker → [本席=工人]；无身份/裸窗 → [本席]（现形态）。
+		if (seat === "pm") return "本席=PM";
+		if (seat === "worker") return "本席=工人";
+		return "本席";
+	}
+	if (seat === "pm") return "管家";
 	if (seat === "worker") return "工人";
 	if (deputies?.has(r.label)) return "副席";
 	if (r.registryType === "auto-adopted" || r.registryType === "attached" || r.registryManual) return "认领";
@@ -978,6 +991,11 @@ export function renderBoard(
 		/** 自监控首行数据（本席快照）：undefined = 无首行。 */
 		selfRow?: { label?: string; turns?: number; age?: string; ctx?: string; bashBudgetTag?: string; windowIndex?: number };
 		/** 拍板单③：序号列数据（tab_board 全量视图）；缺省 = 不显示序号列。 */
+		/** 拍板单③：序号列数据（tab_board 全量视图）；缺省 = 不显示序号列。
+		 *  @N 口径（2026-11-24 追加拍板）：label → tmux windowId（如 "@4"）；旧
+		 *  windowIndexByLabel（idx）口径退役。 */
+		windowIdByLabel?: Map<string, string>;
+		/** 退役形参（兼容保留；不再消费）。 */
 		windowIndexByLabel?: Map<string, number>;
 		/** 归属模型（2026-11-24 重构单）：本席归属窗核对（存活核对三态）取数；缺省 = 不判失平。 */
 		ownershipModel?: WindowOwnershipModel;
@@ -1018,15 +1036,17 @@ export function renderBoard(
 	}
 	// 定宽对齐列（④）：先拼原始列，再按各列最大显示宽度补空格（汉字宽 2）。
 	const identityOf = opts?.identityOf ?? (() => "" as IdentityTag);
-	// 拍板单③：序号列只在提供了 windowIndexByLabel 时出现（tab_board 全量视图）。
-	const showIndex = opts?.windowIndexByLabel instanceof Map;
+	// 拍板单③：序号列只在提供了 windowIdByLabel 时出现（tab_board 全量视图）。
+	// @N 口径（2026-11-24 追加拍板，取代 idx 序号）：列值 = @N（tmux windowId）——
+	// 所见即所寻址：用户看到什么就能直接用什么寻址。
+	const windowIdByLabel = opts?.windowIdByLabel instanceof Map ? opts.windowIdByLabel : undefined;
+	const showIndex = windowIdByLabel !== undefined;
 	const indexCol = (label: string): string => {
 		if (!showIndex) return "";
-		// 归属模型出口（2026-11-24 重构单）：序号取数走单一真源，显式 map 优先。
-		const idx = opts!.windowIndexByLabel!.get(label) ?? modelIndexOf(label);
-		return idx === undefined ? "—" : String(idx);
+		const wid = windowIdByLabel.get(label);
+		return wid === undefined ? "—" : wid;
 	};
-	// 序号列模型出口（归属模型在场时序号取数走单一真源）。
+	// 序号列模型出口（归属模型在场时序号取数走单一真源；@N 口径下仅作遗留兼容）。
 	const modelIndexOf = (label: string): number | undefined =>
 		opts?.ownershipModel ? windowIndexOf(opts.ownershipModel, label) : undefined;
 	const lc0 = opts?.selfRow;
@@ -1044,7 +1064,7 @@ export function renderBoard(
 	// [本席] 固定首行：本行状态恒空（模型对自身轮数/ctx 无内感，此行即自监控）。
 	if (lc0) {
 		rows.push({
-			index: typeof lc0.windowIndex === "number" ? String(lc0.windowIndex) : indexCol(lc0.label ?? ""),
+			index: indexCol(lc0.label ?? ""),
 			identity: "[本席]",
 			label: lc0.label ?? "—",
 			phase: "—",
@@ -1065,7 +1085,7 @@ export function renderBoard(
 		const lc = liveCols(r.live, nowMs);
 		const tag = identityOf(r.label);
 		const status = countsCol(r, { full: opts?.collapse === false }) + (isAnomalousRow(r, opts) ? " · ⚠异常" : "") + (r.summary ? ` · ${oneLineN(r.summary, 40)}` : "");
-		const phase = `${mechPhaseOf(r)}${mechPhaseOf(r) === "回合内" ? toolRunningTag(r.live, nowMs) : ""}${r.status === "orphan-snapshot" ? "（快照）" : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}${registrySeatTag(r)}`;
+		const phase = `${mechPhaseOf(r)}${mechPhaseOf(r) === "回合内" ? toolRunningTag(r.live, nowMs) : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}${registrySeatTag(r)}`;
 		rows.push({
 			index: indexCol(r.label),
 			identity: tag ? `[${tag}]` : "—",
@@ -1079,14 +1099,14 @@ export function renderBoard(
 	}
 	// 列宽 = 各列最大显示宽度（表头参与计量）。
 	// 表头列终稿（2026-11-24 拍板严格归一）：序号|身份|标签|状态|对话轮数|运行时长|上下文|备注
-	// 单一列集，无项目列双轨（他项目信息走 --full）；序号列由 windowIndexByLabel 在场与否决定。
-	// 序号化三件套②（2026-11-24）：标签列 @N → 「{index}·{窗名}」人机形态。序号列在场
-	// （windowIndexByLabel 由 tmux 装配）时，行 label 是窗名来源；本席行 label 同源。
-	// 形态与窗名补刷（recalcWindowName `N·名`）一致；取不到序号时保持原 label。
+	// 单一列集，无项目列双轨（他项目信息走 --full）；序号列由 windowIdByLabel 在场与否决定。
+	// 序号化三件套②（2026-11-24）：标签列窗名形态 `@N·窗名`（追加拍板：idx 序号退役，
+	// 所见即所寻址）。序号列在场（windowIdByLabel 由 tmux 装配）时，行 label 是窗名来源；
+	// 本席行 label 同源。取不到 windowId 时保持原 label。
 	const displayLabel = (label: string): string => {
 		if (!showIndex) return label;
-		const idx = opts!.windowIndexByLabel!.get(label);
-		return idx === undefined ? label : `${idx}·${label}`;
+		const wid = windowIdByLabel.get(label);
+		return wid === undefined ? label : `${wid}·${label}`;
 	};
 	const headCells = [showIndex ? "序号" : "", "身份", "标签", "状态", "对话轮数", "运行时长", "上下文", "备注"].filter(Boolean);
 	const cellOf = (row: RowCols, i: number): string => {
@@ -1194,8 +1214,7 @@ function ownershipMismatchLine(liveCount: number, debtCount: number, o: Ownershi
 	return (
 		`存活核对：活窗区 ${liveCount} ${liveCount === o.window ? "=" : "≠"} 窗口持有 ${o.window}（tmux 实窗）${o.unknown > 0 ? ` + 未判定 ${o.unknown}（保守计活窗区）` : ""}` +
 		` · 挂账行 ${debtCount}` +
-		` · 快照活跃 ${o.fresh}（无窗，不计活窗区）` +
-		` · 无主快照 ${o.orphaned}${o.deadInferred > 0 ? ` + 台账死账 ${o.deadInferred}` : ""}（不计活窗区）`
+		` · 快照活跃 ${o.fresh}（无窗，不计活窗区）${o.orphaned > 0 ? ` · 无主快照 ${o.orphaned}${o.deadInferred > 0 ? ` + 台账死账 ${o.deadInferred}` : ""}（不计活窗区）` : ""}`
 	);
 }
 
@@ -1542,6 +1561,34 @@ export function resolveUrgeMin(env: Record<string, string | undefined> = process
  * 「已注入但超阈无处置」。不落盘（催办终身一次的落盘去重在 watchdog state）。
  */
 export const presentedAnomaly = new Map<string, string>();
+
+/**
+ * 已呈现异常机械重建（机械对账拍板 E，2026-11-24）：presentedAnomaly 原是纯内存
+ * Map——跨进程/重启后另一进程看不到本进程已呈现过什么，未查看异常数（E2）在
+ * 多进程部署下口径不一致。改机械可持久化口径：重建源 = 异常信号本身（现扫五
+ * 信号）× 投影 lastReadAt——信号已 firing 且投影行有 lastReadAt（真实查看过）
+ * → 视为已呈现（呈现时刻取 lastReadAt，催办时钟锚点同源）；无 read 记录 →
+ * 未呈现（催办时钟从首次注入重新起算）。重建只补缺不覆盖（本进程已有登记的
+ * 指纹不动——它是更精确的第一手事实）。
+ *
+ * 输入 = 现扫异常信号（kind/tabLabel）× 投影行 lastReadAt；纯函数可单测。
+ */
+export function rebuildPresentedAnomaly(
+	map: Map<string, string>,
+	signals: { kind: string; tabLabel: string }[],
+	lastReadAtByLabel: (label: string) => string | undefined,
+): number {
+	let added = 0;
+	for (const sg of signals) {
+		const fp = `anom:${sg.kind}:${sg.tabLabel}`;
+		if (map.has(fp)) continue; // 本进程已有登记：第一手事实，不动
+		const lr = lastReadAtByLabel(sg.tabLabel);
+		if (!lr) continue; // 无查看记录：未呈现，留给首次注入登记
+		map.set(fp, lr);
+		added++;
+	}
+	return added;
+}
 
 /** 唤醒级投递预算（2026-11-11 路径 A 拍板）：系统发起回合的节流闸——每小时上限
  *  （env PI_PPS_WAKE_MAX_PER_HOUR，默认 12）。超限 = 降级懒注入卡片（信息照常进

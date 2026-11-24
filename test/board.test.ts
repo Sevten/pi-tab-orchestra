@@ -1051,18 +1051,18 @@ test("回归：会话条目被压缩清空后，跨会话台账合并兜底（/b
 	}
 });
 
-test("回归：dispatched 但闲置（如等拍板）的在跑快照不因 30min 无事件被滤掉", async () => {
+test("快照新鲜度退役（机械对账拍板 B，2026-11-24）：闲置/陈旧快照不再按时间滤掉——行存在与否只由窗口持有决定", () => {
 	const now = Date.now();
-	const win = 24 * 3600000;
 	const records = mergeSnapshots(
 		[],
 		[
 			{ label: "waiting-1", project: "a", phase: "idle", lastEventAt: new Date(now - 2 * 3600000).toISOString() }, // 闲置 2h：在跑
-			{ label: "residue-1", project: "tmp", phase: "idle", lastEventAt: new Date(now - 48 * 3600000).toISOString() }, // 48h：残留，滤掉
+			{ label: "residue-1", project: "tmp", phase: "idle", lastEventAt: new Date(now - 48 * 3600000).toISOString() }, // 48h 陈旧：不再按时间滤（无窗 → annotateSnapshotRunning 判死）
+			{ label: "no-ts-1", project: "tmp", phase: "idle" }, // 无时间戳：同样入列
 		],
-		{ now, freshCutoffMs: win },
+		{ now, freshCutoffMs: 24 * 3600000 },
 	);
-	assert.deepEqual(records.map((r) => r.label), ["waiting-1"]);
+	assert.deepEqual(records.map((r) => r.label).sort(), ["no-ts-1", "residue-1", "waiting-1"]);
 });
 
 /* -------------------- 挂账豁免占位文本误伤（hubs-git-init 回归） -------------------- */

@@ -51,7 +51,8 @@ test("mechPhaseOf：机械三元组——回合内/空闲/已退；已回执默�
 	assert.equal(mechPhaseOf(rec({ label: "r3", status: "reported" })), "空闲");
 	assert.equal(mechPhaseOf(rec({ label: "r4", status: "reported", live: { phase: "streaming" } })), "回合内");
 	assert.equal(mechPhaseOf(rec({ label: "r5", status: "exited" })), "已退");
-	assert.equal(mechPhaseOf(rec({ label: "r6", status: "orphan-snapshot" })), "空闲");
+	// orphan-snapshot 状态退役（机械对账拍板 C）：历史残留行按终态（已退）呈现
+	assert.equal(mechPhaseOf(rec({ label: "r6", status: "orphan-snapshot" })), "已退");
 });
 
 test("countsCol / countsKey / countsLine：待处置 N（⚑提问）· 未读 M 呈现，出 N 仅 --full", () => {

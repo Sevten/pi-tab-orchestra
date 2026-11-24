@@ -63,6 +63,7 @@ import {
 	errorPauseGate,
 	violationGate,
 	errStreakHighWaterMark,
+	rebuildPresentedAnomaly,
 	type AnomalyWindowContext,
 	type BoardLedger,
 	type TabRecord,
@@ -192,8 +193,7 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 			aliveWindowIds: m.aliveWindowIds,
 			legacy: m.legacy,
 			available: true,
-			// 拍板单③：序号列取数（模型 windowIndexByLabel，键=label）。
-			windowIndexByLabel: m.windowIndexByLabel,
+			// 拍板单③ + @N 口径（2026-11-24 追加拍板）：序号列取数源 = windowIdByLabel。
 		};
 		ownershipCtxFetchedAt = Date.now();
 	} catch (e) {
@@ -424,6 +424,10 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			resolveThresholds(process.env),
 			Date.now(),
 		);
+		// 机械重建（机械对账拍板 E）：presentedAnomaly 是进程内 Map，跨进程/重启
+		// 看不到他进程已呈现过什么——用现扫信号 × 投影 lastReadAt 机械重建（补缺
+		// 不覆盖），未查看异常数口径在多进程下不再依赖内存 Map 的一致性。
+		rebuildPresentedAnomaly(presentedAnomaly, sigs, (label) => projectionRowFor(proj, { label })?.lastReadAt);
 		for (const s of sigs) {
 			// 信号面 = 纯异常五信号（债务类已退役，无需再筛）
 			const fp = `anom:${s.kind}:${s.tabLabel}`;
@@ -698,7 +702,7 @@ export function identityTagResolver(selfSessionIds?: ReadonlySet<string>): (labe
 				// 启发式判定（无显式无钉座）不可靠：sessionFile 读不到时一律启发为 pm——
 				// 此类记录只认显席/钉席/副席，不虚标 PM席。
 				const seatReliable = rec.seatExplicit || rec.seat;
-				if (seat?.seat === "pm" && seatReliable) tag = "PM席";
+				if (seat?.seat === "pm" && seatReliable) tag = "管家";
 				else if (seat?.seat === "worker" && seatReliable) tag = "工人";
 				else if (deputies.has(rec.label)) tag = "副席";
 				else if (rec.type === "auto-adopted" || rec.type === "attached" || rec.manual) tag = "认领";
@@ -708,7 +712,19 @@ export function identityTagResolver(selfSessionIds?: ReadonlySet<string>): (labe
 			}
 			if (tag) tagByLabel.set(rec.label, tag);
 		}
-		if (selfSessionIds) for (const sid of selfSessionIds) tagByLabel.set(sid, "本席");
+		if (selfSessionIds) {
+			// 席位标记全覆盖（2026-11-24 拍板）：本席行按席位形态登记（registry 行
+			// 身份在本轮循环已算好，按 sessionId 别名带席位复登记；无行时回落纯 [本席]）。
+			const bySid = new Map(reg.map((rec) => [rec.sessionId, rec] as const));
+			for (const sid of selfSessionIds) {
+				const selfRec = bySid.get(sid);
+				const existing = selfRec ? tagByLabel.get(selfRec.label) : undefined;
+				tagByLabel.set(
+					sid,
+					existing === "管家" ? "本席=PM" : existing === "工人" ? "本席=工人" : "本席",
+				);
+			}
+		}
 	} catch {
 		/* registry 不可读：空标签（保守不虚标） */
 	}
@@ -847,9 +863,9 @@ export function renderBoardUnified(
 		recentWindowMs: resolveRecentWindowMs(process.env),
 		ownership,
 		// 拍板单③：tab_board 渲染路径已拉 tmux（cachedOwnershipContext）→ 序号列在此出现；
-		// 无 tmux 上下文不出现（卡路径不拉 tmux 的纪律不变）。
-		...(cachedOwnershipContext()?.windowIndexByLabel
-			? { windowIndexByLabel: cachedOwnershipContext()!.windowIndexByLabel }
+		// 无 tmux 上下文不出现（卡路径不拉 tmux 的纪律不变）。@N 口径：windowIdByLabel。
+		...(cachedOwnershipContext()?.windowIdByLabel && cachedOwnershipContext()!.windowIdByLabel.size > 0
+			? { windowIdByLabel: cachedOwnershipContext()!.windowIdByLabel }
 			: {}),
 		// 归属模型取数（2026-11-24 重构单）：本席归属窗核对三态走模型出口。
 		...(cachedOwnershipModel() ? { ownershipModel: cachedOwnershipModel()! } : {}),

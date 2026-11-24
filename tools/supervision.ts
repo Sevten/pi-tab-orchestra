@@ -429,7 +429,9 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 		label: "Set / clear a tab's seat (agent-side /seat)",
 		description: TAB_SEAT_DESCRIPTION,
 		parameters: Type.Object({
-			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board); '@' prefix optional." }),
+			// 隐式本窗（identity-backfill ④，2026-11-24）：windowId 可省略 → 默认目标=本窗
+			// （TMUX_PANE 自证）。显式目标形态不变。
+			windowId: Type.Optional(Type.String({ description: "tmux window id of the managed tab (from tab_board); '@' prefix optional. Omit = this window itself (TMUX_PANE self-resolved)." })),
 			action: Type.Union(
 				SEAT_ACTIONS.map((a) => Type.Literal(a)),
 				{ description: "pm = pin as project manager seat (one per project, warns on coexistence); worker = demote to worker; clear = remove explicit seat, fall back to pin/heuristic." },
@@ -441,9 +443,14 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			if (!isSeatAction(action)) {
 				return textResult(`Error: seat action takes pm | worker | clear (got "${action}").`);
 			}
+			// 隐式本窗（identity-backfill ④）：windowId 缺省 → 本窗自证；解析失败如实拒。
+			const targetWindowId = params.windowId ?? (await s.tmux.currentWindowId());
+			if (!targetWindowId) {
+				return textResult("Error: no target window given and this process is not inside tmux (cannot self-resolve). Provide windowId.");
+			}
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行改席 = 席位治理越权，机械拒+召集引导。
 			const seatTabs = s.registry.reconcile(await s.tmux.listWindows());
-			const m5Deny = checkHandsOnTarget("tab_seat", params.windowId, {
+			const m5Deny = checkHandsOnTarget("tab_seat", targetWindowId, {
 				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
 				callerProject: deriveActionCallerProject(seatTabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
 				registryRows: seatTabs,
@@ -466,7 +473,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 					readText,
 					...(await (async () => { const oi = await ownIdentity(); return oi ? { ownIdentity: oi } : {}; })()),
 				},
-				params.windowId,
+				targetWindowId,
 				action as SeatAction,
 				"agent:tab_seat",
 			);
