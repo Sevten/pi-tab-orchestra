@@ -470,7 +470,6 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 					patch: (id, patch) => s.registry.patch(id, patch),
 					currentWindowId: () => s.tmux.currentWindowId(),
 					excluded: (id) => loadUnmanagedConfig().excluded.has(id),
-					readText,
 					...(await (async () => { const oi = await ownIdentity(); return oi ? { ownIdentity: oi } : {}; })()),
 				},
 				targetWindowId,

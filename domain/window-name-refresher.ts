@@ -61,7 +61,6 @@ export function hasIndexPrefix(name: string, windowId: string): boolean {
 export function computeWindowNameRefreshPlan(
 	regRows: TabRecord[],
 	windows: TmuxWindowLike[],
-	readText?: (file: string) => string,
 ): WindowRenamePlan {
 	const plan: WindowRenamePlan = { tasks: [], skipped: [] };
 	const rowByWindow = new Map(regRows.map((r) => [r.windowId, r]));
@@ -84,7 +83,7 @@ export function computeWindowNameRefreshPlan(
 			continue;
 		}
 		if (hasIndexPrefix(win.name, win.windowId)) continue; // 幂等：已带正确 @N· 前缀
-		const target = recalcWindowName(row, readText, win.windowId);
+		const target = recalcWindowName(row, win.windowId);
 		if (!target) {
 			plan.skipped.push({ windowId: row.windowId, label: row.label, reason: "recalcWindowName 无目标名（无 label 且判不了席），不动" });
 			continue;

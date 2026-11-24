@@ -1,13 +1,12 @@
 /**
  * board-scope — 看板作用域分档（2026-11-21 BACKLOG「看板作用域——PM 席默认本项目」拍板）。
  *
- * 口径（复用既有机械面，勿重造）：
- * - 席位判定：callerSeat（domain/convocation.ts）同款——registry 会话归属命中
- *   （sessionHomeProject）+ resolveSeat（显式 > 钉座；启发式不参与裁决，不虚判 PM）
- *   → PM 席；派遣形态在身（tabMarkerPresent=dispatchedForm，身份单账本迁移后仍
- *   保留布尔入参）→ tab（普通 tab，红线：看板不变）；
- *   无席记录 + 无 enter 面包屑 → steward 席（isStewardLens 现口径，board/steward-card.ts）；
- *   其余 → none（不过滤，维持现状）。
+ * 口径（席位模型坍缩·阶段一 2026-11-25；复用既有机械面，勿重造）：
+ * - 席位判定：registry 单字段 seat 现势（resolveSeat，缺省 worker）——
+ *   registry 会话归属命中（sessionHomeProject）+ seat=pm → PM 席；
+ *   派遣形态在身（tabMarkerPresent=dispatchedForm）→ tab（普通 tab，红线：看板不变）；
+ *   steward 席不再由「无席记录 + 无 enter 面包屑」推断（启发式已删）——调用方
+ *   按项目归属显式传入 isStewardHome；其余 → none（不过滤，维持现状）。
  * - 取数域：PM 默认域 = 本席血缘（行 project === 席项目（basename 归一，@103 回归
  *   修复）∨ 行 originSessionId === 本席会话 id，history-lineage 同款两条血缘判据
  *   的看板取数侧投影）；steward/none = 全量；
@@ -20,7 +19,7 @@
  * 红线：纯函数、零 LLM、零写路径；不判唤醒、不碰 watchdog；registry 格式零变更。
  */
 import { sessionHomeProject } from "./convocation.ts";
-import { resolveSeat } from "./ownership.ts";
+import { seatOfWindowId } from "./ownership.ts";
 
 const strip = (p: string): string => p.replace(/[\\/]+$/, "") || "/";
 
@@ -42,7 +41,6 @@ export interface ScopeRegistryRow {
 	sessionId?: string;
 	originSessionId?: string;
 	seat?: "pm" | "worker";
-	seatExplicit?: "pm" | "worker";
 	sessionFile?: string;
 	releasedAt?: string;
 }
@@ -56,23 +54,24 @@ export type BoardScope =
 export interface ResolveBoardScopeInput {
 	/** 派遣形态在身（身份单账本：调用方经 dispatchedForm(selfTabRecordBySession) 供给）。 */
 	tabMarkerPresent: boolean;
-	/** enter 面包屑回溯（resolveStewardRef 结果；null = 无指针 = 大管家镜头判据）。 */
+	/** enter 面包屑回溯（resolveStewardRef 结果；null = 无指针）——只作派遣兜底，
+	 *  不再触发 steward 推断（阶段一④）。 */
 	stewardRef: unknown;
+	/** 大管家显式化（阶段一④）：调用方按项目归属判定的本席是否 steward 项目 PM 席。 */
+	isStewardHome?: boolean;
 	registryRows: ScopeRegistryRow[];
 	callerSessionId?: string;
 	cwd?: string;
 }
 
 /**
- * 看板作用域分档（纯函数）。判定顺序与 callerSeat 同构：
- * ⓪ registry 本席记录显席/钉座 pm → PM 席（优先于派遣标记：PM 席经 tab_spawn
- *    seat:"pm" 供给时 env 标记在身是合法形态——标记只证「曾被派遣」，不证
- *    「现为工人」；2026-11-22 实证：PM 席标记未清致推送卡恒全量）；
+ * 看板作用域分档（纯函数）。判定顺序与 callerSeat 同构（席位模型坍缩·阶段一）：
+ * ⓪ registry 本席记录 seat=pm → PM 席（优先于派遣标记：PM 席供给标记在身是
+ *    合法形态——标记只证「曾被派遣」，不证「现为工人」）；
  * ① 派遣标记在身（且非 PM 席）→ worker（普通 tab，红线不动）；
- * ② registry 会话归属命中 + 显席/钉座 worker → worker（罕见：无标记的显式
- *    工人席，也不过滤）；命中但席位来源不可靠 → none（启发式来源不裁决，
- *    保守不过滤，不虚判 PM 域）；
- * ③ 无席记录 + 无 enter 指针 → steward 席（全局）；
+ * ② registry 会话归属命中（seat 缺省 worker）→ worker（不过滤）；
+ * ③ 大管家显式化：isStewardHome（项目归属机械推出，steward 项目 PM 席）→
+ *    steward 席（全局）；无席记录 + 无 enter 指针的旧推断已删除；
  * ④ 其余 → none（不过滤，维持现状）。
  */
 export function resolveBoardScope(input: ResolveBoardScopeInput): BoardScope {
@@ -80,17 +79,12 @@ export function resolveBoardScope(input: ResolveBoardScopeInput): BoardScope {
 	const rec = home
 		? input.registryRows.find((r) => !r.releasedAt && projectKey(r.project) === projectKey(home))
 		: undefined;
-	const seat = rec ? resolveSeat(rec) : undefined;
-	const reliable = Boolean(rec?.seatExplicit || rec?.seat);
-	if (reliable && seat?.seat === "pm") return { kind: "pm", project: home! };
+	if (rec?.seat === "pm") return { kind: "pm", project: home! };
 	if (input.tabMarkerPresent) {
 		return { kind: "worker", ...(input.cwd ? { project: strip(input.cwd) } : {}) };
 	}
-	if (home) {
-		if (reliable && seat?.seat === "worker") return { kind: "worker", project: home };
-		return { kind: "none" }; // 启发式来源不裁决：保守不过滤（不虚判 PM 域）
-	}
-	if (input.stewardRef === null) return { kind: "steward" };
+	if (home) return { kind: "worker", project: home };
+	if (input.isStewardHome) return { kind: "steward" };
 	return { kind: "none" };
 }
 
@@ -113,18 +107,19 @@ export interface ScopeFilterResult<R> {
 }
 
 /**
- * 跨项目管家行可见（2026-11-22 拍板 d953bcc③；2026-11-23 看板一致性三修 fail-closed）：
- * 域收窄（PM 默认域）时，他项目**管家席**行放行单行（相位/欠账/活债可见）；工人行
- * 仍滤除。fail-closed 修法：只认行自身携带的显席/钉座字段（seatExplicit > seat），
- * 二者皆非 pm 一律不放行——annotate 侧注入的 registrySeat（board/board.ts
- * annotateRegistrySource：windowId 优先、label 兜底匹配）在老行 label 碰撞时可能
- * 错配他窗记录，来源不可靠，缺失或 source=heuristic（乃至任何 registrySeat 形态）
- * 都不作为放行依据。纯函数。
+ * 跨项目管家行可见（席位模型坍缩·阶段一⑤，2026-11-25）：域收窄（PM 默认域）时，
+ * 他项目**管家席**行放行单行（相位/欠账/活债可见）；工人行仍滤除。判定改按行
+ * windowId 查 registry 现势（seatOfWindowId）——身份列与过滤域同源，行内残留
+ * 席位字段不再作为依据；行无 windowId 或 registry 读不到 → 保守不放行
+ * （fail-closed 收口：isPmSeatRow 行内字段判定随之退役）。纯函数（path 可注入测试）。
  */
-export function isPmSeatRow(
-	r: { seat?: "pm" | "worker"; seatExplicit?: "pm" | "worker"; registrySeat?: { seat?: "pm" | "worker"; source?: string } },
-): boolean {
-	return (r.seatExplicit ?? r.seat) === "pm";
+export function isPmSeatRow(r: { windowId?: string }, path?: string): boolean {
+	if (!r.windowId) return false;
+	try {
+		return seatOfWindowId(r.windowId, path) === "pm";
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -138,13 +133,17 @@ export function isPmSeatRow(
 export interface PrepareBoardInput {
 	/** 派遣形态在身（dispatchedForm 口径，同 resolveBoardScope）。 */
 	tabMarkerPresent: boolean;
-	/** enter 面包屑回溯（resolveStewardRef 结果；null = 无指针 = 大管家镜头判据）。 */
+	/** enter 面包屑回溯（resolveStewardRef 结果；null = 无指针）——派遣兜底，不判 steward。 */
 	stewardRef: unknown;
+	/** 大管家显式化（阶段一④）：本席是否 steward 项目 PM 席（项目归属机械推出）。 */
+	isStewardHome?: boolean;
 	registryRows: ScopeRegistryRow[];
 	callerSessionId?: string;
 	cwd?: string;
 	/** 显式全局开关（tab_board 参数 scope="global" / env / --scope-global 归一后传入）。 */
 	globalRequested?: boolean;
+	/** registry 路径（测试注入；isPmSeatRow 按 windowId 查现势用）。 */
+	registryPath?: string;
 }
 
 export interface PreparedBoard<R> {
@@ -163,13 +162,13 @@ export function prepareBoard<
 		project?: string;
 		originSessionId?: string;
 		seat?: "pm" | "worker";
-		seatExplicit?: "pm" | "worker";
-		registrySeat?: { seat?: "pm" | "worker"; source?: string };
+		windowId?: string;
 	},
 >(allRows: R[], input: PrepareBoardInput): PreparedBoard<R> {
 	const scope = resolveBoardScope({
 		tabMarkerPresent: input.tabMarkerPresent,
 		stewardRef: input.stewardRef,
+		...(input.isStewardHome ? { isStewardHome: true } : {}),
 		registryRows: input.registryRows,
 		...(input.callerSessionId ? { callerSessionId: input.callerSessionId } : {}),
 		...(input.cwd ? { cwd: input.cwd } : {}),
@@ -178,6 +177,7 @@ export function prepareBoard<
 		scope,
 		...(input.globalRequested ? { globalRequested: true } : {}),
 		...(input.callerSessionId ? { callerSessionId: input.callerSessionId } : {}),
+		...(input.registryPath ? { registryPath: input.registryPath } : {}),
 	});
 	return { scope, rows: res.rows, allRows, narrowed: res.narrowed };
 }
@@ -223,8 +223,7 @@ export function filterBoardRowsByScope<
 		project?: string;
 		originSessionId?: string;
 		seat?: "pm" | "worker";
-		seatExplicit?: "pm" | "worker";
-		registrySeat?: { seat?: "pm" | "worker"; source?: string };
+		windowId?: string;
 	},
 >(
 	rows: R[],
@@ -232,6 +231,8 @@ export function filterBoardRowsByScope<
 		scope: BoardScope;
 		globalRequested?: boolean;
 		callerSessionId?: string;
+		/** registry 路径（测试注入；跨项目管家行按 windowId 查现势）。 */
+		registryPath?: string;
 	},
 ): ScopeFilterResult<R> {
 	const { scope } = opts;
@@ -246,7 +247,7 @@ export function filterBoardRowsByScope<
 		(r) =>
 			(r.project ? projectKey(r.project) === projectKey(home) : false) ||
 			(opts.callerSessionId ? r.originSessionId === opts.callerSessionId : false) ||
-			isPmSeatRow(r),
+			isPmSeatRow(r, opts.registryPath),
 	);
 	return { rows: filtered, scope, narrowed: true };
 }

@@ -68,7 +68,7 @@ export function seatOf(
 ): "origin" | "pm" | "worker" {
 	const marker = markerFromIdentity(self);
 	if (!marker) return "origin";
-	const pinned = self?.seatExplicit ?? self?.seat ?? readPin(mySessionId);
+	const pinned = self?.seat ?? readPin(mySessionId);
 	if (pinned) return pinned;
 	const dir = marker.mailbox;
 	const mails = mySessionId ? listDownlinks(dir, mySessionId) : [];

@@ -648,7 +648,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
  * 派遣 / 自有。按 windowId 优先匹配、再按 label 兜底（老行无 windowId）。零 LLM。
  */
 export function annotateRegistrySource<R extends { label: string; windowId?: string }>(records: R[]): R[] {
-	let reg: { windowId: string; label: string; type?: string; manual?: boolean; seat?: "pm" | "worker"; seatExplicit?: "pm" | "worker"; sessionFile?: string }[];
+	let reg: { windowId: string; label: string; type?: string; manual?: boolean; seat?: "pm" | "worker"; sessionFile?: string }[];
 	try {
 		reg = openRegistry(registryPath()).load();
 	} catch {
@@ -663,15 +663,9 @@ export function annotateRegistrySource<R extends { label: string; windowId?: str
 		const extra: Record<string, unknown> = {};
 		if (hit.type === "auto-adopted" || hit.type === "attached") extra.registryType = hit.type;
 		if (hit.manual) extra.registryManual = true;
-		// 席位来源（席位修复单③）：显式 /seat > 钉座 > 启发式，看板行同步显示。
+		// 席位（席位模型坍缩·阶段一）：单字段 seat 现势，看板行同步显示。
 		try {
-			extra.registrySeat = resolveSeat(hit, (f) => {
-				try {
-					return readFileSync(f, "utf8");
-				} catch {
-					return "";
-				}
-			});
+			extra.registrySeat = resolveSeat(hit);
 		} catch {
 			/* 席位判定失败不虚标（观察面自身静默降级） */
 		}
@@ -692,19 +686,11 @@ export function identityTagResolver(selfSessionIds?: ReadonlySet<string>): (labe
 		for (const rec of reg) {
 			let tag: IdentityTag = "";
 			try {
-				const seat = resolveSeat(rec, (f) => {
-					try {
-						return readFileSync(f, "utf8");
-					} catch {
-						return "";
-					}
-				});
-				// 启发式判定（无显式无钉座）不可靠：sessionFile 读不到时一律启发为 pm——
-				// 此类记录只认显席/钉席/副席，不虚标 PM席。
-				const seatReliable = rec.seatExplicit || rec.seat;
-				if (seat?.seat === "pm" && seatReliable) tag = "管家";
-				else if (seat?.seat === "worker" && seatReliable) tag = "工人";
-				else if (deputies.has(rec.label)) tag = "副席";
+				// 席位模型坍缩·阶段一：单字段 seat 现势（缺省 worker）。
+				const seat = resolveSeat(rec);
+				if (seat === "pm") tag = "管家";
+				else tag = "工人";
+				if (deputies.has(rec.label)) tag = "副席";
 				else if (rec.type === "auto-adopted" || rec.type === "attached" || rec.manual) tag = "认领";
 				else if (rec.originSessionId) tag = "工人";
 			} catch {
@@ -755,12 +741,8 @@ export function buildBoardText(
 		stewardRef: resolveStewardRef(entries as never),
 		registryRows: (() => {
 			try {
-				return (openRegistry(registryPath()).load() as unknown as Array<Record<string, unknown>>).map((r) => {
-					const sf = typeof r["sessionFile"] === "string" ? (r["sessionFile"] as string) : undefined;
-					if (!sf || r["seat"] || r["seatExplicit"]) return r; // 已有可靠席位来源：不补判
-					const seat = resolveSeat({ seat: undefined, seatExplicit: undefined, sessionFile: sf }, seatReadText);
-					return { ...r, seat: seat.seat };
-				}) as never;
+				// 席位模型坍缩·阶段一：启发式补判退役——registry 单字段 seat 即现势。
+				return openRegistry(registryPath()).load() as never;
 			} catch {
 				return [];
 			}
@@ -1026,7 +1008,7 @@ function seatGateInputs(sid: string | undefined): {
 	const dispatched = dispatchedForm(self);
 	let pinned: "pm" | "worker" | undefined;
 	try {
-		pinned = self?.seatExplicit ?? self?.seat ?? readPinnedSeat(sid);
+		pinned = self?.seat ?? readPinnedSeat(sid);
 	} catch {
 		/* 读不到 = 老记录语义：保守禁言 */
 	}
@@ -1417,19 +1399,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 			stewardRef: resolveStewardRef(ctx.getEntries() as never),
 			registryRows: (() => {
 				try {
-					const seatReadText = (f: string): string => {
-						try {
-							return readFileSync(f, "utf8");
-						} catch {
-							return "";
-						}
-					};
-					return (openRegistry(registryPath()).load() as unknown as Array<Record<string, unknown>>).map((r) => {
-						const sf = typeof r["sessionFile"] === "string" ? (r["sessionFile"] as string) : undefined;
-						if (!sf || r["seat"] || r["seatExplicit"]) return r; // 已有可靠席位来源：不补判
-						const seat = resolveSeat({ seat: undefined, seatExplicit: undefined, sessionFile: sf }, seatReadText);
-						return { ...r, seat: seat.seat };
-					}) as never;
+					// 席位模型坍缩·阶段一：启发式补判退役——registry 单字段 seat 即现势。
+					return openRegistry(registryPath()).load() as never;
 				} catch {
 					return [];
 				}

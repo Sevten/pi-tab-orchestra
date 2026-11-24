@@ -222,15 +222,14 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 				}
 			};
 			const seatLine = (t: TabRecord) => {
-				const v = resolveSeat(t, readText);
-				const src = v.source === "explicit" ? "显式" : v.source === "pinned" ? "钉" : "启发";
-				return `${t.windowId} ${t.label} (${t.project}) — seat=${v.seat}（来源：${src}${t.seatExplicit ? "，钉座=" + (t.seat ?? "-") : ""}）`;
+				// 席位模型坍缩·阶段一：单字段 seat 现势（无来源分层）。
+				return `${t.windowId} ${t.label} (${t.project}) — seat=${resolveSeat(t)}`;
 			};
 			const raw = (args ?? "").trim();
 			if (!raw) {
 				// 审计形态：全列席位 + 来源（优先级链一眼可辨）
 				const lines = tabs.length ? tabs.map(seatLine).join("\n") : "No managed tabs right now.";
-				notifyQuiet(ctx, `Seats (优先级：显式 /seat > 钉座 > 启发式)：\n${lines}\n/set <windowId> pm|worker|clear`, "info");
+				notifyQuiet(ctx, `Seats (单字段：pm = 项目管家，缺省 worker)：\n${lines}\n/seat <windowId> pm|worker`, "info");
 				return;
 			}
 			const parts = raw.split(/\s+/);
@@ -269,7 +268,6 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 					patch: (id, patch) => registry.patch(id, patch),
 					currentWindowId: () => tmux.currentWindowId(),
 					excluded: (id) => loadUnmanagedConfig().excluded.has(id),
-					readText,
 					...(await (async () => { const oi = await ownIdentity(); return oi ? { ownIdentity: oi } : {}; })()),
 				},
 				targetRaw,

@@ -32,7 +32,7 @@ import {
 import { readProjection, releasedLabels, inheritGoal } from "../domain/projection.ts";
 import { readFileSync } from "node:fs";
 import { callerIsProjectPm, pmSeatsToDemote, resolveSeat, seatSetPatch, workerSpawnBlockers, type TabRecord } from "../domain/ownership.ts";
-import { boundaryGuide, callerSeat, guardEnabled, isForeignProject, sameHome } from "../domain/convocation.ts";
+import { boundaryGuide, callerSeat, guardEnabled, isForeignProject, sameHome, sameProject, STEWARD_HOME_PROJECT } from "../domain/convocation.ts";
 import { resolveStewardRef, type EntryLike } from "../core/breadcrumbs.ts";
 import { emitEvent } from "../core/events.ts";
 import { downlinkPending, discardDownlink } from "../delivery/downlink.ts";
@@ -56,7 +56,15 @@ export function convocationSpawnError(
 	opts: { targetCwd: string; callerSessionId?: string; stewardRef: unknown; env?: Record<string, string | undefined> },
 ): string | undefined {
 	if (!guardEnabled(opts.env)) return undefined;
-	const seat = callerSeat(tabs, { callerSessionId: opts.callerSessionId, stewardRef: opts.stewardRef, env: opts.env });
+	// 大管家显式化（席位模型坍缩·阶段一④）：steward = 本进程项目归属 steward 项目。
+	const cwd = process.cwd();
+	const stewardHome = sameProject(cwd, STEWARD_HOME_PROJECT) ? cwd : undefined;
+	const seat = callerSeat(tabs, {
+		callerSessionId: opts.callerSessionId,
+		stewardRef: opts.stewardRef,
+		...(stewardHome ? { stewardHome, cwd } : {}),
+		env: opts.env,
+	});
 	if (seat.kind === "steward") {
 		// 大管家席：对一切 registry 已知项目目录 spawn 被拒（自身项目零接触由
 		// known 清单同款归一判定；route/go 路由层供给不在本判定路径）。
@@ -120,37 +128,30 @@ export async function demoteExistingPmSeats(
 	},
 	targetCwd: string,
 ): Promise<{ demoted: DemotedSeat[]; error?: undefined } | { demoted: []; error: string }> {
-	const readText = (f: string) => {
-		try {
-			return readFileSync(f, "utf8");
-		} catch {
-			return "";
-		}
-	};
 	const alive = await s.tmux.listWindows();
 	const aliveIds = new Set(alive.filter((w) => !w.dead).map((w) => w.windowId));
 	const tabs = s.registry.reconcile(alive).filter((t) => aliveIds.has(t.windowId));
-	const targets = pmSeatsToDemote(tabs, targetCwd, undefined, readText);
+	const targets = pmSeatsToDemote(tabs, targetCwd, undefined);
 	const demoted: DemotedSeat[] = [];
 	for (const t of targets) {
-		const before = resolveSeat(t.record, readText);
-		const next = s.registry.patch(t.record.windowId, seatSetPatch("worker"));
+		const before = resolveSeat(t);
+		const next = s.registry.patch(t.windowId, seatSetPatch("worker"));
 		if (!next) {
-			return { demoted: [], error: `Error: could not demote existing PM seat "${t.record.label}" (${t.record.windowId}) — it vanished between listing and patching; retry.` };
+			return { demoted: [], error: `Error: could not demote existing PM seat "${t.label}" (${t.windowId}) — it vanished between listing and patching; retry.` };
 		}
 		emitEvent({
 			type: "system",
 			subtype: "seat-set",
-			tab: t.record.label,
-			project: t.record.project,
-			...(t.record.sessionId ? { sessionId: t.record.sessionId } : {}),
-			windowId: t.record.windowId,
+			tab: t.label,
+			project: t.project,
+			...(t.sessionId ? { sessionId: t.sessionId } : {}),
+			windowId: t.windowId,
 			action: "worker",
-			from: { seat: before.seat, source: before.source },
-			to: resolveSeat(next, readText),
+			from: { seat: before },
+			to: { seat: resolveSeat(next) },
 			by: "agent:tab_spawn seat=pm",
 		});
-		demoted.push({ label: t.record.label, windowId: t.record.windowId, from: `${before.seat}(${before.source})` });
+		demoted.push({ label: t.label, windowId: t.windowId, from: before });
 	}
 	return { demoted };
 }
@@ -276,7 +277,7 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			seat: Type.Optional(
 				Type.String({
 					description:
-						'"pm" = explicitly create this project\'s PM seat: clean spawn WITHOUT a task book, recorded seatExplicit:"pm" at supply time. If the project already has a live PM seat, it is demoted (seatExplicit:"worker") in the same action — one project holds one PM seat. Only pm is accepted; a task book (briefing/kickoff) combined with seat is rejected.',
+						'"pm" = explicitly create this project\'s PM seat: clean spawn WITHOUT a task book, recorded seat:"pm" at supply time. If the project already has a live PM seat, it is demoted (seat:"worker") in the same action — one project holds one PM seat. Only pm is accepted; a task book (briefing/kickoff) combined with seat is rejected.',
 				}),
 			),
 			mode: Type.Optional(
@@ -489,8 +490,8 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 					...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
 					windowId: outcome.windowId,
 					action: "pm",
-					from: { seat: "pm", source: "pinned" },
-					to: patched ? resolveSeat(patched) : { seat: "pm", source: "explicit" },
+					from: { seat: "worker" },
+					to: { seat: patched ? resolveSeat(patched) : "pm" },
 					by: "agent:tab_spawn seat=pm",
 				});
 			}

@@ -413,11 +413,6 @@ export interface RenameDeps {
 	currentName(): string | undefined | Promise<string | undefined>;
 	/** tmux rename-window 执行器（返回是否成功）。 */
 	rename(name: string): Promise<boolean> | boolean;
-	/**
-	 * （席位模型坍缩·阶段一：启发式兜底已退役，此参数仅保留签名兼容，未用）。未提供时不做
-	 * PM 重算（工人/老格式行一律保持 label 原样，克制优先）。
-	 */
-	readText?(file: string): string;
 }
 
 export interface RenameOutcome {
@@ -445,11 +440,10 @@ export interface RenameOutcome {
  * status/originCwd 等身份字段缺失不再阻塞窗名产出（窗名是纯显示层）。
  */
 export function recalcWindowName(
-	rec: TabRecord,
-	readText?: (file: string) => string,
+	rec: Pick<TabRecord, "seat" | "project" | "label">,
 	wid?: string,
 ): string {
-	return formatWindowName(rec, readText, wid);
+	return formatWindowName(rec, wid);
 }
 
 /**
@@ -471,7 +465,7 @@ export async function renameOwnWindowToLabel(
 	if (!facts.windowId) return { named: false, reason: "no-window-id" };
 	const rec = registryLoad().find((t) => t.windowId === facts.windowId);
 	if (!rec) return { named: false, reason: "no-row" };
-	const target = recalcWindowName(rec, deps.readText, facts.windowId);
+	const target = recalcWindowName(rec, facts.windowId);
 	if (!target) return { named: false, reason: "no-label" };
 	if ((await deps.currentName() ?? "").trim() === target) return { named: false, reason: "already-conformant", name: target };
 	const ok = await deps.rename(target);

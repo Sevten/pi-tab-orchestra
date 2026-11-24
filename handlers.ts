@@ -86,7 +86,7 @@ import {
 
 import { POLICY_ENV_VAR, type EntryLike } from "./dispatch/dispatch.ts";
 import { loadMergedDeliveryLedger } from "./domain/dispositions.ts";
-import { MegaphoneCounter, callerSeat, convocationToolError, guardEnabled, megaphoneHint, selfProject } from "./domain/convocation.ts";
+import { MegaphoneCounter, callerSeat, convocationToolError, guardEnabled, megaphoneHint, selfProject, sameProject, STEWARD_HOME_PROJECT } from "./domain/convocation.ts";
 import {
 	SnapshotState,
 	ctlSocketPath,
@@ -162,13 +162,17 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		}
 	};
 
-	/** M1/M3 共用读点：调用者席位身份（registry 席位标记优先 + enter 回溯 steward 兑底）。 */
+	/** M1/M3 共用读点：调用者席位身份（席位模型坍缩·阶段一：registry 单字段 seat
+	 *  现势；steward = 本进程项目归属 steward 项目的显式判定，无席不再推断全局）。 */
 	const seatIdentity = (ctx: { sessionManager: { getSessionId(): string | undefined; getEntries(): unknown[] } }) => {
 		try {
 			const inReg = s.registry.load(); // 只读在册记录——reconcile([]) 会把整份 registry 清空（2026-11-20 排查单根因，勿改回）
+			const cwd = process.cwd();
+			const stewardHome = sameProject(cwd, STEWARD_HOME_PROJECT) ? cwd : undefined;
 			return callerSeat(inReg, {
 				callerSessionId: ctx.sessionManager.getSessionId(),
 				stewardRef: resolveStewardRef(ctx.sessionManager.getEntries() as EntryLike[]),
+				...(stewardHome ? { stewardHome, cwd } : {}),
 			});
 		} catch {
 			return { kind: "none" as const };
@@ -211,7 +215,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			// 钉座维度 = 行内显席/钉座（resolveSeat 口径的读侧投影）。旧行为（env 标记）等价：
 			// 派遣必有行，origin 无行。
 			dispatched: self !== null,
-			pinned: self ? (self.seatExplicit ?? self.seat) : undefined,
+			pinned: self ? self.seat : undefined,
 		});
 		// ④ seat-gate 连续拒绝可见性（2026-11-20 拍板，信息层）：监督面禁用连续达阈
 		// 时打一行状态栏/debug 提示（legacy-no-seat 是本单①②要根治的场景，但仍兜底）；
@@ -941,15 +945,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 							const r = await tmux.renameWindow(s.myTmuxWindowId!, name);
 							return r.ok;
 						},
-						// 存量 PM 行重算（2026-11-22）：判席经 resolveSeat 需会话文本
-						readText: (file) => {
-							try {
-								return readFileSync(file, "utf8");
-							} catch {
-								return "";
-							}
 						},
-					},
 					() => reg2.load(),
 					{ windowId: s.myTmuxWindowId },
 				);

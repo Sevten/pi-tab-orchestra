@@ -347,29 +347,15 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				// 同款），行无钉座/显席时经 resolveSeat 启发式补判（PM/origin 席的 sessionFile
 				// 即本会话文件，读文本无工人痕迹 → pm 候选；工人行有痕迹 → worker，不再虚
 				// 收窄 PM 域）。stale 派遣标记缓存不再参与 PM 域裁决的可靠性。
-				const readText = (f: string): string => {
-					try {
-						return readFileSync(f, "utf8");
-					} catch {
-						return "";
-					}
-				};
 				// 看板作用域分档 → 单一装配出口（2026-11-23 三修③ + 视角统一 #6）：
-				// prepareBoard 同源组装，registry 行席位判定带会话文本启发式。
+				// prepareBoard 同源组装（席位模型坍缩·阶段一：启发式补判退役，
+				// registry 单字段 seat 即现势）。
 				const prepared = prepareBoard(records, {
 					tabMarkerPresent: dispatchedForm(selfTabRecordBySession(sid)),
 					stewardRef: resolveStewardRef(entries as never),
 					registryRows: (() => {
 						try {
-							return (openRegistry().load() as unknown as Array<Record<string, unknown>>).map((r) => {
-								const sf = typeof r["sessionFile"] === "string" ? (r["sessionFile"] as string) : undefined;
-								if (!sf || r["seat"] || r["seatExplicit"]) return r; // 已有可靠席位来源：不补判
-								const seat = resolveSeat(
-									{ seat: undefined, seatExplicit: undefined, sessionFile: sf },
-									readText,
-								);
-								return { ...r, seat: seat.seat };
-							}) as never;
+							return openRegistry().load() as never;
 						} catch {
 							return [];
 						}

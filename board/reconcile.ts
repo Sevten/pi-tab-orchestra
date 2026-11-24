@@ -116,14 +116,7 @@ export async function reconcileLedgers(opts?: {
 	try {
 		const wins = winsForRefresh;
 		if (wins && wins.length > 0 && reg.length > 0) {
-			const readText = (f: string) => {
-				try {
-					return readFileSync(f, "utf8");
-				} catch {
-					return "";
-				}
-			};
-			const plan = computeWindowNameRefreshPlan(reg, wins, readText);
+			const plan = computeWindowNameRefreshPlan(reg, wins);
 			const deps: WindowRenameDeps = {
 				rename: async (windowId, name) => {
 					if (opts?.renameWindow) return opts.renameWindow(windowId, name);
