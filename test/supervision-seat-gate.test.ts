@@ -22,10 +22,9 @@ import { openRegistry, pinSeat, type TabRecord } from "../domain/ownership.ts";
 const base: SupervisionSeatGateInput = { dispatched: true, pinned: undefined };
 
 describe("supervisionSeatGate（预算 + watchdog 同判据）", () => {
-	test("origin 席（无派遣标记）→ 启用", () => {
-		assert.deepEqual(supervisionSeatGate({ dispatched: false, pinned: undefined }), { enabled: true, reason: "origin" });
-		// origin 即使 registry 里意外有钉座也恒启用（无派遣标记即指挥席）
-		assert.deepEqual(supervisionSeatGate({ dispatched: false, pinned: "worker" }), { enabled: true, reason: "origin" });
+	test("无身份（无派遣标记）→ 不启用（无身份≠PM，2026-11-24 拍板：裸 pi 零监督）", () => {
+		assert.deepEqual(supervisionSeatGate({ dispatched: false, pinned: undefined }), { enabled: false, reason: "unmanaged-window" });
+		assert.deepEqual(supervisionSeatGate({ dispatched: false, pinned: "worker" }), { enabled: false, reason: "unmanaged-window" });
 	});
 	test("① PM 钉座席（派遣来源）→ 启用（预算提醒不再对 PM 席消失）", () => {
 		assert.deepEqual(supervisionSeatGate({ ...base, pinned: "pm" }), { enabled: true, reason: "pinned-pm" });
@@ -207,8 +206,9 @@ describe("接线端到端：session_start 按席位装配预算/watchdog（真�
 			});
 			const h = await startupWith({ sessionId: SID_ORIGIN, marker: false, stateRoot: join(TMP, "state-origin") });
 			try {
-				assert.ok(h.budget, "origin 席：预算启用");
-				assert.ok(h.watchdog, "origin 席：watchdog 启动");
+				// 无身份≠PM（2026-11-24 拍板）：无行进程 = 裸 pi 语义，零闸零监督。
+				assert.equal(h.budget, null, "无身份进程：预算不启用（裸 pi 语义）");
+				assert.equal(h.watchdog, null, "无身份进程：watchdog 不启动");
 			} finally {
 				await h.shutdown();
 				for (const [k, v] of saved) v === undefined ? delete process.env[k] : (process.env[k] = v);
@@ -232,32 +232,23 @@ describe("⑤ 纪律提醒用户可见：tool_call 计数驱动状态栏纪律�
 				PI_TAB_ORCHESTRA_MAILBOX_DIR: mailbox,
 			});
 			const h = await startupWith({ sessionId: SID_ORIGIN, marker: false, stateRoot: join(TMP, "state-ui") });
-			try {
-				assert.ok(h.budget, "origin 席预算装配");
+				try {
+				// 无身份（无行）≠PM（2026-11-24 拍板）：空 registry 启动的进程不装预算闸
+				// 与纪律计数面，按裸 pi 语义零约束。原「origin 席软提醒退役」用例前提
+				// （无行=origin 装闸）已被取代；软提醒退役由纪律卡退役拍板另行覆盖。
+				assert.equal(h.budget, null, "无身份进程：预算闸不装配（null→worker，裸 pi 语义）");
 				const statuses = h.statuses;
 				const notices = h.notifications;
 				await h.fire("input", { type: "input", text: "干活", source: "interactive" });
-				assert.equal(statuses.get("origin-budget"), undefined, "新回合：纪律行归零不占位");
 				await h.fire("tool_call", { toolName: "bash", input: {} });
-				assert.equal(statuses.get("origin-budget"), undefined, "origin 席软提醒退役：状态行不再刷新（拍板⑤）");
-				await h.fire("tool_call", { toolName: "web_search", input: {} }); // 第三方工具也计数
-				assert.equal(statuses.get("origin-budget"), undefined, "origin 席软提醒退役（拍板⑤）");
+				await h.fire("tool_call", { toolName: "web_search", input: {} }); // 第三方工具也计数——仅对有身份进程
+				assert.equal(statuses.get("origin-budget"), undefined, "无身份进程：无纪律状态行");
 				assert.equal(notices.length, 0, "不打扰");
-				const sent = h.sent as Array<{ customType: string; content: string; options?: { triggerTurn?: boolean } }>;
+				const sent = h.sent as Array<{ customType: string }>;
 				await h.fire("tool_call", { toolName: "edit", input: {} });
-				assert.equal(h.budget.count, 3, "记账照旧：bash/web_search/edit 三次全部计数（层 A 落盘数据源）");
-				assert.equal(notices.length, 0, "达阈也不 notify（闸门文案承载教育）");
+				assert.equal(notices.length, 0, "无身份进程：达阈也不 notify（无闸无计数）");
 				const cards = sent.filter((m) => m.customType === "discipline-notice");
-				assert.equal(cards.length, 0, "达阈不注入纪律警告卡（origin 席退役，拍板⑤）");
-				// 豁免工具不计数（记账面不变）
-				await h.fire("tool_call", { toolName: "read", input: {} });
-				await h.fire("tool_call", { toolName: "tab_spawn", input: {} });
-				assert.equal(h.budget.count, 3, "read/tab_spawn 豁免：计数不变");
-				// 工具结果纯净（通道改造拍板①）：tool_result 钩子不再改写结果
-				const res = (await h.fire("tool_result", { toolName: "edit", content: [{ type: "text", text: "ok" }] })) as
-					| { content?: Array<{ text?: string }> }
-					| undefined;
-				assert.ok(res === undefined || res?.content?.every((c) => c.text === "ok"), "tool_result 不再被追加提醒");
+				assert.equal(cards.length, 0, "无身份进程：无纪律警告卡");
 			} finally {
 				await h.shutdown();
 				for (const [k, v] of saved) v === undefined ? delete process.env[k] : (process.env[k] = v);

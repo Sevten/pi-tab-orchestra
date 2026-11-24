@@ -66,12 +66,12 @@ describe("身份单账本：三形态谓词判定", () => {
 			assert.equal(seatOf(selfTabRecordBySession("self")), "pm");
 		});
 	});
-	test("origin 席（无行）：dispatchedForm=false / seatOf=origin", () => {
+	test("无身份（无行）：dispatchedForm=false / seatOf=worker（无身份≠PM，2026-11-24 拍板）", () => {
 		withRows([], () => {
 			const self = selfTabRecordBySession("self");
 			assert.equal(self, null);
 			assert.equal(dispatchedForm(self), false);
-			assert.equal(seatOf(self), "origin");
+			assert.equal(seatOf(self), "worker", "null→worker：无身份进程按裸 pi 语义放行（零约束/零章程/零闸）");
 		});
 	});
 	test("auto-adopted 行（无 originSessionId）：dispatchedForm=false（出生面不认）", () => {

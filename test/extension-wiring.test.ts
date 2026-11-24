@@ -23,6 +23,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import createExtension from "../index.ts";
 import { CtlServer } from "../infra/ctl-socket.ts";
 import { ctlSocketPath, snapshotPath, STATE_ROOT } from "../domain/snapshot.ts";
+import { openRegistry } from "../domain/ownership.ts";
 import { MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, writeMail, type Mail } from "../delivery/mailbox.ts";
 import { MSG_QUESTION, MSG_RELAY, MSG_DELIVERY, MSG_DOWNLINK, MSG_TOMBSTONE, STATUS_KEY } from "../questions/questions.ts";
 import { writeDownlink, listDownlinksFor, discardDownlink } from "../delivery/downlink.ts";
@@ -1109,6 +1110,23 @@ test("层 A 接线：session_start 不再注入纪律回顾卡（退役拍板：
 });
 
 test("层 A 接线：回合收尾把最终违规计数落盘（agent_settled → violation-state.json）", async () => {
+		// 认领/预算读 registry：withSteward 不设 REGISTRY env，指向独立 regFile。
+	const regFileWire = join(mkdtempSync(join(tmpdir(), "pps-wire-reg-")), "tabs.json");
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFileWire;
+		// 无身份≠PM 拍板后的层 A 落盘前提：session_start 装配前落行（setup 在 fire 前）。
+		const setupWire = (_api: unknown, ctx: { sessionManager: { getSessionId: () => string } }) => {
+			const sid = ctx.sessionManager.getSessionId();
+			openRegistry().upsert({
+				windowId: "@wire-a",
+				label: "wire-a",
+				project: "/tmp/p",
+				sessionId: sid,
+				sessionFile: `/tmp/${sid}.jsonl`,
+				originSessionId: sid,
+				seat: "pm",
+				createdAt: new Date().toISOString(),
+			} as never);
+		};
 	await withSteward(async (s) => {
 		// 用户发话（新回合）+ 4 次长动作，然后回合收尾
 		await s.input("干活", "interactive");
@@ -1124,7 +1142,7 @@ test("层 A 接线：回合收尾把最终违规计数落盘（agent_settled →
 		};
 		assert.equal(st.lastTurnViolations, 4, "记账保持全席：origin 席软提醒退役但层 A 违规落盘照写（计数≠提醒）");
 		assert.equal(st.lastTurnSoftThreshold, 3);
-	});
+	}, setupWire as never);
 });
 
 test("补录五十二：纪律回顾卡渲染器仍由 board 扩展注册（退役拍板：注入撤，渲染器保留供旧会话回放）", async () => {

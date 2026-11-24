@@ -1085,7 +1085,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// 钉座 pm 席启用（PM 席也要被提醒派遣；实证 PM 席原零提醒）；纯工人席不启用
 		// （受 P6 toolPolicy 约束）；无钉座老记录保守回退不启用。
 		// 被派遣 tab 是否 dispatched、watchdog 的 dispatched 维度与本门禁互不影响。
-		if (supervisionGate().enabled) {
+		if (supervisionGate().enabled && selfTabRecordBySession(s.mySessionId)) {
 			let fileRaw: string | undefined;
 			try {
 				fileRaw = readFileSync(ORIGIN_BUDGET_CONFIG_FILE, "utf8");
@@ -1120,7 +1120,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		s.watchdogHandle?.stop();
 		s.watchdogHandle = null;
 		const supGate = supervisionGate();
-		if (supGate.enabled) {
+		if (supGate.enabled && selfTabRecordBySession(s.mySessionId)) {
 			s.watchdogHandle = startWatchdog({
 				mailboxDir: s.mailboxDir,
 				log: debugLogger("[pi-tab-orchestra watchdog]"),
@@ -1176,6 +1176,12 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		}
 		s.idleWatchdog = null;
 		if (seatOf(selfTabRecordBySession(s.mySessionId)) === "worker") {
+			// 无身份进程（null→worker，2026-11-24 拍板）不装 idle 自杀表：自杀语义属于
+			// 编排管束（被派遣的 tab 空转自退释放资源），裸 pi 无人在管，不该自退。
+			const selfRec = selfTabRecordBySession(s.mySessionId);
+			if (!selfRec) {
+				debugLog("[pi-tab-orchestra]", "unmanaged window (no registry row): no budget gate, no idle self-exit");
+			} else {
 			let idleFileRaw: string | undefined;
 			try {
 				idleFileRaw = readFileSync(join(process.cwd(), IDLE_CONFIG_FILE), "utf8");
@@ -1196,6 +1202,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					refreshIdleStatus();
 				}, IDLE_TICK_MS);
 				s.idleTimer.unref?.();
+			}
 			}
 		}
 		if (event.reason !== "startup") return;

@@ -98,15 +98,22 @@ export function dispatchedForm(self: SelfTabIdentity | null): boolean {
 }
 
 /**
- * 角色/现势面谓词：本会话的角色三态（origin | pm | worker）。null 行 = origin 席。
+ * 角色/现势面谓词：本会话的角色三态（origin | pm | worker）。null 行 = 无身份进程。
  * resolveSeat 口径（显席 > 钉座 > 启发式）。消费：idle 自杀装表、看板作用域、
  * 章程注入、监督门。
+ *
+ * 【无身份≠PM（2026-11-24 用户拍板）】null 行语义从 "origin" 改为 "worker"：
+ * registry 无本会话行的进程 = 本扩展看不见的手动 pi——它不是派遣方（origin 的
+ * 本义），更不该被当 PM 管束（预算闸/监督门/章程全装上=比裸 pi 还受限的怪态，
+ * 实证：认领建行缺陷期用户手动窗被预算闸锁死无法干活）。无身份进程按裸 pi 语义
+ * 放行：零约束、零监督、零章程；代价 = 不被看板看见、不收投递（本来就是）。
+ * fail-closed 的正确位置是认领建行（落行后角色可判），不是把无行猜成 origin。
  */
 export function seatOf(
 	self: SelfTabIdentity | null,
 	readText: (file: string) => string = () => "",
 ): "origin" | "pm" | "worker" {
-	if (!self) return "origin";
+	if (!self) return "worker";
 	return resolveSeat(self.record, readText).seat;
 }
 

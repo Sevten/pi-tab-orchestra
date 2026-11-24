@@ -1771,7 +1771,9 @@ export interface SupervisionSeatGateInput {
 }
 
 export function supervisionSeatGate(i: SupervisionSeatGateInput): { enabled: boolean; reason: string } {
-	if (!i.dispatched) return { enabled: true, reason: "origin" };
+	// 无身份≠PM（2026-11-24 拍板）：dispatched 与无行进程不再同义——无行 = 裸 pi，
+	// 不装监督面（原 origin 分支语义被取代：origin 指派遣方，无行进程不是）。
+	if (!i.dispatched) return { enabled: false, reason: "unmanaged-window" };
 	if (i.pinned === "pm") return { enabled: true, reason: "pinned-pm" };
 	if (i.pinned === "worker") return { enabled: false, reason: "worker-pinned" };
 	return { enabled: false, reason: "legacy-no-seat" };
