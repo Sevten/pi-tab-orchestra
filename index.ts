@@ -39,11 +39,6 @@ export default function (pi: ExtensionAPI) {
 
 	// 事件处理器 + 运行时管道：快照自报、policy/预算装配、ctl 控制面、
 	// 空闲自退、settle 自动投递、邮箱轮询（唯一通信总线的 origin 侧收信）。
-	// bash 覆盖注册（预算闸门 more 参数）依赖 pi-coding-agent 模块动态加载：
-	// 入口保持同步（测试桩同步调用扩展入口后即 fire session_start，handler 注册
-	// 不得晚于此）；模块预热 fire-and-forget，registerBashGateTool 内部再 await
-	// 兜底（session_start 是 async handler，加载未完成时等它）。
-	void import("./handlers.ts").then((m) => m.loadPiCodingAgent());
 	registerHandlers(pi, s);
 
 	// 工具群：派遣 / 通信 / 看板与历史 / 生命周期 / 监督 / 项目迁移。

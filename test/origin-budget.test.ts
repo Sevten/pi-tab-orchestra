@@ -101,7 +101,7 @@ test("纪律警告卡文案：≥阈值+2 次升级级（再次警告，语气�
 });
 
 // 回合开头回顾卡文案（disciplineRecallText）已随 2026-11-23「纪律回顾卡退役」拍板退役；
-// 硬闸拒绝 + more:true 豁免已是强制反思点，事后软提醒噪声 > 信号。
+// 硬闸拒绝 + bash_budget_exempt 豁免已是强制反思点，事后软提醒噪声 > 信号。
 
 test("用户侧 notify 同源分级：第一级/升级级去黑话定稿，禁词检查", async () => {
 	const { budgetNoticeText } = await import("../domain/origin-budget.ts");

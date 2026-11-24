@@ -1520,7 +1520,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 唤醒尾巴（补录五十二）：违规降级门落时不给「继续硬扛」的许可，改写限派单/只读。
 		// 门只作用于 idle 线（用户真实输入起的回合永不拦）；门落留痕 wake-gate `violation-gate:N`。
 		// 纪律回顾挂尾（拍板 1b）已随 2026-11-23「纪律回顾卡退役」拍板撤除——bash 硬闸
-		// 拒绝 + more:true 豁免已是强制反思点，事后软提醒噪声 > 信号。看板卡本体不动。
+		// 拒绝 + bash_budget_exempt 豁免已是强制反思点，事后软提醒噪声 > 信号。看板卡本体不动。
 		let violationTail = `（看板唤醒：用户已沉默 ≥${resolveIdlePushMin(process.env)} 分钟且看板有变化，请处置或继续）`;
 		if (source === "idle") {
 			const vg = violationGateOutcome();

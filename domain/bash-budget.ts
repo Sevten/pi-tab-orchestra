@@ -1,20 +1,21 @@
 /**
- * bash-budget — bash 预算闸门（2026-11-22 用户拍板，方案 A 定稿）。
+ * bash-budget — bash 预算闸门（2026-11-22 用户拍板，方案 A 定稿；2026-11-25 豁免通道重构）。
  *
  * 本单是 origin-budget 软提醒家族的**硬闸门**延伸（discipline-notice 域，
  * 3db3c71 同域）：origin/PM 席每回合 bash 调用预算 3 次，第 4 次起拒绝执行
- * （不跑命令）并返回一次性完整教育文案；带 more:true 豁免 +2 次额度
- * （3+2=5 上限，每回合 1 次豁免机会），豁免计入纪律台账（事件留痕）；
- * 尽后带不带参数都硬拒绝。worker tab 不受限（toolPolicy 约束面）。
- * 现有纪律卡（事前 discipline-notice）与升级警告对 origin 席退役——
- * 拒绝文案承载全部教育。回合边界（input 事件）重置计数与豁免状态。
+ * （不跑命令）并返回教育文案；豁免通道 = 常驻极简工具 `bash_budget_exempt`
+ * （无副作用，本回合 +2 次额度、每回合 1 次、不叠加；在 session_start 一次
+ * 注册，前缀稳定、缓存友好，不做渐进式披露）。尽后硬拒绝。worker tab 不受限
+ * （toolPolicy 约束面）。现有纪律卡（事前 discipline-notice）与升级警告对
+ * origin 席退役——拒绝文案承载全部教育。回合边界（input 事件）重置计数与豁免状态。
  *
- * 拦截点（2026-11-22 查证定论）：pi 扩展 API 无运行时替换已注册工具的公开面
- * （registerTool 是注册期一次性行为，ExtensionRunner.getToolDefinition 只读；
- * tool_call 事件 `{block, reason}` 是官方拦截通道，agent-session beforeToolCall
- * hook 先于执行）。因此形态 = ①tool_call 拦截（block 判定）+ ②registerTool
- * 覆盖注册 bash（同 schema + more 参数，execute 内计数；后者让 more 参数
- * 进 schema，模型可自省调用）。两道共用本域纯函数状态机，单测锁行为。
+ * 拦截点（2026-11-25 装配假设失效单收口）：原设计双通道（tool_call 拦截面 +
+ * registerTool 覆盖注册同名 bash，bashGateViaRegisterTool 握手标记防双计）——
+ * pi 文档未承诺 registerTool 可覆盖内置工具，同名解析优先级是未定义实现细节，
+ * 覆盖失效时两道互让、全部空转（实测一回合 81 次违规零拦截）。方案 1（用户
+ * 2026-11-25 拍板）：删除覆盖注册与标记，tool_call 拦截面改**无条件**（bash
+ * 一律过状态机，单一门槛无反让面）；豁免通道改为常驻工具 bash_budget_exempt。
+ * 两面共用本域纯函数状态机，单测锁行为。
  *
  * 注：bash 本来就在 origin-budget 豁免制计数集内（不计软提醒），本闸门
  * 独立计数，不与 OriginBudget 交互（软提醒对 origin 席已随本单退役）。
@@ -35,11 +36,14 @@ export interface BashBudgetState {
 export interface BashBudgetConfig {
 	/** 基础预算：每回合放行次数。 */
 	budget: number;
-	/** 豁免追加额度：more:true 一次追加。 */
+	/** 豁免追加额度：bash_budget_exempt 一次追加。 */
 	exemptGrant: number;
 }
 
 export const DEFAULT_BASH_BUDGET: BashBudgetConfig = { budget: 3, exemptGrant: 2 };
+
+/** bash_budget_exempt 工具名（豁免通道唯一入口；拒绝文案指向它）。 */
+export const BASH_BUDGET_EXEMPT_TOOL = "bash_budget_exempt";
 
 /** 拒绝文案（按状态五段分发，2026-11-24 用户逐字定稿；数字由 cfg 插值）。 */
 export function bashBudgetRejectText(
@@ -65,8 +69,8 @@ export function bashBudgetRejectText(
 	// ② 再拒（豁免未用）：短版
 	if (st.rejects > 1) {
 		return (
-			`这条 bash 命令**没有被执行**，原因和第 1 次相同：本回合 bash 限 ${budget} 条已用完，而你还没有使用豁免。\n` +
-			`出路只有两条：重发并带 \`more:true\`（追加 ${exemptGrant} 条额度，本回合仅一次）；` +
+			`这条 bash 命令**没有被执行**，原因和第 1 次相同：本回合 bash 限 ${budget} 条已用完，而你还没有调用豁免工具 \`${BASH_BUDGET_EXEMPT_TOOL}\`。\n` +
+			`出路只有两条：调用 \`${BASH_BUDGET_EXEMPT_TOOL}\`（追加 ${exemptGrant} 条额度，本回合仅一次）；` +
 			`或结束本回合，把剩余工作转后台、派单、留待下回合。除此之外没有其他路径。`
 		);
 	}
@@ -77,53 +81,56 @@ export function bashBudgetRejectText(
 		`这个限制针对协调席位：前台保留少量命令是给你做验收核对的，成串执行命令说明你在替后台 worker 干活——` +
 		`实施工作应写任务书派给 tab，长命令应转后台（\`cmd &\` 立即返回）。\n` +
 		`现在该做的（默认）：结束本回合。剩余工作改用读文件/编辑工具完成、转后台执行、写进本回合回复末尾留待下回合，或写任务书派单。\n` +
-		`例外：如果这条命令非跑不可，重发它并带参数 \`more:true\`，可追加 ${exemptGrant} 条额度（本回合只能这样豁免一次）。` +
-		`不带 \`more:true\` 的重发仍会被拒绝。`
+		`例外：如果这条命令非跑不可，先调用 \`${BASH_BUDGET_EXEMPT_TOOL}\`（追加 ${exemptGrant} 条额度，本回合只能这样豁免一次），再重发这条命令。` +
+		`不调用豁免工具的重发仍会被拒绝。`
 	);
 }
 
-/** 豁免放行后的提醒尾注（随放行告知剩余额度，不拦截）。 */
-export function bashBudgetExemptNote(cfg: BashBudgetConfig, allowedAfter: number): string {
-	return `（豁免生效：本回合 bash 额度 ${cfg.budget}+${cfg.exemptGrant}=${cfg.budget + cfg.exemptGrant}，已用 ${allowedAfter}）`;
+/** bash_budget_exempt 豁免授予回执（去黑话，可操作信息）。 */
+export function bashBudgetExemptGrantedText(cfg: BashBudgetConfig): string {
+	return `已授予豁免：本回合剩余执行 ${cfg.exemptGrant} 次。每回合限一次。`;
+}
+
+/** bash_budget_exempt 重复申请短拒回执（去黑话）。 */
+export function bashBudgetExemptRepeatText(): string {
+	return `本回合豁免机会已用完（每回合 1 次），额度不叠加。`;
 }
 
 /** 闸门判定（纯函数）：入参带 state 副本语义由调用方持有，此函数只判形状。 */
 export type BashBudgetVerdict =
 	| { action: "allow" }
-	| { action: "allow-exempt"; note: string }
+	| { action: "grant"; reason: string }
 	| { action: "reject"; reason: string };
 
 /**
  * 状态机一步（原地变更 state；纯逻辑无 IO）。
- * - more !== true：普通调用。allowed < budget → 放行；否则若未用过豁免 →
- *   拒绝+教育文案（提示可带 more:true）；已用 → 硬拒绝。
- * - more === true：豁免调用。未用过豁免 → 追加额度并放行；已用 → 硬拒绝
- *   （带不带参数都一样，豁免机会一次性）。
+ * - exempt=false：普通 bash 调用。allowed < 额度上限 → 放行；否则拒绝+教育
+ *   文案（提示调用 bash_budget_exempt）。
+ * - exempt=true：bash_budget_exempt 工具申请。未用过豁免 → 追加额度并回执
+ *   授予文案；已用 → 短拒回执（机会一次性、不叠加）。
  */
+export function bashBudgetStep(state: BashBudgetState, exempt: true, cfg?: BashBudgetConfig): { action: "grant"; reason: string } | { action: "reject"; reason: string };
+export function bashBudgetStep(state: BashBudgetState, exempt?: boolean | undefined, cfg?: BashBudgetConfig): BashBudgetVerdict;
 export function bashBudgetStep(
 	state: BashBudgetState,
-	more: boolean | undefined,
+	exempt: boolean | undefined,
 	cfg: BashBudgetConfig = DEFAULT_BASH_BUDGET,
 ): BashBudgetVerdict {
-	const cap = cfg.budget + (state.exemptUsed ? cfg.exemptGrant : 0);
-	if (more === true) {
+	if (exempt === true) {
 		if (state.exemptUsed) {
 			state.rejects += 1;
-			return { action: "reject", reason: bashBudgetRejectText(cfg, state) };
+			return { action: "reject", reason: bashBudgetExemptRepeatText() };
 		}
 		state.exemptUsed = true;
 		state.exemptCount += 1;
-		state.allowed += 1;
-		return { action: "allow-exempt", note: bashBudgetExemptNote(cfg, state.allowed) };
+		return { action: "grant", reason: bashBudgetExemptGrantedText(cfg) };
 	}
+	const cap = cfg.budget + (state.exemptUsed ? cfg.exemptGrant : 0);
 	if (state.allowed < cap) {
 		state.allowed += 1;
 		return { action: "allow" };
 	}
 	state.rejects += 1;
-	if (!state.exemptUsed) {
-		return { action: "reject", reason: bashBudgetRejectText(cfg, state) };
-	}
 	return { action: "reject", reason: bashBudgetRejectText(cfg, state) };
 }
 
@@ -209,7 +216,7 @@ export type TimeBudgetVerdict =
 /**
  * 时间维闸门一步（调用入口判；入参 frontMs = 到本次调用为止的累计毫秒，
  * 正在跑的命令绝不被掐）。无豁免参数——`&` 转后台是逃生门；极端情况走用户
- * 显式放宽（env 调整留痕）。more:true 只买次数额度，不解时间锁。
+ * 显式放宽（env 调整留痕）。次数豁免只买次数额度，不解时间锁。
  */
 export function timeBudgetStep(
 	state: TimeBudgetState,

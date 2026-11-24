@@ -1082,7 +1082,7 @@ const rowOf = (p: any, label: string) => (!p || p.degraded) ? undefined : projec
 /* 补录五十二层 A：启动注入走真实接线（session_start 条件触发 + 回合收尾落盘） */
 
 // 层 A 启动注入接线（session_start 注入纪律回顾卡）已随 2026-11-23「纪律回顾卡退役」拍板退役：
-// 硬闸拒绝 + more:true 豁免已是强制反思点。接线用例退役；落盘记账（agent_settled）保留。
+// 硬闸拒绝 + bash_budget_exempt 豁免已是强制反思点。接线用例退役；落盘记账（agent_settled）保留。
 
 test("层 A 接线：session_start 不再注入纪律回顾卡（退役拍板：硬闸承载反思点）", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-violation-wire-"));
@@ -1128,11 +1128,13 @@ test("层 A 接线：回合收尾把最终违规计数落盘（agent_settled →
 			} as never);
 		};
 	await withSteward(async (s) => {
-		// 用户发话（新回合）+ 4 次长动作，然后回合收尾
+		// 用户发话（新回合）+ 3 次长动作（预算闸门内），然后回合收尾。
+		// 2026-11-25 方案 1：bash 闸门 tool_call 拦截面无条件——超预算的调用被
+		// 短路拒绝，不进入 originBudget 记账；本断言驱动闸门内的 3 次。
 		await s.input("干活", "interactive");
 		// tool_call 事件由 handlers.ts（预算计数）与 board.ts（活动时刻）各挂一个；
 		// 逐个驱动 = 真实事件面（fake api 不自动 dispatch）。
-		for (let i = 0; i < 4; i++) {
+		for (let i = 0; i < 3; i++) {
 			for (const h of s.rawHandlers.get("tool_call") ?? []) await h({ type: "tool_call", toolName: "bash" }, s.rawCtx);
 		}
 		for (const h of s.rawHandlers.get("agent_settled") ?? []) await h({ type: "agent_settled" }, s.rawCtx);
@@ -1140,7 +1142,7 @@ test("层 A 接线：回合收尾把最终违规计数落盘（agent_settled →
 			lastTurnViolations: number;
 			lastTurnSoftThreshold: number;
 		};
-		assert.equal(st.lastTurnViolations, 4, "记账保持全席：origin 席软提醒退役但层 A 违规落盘照写（计数≠提醒）");
+		assert.equal(st.lastTurnViolations, 3, "记账保持全席：origin 席软提醒退役但层 A 违规落盘照写（计数≠提醒；闸门内 3 次全计）");
 		assert.equal(st.lastTurnSoftThreshold, 3);
 	}, setupWire as never);
 });
