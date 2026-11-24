@@ -72,10 +72,8 @@ export interface HolderLike {
 	project?: string;
 	/** 已回执/自退的 tab 不再计持有（存活 ∧ running 相位，2026-11-08）。 */
 	releasedAt?: string;
-	/** 席位标记（SEAT-SINGLE-PM）：老记录无此字段视为普通会话。 */
+	/** 席位标记·单字段（席位模型坍缩·阶段一）：pm=项目管家；缺省=worker。 */
 	seat?: "pm" | "worker";
-	/** 显式席（显式建席单，2026-11-18）：优先级高于钉座 seat（显式 > 钉座）。 */
-	seatExplicit?: "pm" | "worker";
 }
 
 /** 路径归一（去尾斜杠）后比对；机械判定，零 LLM。 */
@@ -89,15 +87,13 @@ function sameDir(a: string, b: string): boolean {
  * projectHolder（写权隔离）正交——branch 隔离写权，不隔离「谁是管家」。
  */
 export function pmSeatHolder(tabs: HolderLike[], targetCwd: string): HolderLike | undefined {
-	// 席位判定优先级链（显式建席单，2026-11-18）：守门也认显式席——seatExplicit
-	// 优先于钉座 seat（老记录无 seatExplicit 向后兼容）。启发式不参与守门裁决
-	// （与 route 多窗裁决同口径：无标记老记录不凭空升降）。
+	// 席位模型坍缩·阶段一：单字段 seat 现势（pm=正席；缺省 worker 不凭空升席）。
 	return tabs.find(
 		(t) =>
 			typeof t.project === "string" &&
 			sameDir(t.project, targetCwd) &&
 			!t.releasedAt &&
-			(t.seatExplicit ?? t.seat) === "pm",
+			t.seat === "pm",
 	);
 }
 
@@ -114,12 +110,11 @@ export function pmSeatHolder(tabs: HolderLike[], targetCwd: string): HolderLike 
  * 兼容）；工人×工人维持互斥（单写者不变量不削弱）。
  */
 export function pmWorkerCoexistAllowed(
-	holder: { seat?: "pm" | "worker"; seatExplicit?: "pm" | "worker" },
+	holder: { seat?: "pm" | "worker" },
 	targetSeat: "pm" | "worker",
 ): boolean {
-	// 席位判定优先级链（显式建席单，2026-11-18）：显式席优先于钉座——被降席
-	// （seatExplicit:"worker"，钉座仍记 pm 供给史）的老正席按工人放行 PM 共存。
-	return targetSeat === "pm" && (holder.seatExplicit ?? holder.seat) === "worker";
+	// 席位模型坍缩·阶段一：被降席（seat:"worker"）的老正席按工人放行 PM 共存。
+	return targetSeat === "pm" && holder.seat === "worker";
 }
 
 export function projectHolder(tabs: HolderLike[], targetCwd: string): HolderLike | undefined {

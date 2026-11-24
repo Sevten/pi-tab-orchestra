@@ -115,8 +115,8 @@ export interface DemotedSeat {
 }
 
 /**
- * 同动作降席：目标项目已有活正席（显式/钉座，启发式不参与）→ 逐席写
- * seatExplicit:"worker" + system(seat-set) 事件留痕。任一席消失（列表与补丁
+ * 同动作降席：目标项目已有活正席（单字段 seat=pm）→ 逐席写
+ * seat:"worker" + system(seat-set) 事件留痕。任一席消失（列表与补丁
  * 之间窗口关了）→ 如实报错，调用方中止建席（不留两席）。
  */
 export async function demoteExistingPmSeats(
@@ -462,8 +462,8 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 				...(toolPolicy ? { toolPolicy } : {}),
 			};
 
-			// 显式建席降席（同一动作内）：同项目已有活正席（显式/钉座，启发式不参与）→
-			// 先降 seatExplicit:"worker"（system seat-set 事件留痕）再派遣，SEAT-SINGLE-PM
+			// 显式建席降席（同一动作内）：同项目已有活正席（seat=pm）→
+			// 先降 seat:"worker"（system seat-set 事件留痕）再派遣，SEAT-SINGLE-PM
 			// 不变量不破。降席失败如实报错（不留两席）。
 			let demoted: { label: string; windowId: string; from: string }[] = [];
 			if (seatParam === "pm") {
@@ -500,7 +500,7 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 				? `\nThe dispatch contract was appended to the injected message. You may continue your work here; use /tabs to switch focus.`
 				: "";
 			const seatNote = outcome.ok && seatParam === "pm"
-				? `\nPM seat created (seatExplicit="pm") for ${plan.targetCwd}` +
+				? `\nPM seat created (seat="pm") for ${plan.targetCwd}` +
 					(demoted.length
 						? `; previous PM seat(s) demoted to worker in the same action: ${demoted.map((d) => `"${d.label}" (${d.windowId}, was ${d.from})`).join(", ")}`
 						: "") +

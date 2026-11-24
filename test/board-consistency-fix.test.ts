@@ -43,7 +43,7 @@ function memDeps(tabs: TabRecord[]) {
 describe("#2 再锚定（2026-11-23 三修②）", () => {
 	test("c) 进程内同窗轮换（prevSessionId 铁证）→ 直接重锚，不经 fs 探针", () => {
 		const { store, deps } = memDeps([
-			{ windowId: "@0", label: "pps-pm", project: "/p", seat: "pm", seatExplicit: "pm", sessionId: "old-sess", sessionFile: `/s/${DIR}/2026_old-sess.jsonl`, createdAt: "t" },
+			{ windowId: "@0", label: "pps-pm", project: "/p", seat: "pm", sessionId: "old-sess", sessionFile: `/s/${DIR}/2026_old-sess.jsonl`, createdAt: "t" },
 		]);
 		// 探针缺席（reanchor-no-probe）也必须成功——铁证是进程内旧 id，不靠 fs。
 		const res = backfillOwnIdentity(deps, { sessionId: "new-sess", sessionFile: `/s/${DIR}/2026_new-sess.jsonl`, windowId: "@0", prevSessionId: "old-sess" });
@@ -89,7 +89,7 @@ describe("#2 再锚定（2026-11-23 三修②）", () => {
 	});
 	test("e2) 行锚新 id 后 callerIsProjectPm 命中（PM 门禁恢复）", () => {
 		const rows: TabRecord[] = [
-			{ windowId: "@0", label: "pps-pm", project: "/proj/x", seat: "pm", seatExplicit: "pm", sessionId: "new-sess", sessionFile: `/s/${DIR}/new.jsonl`, createdAt: "t" },
+			{ windowId: "@0", label: "pps-pm", project: "/proj/x", seat: "pm", sessionId: "new-sess", sessionFile: `/s/${DIR}/new.jsonl`, createdAt: "t" },
 		];
 		assert.equal(callerIsProjectPm(rows, "/proj/x", "new-sess"), true, "新 id 锚定后门禁命中");
 		assert.equal(callerIsProjectPm(rows, "/proj/x", "old-sess"), false, "旧 id 不命中（行已重锚）");

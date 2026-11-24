@@ -181,7 +181,7 @@ function routeDeps(dir: string, extra: Partial<Parameters<typeof Object.assign>[
 		registry: {
 			load: () => [
 				rec({ windowId: "@self", label: "steward", project: "/steward" }),
-				rec({ windowId: "@tgt", label: "proj-a-abc123", project: "/proj/a", sessionId: "a-1", sessionFile: "/s/a.jsonl" }),
+				rec({ windowId: "@tgt", label: "proj-a-abc123", project: "/proj/a", seat: "pm", sessionId: "a-1", sessionFile: "/s/a.jsonl" }),
 			],
 		},
 		mailboxDir: dir,
@@ -224,55 +224,38 @@ test("② go（纯切现场）：零下行 + 显式声明 + 面包屑/焦点照�
 
 /* ③ 席位标记与 adopt 过滤 ---------------------------------------------- */
 
-test("③ planAutoProvision：worker 标记永不复活为管家 → 次新合格者；全无合格者 → spawn", async () => {
-	const deps = {
-		existsDir: () => true,
-		listSessionsFn: async () => [
-			{ file: "/s/newest.jsonl", modified: "2026-11-16T00:00:00.000Z" }, // 最新但是工人
-			{ file: "/s/second.jsonl", modified: "2026-11-15T00:00:00.000Z" }, // 次新，合格
-			{ file: "/s/third.jsonl", modified: "2026-11-14T00:00:00.000Z" },
-		],
-		readSessionText: (f: string) => (f === "/s/second.jsonl" ? "普通会话历史" : "会话历史"),
-	};
-	// newest 带 worker 标记（registry 死记录）→ adopt 次新的合格会话
-	const records = [rec({ windowId: "@dead", project: "/proj/a", sessionFile: "/s/newest.jsonl", seat: "worker" })];
-	const out = await planAutoProvision(deps, records, "/proj/a", new Set());
-	assert.ok(out.ok && out.plan.mode === "adopt" && out.plan.adoptFile === "/s/second.jsonl");
-	// 全无合格者（worker 标记 + 启发式命中）→ spawn
+test("③ planAutoProvision：席位模型坍缩·阶段一——无 seat=pm 候选（worker 死记录+无席历史会话）→ 全新 spawn", async () => {
+	// 席位模型坍缩·阶段一：无 seat=pm 的候选（含 registry worker 死记录与无席
+	// 历史会话）全不合格 → 全新 spawn；启发式文件痕迹判定已退役。
 	const depsAllBad = {
 		existsDir: () => true,
-		listSessionsFn: async () => [{ file: "/s/w1.jsonl", modified: "2026-11-16T00:00:00.000Z" }],
-		readSessionText: () => `{"customType":"${BREADCRUMB_ENTER}"}`,
+		listSessionsFn: async () => [
+			{ file: "/s/newest.jsonl", modified: "2026-11-16T00:00:00.000Z" },
+			{ file: "/s/second.jsonl", modified: "2026-11-15T00:00:00.000Z" },
+		],
 	};
-	const out2 = await planAutoProvision(depsAllBad, [rec({ windowId: "@dead", project: "/proj/a", sessionFile: "/s/w1.jsonl", seat: "worker" })], "/proj/a", new Set());
-	assert.ok(out2.ok && out2.plan.mode === "spawn");
+	const records = [rec({ windowId: "@dead", project: "/proj/a", sessionFile: "/s/newest.jsonl", seat: "worker" })];
+	const out = await planAutoProvision(depsAllBad, records, "/proj/a", new Set());
+	assert.ok(out.ok && out.plan.mode === "spawn", "无 seat=pm 候选 → spawn");
 });
 
-test("③ 启发式：无标记但有派遣记录/任务书的会话永不作为管家复活；干净老会话合格", async () => {
-	// 无标记（老记录），但文件里有 enter 面包屑（派遣记录）→ 拒
-	assert.equal(qualifiesForPmSeat(undefined, `{"customType":"${BREADCRUMB_ENTER}","data":{}}`), false);
-	// 任务书契约行 → 拒
-	assert.equal(qualifiesForPmSeat(undefined, "user: ---- Dispatch contract: dispatched from project x"), false);
-	// downlink 任务信封 → 拒
-	assert.equal(qualifiesForPmSeat(undefined, "[downlink from dispatcher /p] task book"), false);
-	// 干净普通会话 → 合格
-	assert.equal(qualifiesForPmSeat(undefined, "用户和助手的历史对话"), true);
-	// 读不到（空文本）→ 视为干净合格（保守可复活）
-	assert.equal(qualifiesForPmSeat(undefined, ""), true);
+test("③ 席位模型坍缩·阶段一：启发式退役——复活合格只认 registry 单字段 seat 现势", () => {
+	assert.equal(qualifiesForPmSeat("pm"), true);
+	assert.equal(qualifiesForPmSeat("worker"), false);
+	assert.equal(qualifiesForPmSeat(undefined), false, "无 seat 字段（缺省 worker）不作为管家复活");
 });
 
-test("③ pm 席位标记直通：seat=pm 免启发式（供给会话本就带供给痕迹）", async () => {
+test("③ pm 席位标记直通：seat=pm 即合格（无启发式参与）", async () => {
 	const deps = {
 		existsDir: () => true,
 		listSessionsFn: async () => [{ file: "/s/pm.jsonl", modified: "2026-11-16T00:00:00.000Z" }],
-		readSessionText: () => `{"customType":"${BREADCRUMB_ENTER}"}`,
 	};
 	const records = [rec({ windowId: "@dead", project: "/proj/a", sessionFile: "/s/pm.jsonl", seat: "pm" })];
 	const out = await planAutoProvision(deps, records, "/proj/a", new Set());
 	assert.ok(out.ok && out.plan.mode === "adopt" && out.plan.adoptFile === "/s/pm.jsonl");
 });
 
-test("③ 向后兼容：老记录无 seat 字段 → 合格普通会话，读路径零报错", async () => {
+test("③ 向后兼容：老记录无 seat 字段 → 读路径零报错（缺省 worker，不复活为管家）", async () => {
 	const fs = await import("node:fs/promises");
 	const dir = await fs.mkdtemp("/tmp/pps-seat-compat-");
 	try {
@@ -282,14 +265,13 @@ test("③ 向后兼容：老记录无 seat 字段 → 合格普通会话，读�
 		const loaded = registry.load();
 		assert.equal(loaded.length, 1);
 		assert.equal(loaded[0].seat, undefined);
-		// 老 record 照常 adopt（无标记 + 干净文件）
+		// 老 record 无 seat（缺省 worker）→ 不复活为管家 → spawn
 		const deps = {
 			existsDir: () => true,
 			listSessionsFn: async () => [{ file: "/s/old.jsonl", modified: "2026-11-10T00:00:00.000Z" }],
-			readSessionText: () => "干净历史",
 		};
 		const out = await planAutoProvision(deps, loaded, "/proj/old", new Set());
-		assert.ok(out.ok && out.plan.mode === "adopt");
+		assert.ok(out.ok && out.plan.mode === "spawn");
 		// 新记录 upsert 带 seat，老读取端形状不变
 		registry.upsert({ windowId: "@new", label: "new-tab", project: "/proj/old", seat: "worker", createdAt: "t" });
 		assert.equal(openRegistry(file).load().find((t) => t.windowId === "@new")?.seat, "worker");
@@ -346,20 +328,13 @@ test("① 修复单：单记录捷径是 worker → 拒绝且报 ambiguous 风�
 	assert.ok(byLabel.ok, "显式 label 指向 worker 仍允许（用户显式出路）");
 });
 
-test("① 修复单：单记录捷径是 pm / 无 seat 干净老记录 → 照常放行", () => {
+test("① 修复单（阶段一口径）：单记录捷径 seat=pm 放行；无 seat 缺省 worker → 拒", () => {
 	const live = new Set(["@1"]);
 	assert.ok(resolveRouteTarget([rec({ seat: "pm" })], "/proj/a", live).ok);
-	// 老记录无 seat：sessionFile 读不到（缺省）→ 启发式按干净放行
-	assert.ok(resolveRouteTarget([rec({})], "/proj/a", live).ok);
-	// 老记录无 seat 但文件带任务书痕迹 → 拒
-	const r = resolveRouteTarget(
-		[rec({ sessionFile: "/s/worker-legacy.jsonl" })],
-		"/proj/a",
-		live,
-		{ readSessionText: (f) => (f === "/s/worker-legacy.jsonl" ? "---- Dispatch contract: dispatched from x" : "") },
-	);
+	// 无 seat 字段（缺省 worker）→ 拒（启发式「干净判 pm」已退役）
+	const r = resolveRouteTarget([rec({})], "/proj/a", live);
 	assert.equal(r.ok, false);
-	assert.match(r.error, /seat=worker, source=heuristic/);
+	assert.match(r.error, /worker seat/);
 });
 
 test("① 修复单：runRoute 全链路——唯一活记录为 worker 的项目 route 报错不投递", async () => {

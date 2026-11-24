@@ -97,17 +97,15 @@ async function main() {
 		patch: (id: string, fields: Partial<TabRecord>) => reg5.patch(id, fields),
 		currentWindowId: async () => "@66",
 		excluded: () => false,
-		readText: () => "",
 		ownIdentity: { sessionId: "sess-66b", sessionFile: "/s/66b.jsonl", windowId: "@66" },
 	};
 	const out = await setTabSeat(deps5, "@66", "pm", "user:/seat");
 	const row5 = reg5.load().find((t) => t.windowId === "@66")!;
-	check("bare row pinned ok", out.ok && row5.seatExplicit === "pm" && row5.sessionId === "sess-66b");
-	// 钉座读点 pinnedSeatOf 只读 seat 字段（钉座），seatExplicit 走优先级链 resolveSeat——
-	// 两种读点都要能落到回填后的行（匹配键=sessionId）。
+	check("bare row pinned ok", out.ok && row5.seat === "pm" && row5.sessionId === "sess-66b");
+	// 席位模型坍缩·阶段一：单字段 seat（pinnedSeatOf 读点同字段）——
+	// 读点要能落到回填后的行（匹配键=sessionId）。
 	const gateRow = reg5.load().find((t) => t.sessionId === "sess-66b")!;
-	check("gate read: row matches by sessionId after backfill", Boolean(gateRow) && gateRow.seatExplicit === "pm");
-	reg5.patch("@66", { seatExplicit: undefined, seat: "pm" });
+	check("gate read: row matches by sessionId after backfill", Boolean(gateRow) && gateRow.seat === "pm");
 	check("gate read: pinnedSeatOf('sess-66b') = pm", pinnedSeatOf(reg5.load(), "sess-66b") === "pm");
 
 	// 5) 本席自认领解禁：升格放行 / 降格与 clear 拒绝
@@ -118,7 +116,7 @@ async function main() {
 		"@71", "pm", "agent:tab_seat",
 	);
 	check("self-seat: promote allowed (worker→pm)", up.ok);
-	reg6.patch("@71", { seatExplicit: undefined, seat: "pm" });
+	reg6.patch("@71", { seat: "pm" });
 	const down = await setTabSeat(
 		{ listTabs: () => reg6.load().filter((t) => t.windowId === "@71"), patch: (id, f) => reg6.patch(id, f), currentWindowId: async () => "@71", excluded: () => false, readText: () => "" },
 		"@71", "worker", "agent:tab_seat",

@@ -40,30 +40,21 @@ test("作用域分档：PM 席（registry 会话归属 + 钉座 pm）默认域 =
 	assert.deepEqual(scope, { kind: "pm", project: "/opt/workspace/projects/demo" });
 });
 
-test("作用域分档：显席优先（seatExplicit=pm 覆盖钉座 worker）", () => {
+test("作用域分档：席位模型坍缩·阶段一——无席记录 + 无 enter 指针不再推断 steward（无席进程不获全局语义）", () => {
 	const scope = resolveBoardScope({
 		tabMarkerPresent: false,
 		stewardRef: null,
-		registryRows: [row({ windowId: "@x", sessionId: "S1", seat: "worker", seatExplicit: "pm", originSessionId: "O1" })],
-		callerSessionId: "S1",
+		registryRows: [row({ originSessionId: "OTHER" })],
+		callerSessionId: "S3",
 	});
-	assert.equal(scope.kind, "pm");
+	assert.deepEqual(scope, { kind: "none" }, "stewardRef 推断已删：无席 = none");
 });
 
-test("作用域分档：启发式来源不裁决（无钉无显 → none，不虚判 PM 域）", () => {
+test("作用域分档：steward 显式化——isStewardHome（项目归属机械推出）→ steward 席", () => {
 	const scope = resolveBoardScope({
 		tabMarkerPresent: false,
 		stewardRef: null,
-		registryRows: [row({ windowId: "@h", sessionId: "S2" })],
-		callerSessionId: "S2",
-	});
-	assert.deepEqual(scope, { kind: "none" });
-});
-
-test("作用域分档：无席记录 + 无 enter 指针 = steward 席（全局）", () => {
-	const scope = resolveBoardScope({
-		tabMarkerPresent: false,
-		stewardRef: null,
+		isStewardHome: true,
 		registryRows: [row({ originSessionId: "OTHER" })],
 		callerSessionId: "S3",
 	});
@@ -89,7 +80,7 @@ test("作用域分档：显席/钉座 pm 优先于派遣标记（2026-11-22 推�
 		tabMarkerPresent: true, // PM 席进程 env 里标记未清（合法形态）
 		stewardRef: null,
 		registryRows: [
-			row({ windowId: "@89", label: "pps-pm", sessionId: "PM-SID", seat: "pm", seatExplicit: "pm", originSessionId: "ORIGIN" }),
+			row({ windowId: "@89", label: "pps-pm", sessionId: "PM-SID", seat: "pm", originSessionId: "ORIGIN" }),
 		],
 		callerSessionId: "PM-SID",
 		cwd: "/opt/workspace/projects/demo",

@@ -45,7 +45,7 @@ test("② 有活席拒绝、无活席放行（拦截判定布尔口径）", () =
 test("③ 豁免口径：seat=pm 建席不走 workerSpawnBlockers 判定（工具侧 seatParam !== 'pm' 门）", () => {
 	// 该豁免在工具侧实现（seatParam !== "pm" 才拦）；此处锁纯函数语义：
 	// 纯函数本身无豁免概念——有活席照报，豁免是调用方分支。
-	const tabs = [rec({ seat: "pm", seatExplicit: "pm" })];
+	const tabs = [rec({ seat: "pm" })];
 	assert.equal(workerSpawnBlockers(tabs, "/proj/b").length, 1);
 });
 
@@ -65,11 +65,7 @@ test("⑥ callerIsProjectPm：调用者本人即该项目活管家席 → 豁免
 		const pm = rec({ windowId: "@1", label: "pm", seat: "pm", sessionId: "sess-pm" });
 		// 本人 = 该项目 pm → true
 		assert.equal(callerIsProjectPm([pm], "/proj/b", "sess-pm"), true);
-		// 显式席也算
-		assert.equal(
-			callerIsProjectPm([rec({ windowId: "@1", label: "pm", seatExplicit: "pm", sessionId: "s" })], "/proj/b", "s"),
-			true,
-		);
+		// 席位模型坍缩·阶段一：显式席 = 单字段 seat pm（同一写点，无第二层）
 		// sessionFile 内含 uuid 段匹配（pinnedSeatOf 同口径）
 		assert.equal(
 			callerIsProjectPm([rec({ windowId: "@1", label: "pm", seat: "pm", sessionFile: "/x/2026_abc-sess-9.jsonl" })], "/proj/b", "sess-9"),

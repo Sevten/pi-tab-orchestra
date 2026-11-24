@@ -71,7 +71,7 @@ export interface ProvisionOutcome {
 
 export interface RouteDeps {
 	tmux: Pick<TmuxApi, "listWindows" | "focusTab">;
-	// fresh-seat：seat:"pm" 通路需要 reconcile（同动作降席清单）+ patch（seatExplicit 写点）。
+	// fresh-seat：seat:"pm" 通路需要 reconcile（同动作降席清单）+ patch（seat 写点）。
 	registry: Pick<RegistryApi, "load" | "reconcile" | "patch">;
 	mailboxDir: string;
 	/** 路由发起方（当前会话）身份。 */
@@ -106,7 +106,7 @@ export interface RoutePlan {
 	/**
 	 * 强制新建席位（fresh-seat 单，2026-11-19）："pm" = 不路由到既有活席，机械
 	 * 降席重建——先降既有活正席（同 tab_spawn seat:"pm"），再全新 clean spawn
-	 * （无任务书）+ seatExplicit:"pm" 写点。不传 = 现行为完全不变。
+	 * （无任务书）+ seat:"pm" 写点。不传 = 现行为完全不变。
 	 */
 	seat?: string;
 	/** 接力信封（用户原话/任务/交接说明三段署名）。可空 = 纯切现场（go 工具
@@ -325,6 +325,10 @@ export async function planAutoProvision(
 	let deadFile: string | undefined;
 	if (isPath) {
 		project = stripSlashes(target);
+		// 路径寻址同样考虑该项目死记录（席位合格者可复活，历史连续口径同 label 寻址）。
+		deadFile = records.find(
+			(r) => !aliveWindowIds.has(r.windowId) && stripSlashes(r.project) === project,
+		)?.sessionFile;
 	} else {
 		// label 只能复活已知失活会话：唯一死记录精确/前缀匹配；否则不猜
 		const dead = records.filter((r) => !aliveWindowIds.has(r.windowId));
@@ -425,7 +429,7 @@ export async function runRoute(
 	// 纯切现场走 go 工具（runRoute 的空 message 形态仅供 go 复用）。
 	const hasMessage = Boolean(plan.message && plan.message.trim());
 	// fresh-seat 单（2026-11-19）：seat:"pm" = 强制新建席位（与 tab_spawn
-	// seat:"pm" 同语义：先降既有活正席，再全新 clean spawn + seatExplicit:"pm"）。
+	// seat:"pm" 同语义：先降既有活正席，再全新 clean spawn + seat:"pm"）。
 	const seatPm = (plan.seat ?? "").toLowerCase() === "pm";
 
 	// 目标解析（机械，不猜）：存活集来自单次 list-windows（不信 registry 滞后态）
@@ -549,7 +553,7 @@ export async function runRoute(
 			windowId: prov.windowId,
 		};
 		// fresh-seat 显式建席写点（tab_spawn seat:"pm" 同款）：供给成功后写
-		// seatExplicit:"pm"（last-write-wins，不被后续 clear/重判翻转）+ 事件留痕。
+		// seat:"pm"（last-write-wins）+ 事件留痕。
 		if (seatPm) {
 			const patched = deps.registry.patch(target.windowId!, seatSetPatch("pm"));
 			emitEvent({
@@ -685,7 +689,7 @@ export async function runRoute(
 	}
 	if (seatPm) {
 		lines.push(
-			`Fresh PM seat created (seatExplicit="pm") for ${target.project}` +
+			`Fresh PM seat created (seat="pm") for ${target.project}` +
 				(demoted.length
 					? `; previous PM seat(s) demoted to worker in the same action: ${demoted.map((d) => `"${d.label}" (${d.windowId}, was ${d.from})`).join(", ")}`
 					: "") +
@@ -704,7 +708,7 @@ Mechanics:
 - A route breadcrumb (源/经/达) is written to your session; "go back to the previous one" resolves mechanically from it.
 - The route edge is recorded mechanically in the event log (steward-side ledger).
 - Ambiguity and self-routing errors are explicit; auto-provisioning failures are reported honestly (no half-created session is hidden). Seat gate (方案甲 2026-11-24): addressing by PROJECT PATH targets the project's PM seat only — if no PM seat is live, route errors with guidance (route seat:"pm" to force-create the seat, or address the window directly); if several live tabs hold the project, the PM seat is selected automatically. Window id (@N/%N) or label direct addressing is an explicit escape hatch: it bypasses the seat gate but the receipt carries a "⚠ 非管家席直投 (non-steward direct delivery)" note and the route event records nonStewardDirect: true. A live tab that fails seat filtering blocks auto-provision and errors with guidance (/seat pm or route <windowId>).
-- seat: "pm" = force-create the project's PM seat (freshSeat): never routes to an existing live seat — live PM seat(s) are demoted to worker in the same action (mirrors tab_spawn seat:"pm"), then a fresh clean spawn (no task book) is created and recorded seatExplicit:"pm"; auto-provision refuses adopt under this flag. Existing behavior is unchanged when seat is omitted.`;
+- seat: "pm" = force-create the project's PM seat (freshSeat): never routes to an existing live seat — live PM seat(s) are demoted to worker in the same action (mirrors tab_spawn seat:"pm"), then a fresh clean spawn (no task book) is created and recorded seat:"pm"; auto-provision refuses adopt under this flag. Existing behavior is unchanged when seat is omitted.`;
 
 const GO_DESCRIPTION = `Pure focus switch to a target project's live session, without carrying any message (纯切换到目标项目现场，不携带任何消息).
 
@@ -724,7 +728,7 @@ export function routeSeatError(seat: string | undefined): string | undefined {
 	if (!seat) return undefined;
 	const normalized = seat.trim().toLowerCase();
 	if (normalized !== "pm") {
-		return `Error: route seat only accepts "pm" (got "${seat}") — it force-creates the project's PM seat (demote live PM seats, fresh clean spawn, seatExplicit="pm"). For routing to the existing seat, omit seat; for a pure focus switch, use the ` + "`go` tool instead.";
+		return `Error: route seat only accepts "pm" (got "${seat}") — it force-creates the project's PM seat (demote live PM seats, fresh clean spawn, seat="pm"). For routing to the existing seat, omit seat; for a pure focus switch, use the ` + "`go` tool instead.";
 	}
 	return undefined;
 }
@@ -743,7 +747,7 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 		seat: Type.Optional(
 			Type.String({
 				description:
-					'"pm" = force-create this project\'s PM seat (freshSeat): never routes to an existing live seat — live PM seat(s) are demoted to worker in the same action (mirrors tab_spawn seat:"pm"), then a fresh clean spawn (no task book) is created and recorded seatExplicit:"pm"; auto-provision refuses adopt under this flag. Only "pm" is accepted; omit for the existing routing behavior.',
+					'"pm" = force-create this project\'s PM seat (freshSeat): never routes to an existing live seat — live PM seat(s) are demoted to worker in the same action (mirrors tab_spawn seat:"pm"), then a fresh clean spawn (no task book) is created and recorded seat:"pm"; auto-provision refuses adopt under this flag. Only "pm" is accepted; omit for the existing routing behavior.',
 			}),
 		),
 		confirm: Type.Optional(

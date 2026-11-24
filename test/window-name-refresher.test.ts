@@ -58,7 +58,7 @@ test("① 规划：裸窗名/漂移 → rename 任务；已合规 → 无动作�
 		{ windowId: "@7", name: "pi", index: 7 }, // 无行窗：裸缺前缀 → 直刷
 		{ windowId: "@8", name: "@8·something", index: 8 }, // 无行窗已带前缀 → 不动
 	];
-	const plan = computeWindowNameRefreshPlan(rows, wins, () => "");
+	const plan = computeWindowNameRefreshPlan(rows, wins);
 	assert.deepEqual(
 		plan.tasks.map((t) => [t.windowId, t.targetName, t.direct ?? false]),
 		[
@@ -76,7 +76,7 @@ test("① 执行：逐窗 rename 成功计数；失败不抛继续下一窗；�
 		{ windowId: "@1", name: "pi", index: 3 },
 		{ windowId: "@2", name: "fix-login", index: 4 },
 	];
-	const plan = computeWindowNameRefreshPlan(rows, wins, () => "");
+	const plan = computeWindowNameRefreshPlan(rows, wins);
 	const renamed: string[] = [];
 	const rep = await applyWindowNameRefresh(
 		{
@@ -98,7 +98,7 @@ test("① 执行：逐窗 rename 成功计数；失败不抛继续下一窗；�
 		{ windowId: "@1", name: "@1·a·pm·a", index: 3 },
 		{ windowId: "@2", name: "@2·a·w·fix-login", index: 4 },
 	];
-	const plan2 = computeWindowNameRefreshPlan(rows, afterWins, () => "");
+	const plan2 = computeWindowNameRefreshPlan(rows, afterWins);
 	assert.equal(plan2.tasks.length, 0);
 	const rep2 = await applyWindowNameRefresh({ rename: () => true }, plan2);
 	assert.equal(rep2.renamed, 0);
@@ -110,7 +110,7 @@ test("① 执行：逐窗 rename 成功计数；失败不抛继续下一窗；�
 		{ windowId: "@1", name: "pi", index: 3 },
 		{ windowId: "@2", name: "fix-login", index: 4 },
 	];
-	const plan = computeWindowNameRefreshPlan(rows, wins, () => "");
+	const plan = computeWindowNameRefreshPlan(rows, wins);
 	const renamed: string[] = [];
 	const rep = await applyWindowNameRefresh(
 		{
@@ -132,7 +132,7 @@ test("① 执行：逐窗 rename 成功计数；失败不抛继续下一窗；�
 		{ windowId: "@1", name: "@1·a·pm·a", index: 3 },
 		{ windowId: "@2", name: "@2·a·w·fix-login", index: 4 },
 	];
-	const plan2 = computeWindowNameRefreshPlan(rows, afterWins, () => "");
+	const plan2 = computeWindowNameRefreshPlan(rows, afterWins);
 	assert.equal(plan2.tasks.length, 0);
 	const rep2 = await applyWindowNameRefresh({ rename: () => true }, plan2);
 	assert.equal(rep2.renamed, 0);

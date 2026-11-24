@@ -61,9 +61,12 @@ describe("身份单账本：三形态谓词判定", () => {
 			assert.equal(seatOf(self), "pm", "角色面=pm");
 		});
 	});
-	test("显席覆盖钉座（resolveSeat 口径）：seatExplicit > seat", () => {
-		withRows([row({ originSessionId: "o-1", seat: "worker", seatExplicit: "pm" })], () => {
+	test("席位模型坍缩·阶段一：单字段 seat 现势（resolveSeat 口径）", () => {
+		withRows([row({ originSessionId: "o-1", seat: "pm" })], () => {
 			assert.equal(seatOf(selfTabRecordBySession("self")), "pm");
+		});
+		withRows([row({ originSessionId: "o-1" })], () => {
+			assert.equal(seatOf(selfTabRecordBySession("self")), "worker", "无 seat 字段缺省 worker");
 		});
 	});
 	test("无身份（无行）：dispatchedForm=false / seatOf=worker（无身份≠PM，2026-11-24 拍板）", () => {

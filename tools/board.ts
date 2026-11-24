@@ -344,9 +344,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				const { records, ownership: summary, unlocatableDeliveries } = collectRecords(entries, sid, ownership, { excludeDeliverSessionIds: selfExclude }); // 与 /tab-board、活卡同一取数管线
 				// 视角统一（2026-11-23 追加拍板 #6）：调用者席位判定复用 caller 侧同款管线——
 				// registry 行按会话 id/sessionFile 匹配（resolveBoardScope 内 sessionHomeProject
-				// 同款），行无钉座/显席时经 resolveSeat 启发式补判（PM/origin 席的 sessionFile
-				// 即本会话文件，读文本无工人痕迹 → pm 候选；工人行有痕迹 → worker，不再虚
-				// 收窄 PM 域）。stale 派遣标记缓存不再参与 PM 域裁决的可靠性。
+				// 同款）。席位模型坍缩·阶段一：单字段 seat 现势，无启发式补判。
 				// 看板作用域分档 → 单一装配出口（2026-11-23 三修③ + 视角统一 #6）：
 				// prepareBoard 同源组装（席位模型坍缩·阶段一：启发式补判退役，
 				// registry 单字段 seat 即现势）。

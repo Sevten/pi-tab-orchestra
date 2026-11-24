@@ -218,14 +218,13 @@ describe("② 钉座写点回填（backfillForSeatWrite）", () => {
 				patch: (id: string, fields: Partial<TabRecord>) => reg.patch(id, fields),
 				currentWindowId: async () => "@3",
 				excluded: () => false,
-				readText: () => "",
 				ownIdentity: { sessionId: "sess-pm", sessionFile: "/s/pm.jsonl", windowId: "@3" },
 			};
 			const out = await setTabSeat(deps, "@3", "pm", "agent:tab_seat");
 			assert.equal(out.ok, true, "③ 升格路径经回填后放行");
 			const row = reg.load().find((t) => t.windowId === "@3")!;
 			assert.equal(row.sessionId, "sess-pm", "sessionId 已回填（seat 门禁可解析）");
-			assert.equal(row.seatExplicit, "pm");
+			assert.equal(row.seat, "pm");
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -299,6 +298,6 @@ describe("① 认领建行（无行窗自建行）", () => {
 		// recalcWindowName 只依赖 windowId/project/seat/label——残缺身份字段不阻塞
 		const stub = { windowId: "@4", label: "demo", project: "/p/demo" } as never;
 		// 无 seat 字段（判不了席）→ w 段兜底，照产出
-		assert.ok(recalcWindowName(stub, undefined, "@4").startsWith("@4·"), "残行照产出四段名");
+		assert.ok(recalcWindowName(stub, "@4").startsWith("@4·"), "残行照产出四段名");
 	});
 });

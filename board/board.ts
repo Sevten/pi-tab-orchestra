@@ -726,9 +726,8 @@ export function buildBoardText(
 	const collected = collectRecords(entries, sessionId, cachedOwnershipContext(), { excludeDeliverSessionIds: opts?.excludeDeliverSessionIds });
 	// 看板作用域分档（2026-11-21 拍板）→ 单一装配出口（2026-11-23 三修③ + 视角
 	// 统一 #6）：prepareBoard 一次组装 resolveBoardScope + filterBoardRowsByScope，
-	// 与 pushBoard / tab_board / steward-card 同源。registry 行无钉座/显席时经
-		// resolveSeat 启发式补判（sessionFile 即本会话文件，读文本判工人痕迹），
-		// 调用者席位判定不依赖 stale 派遣标记缓存。
+	// 与 pushBoard / tab_board / steward-card 同源。席位模型坍缩·阶段一：
+		// registry 单字段 seat 即现势，无启发式补判。
 	const seatReadText = (f: string): string => {
 		try {
 			return readFileSync(f, "utf8");

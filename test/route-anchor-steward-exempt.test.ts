@@ -76,7 +76,7 @@ test("A① route 目标为裸行（无 sessionId 真身）→ 报错不落邮箱
 		// 已释放行（releasedAt 置位，存活但已交付）+ provision 产物新 sessionId 与
 		// 行内真身不一致 —— 寻址产物无真身锦定（活行要求 releasedAt 未置）→ 拒发。
 		const { deps } = routeSetup(dir, {
-			windowId: "@tgt", label: "tts-pm-abcd", project: OTHER,
+			windowId: "@tgt", label: "tts-pm-abcd", project: OTHER, seat: "pm" as const,
 			sessionId: GHOST, sessionFile: "/s/ghost.jsonl", releasedAt: "2026-11-19T00:00:00.000Z",
 		});
 		const withProvision = {
@@ -100,7 +100,7 @@ test("A①b route 解析产物与行内真身不匹配（幽灵地址）→ 拒�
 	try {
 		// provision 注入产物 sessionId 与 registry 行真身不一致（幽灵地址形态）。
 		const { deps } = routeSetup(dir, {
-			windowId: "@tgt", label: "tts-pm-abcd", project: OTHER,
+			windowId: "@tgt", label: "tts-pm-abcd", project: OTHER, seat: "pm" as const,
 			sessionId: GHOST, sessionFile: "/s/ghost.jsonl",
 		});
 		const withProvision = {
@@ -124,7 +124,7 @@ test("A② 正常寻址 → 落信成功", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-route-anchor-ok-"));
 	try {
 		const { deps } = routeSetup(dir, {
-			windowId: "@tgt", label: "tts-pm-abcd", project: OTHER,
+			windowId: "@tgt", label: "tts-pm-abcd", project: OTHER, seat: "pm" as const,
 			sessionId: "aaaa1111-2222-4333-8444-555566667777",
 		});
 		const out = await runRoute(deps as never, { target: OTHER, message: "带话" });

@@ -1,8 +1,8 @@
 /**
  * 显式建席单（2026-11-18）：tab_spawn seat:"pm" 建席通路。
  * ① seat 参数校验（纯函数）；
- * ② 降席目标解析 pmSeatsToDemote（纯函数：显式/钉座降，启发式不动）；
- * ③ 守门认显式席：pmSeatHolder 优先级链 seatExplicit > seat；
+ * ② 降席目标解析 pmSeatsToDemote（纯函数：单字段 seat=pm 降）；
+ * ③ 守门认显式席：pmSeatHolder 单字段 seat；
  * ④ 同动作降席 demoteExistingPmSeats（registry patch + 事件留痕 + 消失报错）；
  * ⑤ 降席后 SEAT-SINGLE-PM 守门放行新 PM 供给（正席唯一不破）。
  */
@@ -51,34 +51,29 @@ const rec = (over: Partial<TabRecord>): TabRecord => ({
 	...over,
 });
 
-test("② pmSeatsToDemote：显式/钉座正席入选；启发式、已 released、他项目、排除窗不入", () => {
+test("② pmSeatsToDemote（阶段一）：seat=pm 正席入选；缺省/worker、已 released、他项目、排除窗不入", () => {
 	const tabs = [
 		rec({ windowId: "@1", label: "pinned-pm", seat: "pm" }),
-		rec({ windowId: "@2", label: "explicit-pm", seatExplicit: "pm", seat: "worker" }),
-		rec({ windowId: "@3", label: "heuristic-pm" }), // 无标记老记录：启发式=pm，不降
+		rec({ windowId: "@3", label: "no-field" }), // 无字段缺省 worker，不降
 		rec({ windowId: "@4", label: "released", seat: "pm", releasedAt: "x" }),
 		rec({ windowId: "@5", label: "other-project", seat: "pm", project: "/proj/c" }),
 	];
 	const hits = pmSeatsToDemote(tabs, "/proj/b/", undefined);
-	assert.deepEqual(
-		hits.map((h) => h.record.windowId).sort(),
-		["@1", "@2"],
-	);
-	assert.deepEqual(hits.map((h) => h.source).sort(), ["explicit", "pinned"]);
+	assert.deepEqual(hits.map((h) => h.windowId), ["@1"]);
 	// 排除窗（新建席本身）
-	assert.deepEqual(pmSeatsToDemote(tabs, "/proj/b", "@1").map((h) => h.record.windowId), ["@2"]);
+	assert.deepEqual(pmSeatsToDemote(tabs, "/proj/b", "@1").map((h) => h.windowId), []);
 });
 
 /* ③ 守门认显式席 ---------------------------------------------------------- */
 
-test("③ pmSeatHolder：seatExplicit 优先于钉座 seat（显式 worker 降正席；显式 pm 升工人钉）", () => {
-	const tabs = [rec({ windowId: "@1", label: "demoted", seat: "pm", seatExplicit: "worker" })];
+test("③ pmSeatHolder（阶段一）：单字段 seat（pm=正席；worker/缺省=非正席）", () => {
+	const tabs = [rec({ windowId: "@1", label: "demoted", seat: "worker" })];
 	assert.equal(pmSeatHolder(tabs, "/proj/b"), undefined);
-	const tabs2 = [rec({ windowId: "@2", label: "explicit-pm", seat: "worker", seatExplicit: "pm" })];
+	const tabs2 = [rec({ windowId: "@2", label: "explicit-pm", seat: "pm" })];
 	assert.equal(pmSeatHolder(tabs2, "/proj/b")?.windowId, "@2");
-	// 老记录无 seatExplicit：向后兼容
-	const tabs3 = [rec({ windowId: "@3", label: "old-pm", seat: "pm" })];
-	assert.equal(pmSeatHolder(tabs3, "/proj/b")?.windowId, "@3");
+	// 老记录无 seat 字段：向后兼容（缺省 worker，非正席）
+	const tabs3 = [rec({ windowId: "@3", label: "old-no-field" })];
+	assert.equal(pmSeatHolder(tabs3, "/proj/b"), undefined);
 });
 
 /* ④ 同动作降席 ------------------------------------------------------------- */
@@ -92,7 +87,7 @@ async function tmp(name: string) {
 	};
 }
 
-test("④ demoteExistingPmSeats：patch seatExplicit=worker + seat-set 事件留痕；消失窗报错", async () => {
+test("④ demoteExistingPmSeats：patch seat=worker + seat-set 事件留痕；消失窗报错", async () => {
 	await using t = await tmp("demote");
 	const registry = openRegistry(`${t.dir}/tabs.json`);
 	registry.upsert(rec({ windowId: "@1", label: "old-pm", seat: "pm", sessionId: "s-old" }));
@@ -102,9 +97,9 @@ test("④ demoteExistingPmSeats：patch seatExplicit=worker + seat-set 事件留
 	} as never;
 	const out = await demoteExistingPmSeats(s, "/proj/b");
 	assert.equal(out.error, undefined);
-	assert.deepEqual(out.demoted, [{ label: "old-pm", windowId: "@1", from: "pm(pinned)" }]);
+	assert.deepEqual(out.demoted, [{ label: "old-pm", windowId: "@1", from: "pm" }]);
 	const patched = registry.load().find((x) => x.windowId === "@1")!;
-	assert.equal(patched.seatExplicit, "worker");
+	assert.equal(patched.seat, "worker");
 	// 守门不再认它为正席
 	assert.equal(pmSeatHolder(registry.load(), "/proj/b"), undefined);
 	// 事件留痕（state root 已隔离）
@@ -160,16 +155,16 @@ test("⑤ 降席写入后，同项目新 PM 供给过席位唯一守门（换岗
 		} as never;
 		// 先降席（建席通路同动作内），再派遣
 		const demoteTargets = pmSeatsToDemote(registry.load(), "/proj/b", undefined);
-		for (const x of demoteTargets) registry.patch(x.record.windowId, seatSetPatch("worker"));
+		for (const x of demoteTargets) registry.patch(x.windowId, seatSetPatch("worker"));
 		// 派遣快照取降席后的 registry（工具层时序：先降席、后派遣）
 		(deps as { tabs: unknown }).tabs = registry.load();
 		const out = await dispatchToTab(deps, plan({ targetCwd: "/proj/b", name: "new-pm" }));
 		assert.equal(out.ok, true, out.message);
 		// 新席钉座 pm；老席显式 worker——resolveSeat 全局唯一正席 = 新席
 		const newRec = registry.load().find((x) => x.windowId === "@9")!;
-		assert.equal(resolveSeat(newRec).seat, "pm");
+		assert.equal(resolveSeat(newRec), "pm");
 		const oldRec = registry.load().find((x) => x.windowId === "@1")!;
-		assert.equal(resolveSeat(oldRec).seat, "worker");
+		assert.equal(resolveSeat(oldRec), "worker");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

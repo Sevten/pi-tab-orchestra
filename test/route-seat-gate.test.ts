@@ -107,7 +107,7 @@ test("方案甲①：多活席无 PM 席（两 worker）→ 拒 + 引导（旧�
 		rec({ windowId: "@1", label: "proj-a-w1", seat: "worker", sessionId: "w1", sessionFile: "/s/w1.jsonl" }),
 		rec({ windowId: "@2", label: "proj-a-w2", seat: "worker", sessionId: "w2", sessionFile: "/s/w2.jsonl" }),
 	];
-	const err = routePmSeatRequiredError(records, "/proj/a", () => "");
+	const err = routePmSeatRequiredError(records, "/proj/a");
 	assert.match(err, /no PM seat is live/);
 	assert.match(err, /proj-a-w1/);
 	assert.match(err, /proj-a-w2/);

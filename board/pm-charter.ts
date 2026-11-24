@@ -46,10 +46,10 @@ export const readPinnedSeat = (sessionId: string | undefined): PinnedSeat | unde
 
 /**
  * 席位判定（纯函数；listDownlinks/readPin 均可注入便于单测）。
- * 补录三十·方案 2（2026-11-17 拍板）：registry 有钉座（seat 字段）时席位恒
- * 定——来件形态只决定任务内容，不再决定席位（PM 收 task:true 任务书仍是
- * pm；worker 收无任务书 route 仍是 worker）。无钉座（老记录/读不到）→ 保守
- * 维持既有 env+邮箱机械判据，不误判。
+ * 席位模型坍缩·阶段一（2026-11-25）：registry 单字段 seat 现势优先——来件
+ * 形态只决定任务内容（PM 收 task:true 任务书仍是 pm；worker 收无任务书
+ * route 仍是 worker）。无 seat 字段（缺省 worker 老记录/读不到）→ 保守
+ * 维持既有邮箱机械判据，不误判。
  * 判据：任务书 = 邮箱里 address 到本会话且 task:true 的下行（dispatchToTab 在
  * spawn 前落账，session_start 时必已就位；PM 供给无任务书 = 无此件）。
  */
@@ -57,8 +57,8 @@ export const readPinnedSeat = (sessionId: string | undefined): PinnedSeat | unde
  * 席位判定（纯函数；self/readPin 均可注入便于单测）。
  * 身份单账本迁移（2026-11-22，BACKLOG 3b45982）：判定入参从 env 标记改为
  * self-tab 身份行（selfTabRecordBySession 结果）——marker 非空 ⇔ 行有
- * originSessionId（dispatchedForm）。优先级不变：registry 有钉座/显席时席位恒定；
- * 无钉座（老记录/读不到）→ 保守维持既有邮箱机械判据，不误判。
+ * originSessionId（dispatchedForm）。优先级不变：registry 单字段 seat 现势时
+ * 席位恒定；无字段（缺省 worker 老记录/读不到）→ 保守维持既有邮箱机械判据。
  */
 export function seatOf(
 	self: SelfTabIdentity | null,
@@ -83,8 +83,8 @@ export function buildPmCharterFallbackBlock(): string {
 	return [
 		"[项目管家章程·常驻块]（正本当前不可读，以下为内置降级块）",
 		"",
-		"你是项目管家（PM 席）：registry 钉座 seat=pm 的对话席位——协调者不是工人，",
-		"无钉座时＝有派遣标记且无任务书的供给形态；钉座后收任务书只改任务不降席。",,
+		"你是项目管家（PM 席）：registry seat=pm 的对话席位——协调者不是工人，",
+		"无 seat 字段时＝有派遣标记且无任务书的供给形态；升席后收任务书只改任务不降席。",,
 		"具体干活的只有 tab；你的产出物是判断、任务书、催办、验收、向上汇报。",
 		"",
 		"接 route / 派人纪律 / 向上汇报 / 禁区等全部细则，以章程正本全文为准，动手前先读：",

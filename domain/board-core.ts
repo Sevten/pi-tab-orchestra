@@ -873,24 +873,19 @@ function sourceLabelOf(r: TabRecord): string {
 	const rec = r as TabRecord & {
 		registryType?: "attached" | "auto-adopted";
 		registryManual?: boolean;
-		registrySeat?: { seat: "pm" | "worker"; source: "explicit" | "pinned" | "heuristic" };
+		registrySeat?: "pm" | "worker";
 	};
 	const base =
 		rec.registryType === "auto-adopted" ? "自动"
 		: rec.registryType === "attached" ? "手动-attach"
 		: rec.registryManual ? "手动"
 		: r.dispatched ? "派遣" : "自有";
-	// 席位来源叠注（席位修复单③）：显式/钉/启发三源一眼可辨；判定失败不叠（诚实留缺）。
-	const seatTag = rec.registrySeat ? (rec.registrySeat.source === "explicit" ? "·显席" : rec.registrySeat.source === "pinned" ? "·钉席" : "·启席") : "";
-	return `${base}${seatTag}`;
+	// 席位模型坍缩·阶段一：来源分层（显席/钉席/启席）随启发式一并退役。
+	return base;
 }
 
 /** 席位来源叠注（渲染层相位列后缀；席位修复单③ 三源可辨，判定失败不叠）。 */
-function registrySeatTag(r: TabRecord): string {
-	const rec = r as TabRecord & { registrySeat?: { source: "explicit" | "pinned" | "heuristic" } };
-	if (!rec.registrySeat) return "";
-	return rec.registrySeat.source === "explicit" ? "·显席" : rec.registrySeat.source === "pinned" ? "·钉席" : "·启席";
-}
+
 
 /** 固定表头（③④ 2026-11-21 看板合一拍板）：身份→标签→项目（仅异构/steward 视图）→
  *  相位→轮数→龄→ctx→本行状态（右端开放）。列宽按内容动态计算（汉字宽 2）。 */
@@ -930,7 +925,8 @@ export interface IdentityInput {
 	dispatched?: boolean;
 	registryType?: string;
 	registryManual?: boolean;
-	registrySeat?: { seat: "pm" | "worker"; source: string };
+	/** 席位（席位模型坍缩·阶段一：单字段现势字符串）。 */
+	registrySeat?: "pm" | "worker";
 }
 
 /**
@@ -944,7 +940,7 @@ export function identityTagOf(
 	deputies?: ReadonlySet<string>,
 ): IdentityTag {
 	const self = selfSessionIds?.has(r.sessionId ?? "") || selfSessionIds?.has(r.label);
-	const seat = r.registrySeat?.seat;
+	const seat = r.registrySeat;
 	if (self) {
 		// 席位标记全覆盖（2026-11-24 拍板）：本席行带席位形态——本席钉 pm →
 		// [本席=PM]；本席显席 worker → [本席=工人]；无身份/裸窗 → [本席]（现形态）。
@@ -1085,7 +1081,7 @@ export function renderBoard(
 		const lc = liveCols(r.live, nowMs);
 		const tag = identityOf(r.label);
 		const status = countsCol(r, { full: opts?.collapse === false }) + (isAnomalousRow(r, opts) ? " · ⚠异常" : "") + (r.summary ? ` · ${oneLineN(r.summary, 40)}` : "");
-		const phase = `${mechPhaseOf(r)}${mechPhaseOf(r) === "回合内" ? toolRunningTag(r.live, nowMs) : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}${registrySeatTag(r)}`;
+		const phase = `${mechPhaseOf(r)}${mechPhaseOf(r) === "回合内" ? toolRunningTag(r.live, nowMs) : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}`;
 		rows.push({
 			index: indexCol(r.label),
 			identity: tag ? `[${tag}]` : "—",

@@ -76,7 +76,7 @@ function setup(dir: string, opts: SetupOpts = {}) {
 	const tmux = fakeTmux(opts.extraWindows);
 	const registryRows = opts.records ?? [
 		rec({ windowId: "@self", label: "steward", project: "/steward" }),
-		rec({ windowId: "@tgt", label: "proj-a-abc123", project: "/proj/a", sessionId: "a-1", sessionFile: "/s/a.jsonl", seatExplicit: "pm" }),
+		rec({ windowId: "@tgt", label: "proj-a-abc123", project: "/proj/a", sessionId: "a-1", sessionFile: "/s/a.jsonl", seat: "pm" }),
 	];
 	const registry = fakeRegistry(registryRows);
 	// seat=pm 建席路径：供给产物自身补进真身校验读点（fakeRegistry 无 @new 行——
@@ -88,7 +88,7 @@ function setup(dir: string, opts: SetupOpts = {}) {
 	if (opts.demotePatchFails) {
 		const orig = registry.patch;
 		registry.patch = (windowId: string, fields: Partial<TabRecord>) =>
-			fields.seatExplicit === "worker" ? undefined : orig(windowId, fields);
+			fields.seat === "worker" ? undefined : orig(windowId, fields);
 	}
 	let provisionCalls: { mode: string; targetCwd: string; adoptFile?: string }[] = [];
 	const provision = async (plan: { mode: "spawn" | "adopt"; targetCwd: string; adoptFile?: string }) => {
@@ -120,11 +120,11 @@ test("fresh-seat: seat=pm 遇活正席 → 同动作降席 + 全新 spawn + seat
 
 		assert.equal(out.ok, true, out.message);
 		// 降席先于供给（同动作）：旧正席 seatExplicit:"worker"
-		assert.deepEqual(registry.patches[0], { windowId: "@tgt", fields: { seatExplicit: "worker" } });
+		assert.deepEqual(registry.patches[0], { windowId: "@tgt", fields: { seat: "worker" } });
 		// 全新 spawn（拒绝 adopt，拒绝路由到旧席）
 		assert.deepEqual(provisionCalls(), [{ mode: "spawn", targetCwd: "/proj/a" }]);
 		// 新席 seatExplicit:"pm" 写点
-		assert.deepEqual(registry.patches[1], { windowId: "@new", fields: { seatExplicit: "pm" } });
+		assert.deepEqual(registry.patches[1], { windowId: "@new", fields: { seat: "pm" } });
 		// 焦点直达新窗（不落旧席）
 		assert.deepEqual(tmux.calls, ["focus:@new"]);
 		// 信封下行到新会话
@@ -190,14 +190,13 @@ test("fresh-seat: 不传 seat → 现行为不变（活席直达，不触发降�
 	}
 });
 
-test("fresh-seat: planAutoProvision forceSpawn 跳过 adopt 即便有合格候选", async () => {
+test("fresh-seat: planAutoProvision forceSpawn 跳过 adopt 即便有合格候选（阶段一：seat=pm 记录才合格）", async () => {
 	const deps = {
 		existsDir: () => true,
 		listSessionsFn: async () => [{ file: "/s/clean.jsonl", modified: "2026-11-18T00:00:00.000Z" }],
-		readSessionText: () => "",
 	};
-	const r1 = await planAutoProvision(deps, [], "/proj/a", new Set());
-	assert.ok(r1.ok && r1.plan.mode === "adopt", "default still adopts latest eligible");
+	const r1 = await planAutoProvision(deps, [rec({ windowId: "@dead", project: "/proj/a", sessionFile: "/s/clean.jsonl", seat: "pm" })], "/proj/a", new Set());
+	assert.ok(r1.ok && r1.plan.mode === "adopt", "seat=pm 死记录 = 合格候选");
 	const r2 = await planAutoProvision(deps, [], "/proj/a", new Set(), { forceSpawn: true });
 	assert.ok(r2.ok && r2.plan.mode === "spawn" && r2.plan.targetCwd === "/proj/a");
 });

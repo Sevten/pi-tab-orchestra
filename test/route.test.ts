@@ -88,10 +88,13 @@ test("buildRouteInMarker: 形如 [routed-in·时间·来源]，isRouteInMarker �
 /* 目标解析（机械，不猜） ------------------------------------------------ */
 
 function rec(over: Partial<TabRecord> = {}): TabRecord {
+	// 阶段一：无启发式，route 落点只认单字段 seat——route 场景目标默认 PM 席
+	//（旧启发式对干净会话判 pm 的等价显式形态）；worker 场景由调用处覆盖。
 	return {
 		windowId: "@1",
 		label: "proj-a-abc123",
 		project: "/proj/a",
+		seat: "pm",
 		createdAt: "t",
 		...over,
 	};
@@ -325,8 +328,9 @@ test("planAutoProvision: 目录不存在 → 显式报错（不留下半个会�
 	assert.ok(!out.ok && /does not exist or is not a directory/.test(out.error));
 });
 
-test("planAutoProvision: 有历史会话 → adopt 最新（记忆连续）；无历史 → 全新 spawn", async () => {
-	// 死记录文件 mtime 旧、列出的会话新 → adopt 列出的最新
+test("planAutoProvision: 席位模型坍缩·阶段一——合格复活只认 registry 席位现势；无合格者 → 全新 spawn", async () => {
+	// registry 死记录 seat=pm（合格候选）；列出的无席会话缺省 worker（无启发式）
+	// → 不再作为管家复活，adopt 死记录文件
 	const out = await planAutoProvision(
 		{
 			existsDir: () => true,
@@ -339,15 +343,23 @@ test("planAutoProvision: 有历史会话 → adopt 最新（记忆连续）；�
 		"/proj/a",
 		new Set(), // @dead 不在活窗集 → 死
 	);
-	assert.ok(out.ok && out.plan.mode === "adopt" && out.plan.adoptFile === "/s/new.jsonl");
-	// 项目从未有过会话 → spawn
+	assert.ok(out.ok && out.plan.mode === "adopt" && out.plan.adoptFile === "/s/dead.jsonl", "唯一合格候选 = registry 席位 pm 的死记录");
+	// 无任何 seat=pm 记录 → 全新 spawn（无席历史会话缺省 worker，不复活为管家）
 	const fresh = await planAutoProvision(
-		{ existsDir: () => true, listSessionsFn: async () => [] },
+		{ existsDir: () => true, listSessionsFn: async () => [{ file: "/s/new.jsonl", modified: "2026-11-15T00:00:00.000Z" }] },
 		[],
 		"/proj/new",
 		new Set(),
 	);
 	assert.ok(fresh.ok && fresh.plan.mode === "spawn");
+	// 项目从未有过会话 → spawn
+	const empty = await planAutoProvision(
+		{ existsDir: () => true, listSessionsFn: async () => [] },
+		[],
+		"/proj/new2",
+		new Set(),
+	);
+	assert.ok(empty.ok && empty.plan.mode === "spawn");
 });
 
 test("1.3 无活会话：route 自动 spawn 新会话，原话 verbatim 送达，无任务书", async () => {

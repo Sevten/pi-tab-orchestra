@@ -417,12 +417,11 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 	// 两署名共用同一事件流，即本地审计形态）。覆盖 tab_spawn seat:"pm" 之外的
 	// 「只罢黜/降级不重建」场景。
 	const TAB_SEAT_DESCRIPTION =
-		"Set / demote / clear a managed tab's seat: action pm | worker | clear. " +
-		'Semantics identical to the human-side /seat command (shared core): one project holds one PM seat — ' +
-		"pinning pm while another live PM exists warns but proceeds (explicit seat is last-write-wins); " +
-		"every change emits a system(seat-set) event signed by agent:tab_seat; the human /seat command signs " +
-		"user:/seat — both feed the same local audit stream. Seat priority chain: explicit seat > pinned seat > " +
-		"heuristic; clear removes the explicit seat and falls back to pin/heuristic. " +
+		"Set / demote a managed tab's seat: action pm | worker (clear is accepted as a retired alias of worker). " +
+		'Semantics identical to the human-side /seat command (shared core, seat-collapse P1 2026-11-25): single seat field {pm, worker}, default worker. ' +
+		"One project holds one PM seat: promoting pm while another live PM exists is HARD-REFUSED — re-run with --force to take over (the old PM seat is demoted to worker in the same action, event-traced). " +
+		"Every change emits a system(seat-set) event signed by agent:tab_seat; the human /seat command signs " +
+		"user:/seat — both feed the same local audit stream. " +
 		'Demote-only scenarios that tab_spawn seat:"pm" (demote + rebuild combo) does not cover.';
 	pi.registerTool({
 		name: "tab_seat",
@@ -434,14 +433,14 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			windowId: Type.Optional(Type.String({ description: "tmux window id of the managed tab (from tab_board); '@' prefix optional. Omit = this window itself (TMUX_PANE self-resolved)." })),
 			action: Type.Union(
 				SEAT_ACTIONS.map((a) => Type.Literal(a)),
-				{ description: "pm = pin as project manager seat (one per project, warns on coexistence); worker = demote to worker; clear = remove explicit seat, fall back to pin/heuristic." },
+				{ description: "pm = pin as project manager seat (one per project — hard-refused if another live PM exists, pass force to take over and demote the old PM to worker); worker = demote to worker; clear = retired alias of worker." },
 			),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const action: string = params.action;
 			if (!isSeatAction(action)) {
-				return textResult(`Error: seat action takes pm | worker | clear (got "${action}").`);
+				return textResult(`Error: seat action takes pm | worker (got "${action}").`);
 			}
 			// 隐式本窗（identity-backfill ④）：windowId 缺省 → 本窗自证；解析失败如实拒。
 			const targetWindowId = params.windowId ?? (await s.tmux.currentWindowId());

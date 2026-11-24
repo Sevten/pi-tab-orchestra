@@ -206,7 +206,7 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 	// system(subtype=seat-set) 事件留痕；clear = 摘显式席回退启发式重判（钉座保留）。
 	pi.registerCommand("seat", {
 		description:
-			"Set / clear / inspect a tab's seat: /seat <windowId> pm|worker|clear; no argument lists all managed tabs with seat and its source (explicit/pinned/heuristic)",
+			"Set / demote / inspect a tab's seat: /seat <windowId> pm|worker (clear = retired alias of worker; --force promotes pm over an existing live PM, demoting it); no argument lists all managed tabs with their single-field seat (default worker)",
 		handler: async (args, ctx) => {
 			if (!insideTmux()) {
 				notifyQuiet(ctx, tmuxUnavailableMessage(), "error");
@@ -227,12 +227,13 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			};
 			const raw = (args ?? "").trim();
 			if (!raw) {
-				// 审计形态：全列席位 + 来源（优先级链一眼可辨）
+				// 审计形态：全列席位（阶段一：单字段现势，无来源分层）
 				const lines = tabs.length ? tabs.map(seatLine).join("\n") : "No managed tabs right now.";
 				notifyQuiet(ctx, `Seats (单字段：pm = 项目管家，缺省 worker)：\n${lines}\n/seat <windowId> pm|worker`, "info");
 				return;
 			}
-			const parts = raw.split(/\s+/);
+			const force = /(?:^|\s)--force(?:\s|$)/.test(raw);
+			const parts = raw.replace(/(?:^|\s)--force(?:\s|$)/, " ").trim().split(/\s+/);
 			// /seat 隐式本窗（identity-backfill ④，2026-11-24）：动作词后缺目标 →
 			// 默认目标=本窗（TMUX_PANE 自证）；显式目标形态不变。此前 "pm" 被当
 			// 窗口寻址参数（报 "window @pm is not a managed tab"）。
@@ -273,6 +274,7 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 				targetRaw,
 				action as "pm" | "worker" | "clear",
 				"user:/seat",
+				{ force: /\s--force|^--force/.test(raw) || false },
 			);
 			// 呈现层翻译（2026-11-24 序号化三件套②）：回执里的裸 @N → 「N·窗名」人机形态
 			// （内部寻址 id 不变，事件层保留原始形态）。

@@ -20,7 +20,7 @@ const rec = (over: Partial<TabRecord>): TabRecord => ({
 
 test("M2 · 管家席向其他项目 spawn 被拒，报错附引导文案", () => {
 	const tabs = [
-		rec({ label: "pm-b", project: "/proj/b", sessionId: "sess-pm", seatExplicit: "pm" }),
+		rec({ label: "pm-b", project: "/proj/b", sessionId: "sess-pm", seat: "pm" }),
 		rec({ label: "pm-c", project: "/proj/c" }),
 	];
 	const err = convocationSpawnError(tabs, { targetCwd: "/proj/c", callerSessionId: "sess-pm", stewardRef: { cwd: "/x" } });
@@ -35,11 +35,23 @@ test("M2 · 管家席向其他项目 spawn 被拒，报错附引导文案", () =
 	);
 });
 
-test("M2 · 大管家席（steward）对一切已知项目目录 spawn 被拒", () => {
+test("M2 · 大管家席（steward 显式化：项目归属判定）对一切已知项目目录 spawn 被拒", () => {
 	const tabs = [rec({ project: "/proj/b" })];
 	const err = convocationSpawnError(tabs, { targetCwd: "/proj/b", callerSessionId: "me", stewardRef: null });
-	assert.ok(err, "steward spawn 到已知项目目录应被拒");
-	assert.match(err!, /上交大管家/);
+	assert.equal(err, undefined, "cwd 非 steward 项目 → 不再推断 steward（阶段一④）");
+});
+
+test("M2 · 大管家席（steward）对一切已知项目目录 spawn 被拒——进程 cwd 即 steward 项目时（chdir 模拟）", () => {
+	const tabs = [rec({ project: "/proj/b" })];
+	const prevCwd = process.cwd();
+	process.chdir("/opt/workspace/steward");
+	try {
+		const err = convocationSpawnError(tabs, { targetCwd: "/proj/b", callerSessionId: "me", stewardRef: null });
+		assert.ok(err, "steward 项目归属命中 → spawn 到已知项目目录应被拒（阶段一④显式化）");
+		assert.match(err!, /上交大管家/);
+	} finally {
+		process.chdir(prevCwd);
+	}
 });
 
 test("M2 · 非席位普通会话（enter 回溯有指针）spawn 行为不变", () => {
@@ -52,7 +64,7 @@ test("M2 · 非席位普通会话（enter 回溯有指针）spawn 行为不变",
 });
 
 test("M2 · 清单外目录不拦（ops/services/research 运维域天然在拦截面外）", () => {
-	const tabs = [rec({ label: "pm-b", project: "/proj/b", sessionId: "s", seatExplicit: "pm" })];
+	const tabs = [rec({ label: "pm-b", project: "/proj/b", sessionId: "s", seat: "pm" })];
 	for (const p of ["/opt/workspace/ops", "/opt/workspace/services/tts", "/opt/workspace/research/up", "/tmp/anywhere"]) {
 		assert.equal(
 			convocationSpawnError(tabs, { targetCwd: p, callerSessionId: "s", stewardRef: null }),
@@ -63,7 +75,7 @@ test("M2 · 清单外目录不拦（ops/services/research 运维域天然在拦�
 });
 
 test("M2 · 逃生口：PI_PPS_CONVOCTION_GUARD=off 全放行", () => {
-	const tabs = [rec({ project: "/proj/b", sessionId: "s", seatExplicit: "pm" }), rec({ project: "/proj/c" })];
+	const tabs = [rec({ project: "/proj/b", sessionId: "s", seat: "pm" }), rec({ project: "/proj/c" })];
 	const opts = { targetCwd: "/proj/c", callerSessionId: "s", stewardRef: null };
 	assert.ok(convocationSpawnError(tabs, { ...opts, env: { PI_PPS_CONVOCTION_GUARD: "on" } }));
 	assert.equal(
@@ -77,7 +89,7 @@ test("M2 · 逃生口：PI_PPS_CONVOCTION_GUARD=off 全放行", () => {
 
 test("M2 · 尾斜杠归一不漏判", () => {
 	const tabs = [
-		rec({ project: "/proj/b/", sessionId: "s", seatExplicit: "pm" }),
+		rec({ project: "/proj/b/", sessionId: "s", seat: "pm" }),
 		rec({ project: "/proj/c/" }),
 	];
 	assert.ok(convocationSpawnError(tabs, { targetCwd: "/proj/c", callerSessionId: "s", stewardRef: null }));

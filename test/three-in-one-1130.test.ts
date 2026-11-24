@@ -18,6 +18,7 @@ import { foldProjection } from "../domain/projection.ts";
 import { BREADCRUMB_ROUTE, type RouteMarker } from "../core/breadcrumbs.ts";
 import { runRoute, routeBackConfirmNeeded, emptyEnvelopeError } from "../tools/route.ts";
 import { filterBoardRowsByScope, isPmSeatRow } from "../domain/board-scope.ts";
+import { openRegistry } from "../domain/ownership.ts";
 import type { TabRecord } from "../domain/ownership.ts";
 
 process.env.PI_PPS_TEST = "1";
@@ -160,7 +161,7 @@ test("② runRoute：目标=回切指针来源 + 信封 → 拒绝静默执行�
 				listWindows: async () => [{ windowId: "@tgt", paneId: "%tgt", index: 1, name: "a", dead: false, active: false, currentCommand: "pi", currentPath: "/steward" }],
 				focusTab: async (w: string) => { calls.push(`focus:${w}`); return true; },
 			},
-			registry: { load: () => [recLike({ windowId: "@tgt", label: "steward-pm", project: "/steward", sessionId: "steward-1", sessionFile: "/s/steward.jsonl" })], reconcile: () => [], patch: () => undefined },
+			registry: { load: () => [recLike({ windowId: "@tgt", label: "steward-pm", project: "/steward", seat: "pm", sessionId: "steward-1", sessionFile: "/s/steward.jsonl" })], reconcile: () => [], patch: () => undefined },
 			mailboxDir: dir,
 			self: { label: "a-pm", project: "/proj/a", sessionId: "a-1", file: "/s/a.jsonl", windowId: "@self" },
 			appendRouteEntry: (type: string, data?: unknown) => { appended.push({ type, data }); },
@@ -193,7 +194,7 @@ test("② go 形态（纯切现场，无信封）不吃回发确认门", async (
 				listWindows: async () => [{ windowId: "@tgt", paneId: "%tgt", index: 1, name: "a", dead: false, active: false, currentCommand: "pi", currentPath: "/steward" }],
 				focusTab: async () => true,
 			},
-			registry: { load: () => [recLike({ windowId: "@tgt", label: "steward-pm", project: "/steward", sessionId: "steward-1", sessionFile: "/s/steward.jsonl" })], reconcile: () => [], patch: () => undefined },
+			registry: { load: () => [recLike({ windowId: "@tgt", label: "steward-pm", project: "/steward", seat: "pm", sessionId: "steward-1", sessionFile: "/s/steward.jsonl" })], reconcile: () => [], patch: () => undefined },
 			mailboxDir: dir,
 			self: { label: "a-pm", project: "/proj/a", sessionId: "a-1", file: "/s/a.jsonl", windowId: "@self" },
 			routeBackEntries: () => [entryOf(marker({ target: { cwd: "/proj/a", sessionId: "a-1" } }))],
@@ -214,7 +215,7 @@ test("② routeBackEntries 未注入（旧测试/旧调用方）→ 不吃门（
 				listWindows: async () => [{ windowId: "@tgt", paneId: "%tgt", index: 1, name: "a", dead: false, active: false, currentCommand: "pi", currentPath: "/steward" }],
 				focusTab: async () => true,
 			},
-			registry: { load: () => [recLike({ windowId: "@tgt", label: "steward-pm", project: "/steward", sessionId: "steward-1", sessionFile: "/s/steward.jsonl" })], reconcile: () => [], patch: () => undefined },
+			registry: { load: () => [recLike({ windowId: "@tgt", label: "steward-pm", project: "/steward", seat: "pm", sessionId: "steward-1", sessionFile: "/s/steward.jsonl" })], reconcile: () => [], patch: () => undefined },
 			mailboxDir: dir,
 			self: { label: "a-pm", project: "/proj/a", sessionId: "a-1", file: "/s/a.jsonl", windowId: "@self" },
 			now: () => new Date("2026-11-22T10:00:00.000Z"),
@@ -230,38 +231,46 @@ test("② routeBackEntries 未注入（旧测试/旧调用方）→ 不吃门（
 
 const row = (over: Record<string, unknown>) => over as never;
 
-test("③ 域收窄时他项目管家席行放行单行；工人行仍滤除（2026-11-23 三修① fail-closed：只认行自身显席/钉座）", () => {
-	const rows = [
-		row({ label: "mine", project: "/opt/workspace/projects/demo", originSessionId: "P" }),
-		row({ label: "b-pm", project: "adaptixc2", seat: "pm" }), // 他项目管家席（钉座）
-		row({ label: "b-pm-explicit", project: "gamma", seatExplicit: "pm" }), // 显席
-		row({ label: "b-worker", project: "adaptixc2", seat: "worker" }), // 他项目工人
-		row({ label: "plain", project: "epsilon" }), // 他项目无席行
-	];
-	const res = filterBoardRowsByScope(rows, { scope: { kind: "pm", project: "/opt/workspace/projects/demo" }, callerSessionId: "P" });
-	assert.equal(res.narrowed, true);
-	const labels = res.rows.map((r: { label: string }) => r.label);
-	assert.deepEqual(labels, ["mine", "b-pm", "b-pm-explicit"], "他项目管家行可见（显席/钉座），工人/无席行滤除");
+test("③ 域收窄时他项目管家席行放行单行（阶段一⑤：按行 windowId 查 registry 现势）；工人行仍滤除", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-1130-scope-"));
+	const prev = process.env.PI_TAB_ORCHESTRA_REGISTRY;
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = join(dir, "tabs.json");
+	try {
+		const reg = openRegistry(join(dir, "tabs.json"));
+		reg.upsert({ windowId: "@b1", label: "b-pm", project: "adaptixc2", seat: "pm", createdAt: "t" } as never);
+		reg.upsert({ windowId: "@b2", label: "b-worker", project: "adaptixc2", seat: "worker", createdAt: "t" } as never);
+		const rows = [
+			row({ label: "mine", project: "/opt/workspace/projects/demo", originSessionId: "P" }),
+			row({ label: "b-pm", project: "adaptixc2", windowId: "@b1", seat: "worker" }), // 行内残留字段故意错：现势 pm 为准
+			row({ label: "b-worker", project: "adaptixc2", windowId: "@b2", seat: "pm" }), // 行内残留字段故意错：现势 worker 为准
+			row({ label: "plain", project: "epsilon" }), // 他项目无 windowId 行
+		];
+		const res = filterBoardRowsByScope(rows, { scope: { kind: "pm", project: "/opt/workspace/projects/demo" }, callerSessionId: "P" });
+		assert.equal(res.narrowed, true);
+		const labels = res.rows.map((r: { label: string }) => r.label);
+		assert.deepEqual(labels, ["mine", "b-pm"], "跨项目管家行按 registry 现势放行，工人/无窗行滤除");
+	} finally {
+		if (prev === undefined) delete process.env.PI_TAB_ORCHESTRA_REGISTRY; else process.env.PI_TAB_ORCHESTRA_REGISTRY = prev;
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
-test("③ 回归（2026-11-23 三修①）：registrySeat 来源行不放行（PM 域过滤不含他项目 seat 非 pm 的行）", () => {
-	const rows = [
-		row({ label: "mine", project: "/opt/workspace/projects/demo", originSessionId: "P" }),
-		row({ label: "b-registry-pinned", project: "delta", registrySeat: { seat: "pm", source: "pinned" } }),
-		row({ label: "b-registry-heur", project: "delta", registrySeat: { seat: "pm", source: "heuristic" } }),
-		row({ label: "b-registry-worker", project: "delta", registrySeat: { seat: "worker", source: "explicit" } }),
-	];
-	const res = filterBoardRowsByScope(rows, { scope: { kind: "pm", project: "/opt/workspace/projects/demo" }, callerSessionId: "P" });
-	assert.deepEqual(res.rows.map((r: { label: string }) => r.label), ["mine"], "registrySeat 反查来源一律不放行（fail-closed）");
-});
-
-test("③ isPmSeatRow：显席/钉座 pm = true；工人/启发式/无标记/registrySeat 反查形态 = false（2026-11-23 三修① fail-closed）", () => {
-	assert.equal(isPmSeatRow({ seat: "pm" }), true);
-	assert.equal(isPmSeatRow({ seatExplicit: "pm", seat: "worker" }), true, "显席优先");
-	assert.equal(isPmSeatRow({ seat: "worker" }), false);
-	assert.equal(isPmSeatRow({ registrySeat: { seat: "pm", source: "pinned" } }), false, "registrySeat 反查来源不再放行（label 碰撞时可能错配他窗，fail-closed）");
-	assert.equal(isPmSeatRow({ registrySeat: { seat: "pm", source: "heuristic" } }), false, "启发式不虚判管家席");
-	assert.equal(isPmSeatRow({}), false);
+test("③ isPmSeatRow（阶段一⑤）：行 windowId 命中 registry seat=pm = true；无窗/不在册/现势 worker = false（fail-closed）", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-1130-row-"));
+	const prev = process.env.PI_TAB_ORCHESTRA_REGISTRY;
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = join(dir, "tabs.json");
+	try {
+		const reg = openRegistry(join(dir, "tabs.json"));
+		reg.upsert({ windowId: "@1", label: "a", project: "/p", seat: "pm", createdAt: "t" } as never);
+		reg.upsert({ windowId: "@2", label: "b", project: "/p", seat: "worker", createdAt: "t" } as never);
+		assert.equal(isPmSeatRow({ windowId: "@1" }), true);
+		assert.equal(isPmSeatRow({ windowId: "@2", seat: "pm" } as never), false, "行内残留字段不作依据（现势 worker）");
+		assert.equal(isPmSeatRow({}), false, "无 windowId → 保守不放行");
+		assert.equal(isPmSeatRow({ windowId: "@99" }), false, "不在册 → 保守不放行");
+	} finally {
+		if (prev === undefined) delete process.env.PI_TAB_ORCHESTRA_REGISTRY; else process.env.PI_TAB_ORCHESTRA_REGISTRY = prev;
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("③ 非 PM 域（steward/none/global）不受影响：管家行放行逻辑只在收窄域生效", () => {

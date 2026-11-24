@@ -74,7 +74,7 @@ test("convocation · 缺陷①：root 席 spawn/读写 code 子目录放行，�
 
 test("convocation · 席位判定：registry 席位记录优先——命中活席记录即该项目席", () => {
 	// 显式 pm 席
-	const pm = rec({ label: "pm-b", project: "/proj/b", sessionId: "sess-pm", seatExplicit: "pm" });
+	const pm = rec({ label: "pm-b", project: "/proj/b", sessionId: "sess-pm", seat: "pm" });
 	assert.deepEqual(callerSeat([pm], { callerSessionId: "sess-pm", stewardRef: null }), {
 		kind: "pm",
 		project: "/proj/b",
@@ -86,18 +86,18 @@ test("convocation · 席位判定：registry 席位记录优先——命中活�
 		project: "/proj/b",
 	});
 	// released 记录不算活席 → 不命中
-	const released = rec({ sessionId: "sess-x", releasedAt: "t", seatExplicit: "pm" });
+	const released = rec({ sessionId: "sess-x", releasedAt: "t", seat: "pm" });
 	assert.equal(sessionHomeProject([released], "sess-x"), undefined);
 	// 钉座 pm（无显式）也是 pm 席
 	const pinned = rec({ project: "/proj/c", sessionId: "s2", seat: "pm" });
 	assert.equal(callerSeat([pinned], { callerSessionId: "s2", stewardRef: null }).kind, "pm");
 });
 
-test("convocation · 席位判定：无席记录 + 无 enter + 无派遣标记 = steward；有 enter = none", () => {
-	assert.deepEqual(callerSeat([], { callerSessionId: "me", stewardRef: null }), { kind: "steward" });
+test("convocation · 席位判定：steward 显式化（阶段一④）——无席不再推断；项目归属命中才 steward", () => {
+	assert.deepEqual(callerSeat([], { callerSessionId: "me", stewardRef: null }), { kind: "none" }, "stewardRef 推断已删");
 	assert.deepEqual(callerSeat([], { stewardRef: { cwd: "/steward", sessionId: "st" } }), { kind: "none" });
-	// 无 sessionId 的裸 steward 环境同样判 steward（手工窗等）
-	assert.deepEqual(callerSeat([], { stewardRef: null }), { kind: "steward" });
+	assert.deepEqual(callerSeat([], { callerSessionId: "me", stewardRef: null, stewardHome: "/opt/workspace/steward", cwd: "/opt/workspace/steward" }), { kind: "steward", project: "/opt/workspace/steward" });
+	assert.deepEqual(callerSeat([], { stewardRef: null, stewardHome: "/opt/workspace/steward", cwd: "/opt/workspace/steward" }), { kind: "steward", project: "/opt/workspace/steward" });
 });
 
 test("convocation · M2 越界判定：本项目放行 / registry 其他项目拦截 / 清单外（ops/services/research）不拦", () => {
