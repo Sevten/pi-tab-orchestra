@@ -5,8 +5,12 @@
  * 席操作工具；实现上把 /seat handler 的「变更」段抽成本模块共享函数，命令与
  * 工具各包一层 UI（notifyQuiet / textResult），不造第二份实现。
  *
- * 护栏全套照搬 /seat（优先级链 = 显式席 > 钉座 > 启发式，见 domain/ownership.ts）：
- *  1. action 只收 pm | worker | clear；
+ * 席位模型坍缩·阶段一（2026-11-25）：seat 单字段，clear 退役为 worker 别名
+ * （对外文案按 worker 呈现，内部不保留 clear 分支）；一项目一管家硬约束——
+ * 升席遇同项目已有他活 PM → 硬拒绝并提示 --force；--force 接管 = 旧 PM 席
+ * 同动作降 worker（事件留痕，回执点名）。
+ * 护栏（见 domain/ownership.ts）：
+ *  1. action 只收 pm | worker（clear 归一为 worker）；
  *  2. 非纳管窗拒改；/detach 排除窗拒改（不在纳管面 = 无席位可改）；
  *  3. 本席不可自改（tmux.currentWindowId 比对——改自家席位是自我拔插）；
  *  4. 目标钉 pm 时同项目已有他活 PM → 提示不硬拒（显式席 last-write-wins）；
@@ -15,14 +19,21 @@
  *     （人侧 "user:/seat"，agent 侧 "agent:tab_seat"）。
  */
 import { emitEvent } from "../core/events.ts";
-import { seatSetPatch, resolveSeat, type TabRecord } from "./ownership.ts";
+import { seatSetPatch, resolveSeat, pmSeatsToDemote, type TabRecord } from "./ownership.ts";
 import { backfillForSeatWrite, emitBackfillEvent, type OwnIdentityFacts } from "./seat-identity-backfill.ts";
 
-export type SeatAction = "pm" | "worker" | "clear";
-export const SEAT_ACTIONS: readonly SeatAction[] = ["pm", "worker", "clear"];
+export type SeatAction = "pm" | "worker";
+export const SEAT_ACTIONS: readonly SeatAction[] = ["pm", "worker"];
+/** clear 退役别名（阶段一③）：对外仍接受，内部归一为 worker。 */
+const SEAT_ACTION_ALIASES: Record<string, SeatAction> = { pm: "pm", worker: "worker", clear: "worker" };
 
 export function isSeatAction(a: string): a is SeatAction {
-	return (SEAT_ACTIONS as readonly string[]).includes(a);
+	return a in SEAT_ACTION_ALIASES;
+}
+
+/** action 归一（含 clear→worker 别名）。调用前先经 isSeatAction。 */
+export function normalizeSeatAction(a: string): SeatAction {
+	return SEAT_ACTION_ALIASES[a] ?? (a as SeatAction);
 }
 
 /** /seat 传统：窗口 id 可省略 @ 前缀。 */
@@ -42,13 +53,12 @@ export interface SeatChangeOutcome {
 export interface SeatOpDeps {
 	/** 纳管面权威 TabRecord 列表（调用方先对 tmux 活窗做 registry.reconcile）。 */
 	listTabs(): TabRecord[];
-	/** registry.patch（写显式席/摘显式席）。 */
+	/** registry.patch（写席位单字段）。 */
 	patch(windowId: string, patch: Partial<TabRecord>): TabRecord | undefined;
 	/** 本进程所在 tmux 窗口 id（自改护栏比对用）。 */
 	currentWindowId(): Promise<string | undefined>;
 	/** 该窗是否在 /detach 排除清单内。 */
 	excluded(windowId: string): boolean;
-	readText(f: string): string;
 	/** ② 钉座写点身份回填（2026-11-20 拍板）：本进程会话事实（可选——注入方
 	 *  无自证能力时省略，行为同旧版）。 */
 	ownIdentity?: OwnIdentityFacts;
@@ -96,9 +106,12 @@ export function translateWindowIdsInMessage(
 export async function setTabSeat(
 	deps: SeatOpDeps,
 	windowIdRaw: string,
-	action: SeatAction,
+	actionRaw: SeatAction | "clear",
 	by: string,
+	opts?: { force?: boolean },
 ): Promise<SeatChangeOutcome> {
+	// 阶段一③：clear 退役为 worker 别名（对外文案按 worker 呈现）。
+	const action = normalizeSeatAction(actionRaw as string);
 	const windowId = normalizeSeatWindowId(windowIdRaw);
 	let tabs = deps.listTabs();
 	let record = tabs.find((t) => t.windowId === windowId);
@@ -116,11 +129,11 @@ export async function setTabSeat(
 			message: `Error: window ${windowId} is excluded from management (/detach) — re-adopt with /attach ${windowId} before setting its seat.`,
 		};
 	}
-	if (!isSeatAction(action)) {
+	if (!isSeatAction(actionRaw as string)) {
 		return {
 			ok: false,
 			level: "error",
-			message: `Error: seat action takes pm | worker | clear (got "${action}").`,
+			message: `Error: seat action takes pm | worker (got "${actionRaw}").`,
 		};
 	}
 	// ② 钉座写点身份回填（2026-11-20 拍板）：目标行缺 sessionId 且目标窗 ==
@@ -153,41 +166,63 @@ export async function setTabSeat(
 		}
 	}
 	// 本席自改护栏（③，2026-11-20 用户拍板解禁升格方向）：改自家席位原是自我拔插
-	// 全禁；现允许升格/恢复方向（无席恢复→pm/worker、worker→pm），降格（pm→worker）
-	// 与 clear 仍禁止自改（防自废监督）。动作照常落 seat-set 事件。
+	// 全禁；现允许升格方向（worker→pm），降格（pm→worker）仍禁止自改（防自废
+	// 监督）。动作照常落 seat-set 事件。
 	const selfId = await deps.currentWindowId();
 	if (selfId && selfId === windowId) {
-		const resolve = (r: TabRecord | undefined) => (r ? resolveSeat(r, deps.readText) : undefined);
-		const beforeVerdict = resolve(record);
-		const upgrade =
-			(action === "pm" || action === "worker") &&
-			(!beforeVerdict || beforeVerdict.source === "heuristic" || beforeVerdict.seat === "worker");
+		const beforeSeat = resolveSeat(record);
+		const upgrade = action === "pm" && beforeSeat === "worker";
 		if (!upgrade) {
 			return {
 				ok: false,
 				level: "error",
 				message:
-					"Error: cannot demote or clear this session's own seat (self-demote is self-defeating supervision; promote/recover directions are allowed since 2026-11-20).",
+					"Error: cannot demote this session's own seat (self-demote is self-defeating supervision; promote direction is allowed since 2026-11-20).",
 			};
 		}
 	}
-	// 同项目唯一 pm 落点保护：把目标钉成 pm 时，若该项目已有另一活 pm（显式/钉座），
-	// 提示而不硬拒（显式席是操作者意志，last-write-wins；但事前可见）。
-	const notes: string[] = [];
+	// 一项目一管家硬约束（阶段一②）：升席 pm 遇同项目已有他活 PM → 硬拒绝；
+	// --force 接管 = 旧 PM 席同动作降 worker（事件留痕，回执点名）。
+	const demotedNotes: string[] = [];
 	if (action === "pm") {
-		const others = tabs.filter(
-			(t) =>
-				t.windowId !== windowId &&
-				t.project.replace(/\/+$/, "") === record.project.replace(/\/+$/, "") &&
-				resolveSeat(t, deps.readText).seat === "pm" &&
-				!t.releasedAt,
-		);
+		const others = pmSeatsToDemote(tabs, record.project, windowId);
 		if (others.length > 0) {
-			notes.push(
-				`note: project ${record.project} already has live PM-seat tab(s): ${others.map((t) => `${t.label} (${t.windowId})`).join(", ")} — one project holds one PM seat; consider clearing ${others[0]!.windowId} first.`,
-			);
+			if (!opts?.force) {
+				return {
+					ok: false,
+					level: "error",
+					message:
+						`Error: project ${record.project} already has a live PM-seat tab: ` +
+						others.map((t) => `${t.label} (${t.windowId})`).join(", ") +
+						`. One project holds one PM seat — re-run with --force to take over (the old PM seat is demoted to worker in the same action).`,
+				};
+			}
+			for (const old of others) {
+				const patched = deps.patch(old.windowId, seatSetPatch("worker"));
+				if (!patched) {
+					return {
+						ok: false,
+						level: "error",
+						message: `Error: could not demote existing PM seat "${old.label}" (${old.windowId}) — it vanished between listing and patching; retry.`,
+					};
+				}
+				emitEvent({
+					type: "system",
+					subtype: "seat-set",
+					tab: old.label,
+					...(old.project ? { project: old.project } : {}),
+					...(old.sessionId ? { sessionId: old.sessionId } : {}),
+					windowId: old.windowId,
+					action: "worker",
+					from: { seat: "pm" },
+					to: { seat: "worker" },
+					by: `${by} --force takeover`,
+				});
+				demotedNotes.push(`force takeover: old PM seat "${old.label}" (${old.windowId}) demoted to worker.`);
+			}
 		}
 	}
+	const notes: string[] = demotedNotes;
 	const patch = seatSetPatch(action);
 	const next = deps.patch(windowId, patch);
 	if (!next) {
@@ -197,8 +232,8 @@ export async function setTabSeat(
 			message: `Error: window ${windowId} vanished between listing and patching — try again.`,
 		};
 	}
-	const before = resolveSeat(record, deps.readText);
-	const after = resolveSeat(next, deps.readText);
+	const before = resolveSeat(record);
+	const after = resolveSeat(next);
 	emitEvent({
 		type: "system",
 		subtype: "seat-set",
@@ -207,15 +242,15 @@ export async function setTabSeat(
 		...(record.sessionId ? { sessionId: record.sessionId } : {}),
 		windowId,
 		action,
-		from: { seat: before.seat, source: before.source },
-		to: after,
+		from: { seat: before },
+		to: { seat: after },
 		by,
 	});
 	return {
 		ok: true,
 		level: notes.length > 0 ? "warning" : "info",
 		message:
-			`seat ${action === "clear" ? "cleared" : `set to ${action}`} for ${record.label} (${windowId}): ${before.seat}（${before.source}） → ${after.seat}（${after.source}）. History: system(seat-set) events, last-write-wins.` +
+			`seat set to ${action} for ${record.label} (${windowId}): ${before} → ${after}. History: system(seat-set) events, last-write-wins.` +
 			(notes.length > 0 ? `\n${notes.join("\n")}` : "") +
 			(selfBackfillNote ? `\n${selfBackfillNote}` : ""),
 	};

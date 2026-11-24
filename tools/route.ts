@@ -179,17 +179,13 @@ export function resolveRouteTarget(
 		// 唯一活记录是 worker（或启发式命中的任务工人老会话）不作管家落点，
 		// 报 ambiguous 风格错误（列候选 + 提示 label//seat 显式指定）。
 		const rec = byProject[0]!;
-		if (routeSeatEligible(rec, readText)) return { ok: true, record: rec };
-		return { ok: false, error: routeSeatRejectError(rec, readText) };
+		if (routeSeatEligible(rec)) return { ok: true, record: rec };
+		return { ok: false, error: routeSeatRejectError(rec) };
 	}
 	if (byProject.length > 1) {
 		// 席位唯一解析（SEAT-SINGLE-PM 拍板①）：多窗同项目时只认正席——统一尺
-		// resolveSeat（席位修复单③：显式 > 钉座 > 启发式）。启发式不参与多窗裁决
-		// （保守：无标记老记录不凭空升正席，维持既有歧义报错语义）。
-		const pm = byProject.filter((r) => {
-			const v = resolveSeat(r, readText);
-			return v.seat === "pm" && v.source !== "heuristic";
-		});
+		// resolveSeat（席位模型坍缩·阶段一：单字段 seat）。
+		const pm = byProject.filter((r) => resolveSeat(r) === "pm");
 		if (pm.length === 1) return { ok: true, record: pm[0] };
 		return {
 			ok: false,
@@ -238,21 +234,16 @@ export function resolveRouteTarget(
  *
  * 纯函数（可单测）：落点合格与否的机械判定，不含错误文案组装。
  */
-export function routeSeatEligible(
-	record: TabRecord,
-	readText: (file: string) => string,
-): boolean {
-	// 席位判定优先级链（席位修复单③）：显式 /seat > 钉座 > 启发式，route 落点
-	// 判定与全局统一尺 resolveSeat 同源（不再裸读 .seat）。
-	return resolveSeat(record, readText).seat === "pm";
+export function routeSeatEligible(record: Pick<TabRecord, "seat">): boolean {
+	// 席位模型坍缩·阶段一：单字段 seat，route 落点判定与全局统一尺 resolveSeat 同源。
+	return resolveSeat(record) === "pm";
 }
 
 /** 单记录捷径不合格时的 ambiguous 风格报错（席位修复单①：列候选 + 两条例外出路）。 */
-export function routeSeatRejectError(record: TabRecord, readText?: (file: string) => string): string {
-	const verdict = resolveSeat(record, readText ?? (() => ""));
+export function routeSeatRejectError(record: Pick<TabRecord, "seat" | "project" | "label" | "windowId">): string {
 	return (
 		`ambiguous target: the only live tab for ${record.project} is "${record.label}" (${record.windowId}), ` +
-		`which is a worker seat (seat=${verdict.seat}, source=${verdict.source}) — workers are never steward targets. ` +
+		`which is a worker seat (seat=${resolveSeat(record)}) — workers are never steward targets. ` +
 		"Pass the tab label of a PM-seat tab explicitly, or set its seat with /seat first."
 	);
 }
@@ -268,7 +259,6 @@ export function routeSeatRejectError(record: TabRecord, readText?: (file: string
 export function routePmSeatRequiredError(
 	records: TabRecord[],
 	project: string,
-	readText: (file: string) => string,
 ): string {
 	const live = records.filter((r) => r.project.replace(/[\\/]+$/, "") === project.replace(/[\\/]+$/, ""));
 	const listed = live.map((r) => `"${r.label}" (${r.windowId})`).join(", ");
@@ -306,11 +296,10 @@ function mtimeOf(file: string): number {
  */
 export function qualifiesForPmSeat(
 	seat: "pm" | "worker" | undefined,
-	fileText: string,
 ): boolean {
-	if (seat === "worker") return false;
-	if (seat === "pm") return true;
-	return !/"customType":"project-switch-enter"|---- Dispatch contract:|\[downlink from dispatcher|---- 不可逆操作红线清单/.test(fileText);
+	// 席位模型坍缩·阶段一：启发式（会话文件痕迹判席）已退役——只认 registry
+	// 单字段 seat 现势；fileText 参数随启发式一并退役（保留调用点形态简化）。
+	return seat === "pm";
 }
 
 /**
@@ -359,16 +348,9 @@ export async function planAutoProvision(
 		return { ok: false, error: `cannot auto-provision: ${project} does not exist or is not a directory` };
 	}
 	// 复活候选：registry 死记录的会话文件 ∪ 项目下列出的历史会话。席位过滤
-	// （SEAT-SINGLE-PM 拍板③）：worker 标记或启发式命中的会话永不作为管家复活，
-	// 取「次新的合格会话」（mtime 降序首个合格者）；全无合格者 → 全新 spawn。
+	// （席位模型坍缩·阶段一）：worker 席永不作为管家复活，取「次新的合格会话」
+	//（mtime 降序首个合格者）；全无合格者 → 全新 spawn。
 	const listFn = deps.listSessionsFn ?? listSessions;
-	const readText = deps.readSessionText ?? ((f: string) => {
-		try {
-			return readFileSync(f, "utf8");
-		} catch {
-			return "";
-		}
-	});
 	const seatByFile = new Map<string, "pm" | "worker" | undefined>();
 	for (const r of records) {
 		if (r.sessionFile && !seatByFile.has(r.sessionFile)) seatByFile.set(r.sessionFile, r.seat);
@@ -395,7 +377,7 @@ export async function planAutoProvision(
 	candidates.sort((a, b) => b.m - a.m);
 	let best: string | undefined;
 	for (const c of candidates) {
-		if (qualifiesForPmSeat(seatByFile.get(c.file), readText(c.file))) {
+		if (qualifiesForPmSeat(seatByFile.get(c.file))) {
 			best = c.file;
 			break;
 		}
@@ -469,13 +451,6 @@ export async function runRoute(
 	//   与多活席含 PM 席（pmSeatHolder 同尺）均按 PM 判；无 PM 席 → 报错引导
 	//   （seat:"pm" 建席 / 直寻逃生门），绝不落供给（供给被 guard 20 拦）；
 	// - @N/%N 或 label 直寻：显式逃生门保留放行，但回执/事件附 ⚠ 非管家席直投标注。
-	const readTextDflt = deps.readSessionText ?? ((f: string) => {
-		try {
-			return readFileSync(f, "utf8");
-		} catch {
-			return "";
-		}
-	});
 	// 直寻判定：@N/%N 或非路径形态（label）= 用户显式指定窗；路径 = 项目管家寻址。
 	const isDirectAddressing = /^[@%]\d+$/.test(normTarget) || !normTarget.startsWith("/");
 	// 直寻逃生门标注（方案甲②，resolved.ok 分支内判定置位）。
@@ -489,7 +464,7 @@ export async function runRoute(
 			const guidance = isDirectAddressing
 				? "auto-provision is NOT attempted while a live tab holds it. " +
 					"Fix the seat with /seat pm in that window, or route <windowId> to address it directly."
-				: routePmSeatRequiredError(records, normTarget, readTextDflt) +
+				: routePmSeatRequiredError(records, normTarget) +
 					" Auto-provision is NOT attempted while a live tab holds it.";
 			return {
 				ok: false,
@@ -509,7 +484,7 @@ export async function runRoute(
 		if (!isDirectAddressing && !seatPm && resolved.ok) {
 			const holder = pmSeatHolder(records, resolved.record.project);
 			if (holder && holder.windowId !== resolved.record.windowId) {
-				const re = resolveRouteTarget(records, holder.windowId, aliveWindowIds, { readSessionText: readTextDflt });
+				const re = resolveRouteTarget(records, holder.windowId, aliveWindowIds);
 				if (re.ok) {
 					resolved = re; // 用 PM 行重算 target（下方分支照常执行）
 					record = resolved.record;
@@ -519,8 +494,7 @@ export async function runRoute(
 		// 直寻逃生门标注（方案甲②）：@N/%N 或 label 直寻命中非 PM 席 → 回执/事件附
 		// ⚠ 非管家席直投标注（投递语义不变，只加可见信号）。
 		if (isDirectAddressing) {
-			const v = resolveSeat(resolved.record, readTextDflt);
-			nonStewardDirect = v.seat !== "pm";
+			nonStewardDirect = resolveSeat(resolved.record) !== "pm";
 		}
 		// 回发弹确认（d953bcc 条目②，2026-11-22）：带信封 route 的目标 = 本会话回切
 		// 指针来源（resolveRouteBack）→ 疑似把活递回派活方（实错型 2026-11-22）。

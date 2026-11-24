@@ -39,13 +39,11 @@ export interface TabRecord {
 	 *  不依赖 sessionFile。 */
 	sessionId?: string;
 	createdAt: string;
-	/** 席位标记（SEAT-SINGLE-PM 拍板①③，2026-11-16）：pm=项目管家席位
-	 *  （route 自动供给等无任务书供给）；worker=任务工人（带任务书派遣）。
-	 *  向后兼容硬约束：老记录无此字段 → 视为普通会话，读路径不得报错。 */
+	/** 席位标记·单字段（席位模型坍缩重构·阶段一，2026-11-25）：本 tab 的席位。
+	 *  pm = 项目管家席位；缺省/worker = 任务工人。显式 /seat（或 tab_spawn
+	 *  seat:"pm" 建席供给）为唯一升席通道；无启发式推断。老记录无此字段 →
+	 *  视为 worker（缺省）。 */
 	seat?: "pm" | "worker";
-	/** 显式席（席位修复单③，2026-11-18）：/seat 命令写入，last-write-wins，
-	 *  优先级高于钉座 seat。undefined = 无显式覆盖（clear 后即此态）。 */
-	seatExplicit?: "pm" | "worker";
 	/** tab 身份单账本（BACKLOG 3b45982，2026-11-22 用户拍板「不做兼容层」）：
 	 *  本 tab 的邮箱目录。不可由 originSessionId 确定性推导（deps.mailboxDir 可注入），
 	 *  故为行字段；dispatch 在 spawn 后写行时补齐。 */
@@ -269,13 +267,9 @@ export function holderOfSessionFile(
 export type PinnedSeat = "pm" | "worker";
 
 /**
- * 读点：会话钉死的席位（补录三十·方案 2 拍板 2026-11-17）。按 sessionId 匹配
- * registry 记录（sessionFile 文件名内含 uuid 段，或 attached 记录的 sessionId）。
- * 吸收优先级链的显式与钉座两层（⑤号修复 2026-11-20：此前裸读 .seat 漏掉
- * seatExplicit，用户 /seat 改席后门禁仍按旧钉座/无席判定——回退优先级链最
- * 高层 explicit）。无显式无钉 → undefined（保守回退 env+来件判定）：不动用
- * seatHeuristic，因 seatOf 的无钉语义是「回退邮箱机械判据」，若在此返回启发
- * 式席会把启发式结果固化成「恒定席」，改变门禁回退语义（差异记入回执）。
+ * 读点：会话钉死的席位（席位模型坍缩·阶段一：单字段 seat，缺省 worker）。按
+ * sessionId 匹配 registry 记录（sessionFile 文件名内含 uuid 段，或 attached
+ * 记录的 sessionId）。无行/无字段 → undefined（保守回退调用方既有判据）。
  */
 export function pinnedSeatOf(
 	records: TabRecord[],
@@ -286,7 +280,7 @@ export function pinnedSeatOf(
 		(t) => t.sessionId === sessionId || (t.sessionFile?.includes(sessionId) ?? false),
 	);
 	if (!rec) return undefined;
-	return rec.seatExplicit ?? rec.seat;
+	return rec.seat;
 }
 
 /**
@@ -304,57 +298,31 @@ export function pinSeat(
 }
 
 /* ------------------------------------------------------------------ */
-/* 席位判定优先级链（席位修复单③，2026-11-18 用户拍板）                  */
+/* 席位判定（席位模型坍缩·阶段一，2026-11-25）                          */
 /* ------------------------------------------------------------------ */
 
 /**
- * 席位判定优先级链（统一尺，读侧/判定点共用）：
- *   显式 /seat（seatExplicit，last-write-wins）> 钉座 pinSeat（seat 字段，
- *   set-if-absent）> 启发式（qualifiesForPmSeat 同款：会话文件带任务书痕迹
- *   = worker，干净 = pm 候选）。
- * 判定写入点（拍板）：首次供给（dispatch.ts 既有 seatOfPlan 写 seat）、
- * auto-adopt 认领（用与 route 同一把启发式尺子）、用户显式改席（/seat 写
- * seatExplicit）。读侧（route/门禁/看板）一律经 resolveSeat，不再裸读 .seat。
- * 返回席来源（看板行展示：显式/钉/启发）。
+ * 席位判定（统一尺，读侧/判定点共用）：单字段 seat——pm 即管家，其余（worker
+ * 或缺省）一律 worker。三层来源（explicit/pinned/heuristic）与启发式推断已
+ * 坍缩退役：显式 /seat（或 seat:"pm" 建席供给）是唯一升席写点，读侧只认
+ * registry 现势字段。
  */
-export type SeatSource = "explicit" | "pinned" | "heuristic";
-
-export interface SeatVerdict {
-	seat: "pm" | "worker";
-	source: SeatSource;
-}
-
-/** 启发式（拍板③）：无钉无显式时按会话文件痕迹判（与 route 的 qualifiesForPmSeat
- *  同一把尺）。fileText 读不到（sessionFile 缺失/已清理）→ pm 候选（干净常态）。 */
-export function seatHeuristic(fileText: string): "pm" | "worker" {
-	return /"customType":"project-switch-enter"|---- Dispatch contract:|\[downlink from dispatcher|---- 不可逆操作红线清单/.test(fileText)
-		? "worker"
-		: "pm";
-}
-
 export function resolveSeat(
-	record: Pick<TabRecord, "seat" | "seatExplicit" | "sessionFile">,
-	readText: (file: string) => string = () => "",
-): SeatVerdict {
-	if (record.seatExplicit) return { seat: record.seatExplicit, source: "explicit" };
-	if (record.seat) return { seat: record.seat, source: "pinned" };
-	return { seat: seatHeuristic(record.sessionFile ? readText(record.sessionFile) : ""), source: "heuristic" };
+	record: Pick<TabRecord, "seat">,
+): "pm" | "worker" {
+	return record.seat === "pm" ? "pm" : "worker";
 }
 
 /**
- * 显式改席写点（/seat 三职之声明+修复）：last-write-wins 覆盖钉座，历史由
- * system(subtype=seat-set) 事件与 seat-set 次数留痕（调用方落账）。clear =
- * 摘除显式席**并清钉座残留**（补录五十七，2026-11-19 用户拍板：钉座 seat 字段
- * 属供给形态史，但 clear 的语义是「回退启发式重判」——钉座残留会让重判永远
- * 落回 pinned，故一并摘除，registry 里该窗回到无钉无显式态）。
+ * 显式改席写点（/seat 与 tab_seat 共用）：last-write-wins 覆盖，历史由
+ * system(subtype=seat-set) 事件留痕（调用方落账）。clear 已退役为 worker
+ * 别名（调用方归一后传入），本函数只收 pm | worker。
  * 纯函数：返回补丁字段，调用方负责写 registry 与事件。
  */
 export function seatSetPatch(
-	incoming: "pm" | "worker" | "clear",
+	incoming: "pm" | "worker",
 ): Partial<TabRecord> {
-	return incoming === "clear"
-		? { seatExplicit: undefined, seat: undefined }
-		: { seatExplicit: incoming };
+	return { seat: incoming };
 }
 
 /**
@@ -381,24 +349,20 @@ export function deputyLabels(tabs: TabRecord[]): Set<string> {
 }
 
 /**
- * 显式建席降席目标（显式建席单，2026-11-18，纯函数）：同项目（路径归一）且未
- * released、排除指定窗（新建席本身）的活正席——统一尺 resolveSeat，但启发式
- * 来源不参与裁决（与 route 多窗同口径：无标记老记录不凭空降席）。老席只有一个
- * 是常态；多席返回全降（调用方逐一 patch）。
+ * 显式建席降席目标（席位模型坍缩·阶段一，纯函数）：同项目（路径归一）且未
+ * released、排除指定窗（新建席本身）的活正席（seat=pm）。老席只有一个是
+ * 常态；多席返回全降（调用方逐一 patch）。
  */
 export function pmSeatsToDemote(
 	tabs: TabRecord[],
 	project: string,
 	excludeWindowId: string | undefined,
-	readText: (file: string) => string = () => "",
-): { record: TabRecord; source: SeatSource }[] {
+): TabRecord[] {
 	const key = project.replace(/\/+$/, "") || "/";
 	return tabs
 		.filter((t) => !t.releasedAt && t.windowId !== excludeWindowId)
 		.filter((t) => (t.project.replace(/\/+$/, "") || "/") === key)
-		.map((t) => ({ record: t, verdict: resolveSeat(t, readText) }))
-		.filter((x) => x.verdict.seat === "pm" && x.verdict.source !== "heuristic")
-		.map((x) => ({ record: x.record, source: x.verdict.source }));
+		.filter((t) => t.seat === "pm");
 }
 
 /** Records for windows that no longer appear in `alive`. Pure helper. */
@@ -424,14 +388,13 @@ export function workerSpawnBlockers(tabs: TabRecord[], project: string): TabReco
 /**
  * 调用者本人即该项目活管家席（补录五十四豁免，2026-11-19 用户拍板，纯函数）：
  * 调用会话（按 sessionId / sessionFile 内含 uuid 段匹配，同 pinnedSeatOf 口径）
- * 对应目标项目的未 released 活席，且 resolveSeat 判为 pm → 管家本人派工人放行
+ * 对应目标项目的未 released 活席，且 seat 判为 pm → 管家本人派工人放行
  * （章程第一条职责；否则 PM 席一旦落地即无法派人，自指死锁）。
  */
 export function callerIsProjectPm(
 	tabs: TabRecord[],
 	project: string,
 	callerSessionId: string | undefined,
-	readText: (file: string) => string = () => "",
 ): boolean {
 	if (!callerSessionId) return false;
 	const key = project.replace(/\/+$/, "") || "/";
@@ -441,6 +404,22 @@ export function callerIsProjectPm(
 			(t.project.replace(/\/+$/, "") || "/") === key &&
 			(t.sessionId === callerSessionId ||
 				(t.sessionFile?.includes(callerSessionId) ?? false)) &&
-			resolveSeat(t, readText).seat === "pm",
+			t.seat === "pm",
 	);
+}
+
+/**
+ * 看板-席位联动读点（席位模型坍缩·阶段一⑤）：按行 windowId 查 registry
+ * 现势席位。过滤域与身份列同源（同一把读点）；读失败/无行 → undefined
+ * （保守不放行管家行）。
+ */
+export function seatOfWindowId(
+	windowId: string,
+	path = registryPath(),
+): "pm" | "worker" | undefined {
+	try {
+		return openRegistry(path).load().find((t) => t.windowId === windowId)?.seat;
+	} catch {
+		return undefined;
+	}
 }

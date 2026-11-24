@@ -12,7 +12,7 @@
  *   无窗、无行（未派遣/未纳管）= null，各消费点按 null 自定语义。
  * - dispatchedForm()：出生/纪律面——本进程是否以派遣形态出生（行有 originSessionId
  *   即成立；PM 供给形态**也**受管：预算提醒/违规门/监督门/snapshot/error-watcher）。
- * - seatOf()：角色/现势面——resolveSeat 口径（显席 > 钉座 > 启发式）。消费：
+ * - seatOf()：角色/现势面——resolveSeat 口径（单字段，缺省 worker）。消费：
  *   idle 自杀装表、看板作用域、章程注入、监督门。
  *
  * 红线：禁止消费点直读 env 派遣标记；身份类消费全走本模块。
@@ -30,7 +30,6 @@ export interface SelfTabIdentity {
 	originCwd?: string;
 	originFile?: string;
 	seat?: "pm" | "worker";
-	seatExplicit?: "pm" | "worker";
 }
 
 /** 行 → 身份投影（纯；所有字段消费都经它，不在消费点裸摸行）。 */
@@ -43,7 +42,6 @@ export function selfIdentityOf(record: TabRecord): SelfTabIdentity {
 		originCwd: record.originCwd,
 		originFile: record.originFile,
 		seat: record.seat,
-		seatExplicit: record.seatExplicit,
 	};
 }
 
@@ -99,7 +97,7 @@ export function dispatchedForm(self: SelfTabIdentity | null): boolean {
 
 /**
  * 角色/现势面谓词：本会话的角色三态（origin | pm | worker）。null 行 = 无身份进程。
- * resolveSeat 口径（显席 > 钉座 > 启发式）。消费：idle 自杀装表、看板作用域、
+ * resolveSeat 口径（单字段，缺省 worker）。消费：idle 自杀装表、看板作用域、
  * 章程注入、监督门。
  *
  * 【无身份≠PM（2026-11-24 用户拍板）】null 行语义从 "origin" 改为 "worker"：
@@ -109,12 +107,9 @@ export function dispatchedForm(self: SelfTabIdentity | null): boolean {
  * 放行：零约束、零监督、零章程；代价 = 不被看板看见、不收投递（本来就是）。
  * fail-closed 的正确位置是认领建行（落行后角色可判），不是把无行猜成 origin。
  */
-export function seatOf(
-	self: SelfTabIdentity | null,
-	readText: (file: string) => string = () => "",
-): "origin" | "pm" | "worker" {
+export function seatOf(self: SelfTabIdentity | null): "pm" | "worker" {
 	if (!self) return "worker";
-	return resolveSeat(self.record, readText).seat;
+	return resolveSeat(self.record);
 }
 
 /**

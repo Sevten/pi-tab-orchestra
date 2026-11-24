@@ -382,24 +382,17 @@ export function buildProjAbbrevs(projects: readonly string[]): Map<string, strin
  * 窗名四段规范名（终稿拍板）：`@N·<proj>·<seat>·<label>`——
  * - @N：tmux windowId（wid 缺省 = 无前缀形态，纯函数单测/无 tmux 清单不猜）；
  * - proj：项目缩写（projAbbrevBase；调用方可传 buildProjAbbrevs 产出的冲突消解映射）；
- * - seat：pm / w（worker 缩写；resolveSeat 统一尺）；
+ * - seat：pm / w（worker 缩写；resolveSeat 统一尺——单字段，缺省 w）；
  * - label：PM 行 = 项目全名（尾段）；工人行 = 行 label（任务名）；>24 字符截断加 …。
  * 拼装零 LLM，全部来自行字段；幂等。
  */
 export function formatWindowName(
-	rec: TabRecord,
-	readText?: (file: string) => string,
+	rec: Pick<TabRecord, "seat" | "project" | "label">,
 	wid?: string,
 	abbrevs?: Map<string, string>,
 ): string {
-	let seat = "w";
-	if (readText) {
-		try {
-			seat = resolveSeat(rec, readText).seat === "pm" ? "pm" : "w";
-		} catch {
-			seat = "w"; // 判席异常不猜：按工人段呈现
-		}
-	}
+	// 席位模型坍缩·阶段一：单字段 seat（resolveSeat 统一尺），缺省 w。
+	const seat = resolveSeat(rec as TabRecord) === "pm" ? "pm" : "w";
 	const tail = projectTail(rec.project || "");
 	const proj = abbrevs?.get(rec.project || "") ?? projAbbrevBase(rec.project || "");
 	const rawLabel = seat === "pm" ? tail : (typeof rec.label === "string" ? rec.label.trim() : "");
@@ -421,8 +414,7 @@ export interface RenameDeps {
 	/** tmux rename-window 执行器（返回是否成功）。 */
 	rename(name: string): Promise<boolean> | boolean;
 	/**
-	 * 会话文件文本读取（存量 PM 行席位判定用，经 resolveSeat 启发式兜底；
-	 * 读不到 = 空串 = pm 候选，与 seatHeuristic 既有口径一致）。未提供时不做
+	 * （席位模型坍缩·阶段一：启发式兜底已退役，此参数仅保留签名兼容，未用）。未提供时不做
 	 * PM 重算（工人/老格式行一律保持 label 原样，克制优先）。
 	 */
 	readText?(file: string): string;
@@ -442,7 +434,7 @@ export interface RenameOutcome {
  * 落地（c35a504）之前，原样用作窗名目标 = 收编只对「已经合名」的窗生效，
  * 自相矛盾。重算口径（只算窗名，**不改 registry label**——label 兼作看板
  * 显示与寻址键的一部分，改之牵连面大，窗名是纯显示层）：
- *   - PM 席行（resolveSeat 统一尺：显席/钉座/启发式）→ `<proj>-pm`
+ *   - PM 席行（单字段 seat=pm）→ `<proj>-pm`
  *     （proj 取行 project 路径尾段，projectName 同款）；
  *   - 其余（工人/自动认领/判不了席）→ 既有 label 原样（spawn 时已合规）。
  *

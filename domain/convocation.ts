@@ -3,9 +3,8 @@
  * M2 tab_spawn 越界拒绝、M3 传声筒计数、M4 /route 命令的**共享机械判定**层。
  *
  * 设计要点（全部纯函数/进程内状态，零 LLM、零告警）：
- * - 席位判定口径（选型，见回执）：**registry 席位标记优先，会话归属兜底**——
- *   调用者会话命中本项目活席记录且 resolveSeat 判 pm（显式 > 钉座 > 启发式，
- *   ownership.ts 同一把尺）→ 本项目管家席；否则按 enter 面包屑回溯的派遣方
+ * - 席位判定口径（席位模型坍缩·阶段一 2026-11-25）：registry 单字段 seat 现势——
+ *   调用者会话命中本项目活席记录且 seat=pm → 本项目管家席；否则按 enter 面包屑回溯的派遣方
  *   目录（isStewardLens 同款「无 enter + 无派遣标记 = origin」口径）判大管家席。
  *   不裸信 env/启发式单一信号，与 SEAT-SINGLE-PM 优先级链一致。
  * - 拦截面（M1/M2）：registry 已知项目清单 ∩ 非本席自身项目。ops/services/
@@ -19,6 +18,7 @@
  */
 
 import { resolveSeat, type TabRecord } from "./ownership.ts";
+void resolveSeat;
 
 const strip = (p: string): string => p.replace(/[\\/]+$/, "") || "/";
 
@@ -94,8 +94,8 @@ export interface CallerSeat {
 
 /**
  * 席位判定（选型说明见文件头）：
- * ① 调用会话命中活席记录 → 该项目席（pm 由 resolveSeat 判：显式 > 钉座 >
- *    启发式；worker 席同样在本席项目内不受 M1/M2 拦截——工人派遣是合法形态，
+ * ① 调用会话命中活席记录 → 该项目席（pm 由单字段 seat 判；worker 席同样在
+ *    本席项目内不受 M1/M2 拦截——工人派遣是合法形态，
  *    边界由任务书管辖）；
  * ② 无席记录 + 无 enter 面包屑 + 无派遣标记 → 大管家席（steward，
  *    isStewardLens 同款口径）；
@@ -106,8 +106,13 @@ export function callerSeat(
 	tabs: TabRecord[],
 	opts: {
 		callerSessionId?: string;
-		/** enter 面包屑回溯（resolveStewardRef 结果；null = 无指针）。 */
+		/** enter 面包屑回溯（resolveStewardRef 结果；null = 无指针）——只判
+		 *  「被派遣 tab」的 none 兜底，不再触发 steward 推断。 */
 		stewardRef: unknown;
+		/** 大管家显式化（阶段一④）：调用方判定的本进程归属项目（cwd 归一）。
+		 *  命中 STEWARD_HOME_PROJECT → steward 席；否则无席 = none。 */
+		stewardHome?: string;
+		cwd?: string;
 		env?: Record<string, string | undefined>;
 	},
 ): CallerSeat {
@@ -116,10 +121,12 @@ export function callerSeat(
 		const rec = tabs.find(
 			(t) => !t.releasedAt && strip(t.project) === home,
 		);
-		const verdict = rec ? resolveSeat(rec) : undefined;
-		return { kind: verdict?.seat === "worker" ? "worker" : "pm", project: home };
+		return { kind: rec && rec.seat === "pm" ? "pm" : "worker", project: home };
 	}
-	if (!opts.stewardRef) return { kind: "steward" };
+	// 大管家显式化（阶段一④）：steward 身份由项目归属机械推出——调用方按
+	// STEWARD_HOME_PROJECT 归属判定后走 steward 通道；无席记录 + 无 enter
+	// 面包屑不再推断全局 steward（旧启发式已删）。
+	if (opts.stewardHome && sameProject(opts.stewardHome, selfProject(opts.cwd ?? ""))) return { kind: "steward", project: opts.stewardHome };
 	return { kind: "none" };
 }
 
