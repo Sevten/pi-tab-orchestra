@@ -24,6 +24,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { compact as nativeCompact } from "@earendil-works/pi-coding-agent";
 import { debugLog } from "../core/debug.ts";
 import { notifyQuiet } from "../core/ui-util.ts";
+import { auditCompactionExit } from "./compaction-audit.ts";
 import {
 	convergenceInstructions,
 	extractRetainSet,
@@ -178,11 +179,20 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 				return undefined;
 			}
 			// 卡片 = 原生七段摘要（含 split-turn Turn Context 与 <read-files>/<modified-files>
-			// 附录，compact() 已拼好）+ 活看板卡（/unified 独有：压缩时刻基线快照）。
+			// 附录，compact() 已拼好）+ 机械出口审计附录（零 LLM，只增不改正文）+ 活看板卡
+			//（/unified 独有：压缩时刻基线快照）。摘要内核零改动：auditCompactionExit
+			// 是出口旁路观察员——只读 prep.previousSummary 与 built.summary，不重生成、
+			// 不拦截失败、不改正文（旧 clamp/逐条申报/重新分拣一律不恢复）。
+			const audited = auditCompactionExit(event.preparation.previousSummary ?? "", built.summary);			if (audited.firstLossItems.length) {
+				debugLog("[pi-tab-orchestra]", `压缩出口审计：首轮无着落条目 ${audited.firstLossItems.length} 条（仅日志不进卡）：${audited.firstLossItems.join(" | ")}`);
+			}
+			if (audited.lostItems.length) {
+				debugLog("[pi-tab-orchestra]", `压缩出口审计：连续两轮无着落，升级 <lost-items> ${audited.lostItems.length} 条：${audited.lostItems.join(" | ")}`);
+			}
 			const boardText = deps.buildBoardText(event.branchEntries, deps.getLastSessionId() ?? "unknown");
 			return {
 				compaction: {
-					summary: [built.summary, boardText].filter((s) => s.trim()).join("\n"),
+					summary: [audited.summary, boardText].filter((s) => s.trim()).join("\n"),
 					firstKeptEntryId: event.preparation.firstKeptEntryId,
 					tokensBefore: event.preparation.tokensBefore,
 					...(built.usage ? { usage: built.usage } : {}),
