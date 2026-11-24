@@ -24,6 +24,11 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { compact as nativeCompact } from "@earendil-works/pi-coding-agent";
 import { debugLog } from "../core/debug.ts";
 import { notifyQuiet } from "../core/ui-util.ts";
+import {
+	convergenceInstructions,
+	extractRetainSet,
+	injectVolumeHeader,
+} from "./compaction-convergence.ts";
 
 /** 结构化事件类型（与新旧版 pi 的 SessionBeforeCompactEvent 均兼容；本仓
  * node_modules 是 0.85.1 旧类型，不导出该事件类型，故本地声明 + 注册处收窄）。 */
@@ -94,8 +99,17 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 		}
 		const model = ctx.model;
 		if (!model) return undefined; // 无模型：交回原生路径（原生同样依赖模型，拦截无意义）
-		// 项目形态自报（/unified 独有软提示，非硬钳；/compact 手动 instructions 参数同位）。
-		const projectHint = `Additional focus: 本会话运行于 pi 多 tab 编排扩展（pi-tab-orchestra）的席位上；摘要请保留 tab 标签、看板/session 坐标与投递状态等编排坐标（verbatim）。`;
+		// 体积收敛（2026-11-24 总目标拍板：多次压缩后累积摘要不得无限制增长）：
+		// previousSummary 注入水位头（量级锚）+ customInstructions 携带收敛指令
+		//（硬坐标留存清单 + 折叠/指针化/出清三档压力）。原生 /compact 不经此路，不受影响。
+		const prev = prep.previousSummary ?? "";
+		const { fed, pressure } = prev ? injectVolumeHeader(prev) : { fed: "", pressure: "normal" as const };
+		const converge = convergenceInstructions(pressure, extractRetainSet(prev));
+		const projectHint = [
+			"本会话运行于 pi 多 tab 编排扩展（pi-tab-orchestra）的席位上；摘要请保留 tab 标签、看板/session 坐标与投递状态等编排坐标（verbatim）。",
+			...(fed ? [`<summary-volume-anchor>请基于 <previous-summary> 更新（原文前缀 ${fed.slice(0, fed.indexOf("\n"))} 为体积水位标注，读取后不必复述）</summary-volume-anchor>`] : []),
+			converge,
+		].join("\n");
 		try {
 			const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
 			const apiKey = auth && typeof auth === "object" && "ok" in auth && auth.ok ? auth.apiKey : undefined;
@@ -107,7 +121,9 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 					turnPrefixMessages: (prep.isSplitTurn ? prep.turnPrefixMessages : []) as never[],
 					isSplitTurn: prep.isSplitTurn === true,
 					tokensBefore: prep.tokensBefore,
-					...(prep.previousSummary ? { previousSummary: prep.previousSummary } : {}),
+					// 体积收敛：previousSummary 经注入面改写（水位头缀前）——只发生在
+					// unified 拦截面，原生 /compact 喂料不变。
+					...(fed ? { previousSummary: fed } : {}),
 					// fileOps：preparation 事件若已供（新版 pi）透传；旧版事件缺省 → 空集
 					//（文件清单仍由原生从消息面抽取——compact() 内部 extractFileOperations
 					// 会对 messages 重算，fileOps 只是上一届 compaction 的累积继承面）。
