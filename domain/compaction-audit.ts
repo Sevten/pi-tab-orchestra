@@ -9,9 +9,11 @@
  *    本模块零 LLM、纯机械核对、任何情况下不触发重新生成/拦截失败/正文改写。
  *
  * 机制两件：
- * ① 硬坐标 verbatim 出口断言：extractRetainSet（与 compaction-convergence 同源）
- *    提取上一张摘要的路径/commit/分支 id，逐个在新摘要全文查找；缺失的机械补一段
- *    `<lost-coords>` 附录（只增不改正文）。
+ * ① 硬坐标出口断言（2026-11-25 差异面清理单①）：extractRetainSet（与
+ *    compaction-convergence 同源）提取上一张摘要的路径/commit/分支 id，逐个在
+ *    新摘要全文查找；缺失者只做 debugLog 计数（零呈现零 token——实测次次误报，
+ *    真丢风险由 <lost-items> 两轮升级同域覆盖）。extractRetainSet 保留：收敛指令
+ *    软提示侧（compaction-convergence.ts）仍用它作硬坐标白名单。
  * ② 普通条目着落核对（宽容口径）：从上一张摘要提取实质条目，用 entriesSimilar
  *    宽容匹配（考古 9a55e04 旧分拣审计③，改造为骨架段名解耦的通用版：相等/互含/
  *    公共前缀/字符二元组 Dice）在新摘要全文（含 Turn Context/附录段）找相似着落。
@@ -81,10 +83,10 @@ export function extractSummaryItems(summary: string): string[] {
 	let inSkip = false;
 	for (const raw of summary.split("\n")) {
 		const line = raw.trim();
-		// 机械段/附录段块级跳过：<read-files>、<modified-files>、<lost-coords>、
+		// 机械段/附录段块级跳过：<read-files>、<modified-files>、
 		// <lost-items>、<summary-volume> 与 Turn Context 段内容不按实质条目核对
-		//（坐标另走 retainSet；审计附录自身产出的条目也不得参与下一轮条目核对）。
-		if (/<(read-files|modified-files|lost-coords|lost-items|summary-volume)>/.test(line)) {
+		//（审计附录自身产出的条目也不得参与下一轮条目核对）。
+		if (/<(read-files|modified-files|lost-items|summary-volume)>/.test(line)) {
 			inSkip = !line.includes("</");
 			continue;
 		}
@@ -123,9 +125,9 @@ export function findUnlandedItems(previousSummary: string, newSummary: string): 
 	return extractSummaryItems(previousSummary).filter((it) => !hasLanding(it, newSummary));
 }
 
-/** 审计结果（appendix = "" 表示零附录，摘要正文逐字节未动）。 */
+/** 审计结果。丢坐标只计数不进卡（debugLog 面），appendix 仅可能含 <lost-items>。 */
 export interface ExitAuditResult {
-	/** 硬坐标缺失（已补进 <lost-coords> 附录）。 */
+	/** 硬坐标缺失计数（三域；仅 debugLog 呈现，零卡面零 token）。 */
 	lostCoords: RetainSet;
 	/** 连续两轮无着落、升级 <lost-items> 的条目。 */
 	lostItems: string[];
@@ -160,7 +162,7 @@ export function resetAuditState(): void {
 	missCounts.clear();
 }
 
-const LOST_COORDS_RE = /<(read-files|modified-files|lost-coords|lost-items|summary-volume)|Turn Context/;
+const LOST_COORDS_RE = /<(read-files|modified-files|lost-items|summary-volume)|Turn Context/;
 
 /**
  * 出口审计（unified 落卡前调用；零 LLM、永不阻断、只增不改正文）。
@@ -177,7 +179,7 @@ export function auditCompactionExit(previousSummary: string, newSummary: string)
 	};
 	if (!previousSummary.trim() || !newSummary.trim()) return { ...empty, summary: newSummary };
 	try {
-		// ① 硬坐标 verbatim 断言
+		// ① 硬坐标核对（只计数不进卡，2026-11-25 拍板①；呈现面已拆除）
 		const lostCoords = findMissingCoords(previousSummary, newSummary);
 		// ② 宽容条目着落核对 + 双轮升级（权衡见文件头注）
 		const unlanded = findUnlandedItems(previousSummary, newSummary);
@@ -191,16 +193,7 @@ export function auditCompactionExit(previousSummary: string, newSummary: string)
 		for (const it of extractSummaryItems(previousSummary)) {
 			if (!unlanded.includes(it)) bumpMiss(it, true);
 		}
-		// ③ 机械附录（只增不改正文；段内行不参与下轮条目核对——由 SKIP 口径保证）
 		const parts: string[] = [];
-		const coordsFlat = [
-			...lostCoords.paths.map((p) => `路径 ${p}`),
-			...lostCoords.commits.map((c) => `commit ${c}`),
-			...lostCoords.ids.map((i) => `id ${i}`),
-		];
-		if (coordsFlat.length) {
-			parts.push(`<lost-coords>以下硬坐标在上一张摘要中存在、本次摘要全文未出现（机械核对，非正文改写）：`, ...coordsFlat.map((s) => `- ${s}`), `</lost-coords>`);
-		}
 		if (lostItems.length) {
 			parts.push(`<lost-items>以下条目连续两轮摘要无相似着落（宽容匹配口径；请确认其去向或恢复要点）：`, ...lostItems.map((s) => `- ${s}`), `</lost-items>`);
 		}

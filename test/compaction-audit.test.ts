@@ -1,6 +1,6 @@
 /**
  * compaction-audit 单测（2026-11-24 机械防丢出口审计单）。
- * 验收判据：①retainSet 缺失→<lost-coords> 机械补全且正文逐字节未动；
+ * 验收判据：①丢坐标只计数不进卡（<lost-coords> 呈现已拆，正文逐字节未动）；
  * ②宽容匹配命中不误报；③首轮丢失仅日志、连续两轮才进 <lost-items>；
  * ④任何输入下审计不修改不阻断摘要主体；⑤与 convergence 水位三档叠加正常。
  */
@@ -36,9 +36,9 @@ describe("compaction-audit 宽容匹配", () => {
 			"<read-files>",
 			"- 应跳过的文件行 /tmp/x.ts",
 			"</read-files>",
-			"<lost-coords>",
-			"- 路径 /opt/lost.ts",
-			"</lost-coords>",
+			"<lost-items>",
+			"- 应跳过的审计附录行 /opt/lost.ts",
+			"</lost-items>",
 			"Turn Context",
 			"- 轮前缀碎行",
 		].join("\n");
@@ -47,8 +47,8 @@ describe("compaction-audit 宽容匹配", () => {
 	});
 });
 
-describe("compaction-audit 硬坐标断言", () => {
-	it("retainSet 缺失→<lost-coords> 机械补全，正文逐字节未动", () => {
+describe("compaction-audit 硬坐标核对（丢坐标只计数，零呈现）", () => {
+	it("retainSet 缺失→计数面报缺失，正文逐字节未动、<lost-coords> 零呈现", () => {
 		const prev = [
 			"## Critical Context",
 			"- 改动落在 /opt/workspace/projects/pi-tab-orchestra/code/domain/compaction-audit.ts",
@@ -56,19 +56,17 @@ describe("compaction-audit 硬坐标断言", () => {
 		].join("\n");
 		const next = "全新摘要，不含任何旧坐标。";
 		const r = auditCompactionExit(prev, next);
-		assert.equal(r.summary.slice(0, next.length), next); // 正文逐字节未动
-		assert.ok(r.summary.startsWith(next + "\n"));
-		assert.ok(r.summary.includes("<lost-coords>"));
-		assert.ok(r.summary.includes("domain/compaction-audit.ts"));
-		assert.ok(r.summary.includes("a1b2c3d"));
-		assert.ok(r.lostCoords.commits.includes("a1b2c3d"));
+		assert.equal(r.summary, next, "正文逐字节未动（零附录零改写）");
+		assert.ok(!r.summary.includes("<lost-coords>"), "<lost-coords> 呈现已拆除");
+		assert.ok(r.lostCoords.commits.includes("a1b2c3d"), "缺失坐标仍在计数面（debugLog 侧）");
 	});
-	it("坐标齐全→零附录", () => {
+	it("坐标齐全→零附录零计数", () => {
 		const prev = "- 文件 /opt/x/a.ts 与 commit a1b2c3d 必须保留";
 		const next = "新摘要引用 /opt/x/a.ts 和 a1b2c3d。";
 		const r = auditCompactionExit(prev, next);
 		assert.equal(r.appendix, "");
 		assert.equal(r.summary, next);
+		assert.deepEqual(r.lostCoords, { paths: [], commits: [], ids: [] });
 	});
 });
 
@@ -131,13 +129,14 @@ describe("compaction-audit 与 convergence 水位三档叠加", () => {
 		const { fed, pressure } = injectVolumeHeader(prev);
 		assert.ok(fed.startsWith("<summary-volume>"));
 		assert.ok(convergenceInstructions(pressure, extractRetainSet(prev)).includes("deadbee"));
-		// 收敛压力下摘要仍引用坐标 → 零附录；丢坐标 → 照常断言（审计独立于水位档）
+		// 收敛压力下摘要仍引用坐标 → 零附录；丢坐标 → 仅计数零呈现（审计独立于水位档）
 		const good = "新摘要保留 /opt/a/b.ts、deadbee，并把派单改为异步队列模式执行（收敛折叠）。";
 		assert.equal(auditCompactionExit(prev, good).appendix, "");
 		const bad = "收敛出清后的短摘要。";
 		const rb = auditCompactionExit(prev, bad);
-		assert.ok(rb.summary.includes("<lost-coords>"));
-		assert.ok(rb.lostCoords.paths.includes("/opt/a/b.ts"));
+		assert.ok(rb.summary.startsWith(bad), "正文逐字节未动（后续若有 <lost-items> 属双轮升级，非丢坐标呈现）");
+		assert.ok(!rb.summary.includes("<lost-coords>"), "丢坐标零呈现");
+			assert.ok(rb.lostCoords.paths.includes("/opt/a/b.ts"), "缺失仅计数面可见");
 	});
 });
 

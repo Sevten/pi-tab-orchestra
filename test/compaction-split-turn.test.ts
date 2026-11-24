@@ -3,7 +3,7 @@
  *
  * 重构后摘要内核 = pi 原生 compact()（七段 EXACT format / UPDATE 累积 PRESERVE all /
  * split-turn 双段机械合并 / 文件清单），拦截面只保留扩展独有三件：来源区分（拦截标志）、
- * 空窗不调 LLM、卡尾活看板卡。本文件断言拦截面语义 + 原生内核同源锚（compact 可导入、
+ * 空窗不调 LLM。本文件断言拦截面语义 + 原生内核同源锚（compact 可导入、
  * split-turn 由原生双段路径承接——selectCompactionMessages 拼接口径已退役）。
  *
  * 状态根隔离（同 board.test.ts 纪律）：必须在 import board.ts 前设好。
@@ -23,17 +23,11 @@ import { compact as nativeCompact } from "@earendil-works/pi-coding-agent";
 /* ------------------------- ① 空窗语义（补录三十三②保留） ------------------------- */
 
 const makeDeps = () => {
-	const boardTexts: string[] = [];
 	return {
 		deps: {
 			getLastSessionId: () => "test-sid",
 			setLastSessionId: () => {},
-			buildBoardText: (entries: unknown[], _sid: string) => {
-				boardTexts.push(`[tab 看板] entries=${entries.length}`);
-				return `[tab 看板] entries=${entries.length}`;
-			},
 		},
-		boardTexts,
 	};
 };
 

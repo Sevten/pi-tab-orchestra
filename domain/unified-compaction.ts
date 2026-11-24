@@ -9,11 +9,12 @@
  * 全部与 /compact 逐字节同源；分拣员填槽范式、机械审计、钳制、蒸发段整体退役
  * （拍板①「彻底抛弃 /unified 之前的全部逻辑」）。
  *
- * /unified 独有价值保留（/compact 没有的增益）：
- * ① 卡尾活看板卡（压缩时刻基线快照 + 现势明细载体，session_compact 冻结注入不变）；
- * ② 拦截来源区分：只有扩展发起（/unified、tab_compact 遥控）才拦截——原生
+ * /unified 独有价值保留（/compact 没有的增益，2026-11-25 差异面清理单后）：
+ * ① 拦截来源区分：只有扩展发起（/unified、tab_compact 遥控）才拦截——原生
  *    /compact 与自动压缩不拦截（拦截标志 TTL 语义不变，换的只是摘要生成内核）；
- * ③ 项目上下文一行 customInstructions（本扩展席位形态的自报，软提示非硬钳）。
+ * ② 项目上下文一行 customInstructions（本扩展席位形态的自报，软提示非硬钳）。
+ * （已拆除：卡尾活看板卡——看板到达模型有三通道：回合末自动推送 / idle+搭便车线 /
+ * 用户转发；压缩时刻基线无增量价值。差异面仅剩拦截区分 + 一行自报 + 体积收敛软指令。）
  *
  * 退役面（拍板①）：skeletonInstructions/auditSkeleton/clampSkeleton/EVAPORATED_
  * SECTIONS/extractSkeletonBaseline/previousSkeleton/emptyMaterialDeclaration/
@@ -53,8 +54,6 @@ export interface UnifiedCompactionDeps {
 	/** 看板侧会话 id（board.ts 模块级 lastSessionId 的读写通道）。 */
 	getLastSessionId(): string | undefined;
 	setLastSessionId(id: string): void;
-	/** 活看板卡渲染（board.ts 的 buildBoardText，顺带合并台账）。 */
-	buildBoardText(entries: unknown[], sessionId: string): string;
 }
 
 export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
@@ -89,7 +88,6 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 		event: CompactEvent,
 		ctx: ExtensionContext,
 	): Promise<{ summary: string; usage?: unknown } | undefined> => {
-		deps.buildBoardText(event.branchEntries, deps.getLastSessionId() ?? "unknown"); // 顺带合并台账（活看板卡注入时取现势）
 		const prep = event.preparation;
 		const historyCount = prep.messagesToSummarize?.length ?? 0;
 		const turnPrefixCount = prep.isSplitTurn ? (prep.turnPrefixMessages?.length ?? 0) : 0;
@@ -149,7 +147,7 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 			return { summary: result.summary, usage: result.usage };
 		} catch (e) {
 			// 原生同款失败语义：抛错 = 本轮压缩失败不落卡（getSummarizationFailure/
-			// LLM 不可用统一走此路），session_compact_failed 上层可见；活看板卡兜底不变。
+			// LLM 不可用统一走此路），session_compact_failed 上层可见。
 			debugLog("[pi-tab-orchestra]", `unified 原生摘要失败：${e instanceof Error ? e.message : String(e)}`);
 			throw e;
 		}
@@ -179,20 +177,24 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 				return undefined;
 			}
 			// 卡片 = 原生七段摘要（含 split-turn Turn Context 与 <read-files>/<modified-files>
-			// 附录，compact() 已拼好）+ 机械出口审计附录（零 LLM，只增不改正文）+ 活看板卡
-			//（/unified 独有：压缩时刻基线快照）。摘要内核零改动：auditCompactionExit
-			// 是出口旁路观察员——只读 prep.previousSummary 与 built.summary，不重生成、
-			// 不拦截失败、不改正文（旧 clamp/逐条申报/重新分拣一律不恢复）。
-			const audited = auditCompactionExit(event.preparation.previousSummary ?? "", built.summary);			if (audited.firstLossItems.length) {
+			// 附录，compact() 已拼好）+ <lost-items> 两轮升级附录。摘要内核零改动：
+			// auditCompactionExit 是出口旁路观察员——只读 prep.previousSummary 与
+			// built.summary，不重生成、不拦截失败、不改正文。丢坐标只 debugLog 计数
+			//（2026-11-25 拍板①，零呈现）；看板卡附挂已拆除（拍板②）。
+			const audited = auditCompactionExit(event.preparation.previousSummary ?? "", built.summary);
+			if (audited.firstLossItems.length) {
 				debugLog("[pi-tab-orchestra]", `压缩出口审计：首轮无着落条目 ${audited.firstLossItems.length} 条（仅日志不进卡）：${audited.firstLossItems.join(" | ")}`);
 			}
 			if (audited.lostItems.length) {
 				debugLog("[pi-tab-orchestra]", `压缩出口审计：连续两轮无着落，升级 <lost-items> ${audited.lostItems.length} 条：${audited.lostItems.join(" | ")}`);
 			}
-			const boardText = deps.buildBoardText(event.branchEntries, deps.getLastSessionId() ?? "unknown");
+			const lostCoordCount = audited.lostCoords.paths.length + audited.lostCoords.commits.length + audited.lostCoords.ids.length;
+			if (lostCoordCount) {
+				debugLog("[pi-tab-orchestra]", `压缩出口审计：硬坐标缺失 ${lostCoordCount} 项（仅计数不进卡）：${audited.lostCoords.paths.join(",")} | ${audited.lostCoords.commits.join(",")} | ${audited.lostCoords.ids.join(",")}`);
+			}
 			return {
 				compaction: {
-					summary: [audited.summary, boardText].filter((s) => s.trim()).join("\n"),
+					summary: audited.summary,
 					firstKeptEntryId: event.preparation.firstKeptEntryId,
 					tokensBefore: event.preparation.tokensBefore,
 					...(built.usage ? { usage: built.usage } : {}),
@@ -202,16 +204,16 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 		});
 
 		// /unified：直接发起真压缩（ctx.compact → session_before_compact unified
-		// 管线落盘），压缩后上下文 = 原生七段摘要 + 活看板卡。与 /compact 的关系：
-		// 同一摘要内核；/unified 额外拼活看板卡 + 项目形态自报。--preview 退役
+		// 管线落盘），压缩后上下文 = 原生七段摘要 + 项目形态自报。与 /compact 的关系：
+		// 同一摘要内核；/unified 额外带拦截来源区分 + 一行自报。--preview 退役
 		//（拍板①：预览的自研骨架面整体退役；要看现势走 /board，不占压缩面）。
 		pi.registerCommand("unified", {
 			description:
-				"Run a real compaction through the unified pipeline (native /compact summary + live tab board land in context).",
+				"Run a real compaction through the unified pipeline (native /compact summary lands in context).",
 			handler: async (_args, ctx) => {
 				try {
 					requestUnified();
-					// 真压缩：结果（原生摘要+活看板卡）经压缩事件落盘。compact 的异步失败
+					// 真压缩：结果（原生摘要+审计附录）经压缩事件落盘。compact 的异步失败
 					//（如「Already compacted / Nothing to compact / session too small」）
 					// 不会同步抛，必须经 onError 接住，否则用户只见"已发起"却无压缩
 					//（fire-and-forget 静默吞错，@95 诊断 2026-11-08）。
@@ -229,7 +231,7 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 							);
 						},
 					});
-					notifyQuiet(ctx, "已发起 unified 压缩：完成后上下文 = /compact 同款七段摘要 + 活看板卡（/board 可随时看现势）。", "info");
+					notifyQuiet(ctx, "已发起 unified 压缩：完成后上下文 = /compact 同款七段摘要（/board 可随时看现势）。", "info");
 				} catch {
 					unifiedNextCompactAt = 0; // 发起失败：撤销拦截标志，不劫持原生压缩
 					notifyQuiet(ctx, "unified 压缩发起失败（ctx 可能已失效）", "error");

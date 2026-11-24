@@ -1228,8 +1228,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		setLastSessionId: (id) => {
 			lastSessionId = id;
 		},
-		buildBoardText,
-	});
+	}); // 活看板卡附挂已拆除（2026-11-25 差异面清理单②）：看板到达靠既有三通道
 	// 遥控压缩（tab_compact 2026-11-22 拍板单）：unified 发起函数桥接给 handlers
 	// 的 ctl deps（同进程单例态，模块级导出 takeCompactRequest/isCompactingNow）。
 	bindCompactRequest(unified.requestUnified);

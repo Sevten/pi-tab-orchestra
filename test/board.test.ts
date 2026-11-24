@@ -923,7 +923,7 @@ test("来源区分三路径：/unified→unified 摘要；原生压缩→不拦�
 		assert.ok(u1?.compaction);
 		assert.equal(u1.compaction?.details?.unified, true);
 		assert.match(u1.compaction?.summary ?? "", /## Goal/, "unified 卡头 = 原生七段摘要（/compact 对齐）");
-		assert.match(u1.compaction?.summary ?? "", /\[tab 看板\]/, "卡尾活看板卡（/unified 独有增益）");
+		assert.ok(!(u1.compaction?.summary ?? "").includes("[tab 看板]"), "卡尾活看板卡已拆除（2026-11-25 差异面清理单②）；看板到达靠既有三通道");
 		// 拦截一次后标志清除：后续原生压缩不再被劫持
 		assert.equal(await beforeCompact(), undefined);
 	} finally {
