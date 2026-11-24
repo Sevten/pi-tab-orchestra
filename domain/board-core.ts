@@ -1080,8 +1080,18 @@ export function renderBoard(
 	// 列宽 = 各列最大显示宽度（表头参与计量）。
 	// 表头列终稿（2026-11-24 拍板严格归一）：序号|身份|标签|状态|对话轮数|运行时长|上下文|备注
 	// 单一列集，无项目列双轨（他项目信息走 --full）；序号列由 windowIndexByLabel 在场与否决定。
+	// 序号化三件套②（2026-11-24）：标签列 @N → 「{index}·{窗名}」人机形态。序号列在场
+	// （windowIndexByLabel 由 tmux 装配）时，行 label 是窗名来源；本席行 label 同源。
+	// 形态与窗名补刷（recalcWindowName `N·名`）一致；取不到序号时保持原 label。
+	const displayLabel = (label: string): string => {
+		if (!showIndex) return label;
+		const idx = opts!.windowIndexByLabel!.get(label);
+		return idx === undefined ? label : `${idx}·${label}`;
+	};
 	const headCells = [showIndex ? "序号" : "", "身份", "标签", "状态", "对话轮数", "运行时长", "上下文", "备注"].filter(Boolean);
 	const cellOf = (row: RowCols, i: number): string => {
+		// 标签列呈现层翻译（序号化三件套②）：label → 「{index}·{label}」；其余列原样。
+		if (i === (showIndex ? 2 : 1)) return displayLabel(row.label);
 		const picked = [row.index, row.identity, row.label, row.phase, row.turns, row.age, row.ctx, row.status].filter((_, j) => (j === 0 ? showIndex : true));
 		return picked[i];
 	};

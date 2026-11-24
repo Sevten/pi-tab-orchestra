@@ -149,7 +149,7 @@ test("三缺陷① windowId 直达：@N/%N 命中活窗绕过席位过滤（work
 	assert.match(missing.ok ? "" : missing.error, /@0, @79/);
 });
 
-test("三缺陷② 活窗在但席位不合格：runRoute 如实报错含引导，不落 auto-provision", async () => {
+test("三缺陷② 活窗在但席位不合格：runRoute 如实报错含引导，不落 auto-provision（方案甲：路径寻址改为 PM 席引导）", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-route-seatblock-"));
 	try {
 		let provisionCalled = 0;
@@ -173,8 +173,10 @@ test("三缺陷② 活窗在但席位不合格：runRoute 如实报错含引导�
 		const out = await runRoute(deps as never, { target: "/opt/workspace/steward", message: "hi" });
 		assert.equal(out.ok, false);
 		assert.match(out.message, /live tab exists/);
+		// 方案甲（2026-11-24 拍板）：路径寻址命中非 PM 席 → PM 席专用引导（seat:"pm"
+		// 建席 / 直寻逃生门）；label 寻址（本测旧口径）维持 /seat pm + route <windowId>。
 		assert.match(out.message, /\/seat pm/);
-		assert.match(out.message, /route <windowId>/);
+		assert.match(out.message, /route <@N window id>/);
 		assert.equal(provisionCalled, 0, "不落供给");
 		assert.equal(readdirSync(dir).filter((f) => f.startsWith("dl-")).length, 0, "不投递");
 	} finally {

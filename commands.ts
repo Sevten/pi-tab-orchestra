@@ -36,7 +36,7 @@ import {
 } from "./infra/handoff.ts";
 import { projectName, type DispatchPlan } from "./dispatch/dispatch.ts";
 import { resolveSeat, type TabRecord } from "./domain/ownership.ts";
-import { setTabSeat } from "./domain/seat-op.ts";
+import { setTabSeat, translateWindowIdsInMessage } from "./domain/seat-op.ts";
 import { type OwnIdentityFacts } from "./domain/seat-identity-backfill.ts";
 import { buildHandoffBrief } from "./dispatch/templates.ts";
 import { makeHandoffHelpers } from "./tools/lifecycle.ts";
@@ -265,7 +265,17 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 				action as "pm" | "worker" | "clear",
 				"user:/seat",
 			);
-			notifyQuiet(ctx, outcome.message, outcome.level);
+			// 呈现层翻译（2026-11-24 序号化三件套②）：回执里的裸 @N → 「N·窗名」人机形态
+			// （内部寻址 id 不变，事件层保留原始形态）。
+			notifyQuiet(
+				ctx,
+				translateWindowIdsInMessage(
+					outcome.message,
+					alive,
+					new Map(alive.map((w) => [w.windowId, w.index] as const)),
+				),
+				outcome.level,
+			);
 		},
 	});
 

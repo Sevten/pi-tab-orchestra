@@ -42,7 +42,7 @@ import { projectName } from "../dispatch/dispatch.ts";
 import { tmuxUnavailableMessage, refreshQuestionStatus, type ExtensionState } from "../context.ts";
 import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { readFileSync } from "node:fs";
-import { setTabSeat, isSeatAction, SEAT_ACTIONS, type SeatAction } from "../domain/seat-op.ts";
+import { setTabSeat, translateWindowIdsInMessage, isSeatAction, SEAT_ACTIONS, type SeatAction } from "../domain/seat-op.ts";
 import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
 import { type OwnIdentityFacts } from "../domain/seat-identity-backfill.ts";
 
@@ -470,7 +470,9 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				action as SeatAction,
 				"agent:tab_seat",
 			);
-			return textResult(outcome.message);
+			// 呈现层翻译（2026-11-24 序号化三件套②）：回执里的裸 @N → 「N·窗名」人机形态。
+			const idxByWid = new Map(alive.map((w) => [w.windowId, w.index] as const));
+			return textResult(translateWindowIdsInMessage(outcome.message, alive, idxByWid));
 		},
 	});
 }

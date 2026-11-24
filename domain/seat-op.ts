@@ -55,6 +55,45 @@ export interface SeatOpDeps {
 }
 
 /**
+ * 呈现层翻译（2026-11-24 序号化三件套②）：窗 id → 「{index}·{窗名}」人机形态。
+ * 取不到序号/名字时原样返回 @N（如实留缺，不虚构）。内部 id 保留在 details/
+ * 事件层；呈现层一律经此函数。
+ */
+export function windowDisplayForm(
+	windowId: string,
+	rows: { windowId: string; label?: string }[],
+	indexByWindowId?: Map<string, number>,
+): string {
+	const idx = indexByWindowId?.get(windowId);
+	if (idx === undefined) return windowId;
+	const name = rows.find((r) => r.windowId === windowId)?.label;
+	return name ? `${idx}·${name}` : windowId;
+}
+
+/**
+ * 席操作回执呈现层翻译（三件套②）：把 message 里的裸 @N/%N 形态换成人机
+ * 「{index}·{窗名}」形态（内部寻址 id 不变，只改呈现）。indexByWindowId 缺失
+ * （tmux 不可用/调用方未供）→ 原文返回（如实留缺不猜）。
+ */
+export function translateWindowIdsInMessage(
+	message: string,
+	rows: { windowId: string; label?: string }[],
+	indexByWindowId?: Map<string, number>,
+): string {
+	if (!indexByWindowId || indexByWindowId.size === 0) return message;
+	let out = message;
+	for (const [wid, idx] of indexByWindowId) {
+		const name = rows.find((r) => r.windowId === wid)?.label;
+		if (!name) continue;
+		const display = `${idx}·${name}`;
+		// 完整词替换：@66 不误伤 @661（后随字符非数字才算命中）。
+		const esc = wid.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		out = out.replace(new RegExp(`(?<![\\w@%])${esc}(?![\\d])`, "g"), display);
+	}
+	return out;
+}
+
+/**
  * 变更一个 tab 的显式席。windowId 已由调用方（或本函数内部 normalize）规整；
  * by 是留痕署名。返回统一形状的处置结果，UI 层按 level 呈现。
  */

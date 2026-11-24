@@ -31,6 +31,11 @@ import {
 	type LegacyAliveContext,
 	type WindowIdByLabel,
 } from "../domain/reconcile-core.ts";
+import {
+	applyWindowNameRefresh,
+	computeWindowNameRefreshPlan,
+	type WindowRenameDeps,
+} from "../domain/window-name-refresher.ts";
 
 /** 快照缓存 TTL（毫秒）：env 可覆盖，默认 24h。快照是缓存不是记录。 */
 export const SNAPSHOT_TTL_ENV_VAR = "PI_PPS_SNAPSHOT_TTL_MS";
@@ -55,6 +60,9 @@ export interface ReconcileResult {
 	prunedSnapshots: string[];
 	/** tmux 不可用等原因导致的跳过（未做任何写）。 */
 	skipped?: string;
+	/** 裸窗名补刷（2026-11-24 序号化三件套①）：实际 rename 成功数；失败明细。 */
+	renamedWindows?: number;
+	renameFailedWindows?: { windowId: string; name: string }[];
 }
 
 /**
@@ -67,6 +75,10 @@ export async function reconcileLedgers(opts?: {
 	aliveWindowIds?: Set<string>;
 	/** 测试注入：无 windowId 行第二判定路径上下文（补录十八）。 */
 	legacy?: LegacyAliveContext;
+	/** 测试注入：tmux 全窗清单（裸窗名补刷用；含 name/index）。缺省 = tmux 现扫。 */
+	windows?: import("../core/tab-env.ts").WindowInfo[];
+	/** 测试注入：rename 执行器（裸窗名补刷）。缺省 = tmux rename-window。 */
+	renameWindow?: (windowId: string, name: string) => Promise<boolean> | boolean;
 	log?: (msg: string) => void;
 }): Promise<ReconcileResult> {
 	const log = opts?.log ?? (() => {});
@@ -75,13 +87,17 @@ export async function reconcileLedgers(opts?: {
 	// 会话新鲜度来自 ctl 快照扫描；测试注入 aliveWindowIds 时 legacy 由测试自供。
 	let aliveWindowIds = opts?.aliveWindowIds;
 	let legacy: LegacyAliveContext | undefined = opts?.legacy;
+	// 裸窗名补刷取材：正常路径复用本轮 list-windows 输出（同一次调用）；测试注入
+	// aliveWindowIds 时仅当 opts.windows 显式注入才补刷（避免测试碰真实 tmux）。
+	let winsForRefresh: import("../core/tab-env.ts").WindowInfo[] | undefined = opts?.windows;
 	if (!aliveWindowIds) {
 		const r = await execTmux(["list-windows", "-a", "-F", LIST_FORMAT]);
 		if (r.code !== 0) {
 			return { marked: [], prunedSnapshots: [], skipped: "tmux list-windows failed" };
 		}
+		winsForRefresh = parseListWindows(r.stdout);
 		// 归属模型单一装配器（2026-11-24 重构单）：存活三件套一次装配，不再手拼。
-		const m = buildOwnershipModel({ windows: parseListWindows(r.stdout), registryRows: [], freshLabels: snapshotFreshLabels() });
+		const m = buildOwnershipModel({ windows: winsForRefresh, registryRows: [], freshLabels: snapshotFreshLabels() });
 		aliveWindowIds = m.aliveWindowIds;
 		if (!legacy) legacy = m.legacy;
 	}
@@ -90,6 +106,41 @@ export async function reconcileLedgers(opts?: {
 	const windowIdByLabel: WindowIdByLabel = new Map(reg.map((t) => [t.label, t.windowId]));
 
 	const marked: string[] = [];
+	// 裸窗名补刷（2026-11-24 序号化三件套①）：registry 有行窗的窗名缺 `N·` 序号
+	// 前缀（手动重开后退化/序号漂移）→ recalcWindowName 同源重算并 rename（幂等；
+	// 上限 = registry 行数 ×2；失败不抛——窗名是显示层）。取材复用本轮 list-windows
+	// 输出（winsForRefresh）；测试注入 aliveWindowIds 时仅当 opts.windows 显式注入
+	// 才补刷（避免测试碰真实 tmux）。
+	let renamedWindows: number | undefined;
+	let renameFailedWindows: { windowId: string; name: string }[] | undefined;
+	try {
+		const wins = winsForRefresh;
+		if (wins && wins.length > 0 && reg.length > 0) {
+			const readText = (f: string) => {
+				try {
+					return readFileSync(f, "utf8");
+				} catch {
+					return "";
+				}
+			};
+			const plan = computeWindowNameRefreshPlan(reg, wins, readText);
+			const deps: WindowRenameDeps = {
+				rename: async (windowId, name) => {
+					if (opts?.renameWindow) return opts.renameWindow(windowId, name);
+					const rr = await execTmux(["rename-window", "-t", windowId, name]);
+					return rr.code === 0;
+				},
+			};
+			const rep = await applyWindowNameRefresh(deps, plan);
+			renamedWindows = rep.renamed;
+			renameFailedWindows = rep.failed;
+			if (rep.renamed > 0 || rep.failed.length > 0) {
+				log(`reconcile: window-name refresh renamed=${rep.renamed} failed=${rep.failed.length}`);
+			}
+		}
+	} catch (err) {
+		log(`reconcile: window-name refresh failed: ${err instanceof Error ? err.message : String(err)}`);
+	}
 	const dir = opts?.boardDir ?? boardDir();
 	if (existsSync(dir)) {
 		const now = new Date().toISOString();
@@ -150,7 +201,7 @@ export async function reconcileLedgers(opts?: {
 	} catch (err) {
 		log(`reconcile: snapshot prune failed: ${err instanceof Error ? err.message : String(err)}`);
 	}
-	return { marked, prunedSnapshots };
+	return { marked, prunedSnapshots, renamedWindows, ...(renameFailedWindows ? { renameFailedWindows } : {}) };
 }
 
 /**

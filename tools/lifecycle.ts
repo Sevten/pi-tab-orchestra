@@ -48,6 +48,7 @@ import { notifyQuiet } from "../core/ui-util.ts";
 import { makeSpawnVersionDeps, startSpawnVersionCheck } from "../core/spawn-version-check.ts";
 import { readMergedLedger } from "../board/board.ts";
 import { openRegistry } from "../domain/ownership.ts";
+import { translateWindowIdsInMessage, windowDisplayForm } from "../domain/seat-op.ts";
 import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
 import {
 	piSend,
@@ -395,9 +396,14 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 			} catch {
 				/* 账本读不到：跳过软提醒 */
 			}
+			// 呈现层翻译（2026-11-24 序号化三件套②）：裸 @N → 「N·窗名」人机形态。
 			return textResult(
-				`Closed ${label} (${tab!.windowId}) via ${closedBy}; reason: "${reason}"${unfinishedNote}${ackReminder}`,
-				);
+				translateWindowIdsInMessage(
+					`Closed ${label} (${tab!.windowId}) via ${closedBy}; reason: "${reason}"${unfinishedNote}${ackReminder}`,
+					alive,
+					new Map(alive.map((w) => [w.windowId, w.index] as const)),
+				),
+			);
 		},
 	});
 
@@ -486,8 +492,10 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 				...(reopenGoal ? { goal: reopenGoal } : {}),
 				by: "origin",
 			});
+			// 呈现层翻译（2026-11-24 序号化三件套②）：裸 @N → 「N·窗名」人机形态。
+			const aliveNow = await tmux.listWindows();
 			return textResult(
-				`Reopened ${label} in window ${spawn.windowId} (${params.path}) with zero messages — ` +
+				`Reopened ${label} in window ${windowDisplayForm(spawn.windowId, aliveNow, new Map(aliveNow.map((w) => [w.windowId, w.index] as const)))} (${params.path}) with zero messages — ` +
 					`the agent waits at the initial prompt for the user. ` +
 					(managed ? "Registered as manual-managed (visible in /tabs, no report contract)." : "Not registered (PI_PPS_REOPEN_MANAGED=0).") +
 					(nameBackfilled ? " Session name backfilled to the tab label." : ""),

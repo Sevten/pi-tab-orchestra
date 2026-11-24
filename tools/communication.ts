@@ -34,6 +34,7 @@ import { sourceCoordsLine } from "../dispatch/templates.ts";
 import { countActiveTurnsFile } from "../domain/session-reader.ts";
 import { emitEvent, projectForTab } from "../core/events.ts";
 import { classifyInjection, steerReceiptText } from "../domain/steer-visibility.ts";
+import { translateWindowIdsInMessage, windowDisplayForm } from "../domain/seat-op.ts";
 import {
 	MSG_DELIVERY,
 	MSG_DOWNLINK,
@@ -128,7 +129,14 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 					{ triggerTurn: false },
 				),
 			);
-			return textResult(steerReceiptText(resolved.label, verdict));
+			return textResult(
+				// 呈现层翻译（2026-11-24 序号化三件套②）：回执里的裸 @N → 「N·窗名」人机形态。
+				translateWindowIdsInMessage(
+					steerReceiptText(resolved.label, verdict),
+					tabs,
+					new Map((await s.tmux.listWindows()).map((w) => [w.windowId, w.index] as const)),
+				),
+			);
 		} catch (err) {
 			return textResult(unreachableHint(resolved.label, "steering") + ` (${err instanceof Error ? err.message : String(err)})`);
 		}
@@ -215,7 +223,8 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 					),
 				);
 				return textResult(
-					`Queued downlink ${dl.id} to ${resolved.label} (${params.windowId}) in ${s.mailboxDir}; ` +
+					// 呈现层翻译（2026-11-24 序号化三件套②）：裸 @N → 「N·窗名」人机形态。
+				`Queued downlink ${dl.id} to ${resolved.label} (${windowDisplayForm(params.windowId, tabs, new Map((await s.tmux.listWindows()).map((w) => [w.windowId, w.index] as const)))}) in ${s.mailboxDir}; ` +
 						"the tab's extension claims it at session_start or within ~3s via polling and injects it as a user message " +
 						(params.task ? "verbatim (task book)." : "with a [downlink from dispatcher] prefix.") +
 						" The message was also rendered to you as a card (§8-9). No re-dispatch happened; the tab keeps its session.",
