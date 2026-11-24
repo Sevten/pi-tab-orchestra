@@ -2111,3 +2111,16 @@ test("三视图归一：buildBoardText 与 renderBoardUnified 同一 rows 输入
 		cleanupLive(h);
 	}
 });
+
+/* 席位标记全覆盖（2026-11-24 拍板）：身份列四形态 */
+
+test("身份列席位标记全覆盖：本席=PM / 本席=工人 / 他席管家 / 他席工人（identityTagOf 机械四形态）", async () => {
+	const { identityTagOf } = await import("../domain/board-core.ts");
+	const selfIds = new Set(["self-sess"]);
+	assert.equal(identityTagOf({ label: "me", sessionId: "self-sess", registrySeat: { seat: "pm", source: "explicit" } }, selfIds), "本席=PM");
+	assert.equal(identityTagOf({ label: "me2", sessionId: "self-sess", registrySeat: { seat: "worker", source: "explicit" } }, selfIds), "本席=工人");
+	assert.equal(identityTagOf({ label: "me3", sessionId: "self-sess" }, selfIds), "本席", "裸窗/无身份本席保留 [本席]");
+	assert.equal(identityTagOf({ label: "boss", sessionId: "other-1", registrySeat: { seat: "pm", source: "pinned" } }), "管家");
+	assert.equal(identityTagOf({ label: "wkr", sessionId: "other-2", registrySeat: { seat: "worker", source: "pinned" } }), "工人");
+	assert.equal(identityTagOf({ label: "ghost", sessionId: "other-3" }), "", "无身份他窗 —（现状不变）");
+});

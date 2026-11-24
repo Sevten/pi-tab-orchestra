@@ -135,3 +135,20 @@ export async function quitTabMechanically(
 	const killed = await tmux.killTab(windowId).catch(() => false);
 	return { ok: killed, closedBy: "kill-window" };
 }
+
+/* ------------------------------------------------------------------ */
+/* 关闭清场（机械对账拍板 A，2026-11-24）：两种 closedBy 同口径          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 关闭清场（纯注入，可单测）：无论 graceful-quit 还是 kill-window，registry 行
+ * 删除与快照文件删除**同步于关闭**——「快照无窗即死」的机械对账兑底不再需要接住
+ * 本路径的延迟残留。幂等：行/文件不存在照常成功。
+ */
+export function cleanupAfterClose(deps: {
+	removeRegistryRow(windowId: string): void;
+	removeSnapshotFile?(sessionFile: string | undefined): void;
+}, tab: { windowId: string; sessionFile?: string }): void {
+	deps.removeRegistryRow(tab.windowId);
+	deps.removeSnapshotFile?.(tab.sessionFile);
+}

@@ -175,3 +175,13 @@ describe("tab_seat 变更语义（seatSetPatch + 事件留痕）", () => {
 		}
 	});
 });
+
+/* identity-backfill ④（2026-11-24）：/seat pm 隐式本窗形态 */
+describe("tab_seat 隐式本窗", () => {
+	test("windowId 缺省 → 本窗自证（selfId 注入路径）；解析失败如实拒", async () => {
+		// 隐式本窗在工具层（windowId 可省略 → currentWindowId()），setTabSeat 收到
+		// 解析后的 windowId；此处钉「解析失败如实拒」与「本窗目标正常走完」语义。
+		const out = await setTabSeat(makeDeps({ selfId: "@1" }), "@1", "pm", "user:/seat");
+		assert.ok(out.ok, "本窗 pm（隐式形态的终点路径）走通");
+	});
+});

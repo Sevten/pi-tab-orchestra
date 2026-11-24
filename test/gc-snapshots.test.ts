@@ -13,10 +13,7 @@ import {
 	gcOrphanSnapshots,
 	maybeAutoGcSnapshots,
 	snapshotGcAutoEnabled,
-	resolveSnapshotGcMaxAgeMs,
 	SNAPSHOT_GC_AUTO_ENV_VAR,
-	SNAPSHOT_GC_MAX_AGE_MIN_ENV_VAR,
-	DEFAULT_SNAPSHOT_GC_MAX_AGE_MIN,
 } from "../infra/gc-snapshots.ts";
 
 const NOW = "2026-11-09T02:00:00.000Z";
@@ -73,15 +70,14 @@ test("planSnapshotGc ⑥：台账有同名行的 label 不进候选（已回执�
 	assert.equal(p.skipped[0].reason, "台账有同名行（归补录十六/十八台账 GC 管，不越界）");
 });
 
-test("planSnapshotGc：tmux 不可用 → 空规划；缺 label 跳过；自动档超龄阈值生效", () => {
+test("planSnapshotGc：tmux 不可用 → 空规划；缺 label 跳过；超龄阈值退役（机械对账拍板 D：无窗即候选）", () => {
 	assert.deepEqual(planSnapshotGc([snap("a.status.json", "x")], new Set(), ctx({ available: false })), { candidates: [], skipped: [] });
 	const p = planSnapshotGc([{ name: "bad.status.json" }], new Set(), ctx());
 	assert.deepEqual(p.candidates, []);
 	assert.equal(p.skipped[0].reason, "快照缺 label 字段，跳过");
-	// 自动档：maxAgeMs 内 → 未超龄跳过；超过 → 候选
+	// maxAgeMs 形参退役：传入也不消费——新快照（10h 前）也进候选
 	const young = planSnapshotGc([snap("y.status.json", "recent-orphan")], new Set(), ctx(), { maxAgeMs: 7 * 24 * 3600 * 1000, nowMs: NOW_MS });
-	assert.deepEqual(young.candidates, []);
-	assert.equal(young.skipped[0].reason, "无主但未超龄（自动档阈值未到）");
+	assert.equal(young.candidates.length, 1, "无窗即候选，不再看超龄");
 	const old = snap("o.status.json", "old-orphan");
 	old.lastEventAt = "2026-11-01T00:00:00.000Z";
 	const aged = planSnapshotGc([old], new Set(), ctx(), { maxAgeMs: 7 * 24 * 3600 * 1000, nowMs: NOW_MS });
@@ -207,15 +203,12 @@ test("gc-snapshots：legacy 未注入时新鲜度取自快照扫描；台账/有
 	}
 });
 
-test("gc-snapshots 自动档：默认关；开启后超龄阈值默认 7 天；env 可覆盖", () => {
-	// 默认关
-	assert.equal(snapshotGcAutoEnabled({}), false);
-	assert.equal(snapshotGcAutoEnabled({ [SNAPSHOT_GC_AUTO_ENV_VAR]: "0" }), false);
+test("gc-snapshots 自动档：默认开（拍板 D）；env 设 0 关；1h 节流仍生效", () => {
+	// 默认开
+	assert.equal(snapshotGcAutoEnabled({}), true);
 	assert.equal(snapshotGcAutoEnabled({ [SNAPSHOT_GC_AUTO_ENV_VAR]: "1" }), true);
-	assert.equal(snapshotGcAutoEnabled({ [SNAPSHOT_GC_AUTO_ENV_VAR]: "true" }), true);
-	// 阈值默认 7 天，env 分钟可覆盖
-	assert.equal(resolveSnapshotGcMaxAgeMs({}), DEFAULT_SNAPSHOT_GC_MAX_AGE_MIN * 60000);
-	assert.equal(resolveSnapshotGcMaxAgeMs({ [SNAPSHOT_GC_MAX_AGE_MIN_ENV_VAR]: "60" }), 3600_000);
+	assert.equal(snapshotGcAutoEnabled({ [SNAPSHOT_GC_AUTO_ENV_VAR]: "0" }), false);
+	assert.equal(snapshotGcAutoEnabled({ [SNAPSHOT_GC_AUTO_ENV_VAR]: "false" }), false);
 	// 关闭时 maybeAutoGcSnapshots 零开销直接返回（不抛即可）
 	maybeAutoGcSnapshots();
 });

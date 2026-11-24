@@ -170,11 +170,12 @@ test("A① fiveStateOf：缺省第二参保持旧行为（旧调用点零回归�
 	assert.equal(fiveStateOf(r), "异常");
 });
 
-test("A② orphan-snapshot → 异常 的分支不受窗口前提影响（勿混：判的是行状态本身）", () => {
-	// 无主快照行即使无窗/无 errStreak 也判异常——归属判定已给出结论
+test("A② orphan-snapshot 特判退役（机械对账拍板 C，2026-11-24）：历史残留行不再判「异常」", () => {
+	// orphan-snapshot 状态已退役——无主快照行由 annotateSnapshotRunning 判死
+	//（dead-inferred），fiveStateOf 不再有 orphan → 异常 分支
 	const r = { label: "ghost", project: "p", status: "orphan-snapshot" as const, lastAt: "t" };
-	assert.equal(fiveStateOf(r, winCtx({}, [])), "异常");
-	assert.equal(fiveStateOf(r), "异常");
+	assert.equal(fiveStateOf(r, winCtx({}, [])), "已结束");
+	assert.equal(fiveStateOf(r), "已结束");
 });
 
 test("A③ tmux 不可用（无上下文）→ status=异常 保守照筛，不因修复而整块静默", () => {
@@ -228,12 +229,10 @@ test("验收③：anomalyLabels 命中仍出 ⚠（不受本改动影响）", ()
 	assert.match(line, /⚠异常/, line);
 });
 
-test("验收④：orphan-snapshot 仍判「异常」（回归保护：既有语义不得删除）", () => {
+test("验收④（拍板 C 修订）：orphan-snapshot 历史残留行不再判「异常」——无主快照无窗即死", () => {
 	const orphan = { label: "ghost", project: "p", status: "orphan-snapshot" as const, lastAt: "t" };
-	// 无 errStreak 也判异常；有无窗口上下文都不影响（该分支不沾窗口前提）
-	assert.equal(fiveStateOf(orphan), "异常");
-	assert.equal(fiveStateOf(orphan, winCtx({}, [])), "异常");
-	assert.equal(fiveStateOf(orphan, winCtx({ ghost: "@9" })), "异常");
+	assert.equal(fiveStateOf(orphan), "已结束");
+	assert.equal(fiveStateOf(orphan, winCtx({}, [])), "已结束");
 	// 对照：同一 label 若状态是 reported 且 errStreak=0 → 不是异常
 	assert.equal(fiveStateOf({ ...orphan, status: "reported" as const }), "已结束");
 });

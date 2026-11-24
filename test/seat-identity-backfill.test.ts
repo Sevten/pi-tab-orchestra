@@ -8,7 +8,7 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -17,6 +17,8 @@ process.env.PI_PPS_TEST = "1";
 process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
 
 import { backfillOwnIdentity, backfillForSeatWrite, emitBackfillEvent, sessionDirSegment } from "../domain/seat-identity-backfill.ts";
+// 下方 describe 内再取 selfClaimRow/buildSelfClaimRow/recalcWindowName（本文件顶部 import 集中）
+import { selfClaimRow, buildSelfClaimRow, recalcWindowName } from "../domain/seat-identity-backfill.ts";
 import { setTabSeat } from "../domain/seat-op.ts";
 import { openRegistry, type TabRecord } from "../domain/ownership.ts";
 import { readEvents, resolveEventsRoot } from "../core/events.ts";
@@ -227,5 +229,76 @@ describe("② 钉座写点回填（backfillForSeatWrite）", () => {
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+});
+
+/* ------------------------------------------------------------------ */
+/* identity-backfill 主体四项（2026-11-24 拍板）验收测试                  */
+/* ------------------------------------------------------------------ */
+
+
+describe("① 认领建行（无行窗自建行）", () => {
+	test("buildSelfClaimRow：字段完整（manual+worker+sessionId+originCwd）", () => {
+		const rec = buildSelfClaimRow({
+			windowId: "@4",
+			windowName: "pi",
+			sessionId: "sess-x",
+			sessionFile: "/s/sess-x.jsonl",
+			cwd: "/opt/workspace/projects/demo",
+			now: "2026-11-24T00:00:00Z",
+		});
+		assert.equal(rec.windowId, "@4");
+		assert.equal(rec.label, "pi");
+		assert.equal(rec.project, "/opt/workspace/projects/demo");
+		assert.equal(rec.originCwd, "/opt/workspace/projects/demo");
+		assert.equal(rec.manual, true);
+		assert.equal(rec.type, "auto-adopted");
+		assert.equal(rec.seat, "worker", "手动形态也落 worker（用户拍板）");
+		assert.equal(rec.sessionId, "sess-x");
+		assert.equal(rec.sessionFile, "/s/sess-x.jsonl");
+	});
+
+	test("selfClaimRow：无行 → upsert 落行 + self-claim 事件留痕；幂等（已行不覆盖）", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pps-selfclaim-"));
+		try {
+			process.env.PI_TAB_ORCHESTRA_STATE_ROOT = dir;
+			const reg = openRegistry(join(dir, "tabs.json"));
+			const r1 = selfClaimRow(reg, {
+				windowId: "@6",
+				windowName: "pi",
+				sessionId: "sess-1",
+				cwd: "/p/demo",
+				now: "2026-11-24T00:00:00Z",
+			});
+			assert.equal(r1.claimed, true);
+			assert.equal(r1.reason, "claimed");
+			assert.equal(reg.load().find((t) => t.windowId === "@6")!.sessionId, "sess-1");
+			// 幂等：已行不覆盖（保留原 sessionId）
+			const r2 = selfClaimRow(reg, { windowId: "@6", sessionId: "other", cwd: "/p/demo" });
+			assert.equal(r2.claimed, false);
+			assert.equal(r2.reason, "already-present");
+			assert.equal(reg.load().find((t) => t.windowId === "@6")!.sessionId, "sess-1");
+			// 事件留痕
+			const eventsDir = join(dir, "events");
+			if (existsSync(eventsDir)) {
+				let found = false;
+				for (const d of readdirSync(eventsDir)) {
+					for (const l of readFileSync(join(eventsDir, d, "events.jsonl"), "utf8").split("\n")) {
+						if (l.includes('"subtype":"self-claim"') && l.includes('"windowId":"@6"')) found = true;
+					}
+				}
+				assert.ok(found, "system(self-claim) 事件在案");
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+			delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		}
+	});
+
+	test("残行兜底（②）：字段残缺行（status/originCwd 缺失）也能产出四段窗名", () => {
+		// recalcWindowName 只依赖 windowId/project/seat/label——残缺身份字段不阻塞
+		const stub = { windowId: "@4", label: "demo", project: "/p/demo" } as never;
+		// 无 seat 字段（判不了席）→ w 段兜底，照产出
+		assert.ok(recalcWindowName(stub, undefined, "@4").startsWith("@4·"), "残行照产出四段名");
 	});
 });

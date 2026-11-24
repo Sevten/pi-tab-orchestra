@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decideClose, quitTabMechanically, type CloseDecisionInput, type QuitTmux } from "../infra/close.ts";
+import { decideClose, quitTabMechanically, cleanupAfterClose, type CloseDecisionInput, type QuitTmux } from "../infra/close.ts";
 
 const tab = { windowId: "@5", label: "api-1", project: "/proj/api", sessionFile: "/x/a.jsonl" };
 const base: Omit<CloseDecisionInput, "tab" | "force" | "reason"> = {
@@ -121,4 +121,29 @@ test("机械退出：发送失败也走 kill；kill 失败则 ok=false（两种�
 	const f2 = fakeQuitTmux({ sentOk: false, killOk: false });
 	const r2 = await quitTabMechanically(f2.tmux, "@5", { waitMs: 100, sleepMs: 100, sleep: async () => {} });
 	assert.equal(r2.ok, false);
+});
+
+
+/* 机械对账拍板 A（2026-11-24）：两种 closedBy 同步清场（registry 行 + 快照文件） */
+
+test("cleanupAfterClose：graceful 与 kill 同口径——删行 + 删快照；幂等", () => {
+	const removed: string[] = [];
+	const snapshots: (string | undefined)[] = [];
+	cleanupAfterClose(
+		{
+			removeRegistryRow: (wid) => removed.push(wid),
+			removeSnapshotFile: (sf) => snapshots.push(sf),
+		},
+		{ windowId: "@5", sessionFile: "/x/a.jsonl" },
+	);
+	assert.deepEqual(removed, ["@5"]);
+	assert.deepEqual(snapshots, ["/x/a.jsonl"]);
+	// 无 sessionFile：只删行，快照步骤安全跳过
+	cleanupAfterClose(
+		{
+			removeRegistryRow: (wid) => removed.push(wid),
+		},
+		{ windowId: "@7" },
+	);
+	assert.deepEqual(removed, ["@5", "@7"]);
 });

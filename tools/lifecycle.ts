@@ -33,7 +33,7 @@ import {
 	sessionIdFromSessionFile,
 } from "../domain/snapshot.ts";
 import { backfillSessionNameLines, buildReopenPiArgs, decideReopen, reopenLabel } from "../domain/reopen-core.ts";
-import { decideClose, quitTabMechanically, type CloseDecisionInput } from "../infra/close.ts";
+import { decideClose, quitTabMechanically, cleanupAfterClose, type CloseDecisionInput } from "../infra/close.ts";
 import {
 	readHandoff,
 	writeHandoff,
@@ -345,8 +345,15 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 			// 两种 closedBy 都同步清场（机械对账拍板 A，2026-11-24）：快照删除与关闭
 			// 同步——graceful-quit 与 kill-window 一样删 registry 行 + 快照文件；
 			// 「快照无窗即死」的对账兑底不再需要接住本路径的延迟残留。
-			registry.remove(tab!.windowId);
-			if (tab!.sessionFile) removeSnapshotFile(resolveStateRoot(), sessionIdFromSessionFile(tab!.sessionFile));
+			cleanupAfterClose(
+				{
+					removeRegistryRow: (wid) => registry.remove(wid),
+					removeSnapshotFile: (sf) => {
+						if (sf) removeSnapshotFile(resolveStateRoot(), sessionIdFromSessionFile(sf));
+					},
+				},
+				{ windowId: tab!.windowId, sessionFile: tab!.sessionFile },
+			);
 
 			// 审计（谁/为何/何时）：P3a 起只落 close 事件（不再写磁盘台账）；
 			// 未竟任务转挂账提示 = close 事件 openItem 字段（投影/挂账视图消费）

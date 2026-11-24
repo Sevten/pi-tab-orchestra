@@ -1,6 +1,7 @@
 /**
- * 冒烟（补录二十八 三区呈现）：构造「tmux 1 真窗 + 3 无主快照（其中 1 个有待处置）」
- * 的隔离场地场景，验证默认渲染 = 1 活窗行 + 1 挂账行 + 历史计数含 2。
+ * 冒烟（三区呈现 × 机械对账拍板 C 2026-11-24）：构造「tmux 1 真窗 + 3 无主快照」
+ * 的隔离场地场景。拍板 C：无窗快照即死——ghost 三行全标 dead-inferred，不再有
+ * 「空闲（快照）」挂账行；默认渲染 = 1 活窗行，历史计数含 3。
  * 纯机械验证：annotateSnapshotRunning（真源归属判定）+ renderBoard，无需 tmux/模型。
  * Run: npx tsx scripts/smoke-board-zones.ts
  */
@@ -26,24 +27,24 @@ const { records, summary } = annotateSnapshotRunning(
 	new Set(["real-1", "ghost-1", "ghost-debt", "ghost-2"]),
 	ctx,
 );
-// ghost-debt 带一笔待处置投递（collectRecords 同口径的 counts 叠加结果）
-const view = records.map((r) => (r.label === "ghost-debt" ? { ...r, counts: { inCount: 1, inQuestions: 0, outCount: 0, unread: 0 } } : r));
+// 拍板 C：ghost-debt 的待处置义务已随行死亡——不再叠加 counts（死行不渲染，
+// 其义务由 board.ts 孤儿投递行层呈现，非本纯函数层）。
+const view = records;
 
 const text = renderBoard(view, { nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: summary });
 console.log("---- 默认渲染 ----\n" + text + "\n----------------");
 
 // 2026-11-21 看板合一：三区折叠为单表，挂账/异常并入计数行与异常行。
-check("默认明细只 2 行：活窗 real-1 + 挂账 ghost-debt", /\| real-1 +\|/.test(text) && /\| ghost-debt +\|/.test(text) && !/\| ghost-1 +\|/.test(text) && !/\| ghost-2 +\|/.test(text));
-check("挂账行带快照标注与异常标", /\| ghost-debt +\| 空闲（快照） \|.*⚠异常/.test(text));
-check("历史计数含 2（无义务无主快照）", text.includes("…历史 2 单（--full 或 /portfolio 展开）"));
-check("头部四段终稿：活窗 1（=tmux 真窗数）· 待处置 1 · 异常 1（2026-11-24 格式终稿）", text.includes("[tab 看板] 活窗 1 · 待处置 1 · 待我回答 0 · 异常 1"));
-// 2026-11-24 归属判定重构单：核对口径改本席归属域——smoke 未供归属模型 → 静默（三态之一）；
-// 供模型后全平同样静默、失平一行（三态断言见 test/window-ownership.test.ts）。
+check("默认明细只 1 行：活窗 real-1（无窗快照即死，不成行）", /\| real-1 +\|/.test(text) && !/\| ghost-1 +\|/.test(text) && !/\| ghost-debt +\|/.test(text) && !/\| ghost-2 +\|/.test(text));
+check("无「空闲（快照）」挂账行（orphan-snapshot 状态退役）", !text.includes("（快照）") && !text.includes("空闲（快照）"));
+check("历史计数含 3（死亡快照行折历史）", text.includes("…历史 3 单（--full 或 /portfolio 展开）"));
+check("头部四段：活窗 1 · 待处置 0 · 异常 0", text.includes("[tab 看板] 活窗 1 · 待处置 0 · 待我回答 0 · 异常 0"));
+// 2026-11-24 归属判定重构单：核对口径改本席归属域——smoke 未供归属模型 → 静默（三态之一）。
 check("无模型 → 核对静默（旧三区构成行随口径退役）", !text.includes("存活核对"));
-check("计数行同域（2026-11-24 格式终稿）", countsLine(view, { ownership: summary }) === "[tab 看板] 活窗 1 · 待处置 1 · 待我回答 0 · 异常 1");
+check("计数行同域", countsLine(view, { ownership: summary }) === "[tab 看板] 活窗 1 · 待处置 0 · 待我回答 0 · 异常 0");
 
 const full = renderBoard(view, { nowMs: Date.parse("2026-11-17T00:00:00Z"), collapse: false, ownership: summary });
-check("--full 历史行仍可查", /\| ghost-1 +\|/.test(full) && /\| ghost-2 +\|/.test(full));
+check("--full 历史行仍可查（dead-inferred 全史）", /\| ghost-1 +\|/.test(full) && /\| ghost-2 +\|/.test(full) && /\| ghost-debt +\|/.test(full));
 
 if (failed > 0) {
 	console.error(`\n冒烟失败 ${failed} 项`);
