@@ -33,6 +33,7 @@ import { selfTabRecordBySession, markerFromIdentity } from "../core/self-tab.ts"
 import { sourceCoordsLine } from "../dispatch/templates.ts";
 import { countActiveTurnsFile } from "../domain/session-reader.ts";
 import { emitEvent, projectForTab } from "../core/events.ts";
+import { classifyInjection, steerReceiptText } from "../domain/steer-visibility.ts";
 import {
 	MSG_DELIVERY,
 	MSG_DOWNLINK,
@@ -42,6 +43,7 @@ import {
 import { resolveOriginSessionId } from "../delivery/delivery.ts";
 import { findDeadTabIdentity, readAllTabEvents, formatDeadTabMessage } from "../domain/dead-tab-lookup.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
+import { readSnapshotFile } from "../domain/snapshot.ts";
 import {
 	piSend,
 	refreshQuestionStatus,
@@ -75,7 +77,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 		description: TAB_STEER_DESCRIPTION,
 		parameters: Type.Object({
 			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
-			message: Type.String({ description: "The steering message; delivered into the tab's current turn." }),
+			message: Type.String({ description: "The steering message; injected into the tab's current turn when it is idle, or queued until the current tool call ends." }),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
@@ -100,6 +102,15 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			if (!resp.success) return textResult(`Error: steer rejected by ${resolved.label}: ${resp.error?.message ?? "unknown"}`);
 			// 催办解除证据（复审尾巴）：干预也是「人已经动过了」——落 intervene 事件，
 			// 投影 lastInterventionAt 由此推进（此前全仓无生产者，解除催办形同虚设）。
+			// 单①（2026-11-24）：注入时机两态判定——读收方状态快照 currentTool，
+			// 空闲=injected、在跑=queued、快照缺/过期=unknown；文案与判定同源，
+			// 杜绝「delivered into its current turn」单义乐观措辞引发误诊。
+			let verdict: ReturnType<typeof classifyInjection> = { state: "unknown" };
+			try {
+				verdict = classifyInjection(readSnapshotFile(resolveStateRoot(), resolved.sessionId));
+			} catch {
+				/* 快照读不到：unknown 兜底，不虚构分级 */
+			}
 			emitEvent({ type: "intervene", tab: resolved.label, ...(resolved.sessionId ? { sessionId: resolved.sessionId } : {}), ...(projectForTab(resolved.label) ? { project: projectForTab(resolved.label) } : {}), action: "steer", by: "origin" }, {});
 			// §8-9：origin→tab 消息也渲染给用户（原文只进 details，上下文留信封头）。
 			const echo: DownlinkDetails = {
@@ -117,7 +128,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 					{ triggerTurn: false },
 				),
 			);
-			return textResult(`Steered ${resolved.label}: message delivered into its current turn (it will see the [steer from dispatcher] marker).`);
+			return textResult(steerReceiptText(resolved.label, verdict));
 		} catch (err) {
 			return textResult(unreachableHint(resolved.label, "steering") + ` (${err instanceof Error ? err.message : String(err)})`);
 		}
