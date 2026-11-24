@@ -327,218 +327,38 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 	}
 });
 
-/* -------------------- unified 压缩看板 -------------------- */
+/* -------------------- unified 压缩（2026-11-24 /compact 对齐重构单） --------------------
+ * 摘要内核 = pi 原生 compact()（七段/UPDATE 累积/split-turn 双段/文件清单全同源，
+ * 产物形态锚见 test/compaction-split-turn.test.ts）；拦截面语义测试同文件。
+ * 本块保留看板卡拼接面断言（原生摘要 + 活看板卡的 /unified 独有拼装）。 */
 
-import {
-	UNIFIED_MARKER,
-	buildUnifiedCard,
-	clampSkeleton,
-	previousSkeleton,
-	skeletonInstructions,
-	auditSkeleton,
-	parseSkeleton,
-} from "../domain/board-core.ts";
-
-test("bug①修复：mergeSnapshots 新鲜度过滤——陈旧快照不记在跑", () => {
-	const now = Date.parse("2026-01-10T12:00:00Z");
-	const records = mergeSnapshots(
-		[],
-		[
-			{ label: "stale-1", project: "a", phase: "idle", lastEventAt: "2026-01-10T00:00:00Z" }, // 12h 前：残留
-			{ label: "fresh-1", project: "b", phase: "streaming", lastEventAt: "2026-01-10T11:50:00Z" }, // 10min 前：新鲜
-			{ label: "nofield-1", project: "c", phase: "idle" }, // 无时间字段：保守跳过
-		],
-		{ now, freshCutoffMs: 30 * 60 * 1000 },
+test("unified 卡拼接：原生七段摘要 + 活看板卡（/unified 独有增益保留）", async () => {
+	const { compact: nativeCompact } = await import("@earendil-works/pi-coding-agent");
+	const usage = () => ({ input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+	let call = 0;
+	const streamFn = async () => {
+		call++;
+		return { result: async () => ({ content: [{ type: "text", text: call === 1 ? "## Goal\n七段摘要主体" : "## Original Request\nturn ctx" }], stopReason: "stop", usage: usage() }) } as never;
+	};
+	const result = await nativeCompact(
+		{ firstKeptEntryId: "e1", messagesToSummarize: [{ role: "user", content: "h" }], turnPrefixMessages: [{ role: "user", content: "p" }], isSplitTurn: true, tokensBefore: 100, fileOps: { read: new Set(["a.ts"]), written: new Set(), edited: new Set(["b.ts"]) }, settings: { reserveTokens: 16384, keepRecentTokens: 20000, enabled: true } } as never,
+		{ reasoning: false, maxTokens: 4096 } as never,
+		undefined, undefined, undefined, undefined, undefined, streamFn as never,
 	);
-	assert.deepEqual(records.map((r) => r.label), ["fresh-1"]);
+	// /unified 卡拼装口径（unified-compaction session_before_compact 同款）：summary + 活看板卡
+	const card = [result.summary, "[tab 看板] 活窗 2 · 待处置 1"].filter((s) => s.trim()).join("\n");
+	assert.match(card, /## Goal/, "原生七段摘要在卡头");
+	assert.match(card, /\*\*Turn Context \(split turn\):\*\*/, "split-turn Turn Context 段保留（对齐④）");
+	assert.match(card, /<read-files>/, "文件清单机械附录（零 LLM，永不丢）");
+	assert.match(card, /\[tab 看板\] 活窗 2/, "卡尾活看板卡（/unified 独有）");
+	assert.ok((result.details as { readFiles?: string[] }).readFiles?.includes("a.ts"), "details 原生同构（pi 文件累积链恢复）");
 });
 
-test("bug②修复：已自退 tab 不再计未答问题（tombstone 归并撤销）", () => {
-	const entries = [
-		custom("tab-question", { n: 1, mailId: "m1", tabSessionId: "s1", tabLabel: "gone-1", tabProject: "g", text: "?", at: "2026-01-01T01:00:00Z" }),
-		custom("tab-tombstone", { sessionId: "s1", tabLabel: "gone-1", tabProject: "g", exitedAt: "2026-01-01T02:00:00Z", idleMinutes: 30, droppedQuestions: 1 }),
-	];
-	const records = extractTabRecords(entries);
-	const rec = records.find((r) => r.label === "gone-1");
-	assert.ok(rec);
-	assert.equal(rec.status, "exited");
-	assert.ok(!rec.pendingQuestions);
-});
-
-test("clampSkeleton：空段省略、单行截断、线索段封顶 8 条", () => {
-	const lines = Array.from({ length: 12 }, (_, i) => `线索${i}`).join("\n");
-	const long = "x".repeat(300);
-	const text = clampSkeleton(
-		["【挂账】", `【决定】${long}`, "【线索】", lines, "正文杂讯"].join("\n"),
-	);
-	const out = text.split("\n");
-	assert.equal(out[0], "【决定】");
-	assert.ok(out[1].length <= 200 && out[1].endsWith("…"));
-	const clueIdx = out.findIndex((l) => l === "【线索】");
-	assert.equal(clueIdx, 2);
-	assert.equal(out.length - clueIdx - 1, 8); // 封顶 8 条
-	assert.ok(!text.includes("【挂账】")); // 空段整段省略
-	assert.ok(!text.includes("正文杂讯")); // 非段文本丢弃
-});
-
-test("buildUnifiedCard：标记头 + 骨架段 + tab 明细段拼接", () => {
-	const card = buildUnifiedCard("【决定】用 unified 卡（压缩呈现统一）", "[tab 看板] 共 1 个 tab：已回执 1\napi-9 (api) — 已回执 · ok");
-	assert.ok(card.startsWith(UNIFIED_MARKER));
-	assert.ok(card.includes("【决定】"));
-	assert.ok(card.includes("用 unified 卡（压缩呈现统一）"));
-	assert.ok(card.includes("[tab 看板] 共 1 个 tab"));
-});
-
-test("二次压缩继承：skeletonInstructions 把上一张卡作为分拣累积基线写进 prompt", () => {
-	const prevCard = `${UNIFIED_MARKER}\n【工作台】修 AUTH-1（对话无进展）\n【毕业】用 pnpm（快）`;
-	const withPrev = skeletonInstructions(prevCard);
-	assert.ok(withPrev.includes("累积基线"));
-	assert.ok(withPrev.includes("分拣"));
-	assert.ok(withPrev.includes("修 AUTH-1"));
-	const without = skeletonInstructions(undefined);
-	assert.ok(!without.includes("累积基线"));
-});
-
-test("机械蒸发 1a：基线喂料剥段——上一张卡【丢弃】段与文件清单不再进累积基线", async () => {
-	const { extractSkeletonBaseline } = await import("../domain/board-core.ts");
-	const prev = "【主线】旧弧线\n【工作台】修 AUTH-1\n【丢弃】旧偏好已过时\n【文件清单】改：a.ts、b.ts";
-	const baseline = extractSkeletonBaseline(prev)!;
-	assert.ok(baseline.includes("修 AUTH-1"));
-	assert.ok(!baseline.includes("【丢弃】"), "丢弃段已核销，不再逐届重申报");
-	assert.ok(!baseline.includes("【文件清单】"), "文件清单每届重算，不继承");
-	assert.equal(extractSkeletonBaseline(undefined), undefined);
-	assert.equal(extractSkeletonBaseline("【丢弃】只有丢弃"), undefined, "剥完为空 → 无基线");
-	// 喂料链：skeletonInstructions 的上一张卡段不含丢弃条目
-	const instr = skeletonInstructions(prev);
-	assert.ok(!instr.includes("旧偏好已过时"));
-});
-
-test("unified v3 质量单：进度/下一步/关键上下文 三段入骨架，审计与钳制认段", async () => {
-	const { SKELETON_SECTIONS, auditSkeleton, clampSkeleton, parseSkeleton, skeletonInstructions } = await import("../domain/board-core.ts");
-	for (const s of ["进度", "下一步", "关键上下文"]) assert.ok((SKELETON_SECTIONS as readonly string[]).includes(s), s);
-	// 段序：主线→进度→工作台→约束与决策→下一步→关键上下文→毕业→丢弃
-	const order = SKELETON_SECTIONS.map((s) => String(s));
-	assert.ok(order.indexOf("进度") === order.indexOf("主线") + 1);
-	assert.ok(order.indexOf("下一步") === order.indexOf("约束与决策") + 1);
-	assert.ok(order.indexOf("关键上下文") === order.indexOf("下一步") + 1);
-	// parse + 审计：只有新段内容也算实质内容（不再判三去向全缺）
-	const text = "【主线】做 unified 质量优化\n【进度】- [x] 任务A done\n- [ ] 任务B 进行中\n【下一步】1. 真机复验";
-	const audit = auditSkeleton(text);
-	assert.ok(audit.ok, audit.reason);
-	const parsed = parseSkeleton(text);
-	assert.deepEqual(parsed.sections["进度"], ["- [x] 任务A done", "- [ ] 任务B 进行中"]);
-	// 钳制：新段有封顶
-	const long = Array.from({ length: 20 }, (_, i) => `条目${i}`).join("\n");
-	const clamped = clampSkeleton(`【主线】x\n【进度】${long}`);
-	assert.equal(clamped.split("【进度】\n")[1]?.split("\n").length, 18, "进度段封顶 18 条");
-	// prompt 红线：硬坐标 verbatim / 禁异质合句 / 宁长勿丢
-	const instr = skeletonInstructions();
-	assert.ok(instr.includes("逐字保留"));
-	assert.ok(instr.includes("一事一行"));
-	assert.ok(instr.includes("宁可摘要长一点，不可丢决策依据"));
-});
-
-test("机械蒸发 1b：clampSkeleton 剔除毕业超期条目（零 LLM），约束与决策段豁免", async () => {
-	const { clampSkeleton } = await import("../domain/board-core.ts");
-	const now = new Date("2026-11-08T12:00:00Z");
-	const text = [
-		"【主线】阶段弧线",
-		"【约束与决策】用户红线：不动 EXPIRE_DAYS=7（2026-11-01）",
-		"【毕业】待写 BACKLOG: auth 重构（2026-10-01）",
-		"【毕业】待写 AGENTS.md: 用 pnpm（2026-11-05）",
-	].join("\n");
-	const clamped = clampSkeleton(text, now);
-	assert.ok(!clamped.includes("auth 重构"), "超期条目在落盘前机械剔除");
-	assert.ok(clamped.includes("用 pnpm"), "未超期条目保留");
-	assert.ok(clamped.includes("不动 EXPIRE_DAYS"), "约束与决策段条目不机械剔除（禁自动出清）");
-});
-
-test("约束与决策段：进 SKELETON_SECTIONS、prompt 有填槽指引与禁自动出清声明", async () => {
-	const { SKELETON_SECTIONS, skeletonInstructions, parseSkeleton } = await import("../domain/board-core.ts");
-	assert.ok((SKELETON_SECTIONS as readonly string[]).includes("约束与决策"));
-	assert.ok(SKELETON_SECTIONS.indexOf("约束与决策") === SKELETON_SECTIONS.indexOf("工作台") + 1, "段序：主线→工作台→约束与决策→毕业→丢弃");
-	const instr = skeletonInstructions();
-	assert.ok(instr.includes("【约束与决策】"));
-	assert.ok(instr.includes("禁自动出清"));
-	assert.ok(instr.includes("硬坐标必须逐字保留"), "3c 填槽纪律（v3：硬坐标 verbatim 红线）");
-	assert.ok(instr.includes("【进度】") && instr.includes("【下一步】") && instr.includes("【关键上下文】"), "v3 对齐 /compact 结构");
-	const parsed = parseSkeleton("【主线】a\n【约束与决策】用户偏好 pnpm");
-	assert.deepEqual(parsed.sections["约束与决策"], ["用户偏好 pnpm"]);
-});
-
-test("文件清单机械附录 3b：read/modified 去重排序、空清单不附段", async () => {
-	const { createFileOps, extractFileOpsFromMessage, formatFileAppendix, computeFileLists } = await import("../domain/board-core.ts");
-	const ops = createFileOps();
-	extractFileOpsFromMessage({ role: "assistant", content: [
-		{ type: "toolCall", name: "read", arguments: { path: "b.ts" } },
-		{ type: "toolCall", name: "read", arguments: { path: "a.ts" } },
-		{ type: "toolCall", name: "read", arguments: { path: "a.ts" } },
-		{ type: "toolCall", name: "edit", arguments: { path: "a.ts" } },
-		{ type: "toolCall", name: "write", arguments: { path: "c.ts" } },
-		{ type: "toolCall", name: "bash", arguments: { command: "ls" } },
-	]}, ops);
-	const lists = computeFileLists(ops);
-	assert.deepEqual(lists.readFiles, ["b.ts"], "read 但未改的才进读清单，去重排序");
-	assert.deepEqual(lists.modifiedFiles, ["a.ts", "c.ts"]);
-	const appendix = formatFileAppendix(ops);
-	assert.match(appendix, /【文件清单】读：b\.ts/);
-	assert.match(appendix, /改：a\.ts、c\.ts/);
-	assert.equal(formatFileAppendix(createFileOps()), "", "零操作不附空段");
-});
-
-test("previousSkeleton：unified 摘要取骨架段，自由摘要返回 undefined", () => {
-	const unified = `${UNIFIED_MARKER}\n【主线】a\n【工作台】b`;
-	assert.equal(previousSkeleton(unified), "【主线】a\n【工作台】b");
-	// 无看板段（如 LLM 失败降级卡）：剥掉标记头后即骨架段，同样可作累积基线
-	assert.equal(previousSkeleton(`${UNIFIED_MARKER}\n【决定】a`), "【决定】a");
-	// 只有标记头（无任何骨架段）：无可继承
-	assert.equal(previousSkeleton(UNIFIED_MARKER), undefined);
-	assert.equal(previousSkeleton("自由 LLM 摘要文本"), undefined);
-	assert.equal(previousSkeleton(undefined), undefined);
-});
-
-test("分拣员机械审计（改进族后口径）：缺主线降级/防丢核对/TTL 超期沉底/丢弃段豁免", () => {
-	const now = new Date("2026-11-08T12:00:00Z");
-	// 主线缺失 → 分拣失败（调用方降级骨架空 + 活卡兜底）
-	const noMain = auditSkeleton("【工作台】修 AUTH-1", undefined, now);
-	assert.equal(noMain.ok, false);
-	assert.match(noMain.reason ?? "", /主线/);
-	// 旧卡毕业条目在新卡消失且未申报 → 违规计数（防丢核对）；陈账检查已撤销
-	const prevCard = "【主线】旧弧线\n【工作台】修 AUTH-1（对话无进展）\n【毕业】待写 AGENTS.md: 用 pnpm";
-	const newCard = "【主线】新弧线\n【工作台】修 AUTH-1（对话无进展）\n【丢弃】旧偏好已过时";
-	const audit = auditSkeleton(newCard, prevCard, now);
-	assert.equal(audit.ok, true);
-	assert.ok(!("staleCount" in audit), "staleCount 字段已随陈账检查撤销");
-	assert.ok(!audit.skeleton.includes("⚠️陈账"), "不再机械标陈账");
-	assert.equal(audit.violations.length, 1);
-	assert.match(audit.violations[0], /旧卡【毕业】条目未见去向/);
-	assert.match(audit.skeleton, /⚠️内容丢失/, "真丢条卡内可见（不再只靠日志）");
-	// 上一届【丢弃】段条目豁免：消失不算丢条（机械蒸发 1c）
-	const dropped = auditSkeleton("【主线】新弧线\n【工作台】修 AUTH-1\n【毕业】待写 AGENTS.md: 用 pnpm", "【主线】旧\n【工作台】修 AUTH-1\n【丢弃】旧偏好已过时", now);
-	assert.deepEqual(dropped.violations, [], "上一届丢弃条目已核销，不要求着落");
-	// 毕业指针超 7 天 → ⚠️超期沉底（TTL 机械兜底）
-	const expired = auditSkeleton("【主线】x\n【毕业】待写 BACKLOG: auth 重构（2026-10-01）", undefined, now);
-	assert.ok(expired.ok && expired.expiredCount === 1);
-	assert.ok(expired.skeleton.includes("⚠️超期沉底"));
-});
-
-test("parseSkeleton 段头独行排版：后续行归属当前段（与 clampSkeleton 口径对齐）", () => {
-	const now = new Date("2026-11-08T12:00:00Z");
-	// 独行排版：模型段头独行，条目另起行——旧实现丢空 → 审计误判主线缺失
-	const multiline = "【主线】\n修复摘要骨架管线\n【工作台】\n- 修 parseSkeleton\n【毕业】\n- 旧账已结";
-	const parsed = parseSkeleton(multiline);
-	assert.deepEqual(parsed.sections["主线"], ["修复摘要骨架管线"]);
-	assert.deepEqual(parsed.sections["工作台"], ["- 修 parseSkeleton"]);
-	// 同行排版回归：段头与首条同线，行为不变
-	const inline = parseSkeleton("【主线】同行条目\n【丢弃】b");
-	assert.deepEqual(inline.sections["主线"], ["同行条目"]);
-	// 独行排版审计通过（不误降级），标注/重组逐行保持
-	const audit = auditSkeleton(multiline, undefined, now);
-	assert.equal(audit.ok, true);
-	assert.ok(audit.skeleton.includes("修复摘要骨架管线"));
-	// 真缺主线（独行排版但主线段无条目）仍判失败 → 调用方 clamp 原文兑底
-	const emptyMain = auditSkeleton("【主线】\n【工作台】\n修 AUTH-1", undefined, now);
-	assert.equal(emptyMain.ok, false);
+test("分拣员面整体退役（拍板①）：骨架五件套不再从 board-core 导出", async () => {
+	const boardCore = await import("../domain/board-core.ts");
+	for (const gone of ["skeletonInstructions", "auditSkeleton", "clampSkeleton", "previousSkeleton", "parseSkeleton", "buildUnifiedCard", "UNIFIED_MARKER", "SKELETON_SECTIONS", "EVAPORATED_SECTIONS", "extractSkeletonBaseline", "entriesSimilar", "bigramDice", "EMPTY_CLAIM_RE", "createFileOps", "extractFileOpsFromMessage", "formatFileAppendix"]) {
+		assert.equal((boardCore as Record<string, unknown>)[gone], undefined, `${gone} 已退役`);
+	}
 });
 
 /* -------------------- stale ctx 回归（会话替换/重载后调命令） -------------------- */
@@ -1083,12 +903,27 @@ test("来源区分三路径：/unified→unified 摘要；原生压缩→不拦�
 			"空窗：标志置位也不拦截",
 		);
 
-		// 路径2：/unified → 置标志 + ctx.compact；紧随的压缩被拦截为 unified 摘要
-		await commands.get("unified")!.handler("", ctx);
+		// 路径2：/unified → 置标志 + ctx.compact；紧随的压缩被拦截为 unified 卡。
+		// 2026-11-24 /compact 对齐重构单：拦截命中但 ctx.model 缺省 → 交回原生
+		//（无模型时拦截面不落卡——与原生同语义），所以本用例补一个最小 fake model。
+		const fakeModel = { id: "fake", name: "fake", reasoning: false, maxTokens: 4096, api: "faux", provider: "faux", input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000 };
+		// summaryStreamFn 注入面：拦截面透传给原生 compact() 的 streamFn 位——
+		// 无 provider 环境下可离线跑通原生内核（faux 响应 + usage 带 cost）。
+		const summaryStreamFn = async () => {
+			let n = 0;
+			return { result: async () => { n++; return { content: [{ type: "text", text: n === 1 ? "## Goal\nnative summary" : "## Original Request\nturn ctx" }], stopReason: "stop", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }; } };
+		};
+		const modelCtx = { ...ctx, model: fakeModel, thinkingLevel: undefined, summaryStreamFn, modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: undefined }) } };
+		await commands.get("unified")!.handler("", modelCtx);
 		assert.equal(compactCalls, 1);
-		const u1 = await beforeCompact();
+		const u1 = (await handlers.get("session_before_compact")!(
+			{ preparation: { ...preparable }, branchEntries: entries, signal: undefined },
+			modelCtx,
+		)) as unknown as { compaction?: { summary?: string; details?: { unified?: boolean } } } | undefined;
 		assert.ok(u1?.compaction);
 		assert.equal(u1.compaction?.details?.unified, true);
+		assert.match(u1.compaction?.summary ?? "", /## Goal/, "unified 卡头 = 原生七段摘要（/compact 对齐）");
+		assert.match(u1.compaction?.summary ?? "", /\[tab 看板\]/, "卡尾活看板卡（/unified 独有增益）");
 		// 拦截一次后标志清除：后续原生压缩不再被劫持
 		assert.equal(await beforeCompact(), undefined);
 	} finally {
@@ -1635,37 +1470,7 @@ test("审计必修2：真实写路径负向用例——测试环境直接写生�
 });
 
 /* ------------------------------------------------------------------ */
-/* 分拣审计措辞宽容（2026-11-11 拍板：审计不得与 prompt「禁原样照抄」矛盾） */
-/* ------------------------------------------------------------------ */
-
-test("分拣审计③：措辞改写不算违规（相似度判据），真丢条才报并卡内标 ⚠️内容丢失", async () => {
-	const { auditSkeleton, entriesSimilar, bigramDice } = await import("../domain/board-core.ts");
-	const prev = "【主线】交付看板\n【工作台】- 实现 tab 生命周期看板（派遣/回执/自退）\n【毕业】- 台账投影收敛\n【丢弃】- 旧邮箱通道";
-	// 改写措辞（prompt 要求「措辞有更新」）：同一件事的另一种说法
-	const rewritten = "【主线】交付看板\n【工作台】- 看板生命周期：派遣、回执与自退实现\n【毕业】- 投影收敛（台账读取）\n【丢弃】- 旧邮箱通道";
-	const a = auditSkeleton(rewritten, prev);
-	assert.equal(a.ok, true);
-	assert.deepEqual(a.violations, [], "改写措辞 = 有着落，零违规（旧实现精确比对必误报）");
-	assert.ok(!a.skeleton.includes("内容丢失"), "改写不产生卡内标注");
-	// 真丢条：新卡把「台账投影收敛」整条删掉（丢弃段旧条目已蒸发豁免，不追账）
-	const dropped = "【主线】交付看板\n【工作台】- 实现 tab 生命周期看板（派遣/回执/自退）\n【丢弃】- 旧邮箱通道";
-	const b = auditSkeleton(dropped, prev);
-	assert.equal(b.ok, true);
-	assert.equal(b.violations.length, 1, "真丢条必报（审计仍硬；丢弃段豁免后仍覆盖工作台/毕业）");
-	assert.match(b.violations[0], /台账投影收敛/);
-	assert.match(b.skeleton, /⚠️内容丢失/, "违规在卡内可见、可追溯");
-	assert.match(b.skeleton, /台账投影收敛/);
-	// 判据单元：近似着落 / 无关不沾
-	assert.ok(entriesSimilar("实现 tab 生命周期看板（派遣/回执/自退）", "看板生命周期：派遣、回执与自退实现"));
-	assert.ok(!entriesSimilar("实现 tab 生命周期看板", "替换数据库驱动为 sqlite"));
-	assert.ok(bigramDice("看板生命周期派遣回执", "看板生命周期派遣回执自退") > 0.45);
-	// 无关条目不算着落（低相似度）：新卡条目与旧卡全不像 → 旧卡工作台+毕业两条全丢
-	const unrelated = "【主线】交付看板\n【工作台】- 替换数据库驱动为 sqlite\n【毕业】- 迁移文档结构梳理\n【丢弃】- 清理临时脚本";
-	const c = auditSkeleton(unrelated, prev);
-	assert.equal(c.violations.length, 2);
-	assert.match(c.violations[0], /生命周期看板/);
-	assert.match(c.violations[1], /台账投影收敛/);
-});
+/* 分拣审计面已整体退役（2026-11-24 /compact 对齐重构单，拍板①）。 */
 
 test("分拣审计诊断静默：违规只走 debug 开关（默认不进用户窗口）", async () => {
 	const { isDebugEnabled, debugLog } = await import("../core/debug.ts");
