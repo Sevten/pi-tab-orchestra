@@ -82,13 +82,15 @@ export function computeWindowNameRefreshPlan(
 			}
 			continue;
 		}
-		if (hasIndexPrefix(win.name, win.windowId)) continue; // 幂等：已带正确 @N· 前缀
 		const target = recalcWindowName(row, win.windowId);
 		if (!target) {
 			plan.skipped.push({ windowId: row.windowId, label: row.label, reason: "recalcWindowName 无目标名（无 label 且判不了席），不动" });
 			continue;
 		}
-		if (win.name === target) continue; // 已合规（前缀判定防漂移，目标名相同则无需改）
+		if (win.name === target) continue; // 幂等（窗名席段不随改席刷新修复，2026-11-25）：有行窗
+		// 判据从「前缀匹配」收紧为「现名 === 重算目标名全等」——hasIndexPrefix 只查
+		// `@N·` 前缀，改席（w→pm）后窗名四段的 seat 段过期仍带正确前缀，前缀判定
+		// 会把它当已合规跳过，seat 段永不刷新。全等判定下过期席段 → 产出 rename。
 		plan.tasks.push({
 			windowId: row.windowId,
 			label: row.label,

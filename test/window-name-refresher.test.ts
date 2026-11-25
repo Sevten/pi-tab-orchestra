@@ -164,6 +164,27 @@ test("① 红线：rename 上限 = registry 行数 ×2（超量规划被截断�
 	void calls;
 });
 
+test("① 席段刷新（窗名席段不随改席刷新修复，2026-11-25）：行 seat=pm + 窗名带旧 w 段 → 产出 rename 任务", () => {
+	// hasIndexPrefix 旧判据下 `@4·a·w·task` 已带 `@4·` 前缀 → 幂等跳过，seat 段永不刷新。
+	// 收紧后的全等判据：现名 ≠ recalcWindowName 重算值 → rename。
+	const rows = [row({ windowId: "@4", label: "task", seat: "pm", project: "/x/a" })];
+	const wins: TmuxWindowLike[] = [{ windowId: "@4", name: "@4·a·w·task", index: 4 }];
+	const plan = computeWindowNameRefreshPlan(rows, wins);
+	assert.deepEqual(
+		plan.tasks.map((t) => [t.windowId, t.targetName]),
+		[["@4", "@4·a·pm·a"]],
+		"改席 w→pm 后窗名 seat 段过期 → rename 到重算值",
+	);
+});
+
+test("① 幂等（全等判据）：窗名已 === 重算值 → 零任务", () => {
+	const rows = [row({ windowId: "@4", label: "task", seat: "pm", project: "/x/a" })];
+	const wins: TmuxWindowLike[] = [{ windowId: "@4", name: "@4·a·pm·a", index: 4 }];
+	const plan = computeWindowNameRefreshPlan(rows, wins);
+	assert.equal(plan.tasks.length, 0, "现名全等重算值 → 幂等跳过");
+	assert.equal(plan.skipped.length, 0);
+});
+
 /* ② 呈现层翻译 ----------------------------------------------------------- */
 
 test("② windowDisplayForm（@N 口径）：@N·窗名；取不到窗名原样返回 @N", () => {
