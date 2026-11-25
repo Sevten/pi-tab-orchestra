@@ -138,13 +138,14 @@ describe("归属模型：核对三态（renderBoard 集成）", () => {
 });
 
 describe("归属模型：序号列（renderBoard indexCol 走模型出口）", () => {
-	it("⑤ ownershipModel 供序号（@N 口径）：行首序号 = windowId；本席窗无行如实留缺", () => {
+	it("⑤ ownershipModel 供序号（@N 口径）：行首序号 = @index；本席窗无行如实留缺", () => {
 		const m = model({ windows: [win("@1", 3), win("@2", 4)], registryRows: [{ label: "w1", windowId: "@1" }], selfPane: "%2" });
 		const text = renderBoard(
 			[{ label: "w1", project: "p", status: "running", lastAt: "" } as never],
 			{ nowMs: 0, ownershipModel: m, windowIdByLabel: m.windowIdByLabel },
 		);
 		const row = text.split("\n").find((l) => l.includes("w1"));
+		// @N 口径 = tmux windowId（2026-11-24 拍板：所见即所寻址；windowId 段原样呈现）
 		assert.ok(row?.trimStart().startsWith("@1"), `@1：${row}`);
 	});
 });

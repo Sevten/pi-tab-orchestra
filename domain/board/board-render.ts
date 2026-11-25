@@ -43,7 +43,7 @@ import { fmtDuration } from "../../core/ui-util.ts";
 import { debugLog } from "../../core/debug.ts";
 import type { OwnershipSummary } from "../reconcile-core.ts";
 import { ownershipVerdict, type LegacyAliveContext, type WindowIdByLabel, type WindowIndexByLabel } from "../reconcile-core.ts";
-import { selfOwnedWindowCount, windowIndexOf, type WindowOwnershipModel } from "../window-ownership.ts";
+import { selfOwnedWindowCount, type WindowOwnershipModel } from "../window-ownership.ts";
 import type { BoardFiveState } from "../projection.ts";
 
 /** §15 定稿：每行欠账两计数——进 N（tab→origin 未处置投递）/ 出 N（origin→tab 未消费下行）。 */
@@ -1036,8 +1036,9 @@ export function renderBoard(
 		/** 异常信号集（watchdog 五信号现扫）；errStreak 窗口前提上下文。 */
 		anomalyLabels?: Set<string>;
 		anomalyWindows?: AnomalyWindowContext;
-		/** 自监控首行数据（本席快照）：undefined = 无首行。 */
-		selfRow?: { label?: string; turns?: number; age?: string; ctx?: string; bashBudgetTag?: string; windowIndex?: number };
+		/** 自监控首行数据（本席快照）：undefined = 无首行。identity 由装配出口经
+		 *  identityTagOf 判定后传入（2026-11-25 看板双视角归一单：渲染层零身份字面量）。 */
+		selfRow?: { label?: string; identity?: IdentityTag; turns?: number; age?: string; ctx?: string; bashBudgetTag?: string; windowIndex?: number };
 		/** 拍板单③：序号列数据（tab_board 全量视图）；缺省 = 不显示序号列。 */
 		/** 拍板单③：序号列数据（tab_board 全量视图）；缺省 = 不显示序号列。
 		 *  @N 口径（2026-11-24 追加拍板）：label → tmux windowId（如 "@4"）；旧
@@ -1047,6 +1048,9 @@ export function renderBoard(
 		windowIndexByLabel?: Map<string, number>;
 		/** 归属模型（2026-11-24 重构单）：本席归属窗核对（存活核对三态）取数；缺省 = 不判失平。 */
 		ownershipModel?: WindowOwnershipModel;
+		/** 历史折叠行数（2026-11-25 双视角归一单）：tab_board full 限量经数据参数传入；
+		 *  缺省 = zones.history.length 现算。消除「同刻 1 vs 2 单」双路径差。 */
+		historyFold?: { shown: number; total: number };
 	},
 ): string {
 	const nowMs = opts?.nowMs ?? Date.now();
@@ -1088,15 +1092,20 @@ export function renderBoard(
 	// @N 口径（2026-11-24 追加拍板，取代 idx 序号）：列值 = @N（tmux windowId）——
 	// 所见即所寻址：用户看到什么就能直接用什么寻址。
 	const windowIdByLabel = opts?.windowIdByLabel instanceof Map ? opts.windowIdByLabel : undefined;
-	const showIndex = windowIdByLabel !== undefined;
-	const indexCol = (label: string): string => {
+	// 序号列在场（2026-11-25 归一单起 = 装配出口传 windowIndexByLabel 或 selfRow.windowIndex）时出现；
+	// 所见即所寻址：用户看到什么就能直接用什么寻址。
+	const showIndex =
+		opts?.windowIdByLabel !== undefined ||
+		(opts?.ownershipModel?.available === true && opts.ownershipModel.windowIdByLabel.size > 0);
+const indexCol = (label: string): string => {
 		if (!showIndex) return "";
-		const wid = windowIdByLabel.get(label);
+		const wid = modelIndexOf(label);
 		return wid === undefined ? "—" : wid;
 	};
-	// 序号列模型出口（归属模型在场时序号取数走单一真源；@N 口径下仅作遗留兼容）。
-	const modelIndexOf = (label: string): number | undefined =>
-		opts?.ownershipModel ? windowIndexOf(opts.ownershipModel, label) : undefined;
+	// 序号列模型出口（2026-11-25 双视角归一单）：@N 口径——label → tmux windowId
+	// （windowIdByLabel 单一真源）；取不到 → undefined（渲染层显「—」，如实留缺不猜）。
+	const modelIndexOf = (label: string): string | undefined =>
+		opts?.windowIdByLabel?.get(label);
 	const lc0 = opts?.selfRow;
 	interface RowCols {
 		index: string;
@@ -1113,7 +1122,9 @@ export function renderBoard(
 	if (lc0) {
 		rows.push({
 			index: indexCol(lc0.label ?? ""),
-			identity: "[本席]",
+			// 身份由装配出口经 identityTagOf 判定传入（渲染层零身份字面量；缺省回落
+			// 纯「本席」——无 registry 行时的诚实形态）。
+			identity: `[${lc0.identity ?? "本席"}]`,
 			label: lc0.label ?? "—",
 			phase: "—",
 			turns: typeof lc0.turns === "number" ? `${lc0.turns}轮` : "—",
@@ -1153,7 +1164,7 @@ export function renderBoard(
 	// 本席行 label 同源。取不到 windowId 时保持原 label。
 	const displayLabel = (label: string): string => {
 		if (!showIndex) return label;
-		const wid = windowIdByLabel.get(label);
+		const wid = modelIndexOf(label);
 		return wid === undefined ? label : `${wid}·${label}`;
 	};
 	const headCells = [showIndex ? "序号" : "", "身份", "标签", "状态", "对话轮数", "运行时长", "上下文", "备注"].filter(Boolean);
@@ -1210,8 +1221,11 @@ export function renderBoard(
 			}
 		}
 	}
-	if (zones.history.length > 0 && opts?.collapse !== false) {
-		lines.push(`…历史 ${zones.history.length} 单（--full 或 /portfolio 展开）`);
+	if ((opts?.historyFold ? opts.historyFold.total : zones.history.length) > 0 && opts?.collapse !== false) {
+		const fold = opts?.historyFold
+			? `…历史 ${opts.historyFold.total} 单（限显 ${opts.historyFold.shown}，--full 或 /portfolio 展开）`
+			: `…历史 ${zones.history.length} 单（--full 或 /portfolio 展开）`;
+		lines.push(fold);
 	}
 	if (opts?.ownership) {
 		const o = opts.ownership;

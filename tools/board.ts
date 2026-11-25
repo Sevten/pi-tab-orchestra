@@ -26,7 +26,7 @@ import { renderHistory, readSessionReading, type HistoryView } from "../domain/s
 import { resolveHistoryTarget } from "../domain/history-resolve.ts";
 import { checkHistoryLineage, type LineageEvent } from "../domain/history-lineage.ts";
 import { readEvents, resolveEventsRoot, UNKNOWN_PROJECT_SLUG, DEGRADED_DIR_NAME } from "../core/events.ts";
-import { collectRecords, currentSnapshots, refreshOwnershipContext, renderBoardUnified } from "../board/board.ts";
+import { collectRecords, currentSnapshots, assembleBoardWithTmux } from "../board/board.ts";
 import { annotateSnapshotRunning } from "../domain/reconcile-core.ts";
 import { applyBoardFilter, validateBoardFilter, zeroHitNote } from "../domain/board-filter.ts";
 import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../domain/dispositions.ts";
@@ -337,8 +337,9 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				// 台账对账 GC（补录十七，触发①看板渲染）：fire-and-forget，不阻塞渲染
 				reconcileLedgersFireAndForget(debugLogger("[pi-tab-orchestra reconcile]"));
 				const entries = ctx.sessionManager.getEntries();
-				// 归属判定上下文现势化（补录十九）：tmux 不可用时降级保守
-				const ownership = await refreshOwnershipContext();
+				// 归属判定上下文现势化（补录十九）：tmux 不可用时降级保守（数据面取数；
+				// 装配体自身的 tmux 现刷由 assembleBoardWithTmux 承担）
+				const ownership = await (await import("../board/board.ts")).refreshOwnershipContext();
 				// 自产回执排除（2026-11-24 回归单）：tab_board 与推送同口径——本席自产
 				// delivery（ sessionId==本席）不入呈现层待处置/未读。
 				const selfExclude = selfTabRecordBySession(sid) ? selfDeliverSessionIds(sid) : new Set<string>();
@@ -416,39 +417,36 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				// 补录三十一：full/detail 展开受 limit（默认 100 封顶 500，超限报错）+ since 约束；
 				// 默认视图（三区呈现）不动。活窗/欠账行全保留，限量只作用于历史行。
 				let boardRows = filtered.rows;
-				let boundNote: string | undefined;
+				let historyFold: { shown: number; total: number } | undefined;
 				if (full || detail) {
 					const lim = resolveFullLimit(params.limit, BOARD_FULL_LIMIT_DEFAULT, BOARD_FULL_LIMIT_CAP);
-					const b = boundHistoryRows(boardRows, { limit: lim, ...(params.since ? { since: params.since } : {}) });
+					const b = boundHistoryRows(filtered.rows, { limit: lim, ...(params.since ? { since: params.since } : {}) });
 					boardRows = b.rows;
-					if (b.shown < b.total) {
-						boundNote = `历史限量：限显 ${b.shown}/${b.total} 单（limit=${lim}${params.since ? ` · since=${params.since}` : ""}）；全量考古 grep events.jsonl，定点回放用 tab_history`;
-					}
+					// 历史折叠行数（数据参数）：装配体与注入线同一折叠口径，行数随 full 限量如实传递。
+					if (b.shown < b.total) historyFold = { shown: b.shown, total: b.total };
 				}
-				// 作用域取数域过滤（单一装配出口，2026-11-23 三修③）：prepareBoard 已同源组装
-				// resolve+filter，此处只消费收窄结果；全量行集（annotated.records）留作全局水位行取数。
+				// 作用域取数域过滤（tab_board 数据面预处理）：行筛选/限量/零命中注记——
+				// 装配逻辑本身已收进唯一装配体（assembleBoard），这里只准备数据参数。
 				const scopeRes = filterBoardRowsByScope(boardRows, {
 					scope: prepared.scope,
 					...(params.scope === "global" ? { globalRequested: true } : {}),
 					...(sid ? { callerSessionId: sid } : {}),
 				});
 				boardRows = scopeRes.rows;
-				// 全局水位行退役（2026-11-24 拍板）：他项目信息走 --full/--scope-global 参数路径。
-				// 三视图归一（2026-11-24 单）：工具路径与注入卡/命令同一渲染真源
-				// renderBoardUnified（表格形态+身份标注+存活核对唯一格式），
-				// 自监控首行/身份解析/幽灵异常集取数不再分路径。
-				const text = renderBoardUnified(
-					{ ledger: { tabs: {} } as never, records: annotated.records, ownership: summary, projectionDegraded: undefined },
-					boardRows,
-					{
-						sessionId: sid,
-						selfIds: new Set([sid, ...(s.mySessionId && s.mySessionId !== sid ? [s.mySessionId] : [])]),
-						...(full || detail ? { allHistory: true } : {}),
-						...(detail ? { detail: true } : {}),
-						...(params.kind ? { detailKind: params.kind } : {}),
-						...(params.debt === true ? { debtOnly: true } : {}),
-					},
-				);
+				// 单一装配出口（2026-11-25 双视角归一单·方案 C）：tab_board 与注入线同一
+				// 装配体（assembleBoard）；本路径差异仅为数据面——行筛选/限量后的行集与
+				// 历史折叠行数经数据参数传入，装配逻辑无法分叉。
+				const { text } = await assembleBoardWithTmux(entries, sid, {
+					excludeDeliverSessionIds: selfExclude,
+					...(full || detail ? { allHistory: true } : {}),
+					...(detail ? { detail: true } : {}),
+					...(params.kind ? { detailKind: params.kind } : {}),
+					...(params.debt === true ? { debtOnly: true } : {}),
+					...(params.scope === "global" ? { scopeGlobal: true } : {}),
+					rowsOverride: boardRows,
+					snapshotRowsOverride: annotated.records.filter((r) => !known.has(r.label) && snapOrigin.has(r.label)),
+					...(historyFold ? { historyFold } : {}),
+				});
 				// 单 1 必修 3：账实对账（账本有投递、事件里没有）——缺口计数直接随
 				// 看板回报，不漏在日志里；无缺口不刷行。
 				const reconcile = reconcileDeliveryEvents({ stateRoot: resolveStateRoot() });
@@ -464,6 +462,8 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 					unloc.length > 0
 						? `不可定位投递 ${unloc.length} 笔（无会话归属，不计未读/不唤醒${full || detail ? `：${unloc.slice(0, 5).map((d) => `${d.tab}/${d.id.slice(-8)}`).join(" · ")}` : ""}；可 --void-stale 清理）`
 						: undefined;
+				// 历史限量注记（数据面）：装配体负责折叠行呈现，此处只保留工具回执的注记行。
+				const boundNote = historyFold ? `历史限量：限显 ${historyFold.shown}/${historyFold.total} 单（--full 展开受 limit 约束）；全量考古 grep events.jsonl，定点回放用 tab_history` : undefined;
 				const tail = [boundNote, reconcileLine, failLine, unlocLine].filter(Boolean).join("\n");
 				return textResult(tail ? `${text}\n${tail}` : text);
 			} catch (err) {

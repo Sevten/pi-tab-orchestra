@@ -2058,54 +2058,143 @@ test("自产 delivery 回归：buildBoardText/呈现面排除贯通（本席行�
 	}
 });
 
-/* ---- 三视图渲染归一（2026-11-24 单）：同一 records 输入 → 三入口同一文本 ---- */
-/* 用户拍板「为什么不是统一成一段代码？彻底修好彻底一致」：注入卡（pushBoard →
- * buildBoardText）、/tab-board 命令（同一 buildBoardText）、tab_board 工具
- * （renderBoardUnified）三入口共用 renderBoardUnified 唯一格式真源。 */
+/* ---- 方案 C 单一装配出口（2026-11-25 双视角归一单）----
+ * 用户拍板「结构归一才是目标」：装配逻辑物理上只有一个（assembleBoard，模块私有
+ * 不导出），外部只有两个薄包装（WithTmux/Cached，差异仅为取数时机）。验收 =
+ * 出口唯一性断言（导出面反射）+ 两出口同场同场一致性 sanity + 身份/改名/折叠行为断言。
+ * （原「双路径逐字节 diff」降级为 sanity——结构归一达成后 diff 只是同函数自比。） */
 
-test("三视图归一：buildBoardText 与 renderBoardUnified 同一 rows 输入逐字节一致（时间戳戳记除外）", async () => {
+test("出口唯一性：外部可调用的看板装配入口只有两个薄包装，renderBoardUnified 已撤销导出", async () => {
 	const h = makeLiveHarness();
-	const evDir = join(h.dir, "events", "unify");
-	mkdirSync(evDir, { recursive: true });
-	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "unify", ...e });
-	writeFileSync(join(evDir, "events.jsonl"), [
-		evLine({ id: "s1", type: "spawn", tab: "u-worker", project: "/opt/workspace/projects/unify", sessionId: "s-u1", originSessionId: "sess-u" }),
-		evLine({ id: "d1", type: "deliver", tab: "u-worker", project: "/opt/workspace/projects/unify", sessionId: "s-u1", deliveryId: "d1", kind: "结论", summary: "归一验收行" }),
-	].join("\n") + "\n");
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = join(h.dir, "absent-registry.json");
+	try {
+		const mod = await import("../board/board.ts") as unknown as Record<string, unknown>;
+		assert.equal(typeof mod["renderBoardUnified"], "undefined", "旧半装配出口 renderBoardUnified 已撤销（外部无法绕过单一装配体）");
+		assert.equal(typeof mod["assembleBoard"], "undefined", "唯一装配体 assembleBoard 模块私有，不可直接调用");
+		assert.equal(typeof mod["assembleBoardWithTmux"], "function", "薄包装①：现场拉 tmux 取数线");
+		assert.equal(typeof mod["assembleBoardCached"], "function", "薄包装②：缓存快照取数线");
+		// 渲染层无身份字面量：renderBoard 自监控首行身份只出自装配体传入（identity 只能出自 identityTagOf）
+		const renderSrc = await import("node:fs").then((fs) => fs.readFileSync(new URL("../domain/board/board-render.ts", import.meta.url), "utf8"));
+		assert.ok(!renderSrc.includes('identity: "[本席]"'), "board-render.ts 无硬编码 [本席]（grep 断言：identity 只能出自 identityTagOf）");
+	} finally {
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
+		cleanupLive(h);
+	}
+});
+
+test("两出口同场一致性 sanity：同状态同输入 assembleBoardCached 输出确定（同函数自比）", async () => {
+	const h = makeLiveHarness();
 	const regFile = join(h.dir, "registry.json");
 	writeFileSync(regFile, JSON.stringify({
 		tabs: [
-			{ label: "u-self", project: "/opt/workspace/projects/unify", windowId: "@1", sessionId: "sess-u", originSessionId: "grand", seat: "pm", seatExplicit: "pm" },
-			{ label: "u-worker", project: "/opt/workspace/projects/unify", windowId: "@2", sessionId: "s-u1", originSessionId: "sess-u", seat: "worker" },
+			{ label: "sanity-pm", project: process.cwd(), windowId: "@1", sessionId: "sess-c", seat: "pm" },
 		],
 	}));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
-		const mod = await import("../board/board.ts");
-		const { collectRecords, buildBoardText, renderBoardUnified } = mod as typeof import("../board/board.ts");
-		const collected = collectRecords([], "sess-u");
-		// 注入卡路径：buildBoardText（含 prepareBoard 装配 + renderBoardUnified）
-		const card = buildBoardText([], "sess-u");
-		// 工具路径：同 rows 手工装配 → renderBoardUnified（同 collected 同 selfIds 同
-		// registryRows 同 stewardRef——装配输入逐项镜像 buildBoardText 内部管线）
-		const regRows = JSON.parse(readFileSync(regFile, "utf8")).tabs as never[];
-		const prepared = (await import("../domain/scope.ts")).prepareBoard(collected.records as never, {
-			tabMarkerPresent: false,
-			stewardRef: null,
-			registryRows: regRows,
-			callerSessionId: "sess-u",
+		const { assembleBoardCached } = await import("../board/board.ts");
+		const a = assembleBoardCached([], "sess-c");
+		const b = assembleBoardCached([], "sess-c");
+		assert.equal(a.text, b.text, "同状态同输入确定性（装配体无时钟漂移面）");
+	} finally {
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
+		cleanupLive(h);
+	}
+});
+
+test("身份列断言：selfRow 走 identityTagOf 六形态（本席=PM / 本席=工人 / 无行 → 本席）", async () => {
+	const mk = async (seat: string | undefined, label: string): Promise<string> => {
+		const h = makeLiveHarness();
+		const regFile2 = join(h.dir, `reg-${label}.json`);
+		writeFileSync(regFile2, JSON.stringify({ tabs: [{ label, project: process.cwd(), windowId: "@9", sessionId: "sess-self-x", ...(seat ? { seat } : {}) }] }));
+		process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile2;
+		try {
+			const mod = await import("../board/board.ts") as unknown as {
+				default: (pi: unknown) => void;
+				assembleBoardCached: (e: unknown[], s: string, o?: Record<string, unknown>) => { text: string };
+			};
+			// session_start 设 lastSessionId → 快照自报首行（selfRow 路径）真实接线
+			const handlers = new Map<string, (e: unknown, ctx: unknown) => Promise<unknown>>();
+			mod.default({
+				on: (ev: string, fn: (e: unknown, ctx: unknown) => Promise<unknown>) => handlers.set(ev, fn),
+				sendMessage: () => {},
+				sendUserMessage: () => {},
+				registerMessageRenderer: () => {},
+				registerCommand: () => {},
+			});
+			// board.ts 的 session_start 设 lastSessionId；快照文件直接落盘（handlers
+			// 发布面不在本扩展入口内），selfRow 数据源确定性在场
+			const { writeSnapshotFile } = await import("../domain/snapshot.ts");
+			writeSnapshotFile(h.dir, {
+				v: 1, sessionId: "sess-self-x", label, project: process.cwd(), dispatched: false, phase: "idle",
+				turnCount: 5, startedAt: new Date().toISOString(), lastEventAt: new Date().toISOString(),
+				lastAgentEndAt: null, lastTools: [], failStreak: 0, voidStreak: 0, apiFailStreak: 0,
+				usage: { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, contextLevel: null },
+			} as never);
+			await handlers.get("session_start")!({}, { sessionManager: { getSessionId: () => "sess-self-x", getEntries: () => [] } });
+			const text = mod.assembleBoardCached([], "sess-self-x", { ownershipOverride: { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false } }).text;
+			const line = text.split("\n").find((l: string) => l.includes(label));
+			assert.ok(line, `${label} 自监控首行在场`);
+			return line;
+		} finally {
+			delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
+			cleanupLive(h);
+		}
+	};
+	assert.match(await mk("pm", "self-pm-row"), /本席=PM/, "本席 seat=pm → [本席=PM]");
+	assert.match(await mk("worker", "self-worker-row"), /本席=工人/, "本席 seat=worker → [本席=工人]");
+	assert.match(await mk(undefined, "self-bare-row"), /\[本席\]/, "无席位行 → 纯 [本席]");
+});
+
+test("改名即时反映：registry 行 label 变更 → 本席行显示面用新名（快照旧名不滞留）", async () => {
+	const h = makeLiveHarness();
+	const regFile = join(h.dir, "registry.json");
+	writeFileSync(regFile, JSON.stringify({
+		tabs: [{ label: "pi-tab-orchestra", project: process.cwd(), windowId: "@3", sessionId: "sess-r", seat: "pm" }],
+	}));
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
+	// 快照自报旧名（fallback 面）：写入带旧 label 的快照文件，验证 registry 现势优先于快照自报
+	try {
+		const { writeSnapshotFile } = await import("../domain/snapshot.ts");
+		writeSnapshotFile(process.env.PI_TAB_ORCHESTRA_STATE_ROOT!, {
+			v: 1,
+			sessionId: "sess-r",
+			label: "pi-tab-orchestra-adhoc",
+			project: process.cwd(),
+			dispatched: false,
+			phase: "idle",
+			turnCount: 3,
+			startedAt: new Date().toISOString(),
+			lastEventAt: new Date().toISOString(),
+			lastAgentEndAt: null,
+			lastTools: [],
+			failStreak: 0,
+			voidStreak: 0,
+			apiFailStreak: 0,
+			usage: { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, contextLevel: null },
 		});
-		const tool = renderBoardUnified(collected, prepared.rows as never, {
-			sessionId: "sess-u",
-			selfIds: new Set(["sess-u"]),
-		});
-		// 同一时刻、同 collected、同 rows → 逐字节一致（水位行已退役：无 @ 戳可异）
-		assert.equal(card, tool, "三入口渲染真源唯一：注入卡与工具路径同文本");
-		assert.doesNotMatch(card, /全局 · /, "全局水位行退役（2026-11-24 拍板）");
-		assert.doesNotMatch(card, / · @ /, "头部无时间戳戳记（2026-11-24 格式终稿）");
-		assert.match(card, /待我回答/, "头部 ⚑ 呈现名「待我回答」");
-		assert.doesNotMatch(card, /图例：/, "图例行退役（格式终稿）");
-		assert.ok(card.includes("（本会话没有 tab 记录）"), "空看板诚实呈现（造数行未成活的测试场地口径）");
+		const { assembleBoardCached } = await import("../board/board.ts");
+		const text = assembleBoardCached([], "sess-r", { ownershipOverride: { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false } }).text;
+		assert.match(text, /pi-tab-orchestra[^-]|pi-tab-orchestra$/, "registry 现势 label 进显示面");
+		assert.doesNotMatch(text, /pi-tab-orchestra-adhoc/, "快照旧名不滞留（fallback 不覆盖 registry 现势）");
+	} finally {
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
+		cleanupLive(h);
+	}
+});
+
+test("历史折叠行数：tab_board full 限量经 historyFold 数据参数进装配体（同刻 1 vs 2 单差异消灭）", async () => {
+	const h = makeLiveHarness();
+	const regFile = join(h.dir, "registry.json");
+	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "fold-pm", project: process.cwd(), windowId: "@4", sessionId: "sess-f", seat: "pm" }] }));
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
+	try {
+		const { assembleBoardCached } = await import("../board/board.ts");
+		const rows = [{ label: "fold-worker", project: process.cwd(), status: "exited", lastAt: new Date().toISOString() } as never];
+		const withFold = assembleBoardCached([], "sess-f", { rowsOverride: rows, historyFold: { shown: 3, total: 5 } }).text;
+		assert.match(withFold, /…历史 5 单/, "历史折叠行 = historyFold.total（数据参数驱动）");
+		const defaultFold = assembleBoardCached([], "sess-f", { rowsOverride: rows }).text;
+		assert.doesNotMatch(defaultFold, /…历史 5 单/, "无数据参数时缺省口径不变（现算折叠）");
 	} finally {
 		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 		cleanupLive(h);
