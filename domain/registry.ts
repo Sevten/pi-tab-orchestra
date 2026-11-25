@@ -1,5 +1,6 @@
 /**
- * Tab ownership registry (DESIGN-v2.md §6).
+ * registry — registry 读写唯一入口（席位模型坍缩·阶段二地层重建，2026-11-25；
+ * 沿革 DESIGN-v2.md §6 ownership.ts）。
  *
  * tmux is the source of truth for liveness; this registry is bookkeeping:
  * which windows we spawned, and which session file each holds. One session

@@ -1,5 +1,8 @@
 /**
- * seat-op — 席位声明/修复的核心变更路径（/seat 命令与 tab_seat 工具共用）。
+ * seat — 席位语义唯一正本（席位模型坍缩·阶段二地层重建，2026-11-25）：判定读侧
+ * （resolveSeat）+ 写点（seatSetPatch / pinnedSeatOf / pinSeat）+ 一项目一管家
+ * 判定（deputyLabels / pmSeatsToDemote / workerSpawnBlockers / callerIsProjectPm /
+ * seatOfWindowId）+ 原 seat-op 变更路径（/seat 命令与 tab_seat 工具共用）（/seat 命令与 tab_seat 工具共用）。
  *
  * 用户拍板（2026-11-19，tab_seat 工具单）：agent 侧获得与人侧 /seat 同套语义的
  * 席操作工具；实现上把 /seat handler 的「变更」段抽成本模块共享函数，命令与
@@ -9,7 +12,7 @@
  * （对外文案按 worker 呈现，内部不保留 clear 分支）；一项目一管家硬约束——
  * 升席遇同项目已有他活 PM → 硬拒绝并提示 --force；--force 接管 = 旧 PM 席
  * 同动作降 worker（事件留痕，回执点名）。
- * 护栏（见 domain/registry.ts）：
+ * 护栏（registry 写面在 domain/registry.ts，席位字段补丁经 seatSetPatch）：
  *  1. action 只收 pm | worker（clear 归一为 worker）；
  *  2. 非纳管窗拒改；/detach 排除窗拒改（不在纳管面 = 无席位可改）；
  *  3. 本席不可自改（tmux.currentWindowId 比对——改自家席位是自我拔插）；
