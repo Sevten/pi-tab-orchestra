@@ -29,16 +29,8 @@ export type TabStatus =
 	| "dead-inferred"
 	| "orphan-snapshot";
 
-/** 笔记过期阈值：detail 视图提示「可能过期」（补录十七）。 */
-export const NOTE_STALE_MS = 7 * 24 * 3600 * 1000;
-
-/** 笔记是否已过期（>7 天未更新）——纯展示提示，不参与任何机械判断。 */
-export function noteStale(noteUpdatedAt: string | undefined, nowMs: number): boolean {
-	const t = Date.parse(noteUpdatedAt ?? "");
-	return Number.isFinite(t) && nowMs - t > NOTE_STALE_MS;
-}
-
 import type { TabDispositions, DeliveryRecord } from "../dispositions.ts";
+import { taskbookReminderLine } from "../taskbook.ts";
 import { fmtDuration } from "../../core/ui-util.ts";
 import { debugLog } from "../../core/debug.ts";
 import type { OwnershipSummary } from "../reconcile-core.ts";
@@ -143,6 +135,13 @@ export interface TabRecord {
 	openItems?: string;
 	/** 机械摘要（v2 · S3）：最新投递正文首非空行截断 ~40 字，零 LLM；看板行呈现，正文不推送。 */
 	summary?: string;
+	/** 派遣上下文回带单（2026-11-25）：最近一封 deliver 的 inReplyTo / 时刻（事件层回填）。 */
+	lastDeliverInReplyTo?: string;
+	lastDeliverAt?: string;
+	/** ⑤十列·任务列取数：活跃 downlink 正文首行【】摘要（认领窗/无活跃任务书为空，纯机械投影）。 */
+	activeTaskSummary?: string;
+	/** ⑤十列·最后回复列取数：最近 deliver 正文首行摘要 ≤30 字。 */
+	lastDeliverSummary?: string;
 	/** 最近一次事件时间（ISO）。 */
 	lastAt: string;
 	/** 自退时间（status = exited 时有）。 */
@@ -163,11 +162,7 @@ export interface TabRecord {
 	 *  不入盘台账；不计「在跑」，行保留可排查。窗口回归自动恢复 running。 */
 	orphanAt?: string;
 	orphanReason?: string;
-	/** 自由笔记（补录十七）：每 tab 一条覆盖写，纯存原文；扩展不加工、
-	 *  不参与机械判断、不影响相位与计数；仅看板 --detail 显示。 */
-	note?: string;
-	noteUpdatedAt?: string;
-	noteAuthor?: string;
+
 	/** 在跑统计（快照合并所得，不入盘真源语义——渲染增强字段）。 */
 	live?: LiveStat;
 	/** §6 处置统计（补录十七：delivery-ledger 合并所得，渲染增强字段）。 */
@@ -652,6 +647,17 @@ export function countsCol(r: TabRecord, opts?: { full?: boolean }): string {
 	return parts.length ? parts.join(" · ") : "—";
 }
 
+/**
+ * 十列·待处置列取数（派遣上下文回带单⑤）：计数+⚑（从旧备注列拆出，口径同 countsCol）。
+ */
+export function pendingCol(r: TabRecord): string {
+	const c = countsOf(r);
+	const parts: string[] = [];
+	if (c.inCount > 0) parts.push(`待处置 ${c.inCount}`);
+	if (c.inQuestions > 0) parts.push(`⚑ ${c.inQuestions}`);
+	return parts.length ? parts.join(" · ") : "0";
+}
+
 /** 表头图例（~40 tokens，零 LLM）：让记号自解释，不必回查文档。 */
 export const BOARD_LEGEND =
 	"图例：待处置=契约在身的交回（未读=其中我未查看） · ⚑=等我回答 · 异常=需查证 · 挂账=已退/无窗行，义务未清 · 正文 tab_history 按需拉取";
@@ -1071,6 +1077,8 @@ export function renderBoard(
 		/** 历史折叠行数（2026-11-25 双视角归一单）：tab_board full 限量经数据参数传入；
 		 *  缺省 = zones.history.length 现算。消除「同刻 1 vs 2 单」双路径差。 */
 		historyFold?: { shown: number; total: number };
+		/** 派遣上下文回带单④：任务书查找（提醒行用）；缺省 = 提醒行降级形态不展开摘要。 */
+		taskbookLookup?: (id: string) => { id: string; at?: string; summary: string } | undefined;
 	},
 ): string {
 	const nowMs = opts?.nowMs ?? Date.now();
@@ -1135,6 +1143,9 @@ const indexCol = (label: string): string => {
 		turns: string;
 		age: string;
 		ctx: string;
+		task: string;
+		pending: string;
+		lastReply: string;
 		status: string;
 	}
 	const rows: RowCols[] = [];
@@ -1153,6 +1164,10 @@ const indexCol = (label: string): string => {
 			// bash 预算闸门标记（拍板④）：非零才出现，最小呈现。
 			// 格式终稿残留清理④（2026-11-24）：本席空闲时状态「空闲」非空串——空串曾渲染为「—」。
 			status: [lc0.bashBudgetTag || "", "空闲"].filter(Boolean).join(" · "),
+			// ⑤十列：本席行任务/待处置/最后回复恒空（自监控行）。
+			task: "",
+			pending: "",
+			lastReply: "",
 		});
 	}
 	const debtDividerPending = false;
@@ -1163,8 +1178,10 @@ const indexCol = (label: string): string => {
 	for (const r of [...listRows].sort((a, b) => urgencyRank(a) - urgencyRank(b))) {
 		const lc = liveCols(r.live, nowMs);
 		const tag = identityOf(r.label);
-		const status = countsCol(r, { full: opts?.collapse === false }) + (isAnomalousRow(r, opts) ? " · ⚠异常" : "") + (r.summary ? ` · ${oneLineN(r.summary, 40)}` : "");
-		const phase = `${mechPhaseOf(r)}${mechPhaseOf(r) === "回合内" ? toolRunningTag(r.live, nowMs) : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}`;
+		// 十列终稿：状态列 = 相位 + ⚠异常（异常留在状态列）；计数拆待处置列；
+		// 摘要拆最后回复列；摘要槽（r.summary）退役。
+		const phase = `${mechPhaseOf(r)}${mechPhaseOf(r) === "回合内" ? toolRunningTag(r.live, nowMs) : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}` +
+			(isAnomalousRow(r, opts) ? " · ⚠异常" : "");
 		rows.push({
 			index: indexCol(r.label),
 			identity: tag ? `[${tag}]` : "—",
@@ -1173,7 +1190,11 @@ const indexCol = (label: string): string => {
 			turns: lc.turns,
 			age: lc.age,
 			ctx: lc.ctx,
-			status,
+			// ⑤十列（派遣上下文回带单，2026-11-25）：任务/待处置/最后回复，纯机械投影。
+			task: r.activeTaskSummary ?? "",
+			pending: pendingCol(r),
+			lastReply: r.lastDeliverSummary ?? "",
+			status: "",
 		});
 	}
 	// 列宽 = 各列最大显示宽度（表头参与计量）。
@@ -1187,11 +1208,13 @@ const indexCol = (label: string): string => {
 		const wid = modelIndexOf(label);
 		return wid === undefined ? label : `${wid}·${label}`;
 	};
-	const headCells = [showIndex ? "序号" : "", "身份", "标签", "状态", "对话轮数", "运行时长", "上下文", "备注"].filter(Boolean);
+	// 十列终稿（派遣上下文回带单⑤，2026-11-25 拍板）：
+	// 序号|身份|标签|状态|对话轮数|运行时长|上下文|任务|待处置|最后回复——备注概念整体退役。
+	const headCells = [showIndex ? "序号" : "", "身份", "标签", "状态", "对话轮数", "运行时长", "上下文", "任务", "待处置", "最后回复"].filter(Boolean);
 	const cellOf = (row: RowCols, i: number): string => {
 		// 标签列呈现层翻译（序号化三件套②）：label → 「{index}·{label}」；其余列原样。
 		if (i === (showIndex ? 2 : 1)) return displayLabel(row.label);
-		const picked = [row.index, row.identity, row.label, row.phase, row.turns, row.age, row.ctx, row.status].filter((_, j) => (j === 0 ? showIndex : true));
+		const picked = [row.index, row.identity, row.label, row.phase, row.turns, row.age, row.ctx, row.task, row.pending, row.lastReply, row.status].filter((_, j) => (j === 0 ? showIndex : true));
 		return picked[i];
 	};
 	const widths = headCells.map((h, i) => Math.max(dispWidth(h), ...rows.map((row) => dispWidth(cellOf(row, i)))));
@@ -1235,10 +1258,8 @@ const indexCol = (label: string): string => {
 					lines.push(`    另有 ${dp.total - dp.rows.length} 条非 kind=${opts.detailKind} 待处置（--detail 不带 kind 过滤查看）`);
 				}
 			}
-			if (r.note) {
-				const stale = noteStale(r.noteUpdatedAt, nowMs);
-				lines.push(`    ${r.label} Note${stale ? "（已超 7 天未更新，可能过期）" : ""}: ${oneLineN(r.note, 200)}`);
-			}
+			// ④回执头提醒行（派遣上下文回带单，2026-11-25）：--detail 回执字段区同款一行。
+			lines.push(`    ${r.label} ${taskbookReminderLine({ inReplyTo: (r as TabRecord).lastDeliverInReplyTo ?? null, ...((r as TabRecord).lastDeliverAt ? { at: (r as TabRecord).lastDeliverAt } : {}) }, opts?.taskbookLookup)}`);
 		}
 	}
 	if ((opts?.historyFold ? opts.historyFold.total : zones.history.length) > 0 && opts?.collapse !== false) {
@@ -1587,7 +1608,6 @@ export function portfolioView(
 			...(r.closedReason ? { closedReason: r.closedReason } : {}),
 			...(r.deadAt ? { deadAt: r.deadAt, ...(r.deadReason ? { deadReason: r.deadReason } : {}) } : {}),
 			...(r.orphanAt ? { orphanAt: r.orphanAt, ...(r.orphanReason ? { orphanReason: r.orphanReason } : {}) } : {}),
-			...(r.note ? { note: r.note, ...(r.noteUpdatedAt ? { noteUpdatedAt: r.noteUpdatedAt } : {}), ...(r.noteAuthor ? { noteAuthor: r.noteAuthor } : {}) } : {}),
 			...(fieldCap != null && r.outcome ? { outcome: truncatePortfolioField(r.outcome, fieldCap) } : r.outcome ? { outcome: r.outcome } : {}),
 			...(fieldCap != null && r.changes ? { changes: truncatePortfolioField(r.changes, fieldCap) } : r.changes ? { changes: r.changes } : {}),
 			...(fieldCap != null && r.openItems ? { openItems: truncatePortfolioField(r.openItems, fieldCap) } : r.openItems ? { openItems: r.openItems } : {}),

@@ -58,7 +58,6 @@ export interface ProjectionTab {
 	lastDispositionAt: Map<string, string>;
 	/** 死信作废的 deliveryId 集（§8 void：默认视图隐藏，记录仍在）。 */
 	voidedIds: Set<string>;
-	note?: string;
 	/** P3b 承诺清单：任务一句话（spawn 提取写入；adopt/reopen 继承；fold 取首个非空，不可原地改写）。 */
 	goal?: string;
 	/** 契约标记（拍板⑥）：派遣流 spawn 的 originSessionId=派遣席会话 id；在身 ⇒ open 契约。 */
@@ -274,7 +273,6 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 					if (legacy.lastReadAt && (!t.lastReadAt || legacy.lastReadAt > t.lastReadAt)) t.lastReadAt = legacy.lastReadAt;
 					if (legacy.startedAt && (!t.startedAt || legacy.startedAt < t.startedAt)) t.startedAt = legacy.startedAt;
 					if (legacy.goal && !t.goal) t.goal = legacy.goal;
-					if (legacy.note !== undefined && t.note === undefined) t.note = legacy.note;
 					if (legacy.lastInterventionAt && (!t.lastInterventionAt || legacy.lastInterventionAt > t.lastInterventionAt)) t.lastInterventionAt = legacy.lastInterventionAt;
 					tabs.delete(e.tab);
 				}
@@ -390,9 +388,6 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 				t.unacked.delete(id);
 				break;
 			}
-			case "note":
-				t.note = e["text"] as string;
-				break;
 			case "void":
 				// 死信逻辑作废（BOARD-EVENTS-UNIFY §8）：默认视图隐藏，记录仍在
 				t.voidedIds.add((e["recordId"] as string) ?? "");
@@ -559,7 +554,6 @@ interface SnapshotTabJson {
 	lastExitAt?: string;
 	lastInterventionAt?: string;
 	voided: string[];
-	note?: string;
 	goal?: string;
 	startedAt?: string;
 	deliverCount: number;
@@ -605,7 +599,6 @@ function projectionToSnapshot(proj: Projection, stamps: Record<string, [number, 
 			...(t.lastExitAt ? { lastExitAt: t.lastExitAt } : {}),
 			...(t.lastInterventionAt ? { lastInterventionAt: t.lastInterventionAt } : {}),
 			voided: [...t.voidedIds],
-			...(t.note !== undefined ? { note: t.note } : {}),
 			...(t.goal !== undefined ? { goal: t.goal } : {}),
 			...(t.startedAt !== undefined ? { startedAt: t.startedAt } : {}),
 			...(t.originSessionId ? { originSessionId: t.originSessionId } : {}),
@@ -636,7 +629,6 @@ function snapshotToProjection(s: SnapshotFileJson): Projection {
 				...((t as { lastExitAt?: string }).lastExitAt ? { lastExitAt: (t as { lastExitAt?: string }).lastExitAt } : {}),
 				...((t as { lastInterventionAt?: string }).lastInterventionAt ? { lastInterventionAt: (t as { lastInterventionAt?: string }).lastInterventionAt } : {}),
 				voidedIds: new Set(t.voided),
-				...(t.note !== undefined ? { note: t.note } : {}),
 				...(t.goal !== undefined ? { goal: t.goal } : {}),
 				...(t.startedAt !== undefined ? { startedAt: t.startedAt } : {}),
 				...((t as { originSessionId?: string }).originSessionId ? { originSessionId: (t as { originSessionId?: string }).originSessionId } : {}),

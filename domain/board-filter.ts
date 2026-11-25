@@ -41,7 +41,6 @@ function corpusOf(r: TabRecord): string {
 		r.outcome ?? "",
 		r.changes ?? "",
 		r.openItems ?? "",
-		r.note ?? "",
 		r.live?.lastAction ?? "",
 		r.live?.model ?? "",
 	]

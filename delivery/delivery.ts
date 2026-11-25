@@ -148,6 +148,8 @@ export interface SettleDeliveryDeps {
 	now?: () => string;
 	/** 上一封已投正文：相同则跳过（连续 settle 不重复投同一段话）。 */
 	skipSameAs?: string | undefined;
+	/** 本 tab 最后认领的 downlink id（②in-reply-to 机械关联）：有则盖在 deliver 事件上。 */
+	lastClaimedDownlinkId?: string | undefined;
 }
 
 export interface SettleDeliveryOutcome {
@@ -158,6 +160,8 @@ export interface SettleDeliveryOutcome {
 	unclassified?: boolean;
 	/** 本次投递的正文（供调用方记 skipSameAs）。 */
 	text?: string;
+	/** ②关联面：本封回执盖的 downlink id（供调用方呈现/对账）。 */
+	inReplyTo?: string;
 }
 
 /**
@@ -192,6 +196,7 @@ export async function deliverOnSettle(deps: SettleDeliveryDeps): Promise<SettleD
 		unclassified,
 		tabSessionId: deps.tabSessionId,
 		turn: reply.turn,
+		...(deps.lastClaimedDownlinkId ? { inReplyTo: deps.lastClaimedDownlinkId } : {}),
 	};
 	const mail = writeMailChecked({
 		kind: "delivery",
@@ -214,6 +219,7 @@ export async function deliverOnSettle(deps: SettleDeliveryDeps): Promise<SettleD
 		kind,
 		unclassified,
 		text: reply.text,
+		...(deps.lastClaimedDownlinkId ? { inReplyTo: deps.lastClaimedDownlinkId } : {}),
 		message:
 			`delivered to the origin mailbox (kind: ${kind}${unclassified ? " · 未分类，按结论处理" : ""}; ` +
 			"rendered directly to the user there; answers come back as [steer from dispatcher] messages).",

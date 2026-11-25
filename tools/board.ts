@@ -33,6 +33,7 @@ import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from ".
 import { emitEvent, projectForTab, readEmitFailures } from "../core/events.ts";
 import { deliveryReconcileLine, reconcileDeliveryEvents } from "../delivery/delivery-reconcile.ts";
 import { readProjection, projectionRowFor, tabLevelReadNeeded, selfDeliverSessionIds } from "../domain/projection.ts";
+import { collectTaskbooks, renderTaskbookList, renderTaskbookFull, matchTaskbookId, taskbookReminderLine, fallbackTaskbookFromSession, latestDeliverInfo } from "../domain/taskbook.ts";
 import { presentedAnomaly, resolveRecentWindowMs, resolveFullLimit, boundHistoryRows, BOARD_FULL_LIMIT_DEFAULT, BOARD_FULL_LIMIT_CAP } from "../domain/board/board-render.ts";
 import type { AnomalyWindowContext } from "../domain/board/board-render.ts";
 import { reconcileLedgersFireAndForget } from "../board/reconcile.ts";
@@ -160,7 +161,10 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			label: Type.Optional(Type.String({ description: "Tab label, exact or prefix (from tab_board). Resolves via registry, then the event log — works for exited/closed tabs. A prefix matching several tabs is an explicit error." })),
 			sessionId: Type.Optional(Type.String({ description: "Session id of the tab (from list_sessions or tab_history footer). Locates the session file read-only." })),
 			view: Type.Optional(
-				Type.String({ description: '"summary" | "messages" | "full" | "tree" | "raw". Default "summary".' }),
+				Type.String({ description: '"summary" | "messages" | "full" | "tree" | "raw" | "taskbook". Default "summary". taskbook = dispatch task books for this tab (no id = list all; id = full text of one).', }),
+			),
+			taskbookId: Type.Optional(
+				Type.String({ description: 'With view="taskbook": specific downlink id (exact or unique prefix). Omit = list all task books.' }),
 			),
 			fromTurn: Type.Optional(Type.Number({ description: "First turn to include (inclusive, 1-based)." })),
 			toTurn: Type.Optional(Type.Number({ description: "Last turn to include (inclusive)." })),
@@ -214,7 +218,28 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				} catch { /* 门禁读点异常：保守不拦（护栏是教学性反馈，非安全边界） */ }
 				return { display: params.label ?? params.sessionId ?? params.windowId ?? "target" };
 			};
-			const readAndRender = (sessionFile: string, display: string) => {
+			const readAndRender = (sessionFile: string, display: string, resolvedSessionId?: string) => {
+				// view=taskbook（派遣上下文回带单③）：不带参 = 列出全部任务书；带 id = 单封全文。
+				if (params.view === "taskbook") {
+					const sid = resolvedSessionId;
+					if (!sid) {
+						return textResult(`Error: view=taskbook needs the tab's sessionId（无 sessionId 无法寻址任务书；用 label/windowId 定位或 list_sessions 取 id）`);
+					}
+					const entries = collectTaskbooks(resolveStateRoot(), sid);
+					if (entries.length === 0) {
+						// 兑底 = 工人 session 首条消息（事件流缺失时降级重建，只一条）
+						const fb = fallbackTaskbookFromSession(sessionFile);
+						if (fb) {
+							return textResult(params.taskbookId ? `Error: 事件流无 downlink，兑底不可按 id 取件。${fb.summary}` : renderTaskbookList([fb], sid));
+						}
+						return textResult(renderTaskbookList([], sid));
+					}
+					if (params.taskbookId) {
+						const m = matchTaskbookId(entries, params.taskbookId);
+						return textResult("error" in m ? `Error: ${m.error}` : renderTaskbookFull(m.entry));
+					}
+					return textResult(renderTaskbookList(entries, sid));
+				}
 				const view: HistoryView =
 					params.view === "messages" || params.view === "full" || params.view === "tree" || params.view === "raw"
 						? params.view
@@ -243,7 +268,16 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 					// 未读层销读：summary 拉取只销最新一条，full/messages 全销（机械，零 LLM）
 					// 未读层销读：summary 拉取只销最新一条，full/messages 全销（机械，零 LLM）
 				emitReadEvents(display, view === "summary" ? "summary" : "full");
-					return textResult(out.text);
+				// ④回执头提醒行（派遣上下文回带单）：summary 取回执正文时机械前置。
+				if (view === "summary" && resolvedSessionId) {
+					const info = latestDeliverInfo(resolveStateRoot(), resolvedSessionId);
+					if (info) {
+						const entries = collectTaskbooks(resolveStateRoot(), resolvedSessionId);
+						const reminder = taskbookReminderLine(info, (id) => entries.find((e) => e.id === id));
+						return textResult(`${reminder}\n${out.text}`);
+					}
+				}
+				return textResult(out.text);
 				} catch (err) {
 					return textResult(
 						`Error reading session file for tab ${display}: ${err instanceof Error ? err.message : String(err)}`,
@@ -273,7 +307,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 							{ sessionId: tab.sessionId },
 							{ registryTabs: openRegistry().load() },
 						);
-						if (!("error" in byId)) return readAndRender(byId.sessionFile, tab.label ?? tab.windowId);
+						if (!("error" in byId)) return readAndRender(byId.sessionFile, tab.label ?? tab.windowId, tab.sessionId);
 					}
 					return textResult(
 						`Error: tab ${tab.label ?? tab.windowId} has no session file recorded` +
@@ -282,7 +316,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 								: "."),
 					);
 				}
-				return readAndRender(tab.sessionFile, tab.label ?? tab.windowId);
+				return readAndRender(tab.sessionFile, tab.label ?? tab.windowId, tab.sessionId);
 			}
 			// 补录二十二①③：文件回退路径——tmux 不可达，或按 label/sessionId 定位
 			// （含已自退/已回执 tab：registry 已被 reconcile 清掉时走事件日志）。只读，不写目标会话。
@@ -299,6 +333,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			return readAndRender(
 				resolved.sessionFile,
 				resolved.label ?? resolved.sessionId ?? params.windowId ?? resolved.sessionFile,
+				resolved.sessionId,
 			);
 		},
 	});

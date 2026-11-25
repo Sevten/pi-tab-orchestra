@@ -1,6 +1,5 @@
 /**
- * 台账对账 GC + tab_note（补录十六）单测：reconcile-core 纯逻辑、
- * reconcile 磁盘接线（注入存活集合）、writeTabNote、渲染 detail 显示。
+ * 台账对账 GC 单测：reconcile-core 纯逻辑、reconcile 磁盘接线（注入存活集合）。
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -10,7 +9,6 @@ import { join } from "node:path";
 
 import {
 	applyDeadRows,
-	buildNotePatch,
 	deadRowsInLedger,
 	freshLabelsFromSnapshots,
 	isTabAliveByLabel,
@@ -21,7 +19,7 @@ import {
 	LEGACY_FRESH_MIN_ENV_VAR,
 	DEFAULT_LEGACY_FRESH_MIN,
 } from "../domain/reconcile-core.ts";
-import { renderBoard, noteStale, type TabRecord } from "../domain/board/board-render.ts";
+import { renderBoard, type TabRecord } from "../domain/board/board-render.ts";
 
 const NOW = "2026-11-09T02:00:00.000Z";
 const NOW_MS = Date.parse(NOW);
@@ -86,57 +84,6 @@ test("staleSnapshotFiles：只挑过期 .status.json", () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* A tab_note：补丁组装 + 写入 + 渲染                                    */
-/* ------------------------------------------------------------------ */
-
-test("buildNotePatch：覆盖写与空串清除", () => {
-	const set = buildNotePatch("old", " 新笔记 ", "origin", NOW);
-	assert.equal(set.cleared, false);
-	assert.equal(set.patch.note, " 新笔记 "); // 纯存原文（只 trim 判空，不改正文）
-	assert.equal(set.patch.noteUpdatedAt, NOW);
-	assert.equal(set.patch.noteAuthor, "origin");
-	const clear = buildNotePatch("old", "  ", "origin", NOW);
-	assert.equal(clear.cleared, true);
-	assert.equal(clear.patch.note, undefined);
-});
-
-test("tab_note 事件化（P3a）：note 落事件、投影 fold 取最新；不写台账文件", async () => {
-	const root = mkdtempSync(join(tmpdir(), "pps-note-"));
-	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = root;
-	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = join(root, "board");
-	const { emitEvent } = await import("../core/events.ts");
-	const { readProjection } = await import("../domain/projection.ts");
-	try {
-		// note 落事件（P3a：tab_note 工具不再写台账文件，直接 emit）
-		emitEvent({ type: "note", tab: "tab-a", text: "第一版", by: "origin", at: NOW });
-		emitEvent({ type: "note", tab: "tab-a", text: "第二版", by: "origin", at: "2026-11-09T03:00:00.000Z" });
-		const proj = readProjection(root);
-		assert.ok(!proj.degraded);
-		assert.equal(proj.tabs.get("tab-a")?.note, "第二版"); // fold 取最新
-		// 台账文件不产生（P3a 红线：不再写旧格式）
-		assert.ok(!existsSync(join(root, "board", "s-note.json")));
-	} finally {
-		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
-		delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
-		rmSync(root, { recursive: true, force: true });
-	}
-});
-
-test("renderBoard --detail：笔记仅 detail 显示；超 7 天标灰提示；主表不占位", () => {
-	const fresh = rec({ label: "f", note: "观察用备注", noteUpdatedAt: NOW, noteAuthor: "origin" });
-	const stale = rec({ label: "s", note: "旧备注", noteUpdatedAt: new Date(NOW_MS - 8 * 24 * 3600 * 1000).toISOString(), noteAuthor: "origin" });
-	assert.equal(noteStale(fresh.noteUpdatedAt, NOW_MS), false);
-	assert.equal(noteStale(stale.noteUpdatedAt, NOW_MS), true);
-
-	const main = renderBoard([fresh], { nowMs: NOW_MS });
-	assert.ok(!main.includes("观察用备注"), "主表不占位");
-	const detail = renderBoard([fresh], { nowMs: NOW_MS, detail: true });
-	assert.ok(detail.includes("Note: 观察用备注"));
-	assert.ok(!detail.includes("可能过期"));
-	const detailStale = renderBoard([stale], { nowMs: NOW_MS, detail: true });
-	assert.ok(detailStale.includes("已超 7 天未更新，可能过期"));
-});
-
 /* ------------------------------------------------------------------ */
 /* B 磁盘接线：reconcileLedgers（注入存活集合，不依赖 tmux）              */
 /* ------------------------------------------------------------------ */

@@ -11,7 +11,7 @@
  * watchdog（C 告警前核对）使用——两个消费方共享同一函数，口径不漂移。
  */
 
-import { noteStale, type TabRecord, type TabStatus } from "./board/board-render.ts";
+import { type TabRecord, type TabStatus } from "./board/board-render.ts";
 
 export const DEAD_REASON_DEFAULT =
 	"窗口不在 tmux list-windows 且无存活进程（GC 对账推断）";
@@ -359,39 +359,4 @@ export function staleSnapshotFiles(
 	return entries
 		.filter((e) => e.name.endsWith(".status.json") && Number.isFinite(e.mtimeMs) && now - e.mtimeMs > cutoffMs)
 		.map((e) => e.name);
-}
-
-/* ------------------------------------------------------------------ */
-/* tab_note（A）：纯校验与组装                                          */
-/* ------------------------------------------------------------------ */
-
-export interface NotePatch {
-	note?: string;
-	noteUpdatedAt?: string;
-	noteAuthor?: string;
-}
-
-/**
- * 组装 tab_note 的台账行补丁：空串 = 清除（返回仅含 undefined 覆盖语义的
- * 空补丁，写盘方据此删字段）；非空 = 覆盖写原文 + 时间 + 作者。纯存原文，
- * 不加工、不做任何截断清洗（渲染端才截）。
- */
-export function buildNotePatch(
-	current: string | undefined,
-	note: string,
-	author: string,
-	now: string,
-): { patch: NotePatch; cleared: boolean } {
-	const trimmed = note.trim();
-	if (trimmed === "") {
-		return { patch: { note: undefined, noteUpdatedAt: undefined, noteAuthor: undefined }, cleared: true };
-	}
-	// 覆盖写：与现值相同也刷新 updatedAt（语义=最近确认）
-	void current;
-	return { patch: { note, noteUpdatedAt: now, noteAuthor: author || "origin" }, cleared: false };
-}
-
-/** 笔记过期与否（detail 标灰提示）；转发 board-core 的 noteStale，收口在此。 */
-export function isNoteStale(noteUpdatedAt: string | undefined, nowMs: number): boolean {
-	return noteStale(noteUpdatedAt, nowMs);
 }

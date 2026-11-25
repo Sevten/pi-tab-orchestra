@@ -365,6 +365,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			mailboxDir: self?.mailbox ?? s.mailboxDir,
 			sessionFile,
 			skipSameAs: s.lastDeliveredText,
+			// 派遣上下文回带单②（2026-11-25）：最后认领的 downlink id 机械盖在回执上
+			//（in-reply-to 关联，零 LLM；取数 = 会话文件 confirm 标记/claim 记录的进程内缓存）。
+			...(s.lastClaimedDownlinkId ? { lastClaimedDownlinkId: s.lastClaimedDownlinkId } : {}),
 		});
 		if (outcome.delivered && outcome.text) s.lastDeliveredText = outcome.text;
 	};
@@ -474,6 +477,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					by: "tab",
 					deliveryId: mail.id,
 					kind: p.kind,
+					...(p.inReplyTo ? { inReplyTo: p.inReplyTo } : {}),
 					// 机械摘要（2026-11-11 未读层/待处置条目）：正文首非空行截断 ~40 字，零 LLM
 					...(mechanicalSummary(p.text) ? { summary: mechanicalSummary(p.text) } : {}),
 					...(mail.evidence?.head ? { commit: mail.evidence.head } : {}),
@@ -1782,6 +1786,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// §2.1/§8-9：本会话作为 tab 收到的下行消息（任务书/追加任务）
 		// 立即注入为用户回合；上行投递仍在 onMail。
 		onDownlink(dl) {
+			// 派遣上下文回带单②（2026-11-25）：轮询路径认领即登记，settle 回执盖 inReplyTo。
+			s.lastClaimedDownlinkId = dl.id;
 			// **注入优先**（补录四十五硬纪律）+ 注入事务化（2026-11-20 事故单）：
 			// 返回 "consumed" 才删队列文件（mailbox tick）；"retry" = 文件保留
 			// 下一 tick 幂等重注入（downlinkId 去重防双投，mayReinject 门防

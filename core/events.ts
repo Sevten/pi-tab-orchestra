@@ -21,7 +21,7 @@ import { sanitizeLabel } from "./ui-util.ts";
 import { debugLog } from "./debug.ts";
 
 export const EVENT_TYPES = [
-	"spawn", "adopt", "reopen", "deliver", "read", "ack", "note", "downlink",
+	"spawn", "adopt", "reopen", "deliver", "read", "ack", "downlink",
 	"consume", "exit", "close", "reconcile", "void", "revoke", "system",
 	// 2026-11-11 审计必修 4：干预事件（steer/abort）——催办解除判据需要机械时点，
 	// 只靠「欠账清零/退场」会漏掉「人已经干预了但欠账还在」的情形。
@@ -350,7 +350,6 @@ export interface TabFoldState {
 	lastDeliverId?: string;
 	lastDeliverKind?: string;
 	lastAckDisposition?: string;
-	note?: string;
 	deliverCount: number;
 	ackCount: number;
 	downlinkCount: number;
@@ -387,9 +386,6 @@ export function foldEvents(events: TabEvent[]): Map<string, TabFoldState> {
 			case "ack":
 				f.ackCount++;
 				f.lastAckDisposition = e["disposition"] as string;
-				break;
-			case "note":
-				f.note = e["text"] as string;
 				break;
 			case "downlink":
 				f.downlinkCount++;

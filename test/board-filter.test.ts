@@ -24,7 +24,7 @@ function rec(label: string, extra: Partial<TabRecord> = {}): TabRecord {
 const rows: TabRecord[] = [
 	rec("api-abc", { outcome: "修好了 gate", changes: "a.ts", status: "reported" }),
 	rec("api-def", { pendingQuestions: 1 }),
-	rec("hub-xyz", { note: "等用户拍板", status: "exited" }),
+	rec("hub-xyz", { status: "exited" }),
 	rec("hub-old", { status: "closed", openItems: "遗留 GC" }),
 ];
 
@@ -53,9 +53,9 @@ test("status 五态：accepted values 过滤；非法值显式报错", () => {
 	assert.deepEqual(debt.rows.map((r) => r.label), ["hub-old"]);
 });
 
-test("q 模糊：corpus 命中 label/project/outcome/changes/openItems/note；大小写不敏感", () => {
+test("q 模糊：corpus 命中 label/project/outcome/changes/openItems；大小写不敏感（note 退役不命中）", () => {
 	assert.deepEqual(applyBoardFilter(rows, { q: "gate" }).rows.map((r) => r.label), ["api-abc"]);
-	assert.deepEqual(applyBoardFilter(rows, { q: "拍板" }).rows.map((r) => r.label), ["hub-xyz"]);
+	assert.deepEqual(applyBoardFilter(rows, { q: "拍板" }).rows.map((r) => r.label), [], "note 退役：q 不再命中 note（hub-xyz 行已无备注）");
 	assert.deepEqual(applyBoardFilter(rows, { q: "遗留" }).rows.map((r) => r.label), ["hub-old"]);
 	assert.deepEqual(applyBoardFilter(rows, { q: "DEMO" }).rows.length, 4);
 });

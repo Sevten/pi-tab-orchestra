@@ -91,6 +91,8 @@ export interface DeliveryPayload {
 	turn?: number;
 	/** 系统通知子类事实（kind = 系统通知时必有；§8-4）。 */
 	system?: SystemNotice;
+	/** 派遣上下文回带单②（2026-11-25）：本封回执对应的任务书 downlinkId（tab 侧机械盖，零 LLM）。 */
+	inReplyTo?: string;
 }
 
 /** tab 空闲自退留痕（tab→origin：告知“我走了”，含 sessionId 与退出时间）。 */

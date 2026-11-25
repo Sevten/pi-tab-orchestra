@@ -250,7 +250,7 @@ describe("补录二十八 三区呈现", () => {
 		const text = renderBoard(records, { nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: summary });
 		// 2026-11-21 看板合一：三区折叠为单表（身份|标签|相位|…|本行状态），挂账/异常进异常行与挂账计数
 		assert.match(text, /\| real-1 +\| 回合内 +\|/, "活窗区行在场");
-		assert.match(text, /\| debt-exited +\| 已退 +\|.*⚑ 1 · 待处置 2/, "已退有义务行在挂账区（计数行挂账 2 兜底）");
+		assert.match(text, /\| debt-exited +\| 已退 +\|.*待处置 2 · ⚑ 1/, "已退有义务行在挂账区（十列终稿：待处置列 = 计数+⚑）");
 		// 机械对账拍板 C（2026-11-24）：无主快照行无窗即死——ghost 三行全标 dead-inferred，
 		// 不再有「空闲（快照）」异常行；其待处置义务由 board.ts 孤儿投递行层呈现（非本纯函数层）。
 		assert.ok(!/\| ghost-1 +\|/.test(text) && !/\| ghost-2 +\|/.test(text) && !/\| ghost-debt +\|/.test(text), "无主快照行死亡后不进视图");
@@ -280,7 +280,7 @@ describe("补录二十八 三区呈现", () => {
 	it("④待处置/⚑ 义务标记在挂账区正确呈现", () => {
 		const { records, summary } = zoneScene();
 		const text = renderBoard(records, { nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: summary });
-		assert.match(text, /\| debt-exited +\|.*⚑ 1 · 待处置 2/m, "已退有义务行带 ⚑/待处置 状态");
+		assert.match(text, /\| debt-exited +\|.*待处置 2 · ⚑ 1/m, "已退有义务行带待处置/⚑（十列终稿待处置列）");
 	});
 
 	it("⑤计数函数与三区同域：countsLine/countsKey 认 ownership", () => {

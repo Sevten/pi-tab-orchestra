@@ -6,7 +6,6 @@
  *   Phase 8 前台切换与交接（§2.6；纯逻辑在 handoff.ts，这里只接线）；
  * - tab_close：分级关窗（graceful /quit → kill 兜底）+ close 事件审计；
  * - tab_reopen：零消息重开持久会话（补录六）；
- * - tab_note：tab 自由备注（P3a 只落事件）。
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -508,41 +507,6 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 					(managed ? "Registered as manual-managed (visible in /tabs, no report contract)." : "Not registered (PI_PPS_REOPEN_MANAGED=0).") +
 					(nameBackfilled ? " Session name backfilled to the tab label." : ""),
 				);
-		},
-	});
-
-	pi.registerTool({
-		name: "tab_note",
-		label: "Tab free-form note (overwrite)",
-			description:
-			"Set one free-form note per tab (overwrite semantics; empty string = clear). Stored verbatim; the extension " +
-			"never processes it or uses it in any mechanical judgment — it does not affect phase or counts. " +
-			"Shown only in tab_board --detail (greyed hint when older than 7 days).",
-		parameters: Type.Object({
-			windowId: Type.String({ description: "tmux window id of the tab (from tab_board or /tabs)." }),
-			note: Type.String({ description: "Note text; empty string clears the note." }),
-		}),
-		async execute(_id, params, _signal, _onUpdate, ctx) {
-			try {
-				const sid = ctx.sessionManager.getSessionId();
-				if (!sid) return textResult("Error: no session id; cannot address the ledger.");
-				const tab = openRegistry().load().find((t) => t.windowId === params.windowId);
-				if (!tab) {
-					return textResult(`Error: window ${params.windowId} is not in the registry (unknown or already reconciled away).`);
-				}
-				// P3a：note 只落事件（不再写台账文件）；投影 fold 取最新，看板叠加消费
-				emitEvent({
-					type: "note",
-					tab: tab.label,
-					project: tab.project,
-					...(tab.sessionFile ? { sessionId: sessionIdFromSessionFile(tab.sessionFile) } : {}),
-					text: params.note,
-					by: "origin",
-				});
-				return textResult(params.note ? `Note saved for ${tab.label} (overwrite; only shown in tab_board --detail).` : `Note cleared for ${tab.label}.`);
-			} catch (err) {
-				return textResult(`Error writing tab note: ${err instanceof Error ? err.message : String(err)}`);
-			}
 		},
 	});
 

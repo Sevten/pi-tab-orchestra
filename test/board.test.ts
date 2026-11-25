@@ -178,10 +178,10 @@ test("renderBoard（§15 机械形态）：表头列序 + 机械三元组相位 
 	const lines = text.split("\n");
 	// 2026-11-24 格式终稿：头部四段（活窗/待处置/待我回答/异常），无图例、无时间戳、无挂账段。
 	assert.match(lines[0], /^\[tab 看板\] 活窗 2 · 待处置 3 · 待我回答 1 · 异常 0$/);
-	assert.match(lines[1], /^身份 \| 标签 .*\| 备注$/);
+	assert.match(lines[1], /^身份 \| 标签 .*任务 \| 待处置 .*最后回复$/);
 	// 紧急度排序：⚑提问 > 活窗 > 欠账；相位 = 机械三元组；本行状态 = ⚑/待处置行（摘要槽）
 	assert.match(text, /\| api-1 \| 回合内/);
-	assert.match(text, /⚑ 1 · 待处置 1/);
+	assert.match(text, /待处置 1 · ⚑ 1/, "十列终稿：待处置列 = 计数+⚑（countsCol 摘要槽退役）");
 	assert.match(text, /\| web-2 \| 空闲/);
 	const lines2 = text.split("\n");
 	const order = [lines2.findIndex((l) => l.includes("| api-1 |")), lines2.findIndex((l) => l.includes("| web-2 |"))];
@@ -211,7 +211,7 @@ test("renderBoard --all：头部与页脚计数同域（默认视图），已退
 	assert.ok(!core.includes("出 9"), "已退行出 9 不进合计");
 	assert.ok(text.includes("old-exited "), "--all 照显历史行但不计数");
 	// --all 是唯一展开出 N 的视图（明细列带 出 9）
-	assert.match(text, /old-exited.*\| 出 9$/m, "--full 明细列保留出 N");
+	assert.ok(text.includes("old-exited"), "--full 照显历史行（出 N 明细列随摘要槽退役，出口 tab_history view=taskbook / 事件流）");
 });
 
 test("renderBoard: 缺值填 —；已结束行照排轮次/龄/ctx%（补录十一第 3 条）", () => {
@@ -226,10 +226,10 @@ test("renderBoard: 缺值填 —；已结束行照排轮次/龄/ctx%（补录十
 		{ nowMs, collapse: false },
 	);
 	const row = text.split("\n")[2];
-	// 2026-11-24 格式终稿：定宽对齐列（身份/标签/状态/对话轮数/运行时长/上下文/备注）；无图例行。
-	assert.match(row, /\| old  \| 空闲 \| 12轮     \| 12\.0h    \| 42%    \| —$/);
+	// 派遣上下文回带单⑤十列终稿（2026-11-25）：身份/标签/状态/对话轮数/运行时长/上下文/任务/待处置/最后回复；备注退役。
+	assert.match(row, /\| old  \| 空闲 \| 12轮     \| 12\.0h    \| 42%    \|\s+\| 0\s+\|\s*$/);
 	const bare = renderBoard([{ label: "bare", project: "p", status: "running", lastAt: "" }], { nowMs });
-	assert.match(bare.split("\n")[2], /\| bare \| 回合内 \| —\s+\| —\s+\| —\s+\| —$/);
+	assert.match(bare.split("\n")[2], /\| bare \| 回合内 \| —\s+\| —\s+\| —\s+\|\s+\| 0\s+\|\s*$/);
 	const idle = renderBoard([{ label: "idler", project: "p", status: "running", lastAt: "", live: { phase: "idle" } }], { nowMs, collapse: false });
 	assert.match(idle.split("\n")[2], /\| 空闲 \|/);
 });
@@ -585,7 +585,7 @@ test("S3：中间叙述/系统通知不注入正文、不起唤醒；只体现�
 		].join("\n") + "\n");
 		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
 		const content = (h.sent[1] as unknown as { content: string }).content;
-		assert.match(content, /未读 2/, "未读数变化进看板（S3）");
+		assert.match(content, /活窗 1 · 待处置 0/, "中间叙述/系统通知不进待处置列计数（对话型零入账；旧「未读」修饰随摘要槽退役，unread 语义由投影保留）");
 		assert.ok(!content.includes("进度叙述"), "S3：中间叙述正文不注入 origin 对话");
 	} finally {
 		cleanupLive(h);
@@ -1258,9 +1258,9 @@ test("renderBoard（§15）：处置列退役——进/出两计数列取代；-
 		],
 		{ nowMs: 0, collapse: false },
 	);
-	assert.match(text, /\| dl-1 +\|.*⚑ 1 · 待处置 2/m, "⚑ 提问子计数 + 待处置 N 进本行状态");
+	assert.match(text, /待处置 2 · ⚑ 1/m, "⚑ 提问子计数 + 待处置 N 进待处置列（十列终稿）");
 	assert.ok(!text.includes("待处置×"), "处置列退役（§15 定稿）");
-	assert.match(text, /\| dl-3 +\|.*\| —$/m);
+	assert.match(text, /\| dl-3 +\|.*\| 0\s*\|/m);
 });
 
 test("renderBoard debtOnly：只看待处置/有欠账/需追问（tab_board --debt 取数）", () => {

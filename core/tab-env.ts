@@ -127,7 +127,9 @@ export function writeDownlink(
 			`downlink post-write verification failed (NOT delivered): path=${target} missing or empty after writeFileSync`,
 		);
 	}
-	// 事件日志双写（BOARD-EVENTS-UNIFY P1）：downlink（tab 侧机器行为，写失败不致命）
+	// 事件日志双写（BOARD-EVENTS-UNIFY P1）：downlink（tab 侧机器行为，写失败不致命）。
+	// 派遣上下文回带单①（2026-11-25）：originSessionId = 检索锚点（任务书取件按需化，
+	// 主源 = 事件流；mailbox 队列文件退为纯触发器）。
 	emitEvent({
 		type: "downlink",
 		sessionId: mail.targetSessionId,
@@ -135,6 +137,7 @@ export function writeDownlink(
 		downlinkId: id,
 		by: "origin",
 		task: mail.task === true,
+		...(mail.sender.sessionId ? { originSessionId: mail.sender.sessionId } : {}),
 	}, { text: mail.text });
 	return full;
 }

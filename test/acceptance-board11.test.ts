@@ -48,7 +48,7 @@ function projectionFingerprint(root: string): string {
 		tab: t.tab, phase: t.phase, sessionId: t.sessionId,
 		deliverCount: t.deliverCount, ackCount: t.ackCount,
 		unacked: [...t.unacked.keys()], voided: [...t.voidedIds].sort(),
-		note: t.note, goal: t.goal,
+		goal: t.goal,
 	})).sort((a, b) => a.tab.localeCompare(b.tab));
 	return JSON.stringify({ degraded: p.degraded, tabs, debts: p.debts });
 }
@@ -63,7 +63,6 @@ test("§11-1 可重建：删 snapshot.json 后 readProjection 输出与删除前
 		ev({ type: "spawn", tab: "alpha", sessionId: "s1", goal: "做 A" }),
 		ev({ type: "deliver", tab: "alpha", deliveryId: "d1", kind: "结论", settledAt: AT }),
 		ev({ type: "ack", tab: "alpha", deliveryId: "d1", disposition: "已交付" }),
-		ev({ type: "note", tab: "alpha", text: "备注一" }),
 	]);
 	seedEvents(root, "proj-b", [
 		ev({ type: "spawn", tab: "beta", sessionId: "s2" }),

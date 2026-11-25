@@ -61,7 +61,6 @@ export const DEFAULT_EXEMPT_SELF_TOOLS = [
 	"tab_steer",
 	"tab_abort",
 	"tab_close",
-	"tab_note",
 	"tab_urgent",
 	"tab_handoff",
 	"tab_reopen",

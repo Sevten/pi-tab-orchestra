@@ -77,7 +77,6 @@ describe("events 写侧 API", () => {
 		const root = mk();
 		appendEvent(root, { type: "spawn", tab: "a", sessionId: "s1" });
 		appendEvent(root, { type: "deliver", tab: "a", sessionId: "s1", kind: "提问", deliveryId: "d1" });
-		appendEvent(root, { type: "note", tab: "a", sessionId: "s1", text: "备注X" });
 		appendEvent(root, { type: "downlink", tab: "a", sessionId: "s1", downlinkId: "dl1" });
 		appendEvent(root, { type: "consume", tab: "a", sessionId: "s1", messageId: "dl1" });
 		appendEvent(root, { type: "ack", tab: "a", sessionId: "s1", deliveryId: "d1", disposition: "已交付" });
@@ -88,7 +87,7 @@ describe("events 写侧 API", () => {
 			{
 				tab: "a", sessionId: "s1", phase: "closed",
 				lastDeliverId: "d1", lastDeliverKind: "提问",
-				lastAckDisposition: "已交付", note: "备注X",
+				lastAckDisposition: "已交付",
 				deliverCount: 1, ackCount: 1, downlinkCount: 1, consumeCount: 1,
 			},
 		);

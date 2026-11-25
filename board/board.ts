@@ -95,7 +95,11 @@ import {
 	type DeliveryRecord,
 } from "../domain/dispositions.ts";
 // BOARD-EVENTS-UNIFY P2：读侧投影（TabView/DebtView 由事件日志 fold；degraded 保守降级）
-import { readProjection, projectionRowFor, unansweredQuestions, TERMINAL_PHASES, type ProjectionResult } from "../domain/projection.ts";
+import { readProjection, projectionRowFor, unansweredQuestions, TERMINAL_PHASES, type ProjectionResult, type ProjectionTab } from "../domain/projection.ts";
+import { getBlob, type TabEvent } from "../core/events.ts";
+import { readAllDownlinkEvents, readAllDeliverEvents, taskbookSummary } from "../domain/taskbook.ts";
+import { readAllTabEvents } from "../domain/dead-tab-lookup.ts";
+import { resolveStateRoot } from "../domain/dispositions.ts";
 import type { TabCounts, IdentityTag } from "../domain/board/board-render.ts"; // §15 门铃行带名差集（进/出计数）
 import { identityTagResolver, identityTagOf } from "../domain/board/board-render.ts";
 import { applyEventOverlay } from "../domain/dispositions.ts";
@@ -304,8 +308,6 @@ export function readMergedLedger(sessionId: string): BoardLedger {
  */
 
 /**
- * tab_note 写入（退役，P3a）：不再写磁盘台账；tab_note 工具直接落 note 事件，
- * 投影 fold 取最新、看板叠加消费（collectRecords note 叠加）。
  */
 
 /** 本机全部状态快照压成看板需要的最小形状（含补录二在跑统计字段 + 补录四错误栏 + 补录十一来源判定）。 */
@@ -370,7 +372,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	const now = new Date();
 	const records: TabRecord[] = extractTabRecords(entries);
 	// P3a 读路径收敛：旧台账文件只读回放（不再写入，写入点已退役）；
-	// 相位/处置/note 权威态 = 事件投影叠加。
+	// 相位/处置权威态 = 事件投影叠加。
 	let ledger = loadLedger(sessionId || "unknown");
 	ledger = pruneLedger(ledger, ttlMs(), now.getTime());
 	mergeIntoLedger(ledger, records, now.toISOString());
@@ -493,8 +495,18 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 				if (TERMINAL_PHASES.has(pt.phase) && !TERMINAL_TAB_STATUS.has(r.status)) {
 					r.status = pt.phase;
 				}
-				// note（tab_note）：事件 fold 取最新覆盖
-				if (pt.note !== undefined && pt.note !== "") r.note = pt.note;
+				// 派遣上下文回带单⑤（2026-11-25）：最后回复列 + 回执提醒行取数。
+				// 十列·最后回复 = 最近 deliver 正文首行摘要 ≤30 字（事件层 lastDeliverSummary，
+				// 由 lastDeliverSummaryOf 从事件流投影回填）；lastDeliverInReplyTo/At 供 --detail 提醒行。
+				const ld = lastDeliverOf(pt);
+				if (ld) {
+					r.lastDeliverSummary = ld.summary;
+					if (ld.inReplyTo) r.lastDeliverInReplyTo = ld.inReplyTo;
+					r.lastDeliverAt = ld.at;
+				}
+				// 十列·任务列 = 活跃 downlink 正文首行【】≤30 字（认领窗/无活跃任务书为空；纯机械投影）。
+				const at = activeTaskSummaryOf(pt);
+				if (at) r.activeTaskSummary = at;
 				// P3b 承诺清单：goal/startedAt（事件层投影；提取失败留空展示回退 tab 名）
 				if (pt.goal) r.goal = pt.goal;
 				if (pt.startedAt) r.startedAt = pt.startedAt;
@@ -610,7 +622,6 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 				status: (pt && TERMINAL_PHASES.has(pt.phase) ? pt.phase : "exited") as TabStatus,
 				lastAt: latest?.settledAt ?? now.toISOString(),
 				...(latest?.summary ? { summary: latest.summary } : {}),
-				...(pt?.note ? { note: pt.note } : {}),
 				orphanDeliveryRow: true,
 				pendingDeliveries: sorted.slice(0, 10).map((d) => ({
 					id: d.id,
@@ -673,6 +684,59 @@ export function annotateRegistrySource<R extends { label: string; windowId?: str
 		}
 		return Object.keys(extra).length ? { ...r, ...extra } : r;
 	});
+}
+
+/* ------------------------------------------------------------------ */
+/* 十列取数（派遣上下文回带单⑤，2026-11-25）                            */
+/* ------------------------------------------------------------------ */
+
+/** 事件投影行 → 最近 deliver 的摘要/关联（collectRecords 行回填）。 */
+function lastDeliverOf(pt: ProjectionTab): { summary: string; inReplyTo?: string; at: string } | null {
+	try {
+		const evs = readAllDeliverEvents(resolveStateRoot()).filter((e) => pt.sessionId && e.sessionId === pt.sessionId);
+		if (evs.length === 0) return null;
+		const last = evs[evs.length - 1];
+		return {
+			summary: (typeof last.summary === "string" && last.summary ? last.summary : "").slice(0, 30),
+			...(typeof last.inReplyTo === "string" ? { inReplyTo: last.inReplyTo } : {}),
+			at: last.at,
+		};
+	} catch {
+		return null;
+	}
+}
+
+/** 事件投影行 → 活跃 downlink（outstanding 配对存活者）正文首行【】摘要。 */
+function activeTaskSummaryOf(pt: ProjectionTab): string | undefined {
+	try {
+		if (pt.outstandingDownlink <= 0) return undefined;
+		const downs = readAllDownlinkEvents(resolveStateRoot()).filter((e) => pt.sessionId && e.sessionId === pt.sessionId);
+		// 从最新往回找第一条未被 consume/revoke 配对销账的（活跃 = outstanding 在身）
+		const consumed = new Set<string>();
+		for (const ev of readAllTabEvents(resolveStateRoot())) {
+			if ((ev.type === "consume" || ev.type === "revoke") && typeof ev["downlinkId"] === "string") consumed.add(ev["downlinkId"] as string);
+		}
+		for (let i = downs.length - 1; i >= 0; i--) {
+			const id = typeof downs[i]["downlinkId"] === "string" ? (downs[i]["downlinkId"] as string) : downs[i].id;
+			if (consumed.has(id)) continue;
+			const raw = downs[i] as { bodyRef?: unknown; project?: unknown };
+			const bodyRef = typeof raw.bodyRef === "string" ? raw.bodyRef : "";
+			return taskbookSummary(downText(resolveStateRoot(), bodyRef, raw.project));
+		}
+		return undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function downText(stateRoot: string, bodyRef: string, project?: unknown): string {
+	if (!bodyRef) return "";
+	try {
+		const slug = typeof project === "string" && project ? project : "_unknown";
+		return getBlob(join(stateRoot, "events", slug), bodyRef);
+	} catch {
+		return "";
+	}
 }
 
 export interface BoardEntryOptions {

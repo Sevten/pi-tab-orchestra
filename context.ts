@@ -84,6 +84,8 @@ export interface ExtensionState {
 	autoFollowTimer: ReturnType<typeof setInterval> | undefined;
 	/** settle 投递去重（防连续 settle 重复投同一段话；进程内状态）。 */
 	lastDeliveredText?: string;
+	/** 派遣上下文回带单②（2026-11-25）：本 tab 最后认领的 downlink id（in-reply-to 取数）。 */
+	lastClaimedDownlinkId?: string;
 	/** 直接对话过的 tab：懒注入已退役，标记保留为空（P3 删除）。 */
 	directTalkTabs: Set<string>;
 	/** 无提问路由时的投递呈现序号（与 @n 路由编号分开计数）。 */
