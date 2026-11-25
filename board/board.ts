@@ -81,7 +81,7 @@ import { selfDeliverSessionIds } from "../domain/projection.ts";
 import { readPinnedSeat } from "./pm-charter.ts";
 import { readViolationState, violationWakeHint, type ViolationState } from "../domain/violation-state.ts";
 import {registryPath, openRegistry} from "../domain/registry.ts";
-import { deputyLabels, resolveSeat } from "../domain/seat.ts";
+import { resolveSeat } from "../domain/seat.ts";
 import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepareBoard, filterWakeRowsByScope, filterAnomalyLabelsByScope, wakeRowKey, type BoardScope } from "../domain/scope.ts";
 
 /** 尾斜杠归一（board-scope projectKey 同款前段；指纹反查用最小实现）。 */
@@ -651,8 +651,9 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
  * （/tab-board --full）。
  */
 /**
- * 副席标注（SEAT-SINGLE-PM 拍板①）：同项目活正席（seat=pm）存在时，该项目其余行
- * 经 identityTagResolver 在身份列标 [副席]（2026-11-24 严格归一：项目名缀「·副席」
+ * 身份列标注（2026-11-25 worker 细分收平拍板）：副席标注层已退役（deputyLabels
+ * 唯一消费点 identityTagResolver 随单收平——worker 恒 [工人]；2026-11-24 严格归一
+ * 曾以项目名缀「·副席」
  * 旧标注层退役，单一标注面）。registry 不可读时静默不标（保守不虚标）。
  */
 /**

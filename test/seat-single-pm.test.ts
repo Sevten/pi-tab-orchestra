@@ -21,7 +21,6 @@ after(() => rmSync(STATE_ROOT, { recursive: true, force: true }));
 
 import { dispatchToTab, seatOfPlan, type DispatchPlan } from "../dispatch/dispatch.ts";
 import {openRegistry, type TabRecord} from "../domain/registry.ts";
-import {deputyLabels} from "../domain/seat.ts";
 import { identityTagResolver } from "../domain/board/board-render.ts";
 import { pmSeatHolder } from "../core/guards.ts";
 import { resolveRouteTarget, planAutoProvision, runRoute, qualifiesForPmSeat, emptyEnvelopeError } from "../tools/route.ts";
@@ -281,9 +280,9 @@ test("③ 向后兼容：老记录无 seat 字段 → 读路径零报错（缺�
 	}
 });
 
-/* 副席标注（身份列，2026-11-24 严格归一：·副席后缀退役） ------------------ */
+/* worker 席身份列细分收平（2026-11-25 拍板）：原副席标注断言收平为 [工人] ---- */
 
-test("副席标注：同项目存在 seat=pm 正席 → 其余行身份列 [副席]；无正席不标", () => {
+test("worker 席收平：同项目正席在场 → 其余行身份列 [工人]（不再显示副席）；deputyLabels 显示面消费已退役", () => {
 	const rows = [
 		{ label: "pm-seat", project: "/proj/a", status: "running" as const, lastAt: "t" },
 		{ label: "deputy-1", project: "/proj/a", status: "running" as const, lastAt: "t" },
@@ -299,15 +298,14 @@ test("副席标注：同项目存在 seat=pm 正席 → 其余行身份列 [副�
 	writeFileSync(tmpReg, JSON.stringify({ tabs: registryTabs }));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = tmpReg;
 	try {
-		// 2026-11-21 看板合一：同项目单项目 → 项目列隐藏，副席标注缀到标签后（deputyLabels 判定不变）。
-		assert.deepEqual([...deputyLabels(registryTabs)], ["deputy-1"]);
+			// 2026-11-25 细分收平：deputyLabels 的唯一消费点（身份列）退役 → deputy 行与普通 worker 行同显 [工人]。
 		const identityOf = identityTagResolver();
-		assert.equal(identityOf("deputy-1"), "副席", "registry 机械取：副席行身份标签");
+		assert.equal(identityOf("deputy-1"), "工人", "registry 机械取：正席同项目 worker 行恒 [工人]");
 		assert.equal(identityOf("pm-seat"), "管家", "正席行身份标签（席位标记全覆盖拍板：他席 PM → 管家）");
 		const text = renderBoard(rows as never, { identityOf });
-		// 2026-11-24 严格归一：副席只在身份列呈现（[副席]），无项目后缀双轨。
 		assert.match(text, /\[管家\] +\| pm-seat/);
-		assert.match(text, /\[副席\] +\| deputy-1/);
+		assert.match(text, /\[工人\] +\| deputy-1/);
+		assert.doesNotMatch(text, /\[副席\]/, "副席形态已从显示面收平");
 	} finally {
 		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	}

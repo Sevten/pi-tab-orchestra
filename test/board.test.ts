@@ -2213,3 +2213,15 @@ test("身份列席位标记全覆盖：本席=PM / 本席=工人 / 他席管家 
 	assert.equal(identityTagOf({ label: "wkr", sessionId: "other-2", registrySeat: "worker" }), "工人");
 	assert.equal(identityTagOf({ label: "ghost", sessionId: "other-3" }), "", "无身份他窗 —（现状不变）");
 });
+
+/* worker 席身份列细分收平（2026-11-25 拍板）：worker 三态 → [工人] 单态 ---------- */
+
+test("worker 席收平：type/manual/派遣血统不再细分，恒 [工人]（数据面字段保留）", async () => {
+	const { identityTagOf } = await import("../domain/board/board-render.ts");
+	assert.equal(identityTagOf({ label: "w1", registrySeat: "worker", registryType: "auto-adopted" }), "工人", "worker+认领 → [工人]（不再显示认领）");
+	assert.equal(identityTagOf({ label: "w2", registrySeat: "worker", registryType: "attached", registryManual: true }), "工人", "worker+attached/manual → [工人]");
+	assert.equal(identityTagOf({ label: "w3", registrySeat: "worker" }), "工人", "worker 裸 → [工人]");
+	// pm 席不动：认领型不得覆盖管家（2026-11-25 身份链修复单锁定）
+	assert.equal(identityTagOf({ label: "pm1", registrySeat: "pm", registryType: "auto-adopted", registryManual: true }), "管家");
+	assert.equal(identityTagOf({ label: "x" }), "", "无 seat 无身份 → 空（现状不变）");
+});

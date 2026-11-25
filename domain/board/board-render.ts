@@ -918,10 +918,7 @@ export type IdentityTag =
 	| "本席=工人"
 	| "本席"
 	| "管家"
-	| "PM席"
 	| "工人"
-	| "副席"
-	| "认领"
 	| "";
 
 export interface IdentityInput {
@@ -936,14 +933,14 @@ export interface IdentityInput {
 }
 
 /**
- * 身份标签判定（机械取 registry，纯函数）：判定序 本席 > PM席/工人（seat）>
- * 副席 > 认领（manual/auto-adopted）> 派遣工人 > 空。
+ * 身份标签判定（机械取 registry，纯函数）：判定序 本席 > PM=管家/worker=[工人]
+ * （worker 席身份列细分收平，2026-11-25 拍板：副席/认领/派遣工人三态统一 [工人]，
+ * 「我派的 vs 环境杂窗」不再区分显示——监督权是席位级；多管家口子留在数据层）。
  * selfSessionIds：本进程会话 id 集（含 lastSessionId 别名）。
  */
 export function identityTagOf(
 	r: IdentityInput,
 	selfSessionIds?: ReadonlySet<string>,
-	deputies?: ReadonlySet<string>,
 ): IdentityTag {
 	const self = selfSessionIds?.has(r.sessionId ?? "") || selfSessionIds?.has(r.label);
 	const seat = r.registrySeat;
@@ -955,16 +952,7 @@ export function identityTagOf(
 		return "本席";
 	}
 	if (seat === "pm") return "管家";
-	if (seat === "worker") {
-		// worker 席下更具体形态细化（2026-11-25 身份链修复单）：副席/认领优先于
-		// 泛「工人」——seat 只压过 type 判定序 bug，不消灭细化层。
-		if (deputies?.has(r.label)) return "副席";
-		if (r.registryType === "auto-adopted" || r.registryType === "attached" || r.registryManual) return "认领";
-		return "工人";
-	}
-	if (deputies?.has(r.label)) return "副席";
-	if (r.registryType === "auto-adopted" || r.registryType === "attached" || r.registryManual) return "认领";
-	if (r.dispatched) return "工人";
+	if (seat === "worker") return "工人";
 	return "";
 }
 
@@ -974,37 +962,29 @@ export function identityTagOf(
 /* ------------------------------------------------------------------ */
 
 import { registryPath, openRegistry } from "../registry.ts";
-import { deputyLabels, resolveSeat } from "../seat.ts";
+import { resolveSeat } from "../seat.ts";
 
 /**
- * 身份标签取数（③ 2026-11-21 看板合一）：label → [本席]/[PM席]/[工人]/[副席]/[认领]，
- * 机械取 registry（席位解析 + 副席集 + 本席会话 id），不推断。
+ * 身份标签取数（③ 2026-11-21 看板合一）：label → [本席]/[管家]/[工人]，
+ * 机械取 registry（席位解析 + 本席会话 id），不推断。
+ * worker 席身份列细分收平（2026-11-25 拍板）：worker 恒 [工人]；副席/认领/派遣
+ * 不再区分显示（deputyLabels 显示面消费已随单退役，originSessionId/type/manual
+ * 数据面保留——多管家口子留数据层，不留在显示层）。
  * registry 不可读时退空标签（看板仍可用，只不标身份）。
  */
 export function identityTagResolver(selfSessionIds?: ReadonlySet<string>): (label: string) => IdentityTag {
 	let tagByLabel = new Map<string, IdentityTag>();
 	try {
 		const reg = openRegistry(registryPath()).load();
-		const deputies = deputyLabels(reg);
 		for (const rec of reg) {
 			let tag: IdentityTag = "";
 			try {
 				// 席位模型坍缩·阶段一：单字段 seat 现势（缺省 worker）。判定序（2026-11-25
-				// 身份链修复单）：seat 先判死——pm 恒「管家」，type=auto-adopted/attached 不得
-				// 覆盖（实测回归：else-if 链曾让认领压过管家）；worker 席下才允许更具体
-				// 的 副席 > 认领 > 派遣工人 细化。
-				const seat = resolveSeat(rec);
-				if (seat === "pm") {
-					tag = "管家";
-				} else if (deputies.has(rec.label)) {
-					tag = "副席";
-				} else if (rec.type === "auto-adopted" || rec.type === "attached" || rec.manual) {
-					tag = "认领";
-				} else if (rec.originSessionId) {
-					tag = "工人";
-				} else {
-					tag = "工人";
-				}
+			// 身份链修复单）：seat 先判死——pm 恒「管家」，type=auto-adopted/attached 不得
+			// 覆盖（实测回归：else-if 链曾让认领压过管家）；worker 席身份列细分收平
+			//（2026-11-25 拍板）：副席/认领/派遣工人 统一 [工人]。
+			const seat = resolveSeat(rec);
+			tag = seat === "pm" ? "管家" : "工人";
 			} catch {
 				/* 席位判定失败不虚标 */
 			}

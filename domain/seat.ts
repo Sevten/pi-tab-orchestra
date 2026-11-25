@@ -1,7 +1,7 @@
 /**
  * seat — 席位语义唯一正本（席位模型坍缩·阶段二地层重建，2026-11-25）：判定读侧
  * （resolveSeat）+ 写点（seatSetPatch / pinnedSeatOf / pinSeat）+ 一项目一管家
- * 判定（deputyLabels / pmSeatsToDemote / workerSpawnBlockers / callerIsProjectPm /
+ * 判定（pmSeatsToDemote / workerSpawnBlockers / callerIsProjectPm /
  * seatOfWindowId）+ 原 seat-op 变更路径（/seat 命令与 tab_seat 工具共用）（/seat 命令与 tab_seat 工具共用）。
  *
  * 用户拍板（2026-11-19，tab_seat 工具单）：agent 侧获得与人侧 /seat 同套语义的
@@ -88,9 +88,10 @@ export function seatSetPatch(
 }
 
 /**
- * 副席标注（SEAT-SINGLE-PM 拍板①）：同项目（路径归一）存在活正席（seat=pm 且
- * 未 released）时，该项目其余记录是「副席」。纯函数，零 LLM；渲染层消费。
- * 无 pm 席的项目不产生副席标注（手动窗不拦，只是不当正席）。
+ * 【已退役 2026-11-26】副席标注（SEAT-SINGLE-PM 拍板①）：唯一消费点是身份列
+ * （identityTagResolver），worker 席身份列细分收平单（2026-11-25 拍板）把副席/
+ * 认领/派遣三态统一 [工人] 后，本函数变成死代码，随单退役（grep 断言零引用）。
+ * 保留类型与纯函数体供历史对照；不得新增调用。
  */
 export function deputyLabels(tabs: TabRecord[]): Set<string> {
 	const byProject = new Map<string, TabRecord[]>();

@@ -10,11 +10,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { identityTagOf, renderBoard } from "../domain/board/board-render.ts";
 
-test("① identityTagOf 判定序：seat=pm + type=auto-adopted → 管家（认领不得覆盖 seat）", () => {
+test("① identityTagOf 判定序：seat=pm + type=auto-adopted → 管家（认领不得覆盖 seat）；worker 席收平恒 [工人]", () => {
 	assert.equal(identityTagOf({ label: "x", registrySeat: "pm", registryType: "auto-adopted" }), "管家", "PM 席恒管家");
 	assert.equal(identityTagOf({ label: "x", registrySeat: "pm", registryManual: true }), "管家", "manual 同不覆盖");
-	assert.equal(identityTagOf({ label: "x", registrySeat: "worker", registryType: "auto-adopted" }), "认领", "worker 席下认领细化生效");
-	assert.equal(identityTagOf({ label: "x", registryType: "auto-adopted" }), "认领", "无 seat 标记时 type 兜底");
+	assert.equal(identityTagOf({ label: "x", registrySeat: "worker", registryType: "auto-adopted" }), "工人", "worker 席收平：认领不再显示（2026-11-25 拍板）");
+	assert.equal(identityTagOf({ label: "y", registrySeat: "worker" }), "工人", "worker 裸 → [工人]");
+	assert.equal(identityTagOf({ label: "x", registryType: "auto-adopted" }), "", "无 seat 标记时不再按 type 兜底显示（细分收平）");
 });
 
 test("② 本席行端到端：identityTagOf（selfIds 命中 + registrySeat）→ 本席=PM", () => {
