@@ -33,6 +33,7 @@ import { projectHolder, pmSeatHolder, pmWorkerCoexistAllowed } from "../core/gua
 export const POLICY_ENV_VAR = "PI_TAB_ORCHESTRA_POLICY";
 import type { TabRegistry, TabRecord } from "../domain/registry.ts";
 import {pinSeat} from "../domain/seat.ts";
+import { recalcWindowName } from "../domain/seat-identity-backfill.ts";
 import { MAILBOX_DIR } from "../core/tab-env.ts";
 import { buildDownlinkEnv, DOWNLINK_ENV_VAR, writeDownlink } from "../core/tab-env.ts";
 import { EXPECTED_SILENCE_ENV_VAR, sessionIdFromSessionFile } from "../domain/snapshot.ts";
@@ -451,6 +452,19 @@ export async function dispatchToTab(
 		...(!deps.manual ? { seat: seatOfPlan(plan) } : {}),
 		createdAt: new Date().toISOString(),
 	});
+
+	// 窗名四段同源（窗名席段不随改席刷新·根因①，2026-11-25）：spawn 初始名只是
+	// 裸 label（windowId 在 tmux 应答前不可知，四段式的 @N 段拼不出来）——落地行
+	// 后立即按 recalcWindowName 同源重算 rename 一次，从源头不产「裸 label 名」
+	// 这个错名窗口期（首个 reconcile 拍前看板/寻址所见即规范名）。失败不抛
+	// （显示层；reconcile 补刷兜底）。
+	try {
+		const row = deps.registry.load().find((t) => t.windowId === spawn.windowId);
+		const target = row ? recalcWindowName(row, spawn.windowId) : undefined;
+		if (target) await deps.tmux.renameWindow?.(spawn.windowId, target);
+	} catch {
+		/* 窗名是显示层：失败留待 reconcile 补刷 */
+	}
 
 	// Deposit the task book as a downlink message (the tab claims it at
 	// session_start, or its poll loop picks it up) and hand the watching job to
