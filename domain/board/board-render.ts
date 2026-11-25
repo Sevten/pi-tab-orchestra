@@ -949,7 +949,13 @@ export function identityTagOf(
 		return "本席";
 	}
 	if (seat === "pm") return "管家";
-	if (seat === "worker") return "工人";
+	if (seat === "worker") {
+		// worker 席下更具体形态细化（2026-11-25 身份链修复单）：副席/认领优先于
+		// 泛「工人」——seat 只压过 type 判定序 bug，不消灭细化层。
+		if (deputies?.has(r.label)) return "副席";
+		if (r.registryType === "auto-adopted" || r.registryType === "attached" || r.registryManual) return "认领";
+		return "工人";
+	}
 	if (deputies?.has(r.label)) return "副席";
 	if (r.registryType === "auto-adopted" || r.registryType === "attached" || r.registryManual) return "认领";
 	if (r.dispatched) return "工人";
@@ -977,29 +983,43 @@ export function identityTagResolver(selfSessionIds?: ReadonlySet<string>): (labe
 		for (const rec of reg) {
 			let tag: IdentityTag = "";
 			try {
-				// 席位模型坍缩·阶段一：单字段 seat 现势（缺省 worker）。
+				// 席位模型坍缩·阶段一：单字段 seat 现势（缺省 worker）。判定序（2026-11-25
+				// 身份链修复单）：seat 先判死——pm 恒「管家」，type=auto-adopted/attached 不得
+				// 覆盖（实测回归：else-if 链曾让认领压过管家）；worker 席下才允许更具体
+				// 的 副席 > 认领 > 派遣工人 细化。
 				const seat = resolveSeat(rec);
-				if (seat === "pm") tag = "管家";
-				else tag = "工人";
-				if (deputies.has(rec.label)) tag = "副席";
-				else if (rec.type === "auto-adopted" || rec.type === "attached" || rec.manual) tag = "认领";
-				else if (rec.originSessionId) tag = "工人";
+				if (seat === "pm") {
+					tag = "管家";
+				} else if (deputies.has(rec.label)) {
+					tag = "副席";
+				} else if (rec.type === "auto-adopted" || rec.type === "attached" || rec.manual) {
+					tag = "认领";
+				} else if (rec.originSessionId) {
+					tag = "工人";
+				} else {
+					tag = "工人";
+				}
 			} catch {
 				/* 席位判定失败不虚标 */
 			}
 			if (tag) tagByLabel.set(rec.label, tag);
 		}
 		if (selfSessionIds) {
-			// 席位标记全覆盖（2026-11-24 拍板）：本席行按席位形态登记（registry 行
-			// 身份在本轮循环已算好，按 sessionId 别名带席位复登记；无行时回落纯 [本席]）。
+			// 席位标记全覆盖（2026-11-24 拍板；2026-11-25 身份链修复单结构化）：本席行按
+			// registry 行 seat 现势直接判（resolveSeat），不再复用主循环的字符串 tag——
+			// 判定序重排后「管家/工人」字符串链是隐式耦合，直接以席为真值。
 			const bySid = new Map(reg.map((rec) => [rec.sessionId, rec] as const));
 			for (const sid of selfSessionIds) {
 				const selfRec = bySid.get(sid);
-				const existing = selfRec ? tagByLabel.get(selfRec.label) : undefined;
-				tagByLabel.set(
-					sid,
-					existing === "管家" ? "本席=PM" : existing === "工人" ? "本席=工人" : "本席",
-				);
+				let selfTag: IdentityTag = "本席";
+				if (selfRec) {
+					try {
+						selfTag = resolveSeat(selfRec) === "pm" ? "本席=PM" : "本席=工人";
+					} catch {
+						/* 席位判定失败回落纯 [本席] */
+					}
+				}
+				tagByLabel.set(sid, selfTag);
 			}
 		}
 	} catch {

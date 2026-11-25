@@ -740,9 +740,14 @@ function assembleBoard(
 		}
 	})();
 	const displayLabelFix = (r: { label: string; sessionId?: string; windowId?: string }): string => {
+		// 身份链修复单（2026-11-25）：命中序 sessionId > windowId > label——快照兑底
+		// 行（自报 label 可能滞留旧名）与一切 registry 命中行恒取 registry 现势；
+		// label 只作最后一跳兜底（快照 label = registry 旧名时也能翻译）。
+		const live = regRowsNow.filter((t) => !t.releasedAt);
 		const hit =
-			(r.sessionId ? regRowsNow.find((t) => !t.releasedAt && t.sessionId === r.sessionId) : undefined) ??
-			(r.windowId ? regRowsNow.find((t) => !t.releasedAt && t.windowId === r.windowId) : undefined);
+			(r.sessionId ? live.find((t) => t.sessionId === r.sessionId) : undefined) ??
+			(r.windowId ? live.find((t) => t.windowId === r.windowId) : undefined) ??
+			live.find((t) => t.label === r.label);
 		return hit?.label ?? r.label;
 	};
 	const rows = (opts?.rowsOverride ?? prepared.rows).map((r) => {
@@ -760,17 +765,17 @@ function assembleBoard(
 	const identityOf = identityTagResolver(selfIds);
 	// registry 现势行：按快照 sessionId（含 lastSessionId 别名）命中；无快照时按
 	// cwd project 命中 PM 席行（origin 大管家场地的显示面真源）。
-	const regRows: Array<{ label?: string; seat?: "pm" | "worker"; sessionId?: string; sessionFile?: string; project?: string; windowId?: string; releasedAt?: string }> = (() => {
-		try {
+	const regRows: Array<{ label?: string; seat?: "pm" | "worker"; sessionId?: string; sessionFile?: string; project?: string; windowId?: string; releasedAt?: string }> = (() => {		try {
 			return openRegistry(registryPath()).load() as never;
 		} catch {
 			return [];
 		}
 	})();
+	const regRowLive = regRowsNow.filter((t) => !t.releasedAt);
 	const selfRegRow =
-		(snap?.sessionId ? regRows.find((t) => t.sessionId === snap.sessionId) : undefined) ??
-		regRowsNow.find((t) => [...selfIds].some((sid) => sid && (t.sessionId === sid))) ??
-		regRows.find((t) => !t.releasedAt && t.project && stripTail(t.project) === stripTail(process.cwd()));
+		(snap?.sessionId ? regRowLive.find((t) => t.sessionId === snap.sessionId) : undefined) ??
+		regRowLive.find((t) => [...selfIds].some((sid) => sid && (t.sessionId === sid))) ??
+		regRowLive.find((t) => t.project && stripTail(t.project) === stripTail(process.cwd()));
 	// 显示面单一真源 = registry 现势（快照 label 只作 fallback）。identityTagOf 六形态
 	// 以「registry 行 + 本席会话 id」判定：selfIds 按 registry 行 label 复登记（resolver
 	// 内部按 sessionId 别名映射），故这里直接查 resolver 对 registry label 的判定。
