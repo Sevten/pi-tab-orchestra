@@ -97,6 +97,7 @@ import {
 // BOARD-EVENTS-UNIFY P2：读侧投影（TabView/DebtView 由事件日志 fold；degraded 保守降级）
 import { readProjection, projectionRowFor, unansweredQuestions, TERMINAL_PHASES, type ProjectionResult } from "../domain/projection.ts";
 import type { TabCounts, IdentityTag } from "../domain/board/board-render.ts"; // §15 门铃行带名差集（进/出计数）
+import { identityTagResolver } from "../domain/board/board-render.ts";
 import { applyEventOverlay } from "../domain/dispositions.ts";
 import { reconcileDeliveryEvents } from "../delivery/delivery-reconcile.ts"; // 单 1 必修 3
 
@@ -672,50 +673,6 @@ export function annotateRegistrySource<R extends { label: string; windowId?: str
 		}
 		return Object.keys(extra).length ? { ...r, ...extra } : r;
 	});
-}
-
-/**
- * 身份标签取数（③ 2026-11-21 看板合一）：label → [本席]/[PM席]/[工人]/[副席]/[认领]，
- * 机械取 registry（席位解析 + 副席集 + 本席会话 id），不推断。
- * registry 不可读时退空标签（看板仍可用，只不标身份）。
- */
-export function identityTagResolver(selfSessionIds?: ReadonlySet<string>): (label: string) => IdentityTag {
-	let tagByLabel = new Map<string, IdentityTag>();
-	try {
-		const reg = openRegistry(registryPath()).load();
-		const deputies = deputyLabels(reg);
-		for (const rec of reg) {
-			let tag: IdentityTag = "";
-			try {
-				// 席位模型坍缩·阶段一：单字段 seat 现势（缺省 worker）。
-				const seat = resolveSeat(rec);
-				if (seat === "pm") tag = "管家";
-				else tag = "工人";
-				if (deputies.has(rec.label)) tag = "副席";
-				else if (rec.type === "auto-adopted" || rec.type === "attached" || rec.manual) tag = "认领";
-				else if (rec.originSessionId) tag = "工人";
-			} catch {
-				/* 席位判定失败不虚标 */
-			}
-			if (tag) tagByLabel.set(rec.label, tag);
-		}
-		if (selfSessionIds) {
-			// 席位标记全覆盖（2026-11-24 拍板）：本席行按席位形态登记（registry 行
-			// 身份在本轮循环已算好，按 sessionId 别名带席位复登记；无行时回落纯 [本席]）。
-			const bySid = new Map(reg.map((rec) => [rec.sessionId, rec] as const));
-			for (const sid of selfSessionIds) {
-				const selfRec = bySid.get(sid);
-				const existing = selfRec ? tagByLabel.get(selfRec.label) : undefined;
-				tagByLabel.set(
-					sid,
-					existing === "管家" ? "本席=PM" : existing === "工人" ? "本席=工人" : "本席",
-				);
-			}
-		}
-	} catch {
-		/* registry 不可读：空标签（保守不虚标） */
-	}
-	return (label: string): IdentityTag => tagByLabel.get(label) ?? "";
 }
 
 export function buildBoardText(

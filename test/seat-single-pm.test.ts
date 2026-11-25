@@ -22,7 +22,7 @@ after(() => rmSync(STATE_ROOT, { recursive: true, force: true }));
 import { dispatchToTab, seatOfPlan, type DispatchPlan } from "../dispatch/dispatch.ts";
 import {openRegistry, type TabRecord} from "../domain/registry.ts";
 import {deputyLabels} from "../domain/seat.ts";
-import { identityTagResolver } from "../board/board.ts";
+import { identityTagResolver } from "../domain/board/board-render.ts";
 import { pmSeatHolder } from "../core/guards.ts";
 import { resolveRouteTarget, planAutoProvision, runRoute, qualifiesForPmSeat, emptyEnvelopeError } from "../tools/route.ts";
 import { readdirSync } from "node:fs";
