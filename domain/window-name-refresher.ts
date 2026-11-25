@@ -16,7 +16,7 @@
  * 由调用方注入；红线上限 = registry 行数 ×2。
  */
 import { recalcWindowName } from "./seat-identity-backfill.ts";
-import type { TabRecord } from "./ownership.ts";
+import type { TabRecord } from "./registry.ts";
 
 /** tmux 窗最小投影（调用方从 list-windows 注入；name/index 是补刷判据）。 */
 export interface TmuxWindowLike {

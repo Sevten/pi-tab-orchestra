@@ -42,7 +42,7 @@ import { projectName } from "../dispatch/dispatch.ts";
 import { tmuxUnavailableMessage, refreshQuestionStatus, type ExtensionState } from "../context.ts";
 import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { readFileSync } from "node:fs";
-import { setTabSeat, translateWindowIdsInMessage, isSeatAction, SEAT_ACTIONS, type SeatAction } from "../domain/seat-op.ts";
+import { setTabSeat, translateWindowIdsInMessage, isSeatAction, SEAT_ACTIONS, type SeatAction } from "../domain/seat.ts";
 import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
 import { type OwnIdentityFacts } from "../domain/seat-identity-backfill.ts";
 
@@ -412,7 +412,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 	});
 
 	// tab_seat（2026-11-19 用户拍板）：agent 侧席操作。语义与 /seat 命令同一共享核心
-	// （domain/seat-op.ts setTabSeat）：一项目一 PM（重复时提示不硬拒，显式席 last-write-wins）、
+	// （domain/seat.ts setTabSeat）：一项目一 PM（重复时提示不硬拒，显式席 last-write-wins）、
 	// 每次改动 emitEvent system(seat-set) 留痕（by:"agent:tab_seat"，人侧为 "user:/seat"——
 	// 两署名共用同一事件流，即本地审计形态）。覆盖 tab_spawn seat:"pm" 之外的
 	// 「只罢黜/降级不重建」场景。

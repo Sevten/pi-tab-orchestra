@@ -31,14 +31,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { makeTmux } from "../infra/tabs.ts";
-import { openRegistry, type TabRecord } from "../domain/ownership.ts";
+import { openRegistry, type TabRecord } from "../domain/registry.ts";
 import { adoptAuto, loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { attachDecision, detachPlan, mergeUnmanagedFile, resolveManageScope, sourceLabel } from "../infra/manage-scope.ts";
 import { annotateRegistrySource } from "../board/board.ts";
 import { CtlServer, callCtl } from "../infra/ctl-socket.ts";
 import { ctlSocketPath, sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import { resolveHistoryTarget } from "../domain/history-resolve.ts";
-import type { TabRecord as BoardRow } from "../domain/board-core.ts";
+import type { TabRecord as BoardRow } from "../domain/board/board-render.ts";
 
 const REPO = process.cwd();
 // 隔离场地（真实 HOME 只读：只拷 auth.json）

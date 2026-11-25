@@ -8,7 +8,7 @@ import { test } from "node:test";
 
 import { convocationSpawnError } from "../tools/spawn.ts";
 import { guardEnabled } from "../domain/convocation.ts";
-import type { TabRecord } from "../domain/ownership.ts";
+import type { TabRecord } from "../domain/registry.ts";
 
 const rec = (over: Partial<TabRecord>): TabRecord => ({
 	windowId: "@1",

@@ -18,7 +18,7 @@ import {
 	mechPhaseOf,
 	renderBoard,
 	type TabRecord,
-} from "../domain/board-core.ts";
+} from "../domain/board/board-render.ts";
 import { extractGoal } from "../dispatch/dispatch.ts";
 
 const T0 = "2026-11-10T10:00:00.000Z";

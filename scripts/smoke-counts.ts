@@ -16,7 +16,7 @@
       turn_end 零注入（不原地改、不新增），且计数真源 countsLine 为 ⚑1。 */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { countsLine } from "../domain/board-core.ts";
+import { countsLine } from "../domain/board/board-render.ts";
 import { collectRecords } from "../board/board.ts";
 import { appendEvent, resolveEventsRoot } from "../core/events.ts";
 import { join } from "node:path";

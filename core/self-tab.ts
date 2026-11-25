@@ -17,7 +17,7 @@
  *
  * 红线：禁止消费点直读 env 派遣标记；身份类消费全走本模块。
  */
-import { openRegistry, registryPath, resolveSeat, type TabRecord } from "../domain/ownership.ts";
+import { openRegistry, registryPath, resolveSeat, type TabRecord } from "../domain/registry.ts";
 import { debugLog } from "./debug.ts";
 
 export interface SelfTabIdentity {

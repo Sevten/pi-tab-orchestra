@@ -10,7 +10,7 @@
  */
 
 import type { WindowInfo } from "./tabs.ts";
-import type { TabRecord } from "../domain/ownership.ts";
+import type { TabRecord } from "../domain/registry.ts";
 
 /** /attach 目标资格判定（纯）。 */
 export type AttachTarget =

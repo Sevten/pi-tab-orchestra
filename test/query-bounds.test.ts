@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-type TabRecord = import("../domain/board-core.ts").TabRecord;
+type TabRecord = import("../domain/board/board-render.ts").TabRecord;
 
 const rec = (over: Partial<TabRecord>): TabRecord =>
 	({
@@ -19,7 +19,7 @@ const rec = (over: Partial<TabRecord>): TabRecord =>
 	}) as TabRecord;
 
 test("resolveFullLimit：缺省取默认；超 cap 报错；非法值报错", async () => {
-	const { resolveFullLimit, PORTFOLIO_FULL_LIMIT_DEFAULT, PORTFOLIO_FULL_LIMIT_CAP } = await import("../domain/board-core.ts");
+	const { resolveFullLimit, PORTFOLIO_FULL_LIMIT_DEFAULT, PORTFOLIO_FULL_LIMIT_CAP } = await import("../domain/board/board-render.ts");
 	assert.equal(resolveFullLimit(undefined, PORTFOLIO_FULL_LIMIT_DEFAULT, PORTFOLIO_FULL_LIMIT_CAP), 50);
 	assert.equal(resolveFullLimit(10, 50, 500), 10);
 	assert.throws(() => resolveFullLimit(501, 50, 500), /超过单次封顶 500/);
@@ -28,14 +28,14 @@ test("resolveFullLimit：缺省取默认；超 cap 报错；非法值报错", as
 });
 
 test("parseSinceParam：缺省 undefined；非法日期报错", async () => {
-	const { parseSinceParam } = await import("../domain/board-core.ts");
+	const { parseSinceParam } = await import("../domain/board/board-render.ts");
 	assert.equal(parseSinceParam(undefined), undefined);
 	assert.equal(typeof parseSinceParam("2026-11-01"), "number");
 	assert.throws(() => parseSinceParam("not-a-date"), /ISO 日期/);
 });
 
 test("portfolio 默认（full=false）：只出工作集 + 历史计数；full=true 展开", async () => {
-	const { portfolioView } = await import("../domain/board-core.ts");
+	const { portfolioView } = await import("../domain/board/board-render.ts");
 	const records = [
 		rec({ label: "live-1", status: "running", lastAt: "2026-11-10T00:00:00Z" }),
 		rec({ label: "debt-1", status: "exited", deliveries: { pending: 1, stalePending: 0, debt: 0, followUp: 0 } as never, lastAt: "2026-11-09T00:00:00Z" }),
@@ -55,7 +55,7 @@ test("portfolio 默认（full=false）：只出工作集 + 历史计数；full=t
 });
 
 test("portfolio full+limit：recency 倒序取最新；超 cap 报错；since 过滤", async () => {
-	const { portfolioView } = await import("../domain/board-core.ts");
+	const { portfolioView } = await import("../domain/board/board-render.ts");
 	const records = Array.from({ length: 10 }, (_, i) =>
 		rec({ label: `t-${i}`, status: "exited" as const, lastAt: `2026-11-${String(i + 1).padStart(2, "0")}T00:00:00Z` }),
 	);
@@ -75,7 +75,7 @@ test("portfolio full+limit：recency 倒序取最新；超 cap 报错；since �
 });
 
 test("portfolio 字段截断：Outcome/Changes/Open items 单字段 ~120 字带账；opts 缺省不截（兼容）", async () => {
-	const { portfolioView, PORTFOLIO_FIELD_CAP } = await import("../domain/board-core.ts");
+	const { portfolioView, PORTFOLIO_FIELD_CAP } = await import("../domain/board/board-render.ts");
 	const long = "x".repeat(300);
 	const r = rec({ label: "big", status: "exited", outcome: long, changes: long, openItems: long, lastAt: "2026-11-01T00:00:00Z" });
 	const bounded = portfolioView([r], [], "", [], { full: true });
@@ -90,7 +90,7 @@ test("portfolio 字段截断：Outcome/Changes/Open items 单字段 ~120 字带�
 });
 
 test("portfolio status/debt 筛选（两模式同生效）", async () => {
-	const { portfolioView } = await import("../domain/board-core.ts");
+	const { portfolioView } = await import("../domain/board/board-render.ts");
 	const records = [
 		rec({ label: "run-1", status: "running", lastAt: "2026-11-10T00:00:00Z" }),
 		rec({ label: "rep-1", status: "reported", lastAt: "2026-11-09T00:00:00Z" }),
@@ -102,7 +102,7 @@ test("portfolio status/debt 筛选（两模式同生效）", async () => {
 });
 
 test("boundHistoryRows：活窗/欠账行全保留，历史行限量+since；小数据 full 不劣化", async () => {
-	const { boundHistoryRows } = await import("../domain/board-core.ts");
+	const { boundHistoryRows } = await import("../domain/board/board-render.ts");
 	const records = [
 		rec({ label: "live-1", status: "running", lastAt: "2026-11-01T00:00:00Z" }),
 		rec({ label: "debt-1", status: "exited", deliveries: { pending: 1, stalePending: 0, debt: 0, followUp: 0 } as never, lastAt: "2026-11-01T00:00:00Z" }),
@@ -123,7 +123,7 @@ test("boundHistoryRows：活窗/欠账行全保留，历史行限量+since；小
 	assert.equal(small.rows.length, 3);
 	assert.equal(small.shown, 1);
 	assert.equal(small.total, 1);
-	const { resolveFullLimit, BOARD_FULL_LIMIT_DEFAULT, BOARD_FULL_LIMIT_CAP } = await import("../domain/board-core.ts");
+	const { resolveFullLimit, BOARD_FULL_LIMIT_DEFAULT, BOARD_FULL_LIMIT_CAP } = await import("../domain/board/board-render.ts");
 	assert.throws(() => resolveFullLimit(501, BOARD_FULL_LIMIT_DEFAULT, BOARD_FULL_LIMIT_CAP), /超过单次封顶/); // 工具层同款校验入口
 	// boundHistoryRows 本身不校验（校验在 resolveFullLimit/工具层）：501 直接当 limit 用不抛
 	const overCap = boundHistoryRows(records, { limit: 501 });
@@ -131,7 +131,7 @@ test("boundHistoryRows：活窗/欠账行全保留，历史行限量+since；小
 });
 
 test("renderBoard 小数据 full 行为不劣化（限量只在超限时带账）", async () => {
-	const { renderBoard } = await import("../domain/board-core.ts");
+	const { renderBoard } = await import("../domain/board/board-render.ts");
 	const records = [
 		rec({ label: "done-1", status: "exited", lastAt: "2026-11-01T00:00:00Z", outcome: "ok" }),
 	];
@@ -142,7 +142,7 @@ test("renderBoard 小数据 full 行为不劣化（限量只在超限时带账�
 });
 
 test("detail 待处置明细（补录三十一追加）：全列 + ⚑提问置顶 + kind 过滤带账", async () => {
-	const { renderBoard, detailPendingDeliveries } = await import("../domain/board-core.ts");
+	const { renderBoard, detailPendingDeliveries } = await import("../domain/board/board-render.ts");
 	const pending = [
 		{ id: "d-结论-1", kind: "结论", summary: "s1" },
 		{ id: "d-问-2", kind: "提问", summary: "用什么分支？" },

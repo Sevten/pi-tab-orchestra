@@ -27,7 +27,7 @@ import {
 	parseWindowIdList,
 	UNMANAGED_ENV_VAR,
 } from "../infra/adopt-auto.ts";
-import { withRegistryLock, openRegistry, type TabRecord } from "../domain/ownership.ts";
+import { withRegistryLock, openRegistry, type TabRecord } from "../domain/registry.ts";
 import { attachDecision, detachPlan, mergeUnmanagedFile, resolveManageScope, scopeRefusal, sourceLabel } from "../infra/manage-scope.ts";
 import { decideClose } from "../infra/close.ts";
 import type { WindowInfo } from "../infra/tabs.ts";

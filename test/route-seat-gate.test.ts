@@ -20,7 +20,7 @@ import {
 	NON_STEWARD_DIRECT_NOTE,
 	type RouteDeps,
 } from "../tools/route.ts";
-import type { TabRecord } from "../domain/ownership.ts";
+import type { TabRecord } from "../domain/registry.ts";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-rsg-"));
 process.env.PI_PPS_TEST = "1";

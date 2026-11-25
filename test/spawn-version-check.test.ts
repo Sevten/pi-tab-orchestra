@@ -23,7 +23,7 @@ import {
 import { resolveCtlByPane, type CtlCandidate } from "../infra/tabs.ts";
 import { LOADED_CODE_VERSION } from "../core/version.ts";
 import { dispatchToTab } from "../dispatch/dispatch.ts";
-import { openRegistry } from "../domain/ownership.ts";
+import { openRegistry } from "../domain/registry.ts";
 
 const OLD = "aaaaaaa";
 const NEW = "bbbbbbb";

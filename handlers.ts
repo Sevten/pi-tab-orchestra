@@ -29,7 +29,7 @@ function filePathOfStewardRead(input: unknown): string {
 	const i = input as { file_path?: unknown; path?: unknown };
 	return typeof i.file_path === "string" ? i.file_path : typeof i.path === "string" ? i.path : "";
 }
-import { openRegistry } from "./domain/ownership.ts";
+import { openRegistry } from "./domain/registry.ts";
 import { selfTabRecordBySession, selfTabRecord, dispatchedForm, seatOf, markerFromIdentity, type SelfTabIdentity } from "./core/self-tab.ts";
 import { autoAdoptEnabled } from "./infra/adopt-auto.ts";
 import { startAutoAdopt } from "./infra/adopt-ticker.ts";
@@ -67,7 +67,7 @@ import {
 	budgetReminderText,
 	resolveOriginBudget,
 } from "./domain/origin-budget.ts";
-import { supervisionSeatGate } from "./domain/board-core.ts";
+import { supervisionSeatGate } from "./domain/board/board-render.ts";
 import {
 	bashBudgetReset,
 	bashBudgetStep,

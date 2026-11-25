@@ -3,12 +3,12 @@
  * ① workerSpawnBlockers（纯函数）：目标项目任何活席（未 released）入列；
  * ② 有活席（含启发式正席）拒绝；无活席放行；
  * ③ seat:"pm" 建席豁免；带任务书但无活席放行。
- * 判据复用 domain/ownership.ts 优先级链口径（不造第二把尺）。
+ * 判据复用 domain/registry.ts 优先级链口径（不造第二把尺）。
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { workerSpawnBlockers, type TabRecord } from "../domain/ownership.ts";
+import { workerSpawnBlockers, type TabRecord } from "../domain/registry.ts";
 
 const rec = (over: Partial<TabRecord>): TabRecord => ({
 	windowId: "@1",
@@ -61,7 +61,7 @@ test("⑤ 路径归一：尾斜杠不影响判定", () => {
 });
 
 test("⑥ callerIsProjectPm：调用者本人即该项目活管家席 → 豁免补录五十四拦截（2026-11-19 用户拍板）", async () => {
-	const { callerIsProjectPm } = await import("../domain/ownership.ts");
+	const { callerIsProjectPm } = await import("../domain/registry.ts");
 		const pm = rec({ windowId: "@1", label: "pm", seat: "pm", sessionId: "sess-pm" });
 		// 本人 = 该项目 pm → true
 		assert.equal(callerIsProjectPm([pm], "/proj/b", "sess-pm"), true);

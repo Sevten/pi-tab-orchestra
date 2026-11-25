@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { after, describe, test } from "node:test";
 
 import { seatOf, buildPmCharterBlock, buildPmCharterFallbackBlock, buildPmCharterFullText, CHARTER_DOC_PATH } from "../board/pm-charter.ts";
-import { openRegistry, type TabRecord } from "../domain/ownership.ts";
+import { openRegistry, type TabRecord } from "../domain/registry.ts";
 
 /** 临时 registry 写行替身（身份单账本：席位判定读 registry）。 */
 function registryUpsert(record: TabRecord): void {
@@ -145,7 +145,7 @@ describe("注入行为（session_start / session_compact 同一判定）", () =>
 	test("压缩重注后块仍在：session_compact 触发同一注入路径（PM 席）", async () => {
 		const { registerPmCharter } = await import("../board/pm-charter.ts");
 		process.env.PI_TAB_ORCHESTRA_REGISTRY = join(TMP, "tabs-inject.json");
-		const { openRegistry } = await import("../domain/ownership.ts");
+		const { openRegistry } = await import("../domain/registry.ts");
 		openRegistry(join(TMP, "tabs-inject.json")).upsert({
 			windowId: "@t", label: "pm-1", project: TMP, createdAt: "t",
 			sessionFile: join(TMP, "pm-1.jsonl"),

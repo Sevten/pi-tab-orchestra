@@ -38,8 +38,8 @@ import {
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
 export { resolveStewardRef };
 import type { ExtensionState, RegistryApi, TmuxApi } from "../context.ts";
-import type { TabRecord } from "../domain/ownership.ts";
-import { resolveSeat, seatSetPatch } from "../domain/ownership.ts";
+import type { TabRecord } from "../domain/registry.ts";
+import { resolveSeat, seatSetPatch } from "../domain/registry.ts";
 import { pmSeatHolder } from "../core/guards.ts";
 import { demoteExistingPmSeats } from "./spawn.ts";
 

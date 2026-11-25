@@ -19,7 +19,7 @@ process.env.PI_TAB_ORCHESTRA_MAILBOX = mkdtempSync(join(tmpdir(), "pps-g20-mailb
 after(() => rmSync(STATE_ROOT, { recursive: true, force: true }));
 
 import { dispatchToTab, type DispatchPlan } from "../dispatch/dispatch.ts";
-import { openRegistry } from "../domain/ownership.ts";
+import { openRegistry } from "../domain/registry.ts";
 import { pmWorkerCoexistAllowed } from "../core/guards.ts";
 import { buildPmCharterBlock } from "../board/pm-charter.ts";
 import type { GitRunner } from "../domain/evidence.ts";

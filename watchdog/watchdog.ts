@@ -50,7 +50,7 @@ import {
 	type WatchdogState,
 	type WatchdogThresholds,
 } from "../domain/watchdog-core.ts";
-import { resolveIdlePushMin, resolveUrgeMin, presentedAnomaly } from "../domain/board-core.ts"; // 空闲阈/催办阈/已呈现异常指纹（同进程单源）
+import { resolveIdlePushMin, resolveUrgeMin, presentedAnomaly } from "../domain/board/board-render.ts"; // 空闲阈/催办阈/已呈现异常指纹（同进程单源）
 import { readProjection, projectionRowFor, TERMINAL_PHASES } from "../domain/projection.ts"; // P3a：事件投影叠加
 import { DELIVERY_LEDGER_VERSION, type DeliveryLedger } from "../domain/dispositions.ts";
 import {

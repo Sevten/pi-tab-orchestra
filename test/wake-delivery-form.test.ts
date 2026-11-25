@@ -30,7 +30,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { wakeDeliveryForm } from "../domain/board-core.ts";
+import { wakeDeliveryForm } from "../domain/board/board-render.ts";
 import { makeLiveHarness, liveCtx, sleepMs, cleanupLive } from "./helpers/live-harness.ts";
 
 // 前台门禁（2026-11-19）：本文件用例依赖 ticker idle 注入现实行为，测试进程非前台
@@ -75,7 +75,7 @@ describe("wakeDeliveryForm（纯函数三选一）", () => {
 
 describe("idle 线接线：空唤醒不再起回合（源会话实证形态回归）", () => {
 	test("同一看板行反复出现：至多一次尾巴（tab-counts 卡），绝不再起 user-message 回合", async () => {
-		const { resetWakeBudget } = await import("../domain/board-core.ts");
+		const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 		const { resetWakeGate } = await import("../board/board.ts");
 		const h = makeLiveHarness();
 		process.env.PI_PPS_IDLE_PUSH_MIN = "0.0001"; // 150ms 空闲阈 → 几乎每 tick 都进 idle 判定
@@ -130,7 +130,7 @@ describe("idle 线接线：空唤醒不再起回合（源会话实证形态回�
 	});
 
 	test("呈现面去重（2026-11-22 拍板）：idle 投递后无变化 → 用户 input 不重投同文本；变化后 input 照发且基线推进", async () => {
-		const { resetWakeBudget } = await import("../domain/board-core.ts");
+		const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 		const { resetWakeGate } = await import("../board/board.ts");
 		const h = makeLiveHarness();
 		process.env.PI_PPS_IDLE_PUSH_MIN = "0.0001";

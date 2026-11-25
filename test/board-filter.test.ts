@@ -9,7 +9,7 @@ import {
 	validateBoardFilter,
 	zeroHitNote,
 } from "../domain/board-filter.ts";
-import type { TabRecord } from "../domain/board-core.ts";
+import type { TabRecord } from "../domain/board/board-render.ts";
 
 function rec(label: string, extra: Partial<TabRecord> = {}): TabRecord {
 	return {

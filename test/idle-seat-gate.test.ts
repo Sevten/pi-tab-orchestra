@@ -13,7 +13,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-import { idleSeatGate, type IdleSeatGateInput } from "../domain/board-core.ts";
+import { idleSeatGate, type IdleSeatGateInput } from "../domain/board/board-render.ts";
 
 const base: IdleSeatGateInput = { dispatched: true, pinned: undefined, ownLiveWorkers: 0, ownPending: 0 };
 

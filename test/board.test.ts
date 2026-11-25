@@ -4,7 +4,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFile
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { TAB_ENV_VAR } from "../core/tab-env.ts";
-import { openRegistry } from "../domain/ownership.ts";
+import { openRegistry } from "../domain/registry.ts";
 
 // 本文件全部用例的模块级状态根隔离：snapshot.ts 的 STATE_ROOT 常量在首次
 // import board.ts 时冻结，必须在任何动态 import 之前设好（补录十八：GC 的
@@ -22,7 +22,7 @@ import {
 	pruneLedger,
 	renderBoard,
 	emptyLedger,
-} from "../domain/board-core.ts";
+} from "../domain/board/board-render.ts";
 
 
 /** 确定性等待：轮询直到 cond 成立或超时（替代依赖真实 tick 相位的固定 sleep——全量并发负载下 250ms tick 可能被推迟，固定 300ms 窗偶发漏拍）。 */
@@ -355,7 +355,7 @@ test("unified 卡拼接：原生七段摘要 + 活看板卡（/unified 独有增
 });
 
 test("分拣员面整体退役（拍板①）：骨架五件套不再从 board-core 导出", async () => {
-	const boardCore = await import("../domain/board-core.ts");
+	const boardCore = await import("../domain/board/board-render.ts");
 	for (const gone of ["skeletonInstructions", "auditSkeleton", "clampSkeleton", "previousSkeleton", "parseSkeleton", "buildUnifiedCard", "UNIFIED_MARKER", "SKELETON_SECTIONS", "EVAPORATED_SECTIONS", "extractSkeletonBaseline", "entriesSimilar", "bigramDice", "EMPTY_CLAIM_RE", "createFileOps", "extractFileOpsFromMessage", "formatFileAppendix"]) {
 		assert.equal((boardCore as Record<string, unknown>)[gone], undefined, `${gone} 已退役`);
 	}
@@ -456,7 +456,7 @@ function commands(h: ReturnType<typeof makeHarness>): Map<string, { handler: (ar
 
 /* -------------------- 活看板（原地刷新）+ TTL 对齐维护 -------------------- */
 
-import { refreshNeeded, resolveBoardTickMs } from "../domain/board-core.ts";
+import { refreshNeeded, resolveBoardTickMs } from "../domain/board/board-render.ts";
 
 const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -593,7 +593,7 @@ test("S3：中间叙述/系统通知不注入正文、不起唤醒；只体现�
 });
 
 test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板并起回合；无变化不唤醒", async () => {
-	const { resetWakeBudget } = await import("../domain/board-core.ts");
+	const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 	const h = makeLiveHarness();
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001"; // 空闲阈 60ms（tick=250ms：首个 tick 即锚定基线）
 	const evDir = join(h.dir, "events", "test-idle");
@@ -647,9 +647,9 @@ test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板
 });
 
 test("S8 预算兜底：唤醒超限 → 不唤醒不注入、基线不动；预算恢复后同一变化照常带出（不丢）", async () => {
-	const { allowWakeTurn, resetWakeBudget } = await import("../domain/board-core.ts");
+	const { allowWakeTurn, resetWakeBudget } = await import("../domain/board/board-render.ts");
 	const { resetWakeGate } = await import("../board/board.ts");
-	const { WAKE_MAX_PER_HOUR_ENV_VAR } = await import("../domain/board-core.ts");
+	const { WAKE_MAX_PER_HOUR_ENV_VAR } = await import("../domain/board/board-render.ts");
 	process.env.PI_PPS_WAKE_MAX_PER_HOUR = "1"; // 一小时只许唤醒一次
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 	const h = makeLiveHarness();
@@ -693,7 +693,7 @@ test("S8 预算兜底：唤醒超限 → 不唤醒不注入、基线不动；预
 });
 
 test("S6 双面可见：看板行标异常（信号/errStreak 两路）；异常信息本身由 watchdog 推送", async () => {
-	const { renderBoard } = await import("../domain/board-core.ts");
+	const { renderBoard } = await import("../domain/board/board-render.ts");
 	// 纯函数层：异常态进看板行（不依赖归属判定）
 	const rows = [{ label: "api-1", project: "p", status: "running" as const, lastAt: "t", live: { errStreak: 3 } }];
 	assert.match(renderBoard(rows), /api-1 .*⚠异常/, "errStreak>0 行标异常");
@@ -724,21 +724,21 @@ test("S6 双面可见：看板行标异常（信号/errStreak 两路）；异常
 		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
 		assert.equal(h.sent.length, 1, "input 附看板");
 		assert.ok(!h.sent[0]!.content.includes("[E2]"), "看板不带归因正文（异常信息由 watchdog 推，S6）");
-		const { presentedAnomaly } = await import("../domain/board-core.ts");
+		const { presentedAnomaly } = await import("../domain/board/board-render.ts");
 		assert.ok(presentedAnomaly.get("anom:err-burst:api-1"), "催办时钟已登记（首报时刻）");
 	} finally {
-		(await import("../domain/board-core.ts")).presentedAnomaly.clear();
+		(await import("../domain/board/board-render.ts")).presentedAnomaly.clear();
 		cleanupLive(h);
 	}
 });
 
 /** 清 shared 催办注册表（模块级状态，测试隔离） */
 function presentedAnomalyClear(_h: unknown): void {
-	void import("../domain/board-core.ts").then((m) => m.presentedAnomaly.clear());
+	void import("../domain/board/board-render.ts").then((m) => m.presentedAnomaly.clear());
 }
 
 test("页脚计数（§15 定稿）：活窗+进/出三元组驱动键变化；⚑进计数；占位挂账不驱动键", async () => {
-	const { countsKey, countsLine } = await import("../domain/board-core.ts");
+	const { countsKey, countsLine } = await import("../domain/board/board-render.ts");
 	const mk = (label: string, status: string, counts?: { inCount?: number; inQuestions?: number; outCount?: number; unread?: number }) =>
 		({ label, project: "p", status, counts }) as never;
 	const k0 = countsKey([mk("a", "running")]);
@@ -935,7 +935,7 @@ test("来源区分三路径：/unified→unified 摘要；原生压缩→不拦�
 
 /* -------------------- 看板老化（分层呈现，真源不动） -------------------- */
 
-import { BOARD_RECENT_ENV_VAR, isAged, resolveRecentWindowMs } from "../domain/board-core.ts";
+import { BOARD_RECENT_ENV_VAR, isAged, resolveRecentWindowMs } from "../domain/board/board-render.ts";
 
 const H = 3600000;
 const ago = (h: number, base: number) => new Date(base - h * H).toISOString();
@@ -1192,7 +1192,7 @@ test("pendingQuestions：送达失败回执不扣减，仍挂起", () => {
 /* ---------------- portfolio 只读工具（§7 Phase 7） ---------------------- */
 
 test("extractTabEvents + portfolioView：结构化台账含时间线与统计", async () => {
-	const { extractTabEvents, portfolioView } = await import("../domain/board-core.ts");
+	const { extractTabEvents, portfolioView } = await import("../domain/board/board-render.ts");
 	const entries = [
 		custom("tab-question", { n: 1, mailId: "m1", tabSessionId: "s1", tabLabel: "api-1", tabProject: "api", text: "缺事实：用哪个分支？", at: "2026-01-01T01:00:00Z" }),
 		custom("tab-relay", { n: 1, tabSessionId: "s1", tabLabel: "api-1", answer: "用 feature/x", at: "2026-01-01T01:05:00Z", delivered: true }),
@@ -1289,7 +1289,7 @@ test("portfolioView：处置记录转 delivered/disposed 时间线（投递→�
 			],
 		},
 	];
-	const { portfolioView } = await import("../domain/board-core.ts");
+	const { portfolioView } = await import("../domain/board/board-render.ts");
 	const view = portfolioView(records, [], "2026-11-09T12:00:00Z", dispositions);
 	const t = view.tabs[0].timeline;
 	assert.equal(t.filter((e) => e.kind === "delivered").length, 1);
@@ -1340,7 +1340,7 @@ test("未读层+kind 分流（2026-11-11 拍板）：结论进 N、通知仅未�
 		r = collectRecords([], "sess-unread");
 		assert.equal(r.records.find((x) => x.label === "web-2")?.counts?.unread, 0, "full 全销");
 		// 摘要：投影 unacked.summary 回填处置台账记录（机械，零 LLM）
-		const { presentedAnomaly } = await import("../domain/board-core.ts");
+		const { presentedAnomaly } = await import("../domain/board/board-render.ts");
 		void presentedAnomaly;
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
@@ -1397,7 +1397,7 @@ test("审计必修3b：异常未读也只靠 tab 级 read 清（presentedAnomaly
 			v: 1, updatedAt: new Date().toISOString(),
 			tabs: { "a-1": { label: "a-1", project: "p", status: "running", lastAt: new Date().toISOString() } },
 		}));
-		const { presentedAnomaly } = await import("../domain/board-core.ts");
+		const { presentedAnomaly } = await import("../domain/board/board-render.ts");
 		presentedAnomaly.set("anom:err-burst:a-1", at(20000));
 		const { collectRecords } = await import("../board/board.ts");
 		let r = collectRecords([], "sess-anomread");
@@ -1487,7 +1487,7 @@ test("分拣审计诊断静默：违规只走 debug 开关（默认不进用户�
 });
 
 /* 单 5 · 台账兜底（红单 P0 回归）：投影 ∪ 台账待处置并集 */
-import { unionPendingDeliveries } from "../domain/board-core.ts";
+import { unionPendingDeliveries } from "../domain/board/board-render.ts";
 
 test("unionPendingDeliveries：按 id 去重、只台账侧计数 perLedgerOnly、kind 分流", () => {
 	const proj = [
@@ -1515,7 +1515,7 @@ test("unionPendingDeliveries：空输入/重复 id 不产生幽灵计数", () =>
 
 /* P2 判据精修（2026-11-11 红单）：唤醒只响应「有事发生」，不响应「我处理过」 */
 test("P2 唤醒门禁：ack/销读只推基线不唤醒；新 deliver 才唤醒；无变化/漂移不唤醒", async () => {
-	const { resetWakeBudget } = await import("../domain/board-core.ts");
+	const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness();
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001"; // 空闲阈 60ms
@@ -1597,7 +1597,7 @@ test("P2 唤醒门禁：ack/销读只推基线不唤醒；新 deliver 才唤醒�
 
 /* 单 10（P0，2026-11-12）：唤醒门禁留痕——「为什么不推」逐分支可归因 */
 test("wake-gate 留痕：锚定/无变化分支落结构化事件，同 reason 节流不刷屏", async () => {
-	const { resetWakeBudget } = await import("../domain/board-core.ts");
+	const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness();
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
@@ -1647,7 +1647,7 @@ test("wake-gate 留痕：锚定/无变化分支落结构化事件，同 reason �
 
 /* P0 自唤醒回路（2026-11-11 @130 实证）：被派遣 tab 不得成为唤醒主体 */
 test("P0 唤醒主体限定：被派遣 tab 不启动 idle 推送、不搭便车（/tab-board 手动查询不受影响）", async () => {
-	const { resetWakeBudget } = await import("../domain/board-core.ts");
+	const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness();
 	// 身份单账本迁移（2026-11-22）：派遣身份改经 registry 行表达（env 标记已退役）。
@@ -1697,7 +1697,7 @@ test("P0 唤醒主体限定：被派遣 tab 不启动 idle 推送、不搭便车
 });
 
 test("P0 通用防线：本会话自己产生的 deliver 不改唤醒判定（他方 tab 的 deliver 照常唤醒）", async () => {
-	const { resetWakeBudget } = await import("../domain/board-core.ts");
+	const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness(); // harness 已清 TAB_ENV_VAR → 本用例按 origin 跑
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
@@ -1749,7 +1749,7 @@ test("P0 通用防线：本会话自己产生的 deliver 不改唤醒判定（�
 
 /* 单 10 P0 判变单源化（2026-11-12）：idle 唤醒指纹只认事件投影 */
 test("单源化：跨进程 deliver 落账（相位不变）→ 下一个合格 tick 必推；投影降级 → 推迟不丢", async () => {
-	const { resetWakeBudget } = await import("../domain/board-core.ts");
+	const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness();
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
@@ -1806,7 +1806,7 @@ test("单源化：跨进程 deliver 落账（相位不变）→ 下一个合格 
 
 /* 单 12（P1）：发送失败不再全哑——留痕 + 基线不动，下个 tick 重试带出（变化不丢） */
 test("send-error：唤醒发送抛错 → wake-gate 留痕、基线不动；下个 tick 重试成功", async () => {
-	const { resetWakeBudget } = await import("../domain/board-core.ts");
+	const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness();
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
@@ -2089,7 +2089,7 @@ test("三视图归一：buildBoardText 与 renderBoardUnified 同一 rows 输入
 		// 工具路径：同 rows 手工装配 → renderBoardUnified（同 collected 同 selfIds 同
 		// registryRows 同 stewardRef——装配输入逐项镜像 buildBoardText 内部管线）
 		const regRows = JSON.parse(readFileSync(regFile, "utf8")).tabs as never[];
-		const prepared = (await import("../domain/board-scope.ts")).prepareBoard(collected.records as never, {
+		const prepared = (await import("../domain/scope.ts")).prepareBoard(collected.records as never, {
 			tabMarkerPresent: false,
 			stewardRef: null,
 			registryRows: regRows,
@@ -2115,7 +2115,7 @@ test("三视图归一：buildBoardText 与 renderBoardUnified 同一 rows 输入
 /* 席位标记全覆盖（2026-11-24 拍板）：身份列四形态 */
 
 test("身份列席位标记全覆盖：本席=PM / 本席=工人 / 他席管家 / 他席工人（identityTagOf 机械四形态）", async () => {
-	const { identityTagOf } = await import("../domain/board-core.ts");
+	const { identityTagOf } = await import("../domain/board/board-render.ts");
 	const selfIds = new Set(["self-sess"]);
 	assert.equal(identityTagOf({ label: "me", sessionId: "self-sess", registrySeat: "pm" }, selfIds), "本席=PM");
 	assert.equal(identityTagOf({ label: "me2", sessionId: "self-sess", registrySeat: "worker" }, selfIds), "本席=工人");

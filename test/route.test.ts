@@ -22,7 +22,7 @@ import {
 	type RouteMarker,
 } from "../core/breadcrumbs.ts";
 import { planAutoProvision, resolveRouteTarget, runRoute, type RouteDeps } from "../tools/route.ts";
-import type { TabRecord } from "../domain/ownership.ts";
+import type { TabRecord } from "../domain/registry.ts";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-route-"));
 // 泄漏哨兵底座：测试自声明 test env（不依赖 npm wrapper 的 NODE_ENV），

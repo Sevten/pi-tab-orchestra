@@ -217,7 +217,7 @@ test("⑦ 事件留痕：reject/grant 判定推动计数可见；事件载荷源
 	assert.match(src, /setBashBudget/, "快照自报（看板标记数据源）");
 	assert.match(src, /registerBashBudgetExemptTool/, "豁免工具注册（session_start 一次注册）");
 	// 看板呈现侧：本席行 status 列缀闸门标记（源码面锁）
-	const core = readFileSync(join(import.meta.dirname, "..", "domain", "board-core.ts"), "utf8");
+	const core = readFileSync(join(import.meta.dirname, "..", "domain", "board", "board-render.ts"), "utf8");
 	assert.match(core, /bashBudgetTag/, "board-core selfRow 闸门标记字段");
 });
 

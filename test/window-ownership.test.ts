@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { buildOwnershipModel, emptyOwnershipModel, isLabelAlive, selfOwnedWindowCount, verdictOf, windowIndexOf } from "../domain/window-ownership.ts";
-import { renderBoard } from "../domain/board-core.ts";
+import { renderBoard } from "../domain/board/board-render.ts";
 import type { WindowInfo } from "../core/tab-env.ts";
 
 const win = (windowId: string, index: number, opts?: Partial<WindowInfo>): WindowInfo => ({
@@ -98,7 +98,7 @@ describe("归属模型：判定出口", () => {
 });
 
 describe("归属模型：核对三态（renderBoard 集成）", () => {
-	const snapRow = (label: string): import("../domain/board-core.ts").TabRecord => ({ label, project: "p", status: "running", lastAt: "" });
+	const snapRow = (label: string): import("../domain/board/board-render.ts").TabRecord => ({ label, project: "p", status: "running", lastAt: "" });
 
 	it("④a 全平（活窗区行数 = 本席归属窗数）→ 静默", () => {
 		const m = model({ windows: [win("@1", 1)], registryRows: [{ label: "a", windowId: "@1" }] });

@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 
 import { seatOf } from "../board/pm-charter.ts";
 import type { SelfTabIdentity } from "../core/self-tab.ts";
-import type { TabRecord } from "../domain/ownership.ts";
+import type { TabRecord } from "../domain/registry.ts";
 
 const TMP = mkdtempSync(join(tmpdir(), "pinned-seat-"));
 const mailbox = join(TMP, "mailbox");

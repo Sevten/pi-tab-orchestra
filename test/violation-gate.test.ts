@@ -17,7 +17,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "no
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-import { violationGate } from "../domain/board-core.ts";
+import { violationGate } from "../domain/board/board-render.ts";
 import {
 	VIOLATION_STATE_FILE,
 	effectiveViolationState,
@@ -55,7 +55,7 @@ describe("层 B violationGate：阈值边界（升级档 = threshold+2）", () =
 		assert.equal(violationGate({ priorViolations: -5, threshold: T }).allow, true);
 	});
 	test("与 errorPauseGate 语义互不吞：两道门各自独立判定（并存不互相放行/否决）", async () => {
-		const { errorPauseGate } = await import("../domain/board-core.ts");
+		const { errorPauseGate } = await import("../domain/board/board-render.ts");
 		// 有 LLM 错误但零违规：error 门暂停、violation 门放行 → 各判各的
 		const errOn = errorPauseGate({ apiFailStreak: 3, lastErrorAt: "2026-11-18T01:00:00Z" });
 		assert.equal(errOn.paused, true);

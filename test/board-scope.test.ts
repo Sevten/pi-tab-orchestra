@@ -11,9 +11,9 @@ import {
 	scopeGlobalRequested,
 	BOARD_SCOPE_ENV_VAR,
 	type ScopeRegistryRow,
-} from "../domain/board-scope.ts";
-import { countsKey, dispWidth, padCol } from "../domain/board-core.ts";
-import { prepareBoard } from "../domain/board-scope.ts";
+} from "../domain/scope.ts";
+import { countsKey, dispWidth, padCol } from "../domain/board/board-render.ts";
+import { prepareBoard } from "../domain/scope.ts";
 
 /** 序号列单元（与 board-core renderBoard indexCol 同判据的只读提取，供对齐快照断言）。 */
 function renderIndexCell(label: string, idx: Map<string, number>): string {

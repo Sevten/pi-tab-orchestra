@@ -19,7 +19,7 @@
  * 红线：纯函数、零 LLM、零写路径；不判唤醒、不碰 watchdog；registry 格式零变更。
  */
 import { sessionHomeProject } from "./convocation.ts";
-import { seatOfWindowId } from "./ownership.ts";
+import { seatOfWindowId } from "./registry.ts";
 
 const strip = (p: string): string => p.replace(/[\\/]+$/, "") || "/";
 

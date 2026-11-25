@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { findDeadTabIdentity, formatDeadTabMessage, readAllTabEvents, DEAD_TAB_ADVICE } from "../domain/dead-tab-lookup.ts";
 import { appendEvent } from "../core/events.ts";
-import type { TabRecord } from "../domain/ownership.ts";
+import type { TabRecord } from "../domain/registry.ts";
 import type { TabEvent } from "../core/events.ts";
 
 function tempRoot(): string {
@@ -174,7 +174,7 @@ test("⑦工具接线：tab_message 寻址死 tab → 结构化建议（含 labe
 	const regFile = join(root, "tabs.json");
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
-		const { openRegistry } = await import("../domain/ownership.ts");
+		const { openRegistry } = await import("../domain/registry.ts");
 		const { appendEvent } = await import("../core/events.ts");
 		const slug = join(root, "events", "demo");
 		mkdirSync(slug, { recursive: true });

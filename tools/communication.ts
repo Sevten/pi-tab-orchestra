@@ -20,7 +20,7 @@ import {
 	RETURN_PROJECT_DESCRIPTION,
 } from "../dispatch/templates.ts";
 import { insideTmux } from "../infra/tabs.ts";
-import { openRegistry } from "../domain/ownership.ts";
+import { openRegistry } from "../domain/registry.ts";
 import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
 import { URGENT_REASONS, sendUrgentWake } from "../delivery/urgent.ts";
 import { callCtl } from "../infra/ctl-socket.ts";
@@ -34,7 +34,7 @@ import { sourceCoordsLine } from "../dispatch/templates.ts";
 import { countActiveTurnsFile } from "../domain/session-reader.ts";
 import { emitEvent, projectForTab } from "../core/events.ts";
 import { classifyInjection, steerReceiptText } from "../domain/steer-visibility.ts";
-import { translateWindowIdsInMessage, windowDisplayForm } from "../domain/seat-op.ts";
+import { translateWindowIdsInMessage, windowDisplayForm } from "../domain/seat.ts";
 import {
 	MSG_DELIVERY,
 	MSG_DOWNLINK,

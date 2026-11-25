@@ -68,7 +68,7 @@ import {
 	type BoardLedger,
 	type TabRecord,
 	type TabStatus,
-} from "../domain/board-core.ts";
+} from "../domain/board/board-render.ts";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR, listSnapshotSessionIds, readSnapshotFile } from "../domain/snapshot.ts";
 import { fmtDuration } from "../core/ui-util.ts";
 import { MAILBOX_DIR } from "../delivery/mailbox.ts";
@@ -80,8 +80,8 @@ import { dispatchedForm, selfTabRecordBySession } from "../core/self-tab.ts";
 import { selfDeliverSessionIds } from "../domain/projection.ts";
 import { readPinnedSeat } from "./pm-charter.ts";
 import { readViolationState, violationWakeHint, type ViolationState } from "../domain/violation-state.ts";
-import { registryPath, openRegistry, deputyLabels, resolveSeat } from "../domain/ownership.ts";
-import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepareBoard, filterWakeRowsByScope, filterAnomalyLabelsByScope, wakeRowKey, type BoardScope } from "../domain/board-scope.ts";
+import { registryPath, openRegistry, deputyLabels, resolveSeat } from "../domain/registry.ts";
+import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepareBoard, filterWakeRowsByScope, filterAnomalyLabelsByScope, wakeRowKey, type BoardScope } from "../domain/scope.ts";
 
 /** 尾斜杠归一（board-scope projectKey 同款前段；指纹反查用最小实现）。 */
 const stripTail = (p: string): string => p.replace(/[\\/]+$/, "");
@@ -95,7 +95,7 @@ import {
 } from "../domain/dispositions.ts";
 // BOARD-EVENTS-UNIFY P2：读侧投影（TabView/DebtView 由事件日志 fold；degraded 保守降级）
 import { readProjection, projectionRowFor, unansweredQuestions, TERMINAL_PHASES, type ProjectionResult } from "../domain/projection.ts";
-import type { TabCounts, IdentityTag } from "../domain/board-core.ts"; // §15 门铃行带名差集（进/出计数）
+import type { TabCounts, IdentityTag } from "../domain/board/board-render.ts"; // §15 门铃行带名差集（进/出计数）
 import { applyEventOverlay } from "../domain/dispositions.ts";
 import { reconcileDeliveryEvents } from "../delivery/delivery-reconcile.ts"; // 单 1 必修 3
 

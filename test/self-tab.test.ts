@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { dispatchedForm, seatOf, selfTabRecordBySession, selfTabRecord, markerFromIdentity } from "../core/self-tab.ts";
-import { openRegistry, type TabRecord } from "../domain/ownership.ts";
+import { openRegistry, type TabRecord } from "../domain/registry.ts";
 
 // 单 1 必修 2：派遣会落 spawn/downlink 事件——状态根必须显式隔离（绝不写生产根）。
 process.env.PI_TAB_ORCHESTRA_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-self-tab-state-")); // 派遣会落事件：状态根显式隔离

@@ -13,7 +13,7 @@
 
 import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { registryPath, openRegistry } from "../domain/ownership.ts";
+import { registryPath, openRegistry } from "../domain/registry.ts";
 import { execTmux, parseListWindows, LIST_FORMAT } from "../infra/tabs.ts";
 import { buildOwnershipModel } from "../domain/window-ownership.ts";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "../domain/snapshot.ts";

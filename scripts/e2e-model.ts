@@ -6,7 +6,7 @@
  */
 import { makeTmux } from "../infra/tabs.ts";
 import { dispatchToTab, prepareSession } from "../dispatch/dispatch.ts";
-import { openRegistry } from "../domain/ownership.ts";
+import { openRegistry } from "../domain/registry.ts";
 import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 

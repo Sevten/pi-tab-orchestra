@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { planAutoProvision, runRoute, routeSeatError, type RouteDeps } from "../tools/route.ts";
-import type { TabRecord } from "../domain/ownership.ts";
+import type { TabRecord } from "../domain/registry.ts";
 import type { EntryLike } from "../core/breadcrumbs.ts";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-fresh-seat-"));

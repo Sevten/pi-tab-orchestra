@@ -19,8 +19,8 @@ process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
 import { backfillOwnIdentity, backfillForSeatWrite, emitBackfillEvent, sessionDirSegment } from "../domain/seat-identity-backfill.ts";
 // 下方 describe 内再取 selfClaimRow/buildSelfClaimRow/recalcWindowName（本文件顶部 import 集中）
 import { selfClaimRow, buildSelfClaimRow, recalcWindowName } from "../domain/seat-identity-backfill.ts";
-import { setTabSeat } from "../domain/seat-op.ts";
-import { openRegistry, type TabRecord } from "../domain/ownership.ts";
+import { setTabSeat } from "../domain/seat.ts";
+import { openRegistry, type TabRecord } from "../domain/registry.ts";
 import { readEvents, resolveEventsRoot } from "../core/events.ts";
 
 const rec = (over: Partial<TabRecord> = {}): TabRecord => ({

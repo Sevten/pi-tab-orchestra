@@ -19,8 +19,8 @@ import {
 	RENAME_CAP_MULTIPLIER,
 	type TmuxWindowLike,
 } from "../domain/window-name-refresher.ts";
-import { windowDisplayForm, translateWindowIdsInMessage } from "../domain/seat-op.ts";
-import type { TabRecord } from "../domain/ownership.ts";
+import { windowDisplayForm, translateWindowIdsInMessage } from "../domain/seat.ts";
+import type { TabRecord } from "../domain/registry.ts";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-wnr-"));
 process.env.PI_PPS_TEST = "1";

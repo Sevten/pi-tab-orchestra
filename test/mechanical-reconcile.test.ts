@@ -10,7 +10,7 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 
 const { mergeSnapshots, renderBoard, rebuildPresentedAnomaly, mechPhaseOf, fiveStateOf, isAnomalousRow } = await import(
-	"../domain/board-core.ts"
+	"../domain/board/board-render.ts"
 );
 const reconcile = await import("../domain/reconcile-core.ts");
 const { annotateSnapshotRunning, planSnapshotGc } = reconcile;

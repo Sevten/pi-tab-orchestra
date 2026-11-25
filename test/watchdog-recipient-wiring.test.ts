@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runWatchdogTick } from "../watchdog/watchdog.ts";
 import { listMailFor } from "../delivery/mailbox.ts";
-import { presentedAnomaly } from "../domain/board-core.ts";
+import { presentedAnomaly } from "../domain/board/board-render.ts";
 
 const NOW = Date.parse("2026-11-18T04:00:00Z");
 const min = (n: number) => new Date(NOW - n * 60000).toISOString();

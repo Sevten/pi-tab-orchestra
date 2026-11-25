@@ -15,9 +15,9 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-import { supervisionSeatGate, type SupervisionSeatGateInput } from "../domain/board-core.ts";
+import { supervisionSeatGate, type SupervisionSeatGateInput } from "../domain/board/board-render.ts";
 import { TAB_ENV_VAR } from "../core/tab-env.ts";
-import { openRegistry, pinSeat, type TabRecord } from "../domain/ownership.ts";
+import { openRegistry, pinSeat, type TabRecord } from "../domain/registry.ts";
 
 const base: SupervisionSeatGateInput = { dispatched: true, pinned: undefined };
 

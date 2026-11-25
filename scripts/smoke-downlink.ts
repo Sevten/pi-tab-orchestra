@@ -27,7 +27,7 @@ import {
 import { listMailFor, writeMail } from "../delivery/mailbox.ts";
 import { downlinkCardText } from "../questions/questions.ts";
 import { dispatchToTab } from "../dispatch/dispatch.ts";
-import { openRegistry } from "../domain/ownership.ts";
+import { openRegistry } from "../domain/registry.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 
 /** 断言：name 是断言的名称，invariant 是它守的产品不变量（写清才叫检验力）。 */

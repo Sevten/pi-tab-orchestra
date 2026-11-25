@@ -20,7 +20,7 @@
 import { debugLog } from "../core/debug.ts";
 import type { WindowInfo } from "./tabs.ts";
 import { emitEvent } from "../core/events.ts";
-import type { TabRecord } from "../domain/ownership.ts";
+import type { TabRecord } from "../domain/registry.ts";
 import { adoptAuto, ADOPT_TICK_MS, loadUnmanagedConfig, type AdoptStepResult } from "./adopt-auto.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
 

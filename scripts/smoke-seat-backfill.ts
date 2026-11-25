@@ -29,10 +29,10 @@ const check = (name: string, ok: boolean, detail = "") => {
 };
 
 async function main() {
-	const { openRegistry, pinnedSeatOf } = await import("../domain/ownership.ts");
-	type TabRecord = import("../domain/ownership.ts").TabRecord;
+	const { openRegistry, pinnedSeatOf } = await import("../domain/registry.ts");
+	type TabRecord = import("../domain/registry.ts").TabRecord;
 	const { backfillOwnIdentity, backfillForSeatWrite, emitBackfillEvent } = await import("../domain/seat-identity-backfill.ts");
-	const { setTabSeat } = await import("../domain/seat-op.ts");
+	const { setTabSeat } = await import("../domain/seat.ts");
 	const { readEvents, resolveEventsRoot } = await import("../core/events.ts");
 
 	const rec = (over: Partial<TabRecord> = {}): TabRecord => ({

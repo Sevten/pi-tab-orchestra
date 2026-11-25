@@ -29,7 +29,7 @@ process.env.PI_PPS_EVENTS_PROJECT = "e2e-junk";
 mkdirSync(MAILBOX, { recursive: true });
 
 import {  makeTmux, execTmux, TmuxRunner  } from "../infra/tabs.ts";
-import {  openRegistry  } from "../domain/ownership.ts";
+import {  openRegistry  } from "../domain/registry.ts";
 import {  runDispatch  } from "../tools/spawn.ts";
 import { 
 	runRoute,
@@ -47,7 +47,7 @@ import {
 	buildStewardRollup,
 	renderStewardLens,
  } from "../domain/steward-lens.ts";
-import { renderBoard } from "../domain/board-core.ts";
+import { renderBoard } from "../domain/board/board-render.ts";
 import { buildStewardLensText } from "../board/steward-card.ts";
 import {  sessionIdFromSessionFile  } from "../domain/snapshot.ts";
 

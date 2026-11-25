@@ -40,7 +40,7 @@ async function main() {
 		// 3. Spawn as a dispatched tab: identity lives in the registry row
 		// (env marker retired 2026-11-22). sessionFile name carries the session
 		// uuid so selfTabRecordBySession resolves the row in the spawned pi.
-		const { openRegistry } = await import("../domain/ownership.ts");
+		const { openRegistry } = await import("../domain/registry.ts");
 		const tmux = makeTmux();
 		const sid = file.split("/").pop()!.replace(/\.jsonl$/, "").split("_").pop()!;
 		openRegistry(join(TMP, "tabs.json")).upsert({

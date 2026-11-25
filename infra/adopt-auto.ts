@@ -28,7 +28,7 @@ import { join } from "node:path";
 import type { WindowInfo } from "./tabs.ts";
 import { unmanagedPiWindows } from "./tabs.ts";
 import { sanitizeLabel } from "../core/ui-util.ts";
-import type { TabRecord } from "../domain/ownership.ts";
+import type { TabRecord } from "../domain/registry.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
 import { UNMANAGED_FILE_NAME } from "./manage-scope.ts";
 

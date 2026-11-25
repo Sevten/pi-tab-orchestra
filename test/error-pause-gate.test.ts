@@ -16,7 +16,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSyn
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-import { errorPauseGate, type ErrorPauseGateInput } from "../domain/board-core.ts";
+import { errorPauseGate, type ErrorPauseGateInput } from "../domain/board/board-render.ts";
 import { writeSnapshotFile } from "../domain/snapshot.ts";
 
 const base: ErrorPauseGateInput = { apiFailStreak: 0 };

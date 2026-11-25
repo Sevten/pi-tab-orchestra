@@ -10,9 +10,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { layeredLabel, seatOfPlan, type DispatchPlan } from "../dispatch/dispatch.ts";
 import { buildAutoAdoptRecord } from "../infra/adopt-auto.ts";
-import { renderBoard, type TabRecord as BoardTabRecord } from "../domain/board-core.ts";
+import { renderBoard, type TabRecord as BoardTabRecord } from "../domain/board/board-render.ts";
 import { recalcWindowName, renameOwnWindowToLabel } from "../domain/seat-identity-backfill.ts";
-import type { TabRecord } from "../domain/ownership.ts";
+import type { TabRecord } from "../domain/registry.ts";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -74,7 +74,7 @@ test("buildAutoAdoptRecord: 自动认领 label = <proj>-adhoc；无路径退窗�
 
 test("spawn piArgs 带 --name（会话语义名与窗口 label 同源）", async () => {
 	const { dispatchToTab } = await import("../dispatch/dispatch.ts");
-	const { openRegistry } = await import("../domain/ownership.ts");
+	const { openRegistry } = await import("../domain/registry.ts");
 	const fs = await import("node:fs/promises");
 	const dir = await fs.mkdtemp("/tmp/pps-label-name2-");
 	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = dir;

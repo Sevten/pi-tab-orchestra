@@ -31,7 +31,7 @@ import {
 } from "../dispatch/dispatch.ts";
 import { readProjection, releasedLabels, inheritGoal } from "../domain/projection.ts";
 import { readFileSync } from "node:fs";
-import { callerIsProjectPm, pmSeatsToDemote, resolveSeat, seatSetPatch, workerSpawnBlockers, type TabRecord } from "../domain/ownership.ts";
+import { callerIsProjectPm, pmSeatsToDemote, resolveSeat, seatSetPatch, workerSpawnBlockers, type TabRecord } from "../domain/registry.ts";
 import { boundaryGuide, callerSeat, guardEnabled, isForeignProject, sameHome, sameProject, STEWARD_HOME_PROJECT } from "../domain/convocation.ts";
 import { resolveStewardRef, type EntryLike } from "../core/breadcrumbs.ts";
 import { emitEvent } from "../core/events.ts";
@@ -405,7 +405,7 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			// tab_message 交项目管家派单（一项目一管家）。豁免：seat:"pm" 建席本身；
 			// 项目无任何活席；调用者本人即该项目活管家席（callerIsProjectPm，
 			// 2026-11-19 用户拍板——管家派人乃章程第一条职责，否则自指死锁）。
-			// 判据复用 domain/ownership.ts 优先级链口径
+			// 判据复用 domain/registry.ts 优先级链口径
 			// （workerSpawnBlockers，含启发式正席，宽于 pmSeatsToDemote）。
 			const hasTaskBook = Boolean(params.briefing?.trim()) || Boolean(params.kickoff?.trim());
 			if (seatParam !== "pm" && hasTaskBook) {

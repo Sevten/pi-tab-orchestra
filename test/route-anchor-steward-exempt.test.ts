@@ -20,7 +20,7 @@ import { runRoute } from "../tools/route.ts";
 import { convocationToolError } from "../domain/convocation.ts";
 import { checkHandsOnTarget } from "../domain/convocation-action.ts";
 import { checkHistoryLineage } from "../domain/history-lineage.ts";
-import type { TabRecord } from "../domain/ownership.ts";
+import type { TabRecord } from "../domain/registry.ts";
 
 process.env.PI_PPS_TEST = "1";
 // 事件写点隔离（route 事件/downlink 双写落 eventsRoot，与 route.test.ts 同思路）

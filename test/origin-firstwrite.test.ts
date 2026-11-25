@@ -14,7 +14,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 
 import { dispatchToTab, flushSessionFile, writeOriginEnterBreadcrumb, writeTabEnterBreadcrumb } from "../dispatch/dispatch.ts";
 import { BREADCRUMB_ENTER, findLastEnter, type EntryLike } from "../core/breadcrumbs.ts";
-import { openRegistry } from "../domain/ownership.ts";
+import { openRegistry } from "../domain/registry.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import { emitEvent } from "../core/events.ts";
 import { readProjection, projectionRowFor } from "../domain/projection.ts";

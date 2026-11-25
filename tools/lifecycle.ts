@@ -47,8 +47,8 @@ import { emitEvent } from "../core/events.ts";
 import { notifyQuiet } from "../core/ui-util.ts";
 import { makeSpawnVersionDeps, startSpawnVersionCheck } from "../core/spawn-version-check.ts";
 import { readMergedLedger } from "../board/board.ts";
-import { openRegistry } from "../domain/ownership.ts";
-import { translateWindowIdsInMessage, windowDisplayForm } from "../domain/seat-op.ts";
+import { openRegistry } from "../domain/registry.ts";
+import { translateWindowIdsInMessage, windowDisplayForm } from "../domain/seat.ts";
 import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
 import {
 	piSend,
@@ -60,7 +60,7 @@ import {
 } from "../context.ts";
 
 /** ManagedTab：registry.reconcile 产物行。 */
-type ManagedTab = ReturnType<ReturnType<typeof import("../domain/ownership.ts").openRegistry>["reconcile"]>[number];
+type ManagedTab = ReturnType<ReturnType<typeof import("../domain/registry.ts").openRegistry>["reconcile"]>[number];
 
 /**
  * 交接助手工厂（tab_handoff 工具与 /handoff 命令复用同一份闭包逻辑）：

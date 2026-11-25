@@ -38,13 +38,13 @@ export function noteStale(noteUpdatedAt: string | undefined, nowMs: number): boo
 	return Number.isFinite(t) && nowMs - t > NOTE_STALE_MS;
 }
 
-import type { TabDispositions, DeliveryRecord } from "./dispositions.ts";
-import { fmtDuration } from "../core/ui-util.ts";
-import { debugLog } from "../core/debug.ts";
-import type { OwnershipSummary } from "./reconcile-core.ts";
-import { ownershipVerdict, type LegacyAliveContext, type WindowIdByLabel, type WindowIndexByLabel } from "./reconcile-core.ts";
-import { selfOwnedWindowCount, windowIndexOf, type WindowOwnershipModel } from "./window-ownership.ts";
-import type { BoardFiveState } from "./projection.ts";
+import type { TabDispositions, DeliveryRecord } from "../dispositions.ts";
+import { fmtDuration } from "../../core/ui-util.ts";
+import { debugLog } from "../../core/debug.ts";
+import type { OwnershipSummary } from "../reconcile-core.ts";
+import { ownershipVerdict, type LegacyAliveContext, type WindowIdByLabel, type WindowIndexByLabel } from "../reconcile-core.ts";
+import { selfOwnedWindowCount, windowIndexOf, type WindowOwnershipModel } from "../window-ownership.ts";
+import type { BoardFiveState } from "../projection.ts";
 
 /** §15 定稿：每行欠账两计数——进 N（tab→origin 未处置投递）/ 出 N（origin→tab 未消费下行）。 */
 /** 待处置投递的最小形状（投影 unacked 与旧台账记录同构取这几个字段）。 */

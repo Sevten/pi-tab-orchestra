@@ -20,7 +20,7 @@
 import { existsSync, mkdirSync, appendFileSync, readFileSync, readdirSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "../domain/snapshot.ts";
-import { registryPath, openRegistry } from "../domain/ownership.ts";
+import { registryPath, openRegistry } from "../domain/registry.ts";
 import { execTmux, parseListWindows, LIST_FORMAT } from "./tabs.ts";
 import { buildOwnershipModel } from "../domain/window-ownership.ts";
 import {

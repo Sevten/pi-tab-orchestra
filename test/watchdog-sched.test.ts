@@ -19,7 +19,7 @@ import {
 	WD_ENABLED_ENV_VAR,
 } from "../watchdog/watchdog.ts";
 import { listMailFor } from "../delivery/mailbox.ts";
-import { presentedAnomaly } from "../domain/board-core.ts";
+import { presentedAnomaly } from "../domain/board/board-render.ts";
 
 function tempDir(): string {
 	return mkdtempSync(join(tmpdir(), "pps-wd-"));

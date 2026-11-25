@@ -12,7 +12,7 @@ import {
 	filterAnomalyLabelsByScope,
 	wakeRowKey,
 	type BoardScope,
-} from "../domain/board-scope.ts";
+} from "../domain/scope.ts";
 
 const pmScope: BoardScope = { kind: "pm", project: "/proj/home" };
 const labelMap = new Map<string, string>([

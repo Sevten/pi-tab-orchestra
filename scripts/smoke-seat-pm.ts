@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dispatchToTab } from "../dispatch/dispatch.ts";
-import { openRegistry } from "../domain/ownership.ts";
+import { openRegistry } from "../domain/registry.ts";
 import { runRoute } from "../tools/route.ts";
 import { emptyEnvelopeError } from "../tools/route.ts";
 

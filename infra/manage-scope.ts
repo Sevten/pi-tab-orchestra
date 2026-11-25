@@ -22,7 +22,7 @@
 
 import type { WindowInfo } from "./tabs.ts";
 import { ADOPT_TICK_MS } from "./adopt-auto.ts";
-import type { TabRecord } from "../domain/ownership.ts";
+import type { TabRecord } from "../domain/registry.ts";
 import { explainAdoptSkip, type AdoptSkipReason } from "./adopt-auto.ts";
 
 export type ManageScope =

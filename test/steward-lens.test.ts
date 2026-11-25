@@ -24,7 +24,7 @@ import {
 	type ProjTabLite,
 	type StewardEdge,
 } from "../domain/steward-lens.ts";
-import { renderBoard } from "../domain/board-core.ts";
+import { renderBoard } from "../domain/board/board-render.ts";
 import { buildStewardLensText, isStewardLens } from "../board/steward-card.ts";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-lens-"));
@@ -246,7 +246,7 @@ test("isStewardLens: 无派遣身份且无 enter 指针 = 大管家镜头；派�
 	const { join } = await import("node:path");
 	const dir = mkdtempSync(join(tmpdir(), "pps-lens-"));
 	const regFile = join(dir, "tabs.json");
-	const { openRegistry } = await import("../domain/ownership.ts");
+	const { openRegistry } = await import("../domain/registry.ts");
 	openRegistry(regFile).upsert({
 		windowId: "@1", label: "L", project: "/p", createdAt: "t",
 		sessionFile: "/f-dispatched-s1.jsonl", originSessionId: "o-1",

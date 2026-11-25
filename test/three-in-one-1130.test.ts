@@ -17,9 +17,9 @@ import { selfDeliverSuppressed, deliverOnSettle } from "../delivery/delivery.ts"
 import { foldProjection } from "../domain/projection.ts";
 import { BREADCRUMB_ROUTE, type RouteMarker } from "../core/breadcrumbs.ts";
 import { runRoute, routeBackConfirmNeeded, emptyEnvelopeError } from "../tools/route.ts";
-import { filterBoardRowsByScope, isPmSeatRow } from "../domain/board-scope.ts";
-import { openRegistry } from "../domain/ownership.ts";
-import type { TabRecord } from "../domain/ownership.ts";
+import { filterBoardRowsByScope, isPmSeatRow } from "../domain/scope.ts";
+import { openRegistry } from "../domain/registry.ts";
+import type { TabRecord } from "../domain/registry.ts";
 
 process.env.PI_PPS_TEST = "1";
 // 写路径隔离（test-guard 红线：拒绝写生产状态目录）——emitEvent/writeDownlink 落

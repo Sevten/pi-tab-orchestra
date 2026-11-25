@@ -11,9 +11,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 const { renderBoard, errStreakHighWaterMark, mergeSnapshots } = await import(
-	"../domain/board-core.ts"
+	"../domain/board/board-render.ts"
 );
-import type { AnomalyWindowContext } from "../domain/board-core.ts";
+import type { AnomalyWindowContext } from "../domain/board/board-render.ts";
 
 const NOW = Date.parse("2026-11-18T01:00:00Z");
 const row = (over: Record<string, unknown> = {}) => ({
@@ -155,7 +155,7 @@ test("① 端到端：陈旧快照经 mergeSnapshots 合入活窗行后，标记
 /* 实施要求 A 追加：fiveStateOf / --status 筛选 同源门禁                  */
 /* ------------------------------------------------------------------ */
 
-const { fiveStateOf } = await import("../domain/board-core.ts");
+const { fiveStateOf } = await import("../domain/board/board-render.ts");
 const { applyBoardFilter } = await import("../domain/board-filter.ts");
 
 test("A① fiveStateOf：陈旧快照 errStreak 外溢的行不再判「异常」（窗口前提生效）", () => {

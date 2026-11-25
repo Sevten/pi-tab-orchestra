@@ -19,7 +19,7 @@ import { deadRowsInLedger, applyDeadRows, isTabAliveByLabel } from "../domain/re
 import { reconcileLedgers } from "../board/reconcile.ts";
 import { filterDeadSignals } from "../watchdog/watchdog.ts";
 import type { WatchSignal } from "../domain/watchdog-core.ts";
-import type { TabRecord } from "../domain/board-core.ts";
+import type { TabRecord } from "../domain/board/board-render.ts";
 import type { TabEvent } from "../domain/projection.ts";
 
 const CODE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");

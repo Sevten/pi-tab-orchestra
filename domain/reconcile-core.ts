@@ -11,7 +11,7 @@
  * watchdog（C 告警前核对）使用——两个消费方共享同一函数，口径不漂移。
  */
 
-import { noteStale, type TabRecord, type TabStatus } from "./board-core.ts";
+import { noteStale, type TabRecord, type TabStatus } from "./board/board-render.ts";
 
 export const DEAD_REASON_DEFAULT =
 	"窗口不在 tmux list-windows 且无存活进程（GC 对账推断）";

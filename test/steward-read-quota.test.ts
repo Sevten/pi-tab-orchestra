@@ -23,7 +23,7 @@ import {
 } from "../domain/steward-read-quota.ts";
 import { checkHandsOnTarget } from "../domain/convocation-action.ts";
 import { checkHistoryLineage } from "../domain/history-lineage.ts";
-import type { TabRecord } from "../domain/ownership.ts";
+import type { TabRecord } from "../domain/registry.ts";
 
 const rec = (over: Partial<TabRecord>): TabRecord => ({
 	windowId: "@1",

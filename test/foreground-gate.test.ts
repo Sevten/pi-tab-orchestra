@@ -82,7 +82,7 @@ async function bootHarness(mod: Record<string, unknown>, stub?: ForegroundProbe,
 	mkdirSync(evDir, { recursive: true });
 	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-1", sessionId: "s-web1" }) + "\n");
 	await h.handlers.get("session_start")!({}, ctx);
-	const { resetWakeBudget } = await import("../domain/board-core.ts");
+	const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 	resetWakeBudget();
 	if (waitForAnchor) {
 		// 确定性等待首个合格 tick 真正锚定基线（250ms tick 相位有抖动）。注：anchored 留痕

@@ -39,7 +39,7 @@ export function sanitizeLabel(label: string): string {
 	const cleaned = label.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
 	return cleaned || "tab";
 }
-/** 时长人性化（原 domain/board-core.ts，依赖图审计上收 core 供信封/问答共用）。 */
+/** 时长人性化（原 domain/board/board-render.ts，依赖图审计上收 core 供信封/问答共用）。 */
 export function fmtDuration(ms: number): string {
 	if (!Number.isFinite(ms) || ms < 0) return "?";
 	const m = ms / 60000;

@@ -12,7 +12,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readdirSync, statSync } from "node:fs";
 import { makeTmux } from "./infra/tabs.ts";
-import { openRegistry } from "./domain/ownership.ts";
+import { openRegistry } from "./domain/registry.ts";
 
 import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, type PollingHandle } from "./delivery/mailbox.ts";
 import { DOWNLINK_ENV_VAR, parseDownlinkEnv } from "./delivery/downlink.ts";

@@ -9,7 +9,7 @@
  * `ownership`，而产品的两条路径都带归属上下文（`tools/board.ts:263` 先
  * `await refreshOwnershipContext()` 再 `collectRecords(entries, sid, ownership)`；
  * `buildBoardText` 内部走 `cachedOwnershipContext()`）。归属上下文缺席时渲染层按
- * 「存活核对不可用」走另一分支（`domain/board-core.ts` renderBoard 页脚，`a545ee0` 起
+ * 「存活核对不可用」走另一分支（`domain/board/board-render.ts` renderBoard 页脚，`a545ee0` 起
  * 空表也输出该行），两条路径本就不可比——旧断言因此恒红。
  * 现按工具真实代码装配参数，使对比成立；同时补一条**否定对照**：
  * 故意让工具路径缺 ownership，断言它确实产生差异——证明本冒烟不是「怎么都对」的空跑。
@@ -19,7 +19,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildBoardText, cachedOwnershipModel, collectRecords, refreshOwnershipContext } from "../board/board.ts";
-import { renderBoard, resolveRecentWindowMs } from "../domain/board-core.ts";
+import { renderBoard, resolveRecentWindowMs } from "../domain/board/board-render.ts";
 
 const root = mkdtempSync(join(tmpdir(), "smoke-board-"));
 process.env.PI_TAB_ORCHESTRA_STATE_ROOT = root;

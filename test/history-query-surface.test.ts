@@ -1,6 +1,6 @@
 /**
  * tab_history 查询面全面改进（单 B，2026-11-23 拍板，12 项逐项断言）。
- * 域逻辑 domain/session-reader.ts / domain/board-core.ts / domain/watchdog-core.ts；
+ * 域逻辑 domain/session-reader.ts / domain/board/board-render.ts / domain/watchdog-core.ts；
  * 工具面 tools/board.ts（q 视图白名单扩展）随本文件域断言覆盖。
  */
 import { test } from "node:test";
@@ -14,7 +14,7 @@ import {
 	clipToolResult,
 	TOOL_RESULT_MAX_CHARS,
 } from "../domain/session-reader.ts";
-import { mergeSnapshots, toolRunningTag, type LiveStat } from "../domain/board-core.ts";
+import { mergeSnapshots, toolRunningTag, type LiveStat } from "../domain/board/board-render.ts";
 import { evaluateSignals, resolveThresholds } from "../domain/watchdog-core.ts";
 
 // ---- 会话拼装器：带时间戳与工具调用 ----

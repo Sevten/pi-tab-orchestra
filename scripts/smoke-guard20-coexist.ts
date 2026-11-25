@@ -11,7 +11,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dispatchToTab } from "../dispatch/dispatch.ts";
-import { openRegistry } from "../domain/ownership.ts";
+import { openRegistry } from "../domain/registry.ts";
 
 const STATE = mkdtempSync(join(tmpdir(), "pps-smoke-g20-"));
 process.env.PI_PPS_TEST = "1";

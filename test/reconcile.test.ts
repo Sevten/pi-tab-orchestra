@@ -21,7 +21,7 @@ import {
 	LEGACY_FRESH_MIN_ENV_VAR,
 	DEFAULT_LEGACY_FRESH_MIN,
 } from "../domain/reconcile-core.ts";
-import { renderBoard, noteStale, type TabRecord } from "../domain/board-core.ts";
+import { renderBoard, noteStale, type TabRecord } from "../domain/board/board-render.ts";
 
 const NOW = "2026-11-09T02:00:00.000Z";
 const NOW_MS = Date.parse(NOW);

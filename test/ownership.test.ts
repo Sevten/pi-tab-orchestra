@@ -5,8 +5,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { annotateSnapshotRunning, emptyOwnershipSummary, ORPHAN_REASON_DEFAULT, type OwnershipContext } from "../domain/reconcile-core.ts";
-import { countsKey, countsLine, renderBoard } from "../domain/board-core.ts";
-import type { TabRecord } from "../domain/board-core.ts";
+import { countsKey, countsLine, renderBoard } from "../domain/board/board-render.ts";
+import type { TabRecord } from "../domain/board/board-render.ts";
 
 function ctx(overrides: Partial<OwnershipContext> = {}): OwnershipContext {
 	return {

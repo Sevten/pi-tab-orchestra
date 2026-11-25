@@ -44,10 +44,9 @@ test("水位三档：normal（<12k）/ tighten（12-20k）/ hard（≥20k）", (
 /* ------------------- ② 硬坐标留存清单 ------------------- */
 
 test("extractRetainSet：文件路径/commit/分支 id 机械提取去重", () => {
-	const s = extractRetainSet(
-		"见 /opt/workspace/projects/pi-tab-orchestra/code/domain/board-core.ts 与 commit a75c245、03f7379；分支 ownership-refactor 与 compact-align-main 已推送。",
-	);
-	assert.ok(s.paths.some((p) => p.endsWith("board-core.ts")));
+	const text = "见 /opt/workspace/projects/pi-tab-orchestra/code/domain/board/board-render.ts 与 commit a75c245、03f7379；分支 ownership-refactor 与 compact-align-main 已推送。";
+	const s = extractRetainSet(text);
+	assert.ok(s.paths.some((p) => p.endsWith("board-render.ts")));
 	assert.ok(s.commits.includes("a75c245") && s.commits.includes("03f7379"));
 	assert.ok(s.ids.includes("ownership-refactor"));
 	// 无硬坐标 → 空清单（收敛指令「留存清单：空」）

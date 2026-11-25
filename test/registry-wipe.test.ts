@@ -23,7 +23,7 @@ import { mkdtempSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { openRegistry, type TabRecord } from "../domain/ownership.ts";
+import { openRegistry, type TabRecord } from "../domain/registry.ts";
 
 const dispatchedRow = (windowId: string): TabRecord => ({
 	windowId,

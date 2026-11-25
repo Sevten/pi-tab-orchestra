@@ -15,9 +15,9 @@ const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-consistency-state-"));
 process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
 
 import { backfillOwnIdentity, type BackfillDeps } from "../domain/seat-identity-backfill.ts";
-import { callerIsProjectPm, type TabRecord } from "../domain/ownership.ts";
-import { mergeSnapshots, mergeIntoLedger, emptyLedger } from "../domain/board-core.ts";
-import { filterWakeRowsByScope } from "../domain/board-scope.ts";
+import { callerIsProjectPm, type TabRecord } from "../domain/registry.ts";
+import { mergeSnapshots, mergeIntoLedger, emptyLedger } from "../domain/board/board-render.ts";
+import { filterWakeRowsByScope } from "../domain/scope.ts";
 
 const DIR = "--opt-workspace-projects-pi-tab-orchestra--";
 

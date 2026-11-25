@@ -15,10 +15,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dispatchToTab, type DispatchPlan } from "../dispatch/dispatch.ts";
-import { openRegistry } from "../domain/ownership.ts";
+import { openRegistry } from "../domain/registry.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import { foldProjection, projectionRowFor } from "../domain/projection.ts";
-import { dropStaleLabelReport } from "../domain/board-core.ts";
+import { dropStaleLabelReport } from "../domain/board/board-render.ts";
 
 process.env.PI_TAB_ORCHESTRA_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-label-state-"));
 process.env.PI_TAB_ORCHESTRA_MAILBOX = mkdtempSync(join(tmpdir(), "pps-labelcol-mailbox-")); // 邮箱根隔离（2026-11-23 假提问事故防线）：downlink 不落生产邮箱

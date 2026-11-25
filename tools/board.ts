@@ -17,8 +17,8 @@ import { LIST_TABS_DESCRIPTION } from "../dispatch/templates.ts";
 import { insideTmux, unmanagedPiWindows } from "../infra/tabs.ts";
 import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { sourceLabel } from "../infra/manage-scope.ts";
-import { openRegistry, resolveSeat } from "../domain/ownership.ts";
-import { filterBoardRowsByScope, prepareBoard } from "../domain/board-scope.ts";
+import { openRegistry, resolveSeat } from "../domain/registry.ts";
+import { filterBoardRowsByScope, prepareBoard } from "../domain/scope.ts";
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
 import { dispatchedForm, selfTabRecordBySession } from "../core/self-tab.ts";
 import { renderHistory, readSessionReading, type HistoryView } from "../domain/session-reader.ts";
@@ -32,8 +32,8 @@ import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from ".
 import { emitEvent, projectForTab, readEmitFailures } from "../core/events.ts";
 import { deliveryReconcileLine, reconcileDeliveryEvents } from "../delivery/delivery-reconcile.ts";
 import { readProjection, projectionRowFor, tabLevelReadNeeded, selfDeliverSessionIds } from "../domain/projection.ts";
-import { presentedAnomaly, resolveRecentWindowMs, resolveFullLimit, boundHistoryRows, BOARD_FULL_LIMIT_DEFAULT, BOARD_FULL_LIMIT_CAP } from "../domain/board-core.ts";
-import type { AnomalyWindowContext } from "../domain/board-core.ts";
+import { presentedAnomaly, resolveRecentWindowMs, resolveFullLimit, boundHistoryRows, BOARD_FULL_LIMIT_DEFAULT, BOARD_FULL_LIMIT_CAP } from "../domain/board/board-render.ts";
+import type { AnomalyWindowContext } from "../domain/board/board-render.ts";
 import { reconcileLedgersFireAndForget } from "../board/reconcile.ts";
 import { tmuxUnavailableMessage, type ExtensionState } from "../context.ts";
 

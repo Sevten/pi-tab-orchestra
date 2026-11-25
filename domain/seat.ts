@@ -9,7 +9,7 @@
  * （对外文案按 worker 呈现，内部不保留 clear 分支）；一项目一管家硬约束——
  * 升席遇同项目已有他活 PM → 硬拒绝并提示 --force；--force 接管 = 旧 PM 席
  * 同动作降 worker（事件留痕，回执点名）。
- * 护栏（见 domain/ownership.ts）：
+ * 护栏（见 domain/registry.ts）：
  *  1. action 只收 pm | worker（clear 归一为 worker）；
  *  2. 非纳管窗拒改；/detach 排除窗拒改（不在纳管面 = 无席位可改）；
  *  3. 本席不可自改（tmux.currentWindowId 比对——改自家席位是自我拔插）；
@@ -19,7 +19,7 @@
  *     （人侧 "user:/seat"，agent 侧 "agent:tab_seat"）。
  */
 import { emitEvent } from "../core/events.ts";
-import { seatSetPatch, resolveSeat, pmSeatsToDemote, type TabRecord } from "./ownership.ts";
+import { seatSetPatch, resolveSeat, pmSeatsToDemote, type TabRecord } from "./registry.ts";
 import { backfillForSeatWrite, emitBackfillEvent, type OwnIdentityFacts } from "./seat-identity-backfill.ts";
 
 export type SeatAction = "pm" | "worker";

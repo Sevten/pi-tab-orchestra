@@ -6,7 +6,7 @@
  * Run: npx tsx scripts/smoke-board-zones.ts
  */
 import { annotateSnapshotRunning, type OwnershipContext } from "../domain/reconcile-core.ts";
-import { countsLine, renderBoard } from "../domain/board-core.ts";
+import { countsLine, renderBoard } from "../domain/board/board-render.ts";
 
 let failed = 0;
 const check = (name: string, ok: boolean, detail = "") => {

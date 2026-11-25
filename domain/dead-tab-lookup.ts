@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { readEvents, resolveEventsRoot, UNKNOWN_PROJECT_SLUG, DEGRADED_DIR_NAME, type TabEvent } from "../core/events.ts";
 import { sessionIdFromSessionFile, STATE_ROOT } from "./snapshot.ts";
 import { DOWNLINK_ENV_VAR, MAILBOX_DIR, parseDownlinkEnv } from "../core/tab-env.ts";
-import type { TabRecord } from "./ownership.ts";
+import type { TabRecord } from "./registry.ts";
 
 /** 死 tab 身份定位结果（两源可空，至少 label 或 sessionId 其一在才算命中）。 */
 export interface DeadTabIdentity {

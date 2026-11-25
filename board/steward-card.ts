@@ -13,8 +13,8 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { dispatchedForm, selfTabRecordBySession } from "../core/self-tab.ts";
-import { openRegistry } from "../domain/ownership.ts";
-import { prepareBoard } from "../domain/board-scope.ts";
+import { openRegistry } from "../domain/registry.ts";
+import { prepareBoard } from "../domain/scope.ts";
 import { fixedStateRoot } from "../core/events.ts";
 import { readProjection } from "../domain/projection.ts";
 import {

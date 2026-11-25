@@ -17,7 +17,7 @@
  *   watchdog 五信号**（2026-11-11 收缩口径）。
  */
 
-import { resolveSeat, type TabRecord } from "./ownership.ts";
+import { resolveSeat, type TabRecord } from "./registry.ts";
 void resolveSeat;
 
 const strip = (p: string): string => p.replace(/[\\/]+$/, "") || "/";

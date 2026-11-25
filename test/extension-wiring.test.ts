@@ -23,12 +23,12 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import createExtension from "../index.ts";
 import { CtlServer } from "../infra/ctl-socket.ts";
 import { ctlSocketPath, snapshotPath, STATE_ROOT } from "../domain/snapshot.ts";
-import { openRegistry } from "../domain/ownership.ts";
+import { openRegistry } from "../domain/registry.ts";
 import { MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, writeMail, type Mail } from "../delivery/mailbox.ts";
 import { MSG_QUESTION, MSG_RELAY, MSG_DELIVERY, MSG_DOWNLINK, MSG_TOMBSTONE, STATUS_KEY } from "../questions/questions.ts";
 import { writeDownlink, listDownlinksFor, discardDownlink } from "../delivery/downlink.ts";
 import { runWatchdogTick } from "../watchdog/watchdog.ts";
-import { presentedAnomaly } from "../domain/board-core.ts";
+import { presentedAnomaly } from "../domain/board/board-render.ts";
 import { listMailFor } from "../delivery/mailbox.ts";
 
 /**
@@ -493,7 +493,7 @@ const deliveryFrom = (
 
 test("看板推送口径 v2：投递正文不进 origin 对话、不唤醒（kind 只影响看板字段）", async () => {
 	await withSteward(async (s) => {
-		(await import("../domain/board-core.ts")).resetWakeBudget();
+		(await import("../domain/board/board-render.ts")).resetWakeBudget();
 		// S3：E1 结论 → 零卡片、零唤醒、零正文注入（只在看板上体现为 进 N + 摘要）
 		await s.mail(deliveryFrom(s, "结论", "任务完成，已提交。", { unclassified: true }));
 		assert.equal(s.sent.filter((m) => m.customType === MSG_DELIVERY).length, 0, "结论不渲染卡片");
@@ -721,7 +721,7 @@ test("补录十七（§8-4）：watchdog 通知走统一队列——delivery 信
  */
 test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解除", { skip: process.env.TMUX ? false : "需要 tmux（真实工具路径含 makeTmux 校验）" }, async () => {
 	const { makeTmux } = await import("../infra/tabs.ts");
-	const { openRegistry } = await import("../domain/ownership.ts");
+	const { openRegistry } = await import("../domain/registry.ts");
 	const { readProjection } = await import("../domain/projection.ts");
 	const wins = await makeTmux().listWindows();
 	const win = wins[0];
