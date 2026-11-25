@@ -29,7 +29,8 @@ const check = (name: string, ok: boolean, detail = "") => {
 };
 
 async function main() {
-	const { openRegistry, pinnedSeatOf } = await import("../domain/registry.ts");
+	const { openRegistry } = await import("../domain/registry.ts");
+	const { pinnedSeatOf } = await import("../domain/seat.ts");
 	type TabRecord = import("../domain/registry.ts").TabRecord;
 	const { backfillOwnIdentity, backfillForSeatWrite, emitBackfillEvent } = await import("../domain/seat-identity-backfill.ts");
 	const { setTabSeat } = await import("../domain/seat.ts");

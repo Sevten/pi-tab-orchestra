@@ -20,7 +20,8 @@
 
 import { emitEvent } from "../core/events.ts";
 import { sanitizeLabel } from "../core/ui-util.ts";
-import { resolveSeat, type TabRecord } from "./registry.ts";
+import {type TabRecord} from "./registry.ts";
+import {resolveSeat} from "./seat.ts";
 
 /**
  * 同窗会话轮换再锚定（2026-11-20 缺陷②拍板）：本窗行 sessionId 过期（大管家窗

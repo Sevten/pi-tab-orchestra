@@ -31,7 +31,8 @@ import {
 } from "../dispatch/dispatch.ts";
 import { readProjection, releasedLabels, inheritGoal } from "../domain/projection.ts";
 import { readFileSync } from "node:fs";
-import { callerIsProjectPm, pmSeatsToDemote, resolveSeat, seatSetPatch, workerSpawnBlockers, type TabRecord } from "../domain/registry.ts";
+import {type TabRecord} from "../domain/registry.ts";
+import {callerIsProjectPm, pmSeatsToDemote, resolveSeat, seatSetPatch, workerSpawnBlockers} from "../domain/seat.ts";
 import { boundaryGuide, callerSeat, guardEnabled, isForeignProject, sameHome, sameProject, STEWARD_HOME_PROJECT } from "../domain/convocation.ts";
 import { resolveStewardRef, type EntryLike } from "../core/breadcrumbs.ts";
 import { emitEvent } from "../core/events.ts";

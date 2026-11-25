@@ -35,7 +35,8 @@ import {
 	type HandoffCandidate,
 } from "./infra/handoff.ts";
 import { projectName, type DispatchPlan } from "./dispatch/dispatch.ts";
-import { resolveSeat, type TabRecord } from "./domain/registry.ts";
+import { resolveSeat } from "./domain/seat.ts";
+import { type TabRecord } from "./domain/registry.ts";
 import { setTabSeat, translateWindowIdsInMessage, isSeatAction } from "./domain/seat.ts";
 import { type OwnIdentityFacts } from "./domain/seat-identity-backfill.ts";
 import { buildHandoffBrief } from "./dispatch/templates.ts";

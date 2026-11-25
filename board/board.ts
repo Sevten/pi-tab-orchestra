@@ -80,7 +80,8 @@ import { dispatchedForm, selfTabRecordBySession } from "../core/self-tab.ts";
 import { selfDeliverSessionIds } from "../domain/projection.ts";
 import { readPinnedSeat } from "./pm-charter.ts";
 import { readViolationState, violationWakeHint, type ViolationState } from "../domain/violation-state.ts";
-import { registryPath, openRegistry, deputyLabels, resolveSeat } from "../domain/registry.ts";
+import {registryPath, openRegistry} from "../domain/registry.ts";
+import { deputyLabels, resolveSeat } from "../domain/seat.ts";
 import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepareBoard, filterWakeRowsByScope, filterAnomalyLabelsByScope, wakeRowKey, type BoardScope } from "../domain/scope.ts";
 
 /** 尾斜杠归一（board-scope projectKey 同款前段；指纹反查用最小实现）。 */

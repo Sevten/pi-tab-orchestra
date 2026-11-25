@@ -20,7 +20,8 @@ process.env.PI_TAB_ORCHESTRA_MAILBOX = mkdtempSync(join(tmpdir(), "pps-seatprov-
 after(() => rmSync(STATE_ROOT, { recursive: true, force: true }));
 
 import { seatSpawnError, demoteExistingPmSeats } from "../tools/spawn.ts";
-import { openRegistry, pmSeatsToDemote, seatSetPatch, resolveSeat, type TabRecord } from "../domain/registry.ts";
+import {openRegistry, type TabRecord} from "../domain/registry.ts";
+import {pmSeatsToDemote, seatSetPatch, resolveSeat} from "../domain/seat.ts";
 import { pmSeatHolder } from "../core/guards.ts";
 import { dispatchToTab, type DispatchPlan } from "../dispatch/dispatch.ts";
 import type { GitRunner } from "../domain/evidence.ts";

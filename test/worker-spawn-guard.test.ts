@@ -8,7 +8,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { workerSpawnBlockers, type TabRecord } from "../domain/registry.ts";
+import {type TabRecord} from "../domain/registry.ts";
+import {workerSpawnBlockers} from "../domain/seat.ts";
 
 const rec = (over: Partial<TabRecord>): TabRecord => ({
 	windowId: "@1",
@@ -61,7 +62,7 @@ test("⑤ 路径归一：尾斜杠不影响判定", () => {
 });
 
 test("⑥ callerIsProjectPm：调用者本人即该项目活管家席 → 豁免补录五十四拦截（2026-11-19 用户拍板）", async () => {
-	const { callerIsProjectPm } = await import("../domain/registry.ts");
+	const { callerIsProjectPm } = await import("../domain/seat.ts");
 		const pm = rec({ windowId: "@1", label: "pm", seat: "pm", sessionId: "sess-pm" });
 		// 本人 = 该项目 pm → true
 		assert.equal(callerIsProjectPm([pm], "/proj/b", "sess-pm"), true);

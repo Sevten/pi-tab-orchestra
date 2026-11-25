@@ -22,7 +22,8 @@ import { existsSync, readFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { selfTabRecordBySession, markerFromIdentity, type SelfTabIdentity } from "../core/self-tab.ts";
 import { listDownlinksFor } from "../delivery/downlink.ts";
-import { openRegistry, pinnedSeatOf, type PinnedSeat } from "../domain/registry.ts";
+import {openRegistry} from "../domain/registry.ts";
+import { pinnedSeatOf, type PinnedSeat } from "../domain/seat.ts";
 import type { ExtensionState } from "../context.ts";
 import { Box, Text } from "@earendil-works/pi-tui";
 

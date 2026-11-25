@@ -19,7 +19,8 @@ const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-seatcmd-state-"));
 process.env.PI_PPS_TEST = "1";
 process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
 
-import { resolveSeat, seatSetPatch, openRegistry, type TabRecord } from "../domain/registry.ts";
+import {openRegistry, type TabRecord} from "../domain/registry.ts";
+import {resolveSeat, seatSetPatch} from "../domain/seat.ts";
 import { resolveRouteTarget, routeSeatEligible, routeSeatRejectError } from "../tools/route.ts";
 import { setTabSeat, isSeatAction, normalizeSeatWindowId, SEAT_ACTIONS, type SeatOpDeps } from "../domain/seat.ts";
 import { isPmSeatRow } from "../domain/scope.ts";
