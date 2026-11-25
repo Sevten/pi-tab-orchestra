@@ -281,6 +281,84 @@ export function newEventId(): string {
 	return `${Date.now().toString(36)}-${(idSeq++).toString(36)}-${randomBytes(3).toString("hex")}`;
 }
 
+/* ------------------------------------------------------------------ */
+/* 短总线 id（通信总线统一单 2026-11-26：任务书/回执 id 收短）            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 总线短 id：`<毫秒36进制>-<randomBytes(4) hex>`（~15 字符，≤20）。
+ * 旧格式（mailbox 时代 `<originSessionId>-<毫秒>-<hex>`）三段冗余：originSessionId
+ * 信封/事件字段已有，id 内嵌只是文件名分组习惯——总线统一后消失（终态一步到位，
+ * 旧格式无兼容代码；历史 mailbox 数据不迁移不读取）。
+ * 保序：36 进制毫秒段作前缀，字典序 = 时间序（游标按 id 排序安全）。
+ */
+export function shortBusId(now = Date.now()): string {
+	return `${now.toString(36)}-${randomBytes(4).toString("hex")}`;
+}
+
+/** 短 id 首段毫秒解码（36 进制；非 [0-9a-z]+ 形状或非法数值 → null）。 */
+export function decodeBusIdMs(id: string): number | null {
+	const ms = id.split("-")[0] ?? "";
+	if (!/^[0-9a-z]+$/.test(ms)) return null;
+	const n = Number.parseInt(ms, 36);
+	return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/* ------------------------------------------------------------------ */
+/* deliver 事件写侧原语（总线统一单①：上行直写事件，正文外置 blob）      */
+/* ------------------------------------------------------------------ */
+
+/** deliver 事件载荷（信封 delivery 段同构；inReplyTo 回执关联）。 */
+export interface DeliverEventInput {
+	kind: string;
+	text: string;
+	unclassified?: boolean;
+	tabSessionId: string;
+	tabLabel: string;
+	tabProject: string;
+	/** 正文所在轮次。 */
+	turn?: number;
+	/** 回执关联的 downlink id（派遣上下文回带单②）。 */
+	inReplyTo?: string;
+	/** 机械摘要（正文首非空行 ≤40 字，零 LLM）。 */
+	summary?: string;
+	/** tab 侧机械取的 git 证据（commit head）。 */
+	commit?: string;
+	/** settle 时刻（ISO）。 */
+	settledAt?: string;
+	/** 投递 id（交付面锚点；缺省 = 本事件 id）。 */
+	deliveryId?: string;
+	/** 事件时间（ISO；缺省现在）。 */
+	at?: string;
+}
+
+/**
+ * 直写一条 deliver 事件（总线终态的写侧原语）：正文外置 blob，事件带
+ * kind/summary/commit/inReplyTo/settledAt 等投影所需全部字段——读侧
+ * （taskbook/提醒行/处置台账/看板）从此不再依赖 mailbox 信封文件。
+ * 返回事件 id；写失败按 emitEvent 口径降级（不抛）。
+ */
+export function emitDeliverEvent(i: DeliverEventInput, opts: { stateRoot?: string } = {}): string {
+	emitEvent(
+		{
+			type: "deliver",
+			tab: i.tabLabel,
+			...(i.tabSessionId ? { sessionId: i.tabSessionId } : {}),
+			by: "tab",
+			...(i.deliveryId ? { deliveryId: i.deliveryId } : {}),
+			kind: i.kind,
+			...(i.unclassified ? { unclassified: true } : {}),
+			...(i.inReplyTo ? { inReplyTo: i.inReplyTo } : {}),
+			...(i.summary ? { summary: i.summary } : {}),
+			...(i.commit ? { commit: i.commit } : {}),
+			...(i.settledAt ? { settledAt: i.settledAt } : {}),
+			...(i.at ? { at: i.at } : {}),
+		},
+		{ text: i.text, ...(opts.stateRoot ? { stateRoot: opts.stateRoot } : {}) },
+	);
+	return i.deliveryId ?? "";
+}
+
 export interface AppendOptions {
 	/** 正文外置：text 存 blob，事件只带 bodyRef/len。 */
 	text?: string;
@@ -483,6 +561,47 @@ export interface EmitOptions extends AppendOptions {
 	/** 显式事件来源项目（路径或名字）；优先于事件体内的 project。 */
 	project?: string;
 }
+
+/**
+ * 直接写入一条 deliver 事件（总线统一单①，2026-11-26）：正文外置 blob，
+ * 投影所需字段（kind/summary/commit/inReplyTo/settledAt）全随事件——读侧
+ *（提醒行/taskbook/处置台账）不再依赖 mailbox 信封文件。由 tab 侧
+ * deliverOnSettle 双写（迁移期），终态信封退役后为唯一写点。
+ * deliveryId = delivery 邮件 id（与下行/事件对账同源；迁移期两写同 id）。
+ */
+export function writeDeliverEvent(i: {
+	deliveryId: string;
+	tabLabel: string;
+	tabSessionId: string;
+	kind: string;
+	summary: string;
+	text: string;
+	commit?: string | null;
+	inReplyTo?: string;
+	settledAt: string;
+	stateRoot?: string;
+}): void {
+	emitEvent(
+		{
+			type: "deliver",
+			tab: i.tabLabel,
+			...(i.tabSessionId ? { sessionId: i.tabSessionId } : {}),
+			by: "tab",
+			deliveryId: i.deliveryId,
+			kind: i.kind,
+			...(i.inReplyTo ? { inReplyTo: i.inReplyTo } : {}),
+			summary: i.summary,
+			...(i.commit ? { commit: i.commit } : {}),
+			settledAt: i.settledAt,
+		},
+		{ text: i.text, ...(i.stateRoot ? { stateRoot: i.stateRoot } : {}) },
+	);
+}
+
+/* ------------------------------------------------------------------ */
+/* 免责发射：双写挂载点统一入口——事件写失败绝不影响主流程，但绝不静默   */
+/* ------------------------------------------------------------------ */
+
 
 /**
  * fire-and-forget 发射：任何写失败都不影响主流程，但**必须可观测**——

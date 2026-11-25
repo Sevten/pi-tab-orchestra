@@ -22,7 +22,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { randomBytes } from "node:crypto";
+import { shortBusId, decodeBusIdMs } from "../core/events.ts";
 import { formatEvidence, type Evidence } from "../domain/evidence.ts";
 import { resolveKickTtlMs } from "../dispatch/kickoff.ts";
 import {
@@ -323,7 +323,10 @@ function mailWatchdogDir(dir?: string): string {
 export function writeMail(dir: string, mail: Omit<Mail, "id">, now = Date.now()): Mail {
 	assertNotProductionStateRoot(dir);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-	const id = `${sanitizeId(mail.originSessionId)}-${now}-${randomBytes(4).toString("hex")}`;
+	// 短总线 id（总线统一单追加面，2026-11-26）：`<毫秒36进制>-<hex4>`（~15 字符）。
+	// 旧格式 `<originSessionId>-<ms>-<hex>` 三段冗余消失（终态一步到位，无兼容代码，
+	// 历史 mailbox 数据不迁移不读取）。保序：毫秒段前缀字典序 = 时间序。
+	const id = shortBusId(now);
 	const full: Mail = { ...mail, id };
 	writeFileSync(join(dir, `${id}.json`), JSON.stringify(full, null, "\t"));
 	return full;
@@ -335,10 +338,11 @@ export function writeMail(dir: string, mail: Omit<Mail, "id">, now = Date.now())
 
 export function listMailFor(dir: string, sessionId: string): Mail[] {
 	if (!existsSync(dir)) return [];
-	const prefix = `${sanitizeId(sessionId)}-`;
+	// 寻址 = 信封 originSessionId 字段（短 id 时代文件名不再嵌会话 id，前缀过滤
+	// 只作粗筛：非 .json 不进；精确过滤靠信封字段判定）。
 	const out: Mail[] = [];
 	for (const name of readdirSync(dir).sort()) {
-		if (!name.startsWith(prefix) || !name.endsWith(".json")) continue;
+		if (!name.endsWith(".json")) continue;
 		try {
 			const parsed = JSON.parse(readFileSync(join(dir, name), "utf8")) as Mail;
 			if (parsed.originSessionId === sessionId && isDeliverable(parsed)) {
@@ -406,11 +410,10 @@ export function sweepOrphanDeliveries(
 		if (!mail || mail.kind !== "delivery") continue;
 		if (mail.voided) continue;
 		if (mail.originSessionId && known.has(mail.originSessionId)) continue;
-		// 宽限期：落地时间取邮件 id 中段毫秒（writeMail 命名 `${sanitizeId(origin)}-${now}-${hex4}`），
+		// 宽限期：落地时间取短 id 首段毫秒（shortBusId = `<ms36>-<hex4>`，36 进制）。
 		// 解析失败保守当作刚落地（下一拍再判）。
-		const parts = name.replace(/\.json$/, "").split("-");
-		const mtime = Number(parts.length >= 2 ? parts[parts.length - 2] : NaN);
-		if (!Number.isFinite(mtime) || now - mtime < SWEEP_GRACE_MS) continue;
+		const mtime = decodeBusIdMs(name.replace(/\.json$/, ""));
+		if (mtime == null || now - mtime < SWEEP_GRACE_MS) continue;
 		const marked: Mail = {
 			...mail,
 			voided: { at: new Date(now).toISOString(), reason: "unknown-origin" },

@@ -11,6 +11,7 @@ import { mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync, statSync a
 import * as nodeFs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import {
 	buildDownlinkEnv,
@@ -189,7 +190,7 @@ test("残留老化：cleanStaleDownlinks 只清过期下行，不碰报告/新�
 		assert.equal(cleanStaleDownlinks(dir, resolveDownlinkTtlMs()), 1);
 		const names = readdirSync(dir).filter((n) => n.startsWith("dl-"));
 		assert.equal(names.length, 1);
-		assert.equal(readdirSync(dir).some((n) => n.startsWith("a-")), true, "report untouched");
+				assert.equal(readdirSync(dir).some((n) => !n.startsWith("dl-") && n.endsWith(".json")), true, "report untouched");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

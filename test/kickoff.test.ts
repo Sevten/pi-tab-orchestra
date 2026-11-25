@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { test } from "node:test";
+import { randomUUID } from "node:crypto";
 import {
 	buildKickoffEnv,
 	claimKickoffMail,
@@ -217,7 +218,7 @@ test("cleanStaleKickMails: 只清过期 kick 邮件，报告/新 kick 不动", a
 		const names = (await fs.readdir(dir)).sort();
 		assert.ok(names.includes("kick-new1.json"));
 		assert.ok(!names.some((n) => n.startsWith("kick-old1")));
-		assert.equal(names.filter((n) => n.startsWith("o1-")).length, 1); // 报告不动
+		assert.equal(names.filter((n) => !n.startsWith("kick-")).length, 1); // 报告不动
 	} finally {
 		await fs.rm(dir, { recursive: true, force: true });
 	}

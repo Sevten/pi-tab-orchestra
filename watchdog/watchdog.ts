@@ -555,14 +555,29 @@ export function scanStuckDownlinks(dir: string, root: string): OutStuckView[] {
  * 该表的用途 = 回答「这个会话 id 在现有寻址体系里**有信箱**吗」；解析到就沿用同一个地址。
  * 扫不到（新会话尚无邮件）= 不在表里 → 调用方按未解析保守回退，绝不猜地址。
  */
+/**
+ * 已知信箱地址表（会话 id → 地址）：扫邮箱目录里**现存邮件**的信封 originSessionId。
+ *
+ * 语义澄清（补录四十收口，实测踩过）：`writeMail` 的信封 `originSessionId` 就是**地址**，
+ * 短总线 id 时代（2026-11-26）文件名不再嵌会话 id，地址只认信封字段。早期实现错把
+ * `basename(mailboxDir)` 当地址回填，会把邮件投给一个叫「mailbox」的假会话
+ * （实测：收件人解析成功、投递却飞到一个不存在的地址）。
+ *
+ * 该表的用途 = 回答「这个会话 id 在现有寻址体系里**有信箱**吗」；解析到就沿用同一个地址。
+ * 扫不到（新会话尚无邮件）= 不在表里 → 调用方按未解析保守回退，绝不猜地址。
+ */
 export function scanMailboxAddresses(mailboxDir: string): Record<string, string> {
 	const out: Record<string, string> = {};
 	try {
 		for (const name of readdirSync(mailboxDir)) {
 			if (!name.endsWith(".json")) continue;
-			const sid = name.replace(/-\d+-[0-9a-f]+\.json$/, "");
-			if (!sid || sid === name) continue;
-			out[sid] = sid; // 地址 = 会话 id（writeMail 的寻址键），非目录名
+			try {
+				const parsed = JSON.parse(readFileSync(join(mailboxDir, name), "utf8")) as { originSessionId?: unknown };
+				const sid = typeof parsed?.originSessionId === "string" ? parsed.originSessionId : "";
+				if (sid) out[sid] = sid; // 地址 = 会话 id（writeMail 的寻址键），非目录名
+			} catch {
+				/* 坏信：跳过 */
+			}
 		}
 	} catch {
 		/* 目录不可读：空表 */

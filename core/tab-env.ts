@@ -4,11 +4,11 @@
  * 纯数据形状、下行队列写原语。零行为依赖，供 dispatch/delivery/infra 共用，
  * 消解 dispatch→delivery、domain→infra 两条上引边。
  */
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { emitEvent } from "./events.ts";
+import { emitEvent, shortBusId, getBlob, readEvents, type TabEvent } from "./events.ts";
 
 /** 派遣 tab 自知标记（退役 2026-11-22，BACKLOG 3b45982：身份单账本收敛——
  *  registry 行是唯一身份对象，env 标记不再写入也不被读取；常量保留仅供
@@ -101,7 +101,7 @@ export function writeDownlink(
 	now = Date.now(),
 ): DownlinkEnvelope {
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-	const id = `${sanitizeId(mail.targetSessionId)}-${now}-${randomBytes(4).toString("hex")}`;
+	const id = `dl-${shortBusId(now)}`;
 	const full: DownlinkEnvelope = { ...mail, id, kind: "downlink" };
 	const target = filePath(dir, id);
 	try {
@@ -140,6 +140,96 @@ export function writeDownlink(
 		...(mail.sender.sessionId ? { originSessionId: mail.sender.sessionId } : {}),
 	}, { text: mail.text });
 	return full;
+}
+
+/* ------------------------------------------------------------------ */
+/* 游标认领（总线统一单②）：tab 侧从事件流按游标认领任务书              */
+/* ------------------------------------------------------------------ */
+
+/** 事件流 downlink 条目（writeDownlink 落行的 blob 还原形状）。 */
+export interface DownlinkFromEvent {
+	id: string;
+	targetSessionId: string;
+	sender: { label: string; project: string; sessionId?: string };
+	text: string;
+	task?: boolean;
+	/** 任务书时刻（信封 at 语义等价；取事件 at）。 */
+	at: string;
+}
+
+/** 单条 downlink 事件 blob 还原（读失败/损坏 → null：宁缺勿假）。 */
+function downlinkFromEvent(e: TabEvent, root: string): DownlinkFromEvent | null {
+	const id = e["downlinkId"];
+	if (typeof id !== "string" || !id) return null;
+	const sessionId = typeof e.sessionId === "string" ? e.sessionId : "";
+	if (!sessionId) return null;
+	const text = typeof e.bodyRef === "string" && e.bodyRef ? safeBlob(root, e.bodyRef) : "";
+	if (!text.trim()) return null;
+	const sender = (e["sender"] ?? {}) as { label?: string; project?: string; sessionId?: string };
+	return {
+		id,
+		targetSessionId: sessionId,
+		sender: {
+			label: typeof sender.label === "string" && sender.label ? sender.label : "origin",
+			project: typeof sender.project === "string" && sender.project ? sender.project : "",
+			...(typeof sender.sessionId === "string" && sender.sessionId ? { sessionId: sender.sessionId } : {}),
+		},
+		text,
+		...(e["task"] === true ? { task: true } : {}),
+		at: e.at,
+	};
+}
+
+function safeBlob(root: string, ref: string): string {
+	try {
+		return getBlob(root, ref);
+	} catch {
+		return "";
+	}
+}
+
+/**
+ * 游标认领（终态消费原语）：全 slug 扫事件流取 targetSessionId 的 downlink 事件，
+ * blob 还原，cursor（downlink id 字典序 = 时间序：新格式 id 以毫秒36进制段开头）
+ * 之后的返回。**不删不改**：消费确认
+ * 由会话文件 pending/confirm 标记承担（downlinkAlreadyInjected 去重防双投），
+ * 游标即本会话处理水位。
+ */
+export function claimDownlinksFromEvents(i: {
+	/** 事件根目录（stateRoot/events）。 */
+	eventsDir: string;
+	/** 本 tab 会话 id（寻址）。 */
+	sessionId: string;
+	/** 已处理游标（最后认领的 downlink id；缺 = 从头扫，靠去重防双投）。 */
+	cursor?: string;
+}): { claims: DownlinkFromEvent[]; cursor: string } {
+	if (!existsSync(i.eventsDir)) return { claims: [], cursor: i.cursor ?? "" };
+	const out: DownlinkFromEvent[] = [];
+	for (const d of readdirSync(i.eventsDir, { withFileTypes: true })) {
+		if (!d.isDirectory() || d.name === "degraded" || d.name === "_unknown") continue;
+		const root = join(i.eventsDir, d.name);
+		let events: TabEvent[];
+		try {
+			events = readEvents(root);
+		} catch {
+			continue; // 单 slug 读失败：跳过（宁缺勿假）
+		}
+		for (const e of events) {
+			if (e.type !== "downlink") continue;
+			const dl = downlinkFromEvent(e, root);
+			if (dl && dl.targetSessionId === i.sessionId) out.push(dl);
+		}
+	}
+	out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+	const cursor = i.cursor ?? "";
+	const claims = cursor ? out.filter((dl) => dl.id !== cursor && !isBeforeCursor(dl, cursor)) : out;
+	const last = claims[claims.length - 1];
+	return { claims, cursor: last ? last.id : cursor };
+}
+
+/** 游标裁剪判据：dl 的 id 字典序早于游标（新格式毫秒段前缀保证序 = 时间序）。 */
+function isBeforeCursor(dl: DownlinkFromEvent, cursorId: string): boolean {
+	return dl.id < cursorId;
 }
 
 // 状态目录沿革：原用 pi-project-switcher 名，2026-11-24 停机窗口整体迁至

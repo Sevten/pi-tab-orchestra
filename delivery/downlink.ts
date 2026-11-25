@@ -26,7 +26,7 @@ import {
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { emitEvent } from "../core/events.ts"; // BOARD-EVENTS-UNIFY P1：事件日志双写
-import { type DownlinkEnvelope, sanitizeId, filePath } from "../core/tab-env.ts";
+import { type DownlinkEnvelope, filePath } from "../core/tab-env.ts";
 
 export { DOWNLINK_ENV_VAR, type DownlinkEnv, buildDownlinkEnv, parseDownlinkEnv, writeDownlink, type DownlinkEnvelope } from "../core/tab-env.ts";
 /** 残留下行邮件老化阈值（默认 24h：watcher 90s 后仍未取件即异常，24h 必有界）。 */
@@ -39,10 +39,11 @@ export const DEFAULT_DOWNLINK_TTL_MS = 24 * 3600 * 1000;
 /** 列出某个会话的未决下行消息（按接收方 id 前缀顺序扫）。 */
 export function listDownlinksFor(dir: string, sessionId: string): DownlinkEnvelope[] {
 	if (!existsSync(dir)) return [];
-	const prefix = `dl-${sanitizeId(sessionId)}-`;
+	// 短总线 id 时代（2026-11-26）：文件名不再嵌会话 id，寻址只认信封
+	// targetSessionId 字段；前缀过滤退化为「dl- 前缀粗筛」。
 	const out: DownlinkEnvelope[] = [];
 	for (const name of readdirSync(dir).sort()) {
-		if (!name.startsWith(prefix) || !name.endsWith(".json")) continue;
+		if (!name.startsWith("dl-") || !name.endsWith(".json")) continue;
 		try {
 			const parsed = JSON.parse(readFileSync(join(dir, name), "utf8")) as DownlinkEnvelope;
 			if (

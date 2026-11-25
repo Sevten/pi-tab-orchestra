@@ -32,7 +32,9 @@ test("write/list/deliver roundtrip: only own mail is visible", () => {
 		const mine = listMailFor(dir, "sess-abc");
 		assert.equal(mine.length, 1);
 		assert.equal(mine[0].report, BASE.report);
-		assert.match(mine[0].id, /^sess-abc-\d+-[0-9a-f]+$/);
+		// 短总线 id（总线统一单追加面）：`<ms36>-<hex4>`，≤20 字符，无 origin 前缀段
+		assert.match(mine[0].id, /^[0-9a-z]+-[0-9a-f]{8}$/);
+		assert.ok(mine[0].id.length <= 20, `id length ${mine[0].id.length} <= 20`);
 		assert.equal(listMailFor(dir, "sess-other").length, 1);
 		assert.equal(listMailFor(dir, "none").length, 0);
 	} finally {
@@ -183,7 +185,7 @@ test("cleanExpired: kick 邮件按更短的 kickTtlMs 老化，报告仍按长 T
 		assert.equal(cleanExpired(dir, 7 * 24 * 3600 * 1000, Date.now(), 3600 * 1000), 1);
 		const names = await fs.readdir(dir);
 		assert.ok(!names.some((n) => n.startsWith("kick-")));
-		assert.equal(names.filter((n) => n.startsWith("o1-")).length, 1);
+				assert.equal(names.length - names.filter((n) => n.startsWith("kick-")).length, 1, "report untouched");
 	} finally {
 		await fs.rm(dir, { recursive: true, force: true });
 	}

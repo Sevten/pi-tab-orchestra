@@ -15,6 +15,7 @@
  */
 
 import { MAILBOX_DIR, writeMailChecked, DELIVERY_KINDS, type DeliveryKind, type DeliveryPayload, type Mail } from "./mailbox.ts";
+import { writeDeliverEvent, fixedStateRoot } from "../core/events.ts";
 import { readSessionReading, clipMessage } from "../domain/session-reader.ts";
 import { collectEvidence, execGit, type GitRunner } from "../domain/evidence.ts";
 import { findLastEnter, type EntryLike } from "../core/breadcrumbs.ts";
@@ -212,6 +213,26 @@ export async function deliverOnSettle(deps: SettleDeliveryDeps): Promise<SettleD
 	if (!mail) {
 		// chokepoint 拦截（自产/无血统）：与前置 selfDeliverSuppressed 同口径的诚实报告
 		return { ok: false, message: "self-delivery suppressed at chokepoint: no mail, no deliver event, no ledger" };
+	}
+	// 总线统一单①（2026-11-26 迁移期双写）：tab 侧直写 deliver 事件（正文外置
+	// blob，同现行事件双写路径）——PM 侧 mailbox poller 退役后读侧照常投影。
+	// 同 id 双写：信封 id = 事件 deliveryId，对账面单账。事件写失败按 emitEvent
+	// 口径降级（degraded 记录，不阻断投递）。
+	try {
+		writeDeliverEvent({
+			deliveryId: mail.id,
+			tabLabel: mail.from.label,
+			tabSessionId: deps.tabSessionId,
+			kind,
+			summary: oneLineOutcome(reply.text, 40),
+			text: reply.text,
+			commit: evidence?.head ?? null,
+			...(deps.lastClaimedDownlinkId ? { inReplyTo: deps.lastClaimedDownlinkId } : {}),
+			settledAt: at,
+			stateRoot: fixedStateRoot(),
+		});
+	} catch {
+		/* 事件写失败不阻断投递（emitEvent 内部已降级留证） */
 	}
 	return {
 		ok: true,

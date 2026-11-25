@@ -77,8 +77,10 @@ function seedAll(
 
 /** 邮箱地址表：文件名前缀 = 地址（与 listMailFor 同一寻址口径）。 */
 function seedMailboxAddress(mailbox: string, sessionId: string): void {
+	// 短总线 id 时代：文件名不嵌会话 id，地址表按信封 originSessionId 扫描。
 	mkdirSync(mailbox, { recursive: true });
-	writeFileSync(join(mailbox, `${sessionId}-1700000000000-abcd1234.json`), "{}");
+	const slug = sessionId.replace(/[^A-Za-z0-9._-]+/g, "_");
+	writeFileSync(join(mailbox, `m000000-${slug}-abcd1234.json`), JSON.stringify({ originSessionId: sessionId }));
 }
 
 const tickAt = (root: string, mailbox: string) =>

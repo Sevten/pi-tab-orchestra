@@ -344,8 +344,9 @@ test("resolveRecipientOnDisk：registry + 邮箱地址表就位即命中 PM 席"
 			],
 		}),
 	);
-	// 邮箱地址表：文件名前缀 = **地址本身**（= 会话 id；writeMail 的寻址键，不是目录名）
-	writeFileSync(join(mailbox, "pm-sid-1700000000000-abcd1234.json"), "{}");
+	// 邮箱地址表：信封 originSessionId = **地址本身**（= 会话 id；writeMail 的寻址键，
+	// 不是目录名；短总线 id 时代文件名不再嵌会话 id，地址表按信封字段扫描）
+	writeFileSync(join(mailbox, "m0000000000-abcd1234.json"), JSON.stringify({ originSessionId: "pm-sid" }));
 	const r = resolveRecipientOnDisk("tab-sid", "pm-sid", root, mailbox);
 	assert.equal(r.resolved, true);
 	assert.equal(r.originSessionId, "pm-sid");
