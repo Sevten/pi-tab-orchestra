@@ -69,7 +69,7 @@ export function readAllDeliverEvents(stateRoot: string): TabEvent[] {
 }
 
 /** blob 还原：事件 project slug 优先，缺失/读不到时全 slug 兜底扫（读失败 → 空，诚实降级）。 */
-function textOf(stateRoot: string, e: TabEvent): string {
+export function textOf(stateRoot: string, e: TabEvent): string {
 	const ref = typeof e.bodyRef === "string" ? e.bodyRef : "";
 	if (!ref) return "";
 	const trySlug = (slug: string): string | null => {

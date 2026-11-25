@@ -25,6 +25,7 @@ import { CtlServer } from "../infra/ctl-socket.ts";
 import { ctlSocketPath, snapshotPath, STATE_ROOT } from "../domain/snapshot.ts";
 import { openRegistry } from "../domain/registry.ts";
 import { MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, writeMail, type Mail } from "../delivery/mailbox.ts";
+import { emitEvent, shortBusId } from "../core/events.ts";
 import { MSG_QUESTION, MSG_RELAY, MSG_DELIVERY, MSG_DOWNLINK, MSG_TOMBSTONE, STATUS_KEY } from "../questions/questions.ts";
 import { writeDownlink, listDownlinksFor, discardDownlink } from "../delivery/downlink.ts";
 import { runWatchdogTick } from "../watchdog/watchdog.ts";
@@ -340,7 +341,7 @@ test("kind:提问 投递零信封：落 @N 看板 + 状态行，不渲染卡片�
 		assert.equal(s.statuses.get(STATUS_KEY), undefined);
 
 		// 现役通道：kind:提问 delivery 信封 → 零信封（拉模式），@N 路由登记保留
-		await s.mail(questionFrom(s, "A or B?"));
+		await eventDeliver(s, "提问", "A or B?");
 		assert.equal(s.sent.filter((m) => m.customType === MSG_QUESTION).length, 0, "提问零信封");
 		assert.equal(s.userMessages.length, 0, "提问不注入 LLM 上下文");
 		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@N 直回 tab（@1 api-abc）/);
@@ -349,7 +350,7 @@ test("kind:提问 投递零信封：落 @N 看板 + 状态行，不渲染卡片�
 
 test("@N input answers the pending question: handled + ctl steer + receipt, zero LLM (v2: @N is the only way to a tab)", async () => {
 	await withSteward(async (s) => {
-		await s.mail(questionFrom(s, "A or B?"));
+		await eventDeliver(s, "提问", "A or B?");
 
 		// v2: plain input now goes to the origin (passthrough)
 		assert.equal(await s.input("用 A，理由是运维熟"), undefined);
@@ -377,8 +378,8 @@ test("@N input answers the pending question: handled + ctl steer + receipt, zero
 
 test("@me is stripped for the steward; plain input defaults to origin; @N targets explicitly (v2)", async () => {
 	await withSteward(async (s) => {
-		await s.mail(questionFrom(s, "first?"));
-		await s.mail(questionFrom(s, "second?", "tts-9f8e", s.tab2Id));
+		await eventDeliver(s, "提问", "first?");
+		await eventDeliver(s, "提问", "second?", { label: "tts-9f8e", tabSessionId: s.tab2Id });
 		assert.match(s.statuses.get(STATUS_KEY) ?? "", /2 条待答/);
 
 		// v2: plain input goes to the steward (passthrough) even with pending questions
@@ -397,7 +398,7 @@ test("@me is stripped for the steward; plain input defaults to origin; @N target
 
 test("@N alone only switches the default target; unknown @N is a notice, never a passthrough", async () => {
 	await withSteward(async (s) => {
-		await s.mail(questionFrom(s, "first?"));
+		await eventDeliver(s, "提问", "first?");
 		await s.mail(questionFrom(s, "second?", "tts-9f8e", `${s.tabId}-2`));
 
 		assert.deepEqual(await s.input("@1"), { action: "handled" });
@@ -408,7 +409,7 @@ test("@N alone only switches the default target; unknown @N is a notice, never a
 		assert.deepEqual(await s.input("@1 now this goes to the tab"), { action: "handled" });
 		assert.match(s.steers[0], /now this goes to the tab$/);
 
-		await s.mail(questionFrom(s, "third?", "tts-9f8e", s.tab2Id));
+		await eventDeliver(s, "提问", "third?", { label: "tts-9f8e", tabSessionId: s.tab2Id });
 		assert.deepEqual(await s.input("@9 hello"), { action: "handled" });
 		assert.equal(s.steers.length, 1, "an invalid target must not deliver anything");
 		assert.match(s.notifications[s.notifications.length - 1] ?? "", /没有挂起的 @9/);
@@ -417,7 +418,7 @@ test("@N alone only switches the default target; unknown @N is a notice, never a
 
 test("extension-injected input is never intercepted (no self-delivery loop)", async () => {
 	await withSteward(async (s) => {
-		await s.mail(questionFrom(s, "A or B?"));
+		await eventDeliver(s, "提问", "A or B?");
 		// the same text would be consumed if a human typed it
 		assert.equal(await s.input("用 A", "extension"), undefined);
 		assert.equal(s.steers.length, 0);
@@ -440,7 +441,7 @@ test("旧式报告邮件退役丢弃（2026-11-11 拍板）：回执投递已机
 
 test("旧式 tombstone 邮件退役丢弃（13d228a ⑤：自退留痕=看板事件）；现行通道=delivery 信封 tombstone 子类", async () => {
 	await withSteward(async (s) => {
-		await s.mail(questionFrom(s, "A or B?"));
+		await eventDeliver(s, "提问", "A or B?");
 		await s.mail({
 			kind: "tombstone",
 			originSessionId: s.originId,
@@ -457,7 +458,7 @@ test("旧式 tombstone 邮件退役丢弃（13d228a ⑤：自退留痕=看板事
 
 test("answer to a dead tab is reported honestly and the question stays pending", async () => {
 	await withSteward(async (s) => {
-		await s.mail(questionFrom(s, "A or B?"));
+		await eventDeliver(s, "提问", "A or B?");
 		// pull the tab's control plane out from under the answer
 		rmSync(ctlSocketPath(s.tabId), { force: true });
 
@@ -491,23 +492,50 @@ const deliveryFrom = (
 	at: new Date().toISOString(),
 });
 
+// 总线统一单（2026-11-26 终态）：投递权威源 = deliver 事件流。
+// eventDeliver 模拟 tab 侧 writeDeliverEvent 直写（正文外置 blob）。
+const eventDeliver = async (
+	s: Steward,
+	kind: "结论" | "提问" | "中间叙述",
+	text: string,
+	opts: { label?: string; tabSessionId?: string; unclassified?: boolean } = {},
+): Promise<void> => {
+	emitEvent(
+		{
+			type: "deliver",
+			tab: opts.label ?? "api-abc",
+			sessionId: opts.tabSessionId ?? s.tabId,
+			project: "api",
+			by: "tab",
+			deliveryId: shortBusId(),
+			kind,
+			...(opts.unclassified ? { unclassified: true } : {}),
+			turn: 3,
+			summary: text.split("\n")[0].slice(0, 40),
+			settledAt: new Date().toISOString(),
+		},
+		{ text },
+	);
+	await sleep(150); // poller interval is 40ms
+};
+
 test("看板推送口径 v2：投递正文不进 origin 对话、不唤醒（kind 只影响看板字段）", async () => {
 	await withSteward(async (s) => {
 		(await import("../domain/board/board-render.ts")).resetWakeBudget();
 		// S3：E1 结论 → 零卡片、零唤醒、零正文注入（只在看板上体现为 进 N + 摘要）
-		await s.mail(deliveryFrom(s, "结论", "任务完成，已提交。", { unclassified: true }));
+		await eventDeliver(s, "结论", "任务完成，已提交。", { unclassified: true });
 		assert.equal(s.sent.filter((m) => m.customType === MSG_DELIVERY).length, 0, "结论不渲染卡片");
 		assert.equal(s.userMessages.length, 0, "S3：投递正文不得作为唤醒触发器");
 		// 中间叙述 / 提问同样零唤醒、零正文注入
-		await s.mail(deliveryFrom(s, "中间叙述", "进度叙述"));
-		await s.mail(deliveryFrom(s, "提问", "还要什么吗？"));
+		await eventDeliver(s, "中间叙述", "进度叙述");
+		await eventDeliver(s, "提问", "还要什么吗？");
 		assert.equal(s.userMessages.length, 0, "中间叙述/提问不唤醒");
 	});
 });
 
 test("kind:提问 delivery arms the @N routing; plain input passes through", async () => {
 	await withSteward(async (s) => {
-		await s.mail(deliveryFrom(s, "提问", "staging 还是 prod？"));
+		await eventDeliver(s, "提问", "staging 还是 prod？");
 		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@N 直回 tab（@1 api-abc）/);
 
 		assert.equal(await s.input("直接回管家"), undefined);
@@ -520,10 +548,10 @@ test("kind:提问 delivery arms the @N routing; plain input passes through", asy
 
 test("P2 拉模式：直接对话后的后续投递也不再注入（对账摘要链路退役）", async () => {
 	await withSteward(async (s) => {
-		await s.mail(deliveryFrom(s, "提问", "A or B?", { tabSessionId: s.tabId }));
+		await eventDeliver(s, "提问", "A or B?", { tabSessionId: s.tabId });
 		// 直接对话：@N 答复成功送达（tab 控制面真实在听）
 		assert.deepEqual(await s.input("@1 用 A"), { action: "handled" });
-		await s.mail(deliveryFrom(s, "结论", "已按 A 执行", { tabSessionId: s.tabId }));
+		await eventDeliver(s, "结论", "已按 A 执行", { tabSessionId: s.tabId });
 		assert.equal(s.userMessages.length, 0, "v2：投递正文不进对话、不唤醒（看板承载）");
 	});
 });
@@ -568,7 +596,7 @@ const STALE = "This extension ctx is stale after session replacement or reload."
 test("stale ctx 回归：answer 路径在 await 回程后触碰失效 pi/ctx 也不抛错（handled 照常返回）", async () => {
 	let breakUi = false; // 模拟：answer 的 4s ctl 回程期间会话被替换，旧 ctx/pi 失效
 	await withSteward(async (s) => {
-		await s.mail(questionFrom(s, "A or B?", `tab-${rand()}`.replace("tab-", "api-") + "-x", s.tabId));
+		await eventDeliver(s, "提问", "A or B?", { label: `tab-${rand()}`.replace("tab-", "api-") + "-x", tabSessionId: s.tabId });
 		breakUi = true; // 此刻起旧运行时视为失效（模拟 await 窗口内的会话替换）
 		const handled = await s.input("@1 my answer is A"); // 触发 answer 路径：await 后触碰失效出口
 		assert.equal((handled as { action?: string }).action, "handled");
@@ -600,7 +628,7 @@ test("stale ctx 回归：report 投递路径 sendUserMessage 抛 stale → 轮�
 			at: new Date().toISOString(),
 		});
 		// 紧接着的 question 必须照常处理（轮询器未被破坏、去重不误伤）
-		await s.mail(questionFrom(s, "still alive?", `tab-${rand()}`, s.tabId));
+		await eventDeliver(s, "提问", "still alive?", { label: `tab-${rand()}`, tabSessionId: s.tabId });
 		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@N 直回 tab/, "poller 必须在 stale 抛错后继续处理后续邮件");
 		assert.ok(broke, "前提成立：sendUserMessage 确实抛过 stale");
 	}, (api) => {
@@ -621,7 +649,7 @@ test("stale ctx 回归：report 投递路径 sendUserMessage 抛 stale → 轮�
 
 test("§15 定稿：提问零信封——无卡片零唤起，⚑ 进计数 + watchdog 兜底；@N 路由登记保留", async () => {
 	await withSteward(async (s) => {
-		await s.mail(deliveryFrom(s, "提问", "结构化信封提问"));
+		await eventDeliver(s, "提问", "结构化信封提问");
 		const card = s.sent.find((m) => m.customType === MSG_DELIVERY);
 		assert.ok(!card, "提问不再发任何信封卡片（§15 定稿）");
 		// @N 路由登记保留（答复通道不随信封退役）
@@ -637,7 +665,7 @@ test("§15 定稿：提问零信封——无卡片零唤起，⚑ 进计数 + wa
 
 test("P3a：投递即入账落 deliver 事件（不再写旧格式账本文件）", async () => {
 	await withSteward(async (s) => {
-		await s.mail(deliveryFrom(s, "结论", "入账正文"));
+		await eventDeliver(s, "结论", "入账正文");
 		const { readFileSync, existsSync, readdirSync } = await import("node:fs");
 		const root = process.env.STATE_ROOT_ENV_VAR!;
 		// P3a 红线：不再写旧格式账本文件
@@ -656,7 +684,7 @@ test("P3a：投递即入账落 deliver 事件（不再写旧格式账本文件�
 test("补录十七（§8-4）：tombstone 走统一队列——delivery 信封触发自退管线 + 懒注入随车，不参与待答统计", async () => {
 	await withSteward(async (s) => {
 		// 先让 tab 留一条挂起问题
-		await s.mail(questionFrom(s, "走前问一句"));
+		await eventDeliver(s, "提问", "走前问一句");
 		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@N 直回 tab/);
 		// 新式 tombstone：delivery 信封（sender=system, kind=系统通知）
 		await s.mail({
@@ -1021,7 +1049,7 @@ test("batch ack：单笔无效不阻断其余笔（逐笔清单成功/失败分�
 
 test("端到端（红单 P0 回归）：真实邮箱投递 → origin claim → deliver 事件落盘 + 看板记 1", async () => {
 	await withSteward(async (s) => {
-		await s.mail(deliveryFrom(s, "结论", "e2e claim 正文第一行", { label: "e2e-claim" }));
+		await eventDeliver(s, "结论", "e2e claim 正文第一行", { label: "e2e-claim" });
 		const text = allEventsText(s.stateRoot);
 		const evs = text
 			.split("\n")
@@ -1055,7 +1083,7 @@ test("台账兜底（红单 P0 回归）：事件缺失时看板仍显示待处�
 test("tab_ack 处置 kind:提问 的投递 → @N 登记簿条目清除、⚑ 状态行消失；处置结论类不误清", async () => {
 	await withSteward(async (s) => {
 		// tab A 提问 → ⚑ 挂起
-		await s.mail(deliveryFrom(s, "提问", "staging 还是 prod？", { label: "ask-a", tabSessionId: "ask-a-sess" }));
+		await eventDeliver(s, "提问", "staging 还是 prod？", { label: "ask-a", tabSessionId: "ask-a-sess" });
 		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@1 ask-a/);
 		// 从事件日志取该投递的 mail id（提问卡零信封，mailId 即投递 id；邮箱文件会被 poller 取走）
 		const evLine = allEventsText(s.stateRoot).split("\n").find((l) => l.includes('"type":"deliver"') && l.includes('"kind":"提问"'));
@@ -1067,7 +1095,7 @@ test("tab_ack 处置 kind:提问 的投递 → @N 登记簿条目清除、⚑ �
 		assert.match(res.content[0]!.text, /kind:提问.*已交付/);
 		assert.equal(s.statuses.get(STATUS_KEY), undefined, "⚑ 随 ack 清除");
 		// 直答路径不回归：新提问仍正常登记、@N 直答仍清除（tabSessionId 用 harness 真实 ctl 替身）
-		await s.mail(deliveryFrom(s, "提问", "再确认一下端口？", { label: "ask-b", tabSessionId: s.tabId }));
+		await eventDeliver(s, "提问", "再确认一下端口？", { label: "ask-b", tabSessionId: s.tabId });
 		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@2 ask-b/);
 		assert.deepEqual(await s.input("@2 prod"), { action: "handled" });
 		assert.equal(s.statuses.get(STATUS_KEY), undefined, "@N 直答路径照常清除");

@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { emitEvent, readEvents, shortBusId, decodeBusIdMs } from "../core/events.ts";
 import { writeDownlink, DOWNLINK_ENV_VAR } from "../delivery/downlink.ts";
 import { claimDownlinksFromEvents } from "../core/tab-env.ts";
+import { collectDeliverEvents, projectDeliverEvent } from "../domain/deliver-projection.ts";
 import { writeMail, listMailFor } from "../delivery/mailbox.ts";
 import { deliverOnSettle } from "../delivery/delivery.ts";
 
@@ -154,12 +155,12 @@ test("deliver 事件零信封依赖：正文外置 blob，投影字段全随事�
 	}
 });
 
-test("迁移期双写：deliverOnSettle 同 id 落信封 + 落 deliver 事件（对账同源）", async () => {
+test("迁移期双写已收敛：deliverOnSettle 纯事件写——短 id + 投影字段全随事件", async () => {
 	const root = tmpRoot();
 	const prevRoot = process.env["PI_TAB_ORCHESTRA_STATE_ROOT"];
-		const prevProject = process.env["PI_PPS_EVENTS_PROJECT"];
-		process.env["PI_PPS_EVENTS_PROJECT"] = "busunify";
+	const prevProject = process.env["PI_PPS_EVENTS_PROJECT"];
 	process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] = root;
+	process.env["PI_PPS_EVENTS_PROJECT"] = "busunify";
 	const mailbox = join(root, "mail");
 	try {
 		const r = await deliverOnSettle({
@@ -173,20 +174,22 @@ test("迁移期双写：deliverOnSettle 同 id 落信封 + 落 deliver 事件（
 		});
 		assert.equal(r.ok, true);
 		assert.equal(r.delivered, true);
-		// 信封面
+		assert.ok(r.deliveryId, "返回短总线 deliveryId");
+		// 终态：纯事件写侧（信封退役）——事件即投递
 		const mails = listMailFor(mailbox, "origin-9");
-		assert.equal(mails.length, 1);
-		const mail = mails[0];
-		assert.ok(mail.id.length <= 20, `信封 id ${mail.id.length} ≤ 20`);
-		// 事件面：同 id、投影字段齐
-		const evs = readEvents(join(root, "events", "busunify")).filter((e) => e.type === "deliver");
+		assert.equal(mails.length, 0, "信封已退役：mailbox 零投递文件");
+		const evs = collectDeliverEvents(root, "tab-9");
 		assert.equal(evs.length, 1, "恰好一条 deliver 事件");
-		const e = evs[0];
-		assert.equal(e["deliveryId"], mail.id, "迁移期两写同 id（对账面单账）");
-		assert.equal(e["kind"], "结论");
-		assert.equal(e.sessionId, "tab-9");
-		assert.equal(typeof e.bodyRef, "string");
-		assert.ok((e["summary"] as string).includes("完成了"), "机械摘要随事件");
+		const proj = projectDeliverEvent(root, evs[0]);
+		assert.ok(proj);
+		assert.equal(proj.deliveryId, r.deliveryId, "返回值与事件同 id");
+		assert.ok(proj.deliveryId.length <= 20, `deliveryId ${proj.deliveryId.length} ≤ 20`);
+		assert.equal(proj.kind, "结论");
+		assert.equal(proj.unclassified, false);
+		assert.equal(proj.tabSessionId, "tab-9");
+		assert.equal(proj.tabLabel, "api-bus");
+		assert.ok(proj.text.includes("完成了"), "blob 还原全文");
+		assert.ok(proj.summary?.includes("完成了"), "机械摘要随事件");
 	} finally {
 		if (prevRoot === undefined) delete process.env["PI_TAB_ORCHESTRA_STATE_ROOT"];
 		else process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] = prevRoot;

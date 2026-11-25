@@ -69,7 +69,8 @@ test("① 他席投递照常落邮件（豁免不误伤正常 tab 回执）", as
 			sessionFile: writeSession(["done"]),
 		});
 		assert.equal(r.ok, true);
-		assert.equal(readdirSync(mailbox).length, 1);
+		assert.ok(r.deliveryId, "终态：deliver 事件即投递（短总线 id 返回）");
+		assert.equal(readdirSync(mailbox).length, 0, "信封退役：mailbox 零投递文件");
 	} finally {
 		rmSync(mailbox, { recursive: true, force: true });
 	}

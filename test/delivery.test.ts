@@ -16,7 +16,14 @@ import {
 	clipLines,
 	LAZY_INJECTION,
 } from "../delivery/delivery.ts";
+import { mkdtempSync as mkTmpStateRoot } from "node:fs";
+process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] = mkTmpStateRoot(join(tmpdir(), "pps-delivery-root-"));
+process.env["PI_PPS_EVENTS_PROJECT"] = "delivery-test";
 import { listMailFor } from "../delivery/mailbox.ts";
+import { readEvents } from "../core/events.ts";
+import { collectDeliverEvents, projectDeliverEvent } from "../domain/deliver-projection.ts";
+const stateRoot = () => process.env["PI_TAB_ORCHESTRA_STATE_ROOT"]!;
+const deliverEventsOf = () => collectDeliverEvents(stateRoot());
 import type { Mail } from "../delivery/mailbox.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "delivery-"));
@@ -80,23 +87,27 @@ test("lastFormalReply：文件不存在 → null", () => {
 
 /* ---------------- settle 投递 ---------------- */
 
-test("deliverOnSettle：投递信封 kind/text/tabSessionId/turn 全带，邮件可被 listMailFor 读回", async () => {
+test("deliverOnSettle：纯事件写侧——kind/text/tabSessionId/turn 全随 deliver 事件（零信封依赖）", async () => {
 	const d = deps({ sessionFile: writeSessionFile(["进度说明\nkind: 提问"]) });
+	const before = deliverEventsOf().length;
 	const r = await deliverOnSettle(d);
 	assert.equal(r.ok, true);
 	assert.equal(r.delivered, true);
 	assert.equal(r.kind, "提问");
 	assert.equal(r.unclassified, false);
-	const mails = listMailFor(d.mailboxDir!, "origin-1");
-	assert.equal(mails.length, 1);
-	const mail = mails[0];
-	assert.equal(mail.kind, "delivery");
-	assert.deepEqual(
-		{ kind: mail.delivery?.kind, unclassified: mail.delivery?.unclassified, tabSessionId: mail.delivery?.tabSessionId, turn: mail.delivery?.turn, text: mail.delivery?.text },
-		{ kind: "提问", unclassified: false, tabSessionId: "tab-1", turn: 1, text: "进度说明\nkind: 提问" },
-	);
-	assert.equal(mail.from.label, "api-abc");
-	rmSync(d.mailboxDir!, { recursive: true, force: true });
+	assert.ok(r.deliveryId, "返回短总线 deliveryId");
+	assert.ok(r.deliveryId!.length <= 20, `deliveryId ${r.deliveryId!.length} ≤ 20`);
+	const evs = deliverEventsOf();
+	assert.equal(evs.length, before + 1, "恰好新增一条 deliver 事件");
+	const p = projectDeliverEvent(stateRoot(), evs[evs.length - 1]);
+	assert.ok(p);
+	assert.equal(p.deliveryId, r.deliveryId);
+	assert.equal(p.kind, "提问");
+	assert.equal(p.unclassified, false);
+	assert.equal(p.tabSessionId, "tab-1");
+	assert.equal(p.tabLabel, "api-abc");
+	assert.equal(p.turn, 1);
+	assert.equal(p.text, "进度说明\nkind: 提问", "blob 还原全文（投影零信封依赖）");
 });
 
 test("忘标 → 兜底结论 + unclassified true", async () => {
@@ -122,12 +133,12 @@ test("skipSameAs：与上一封正文相同则跳过（连续 settle 不重复�
 	assert.equal(listMailFor(d.mailboxDir!, "origin-1").length, 0);
 });
 
-test("每次投递附带 git 证据（非 git 项目 → null 如实在案）", async () => {
+test("非 git 项目 → 事件无 commit 字段（如实在案，不猜）", async () => {
 	const d = deps({ git: async () => null });
 	await deliverOnSettle(d);
-	const mail = listMailFor(d.mailboxDir!, "origin-1")[0] as Mail;
-	assert.equal(mail.evidence, null);
-	rmSync(d.mailboxDir!, { recursive: true, force: true });
+	const evs = deliverEventsOf();
+	const e = evs[evs.length - 1];
+	assert.equal(e["commit"], undefined, "无证据 = 无 commit 字段");
 });
 
 /* ---------------- 对账摘要（定稿⑤：机械拼） ---------------- */
@@ -147,28 +158,24 @@ test("buildReconciliationDigest：轮数统计 + 最后回复，机械拼不调�
 
 /* ---------------- 邮箱侧：投递不过期 ---------------- */
 
-test("投递邮件不参与 TTL 老化（未消化的原文禁止丢弃）", async () => {
+test("投递事件 append-only：无 TTL 老化面（未消化的原文禁止丢弃）", async () => {
 	const d = deps();
+	const before = deliverEventsOf().length;
 	await deliverOnSettle(d);
-	const name = readdirSync(d.mailboxDir!)[0];
-	// 把 mtime 拨老到超过任何 TTL
-	const future = new Date(Date.now() - 30 * 24 * 3600 * 1000);
-	utimesSync(join(d.mailboxDir!, name), future, future);
-	const { cleanExpired } = await import("../delivery/mailbox.ts");
-	const removed = cleanExpired(d.mailboxDir!, 7 * 24 * 3600 * 1000);
-	assert.equal(removed, 0, "delivery mail must never expire");
-	assert.equal(readFileSync(join(d.mailboxDir!, name), "utf8").includes("delivery"), true);
-	rmSync(d.mailboxDir!, { recursive: true, force: true });
+	// 事件日志没有删除原语：mtime 拨老不影响事件存在性（append-only 总线终态）
+	const evs = deliverEventsOf();
+	assert.equal(evs.length, before + 1, "事件仍在（append-only，无 TTL 丢弃面）");
 });
 
 /* ---------------- COMM-ARCH-V2 §8-1：接收人列表（一信两投） ---------------- */
 
-test("delivery 邮件带接收人列表 to=[用户面, origin(lazy)]（§8-1 建议形态）", async () => {
+test("deliver 事件自描述：by=tab + 机械摘要随事件（§8-1 路由信息不依赖信封）", async () => {
 	const d = deps();
 	await deliverOnSettle(d);
-	const mail = listMailFor(d.mailboxDir!, "origin-1")[0] as Mail;
-	assert.deepEqual(mail.to, ["用户面", "origin(lazy)"]);
-	rmSync(d.mailboxDir!, { recursive: true, force: true });
+	const evs = deliverEventsOf();
+	const e = evs[evs.length - 1];
+	assert.equal(e["by"], "tab");
+	assert.ok(typeof e["summary"] === "string" && e["summary"].length > 0, "机械摘要随事件");
 });
 
 /* ---------------- COMM-ARCH-V2 §8-2：懒注入预算 ---------------- */

@@ -92,6 +92,8 @@ export interface ExtensionState {
 	deliverySeq: number;
 	/** 补录十七：信封序号（本会话第 N 封投递）。 */
 	envelopeSeq: number;
+	/** 总线统一单：deliver 事件消费水位（最后投影过的事件 at；游标，只看增量）。 */
+	lastDeliverEventAt?: string;
 }
 
 /**
@@ -133,6 +135,7 @@ export function createState(pi: ExtensionAPI): ExtensionState {
 		directTalkTabs: new Set<string>(),
 		deliverySeq: 0,
 		envelopeSeq: 0,
+	lastDeliverEventAt: undefined,
 	};
 }
 

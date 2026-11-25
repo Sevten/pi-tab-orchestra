@@ -14,6 +14,7 @@ import { test, after as afterAll } from "node:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readdirSync, existsSync, appendFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readEvents } from "../core/events.ts";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-taskbook-root-"));
 process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
@@ -96,11 +97,11 @@ test("② in-reply-to 关联链端到端：认领登记 → 回执盖 inReplyTo 
 	});
 	assert.equal(out.ok, true);
 	assert.equal(out.inReplyTo, "dl-009");
-	// 邮箱信封 delivery.inReplyTo 已盖（机械，零 LLM）
-	const mails = readdirSync(mailbox).filter((n) => n.endsWith(".json"));
-	assert.equal(mails.length, 1);
-	const mail = JSON.parse(readFileSync(join(mailbox, mails[0]), "utf8")) as { delivery?: { inReplyTo?: string } };
-	assert.equal(mail.delivery?.inReplyTo, "dl-009");
+	// 总线统一单（2026-11-26 终态）：回执 = deliver 事件，inReplyTo 随事件（零信封）
+		const slug = readdirSync(join(STATE_ROOT, "events"))[0];
+	const evs = readEvents(join(STATE_ROOT, "events", slug)).filter((e) => e.type === "deliver");
+	assert.equal(evs.length, 1);
+	assert.equal(evs[0]["inReplyTo"], "dl-009");
 	rmSync(mailbox, { recursive: true, force: true });
 	rmSync(sessDir, { recursive: true, force: true });
 });

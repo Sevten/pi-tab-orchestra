@@ -11,7 +11,11 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deliverOnSettle, buildLazyInjection, LAZY_INJECTION } from "../delivery/delivery.ts";
+// 总线统一单终态：投递落事件流——stateRoot env 冻结于模块首载，必须先设再 import
+const ROOT = mkdtempSync(join(tmpdir(), "smoke-align-root-"));
+process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] = ROOT;
+process.env["PI_PPS_EVENTS_PROJECT"] = "smoke-align";
+const { deliverOnSettle, buildLazyInjection, LAZY_INJECTION } = await import("../delivery/delivery.ts");
 import { listMailFor, writeMail } from "../delivery/mailbox.ts";
 import { answerForTab } from "../questions/questions.ts";
 import { loadReading, renderHistory } from "../domain/session-reader.ts";
@@ -41,8 +45,12 @@ await deliverOnSettle({
 	sessionFile: sess,
 	git: async () => null,
 });
-const mail = listMailFor(box, "origin-smoke")[0];
-ok(JSON.stringify(mail?.to) === JSON.stringify(["用户面", "origin(lazy)"]), `§8-1 接收人列表 to=${JSON.stringify(mail?.to)}`);
+// 总线统一单终态：接收人列表随投递事件（信封退役）——投递自述 by=tab + kind 摘要
+const { collectDeliverEvents, projectDeliverEvent } = await import("../domain/deliver-projection.ts");
+const evs = collectDeliverEvents(ROOT);
+const proj = evs.length === 1 ? projectDeliverEvent(ROOT, evs[0]) : null;
+ok(Boolean(proj) && evs.length === 1, `§8-1 投递落事件流（1 封，got ${evs.length}）`);
+ok(proj?.tabLabel === "smoke-align", "事件自述 tab 标签");
 
 /* ② 懒注入预算（§8-2 + §7 折叠） */
 const big = Array.from({ length: 120 }, (_, i) => `正文${i}`).join("\n");

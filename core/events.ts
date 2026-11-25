@@ -573,9 +573,12 @@ export function writeDeliverEvent(i: {
 	deliveryId: string;
 	tabLabel: string;
 	tabSessionId: string;
+	tabProject?: string;
 	kind: string;
+	unclassified?: boolean;
 	summary: string;
 	text: string;
+	turn?: number;
 	commit?: string | null;
 	inReplyTo?: string;
 	settledAt: string;
@@ -586,9 +589,12 @@ export function writeDeliverEvent(i: {
 			type: "deliver",
 			tab: i.tabLabel,
 			...(i.tabSessionId ? { sessionId: i.tabSessionId } : {}),
+			...(i.tabProject ? { project: i.tabProject } : {}),
 			by: "tab",
 			deliveryId: i.deliveryId,
 			kind: i.kind,
+			...(i.unclassified ? { unclassified: true } : {}),
+			...(i.turn != null ? { turn: i.turn } : {}),
 			...(i.inReplyTo ? { inReplyTo: i.inReplyTo } : {}),
 			summary: i.summary,
 			...(i.commit ? { commit: i.commit } : {}),

@@ -12,8 +12,12 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deliverOnSettle } from "../delivery/delivery.ts";
-import { listMailFor } from "../delivery/mailbox.ts";
+import { collectDeliverEvents, projectDeliverEvent } from "../domain/deliver-projection.ts";
+import { fixedStateRoot } from "../core/events.ts";
 
+// 总线统一单终态：投递落事件流——隔离 stateRoot（env 冻结于首载，须先设再 import）
+process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] = mkdtempSync(join(tmpdir(), "smoke-delivery-root-"));
+process.env["PI_PPS_EVENTS_PROJECT"] = "smoke-delivery";
 const mailbox = mkdtempSync(join(tmpdir(), "smoke-delivery-mail-"));
 
 function sessionFile(replies: string[]): string {
@@ -62,15 +66,17 @@ await fire("① 标了 kind: 提问", "部署需要你确认目标环境：stagi
 await fire("② 忘标（兜底结论 + 未分类）", "任务完成，改动已提交到 master。");
 await fire("③ 中间叙述", "进度：前三条落地，开始第④条。\n\nkind: 中间叙述");
 
-const mails = listMailFor(mailbox, "origin-smoke");
-console.log(`\n== 邮箱里的投递（${mails.length} 封）==`);
-for (const m of mails) {
+// 总线统一单（2026-11-26 终态）：投递 = deliver 事件流（信封退役，mailbox 零文件）
+const evs = collectDeliverEvents(process.env["PI_TAB_ORCHESTRA_STATE_ROOT"]!);
+console.log(`\n== deliver 事件投影（${evs.length} 条）==`);
+for (const e of evs) {
+	const p = projectDeliverEvent(process.env["PI_TAB_ORCHESTRA_STATE_ROOT"]!, e);
 	console.log(
-		`[${m.kind}] from ${m.from.label} (${m.from.project}) · kind:${m.delivery?.kind}${m.delivery?.unclassified ? " · 未分类" : ""} · turn ${m.delivery?.turn}\n${m.delivery?.text}\n`,
+		`[${p?.deliveryId}] ${p?.tabLabel} · kind:${p?.kind}${p?.unclassified ? " · 未分类" : ""} · turn ${p?.turn}\n${p?.text}\n`,
 	);
 }
-if (mails.length !== 3) {
-	console.error(`expect 3 deliveries, got ${mails.length}`);
+if (evs.length !== 3) {
+	console.error(`expect 3 deliver events, got ${evs.length}`);
 	process.exit(1);
 }
 console.log("smoke-delivery: OK");

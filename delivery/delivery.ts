@@ -15,7 +15,8 @@
  */
 
 import { MAILBOX_DIR, writeMailChecked, DELIVERY_KINDS, type DeliveryKind, type DeliveryPayload, type Mail } from "./mailbox.ts";
-import { writeDeliverEvent, fixedStateRoot } from "../core/events.ts";
+import { writeDeliverEvent, fixedStateRoot, shortBusId } from "../core/events.ts";
+import { debugLog } from "../core/debug.ts";
 import { readSessionReading, clipMessage } from "../domain/session-reader.ts";
 import { collectEvidence, execGit, type GitRunner } from "../domain/evidence.ts";
 import { findLastEnter, type EntryLike } from "../core/breadcrumbs.ts";
@@ -157,6 +158,8 @@ export interface SettleDeliveryOutcome {
 	ok: boolean;
 	message: string;
 	delivered?: boolean;
+	/** 本封投递的短总线 id（deliver 事件 deliveryId；处置/对账键）。 */
+	deliveryId?: string;
 	kind?: DeliveryKind;
 	unclassified?: boolean;
 	/** 本次投递的正文（供调用方记 skipSameAs）。 */
@@ -191,58 +194,40 @@ export async function deliverOnSettle(deps: SettleDeliveryDeps): Promise<SettleD
 	const { kind, unclassified } = parseKindMarker(reply.text);
 	const at = (deps.now ?? (() => new Date().toISOString()))();
 	const evidence = await collectEvidence(deps.git ?? execGit, deps.tabCwd);
-	const payload: DeliveryPayload = {
-		kind,
-		text: reply.text,
-		unclassified,
-		tabSessionId: deps.tabSessionId,
-		turn: reply.turn,
-		...(deps.lastClaimedDownlinkId ? { inReplyTo: deps.lastClaimedDownlinkId } : {}),
-	};
-	const mail = writeMailChecked({
-		kind: "delivery",
-		originSessionId: deps.originSessionId,
-		// COMM-ARCH-V2 §8-1（按建议值）：接收人列表——一封消息一个路由表：
-		// 直通用户面渲染 + origin 懒注入随车（cc）。
-		to: ["用户面", "origin(lazy)"],
-		from: { label: deps.label ?? "tab", project: projectNameOf(deps.tabCwd) },
-		delivery: payload,
-		evidence,
-		at,
-	}, { dir: deps.mailboxDir ?? MAILBOX_DIR });
-	if (!mail) {
-		// chokepoint 拦截（自产/无血统）：与前置 selfDeliverSuppressed 同口径的诚实报告
-		return { ok: false, message: "self-delivery suppressed at chokepoint: no mail, no deliver event, no ledger" };
-	}
-	// 总线统一单①（2026-11-26 迁移期双写）：tab 侧直写 deliver 事件（正文外置
-	// blob，同现行事件双写路径）——PM 侧 mailbox poller 退役后读侧照常投影。
-	// 同 id 双写：信封 id = 事件 deliveryId，对账面单账。事件写失败按 emitEvent
-	// 口径降级（degraded 记录，不阻断投递）。
+	// 总线统一单①（2026-11-26 终态）：tab 侧纯事件写侧——正文外置 blob，投影
+	// 字段（kind/summary/commit/inReplyTo/settledAt）全随事件，零信封依赖。
+	// deliveryId = 短总线 id（对账/处置键，≤20 字符）。写失败按 emitEvent 口径
+	// 降级（degraded 留证，不阻断投递、不静默——失败可观测面三处可见）。
+	const deliveryId = shortBusId();
 	try {
 		writeDeliverEvent({
-			deliveryId: mail.id,
-			tabLabel: mail.from.label,
+			deliveryId,
+			tabLabel: deps.label ?? "tab",
 			tabSessionId: deps.tabSessionId,
+			tabProject: projectNameOf(deps.tabCwd),
 			kind,
+			unclassified,
 			summary: oneLineOutcome(reply.text, 40),
 			text: reply.text,
+			turn: reply.turn,
 			commit: evidence?.head ?? null,
 			...(deps.lastClaimedDownlinkId ? { inReplyTo: deps.lastClaimedDownlinkId } : {}),
 			settledAt: at,
 			stateRoot: fixedStateRoot(),
 		});
-	} catch {
-		/* 事件写失败不阻断投递（emitEvent 内部已降级留证） */
+	} catch (err) {
+		debugLog("[delivery]", `deliver event write failed (delivery continues, degraded proof kept): ${err instanceof Error ? err.message : String(err)}`);
 	}
 	return {
 		ok: true,
 		delivered: true,
+		deliveryId,
 		kind,
 		unclassified,
 		text: reply.text,
 		...(deps.lastClaimedDownlinkId ? { inReplyTo: deps.lastClaimedDownlinkId } : {}),
 		message:
-			`delivered to the origin mailbox (kind: ${kind}${unclassified ? " · 未分类，按结论处理" : ""}; ` +
+			`delivered as deliver event ${deliveryId} (kind: ${kind}${unclassified ? " · 未分类，按结论处理" : ""}; ` +
 			"rendered directly to the user there; answers come back as [steer from dispatcher] messages).",
 	};
 }

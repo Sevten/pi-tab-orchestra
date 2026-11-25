@@ -33,7 +33,7 @@ import { openRegistry } from "./domain/registry.ts";
 import { selfTabRecordBySession, selfTabRecord, dispatchedForm, seatOf, markerFromIdentity, type SelfTabIdentity } from "./core/self-tab.ts";
 import { autoAdoptEnabled } from "./infra/adopt-auto.ts";
 import { startAutoAdopt } from "./infra/adopt-ticker.ts";
-import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, configureMailWrite, startPolling, sweepOrphanDeliveries, wantsWake, type Mail, type PollingHandle } from "./delivery/mailbox.ts";
+import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, configureMailWrite, startPolling, sweepOrphanDeliveries, wantsWake, deleteMail, type Mail, type PollingHandle } from "./delivery/mailbox.ts";
 import { formatUrgentWakeBody } from "./delivery/urgent.ts";
 import { ErrorWatcher, formatErrorMailBody, resolveErrorWatchThreshold, ERROR_WATCH_THRESHOLD_ENV_VAR } from "./watchdog/error-watcher.ts";
 import {
@@ -120,7 +120,9 @@ import {
 	resolveIdleConfig,
 	tombstoneEventText,
 } from "./infra/idle-exit.ts";
-import { emitEvent, readEvents, resolveEventsRoot } from "./core/events.ts";
+import { emitEvent, readEvents, resolveEventsRoot, type TabEvent } from "./core/events.ts";
+import { projectDeliverEvent, collectDeliverEvents, type DeliverProjection } from "./domain/deliver-projection.ts";
+import type { SystemNotice } from "./delivery/mailbox.ts";
 import { selfCheckExtension } from "./core/self-check.ts";
 import { findLastEnter, resolveStewardRef } from "./core/breadcrumbs.ts";
 import { projectName, writeTabEnterBreadcrumb, type TabMarker } from "./dispatch/dispatch.ts";
@@ -399,56 +401,68 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	 * 投递即入 §6 处置台账（待处置）；kind 系统通知的 tombstone 子类照常
 	 * 触发机械侧效果（释放相位/撤问题/MSG_TOMBSTONE 卡）。
 	 */
-	const receiveDelivery = (mail: Mail) => {
-		const p = mail.delivery;
-		if (!p) return;
+	/**
+	 * 总线统一单（2026-11-26 终态）：deliver 事件投影收信——上行投递的权威源
+	 * = 事件流（tab 侧 writeDeliverEvent 直写），mailbox 信封不再是数据源。
+	 * 投影无状态：每次从事件流按 deliveryId 幂等折叠，已渲染过的 id 跳过
+	 *（进程内 seen 集；重启后按台账 ack/投递记录去重，重放不双卡）。
+	 */
+	const seenDeliveries = new Set<string>();
+	/**
+	 * 投递事实管线（总线统一单：事件投影与兼容期系统通知信封共用）：
+	 * 入向计数/提问路由/卡片渲染的单一实现。入参 = 投影形状
+	 *（DeliverProjection），两条来源各自归一后进这里。
+	 */
+	const receiveDeliveryFacts = (p: DeliverProjection, opts: { system?: SystemNotice } = {}) => {
 		// P2 判据精修：tab 交回是**入向事件**——唤醒只认它（origin 自己的 ack/销读不唤醒）。
 		// 通用防线：本会话自己产生的 deliver（tabSessionId = 本进程）不算入向（§5.0 P0）。
 		if (p.tabSessionId !== ownSessionIdForGate()) noteInboundEvent();
-		// §8-4：系统通知先做机械侧效果（tombstone 子类），再走统一渲染/懒注入。
-		if (p.kind === "系统通知" && p.system?.type === "tombstone") {
-			receiveTombstoneFacts(mail, p.system, p.text);
+		// §8-4：系统通知先做机械侧效果（tombstone 子类；扩展生产，不经 tab LLM）。
+		if (p.kind === "系统通知" && opts.system?.type === "tombstone") {
+			receiveTombstoneFacts(
+				p.tabLabel,
+				p.tabProject,
+				{ tabSessionId: opts.system.sessionId ?? "", exitedAt: opts.system.exitedAt ?? "", idleMinutes: opts.system.idleMinutes ?? 0 },
+				p.text,
+			);
 		}
 		// kind 提问：入问答看板拿 @n（与旧 question 邮件同一路由编号空间）。
-		// 系统通知不是提问：不进看板、不参与「待答」统计（§8-4 拍板）。
 		let q: PendingQuestion | undefined;
 		if (p.kind === "提问") {
 			q = board.add({
-				mailId: mail.id,
+				mailId: p.deliveryId,
 				tabSessionId: p.tabSessionId,
-				tabLabel: mail.from.label,
-				tabProject: mail.from.project,
+				tabLabel: p.tabLabel,
+				tabProject: p.tabProject,
 				text: p.text,
-				at: mail.at,
+				at: p.settledAt,
 			});
 		}
-		// 补录十七：结构化信封字段。装配抽到 domain/delivery-details（watchdog 邮件卡
-		// 字段填充单 2026-11-24）：旧行为只按 label 找 registry/内存快照，watchdog 通知
-		// 的 from.label = "watchdog" 自然全空。新装配按 tabSessionId 精确配对 registry
-		// 行（windowId）与收方快照文件（phase/model/轮次/ctx，含已退残留）；快照也没
-		// 有且投影判退时相位如实标「已退」而非「—」。缺字段仍诚实留 —。
+		// 补录十七：结构化信封字段装配（watchdog 邮件卡字段填充单 2026-11-24）：
+		// 按 tabSessionId 精确配对 registry 行（windowId）与收方快照文件
+		//（phase/model/轮次/ctx，含已退残留）；快照也没有且投影判退时相位如实标
+		//「已退」而非「—」。缺字段仍诚实留 —。
 		const envelopeFacts = assembleEnvelopeFacts(
-			{ tabSessionId: p.tabSessionId, tabLabel: mail.from.label, sessionIdOf: sessionIdFromSessionFile },
+			{ tabSessionId: p.tabSessionId, tabLabel: p.tabLabel, sessionIdOf: sessionIdFromSessionFile },
 			{
 				registryRows: s.registry.load(),
 				readSnapshot: (sid) => readSnapshotFile(process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT, sid),
 				exitedSessionIds: collectExitedSessionIds(resolveStateRoot()),
 			},
 		);
-		// 兜底：信封既有 evidence（tab 侧机械取）照旧优先 commit（装配不含 commit）。
-		const snapRow = currentSnapshots().find((sh) => sh.label === mail.from.label || sh.sessionId === p.tabSessionId);
+		// commit：事件自带（tab 侧机械取）优先；装配不含 commit。
+		const snapRow = currentSnapshots().find((sh) => sh.label === p.tabLabel || sh.sessionId === p.tabSessionId);
 		const d: DeliveryDetails = {
 			n: q?.n ?? ++s.deliverySeq,
-			mailId: mail.id,
-			kind: p.kind,
-			unclassified: p.unclassified ?? false,
+			mailId: p.deliveryId,
+			kind: p.kind as DeliveryDetails["kind"],
+			unclassified: p.unclassified,
 			text: p.text,
 			tabSessionId: p.tabSessionId,
-			tabLabel: mail.from.label,
-			tabProject: mail.from.project,
-			at: mail.at,
+			tabLabel: p.tabLabel,
+			tabProject: p.tabProject,
+			at: p.settledAt,
 			...(p.turn != null ? { turn: p.turn } : envelopeFacts.turn != null ? { turn: envelopeFacts.turn } : {}),
-			...(p.system ? { system: p.system } : {}),
 			...(envelopeFacts.windowId ? { windowId: envelopeFacts.windowId } : {}),
 			...(envelopeFacts.phase ? { phase: envelopeFacts.phase } : snapRow?.phase ? { phase: snapRow.phase } : {}),
 			...(envelopeFacts.ctxPercent != null
@@ -457,60 +471,16 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					? { ctxPercent: snapRow.ctxPercent }
 					: {}),
 			...(envelopeFacts.model ? { model: envelopeFacts.model } : snapRow?.model ? { model: snapRow.model } : {}),
-			...(mail.evidence?.head ? { commit: mail.evidence.head } : {}),
+			...(p.commit ? { commit: p.commit } : {}),
+			...(opts.system ? { system: opts.system } : {}),
 			seq: ++s.envelopeSeq,
 			totalLines: p.text.split("\n").length,
 		};
-		// §6 处置台账（P3a 退役）：投递即入账不再写旧格式账本文件——deliver 事件
-		// 即账目（事件 fold 为权威态；旧账本文件只读回放补 P1 前历史）。
-		// kind 提问超 24h 未答的自动需追问由 applyAutoFollowUp 在读侧
-		// （collectRecords）机械套用，仅内存视图生效。
-		try {
-			// 事件日志（P1 起单一事实来源）：上行投递（question 已并入 deliver，
-			// kind 区分；系统通知 subtype 入 system 事件）。正文外置 blob。
-			emitEvent(
-				{
-					type: p.system ? "system" : "deliver",
-					tab: mail.from.label,
-					...(p.tabSessionId ? { sessionId: p.tabSessionId } : {}),
-					...(p.system ? { subtype: p.system.type } : {}),
-					by: "tab",
-					deliveryId: mail.id,
-					kind: p.kind,
-					...(p.inReplyTo ? { inReplyTo: p.inReplyTo } : {}),
-					// 机械摘要（2026-11-11 未读层/待处置条目）：正文首非空行截断 ~40 字，零 LLM
-					...(mechanicalSummary(p.text) ? { summary: mechanicalSummary(p.text) } : {}),
-					...(mail.evidence?.head ? { commit: mail.evidence.head } : {}),
-					settledAt: mail.at,
-				},
-				{ text: p.text },
-			);
-		} catch {
-			/* 账本写不进不致命：卡片照常渲染 */
-		}
-		// 单 1 必修 6：发方声明了唤醒意图（结构化字段，不看正文子串），而 v2 投递
-		// 一律不唤回合——落 wake-suppressed 事件，「到了但没醒」可归因（2026-11-12
-		// 紧急唤醒通道落地：reason 由含混的 "kind" 改为 "policy"——按政策不醒，非
-		// 通道故障；真唤醒走 kind:"urgent" 封闭理由码通道）。
-		if (wantsWake(mail)) {
-			emitEvent({
-				type: "wake-suppressed",
-				tab: mail.from.label,
-				project: mail.from.project,
-				...(p.tabSessionId ? { sessionId: p.tabSessionId } : {}),
-				deliveryId: mail.id,
-				reason: "policy",
-				kind: p.kind,
-				...(p.system ? { subtype: p.system.type } : {}),
-				by: "origin",
-			});
-		}
-		// 看板推送口径 v2（2026-11-11 拍板）：**推送的内容物是看板，不是 tab 的回复
-		// 正文。** kind:结论/中间叙述/提问的正文不得注入 origin 对话、不得作为唤醒
-		// 触发器——kind 只影响看板字段（待处置 N / 未读 M / ⚑ / 异常标记）+ 机械摘要；
-		// 正文由 origin 按需 tab_history 拉取。唤醒由看板管线负责（空闲+看板变化），
-		// 投递本身不唤醒。watchdog 催办（S5）同样以看板+证据行为内容物。
-		const mode = deliveryRenderMode(d.kind, Boolean(p.system));
+		// 单 1 必修 6：v2 投递一律不唤回合——落 wake-suppressed 事件（reason:"policy"）；
+		// 真唤醒走 kind:"urgent" 封闭理由码通道（此处不涉：deliver 事件无 wake 字段）。
+		// 看板推送口径 v2：推送的内容物是看板，不是正文——正文按需 tab_history 拉取；
+		// 唤醒由看板管线负责（空闲+看板变化），投递本身不唤醒。
+		const mode = deliveryRenderMode(d.kind, Boolean(opts.system));
 		if (mode === "silent") {
 			// 拉模式（§15 定稿）：中间叙述/提问只落事件+看板计数（提问走 ⚑ 进计数
 			// + @N 路由登记）；E1 结论仅在本 wake 预算超限时走此懒注入降级路径。
@@ -519,8 +489,6 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		}
 		// oneline：一行唤起（不带正文）——details.text 置空，渲染器只出抬头行。
 		const dCard: DeliveryDetails = { ...d, text: "" };
-		// 注：不清 directTalkTabs——用户↔tab 直接对话后，tab 的后续投递仍属
-		// 这场对话（懒注入已退役，标记仅保留语义）。
 		piSend(() =>
 			pi.sendMessage(
 				{ customType: MSG_DELIVERY, content: deliveryCardText(dCard), display: true, details: dCard },
@@ -533,6 +501,16 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			`tab ${d.tabLabel} 投递唤起（kind:${d.kind}${d.unclassified ? " · 未分类" : ""}）——正文 /tab-board 或 tab_history`,
 			"info",
 		);
+	};
+
+	/** 事件游标投影收信（终态读侧入口）：单条 deliver 事件 → 幂等投影 → 事实管线。 */
+	const receiveDeliverEvent = (e: TabEvent) => {
+		const p = projectDeliverEvent(resolveStateRoot(), e);
+		if (!p) return;
+		if (seenDeliveries.has(p.deliveryId)) return;
+		seenDeliveries.add(p.deliveryId);
+		const sys = e["system"] as SystemNotice | undefined;
+		receiveDeliveryFacts(p, sys ? { system: sys } : {});
 	};
 
 	/**
@@ -1610,7 +1588,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		if (!t) return;
 		// 补录十七（§8-4）：旧式 tombstone 邮件解析保留一版兼容回放；新式
 		// （delivery 信封 system.type=tombstone）经 receiveTombstoneFacts 同一管线。
-		receiveTombstoneFacts(mail, t, `[tab 自退 ${mail.from.label}] 空闲 ${t.idleMinutes} 分钟无追问，于 ${t.exitedAt} 自行退出。`);
+		receiveTombstoneFacts(mail.from.label, mail.from.project, { tabSessionId: t.sessionId, exitedAt: t.exitedAt, idleMinutes: t.idleMinutes }, `[tab 自退 ${mail.from.label}] 空闲 ${t.idleMinutes} 分钟无追问，于 ${t.exitedAt} 自行退出。`);
 	};
 	void receiveTombstone;
 
@@ -1619,18 +1597,19 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	 * MSG_TOMBSTONE 卡 + 懒注入随车（系统通知计入账）。
 	 */
 	const receiveTombstoneFacts = (
-		mail: Mail,
-		t: { sessionId: string; exitedAt: string; idleMinutes: number },
+		label: string,
+		project: string,
+		t: { tabSessionId: string; exitedAt: string; idleMinutes: number },
 		noticeText: string,
 	) => {
 		// 强同步（2026-11-08）：自退即释放持有 + 台账相位 exited
 		// P3a：tombstone 不再写台账/registry——tab 侧已发 exit 事件（释放判定
 		// 由投影 fold）；此处只保留卡面/撤问题等机器侧效果。
-		const dropped = board.removeByTabSession(t.sessionId);
+		const dropped = board.removeByTabSession(t.tabSessionId);
 		const details: TombstoneDetails = {
-			sessionId: t.sessionId,
-			tabLabel: mail.from.label,
-			tabProject: mail.from.project,
+			sessionId: t.tabSessionId,
+			tabLabel: label,
+			tabProject: project,
 			exitedAt: t.exitedAt,
 			idleMinutes: t.idleMinutes,
 			droppedQuestions: dropped,
@@ -1644,7 +1623,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		refreshQuestionStatus(s);
 		notifyQuiet(
 			s.lastCtx ?? {},
-			`tab ${mail.from.label} 空闲 ${t.idleMinutes} 分钟已自退${dropped ? `（带走 ${dropped} 条未答问题）` : ""}`,
+			`tab ${label} 空闲 ${t.idleMinutes} 分钟已自退${dropped ? `（带走 ${dropped} 条未答问题）` : ""}`,
 			"info",
 		);
 	};
@@ -1686,9 +1665,24 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		dir: s.mailboxDir,
 		...(s.mailboxIntervalMs ? { intervalMs: s.mailboxIntervalMs } : {}),
 		getSessionId: () => s.mySessionId || undefined,
-		// 单 1 必修 4：孤儿投递（来信方不在注册表也非本会话）立即转死信 + void 事件，
-		// 不再粘在邮箱里冒充"待处置"。只清 kind=delivery，不碰 downlink/报告。
+		// 总线统一单（2026-11-26 终态）：deliver 投递改由事件游标驱动——每 tick
+		// 从事件流按游标拉增量（collectDeliverEvents 全量扫后按 lastSeenEventAt
+		// 过滤），投影收信；事件流 append-only，游标即本席消费水位。mail poll
+		// 保留 watchdog/urgent/tab-error 三个系统通知通道 + downlink 认领（过渡）。
 		onTick(sessionId) {
+			// deliver 事件游标拉取（终态读侧）：全量读后按事件水位增量投影。
+			try {
+				const all = collectDeliverEvents(resolveStateRoot());
+				for (const e of all) {
+					if (s.lastDeliverEventAt && e.at <= s.lastDeliverEventAt) continue;
+					receiveDeliverEvent(e);
+				}
+				const last = all[all.length - 1];
+				if (last) s.lastDeliverEventAt = last.at;
+			} catch (err) {
+				debugLog("[pi-tab-orchestra bus]", `deliver event projection failed: ${err instanceof Error ? err.message : String(err)}`);
+			}
+			// 单 1 必修 4：孤儿信封清收（兼容期残留）；只清 kind=delivery，不碰 downlink/报告。
 			try {
 				const known = new Set<string>([sessionId]);
 				for (const t of openRegistry().load()) if (t.originSessionId) known.add(t.originSessionId);
@@ -1721,8 +1715,38 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				return;
 			}
 			// 补录十三②：settle 投递直通用户——卡片渲染（零上下文占用）+ 懒注入队列。
+			// 总线统一单（2026-11-26 终态）：delivery 信封生产者已退役——不再消费
+			// 信封投递；投递改由 deliver 事件投影驱动（drainDeliverEvents，见下）。
 			if (mail.kind === "delivery") {
-				receiveDelivery(mail);
+				// 总线统一单（2026-11-26）：tab 侧 settle 投递已纯事件化（writeDeliverEvent），
+				// 信封不再是投递数据源；但扩展生产的系统通知（tombstone/watchdog/tab-error
+				// 子类）仍经信封到达——这两类照常进事实管线，只有 tab 生产的
+				//（kind 结论/提问/中间叙述）信封退役丢弃。
+				if (mail.delivery?.kind === "系统通知") {
+					const p = projectDeliverEvent(resolveStateRoot(), {
+						v: 1,
+						id: mail.id,
+						at: mail.at,
+						type: "deliver",
+						tab: mail.from.label,
+						project: mail.from.project,
+						by: "system",
+						deliveryId: mail.id,
+						kind: mail.delivery.kind,
+						settledAt: mail.at,
+						sessionId: mail.delivery.tabSessionId || `system-${mail.id}`,
+						system: mail.delivery.system,
+					} as TabEvent);
+					if (p) {
+						if (!seenDeliveries.has(p.deliveryId)) {
+							seenDeliveries.add(p.deliveryId);
+							receiveDeliveryFacts(p, { system: mail.delivery.system });
+						}
+						try { deleteMail(s.mailboxDir, mail.id); } catch { /* 已消失：幂等 */ }
+						return;
+					}
+				}
+				notifyQuiet(s.lastCtx, `[mailbox] 旧式 delivery 信封已退役（总线统一单），丢弃 ${mail.id}（${mail.from.label}）`, "warning");
 				return;
 			}
 			// tab 空闲自退留痕：生产者已退役（13d228a ⑤ 自退留痕=看板事件），
