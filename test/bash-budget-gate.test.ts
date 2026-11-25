@@ -21,8 +21,10 @@ import {
 	bashBudgetExemptRepeatText,
 	bashBudgetReset,
 	bashBudgetRejectText,
+	bashBudgetShortRejectText,
 	bashBudgetStep,
 	DEFAULT_BASH_BUDGET,
+	timeBudgetShortRejectText,
 	type BashBudgetState,
 } from "../domain/bash-budget.ts";
 
@@ -338,4 +340,42 @@ test("⑨ bash_budget_exempt 工具形态：一句话描述、无参数 schema�
 	assert.doesNotMatch(m[0], /台账|闸|预算尽|收束/, "description 无黑话");
 	// 注册点在 session_start 内一次注册（非动态增删）
 	assert.match(src, /s\.bashBudget = seatOf[\s\S]{0,200}registerBashBudgetExemptTool\(pi\);/, "session_start 装配后立即注册");
+});
+
+test("⑩ 呈现形态两段式（需求②）：短拒一行 + discipline-notice 卡全文，不双发", () => {
+	const handlers = readFileSync(join(import.meta.dirname, "..", "handlers.ts"), "utf8");
+
+	// 次数维：tool_call 拒绝 reason = 一行短拒（不含五段关键词）；卡注入五段全文
+	assert.match(handlers, /action === "reject"[\s\S]{0,900}bashBudgetShortRejectText\(\)/, "次数维拒绝走短拒");
+	const shortCount = bashBudgetShortRejectText();
+	assert.match(shortCount, /此命令未执行：本回合前台命令次数已用完。详见系统纪律卡。/);
+	assert.equal(shortCount.split("\n").length, 1, "短拒单行");
+	for (const kw of ["没有被执行", "bash_budget_exempt", "写任务书派给", "结束本回合"]) {
+		assert.ok(!shortCount.includes(kw), `短拒不含五段关键词「${kw}」`);
+	}
+
+	// 时间维：同样两段式
+	assert.match(handlers, /tv\.action === "reject"[\s\S]{0,900}timeBudgetShortRejectText\(\)/, "时间维拒绝走短拒");
+	const shortTime = timeBudgetShortRejectText();
+	assert.match(shortTime, /此命令未执行：本回合前台命令时间预算已用完。详见系统纪律卡。/);
+	assert.equal(shortTime.split("\n").length, 1, "时间短拒单行");
+	assert.ok(!shortTime.includes("累计运行已达"), "时间短拒不含全文关键词");
+
+	// 卡：两处拒绝均注入 discipline-notice（MSG_DISCIPLINE_NOTICE），triggerTurn:false，content 用全文 reason
+	const countCard = handlers.match(/emitBashBudgetEvent\("reject"[\s\S]{0,900}?MSG_DISCIPLINE_NOTICE,\s*content: v\.reason[\s\S]{0,300}triggerTurn: false/);
+	assert.ok(countCard, "次数维卡注入存在且 content=全文 reason、triggerTurn:false");
+	const timeCard = handlers.match(/emitTimeBudgetEvent\("time-reject"[\s\S]{0,900}?MSG_DISCIPLINE_NOTICE,\s*content: tv\.reason[\s\S]{0,300}triggerTurn: false/);
+	assert.ok(timeCard, "时间维卡注入存在且 content=全文 reason、triggerTurn:false");
+
+	// 五段文案内容零改动（逐字定稿）：域函数原关键词仍在（卡承载）
+	const dom = readFileSync(join(import.meta.dirname, "..", "domain", "bash-budget.ts"), "utf8");
+	assert.match(dom, /规则：本回合前台 bash 命令限 \$\{budget\} 条/);
+	assert.match(dom, /这条命令又被拒绝了/);
+	assert.match(dom, /不可能再执行任何 bash 命令/);
+
+	// 同一事件不双发：每个拒绝分支只有一次 sendMessage（emit 事件 + 卡 + 短拒 return）
+	const countBranch = handlers.match(/emitBashBudgetEvent\("reject"[\s\S]{0,900}?bashBudgetShortRejectText\(\)/)![0];
+	assert.equal(countBranch.match(/MSG_DISCIPLINE_NOTICE/g)?.length, 1, "次数维拒绝分支单卡不双发");
+	const timeBranch = handlers.match(/emitTimeBudgetEvent\("time-reject"[\s\S]{0,900}?timeBudgetShortRejectText\(\)/)![0];
+	assert.equal(timeBranch.match(/MSG_DISCIPLINE_NOTICE/g)?.length, 1, "时间维拒绝分支单卡不双发");
 });

@@ -79,6 +79,8 @@ import {
 	timeBudgetReset,
 	timeBudgetStep,
 	timeBudgetWarnText,
+	bashBudgetShortRejectText,
+	timeBudgetShortRejectText,
 	type BashBudgetState,
 	type BashBudgetConfig,
 	DEFAULT_BASH_BUDGET,
@@ -1378,8 +1380,19 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			const bg = typeof input?.command === "string" && isBackgroundedCommand(input.command);
 			const tv = timeBudgetStep(s.timeBudget!, frontMs, s.timeBudgetConfig);
 			if (!bg && tv.action === "reject") {
+				// 呈现形态（2026-11-24 需求②）：两段式——tool_call 返回一行短拒，
+				// 五段全文经 discipline-notice 独立系统卡注入（triggerTurn:false，
+				// 同一拒绝事件只发一张卡）。拦截判定/文案内容零改动，只换呈现载体。
 				emitTimeBudgetEvent("time-reject", frontMs, input?.command);
-				return { block: true, reason: tv.reason };
+				try {
+					pi.sendMessage(
+						{ customType: MSG_DISCIPLINE_NOTICE, content: tv.reason, display: true, details: { at: new Date().toISOString(), kind: "time-reject" } },
+						{ triggerTurn: false },
+					);
+				} catch (err) {
+					debugLog("[pi-tab-orchestra]", `time-budget discipline notice inject failed: ${err instanceof Error ? err.message : String(err)}`);
+				}
+				return { block: true, reason: timeBudgetShortRejectText() };
 			}
 			if (!bg && tv.action === "allow-warn") {
 				emitTimeBudgetEvent("time-warn", frontMs, input?.command);
@@ -1388,8 +1401,18 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			}
 			const v = bashBudgetStep(s.bashBudget, undefined, s.bashBudgetConfig);
 			if (v.action === "reject") {
+				// 呈现形态（需求②）：同行两段式——短拒 reason + discipline-notice 卡
+				//（全文在卡里，五段文案逐字不动；同一事件各一次，不双发）。
 				emitBashBudgetEvent("reject", s.bashBudget, input?.command);
-				return { block: true, reason: v.reason };
+				try {
+					pi.sendMessage(
+						{ customType: MSG_DISCIPLINE_NOTICE, content: v.reason, display: true, details: { at: new Date().toISOString(), kind: "count-reject", rejects: s.bashBudget.rejects, exemptUsed: s.bashBudget.exemptUsed } },
+						{ triggerTurn: false },
+					);
+				} catch (err) {
+					debugLog("[pi-tab-orchestra]", `bash-budget discipline notice inject failed: ${err instanceof Error ? err.message : String(err)}`);
+				}
+				return { block: true, reason: bashBudgetShortRejectText() };
 			}
 		}
 		// 豁免通道（2026-11-25 方案 1③）：bash_budget_exempt 工具调用——无副作用，

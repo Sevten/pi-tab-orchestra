@@ -8,6 +8,9 @@
  * 注册，前缀稳定、缓存友好，不做渐进式披露）。尽后硬拒绝。worker tab 不受限
  * （toolPolicy 约束面）。现有纪律卡（事前 discipline-notice）与升级警告对
  * origin 席退役——拒绝文案承载全部教育。回合边界（input 事件）重置计数与豁免状态。
+ * 呈现形态（2026-11-24 需求②）：五段全文经 discipline-notice 独立系统卡注入，
+ * tool_call 拒绝 reason 只留一行短拒（bashBudgetShortRejectText /
+ * timeBudgetShortRejectText）；拦截判定与文案内容零改动，只换呈现载体。
  *
  * 拦截点（2026-11-25 装配假设失效单收口）：原设计双通道（tool_call 拦截面 +
  * registerTool 覆盖注册同名 bash，bashGateViaRegisterTool 握手标记防双计）——
@@ -41,6 +44,16 @@ export interface BashBudgetConfig {
 }
 
 export const DEFAULT_BASH_BUDGET: BashBudgetConfig = { budget: 3, exemptGrant: 2 };
+
+/** 一行短拒（次数维，呈现形态 2026-11-24 需求②）：tool_call 拒绝 reason 用；五段全文走 discipline-notice 卡。 */
+export function bashBudgetShortRejectText(): string {
+	return `此命令未执行：本回合前台命令次数已用完。详见系统纪律卡。`;
+}
+
+/** 一行短拒（时间维，同需求②两段式）。 */
+export function timeBudgetShortRejectText(): string {
+	return `此命令未执行：本回合前台命令时间预算已用完。详见系统纪律卡。`;
+}
 
 /** bash_budget_exempt 工具名（豁免通道唯一入口；拒绝文案指向它）。 */
 export const BASH_BUDGET_EXEMPT_TOOL = "bash_budget_exempt";
