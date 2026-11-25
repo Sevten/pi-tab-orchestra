@@ -1201,7 +1201,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 	 * 原地刷新（明细明细会随时间过时，但不改历史条目——前缀缓存不破）；
 	 * 后续变化由贴尾门铃计数行维护「有没有变」的直觉，明细看板由拉取兜底。
 	 */
-	const injectFrozenSnapshot = (ctx: ExtensionContext): void => {
+	const injectFrozenSnapshot = async (ctx: ExtensionContext): Promise<void> => {
+		// 渲染前同步现势化（2026-11-24 拍板 4）：活窗集以 tmux 实读为准。
+		await refreshOwnershipContext();
 		const text = buildBoardText(ctx.sessionManager.getEntries(), lastSessionId ?? "unknown");
 		try {
 			pi.sendMessage(
@@ -1336,7 +1338,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 	 *   此时起回合换来的只是一句「无变化」；且搭便车尾巴已把同一行带进过上下文。
 	 * 内容物只有看板：正文永不进入本函数（正文由 origin 按需 tab_history 拉取）。
 	 */
-	const pushBoard = (ctx: { getSessionId(): string; getEntries(): unknown[] }, source: "input" | "idle", evidence?: string[]): void => {
+	const pushBoard = async (ctx: { getSessionId(): string; getEntries(): unknown[] }, source: "input" | "idle", evidence?: string[]): Promise<void> => {
 		const sid = lastSessionId ?? ctx.getSessionId();
 		// 自产回执排除集（2026-11-22 自产 deliver 噪音单）：判据收敛在 self-tab 单一 resolver
 		// （selfTabRecordBySession）；registry 未命中（origin/未派遣席）不排除——派遣席位才存在
@@ -1586,6 +1588,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 					} else {
 							const gate = idleSeatGate(seatGateInputs(ctx.getSessionId()));
 						if (gate.allow) {
+							// 渲染时同步现势化（2026-11-24 拍板 4：工人行=活窗机械强一致，去
+							// fire-and-forget 竞态；崩溃残留靠渲染时 reconcile 自愈）。
+							await refreshOwnershipContext();
 							await pushBoard({ getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() }, "idle");
 							seatGateVisibility.reset();
 							try { (ctx as unknown as { ui?: { setStatus?: (k: string, v?: string) => void } }).ui?.setStatus?.("seat-gate-visibility", undefined); } catch { /* 无 UI */ }
@@ -1665,7 +1670,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 				// 同时天然闭合 session_start 竞态：首注入必在刷新完成后。同步刷失败时
 				// refreshOwnershipContext 内部落 available=false（保守不误判），行为同旧版。
 				await refreshOwnershipContext();
-				pushBoard({ getSessionId: () => ctx.sessionManager.getSessionId(), getEntries: () => ctx.sessionManager.getEntries() }, "input");
+				await pushBoard({ getSessionId: () => ctx.sessionManager.getSessionId(), getEntries: () => ctx.sessionManager.getEntries() }, "input");
 				seatGateVisibility.reset();
 				try { (ctx as unknown as { ui?: { setStatus?: (k: string, v?: string) => void } }).ui?.setStatus?.("seat-gate-visibility", undefined); } catch { /* 无 UI */ }
 			} else {
@@ -1698,7 +1703,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 归属上下文现势化（同 input 搭便车线，2026-11-19 缺口单）：冻结快照渲染前刷新，
 		// 不把已关 tab 当活窗渲染进压缩后基线。
 		await refreshOwnershipContext();
-		injectFrozenSnapshot(ctx);
+		await injectFrozenSnapshot(ctx);
 	});
 
 	/* unified 压缩管线（2026-11-13 重构单 A 拆至 unified-compaction.ts）：事件/命令在原位置经 unified.registerUnified(pi) 接线 */

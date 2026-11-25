@@ -75,6 +75,10 @@ export function makeTmux(runner: TmuxRunner = execTmux) {
 		renameWindow(windowId: string, name: string): Promise<{ ok: boolean; stderr: string }> {
 			return run(["rename-window", "-t", windowId, name]).then((r) => ({ ok: r.ok, stderr: r.stderr }));
 		},
+		/** 窗口选项写（2026-11-24 拍板 7：rename 后关 automatic-rename 防tmux 覆盖窗名）。 */
+		setWindowOption(windowId: string, option: string, value: string): Promise<boolean> {
+			return run(["set-option", "-w", "-t", windowId, option, value]).then((r) => r.ok);
+		},
 		/** 单键（如 Escape：清空 composer / 中断排队输入）。 */
 		sendKeys(windowId: string, key: string): Promise<boolean> {
 			return run(["send-keys", "-t", windowId, key]).then((r) => r.ok);

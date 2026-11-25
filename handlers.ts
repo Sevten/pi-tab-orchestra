@@ -943,6 +943,18 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						},
 						rename: async (name) => {
 							const r = await tmux.renameWindow(s.myTmuxWindowId!, name);
+							if (r.ok) {
+								// automatic-rename 关闭（2026-11-24 拍板 7 窗名彻底修）：tmux 全局
+								// automatic-rename on 默认会在 pane 命令变化时用 current_command
+								// 覆盖窗名——历次「rename 后窗名又变回 1/2/3」的真根因（窗名被
+								// tmux 自动重命名，非扩展没写）。rename 成功即钉死本窗自动改名；
+								// 失败不抛（显示层，idempotent 下拍收编重试）。
+								try {
+									await tmux.setWindowOption(s.myTmuxWindowId!, "automatic-rename", "off");
+								} catch {
+									/* set-option 失败不阻断收编 */
+								}
+							}
 							return r.ok;
 						},
 						},

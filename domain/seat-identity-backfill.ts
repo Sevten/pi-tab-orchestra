@@ -255,6 +255,23 @@ export function backfillForSeatWrite(
  * （board 消费逻辑两者同权进活窗区，仅来源列区分）。
  * 纯函数：构造返回，registry.upsert 与事件由调用方执行（可单测）。
  */
+/**
+ * 现名剥前缀（窗名递归拼接防线，2026-11-25 PM 实机诊断随单）：用 tmux 现名当 label
+ * 的落行点（selfClaimRow / attach / auto-adopt 回落）若现名已是（或漂移成）四段
+ * 规范名 `@N·proj·seat·label`，整名落 label 会让下一轮 recalcWindowName 把「旧名
+ * 的 label 段」再拼一次 —— `@N·c·w·` 前缀逐轮自我嵌套（实测
+ * `@10·c·w·10-c-w-10-c-w-10-…`，24 字符截断封顶）。落行前机械剥掉「@N·」「proj·」
+ * 「seat·」三段前缀（存在才剥，剥后为空回退原名），label 段只留真实任务名。
+ */
+export function stripWindowNamePrefixes(raw: string): string {
+	let out = raw.trim();
+	// @N· 前缀（@ 开头 + 寻址段）
+	out = out.replace(/^@[^·]+·/, "");
+	// proj·seat· 双段前缀（proj 段 [A-Za-z0-9._-]+，seat 段 pm|w，各跟一个 ·）
+	out = out.replace(/^[A-Za-z0-9._-]+·(?:pm|w)·/, "");
+	return out.trim() || raw.trim();
+}
+
 export function buildSelfClaimRow(facts: {
 	windowId: string;
 	windowName?: string;
@@ -266,7 +283,7 @@ export function buildSelfClaimRow(facts: {
 	const now = facts.now ?? new Date().toISOString();
 	return {
 		windowId: facts.windowId,
-		label: sanitizeLabel(facts.windowName || "pi"),
+		label: sanitizeLabel(facts.windowName ? stripWindowNamePrefixes(facts.windowName) : "pi"),
 		project: facts.cwd,
 		originCwd: facts.cwd,
 		sessionId: facts.sessionId,

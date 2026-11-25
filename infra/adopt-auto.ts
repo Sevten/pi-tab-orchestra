@@ -29,6 +29,7 @@ import type { WindowInfo } from "./tabs.ts";
 import { unmanagedPiWindows } from "./tabs.ts";
 import { sanitizeLabel } from "../core/ui-util.ts";
 import type { TabRecord } from "../domain/registry.ts";
+import { stripWindowNamePrefixes } from "../domain/seat-identity-backfill.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
 import { UNMANAGED_FILE_NAME } from "./manage-scope.ts";
 
@@ -141,7 +142,7 @@ export function autoAdoptEnabled(env: Record<string, string | undefined> = proce
  *  项目名取窗 currentPath 尾段（与 projectName 同口径），取不到退窗名（不猜）。 */
 export function buildAutoAdoptRecord(window: WindowInfo, now: string): TabRecord {
 	const proj = window.currentPath ? window.currentPath.replace(/\/+$/, "").split("/").filter(Boolean).pop() : undefined;
-	const label = proj ? `${sanitizeLabel(proj)}-adhoc` : sanitizeLabel(window.name || window.windowId);
+	const label = proj ? `${sanitizeLabel(proj)}-adhoc` : sanitizeLabel(stripWindowNamePrefixes(window.name || window.windowId));
 	return {
 		windowId: window.windowId,
 		label,

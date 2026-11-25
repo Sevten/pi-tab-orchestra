@@ -11,6 +11,7 @@
 
 import type { WindowInfo } from "./tabs.ts";
 import type { TabRecord } from "../domain/registry.ts";
+import { stripWindowNamePrefixes } from "../domain/seat-identity-backfill.ts";
 
 /** /attach 目标资格判定（纯）。 */
 export type AttachTarget =
@@ -70,7 +71,7 @@ export function buildAttachedRecord(
 ): TabRecord {
 	return {
 		windowId: window.windowId,
-		label: window.name || window.windowId,
+		label: stripWindowNamePrefixes(window.name || window.windowId),
 		project: window.currentPath || "",
 		// sessionId 必记（socket 路径派生）；sessionFile 尽力（供 tab_history）
 		sessionId,
