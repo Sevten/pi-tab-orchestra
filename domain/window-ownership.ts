@@ -117,7 +117,9 @@ export function windowIndexOf(m: WindowOwnershipModel, label: string): number | 
 }
 
 /**
- * 本席归属窗集合（核对口径，拍板①）：本席窗 + registry 行持有的存活窗。
+ * 本席归属窗集合（核对口径，拍板① + 2026-11-26 取数面归一单④）：本席窗 +
+ * registry 行持有的存活窗；**本席窗有 registry 行时只计一次**（单行化后本席行
+ * 即 registry 行，双计是旧失平误报的根因——活窗区 1 ≠ 本席归属窗 2）。
  * 他项目窗、用户自开的无主窗**不进**本席核对——机械一致只在「本席可归属」域内判定。
  * 输入 = 归属模型 + **本席血缘的活窗区行 label**（行集过滤由调用方完成——
  * PM 域收窄后他项目窗不在 live 区，模型侧只看「行的 label 是否有存活窗在册」）。
@@ -129,9 +131,9 @@ export function selfOwnedWindowCount(m: WindowOwnershipModel, windowLabels: read
 	// registry 行窗：行 label 在册且窗口存活（按行数，不是按窗数——同名异窗行各计一行）
 	for (const label of windowLabels) {
 		const wid = m.windowIdByLabel.get(label);
-		if (wid && m.aliveWindowIds.has(wid)) n++;
+		if (wid && m.aliveWindowIds.has(wid) && wid !== m.selfWindow?.windowId) n++;
 	}
-	// 本席窗自证：存活即计（无论有无行）
+	// 本席窗自证：存活即计（无论有无行）；有 registry 行时上面已跳过同窗行，不双计
 	if (m.selfWindow && m.aliveWindowIds.has(m.selfWindow.windowId)) n++;
 	return n;
 }

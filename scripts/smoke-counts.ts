@@ -48,7 +48,7 @@ const mod = await import("../board/board.ts");
 (mod as { default: (pi: unknown) => void }).default(fakePi);
 const ctx = { sessionManager: { getSessionId: () => "smoke-1", getEntries: () => entries }, ui: { notify: () => {} }, compact: () => {} };
 await handlers.get("session_start")!({}, ctx);
-await handlers.get("session_compact")!({}, ctx); // 冻结快照（MSG_BOARD，1 条）
+await handlers.get("session_compact")!({}, ctx); // 压缩注入已退役（2026-11-26 归一单①）：零注入
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const modelText = (): string => entries.map((e) => JSON.stringify(e)).join("\n");
@@ -114,12 +114,12 @@ const expect = (name: string, cond: boolean, invariant: string): void => {
 };
 
 /* ---- 断言逐条（每条都标它守的不变量）---- */
-// ① 压缩后只注入一次冻结快照：MSG_BOARD 一个、无第二个同类（补录八第③层，
-//    「一次性恢复基线、之后不原地刷新」——重复注入会破前缀缓存）。
+// ① 压缩注入链退役（2026-11-26 取数面归一单①）：session_compact 零注入，
+//    压缩后看板基线由 input 搭便车/idle 唤醒两条活取数线现刷带出。
 expect(
-	"无变化回合：注入条目恰 1 条且为 tab-board 冻结快照",
-	ctxEntries.length === 1 && (ctxEntries[0] as { customType?: string }).customType === "tab-board",
-	"补录八③：压缩后一次性注入基线，不重复",
+	"无变化回合：注入条目为零（压缩冻结快照注入链已退役）",
+	ctxEntries.length === 0,
+	"归一单①：session_compact 零注入，基线恢复交还活取数线",
 );
 // ② 前缀字节不变：turn_end 不得改写任何既有条目（append-only 语义的模型侧表现，
 //    这是本脚本的**核心不变量**，永不删除）。markActivity 只动内存时刻，不碰会话。

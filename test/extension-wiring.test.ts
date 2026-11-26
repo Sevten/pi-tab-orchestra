@@ -1193,5 +1193,6 @@ test("补录五十二：纪律回顾卡渲染器仍由 board 扩展注册（退�
 		appendEntry() {},
 	});
 	assert.ok(renderers.has("tab-violation-recall"), "渲染器保留（历史卡回放）");
-	assert.ok(renderers.has("tab-counts"), "对照：既有渲染器仍在");
+	assert.ok(renderers.has("tab-board"), "MSG_BOARD 渲染器保留（旧会话回放历史卡）");
+	assert.ok(!renderers.has("tab-counts"), "MSG_COUNTS 门铃计数渲染器已退役（2026-11-26 取数面归一单①）");
 });

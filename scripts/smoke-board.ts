@@ -8,7 +8,7 @@
  * 2026-11-17 修复（冒烟脚本体检）：原脚本手工重建工具路径的参数，只传 `records` 不传
  * `ownership`，而产品的两条路径都带归属上下文（`tools/board.ts:263` 先
  * `await refreshOwnershipContext()` 再 `collectRecords(entries, sid, ownership)`；
- * `buildBoardText` 内部走 `cachedOwnershipContext()`）。归属上下文缺席时渲染层按
+ * 命令路径装配线同源）。归属上下文缺席时渲染层按
  * 「存活核对不可用」走另一分支（`domain/board/board-render.ts` renderBoard 页脚，`a545ee0` 起
  * 空表也输出该行），两条路径本就不可比——旧断言因此恒红。
  * 现按工具真实代码装配参数，使对比成立；同时补一条**否定对照**：
@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildBoardText, cachedOwnershipModel, collectRecords, refreshOwnershipContext } from "../board/board.ts";
+import { assembleBoardWithTmux, cachedOwnershipModel, collectRecords, refreshOwnershipContext } from "../board/board.ts";
 import { renderBoard, resolveRecentWindowMs } from "../domain/board/board-render.ts";
 
 const root = mkdtempSync(join(tmpdir(), "smoke-board-"));
@@ -49,12 +49,11 @@ const entries: unknown[] = [
 const sid = "smoke-session";
 
 /* ---- 路径 A：/tab-board 命令路径 ----
- * 照 board.ts 命令 handler 的真实装配顺序：**先** await refreshOwnershipContext()（第 1090 行），
- * **再** buildBoardText（其内部读 cachedOwnershipContext()，第 573 行）——两条路径的归属
- * 上下文来自同一缓存，这是它们可比的前提。跳过这一步会让 A 侧 available=false 走「存活核对
- * 不可用」分支、B 侧 available=true 走归属判定分支，差异纯属脚手架错误而非产品分歧。 */
+ * 2026-11-26 取数面归一单②后：命令路径与工具路径统一 assembleBoardWithTmux（现刷归属
+ * 模型进装配），双路径时序彩票已根除——本冒烟守的「两入口同源同口径」不变量不变。
+ * （归属上下文缺席时渲染层按「存活核对不可用」分支呈现，两路径同判。） */
 await refreshOwnershipContext();
-const boardText = buildBoardText(entries, sid, {});
+const boardText = (await assembleBoardWithTmux(entries, sid, {})).text;
 
 /* ---- 路径 B：tab_board 工具路径（照 tools/board.ts 的真实装配顺序）---- */
 const ownership = await refreshOwnershipContext();

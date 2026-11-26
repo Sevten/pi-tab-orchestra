@@ -63,6 +63,19 @@ describe("归属模型：装配（唯一装配器）", () => {
 		assert.equal(selfOwnedWindowCount(m, ["mine"]), 2, "本席归属 = 行窗 @1 + 本席窗 @3；@2 不计");
 	});
 
+	it("②b 本席窗有 registry 行时归属窗数不双计（2026-11-26 取数面归一单④）", () => {
+		// 病灶回归锚：本席窗 @2 有 registry 行 pm-b → 行与自证同窗，归属窗数恒 1。
+		const m = model({
+			windows: [win("@1", 1), win("@2", 2)],
+			registryRows: [
+				{ label: "worker-a", windowId: "@1" },
+				{ label: "pm-b", windowId: "@2" },
+			],
+			selfPane: "%2",
+		});
+		assert.equal(selfOwnedWindowCount(m, ["worker-a", "pm-b"]), 2, "行窗 @1 + 本席窗 @2（pm-b 行与自证同窗只计一次）");
+	});
+
 	it("③同源快照：一次 list-windows 装配出生存集+序号+本席窗（同帧性单测锚）", () => {
 		// 同一 windows 数组喂装配器——三个出口（alive/index/self）必然同帧，不存在
 		// 「序号取第二次 tmux 调用」式漂移（旧 refreshOwnershipContext 手拼已收编）。

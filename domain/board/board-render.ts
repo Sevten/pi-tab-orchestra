@@ -36,6 +36,19 @@ import { debugLog } from "../../core/debug.ts";
 import type { OwnershipSummary } from "../reconcile-core.ts";
 import { ownershipVerdict, type LegacyAliveContext, type WindowIdByLabel, type WindowIndexByLabel } from "../reconcile-core.ts";
 import { selfOwnedWindowCount, type WindowOwnershipModel } from "../window-ownership.ts";
+/** 本席行预算标记型（2026-11-26 归一单③）：装配体从本席快照直取并入 registry 行。 */
+export interface SelfBudgetTag {
+	bashBudgetTag?: string;
+	turns?: number;
+	age?: string;
+	ctx?: string;
+}
+/** 本席单行化判定集（装配出口传入）：命中行即本席行，身份换 selfIdentityTag。 */
+export interface SelfRowMerge {
+	selfIds: ReadonlySet<string>;
+	selfIdentityTag?: IdentityTag;
+	selfBudget?: SelfBudgetTag;
+}
 import type { BoardFiveState } from "../projection.ts";
 
 /** §15 定稿：每行欠账两计数——进 N（tab→origin 未处置投递）/ 出 N（origin→tab 未消费下行）。 */
@@ -914,7 +927,7 @@ export function padCol(s: string, w: number): string {
 
 /** 身份文本标签机械取自 registry（③ + 席位标记全覆盖拍板 2026-11-24）；不推断。 */
 export type IdentityTag =
-	| "本席=PM"
+	| "本席=管家"
 	| "本席=工人"
 	| "本席"
 	| "管家"
@@ -946,8 +959,10 @@ export function identityTagOf(
 	const seat = r.registrySeat;
 	if (self) {
 		// 席位标记全覆盖（2026-11-24 拍板）：本席行带席位形态——本席钉 pm →
-		// [本席=PM]；本席显席 worker → [本席=工人]；无身份/裸窗 → [本席]（现形态）。
-		if (seat === "pm") return "本席=PM";
+		// [本席=管家]（2026-11-26 看板取数面归一单⑤：显示面词汇生态正字，pm 字面量
+		// 只留窗名席段与命令参数面）；本席显席 worker → [本席=工人]；无身份/裸窗 →
+		// [本席]（现形态）。
+		if (seat === "pm") return "本席=管家";
 		if (seat === "worker") return "本席=工人";
 		return "本席";
 	}
@@ -1000,7 +1015,7 @@ export function identityTagResolver(selfSessionIds?: ReadonlySet<string>): (labe
 				let selfTag: IdentityTag = "本席";
 				if (selfRec) {
 					try {
-						selfTag = resolveSeat(selfRec) === "pm" ? "本席=PM" : "本席=工人";
+						selfTag = resolveSeat(selfRec) === "pm" ? "本席=管家" : "本席=工人";
 					} catch {
 						/* 席位判定失败回落纯 [本席] */
 					}
@@ -1043,9 +1058,16 @@ export function renderBoard(
 		anomalyLabels?: Set<string>;
 		anomalyWindows?: AnomalyWindowContext;
 		/** 自监控首行数据（本席快照）：undefined = 无首行。identity 由装配出口经
-		 *  identityTagOf 判定后传入（2026-11-25 看板双视角归一单：渲染层零身份字面量）。 */
-		selfRow?: { label?: string; identity?: IdentityTag; turns?: number; age?: string; ctx?: string; bashBudgetTag?: string; windowIndex?: number };
-		/** 拍板单③：序号列数据（tab_board 全量视图）；缺省 = 不显示序号列。 */
+		 * 本席单行化（2026-11-26 看板取数面归一单③）：selfRow 自监控行概念整体退役——
+ * 本席窗在看板只渲染一行（即 registry 行），身份 identityTagOf 判 [本席=管家]，
+ * bash 预算标记（豁免 N · 拒 N）由装配体从本席快照直取并入该行状态列。
+ * 渲染层零本席行概念：行数据统一来自 rowsOverride。 */
+	/** 本席单行化判定集（2026-11-26 归一单③）：本席窗即 registry 行——命中行换
+	 *  身份/预算标记，不再单独渲染自监控行。 */
+	selfIds?: ReadonlySet<string>;
+	selfIdentityTag?: IdentityTag;
+	selfBudget?: SelfBudgetTag;
+	/** 拍板单③：序号列数据（tab_board 全量视图）；缺省 = 不显示序号列。 */
 		/** 拍板单③：序号列数据（tab_board 全量视图）；缺省 = 不显示序号列。
 		 *  @N 口径（2026-11-24 追加拍板）：label → tmux windowId（如 "@4"）；旧
 		 *  windowIndexByLabel（idx）口径退役。 */
@@ -1078,9 +1100,11 @@ export function renderBoard(
 		// ⚑ 呈现名「待我回答」（本域 ⚑ 计数合法）。
 		`[tab 看板] 活窗 ${live} · 待处置 ${t.inCount} · 待我回答 ${t.inQuestions} · 异常 ${anomalous}` +
 		(opts?.stewardView ? ` · 项目 ${new Set(view.map((r) => r.project || "?")).size}` : "");
-	if (prefiltered.length === 0 && !opts?.selfRow) {
+	if (prefiltered.length === 0) {
 		// 格式终稿残留清理①（2026-11-24）：头部行全链路唯一——空表也只头部一行，
 		// 不再追加 countsLine 同文重复；存活核对只在失平/tmux 不可用时输出（全平静默）。
+		//（本席单行化后空表早退不再有 selfRow 例外：本席行即 registry 行，空 registry
+		// 即真无行，不再为自监控行破例——2026-11-26 取数面归一单③。）
 		const o = opts?.ownership;
 		const ownershipLine = o
 			? o.available
@@ -1096,12 +1120,18 @@ export function renderBoard(
 	}
 	// 定宽对齐列（④）：先拼原始列，再按各列最大显示宽度补空格（汉字宽 2）。
 	const identityOf = opts?.identityOf ?? (() => "" as IdentityTag);
+	// 本席单行化（2026-11-26 归一单③）：本席判定集与身份由装配出口传入——本席窗
+	// 即 registry 行，渲染层只按 selfIds 命中换身份/预算标记，不再渲染第二行。
+	const selfIds_ = opts?.selfIds;
+	const selfIdentityTag = opts?.selfIdentityTag;
+	const selfBudget = opts?.selfBudget;
+	// collapse=false（--full/--detail）：全史展开（历史行仍可查，行为不变）；默认 = 活窗+挂账区。
+	const listRows = opts?.collapse === false ? prefiltered : view;
 	// 拍板单③：序号列只在提供了 windowIdByLabel 时出现（tab_board 全量视图）。
 	// @N 口径（2026-11-24 追加拍板，取代 idx 序号）：列值 = @N（tmux windowId）——
 	// 所见即所寻址：用户看到什么就能直接用什么寻址。
 	const windowIdByLabel = opts?.windowIdByLabel instanceof Map ? opts.windowIdByLabel : undefined;
-	// 序号列在场（2026-11-25 归一单起 = 装配出口传 windowIndexByLabel 或 selfRow.windowIndex）时出现；
-	// 所见即所寻址：用户看到什么就能直接用什么寻址。
+	// 序号列在场（windowIdByLabel/ownershipModel 在场即出现）；所见即所寻址。
 	const showIndex =
 		opts?.windowIdByLabel !== undefined ||
 		(opts?.ownershipModel?.available === true && opts.ownershipModel.windowIdByLabel.size > 0);
@@ -1114,7 +1144,6 @@ const indexCol = (label: string): string => {
 	// （windowIdByLabel 单一真源）；取不到 → undefined（渲染层显「—」，如实留缺不猜）。
 	const modelIndexOf = (label: string): string | undefined =>
 		opts?.windowIdByLabel?.get(label);
-	const lc0 = opts?.selfRow;
 	interface RowCols {
 		index: string;
 		identity: string;
@@ -1126,57 +1155,32 @@ const indexCol = (label: string): string => {
 		task: string;
 		pending: string;
 		lastReply: string;
-		status: string;
 	}
 	const rows: RowCols[] = [];
-	// [本席] 固定首行：本行状态恒空（模型对自身轮数/ctx 无内感，此行即自监控）。
-	if (lc0) {
-		rows.push({
-			index: indexCol(lc0.label ?? ""),
-			// 身份由装配出口经 identityTagOf 判定传入（渲染层零身份字面量；缺省回落
-			// 纯「本席」——无 registry 行时的诚实形态）。
-			identity: `[${lc0.identity ?? "本席"}]`,
-			label: lc0.label ?? "—",
-			phase: "—",
-			turns: typeof lc0.turns === "number" ? `${lc0.turns}轮` : "—",
-			age: lc0.age ?? "—",
-			ctx: lc0.ctx ?? "—",
-			// bash 预算闸门标记（拍板④）：非零才出现，最小呈现。
-			// 格式终稿残留清理④（2026-11-24）：本席空闲时状态「空闲」非空串——空串曾渲染为「—」。
-			status: [lc0.bashBudgetTag || "", "空闲"].filter(Boolean).join(" · "),
-			// ⑤十列：本席行任务/待处置/最后回复恒空（自监控行）。
-			task: "",
-			pending: "",
-			lastReply: "",
-		});
-	}
-	const debtDividerPending = false;
-	void debtDividerPending;
-	// collapse=false（--full/--detail）：全史展开（历史行仍可查，行为不变）；默认 = 活窗+挂账区。
-	const listRows = opts?.collapse === false ? prefiltered : view;
-	// 紧急度排序（§15：⚑提问 > 活窗 > 欠账），--full/--detail 同序。
+	// 本席单行化（2026-11-26 取数面归一单③）：selfRow 自监控行整体退役——本席窗
+	// 只渲染一行（即其 registry 行），预算标记经 selfBudget 并入该行状态列。
 	for (const r of [...listRows].sort((a, b) => urgencyRank(a) - urgencyRank(b))) {
+		const isSelf = selfIds_ != null && selfIds_.has((r as { sessionId?: string }).sessionId ?? r.label);
 		const lc = liveCols(r.live, nowMs);
-		const tag = identityOf(r.label);
-		// 十列终稿：状态列 = 相位 + ⚠异常（异常留在状态列）；计数拆待处置列；
-		// 摘要拆最后回复列；摘要槽（r.summary）退役。
+		const tag = isSelf ? selfIdentityTag! : identityOf(r.label);
 		const phase = `${mechPhaseOf(r)}${mechPhaseOf(r) === "回合内" ? toolRunningTag(r.live, nowMs) : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}` +
 			(isAnomalousRow(r, opts) ? " · ⚠异常" : "");
 		rows.push({
 			index: indexCol(r.label),
 			identity: tag ? `[${tag}]` : "—",
 			label: r.label,
-			phase,
-			turns: lc.turns,
-			age: lc.age,
-			ctx: lc.ctx,
-			// ⑤十列（派遣上下文回带单，2026-11-25）：任务/待处置/最后回复，纯机械投影。
+			// bash 预算标记并入状态列（2026-11-26 归一单③：最小呈现——本席行状态列
+			// 相位旁缀「豁免 N · 拒 N」，非零才出现；他席行不受影响）。
+			phase: isSelf && selfBudget?.bashBudgetTag ? `${phase} · ${selfBudget.bashBudgetTag}` : phase,
+			turns: isSelf && selfBudget?.turns !== undefined ? `${selfBudget.turns}轮` : lc.turns,
+			age: isSelf && selfBudget?.age !== undefined ? selfBudget.age : lc.age,
+			ctx: isSelf && selfBudget?.ctx !== undefined ? selfBudget.ctx : lc.ctx,
 			task: r.activeTaskSummary ?? "",
 			pending: pendingCol(r),
 			lastReply: r.lastDeliverSummary ?? "",
-			status: "",
 		});
 	}
+	// 紧急度排序（§15：⚑提问 > 活窗 > 欠账），--full/--detail 同序。
 	// 列宽 = 各列最大显示宽度（表头参与计量）。
 	// 表头列终稿（2026-11-24 拍板严格归一）：序号|身份|标签|状态|对话轮数|运行时长|上下文|备注
 	// 单一列集，无项目列双轨（他项目信息走 --full）；序号列由 windowIdByLabel 在场与否决定。
@@ -1194,7 +1198,7 @@ const indexCol = (label: string): string => {
 	const cellOf = (row: RowCols, i: number): string => {
 		// 标签列呈现层翻译（序号化三件套②）：label → 「{index}·{label}」；其余列原样。
 		if (i === (showIndex ? 2 : 1)) return displayLabel(row.label);
-		const picked = [row.index, row.identity, row.label, row.phase, row.turns, row.age, row.ctx, row.task, row.pending, row.lastReply, row.status].filter((_, j) => (j === 0 ? showIndex : true));
+		const picked = [row.index, row.identity, row.label, row.phase, row.turns, row.age, row.ctx, row.task, row.pending, row.lastReply].filter((_, j) => (j === 0 ? showIndex : true));
 		return picked[i];
 	};
 	const widths = headCells.map((h, i) => Math.max(dispWidth(h), ...rows.map((row) => dispWidth(cellOf(row, i)))));
