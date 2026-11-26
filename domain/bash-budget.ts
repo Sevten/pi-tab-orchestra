@@ -8,9 +8,11 @@
  * 注册，前缀稳定、缓存友好，不做渐进式披露）。尽后硬拒绝。worker tab 不受限
  * （toolPolicy 约束面）。现有纪律卡（事前 discipline-notice）与升级警告对
  * origin 席退役——拒绝文案承载全部教育。回合边界（input 事件）重置计数与豁免状态。
- * 呈现形态（2026-11-24 需求②）：五段全文经 discipline-notice 独立系统卡注入，
- * tool_call 拒绝 reason 只留一行短拒（bashBudgetShortRejectText /
- * timeBudgetShortRejectText）；拦截判定与文案内容零改动，只换呈现载体。
+ * 呈现形态（2026-11-26 文案终稿单，职责分离终态）：工具结果（红，每次必现）=
+ * 纯失败事实一句（零出路零教育零工具名）；discipline-notice 卡 = 出路与教育
+ * 全部，**状态变化才发**（同状态重试不重发防刷屏），同状态连续拒第 3 次发
+ * 催停卡（每状态每回合限一次）。豁免授予走 execute 正常返回（isError:false
+ * 绿色），拦截面豁免分支退役。
  *
  * 拦截点（2026-11-25 装配假设失效单收口）：原设计双通道（tool_call 拦截面 +
  * registerTool 覆盖注册同名 bash，bashGateViaRegisterTool 握手标记防双计）——
@@ -25,7 +27,7 @@
  */
 
 /** 本回合预算状态（进程内；回合边界由调用方经 reset() 驱动）。 */
-export interface BashBudgetState {
+export interface BashBudgetState extends CardGateState {
 	/** 本回合已放行次数（拒绝的不计放行）。 */
 	allowed: number;
 	/** 本回合是否已用过豁免。 */
@@ -45,58 +47,73 @@ export interface BashBudgetConfig {
 
 export const DEFAULT_BASH_BUDGET: BashBudgetConfig = { budget: 3, exemptGrant: 2 };
 
-/** 一行短拒（次数维，呈现形态 2026-11-24 需求②）：tool_call 拒绝 reason 用；五段全文走 discipline-notice 卡。 */
-export function bashBudgetShortRejectText(): string {
-	return `此命令未执行：本回合前台命令次数已用完。详见系统纪律卡。`;
+/* ---- 卡片状态机（2026-11-26 文案终稿单：状态变化才发卡 + 催停一次）---- */
+
+/** 卡片状态机共享字段（次数维/时间维各持一份；回合边界随 reset 归零）。 */
+export interface CardGateState {
+	/** 上一张卡对应的闸门状态键；null = 本回合尚未发过卡。 */
+	lastCardState: string | null;
+	/** 同状态连续拒绝计数。 */
+	sameRejectStreak: number;
+	/** 已发过催停卡（卡④）的状态键集合（每状态每回合限一次）。 */
+	stopSentStates: string[];
 }
 
-/** 一行短拒（时间维，同需求②两段式）。 */
-export function timeBudgetShortRejectText(): string {
-	return `此命令未执行：本回合前台命令时间预算已用完。详见系统纪律卡。`;
+/**
+ * 卡片状态机一步（拒绝时调用；原地变更）。返回要注入的卡键：
+ * - 状态变化（含本状态首拒）→ 该状态卡（卡①/②/③）；
+ * - 同状态连续第 3 次且本状态未发过催停卡 → "stop"（卡④，每状态一次）；
+ * - 其余（同状态重试中段）→ null（不重发——刷屏训练出忽略，2026-11-26 事故②）。
+ */
+export function cardGateStep(g: CardGateState, stateKey: string): string | null {
+	if (g.lastCardState === stateKey) {
+		g.sameRejectStreak += 1;
+	} else {
+		g.lastCardState = stateKey;
+		g.sameRejectStreak = 1;
+	}
+	if (g.sameRejectStreak >= 3 && !g.stopSentStates.includes(stateKey)) {
+		g.stopSentStates.push(stateKey);
+		return "stop";
+	}
+	return g.sameRejectStreak === 1 ? stateKey : null;
 }
 
-/** bash_budget_exempt 工具名（豁免通道唯一入口；拒绝文案指向它）。 */
+/**
+ * 工具结果短句·次数维（2026-11-26 用户逐字定稿）：纯失败事实一句，零出路
+ * 零教育零工具名。豁免前后同一事实同一表述，同状态重试同句不加戏。
+ */
+export function bashBudgetShortRejectText(st: { exemptUsed: boolean }): string {
+	return st.exemptUsed
+		? `未执行：本回合 bash 额度（含豁免）已全部用尽。`
+		: `未执行：本回合前台命令次数已用尽。`;
+}
+
+/** bash_budget_exempt 工具名（豁免通道唯一入口；卡①出路指向它）。 */
 export const BASH_BUDGET_EXEMPT_TOOL = "bash_budget_exempt";
 
-/** 拒绝文案（按状态五段分发，2026-11-24 用户逐字定稿；数字由 cfg 插值）。 */
-export function bashBudgetRejectText(
-	cfg: BashBudgetConfig,
-	st: { exemptUsed: boolean; rejects: number },
-): string {
-	const { budget, exemptGrant } = cfg;
-	if (st.exemptUsed) {
-		// ④ 豁免用尽后连续第 3 次撞闸：极短版
-		if (st.rejects >= 3) {
-			return (
-				`这条命令又被拒绝了——本回合 bash 已经不可能执行（限额与豁免全部用完），这一点不会改变。\n` +
-				`请立即结束本回合：把未完成的工作写进回复末尾，或写任务书派单。继续尝试只会继续收到这条拒绝。`
-			);
-		}
-		// ③ 豁免已用尽
+/** discipline-notice 卡文案（2026-11-26 用户定稿；出路与教育全在卡里）。 */
+export type BashBudgetCardKey = "count-first" | "exempt-exhausted" | "stop";
+
+/** 卡文案（按卡键分发；数字由 cfg 插值）。 */
+export function bashBudgetCardText(key: BashBudgetCardKey, cfg: BashBudgetConfig): string {
+	if (key === "count-first") {
+		// 卡① 次数首拒（额度尽、豁免未用）
 		return (
-			`这条 bash 命令**没有被执行**，并且**本回合内不可能再执行任何 bash 命令**：` +
-			`限额 ${budget} 条加豁免追加的 ${exemptGrant} 条已全部用完。重发这条命令、改写后重发、或换任何变体，都会被同样拒绝。\n` +
-			`现在该做的：结束本回合。把没做完的事写进本回合回复的最后一条（下回合开头先补做），或写任务书派给后台 tab 执行。`
+			`【bash 预算闸】本回合前台命令限 ${cfg.budget} 条已用尽。\n` +
+			`规则：前台命令留给验收核对，实施派 tab、长命令转后台（cmd &）。\n` +
+			`出路：①调用 ${BASH_BUDGET_EXEMPT_TOOL}（本回合 +${cfg.exemptGrant} 次，每回合限一次）②结束本回合，剩余工作写进回复末尾或派单。`
 		);
 	}
-	// ② 再拒（豁免未用）：短版
-	if (st.rejects > 1) {
+	if (key === "exempt-exhausted") {
+		// 卡② 豁免用尽
 		return (
-			`这条 bash 命令**没有被执行**，原因和第 1 次相同：本回合 bash 限 ${budget} 条已用完，而你还没有调用豁免工具 \`${BASH_BUDGET_EXEMPT_TOOL}\`。\n` +
-			`出路只有两条：调用 \`${BASH_BUDGET_EXEMPT_TOOL}\`（追加 ${exemptGrant} 条额度，本回合仅一次）；` +
-			`或结束本回合，把剩余工作转后台、派单、留待下回合。除此之外没有其他路径。`
+			`【bash 预算闸】豁免已用尽，本回合 bash 已物理不可能执行——重发任何命令或变体都会被拒绝。\n` +
+			`出路：结束本回合，把未完成工作写进回复末尾（下回合开头补做），或写任务书派给后台 tab。`
 		);
 	}
-	// ① 首拒（豁免未用）：全文
-	return (
-		`这条 bash 命令**没有被执行**。\n` +
-		`规则：本回合前台 bash 命令限 ${budget} 条，你已经用完 ${budget} 条。` +
-		`这个限制针对协调席位：前台保留少量命令是给你做验收核对的，成串执行命令说明你在替后台 worker 干活——` +
-		`实施工作应写任务书派给 tab，长命令应转后台（\`cmd &\` 立即返回）。\n` +
-		`现在该做的（默认）：结束本回合。剩余工作改用读文件/编辑工具完成、转后台执行、写进本回合回复末尾留待下回合，或写任务书派单。\n` +
-		`例外：如果这条命令非跑不可，先调用 \`${BASH_BUDGET_EXEMPT_TOOL}\`（追加 ${exemptGrant} 条额度，本回合只能这样豁免一次），再重发这条命令。` +
-		`不调用豁免工具的重发仍会被拒绝。`
-	);
+	// 卡④ 催停卡（任一状态连续拒第 3 次，每状态每回合限一次）
+	return `【纪律提醒】预算闸已连续拒绝 3 次仍继续尝试——这违反拒不重试纪律（AGENTS.md 硬约束 0）。\n现在停止工具调用，结束本回合。`;
 }
 
 /** bash_budget_exempt 豁免授予回执（去黑话，可操作信息）。 */
@@ -104,25 +121,27 @@ export function bashBudgetExemptGrantedText(cfg: BashBudgetConfig): string {
 	return `已授予豁免：本回合剩余执行 ${cfg.exemptGrant} 次。每回合限一次。`;
 }
 
-/** bash_budget_exempt 重复申请短拒回执（去黑话）。 */
+/** bash_budget_exempt 重复申请回执（卡⑤取消 2026-11-26：工具结果单句已够）。 */
 export function bashBudgetExemptRepeatText(): string {
-	return `本回合豁免机会已用完（每回合 1 次），额度不叠加。`;
+	return `豁免机会已用完（每回合 1 次），不叠加。`;
 }
 
 /** 闸门判定（纯函数）：入参带 state 副本语义由调用方持有，此函数只判形状。 */
 export type BashBudgetVerdict =
 	| { action: "allow" }
 	| { action: "grant"; reason: string }
-	| { action: "reject"; reason: string };
+	| { action: "reject"; reason: string; card: BashBudgetCardKey | null };
 
 /**
  * 状态机一步（原地变更 state；纯逻辑无 IO）。
- * - exempt=false：普通 bash 调用。allowed < 额度上限 → 放行；否则拒绝+教育
- *   文案（提示调用 bash_budget_exempt）。
+ * - exempt=false：普通 bash 调用。allowed < 额度上限 → 放行；否则拒绝——
+ *   reason = 工具结果短句（纯失败事实），card = 状态机判出的卡键（出路与
+ *   教育在卡里，状态变化才发）。
  * - exempt=true：bash_budget_exempt 工具申请。未用过豁免 → 追加额度并回执
- *   授予文案；已用 → 短拒回执（机会一次性、不叠加）。
+ *   授予文案（execute 正常返回，isError:false 绿色）；已用 → 单句回执（卡⑤
+ *   取消，不叠卡）。
  */
-export function bashBudgetStep(state: BashBudgetState, exempt: true, cfg?: BashBudgetConfig): { action: "grant"; reason: string } | { action: "reject"; reason: string };
+export function bashBudgetStep(state: BashBudgetState, exempt: true, cfg?: BashBudgetConfig): { action: "grant"; reason: string } | { action: "reject"; reason: string; card: null };
 export function bashBudgetStep(state: BashBudgetState, exempt?: boolean | undefined, cfg?: BashBudgetConfig): BashBudgetVerdict;
 export function bashBudgetStep(
 	state: BashBudgetState,
@@ -132,7 +151,7 @@ export function bashBudgetStep(
 	if (exempt === true) {
 		if (state.exemptUsed) {
 			state.rejects += 1;
-			return { action: "reject", reason: bashBudgetExemptRepeatText() };
+			return { action: "reject", reason: bashBudgetExemptRepeatText(), card: null };
 		}
 		state.exemptUsed = true;
 		state.exemptCount += 1;
@@ -144,12 +163,13 @@ export function bashBudgetStep(
 		return { action: "allow" };
 	}
 	state.rejects += 1;
-	return { action: "reject", reason: bashBudgetRejectText(cfg, state) };
+	const card = cardGateStep(state, state.exemptUsed ? "exempt-exhausted" : "count-first");
+	return { action: "reject", reason: bashBudgetShortRejectText(state), card: card as BashBudgetCardKey | null };
 }
 
 /** 回合边界重置（input 事件 = 新回合起点）。 */
 export function bashBudgetReset(): BashBudgetState {
-	return { allowed: 0, exemptUsed: false, exemptCount: 0, rejects: 0 };
+	return { allowed: 0, exemptUsed: false, exemptCount: 0, rejects: 0, lastCardState: null, sameRejectStreak: 0, stopSentStates: [] };
 }
 
 /** 事件留痕字段（emitEvent 的 discipline-budget 事件载荷）。 */
@@ -194,7 +214,7 @@ export function resolveTimeBudgetConfig(env: Record<string, string | undefined> 
 	return { budgetMs, warnMs };
 }
 
-export interface TimeBudgetState {
+export interface TimeBudgetState extends CardGateState {
 	/** 本回合前台 wall time 累计（毫秒；仅已结束的前台执行）。 */
 	frontMs: number;
 	/** 警戒提示是否已发过（每回合一次，不重复唠叨）。 */
@@ -203,28 +223,31 @@ export interface TimeBudgetState {
 	rejects: number;
 }
 
-export const timeBudgetReset = (): TimeBudgetState => ({ frontMs: 0, warned: false, rejects: 0 });
+export const timeBudgetReset = (): TimeBudgetState => ({ frontMs: 0, warned: false, rejects: 0, lastCardState: null, sameRejectStreak: 0, stopSentStates: [] });
 
 /** 30s 警戒文案（下次工具调用入口附提示，不拦）。 */
 export function timeBudgetWarnText(cfg: TimeBudgetConfig, frontMs: number): string {
 	return `⏱ 时间预算提醒：本回合前台执行已累计 ${Math.round(frontMs / 1000)}s（警戒线 ${Math.round(cfg.warnMs / 1000)}s）。剩余命令建议转后台（& 立即返回，不计入预算）或派单执行。`;
 }
 
-/** 60s 硬顶拒绝文案（2026-11-24 用户逐字定稿第⑤段，秒数插值）。 */
-export function timeBudgetRejectText(cfg: TimeBudgetConfig, frontMs: number): string {
+/** 工具结果短句·时间维（2026-11-26 用户逐字定稿，秒数随 cfg 插值）。 */
+export function timeBudgetShortRejectText(cfg: TimeBudgetConfig = DEFAULT_TIME_BUDGET): string {
+	return `未执行：本回合前台命令时间预算超限（${Math.round(cfg.budgetMs / 1000)}s）。`;
+}
+
+/** 卡③ 时间维首拒（60s 状态 + 转后台逃生门；秒数插值）。 */
+export function timeBudgetCardText(cfg: TimeBudgetConfig, frontMs: number): string {
 	const elapsed = Math.round(frontMs / 1000);
-	const limitSec = Math.round(cfg.budgetMs / 1000);
 	return (
-		`这条 bash 命令**没有被执行**。\n` +
-		`规则：本回合前台命令累计运行已达 ${elapsed} 秒，超过 ${limitSec} 秒上限——前台每多运行一秒，等你回复的用户就多等一秒。\n` +
-		`现在该做的：预计耗时的命令改为后台执行（命令末尾加 \`&\`，立即返回，结果下一回合读取），或写任务书派给后台 tab；然后结束本回合回复用户。`
+		`【时间预算闸】本回合前台命令累计运行已达 ${elapsed} 秒上限——每多一秒，等你回复的用户就多等一秒。\n` +
+		`出路：耗时命令转后台（命令末尾加 &，立即返回，下回合取结果），或写任务书派单。`
 	);
 }
 
 export type TimeBudgetVerdict =
 	| { action: "allow" }
 	| { action: "allow-warn"; note: string }
-	| { action: "reject"; reason: string };
+	| { action: "reject"; reason: string; card: "time" | null };
 
 /**
  * 时间维闸门一步（调用入口判；入参 frontMs = 到本次调用为止的累计毫秒，
@@ -238,7 +261,8 @@ export function timeBudgetStep(
 ): TimeBudgetVerdict {
 	if (frontMs >= cfg.budgetMs) {
 		state.rejects += 1;
-		return { action: "reject", reason: timeBudgetRejectText(cfg, frontMs) };
+		const card = cardGateStep(state, "time");
+		return { action: "reject", reason: timeBudgetShortRejectText(cfg), card: card as "time" | null };
 	}
 	if (!state.warned && frontMs >= cfg.warnMs) {
 		state.warned = true;

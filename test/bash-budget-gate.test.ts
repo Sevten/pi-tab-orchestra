@@ -1,14 +1,16 @@
 /**
- * bash 预算闸门（2026-11-22 方案 A；2026-11-25 装配假设失效单·方案 1 重构）。
+ * bash 预算闸门（2026-11-22 方案 A；2026-11-25 装配假设失效单·方案 1 重构；
+ * 2026-11-26 文案终稿单·职责分离重构）。
  *
- * 单门槛（tool_call 拦截面无条件，覆盖注册与 bashGateViaRegisterTool 已拆）+
- * 豁免通道 bash_budget_exempt（常驻工具，+2 次/回合 1 次不叠加）。
- * 断言：3 次放行 / 第 4 次拒绝（不调豁免工具必拒）+ 教育文案 / 调用豁免工具
- * 额度 +2（第 5 次可执行、第 6 次拒）/ 同回合第二次申请短拒、跨回合恢复 /
- * 时间闸独立且豁免不解锁 / 回合重置 / worker 不受限 / 事件留痕 /
- * 旧机制零残留（grep 断言）。
- * 域逻辑 domain/bash-budget.ts（纯状态机）+ handlers 接线形态（snap 留痕、
- * 事件载荷）分测；端到端（真实 pi 进程 bash 调用）靠实机验证。
+ * 职责分离终态（用户拍板）：工具结果（红，每次必现）= 纯失败事实一句（三短句
+ * 逐字，零出路零教育零工具名）；discipline-notice 卡（状态变化才发）= 出路与
+ * 教育全部（卡①次数首拒/卡②豁免用尽/卡③时间维首拒/卡④催停卡每状态每回合
+ * 限一次；卡⑤豁免重复申请取消）。豁免授予走 execute 正常返回（isError:false
+ * 绿色）。断言：三短句逐字 / 卡①-④状态机（首现发卡/同状态不重发/催停阈值与
+ * 一次）/ 豁免通道 / 时间维 / 回合重置 / worker 不受限 / 事件留痕 / 接线形态
+ * （handlers 源码面锁）/ 旧机制零残留。
+ * 域逻辑 domain/bash-budget.ts（纯状态机）+ handlers 接线形态分测；
+ * 端到端（真实 pi 进程 bash 调用）靠实机验证。
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -20,12 +22,13 @@ import {
 	bashBudgetExemptGrantedText,
 	bashBudgetExemptRepeatText,
 	bashBudgetReset,
-	bashBudgetRejectText,
 	bashBudgetShortRejectText,
 	bashBudgetStep,
+	cardGateStep,
 	DEFAULT_BASH_BUDGET,
 	timeBudgetShortRejectText,
 	type BashBudgetState,
+	type CardGateState,
 } from "../domain/bash-budget.ts";
 
 const cfg = DEFAULT_BASH_BUDGET; // { budget: 3, exemptGrant: 2 }
@@ -36,6 +39,55 @@ const run = (steps: Array<boolean | undefined>): { st: BashBudgetState; verdicts
 	return { st, verdicts };
 };
 
+/* ---- 三短句逐字（2026-11-26 用户定稿：工具结果 = 纯失败事实一句）---- */
+
+test("短句① 次数维（豁免未用）：逐字，零出路零教育零工具名", () => {
+	assert.equal(bashBudgetShortRejectText({ exemptUsed: false }), `未执行：本回合前台命令次数已用尽。`);
+});
+
+test("短句② 次数维（豁免后 #6 态）：逐字同句机制（豁免前后不同句，各自恒定）", () => {
+	assert.equal(bashBudgetShortRejectText({ exemptUsed: true }), `未执行：本回合 bash 额度（含豁免）已全部用尽。`);
+	// 同状态重试同句不加戏：多次调用输出逐字相同
+	assert.equal(bashBudgetShortRejectText({ exemptUsed: true }), bashBudgetShortRejectText({ exemptUsed: true }));
+});
+
+test("短句③ 时间维：逐字（60s 默认），零出路零教育", () => {
+	assert.equal(timeBudgetShortRejectText(), `未执行：本回合前台命令时间预算超限（60s）。`);
+	assert.equal(timeBudgetShortRejectText({ budgetMs: 90_000, warnMs: 30_000 }), `未执行：本回合前台命令时间预算超限（90s）。`);
+});
+
+test("短句纯度：三短句不含出路/教育/工具名关键词", () => {
+	const all = [bashBudgetShortRejectText({ exemptUsed: false }), bashBudgetShortRejectText({ exemptUsed: true }), timeBudgetShortRejectText()];
+	for (const t of all) {
+		assert.equal(t.split("\n").length, 1, "单行一句");
+		for (const kw of [BASH_BUDGET_EXEMPT_TOOL, "出路", "结束本回合", "派单", "转后台", "规则", "cmd &", "详见"]) {
+			assert.ok(!t.includes(kw), `短句不含「${kw}」：${t}`);
+		}
+	}
+});
+
+/* ---- 卡①-④状态机（状态变化才发卡；催停每状态每回合限一次）---- */
+
+test("状态机：首现发卡、同状态重试不重发、连续第 3 次催停一次", () => {
+	const g: CardGateState = { lastCardState: null, sameRejectStreak: 0, stopSentStates: [] };
+	// 次数维首拒 → 卡①
+	assert.equal(cardGateStep(g, "count-first"), "count-first");
+	// 同状态第 2 次 → 不重发（null）
+	assert.equal(cardGateStep(g, "count-first"), null);
+	// 同状态第 3 次 → 催停卡（一次）
+	assert.equal(cardGateStep(g, "count-first"), "stop");
+	// 第 4、5 次 → 不重发（催停已发过，每状态每回合限一次）
+	assert.equal(cardGateStep(g, "count-first"), null);
+	assert.equal(cardGateStep(g, "count-first"), null);
+	// 状态变化（豁免用尽）→ 卡② 首现
+	assert.equal(cardGateStep(g, "exempt-exhausted"), "exempt-exhausted");
+	// 同状态第 2 次不重发、第 3 次催停（新状态独立计数）
+	assert.equal(cardGateStep(g, "exempt-exhausted"), null);
+	assert.equal(cardGateStep(g, "exempt-exhausted"), "stop");
+});
+
+/* ---- 次数维状态机（经 bashBudgetStep 全链）---- */
+
 test("① 3 次放行：普通调用前 3 次 allow", () => {
 	const { st, verdicts } = run([undefined, undefined, undefined]);
 	assert.deepEqual(verdicts, ["allow", "allow", "allow"]);
@@ -43,19 +95,26 @@ test("① 3 次放行：普通调用前 3 次 allow", () => {
 	assert.equal(st.exemptUsed, false);
 });
 
-test("② 第 4 次拒绝（首拒①）：定稿全文文案（规则/出路/例外三段），不带黑话", () => {
+test("② 首拒卡① + 短句①：reason 逐字 + card=count-first", () => {
 	const st = bashBudgetReset();
 	for (let i = 0; i < 3; i++) assert.equal(bashBudgetStep(st, undefined, cfg).action, "allow");
 	const v = bashBudgetStep(st, undefined, cfg);
 	assert.ok(v.action === "reject");
-	assert.match(v.reason, /没有被执行/);
-	assert.match(v.reason, /限 3 条，你已经用完 3 条/);
-	assert.match(v.reason, /写任务书派给 tab/);
-	assert.match(v.reason, /cmd &/);
-	assert.match(v.reason, new RegExp(BASH_BUDGET_EXEMPT_TOOL));
-	assert.match(v.reason, /追加 2 条额度/);
-	assert.match(v.reason, /不调用豁免工具的重发仍会被拒绝/);
-	assert.equal(v.reason, bashBudgetRejectText(cfg, st), "文案与域函数同源");
+	assert.equal(v.reason, `未执行：本回合前台命令次数已用尽。`);
+	assert.equal(v.card, "count-first");
+	assert.equal(st.rejects, 1);
+});
+
+test("②b 同状态重试：短句恒定不加戏、card=null 不重发；第 3 次催停", () => {
+	const st = bashBudgetReset();
+	for (let i = 0; i < 4; i++) bashBudgetStep(st, undefined, cfg); // 首拒在内
+	const v2 = bashBudgetStep(st, undefined, cfg);
+	assert.ok(v2.action === "reject");
+	assert.equal(v2.reason, bashBudgetShortRejectText({ exemptUsed: false }), "同句不加戏");
+	assert.equal(v2.card, null, "同状态不重发");
+	const v3 = bashBudgetStep(st, undefined, cfg);
+	assert.ok(v3.action === "reject");
+	assert.equal(v3.card, "stop", "同状态连续拒第 3 次催停卡");
 });
 
 test("③ 调用 bash_budget_exempt：额度 +2（第 4、5 次可执行，第 6 次被拒）", () => {
@@ -69,27 +128,26 @@ test("③ 调用 bash_budget_exempt：额度 +2（第 4、5 次可执行，第 6
 	assert.match(v.reason, /每回合限一次/);
 	assert.equal(v.reason, bashBudgetExemptGrantedText(cfg), "授予回执与域函数同源");
 	assert.equal(st.exemptCount, 1);
-	// 第 4、5 次 bash 放行，第 6 次被拒
 	assert.equal(bashBudgetStep(st, undefined, cfg).action, "allow");
 	assert.equal(bashBudgetStep(st, undefined, cfg).action, "allow");
 	const v6 = bashBudgetStep(st, undefined, cfg);
-	assert.equal(v6.action, "reject");
+	assert.ok(v6.action === "reject");
 	assert.equal(st.allowed, 5);
+	// 豁免后进入新状态：首现卡② + 短句②
+	assert.equal(v6.reason, bashBudgetShortRejectText({ exemptUsed: true }), "#6 态短句②逐字");
+	assert.equal(v6.card, "exempt-exhausted");
 });
 
-test("④-a 同回合第二次申请豁免：短拒、额度不叠加", () => {
+test("④-a 同回合第二次申请豁免：单句回执、额度不叠加、不叠卡", () => {
 	const st = bashBudgetReset();
 	for (let i = 0; i < 3; i++) bashBudgetStep(st, undefined, cfg);
 	bashBudgetStep(st, true, cfg); // 首次豁免
 	const v = bashBudgetStep(st, true, cfg); // 同回合再申请
 	assert.equal(v.action, "reject");
-	assert.ok(v.action === "reject");
-	assert.match(v.reason, /本回合豁免机会已用完/);
-	assert.match(v.reason, /每回合 1 次/);
-	assert.match(v.reason, /额度不叠加/);
-	assert.equal(v.reason, bashBudgetExemptRepeatText(), "短拒回执与域函数同源");
+	assert.equal(v.reason, bashBudgetExemptRepeatText(), "单句回执与域函数同源");
+	assert.equal(v.card, null, "卡⑤取消：重复申请不叠卡");
+	assert.equal(v.reason, `豁免机会已用完（每回合 1 次），不叠加。`);
 	assert.equal(st.exemptCount, 1, "不叠加");
-	// 短拒后额度仍是 3+2：第 5 次可执行、第 6 次拒
 	assert.equal(bashBudgetStep(st, undefined, cfg).action, "allow");
 	assert.equal(bashBudgetStep(st, undefined, cfg).action, "allow");
 	assert.equal(bashBudgetStep(st, undefined, cfg).action, "reject");
@@ -99,118 +157,65 @@ test("④-b 跨回合恢复：重置后豁免机会与额度复原", () => {
 	const st = bashBudgetReset();
 	for (let i = 0; i < 3; i++) bashBudgetStep(st, undefined, cfg);
 	bashBudgetStep(st, true, cfg);
-	bashBudgetStep(st, true, cfg); // 重复申请短拒
+	bashBudgetStep(st, true, cfg); // 重复申请单句回执
 	assert.equal(st.exemptUsed, true);
 	const fresh = bashBudgetReset(); // 回合边界
 	assert.equal(bashBudgetStep(fresh, true, cfg).action, "grant", "新回合豁免恢复可用");
 });
 
-test("④-c 豁免尽硬拒绝：第 6 次拒；再撞两次进④极短版", () => {
+test("④-c 豁免尽后同状态重试：短句②恒定 + 催停一次（状态机独立于次数计数）", () => {
 	const st = bashBudgetReset();
 	for (let i = 0; i < 3; i++) bashBudgetStep(st, undefined, cfg);
 	bashBudgetStep(st, true, cfg); // 豁免用掉
 	bashBudgetStep(st, undefined, cfg); // 第 4 次放行
-	bashBudgetStep(st, undefined, cfg); // 第 5 次（+1）放行
-	const v6a = bashBudgetStep(st, undefined, cfg);
-	assert.equal(v6a.action, "reject");
-	assert.ok(v6a.action === "reject");
-	// ③ 豁免已用尽文案
-	assert.match(v6a.reason, /不可能再执行任何 bash 命令/);
-	assert.match(v6a.reason, /限额 3 条加豁免追加的 2 条已全部用完/);
-	assert.match(v6a.reason, /都会被同样拒绝/);
-	assert.match(v6a.reason, /写进本回合回复的最后一条/);
-	assert.equal(v6a.reason, bashBudgetRejectText(cfg, st), "文案与域函数同源（③）");
-	// 再撞两次：rejects 累计到 3 → ④ 极短版
+	bashBudgetStep(st, undefined, cfg); // 第 5 次放行
+	const v6 = bashBudgetStep(st, undefined, cfg); // #6 态首拒
+	assert.ok(v6.action === "reject");
+	assert.equal(v6.card, "exempt-exhausted");
 	const v7 = bashBudgetStep(st, undefined, cfg);
-	assert.equal(v7.action, "reject");
+	assert.ok(v7.action === "reject");
+	assert.equal(v7.reason, bashBudgetShortRejectText({ exemptUsed: true }), "#6 态连续重试同句不加戏");
+	assert.equal(v7.card, null);
 	const v8 = bashBudgetStep(st, undefined, cfg);
 	assert.ok(v8.action === "reject");
-	assert.match((v8 as { reason: string }).reason, /这条命令又被拒绝了/);
-	assert.match((v8 as { reason: string }).reason, /请立即结束本回合/);
-	assert.match((v8 as { reason: string }).reason, /继续尝试只会继续收到这条拒绝/);
-	assert.equal((v8 as { reason: string }).reason, bashBudgetRejectText(cfg, st), "文案与域函数同源（④）");
-	// 已豁免后再申请豁免也短拒（去黑话回执）
-	const st2b = bashBudgetReset();
-	for (let i = 0; i < 3; i++) bashBudgetStep(st2b, undefined, cfg);
-	bashBudgetStep(st2b, true, cfg);
-	bashBudgetStep(st2b, undefined, cfg);
-	const v6b = bashBudgetStep(st2b, true, cfg);
-	assert.equal(v6b.action, "reject", "已豁免后再申请也短拒");
-	assert.match((v6b as { reason: string }).reason, /豁免机会已用完/);
+	assert.equal(v8.card, "stop", "催停卡");
+	const v9 = bashBudgetStep(st, undefined, cfg);
+	assert.ok(v9.action === "reject");
+	assert.equal(v9.card, null, "催停每状态每回合限一次");
+	assert.equal(v9.reason, v8.reason, "催停后仍同句");
 });
 
-test("②b 再拒②：豁免未用、第 2 次撞闸走短版文案", () => {
-	const st = bashBudgetReset();
-	for (let i = 0; i < 3; i++) bashBudgetStep(st, undefined, cfg);
-	const v1 = bashBudgetStep(st, undefined, cfg); // 首拒（rejects=1）
-	assert.match((v1 as { reason: string }).reason, /规则：本回合前台 bash 命令限 3 条/);
-	const v2 = bashBudgetStep(st, undefined, cfg); // 再拒（rejects=2）
-	assert.ok(v2.action === "reject");
-	assert.match(v2.reason, /原因和第 1 次相同/);
-	assert.match(v2.reason, /还没有调用豁免工具/);
-	assert.match(v2.reason, new RegExp(BASH_BUDGET_EXEMPT_TOOL));
-	assert.match(v2.reason, /出路只有两条/);
-	assert.match(v2.reason, /除此之外没有其他路径/);
-	assert.equal(v2.reason, bashBudgetRejectText(cfg, st), "文案与域函数同源（②）");
-});
-
-test("②c 无黑话残留：五段文案均不含「预算尽」「计纪律台账」「收束本回合」", () => {
-	const st = bashBudgetReset();
-	for (let i = 0; i < 3; i++) bashBudgetStep(st, undefined, cfg);
-	const texts: string[] = [];
-	for (let i = 0; i < 8; i++) {
-		const v = bashBudgetStep(st, undefined, cfg);
-		if (v.action === "reject") texts.push(v.reason);
-	}
-	texts.push(bashBudgetRejectText(cfg, { exemptUsed: false, rejects: 0 }));
-	texts.push(bashBudgetRejectText(cfg, { exemptUsed: true, rejects: 3 }));
-	for (const t of texts) {
-		assert.doesNotMatch(t, /预算尽/);
-		assert.doesNotMatch(t, /计纪律台账/);
-		assert.doesNotMatch(t, /收束本回合/);
-	}
-});
-
-test("⑤ 回合重置：新回合（bashBudgetReset）计数与豁免状态归零", () => {
+test("⑤ 回合重置：新回合（bashBudgetReset）计数、豁免与卡状态机归零", () => {
 	const st = bashBudgetReset();
 	for (let i = 0; i < 3; i++) bashBudgetStep(st, undefined, cfg);
 	bashBudgetStep(st, true, cfg);
 	assert.equal(st.exemptUsed, true);
 	const fresh = bashBudgetReset();
-	assert.deepEqual(fresh, { allowed: 0, exemptUsed: false, exemptCount: 0, rejects: 0 });
-	// 新回合闸门恢复：3 次放行
+	assert.deepEqual(fresh, { allowed: 0, exemptUsed: false, exemptCount: 0, rejects: 0, lastCardState: null, sameRejectStreak: 0, stopSentStates: [] });
 	const { verdicts } = run([undefined, undefined, undefined]);
 	assert.deepEqual(verdicts, ["allow", "allow", "allow"]);
 });
 
 test("⑥ worker 不受限：状态不装配（null）= 闸门不拦（接线层语义，此处锁域函数与装配判据）", () => {
-	// 域侧：无状态 = 无闸门。接线层 s.bashBudget 仅 origin/PM 席非空（handlers
-	// seatOf === "worker" → null），null 时 tool_call 拦截面与 execute 补判都短路。
-	// 本条锁「装配判据」在源码里存在，防回归删除。
 	const src = readFileSync(join(import.meta.dirname, "..", "handlers.ts"), "utf8");
 	assert.match(src, /seatOf\(selfTabRecordBySession\(s\.mySessionId\)\) === "worker" \? null : bashBudgetReset\(\)/, "worker 席 bashBudget 恒 null");
-	// 域侧等价行为：null 状态下没有 bashBudgetStep 可调——闸门不存在即不限次。
-	// 用一个无限循环语义的自证：reset 后连续 100 次普通调用，未豁免也只拦到阈值，
-	// 证明「限次」只来自状态机本身（worker 无状态机 = 无限次）。
 	const st = bashBudgetReset();
 	let allowed = 0;
 	for (let i = 0; i < 6; i++) {
-		const v = bashBudgetStep(st, i === 3 ? true : undefined, cfg); // i==3 调豁免工具
+		const v = bashBudgetStep(st, i === 3 ? true : undefined, cfg);
 		if (v.action === "allow") allowed++;
 	}
 	assert.equal(allowed, 5, "状态机本身最多放行 3+2；worker 无状态 = 不受限（接线层 null 短路）");
 });
 
 test("⑦ 事件留痕：reject/grant 判定推动计数可见；事件载荷源码面锁（subtype=discipline-budget）", () => {
-	// 状态机侧：拒绝/豁免计数被记录（快照/看板「豁免 N」「拒 N」标记的数据源）
 	const st = bashBudgetReset();
 	for (let i = 0; i < 3; i++) bashBudgetStep(st, undefined, cfg);
 	bashBudgetStep(st, undefined, cfg); // 拒绝 1
 	assert.equal(st.rejects, 1);
-	bashBudgetStep(st, true, cfg); // 豁免授予（拒绝后仍可申请豁免——教育文案给的出路真实有效）
+	bashBudgetStep(st, true, cfg); // 豁免授予（拒绝后仍可申请豁免——卡①出路真实有效）
 	assert.equal(st.exemptCount, 1);
 	assert.equal(st.allowed, 3, "豁免授予本身不消耗执行次数");
-	// 接线侧：emitBashBudgetEvent 落 system(subtype=discipline-budget) 事件（源码面锁）
 	const src = readFileSync(join(import.meta.dirname, "..", "handlers.ts"), "utf8");
 	assert.match(src, /subtype: "discipline-budget"/, "事件 subtype 留痕");
 	assert.match(src, /action: verdict/, "事件带 verdict（reject|exempt）");
@@ -218,12 +223,37 @@ test("⑦ 事件留痕：reject/grant 判定推动计数可见；事件载荷源
 	assert.match(src, /exemptUsed: st\.exemptUsed/, "事件带豁免状态");
 	assert.match(src, /setBashBudget/, "快照自报（看板标记数据源）");
 	assert.match(src, /registerBashBudgetExemptTool/, "豁免工具注册（session_start 一次注册）");
-	// 看板呈现侧：本席行 status 列缀闸门标记（源码面锁）
 	const core = readFileSync(join(import.meta.dirname, "..", "domain", "board", "board-render.ts"), "utf8");
 	assert.match(core, /bashBudgetTag/, "board-core selfRow 闸门标记字段");
 });
 
-/* ---- 时间维（2026-11-23 拍板补装）---- */
+/* ---- 卡文案内容（出路与教育全在卡里）---- */
+
+import {
+	bashBudgetCardText,
+	timeBudgetCardText,
+} from "../domain/bash-budget.ts";
+
+test("卡①②④③文案逐字要点（2026-11-26 用户定稿）", () => {
+	const c1 = bashBudgetCardText("count-first", cfg);
+	assert.match(c1, /【bash 预算闸】本回合前台命令限 3 条已用尽。/);
+	assert.match(c1, /规则：前台命令留给验收核对，实施派 tab、长命令转后台（cmd &）。/);
+	assert.match(c1, new RegExp(`①调用 ${BASH_BUDGET_EXEMPT_TOOL}（本回合 \\+2 次，每回合限一次）②结束本回合，剩余工作写进回复末尾或派单。`));
+
+	const c2 = bashBudgetCardText("exempt-exhausted", cfg);
+	assert.match(c2, /【bash 预算闸】豁免已用尽，本回合 bash 已物理不可能执行——重发任何命令或变体都会被拒绝。/);
+	assert.match(c2, /出路：结束本回合，把未完成工作写进回复末尾（下回合开头补做），或写任务书派给后台 tab。/);
+
+	const c4 = bashBudgetCardText("stop", cfg);
+	assert.match(c4, /【纪律提醒】预算闸已连续拒绝 3 次仍继续尝试——这违反拒不重试纪律（AGENTS\.md 硬约束 0）。/);
+	assert.match(c4, /现在停止工具调用，结束本回合。/);
+
+	const c3 = timeBudgetCardText({ budgetMs: 60_000, warnMs: 30_000 }, 61_000);
+	assert.match(c3, /【时间预算闸】本回合前台命令累计运行已达 61 秒上限——每多一秒，等你回复的用户就多等一秒。/);
+	assert.match(c3, /出路：耗时命令转后台（命令末尾加 &，立即返回，下回合取结果），或写任务书派单。/);
+});
+
+/* ---- 时间维（2026-11-23 拍板补装；2026-11-26 卡③状态化）---- */
 
 import {
 	DEFAULT_TIME_BUDGET,
@@ -232,7 +262,6 @@ import {
 	timeBudgetRecord,
 	timeBudgetReset,
 	timeBudgetStep,
-	timeBudgetRejectText,
 	timeBudgetWarnText,
 } from "../domain/bash-budget.ts";
 
@@ -245,22 +274,29 @@ test("⏱① 30s 警戒不拦：warnMs 跨线首次 allow-warn（附提示），
 		assert.match(v.note, /31s/);
 		assert.match(v.note, /后台化|转后台/);
 	}
-	// 已警告过不重复；且都放行
 	assert.equal(timeBudgetStep(st, st.frontMs, DEFAULT_TIME_BUDGET).action, "allow");
 	assert.equal(timeBudgetStep(st, st.frontMs, DEFAULT_TIME_BUDGET).action, "allow");
 });
 
-test("⏱② 60s 硬顶拒绝：frontMs ≥ budgetMs 即拒，文案给转后台/派单出路", () => {
+test("⏱② 60s 硬顶：首拒短句③ + 卡③；同状态重试不重发、第 3 次催停", () => {
 	const st = timeBudgetReset();
 	timeBudgetRecord(st, 61_000);
 	const v = timeBudgetStep(st, st.frontMs, DEFAULT_TIME_BUDGET);
 	assert.equal(v.action, "reject");
 	assert.ok(v.action === "reject");
-	assert.match(v.reason, /累计运行已达 61 秒/);
-	assert.match(v.reason, /超过 60 秒上限/);
-	assert.match(v.reason, /后台执行/);
-	assert.match(v.reason, /派给后台 tab/);
-	assert.equal(v.reason, timeBudgetRejectText(DEFAULT_TIME_BUDGET, st.frontMs), "时间闸文案与域函数同源");
+	assert.equal(v.reason, `未执行：本回合前台命令时间预算超限（60s）。`, "时间短句③逐字");
+	assert.equal(v.card, "time", "卡③首现");
+	// 同状态重试
+	const v2 = timeBudgetStep(st, st.frontMs, DEFAULT_TIME_BUDGET);
+	assert.ok(v2.action === "reject");
+	assert.equal(v2.reason, v.reason, "同句不加戏");
+	assert.equal(v2.card, null, "同状态不重发");
+	const v3 = timeBudgetStep(st, st.frontMs, DEFAULT_TIME_BUDGET);
+	assert.ok(v3.action === "reject");
+	assert.equal(v3.card, "stop", "同状态连续拒第 3 次催停");
+	const v4 = timeBudgetStep(st, st.frontMs, DEFAULT_TIME_BUDGET);
+	assert.ok(v4.action === "reject");
+	assert.equal(v4.card, null, "催停每状态每回合限一次");
 });
 
 test("⏱③ & 后台命令不计入：isBackgroundedCommand 判定 + 后台命令不触闸", () => {
@@ -269,7 +305,6 @@ test("⏱③ & 后台命令不计入：isBackgroundedCommand 判定 + 后台命�
 	assert.equal(isBackgroundedCommand('echo "a & b"'), false, "引号内的 & 非后台符");
 	assert.equal(isBackgroundedCommand("sleep 5"), false);
 	assert.equal(isBackgroundedCommand("a && b"), false, "&& 不是后台符");
-	// 后台命令即使超硬顶也放行（闸门入口跳过时间锁；记账跳过由接线保证）
 	const st = timeBudgetReset();
 	timeBudgetRecord(st, 61_000);
 	const v = timeBudgetStep(st, st.frontMs, DEFAULT_TIME_BUDGET);
@@ -280,9 +315,8 @@ test("⏱④ 两维独立互不干扰：次数预算尽不触发时间维；时�
 	const bs = bashBudgetReset();
 	for (let i = 0; i < 3; i++) bashBudgetStep(bs, undefined, cfg);
 	assert.equal(bashBudgetStep(bs, undefined, cfg).action, "reject");
-	const ts = timeBudgetReset(); // 时间维 0 累计
+	const ts = timeBudgetReset();
 	assert.equal(timeBudgetStep(ts, ts.frontMs, DEFAULT_TIME_BUDGET).action, "allow");
-	// 时间维拒绝后次数维状态不变
 	timeBudgetStep(ts, 61_000, DEFAULT_TIME_BUDGET);
 	assert.equal(bs.allowed, 3, "次数维计数不受时间维影响");
 });
@@ -291,17 +325,18 @@ test("⏱⑤ 豁免不解时间锁：bash_budget_exempt 只买次数额度，时
 	const st = timeBudgetReset();
 	timeBudgetRecord(st, 61_000);
 	const bs = bashBudgetReset();
-	// 豁免授予后，时间维仍拒
 	assert.equal(bashBudgetStep(bs, true, cfg).action, "grant");
 	assert.equal(timeBudgetStep(st, st.frontMs, DEFAULT_TIME_BUDGET).action, "reject");
 });
 
-test("⏱⑥ 记账与重置：timeBudgetRecord 只累计正数；回合重置归零", () => {
+test("⏱⑥ 记账与重置：timeBudgetRecord 只累计正数；回合重置归零（含卡状态机）", () => {
 	const st = timeBudgetReset();
 	timeBudgetRecord(st, 5_000);
 	timeBudgetRecord(st, 0);
-	timeBudgetRecord(st, -1); // 负数不计
+	timeBudgetRecord(st, -1);
 	assert.equal(st.frontMs, 5_000);
+	const fresh = timeBudgetReset();
+	assert.deepEqual(fresh, { frontMs: 0, warned: false, rejects: 0, lastCardState: null, sameRejectStreak: 0, stopSentStates: [] });
 });
 
 test("⏱⑦ env 配置解析：PI_PPS_TURN_TIME_BUDGET_MS/WARN_MS 可调，warn>budget 钳位", () => {
@@ -313,69 +348,52 @@ test("⏱⑦ env 配置解析：PI_PPS_TURN_TIME_BUDGET_MS/WARN_MS 可调，warn
 	assert.deepEqual(c3, DEFAULT_TIME_BUDGET, "坏值回退默认");
 });
 
-test("⏱⑧ 文案同源与事件留痕字段：warn/reject 文案与域函数一致", () => {
+test("⏱⑧ 警戒文案与短句纯度：warn 保留教育（警戒不拦不属工具结果拒绝面）", () => {
 	assert.match(timeBudgetWarnText(DEFAULT_TIME_BUDGET, 30_000), /30s/);
-	const t = timeBudgetRejectText(DEFAULT_TIME_BUDGET, 45_000);
-	assert.match(t, /累计运行已达 45 秒/);
-	assert.match(t, /60 秒上限/);
-	assert.doesNotMatch(t, /预算尽/);
+	const short = timeBudgetShortRejectText();
+	assert.doesNotMatch(short, /出路|转后台|派单/);
 });
 
-test("⑧ 旧机制零残留：bashGateViaRegisterTool / registerBashGateTool 已拆净（grep 断言）", () => {
+/* ---- 接线形态（handlers 源码面锁）---- */
+
+test("⑧ 旧机制零残留：五段全文文案函数 / 详见系统纪律卡短拒已退役（grep 断言）", () => {
 	const src = readFileSync(join(import.meta.dirname, "..", "handlers.ts"), "utf8");
-	assert.doesNotMatch(src, /bashGateViaRegisterTool/, "握手标记已删");
-	assert.doesNotMatch(src, /registerBashGateTool/, "覆盖注册模块已删");
 	const dom = readFileSync(join(import.meta.dirname, "..", "domain", "bash-budget.ts"), "utf8");
+	assert.doesNotMatch(dom, /bashBudgetRejectText/, "五段全文分发函数已退役");
+	assert.doesNotMatch(dom, /timeBudgetRejectText/, "旧时间维全文函数已退役");
+	assert.doesNotMatch(dom, /此命令未执行：本回合前台命令次数已用完。详见系统纪律卡。/, "旧短拒形态已退役");
 	assert.doesNotMatch(src, /more: true/, "handlers 无 more 参数路径");
-	assert.doesNotMatch(dom, /more:true/, "域文案已改指 bash_budget_exempt");
-	// 拦截面无条件（bash 一律过状态机，无放行条件）
 	assert.match(src, /event\.toolName === "bash"\) \{/, "bash 拦截面无条件");
 });
 
-test("⑨ bash_budget_exempt 工具形态：一句话描述、无参数 schema、session_start 注册", () => {
+test("⑨ bash_budget_exempt 工具形态：一句话描述、无参数 schema、session_start 注册、isError:false 绿色授予", () => {
 	const src = readFileSync(join(import.meta.dirname, "..", "handlers.ts"), "utf8");
 	const m = src.match(/name: BASH_BUDGET_EXEMPT_TOOL,[\s\S]*?parameters: Type\.Object\(\{\}\),/);
 	assert.ok(m, "工具注册存在且无参数 schema");
 	assert.match(m[0], /仅在拒绝文案要求时调用/, "description 一句话（含调用时机）");
-	assert.doesNotMatch(m[0], /台账|闸|预算尽|收束/, "description 无黑话");
-	// 注册点在 session_start 内一次注册（非动态增删）
+	// execute 面：授予与重复申请均 isError:false（绿色——拦截面 block 渲染红色误导修除）
+	const exec = src.match(/execute: async \(\) => \{[\s\S]*?isError: false[\s\S]*?\},\n\t\t\} as never\)/) ?? src.match(/registerBashBudgetExemptTool[\s\S]{0,2000}/)![0];
+	assert.match(src, /isError: false } as never/, "授予/重复申请回执 isError:false（绿色）");
 	assert.match(src, /s\.bashBudget = seatOf[\s\S]{0,200}registerBashBudgetExemptTool\(pi\);/, "session_start 装配后立即注册");
+	// 拦截面豁免分支退役：不 block、不授予
+	const intercept = src.match(/if \(s\.bashBudget && event\.toolName === BASH_BUDGET_EXEMPT_TOOL\) \{[\s\S]{0,60}?\n\t\t\}/)![0];
+	assert.ok(!intercept.includes("bashBudgetStep"), "拦截面不再做授予判定（execute 单一职责）");
+	assert.ok(!intercept.includes("block: true"), "拦截面豁免分支不 block（红色误导修除）");
 });
 
-test("⑩ 呈现形态两段式（需求②）：短拒一行 + discipline-notice 卡全文，不双发", () => {
+test("⑩ 呈现形态终态（2026-11-26 职责分离）：短拒逐字 + 卡状态变化才发（card null 才不发卡）", () => {
 	const handlers = readFileSync(join(import.meta.dirname, "..", "handlers.ts"), "utf8");
 
-	// 次数维：tool_call 拒绝 reason = 一行短拒（不含五段关键词）；卡注入五段全文
-	assert.match(handlers, /action === "reject"[\s\S]{0,900}bashBudgetShortRejectText\(\)/, "次数维拒绝走短拒");
-	const shortCount = bashBudgetShortRejectText();
-	assert.match(shortCount, /此命令未执行：本回合前台命令次数已用完。详见系统纪律卡。/);
-	assert.equal(shortCount.split("\n").length, 1, "短拒单行");
-	for (const kw of ["没有被执行", "bash_budget_exempt", "写任务书派给", "结束本回合"]) {
-		assert.ok(!shortCount.includes(kw), `短拒不含五段关键词「${kw}」`);
-	}
+	// 次数维：短拒 reason 来自 bashBudgetShortRejectText(状态)，卡按 v.card 判
+	assert.match(handlers, /if \(v\.card\) \{[\s\S]{0,600}bashBudgetCardText\(v\.card, s\.bashBudgetConfig\)[\s\S]{0,300}triggerTurn: false/, "次数维卡按状态机 v.card 状态变化才发");
+	assert.match(handlers, /bashBudgetShortRejectText\(s\.bashBudget\)/, "次数维短拒带豁免状态（三短句分发）");
+	// 时间维同构
+	assert.match(handlers, /if \(tv\.card\) \{[\s\S]{0,600}timeBudgetCardText\(s\.timeBudgetConfig, frontMs\)[\s\S]{0,300}triggerTurn: false/, "时间维卡按状态机 tv.card 状态变化才发");
+	assert.match(handlers, /timeBudgetShortRejectText\(s\.timeBudgetConfig\)/, "时间维短拒带配置");
 
-	// 时间维：同样两段式
-	assert.match(handlers, /tv\.action === "reject"[\s\S]{0,900}timeBudgetShortRejectText\(\)/, "时间维拒绝走短拒");
-	const shortTime = timeBudgetShortRejectText();
-	assert.match(shortTime, /此命令未执行：本回合前台命令时间预算已用完。详见系统纪律卡。/);
-	assert.equal(shortTime.split("\n").length, 1, "时间短拒单行");
-	assert.ok(!shortTime.includes("累计运行已达"), "时间短拒不含全文关键词");
-
-	// 卡：两处拒绝均注入 discipline-notice（MSG_DISCIPLINE_NOTICE），triggerTurn:false，content 用全文 reason
-	const countCard = handlers.match(/emitBashBudgetEvent\("reject"[\s\S]{0,900}?MSG_DISCIPLINE_NOTICE,\s*content: v\.reason[\s\S]{0,300}triggerTurn: false/);
-	assert.ok(countCard, "次数维卡注入存在且 content=全文 reason、triggerTurn:false");
-	const timeCard = handlers.match(/emitTimeBudgetEvent\("time-reject"[\s\S]{0,900}?MSG_DISCIPLINE_NOTICE,\s*content: tv\.reason[\s\S]{0,300}triggerTurn: false/);
-	assert.ok(timeCard, "时间维卡注入存在且 content=全文 reason、triggerTurn:false");
-
-	// 五段文案内容零改动（逐字定稿）：域函数原关键词仍在（卡承载）
-	const dom = readFileSync(join(import.meta.dirname, "..", "domain", "bash-budget.ts"), "utf8");
-	assert.match(dom, /规则：本回合前台 bash 命令限 \$\{budget\} 条/);
-	assert.match(dom, /这条命令又被拒绝了/);
-	assert.match(dom, /不可能再执行任何 bash 命令/);
-
-	// 同一事件不双发：每个拒绝分支只有一次 sendMessage（emit 事件 + 卡 + 短拒 return）
-	const countBranch = handlers.match(/emitBashBudgetEvent\("reject"[\s\S]{0,900}?bashBudgetShortRejectText\(\)/)![0];
+	// 同一事件不双发：每个拒绝分支至多一次 sendMessage
+	const countBranch = handlers.match(/emitBashBudgetEvent\("reject"[\s\S]{0,900}?bashBudgetShortRejectText\(s\.bashBudget\)/)![0];
 	assert.equal(countBranch.match(/MSG_DISCIPLINE_NOTICE/g)?.length, 1, "次数维拒绝分支单卡不双发");
-	const timeBranch = handlers.match(/emitTimeBudgetEvent\("time-reject"[\s\S]{0,900}?timeBudgetShortRejectText\(\)/)![0];
+	const timeBranch = handlers.match(/emitTimeBudgetEvent\("time-reject"[\s\S]{0,900}?timeBudgetShortRejectText\(s\.timeBudgetConfig\)/)![0];
 	assert.equal(timeBranch.match(/MSG_DISCIPLINE_NOTICE/g)?.length, 1, "时间维拒绝分支单卡不双发");
 });

@@ -73,6 +73,8 @@ import {
 	bashBudgetStep,
 	BASH_BUDGET_EXEMPT_TOOL,
 	bashBudgetExemptRepeatText,
+	bashBudgetCardText,
+	timeBudgetCardText,
 	isBackgroundedCommand,
 	resolveTimeBudgetConfig,
 	timeBudgetRecord,
@@ -721,15 +723,16 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			description: `本回合 bash 额度 +${s.bashBudgetConfig.exemptGrant} 次（每回合 1 次）。仅在拒绝文案要求时调用。`,
 			parameters: Type.Object({}),
 			execute: async () => {
-				// 计数与授予判定单一在 tool_call 拦截面（bash_budget_exempt 调用先过
-				// 拦截面的豁免分支，回执即 result）；execute 侧仅兜底透出状态说明。
+				// 授予判定单一在此（2026-11-26 文案终稿单）：授予走 execute 正常返回
+				//（isError:false 绿色）——拦截面 block 渲染红色失败的误导形态已退役。
 				if (!s.bashBudget) return { content: [{ type: "text", text: "预算闸门未装配（worker 席或降级环境），豁免不可用。" }], isError: true } as never;
 				if (s.bashBudget.exemptUsed) {
-					return { content: [{ type: "text", text: bashBudgetExemptRepeatText() }], isError: true } as never;
+					// 卡⑤取消（2026-11-26）：重复申请不加卡，工具结果单句已够。
+					return { content: [{ type: "text", text: bashBudgetExemptRepeatText() }], isError: false } as never;
 				}
 				const v = bashBudgetStep(s.bashBudget, true, s.bashBudgetConfig);
 				if (v.action === "grant") emitBashBudgetEvent("exempt", s.bashBudget);
-				return { content: [{ type: "text", text: v.reason }], isError: v.action !== "grant" } as never;
+				return { content: [{ type: "text", text: v.reason }], isError: false } as never;
 			},
 		} as never);
 	};
@@ -1362,19 +1365,21 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			const bg = typeof input?.command === "string" && isBackgroundedCommand(input.command);
 			const tv = timeBudgetStep(s.timeBudget!, frontMs, s.timeBudgetConfig);
 			if (!bg && tv.action === "reject") {
-				// 呈现形态（2026-11-24 需求②）：两段式——tool_call 返回一行短拒，
-				// 五段全文经 discipline-notice 独立系统卡注入（triggerTurn:false，
-				// 同一拒绝事件只发一张卡）。拦截判定/文案内容零改动，只换呈现载体。
+				// 呈现形态（2026-11-26 文案终稿单，职责分离）：工具结果 = 纯失败事实
+				// 一句（短拒）；discipline-notice 卡 = 出路与教育，**状态变化才发**
+				//（card 状态机；同状态重试不重发防刷屏，连续拒第 3 次发催停卡）。
 				emitTimeBudgetEvent("time-reject", frontMs, input?.command);
-				try {
-					pi.sendMessage(
-						{ customType: MSG_DISCIPLINE_NOTICE, content: tv.reason, display: true, details: { at: new Date().toISOString(), kind: "time-reject" } },
-						{ triggerTurn: false },
-					);
-				} catch (err) {
-					debugLog("[pi-tab-orchestra]", `time-budget discipline notice inject failed: ${err instanceof Error ? err.message : String(err)}`);
+				if (tv.card) {
+					try {
+						pi.sendMessage(
+							{ customType: MSG_DISCIPLINE_NOTICE, content: tv.card === "time" ? timeBudgetCardText(s.timeBudgetConfig, frontMs) : bashBudgetCardText("stop", s.bashBudgetConfig), display: true, details: { at: new Date().toISOString(), kind: tv.card === "time" ? "time-first-reject" : "stop-card" } },
+							{ triggerTurn: false },
+						);
+					} catch (err) {
+						debugLog("[pi-tab-orchestra]", `time-budget discipline notice inject failed: ${err instanceof Error ? err.message : String(err)}`);
+					}
 				}
-				return { block: true, reason: timeBudgetShortRejectText() };
+				return { block: true, reason: timeBudgetShortRejectText(s.timeBudgetConfig) };
 			}
 			if (!bg && tv.action === "allow-warn") {
 				emitTimeBudgetEvent("time-warn", frontMs, input?.command);
@@ -1383,26 +1388,27 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			}
 			const v = bashBudgetStep(s.bashBudget, undefined, s.bashBudgetConfig);
 			if (v.action === "reject") {
-				// 呈现形态（需求②）：同行两段式——短拒 reason + discipline-notice 卡
-				//（全文在卡里，五段文案逐字不动；同一事件各一次，不双发）。
+				// 呈现形态（2026-11-26 文案终稿单）：短拒 = 纯失败事实一句；卡按
+				// 状态机（v.card：count-first/exempt-exhausted/stop/null）状态变化才发。
 				emitBashBudgetEvent("reject", s.bashBudget, input?.command);
-				try {
-					pi.sendMessage(
-						{ customType: MSG_DISCIPLINE_NOTICE, content: v.reason, display: true, details: { at: new Date().toISOString(), kind: "count-reject", rejects: s.bashBudget.rejects, exemptUsed: s.bashBudget.exemptUsed } },
-						{ triggerTurn: false },
-					);
-				} catch (err) {
-					debugLog("[pi-tab-orchestra]", `bash-budget discipline notice inject failed: ${err instanceof Error ? err.message : String(err)}`);
+				if (v.card) {
+					try {
+						pi.sendMessage(
+							{ customType: MSG_DISCIPLINE_NOTICE, content: bashBudgetCardText(v.card, s.bashBudgetConfig), display: true, details: { at: new Date().toISOString(), kind: v.card, rejects: s.bashBudget.rejects, exemptUsed: s.bashBudget.exemptUsed } },
+							{ triggerTurn: false },
+						);
+					} catch (err) {
+						debugLog("[pi-tab-orchestra]", `bash-budget discipline notice inject failed: ${err instanceof Error ? err.message : String(err)}`);
+					}
 				}
-				return { block: true, reason: bashBudgetShortRejectText() };
+				return { block: true, reason: bashBudgetShortRejectText(s.bashBudget) };
 			}
 		}
-		// 豁免通道（2026-11-25 方案 1③）：bash_budget_exempt 工具调用——无副作用，
-		// 本回合 +2 次额度、每回合 1 次、不叠加。授予/短拒回执去黑话。
+		// 豁免通道（2026-11-26 文案终稿单）：拦截面豁免分支退役——授予判定单一在
+		// bash_budget_exempt 工具 execute（isError:false 绿色授予回执）。此处不再
+		// block、不再重复授予（含短拒回执），直接放行给工具本体。
 		if (s.bashBudget && event.toolName === BASH_BUDGET_EXEMPT_TOOL) {
-			const v = bashBudgetStep(s.bashBudget, true, s.bashBudgetConfig);
-			emitBashBudgetEvent(v.action === "grant" ? "exempt" : "reject", s.bashBudget);
-			return { block: true, reason: v.reason };
+			return;
 		}
 		if (s.policyEnforcer) {
 			const d = s.policyEnforcer.onToolCall(event.toolName, (event as { input?: unknown }).input);
