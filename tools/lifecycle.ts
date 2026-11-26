@@ -41,6 +41,7 @@ import {
 import { renderHistory, readSessionReading, countActiveTurnsFile } from "../domain/session-reader.ts";
 import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../domain/dispositions.ts";
 import { readProjection, inheritGoal } from "../domain/projection.ts";
+import { anchorWakeBaseline } from "../board/board.ts";
 import { projectName } from "../dispatch/dispatch.ts";
 import { emitEvent } from "../core/events.ts";
 import { notifyQuiet } from "../core/ui-util.ts";
@@ -403,6 +404,9 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 			} catch {
 				/* 账本读不到：跳过软提醒 */
 			}
+			// 锚点③（2026-11-26 唤醒触发面收紧单）：关窗成功 = 管家自操作——行集/相位
+			// 变化即刻入基线（作者免报）。close 事件已在上文 emit，投影现读已含本动作。
+			anchorWakeBaseline();
 			// 呈现层翻译（2026-11-24 序号化三件套②）：裸 @N → 「N·窗名」人机形态。
 			return textResult(
 				translateWindowIdsInMessage(

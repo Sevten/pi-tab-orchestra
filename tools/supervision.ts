@@ -23,6 +23,7 @@ import {
 	type Disposition,
 } from "../domain/dispositions.ts";
 import { readProjection } from "../domain/projection.ts";
+import { anchorWakeBaseline } from "../board/board.ts";
 import { emitEvent, projectForTab } from "../core/events.ts";
 import {
 	mergeAckCandidates,
@@ -335,6 +336,10 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				refreshQuestionStatus(s);
 			}
 			const r = res.record;
+			// 锚点③（2026-11-26 唤醒触发面收紧单）：处置 = 管家自操作——未处置计数变化
+			// 即刻入基线（作者免报：「唤醒只响应有事发生，不响应我处理过」同源）。仅真变更
+			// 锚定（幂等 no-op 无看板变化可销）。
+			if (res.changed) anchorWakeBaseline();
 			return textResult(
 				(res.changed ? `Recorded: ` : `No-op (idempotent): `) +
 					`delivery ${r.id} (tab ${r.tab}, kind:${r.kind}) → ${r.disposition}` +

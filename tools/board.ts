@@ -26,7 +26,7 @@ import { renderHistory, readSessionReading, type HistoryView } from "../domain/s
 import { resolveHistoryTarget } from "../domain/history-resolve.ts";
 import { checkHistoryLineage, type LineageEvent } from "../domain/history-lineage.ts";
 import { readEvents, resolveEventsRoot, UNKNOWN_PROJECT_SLUG, DEGRADED_DIR_NAME } from "../core/events.ts";
-import { collectRecords, currentSnapshots, assembleBoardWithTmux } from "../board/board.ts";
+import { collectRecords, currentSnapshots, assembleBoardWithTmux, anchorWakeBaseline } from "../board/board.ts";
 import { annotateSnapshotRunning } from "../domain/reconcile-core.ts";
 import { applyBoardFilter, validateBoardFilter, zeroHitNote } from "../domain/board-filter.ts";
 import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../domain/dispositions.ts";
@@ -482,6 +482,11 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 					snapshotRowsOverride: annotated.records.filter((r) => !known.has(r.label) && snapOrigin.has(r.label)),
 					...(historyFold ? { historyFold } : {}),
 				});
+				// 锚点②（2026-11-26 唤醒触发面收紧单）：tab_board 工具渲染成功 = 管家看到了
+				// 本次看板 → 取当前指纹推进基线，销掉既有变化的唤醒义务。/tab-board 命令路径
+				//（board.ts 命令区，走 notifyQuiet 只进 TUI 画面）明确不锚定——用户查看不替
+				// 管家销唤醒义务（人机各看各的，互不污染）。
+				anchorWakeBaseline();
 				// 单 1 必修 3：账实对账（账本有投递、事件里没有）——缺口计数直接随
 				// 看板回报，不漏在日志里；无缺口不刷行。
 				const reconcile = reconcileDeliveryEvents({ stateRoot: resolveStateRoot() });

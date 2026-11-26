@@ -24,6 +24,7 @@ import { openRegistry } from "../domain/registry.ts";
 import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
 import { URGENT_REASONS, sendUrgentWake } from "../delivery/urgent.ts";
 import { callCtl } from "../infra/ctl-socket.ts";
+import { anchorWakeBaseline } from "../board/board.ts";
 import { ctlSocketPath } from "../domain/snapshot.ts";
 import { writeDownlink } from "../delivery/downlink.ts";
 import { listDownlinksFor } from "../delivery/downlink.ts";
@@ -129,6 +130,9 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 					{ triggerTurn: false },
 				),
 			);
+			// 锚点③（2026-11-26 唤醒触发面收紧单）：steer = 管家自操作——intervene 事件
+			// 已落，即刻锚定基线（作者免报）。失败/拒收不锚定（catch 路径不走此处）。
+			anchorWakeBaseline();
 			return textResult(
 				// 呈现层翻译（2026-11-24 序号化三件套②）：回执里的裸 @N → 「N·窗名」人机形态。
 				translateWindowIdsInMessage(
