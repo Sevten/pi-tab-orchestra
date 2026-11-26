@@ -30,6 +30,7 @@ import {
 	type DispatchPlan,
 } from "../dispatch/dispatch.ts";
 import { readProjection, releasedLabels, inheritGoal } from "../domain/projection.ts";
+import { anchorWakeBaseline } from "../board/board.ts";
 import { readFileSync } from "node:fs";
 import {type TabRecord} from "../domain/registry.ts";
 import {callerIsProjectPm, pmSeatsToDemote, resolveSeat, seatSetPatch, workerSpawnBlockers} from "../domain/seat.ts";
@@ -496,6 +497,10 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 				});
 			}
 
+			// 锚点③（2026-11-26 唤醒触发面收紧单）：派遣成功 = 管家自操作，新行/变化
+			// 即刻入基线（作者免报——自己派的活不自己唤醒自己）。失败不锚定（世界仍变，
+			// 唤醒义务保留）。
+			if (outcome.ok) anchorWakeBaseline();
 			const contractNote = outcome.ok
 				? `\nThe dispatch contract was appended to the injected message. You may continue your work here; use /tabs to switch focus.`
 				: "";

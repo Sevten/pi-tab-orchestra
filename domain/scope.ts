@@ -276,10 +276,33 @@ export function filterAnomalyLabelsByScope(
 }
 
 export function wakeRowKey(
-	t: { tab: string; phase: string; deliverCount: number; unacked?: Iterable<{ kind: string }> | Map<string, { kind: string }> },
+	t: {
+		tab: string;
+		phase: string;
+		deliverCount: number;
+		unacked?: Iterable<{ kind: string }> | Map<string, { kind: string }>;
+		/** ⑤ 血缘判据（可选注入）：行项目（basename 归一比较）与行席位。 */
+		project?: string;
+		seat?: "pm" | "worker";
+		/** ⑤ 血缘判据（可选注入）：行契约 origin（本席派出即本域）。 */
+		originSessionId?: string;
+	},
 	scope?: BoardScope,
+	opts?: { homeProject?: string; callerSessionId?: string },
 ): string {
 	if (scope?.kind === "pm") {
+		// ⑤ 他项目管家行不唤醒（2026-11-26 唤醒触发面收紧单）：跨项目管家行可见
+		//（2026-11-22 拍板）但可见≠可打扰——他项目 PM 席行的相位/欠账变化不进指纹。
+		// 判据复用血缘口径（filterBoardRowsByScope 同款 projectKey 归一）：行 project
+		// ∈ 本域 ∨ 行 originSessionId = 本席会话 id（本席 seat:"pm" 建席的产出）。
+		// 行照渲染（渲染面不动），只剔指纹贡献；血缘信息缺失（无 project 无 origin）
+		// 保守不剔除（不因治理面失明漏真变化）。
+		const home = opts?.homeProject;
+		const bloodKnown = (t.project && home) || (t.originSessionId && opts?.callerSessionId);
+		const inHomeBlood =
+			(home && t.project && projectKey(t.project) === projectKey(home)) ||
+			(opts?.callerSessionId && t.originSessionId === opts.callerSessionId);
+		if (t.seat === "pm" && bloodKnown && !inHomeBlood) return "";
 		// PM 域行键完全剥离提问维度：d{非提问未处置数}——提问投递与 ⚑ ack 摆动
 		// （1↔2）都不翻转指纹（提问是 route/投递通道的事，不走看板唤醒）；
 		// 本域工人结论投递/处置/相位变化照常翻转。

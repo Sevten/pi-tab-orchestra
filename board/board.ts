@@ -1189,6 +1189,36 @@ export function currentViolationState(): ViolationState {
 }
 
 /**
+ * 锚点②③支撑（2026-11-26 唤醒触发面收紧单）：boardExtension 内部指纹器与作用域
+ * 解析器的模块级引用——tab_board 工具 / 自操作工具（tools/，不同模块）经此取
+ * 当前指纹。注入未装载（纯函数层测试/旧宿主）时为 undefined，锚定静默跳过。
+ */
+let wakeFingerprintOfRef:
+	| ((
+			p: Extract<ProjectionResult, { degraded: false }>,
+			labels: Set<string>,
+			scope?: BoardScope,
+	  ) => string)
+	| undefined;
+let currentWakeScopeRef: (() => BoardScope | undefined) | undefined;
+let activeAnomalyFingerprintsRef: (() => Set<string>) | undefined;
+
+/** 当前作用域（唤醒域口径，与 pushBoard 同源 resolveBoardScope；解析失败 undefined = 走全量指纹）。 */
+function currentWakeScope(): BoardScope | undefined {
+	try {
+		return currentWakeScopeRef?.();
+	} catch {
+		return undefined;
+	}
+}
+
+/** 测试面：复位锚点③引用（与 resetWakeGate 同族，防测试间泄漏）。 */
+export function resetWakeAnchorsForTest(): void {
+	wakeFingerprintOfRef = undefined;
+	currentWakeScopeRef = undefined;
+}
+
+/**
  * 唤醒指纹基线（单 10 P0 判变单源化）：上次推送时的事件投影指纹。
  * undefined = 尚未锚定（首个合格 tick 锚定，不回溯轰炸）。
  */
@@ -1197,6 +1227,27 @@ let lastWakeFp: string | undefined;
 /** 入向事件到达（旧双轨判变遗留 API）：单源化后不再参与唤醒判定。 */
 export function noteInboundEvent(): void {
 	inboundRevision++;
+}
+
+/**
+ * 锚点③（2026-11-26 唤醒触发面收紧单）：管家自操作后取当前指纹推进基线——
+ * spawn/close/ack/steer 各动作的机械层出口调用。作者免报：管家自己的动作引起的
+ * 看板变化不算变化，自操作即销掉该次唤醒义务。动作出口处投影/异常集现势可能
+ * 略滞后于事件写盘（emitEvent 同步 append，读侧 readProjection 每次现读，故
+ * 出口取指纹已含本动作；异常集扫描窗口性滞后可接受——保守方向是「基线偏旧」，
+ * 只会多锚定一次，不会漏唤醒）。
+ */
+export function anchorWakeBaseline(): void {
+	try {
+		const own = cachedOwnershipContext();
+		const labels = activeAnomalyFingerprintsRef?.() ?? new Set<string>();
+		const p = readProjection();
+		if (p.degraded) return; // 投影降级：基线不动（变化不丢，下一 tick 照常判）
+		const scope = currentWakeScope();
+		lastWakeFp = wakeFingerprintOfRef?.(p, labels, scope);
+	} catch {
+		/* 锚定失败静默：下一 tick 照常判变 */
+	}
 }
 
 /** 本进程会话 id（index.ts receiveDelivery 自投递防线用）。 */
@@ -1272,6 +1323,7 @@ export function resetWakeGate(): void {
 	lastStructureKey = "";
 	lastStates = undefined;
 	lastWakeFp = undefined;
+	resetWakeAnchorsForTest(); // 锚点②③桥接引用一并复位：测试间互不泄漏
 	lastUserInputAt = undefined; // 测试间互不污染（席位修复单②）
 	lastPushedBoardText = undefined; // 呈现面基线（补录五十一）
 	tailSentThisTurn = false;
@@ -1327,21 +1379,41 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 只注入 registry label→project 反查。PM 默认域 = 本席血缘；他项目工人/管家行
 		// 不进指纹（看板可见但不唤醒）。steward/none/global 维持全量指纹不变。
 		let projectByLabel: Map<string, string> | undefined;
+		let seatByLabelRef: Map<string, "pm" | "worker"> | undefined;
 		try {
 			projectByLabel = new Map(openRegistry(registryPath()).load().map((r) => [r.label, r.project]));
+			seatByLabelRef = new Map(
+				openRegistry(registryPath())
+					.load()
+					.filter((r) => r.seat)
+					.map((r) => [r.label, r.seat as "pm" | "worker"]),
+			);
 		} catch {
 			projectByLabel = undefined; // registry 不可读：行 project 缺失 = 不判血缘（保守不唤醒）
+			seatByLabelRef = undefined;
 		}
 		const rows = filterWakeRowsByScope([...pr.tabs.values()], {
 			scope,
 			ownSessionId,
 			...(projectByLabel ? { projectByLabel } : {}),
 		})
-			.map((t) =>
-				// 拍板重申（2026-11-23 唤醒域严格化）：行键生成收敛到 domain 纯函数
-				// wakeRowKey——PM 域剔除提问贡献（他项目 ⚑ 1↔2 摆动不翻转指纹），其余域不变。
-				wakeRowKey(t, scope),
-			)
+			.map((t) => {
+				// ⑤ 他项目管家行血缘判据（2026-11-26 收紧单）：行 project/seat 来自投影行
+				// 与 registry 反查，home/caller 来自当前作用域——与渲染面同源。
+				return wakeRowKey(
+					{
+						...t,
+						project: (t as { tab: string }).tab && projectByLabel?.get((t as { tab: string }).tab),
+						seat: seatByLabelRef?.get((t as { tab: string }).tab),
+					},
+					scope,
+					{
+						...(scope?.kind === "pm" ? { homeProject: scope.project } : {}),
+						...(ownSessionId ? { callerSessionId: ownSessionId } : {}),
+					},
+				);
+			})
+			.filter((k) => k !== "")
 			.sort();
 		// board-scope（@97 单）→ 2026-11-23 三修⑤修订：水位行**不入指纹**。收窄域内
 		// 他项目行变化只在水位行计数体现，而水位行入指纹会把「可见不可打扰」又变成
@@ -1354,6 +1426,28 @@ export default function boardExtension(pi: ExtensionAPI) {
 			? filterAnomalyLabelsByScope(anomalyLabels, scope, projectByLabel)
 			: anomalyLabels;
 		return [...rows, `anom:${[...inScopeAnomalies].sort().join(",")}`].join("\n");
+	};
+
+	// 锚点②③（2026-11-26 唤醒触发面收紧单）：指纹器与作用域解析器向模块层桥接，
+	// 供 tab_board 工具（锚点②）与自操作工具出口（锚点③）同源取指纹。
+	wakeFingerprintOfRef = wakeFingerprintOf;
+	currentWakeScopeRef = (): BoardScope | undefined => {
+		try {
+			return resolveBoardScope({
+				tabMarkerPresent: dispatchedForm(selfTabRecordBySession(lastSessionId)),
+				stewardRef: resolveStewardRef((sessionRef?.getEntries?.() ?? []) as never),
+				registryRows: (() => {
+					try {
+						return openRegistry(registryPath()).load() as never;
+					} catch {
+						return [];
+					}
+				})(),
+				...(lastSessionId ? { callerSessionId: lastSessionId } : {}),
+			});
+		} catch {
+			return undefined;
+		}
 	};
 
 	/** 当前成立的异常信号指纹集（E2；同时用于看板行标异常与 presentedAnomaly 登记）。 */
@@ -1379,6 +1473,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 		}
 		return out;
 	};
+	// 锚点②③桥接：异常集扫描器在声明之后回填（函数引用使用时才解引用，无 TDZ 问题）
+	activeAnomalyFingerprintsRef = activeAnomalyFingerprints;
 
 	/**
 	 * 看板推送（v2，双触发点共用）：
@@ -1389,6 +1485,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 	 *   **且**看板相对上次推送有变化 → 注入看板并起回合；无变化零动作（不烧 token）。
 	 *   唤醒预算（allowWakeTurn，S8）超限 → 不唤醒、不注入，基线不动，等下一次
 	 *   搭便车把变化带出（变化不丢）。
+	 *   基线（lastWakeFp）推进点全集 = 四锚点（2026-11-26 唤醒触发面收紧单）：
+	 *   ① pushBoard 注入成功（本函数尾部，两线共用）；② tab_board 工具渲染成功
+	 *   （tools/board.ts 经 anchorWakeBaseline）；③ 管家自操作 spawn/close/ack/steer
+	 *   出口（tools/* 经 anchorWakeBaseline——作者免报）；④ 空闲首 tick 锚定（下方）。
 	 *   注："有变化"由**两道**门禁合并判定——投影指纹（上面，事件面）+ 看板行
 	 *   相对上次投递（补录五十一，呈现面，见下方 wakeDeliveryForm）。后者修的是
 	 *   「收官静默期空唤醒」：回执/销读这类过程事件会把指纹翻转但看板行没变，
@@ -1630,10 +1730,14 @@ export default function boardExtension(pi: ExtensionAPI) {
 				if (pauseReason) {
 					logWakeGate(`error-pause:${pauseReason}`, undefined, "idle");
 				} else {
-					// 前台门禁（2026-11-19 用户实证单）：后台窗/detach/非 tmux 一律不注入
-					// ——无人看就不烧 token；变化不丢（基线不动，回前台后下一 tick 带出）。
-					// 手动窗/自动认领窗同判（都按本进程所在窗现实状态，不区分来路）；
-					// S1 搭便车与 watchdog 告警线不经此门。PI_PPS_FOREGROUND_GATE=off 逃生。
+					// 前台门禁（2026-11-19 用户实证单；⑦ 语义解耦 2026-11-26 唤醒触发面收紧单）：
+					// 后台窗/detach/非 tmux 一律不注入——无人看就不烧 token（成本职责保留，
+					// 拦截时不注入照旧）；信息判定与前台解耦——判变只跟四锚点走（① pushBoard
+					// 注入成功 ② tab_board 工具渲染成功 ③ 管家自操作 spawn/close/ack/steer
+					// ④ 空闲首 tick 锚定）。拦截期间基线照冻（锚点都不触发即不推进）；放行后
+					// 下一 tick 按四锚点口径比对——「变化不丢」语义即：前台不可见期间不销义务，
+					// 回前台后第一个合格 tick 仍能带出。手动窗/自动认领窗同判；S1 搭便车与
+					// watchdog 告警线不经此门。PI_PPS_FOREGROUND_GATE=off 逃生。
 					const fg = foregroundGateDecision(await probeForeground());
 					if (!fg.allow) {
 						logWakeGate(`foreground-gate:${fg.reason}`, undefined, "idle");
