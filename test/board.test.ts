@@ -281,15 +281,14 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 			ui: { notify: (_t: string) => {} },
 		};
 		await handlers.get("session_start")!({}, ctx);
-		// 压缩注入：触发 session_compact
+		// 压缩注入已退役（2026-11-26 取数面归一单①）：session_compact 只登记
+		// lastSessionId，零注入——压缩后看板由 input 搭便车/idle 唤醒现刷带出。
 		await handlers.get("session_compact")!({}, ctx);
-		assert.equal(sent.length, 1);
-		const msg = sent[0] as { customType: string; content: string; details?: unknown };
-		assert.equal(msg.customType, "tab-board");
-		// 行集收敛（2026-11-11）：openItems 不再单独成行（欠账判据=进N>0或处置欠账）
-		assert.ok(!msg.content.includes("api-9 (api) |"), "已回执仅 openItems 挂账不成行");
-		// 补录十九：测试场地无 tmux → 页脚保守标注存活核对不可用
-		assert.match(msg.content, /存活核对不可用/);
+		assert.equal(sent.length, 0, "压缩注入退役：session_compact 零注入");
+		// 命令路径自证：渲染仍可用（装配出口现刷归属模型）
+		const viaCmd: string[] = [];
+		await commands.get("tab-board")!.handler("", { ...ctx, ui: { notify: (t: string) => viaCmd.push(t) } });
+		assert.ok(viaCmd.join("\n").includes("存活核对不可用"), "补录十九：测试场地无 tmux → 页脚保守标注存活核对不可用");
 		// P3a：台账不再落盘（只读回放；投影快照承担缓存）
 		assert.ok(!existsSync(join(dir, "sess-origin-1.json")), "P3a 红线：渲染路径不写旧格式台账");
 		// 手动查看：/tab-board 为唯一入口
@@ -306,11 +305,10 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		const fullText = viaFull.join("\n");
 		assert.ok(fullText.includes("| api-9 |"), "--full 展开逐行全史");
 		assert.ok(!fullText.includes("历史"), "--full 不出折叠计数行");
-		assert.equal(sent.length, 1); // 命令路径不 sendMessage
-		// 活看板：session_compact 一律重新注入在架卡（fromExtension 也不例外；
-		// 旧卡经 context_edit 原地刷新，压缩后换新卡）
+		assert.equal(sent.length, 0); // 命令路径不 sendMessage（压缩注入退役后恒 0）
+		// 活看板重注已随压缩注入链整体退役（归一单①）：fromExtension 压缩同样零注入
 		await handlers.get("session_compact")!({ fromExtension: true }, ctx);
-		assert.equal(sent.length, 2);
+		assert.equal(sent.length, 0, "fromExtension 压缩亦零注入（注入链退役）");
 		// 来源区分（纠偏）：无标志的压缩（原生 /compact、自动溢出）不拦截
 		const native = await handlers.get("session_before_compact")!(
 			{ preparation: { messagesToSummarize: [], firstKeptEntryId: "e1", tokensBefore: 100, settings: { reserveTokens: 4096 } }, branchEntries: entries, signal: undefined },
@@ -2029,7 +2027,7 @@ test("自产 delivery 回归：collectRecords 传排除集后本席行待处置/
 	}
 });
 
-test("自产 delivery 回归：buildBoardText/呈现面排除贯通（本席行待处置/未读不进看板文本）", async () => {
+test("自产 delivery 回归：装配出口/呈现面排除贯通（本席行待处置/未读不进看板文本）", async () => {
 	const h = makeLiveHarness();
 	const evDir = join(h.dir, "events", "self-reg2");
 	mkdirSync(evDir, { recursive: true });
@@ -2044,9 +2042,9 @@ test("自产 delivery 回归：buildBoardText/呈现面排除贯通（本席行�
 	}));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
-		const { buildBoardText } = await import("../board/board.ts");
+		const { assembleBoardWithTmux } = await import("../board/board.ts");
 		const self = new Set(["sess-self2"]);
-		const text = buildBoardText([], "sess-self2", { excludeDeliverSessionIds: self });
+		const text = (await assembleBoardWithTmux([], "sess-self2", { excludeDeliverSessionIds: self })).text;
 		assert.doesNotMatch(text, /待处置 1/, "自产结论不进待处置");
 		assert.doesNotMatch(text, /未读 1/, "自产结论不进未读");
 		assert.doesNotMatch(text, /self-pm2/, "排除生效：自产债行不成行（无债孤儿行不渲染）");
@@ -2071,8 +2069,10 @@ test("出口唯一性：外部可调用的看板装配入口只有两个薄包�
 		const mod = await import("../board/board.ts") as unknown as Record<string, unknown>;
 		assert.equal(typeof mod["renderBoardUnified"], "undefined", "旧半装配出口 renderBoardUnified 已撤销（外部无法绕过单一装配体）");
 		assert.equal(typeof mod["assembleBoard"], "undefined", "唯一装配体 assembleBoard 模块私有，不可直接调用");
-		assert.equal(typeof mod["assembleBoardWithTmux"], "function", "薄包装①：现场拉 tmux 取数线");
-		assert.equal(typeof mod["assembleBoardCached"], "function", "薄包装②：缓存快照取数线");
+		assert.equal(typeof mod["assembleBoardWithTmux"], "function", "唯一取数线：现场拉 tmux 现刷装配");
+		assert.equal(typeof mod["assembleBoardCached"], "undefined", "缓存薄包装已退役（2026-11-26 取数面归一单②）");
+		assert.equal(typeof mod["buildBoardText"], "undefined", "兼容壳 buildBoardText 已退役（2026-11-26 取数面归一单②）");
+		assert.equal(typeof mod["MSG_COUNTS"], "undefined", "MSG_COUNTS 门铃计数卡类型已退役（归一单①）");
 		// 渲染层无身份字面量：renderBoard 自监控首行身份只出自装配体传入（identity 只能出自 identityTagOf）
 		const renderSrc = await import("node:fs").then((fs) => fs.readFileSync(new URL("../domain/board/board-render.ts", import.meta.url), "utf8"));
 		assert.ok(!renderSrc.includes('identity: "[本席]"'), "board-render.ts 无硬编码 [本席]（grep 断言：identity 只能出自 identityTagOf）");
@@ -2082,7 +2082,7 @@ test("出口唯一性：外部可调用的看板装配入口只有两个薄包�
 	}
 });
 
-test("两出口同场一致性 sanity：同状态同输入 assembleBoardCached 输出确定（同函数自比）", async () => {
+test("装配出口确定性 sanity：同状态同输入 assembleBoardWithTmux 输出确定（同函数自比）", async () => {
 	const h = makeLiveHarness();
 	const regFile = join(h.dir, "registry.json");
 	writeFileSync(regFile, JSON.stringify({
@@ -2092,9 +2092,9 @@ test("两出口同场一致性 sanity：同状态同输入 assembleBoardCached �
 	}));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
-		const { assembleBoardCached } = await import("../board/board.ts");
-		const a = assembleBoardCached([], "sess-c");
-		const b = assembleBoardCached([], "sess-c");
+		const { assembleBoardWithTmux } = await import("../board/board.ts");
+		const a = await assembleBoardWithTmux([], "sess-c");
+		const b = await assembleBoardWithTmux([], "sess-c");
 		assert.equal(a.text, b.text, "同状态同输入确定性（装配体无时钟漂移面）");
 	} finally {
 		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
@@ -2102,8 +2102,8 @@ test("两出口同场一致性 sanity：同状态同输入 assembleBoardCached �
 	}
 });
 
-test("身份列断言：selfRow 走 identityTagOf 六形态（本席=PM / 本席=工人 / 无行 → 本席）", async () => {
-	const mk = async (seat: string | undefined, label: string): Promise<string> => {
+test("身份列断言（本席单行化）：本席 registry 行走 identityTagOf（本席=管家 / 本席=工人 / 无行 → 本席），无第二行", async () => {
+	const mk = async (seat: string | undefined, label: string): Promise<{ text: string; line?: string }> => {
 		const h = makeLiveHarness();
 		const regFile2 = join(h.dir, `reg-${label}.json`);
 		writeFileSync(regFile2, JSON.stringify({ tabs: [{ label, project: process.cwd(), windowId: "@9", sessionId: "sess-self-x", ...(seat ? { seat } : {}) }] }));
@@ -2111,9 +2111,8 @@ test("身份列断言：selfRow 走 identityTagOf 六形态（本席=PM / 本席
 		try {
 			const mod = await import("../board/board.ts") as unknown as {
 				default: (pi: unknown) => void;
-				assembleBoardCached: (e: unknown[], s: string, o?: Record<string, unknown>) => { text: string };
+				assembleBoardWithTmux: (e: unknown[], s: string, o?: Record<string, unknown>) => Promise<{ text: string }>;
 			};
-			// session_start 设 lastSessionId → 快照自报首行（selfRow 路径）真实接线
 			const handlers = new Map<string, (e: unknown, ctx: unknown) => Promise<unknown>>();
 			mod.default({
 				on: (ev: string, fn: (e: unknown, ctx: unknown) => Promise<unknown>) => handlers.set(ev, fn),
@@ -2122,8 +2121,6 @@ test("身份列断言：selfRow 走 identityTagOf 六形态（本席=PM / 本席
 				registerMessageRenderer: () => {},
 				registerCommand: () => {},
 			});
-			// board.ts 的 session_start 设 lastSessionId；快照文件直接落盘（handlers
-			// 发布面不在本扩展入口内），selfRow 数据源确定性在场
 			const { writeSnapshotFile } = await import("../domain/snapshot.ts");
 			writeSnapshotFile(h.dir, {
 				v: 1, sessionId: "sess-self-x", label, project: process.cwd(), dispatched: false, phase: "idle",
@@ -2132,18 +2129,58 @@ test("身份列断言：selfRow 走 identityTagOf 六形态（本席=PM / 本席
 				usage: { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, contextLevel: null },
 			} as never);
 			await handlers.get("session_start")!({}, { sessionManager: { getSessionId: () => "sess-self-x", getEntries: () => [] } });
-			const text = mod.assembleBoardCached([], "sess-self-x", { ownershipOverride: { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false } }).text;
-			const line = text.split("\n").find((l: string) => l.includes(label));
-			assert.ok(line, `${label} 自监控首行在场`);
-			return line;
+			const text = (await mod.assembleBoardWithTmux([], "sess-self-x", { ownershipOverride: { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false } })).text;
+			const lines = text.split("\n").filter((l: string) => l.includes(label));
+			assert.equal(lines.length, 1, `${label} 本席窗单行（selfRow 自监控行已退役）`);
+			return { text, line: lines[0] };
 		} finally {
 			delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 			cleanupLive(h);
 		}
 	};
-	assert.match(await mk("pm", "self-pm-row"), /本席=PM/, "本席 seat=pm → [本席=PM]");
-	assert.match(await mk("worker", "self-worker-row"), /本席=工人/, "本席 seat=worker → [本席=工人]");
-	assert.match(await mk(undefined, "self-bare-row"), /\[本席\]/, "无席位行 → 纯 [本席]");
+	assert.match((await mk("pm", "self-pm-row")).line ?? "", /本席=管家/, "本席 seat=pm → [本席=管家]");
+	assert.match((await mk("worker", "self-worker-row")).line ?? "", /本席=工人/, "本席 seat=worker → [本席=工人]");
+	assert.match((await mk(undefined, "self-bare-row")).line ?? "", /\[本席\]/, "无席位行 → 纯 [本席]");
+});
+
+test("预算标记并入（2026-11-26 归一单③）：本席快照 bashBudget 非零 → registry 行状态列旁缀豁免/拒", async () => {
+	const h = makeLiveHarness();
+	const regFile = join(h.dir, "registry.json");
+	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "budget-pm", project: process.cwd(), windowId: "@6", sessionId: "sess-budget", seat: "pm" }] }));
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
+	try {
+		const mod = await import("../board/board.ts") as unknown as {
+			default: (pi: unknown) => void;
+			assembleBoardWithTmux: (e: unknown[], s: string, o?: Record<string, unknown>) => Promise<{ text: string }>;
+		};
+		const handlers = new Map<string, (e: unknown, ctx: unknown) => Promise<unknown>>();
+		mod.default({
+			on: (ev: string, fn: (e: unknown, ctx: unknown) => Promise<unknown>) => handlers.set(ev, fn),
+			sendMessage: () => {},
+			sendUserMessage: () => {},
+			registerMessageRenderer: () => {},
+			registerCommand: () => {},
+		});
+		const { writeSnapshotFile } = await import("../domain/snapshot.ts");
+		writeSnapshotFile(h.dir, {
+			v: 1, sessionId: "sess-budget", label: "budget-pm", project: process.cwd(), dispatched: false, phase: "idle",
+			turnCount: 9, startedAt: new Date().toISOString(), lastEventAt: new Date().toISOString(),
+			lastAgentEndAt: null, lastTools: [], failStreak: 0, voidStreak: 0, apiFailStreak: 0,
+			bashBudget: { exempt: 1, rejects: 2 },
+			usage: { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, contextLevel: 0.42 },
+		} as never);
+		await handlers.get("session_start")!({}, { sessionManager: { getSessionId: () => "sess-budget", getEntries: () => [] } });
+		const text = (await mod.assembleBoardWithTmux([], "sess-budget", { ownershipOverride: { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false } })).text;
+		const line = text.split("\n").find((l: string) => l.includes("budget-pm"));
+		assert.ok(line, "本席行在场");
+		assert.match(line ?? "", /豁免 1/, "豁免标记并入本席行");
+		assert.match(line ?? "", /拒 2/, "拒标记并入本席行");
+		const selfLines = text.split("\n").filter((l: string) => l.includes("budget-pm"));
+		assert.equal(selfLines.length, 1, "本席窗单行");
+	} finally {
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
+		cleanupLive(h);
+	}
 });
 
 test("改名即时反映：registry 行 label 变更 → 本席行显示面用新名（快照旧名不滞留）", async () => {
@@ -2173,8 +2210,8 @@ test("改名即时反映：registry 行 label 变更 → 本席行显示面用�
 			apiFailStreak: 0,
 			usage: { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, contextLevel: null },
 		});
-		const { assembleBoardCached } = await import("../board/board.ts");
-		const text = assembleBoardCached([], "sess-r", { ownershipOverride: { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false } }).text;
+		const { assembleBoardWithTmux } = await import("../board/board.ts");
+		const text = (await assembleBoardWithTmux([], "sess-r", { ownershipOverride: { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false } })).text;
 		assert.match(text, /pi-tab-orchestra[^-]|pi-tab-orchestra$/, "registry 现势 label 进显示面");
 		assert.doesNotMatch(text, /pi-tab-orchestra-adhoc/, "快照旧名不滞留（fallback 不覆盖 registry 现势）");
 	} finally {
@@ -2189,11 +2226,11 @@ test("历史折叠行数：tab_board full 限量经 historyFold 数据参数进�
 	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "fold-pm", project: process.cwd(), windowId: "@4", sessionId: "sess-f", seat: "pm" }] }));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
-		const { assembleBoardCached } = await import("../board/board.ts");
+		const { assembleBoardWithTmux } = await import("../board/board.ts");
 		const rows = [{ label: "fold-worker", project: process.cwd(), status: "exited", lastAt: new Date().toISOString() } as never];
-		const withFold = assembleBoardCached([], "sess-f", { rowsOverride: rows, historyFold: { shown: 3, total: 5 } }).text;
+		const withFold = (await assembleBoardWithTmux([], "sess-f", { rowsOverride: rows, historyFold: { shown: 3, total: 5 } })).text;
 		assert.match(withFold, /…历史 5 单/, "历史折叠行 = historyFold.total（数据参数驱动）");
-		const defaultFold = assembleBoardCached([], "sess-f", { rowsOverride: rows }).text;
+		const defaultFold = (await assembleBoardWithTmux([], "sess-f", { rowsOverride: rows })).text;
 		assert.doesNotMatch(defaultFold, /…历史 5 单/, "无数据参数时缺省口径不变（现算折叠）");
 	} finally {
 		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
@@ -2203,10 +2240,10 @@ test("历史折叠行数：tab_board full 限量经 historyFold 数据参数进�
 
 /* 席位标记全覆盖（2026-11-24 拍板）：身份列四形态 */
 
-test("身份列席位标记全覆盖：本席=PM / 本席=工人 / 他席管家 / 他席工人（identityTagOf 机械四形态）", async () => {
+test("身份列席位标记全覆盖：本席=管家 / 本席=工人 / 他席管家 / 他席工人（identityTagOf 机械四形态）", async () => {
 	const { identityTagOf } = await import("../domain/board/board-render.ts");
 	const selfIds = new Set(["self-sess"]);
-	assert.equal(identityTagOf({ label: "me", sessionId: "self-sess", registrySeat: "pm" }, selfIds), "本席=PM");
+	assert.equal(identityTagOf({ label: "me", sessionId: "self-sess", registrySeat: "pm" }, selfIds), "本席=管家");
 	assert.equal(identityTagOf({ label: "me2", sessionId: "self-sess", registrySeat: "worker" }, selfIds), "本席=工人");
 	assert.equal(identityTagOf({ label: "me3", sessionId: "self-sess" }, selfIds), "本席", "裸窗/无身份本席保留 [本席]");
 	assert.equal(identityTagOf({ label: "boss", sessionId: "other-1", registrySeat: "pm" }), "管家");
