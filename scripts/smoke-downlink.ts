@@ -114,20 +114,13 @@ ok(
 	"§8-5 队列按会话实例隔离（互不串台）",
 );
 
-/* ③ §8-4 旧邮件（tombstone/watchdog）保持原路径，不入下行 */
+/* ③ §8-4 系统通知信封（watchdog）保持原路径，不入下行；tombstone 信封形态已退役（bus-mailbox-retire） */
 const legacyDir = mkdtempSync(join(tmpdir(), "smoke-downlink-legacy-"));
-writeMail(legacyDir, {
-	originSessionId: "s2",
-	kind: "tombstone",
-	from: FROM,
-	tombstone: { sessionId: "t", exitedAt: "t", idleMinutes: 30 },
-	at: "t",
-});
 writeMail(legacyDir, { originSessionId: "s2", kind: "watchdog", from: FROM, report: "alert", at: "t" });
 ok(
-	listMailFor(legacyDir, "s2").map((m) => m.kind).sort().join(",") === "tombstone,watchdog" &&
+	listMailFor(legacyDir, "s2").map((m) => m.kind).join(",") === "watchdog" &&
 		readdirSync(legacyDir).every((n) => !n.startsWith("dl-")),
-	"§8-4 一期只入新投递，tombstone/watchdog 仍走原路径",
+	"§8-4 一期只入新投递，watchdog 仍走原路径（tombstone 已无信封形态，自退留痕=看板事件）",
 );
 
 /* ③ 下行 TTL：未取件 downlink 超阈值 → cleanStaleDownlinks 清理出队（死信扫已退役） */

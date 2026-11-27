@@ -3,7 +3,7 @@
  *
  * 覆盖：任务书/追加任务两种注入形态、按接收方会话寻址与恰好一次消费、
  * startPolling 的 onDownlink 排空、死信挂账、残留老化，以及 §8-5 多 origin
- * 队列隔离（按会话实例）与 §8-4 旧邮件（tombstone/watchdog）保持原路径。
+ * 队列隔离（按会话实例）与 §8-4 系统通知信封（watchdog）保持原路径。
  */
 
 import assert from "node:assert/strict";
@@ -126,16 +126,9 @@ test("§8-5 队列隔离：多 origin/多 tab 各自独立，互不消费", asyn
 	}
 });
 
-test("§8-4 旧邮件保持原路径：tombstone/watchdog 仍由 onMail 消费，不迁入下行", async () => {
+test("§8-4 旧邮件保持原路径：watchdog 仍由 onMail 消费，不迁入下行；tombstone 信封形态已退役（bus-mailbox-retire）", async () => {
 	const dir = tempDir();
 	try {
-		const tombstone: Omit<Mail, "id"> = {
-			originSessionId: "s1",
-			kind: "tombstone",
-			from: FROM,
-			tombstone: { sessionId: "t1", exitedAt: "now", idleMinutes: 30 },
-			at: "t",
-		};
 		const watchdog: Omit<Mail, "id"> = {
 			originSessionId: "s1",
 			kind: "watchdog",
@@ -143,7 +136,6 @@ test("§8-4 旧邮件保持原路径：tombstone/watchdog 仍由 onMail 消费�
 			report: "[watchdog] alert",
 			at: "t",
 		};
-		writeMail(dir, tombstone);
 		writeMail(dir, watchdog);
 		const got: string[] = [];
 		const h = startPolling({
@@ -159,7 +151,7 @@ test("§8-4 旧邮件保持原路径：tombstone/watchdog 仍由 onMail 消费�
 		});
 		await new Promise((r) => setTimeout(r, 30));
 		h.stop();
-		assert.deepEqual(got.sort(), ["tombstone", "watchdog"]);
+		assert.deepEqual(got.sort(), ["watchdog"], "watchdog 信封照常进 onMail；tombstone 已无信封形态（自退留痕=看板事件）");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

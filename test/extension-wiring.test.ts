@@ -287,10 +287,6 @@ async function withSteward(
 	if (failure) throw failure;
 }
 
-// 2026-11-11：旧 question 邮件退役；提问走 kind:提问 delivery 信封（@N 路由保留）
-const questionFrom = (s: Steward, text: string, label = "api-abc", tabSessionId = s.tabId): Omit<Mail, "id"> =>
-	deliveryFrom(s, "提问", text, { label, tabSessionId });
-
 test("视图入口合并：tab_board 工具有 full 参数；all 标 deprecated（等价 full）", async () => {
 	await withSteward(async (s) => {
 		const tool = s.tools.get("tab_board") as { parameters?: { properties?: Record<string, { description?: string }> } } | undefined;
@@ -327,19 +323,8 @@ test("命名（补录十四）：tab_spawn 为正名，switch_project 为同 han
 	});
 });
 
-test("kind:提问 投递零信封：落 @N 看板 + 状态行，不渲染卡片不注入；旧 question 邮件退役丢弃", async () => {
+test("kind:提问 投递零信封：落 @N 看板 + 状态行，不渲染卡片不注入；旧 question 信封形态已退役（bus-mailbox-retire）", async () => {
 	await withSteward(async (s) => {
-		// 旧式 question 邮件：无生产者（ask_user 退役），到达即丢弃
-		await s.mail({
-			kind: "question",
-			originSessionId: s.originId,
-			from: { label: "api-abc", project: "api" },
-			question: { text: "legacy?", tabSessionId: s.tabId },
-			at: new Date().toISOString(),
-		});
-		assert.equal(s.sent.length, 0, "旧式 question 邮件不落卡");
-		assert.equal(s.statuses.get(STATUS_KEY), undefined);
-
 		// 现役通道：kind:提问 delivery 信封 → 零信封（拉模式），@N 路由登记保留
 		await eventDeliver(s, "提问", "A or B?");
 		assert.equal(s.sent.filter((m) => m.customType === MSG_QUESTION).length, 0, "提问零信封");
@@ -399,7 +384,7 @@ test("@me is stripped for the steward; plain input defaults to origin; @N target
 test("@N alone only switches the default target; unknown @N is a notice, never a passthrough", async () => {
 	await withSteward(async (s) => {
 		await eventDeliver(s, "提问", "first?");
-		await s.mail(questionFrom(s, "second?", "tts-9f8e", `${s.tabId}-2`));
+		await eventDeliver(s, "提问", "second?", { label: "tts-9f8e", tabSessionId: s.tab2Id });
 
 		assert.deepEqual(await s.input("@1"), { action: "handled" });
 		assert.equal(s.steers.length, 0, "selecting is not answering");
@@ -439,18 +424,13 @@ test("旧式报告邮件退役丢弃（2026-11-11 拍板）：回执投递已机
 	});
 });
 
-test("旧式 tombstone 邮件退役丢弃（13d228a ⑤：自退留痕=看板事件）；现行通道=delivery 信封 tombstone 子类", async () => {
+test("旧式 tombstone 信封形态已退役（bus-mailbox-retire：自退留痕=看板事件）；现行通道=delivery 信封 tombstone 子类", async () => {
 	await withSteward(async (s) => {
 		await eventDeliver(s, "提问", "A or B?");
-		await s.mail({
-			kind: "tombstone",
-			originSessionId: s.originId,
-			from: { label: "api-abc", project: "api" },
-			tombstone: { sessionId: s.tabId, exitedAt: new Date().toISOString(), idleMinutes: 30 },
-			at: new Date().toISOString(),
-		});
+		// 旧式 tombstone 邮件解析已删（Mail.kind 无 tombstone 成员、mail.tombstone 字段已除）——
+		// 残信走未知-kind 兖底 debugLog 丢弃，不落卡不起回合。机械侧效果
+		// 只认 delivery 信封 tombstone 子类（补录十七 §8-4 专测覆盖）。
 		assert.equal(s.sent.filter((m) => m.customType === MSG_TOMBSTONE).length, 0, "旧式 tombstone 邮件不落卡");
-		// 现行通道（delivery 信封 tombstone 子类）另有专测覆盖（补录十七 §8-4）。
 		assert.equal(await s.input("hello"), undefined);
 		assert.equal(s.steers.length, 0);
 	});

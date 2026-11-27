@@ -21,7 +21,7 @@ import {
 	missingDeliveryEvents,
 	reconcileDeliveryEvents,
 } from "../delivery/delivery-reconcile.ts";
-import { sweepOrphanDeliveries, wantsWake, type Mail } from "../delivery/mailbox.ts";
+import { sweepOrphanDeliveries, type Mail } from "../delivery/mailbox.ts";
 
 const roots: string[] = [];
 function tmpRoot(): string {
@@ -206,21 +206,12 @@ describe("单 1 必修 6：唤醒判据结构化（不靠正文子串）", () =>
 		at: "2026-11-11T09:00:00Z",
 	} as const;
 
-	it("system.subtype=urge → 要求唤醒（自由布尔 wake 已删，2026-11-12 紧急唤醒通道落地）", () => {
+	it("wantsWake 已退役（bus-mailbox-retire）：催办唤醒改走看板间接路径；信封仍带结构化子类落盘", () => {
 		// wake=true 已不再是唤醒入口：Mail 无此字段，发方唤醒只能走 tab_urgent
-		// （kind:"urgent" 封闭理由码通道，收侧不经 wantsWake——直接唤醒+落事件）。
-		assert.equal(wantsWake(base as Mail), false);
-		assert.equal(
-			wantsWake({ ...base, delivery: { kind: "系统通知", text: "x", tabSessionId: "", system: { type: "watchdog", subtype: "urge" } } } as Mail),
-			true,
-		);
-	});
-
-	it("正文里出现催办字样但无结构化字段 → 不要求唤醒（子串不再参与判定）", () => {
-		assert.equal(
-			wantsWake({ ...base, delivery: { kind: "系统通知", text: "[watchdog·催办] tab 已等待 40 分钟", tabSessionId: "" } } as Mail),
-			false,
-		);
+		// （kind:"urgent" 封闭理由码通道，收侧直接唤醒+落事件）；wantsWake 死导出已删。
+		const m = { ...base, delivery: { kind: "系统通知", text: "x", tabSessionId: "", system: { type: "watchdog", subtype: "urge" } } } as unknown as Record<string, unknown>;
+		assert.equal("wake" in m, false, "Mail 无自由布尔 wake");
+		assert.equal((m.delivery as { system?: { type?: string } }).system?.type, "watchdog", "urge 信封结构化子类在盘");
 	});
 });
 
