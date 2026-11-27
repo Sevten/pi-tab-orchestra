@@ -101,7 +101,7 @@ import { readAllDownlinkEvents, readAllDeliverEvents, taskbookSummary } from "..
 import { readAllTabEvents } from "../domain/dead-tab-lookup.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
 import type { TabCounts, IdentityTag } from "../domain/board/board-render.ts"; // §15 门铃行带名差集（进/出计数）
-import { identityTagResolver, identityTagOf } from "../domain/board/board-render.ts";
+import { identityTagResolver, identityTagOf, type SelfBudgetTag } from "../domain/board/board-render.ts";
 import { applyEventOverlay } from "../domain/dispositions.ts";
 import { reconcileDeliveryEvents } from "../delivery/delivery-reconcile.ts"; // 单 1 必修 3
 
@@ -123,6 +123,9 @@ import {
 
 /** 自定义消息类型（registerMessageRenderer 共用）。 */
 export const MSG_BOARD = "tab-board";
+/** 注入卡载体类型（idle 免检尾巴 / input 搭便车卡；board-inject-parity 单 2026-11-27：
+ *  协议标识不进呈现面——renderer 已注册，呈现只画正文）。 */
+export const MSG_COUNTS = "tab-counts";
 /** 门铃计数行消息类型（补录八：常态注入唯一载体，贴尾追加不原地改）。 */
 /** 纪律回顾卡类型（回顾注入已退役 2026-11-23 拍板；类型保留供旧会话回放渲染）。 */
 export const MSG_VIOLATION_RECALL = "tab-violation-recall";
@@ -755,7 +758,131 @@ export interface BoardAssembleOptions extends BoardEntryOptions {
 }
 
 /**
- * 看板装配出口（方案 C 单一装配体；2026-11-26 取数面归一单②终态）：看板文本唯一
+ * 当前成立的异常信号指纹集（E2；看板行标异常与唤醒指纹共用同一扫描出口）。
+ * 模块级（board-inject-parity 单）：renderInputs 参数集把异常集也并入单一参数
+ * 源，装配线与注入线不再各扫一遍。
+ */
+const computeAnomalyLabels = (): Set<string> => {
+	const out = new Set<string>();
+	try {
+		const liveRoot = process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT;
+		const own = cachedOwnershipContext();
+		for (const s of scanAnomalySignals(
+			{
+				stateRoot: liveRoot,
+				mailboxDir: MAILBOX_DIR,
+				...(own ? { windowIdByLabel: own.windowIdByLabel, aliveWindowIds: own.aliveWindowIds } : {}),
+			},
+			resolveThresholds(process.env),
+			Date.now(),
+		)) {
+			out.add(s.tabLabel);
+		}
+	} catch (e) {
+		/* 扫描失败：不标异常（保守不虚报）；不再全哑（单 12）——这是异常指纹失明点 */
+		logGateDebug(`anomaly fingerprint scan failed: ${e instanceof Error ? e.message : String(e)}`);
+	}
+	return out;
+};
+
+/**
+ * 看板渲染完整参数集（board-inject-parity 单 2026-11-27）：renderBoard 的 opts 形状
+ * （单一参数源的唯一出口——参数清单只在此处存在，消费线零拼参数）。
+ */
+export type BoardRenderInputs = NonNullable<Parameters<typeof renderBoard>[1]>;
+
+/** assembleRenderInputs 产物：inputs + 本席单行化装配所需的中间件（行源保证用）。 */
+export interface RenderInputsBundle {
+	inputs: BoardRenderInputs;
+	/** 本席判定集（含 registry 行 label 补登记）——selfRowMerged 判定消费。 */
+	selfIds: Set<string>;
+	/** registry 现势本席行（在场即给）——本席行并入的行源。 */
+	selfRegRow: { label: string; sessionId?: string; windowId: string; project?: string; releasedAt?: string; seat?: "pm" | "worker" } | undefined;
+	/** 本席快照（readSnapshotFile(lastSessionId)；null = 无快照场地）。 */
+	snap: ReturnType<typeof readSnapshotFile>;
+}
+
+/**
+ * 渲染完整参数集装配（唯一出口，board-inject-parity 单 2026-11-27 结构归一）：
+ * 本席三件套（selfIds/selfIdentityTag/selfBudget：预算标记+轮数+时长+上下文）、
+ * identityOf、异常集、序号列/归属模型——全部渲染所需参数只在此处拼装一次；
+ * 所有取数线（装配体/pushBoard idle/搭便车/未来调用点）一律
+ * `renderBoard(records, renderInputs)` 消费同一对象，参数清单靠人肉对齐的
+ * 双路径病灶物理消灭。纯取数（registry/快照读），零装配逻辑。
+ */
+export function assembleRenderInputs(
+	sessionId: string,
+	ownership: OwnershipSummary | undefined,
+	nowMs: number,
+	opts?: { anomalyLabels?: Set<string>; projectionDegraded?: string },
+): RenderInputsBundle {
+	// 本席判定集（归一单③同款）：selfIds + registry 现势行 + 本席快照。
+	const selfIds = new Set([sessionId, ...(lastSessionId && lastSessionId !== sessionId ? [lastSessionId] : [])]);
+	const snap = lastSessionId ? readSnapshotFile(process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT, lastSessionId) : null;
+	const identityOf = identityTagResolver(selfIds);
+	const regRowsNow: Array<{ label: string; sessionId?: string; windowId: string; project?: string; releasedAt?: string; seat?: "pm" | "worker" }> = (() => {
+		try {
+			return openRegistry(registryPath()).load() as never;
+		} catch {
+			return [];
+		}
+	})();
+	const regRowLive = regRowsNow.filter((t) => !t.releasedAt);
+	// 命中第三跳 basename 尾段比较（归一单③实修口径，与 filterBoardRowsByScope projectKey 同源）。
+	const selfRegRow =
+		(snap?.sessionId ? regRowLive.find((t) => t.sessionId === snap.sessionId) : undefined) ??
+		regRowLive.find((t) => [...selfIds].some((sid) => sid && (t.sessionId === sid))) ??
+		regRowLive.find((t) => t.project && stripTail(t.project).split(/[\\/]/).pop() === stripTail(process.cwd()).split(/[\\/]/).pop());
+	// 本席身份：registry 行在场走 identityTagOf 六形态；无行（裸窗 origin）回落纯「本席」。
+	const selfIdentityTag = selfRegRow
+		? identityTagOf({ label: selfRegRow.label, sessionId: selfRegRow.sessionId ?? snap?.sessionId, registrySeat: selfRegRow.seat }, selfIds)
+		: snap
+			? identityTagOf({ label: snap.label, sessionId: snap.sessionId }, selfIds)
+			: undefined;
+	// bash 预算闸门标记（2026-11-22 拍板④；归一单③并入本席行状态列旁）：非零才出现。
+	const bashBudgetTag = snap?.bashBudget
+		? [
+				snap.bashBudget.exempt > 0 ? `豁免 ${snap.bashBudget.exempt}` : "",
+				snap.bashBudget.rejects > 0 ? `拒 ${snap.bashBudget.rejects}` : "",
+			].filter(Boolean).join(" · ")
+		: "";
+	const selfBudget: SelfBudgetTag | undefined = selfRegRow
+		? {
+				...(bashBudgetTag ? { bashBudgetTag } : {}),
+				...(snap ? { turns: snap.turnCount } : {}),
+				...(snap && Number.isFinite(Date.parse(snap.startedAt)) ? { age: fmtDuration(nowMs - Date.parse(snap.startedAt)) } : {}),
+				...(snap && snap.usage.contextLevel != null ? { ctx: `${Math.round(snap.usage.contextLevel * 100)}%` } : {}),
+			}
+		: undefined;
+	// 本席判定集补登记：registry 行 label（渲染层 selfIds 命中按 sessionId ?? label 判）。
+	if (selfRegRow) selfIds.add(selfRegRow.label);
+	// 序号列（@N 口径）：归属模型在场且 windowIdByLabel 非空即出现（两线同口径）。
+	const windowIdByLabelOut = lastOwnershipModel?.available && lastOwnershipModel.windowIdByLabel.size > 0
+		? lastOwnershipModel.windowIdByLabel
+		: undefined;
+	const inputs: BoardRenderInputs = {
+		now: new Date(nowMs).toISOString(),
+		nowMs,
+		recentWindowMs: resolveRecentWindowMs(process.env),
+		...(ownership ? { ownership } : {}),
+		...(windowIdByLabelOut ? { windowIdByLabel: windowIdByLabelOut } : {}),
+		...(lastOwnershipModel?.available ? { ownershipModel: lastOwnershipModel } : {}),
+		...(opts?.projectionDegraded ? { projectionDegraded: opts.projectionDegraded } : {}),
+		identityOf,
+		anomalyLabels: opts?.anomalyLabels ?? computeAnomalyLabels(),
+		...(anomalyWindowContext() ? { anomalyWindows: anomalyWindowContext() } : {}),
+		// 本席单行化三件（归一单③）：判定集传入，渲染层就地合并。
+		selfIds,
+		...(selfIdentityTag ? { selfIdentityTag } : {}),
+		...(selfBudget ? { selfBudget } : {}),
+	};
+	return { inputs, selfIds, selfRegRow, snap };
+}
+
+/**
+ * 看板装配出口（方案 C 单一装配体；2026-11-26 取数面归一单②终态；2026-11-27
+ * board-inject-parity 单：渲染参数集亦归一——renderInputs 单一对象经本出口随
+ * 装配产物一并下发，所有消费线 renderBoard(records, renderInputs) 零拼参数）：看板文本唯一
  * 的装配逻辑物理所在——作用域（prepareBoard）、快照自报、本席单行（身份走
  * identityTagOf + label 取 registry 现势 + 预算标记并入）、身份解析、序号列、
  * 存活核对、历史折叠全部只在此发生。模块外不可直接调用（不导出）；外部唯一
@@ -821,49 +948,30 @@ function assembleBoard(
 	});
 	// tab_board 快照兑底行并入（数据面；仅当调用方提供了兑底集）。
 	const mergedScoped = opts?.snapshotRowsOverride ? [...rows, ...opts.snapshotRowsOverride] : rows;
-	// ③ 本席单行化（2026-11-26 取数面归一单③）：selfRow 自监控行退役——本席窗
-	// 在看板只渲染一行（即其 registry 行）。装配体计算 selfIds 判定集 + 本席身份
-	//（identityTagOf：selfIds 命中 + registry 席位形态）+ 预算标记（本席快照直取）
-	// 三件传入渲染层；渲染层对命中行就地换身份/预算标记，不再渲染第二行。
-	const selfIds = new Set([sessionId, ...(lastSessionId && lastSessionId !== sessionId ? [lastSessionId] : [])]);
-	const snap = lastSessionId ? readSnapshotFile(process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT, lastSessionId) : null;
-	const identityOf = identityTagResolver(selfIds);
-	// registry 现势行：按快照 sessionId（含 lastSessionId 别名）命中；无快照时按
-	// cwd project 命中 PM 席行（origin 大管家场地的显示面真源）。
-	const regRowLive = regRowsNow.filter((t) => !t.releasedAt);
-	// 命中第三跳改 basename 尾段比较（归一单③实修）：stripTail 只剥尾斜杠不剥段，
-	// cwd（可能带 /code 工作副本段）与 registry project 段数不等 → 恒不等，
-	// origin 无快照场地本席行命中必落空（单行化行源断供）。basename 口径与
-	// filterBoardRowsByScope projectKey 同源。
-	const selfRegRow =
-		(snap?.sessionId ? regRowLive.find((t) => t.sessionId === snap.sessionId) : undefined) ??
-		regRowLive.find((t) => [...selfIds].some((sid) => sid && (t.sessionId === sid))) ??
-		regRowLive.find((t) => t.project && stripTail(t.project).split(/[\\/]/).pop() === stripTail(process.cwd()).split(/[\\/]/).pop());
-	// 本席身份：registry 行在场走 identityTagOf 六形态；无行（裸窗 origin）回落纯
-	//「本席」。判定行在场即给（归一单③实修：渲染 selfIds 命中不依赖快照在场）。
-	const selfIdentityTag = selfRegRow
-		? identityTagOf({ label: selfRegRow.label, sessionId: selfRegRow.sessionId ?? snap?.sessionId, registrySeat: selfRegRow.seat }, selfIds)
-		: snap
-			? identityTagOf({ label: snap.label, sessionId: snap.sessionId }, selfIds)
-			: undefined;
-	// bash 预算闸门标记（2026-11-22 拍板④；归一单③并入本席行状态列旁）：非零才出现。
-	const bashBudgetTag = snap?.bashBudget
-		? [
-				snap.bashBudget.exempt > 0 ? `豁免 ${snap.bashBudget.exempt}` : "",
-				snap.bashBudget.rejects > 0 ? `拒 ${snap.bashBudget.rejects}` : "",
-			].filter(Boolean).join(" · ")
-		: "";
-	const selfBudget = selfRegRow
-		? {
-				...(bashBudgetTag ? { bashBudgetTag } : {}),
-				...(snap ? { turns: snap.turnCount } : {}),
-				...(snap && Number.isFinite(Date.parse(snap.startedAt)) ? { age: fmtDuration(nowMs - Date.parse(snap.startedAt)) } : {}),
-				...(snap && snap.usage.contextLevel != null ? { ctx: `${Math.round(snap.usage.contextLevel * 100)}%` } : {}),
-			}
-		: undefined;
-	// 本席行 = registry 行（归一单③）：registry 自席行不在现行集（快照/投影/台账
-	// 都可能缺席本席行）时并入一行——单行化的行源保证；已在场（含 sessionId 或
-	// label 命中）则不重复并入。
+	// 渲染完整参数集（board-inject-parity 单）：唯一拼装点，三件套/异常集/序号列全在
+	// assembleRenderInputs 一处；本行源保证所需的 selfRegRow/selfIds 从产物解构。
+	const bundle = assembleRenderInputs(sessionId, collected.ownership, nowMs, {
+		...(collected.projectionDegraded ? { projectionDegraded: collected.projectionDegraded } : {}),
+	});
+	const { selfIds, selfRegRow, snap } = bundle;
+	// 数据面 opts（视图形态：全史/detail/域过滤/折叠行数）叠加在唯一参数集上——
+	// 只替「视图形态」，渲染主参数（三件套/异常集/序号列/归属）仍是单一来源。
+	const renderInputs: BoardRenderInputs = {
+		...bundle.inputs,
+		...(opts?.allHistory ? { collapse: false as const } : {}),
+		...(opts?.detail ? { detail: true } : {}),
+		...(opts?.detailKind ? { detailKind: opts.detailKind } : {}),
+		...(opts?.stewardView ? { stewardView: true } : {}),
+		...(opts?.project ? { project: opts.project } : {}),
+		...(opts?.historyFold ? { historyFold: opts.historyFold } : {}),
+	};
+	// ③ 本席单行化（2026-11-26 取数面归一单③；board-inject-parity 单：三件套计算
+	// 已上收 assembleRenderInputs 唯一出口，此处只保行源合并）：selfRow 自监控行
+	// 退役——本席窗在看板只渲染一行（即其 registry 行），判定集/身份/预算标记经
+	// renderInputs 传入渲染层，渲染层对命中行就地换身份/预算标记。
+	// 本席行 = registry 行：registry 自席行不在现行集（快照/投影/台账都可能缺席
+	// 本席行）时并入一行——单行化的行源保证；已在场（含 sessionId 或 label 命中）
+	// 则不重复并入。
 	const selfRowMerged = mergedScoped.some(
 		(r) => (r.sessionId && selfIds.has(r.sessionId)) || (selfRegRow && r.label === selfRegRow.label),
 	);
@@ -871,13 +979,13 @@ function assembleBoard(
 		!selfRowMerged && selfRegRow
 			? [
 					...mergedScoped,
-					// project 取 registry 现势（PM 域收窄判据：行 project 必须 ∈ 本域，
+					// project 取 registry 现势（PM 域收窄判据：行 project 必须 ∈ 本域；
 					// 旧写法 stripTail(cwd) 含 /code 段曾恒不匹配 → 本席行被域滤掉）。
 					{
 						label: selfRegRow.label,
 						project: selfRegRow.project,
 						status: "running",
-						lastAt: snap?.lastEventAt ?? now.toISOString(),
+						lastAt: snap?.lastEventAt ?? new Date(nowMs).toISOString(),
 						// 本席行 = registry 行直投（归一单③行源保证）：不参与快照无主
 						// annotate 判定（collectRecords 之后并行），不折历史不标孤儿；
 						// 窗消亡的真实失平交存活核对行报警（单行化不吞报警器）。
@@ -885,40 +993,8 @@ function assembleBoard(
 					} as TabRecord,
 				]
 			: mergedScoped;
-	// 本席判定集补登记：registry 行 label（渲染层 selfIds 命中按 sessionId ?? label 判，
-	// 投影来的行可能缺 sessionId，label 命中兜底）。
-	if (selfRegRow) selfIds.add(selfRegRow.label);
-	const { ownership, projectionDegraded } = collected;
-	// 序号列（@N 口径）：归属模型在场且 windowIdByLabel 非空即出现（tab_board 与
-	// 注入线同口径；无 tmux 上下文两边都如实不出现）。
-	const windowIdByLabelOut = lastOwnershipModel?.available && lastOwnershipModel.windowIdByLabel.size > 0
-		? lastOwnershipModel.windowIdByLabel
-		: undefined;
-	const text = renderBoard(mergedFinal, {
-		now: now.toISOString(),
-		nowMs,
-		recentWindowMs: resolveRecentWindowMs(process.env),
-		ownership,
-		...(windowIdByLabelOut ? { windowIdByLabel: windowIdByLabelOut } : {}),
-		// 归属模型（2026-11-24 重构单）：本席归属窗核对三态走模型出口。
-		...(lastOwnershipModel?.available ? { ownershipModel: lastOwnershipModel } : {}),
-		...(projectionDegraded ? { projectionDegraded } : {}),
-		...(opts?.allHistory ? { collapse: false as const } : {}),
-		...(opts?.detail ? { detail: true } : {}),
-		...(opts?.detailKind ? { detailKind: opts.detailKind } : {}),
-		...(opts?.stewardView ? { stewardView: true } : {}),
-		identityOf,
-		// 本席单行化（2026-11-26 归一单③）：判定集三件传入，渲染层就地合并。
-		selfIds,
-		...(selfIdentityTag ? { selfIdentityTag } : {}),
-		...(selfBudget ? { selfBudget } : {}),
-		// P1 1.5 PM 镜头：被派遣会话（含 1.3 供给的项目管家）自动 project=本项目 过滤；
-		// origin（大管家/普通用户会话）不过滤，行为不变。
-		...(opts?.project ? { project: opts.project } : {}),
-		// tab_board full/detail 展开的历史折叠行数（数据参数；装配逻辑不分叉）。
-		...(opts?.historyFold ? { historyFold: opts.historyFold } : {}),
-	});
-	return { text, records: mergedScoped, ownership };
+	const text = renderBoard(mergedFinal, renderInputs);
+	return { text, records: mergedScoped, ownership: collected.ownership };
 }
 
 /**
@@ -1450,29 +1526,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 		}
 	};
 
-	/** 当前成立的异常信号指纹集（E2；同时用于看板行标异常与 presentedAnomaly 登记）。 */
-	const activeAnomalyFingerprints = (): Set<string> => {
-		const out = new Set<string>();
-		try {
-			const liveRoot = process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT;
-			const own = cachedOwnershipContext();
-			for (const s of scanAnomalySignals(
-				{
-					stateRoot: liveRoot,
-					mailboxDir: MAILBOX_DIR,
-					...(own ? { windowIdByLabel: own.windowIdByLabel, aliveWindowIds: own.aliveWindowIds } : {}),
-				},
-				resolveThresholds(process.env),
-				Date.now(),
-			)) {
-				out.add(s.tabLabel);
-			}
-		} catch (e) {
-			/* 扫描失败：不标异常（保守不虚报）；不再全哑（单 12）——这是异常指纹失明点 */
-			logGateDebug(`anomaly fingerprint scan failed: ${e instanceof Error ? e.message : String(e)}`);
-		}
-		return out;
-	};
+	/** 当前成立的异常信号指纹集（E2）：薄委托模块级 computeAnomalyLabels 唯一出口。 */
+	const activeAnomalyFingerprints = computeAnomalyLabels;
+
 	// 锚点②③桥接：异常集扫描器在声明之后回填（函数引用使用时才解引用，无 TDZ 问题）
 	activeAnomalyFingerprintsRef = activeAnomalyFingerprints;
 
@@ -1575,11 +1631,14 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 直推），但看板**行本身**可能没变（回执/销读这类过程事件）——那种情况下不再起回合，
 		// 最多当一次免检尾巴；本回合已投过则彻底静默。见 wakeDeliveryForm 三选一注释。
 		let form: "turn" | "tail" | "silent" = "turn";
-		const line0 = renderBoard(records, {
+		// 注入线零拼参数（board-inject-parity 单结构归一）：与装配体同源消费同一
+		// renderInputs 完整参数集（assembleRenderInputs 唯一出口）——本席三件套/
+		// 异常集/序号列/归属模型与装配线逐字节同参，漏传病灶物理消灭。
+		const renderInputs = assembleRenderInputs(sid, ownership, Date.now(), {
 			anomalyLabels,
 			...(anomalyWindows ? { anomalyWindows } : {}),
-			ownership,
-		});
+		}).inputs;
+		const line0 = renderBoard(records, renderInputs);
 		const line = line0;
 		const now = new Date().toISOString();
 		if (source === "idle" && !evidence?.length) {
@@ -1620,7 +1679,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 					// 免检尾巴：定制卡 + triggerTurn:false（不新开回合、不消耗唤醒预算）
 					const tailContent = line;
 					(activePi ?? pi).sendMessage(
-						{ customType: "tab-counts", content: tailContent, display: true, details: { at: now, source, tail: true } },
+						{ customType: MSG_COUNTS, content: tailContent, display: true, details: { at: now, source, tail: true } },
 						{ triggerTurn: false },
 					);
 					tailSentThisTurn = true;
@@ -1662,7 +1721,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 				}
 				const content = baseContent;
 				(activePi ?? pi).sendMessage(
-					{ customType: "tab-counts", content, display: true, details: { at: now, source } },
+					{ customType: MSG_COUNTS, content, display: true, details: { at: now, source } },
 					{ triggerTurn: false },
 				);
 				tailSentThisTurn = true;
@@ -1861,6 +1920,20 @@ export default function boardExtension(pi: ExtensionAPI) {
 	unified.registerUnified(pi);
 
 	pi.registerMessageRenderer<{ at?: string }>(MSG_BOARD, (message, { outputPad }, theme) => {
+		const raw = typeof message.content === "string" ? message.content : "";
+		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
+		box.addChild(new Text(raw, 0, 0));
+		return box;
+	});
+
+	// 注入卡渲染器（board-inject-parity 单②取舍记录）：[tab-counts] 标签是协议
+	// 标识泄漏（sendMessage 的 customType 是机械路由键，不该进呈现面）。内核
+	// registerMessageRenderer 支持 custom message 定制渲染（dist/modes/interactive/
+	// components/custom-message.js：customRenderer 在场即整卡交扩展画，缺省才画
+	// `[customType]` 头）——注册后呈现只画正文，与 MSG_BOARD 等本扩展其余卡同款
+	// 样板（Box + Text）。选 renderer 而非换 customType/改前缀：协议键保持稳定
+	//（wake-delivery-form 等测试与留痕按 customType=tab-counts 对账），零兼容面。
+	pi.registerMessageRenderer(MSG_COUNTS, (message, { outputPad }, theme) => {
 		const raw = typeof message.content === "string" ? message.content : "";
 		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
 		box.addChild(new Text(raw, 0, 0));
