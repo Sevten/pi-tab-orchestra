@@ -804,7 +804,7 @@ export interface RenderInputsBundle {
 
 /**
  * 渲染完整参数集装配（唯一出口，board-inject-parity 单 2026-11-27 结构归一）：
- * 本席三件套（selfIds/selfIdentityTag/selfBudget：预算标记+轮数+时长+上下文）、
+ * 本席三件套（selfIds/selfIdentityTag：身份+轮数+时长+上下文）、
  * identityOf、异常集、序号列/归属模型——全部渲染所需参数只在此处拼装一次；
  * 所有取数线（装配体/pushBoard idle/搭便车/未来调用点）一律
  * `renderBoard(records, renderInputs)` 消费同一对象，参数清单靠人肉对齐的
@@ -839,16 +839,19 @@ export function assembleRenderInputs(
 		: snap
 			? identityTagOf({ label: snap.label, sessionId: snap.sessionId }, selfIds)
 			: undefined;
-	// bash 预算闸门标记（2026-11-22 拍板④；归一单③并入本席行状态列旁）：非零才出现。
-	const bashBudgetTag = snap?.bashBudget
-		? [
-				snap.bashBudget.exempt > 0 ? `豁免 ${snap.bashBudget.exempt}` : "",
-				snap.bashBudget.rejects > 0 ? `拒 ${snap.bashBudget.rejects}` : "",
-			].filter(Boolean).join(" · ")
-		: "";
+	// bash 预算闸门标记退役（budget-tag-retire 单，2026-11-27 用户拍板）：看板「豁免 N · 拒 N」
+	// 呈现面整体摘除。完整归因，防后人把同类标记加回来：
+	// ① 状态生命周期错配：预算状态生命周期=单回合（handlers.ts input 时 bashBudgetReset），
+	//    而看板展示的是随时会过期的状态——展示过期状态比不展示更糟；
+	// ② 行动价值为零：被拒时工具结果+卡片当场可见，管家正在体验约束，无需看板复述；
+	// ③ 竞态面根治：写者（handlers.ts setBashBudget 记账线）与读者（本渲染链）同监听
+	//    input 事件，执行顺序无约定——渲染先跑即读到上回合遗留计数（用户实测：注入卡显示
+	//    「拒 4」而实际本回合已清零）。标记退役=读者消失=竞态面消灭。
+	// 所有权边界原则：呈现面读跨模块写状态前必须自问「这值在我读到时还成立吗」。
+	// 快照记账字段（domain/snapshot.ts bashBudget + handlers.ts setBashBudget）保留不动——
+	// violation-state 跨回合存活依赖快照，退役的只是呈现面。
 	const selfBudget: SelfBudgetTag | undefined = selfRegRow
 		? {
-				...(bashBudgetTag ? { bashBudgetTag } : {}),
 				...(snap ? { turns: snap.turnCount } : {}),
 				...(snap && Number.isFinite(Date.parse(snap.startedAt)) ? { age: fmtDuration(nowMs - Date.parse(snap.startedAt)) } : {}),
 				...(snap && snap.usage.contextLevel != null ? { ctx: `${Math.round(snap.usage.contextLevel * 100)}%` } : {}),

@@ -2143,7 +2143,7 @@ test("身份列断言（本席单行化）：本席 registry 行走 identityTagO
 	assert.match((await mk(undefined, "self-bare-row")).line ?? "", /\[本席\]/, "无席位行 → 纯 [本席]");
 });
 
-test("预算标记并入（2026-11-26 归一单③）：本席快照 bashBudget 非零 → registry 行状态列旁缀豁免/拒", async () => {
+test("预算标记退役（budget-tag-retire 2026-11-27）：本席快照 bashBudget 非零 → 行仍在但不再旁缀豁免/拒（竞态面消灭：写者记账线/读者渲染线同监听 input 无顺序约定）", async () => {
 	const h = makeLiveHarness();
 	const regFile = join(h.dir, "registry.json");
 	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "budget-pm", project: process.cwd(), windowId: "@6", sessionId: "sess-budget", seat: "pm" }] }));
@@ -2173,8 +2173,7 @@ test("预算标记并入（2026-11-26 归一单③）：本席快照 bashBudget 
 		const text = (await mod.assembleBoardWithTmux([], "sess-budget", { ownershipOverride: { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false } })).text;
 		const line = text.split("\n").find((l: string) => l.includes("budget-pm"));
 		assert.ok(line, "本席行在场");
-		assert.match(line ?? "", /豁免 1/, "豁免标记并入本席行");
-		assert.match(line ?? "", /拒 2/, "拒标记并入本席行");
+		assert.ok(!(line ?? "").includes("豁免 1") && !(line ?? "").includes("拒 2"), "预算标记不再呈现（已退役；快照记账字段保留）");
 		const selfLines = text.split("\n").filter((l: string) => l.includes("budget-pm"));
 		assert.equal(selfLines.length, 1, "本席窗单行");
 	} finally {
@@ -2317,7 +2316,8 @@ test("渲染参数集出口：assembleRenderInputs 导出且返回 inputs/selfId
 		await handlers2.get("session_start")!({}, { sessionManager: { getSessionId: () => "sess-ri", getEntries: () => [] } });
 		const b = mod.assembleRenderInputs("sess-ri", { available: false, windowIdByLabel: new Map(), aliveWindowIds: new Set() }, Date.now(), {});
 		assert.ok(b.inputs.selfIds instanceof Set, "inputs.selfIds 判定集在场");
-		assert.equal(b.inputs.selfBudget && (b.inputs.selfBudget as { bashBudgetTag?: string }).bashBudgetTag, "豁免 1 · 拒 2", "预算标记进参数集（注入线同参的前提）");
+		assert.ok(b.inputs.selfBudget && typeof (b.inputs.selfBudget as { turns?: number }).turns === "number", "轮数仍进参数集；预算标记已退役（budget-tag-retire）");
+		assert.ok(!(b.inputs.selfBudget as { bashBudgetTag?: string }).bashBudgetTag, "参数集无预算标记（budget-tag-retire 退役）");
 		assert.equal(b.inputs.selfIdentityTag, "本席=管家", "本席身份进参数集");
 		assert.equal(b.selfRegRow?.label, "inputs-pm", "registry 现势本席行（行源保证件）");
 		assert.ok(b.inputs.anomalyLabels instanceof Set, "异常集进参数集（装配/注入不再各扫一遍）");
@@ -2328,7 +2328,7 @@ test("渲染参数集出口：assembleRenderInputs 导出且返回 inputs/selfId
 	}
 });
 
-test("注入线 ≡ 装配线（board-inject-parity 核心断言）：同刻同参渲染逐字节一致，预算标记两线同现", async () => {
+test("注入线 ≡ 装配线（board-inject-parity 核心断言）：同刻同参渲染逐字节一致，身份/序号列两线同现；预算标记两线同不呈现（budget-tag-retire）", async () => {
 	const h = makeLiveHarness();
 	const regFile = join(h.dir, "registry.json");
 	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "parity-pm", project: process.cwd(), windowId: "@7", sessionId: "sess-parity", seat: "pm" }] }));
@@ -2358,8 +2358,8 @@ test("注入线 ≡ 装配线（board-inject-parity 核心断言）：同刻同�
 		// 装配线（/tab-board / tab_board 同一出口）
 		const assembly = (await mod.assembleBoardWithTmux(h.entries, "sess-parity", { ownershipOverride: { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false } })).text;
 		const selfLine = assembly.split("\n").find((l: string) => l.includes("parity-pm")) ?? "";
-		assert.match(selfLine, /豁免 3/, "装配线：预算标记在场");
 		assert.match(selfLine, /本席=管家/, "装配线：本席身份在场");
+		assert.ok(!selfLine.includes("豁免") && !selfLine.includes("拒 1"), "装配线：预算标记不再呈现（budget-tag-retire）");
 		assert.match(assembly.split("\n").find((l: string) => l.includes("标签")) ?? "", /序号/, "装配线：序号列表头在场");
 	} finally {
 		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
@@ -2426,11 +2426,10 @@ test("注入线 ≡ 装配线逐字节（parity 核心）：同刻同参渲染�
 		// 归一化时间戳后逐行一致（nowMs 差 ≤ 数秒，年龄/时刻列同一函数同一时刻差可容忍）
 		const normL = (t: string) => t.split("\n").map((l) => l.replace(/@ .*/, "@ NOW").replace(/\d+m\b/g, "Nm"));
 		assert.deepEqual(normL(injected), normL(assembly), "注入线 ≡ 装配线逐行一致（同参同一渲染函数的机械结果）");
-		// 预算标记两线同现（用户实测差异①回归锁定）
+		// 预算标记两线同不呈现（budget-tag-retire 2026-11-27 退役；快照记账字段保留）
 		for (const [name, text] of [["装配线", assembly], ["注入线", injected]] as const) {
 			const line = text.split("\n").find((l) => l.includes("parity-pm")) ?? "";
-			assert.match(line, /豁免 3/, `${name}：预算标记「豁免 3」在场`);
-			assert.match(line, /拒 1/, `${name}：拒标记在场`);
+			assert.ok(!line.includes("豁免") && !line.includes("拒 1"), `${name}：预算标记不再呈现（退役后两线一致）`);
 			assert.match(line, /本席=管家/, `${name}：本席身份在场`);
 		}
 	} finally {

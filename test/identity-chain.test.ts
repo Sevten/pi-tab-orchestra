@@ -64,7 +64,7 @@ test("⑤ mock 同形态数据端到端：pm+auto-adopted 行渲染 [管家]（�
 	assert.match(text, /\[管家\] +\| pm-row/, "他视角：PM 席 + 认领型 → [管家]（修复前实测 [认领]）");
 });
 
-test("⑥ 预算标记并入（2026-11-26 归一单③）：selfBudget.bashBudgetTag 进本席行状态列，他席行不受影响", () => {
+test("⑥ 预算标记退役（budget-tag-retire 2026-11-27）：本席行不再旁缀「豁免 N · 拒 N」，轮数/上下文并入不受影响，他席行同样无标记", () => {
 	const rows = [
 		{ label: "pm-row", project: "/p", status: "running" as const, lastAt: "", sessionId: "s-pm" },
 		{ label: "w-1", project: "/p", status: "running" as const, lastAt: "", sessionId: "s-w" },
@@ -72,10 +72,11 @@ test("⑥ 预算标记并入（2026-11-26 归一单③）：selfBudget.bashBudge
 	const text = renderBoard(rows as never, {
 		selfIds: new Set(["s-pm"]),
 		selfIdentityTag: "本席=管家",
-		selfBudget: { bashBudgetTag: "豁免 1 · 拒 2", turns: 7, ctx: "42%" },
+		selfBudget: { turns: 7, ctx: "42%" },
 	});
 	const selfLine = text.split("\n").find((l) => l.includes("pm-row")) ?? "";
-	assert.match(selfLine, /豁免 1 · 拒 2/, "预算标记并入本席行状态列");
+	assert.ok(!selfLine.includes("豁免") && !selfLine.includes("拒"), "本席行无预算标记（已退役）");
+	assert.match(selfLine, /7轮/, "轮数并入不受影响");
 	const wLine = text.split("\n").find((l) => l.includes("w-1")) ?? "";
 	assert.ok(!wLine.includes("豁免"), "他席行无预算标记");
 });

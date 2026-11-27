@@ -224,7 +224,9 @@ test("⑦ 事件留痕：reject/grant 判定推动计数可见；事件载荷源
 	assert.match(src, /setBashBudget/, "快照自报（看板标记数据源）");
 	assert.match(src, /registerBashBudgetExemptTool/, "豁免工具注册（session_start 一次注册）");
 	const core = readFileSync(join(import.meta.dirname, "..", "domain", "board", "board-render.ts"), "utf8");
-	assert.match(core, /bashBudgetTag/, "board-core selfRow 闸门标记字段");
+	// budget-tag-retire 退役断言：代码用法零残留（SelfBudgetTag 注释里的沿革提及除外）。
+	assert.doesNotMatch(core, /selfBudget\?\.bashBudgetTag/, "渲染层预算标记拼接已退役");
+	assert.doesNotMatch(core, /bashBudgetTag\?/, "SelfBudgetTag 接口不再含 bashBudgetTag 字段");
 });
 
 /* ---- 卡文案内容（出路与教育全在卡里）---- */
