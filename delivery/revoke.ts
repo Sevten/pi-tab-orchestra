@@ -22,6 +22,7 @@
  */
 
 import { discardDownlink, writeDownlink, listDownlinksFor, type DownlinkEnvelope } from "./downlink.ts";
+import { getBlob } from "../core/events.ts";
 import type { TabEvent } from "../core/events.ts";
 
 /** 回执三态的机械两值：unconsumed = 已撤回（物理移除）；notified = 已通知。 */
@@ -35,6 +36,8 @@ export interface RevokeDecisionInput {
 	events: readonly TabEvent[];
 	/** 显式目标 downlinkId；缺省 = 该 tab 最新一条未消费下行。 */
 	deliveryId?: string;
+	/** 目标会话 id（query 模式与报错分型用：事件按 session 过滤，防跨会话误判）。 */
+	sessionId?: string;
 }
 
 export interface RevokeDecision {
@@ -59,6 +62,8 @@ export function planRevoke(i: RevokeDecisionInput): RevokeDecision {
 	const emittedDownlinkIds = new Set<string>();
 	const revokedIds = new Set<string>();
 	for (const e of i.events) {
+		// sessionId 在场时事件按会话过滤（报错分型/幂等判定不跨会话误吸）。
+		if (i.sessionId !== undefined && e.sessionId !== i.sessionId) continue;
 		if (e.type === "downlink" && typeof e["downlinkId"] === "string") emittedDownlinkIds.add(e["downlinkId"] as string);
 		else if (e.type === "revoke" && typeof e["downlinkId"] === "string") revokedIds.add(e["downlinkId"] as string);
 	}
@@ -69,16 +74,28 @@ export function planRevoke(i: RevokeDecisionInput): RevokeDecision {
 		}
 		if (i.pending.some((d) => d.id === id)) return { ok: true, outcome: "unconsumed", downlinkId: id };
 		if (emittedDownlinkIds.has(id)) return { ok: true, outcome: "notified", downlinkId: id };
-		return { ok: false, error: `no downlink with id ${id} (unknown deliveryId)` };
-	}
-	// 缺省语义：该 tab 最新一条未消费下行（队列按文件名排序，末尾 = 最新）。
-	if (i.pending.length === 0) {
 		return {
 			ok: false,
 			error:
-				"no unconsumed downlink in this tab's queue (nothing to fully retract); " +
-				"pass deliveryId to send a revoke notice for an already-consumed downlink",
+				`no downlink with id ${id} (unknown deliveryId)` +
+				// 报错分型（revoke-query-mode 单，2026-11-27）：steer 注入不经下行队列索引，
+				// 每个报错告诉调用者下一步怎么走。
+				"（若为 tab_steer 注入的消息，其不经下行队列索引，无法通过本工具撤回——请直接派发替换任务书）",
 		};
+	}
+	// 缺省语义：该 tab 最新一条未消费下行（队列按文件名排序，末尾 = 最新）。
+	if (i.pending.length === 0) {
+		// 报错分型（revoke-query-mode 单，2026-11-27）：说结论不说「撤不了」。
+		// 有 downlink 事件（最新任务书已消费注入）→ 引导通知路径；完全无下行记录 → 如实说。
+		if (emittedDownlinkIds.size > 0) {
+			return {
+				ok: false,
+				error:
+					"该 tab 无未消费下行（最新任务书已消费注入），物理撤回不可用；" +
+					"如需作废已注入消息请传 deliveryId 发 [revoke] 通知（或先 query:true 查下行三态清单）",
+			};
+		}
+		return { ok: false, error: "该 tab 无下行记录" };
 	}
 	const latest = i.pending[i.pending.length - 1]!;
 	if (revokedIds.has(latest.id)) return { ok: true, outcome: "unconsumed", downlinkId: latest.id, idempotent: true };
@@ -162,3 +179,130 @@ export function revokeResultText(r: RevokeExecution, opts: { label: string; reas
 
 /** listDownlinksFor 转出口（工具层 import 收敛；测试/调用方也可直用）。 */
 export { listDownlinksFor };
+
+/* ------------------------------------------------------------------ */
+/* query 只读模式（revoke-query-mode 单，2026-11-27 用户拍板）          */
+/* ------------------------------------------------------------------ */
+
+/** 三态清单单条形态。 */
+export interface DownlinkQueryItem {
+	id: string;
+	/** 任务书（task:true）标记。 */
+	task?: boolean;
+	/** 机械摘要（正文首非空行 ≤40 字，零 LLM）。 */
+	summary?: string;
+	/** 事件时刻（ISO）；pending 态为队列序位 `#N`。 */
+	at?: string;
+	/** revoke 事件附带 outcome。 */
+	outcome?: string;
+	/** revoke 事件附带 reason。 */
+	reason?: string;
+}
+
+export interface DownlinkQueryInput {
+	/** 目标会话 id（事件过滤键）。 */
+	sessionId: string;
+	/** 当前未消费下行队列（listDownlinksFor 现取后按会话过滤，调用方传入）。 */
+	pending: readonly DownlinkEnvelope[];
+	/** 全量 tab 事件（readAllTabEvents）。 */
+	events: readonly TabEvent[];
+	/** blob 还原根（stateRoot；缺省不做摘要还原）。 */
+	blobRoot?: string;
+	/** blob 读取函数（可注入替身；缺省 core/events getBlob）。 */
+	blobRead?: (root: string, ref: string) => string;
+	/** 已消费清单条数上限（默认 5，最新在后）。 */
+	consumedLimit?: number;
+}
+
+export interface DownlinkQueryResult {
+	/** 排队中（未消费，按队列序）。 */
+	pending: DownlinkQueryItem[];
+	/** 已消费（downlink 事件投影 − 当前 pending，最近 K 条）。 */
+	consumed: DownlinkQueryItem[];
+	/** 已撤回（revoke 事件标记）。 */
+	revoked: DownlinkQueryItem[];
+}
+
+/** 机械摘要：正文首非空行 ≤40 字（零 LLM）。 */
+export function firstLineSummary(text: string | undefined): string {
+	const line = (text ?? "").split("\n").map((l) => l.trim()).find((l) => l.length > 0) ?? "";
+	return line.length > 40 ? `${line.slice(0, 40)}…` : line;
+}
+
+const summaryFromBlob = (
+	root: string | undefined,
+	read: ((r: string, ref: string) => string) | undefined,
+	ref: unknown,
+): string | undefined => {
+	if (!root || !read || typeof ref !== "string" || !ref) return undefined;
+	try {
+		return firstLineSummary(read(root, ref));
+	} catch {
+		return undefined; // 宁缺勿假
+	}
+};
+
+/**
+ * 下行三态清单（query 只读模式，纯读零副作用零 LLM）：数据源 =
+ * listDownlinksFor（pending，队列序）+ 事件流 downlink/revoke 投影（consumed/revoked）。
+ * 不碰队列不写事件——撤回通道选择序（CHARTER-PM §四）的先查一步。
+ * 判定链与 planRevoke 同源：downlink 事件在场 = 已入队过；revoke 事件在场 =
+ * 已撤回（revoked 优先呈现）；仍挂当前 pending 队列 = 未消费。
+ */
+export function planDownlinkQuery(i: DownlinkQueryInput): DownlinkQueryResult {
+	const read = i.blobRead ?? getBlob;
+	const pendingIds = new Set(i.pending.map((d) => d.id));
+	const revoked = new Map<string, DownlinkQueryItem>();
+	const consumed = new Map<string, DownlinkQueryItem>();
+	for (const e of i.events) {
+		if (e.sessionId !== i.sessionId) continue;
+		if (e.type === "revoke" && typeof e["downlinkId"] === "string") {
+			revoked.set(e["downlinkId"] as string, {
+				id: e["downlinkId"] as string,
+				at: e.at,
+				...(typeof e["outcome"] === "string" ? { outcome: e["outcome"] as string } : {}),
+				...(typeof e["reason"] === "string" ? { reason: e["reason"] as string } : {}),
+			});
+		} else if (e.type === "downlink" && typeof e["downlinkId"] === "string") {
+			const id = e["downlinkId"] as string;
+			consumed.set(id, {
+				id,
+				at: e.at,
+				...(e["task"] === true ? { task: true } : {}),
+				...(summaryFromBlob(i.blobRoot, read, e["bodyRef"]) !== undefined
+					? { summary: summaryFromBlob(i.blobRoot, read, e["bodyRef"]) }
+					: {}),
+			});
+		}
+	}
+	const pendingEnvelopes: DownlinkQueryItem[] = i.pending.map((d, idx) => ({
+		id: d.id,
+		...(d.task === true ? { task: true } : {}),
+		summary: firstLineSummary(d.text),
+		at: `#${idx + 1}`,
+	}));
+	// 已消费 = downlink 事件投影 − 当前 pending − 已撤回（revoked 优先，未消费撤回的条目不会真正消费）。
+	const consumedList = [...consumed.values()].filter((c) => !pendingIds.has(c.id) && !revoked.has(c.id));
+	const limit = i.consumedLimit ?? 5;
+	return {
+		pending: pendingEnvelopes,
+		consumed: consumedList.slice(Math.max(0, consumedList.length - limit)),
+		revoked: [...revoked.values()],
+	};
+}
+
+/** query 回执文案（人读三态清单；每态可空）。 */
+export function formatDownlinkQueryText(r: DownlinkQueryResult, label: string): string {
+	const line = (it: DownlinkQueryItem) =>
+		`  - ${it.id}${it.task ? " [任务书]" : ""}${it.summary ? ` · ${it.summary}` : ""}` +
+		`${it.at && !it.at.startsWith("#") ? ` · ${it.at}` : ""}${it.reason ? ` · reason: ${it.reason}` : ""}`;
+	const parts: string[] = [`下行三态清单（${label}，只读查询，零副作用）：`];
+	parts.push(`排队中 ${r.pending.length} 条（未消费，物理撤回可用）：`);
+	parts.push(...(r.pending.length ? r.pending.map(line) : ["  （无）"]));
+	parts.push(`已消费（最近 ${r.consumed.length} 条）：`);
+	parts.push(...(r.consumed.length ? r.consumed.map(line) : ["  （无）"]));
+	parts.push(`已撤回 ${r.revoked.length} 条（revoke 事件标记）：`);
+	parts.push(...(r.revoked.length ? r.revoked.map(line) : ["  （无）"]));
+	parts.push("改已发指令前先看此单：未消费 → 直接 revoke（物理撤回零污染）；已消费 → 派替换任务书，不试 revoke。");
+	return parts.join("\n");
+}

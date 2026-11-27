@@ -28,7 +28,13 @@ import { anchorWakeBaseline } from "../board/board.ts";
 import { ctlSocketPath } from "../domain/snapshot.ts";
 import { writeDownlink } from "../delivery/downlink.ts";
 import { listDownlinksFor } from "../delivery/downlink.ts";
-import { planRevoke, executeRevoke, revokeResultText } from "../delivery/revoke.ts";
+import {
+	planRevoke,
+	executeRevoke,
+	revokeResultText,
+	planDownlinkQuery,
+	formatDownlinkQueryText,
+} from "../delivery/revoke.ts";
 import { projectName } from "../dispatch/dispatch.ts";
 import { selfTabRecordBySession, markerFromIdentity } from "../core/self-tab.ts";
 import { sourceCoordsLine } from "../dispatch/templates.ts";
@@ -256,9 +262,19 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			"(mechanical layer only guarantees the marker arrives). Default: retracts the NEWEST unconsumed downlink " +
 			"of that tab (zero-arg quick form); pass deliveryId to target a specific one (or to send a revoke notice " +
 			"for an already-consumed downlink). Idempotent: re-revoking the same id is a no-op. Receipt distinguishes " +
-			"retracted (queue removal) vs notified ([revoke] notice queued) vs cannot-retract-only-notify (consumed).",
+			"retracted (queue removal) vs notified ([revoke] notice queued) vs cannot-retract-only-notify (consumed). " +
+			"Read-only QUERY mode ({query:true}): returns the tab's downlink three-state list (pending in order / " +
+			"recently consumed from the event projection / revoked markers) with ZERO side effects — no queue touch, " +
+			"no events. Before revoking or replacing an already-sent instruction, query first: unconsumed → revoke " +
+			"(physical retraction, zero pollution); consumed → dispatch a replacement task book, do NOT try revoke.",
 		parameters: Type.Object({
 			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
+			query: Type.Optional(
+				Type.Boolean({
+					description:
+						"true = read-only three-state downlink list (pending/consumed/revoked), zero side effects; no revoke happens.",
+				}),
+			),
 			deliveryId: Type.Optional(
 				Type.String({
 					description:
@@ -286,9 +302,22 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				return textResult(String(resolved.error));
 			}
 			try {
+				const allEvents = readAllTabEvents(resolveStateRoot());
+				const pending = listDownlinksFor(s.mailboxDir, resolved.sessionId);
+				// query 只读模式（revoke-query-mode 单，2026-11-27）：三态清单，零副作用。
+				if (params.query === true) {
+					const q = planDownlinkQuery({
+						sessionId: resolved.sessionId,
+						pending,
+						events: allEvents,
+						blobRoot: resolveStateRoot(),
+					});
+					return textResult(formatDownlinkQueryText(q, resolved.label));
+				}
 				const decision = planRevoke({
-					pending: listDownlinksFor(s.mailboxDir, resolved.sessionId),
-					events: readAllTabEvents(resolveStateRoot()),
+					pending,
+					events: allEvents,
+					sessionId: resolved.sessionId,
 					...(params.deliveryId ? { deliveryId: params.deliveryId } : {}),
 				});
 				if (!decision.ok) return textResult(`Error: ${decision.error}`);
