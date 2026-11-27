@@ -23,7 +23,6 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { shortBusId, decodeBusIdMs } from "../core/events.ts";
-import { formatEvidence, type Evidence } from "../domain/evidence.ts";
 import { resolveKickTtlMs } from "../dispatch/kickoff.ts";
 import {
 	cleanStaleDownlinks,
@@ -41,18 +40,6 @@ export {
 	MAILBOX_INTERVAL_ENV_VAR,
 } from "../core/tab-env.ts";
 
-/** Question channel payload (tab→origin 提问；答案经 ctl steer 回 tab）。 */
-export interface QuestionPayload {
-	/** 问题正文。 */
-	text: string;
-	/** 提问 tab 的会话 id —— origin 回程 ctl socket 的寻址依据。 */
-	tabSessionId: string;
-}
-
-/**
- * 补录十三（通信架构 v2）：settle 自动投递信封的 kind 字段。
- * 忘标兜底按「结论」处理并标「未分类」——错标零损失，禁止丢弃或延迟。
- */
 /**
  * 补录十七（§8-4）：系统通知子类——tombstone/watchdog/tab-error 三类事件迁入
  * 统一队列后经 delivery 信封投递（sender=system, kind=系统通知）；system 字段
@@ -95,16 +82,6 @@ export interface DeliveryPayload {
 	inReplyTo?: string;
 }
 
-/** tab 空闲自退留痕（tab→origin：告知“我走了”，含 sessionId 与退出时间）。 */
-export interface TombstonePayload {
-	/** 自退 tab 的会话 id（origin 侧据此清理它的挂起问题）。 */
-	sessionId: string;
-	/** 退出时间（ISO）。 */
-	exitedAt: string;
-	/** 生效的空闲阈值（分钟）。 */
-	idleMinutes: number;
-}
-
 /**
  * 源头即时推送（补录四②）：异常按「有无事件源」分通道——API 错误风暴有事件源
  * （tab 亲耳听见），达阈值即经既有 mailbox 投信携带错误原文；每 episode 仅一封
@@ -123,7 +100,7 @@ export interface Mail {
 	/** Unique id (also the file basename without .json). */
 	id: string;
 	/** Mail channel; absent = report (the original, and still the default). */
-	kind?: "report" | "question" | "delivery" | "tombstone" | "watchdog" | "tab-error" | "downlink" | "urgent";
+	kind?: "report" | "delivery" | "watchdog" | "tab-error" | "downlink" | "urgent";
 	/** Session id of the origin — the mailbox "address". */
 	originSessionId: string;
 	/**
@@ -134,10 +111,9 @@ export interface Mail {
 	to?: string[];
 	/** Sending tab identification, for the injected prefix line. */
 	from: { label: string; project: string; sessionId?: string };
-	/** Report body (kind = report). */
+	/** Report body (kind = report)。旧式报告信封生产者已退役（补录十三），
+	 *  仅 watchdog 信封仍复用本字段承载告警正文。 */
 	report?: string;
-	/** Question body (kind = question). */
-	question?: QuestionPayload;
 	/** settle 自动投递信封正文（kind = delivery，补录十三）。 */
 	delivery?: DeliveryPayload;
 	/** 紧急唤醒（kind = urgent，2026-11-12 讨论留痕落地）：tab 侧唯一允许直接
@@ -146,12 +122,8 @@ export interface Mail {
 	urgent?: UrgentPayload;
 	/** 作废标记（单 1 必修 4）：来信方无法核实的投递转死信后打标，不再参与消费。 */
 	voided?: { at: string; reason: string };
-	/** Self-exit notice body (kind = tombstone). */
-	tombstone?: TombstonePayload;
 	/** Tab-side provider-error notice body (kind = tab-error). */
 	error?: ErrorMailPayload;
-	/** P1 git-state companion of a report (mechanically collected). */
-	evidence?: Evidence | null;
 	at: string;
 }
 
@@ -180,14 +152,6 @@ export function isUrgentReason(v: unknown): v is (typeof URGENT_REASONS)[number]
 /** Is this mail body complete enough to deliver? Malformed files are dropped. */
 function isDeliverable(parsed: Mail | null | undefined): boolean {
 	if (!parsed || typeof parsed.originSessionId !== "string") return false;
-	if (parsed.kind === "question") {
-		return (
-			typeof parsed.question?.text === "string" &&
-			Boolean(parsed.question.text.trim()) &&
-			typeof parsed.question.tabSessionId === "string" &&
-			Boolean(parsed.question.tabSessionId)
-		);
-	}
 	if (parsed.kind === "delivery") {
 		const d = parsed.delivery;
 		const bodyOk =
@@ -209,13 +173,6 @@ function isDeliverable(parsed: Mail | null | undefined): boolean {
 			Boolean(u.fact.trim()) &&
 			typeof u.tabSessionId === "string" &&
 			Boolean(u.tabSessionId)
-		);
-	}
-	if (parsed.kind === "tombstone") {
-		return (
-			typeof parsed.tombstone?.sessionId === "string" &&
-			Boolean(parsed.tombstone.sessionId) &&
-			typeof parsed.tombstone.exitedAt === "string"
 		);
 	}
 	if (parsed.kind === "watchdog") {
@@ -465,11 +422,11 @@ export function cleanExpired(
 	return removed;
 }
 
-/** 不过期邮件：问题（在等的决定）与 settle 投递（未消化的原文）都不丢。 */
+/** 不过期邮件：settle 投递（未消化的原文）不丢；旧式 question 豁免已随问答通道退役。 */
 function isStickyMail(path: string): boolean {
 	try {
 		const parsed = JSON.parse(readFileSync(path, "utf8")) as Mail;
-		return parsed?.kind === "question" || parsed?.kind === "delivery";
+		return parsed?.kind === "delivery";
 	} catch {
 		return false; // unreadable: let it be collected
 	}
@@ -568,31 +525,4 @@ export function startPolling(opts: PollingOptions): PollingHandle {
 			clearInterval(timer);
 		},
 	};
-}
-
-/**
- * 唤醒意图判据（单 1 必修 6，结构化、不看正文）：系统通知子类为 urge。
- * 正文里出现 "[watchdog·催办]" 之类的字符串**不算**——子串匹配曾
- * 让「文案改一个字就丢唤醒」成为真实故障模式。
- *
- * 自由布尔 wake 已删（2026-11-12 紧急唤醒通道落地：发方唤醒只能走封闭理由码
- * 的 tab_urgent/kind:"urgent" 通道，kind:"urgent" 在收侧不走本判定——它直接
- * 唤醒并落 urgent-wake 事件）。催办（urge）本身不直接唤醒：只落 wake-suppressed
- * （reason:"policy"）留痕，实际唤醒靠看板变化 + 空闲 ≥10min 间接路径。
- */
-export function wantsWake(mail: Mail): boolean {
-	return mail.delivery?.system?.type === "watchdog" && mail.delivery.system.subtype === "urge";
-}
-
-/** Format an injected message from a mail: report narrative + P1 evidence block.
- *  新格式头带 sid 段（2026-11-17 拍板：解析层据此精确归属 session，不做老格式兼容）。
- *  sid 取投递载荷 tabSessionId，缺省（无载荷的老式报告邮件）如实退回旧格式。 */
-export function formatReportMessage(mail: Mail): string {
-	const evidence =
-		mail.evidence === undefined ? "" : `\n\n${formatEvidence(mail.evidence)}`;
-	const sid = mail.delivery?.tabSessionId ?? mail.from.sessionId;
-	const head = sid
-		? `[report from tab ${mail.from.label} (${mail.from.project}) sid:${sid}]`
-		: `[report from tab ${mail.from.label} (${mail.from.project})]`;
-	return `${head}\n\n${mail.report ?? ""}${evidence}`;
 }

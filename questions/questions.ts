@@ -7,19 +7,18 @@
  * 全程零消耗。
  *
  * 通道分工（复用既有基建，不新造传输）：
- * - 去程（tab→origin）：mailbox 文件（durable：origin 不在也能等，问题不过期）；
+ * - 去程（tab→origin）：kind:提问 投递同管线（旧式 question 邮件已退役，
+ *   bus-mailbox-retire 2026-11-27：askOrigin 与 question 信封整链删除）；
  * - 回程（origin→tab）：ctl socket 的 steer（保持 [steer from dispatcher] 语义）；
  * - 呈现：pi.sendMessage + registerMessageRenderer（自定义消息，不触发回合）；
  * - 路由：pi.on("input") 的 {action:"handled"}（零 LLM 消费输入）。
  *
- * 本模块只做纯逻辑（看板、路由判定、文案、去程投递、重启重建）；pi API 的
+ * 本模块只做纯逻辑（看板、路由判定、文案、重启重建）；pi API 的
  * 接线全在 index.ts，便于单测。
  */
 
-import { findLastEnter, type EntryLike } from "../core/breadcrumbs.ts";
-import { MAILBOX_DIR, writeMailChecked, type Mail, type QuestionPayload, type SystemNotice } from "../delivery/mailbox.ts";
 import { fmtDuration } from "../core/ui-util.ts";
-import type { TabMarker } from "../dispatch/dispatch.ts";
+import type { SystemNotice } from "../delivery/mailbox.ts";
 
 /** 自定义消息类型（registerMessageRenderer + 重启重建共用）。 */
 export const MSG_QUESTION = "tab-question";
@@ -362,75 +361,6 @@ export function tombstoneCardText(d: TombstoneDetails): string {
 /* 去程（tab 侧）：把问题投递到 origin 的 mailbox                       */
 /* ------------------------------------------------------------------ */
 
-export interface AskDeps {
-	question: string;
-	/** 本 tab 的会话 id（回程 ctl 寻址）。 */
-	tabSessionId: string;
-	/** 本 tab 的项目 cwd。 */
-	tabCwd: string;
-	/** 派遣 env 标记（label / mailbox 目录），无则用默认。 */
-	tabMeta: TabMarker | null;
-	mailboxDir?: string;
-	now?: string;
-}
-
-export interface AskOutcome {
-	ok: boolean;
-	message: string;
-}
-
-/**
- * 向派遣来源（管家）会话提问。origin 身份与 return_project 同源：enter 面包屑
- * 优先，env 标记兜底——没有面包屑就不是被派遣的 tab，无从投递。
- */
-export function askOrigin(deps: AskDeps, getEntries: () => EntryLike[]): AskOutcome {
-	const question = deps.question.trim();
-	if (!question) return { ok: false, message: "question must not be empty" };
-
-	const enter = findLastEnter(getEntries());
-	const originSessionId =
-		enter?.from.sessionId ?? deps.tabMeta?.origin.sessionId ?? null;
-	if (!originSessionId) {
-		return {
-			ok: false,
-			message:
-				"this session has no dispatch breadcrumb: ask_user only works in a tab dispatched via tab_spawn (otherwise talk to the user in this session)",
-		};
-	}
-	if (!deps.tabSessionId) {
-		return { ok: false, message: "current session has no id; cannot route the answer back" };
-	}
-
-	const payload: QuestionPayload = {
-		text: question,
-		tabSessionId: deps.tabSessionId,
-	};
-	const mail = writeMailChecked({
-		kind: "question",
-		originSessionId,
-		from: {
-			label: deps.tabMeta?.label ?? "tab",
-			project: projectNameOf(deps.tabCwd),
-		},
-		question: payload,
-		at: deps.now ?? new Date().toISOString(),
-	}, { dir: deps.tabMeta?.mailbox ?? deps.mailboxDir ?? MAILBOX_DIR });
-	if (!mail) {
-		// chokepoint 拦截（自产/无血统）：PM 席问自己 = 零邮件，回复同话直谈
-		return { ok: false, message: "question suppressed at chokepoint: this session is its own origin (talk to the user here)" };
-	}
-
-	return {
-		ok: true,
-		message:
-			"question mailed to the dispatching (steward) session; it appears there as a card within a few seconds. The user's reply comes back to this session as a [steer from dispatcher] message. End this turn or keep working on something that does not depend on the answer — do not poll for it.",
-	};
-}
-
-function projectNameOf(cwd: string): string {
-	const norm = cwd.replace(/\/+$/, "");
-	return (norm.split("/").pop() || norm) || "/";
-}
 
 /* ------------------------------------------------------------------ */
 /* 重启重建：从会话里的卡片恢复挂起问题（问题不过期、不丢失）           */

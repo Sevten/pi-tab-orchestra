@@ -6,7 +6,6 @@ import { join } from "node:path";
 import {
 	cleanExpired,
 	deleteMail,
-	formatReportMessage,
 	listMailFor,
 	startPolling,
 	writeMail,
@@ -105,65 +104,6 @@ test("startPolling: delivers mail once per session id, then stops", async () => 
 		sessionId = undefined;
 		assert.equal(delivered.length, 1); // exactly once: deleted after delivery
 		assert.equal(listMailFor(dir, "sess-abc").length, 0);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
-
-test("formatReportMessage prefixes sender identity", () => {
-	const text = formatReportMessage({ ...BASE, id: "i" });
-	// 老式报告邮件无载荷：无 sid 可带，如实退回旧格式
-	assert.match(text, /^\[report from tab api-1234 \(api\)\]/);
-	assert.match(text, /RETURN REPORT/);
-});
-
-test("formatReportMessage：新格式回执头带 sid（2026-11-17 拍板，解析层精确归属）", () => {
-	const text = formatReportMessage({
-		...BASE,
-		id: "i2",
-		from: { label: "api-1234", project: "api", sessionId: "01a1e531-9d2a-77ba" },
-	});
-	assert.match(text, /^\[report from tab api-1234 \(api\) sid:01a1e531-9d2a-77ba\]/, "新格式示例：[report from tab <label> (<project>) sid:<sessionId>]");
-});
-
-/* P1 evidence --------------------------------------------------------- */
-
-test("formatReportMessage: evidence block appended, none noted, legacy untouched", () => {
-	const base = {
-		id: "i",
-		originSessionId: "s",
-		from: { label: "l", project: "p" },
-		report: "r",
-		at: "t",
-	};
-	// legacy mail (older extension): no evidence key → unchanged text（无载荷 → 旧格式头）
-	assert.equal(formatReportMessage({ ...base }), "[report from tab l (p)]\n\nr");
-	// non-git project: explicit none note
-	assert.match(
-		formatReportMessage({ ...base, evidence: null }),
-		/\[evidence\] none/i,
-	);
-	// evidence present: head/dirty line beside the report
-	const withEv = formatReportMessage({
-		...base,
-		evidence: { head: "c3d4e5f6", dirty: ["M x.ts"], at: "T1" },
-	});
-	assert.match(withEv, /\n\nr\n\n\[evidence\] head now c3d4e5f6, dirty 1 files/); // narrative first
-});
-
-test("mail evidence roundtrips through disk", () => {
-	const dir = mkdtempSync("/tmp/pps-mbev-");
-	try {
-		const evidence = { head: "c3d4e5f6", dirty: null, at: "T1" };
-		writeMail(dir, {
-			originSessionId: "sess-ev",
-			from: { label: "l", project: "p" },
-			report: "r",
-			evidence,
-			at: "t",
-		});
-		const mail = listMailFor(dir, "sess-ev")[0];
-		assert.deepEqual(mail.evidence, evidence);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

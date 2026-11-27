@@ -12,7 +12,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { listMailFor, writeMail, wantsWake, isUrgentReason, URGENT_REASONS, type Mail } from "../delivery/mailbox.ts";
+import { listMailFor, writeMail, isUrgentReason, URGENT_REASONS, type Mail } from "../delivery/mailbox.ts";
 import {
 	URGENT_DAILY_CAP,
 	URGENT_THROTTLE_MS,
@@ -141,7 +141,7 @@ describe("紧急唤醒：sendUrgentWake 全流程（mkdtemp 隔离）", () => {
 });
 
 describe("紧急唤醒：自由布尔 wake 已删（回归）", () => {
-	it("Mail 不再有 wake 字段；wantsWake 只认 watchdog urge 子类", () => {
+	it("Mail 不再有 wake 字段（wantsWake 死导出已随 bus-mailbox-retire 删）", () => {
 		const base = {
 			id: "m1",
 			kind: "delivery",
@@ -151,11 +151,6 @@ describe("紧急唤醒：自由布尔 wake 已删（回归）", () => {
 		} as const;
 		const m = { ...base } as unknown as Record<string, unknown>;
 		assert.equal("wake" in m, false, "Mail 接口已无自由布尔 wake");
-		assert.equal(wantsWake(base as Mail), false);
-		assert.equal(
-			wantsWake({ ...base, delivery: { kind: "系统通知", text: "x", tabSessionId: "", system: { type: "watchdog", subtype: "urge" } } } as Mail),
-			true,
-		);
 	});
 });
 

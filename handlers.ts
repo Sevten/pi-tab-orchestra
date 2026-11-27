@@ -33,16 +33,14 @@ import { openRegistry } from "./domain/registry.ts";
 import { selfTabRecordBySession, selfTabRecord, dispatchedForm, seatOf, markerFromIdentity, type SelfTabIdentity } from "./core/self-tab.ts";
 import { autoAdoptEnabled } from "./infra/adopt-auto.ts";
 import { startAutoAdopt } from "./infra/adopt-ticker.ts";
-import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, configureMailWrite, startPolling, sweepOrphanDeliveries, wantsWake, deleteMail, type Mail, type PollingHandle } from "./delivery/mailbox.ts";
+import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, configureMailWrite, startPolling, sweepOrphanDeliveries, deleteMail, type Mail, type PollingHandle } from "./delivery/mailbox.ts";
 import { formatUrgentWakeBody } from "./delivery/urgent.ts";
 import { ErrorWatcher, formatErrorMailBody, resolveErrorWatchThreshold, ERROR_WATCH_THRESHOLD_ENV_VAR } from "./watchdog/error-watcher.ts";
 import {
 	answerForTab,
-	MSG_QUESTION,
 	MSG_RELAY,
 	MSG_DELIVERY,
 	MSG_TOMBSTONE,
-	questionCardText,
 	deliveryCardText,
 	receiptText,
 	rebuildPending,
@@ -50,7 +48,6 @@ import {
 	tombstoneCardText,
 	type DeliveryDetails,
 	type PendingQuestion,
-	type QuestionDetails,
 	type RelayDetails,
 	type TombstoneDetails,
 } from "./questions/questions.ts";
@@ -1625,18 +1622,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		}
 	});
 
-	/** tab 自退留痕（origin 侧）：零 token 卡片 + 抹掉它带不走的挂起问题。 */
-	const receiveTombstone = (mail: Mail) => {
-		const t = mail.tombstone;
-		if (!t) return;
-		// 补录十七（§8-4）：旧式 tombstone 邮件解析保留一版兼容回放；新式
-		// （delivery 信封 system.type=tombstone）经 receiveTombstoneFacts 同一管线。
-		receiveTombstoneFacts(mail.from.label, mail.from.project, { tabSessionId: t.sessionId, exitedAt: t.exitedAt, idleMinutes: t.idleMinutes }, `[tab 自退 ${mail.from.label}] 空闲 ${t.idleMinutes} 分钟无追问，于 ${t.exitedAt} 自行退出。`);
-	};
-	void receiveTombstone;
-
 	/**
-	 * 自退事实的消费管线（补录十七：新旧信封共用）：释放相位 + 撤问题 +
+	 * 自退事实的消费管线（总线统一单：唯一来源 = delivery 信封 tombstone 子类；
+	 * 旧式 tombstone 邮件解析已随 bus-mailbox-retire 删除）：释放相位 + 撤问题 +
 	 * MSG_TOMBSTONE 卡 + 懒注入随车（系统通知计入账）。
 	 */
 	const receiveTombstoneFacts = (
@@ -1751,12 +1739,6 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			}
 		},
 		onMail(mail) {
-			// 问答通道（旧式 question 邮件）退役（2026-11-11 拍板）：ask_user 已退役
-			// 无生产者；提问走 kind:提问 投递同管线（⚑进计数 + @N 路由保留）。
-			if (mail.kind === "question") {
-				notifyQuiet(s.lastCtx, `[mailbox] 旧式 question 邮件已退役（补录十三），丢弃 ${mail.id}（${mail.from.label}）`, "warning");
-				return;
-			}
 			// 补录十三②：settle 投递直通用户——卡片渲染（零上下文占用）+ 懒注入队列。
 			// 总线统一单（2026-11-26 终态）：delivery 信封生产者已退役——不再消费
 			// 信封投递；投递改由 deliver 事件投影驱动（drainDeliverEvents，见下）。
@@ -1792,12 +1774,10 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				notifyQuiet(s.lastCtx, `[mailbox] 旧式 delivery 信封已退役（总线统一单），丢弃 ${mail.id}（${mail.from.label}）`, "warning");
 				return;
 			}
-			// tab 空闲自退留痕：生产者已退役（13d228a ⑤ 自退留痕=看板事件），
-			// 旧邮件兜底丢弃；机械侧效果走 delivery 信封 tombstone 子类。
-			if (mail.kind === "tombstone") {
-				notifyQuiet(s.lastCtx, `[mailbox] 旧式 tombstone 邮件已退役（13d228a ⑤），丢弃 ${mail.id}（${mail.from.label}）`, "warning");
-				return;
-			}
+			// tab 空闲自退留痕：生产者已退役（13d228a ⑤ 自退留痕=看板事件，
+			// bus-mailbox-retire 删旧式解析与 kind 联合成员）；机械侧效果走
+			// delivery 信封 tombstone 子类。旧文件残信由下方未知-kind 兖底
+			// debugLog 留痕丢弃（防静默蒸发）。
 			// P9 watchdog 告警：正文自带 [watchdog] 抬头与 event id，直接注入
 			// （不走 [report from tab] 前缀，避免被台账误认为 tab 回执）。
 			// 异常态暂停（席位修复单②）：本会话上一回合 LLM 失败且用户未再发话 →
@@ -1846,8 +1826,10 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				);
 				return;
 			}
-			// 旧式报告邮件（PRODUCT/return_project 邮箱叙事）退役（2026-11-11 拍板）：
-			// 回执投递已机械化（kind:delivery settle 信封），报告邮件无生产者，丢弃。
+			// 旧式报告/老 tombstone/未认 kind 信封统一兜底（2026-11-11 拍板 +
+			// bus-mailbox-retire）：回执已机械化（deliver 事件），无生产者，丢弃；
+			// debugLog 留痕防未来新 kind 静默蒸发。
+			debugLog("[pi-tab-orchestra mailbox]", `未认 kind 信封丢弃（kind:${mail.kind ?? "report"}） ${mail.id}（${mail.from.label}）`);
 			notifyQuiet(s.lastCtx, `[mailbox] 旧式报告邮件已退役（补录十三），丢弃 ${mail.id}（${mail.from.label}）`, "warning");
 		},
 		// §2.1/§8-9：本会话作为 tab 收到的下行消息（任务书/追加任务）
@@ -1931,46 +1913,4 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		const line = text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
 		return line.length > 40 ? `${line.slice(0, 40)}…` : line;
 	}
-
-	/**
-	 * 收信（origin 侧）：把 tab 的问题呈现为卡片 + 状态栏挂起提示。
-	 * triggerTurn:false 是硬要求——管家正在跑回合时，sendMessage 默认会把卡片
-	 * steer 进那个回合（白送 token 还干扰推理）；显式 false 后 pi 会把它
-	 * 攒到回合末尾再落盘，既不扰民也不丢。（旧式 question 邮件生产者已退役，
-	 * 兼容回放保留。）
-	 */
-	const receiveQuestion = (mail: Mail) => {
-		const payload = mail.question;
-		if (!payload) return;
-		const q = board.add({
-			mailId: mail.id,
-			tabSessionId: payload.tabSessionId,
-			tabLabel: mail.from.label,
-			tabProject: mail.from.project,
-			text: payload.text,
-			at: mail.at,
-		});
-		const details: QuestionDetails = {
-			n: q.n,
-			mailId: q.mailId,
-			tabSessionId: q.tabSessionId,
-			tabLabel: q.tabLabel,
-			tabProject: q.tabProject,
-			text: q.text,
-			at: q.at,
-		};
-		piSend(() =>
-			pi.sendMessage(
-				{ customType: MSG_QUESTION, content: questionCardText(q), display: true, details },
-				{ triggerTurn: false },
-			),
-		);
-		refreshQuestionStatus(s);
-		notifyQuiet(
-			s.lastCtx,
-			`tab ${q.tabLabel} 有问题待答（@${q.n}）：${q.text.replace(/\s+/g, " ").slice(0, 100)}`,
-			"warning",
-		);
-	};
-	void receiveQuestion;
 }

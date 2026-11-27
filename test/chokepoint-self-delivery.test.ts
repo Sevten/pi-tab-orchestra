@@ -7,7 +7,7 @@
  * events.jsonl 漏出 15:29/15:30/15:41/15:51 四条自产 deliver。本单收口：
  *
  * ① chokepoint：writeMailChecked = 全部投递写点（deliverOnSettle / watchdog /
- *   error-watcher / urgent / askOrigin）唯一入箱口，自产/无血统投递不入箱。
+ *   error-watcher / urgent）唯一入箱口（askOrigin 已随 bus-mailbox-retire 删），自产/无血统投递不入箱。
  * ② origin 血统真值：resolveTrueOrigin——面包屑唯一权威，身份行不再兜底
  *   （PM 行 origin==self 是行值身份不是血统身份）。
  * ③ smoke-retire 守卫：生产源码禁出现 writeMail( 原语（写点必须走 chokepoint）。
@@ -134,11 +134,10 @@ test("selfDeliverSuppressed 前置判定保持（防御纵深）：origin==self 
 
 /* ---------------- ③ 守卫：生产写点全部走 chokepoint ---------------- */
 
-test("守卫：生产源码中上行投递写点（delivery/urgent/question）全部 writeMailChecked，无 writeMail( 原语", () => {
+test("守卫：生产源码中上行投递写点（delivery/urgent）全部 writeMailChecked，无 writeMail( 原语", () => {
 	const productionFiles = [
 		"delivery/delivery.ts",
 		"delivery/urgent.ts",
-		"questions/questions.ts",
 		"watchdog/error-watcher.ts",
 	] as const;
 	for (const f of productionFiles) {

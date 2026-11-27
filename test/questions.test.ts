@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
-	askOrigin,
 	answerForTab,
 	questionCardText,
 	QuestionBoard,
@@ -13,12 +9,6 @@ import {
 	routeInput,
 	type PendingQuestion,
 } from "../questions/questions.ts";
-import { BREADCRUMB_ENTER } from "../dispatch/templates.ts";
-import { listMailFor, cleanExpired, type Mail } from "../delivery/mailbox.ts";
-
-function tempDir(): string {
-	return mkdtempSync(join(tmpdir(), "pps-questions-"));
-}
 
 function makeBoard(...texts: string[]): QuestionBoard {
 	const board = new QuestionBoard();
@@ -169,75 +159,6 @@ test("card and receipt texts are self-explanatory for the LLM context", () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* Tab side: askOrigin writes a question mail addressed to the origin  */
-/* ------------------------------------------------------------------ */
-
-const ENTER = {
-	type: "custom",
-	customType: BREADCRUMB_ENTER,
-	data: { from: { cwd: "/origin", sessionId: "sess-origin", file: "/f.jsonl" }, at: "2026-11-05T00:00:00Z" },
-};
-
-test("askOrigin mails the question to the breadcrumb origin", () => {
-	const dir = tempDir();
-	try {
-		const out = askOrigin(
-			{
-				question: "  A or B?  ",
-				tabSessionId: "sess-tab-9",
-				tabCwd: "/opt/workspace/coding/api",
-				tabMeta: { v: 1, origin: { cwd: "/origin", sessionId: "sess-origin" }, label: "api-abc", mailbox: dir },
-			},
-			() => [ENTER],
-		);
-		assert.equal(out.ok, true);
-		const mail = listMailFor(dir, "sess-origin");
-		assert.equal(mail.length, 1);
-		assert.equal(mail[0].kind, "question");
-		assert.equal(mail[0].question?.text, "A or B?");
-		assert.equal(mail[0].question?.tabSessionId, "sess-tab-9");
-		assert.equal(mail[0].from.label, "api-abc");
-		assert.equal(mail[0].from.project, "api");
-		assert.equal(mail[0].report, undefined);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
-
-test("askOrigin without a breadcrumb or env marker refuses (not a dispatched tab)", () => {
-	const out = askOrigin(
-		{ question: "?", tabSessionId: "s", tabCwd: "/x", tabMeta: null, mailboxDir: tempDir() },
-		() => [],
-	);
-	assert.equal(out.ok, false);
-	assert.match(out.message, /no dispatch breadcrumb/);
-});
-
-test("askOrigin falls back to the env marker when the breadcrumb is missing", () => {
-	const dir = tempDir();
-	try {
-		const out = askOrigin(
-			{
-				question: "?",
-				tabSessionId: "s",
-				tabCwd: "/x",
-				tabMeta: { v: 1, origin: { cwd: "/o", sessionId: "sess-env" }, label: "l", mailbox: dir },
-			},
-			() => [],
-		);
-		assert.equal(out.ok, true);
-		assert.equal(listMailFor(dir, "sess-env").length, 1);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
-
-test("askOrigin rejects an empty question", () => {
-	const out = askOrigin({ question: "   ", tabSessionId: "s", tabCwd: "/x", tabMeta: null }, () => [ENTER]);
-	assert.equal(out.ok, false);
-});
-
-/* ------------------------------------------------------------------ */
 /* Rebuild after restart                                               */
 /* ------------------------------------------------------------------ */
 
@@ -275,62 +196,6 @@ test("a rebuilt board routes like the original (v2: explicit @N after rebuild)",
 	const r = routeInput("@5 go with B", board);
 	assert.equal(r.kind === "answer" && r.target.n, 5);
 	assert.equal(r.kind === "answer" && r.target.tabSessionId, "sess-tab-5");
-});
-
-/* ------------------------------------------------------------------ */
-/* Mailbox: question channel shares the report mailbox                 */
-/* ------------------------------------------------------------------ */
-
-const QUESTION_MAIL: Omit<Mail, "id"> = {
-	kind: "question",
-	originSessionId: "sess-abc",
-	from: { label: "api-1234", project: "api" },
-	question: { text: "A or B?", tabSessionId: "sess-tab-1" },
-	at: "2026-11-05T00:00:00Z",
-};
-
-test("question mail is listed for its origin only", () => {
-	const dir = tempDir();
-	try {
-		const written = listMailFor(dir, "sess-abc");
-		assert.equal(written.length, 0);
-		// write by hand to keep this test about reading
-		writeFileSync(join(dir, "sess-abc-1-a.json"), JSON.stringify({ ...QUESTION_MAIL, id: "sess-abc-1-a" }));
-		writeFileSync(join(dir, "sess-other-1-b.json"), JSON.stringify({ ...QUESTION_MAIL, id: "sess-other-1-b", originSessionId: "sess-other" }));
-		const mine = listMailFor(dir, "sess-abc");
-		assert.equal(mine.length, 1);
-		assert.equal(mine[0].kind, "question");
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
-
-test("malformed question mail is dropped instead of blocking the queue", () => {
-	const dir = tempDir();
-	try {
-		writeFileSync(join(dir, "sess-abc-2-c.json"), JSON.stringify({ id: "sess-abc-2-c", kind: "question", originSessionId: "sess-abc", from: { label: "l", project: "p" }, question: { text: "  ", tabSessionId: "s" }, at: "" }));
-		writeFileSync(join(dir, "sess-abc-2-d.json"), JSON.stringify({ id: "sess-abc-2-d", kind: "question", originSessionId: "sess-abc", from: { label: "l", project: "p" }, question: { text: "ok?" }, at: "" }));
-		assert.equal(listMailFor(dir, "sess-abc").length, 0);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
-});
-
-test("questions never expire while reports still do", () => {
-	const dir = tempDir();
-	try {
-		const q = join(dir, "sess-abc-3-q.json");
-		const r = join(dir, "sess-abc-3-r.json");
-		writeFileSync(q, JSON.stringify({ ...QUESTION_MAIL, id: "sess-abc-3-q" }));
-		writeFileSync(r, JSON.stringify({ id: "sess-abc-3-r", originSessionId: "sess-abc", from: { label: "l", project: "p" }, report: "done", at: "" }));
-		const old = new Date(Date.now() - 30 * 24 * 3600 * 1000);
-		utimesSync(q, old, old);
-		utimesSync(r, old, old);
-		assert.equal(cleanExpired(dir, 7 * 24 * 3600 * 1000), 1);
-		assert.equal(listMailFor(dir, "sess-abc").length, 1); // the question survived
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
 });
 
 /* ⚑盲区单：不经过 @N 直答的两条解决路径，重启后不得复活 */
