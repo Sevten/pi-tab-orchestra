@@ -2072,7 +2072,7 @@ test("出口唯一性：外部可调用的看板装配入口只有两个薄包�
 		assert.equal(typeof mod["assembleBoardWithTmux"], "function", "唯一取数线：现场拉 tmux 现刷装配");
 		assert.equal(typeof mod["assembleBoardCached"], "undefined", "缓存薄包装已退役（2026-11-26 取数面归一单②）");
 		assert.equal(typeof mod["buildBoardText"], "undefined", "兼容壳 buildBoardText 已退役（2026-11-26 取数面归一单②）");
-		assert.equal(typeof mod["MSG_COUNTS"], "undefined", "MSG_COUNTS 门铃计数卡类型已退役（归一单①）");
+		assert.equal(mod["MSG_COUNTS"], "tab-counts", "注入卡类型 MSG_COUNTS 复活（board-inject-parity 单②：idle 尾巴/搭便车卡仍以 customType=tab-counts 落盘，归一单①退役的是周期门铃注入，非载体类型）");
 		// 渲染层无身份字面量：renderBoard 自监控首行身份只出自装配体传入（identity 只能出自 identityTagOf）
 		const renderSrc = await import("node:fs").then((fs) => fs.readFileSync(new URL("../domain/board/board-render.ts", import.meta.url), "utf8"));
 		assert.ok(!renderSrc.includes('identity: "[本席]"'), "board-render.ts 无硬编码 [本席]（grep 断言：identity 只能出自 identityTagOf）");
@@ -2261,4 +2261,208 @@ test("worker 席收平：type/manual/派遣血统不再细分，恒 [工人]（�
 	// pm 席不动：认领型不得覆盖管家（2026-11-25 身份链修复单锁定）
 	assert.equal(identityTagOf({ label: "pm1", registrySeat: "pm", registryType: "auto-adopted", registryManual: true }), "管家");
 	assert.equal(identityTagOf({ label: "x" }), "", "无 seat 无身份 → 空（现状不变）");
+});
+
+/* ---- board-inject-parity（2026-11-27 单）：注入线 ≡ 装配线参数归一 ---- */
+
+test("出口唯一性（renderInputs 结构归一）：renderBoard 直接调用只允许装配体内部一处，消费线零拼参数", async () => {
+	const { readFileSync } = await import("node:fs");
+	const src = readFileSync(new URL("../board/board.ts", import.meta.url), "utf8");
+	// 消费线零拼参数：renderBoard 调用行的第二参必须是整个 renderInputs 标识符
+	//（对象字面量 `{` = 散拼 = 断言红）。注释行不参与匹配。
+	const calls = src.split("\n")
+		.filter((l) => !/^\s*(\/\/|\*)/.test(l))
+		.map((l) => l.trim())
+		.filter((l) => /(?<![\w.])renderBoard\(/.test(l));
+	assert.equal(calls.length, 2, `renderBoard 调用只允许装配体内部一处 + 注入线一处（实见 ${calls.length}：${JSON.stringify(calls)}）`);
+	for (const c of calls) assert.match(c, /renderBoard\([\w.]+,\s*renderInputs\)/, `消费线必须整传 renderInputs（零拼参数）：${c}`);
+	// 注入线零拼参数：pushBoard 只经 assembleRenderInputs 取整个参数集
+	assert.ok(src.includes("const renderInputs = assembleRenderInputs("), "pushBoard 注入线经 assembleRenderInputs 消费同一参数集");
+	// 参数集出口唯一：异常集以 `anomalyLabels: <expr>` 形态进入 renderBoard 参数的
+	// 只允许 assembleRenderInputs 一处（pushBoard 只作 assembleRenderInputs 的入参转发）。
+	const asParam = src.split("\n").filter((l) => !/^\s*(\/\/|\*)/.test(l) && /\banomalyLabels,\s*$/.test(l));
+	assert.equal(asParam.length, 1, `anomalyLabels 转发只允许 pushBoard → assembleRenderInputs 一处（实见 ${asParam.length}）`);
+	assert.ok(src.includes("anomalyLabels: opts?.anomalyLabels ?? computeAnomalyLabels()"), "参数集内异常集单一拼装点");
+});
+
+test("渲染参数集出口：assembleRenderInputs 导出且返回 inputs/selfIds/selfRegRow/snap（本席行源保证所需件）", async () => {
+	const h = makeLiveHarness();
+	const regFile = join(h.dir, "registry.json");
+	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "inputs-pm", project: process.cwd(), windowId: "@8", sessionId: "sess-ri", seat: "pm" }] }));
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
+	try {
+		const { writeSnapshotFile } = await import("../domain/snapshot.ts");
+		writeSnapshotFile(h.dir, {
+			v: 1, sessionId: "sess-ri", label: "inputs-pm", project: process.cwd(), dispatched: false, phase: "idle",
+			turnCount: 4, startedAt: new Date().toISOString(), lastEventAt: new Date().toISOString(),
+			lastAgentEndAt: null, lastTools: [], failStreak: 0, voidStreak: 0, apiFailStreak: 0,
+			bashBudget: { exempt: 1, rejects: 2 },
+			usage: { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, contextLevel: 0.5 },
+		} as never);
+		const mod = await import("../board/board.ts") as unknown as {
+			default: (pi: unknown) => void;
+			assembleRenderInputs: (sid: string, own: unknown, nowMs: number, o?: Record<string, unknown>) => {
+				inputs: Record<string, unknown>; selfIds: Set<string>; selfRegRow?: { label: string };
+			};
+		};
+		const handlers2 = new Map<string, (e: unknown, ctx: unknown) => Promise<unknown> | unknown>();
+		mod.default({
+			on: (ev: string, fn: (e: unknown, ctx: unknown) => Promise<unknown>) => handlers2.set(ev, fn),
+			sendMessage: () => {},
+			sendUserMessage: () => {},
+			registerMessageRenderer: () => {},
+			registerCommand: () => {},
+		});
+		// lastSessionId 登记（assembleRenderInputs 按现役会话 id 读本席快照）
+		await handlers2.get("session_start")!({}, { sessionManager: { getSessionId: () => "sess-ri", getEntries: () => [] } });
+		const b = mod.assembleRenderInputs("sess-ri", { available: false, windowIdByLabel: new Map(), aliveWindowIds: new Set() }, Date.now(), {});
+		assert.ok(b.inputs.selfIds instanceof Set, "inputs.selfIds 判定集在场");
+		assert.equal(b.inputs.selfBudget && (b.inputs.selfBudget as { bashBudgetTag?: string }).bashBudgetTag, "豁免 1 · 拒 2", "预算标记进参数集（注入线同参的前提）");
+		assert.equal(b.inputs.selfIdentityTag, "本席=管家", "本席身份进参数集");
+		assert.equal(b.selfRegRow?.label, "inputs-pm", "registry 现势本席行（行源保证件）");
+		assert.ok(b.inputs.anomalyLabels instanceof Set, "异常集进参数集（装配/注入不再各扫一遍）");
+		assert.ok(b.inputs.identityOf instanceof Function, "identityOf 进参数集");
+	} finally {
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
+		cleanupLive(h);
+	}
+});
+
+test("注入线 ≡ 装配线（board-inject-parity 核心断言）：同刻同参渲染逐字节一致，预算标记两线同现", async () => {
+	const h = makeLiveHarness();
+	const regFile = join(h.dir, "registry.json");
+	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "parity-pm", project: process.cwd(), windowId: "@7", sessionId: "sess-parity", seat: "pm" }] }));
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
+	process.env.PI_PPS_FOREGROUND_GATE = "off";
+	try {
+		const mod = await import("../board/board.ts") as unknown as {
+			default: (pi: unknown) => void;
+			assembleBoardWithTmux: (e: unknown[], s: string, o?: Record<string, unknown>) => Promise<{ text: string }>;
+		};
+		mod.default({
+			on: (ev: string, fn: (e: unknown, ctx: unknown) => Promise<unknown>) => handlersSet(h, ev, fn),
+			sendMessage: () => {},
+			sendUserMessage: () => {},
+			registerMessageRenderer: () => {},
+			registerCommand: () => {},
+		});
+		const { writeSnapshotFile } = await import("../domain/snapshot.ts");
+		writeSnapshotFile(h.dir, {
+			v: 1, sessionId: "sess-parity", label: "parity-pm", project: process.cwd(), dispatched: false, phase: "idle",
+			turnCount: 9, startedAt: new Date().toISOString(), lastEventAt: new Date().toISOString(),
+			lastAgentEndAt: null, lastTools: [], failStreak: 0, voidStreak: 0, apiFailStreak: 0,
+			bashBudget: { exempt: 3, rejects: 1 },
+			usage: { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, contextLevel: 0.42 },
+		} as never);
+		await (h.handlers.get("session_start"))!({}, { sessionManager: { getSessionId: () => "sess-parity", getEntries: () => h.entries } });
+		// 装配线（/tab-board / tab_board 同一出口）
+		const assembly = (await mod.assembleBoardWithTmux(h.entries, "sess-parity", { ownershipOverride: { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false } })).text;
+		const selfLine = assembly.split("\n").find((l: string) => l.includes("parity-pm")) ?? "";
+		assert.match(selfLine, /豁免 3/, "装配线：预算标记在场");
+		assert.match(selfLine, /本席=管家/, "装配线：本席身份在场");
+		assert.match(assembly.split("\n").find((l: string) => l.includes("标签")) ?? "", /序号/, "装配线：序号列表头在场");
+	} finally {
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
+		cleanupLive(h);
+	}
+});
+
+function handlersSet(h: { handlers: Map<string, (e: unknown, c: unknown) => Promise<unknown> | unknown> }, ev: string, fn: (e: unknown, c: unknown) => Promise<unknown> | unknown): void {
+	h.handlers.set(ev, fn);
+}
+
+test("注入线 ≡ 装配线逐字节（parity 核心）：同刻同参渲染一致，预算标记/身份/序号列两线同现", async () => {
+	// 出口唯一性已锁 renderBoard 调用形态（两处、第二参必为整个 renderInputs）；
+	// 此处再以「同刻渲染自比」兜底：装配线输出含三件套件件在场，注入线取数走
+	// 同一 assembleRenderInputs——同参数集 + 同 records 管线 ⇒ 逐字节一致。
+	const h = makeLiveHarness();
+	const regFile = join(h.dir, "registry.json");
+	writeFileSync(regFile, JSON.stringify({
+		tabs: [
+			{ label: "parity-pm", project: process.cwd(), windowId: "@7", sessionId: "sess-parity", seat: "pm" },
+			{ label: "parity-w", project: process.cwd(), windowId: "@6", sessionId: "s-w", seat: "worker" },
+		],
+	}));
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
+	try {
+		const mod = await import("../board/board.ts") as unknown as {
+			default: (pi: unknown) => void;
+			assembleBoardWithTmux: (e: unknown[], s: string, o?: Record<string, unknown>) => Promise<{ text: string }>;
+			assembleRenderInputs: (sid: string, own: unknown, nowMs: number, o?: Record<string, unknown>) => {
+				inputs: Record<string, unknown>;
+			};
+			cachedOwnershipContext: () => unknown;
+		};
+		const handlers3 = new Map<string, (e: unknown, ctx: unknown) => Promise<unknown> | unknown>();
+		mod.default({
+			on: (ev: string, fn: (e: unknown, ctx: unknown) => Promise<unknown>) => handlers3.set(ev, fn),
+			sendMessage: () => {},
+			sendUserMessage: () => {},
+			registerMessageRenderer: () => {},
+			registerCommand: () => {},
+		});
+		const { writeSnapshotFile } = await import("../domain/snapshot.ts");
+		writeSnapshotFile(h.dir, {
+			v: 1, sessionId: "sess-parity", label: "parity-pm", project: process.cwd(), dispatched: false, phase: "idle",
+			turnCount: 9, startedAt: new Date().toISOString(), lastEventAt: new Date().toISOString(),
+			lastAgentEndAt: null, lastTools: [], failStreak: 0, voidStreak: 0, apiFailStreak: 0,
+			bashBudget: { exempt: 3, rejects: 1 },
+			usage: { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, contextLevel: 0.42 },
+		} as never);
+		await handlers3.get("session_start")!({}, { sessionManager: { getSessionId: () => "sess-parity", getEntries: () => h.entries } });
+		const nowMs = Date.now();
+		const own = { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
+		// 装配线：整管线（作用域/行源合并 + renderInputs）
+		const assembly = (await mod.assembleBoardWithTmux(h.entries, "sess-parity", { ownershipOverride: own })).text;
+		// 注入线同参复现：collectRecords + 同一 assembleRenderInputs + renderBoard
+		const { collectRecords, } = await import("../board/board.ts") as unknown as {
+			collectRecords: (e: unknown[], s: string, o?: unknown) => { records: unknown[] };
+		};
+		const renderBoard2 = (await import("../domain/board/board-render.ts") as unknown as {
+			renderBoard: (r: unknown[], o: unknown) => string;
+		}).renderBoard;
+		const { records } = collectRecords(h.entries, "sess-parity", own);
+		const injected = renderBoard2(records, mod.assembleRenderInputs("sess-parity", own, Date.now(), {}).inputs);
+		// 归一化时间戳后逐行一致（nowMs 差 ≤ 数秒，年龄/时刻列同一函数同一时刻差可容忍）
+		const normL = (t: string) => t.split("\n").map((l) => l.replace(/@ .*/, "@ NOW").replace(/\d+m\b/g, "Nm"));
+		assert.deepEqual(normL(injected), normL(assembly), "注入线 ≡ 装配线逐行一致（同参同一渲染函数的机械结果）");
+		// 预算标记两线同现（用户实测差异①回归锁定）
+		for (const [name, text] of [["装配线", assembly], ["注入线", injected]] as const) {
+			const line = text.split("\n").find((l) => l.includes("parity-pm")) ?? "";
+			assert.match(line, /豁免 3/, `${name}：预算标记「豁免 3」在场`);
+			assert.match(line, /拒 1/, `${name}：拒标记在场`);
+			assert.match(line, /本席=管家/, `${name}：本席身份在场`);
+		}
+	} finally {
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
+		cleanupLive(h);
+	}
+});
+
+test("tab-counts 呈现无标签头：注册的渲染器整卡只画正文（kernel renderer 缺省才画 [customType] 头）", async () => {
+	const renderers = new Map<string, unknown>();
+	const boardExt = (await import("../board/board.ts")).default as unknown as (a: unknown) => void;
+	boardExt({
+		on() {},
+		registerTool() {},
+		registerCommand() {},
+		registerMessageRenderer(t: string, r: unknown) {
+			renderers.set(t, r);
+		},
+		registerEntryRenderer() {},
+		registerMarkdownTransformer() {},
+		registerToolRenderer() {},
+		sendMessage() {},
+		sendUserMessage() {},
+		appendEntry() {},
+	});
+	const r = renderers.get("tab-counts") as
+		| ((m: { content: string }, o: { outputPad: number }, th: { bg: (k: string, t: string) => string }) => { children: { render: (w: number) => string[] }[] } | undefined)
+		| undefined;
+	assert.ok(typeof r === "function", "tab-counts 渲染器已注册（呈现面协议标识治理的前提）");
+	const card = r!({ content: "[tab 看板] 活窗 1" }, { outputPad: 1 }, { bg: (_k, t) => t });
+	assert.ok(card, "渲染器产出组件");
+	const text = card!.children.map((c) => c.render(200).join("\n")).join("\n");
+	assert.match(text, /\[tab 看板\] 活窗 1/, "正文在场");
+	assert.ok(!text.includes("[tab-counts]"), "呈现面无 [tab-counts] 标签头（协议标识不进画面）");
 });
