@@ -82,8 +82,10 @@ import {
 	timeBudgetStep,
 	timeBudgetWarnText,
 	bashBudgetShortRejectText,
+	budgetTerminateFollowUpText,
 	timeBudgetShortRejectText,
 	type BashBudgetState,
+	type BashBudgetCardKey,
 	type BashBudgetConfig,
 	DEFAULT_BASH_BUDGET,
 } from "./domain/bash-budget.ts";
@@ -661,6 +663,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		verdict: "reject" | "exempt",
 		st: BashBudgetState,
 		command?: string,
+		mark?: "terminate",
 	): void => {
 		// 快照自报（拍板④：看板/状态层最小呈现）：本席行「豁免 N / 拒 N」标记。
 		snap()?.setBashBudget({ allowed: st.allowed, exempt: st.exemptCount, rejects: st.rejects });
@@ -674,6 +677,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					...(s.mySessionId ? { sessionId: s.mySessionId } : {}),
 					by: "bash-gate",
 					action: verdict,
+					...(mark ? { mark } : {}),
+					...(st.sameRejectStreak ? { streak: st.sameRejectStreak } : {}),
 					allowed: st.allowed,
 					exemptUsed: st.exemptUsed,
 					...(command ? { command: command.slice(0, 120) } : {}),
@@ -689,7 +694,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	 * 时间维留痕（2026-11-23 拍板）：与次数维共用 chokepoint（discipline-budget
 	 * 事件、by=time-gate），带累计时长；dimension=time 区分两维。
 	 */
-	const emitTimeBudgetEvent = (action: "time-warn" | "time-reject", frontMs: number, command?: string): void => {
+	const emitTimeBudgetEvent = (action: "time-warn" | "time-reject", frontMs: number, command?: string, mark?: "terminate"): void => {
 		try {
 			emitEvent(
 				{
@@ -699,6 +704,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					...(s.mySessionId ? { sessionId: s.mySessionId } : {}),
 					by: "time-gate",
 					action,
+					...(mark ? { mark } : {}),
 					dimension: "time",
 					frontMs: Math.round(frontMs),
 					...(command ? { command: command.slice(0, 120) } : {}),
@@ -728,7 +734,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				if (!s.bashBudget) return { content: [{ type: "text", text: "预算闸门未装配（worker 席或降级环境），豁免不可用。" }], isError: true } as never;
 				if (s.bashBudget.exemptUsed) {
 					// 卡⑤取消（2026-11-26）：重复申请不加卡，工具结果单句已够。
-					return { content: [{ type: "text", text: bashBudgetExemptRepeatText() }], isError: false } as never;
+					// budget-tag-retire 追加单（2026-11-27 用户拍板）：改 isError:true 红色——
+				//「豁免没拿到」是失败请求，绿色鼓励模型继续试；首次授予仍 isError:false。
+				return { content: [{ type: "text", text: bashBudgetExemptRepeatText() }], isError: true } as never;
 				}
 				const v = bashBudgetStep(s.bashBudget, true, s.bashBudgetConfig);
 				if (v.action === "grant") emitBashBudgetEvent("exempt", s.bashBudget);
@@ -1364,11 +1372,34 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			const frontMs = s.timeBudget?.frontMs ?? 0;
 			const bg = typeof input?.command === "string" && isBackgroundedCommand(input.command);
 			const tv = timeBudgetStep(s.timeBudget!, frontMs, s.timeBudgetConfig);
+			// terminate 收尾指令注入器（budget-tag-retire 追加单终稿 2026-11-27）：终止
+			// 动作触发一条给 LLM 的收尾指令，终止不静默。通道取舍：pi 内核 terminate
+			// 语义 = 工具批结果带 terminate:true 时本回合工具批结束后不再自动跟进
+			//（shouldTerminateToolBatch），但 compaction.md 语义：终止回合且「无排队
+			// 消息需要响应」才跳过下轮检查——排队消息仍会到达上下文并触发响应。故选
+			// pi.sendMessage(triggerTurn:true)：消息入队 → 新回合以收尾指令开启 →
+			// LLM 产出纯文本收尾回复给用户。triggerTurn:false 不可用（仅入列不触发，
+			// 终止后无人消费队列）。
+			const followUp = (kind: "count" | "time"): void => {
+				try {
+					pi.sendMessage(
+						{ customType: MSG_DISCIPLINE_NOTICE, content: budgetTerminateFollowUpText(), display: true, details: { at: new Date().toISOString(), kind: "terminate-followup", reason: kind, streak: kind === "count" ? s.bashBudget?.sameRejectStreak : s.timeBudget?.rejects } },
+						{ triggerTurn: true },
+					);
+				} catch (err) {
+					debugLog("[pi-tab-orchestra]", `budget terminate followup inject failed: ${err instanceof Error ? err.message : String(err)}`);
+				}
+			};
 			if (!bg && tv.action === "reject") {
 				// 呈现形态（2026-11-26 文案终稿单，职责分离）：工具结果 = 纯失败事实
 				// 一句（短拒）；discipline-notice 卡 = 出路与教育，**状态变化才发**
 				//（card 状态机；同状态重试不重发防刷屏，连续拒第 3 次发催停卡）。
-				emitTimeBudgetEvent("time-reject", frontMs, input?.command);
+				if (tv.terminate) {
+					followUp("time");
+					emitTimeBudgetEvent("time-reject", frontMs, input?.command, "terminate");
+				} else {
+					emitTimeBudgetEvent("time-reject", frontMs, input?.command);
+				}
 				if (tv.card) {
 					try {
 						pi.sendMessage(
@@ -1379,7 +1410,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						debugLog("[pi-tab-orchestra]", `time-budget discipline notice inject failed: ${err instanceof Error ? err.message : String(err)}`);
 					}
 				}
-				return { block: true, reason: timeBudgetShortRejectText(s.timeBudgetConfig) };
+				return { block: true, reason: timeBudgetShortRejectText(s.timeBudgetConfig), ...(tv.terminate ? { terminate: true } : {}) };
 			}
 			if (!bg && tv.action === "allow-warn") {
 				emitTimeBudgetEvent("time-warn", frontMs, input?.command);
@@ -1387,21 +1418,27 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				s.lastCtx?.ui?.setStatus?.(TIME_STATUS_KEY, timeBudgetWarnText(s.timeBudgetConfig, frontMs));
 			}
 			const v = bashBudgetStep(s.bashBudget, undefined, s.bashBudgetConfig);
-			if (v.action === "reject") {
+			const rv = v as { action: string; reason?: string; card?: BashBudgetCardKey | null; terminate?: boolean };
+			if (rv.action === "reject" || rv.terminate) {
 				// 呈现形态（2026-11-26 文案终稿单）：短拒 = 纯失败事实一句；卡按
 				// 状态机（v.card：count-first/exempt-exhausted/stop/null）状态变化才发。
 				emitBashBudgetEvent("reject", s.bashBudget, input?.command);
-				if (v.card) {
+				if (rv.card) {
 					try {
 						pi.sendMessage(
-							{ customType: MSG_DISCIPLINE_NOTICE, content: bashBudgetCardText(v.card, s.bashBudgetConfig), display: true, details: { at: new Date().toISOString(), kind: v.card, rejects: s.bashBudget.rejects, exemptUsed: s.bashBudget.exemptUsed } },
+							{ customType: MSG_DISCIPLINE_NOTICE, content: bashBudgetCardText(rv.card!, s.bashBudgetConfig), display: true, details: { at: new Date().toISOString(), kind: rv.card, rejects: s.bashBudget.rejects, exemptUsed: s.bashBudget.exemptUsed } },
 							{ triggerTurn: false },
 						);
 					} catch (err) {
 						debugLog("[pi-tab-orchestra]", `bash-budget discipline notice inject failed: ${err instanceof Error ? err.message : String(err)}`);
 					}
 				}
-				return { block: true, reason: bashBudgetShortRejectText(s.bashBudget) };
+				return { block: true, reason: bashBudgetShortRejectText(s.bashBudget), ...(rv.terminate ? { terminate: true } : {}) };
+			}
+			if (rv.terminate) {
+				// terminate（追加单终稿：豁免尽即终止）不静默——收尾指令排队见 followUp 定义处。
+				followUp("count");
+				emitBashBudgetEvent("reject", s.bashBudget, input?.command, "terminate");
 			}
 		}
 		// 豁免通道（2026-11-26 文案终稿单）：拦截面豁免分支退役——授予判定单一在

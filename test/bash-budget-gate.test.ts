@@ -4,10 +4,12 @@
  *
  * 职责分离终态（用户拍板）：工具结果（红，每次必现）= 纯失败事实一句（三短句
  * 逐字，零出路零教育零工具名）；discipline-notice 卡（状态变化才发）= 出路与
- * 教育全部（卡①次数首拒/卡②豁免用尽/卡③时间维首拒/卡④催停卡每状态每回合
- * 限一次；卡⑤豁免重复申请取消）。豁免授予走 execute 正常返回（isError:false
- * 绿色）。断言：三短句逐字 / 卡①-④状态机（首现发卡/同状态不重发/催停阈值与
- * 一次）/ 豁免通道 / 时间维 / 回合重置 / worker 不受限 / 事件留痕 / 接线形态
+ * 教育全部（卡①次数首拒/卡②豁免用尽/卡③时间维首拒/卡④催停卡 3/6/9 节奏首发+重发；
+ * 卡⑤豁免重复申请取消）。豁免授予走 execute 正常返回（isError:false
+ * 绿色；重复申请 isError:true 红色，budget-tag-retire 追加单）。同状态连续拒第 6 次
+ * terminate 硬终止 + 收尾指令排队不静默（追加单）。断言：三短句逐字 / 卡①-④状态机
+ * （首现发卡/同状态不重发/催停节奏/terminate）/ 豁免通道 / 时间维 / 回合重置 /
+ * worker 不受限 / 事件留痕 / 接线形态
  * （handlers 源码面锁）/ 旧机制零残留。
  * 域逻辑 domain/bash-budget.ts（纯状态机）+ handlers 接线形态分测；
  * 端到端（真实 pi 进程 bash 调用）靠实机验证。
@@ -146,6 +148,7 @@ test("④-a 同回合第二次申请豁免：单句回执、额度不叠加、�
 	assert.equal(v.action, "reject");
 	assert.equal(v.reason, bashBudgetExemptRepeatText(), "单句回执与域函数同源");
 	assert.equal(v.card, null, "卡⑤取消：重复申请不叠卡");
+	assert.equal((v as { terminate?: boolean }).terminate, undefined, "重复申请不 terminate");
 	assert.equal(v.reason, `豁免机会已用完（每回合 1 次），不叠加。`);
 	assert.equal(st.exemptCount, 1, "不叠加");
 	assert.equal(bashBudgetStep(st, undefined, cfg).action, "allow");
@@ -163,26 +166,29 @@ test("④-b 跨回合恢复：重置后豁免机会与额度复原", () => {
 	assert.equal(bashBudgetStep(fresh, true, cfg).action, "grant", "新回合豁免恢复可用");
 });
 
-test("④-c 豁免尽后同状态重试：短句②恒定 + 催停一次（状态机独立于次数计数）", () => {
+test("④-c 豁免尽即 terminate（追加单终稿 2026-11-27）：豁免未尽走卡①教育通路无 terminate；豁免尽后第 1 次重试即 terminate，无 3/6/9 节奏", () => {
 	const st = bashBudgetReset();
-	for (let i = 0; i < 3; i++) bashBudgetStep(st, undefined, cfg);
+	for (let i = 0; i < 3; i++) bashBudgetStep(st, undefined, cfg); // 额度内放行 ×3
+	// 豁免未尽（卡①/催停死磕期）：拒绝不断言 terminate（首拒卡① + 再拒 ×2 → 第 3 拒催停）
+	bashBudgetStep(st, undefined, cfg); // 首拒（卡①）
+	bashBudgetStep(st, undefined, cfg); // 第 2 拒
+	const r3 = bashBudgetStep(st, undefined, cfg) as { card?: string; terminate?: boolean }; // 第 3 拒
+	assert.equal(r3.card, "stop", "催停卡（豁免未尽死磕场景）");
+	assert.ok(!r3.terminate, "豁免未尽不 terminate（出路存在，卡①教育通路）");
 	bashBudgetStep(st, true, cfg); // 豁免用掉
 	bashBudgetStep(st, undefined, cfg); // 第 4 次放行
 	bashBudgetStep(st, undefined, cfg); // 第 5 次放行
-	const v6 = bashBudgetStep(st, undefined, cfg); // #6 态首拒
-	assert.ok(v6.action === "reject");
+	const v6 = bashBudgetStep(st, undefined, cfg) as { action: string; card?: string; terminate?: boolean }; // 豁免尽后第 1 次重试
+	assert.equal(v6.action, "reject");
 	assert.equal(v6.card, "exempt-exhausted");
-	const v7 = bashBudgetStep(st, undefined, cfg);
-	assert.ok(v7.action === "reject");
-	assert.equal(v7.reason, bashBudgetShortRejectText({ exemptUsed: true }), "#6 态连续重试同句不加戏");
-	assert.equal(v7.card, null);
-	const v8 = bashBudgetStep(st, undefined, cfg);
-	assert.ok(v8.action === "reject");
-	assert.equal(v8.card, "stop", "催停卡");
-	const v9 = bashBudgetStep(st, undefined, cfg);
-	assert.ok(v9.action === "reject");
-	assert.equal(v9.card, null, "催停每状态每回合限一次");
-	assert.equal(v9.reason, v8.reason, "催停后仍同句");
+	assert.equal(v6.terminate, true, "豁免尽后第 1 次重试即 terminate（无中间态）");
+	// 后续每次重试同样 terminate（无 3/6/9 节奏、无重发催停）
+	const v7 = bashBudgetStep(st, undefined, cfg) as { terminate?: boolean; card?: string };
+	assert.equal(v7.terminate, true, "豁免尽后每次拒绝均 terminate");
+	assert.equal(v7.card, null, "无 3/6/9 催停重发");
+	const v8 = bashBudgetStep(st, undefined, cfg) as { terminate?: boolean; card?: string };
+	assert.equal(v8.terminate, true, "第 3 次重试仍 terminate（豁免尽恒终止）");
+	assert.equal(v8.card, "stop", "exempt-exhausted 状态自己的第 3 拒催停（每状态一次，非 3/6/9 重发）；但 terminate 恒真——豁免尽后卡已无意义面，终止优先");
 });
 
 test("⑤ 回合重置：新回合（bashBudgetReset）计数、豁免与卡状态机归零", () => {
@@ -224,7 +230,9 @@ test("⑦ 事件留痕：reject/grant 判定推动计数可见；事件载荷源
 	assert.match(src, /setBashBudget/, "快照自报（看板标记数据源）");
 	assert.match(src, /registerBashBudgetExemptTool/, "豁免工具注册（session_start 一次注册）");
 	const core = readFileSync(join(import.meta.dirname, "..", "domain", "board", "board-render.ts"), "utf8");
-	assert.match(core, /bashBudgetTag/, "board-core selfRow 闸门标记字段");
+	// budget-tag-retire 退役断言：代码用法零残留（SelfBudgetTag 注释里的沿革提及除外）。
+	assert.doesNotMatch(core, /selfBudget\?\.bashBudgetTag/, "渲染层预算标记拼接已退役");
+	assert.doesNotMatch(core, /bashBudgetTag\?/, "SelfBudgetTag 接口不再含 bashBudgetTag 字段");
 });
 
 /* ---- 卡文案内容（出路与教育全在卡里）---- */
@@ -371,9 +379,11 @@ test("⑨ bash_budget_exempt 工具形态：一句话描述、无参数 schema�
 	const m = src.match(/name: BASH_BUDGET_EXEMPT_TOOL,[\s\S]*?parameters: Type\.Object\(\{\}\),/);
 	assert.ok(m, "工具注册存在且无参数 schema");
 	assert.match(m[0], /仅在拒绝文案要求时调用/, "description 一句话（含调用时机）");
-	// execute 面：授予与重复申请均 isError:false（绿色——拦截面 block 渲染红色误导修除）
+	// execute 面：授予 isError:false（绿色）；重复申请 isError:true（红色——失败请求，
+	// budget-tag-retire 追加单 2026-11-27 用户拍板）
 	const exec = src.match(/execute: async \(\) => \{[\s\S]*?isError: false[\s\S]*?\},\n\t\t\} as never\)/) ?? src.match(/registerBashBudgetExemptTool[\s\S]{0,2000}/)![0];
-	assert.match(src, /isError: false } as never/, "授予/重复申请回执 isError:false（绿色）");
+	assert.match(src, /bashBudgetExemptRepeatText\(\) }\], isError: true } as never/, "重复申请回执 isError:true（红色失败）");
+	assert.match(src, /text: v\.reason }\], isError: false } as never/, "授予回执 isError:false（绿色不变）");
 	assert.match(src, /s\.bashBudget = seatOf[\s\S]{0,200}registerBashBudgetExemptTool\(pi\);/, "session_start 装配后立即注册");
 	// 拦截面豁免分支退役：不 block、不授予
 	const intercept = src.match(/if \(s\.bashBudget && event\.toolName === BASH_BUDGET_EXEMPT_TOOL\) \{[\s\S]{0,60}?\n\t\t\}/)![0];
@@ -381,11 +391,32 @@ test("⑨ bash_budget_exempt 工具形态：一句话描述、无参数 schema�
 	assert.ok(!intercept.includes("block: true"), "拦截面豁免分支不 block（红色误导修除）");
 });
 
+test("⑩-a terminate 硬终止接线（追加单终稿 2026-11-27）：豁免尽拒绝带 terminate + 收尾指令排队（triggerTurn:true）+ 事件留痕 mark/触发原因", () => {
+	const src = readFileSync(join(import.meta.dirname, "..", "handlers.ts"), "utf8");
+	const dom = readFileSync(join(import.meta.dirname, "..", "domain", "bash-budget.ts"), "utf8");
+	// 域函数：豁免尽即 terminate（触发条件 bash 拒绝 ∧ exemptUsed）；收尾指令文案在域函数
+	assert.match(dom, /budgetTerminateFollowUpText/, "收尾指令文案域函数在场");
+	assert.match(dom, /本回合预算已用尽，命令无法执行。请直接输出对用户的最终回复：汇报已完成\u002F未完成的工作与下一步建议（不要调用任何工具）。/, "收尾指令逐字");
+	assert.match(dom, /\.\.\.\(state\.exemptUsed \? \{ terminate: true \} : \{\}\)/, "terminate = bash 拒绝 ∧ exemptUsed（豁免尽即终止）");
+	// 时间维：调用入口 terminate（不在跑命令中掐断——timeBudgetStep 只在入口运行）
+	assert.match(dom, /terminate: true \};\n\t\}\n\tif \(!state\.warned/, "时间维超限后下一次调用入口 terminate");
+	// 接线：拦截返回带 terminate + 收尾指令经 sendMessage(triggerTurn:true) 排队
+	assert.ok(src.includes("...(tv.terminate ? { terminate: true } : {})"), "时间维拦截返回带 terminate:true");
+	assert.ok(src.includes("...(rv.terminate ? { terminate: true } : {})"), "次数维拦截返回带 terminate:true（policyEnforcer 同款结构）");
+	assert.match(src, /content: budgetTerminateFollowUpText\(\)[\s\S]{0,200}triggerTurn: true/, "terminate 后收尾指令经排队消息触发新回合（终止不静默）");
+	assert.match(src, /终止不静默/, "通道取舍注释在场");
+	// 事件留痕：terminate 落 discipline-budget（两维均带 mark；触发原因 time/count 区分）
+	assert.match(src, /emitBashBudgetEvent\("reject", s\.bashBudget, input\?\.command, "terminate"\)/, "次数维 terminate 落事件");
+	assert.match(src, /emitTimeBudgetEvent\("time-reject", frontMs, input\?\.command, "terminate"\)/, "时间维 terminate 落事件");
+	assert.ok(src.includes("...(mark ? { mark } : {})"), "事件载荷带 mark（terminate）");
+	assert.match(src, /reason: kind/, "收尾指令 details 带触发原因（count-vs-time）");
+});
+
 test("⑩ 呈现形态终态（2026-11-26 职责分离）：短拒逐字 + 卡状态变化才发（card null 才不发卡）", () => {
 	const handlers = readFileSync(join(import.meta.dirname, "..", "handlers.ts"), "utf8");
 
 	// 次数维：短拒 reason 来自 bashBudgetShortRejectText(状态)，卡按 v.card 判
-	assert.match(handlers, /if \(v\.card\) \{[\s\S]{0,600}bashBudgetCardText\(v\.card, s\.bashBudgetConfig\)[\s\S]{0,300}triggerTurn: false/, "次数维卡按状态机 v.card 状态变化才发");
+	assert.match(handlers, /if \(rv\.card\) \{[\s\S]{0,600}bashBudgetCardText\(rv\.card!, s\.bashBudgetConfig\)[\s\S]{0,300}triggerTurn: false/, "次数维卡按状态机 v.card 状态变化才发");
 	assert.match(handlers, /bashBudgetShortRejectText\(s\.bashBudget\)/, "次数维短拒带豁免状态（三短句分发）");
 	// 时间维同构
 	assert.match(handlers, /if \(tv\.card\) \{[\s\S]{0,600}timeBudgetCardText\(s\.timeBudgetConfig, frontMs\)[\s\S]{0,300}triggerTurn: false/, "时间维卡按状态机 tv.card 状态变化才发");

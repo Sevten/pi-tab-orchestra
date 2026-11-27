@@ -36,9 +36,8 @@ import { debugLog } from "../../core/debug.ts";
 import type { OwnershipSummary } from "../reconcile-core.ts";
 import { ownershipVerdict, type LegacyAliveContext, type WindowIdByLabel, type WindowIndexByLabel } from "../reconcile-core.ts";
 import { selfOwnedWindowCount, type WindowOwnershipModel } from "../window-ownership.ts";
-/** 本席行预算标记型（2026-11-26 归一单③）：装配体从本席快照直取并入 registry 行。 */
+/** 本席行型（沿革：SelfBudgetTag 曾含 bashBudgetTag 预算标记，随 budget-tag-retire 单 2026-11-27 退役——快照记账字段保留，退役的只是呈现面）。 */
 export interface SelfBudgetTag {
-	bashBudgetTag?: string;
 	turns?: number;
 	age?: string;
 	ctx?: string;
@@ -1059,11 +1058,12 @@ export function renderBoard(
 		anomalyWindows?: AnomalyWindowContext;
 		/** 自监控首行数据（本席快照）：undefined = 无首行。identity 由装配出口经
 		 * 本席单行化（2026-11-26 看板取数面归一单③）：selfRow 自监控行概念整体退役——
- * 本席窗在看板只渲染一行（即 registry 行），身份 identityTagOf 判 [本席=管家]，
- * bash 预算标记（豁免 N · 拒 N）由装配体从本席快照直取并入该行状态列。
+ * 本席窗在看板只渲染一行（即 registry 行），身份 identityTagOf 判 [本席=管家]。
+ * bash 预算标记（豁免 N · 拒 N）已随 budget-tag-retire 单 2026-11-27 退役（单回合
+ * 生命周期错配 + 行动价值为零 + 写者/读者同监听 input 无顺序约定的竞态面根治）。
  * 渲染层零本席行概念：行数据统一来自 rowsOverride。 */
-	/** 本席单行化判定集（2026-11-26 归一单③）：本席窗即 registry 行——命中行换
-	 *  身份/预算标记，不再单独渲染自监控行。 */
+	/** 本席单行化判定集（2026-11-26 归一单③）：本席窗即 registry 行——命中行换身份/轮数等，
+	 *  不再单独渲染自监控行。预算标记（bashBudgetTag）已随 budget-tag-retire 退役。 */
 	selfIds?: ReadonlySet<string>;
 	selfIdentityTag?: IdentityTag;
 	selfBudget?: SelfBudgetTag;
@@ -1158,7 +1158,11 @@ const indexCol = (label: string): string => {
 	}
 	const rows: RowCols[] = [];
 	// 本席单行化（2026-11-26 取数面归一单③）：selfRow 自监控行整体退役——本席窗
-	// 只渲染一行（即其 registry 行），预算标记经 selfBudget 并入该行状态列。
+	// 只渲染一行（即其 registry 行），轮数/时长/上下文经 selfBudget 并入该行。
+	// 预算标记退役归因（budget-tag-retire 2026-11-27，防复活）：写者 handlers 记账链
+	// 与读者 board 渲染链同监听 input 事件、执行顺序无约定 → 渲染先跑读到上回合
+	// 遗留计数（脏快照）；标记退役=读者消失=竞态面消灭。所有权边界原则：呈现面读
+	// 跨模块写状态前必须自问「这值在我读到时还成立吗」。
 	for (const r of [...listRows].sort((a, b) => urgencyRank(a) - urgencyRank(b))) {
 		const isSelf = selfIds_ != null && selfIds_.has((r as { sessionId?: string }).sessionId ?? r.label);
 		const lc = liveCols(r.live, nowMs);
@@ -1169,9 +1173,8 @@ const indexCol = (label: string): string => {
 			index: indexCol(r.label),
 			identity: tag ? `[${tag}]` : "—",
 			label: r.label,
-			// bash 预算标记并入状态列（2026-11-26 归一单③：最小呈现——本席行状态列
-			// 相位旁缀「豁免 N · 拒 N」，非零才出现；他席行不受影响）。
-			phase: isSelf && selfBudget?.bashBudgetTag ? `${phase} · ${selfBudget.bashBudgetTag}` : phase,
+			// bash 预算标记已退役（budget-tag-retire 2026-11-27）：相位不再旁缀「豁免 N · 拒 N」。
+			phase,
 			turns: isSelf && selfBudget?.turns !== undefined ? `${selfBudget.turns}轮` : lc.turns,
 			age: isSelf && selfBudget?.age !== undefined ? selfBudget.age : lc.age,
 			ctx: isSelf && selfBudget?.ctx !== undefined ? selfBudget.ctx : lc.ctx,
