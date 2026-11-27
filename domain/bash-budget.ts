@@ -55,15 +55,19 @@ export interface CardGateState {
 	lastCardState: string | null;
 	/** 同状态连续拒绝计数。 */
 	sameRejectStreak: number;
-	/** 已发过催停卡（卡④）的状态键集合（每状态每回合限一次）。 */
-	stopSentStates: string[];
+	/** 催停卡最后一次发出的 streak 计数（budget-tag-retire 追加单 2026-11-27：
+	 *  取代 stopSentStates 永久阻止口径——同状态连续拒第 3 次发催停卡后，每再
+	 *  连续拒 3 次重发一次，防无限重试刷屏疲劳）。 */
+	lastStopAt: number;
 }
 
 /**
  * 卡片状态机一步（拒绝时调用；原地变更）。返回要注入的卡键：
  * - 状态变化（含本状态首拒）→ 该状态卡（卡①/②/③）；
- * - 同状态连续第 3 次且本状态未发过催停卡 → "stop"（卡④，每状态一次）；
- * - 其余（同状态重试中段）→ null（不重发——刷屏训练出忽略，2026-11-26 事故②）。
+ * - 同状态连续拒第 3 次首发催停卡，此后每再连续拒 3 次（第 6、9、12…次）重发一次
+ *   （budget-tag-retire 追加单 2026-11-27：stopSentStates 永久阻止退役，改
+ *   lastStopAt 计数口径；2/3 拒绝仍纯红句，防刷屏疲劳）；
+ * - 其余（同状态重试中段）→ null（不重发）。
  */
 export function cardGateStep(g: CardGateState, stateKey: string): string | null {
 	if (g.lastCardState === stateKey) {
@@ -72,8 +76,8 @@ export function cardGateStep(g: CardGateState, stateKey: string): string | null 
 		g.lastCardState = stateKey;
 		g.sameRejectStreak = 1;
 	}
-	if (g.sameRejectStreak >= 3 && !g.stopSentStates.includes(stateKey)) {
-		g.stopSentStates.push(stateKey);
+	if (g.sameRejectStreak >= 3 && g.sameRejectStreak % 3 === 0) {
+		g.lastStopAt = g.sameRejectStreak;
 		return "stop";
 	}
 	return g.sameRejectStreak === 1 ? stateKey : null;
@@ -112,7 +116,8 @@ export function bashBudgetCardText(key: BashBudgetCardKey, cfg: BashBudgetConfig
 			`出路：结束本回合，把未完成工作写进回复末尾（下回合开头补做），或写任务书派给后台 tab。`
 		);
 	}
-	// 卡④ 催停卡（任一状态连续拒第 3 次，每状态每回合限一次）
+	// 卡④ 催停卡（同状态连续拒第 3 次首发，此后每再连拒 3 次重发——
+	// budget-tag-retire 追加单 2026-11-27；文案不含具体次数，首发/重发同文）
 	return `【纪律提醒】预算闸已连续拒绝 3 次仍继续尝试——这违反拒不重试纪律（AGENTS.md 硬约束 0）。\n现在停止工具调用，结束本回合。`;
 }
 
@@ -126,11 +131,17 @@ export function bashBudgetExemptRepeatText(): string {
 	return `豁免机会已用完（每回合 1 次），不叠加。`;
 }
 
+/** terminate 收尾指令（budget-tag-retire 追加单 2026-11-27）：终止后经排队消息到达上下文，
+ *  LLM 据此产出一次纯文本收尾回复给用户——终止不静默。 */
+export function budgetTerminateFollowUpText(): string {
+	return `本回合因反复预算违规已被强制终止。请直接输出对用户的回复：说明剩余工作与下一步（不要调用任何工具）。`;
+}
+
 /** 闸门判定（纯函数）：入参带 state 副本语义由调用方持有，此函数只判形状。 */
 export type BashBudgetVerdict =
 	| { action: "allow" }
 	| { action: "grant"; reason: string }
-	| { action: "reject"; reason: string; card: BashBudgetCardKey | null };
+	| { action: "reject"; reason: string; card: BashBudgetCardKey | null; terminate?: boolean };
 
 /**
  * 状态机一步（原地变更 state；纯逻辑无 IO）。
@@ -164,12 +175,24 @@ export function bashBudgetStep(
 	}
 	state.rejects += 1;
 	const card = cardGateStep(state, state.exemptUsed ? "exempt-exhausted" : "count-first");
-	return { action: "reject", reason: bashBudgetShortRejectText(state), card: card as BashBudgetCardKey | null };
+	// terminate 硬终止（budget-tag-retire 追加单 2026-11-27 用户拍板）：同状态连续拒
+	// 达第 6 次时拦截带 terminate:true（pi 内核语义：tool_call 拦截结果 terminate:true
+	// → shouldTerminateToolBatch → 本回合工具批结束后不再自动跟进，回合终止；
+	// policyEnforcer 同款先例）。终止不静默：handlers 收到 terminate 后经
+	// pi.sendMessage(triggerTurn:true) 队一条收尾指令——终止检查在有排队消息时
+	// 不跳过响应（compaction.md 语义），消息到达上下文并开新回合，LLM 产出纯文本收尾。
+	const terminate = state.sameRejectStreak >= 6;
+	return {
+		action: "reject",
+		reason: bashBudgetShortRejectText(state),
+		card: card as BashBudgetCardKey | null,
+		...(state.sameRejectStreak >= 6 ? { terminate: true } : {}),
+	};
 }
 
 /** 回合边界重置（input 事件 = 新回合起点）。 */
 export function bashBudgetReset(): BashBudgetState {
-	return { allowed: 0, exemptUsed: false, exemptCount: 0, rejects: 0, lastCardState: null, sameRejectStreak: 0, stopSentStates: [] };
+	return { allowed: 0, exemptUsed: false, exemptCount: 0, rejects: 0, lastCardState: null, sameRejectStreak: 0, lastStopAt: 0 };
 }
 
 /** 事件留痕字段（emitEvent 的 discipline-budget 事件载荷）。 */
@@ -223,7 +246,7 @@ export interface TimeBudgetState extends CardGateState {
 	rejects: number;
 }
 
-export const timeBudgetReset = (): TimeBudgetState => ({ frontMs: 0, warned: false, rejects: 0, lastCardState: null, sameRejectStreak: 0, stopSentStates: [] });
+export const timeBudgetReset = (): TimeBudgetState => ({ frontMs: 0, warned: false, rejects: 0, lastCardState: null, sameRejectStreak: 0, lastStopAt: 0 });
 
 /** 30s 警戒文案（下次工具调用入口附提示，不拦）。 */
 export function timeBudgetWarnText(cfg: TimeBudgetConfig, frontMs: number): string {
