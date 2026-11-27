@@ -694,7 +694,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	 * 时间维留痕（2026-11-23 拍板）：与次数维共用 chokepoint（discipline-budget
 	 * 事件、by=time-gate），带累计时长；dimension=time 区分两维。
 	 */
-	const emitTimeBudgetEvent = (action: "time-warn" | "time-reject", frontMs: number, command?: string): void => {
+	const emitTimeBudgetEvent = (action: "time-warn" | "time-reject", frontMs: number, command?: string, mark?: "terminate"): void => {
 		try {
 			emitEvent(
 				{
@@ -704,6 +704,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					...(s.mySessionId ? { sessionId: s.mySessionId } : {}),
 					by: "time-gate",
 					action,
+					...(mark ? { mark } : {}),
 					dimension: "time",
 					frontMs: Math.round(frontMs),
 					...(command ? { command: command.slice(0, 120) } : {}),
@@ -1371,11 +1372,34 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			const frontMs = s.timeBudget?.frontMs ?? 0;
 			const bg = typeof input?.command === "string" && isBackgroundedCommand(input.command);
 			const tv = timeBudgetStep(s.timeBudget!, frontMs, s.timeBudgetConfig);
+			// terminate 收尾指令注入器（budget-tag-retire 追加单终稿 2026-11-27）：终止
+			// 动作触发一条给 LLM 的收尾指令，终止不静默。通道取舍：pi 内核 terminate
+			// 语义 = 工具批结果带 terminate:true 时本回合工具批结束后不再自动跟进
+			//（shouldTerminateToolBatch），但 compaction.md 语义：终止回合且「无排队
+			// 消息需要响应」才跳过下轮检查——排队消息仍会到达上下文并触发响应。故选
+			// pi.sendMessage(triggerTurn:true)：消息入队 → 新回合以收尾指令开启 →
+			// LLM 产出纯文本收尾回复给用户。triggerTurn:false 不可用（仅入列不触发，
+			// 终止后无人消费队列）。
+			const followUp = (kind: "count" | "time"): void => {
+				try {
+					pi.sendMessage(
+						{ customType: MSG_DISCIPLINE_NOTICE, content: budgetTerminateFollowUpText(), display: true, details: { at: new Date().toISOString(), kind: "terminate-followup", reason: kind, streak: kind === "count" ? s.bashBudget?.sameRejectStreak : s.timeBudget?.rejects } },
+						{ triggerTurn: true },
+					);
+				} catch (err) {
+					debugLog("[pi-tab-orchestra]", `budget terminate followup inject failed: ${err instanceof Error ? err.message : String(err)}`);
+				}
+			};
 			if (!bg && tv.action === "reject") {
 				// 呈现形态（2026-11-26 文案终稿单，职责分离）：工具结果 = 纯失败事实
 				// 一句（短拒）；discipline-notice 卡 = 出路与教育，**状态变化才发**
 				//（card 状态机；同状态重试不重发防刷屏，连续拒第 3 次发催停卡）。
-				emitTimeBudgetEvent("time-reject", frontMs, input?.command);
+				if (tv.terminate) {
+					followUp("time");
+					emitTimeBudgetEvent("time-reject", frontMs, input?.command, "terminate");
+				} else {
+					emitTimeBudgetEvent("time-reject", frontMs, input?.command);
+				}
 				if (tv.card) {
 					try {
 						pi.sendMessage(
@@ -1386,7 +1410,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						debugLog("[pi-tab-orchestra]", `time-budget discipline notice inject failed: ${err instanceof Error ? err.message : String(err)}`);
 					}
 				}
-				return { block: true, reason: timeBudgetShortRejectText(s.timeBudgetConfig) };
+				return { block: true, reason: timeBudgetShortRejectText(s.timeBudgetConfig), ...(tv.terminate ? { terminate: true } : {}) };
 			}
 			if (!bg && tv.action === "allow-warn") {
 				emitTimeBudgetEvent("time-warn", frontMs, input?.command);
@@ -1411,22 +1435,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				}
 				return { block: true, reason: bashBudgetShortRejectText(s.bashBudget), ...(rv.terminate ? { terminate: true } : {}) };
 			}
-			if (rv.terminate && rv.action === "reject") {
-				// terminate 硬终止不静默（budget-tag-retire 追加单 2026-11-27）：终止动作触发
-				// 一条给 LLM 的收尾指令。通道取舍：pi 内核 terminate 语义 = 拦截结果带
-				// terminate:true 时本回合工具批结束后不再自动跟进（shouldTerminateToolBatch），
-				// 但 compaction.md 语义：已完成工具批终止回合且「无排队消息需要响应」才跳过
-				// 下轮检查——排队消息仍会到达上下文并触发响应。故选
-				// pi.sendMessage(triggerTurn:true)：消息入队 → 新回合以收尾指令开启 →
-				// LLM 产出纯文本收尾回复给用户。triggerTurn:false 不可用（仅入列不触发）。
-				try {
-					pi.sendMessage(
-						{ customType: MSG_DISCIPLINE_NOTICE, content: budgetTerminateFollowUpText(), display: true, details: { at: new Date().toISOString(), kind: "terminate-followup", streak: s.bashBudget.sameRejectStreak } },
-						{ triggerTurn: true },
-					);
-				} catch (err) {
-					debugLog("[pi-tab-orchestra]", `bash-budget terminate followup inject failed: ${err instanceof Error ? err.message : String(err)}`);
-				}
+			if (rv.terminate) {
+				// terminate（追加单终稿：豁免尽即终止）不静默——收尾指令排队见 followUp 定义处。
+				followUp("count");
 				emitBashBudgetEvent("reject", s.bashBudget, input?.command, "terminate");
 			}
 		}
