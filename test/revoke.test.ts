@@ -11,13 +11,20 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, after } from "node:test";
 
 import { writeDownlink, listDownlinksFor, takeDownlink, discardDownlink, type DownlinkEnvelope } from "../delivery/downlink.ts";
-import { planRevoke, executeRevoke, formatRevokeNotice, revokeResultText } from "../delivery/revoke.ts";
+import {
+	planRevoke,
+	executeRevoke,
+	formatRevokeNotice,
+	revokeResultText,
+	planDownlinkQuery,
+	formatDownlinkQueryText,
+} from "../delivery/revoke.ts";
 import { foldProjection, type TabEvent } from "../domain/projection.ts";
 
 const TEST_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-revoke-state-"));
@@ -34,8 +41,8 @@ const SENDER = { label: "pm", project: "/p" };
 const ev = (over: Partial<TabEvent>): TabEvent =>
 	({ v: 1, id: `ev-${Math.random().toString(36).slice(2)}`, at: "2026-11-24T10:00:00.000Z", ...over } as TabEvent);
 
-function dl(dir: string, sessionId: string, text = "task body"): DownlinkEnvelope {
-	return writeDownlink(dir, { targetSessionId: sessionId, sender: SENDER, text, at: new Date().toISOString() });
+function dl(dir: string, sessionId: string, text = "task body", task = false): DownlinkEnvelope {
+	return writeDownlink(dir, { targetSessionId: sessionId, sender: SENDER, text, at: new Date().toISOString(), ...(task ? { task: true } : {}) });
 }
 
 test("未消费撤回：队列条目物理移除，worker claim 路径零感知", () => {
@@ -111,17 +118,32 @@ test("幂等：同一 downlinkId 重复 revoke = no-op，无副作用", () => {
 	}
 });
 
-test("决策纯函数：unknown-id 报错 / 队列空报错并提示显式 deliveryId", () => {
+test("决策纯函数：unknown-id 报错（含 steer 引导）/ 队列空报错分型（已消费 vs 无记录）", () => {
 	const dir = tempDir();
 	try {
 		const d = dl(dir, "tab-4");
-		// unknown id
+		// unknown id：保持原报错 + steer 不经队列索引的下一步引导
 		const bad = planRevoke({ pending: listDownlinksFor(dir, "tab-4"), events: [], deliveryId: "nope" });
 		assert.ok(!bad.ok && bad.error!.includes("no downlink with id nope"));
-		// 队列空 + 缺省：报错并提示通知路径
+		assert.ok(
+			bad.error!.includes("（若为 tab_steer 注入的消息，其不经下行队列索引，无法通过本工具撤回——请直接派发替换任务书）"),
+			"unknown id 报错附 steer 引导句",
+		);
+		// 队列空 + 完全无下行记录：如实说无记录
 		takeDownlink(dir, d.id);
 		const empty = planRevoke({ pending: listDownlinksFor(dir, "tab-4"), events: [] });
-		assert.ok(!empty.ok && empty.error!.includes("deliveryId"));
+		assert.ok(!empty.ok && empty.error === "该 tab 无下行记录", "完全无下行记录 → 分型②");
+		// 队列空但有 downlink 事件（最新任务书已消费注入）→ 分型①引导通知路径
+		const consumedQueue = planRevoke({
+			pending: listDownlinksFor(dir, "tab-4"),
+			events: [ev({ type: "downlink", sessionId: "tab-4", downlinkId: d.id })],
+		});
+		assert.ok(
+			!consumedQueue.ok &&
+				consumedQueue.error ===
+					"该 tab 无未消费下行（最新任务书已消费注入），物理撤回不可用；如需作废已注入消息请传 deliveryId 发 [revoke] 通知（或先 query:true 查下行三态清单）",
+			"队列空但已消费 → 分型①逐字",
+		);
 		// 队列空但事件里有 downlink（已消费）：显式 deliveryId → notified
 		const consumed = planRevoke({
 			pending: listDownlinksFor(dir, "tab-4"),
@@ -129,6 +151,139 @@ test("决策纯函数：unknown-id 报错 / 队列空报错并提示显式 deliv
 			deliveryId: d.id,
 		});
 		assert.ok(consumed.ok && consumed.outcome === "notified");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// ---------------- query 只读模式（revoke-query-mode 单，2026-11-27） ----------------
+
+test("query 三态清单：pending / consumed / revoked 各至少一条，判定链正确", () => {
+	const dir = tempDir();
+	const root = mkdtempSync(join(tmpdir(), "pps-revoke-query-events-"));
+	try {
+		const p1 = dl(dir, "tab-q", "queued one");
+		const p2 = dl(dir, "tab-q", "queued two", true);
+		const c1 = dl(dir, "tab-q", "already consumed body");
+		takeDownlink(dir, c1.id); // 已消费（消费即删）
+		const r1 = dl(dir, "tab-q", "revoked earlier");
+		discardDownlink(dir, r1.id);
+		const events = [
+			ev({ type: "downlink", sessionId: "tab-q", downlinkId: c1.id, task: true }),
+			ev({ type: "downlink", sessionId: "tab-q", downlinkId: r1.id }),
+			ev({ type: "revoke", sessionId: "tab-q", downlinkId: r1.id, outcome: "unconsumed", reason: "写错单" }),
+			ev({ type: "downlink", sessionId: "tab-OTHER", downlinkId: "dl-other" }),
+		];
+		const q = planDownlinkQuery({ sessionId: "tab-q", pending: listDownlinksFor(dir, "tab-q"), events });
+		assert.equal(q.pending.length, 2, "排队中 2 条");
+		assert.equal(q.pending[0]!.id, p1.id, "队列序");
+		assert.equal(q.pending[1]!.task, true, "任务书标记");
+		assert.equal(q.consumed.length, 1, "已消费 1 条（其余 pending 不算）");
+		assert.equal(q.consumed[0]!.id, c1.id);
+		assert.equal(q.consumed[0]!.task, true);
+		assert.equal(q.revoked.length, 1, "已撤回 1 条");
+		assert.equal(q.revoked[0]!.id, r1.id);
+		assert.equal(q.revoked[0]!.reason, "写错单");
+		// 跨会话事件不误吸
+		assert.ok(!q.consumed.some((c) => c.id === "dl-other"), "他会话 downlink 不入本会话清单");
+		// 文案形态：三态头 + 提示行
+		const text = formatDownlinkQueryText(q, "tab-q");
+		assert.ok(text.includes("排队中 2 条") && text.includes("已消费（最近 1 条）") && text.includes("已撤回 1 条"));
+		assert.ok(text.includes("零副作用") && text.includes("派替换任务书"));
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("query 摘要还原：bodyRef blob 还原为首行 ≤40 字摘要（blobRead 注入）", () => {
+	const events = [
+		ev({ type: "downlink", sessionId: "s", downlinkId: "dl-1", bodyRef: "ref-abc" }),
+	];
+	const q = planDownlinkQuery({
+		sessionId: "s",
+		pending: [],
+		events,
+		blobRoot: "/tmp/x",
+		blobRead: () => `${"x".repeat(45)}\nsecond line`,
+	});
+	assert.equal(q.consumed.length, 1);
+	assert.equal(q.consumed[0]!.summary, `${"x".repeat(40)}…`, "首行截断 40 字");
+	// blob 读失败 → 摘要缺省（宁缺勿假）
+	const q2 = planDownlinkQuery({ sessionId: "s", pending: [], events, blobRoot: "/tmp/x", blobRead: () => { throw new Error("boom"); } });
+	assert.equal(q2.consumed[0]!.summary, undefined);
+	// 无 blobRoot → 不做还原
+	const q3 = planDownlinkQuery({ sessionId: "s", pending: [], events });
+	assert.equal(q3.consumed[0]!.summary, undefined);
+});
+
+test("query 零副作用：调后队列文件与事件流逐字节不变", () => {
+	const dir = tempDir();
+	const root = mkdtempSync(join(tmpdir(), "pps-revoke-query-side-"));
+	const eventsFile = join(root, "events.jsonl");
+	try {
+		const d1 = dl(dir, "tab-z", "kept one");
+		const d2 = dl(dir, "tab-z", "kept two");
+		writeFileSync(eventsFile, "v1 line\n", "utf8");
+		const queueBefore = readdirSync(dir).sort().map((n) => readFileSync(join(dir, n))).join("\u0000");
+		const eventsBefore = readFileSync(eventsFile, "utf8");
+		const q = planDownlinkQuery({ sessionId: "tab-z", pending: listDownlinksFor(dir, "tab-z"), events: [] });
+		assert.equal(q.pending.length, 2);
+		// 逐字节不变断言：队列文件 + 事件流
+		const queueAfter = readdirSync(dir).sort().map((n) => readFileSync(join(dir, n))).join("\u0000");
+		assert.equal(queueAfter, queueBefore, "队列文件逐字节不变");
+		assert.equal(readFileSync(eventsFile, "utf8"), eventsBefore, "事件流逐字节不变");
+		void d1;
+		void d2;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("query consumedLimit：默认 5 条窗口，超量取最新 K 条", () => {
+	const events: TabEvent[] = [];
+	for (let i = 0; i < 8; i++) {
+		events.push(ev({ type: "downlink", sessionId: "s", downlinkId: `dl-c${i}`, at: `2026-11-24T10:0${i}:00.000Z` }));
+	}
+	const q = planDownlinkQuery({ sessionId: "s", pending: [], events });
+	assert.equal(q.consumed.length, 5, "默认窗口 5");
+	assert.equal(q.consumed[0]!.id, "dl-c3", "取最新（丢弃最旧 3 条）");
+	assert.equal(q.consumed[4]!.id, "dl-c7");
+	const q2 = planDownlinkQuery({ sessionId: "s", pending: [], events, consumedLimit: 2 });
+	assert.equal(q2.consumed.length, 2);
+	assert.equal(q2.consumed[0]!.id, "dl-c6");
+});
+
+test("sessionId 过滤：planRevoke 幂等/分型判定不跨会话误吸", () => {
+	const dir = tempDir();
+	try {
+		const d = dl(dir, "tab-s", "mine");
+		// 他会话的 revoke 事件不应让本会话的 pending 判成幂等
+		const decision = planRevoke({
+			pending: listDownlinksFor(dir, "tab-s"),
+			events: [ev({ type: "revoke", sessionId: "tab-OTHER", downlinkId: d.id })],
+			sessionId: "tab-s",
+		});
+		assert.ok(decision.ok && decision.outcome === "unconsumed" && !decision.idempotent, "他会话 revoke 不影响本会话");
+		// 本会话 revoke 事件 + sessionId 过滤 → 幂等
+		const decision2 = planRevoke({
+			pending: [],
+			events: [
+				ev({ type: "downlink", sessionId: "tab-s", downlinkId: d.id }),
+				ev({ type: "revoke", sessionId: "tab-s", downlinkId: d.id }),
+			],
+			sessionId: "tab-s",
+			deliveryId: d.id,
+		});
+		assert.ok(decision2.ok && decision2.idempotent);
+		// 他会话的 downlink 事件不应触发本会话「已消费」分型
+		const decision3 = planRevoke({
+			pending: [],
+			events: [ev({ type: "downlink", sessionId: "tab-OTHER", downlinkId: "dl-x" })],
+			sessionId: "tab-s",
+		});
+		assert.ok(!decision3.ok && decision3.error === "该 tab 无下行记录", "他会话事件不进本会话分型");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -157,4 +312,61 @@ test("[revoke] 通知正文：带 id、reason 与半成品处置指引", () => {
 	assert.ok(t.includes("残留报告"), "处置指引在场");
 	const t2 = formatRevokeNotice("dl-z");
 	assert.ok(t2.includes("dl-z"));
+});
+
+test("工具接线：tab_revoke query:true → 三态清单回执，且零副作用（队列与事件流不变）", async () => {
+	const root = mkdtempSync(join(tmpdir(), "pps-revoke-tool-"));
+	const regFile = join(root, "tabs.json");
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = join(root, "state");
+	mkdirSync(join(root, "state", "events", "test-events"), { recursive: true });
+	mkdirSync(join(root, "mailbox"), { recursive: true });
+	try {
+		const { openRegistry } = await import("../domain/registry.ts");
+		const { appendEvent } = await import("../core/events.ts");
+		openRegistry().upsert({
+			windowId: "@7", label: "worker-q", project: process.cwd(),
+			sessionFile: "/x/2026-11-27T00-00-00Z_01a1ffff-aaaa-4bbb-8ccc-ddddeeeeff01.jsonl",
+			sessionId: "01a1ffff-aaaa-4bbb-8ccc-ddddeeeeff01", createdAt: new Date().toISOString(),
+		});
+		const sid = "01a1ffff-aaaa-4bbb-8ccc-ddddeeeeff01";
+		// 一条已消费（downlink 事件在）+ 一条已撤回（revoke 事件在）
+		appendEvent(join(root, "state", "events", "test-events"), { type: "downlink", sessionId: sid, downlinkId: "dl-consumed-1" });
+		appendEvent(join(root, "state", "events", "test-events"), { type: "downlink", sessionId: sid, downlinkId: "dl-revoked-1" });
+		appendEvent(join(root, "state", "events", "test-events"), { type: "revoke", sessionId: sid, downlinkId: "dl-revoked-1", outcome: "unconsumed" });
+		// 队列里一条未消费
+		const pendingDl = dl(join(root, "mailbox"), sid, "still queued");
+		const eventsFile = join(root, "state", "events", "test-events", "events.jsonl");
+		const queueBefore = readdirSync(join(root, "mailbox")).sort().join(",");
+		const eventsBefore = readFileSync(eventsFile, "utf8");
+
+		const tools = new Map<string, { execute: (...a: never[]) => Promise<unknown> }>();
+		const { registerCommunicationTools } = await import("../tools/communication.ts");
+		const api = { registerTool(t: { name: string; execute: (...a: never[]) => Promise<unknown> }) { tools.set(t.name, t); } };
+		const fakeState = { mailboxDir: join(root, "mailbox"), mySessionId: "origin-x", tmux: { listWindows: async () => [{ windowId: "@7", paneId: "p7", index: 7, name: "worker-q", dead: false, active: false, currentCommand: "pi", currentPath: process.cwd() }] } };
+		(registerCommunicationTools as unknown as (pi: unknown, s: unknown) => void)(api, fakeState);
+		const run = async (params: Record<string, unknown>) => {
+			const res = (await tools.get("tab_revoke")!.execute("t" as never, params as never, undefined as never, undefined as never, {} as never)) as { content?: Array<{ text?: string }> };
+			return (res.content ?? []).map((c) => c.text ?? "").join("\n");
+		};
+		const out = await run({ windowId: "@7", query: true });
+		assert.match(out, /下行三态清单（worker-q/);
+		assert.match(out, /排队中 1 条/);
+		assert.match(out, new RegExp(pendingDl.id));
+		assert.match(out, /已消费（最近 1 条）/);
+		assert.match(out, /dl-consumed-1/);
+		assert.match(out, /已撤回 1 条/);
+		assert.match(out, /dl-revoked-1/);
+		// 零副作用：队列文件集与事件流逐字节不变
+		assert.equal(readdirSync(join(root, "mailbox")).sort().join(","), queueBefore);
+		assert.equal(readFileSync(eventsFile, "utf8"), eventsBefore);
+		// 对照：无 query 的缺省 revoke 仍物理撤回最新未消费
+		const out2 = await run({ windowId: "@7" });
+		assert.match(out2, /Revoked/);
+		assert.equal(listDownlinksFor(join(root, "mailbox"), sid).length, 0, "缺省 revoke 物理移除");
+	} finally {
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		rmSync(root, { recursive: true, force: true });
+	}
 });
