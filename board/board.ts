@@ -1141,16 +1141,14 @@ function reanchorRowSid(): string | undefined {
 let lastUserInputAt: string | undefined;
 
 /**
- * 唤醒席位门禁输入采集（补录三十·追加单）：纯函数 idleSeatGate（board-core）的
- * 现场取数。name下活工人 = registry originSessionId=本会话 ∧ 窗口存活 ∧ 未释放；
- * name下待处置 = 投影 unacked（含⚑提问）落在自家派遣的 tab 上。取数失败按 0
- * 计（保守禁言，不误放）；投影降级时 pushBoard 内部另有 gate-error 留痕。
+ * 唤醒席位门禁输入采集：纯函数 idleSeatGate（board-core）的现场取数。
+ * board-seat-visibility 收严单（2026-11-27 拍板）后判定只看 dispatched+钉座——
+ * 原 ownLiveWorkers/ownPending（「工人兼派遣来源」放行判据）随 worker-dispatcher
+ * 分支一并退役，取数面同步删除。
  */
 function seatGateInputs(sid: string | undefined): {
 	dispatched: boolean;
 	pinned: "pm" | "worker" | undefined;
-	ownLiveWorkers: number;
-	ownPending: number;
 } {
 	const self = selfTabRecordBySession(sid);
 	const dispatched = dispatchedForm(self);
@@ -1160,25 +1158,7 @@ function seatGateInputs(sid: string | undefined): {
 	} catch {
 		/* 读不到 = 老记录语义：保守禁言 */
 	}
-	let ownLiveWorkers = 0;
-	let ownPending = 0;
-	try {
-		if (sid) {
-			const alive = cachedOwnershipContext()?.aliveWindowIds;
-			const mine = openRegistry(registryPath()).load().filter((r) => r.originSessionId === sid);
-			ownLiveWorkers = mine.filter((r) => r.seat === "worker" && !r.releasedAt && (!alive || alive.has(r.windowId))).length;
-			const mineLabels = new Set(mine.map((r) => r.label));
-			const proj = readProjection();
-			if (!proj.degraded) {
-				for (const t of proj.tabs.values()) {
-					if (mineLabels.has(t.tab)) ownPending += t.unacked.size;
-				}
-			}
-		}
-	} catch {
-		/* 取数失败按 0：保守禁言 */
-	}
-	return { dispatched, pinned, ownLiveWorkers, ownPending };
+	return { dispatched, pinned };
 }
 /**
  * 异常态注入门禁取数（席位修复单②）：本会话快照的错误栏 + 真人输入时点。
@@ -1611,6 +1591,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 唤醒门禁（单 10 P0 判变单源化）：idle 只认投影指纹——「有事发生了」才算变化。
 		// 旧双轨（entries 派生 sig 翻转 + 修订号升，须同时成立）拆除：跨进程 deliver
 		// 不经本进程会话即可见，任一轨失明不再可能静默吞掉唤醒。
+		if (process.env.PI_PPS_DEBUG === "1") console.error("[PF]", source, "fp=", (fp??"").slice(0,120), "last=", (lastWakeFp??"").slice(0,120));
 		if (source === "idle" && !evidence?.length) {
 			if (!proj) {
 				logWakeGate(`gate-error:${projErr ?? "unknown"}`);
@@ -1781,9 +1762,12 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 管线同信封）；注入后基线更新，同一次变化终身注入一次；无变化零注入；
 		// origin 活跃（回合内/刚输入）时不注入，等空闲窗判（不打断）。
 		try {
-			// 唤醒权按席位判定（补录三十·追加单，2026-11-17 拍板 B）：原「被派遣 tab 不做
-			// idle 推送」一刀切改为 idleSeatGate——PM/origin 席放行；纯工人禁言（自我
-			// 唤醒回路防线实质保留）；无钉座老记录回退 seatOf 来件语义；否决一律留痕。
+			// 看板注入按席位判定（board-seat-visibility 收严单，2026-11-27 拍板：仅 PM 席
+			// 可见）：沿革=补录三十·追加单（2026-11-17）按钉座判——原「!dispatched →
+			// allow(origin)」是 identity 未区分手动窗时代的产物，2026-11-24「无身份≠PM」
+			// 后手动窗语义应算 worker；本单收严为四态：手动窗/工人/无钉座老记录一律
+			// 禁言，仅钉座 pm 放行；工人的看板需求走 /tab-board 手动查询（人的通道，
+			// 不受席位门禁）。否决一律留痕。
 			if (Date.now() - lastActivityMs >= resolveIdlePushMin(process.env) * 60000) {
 				// 异常态暂停（席位修复单②，2026-11-18）：上一回合 LLM 调用失败（429/额度
 				// 耗尽）时 idle 唤醒短路不注入——否则错误滚屏每 10 分钟灌一轮上下文。
@@ -1875,10 +1859,12 @@ export default function boardExtension(pi: ExtensionAPI) {
 		//（triggerTurn:false，随当前回合入上下文，不独立起回合）；计数没变零注入。
 		// 替代退役的 ticker 周期门铃行——watchdog 恢复唯一主动敲门。
 		try {
-			// 搭便车线同用席位门禁（同一根因第二面，2026-11-17 用户实证：派遣来源的 PM 席
-			// 搭便车看板也被禁）：PM/origin 放行，纯工人禁言（tab 侧仍可 /tab-board 手动查询），
-			// 否决留痕 source=input。异常态不拦搭便车线（用户在场，看板随回合无害）。
+			// 搭便车线同用席位门禁（board-seat-visibility 收严单 2026-11-27：仅 PM 席可见；
+			// 沿革=2026-11-17 用户实证「派遣来源的 PM 席搭便车看板也被禁」后按钉座放行）。
+			// 现行：PM 放行，手动窗/工人/无钉座老记录一律禁言（tab 侧仍可 /tab-board
+			// 手动查询），否决留痕 source=input。异常态不拦搭便车线（用户在场，看板随回合无害）。
 			const gate = idleSeatGate(seatGateInputs(ctx.sessionManager.getSessionId()));
+			if (process.env.PI_PPS_DEBUG === "1") console.error("[PG]", gate.reason);
 			if (gate.allow) {
 				// 归属上下文现势化（2026-11-19 缺口单）：与 /tab-board、tab_board 同口径——
 				// 渲染前 await refreshOwnershipContext()。此前只读 session_start fire-and-forget

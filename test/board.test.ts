@@ -496,6 +496,13 @@ function makeLiveHarness(): LiveHarness {
 	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = dir;
 	process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 	process.env.PI_PPS_BOARD_TICK_MS = "250";
+	// board-seat-visibility 收严单（2026-11-27）：测试调度员 = PM 席——「!dispatched →
+	// allow(origin)」退役后无行会话按手动窗禁言；被测会话（sess-live-1）需要 PM 钉座行。
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = join(dir, "tabs.json");
+	openRegistry(join(dir, "tabs.json")).upsert({
+		windowId: "@pm-harness", label: "pm-harness", project: process.cwd(), createdAt: "t",
+		sessionId: "sess-live-1", seat: "pm",
+	});
 	return harness;
 }
 
@@ -504,6 +511,7 @@ function cleanupLive(h: LiveHarness): void {
 	delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
 	delete process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS;
 	delete process.env.PI_PPS_BOARD_TICK_MS;
+	delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	rmSync(h.dir, { recursive: true, force: true });
 }
 
@@ -564,7 +572,7 @@ test("S3：中间叙述/系统通知不注入正文、不起唤醒；只体现�
 	const evDir = join(h.dir, "events", "test-narr");
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-narr", ...e });
-	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2" }) + "\n");
+	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1" }) + "\n");
 	try {
 		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
@@ -597,7 +605,7 @@ test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板
 	const evDir = join(h.dir, "events", "test-idle");
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-idle", ...e });
-	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2" }) + "\n");
+	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1" }) + "\n");
 	try {
 		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
@@ -612,8 +620,10 @@ test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板
 		await waitAnchored(h);
 		assert.equal(h.sent.length, 0, "基线锚定：不假唤醒");
 		// 有变化但空闲窗未满（刚过 280ms < 300ms 阈？此处已满，故用「变化紧随已锚定基线」验证 S2 正向）
-		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d9", kind: "提问", summary: "A 还是 B？" }) + "\n");
-		// 空闲窗满 + 看板实质变化（⚑ 出现）→ 注入看板并起回合
+		// board-seat-visibility 后 scope=pm：PM 域行键剥离提问维度（2026-11-26 拍板⑤），
+		// 指纹翻转需结论投递（提问摆动不走看板唤醒，专项用例在 wakeRowKey）。
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d9", kind: "结论", summary: "A 还是 B？" }) + "\n");
+		// 空闲窗满 + 看板实质变化（结论入待处置）→ 注入看板并起回合
 		await waitUntil(() => h.sent.length >= 1);
 		assert.equal(h.sent.length, 1, "S2：沉默满 + 有变化 → 唤醒");
 		assert.equal(h.sent[0]!.customType, "user-message", "S2 走 sendUserMessage（起回合）");
@@ -662,7 +672,7 @@ test("S8 预算兜底：唤醒超限 → 不唤醒不注入、基线不动；预
 			v: 1, updatedAt: new Date().toISOString(),
 			tabs: { "web-3": { label: "web-3", project: "b", status: "reported", lastAt: new Date().toISOString() } },
 		}));
-		writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-3", sessionId: "s-web3" }) + "\n");
+		writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-3", sessionId: "s-web3", originSessionId: "sess-live-1" }) + "\n");
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget();
 		resetWakeGate(); // 清留痕节流窗：上一用例的 anchored/no-change 留痕（60s 节流）不吞本用例首 tick 的锚定留痕
@@ -674,7 +684,8 @@ test("S8 预算兜底：唤醒超限 → 不唤醒不注入、基线不动；预
 		assert.equal(allowWakeTurn(), false, "预算已用尽");
 		assert.equal(h.sent.length, 0, "锚定基线不唤醒");
 		// 看板实质变化 + 预算超限 → 不唤醒、不注入（基线不动）
-		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e2", type: "deliver", tab: "web-3", sessionId: "s-web3", deliveryId: "d1", kind: "提问", summary: "q1" }) + "\n");
+		// 结论 kind：PM 域行键剥离提问维度（2026-11-26 拍板⑤），结论投递才翻转指纹。
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e2", type: "deliver", tab: "web-3", sessionId: "s-web3", deliveryId: "d1", kind: "结论", summary: "q1" }) + "\n");
 		await sleepMs(400);
 		assert.equal(h.sent.length, 0, "S8：超限降级为不唤醒（不烧 token，基线不推进）");
 		// 预算恢复 → 同一未带出的变化仍在（基线未推进）→ 唤醒并带出
@@ -711,8 +722,20 @@ test("S6 双面可见：看板行标异常（信号/errStreak 两路）；异常
 			v: 1, updatedAt: new Date().toISOString(),
 			tabs: { "api-1": { label: "api-1", project: "/p", status: "running", lastAt: new Date().toISOString() } },
 		}));
+		// board-seat-visibility：PM 域血缘 = 本席派出行——api-1 行 origin 改本席会话 id
+		//（原 origin-1 与本席无血缘，PM 域过滤后会板空、搭便车零注入）。
+		// board-seat-visibility：本席（sess-live-1）以手动窗形态运行（无 tmux，自认领
+		// 不可达）→ 显式补 PM 钉座行（与 harness 默认行等价；api-1 行 origin=本席保
+		// PM 域血缘）。
+		openRegistry(join(h.dir, "tabs.json")).upsert({
+			windowId: "@pm-harness", label: "pm-harness", project: process.cwd(), createdAt: "t",
+			sessionId: "sess-live-1", seat: "pm",
+		});
 		writeFileSync(join(h.dir, "tabs.json"), JSON.stringify({
-			tabs: [{ windowId: "@1", label: "api-1", project: "/p", originSessionId: "origin-1", sessionFile: join(h.dir, "s", "2026-01-01T00-00-00Z_tab-1.jsonl") }],
+			tabs: [
+				{ windowId: "@pm-harness", label: "pm-harness", project: process.cwd(), sessionId: "sess-live-1", seat: "pm" },
+				{ windowId: "@1", label: "api-1", project: "/p", originSessionId: "sess-live-1", sessionFile: join(h.dir, "s", "2026-01-01T00-00-00Z_tab-1.jsonl") },
+			],
 		}));
 		await h.handlers.get("session_start")!({}, ctx);
 		writeSnapshotFile(h.dir, {
@@ -1523,7 +1546,7 @@ test("P2 唤醒门禁：ack/销读只推基线不唤醒；新 deliver 才唤醒�
 	writeFileSync(
 		join(evDir, "events.jsonl"),
 		[
-			evLine({ id: "e1", type: "spawn", tab: "web-p2", sessionId: "s-p2" }),
+			evLine({ id: "e1", type: "spawn", tab: "web-p2", sessionId: "s-p2", originSessionId: "sess-live-1" }),
 			evLine({ id: "e2", type: "deliver", tab: "web-p2", sessionId: "s-p2", deliveryId: "d1", kind: "结论", summary: "验收已落地" }),
 		].join("\n") + "\n",
 	);
@@ -1545,8 +1568,13 @@ test("P2 唤醒门禁：ack/销读只推基线不唤醒；新 deliver 才唤醒�
 		await waitAnchored(h);
 		assert.equal(h.sent.length, 0, "首个 tick 只锚定基线");
 
-		// ① origin 自己 ack 一笔（待处置 1→0）：签名变了，但没有任何入向事件 → 不唤醒
+		// ① origin 自己 ack 一笔（待处置 1→0）：签名变了，但没有任何入向事件 → 不唤醒。
+		// board-seat-visibility 后本席按 PM 域取指纹（unacked 计数入键，2026-11-26 拍板⑤），
+		// ack 会翻转指纹——生产里 ack 经 tab_ack 工具走锚点③（anchorWakeBaseline 先推
+		// 基线，作者免报），此处同口径模拟：append 后立即锚定，断言不唤醒。
+		const { anchorWakeBaseline } = await import("../board/board.ts");
 		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "ack", tab: "web-p2", sessionId: "s-p2", deliveryId: "d1", disposition: "已交付", by: "origin" }) + "\n");
+		anchorWakeBaseline();
 		await sleepMs(320);
 		assert.equal(h.sent.length, 0, "① ack 只推基线，不唤醒（不向 origin 汇报它自己刚做的事）");
 
@@ -1603,7 +1631,7 @@ test("wake-gate 留痕：锚定/无变化分支落结构化事件，同 reason �
 	const evDir = join(h.dir, "events", "test-wg");
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-wg", ...e });
-	writeFileSync(join(evDir, "events.jsonl"), [evLine({ id: "e1", type: "spawn", tab: "web-wg", sessionId: "s-wg" }), evLine({ id: "e2", type: "deliver", tab: "web-wg", sessionId: "s-wg", deliveryId: "d1", kind: "结论", summary: "留痕用例种子交付" })].join("\n") + "\n");
+	writeFileSync(join(evDir, "events.jsonl"), [evLine({ id: "e1", type: "spawn", tab: "web-wg", sessionId: "s-wg", originSessionId: "sess-live-1" }), evLine({ id: "e2", type: "deliver", tab: "web-wg", sessionId: "s-wg", deliveryId: "d1", kind: "结论", summary: "留痕用例种子交付" })].join("\n") + "\n");
 	try {
 		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
@@ -1650,6 +1678,9 @@ test("P0 唤醒主体限定：被派遣 tab 不启动 idle 推送、不搭便车
 	const h = makeLiveHarness();
 	// 身份单账本迁移（2026-11-22）：派遣身份改经 registry 行表达（env 标记已退役）。
 	// sessionFile 内含本会话 uuid（"s-selfwake" 段）→ selfTabRecordBySession 命中。
+	// board-seat-visibility：本用例前提 = 本会话是被派遣工人——先摘掉 harness 的
+	// PM 钉座行（否则同会话串命中 PM 行，门禁放行搭便车）。
+	openRegistry(join(h.dir, "tabs.json")).remove("@pm-harness");
 	const SID_SELFWAKE = "selfwake-1111-2222-3333-444444444444";
 	openRegistry(join(h.dir, "tabs.json")).upsert({
 		windowId: "@w", label: "tab-selfwake", project: process.cwd(), createdAt: "t",
@@ -1706,8 +1737,8 @@ test("P0 通用防线：本会话自己产生的 deliver 不改唤醒判定（�
 	writeFileSync(
 		join(evDir, "events.jsonl"),
 		[
-			evLine({ id: "e1", type: "spawn", tab: "self-tab", sessionId: "sess-live-1" }),
-			evLine({ id: "e2", type: "spawn", tab: "other-tab", sessionId: "s-other" }),
+			evLine({ id: "e1", type: "spawn", tab: "self-tab", sessionId: "sess-live-1", originSessionId: "sess-live-1" }),
+			evLine({ id: "e2", type: "spawn", tab: "other-tab", sessionId: "s-other", originSessionId: "sess-live-1" }),
 		].join("\n") + "\n",
 	);
 	try {
@@ -1754,7 +1785,7 @@ test("单源化：跨进程 deliver 落账（相位不变）→ 下一个合格 
 	const evDir = join(h.dir, "events", "test-ss");
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-ss", ...e });
-	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "run-ss", sessionId: "s-ss" }) + "\n");
+	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "run-ss", sessionId: "s-ss", originSessionId: "sess-live-1" }) + "\n");
 	// 空 PATH：execFile tmux ENOENT → ownership 不可用保守跳过（隔离宿主 tmux 差异，
 	// 快照行不因无主标注退出默认视图——本用例只验判变，不验归属）
 	const emptyPath = mkdtempSync(join(tmpdir(), "pps-empty-path-"));
@@ -1811,7 +1842,7 @@ test("send-error：唤醒发送抛错 → wake-gate 留痕、基线不动；下�
 	const evDir = join(h.dir, "events", "test-send-err");
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-send-err", ...e });
-	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-se", sessionId: "s-se" }) + "\n");
+	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-se", sessionId: "s-se", originSessionId: "sess-live-1" }) + "\n");
 	let failOnce = true;
 	const realSend = (h as { fakePi?: { sendUserMessage: (c: string, o?: unknown) => void } }).fakePi!.sendUserMessage;
 	(h as { fakePi?: { sendUserMessage: (c: string, o?: unknown) => void } }).fakePi!.sendUserMessage = (content, options) => {
@@ -1893,12 +1924,19 @@ test("input 注入线：窗口关闭后缓存陈旧 → 下一次注入不再把
 	writeFileSync(join(binDir, "tmux"), `#!/bin/sh\nif [ "$1" = "list-windows" ]; then cat "${listFile}"; exit 0; fi\nexit 0\n`);
 	chmodSync(join(binDir, "tmux"), 0o755);
 	// 假 registry：ghost-1 → @9 映射（真机 registry 不可污染）
+	// board-seat-visibility：本席（sess-live-1）显式补 PM 钉座行（假 registry 覆盖了
+	// harness 默认行；ghost-1 行 origin=本席保 PM 域血缘）。
 	const regFile = join(h.dir, "registry.json");
-	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "ghost-1", project: "g", windowId: "@9", sessionId: "s-ghost" }] }));
+	writeFileSync(regFile, JSON.stringify({ tabs: [
+		{ label: "pm-harness", project: process.cwd(), windowId: "@pm-harness", sessionId: "sess-live-1", seat: "pm" },
+		// project=本席项目：PM 默认域血缘判据（filterBoardRowsByScope projectKey 归一）——
+		// ledger 行不携带 originSessionId，血缘由项目匹配成立。
+		{ label: "ghost-1", project: process.cwd(), windowId: "@9", sessionId: "s-ghost", originSessionId: "sess-live-1" },
+	] }));
 	// 台账行：ghost-1 running（S1 同款造数路径）
 	writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 		v: 1, updatedAt: new Date().toISOString(),
-		tabs: { "ghost-1": { label: "ghost-1", project: "g", status: "running", lastAt: new Date().toISOString() } },
+		tabs: { "ghost-1": { label: "ghost-1", project: process.cwd(), status: "running", lastAt: new Date().toISOString() } },
 	}));
 	const realPath = process.env.PATH;
 	process.env.PATH = `${binDir}:${realPath}`;
