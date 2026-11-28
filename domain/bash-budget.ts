@@ -131,10 +131,11 @@ export function bashBudgetExemptRepeatText(): string {
 	return `豁免机会已用完（每回合 1 次），不叠加。`;
 }
 
-/** terminate 收尾指令（budget-tag-retire 追加单终稿 2026-11-27）：终止后经排队消息到达
- *  上下文，LLM 据此产出一次纯文本收尾回复给用户——终止不静默。 */
+/** terminate 收尾指令（budget-tag-retire 2026-11-27；budget-card-dedupe 2026-11-28
+ *  文案修订：不再禁用一切工具——收尾回合里 bash 仍被闸死会再拒再终止（自然停
+ *  止），但 tab_spawn 等非 bash 工具可用，未完成工作应派工人去干，而不是只回复）。 */
 export function budgetTerminateFollowUpText(): string {
-	return `本回合预算已用尽，命令无法执行。请直接输出对用户的最终回复：汇报已完成/未完成的工作与下一步建议（不要调用任何工具）。`;
+	return `本回合预算已用尽，bash 已被拒绝且本回合内无法再执行（再调 bash 会被再次拒绝并再次终止，不要重试）。立即收尾，二选一：若任务已完成，直接输出对用户的最终回复（汇报已完成/未完成的工作与下一步建议）；若尚有未完成工作，将其写成任务书派给后台 tab（tab_spawn），随后输出收尾回复说明派遣去向。`;
 }
 
 /** terminate 收尾指令注入计划（terminate-followup-fix 2026-11-28）：拦截 verdict →

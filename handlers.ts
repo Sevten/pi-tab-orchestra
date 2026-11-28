@@ -1409,7 +1409,10 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				} else {
 					emitTimeBudgetEvent("time-reject", frontMs, input?.command);
 				}
-				if (tv.card) {
+				// terminate 时跳过教育卡（budget-card-dedupe 2026-11-28）：终止场景下
+				// 出路（转后台/派单）已不存在，卡与收尾指令双发无意义——一次终止
+				// 一张卡（即收尾指令）。时间维 reject 恒 terminate，故时间维一律不发卡。
+				if (tv.card && tv.terminate !== true) {
 					try {
 						pi.sendMessage(
 							{ customType: MSG_DISCIPLINE_NOTICE, content: tv.card === "time" ? timeBudgetCardText(s.timeBudgetConfig, frontMs) : bashBudgetCardText("stop", s.bashBudgetConfig), display: true, details: { at: new Date().toISOString(), kind: tv.card === "time" ? "time-first-reject" : "stop-card" } },
@@ -1435,7 +1438,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				// 收尾指令 + mark 事件（原实现在 return 后，死代码，实测终止静默）。
 				emitBashBudgetEvent("reject", s.bashBudget, input?.command, rv.terminate ? "terminate" : undefined);
 				if (rv.terminate && bashTerminateFollowupPlan(rv).inject) followUp("count");
-				if (rv.card) {
+				// 同款单卡口径：terminate（豁免尽）时不发卡，只留收尾指令。
+				if (rv.card && rv.terminate !== true) {
 					try {
 						pi.sendMessage(
 							{ customType: MSG_DISCIPLINE_NOTICE, content: bashBudgetCardText(rv.card!, s.bashBudgetConfig), display: true, details: { at: new Date().toISOString(), kind: rv.card, rejects: s.bashBudget.rejects, exemptUsed: s.bashBudget.exemptUsed } },

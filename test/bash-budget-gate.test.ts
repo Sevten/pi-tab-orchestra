@@ -397,7 +397,9 @@ test("⑩-a terminate 硬终止接线（追加单终稿 2026-11-27）：豁免�
 	const dom = readFileSync(join(import.meta.dirname, "..", "domain", "bash-budget.ts"), "utf8");
 	// 域函数：豁免尽即 terminate（触发条件 bash 拒绝 ∧ exemptUsed）；收尾指令文案在域函数
 	assert.match(dom, /budgetTerminateFollowUpText/, "收尾指令文案域函数在场");
-	assert.match(dom, /本回合预算已用尽，命令无法执行。请直接输出对用户的最终回复：汇报已完成\u002F未完成的工作与下一步建议（不要调用任何工具）。/, "收尾指令逐字");
+	assert.match(dom, /本回合预算已用尽，bash 已被拒绝且本回合内无法再执行（再调 bash 会被再次拒绝并再次终止，不要重试）。立即收尾，二选一：若任务已完成，直接输出对用户的最终回复（汇报已完成\u002F未完成的工作与下一步建议）；若尚有未完成工作，将其写成任务书派给后台 tab（tab_spawn），随后输出收尾回复说明派遣去向。/, "收尾指令逐字（budget-card-dedupe 2026-11-28 文案修订）");
+	assert.ok(!dom.includes("不要调用任何工具"), "旧文案「不要调用任何工具」已退役（未完成工作应派工人）");
+	assert.ok(dom.includes("派给后台 tab") && dom.includes("tab_spawn"), "收尾指令含派遣出路");
 	assert.match(dom, /\.\.\.\(state\.exemptUsed \? \{ terminate: true \} : \{\}\)/, "terminate = bash 拒绝 ∧ exemptUsed（豁免尽即终止）");
 	// 时间维：调用入口 terminate（不在跑命令中掐断——timeBudgetStep 只在入口运行）
 	assert.match(dom, /terminate: true \};\n\t\}\n\tif \(!state\.warned/, "时间维超限后下一次调用入口 terminate");
@@ -439,14 +441,29 @@ test("⑩-b terminate 收尾注入执行路径（terminate-followup-fix 2026-11-
 	assert.equal(bashTerminateFollowupPlan({ terminate: false }).inject, false);
 });
 
+test("⑩-c terminate 单卡口径（budget-card-dedupe 2026-11-28）：terminate 时跳过教育卡，只留收尾指令", () => {
+	const src = readFileSync(join(import.meta.dirname, "..", "handlers.ts"), "utf8");
+	// 两维拦截面：卡发送均受 terminate !== true 闸住
+	assert.match(src, /if \(tv\.card && tv\.terminate !== true\) \{/, "时间维 terminate 不发卡");
+	assert.match(src, /if \(rv\.card && rv\.terminate !== true\) \{/, "次数维 terminate 不发卡");
+	// 收尾指令注入不受影响（terminate 时 plan.inject 恒真）
+	assert.match(src, /if \(bashTerminateFollowupPlan\(tv\)\.inject\) followUp\("time"\);/, "时间维收尾指令仍在");
+	assert.match(src, /rv\.terminate && bashTerminateFollowupPlan\(rv\)\.inject\) followUp\("count"\);/, "次数维收尾指令仍在");
+	// 执行路径：时间维 reject 恒 terminate → 卡恒不发；次数维豁免尽 terminate → 卡不发，非 terminate 拒绝照发
+	const t = timeBudgetReset();
+	const tv = timeBudgetStep(t, 10_000_000, { ...DEFAULT_TIME_BUDGET, budgetMs: 1000, warnMs: 500 });
+	assert.equal(tv.action, "reject");
+	assert.equal(tv.terminate, true, "时间维超限即 terminate（卡恒不发）");
+});
+
 test("⑩ 呈现形态终态（2026-11-26 职责分离）：短拒逐字 + 卡状态变化才发（card null 才不发卡）", () => {
 	const handlers = readFileSync(join(import.meta.dirname, "..", "handlers.ts"), "utf8");
 
-	// 次数维：短拒 reason 来自 bashBudgetShortRejectText(状态)，卡按 v.card 判
-	assert.match(handlers, /if \(rv\.card\) \{[\s\S]{0,600}bashBudgetCardText\(rv\.card!, s\.bashBudgetConfig\)[\s\S]{0,300}triggerTurn: false/, "次数维卡按状态机 v.card 状态变化才发");
+	// 次数维：短拒 reason 来自 bashBudgetShortRejectText(状态)，卡按 v.card 判且 terminate 不发（budget-card-dedupe 2026-11-28）
+	assert.match(handlers, /if \(rv\.card && rv\.terminate !== true\) \{[\s\S]{0,600}bashBudgetCardText\(rv\.card!, s\.bashBudgetConfig\)[\s\S]{0,300}triggerTurn: false/, "次数维卡按状态机 rv.card 判，terminate 不发");
 	assert.match(handlers, /bashBudgetShortRejectText\(s\.bashBudget\)/, "次数维短拒带豁免状态（三短句分发）");
 	// 时间维同构
-	assert.match(handlers, /if \(tv\.card\) \{[\s\S]{0,600}timeBudgetCardText\(s\.timeBudgetConfig, frontMs\)[\s\S]{0,300}triggerTurn: false/, "时间维卡按状态机 tv.card 状态变化才发");
+	assert.match(handlers, /if \(tv\.card && tv\.terminate !== true\) \{[\s\S]{0,600}timeBudgetCardText\(s\.timeBudgetConfig, frontMs\)[\s\S]{0,300}triggerTurn: false/, "时间维卡按状态机 tv.card 判，terminate 不发");
 	assert.match(handlers, /timeBudgetShortRejectText\(s\.timeBudgetConfig\)/, "时间维短拒带配置");
 
 	// 同一事件不双发：每个拒绝分支至多一次 sendMessage
