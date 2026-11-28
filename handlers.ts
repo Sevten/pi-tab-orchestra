@@ -80,6 +80,7 @@ import {
 	timeBudgetWarnText,
 	bashBudgetShortRejectText,
 	budgetTerminateFollowUpText,
+	bashTerminateFollowupPlan,
 	timeBudgetShortRejectText,
 	type BashBudgetState,
 	type BashBudgetCardKey,
@@ -1363,36 +1364,47 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// 细节，覆盖失效即两道互让空转。豁免通道 = bash_budget_exempt 工具
 		// （session_start 一次注册）。s.bashBudget 仅 origin/PM 席非空，worker
 		// 自然不受限。后台命令（& 立返）不计时间、不受时间锁；次数豁免不解时间锁。
+		// terminate 收尾指令注入器（budget-tag-retire 追加单终稿 2026-11-27；通道取舍
+		// 经 terminate-followup-fix 2026-11-28 内核逐行核对复核）：终止动作触发一条给
+		// LLM 的收尾指令，终止不静默。内核事实（pi-agent-core agent-loop.js）：terminate
+		// 只把 hasMoreToolCalls 翻 false（:167），不走 hard-return（仅 stopReason
+		// error/aborted 走硬退）；finishTurn 无 end 决策时循环尾部无条件 drain steering
+		// 队列并继续内层 while——排队消息会被同一 runLoop 消费并开新 provider 回合
+		//（custom 消息经 convertToLlm custom→user 进上下文）。故选 pi.sendMessage
+		// (triggerTurn:true)：isStreaming 下入 steering 队列 → 新回合以收尾指令开启 →
+		// LLM 产出纯文本收尾回复给用户。triggerTurn:false 不可用（仅入列不触发，终止后
+		// 无人消费队列）。2026-11-28 修复：原实现次数维的 followUp("count") 写在 reject
+		// 分支 return 之后（死代码，实测终止静默），已上移进分支；plan 判定抽域函数
+		// bashTerminateFollowupPlan（执行路径测试真实跑，不再只靠源码正则——正则配死
+		// 分支的教训）。
+		const followUp = (kind: "count" | "time" | "origin-terminate", streak?: number): void => {
+			try {
+				pi.sendMessage(
+					{ customType: MSG_DISCIPLINE_NOTICE, content: budgetTerminateFollowUpText(), display: true, details: { at: new Date().toISOString(), kind: "terminate-followup", reason: kind, ...(streak !== undefined ? { streak } : {}) } },
+					{ triggerTurn: true },
+				);
+			} catch (err) {
+				debugLog("[pi-tab-orchestra]", `budget terminate followup inject failed: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		};
 		if (s.bashBudget && event.toolName === "bash") {
 			const input = (event as { input?: { command?: string } }).input;
 			// 时间维（2026-11-23 拍板补装）：次数维先判（豁免额度记账）；时间维次之。
 			const frontMs = s.timeBudget?.frontMs ?? 0;
 			const bg = typeof input?.command === "string" && isBackgroundedCommand(input.command);
 			const tv = timeBudgetStep(s.timeBudget!, frontMs, s.timeBudgetConfig);
-			// terminate 收尾指令注入器（budget-tag-retire 追加单终稿 2026-11-27）：终止
-			// 动作触发一条给 LLM 的收尾指令，终止不静默。通道取舍：pi 内核 terminate
-			// 语义 = 工具批结果带 terminate:true 时本回合工具批结束后不再自动跟进
-			//（shouldTerminateToolBatch），但 compaction.md 语义：终止回合且「无排队
-			// 消息需要响应」才跳过下轮检查——排队消息仍会到达上下文并触发响应。故选
-			// pi.sendMessage(triggerTurn:true)：消息入队 → 新回合以收尾指令开启 →
-			// LLM 产出纯文本收尾回复给用户。triggerTurn:false 不可用（仅入列不触发，
-			// 终止后无人消费队列）。
-			const followUp = (kind: "count" | "time"): void => {
-				try {
-					pi.sendMessage(
-						{ customType: MSG_DISCIPLINE_NOTICE, content: budgetTerminateFollowUpText(), display: true, details: { at: new Date().toISOString(), kind: "terminate-followup", reason: kind, streak: kind === "count" ? s.bashBudget?.sameRejectStreak : s.timeBudget?.rejects } },
-						{ triggerTurn: true },
-					);
-				} catch (err) {
-					debugLog("[pi-tab-orchestra]", `budget terminate followup inject failed: ${err instanceof Error ? err.message : String(err)}`);
-				}
-			};
+
 			if (!bg && tv.action === "reject") {
 				// 呈现形态（2026-11-26 文案终稿单，职责分离）：工具结果 = 纯失败事实
 				// 一句（短拒）；discipline-notice 卡 = 出路与教育，**状态变化才发**
 				//（card 状态机；同状态重试不重发防刷屏，连续拒第 3 次发催停卡）。
+				// terminate-followup-fix（2026-11-28）：原实现在本分支 return 之后才
+				// followUp("count") + terminate mark 事件——reject 分支必然命中，
+				// 下方为死代码（正则断言配了死分支，测试拦不住）。修法：followUp 与
+				// mark 事件上移进本分支，plan 由域函数 bashTerminateFollowupPlan
+				// 判定（测试真实跑执行路径，不再只靠源码正则）。
+				if (bashTerminateFollowupPlan(tv).inject) followUp("time");
 				if (tv.terminate) {
-					followUp("time");
 					emitTimeBudgetEvent("time-reject", frontMs, input?.command, "terminate");
 				} else {
 					emitTimeBudgetEvent("time-reject", frontMs, input?.command);
@@ -1419,7 +1431,10 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			if (rv.action === "reject" || rv.terminate) {
 				// 呈现形态（2026-11-26 文案终稿单）：短拒 = 纯失败事实一句；卡按
 				// 状态机（v.card：count-first/exempt-exhausted/stop/null）状态变化才发。
-				emitBashBudgetEvent("reject", s.bashBudget, input?.command);
+				// terminate-followup-fix（2026-11-28）：terminate 时在本分支内注入
+				// 收尾指令 + mark 事件（原实现在 return 后，死代码，实测终止静默）。
+				emitBashBudgetEvent("reject", s.bashBudget, input?.command, rv.terminate ? "terminate" : undefined);
+				if (rv.terminate && bashTerminateFollowupPlan(rv).inject) followUp("count");
 				if (rv.card) {
 					try {
 						pi.sendMessage(
@@ -1432,11 +1447,6 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				}
 				return { block: true, reason: bashBudgetShortRejectText(s.bashBudget), ...(rv.terminate ? { terminate: true } : {}) };
 			}
-			if (rv.terminate) {
-				// terminate（追加单终稿：豁免尽即终止）不静默——收尾指令排队见 followUp 定义处。
-				followUp("count");
-				emitBashBudgetEvent("reject", s.bashBudget, input?.command, "terminate");
-			}
 		}
 		// 豁免通道（2026-11-26 文案终稿单）：拦截面豁免分支退役——授予判定单一在
 		// bash_budget_exempt 工具 execute（isError:false 绿色授予回执）。此处不再
@@ -1446,7 +1456,14 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		}
 		if (s.policyEnforcer) {
 			const d = s.policyEnforcer.onToolCall(event.toolName, (event as { input?: unknown }).input);
-			if (d?.block) return { block: true, reason: `${d.reason} [origin instruction turn]`, ...(d.terminate ? { terminate: true } : {}) };
+			if (d?.block) {
+				// terminate-followup-fix（2026-11-28 PM 裁定）：拦截面统一「终止不静默」
+				//——origin 指令回合拦截面 terminate（同回合 block ≥3）同样注入收尾
+				// 指令，kind 用 origin-terminate 区分。不注入的 terminate 返回是下一个
+				// 实测踩坑点。
+				if (bashTerminateFollowupPlan(d).inject) followUp("origin-terminate");
+				return { block: true, reason: `${d.reason} [origin instruction turn]`, ...(d.terminate ? { terminate: true } : {}) };
+			}
 		}
 		// bash 预算闸门（2026-11-22 拍板⑤）：软提醒（discipline-notice 事前卡 +
 		// 升级警告）对 origin/PM 席退役——闸门拒绝文案承载全部教育；worker tab

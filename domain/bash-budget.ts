@@ -137,6 +137,14 @@ export function budgetTerminateFollowUpText(): string {
 	return `本回合预算已用尽，命令无法执行。请直接输出对用户的最终回复：汇报已完成/未完成的工作与下一步建议（不要调用任何工具）。`;
 }
 
+/** terminate 收尾指令注入计划（terminate-followup-fix 2026-11-28）：拦截 verdict →
+ *  是否注入收尾指令（kind 由调用方按拦截面传：count/time/origin-terminate）。纯函数：
+ *  拦截分支据此上移 followUp 注入（原实现死代码教训——执行路径必须可测，
+ *  测试真实跑 bashBudgetStep + 本函数，不再只靠源码正则）。 */
+export function bashTerminateFollowupPlan(verdict: { terminate?: boolean }): { inject: boolean } {
+	return { inject: verdict.terminate === true };
+}
+
 /** 闸门判定（纯函数）：入参带 state 副本语义由调用方持有，此函数只判形状。 */
 export type BashBudgetVerdict =
 	| { action: "allow" }
