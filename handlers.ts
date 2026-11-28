@@ -1422,6 +1422,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						debugLog("[pi-tab-orchestra]", `time-budget discipline notice inject failed: ${err instanceof Error ? err.message : String(err)}`);
 					}
 				}
+				// anomaly-signal-hygiene（2026-11-29）：闸拒绝不构成异常——登记后
+				// onToolEnd 不计 failStreak（内核对被拦调用回 isError:true）。
+				snap()?.markGateReject();
 				return { block: true, reason: timeBudgetShortRejectText(s.timeBudgetConfig), ...(tv.terminate ? { terminate: true } : {}) };
 			}
 			if (!bg && tv.action === "allow-warn") {
@@ -1449,6 +1452,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						debugLog("[pi-tab-orchestra]", `bash-budget discipline notice inject failed: ${err instanceof Error ? err.message : String(err)}`);
 					}
 				}
+				// anomaly-signal-hygiene（2026-11-29）：同上，预算闸拒绝不计 failStreak。
+				snap()?.markGateReject();
 				return { block: true, reason: bashBudgetShortRejectText(s.bashBudget), ...(rv.terminate ? { terminate: true } : {}) };
 			}
 		}

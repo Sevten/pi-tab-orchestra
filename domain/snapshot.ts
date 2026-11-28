@@ -159,6 +159,8 @@ export class SnapshotState {
 	private lastAgentEndAt: string | null = null;
 	private model: string | undefined = undefined;
 	private dirty = true;
+	/** 纪律闸拒绝登记（anomaly-signal-hygiene）：对应 tool_execution_end 不计 failStreak。 */
+	private pendingGateRejects = 0;
 	private readonly startedAt: string;
 
 	readonly opts: SnapshotOpts;
@@ -182,6 +184,9 @@ export class SnapshotState {
 
 	onTurnStart(): void {
 		this.turnCount += 1;
+		// 异常防护：闸拒绝登记与 tool_execution_end 同回合配对消费；跨回合残留
+		// 一律清零，防登记泄漏吞掉后续回合的真实失败计数。
+		if (this.pendingGateRejects !== 0) this.pendingGateRejects = 0;
 		this.dirty = true;
 	}
 
@@ -214,13 +219,31 @@ export class SnapshotState {
 		this.dirty = true;
 	}
 
+	/**
+	 * 纪律闸拒绝登记（anomaly-signal-hygiene 2026-11-29）：预算闸（bash 次数/时间维）
+	 * 在 tool_call 拦截面 block 时调用。pi 内核对被拦调用回 tool_execution_end
+	 * isError:true（agent-loop.js prepareToolCall block 分支 → immediate 结果），
+	 * 若不剔除会误入 failStreak → err-burst 假告警。登记后在 onToolEnd 对应
+	 * isError bash 调用处跳过累加（不清零、不加一：闸拒绝对真实失败连击透明）。
+	 */
+	markGateReject(): void {
+		this.pendingGateRejects += 1;
+		this.dirty = true;
+	}
+
 	onToolEnd(toolName: string, summary: string, isError: boolean): void {
 		this.currentTool = null;
 		this.lastTools = [
 			...this.lastTools.slice(-(MAX_TRACES - 1)),
 			{ tool: toolName, summary, at: this.opts.now(), ok: !isError },
 		];
-		this.failStreak = isError ? this.failStreak + 1 : 0;
+		// 纪律闸拒绝（预算闸 block）不计失败：只跳过累加，不动既有连击
+		//（闸拒绝对真实失败序列透明；成功调用仍照常清零）。
+		if (isError && toolName === "bash" && this.pendingGateRejects > 0) {
+			this.pendingGateRejects -= 1;
+		} else {
+			this.failStreak = isError ? this.failStreak + 1 : 0;
+		}
 		this.dirty = true;
 	}
 

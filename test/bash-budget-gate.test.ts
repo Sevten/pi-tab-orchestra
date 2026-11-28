@@ -467,8 +467,8 @@ test("⑩ 呈现形态终态（2026-11-26 职责分离）：短拒逐字 + 卡�
 	assert.match(handlers, /timeBudgetShortRejectText\(s\.timeBudgetConfig\)/, "时间维短拒带配置");
 
 	// 同一事件不双发：每个拒绝分支至多一次 sendMessage
-	const countBranch = handlers.match(/emitBashBudgetEvent\("reject"[\s\S]{0,900}?bashBudgetShortRejectText\(s\.bashBudget\)/)![0];
+	const countBranch = handlers.match(/emitBashBudgetEvent\("reject"[\s\S]{0,1600}?bashBudgetShortRejectText\(s\.bashBudget\)/)![0];
 	assert.equal(countBranch.match(/MSG_DISCIPLINE_NOTICE/g)?.length, 1, "次数维拒绝分支单卡不双发");
-	const timeBranch = handlers.match(/emitTimeBudgetEvent\("time-reject"[\s\S]{0,900}?timeBudgetShortRejectText\(s\.timeBudgetConfig\)/)![0];
+	const timeBranch = handlers.match(/emitTimeBudgetEvent\("time-reject"[\s\S]{0,1600}?timeBudgetShortRejectText\(s\.timeBudgetConfig\)/)![0];
 	assert.equal(timeBranch.match(/MSG_DISCIPLINE_NOTICE/g)?.length, 1, "时间维拒绝分支单卡不双发");
 });

@@ -51,7 +51,7 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 
 **紧急唤醒** — `tab_urgent`：tab 侧出事时直唤来源会话，仅四个封闭理由码（现场过期 / 半开的不可逆操作 / 窗口将关 / 数据在丢），机械节流防滥用。
 
-**监督与处置** — watchdog 常驻只盯纯异常五信号（err-burst / provider-error / tool-void-burst / out-stuck / turn-hung），状态提醒类永不打扰、只上看板；`tab_ack` 投递处置台账（已交付/欠账/追问/放弃），死信与 GC 一条 `--void-stale` / `--gc-*` 收拾干净。
+**监督与处置** — watchdog 常驻只盯纯异常五信号（err-burst / provider-error / tool-void-burst / out-stuck / turn-hung），状态提醒类永不打扰、只上看板；err-burst 口径注：纪律闸拒绝（bash 预算闸次数/时间维 block，anomaly-signal-hygiene 2026-11-29）不构成异常、不计 failStreak——闸拦住→agent 按指引收尾是机制正常工作；`tab_ack` 投递处置台账（已交付/欠账/追问/放弃），死信与 GC 一条 `--void-stale` / `--gc-*` 收拾干净。
 
 **默认全纳管** — 任何 tmux 里跑着的 pi 窗口都被自动认领进看板与工具面（来源标「自动」，约 15s 内，每拍至多 3 窗），无需 `/attach`；用户显式说「不让碰」的窗才例外：`/detach <windowId>`（临时/持久，进程不动）或 `PI_PPS_UNMANAGED_WINDOWS="@1,@5"`（env 持久排除）。非 pi 窗口（bash/vim 等）不在纳管范围。
 

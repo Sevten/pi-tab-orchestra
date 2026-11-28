@@ -54,6 +54,35 @@ test("snapshot state: lastTools ring ≤3 and failStreak", () => {
 	assert.equal(s.render().failStreak, 0);
 });
 
+test("anomaly-signal-hygiene: gate rejects don't count into failStreak", () => {
+	const s = makeState();
+	// 纯纪律闸连续拒绝（哪怕 10 次）→ failStreak 保持 0 → 无 err-burst。
+	for (let i = 0; i < 10; i++) {
+		s.markGateReject();
+		s.onToolEnd("bash", "rejected cmd", true);
+	}
+	assert.equal(s.render().failStreak, 0);
+
+	// 闸拒绝对真实失败透明：混合序列只计真实失败。
+	s.markGateReject();
+	s.onToolEnd("bash", "gate reject", true); // 被闸剔除，不影响连击
+	s.onToolEnd("bash", "real failure 1", true);
+	s.markGateReject();
+	s.onToolEnd("bash", "gate reject 2", true); // 剔除，不清零
+	s.onToolEnd("bash", "real failure 2", true);
+	assert.equal(s.render().failStreak, 2); // 只计两次真实失败
+
+	// 残留登记不跨回合泄漏：真实失败在新回合全额计数。
+	s.markGateReject(); // 未被 tool_execution_end 消费（如拦截后回合重启）
+	s.onTurnStart();
+	s.onToolEnd("bash", "real failure", true);
+	assert.equal(s.render().failStreak, 3); // 混合段 2 + 新 1，残留登记未吞计数
+
+	// 成功调用照常清零（闸拒绝不改变清零语义）。
+	s.onToolEnd("read", "ok", false);
+	assert.equal(s.render().failStreak, 0);
+});
+
 test("snapshot state: usage accumulation, cost rounding, contextLevel", () => {
 	const s = makeState();
 	s.onUsage({ input: 1000, output: 100, cacheRead: 50, cost: 0.0000004 }, 37.4);
