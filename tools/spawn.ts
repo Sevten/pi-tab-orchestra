@@ -50,6 +50,8 @@ const MAX_TABS = 8;
  * 向**非自身项目目录** spawn 被拒，报错附引导文案。纯函数（可单测）：
  * - route 自动供给建席路径不受影响（route 走 runRoute 的 supply 通路，不经过
  *   本判定；且供给是路由层行为不是席位 spawn）；
+ * - 席位判定口径同文件头；knownProjects 仅作文案增强（不再作 foreignness 判据，
+ *   见 isForeignProject 注释）。
  * - 非席位普通会话（callerSeat 判 none）spawn 行为不变；
  * - 本项目内派 worker 不拦（席位的职责）；worker 席在本席项目内同样不拦。
  */
@@ -374,10 +376,12 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			const concreteMode = resolveMode(params.mode as SwitchMode | undefined, Boolean(params.sessionId));
 			const seatParam = (params.seat ?? "").toLowerCase();
 
-			// M2 召集制越界拒绝（补录六十二拍板）：项目管家席/大管家席向非自身
-			// 项目目录 spawn 被拒+引导（route 召集目标管家 / 上交大管家）。route
-			// 自动供给建席走 runRoute 的 supply 通路不经过此处，不受影响；非席位
-			// 普通会话行为不变。名单读点：registry 在册项目（含活窗 reconcile）。
+			// M2 召集制越界拒绝（补录六十二拍板 + convocation-spawn-firsttouch
+			// 2026-11-28 改写）：PM/worker 席向 sameHome 之外的任何目录 spawn 被拒
+			// +引导（建席走 route seat:"pm" 用户通道；派工 route 召集管家或上交
+			// 大管家）——不再以 registry 在册为条件，无主项目首触即拦（@37 实证
+			// 修复）。route 自动供给建席走 runRoute 的 supply 通路不经过此处，
+			// 不受影响；非席位普通会话行为不变。
 			const convoTabs = s.registry.reconcile(await s.tmux.listWindows());
 			const convoErr = convocationSpawnError(convoTabs, {
 				targetCwd: params.path,

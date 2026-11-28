@@ -7,8 +7,11 @@
  *   调用者会话命中本项目活席记录且 seat=pm → 本项目管家席；否则按 enter 面包屑回溯的派遣方
  *   目录（isStewardLens 同款「无 enter + 无派遣标记 = origin」口径）判大管家席。
  *   不裸信 env/启发式单一信号，与 SEAT-SINGLE-PM 优先级链一致。
- * - 拦截面（M1/M2）：registry 已知项目清单 ∩ 非本席自身项目。ops/services/
- *   research 等机器运维域不在 registry 清单里，天然不拦；清单来源统一
+ * - 拦截面（M1/M2）：M1 = registry 已知项目清单 ∩ 非本席自身项目；M2（PM/worker）
+ *   = sameHome 之外一律拦（2026-11-28 改写，无主项目首触即拦，knownProjects
+ *   仅作文案增强快路径）。ops/services/
+ *   research 等机器运维域不在 registry 清单里，M1 天然不拦（M2 spawn 侧运维域
+ *   目标同样拒——spawn 进运维域建席不在 PM 派工语义内）。清单来源统一
  *   knownProjects()，测试可注入。
  * - 逃生口（沿用仓内 PI_PPS_* 惯例）：PI_PPS_CONVOCTION_GUARD=off 关 M1/M2
  *   护栏（拼写修正别名一并接受）。护栏定位=教学性反馈，非安全边界，逃生口
@@ -132,8 +135,12 @@ export function callerSeat(
 }
 
 /**
- * 目标是否越界（M1/M2 共用判定）：拦截 = 目标属 registry 已知项目目录 且
- * 不是本席自身项目。ops/services/research 不在清单 → 不拦；本席自家目录 → 不拦。
+ * 目标是否越界（M2 PM/worker 判定，convocation-spawn-firsttouch 2026-11-28 改写）：
+ * 拦截 = 目标不与本席项目同家（sameHome 之外一律 foreign，不再以 registry
+ * 在册为条件——原 knownProjects 清单口径下无主项目首触天然不拦，与补录
+ * 六十二「删除无管家席项目回退跨项目 tab_spawn」拍板相抵触，@37 实证漏拦）。
+ * 无席位项目身份（steward/none）→ false（steward 另有 stewardBlockedTarget
+ * 全拦，none 非席位行为不变）。knownProjects 快路径保留作文案增强用。
  */
 export function isForeignProject(
 	tabs: TabRecord[],
@@ -142,8 +149,7 @@ export function isForeignProject(
 ): boolean {
 	if (!seat.project) return false; // 大管家 steward 席另行全拦（M1 用 steward 参数）
 	const t = strip(targetPath);
-	if (sameHome(t, seat.project)) return false; // 同家（含子目录）放行（缺陷①）
-	return knownProjects(tabs).includes(t);
+	return !sameHome(t, seat.project); // 同家（含子目录）放行，其余一律 foreign
 }
 
 /** M1 大管家席拦截：对一切 registry 已知项目目录零接触（自身目录除外）。 */
@@ -161,7 +167,8 @@ export function stewardBlockedTarget(
 export function boundaryGuide(target: string): string {
 	return (
 		`目标属其他项目：先 route 召集该项目管家（带三段信封）；` +
-		`无管家席项目/不可分割跨项目整体 → 上交大管家，由其在自己目录派 worker。` +
+		`无管家席项目/不可分割跨项目整体 → 上交大管家，由其在自己目录派 worker；` +
+		`需在该项目建席（无主项目首触）→ 只走 route seat:"pm"（用户名义建席通道）。` +
 		`（召集制护栏·教学性反馈，非安全边界。目标：${target}）`
 	);
 }
