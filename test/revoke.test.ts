@@ -93,6 +93,15 @@ test("已消费作废：[revoke] 通知入队，原消息不被动（append-only
 		assert.ok(claimed && claimed.text.includes("[revoke]"));
 		// 原消息不可复原也不需要：队列里没有它的残留文件
 		assert.ok(!existsSync(join(dir, `dl-${d.id}.json`)));
+		// 已消费分支回执三型化逐字断言（revoke-copy-triage 单，2026-11-28）
+		const consumedCopy = revokeResultText(exec, { label: "t" });
+		assert.ok(
+			consumedCopy.includes(
+				"已消费，无法物理撤回。[revoke] 通知已入队（仅供参考，工人自行解读，不构成停止指令）。下一步按意图选择：①停止工人 → tab_steer「停止当前工作」或 tab_abort；②改指令 → tab_message 派替换任务书（不要指望 revoke）；③仅撤销未消费消息 → 已不可能，无需动作。",
+			),
+			"已消费回执逐字三型",
+		);
+		assert.ok(consumedCopy.includes("tab_steer") && consumedCopy.includes("替换任务书"), "含工具名与替换任务书字样");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
