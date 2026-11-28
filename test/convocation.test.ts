@@ -111,10 +111,11 @@ test("convocation · M2 越界判定：本项目放行 / registry 其他项目�
 	assert.equal(isForeignProject(tabs, seat, "/proj/b/sub/dir"), false);
 	// 尾斜杠归一
 	assert.equal(isForeignProject(tabs, seat, "/proj/c/"), true);
-	// 清单外路径（机器运维域）→ 不拦
-	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/ops"), false);
-	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/services/tts"), false);
-	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/research/upstream"), false);
+	// 清单外路径（机器运维域/无主项目）→ 新判据 sameHome 外一律拦
+	// （convocation-spawn-firsttouch 2026-11-28：无主项目首触即拦）
+	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/ops"), true);
+	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/services/tts"), true);
+	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/research/upstream"), true);
 	// 无席位项目（steward/none）→ 不拦（M2 只对席位 spawn 拦）
 	assert.equal(isForeignProject(tabs, { kind: "none" }, "/proj/c"), false);
 });
@@ -126,11 +127,28 @@ test("convocation · M1 大管家席：一切已知项目目录零接触，自�
 	assert.equal(stewardBlockedTarget(tabs, "/steward", "/opt/workspace/ops"), false); // 运维域不拦
 });
 
-test("convocation · 同一项目席的子路径不拦（registry 清单只记根，教学性口径）", () => {
-	const tabs = [rec({ project: "/proj/b" })];
+test("convocation · M2 越界判定（convocation-spawn-firsttouch 四态）：同家 false / 跨项目 true / 无主项目 true / 无席位 false", () => {
+	const tabs = [
+		rec({ project: "/proj/b" }),
+		rec({ project: "/proj/c" }),
+	];
 	const seat: ReturnType<typeof callerSeat> = { kind: "pm", project: "/proj/b" };
+	// ① 同项目/同家子目录 → false
 	assert.equal(isForeignProject(tabs, seat, "/proj/b"), false);
+	assert.equal(isForeignProject(tabs, seat, "/proj/b/sub/dir"), false);
+	// ② registry 在册跨项目 → true
+	assert.equal(isForeignProject(tabs, seat, "/proj/c/"), true);
+	// ③ 无主项目（不在册）→ true（首触即拦，@37 实证修复）
+	assert.equal(isForeignProject(tabs, seat, "/proj/unregistered"), true);
+	assert.equal(isForeignProject([], seat, "/anywhere/else"), true, "空 registry 亦拦");
+	// ④ 无席位项目身份（steward/none）→ false（M2 只对 PM/worker 席拦；
+	// steward 席在 convocationSpawnError 内走 stewardBlockedTarget 独立分支，
+	// 不经本函数；无 seat.project 即 none 同型）
+	assert.equal(isForeignProject(tabs, { kind: "none" }, "/proj/c"), false);
+	assert.equal(isForeignProject([], { kind: "none" }, "/anywhere"), false, "无 seat.project = 不拦");
 });
+
+// 尾斜杠归一由 sameProject/sameHome 独立用例覆盖；无席位 false 态见上。
 
 test("convocation · knownProjects 去重 + 尾斜杠归一", () => {
 	assert.deepEqual(knownProjects([rec({ project: "/a" }), rec({ project: "/a/" }), rec({ project: "/b" })]), ["/a", "/b"]);

@@ -63,15 +63,28 @@ test("M2 · 非席位普通会话（enter 回溯有指针）spawn 行为不变",
 	);
 });
 
-test("M2 · 清单外目录不拦（ops/services/research 运维域天然在拦截面外）", () => {
+test("M2 · 清单外/无主项目首触即拦（convocation-spawn-firsttouch 2026-11-28 改写）", () => {
 	const tabs = [rec({ label: "pm-b", project: "/proj/b", sessionId: "s", seat: "pm" })];
-	for (const p of ["/opt/workspace/ops", "/opt/workspace/services/tts", "/opt/workspace/research/up", "/tmp/anywhere"]) {
-		assert.equal(
-			convocationSpawnError(tabs, { targetCwd: p, callerSessionId: "s", stewardRef: null }),
-			undefined,
-			`${p} 不在 registry 清单 → 不拦`,
-		);
+	for (const p of ["/opt/workspace/ops", "/opt/workspace/services/tts", "/opt/workspace/research/up", "/proj/unregistered", "/tmp/anywhere"]) {
+		const err = convocationSpawnError(tabs, { targetCwd: p, callerSessionId: "s", stewardRef: null });
+		assert.ok(err, `${p} sameHome 外 → 首 touch 即拦`);
+		// 文案三型指引（boundaryGuide 口径）
+		assert.match(err!, /route 召集该项目管家/, "派工指引");
+		assert.match(err!, /上交大管家/, "无管家席项目指引");
+		assert.match(err!, /route seat:"pm"/, "建席指引（用户名义）");
 	}
+});
+
+// 结构性断言：route/go 不经本判定路径——convocationSpawnError 只在 tools/spawn.ts
+// tab_spawn execute 内接线（grep 锁定），route 供给通路（runRoute）无调用点。
+test("M2 · route 供给通路不受影响（结构性：runRoute 无 convocationSpawnError 调用点）", async () => {
+	const { readFile } = await import("node:fs/promises");
+	const routeSrc = await readFile(new URL("../tools/route.ts", import.meta.url), "utf8");
+	assert.doesNotMatch(routeSrc, /convocationSpawnError/, "route.ts 不接 M2 判定（供给是路由层行为，2026-11-20 拍板豁免）");
+	const goSrc = await readFile(new URL("../tools/route.ts", import.meta.url), "utf8");
+	assert.doesNotMatch(goSrc, /convocationSpawnError/, "go（route.ts 内注册）纯焦点切换不接 M2 判定");
+	const spawnSrc = await readFile(new URL("../tools/spawn.ts", import.meta.url), "utf8");
+	assert.match(spawnSrc, /convocationSpawnError/, "tab_spawn execute 内接线在位");
 });
 
 test("M2 · 逃生口：PI_PPS_CONVOCTION_GUARD=off 全放行", () => {
