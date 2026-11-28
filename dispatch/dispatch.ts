@@ -43,6 +43,7 @@ import {
 	type GitRunner,
 } from "../domain/evidence.ts";
 import { countActiveTurnsFile } from "../domain/session-reader.ts";
+import type { SpawnObservation } from "../watchdog/spawn-vanished.ts";
 
 export interface DispatchPlan {
 	mode: "adopt" | "clean" | "carry";
@@ -287,6 +288,10 @@ export interface DispatchDeps {
 	}) => void;
 	/** True for user-opened tabs: no env marker, no report routing. */
 	manual?: boolean;
+	/** spawn-vanished-signal 单（2026-11-28 拍板）：派遣成功（非 manual）后起
+	 *  「出生即失踪」单点观察。onKickoff 的姊妹钩子：拿到 downlink id 与完整
+	 *  观察坐标；不 await、绝不影响派遣成败。 */
+	onSpawnVanishedWatch?: (obs: SpawnObservation) => void;
 	/** 护栏 20 同仓并发防护钩子（注入便于单测；缺省直接用 guards.projectHolder）。 */
 	holderOf?: typeof projectHolder;
 	/** 席位唯一防护钩子（SEAT-SINGLE-PM，注入便于单测；缺省 guards.pmSeatHolder）。 */
@@ -489,6 +494,27 @@ export async function dispatchToTab(
 			windowId: spawn.windowId,
 			label: prepared.label,
 			mailboxDir: downlinkEnv.env.mailbox,
+		});
+		// spawn-vanished-signal 单：观察坐标 = spawn 事件（派遣成功 + downlink 落账）
+		// 落账时刻起的完整事实集（⑥ spec①）。downlink id 是 consume 配对键；
+		// 无任务书面板（manual 不走此路径）观察退化为只按快照判定。
+		deps.onSpawnVanishedWatch?.({
+			tabSessionId: prepared.sessionId,
+			tabLabel: prepared.label,
+			tabProject: plan.targetCwd,
+			...(dispatchIdentity?.originSessionId ? {} : {}),
+			originSessionId: dispatchIdentity?.originSessionId ?? deps.origin.sessionId,
+			downlinkId: dl.id,
+			spawnedAt: new Date().toISOString(),
+		});
+	} else if (deps.onSpawnVanishedWatch) {
+		// 无任务书面板（adopt 无 kickoff 等）：照常观察，退化判据（只看快照）。
+		deps.onSpawnVanishedWatch({
+			tabSessionId: prepared.sessionId,
+			tabLabel: prepared.label,
+			tabProject: plan.targetCwd,
+			originSessionId: dispatchIdentity?.originSessionId ?? deps.origin.sessionId,
+			spawnedAt: new Date().toISOString(),
 		});
 	}
 

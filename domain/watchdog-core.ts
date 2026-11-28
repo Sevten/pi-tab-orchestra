@@ -121,7 +121,11 @@ export type SignalKind =
 	| "tool-void-burst"
 	| "out-stuck"
 	| "turn-hung"
-	| "watchdog-urge";
+	| "watchdog-urge"
+	// spawn-vanished-signal 单（2026-11-28 拍板）：第六信号/附加信号——呈现面是
+	// watchdog 邮件直达 PM，不进看板异常面（E2_KINDS 不收录、evaluateSignals
+	// 不评）；收录进事件 kind 联合仅为 watchdog-events.json 事件形态复用。
+	| "spawn-vanished";
 
 export interface WatchSignal {
 	kind: SignalKind;

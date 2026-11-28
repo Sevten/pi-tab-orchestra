@@ -42,6 +42,10 @@ import { watchKickoff } from "../dispatch/kickoff.ts";
 import { piSend, requireDirInfo, tmuxUnavailableMessage, type ExtensionState, type RegistryApi, type TmuxApi } from "../context.ts";
 import { makeSpawnVersionDeps, startSpawnVersionCheck } from "../core/spawn-version-check.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
+import { watchSpawn, type SpawnObservation } from "../watchdog/spawn-vanished.ts";
+import { resolveRecipientOnDisk } from "../watchdog/watchdog.ts";
+import { writeWatchdogMail } from "../delivery/mailbox.ts";
+import { MAILBOX_DIR } from "../core/tab-env.ts";
 
 const MAX_TABS = 8;
 
@@ -213,6 +217,32 @@ export async function runDispatch(
 					probeScreen: () => tmux.probeScreenState(info.windowId),
 					paste: (text) => tmux.sendText(info.windowId, text),
 					notify: (text) => piSend(() => pi.sendUserMessage(text, { deliverAs: "followUp" })),
+				});
+			},
+			// spawn-vanished-signal 单（2026-11-28 用户拍板）：派遣成功即起「出生即
+			// 失踪」单点观察（默认 60s，env PI_PPS_WD_SPAWN_VANISHED_SEC 可覆）——
+			// 快照/任务书消费任一出现则静默撤销；皆无 → watchdog 邮件直达 PM（不进
+			// 看板异常面：死窗无活窗行，邮件面是唯一干净出口）。spawn 失败本身不进
+			// 观察（没 spawn 成功就没有 vanished 可言）；手动开窗不观察。
+			onSpawnVanishedWatch: (obs: SpawnObservation) => {
+				void watchSpawn({
+					obs,
+					stateRoot: resolveStateRoot(),
+					resolveRecipient: () =>
+						resolveRecipientOnDisk(
+							obs.tabSessionId,
+							obs.originSessionId,
+							resolveStateRoot(),
+							process.env["PI_TAB_ORCHESTRA_MAILBOX"] ?? MAILBOX_DIR,
+						),
+					mail: (text, targetSessionId) =>
+						writeWatchdogMail({
+							kind: "watchdog",
+							originSessionId: targetSessionId,
+							from: { label: "watchdog", project: "pps-watchdog" },
+							report: `[watchdog·spawn-vanished] ${text}`,
+							at: new Date().toISOString(),
+						}) !== null,
 				});
 			},
 		},

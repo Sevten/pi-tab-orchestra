@@ -65,6 +65,18 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 - **紧急唤醒是封闭通道**：`tab_urgent` 只收四个理由码、10 分钟节流、每 tab 每日 3 次封顶，每次唤醒必须事后交代事实
 - **告警永不哄骗**：watchdog 只盯纯异常五信号并陈述事实，不处置、不生成内容；状态提醒一律上看板、不告警
 
+### 附加信号（呈现面 = 邮件，非看板）
+
+- **spawn-vanished（第六信号，2026-11-28 拍板）**：worker 出生即失踪检测——spawn 后在扩展
+  session_start 完成前秒死（快照未建、任务书未消费）→ 五信号全无数据源，异常体系结构性不可见。
+  判定：spawn 事件落账后 60s（`PI_PPS_WD_SPAWN_VANISHED_SEC` 可覆）**单点判定**（不轮询）：
+  ctl 快照文件存在 ∨ downlink consume 事件落账，任一即静默撤销（零留痕）；皆无 → 触发。
+  spawn 失败本身不进观察（没 spawn 成功就没有 vanished 可言）；手动开窗不观察。
+  呈现：watchdog 邮件直达派遣方 PM 席（归心规则同补录四十），**不进看板异常面**（死窗无活窗
+  行，邮件面是唯一干净出口）；事件落 `watchdog/events.json`（kind `spawn-vanished`），
+  `watchdog_events` 可标 real/false-alarm。代码：`watchdog/spawn-vanished.ts`；
+  五信号历史口径不变（不改为六信号），本节即其附加呈现面说明。
+
 ### 会话迁移与多项目
 
 - `/switch-here <路径>`：当前会话**原地**迁到目标项目继续（不新开 tab、不换窗格）
