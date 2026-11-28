@@ -20,6 +20,7 @@
 import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readEvents, resolveEventsRoot, type TabEvent } from "../core/events.ts";
+import { projectKey } from "./project-key.ts";
 export type { TabEvent };
 
 /* ------------------------------------------------------------------ */
@@ -207,10 +208,21 @@ export interface FoldOptions {
 	 *  事件照 fold 进 deliverCount（历史可追溯），但不建 unacked——本席自己回给自己的
 	 *  投递不生成待处置债（见 projection.test.ts「自产回执不生成 unacked」）。 */
 	excludeDeliverSessionIds?: ReadonlySet<string>;
+	/** 本席会话 id（假唤醒修复单 C，2026-11-28）：ack/void 的操作面归属判据——
+	 *  事件 origin === 本席（或 projectKey(事件项目) === projectKey(本席 cwd)）的
+	 *  处置类事件照 fold（账面可追溯），但不翻转 dN 观察面（unacked/lastDisposition/
+	 *  voidedIds 保持投影前态），指纹层据此不把「PM 自己清账」当世界变化。
+	/** 本席项目（projectKey 归一比较；ack/void 写点不带 origin 时的回退判据）。 */
+	selfProject?: string;
+	/** 未提供 = 全量 fold（旧口径，不豁免）。 */
+	selfOrigin?: string;
 }
 
 export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Projection {
 	const now = opts.now ?? Date.now();
+	// 自伤豁免归属判据（假唤醒修复单 C）：局部量，fold 循环内逐事件判定。
+	const selfOrigin = opts.selfOrigin;
+	const selfProject = opts.selfProject;
 	const staleMs = opts.receiptStaleMs ?? RECEIPT_STALE_MS_DEFAULT;
 	// 2026-11-16 标签碰撞修复：行键从 label 改为 sessionId（缺失退回 label 兼容旧事件）。
 	// 同 label 两代 tab（回落标签碰撞实测）此前折进同一行，旧窗 Outcome/串到新单。
@@ -357,6 +369,12 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 			}
 			case "deliver": {
 				t.deliverCount++;
+				// 契约血缘标记（假唤醒修复单 C，2026-11-28）：deliver 事件 originSessionId
+				// = 派遣席会话 id（tab 侧 writeDeliverEvent 写入血统 origin；旧事件无此
+				// 字段则行 origin 与交付面契约判定同源回退 spawn 行值）。fold 取首个非空。
+				if (!t.originSessionId && typeof e["originSessionId"] === "string" && (e["originSessionId"] as string).trim()) {
+					t.originSessionId = (e["originSessionId"] as string).trim();
+				}
 				const id = (e["deliveryId"] as string) ?? e.id;
 				// 自产回执免记（2026-11-22 单）：本席自己经投递管线回写自己的 deliver 不建
 				// unacked（事件照 fold，deliverCount/历史照记，只是不生成待处置债）。
@@ -382,6 +400,27 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 			case "ack": {
 				// ack 蕴含 consume：一条 ack 即该投递的终态
 				t.ackCount++;
+				// 自伤豁免·观察面跳过（假唤醒修复单 C，2026-11-28）：本席自己 ack
+				// （origin === 本席 ∨ 项目键同）时 ackCount/lastDisposition/unacked
+				// 均不动——「我清了自己的账」不翻转指纹；账面（deliverCount/ackCount
+				// 之上层消费）由事件日志本身可追溯，此处只保观察面稳定。
+				// 他席/用户 ack 照常 fold（真世界变化）。lastDisposition 缺记时
+				// voidedIds/unacked 语义与台账侧一致性由台账叠加（applyEventOverlay）
+				// 保持——本席 ack 的台账侧终态照常由 ackDelivery 写台账文件，本处只
+				// 影响投影层指纹贡献。
+				{
+					const evOrigin = typeof e["originSessionId"] === "string" ? (e["originSessionId"] as string) : undefined;
+					const evProject = typeof e.project === "string" ? e.project : undefined;
+					// 归属判据：显式 originSessionId 精确等值（新事件）；缺省回退项目键
+					// 同一（ack 写点不带 origin，事件落点即本席项目——projectKey 归一与
+					// scope 血缘同源，basename/绝对路径等价）。他席/用户动作照常 fold。
+					// 豁免门 = selfOrigin 在身；仅传 selfProject（无本席 id）不豁免——
+					// 项目级宽判据单独成立会误吞他席同项目动作（保守口径：宁可多唤醒）。
+					const bySelf = selfOrigin
+						? (evOrigin ? evOrigin === selfOrigin : Boolean(selfProject && evProject && projectKey(evProject) === projectKey(selfProject)))
+						: false;
+					if (bySelf) break;
+				}
 				const id = (e["deliveryId"] as string) ?? "";
 				t.lastDisposition.set(id, (e["disposition"] as string) ?? "待处置");
 				t.lastDispositionAt.set(id, e.at);
@@ -389,6 +428,15 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 				break;
 			}
 			case "void":
+				// 自伤豁免·观察面跳过（假唤醒修复单 C）：本席项目的 void（死信 GC /
+				// 自产清账）不翻转指纹（voidedIds/unacked 前态保持）；他席项目 void
+				// 照常 fold（世界变化）。
+				if (selfOrigin || selfProject) {
+					const evOrigin = typeof e["originSessionId"] === "string" ? (e["originSessionId"] as string) : undefined;
+					const evProject = typeof e.project === "string" ? e.project : undefined;
+					const bySelf = evOrigin ? evOrigin === selfOrigin : Boolean(selfProject && evProject && projectKey(evProject) === projectKey(selfProject));
+					if (bySelf) break;
+				}
 				// 死信逻辑作废（BOARD-EVENTS-UNIFY §8）：默认视图隐藏，记录仍在
 				t.voidedIds.add((e["recordId"] as string) ?? "");
 				t.unacked.delete((e["recordId"] as string) ?? "");
@@ -737,12 +785,16 @@ export function readProjection(stateRoot?: string, opts: FoldOptions = {}): Proj
 			}
 		}
 		all.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+
 		const folded = foldProjection(all, opts);
 		// 快照回写（失败不致命：下次重放）；debts 依赖 now 不入快照。
 		// 自产回执排除读不回写快照（排除集是读视角，不是事件态——回写会把排除后的
 		// unacked 固化进缓存，无排除的读会丢账；见命中路径的幂等补滤）。
 		const dir = snapshotPathOf(root);
-		const skipSnapshotWrite = Boolean(opts.excludeDeliverSessionIds?.size);
+		// 自产回执排除 / 本席处置豁免（2026-11-22 单 + 假唤醒修复单 C）：排除/豁免
+		// 是读视角不是事件态——回写会把过滤后的观察面固化进缓存，全量读丢账。
+		// 快照永远存完整 fold 态；命中路径的补滤与 stamps 失效共同保证排除读正确。
+		const skipSnapshotWrite = Boolean(opts.excludeDeliverSessionIds?.size) || Boolean(opts.selfOrigin) || Boolean(opts.selfProject);
 		const tmp = `${dir}.${process.pid}.tmp`;
 		try {
 			let st: import("node:fs").Stats | undefined;

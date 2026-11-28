@@ -199,6 +199,10 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 					tab: target.tab,
 					...(projectOfTarget ? { project: projectOfTarget } : {}),
 					...((target.sessionId ?? live?.sessionId) ? { sessionId: target.sessionId ?? live?.sessionId } : {}),
+					// 自伤豁免血缘标记（假唤醒修复单 C，2026-11-28）：ack 事件的 originSessionId
+					// = 本席会话 id——fold 层据此判「本席对自己派遣血缘的处置」，指纹层豁免
+					// 该贡献（PM 自 ack 清账不翻转指纹）；他席/用户 ack 不带本席 id，照常翻转。
+					...(s.mySessionId ? { originSessionId: s.mySessionId } : {}),
 					deliveryId: res.record.id,
 					disposition: res.record.disposition,
 					note: res.record.note,
@@ -319,6 +323,8 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				tab: target.tab,
 				...(projectOfTarget ? { project: projectOfTarget } : {}),
 				...((target.sessionId ?? liveSessionId) ? { sessionId: target.sessionId ?? liveSessionId } : {}),
+				// 自伤豁免血缘标记（假唤醒修复单 C，同上）：本席会话 id 随 ack 事件落盘。
+				...(s.mySessionId ? { originSessionId: s.mySessionId } : {}),
 				deliveryId: res.record.id,
 				disposition: res.record.disposition,
 				note: res.record.note,

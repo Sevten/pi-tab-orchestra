@@ -1270,6 +1270,39 @@ const indexCol = (label: string): string => {
 	return lines.join("\n");
 }
 
+/**
+ * 看板判变键（假唤醒修复单 B，2026-11-28）：渲染行集的**稳定列**序列——身份|标签|状态|
+ * 任务|待处置|最后回复（剥离 对话轮数/运行时长/上下文 三个 wallclock 派生列）+ 历史/欠账
+ * 折叠计数。与渲染面同源（消费同一 rows/集合），覆盖台账/快照行（投影指纹行集不含
+ * ledger-only 行——渲染可见而指纹失明的差异即由此补齐）；wallclock 漂移天然不翻转。
+ * 呈现面判变（wakeDeliveryForm changeKey）据此比对，投递内容仍用全文。
+ */
+export function boardChangeKey(records: TabRecord[], ownership?: OwnershipSummary): string {
+	const wl = windowHeldLabels(ownership);
+	const live: TabRecord[] = [];
+	const debt: TabRecord[] = [];
+	const history: TabRecord[] = [];
+	for (const r of records) {
+		if (!isLiveOrDebtRow(r)) history.push(r);
+		else if (isWindowZoneRow(r, wl)) live.push(r);
+		else if (r.status === "running" && wl && !hasRowObligation(r)) history.push(r);
+		else debt.push(r);
+	}
+	const stable = (list: TabRecord[]): string =>
+		list
+			.map((r) => {
+				const phase = `${mechPhaseOf(r)}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}${isAnomalousRow(r) ? " · ⚠异常" : ""}`;
+				return [r.label, phase, r.activeTaskSummary ?? "", pendingCol(r), r.lastDeliverSummary ?? ""].join("|");
+			})
+			.sort()
+			.join("\n");
+	return [
+		stable(live),
+		stable(debt),
+		stable(history),
+		`hist:${history.length} debt:${debt.length} live:${live.length}`,
+	].join("||");
+}
 
 /**
  * 存活核对行——仅失平时输出（格式终稿残留清理①，2026-11-24）：全平（活窗区=窗口持有
@@ -1868,17 +1901,36 @@ export interface WakeDeliveryDecisionInput {
 	lastPushed?: string;
 	/** 本回合内是否已投过免检尾巴。 */
 	tailSentThisTurn: boolean;
+	/** 行键序列（wakeRowKey join，与指纹同源；假唤醒修复单 B）：判变唯一依据——
+	 *  渲染全文嵌 wallclock/轮数/ctx 易变列，全文比对在这些漂移上恒判「变」（2026-11-28
+	 *  17:44 形态）。有 changeKey 时行键序列取代全文比对（投递内容仍用全文）；缺省
+	 *  （旧调用方/旧测试）退回全文比对（口径不收紧，兼容不炸）。 */
+	changeKey?: string;
+	/** 上次静默投递时的行键序列（与 changeKey 同源配对；undefined 按首见处理）。 */
+	lastPushedChangeKey?: string;
 }
 
 export function wakeDeliveryForm(i: WakeDeliveryDecisionInput): "turn" | "tail" | "silent" {
 	const blank = i.boardText.trim().length === 0;
-	const changed = i.lastPushed === undefined || i.boardText !== i.lastPushed;
+	// 判变（假唤醒修复单 B，2026-11-28）：双源——changeKey 在身用行键序列比对
+	//（与 wake 指纹同源，wallclock 漂移天然两套判定都不翻转）；否则退回全文比对
+	//（首见 = undefined 恒变，既有口径不动）。
+	const changed =
+		i.changeKey !== undefined || i.lastPushedChangeKey !== undefined
+			? i.changeKey !== i.lastPushedChangeKey
+			: i.lastPushed === undefined || i.boardText !== i.lastPushed;
 	if (!blank && changed) return "turn";
 	if (i.tailSentThisTurn) return "silent";
 	// 呈现面去重（2026-11-22 拍板）：看板行相对上次投递没变 → 后来者 silent。
 	// lastPushedBoardText 由 input 搭便车线与 idle 线共用（board.ts），任一线发出
-	// 后基线即推进，另一线再遇同文本不再重投。
-	if (i.lastPushed !== undefined && i.boardText === i.lastPushed) return "silent";
+	// 后基线即推进，另一线再遇同文本不再重投。changeKey 在身时比对同走行键
+	//（wallclock 漂移不重投）；否则按同文本。
+	if (i.lastPushed !== undefined) {
+		const same = i.changeKey !== undefined || i.lastPushedChangeKey !== undefined
+			? i.changeKey === i.lastPushedChangeKey
+			: i.boardText === i.lastPushed;
+		if (same) return "silent";
+	}
 	return "tail";
 }
 

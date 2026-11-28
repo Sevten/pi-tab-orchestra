@@ -53,6 +53,7 @@ import {
 	countsKey,
 	countsOf,
 	boardZones,
+	boardChangeKey,
 	wakeDeliveryForm,
 	isLiveOrDebtRow,
 	unionPendingDeliveries,
@@ -1086,8 +1087,14 @@ let lastStates: Map<string, TabCounts> | undefined;
  * 呈现面判变基线（补录五十一）：本会话上次**静默投递**（唤醒/免检尾巴）的看板行原文。
  * undefined = 本会话尚未投递过（首次判定按「有变化」放行一次，只投不发回合）。
  * 只在 idle 线推进（搭便车线每条真人消息都重投，不构成「新信息」）。
+ * 假唤醒修复单 B（2026-11-28）：职责拆分——**判变改用行键序列（lastPushedChangeKey，
+ * 与 wake 指纹同源）**，本字段只保留投递内容语义（同文本去重兜底 / 搭便车去重）；
+ * wallclock/轮数/ctx 漂移不再把呈现面判变打翻。
  */
 let lastPushedBoardText: string | undefined;
+/** 呈现面判变基线·行键序列版（假唤醒修复单 B）：与 lastPushedBoardText 同点推进。
+ *  undefined = 本会话尚未投递过（首见按 changeKey 比对同样判「变」）。 */
+let lastPushedChangeKey: string | undefined;
 /** 本回合内是否已投过免检尾巴（同一回合不重复塞看板；input 事件=新回合即复位）。 */
 let tailSentThisTurn = false;
 /**
@@ -1300,9 +1307,14 @@ export function anchorWakeBaseline(): void {
 	try {
 		const own = cachedOwnershipContext();
 		const labels = activeAnomalyFingerprintsRef?.() ?? new Set<string>();
-		const p = readProjection();
+		const p = readProjection(undefined, {
+			...(ownSessionId ? { selfOrigin: ownSessionId } : {}),
+			selfProject: process.cwd(),
+		});
 		if (p.degraded) return; // 投影降级：基线不动（变化不丢，下一 tick 照常判）
 		const scope = currentWakeScope();
+		// 自伤豁免同源（假唤醒修复单 C）：自操作出口锚定用的投影与 idle tick 同款
+		// 豁免口径——否则出口锚定会把本动作的贡献冻结进基线，之后 tick 反而判变化。
 		lastWakeFp = wakeFingerprintOfRef?.(p, labels, scope);
 	} catch {
 		/* 锚定失败静默：下一 tick 照常判变 */
@@ -1379,6 +1391,7 @@ export function logWakeGate(reason: string, detail?: string, source: "idle" | "i
 /** 测试复位：进程级判变状态（与 resetWakeBudget 同族）。 */
 export function resetWakeGate(): void {
 	inboundRevision = 0;
+	needsReanchor = false; // 重锚标记随测试复位（测试间互不泄漏）
 	lastStructureKey = "";
 	lastStates = undefined;
 	lastWakeFp = undefined;
@@ -1396,6 +1409,13 @@ let sessionRef: {
 	getEntries(): unknown[];
 } | null = null;
 let ticker: ReturnType<typeof setInterval> | undefined;
+/**
+ * 基线重锚标记（假唤醒修复单 A，2026-11-28）：呈现面基线重置点（tree-switch /
+ * session_start / reanchor）同时需要重锚唤醒指纹——事件回调里拿不到现成指纹
+ * （投影/行键提取器在下个 tick 才现算），用标记延迟到下个 tick：锚定不投（与
+ * idle 线「首个 tick 只锚定基线」同 anchored 语义）。
+ */
+let needsReanchor = false;
 
 export default function boardExtension(pi: ExtensionAPI) {
 	activePi = pi;
@@ -1484,7 +1504,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const inScopeAnomalies = scope?.kind === "pm"
 			? filterAnomalyLabelsByScope(anomalyLabels, scope, projectByLabel)
 			: anomalyLabels;
-		return [...rows, `anom:${[...inScopeAnomalies].sort().join(",")}`].join("\n");
+		return [...rows.sort(), `anom:${[...inScopeAnomalies].sort().join(",")}`].join("\n");
 	};
 
 	// 锚点②③（2026-11-26 唤醒触发面收紧单）：指纹器与作用域解析器向模块层桥接，
@@ -1546,6 +1566,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 2026-11-26 归一单②：旧「先经 buildBoardText 落台账」的双刷已消——
 		// collectRecords 本身即落台账（mergeIntoLedger），薄包装退役后一次取数即可。
 		const { records: allRecords, ownership } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext(), { excludeDeliverSessionIds: selfExclude });
+		if (process.env.PI_PPS_DEBUG === "1") { const oc = cachedOwnershipContext(); console.error("[OWNDBG]", oc ? "alive=" + [...oc.aliveWindowIds].join(",") : "absent"); }
 		// board-scope 推送路径接线（@97 单）→ 单一装配出口（2026-11-23 三修③）：
 		// prepareBoard 同源组装，与装配体 / tab_board / steward-card 一致。
 		const prepared = prepareBoard(allRecords, {
@@ -1581,7 +1602,13 @@ export default function boardExtension(pi: ExtensionAPI) {
 		let proj: Extract<ProjectionResult, { degraded: false }> | undefined;
 		let projErr: string | undefined;
 		try {
-			const p = readProjection(undefined, { excludeDeliverSessionIds: selfExclude });
+			// 自伤豁免读口径（假唤醒修复单 C）：本席 ack/void 不翻转指纹——origin
+			// 精确等值（新事件带 originSessionId）∨ 项目键同源回退（旧写点不带）。
+			const p = readProjection(undefined, {
+				excludeDeliverSessionIds: selfExclude,
+				...(ownSessionId ? { selfOrigin: ownSessionId } : {}),
+				selfProject: process.cwd(),
+			});
 			if (p.degraded) projErr = p.reason;
 			else proj = p;
 		} catch (e) {
@@ -1596,6 +1623,16 @@ export default function boardExtension(pi: ExtensionAPI) {
 			if (!proj) {
 				logWakeGate(`gate-error:${projErr ?? "unknown"}`);
 				return; // 变化不丢：基线不动，投影恢复后同一变化照常带出
+			}
+			// 基线重锚（假唤醒修复单 A）：呈现面基线被重置（tree-switch/session_start/
+			// reanchor）后的第一个 idle tick 只锚定基线不投——否则「从未推送过」首见
+			// 必投会把陈旧变化当新变化（19:00 假唤醒根因②）。锚定语义与首个 tick 相同。
+			if (needsReanchor) {
+				needsReanchor = false;
+				lastWakeFp = fp!;
+				lastStates = countsStateOf(records, { ownership });
+				logWakeGate("anchored:reanchor", fp!);
+				return;
 			}
 			// 首个 tick 只锚定基线（不拿「从未推送过」当变化——否则会话一空闲就假唤醒）
 			if (lastWakeFp === undefined) {
@@ -1625,12 +1662,19 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const line0 = renderBoard(records, renderInputs);
 		const line = line0;
 		const now = new Date().toISOString();
+		// 判变键（假唤醒修复单 B）：呈现面判变从「渲染全文比对」改「稳定列键比对」
+		//（boardChangeKey：身份|标签|状态|任务|待处置|最后回复 + 三区计数，剥离
+		// 对话轮数/运行时长/上下文 三个 wallclock 派生列）——wallclock/轮数/ctx 漂移
+		// 不再判变（17:44 形态修复）；投递内容仍用全文。与渲染面同源（消费同一
+		// records/ownership），覆盖台账/快照行（wakeRowKey 指纹行集不含 ledger-only
+		// 行——渲染可见而指纹失明的差异由渲染侧补齐）。两条投递线共用同一键。
+		const changeKey = boardChangeKey(records, ownership);
 		if (source === "idle" && !evidence?.length) {
 			// blank = 看板无活窗无欠账（用户自己已销账）：永不起回合——无信息可读，起回合就是噪音。
 			// 行集合与 renderBoard 同源（boardZones 两区），故「行非空」⇔ 看板不是空白行。
 			const zones = boardZones(records, ownership);
 			const blank = zones.live.length + zones.debt.length === 0;
-			form = wakeDeliveryForm({ boardText: blank ? "" : line, lastPushed: lastPushedBoardText, tailSentThisTurn });
+			form = wakeDeliveryForm({ boardText: blank ? "" : line, lastPushed: lastPushedBoardText, tailSentThisTurn, changeKey, lastPushedChangeKey });
 			if (form !== "turn") {
 				// 指纹变了但呈现面没变：免检尾巴 / 彻底静默，两条都留痕（可归因）
 				logWakeGate(form === "tail" ? "no-change:tail" : "no-change:pushed", fp);
@@ -1668,6 +1712,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 					);
 					tailSentThisTurn = true;
 					lastPushedBoardText = line;
+					lastPushedChangeKey = changeKey; // 行键基线同点推进（假唤醒修复单 B）
 				} else {
 					if (!allowWakeTurn()) {
 						// 单 1 必修 6：唤醒被预算抑制也要留痕（到了、有变化、但没醒——可归因）
@@ -1688,6 +1733,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 						{ deliverAs: "followUp" },
 					);
 					lastPushedBoardText = line;
+					lastPushedChangeKey = changeKey; // 行键基线同点推进（假唤醒修复单 B）
 				}
 			} else {
 				const baseContent = evidence?.length ? `${line}\n${evidence.join("\n")}` : line;
@@ -1697,7 +1743,13 @@ export default function boardExtension(pi: ExtensionAPI) {
 				// evidence 直推（watchdog 告警等免检通道）不经此门，永远照发。
 				if (
 					!evidence?.length &&
-					wakeDeliveryForm({ boardText: line, lastPushed: lastPushedBoardText, tailSentThisTurn }) === "silent"
+					wakeDeliveryForm({
+						boardText: line,
+						lastPushed: lastPushedBoardText,
+						tailSentThisTurn,
+						changeKey,
+						lastPushedChangeKey,
+					}) === "silent"
 				) {
 					logWakeGate("no-change:pushed", fp, "input");
 					lastStates = countsStateOf(records, { ownership });
@@ -1710,6 +1762,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 				);
 				tailSentThisTurn = true;
 				lastPushedBoardText = line;
+				lastPushedChangeKey = changeKey; // 行键基线同点推进（假唤醒修复单 B）
 			}
 		} catch (e) {
 			/* stale：放弃（下个 tick/消息重判），留痕可归因；基线不动（变化不丢） */
@@ -1753,7 +1806,11 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 注入闭包未在身（老测试桩）或已重锚成功则零开销；每次拍最多试一次，
 		// 拒触原因由 handlers 侧留痕。
 		if (reanchorRetry && ownSessionId && ownSessionId !== (ownWindowId ? reanchorRowSid() : undefined)) {
-			if (reanchorRetry()) lastPushedBoardText = undefined; // 行集变了：呈现面基线重锚，防旧指纹误判
+			if (reanchorRetry()) {
+				lastPushedBoardText = undefined; // 行集变了：呈现面基线重锚，防旧指纹误判
+				lastPushedChangeKey = undefined; // 行键基线同点复位（假唤醒修复单 B）
+				needsReanchor = true; // 指纹基线同步重锚（假唤醒修复单 A）
+			}
 		}
 		const ctx = sessionRef;
 		if (!ctx) return;
@@ -1823,6 +1880,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		lastStructureKey = "";
 		lastWakeFp = undefined; // 新会话基线：既有入向事件不回溯唤醒（首个合格 tick 锚定）
 		lastPushedBoardText = undefined; // 呈现面基线：新会话首次判定不接上一会话的旧行
+		lastPushedChangeKey = undefined; // 呈现面行键基线同点复位（假唤醒修复单 B）
 		tailSentThisTurn = false;
 		// 本窗 windowId（2026-11-23 三修②安全网）：ticker 重锚补试定位本窗行用；
 		// TMUX_PANE 直接可解（currentWindowId 同款判定），取不到 = 非 tmux = 无安全网。
@@ -1907,7 +1965,14 @@ export default function boardExtension(pi: ExtensionAPI) {
 	pi.on("session_tree", (event) => {
 		if (event.newLeafId === event.oldLeafId) return;
 		lastPushedBoardText = undefined;
+		lastPushedChangeKey = undefined; // 呈现面行键基线同点复位（假唤醒修复单 B）
 		tailSentThisTurn = false;
+		// A（假唤醒修复单，2026-11-28）：切树后同步重锚唤醒指纹基线——原样只清呈现面
+		// 基线，若后续 tick 全走 no-change 早退，基线停在 undefined，下一次指纹翻转
+		// 被 wakeDeliveryForm「lastPushed===undefined → 首见必投」判成 turn（19:00 假
+		// 唤醒根因②）。等价实现：标记 needsReanchor，下个 tick 锚定不投（与 idle 线
+		// 「首个 tick 只锚定基线」同 anchored 语义——变化不丢，只丢「陈旧变化当新变化」）。
+		needsReanchor = true;
 		logWakeGate("tree-switch:baseline-reset", undefined, "session_tree");
 	});
 

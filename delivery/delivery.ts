@@ -205,6 +205,7 @@ export async function deliverOnSettle(deps: SettleDeliveryDeps): Promise<SettleD
 			tabLabel: deps.label ?? "tab",
 			tabSessionId: deps.tabSessionId,
 			tabProject: projectNameOf(deps.tabCwd),
+			...(deps.originSessionId ? { originSessionId: deps.originSessionId } : {}),
 			kind,
 			unclassified,
 			summary: oneLineOutcome(reply.text, 40),

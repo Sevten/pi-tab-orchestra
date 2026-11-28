@@ -19,7 +19,8 @@
  * 红线：纯函数、零 LLM、零写路径；不判唤醒、不碰 watchdog；registry 格式零变更。
  */
 import { sessionHomeProject } from "./convocation.ts";
-import {seatOfWindowId} from "./seat.ts";
+import { seatOfWindowId } from "./seat.ts";
+import { projectKey } from "./project-key.ts";
 
 const strip = (p: string): string => p.replace(/[\\/]+$/, "") || "/";
 
@@ -27,7 +28,8 @@ const strip = (p: string): string => p.replace(/[\\/]+$/, "") || "/";
  *  病灶：看板行的 project 是 basename（快照/事件侧写入口径），席项目是绝对路径
  *  （registry home）——精确等价比较恒 false，PM 域收窄把本席派出行全滤掉（活窗 0）。
  *  键 = 末段 basename；两侧同键即同项目。 */
-const projectKey = (p: string): string => strip(p).split(/[\\/]/).pop() ?? strip(p);
+// projectKey 迁至 domain/project-key.ts（假唤醒修复单 C：projection.ts fold 侧
+// 复用同一归一判据识别本席 origin，禁止第二处 basename 拼装漂移）。
 
 /** 显式全局开关 env 键（tab_board 参数 scope="global" 之外的逃生口）。 */
 export const BOARD_SCOPE_ENV_VAR = "PI_PPS_BOARD_SCOPE";

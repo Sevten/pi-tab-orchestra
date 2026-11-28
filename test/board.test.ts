@@ -530,7 +530,9 @@ test("S1 搭便车：每次 input 始终附一份看板；无正文、无事件�
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-ev", ...e });
 	writeFileSync(join(evDir, "events.jsonl"), [
 		evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1" }),
-		evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", kind: "结论", summary: "验收清单已落地" }),
+		// deliver 事件带 originSessionId（假唤醒修复单 C 事件面新字段）：本席派出的契约血缘，
+		// 与 spawn 行值同源——旧事件无此字段时 fold 回退 spawn 行值，测试面显式带出覆盖新写入口径。
+		evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1", deliveryId: "d1", kind: "结论", summary: "验收清单已落地" }),
 	].join("\n") + "\n");
 	try {
 		const mod = await import("../board/board.ts");
@@ -555,7 +557,7 @@ test("S1 搭便车：每次 input 始终附一份看板；无正文、无事件�
 		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
 		assert.equal(h.sent.length, 1, "无变化 → 搭便车不重投同文本（呈现面去重）");
 		// 新交付 → 看板字段变化（进 2 + 新摘要），正文仍不出现
-		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d2", kind: "结论", summary: "第二件事完成" }) + "\n");
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "deliver", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1", deliveryId: "d2", kind: "结论", summary: "第二件事完成" }) + "\n");
 		// 账面三态（拍板⑥）：契约在身（originSessionId=本席）才入待处置；已注入 spawn 事件补契约标记
 		await h.handlers.get("input")!({ type: "input", text: "hi3", source: "interactive" }, ctx);
 		assert.equal(h.sent.length, 2, "变化 → 照发且基线推进");
