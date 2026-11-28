@@ -152,6 +152,8 @@ export interface SettleDeliveryDeps {
 	skipSameAs?: string | undefined;
 	/** 本 tab 最后认领的 downlink id（②in-reply-to 机械关联）：有则盖在 deliver 事件上。 */
 	lastClaimedDownlinkId?: string | undefined;
+	/** 件三（board-ledger-unify）：真人输入驱动的回合 → 投递 manual，计数面排除。 */
+	manual?: boolean;
 }
 
 export interface SettleDeliveryOutcome {
@@ -213,6 +215,7 @@ export async function deliverOnSettle(deps: SettleDeliveryDeps): Promise<SettleD
 			turn: reply.turn,
 			commit: evidence?.head ?? null,
 			...(deps.lastClaimedDownlinkId ? { inReplyTo: deps.lastClaimedDownlinkId } : {}),
+			...(deps.manual ? { manual: true } : {}),
 			settledAt: at,
 			stateRoot: fixedStateRoot(),
 		});

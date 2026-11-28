@@ -320,6 +320,8 @@ export interface DeliverEventInput {
 	turn?: number;
 	/** 回执关联的 downlink id（派遣上下文回带单②）。 */
 	inReplyTo?: string;
+	/** 件三（board-ledger-unify）：真人输入驱动的回合 → 投递 manual，计数面排除。 */
+	manual?: boolean;
 	/** 机械摘要（正文首非空行 ≤40 字，零 LLM）。 */
 	summary?: string;
 	/** tab 侧机械取的 git 证据（commit head）。 */
@@ -578,6 +580,8 @@ export function writeDeliverEvent(i: {
 	 *  fold 层据此识别行 origin，指纹层据此豁免本席对血缘行的处置贡献。缺省不带
 	 *  （旧调用方兼容，血缘回退 spawn 行值）。 */
 	originSessionId?: string;
+	/** 件三（board-ledger-unify）：真人输入驱动的回合 → 投递 manual，计数面排除。 */
+	manual?: boolean;
 	kind: string;
 	unclassified?: boolean;
 	summary: string;
@@ -601,6 +605,7 @@ export function writeDeliverEvent(i: {
 			...(i.unclassified ? { unclassified: true } : {}),
 			...(i.turn != null ? { turn: i.turn } : {}),
 			...(i.inReplyTo ? { inReplyTo: i.inReplyTo } : {}),
+			...(i.manual ? { manual: true } : {}),
 			summary: i.summary,
 			...(i.commit ? { commit: i.commit } : {}),
 			settledAt: i.settledAt,

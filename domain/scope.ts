@@ -299,7 +299,7 @@ export function wakeRowKey(
 		tab: string;
 		phase: string;
 		deliverCount: number;
-		unacked?: Iterable<{ kind: string }> | Map<string, { kind: string }>;
+		unacked?: Iterable<{ kind: string; manual?: boolean }> | Map<string, { kind: string; manual?: boolean }>;
 		/** ⑤ 血缘判据（可选注入）：行项目（basename 归一比较）与行席位。 */
 		project?: string;
 		seat?: "pm" | "worker";
@@ -325,9 +325,10 @@ export function wakeRowKey(
 		// PM 域行键完全剥离提问维度：d{非提问未处置数}——提问投递与 ⚑ ack 摆动
 		// （1↔2）都不翻转指纹（提问是 route/投递通道的事，不走看板唤醒）；
 		// 本域工人结论投递/处置/相位变化照常翻转。
+		// 件三（board-ledger-unify）：manual 投递不同指纹（人工对话驱动的回复
+		// 不是任务交付，「人已看过自己的对话」不算世界变化）。
 		const vals = t.unacked instanceof Map ? [...t.unacked.values()] : [...(t.unacked ?? [])];
-		const n = vals.filter((d) => d.kind !== "提问").length;
-		return `${t.tab}|${t.phase}|d${n}`;
+		const n = vals.filter((d) => d.kind !== "提问" && !d.manual).length;return `${t.tab}|${t.phase}|d${n}`;
 	}
 	return `${t.tab}|${t.phase}|d${t.deliverCount}`;
 }

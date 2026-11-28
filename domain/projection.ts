@@ -44,7 +44,7 @@ export interface ProjectionTab {
 	sessionId?: string;
 	phase: "running" | "exited" | "closed" | "dead-inferred";
 	/** 未 ack 的 deliver，按 deliveryId 记（ack 蕴含 consume）。summary = 机械摘要（正文首非空行≤40字，emit 时生成）。 */
-	unacked: Map<string, { id: string; kind: string; settledAt: string; summary?: string }>;
+	unacked: Map<string, { id: string; kind: string; settledAt: string; summary?: string; manual?: boolean }>;
 	/** 未读层（2026-11-11 拍板）：origin 拉取实际返回过的投递 id（read 事件逐条销读）。 */
 	readDeliveryIds: Set<string>;
 	/** 最近一次 tab 级查看时刻（无 deliveryId 的 read 事件，销异常/退场类未读）。 */
@@ -385,6 +385,8 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 					settledAt: (e["settledAt"] as string) ?? e.at,
 					// 机械摘要（v2 · S3）：看板行呈现，正文不推送
 					...((e["summary"] as string | undefined) ? { summary: e["summary"] as string } : {}),
+					// 件三（board-ledger-unify）：真人输入驱动的投递 → manual，计数面排除
+					...(e["manual"] === true ? { manual: true } : {}),
 				});
 				break;
 			}
@@ -438,8 +440,17 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 					if (bySelf) break;
 				}
 				// 死信逻辑作废（BOARD-EVENTS-UNIFY §8）：默认视图隐藏，记录仍在
-				t.voidedIds.add((e["recordId"] as string) ?? "");
-				t.unacked.delete((e["recordId"] as string) ?? "");
+				// board-ledger-unify 单③b：void 键收双字段——写侧历史两态（recordId /
+				// deliveryId）同指一条投递（mailbox-sweep 写 deliveryId，void-stale/清账
+				// 脚本写 recordId），读侧只认 recordId 曾致 deliveryId 键 void 零交集、
+				// 死账永远销不掉（真机实证：adaptixc2 旧总线 id 95 笔待处置）。
+				{
+					const vid = (e["recordId"] ?? e["deliveryId"]) as string | undefined;
+					if (vid) {
+						t.voidedIds.add(vid);
+						t.unacked.delete(vid);
+					}
+				}
 				break;
 			case "reconcile": {
 				// 对账推断（窗口消亡等）：inferredPhase 终态可采（P3a：相位字段退役后
@@ -514,15 +525,19 @@ export function stateOf(tab: ProjectionTab, ctx: StateContext = {}, opts: FoldOp
 	if (ctx.anomaly) return "异常";
 	if (debtsOf(tab, opts).length > 0) return "挂账";
 	if (tab.phase !== "running") return "已结束";
-	if (tab.deliverCount > 0 && tab.unacked.size === 0) return "已结束";
+	// 件三（board-ledger-unify）：净欠账全为 manual（人工对话驱动）→ 等价已处置
+	//（历史照 fold；unacked.size 含 manual，不能用「unacked.size===0」判已结束）。
+	const netPending = [...tab.unacked.values()].filter((d) => !d.manual).length;
+	if (tab.deliverCount > 0 && netPending === 0) return "已结束";
+	if (tab.unacked.size > 0 && netPending === 0) return "已结束"; // manual-only 行（无 deliverCount 可判时同口径）
 	// 事件流说 running 但存活不可判定：保守按在跑（调用方可用 alive=false 压下）
 	return "在跑";
 }
 
-/** 该 tab 未答提问数（kind:提问 未 ack）。 */
+/** 该 tab 的未答提问（件三口径：manual 投递不计——人工对话驱动的回复不是向 origin 的提问）。 */
 export function unansweredQuestions(tab: ProjectionTab): number {
 	let n = 0;
-	for (const d of tab.unacked.values()) if (d.kind === "提问") n++;
+	for (const d of tab.unacked.values()) if (d.kind === "提问" && !d.manual) n++;
 	return n;
 }
 
@@ -539,6 +554,9 @@ export function debtsOf(tab: ProjectionTab, opts: FoldOptions = {}): DebtItem[] 
 		if (disp === "有欠账") out.push({ deliveryId: id, tab: tab.tab, kind: "?", settledAt: "", debtType: "disposition-debt" });
 		else if (disp === "需追问") out.push({ deliveryId: id, tab: tab.tab, kind: "?", settledAt: "", debtType: "disposition-followup" });
 		else if (un) {
+			// 件三（board-ledger-unify）：manual 投递不进债面（人工对话驱动的回复
+			// 不是任务交付，回执超时也是用户自己的对话节奏）。
+			if (un.manual) continue;
 			const at = Date.parse(un.settledAt);
 			if (Number.isFinite(at) && now - at > staleMs) {
 				out.push({ deliveryId: id, tab: tab.tab, kind: un.kind, settledAt: un.settledAt, debtType: "receipt-unhandled" });

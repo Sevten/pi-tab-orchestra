@@ -540,7 +540,10 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			// kind:提问 → ⚑ pendingQuestions（不进 N）；中间叙述/系统通知 → 仅进未读。
 			// 投影为权威态（voided 已剔除；unacked 已排除已 ack），旧账本只补投影缺失项。
 			const inQ = pt ? unansweredQuestions(pt) : 0;
-			const unackedList = pt ? [...pt.unacked.values()] : [];
+			// 件三（board-ledger-unify，2026-11-29 用户拍板）：人工投递不计待处置——
+			// 真人键盘输入驱动的回合收尾投递（manual 标记）不是 tab 交付的任务结论，
+			// 不进 N/⚑/未读计数（历史照 fold，明细可查）。
+			const unackedList = pt ? [...pt.unacked.values()].filter((u) => !u.manual) : [];
 			// 单 5 · 台账兜底（2026-11-11 红单）：投影 ∪ 台账待处置。事件侧缺失（旧进程
 			// 只写台账不写 deliver 事件）时看板仍显示欠账；两侧都有则按 id 去重。
 			const ledgerPending = (list ?? []).filter(
@@ -608,7 +611,8 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		for (const [label, list] of byTab) {
 			if (rowLabels.has(label)) continue;
 			const pt = projectionRowFor(proj, { label });
-			const unackedList = pt ? [...pt.unacked.values()] : [];
+			// 件三：孤儿行同口径排除 manual（对账可发现性保留，计数面一致）。
+			const unackedList = pt ? [...pt.unacked.values()].filter((u) => !u.manual) : [];
 			// 单 5 · 台账兜底：孤儿行同样取并集（台账有、事件无的死账必须可发现可 ack）
 			const orphanLedgerPending = list.filter(
 				(d) => !d.voided && d.disposition === "待处置" && !projClaimedIds.has(d.id) && !ledgerClaimedIds.has(d.id),

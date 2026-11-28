@@ -28,6 +28,35 @@ const ev = (over: Partial<TabEvent>): TabEvent =>
 
 const NOW = Date.parse("2026-11-10T13:00:00.000Z"); // 投递后 1h
 
+test("void 键收双字段（board-ledger-unify 单③b）：recordId 与 deliveryId 键的 void 同样销账", () => {
+	// recordId 键（void-stale / 清账脚本历史写点）
+	const p1 = foldProjection([
+		ev({ type: "deliver", tab: "a", deliveryId: "d1", kind: "结论", settledAt: AT }),
+		ev({ type: "void", tab: "a", recordId: "d1", reason: "dead-letter" }),
+	]);
+	assert.equal(rowOf(p1, "a")!.unacked.size, 0, "recordId 键 void 销账");
+	// deliveryId 键（mailbox-sweep 历史写点；曾与 recordId 键零交集致死账永远销不掉）
+	const p2 = foldProjection([
+		ev({ type: "deliver", tab: "b", deliveryId: "d2", kind: "结论", settledAt: AT }),
+	ev({ type: "void", tab: "b", deliveryId: "d2", reason: "unknown-origin" }),
+	]);
+	assert.equal(rowOf(p2, "b")!.unacked.size, 0, "deliveryId 键 void 同样销账");
+});
+
+test("人工投递 manual 不计待处置/⚑（board-ledger-unify 件三）：计数面排除、历史照 fold", () => {
+	const p = foldProjection([
+		ev({ type: "deliver", tab: "m", deliveryId: "dm1", kind: "结论", settledAt: AT, manual: true }),
+		ev({ type: "deliver", tab: "m", deliveryId: "dm2", kind: "提问", settledAt: AT, manual: true }),
+	]);
+	const t = rowOf(p, "m")!;
+	assert.equal(t.unacked.size, 2, "历史照 fold（manual 也在 unacked，明细可查）");
+	assert.equal(unansweredQuestions(t), 0, "manual 提问不进 ⚑");
+	assert.equal(stateOf(t, { alive: false }, { now: NOW }), "已结束", "仅 manual 投递 → 净欠账 0 = 已结束（历史照 fold）");
+	// 对照：非 manual 结论照常入账（超过 24h 未处置 → 挂账）
+	const p2 = foldProjection([ev({ type: "deliver", tab: "n", deliveryId: "dn1", kind: "结论", settledAt: "2026-11-09T00:00:00.000Z" })]);
+	assert.equal(stateOf(rowOf(p2, "n")!, { alive: false }, { now: NOW }), "挂账");
+});
+
 test("五态 fold：在跑 > 待答 > 异常 > 挂账 > 已结束（互斥取最高优先）", () => {
 	// 在跑优先（§11-5 一致性：在跑数 = 存活窗口数）
 	const p1 = foldProjection([ev({ type: "spawn", tab: "a" })]);

@@ -523,6 +523,40 @@ function liveCtx(h: LiveHarness, compactCalls: number[]): unknown {
 	};
 }
 
+test("件三：人工投递（manual 标记）不计待处置——计数面排除、历史照 fold（board-ledger-unify 2026-11-29 用户拍板）", async () => {
+	const h = makeLiveHarness();
+	const evDir = join(h.dir, "events", "test-manual");
+	mkdirSync(evDir, { recursive: true });
+	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-manual", ...e });
+	// 事件流含 manual 投递样本（真机形态：tab 侧在用户亲手键盘输入驱动的回合收尾，
+	// deliverOnSettle 盖 manual:true）——逐字节断言的事件流样本。
+	writeFileSync(join(evDir, "events.jsonl"), [
+		evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1" }),
+		evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1", deliveryId: "dm1", kind: "结论", summary: "对话驱动的回复", manual: true }),
+		evLine({ id: "e3", type: "deliver", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1", deliveryId: "dn1", kind: "结论", summary: "任务交付结论" }),
+	].join("\n") + "\n");
+	try {
+		const mod = await import("../board/board.ts") as unknown as {
+			default: (pi: unknown) => void;
+			assembleBoardWithTmux: (e: unknown[], s: string, o?: Record<string, unknown>) => Promise<{ text: string }>;
+		};
+		mod.default((h as { fakePi?: unknown }).fakePi as never);
+		const ctx = liveCtx(h, []);
+		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
+			v: 1, updatedAt: new Date().toISOString(),
+			tabs: { "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+		}));
+		await h.handlers.get("session_start")!({}, ctx);
+		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
+		const content = (h.sent[0] as unknown as { content: string }).content;
+		assert.match(content, /待处置 1/, "manual 结论不进待处置（只计任务交付 dn1）");
+		assert.match(content, /任务交付结论/, "非 manual 投递照常呈现");
+		assert.ok(!content.includes("对话驱动的回复"), "manual 投递不进计数呈现（摘要槽随计数面排除）");
+	} finally {
+		cleanupLive(h);
+	}
+});
+
 test("S1 搭便车：每次 input 始终附一份看板；无正文、无事件归因；看板字段随交付变化", async () => {
 	const h = makeLiveHarness();
 	const evDir = join(h.dir, "events", "test-ev");

@@ -192,6 +192,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	const seatGateVisibility = new SeatGateVisibilityCounter(resolveSeatGateVisibilityN());
 	/** 本回合是否有用户消息穿插（M3 窗口判据；input 置位，turn_end 结算）。 */
 	let userMessageInTurn = false;
+	/** 件三（board-ledger-unify）：上一回合是否真人输入驱动（投递 manual 标记取数）。 */
+	let lastTurnWasManual = false;
 
 	/** §6 自动需追问周期 tick（origin 侧；10min）。 */
 	const AUTO_FOLLOW_TICK_MS = 10 * 60 * 1000;
@@ -372,6 +374,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			// 派遣上下文回带单②（2026-11-25）：最后认领的 downlink id 机械盖在回执上
 			//（in-reply-to 关联，零 LLM；取数 = 会话文件 confirm 标记/claim 记录的进程内缓存）。
 			...(s.lastClaimedDownlinkId ? { lastClaimedDownlinkId: s.lastClaimedDownlinkId } : {}),
+			// 件三（board-ledger-unify）：真人输入驱动的回合 → 投递 manual，计数面排除。
+			...(lastTurnWasManual ? { manual: true } : {}),
 		});
 		if (outcome.delivered && outcome.text) s.lastDeliveredText = outcome.text;
 	};
@@ -1528,6 +1532,11 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	pi.on("turn_end", (_event, ctx) => {
 		const inTurn = userMessageInTurn;
 		userMessageInTurn = false;
+		// 件三（board-ledger-unify，2026-11-29 用户拍板）：人工投递不计待处置——
+		// 本回合有真人键盘输入（无 downlink/route 信封标记）→ 回合收尾的投递是
+		// 「用户亲手对话驱动」的回复，不是对派遣任务的交付；盖 manual 标记，
+		// 待处置/⚑ 计数面排除。同回合多源以「任一真人输入即 manual」判。
+		lastTurnWasManual = inTurn;
 		const before = megaphone.snapshot();
 		if (!before.project && !inTurn) return undefined; // 无协作线且本回旦无穿插 → 无从判定
 		// 对席投递已在 deliverAnswer 计数（noteDelivery）；此处只结算回旦维度
@@ -1751,7 +1760,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 							tab: mail.from.label,
 							project: mail.from.project,
 							...(mail.delivery?.tabSessionId ? { sessionId: mail.delivery.tabSessionId } : {}),
-							deliveryId: mail.id,
+							// board-ledger-unify 单③b：void 键统一 recordId（文档正本字段；
+							// 读侧双字段兼容吃历史存量 deliveryId 键事件）。
+							recordId: mail.id,
 							reason: "unknown-origin",
 							kind: mail.delivery?.kind,
 							by: "mailbox-sweep",
