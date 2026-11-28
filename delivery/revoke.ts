@@ -77,10 +77,10 @@ export function planRevoke(i: RevokeDecisionInput): RevokeDecision {
 		return {
 			ok: false,
 			error:
-				`no downlink with id ${id} (unknown deliveryId)` +
+				`no downlink with id ${id} (unknown deliveryId)。结论：未找到该下行，未产生任何撤回动作。下一步：` +
 				// 报错分型（revoke-query-mode 单，2026-11-27）：steer 注入不经下行队列索引，
 				// 每个报错告诉调用者下一步怎么走。
-				"（若为 tab_steer 注入的消息，其不经下行队列索引，无法通过本工具撤回——请直接派发替换任务书）",
+				"若为 tab_steer 注入的消息，其不经下行队列索引，无法通过本工具撤回——请直接派发替换任务书；否则先 query:true 查下行三态清单核对 id",
 		};
 	}
 	// 缺省语义：该 tab 最新一条未消费下行（队列按文件名排序，末尾 = 最新）。
@@ -91,11 +91,10 @@ export function planRevoke(i: RevokeDecisionInput): RevokeDecision {
 			return {
 				ok: false,
 				error:
-					"该 tab 无未消费下行（最新任务书已消费注入），物理撤回不可用；" +
-					"如需作废已注入消息请传 deliveryId 发 [revoke] 通知（或先 query:true 查下行三态清单）",
+					"该 tab 无未消费下行（最新任务书已消费注入），物理撤回不可用。下一步：如需作废已注入消息请传 deliveryId 发 [revoke] 通知（不构成停止指令；要停工请用 tab_steer/tab_abort），或先 query:true 查下行三态清单",
 			};
 		}
-		return { ok: false, error: "该 tab 无下行记录" };
+		return { ok: false, error: "该 tab 无下行记录，未产生任何撤回动作。下一步：先用 tab_message 派任务书建立下行，再谈撤回" };
 	}
 	const latest = i.pending[i.pending.length - 1]!;
 	if (revokedIds.has(latest.id)) return { ok: true, outcome: "unconsumed", downlinkId: latest.id, idempotent: true };
@@ -171,8 +170,7 @@ export function revokeResultText(r: RevokeExecution, opts: { label: string; reas
 		);
 	}
 	return (
-		`${prefix}Revoked ${r.downlinkId} from ${opts.label}: it was already consumed (injected/started), so it cannot be fully retracted — ` +
-		"a [revoke] notice was queued instead; the tab-side agent decides how to handle any work in progress." +
+		`${prefix}已消费，无法物理撤回。[revoke] 通知已入队（仅供参考，工人自行解读，不构成停止指令）。下一步按意图选择：①停止工人 → tab_steer「停止当前工作」或 tab_abort；②改指令 → tab_message 派替换任务书（不要指望 revoke）；③仅撤销未消费消息 → 已不可能，无需动作。` +
 		(opts.reason ? ` Reason: ${opts.reason}` : "")
 	);
 }

@@ -126,13 +126,13 @@ test("决策纯函数：unknown-id 报错（含 steer 引导）/ 队列空报错
 		const bad = planRevoke({ pending: listDownlinksFor(dir, "tab-4"), events: [], deliveryId: "nope" });
 		assert.ok(!bad.ok && bad.error!.includes("no downlink with id nope"));
 		assert.ok(
-			bad.error!.includes("（若为 tab_steer 注入的消息，其不经下行队列索引，无法通过本工具撤回——请直接派发替换任务书）"),
+			bad.error!.includes("若为 tab_steer 注入的消息，其不经下行队列索引，无法通过本工具撤回——请直接派发替换任务书"),
 			"unknown id 报错附 steer 引导句",
 		);
 		// 队列空 + 完全无下行记录：如实说无记录
 		takeDownlink(dir, d.id);
 		const empty = planRevoke({ pending: listDownlinksFor(dir, "tab-4"), events: [] });
-		assert.ok(!empty.ok && empty.error === "该 tab 无下行记录", "完全无下行记录 → 分型②");
+		assert.ok(!empty.ok && empty.error!.startsWith("该 tab 无下行记录"), "完全无下行记录 → 分型②");
 		// 队列空但有 downlink 事件（最新任务书已消费注入）→ 分型①引导通知路径
 		const consumedQueue = planRevoke({
 			pending: listDownlinksFor(dir, "tab-4"),
@@ -141,7 +141,7 @@ test("决策纯函数：unknown-id 报错（含 steer 引导）/ 队列空报错
 		assert.ok(
 			!consumedQueue.ok &&
 				consumedQueue.error ===
-					"该 tab 无未消费下行（最新任务书已消费注入），物理撤回不可用；如需作废已注入消息请传 deliveryId 发 [revoke] 通知（或先 query:true 查下行三态清单）",
+					"该 tab 无未消费下行（最新任务书已消费注入），物理撤回不可用。下一步：如需作废已注入消息请传 deliveryId 发 [revoke] 通知（不构成停止指令；要停工请用 tab_steer/tab_abort），或先 query:true 查下行三态清单",
 			"队列空但已消费 → 分型①逐字",
 		);
 		// 队列空但事件里有 downlink（已消费）：显式 deliveryId → notified
@@ -283,7 +283,7 @@ test("sessionId 过滤：planRevoke 幂等/分型判定不跨会话误吸", () =
 			events: [ev({ type: "downlink", sessionId: "tab-OTHER", downlinkId: "dl-x" })],
 			sessionId: "tab-s",
 		});
-		assert.ok(!decision3.ok && decision3.error === "该 tab 无下行记录", "他会话事件不进本会话分型");
+		assert.ok(!decision3.ok && decision3.error!.startsWith("该 tab 无下行记录"), "他会话事件不进本会话分型");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
