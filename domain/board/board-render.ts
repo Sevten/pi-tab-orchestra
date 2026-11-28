@@ -1721,36 +1721,40 @@ export function refreshNeeded(liveCardText: string | undefined, freshText: strin
 
 /**
  * 唤醒席位门禁（纯函数；idle tick 与 input 搭便车两条注入线同用一判）。
- * 背景：§5.0 P0「被派遣 tab 不做 idle 推送」一刀切，派遣来源翻转 PM 后有自家
- * 交付债/⚑ 仍被禁言且门禁零留痕（BACKLOG「派遣 tab 升格 origin 后 idle 唤醒权
- * 未升格」实证：静默 112 分钟、名下 5 笔堆积）。拍板：按 registry 钉座判唤醒权——
- *   ① 无派遣标记 → origin 席恒放行；钉座 seat=pm → 放行（PM 席须能自我唤醒看板）；
- *   ② 钉座 seat=worker：仅当名下有自家派遣的活工人，或自家名下待处置投递/⚑
- *      （已升格为派遣者）才放行；否则禁言（自我唤醒回路防线实质保留）；
- *   ③ 无 seat 字段老记录 → 保守回退现行为（不推送）；老会话在下一次被供给
- *      写钉座后自然获得新语义（写点 pinSeat 只 set-if-absent，不改历史）。
+ * 沿革：
+ *  - 补录三十·追加单（2026-11-17 拍板 B）：原「被派遣 tab 不做 idle 推送」一刀切
+ *    改为按 registry 钉座判——原「!dispatched → allow(origin)」是 identity 未区分
+ *    「手动窗 vs 派遣方」时代的产物。
+ *  - board-seat-visibility（2026-11-27 夜用户拍板）：**看板注入只有 PM 席可见**。
+ *    手动新增的窗口（无身份进程，= 本扩展看不见的手动 pi）与工人一律禁言；
+ *    「工人兼派遣来源」不再放行（2026-11-24「无身份≠PM」null 行语义改 worker 后
+ *    本函数 !dispatched 分支未跟上，手动窗因此漏看板——本单收严）。工人的看板
+ *    需求由 /tab-board 手动查询保留（人的通道，不受席位门禁），不进注入。
+ * 现行四态：
+ *   ① 钉座 seat=pm → 放行（PM 席须能自我唤醒看板；先于手动窗判定——PM 行
+ *      可能无 originSessionId，dispatched=false 但已任命，不能误杀）；
+ *   ② dispatched=false（手动窗/无身份进程，无行或行无钉座）→ deny
+ *      （unmanaged-window）；
+ *   ③ 钉座 seat=worker → deny（worker-pinned，一律禁言）；
+ *   ④ 无 seat 字段老记录/读不到 → 保守 deny（legacy-no-seat）。
  *   ④ 否决必须留痕（调用方以返回 reason 落 wake-gate 事件，source 标明注入线）。
  * 注入内容防线不在此函数：推送内容仍只含看板、不携带正文（pushBoard 既有纪律）。
  */
 export interface IdleSeatGateInput {
-	/** 派遣形态在身（身份单账本：selfTabRecord 命中行；false = origin 席，恒放行）。 */
+	/** 派遣形态在身（身份单账本：selfTabRecord 命中行；false = 手动窗/无身份进程）。 */
 	dispatched: boolean;
 	/** registry 钉座（readPinnedSeat）；undefined = 老记录/读不到 → 保守禁言。 */
 	pinned: "pm" | "worker" | undefined;
-	/** 自家名下活工人数：registry originSessionId=本会话 ∧ 窗口存活 ∧ 未释放。 */
-	ownLiveWorkers: number;
-	/** 自家名下待处置投递/⚑ 数：投影 unacked（含提问）落在自家派遣的 tab 上。 */
-	ownPending: number;
 }
 
 export function idleSeatGate(i: IdleSeatGateInput): { allow: boolean; reason: string } {
-	if (!i.dispatched) return { allow: true, reason: "origin" };
+	// PM 任命先于手动窗判定：PM 行可能无 originSessionId（dispatched=false），
+	// 只看钉座——已任命即放行。
 	if (i.pinned === "pm") return { allow: true, reason: "pinned-pm" };
-	if (i.pinned === "worker") {
-		if (i.ownLiveWorkers > 0) return { allow: true, reason: "worker-dispatcher-live" };
-		if (i.ownPending > 0) return { allow: true, reason: "worker-dispatcher-pending" };
-		return { allow: false, reason: "worker-pinned" };
-	}
+	// 手动窗（无 registry 行）≠ origin：origin 指派遣方，无行进程不是（2026-11-24
+	// 「无身份≠PM」同款语义；2026-11-27 收严单落实为看板注入禁言）。
+	if (!i.dispatched) return { allow: false, reason: "unmanaged-window" };
+	if (i.pinned === "worker") return { allow: false, reason: "worker-pinned" };
 	return { allow: false, reason: "legacy-no-seat" };
 }
 

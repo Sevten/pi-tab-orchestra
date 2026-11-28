@@ -1,11 +1,14 @@
 /**
- * 唤醒席位门禁（idleSeatGate，补录三十·追加单，2026-11-17 拍板 B）：
- * 「派遣 tab 升格 origin 后 idle 唤醒权未升格」——board 的 idle tick 与 input
- * 搭便车两条注入线同用此纯函数判定；否决必须留痕（wake-gate 事件）。
+ * 唤醒席位门禁（idleSeatGate，board-seat-visibility 收严单，2026-11-27 夜用户拍板）：
+ * **看板注入只有 PM 席可见**。手动新增的窗口（无身份进程）与工人一律禁言；
+ * 「工人兼派遣来源」不再放行（工人的看板需求由 /tab-board 手动查询保留，人的
+ * 通道，不受席位门禁）。
  *
- * 验收用例：①PM 席（来源=派遣）放行 ②纯工人老记录无 seat 维持禁言
- * ③纯工人名下有自家活工人 → 放行 ④门禁否决有 wake-gate 留痕；另附搭便车线
- * （source=input）同判定用例。
+ * 沿革：补录三十·追加单（2026-11-17 拍板 B）原四态含「!dispatched → allow(origin)」
+ * 与「worker-dispatcher-live/pending 放行」——那是 identity 未区分手动窗时代的产物；
+ * 2026-11-24「无身份≠PM」null 行语义改 worker 后本门未跟上，手动窗因此漏看板
+ * （实测）。本单收严：四态 = 手动窗 deny / PM allow / worker deny / legacy deny。
+ * 否决必须留痕（wake-gate 事件，调用方职责）。
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -15,39 +18,37 @@ import { tmpdir } from "node:os";
 
 import { idleSeatGate, type IdleSeatGateInput } from "../domain/board/board-render.ts";
 
-const base: IdleSeatGateInput = { dispatched: true, pinned: undefined, ownLiveWorkers: 0, ownPending: 0 };
+const base: IdleSeatGateInput = { dispatched: true, pinned: undefined };
 
-describe("idleSeatGate（两条注入线同一判定）", () => {
-	test("origin 席（无派遣标记）恒放行", () => {
-		assert.deepEqual(idleSeatGate({ ...base, dispatched: false }), { allow: true, reason: "origin" });
+describe("idleSeatGate（两条注入线同一判定，2026-11-27 收严四态）", () => {
+	test("① 手动窗（无派遣标记=无身份进程）→ deny（unmanaged-window）", () => {
+		assert.deepEqual(idleSeatGate({ ...base, dispatched: false }), { allow: false, reason: "unmanaged-window" });
 	});
-	test("① PM 席（来源=派遣，registry 钉座 pm）→ 放行（名下有无待处置均放行）", () => {
+	test("② PM 席（来源=派遣，registry 钉座 pm）→ 放行", () => {
 		assert.deepEqual(idleSeatGate({ ...base, pinned: "pm" }), { allow: true, reason: "pinned-pm" });
-		assert.deepEqual(idleSeatGate({ ...base, pinned: "pm", ownPending: 3 }), { allow: true, reason: "pinned-pm" });
-		assert.deepEqual(idleSeatGate({ ...base, pinned: "pm", ownLiveWorkers: 2 }), { allow: true, reason: "pinned-pm" });
 	});
-	test("② 纯工人老记录无 seat 字段 → 维持禁言（保守回退现行为）", () => {
-		assert.deepEqual(idleSeatGate({ ...base, pinned: undefined }), { allow: false, reason: "legacy-no-seat" });
-		// 即便有未消费残留也conservative：老记录不误放
-		assert.equal(idleSeatGate({ ...base, pinned: undefined, ownPending: 5, ownLiveWorkers: 1 }).allow, false);
-	});
-	test("② 纯工人（钉座 worker）无名下工人/待处置 → 禁言（自唤醒回路防线）", () => {
+	test("③ 工人（钉座 worker）→ 一律禁言（含兼派遣来源场景，worker-pinned）", () => {
 		assert.deepEqual(idleSeatGate({ ...base, pinned: "worker" }), { allow: false, reason: "worker-pinned" });
 	});
-	test("③ 纯工人名下有自家活工人 → 放行（升格为派遣者）", () => {
-		assert.deepEqual(idleSeatGate({ ...base, pinned: "worker", ownLiveWorkers: 1 }), { allow: true, reason: "worker-dispatcher-live" });
+	test("④ 无 seat 字段老记录/读不到 → 保守禁言（legacy-no-seat）", () => {
+		assert.deepEqual(idleSeatGate({ ...base, pinned: undefined }), { allow: false, reason: "legacy-no-seat" });
 	});
-	test("③ 纯工人名下有自家待处置投递/⚑ → 放行", () => {
-		assert.deepEqual(idleSeatGate({ ...base, pinned: "worker", ownPending: 2 }), { allow: true, reason: "worker-dispatcher-pending" });
-	});
-	test("搭便车线（source=input）同判定：PM 放行、纯工人/老记录禁言", () => {
+	test("搭便车线（source=input）同判定：手动窗 deny、PM 放行、工人 deny", () => {
 		// 纯函数无 source 参数——两条线调用同一判据，此用例锁定语义一致性
+		const manual = idleSeatGate({ ...base, dispatched: false });
 		const pm = idleSeatGate({ ...base, pinned: "pm" });
 		const worker = idleSeatGate({ ...base, pinned: "worker" });
-		const legacy = idleSeatGate({ ...base });
+		assert.equal(manual.allow, false);
 		assert.equal(pm.allow, true);
 		assert.equal(worker.allow, false);
-		assert.equal(legacy.allow, false);
+	});
+	test("/tab-board 手动查询不受席位门禁（人的通道保留）：门禁仅约束注入线，工具路径无此判定", () => {
+		// 结构性断言：tools/board.ts（tab_board 工具）与 commands（/tab-board 命令）
+		// 不 import idleSeatGate——门禁是注入线的私产。
+		const toolSrc = readFileSync(new URL("../tools/board.ts", import.meta.url), "utf8");
+		const cmdSrc = readFileSync(new URL("../commands.ts", import.meta.url), "utf8");
+		assert.ok(!toolSrc.includes("idleSeatGate"), "tab_board 工具不含席位门禁");
+		assert.ok(!cmdSrc.includes("idleSeatGate"), "/tab-board 命令不含席位门禁");
 	});
 });
 
@@ -62,7 +63,7 @@ describe("④ 门禁否决留痕（wake-gate 事件）", () => {
 			resetWakeGate();
 			logWakeGate("seat-gate:worker-pinned", undefined, "idle");
 			resetWakeGate(); // 节流窗复位后落第二条（同 reason 不同 source）
-			logWakeGate("seat-gate:legacy-no-seat", undefined, "input");
+			logWakeGate("seat-gate:unmanaged-window", undefined, "input");
 			const eventsRoot = join(dir, "events");
 			const lines: Record<string, string>[] = [];
 			for (const d of readdirSync(eventsRoot)) {
@@ -72,7 +73,7 @@ describe("④ 门禁否决留痕（wake-gate 事件）", () => {
 				}
 			}
 			assert.ok(lines.some((l) => l.reason === "seat-gate:worker-pinned" && l.source === "idle"), "idle 线否决留痕");
-			assert.ok(lines.some((l) => l.reason === "seat-gate:legacy-no-seat" && l.source === "input"), "input 线否决留痕");
+			assert.ok(lines.some((l) => l.reason === "seat-gate:unmanaged-window" && l.source === "input"), "input 线否决留痕");
 		} finally {
 			if (prev === undefined) delete process.env[KEY]; else process.env[KEY] = prev;
 			rmSync(dir, { recursive: true, force: true });

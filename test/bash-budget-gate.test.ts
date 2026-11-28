@@ -26,6 +26,7 @@ import {
 	bashBudgetReset,
 	bashBudgetShortRejectText,
 	bashBudgetStep,
+	bashTerminateFollowupPlan,
 	cardGateStep,
 	DEFAULT_BASH_BUDGET,
 	timeBudgetShortRejectText,
@@ -406,10 +407,36 @@ test("⑩-a terminate 硬终止接线（追加单终稿 2026-11-27）：豁免�
 	assert.match(src, /content: budgetTerminateFollowUpText\(\)[\s\S]{0,200}triggerTurn: true/, "terminate 后收尾指令经排队消息触发新回合（终止不静默）");
 	assert.match(src, /终止不静默/, "通道取舍注释在场");
 	// 事件留痕：terminate 落 discipline-budget（两维均带 mark；触发原因 time/count 区分）
-	assert.match(src, /emitBashBudgetEvent\("reject", s\.bashBudget, input\?\.command, "terminate"\)/, "次数维 terminate 落事件");
+	assert.ok(src.includes('followUp("time")') || src.includes('bashTerminateFollowupPlan(tv).inject) followUp("time")'), "时间维 terminate 收尾注入在 reject 分支内");
+	assert.match(src, /rv\.terminate \? "terminate" : undefined/, "次数维 terminate 落事件（mark 随分支三元）");
 	assert.match(src, /emitTimeBudgetEvent\("time-reject", frontMs, input\?\.command, "terminate"\)/, "时间维 terminate 落事件");
 	assert.ok(src.includes("...(mark ? { mark } : {})"), "事件载荷带 mark（terminate）");
 	assert.match(src, /reason: kind/, "收尾指令 details 带触发原因（count-vs-time）");
+	// 死代码零残留（terminate-followup-fix 2026-11-28 教训）：reject 分支 return 后
+	// 不允许再有 followUp/emitBashBudgetEvent 的 terminate 块
+	assert.ok(!/return \{ block: true, reason: bashBudgetShortRejectText[\s\S]{0,200}followUp\("count"\)/.test(src), "reject 分支 return 后无死代码 followUp");
+});
+
+test("⑩-b terminate 收尾注入执行路径（terminate-followup-fix 2026-11-28）：真实跑 bashBudgetStep + plan 纯函数，不再只靠源码正则", () => {
+	// 次数维：豁免尽后拒绝必须 plan.inject（原实现此分支的 followUp 是死代码，实测终止静默）
+	const st = bashBudgetReset();
+	bashBudgetStep(st, true, cfg); // 用掉豁免（cap = budget + exemptGrant）
+	const cap = cfg.budget + cfg.exemptGrant;
+	for (let i = 0; i < cap; i++) bashBudgetStep(st, undefined, cfg); // 耗尽含豁免额度
+	const v = bashBudgetStep(st, undefined, cfg);
+	assert.equal(v.action, "reject");
+	assert.equal(v.terminate, true, "豁免尽即 terminate");
+	assert.equal(bashTerminateFollowupPlan(v).inject, true, "terminate verdict → 注入收尾指令");
+	// 非 terminate 拒绝（豁免未用）不注入
+	const st2 = bashBudgetReset();
+	for (let i = 0; i < cfg.budget + 1; i++) bashBudgetStep(st2, undefined, cfg); // 耗尽基础额度后首拒
+	const v2 = bashBudgetStep(st2, undefined, cfg);
+	assert.equal(v2.action, "reject");
+	assert.equal(v2.terminate, undefined);
+	assert.equal(bashTerminateFollowupPlan(v2).inject, false, "非 terminate 不触发收尾注入");
+	// plan 纯函数边界：无 terminate 字段/显式 false
+	assert.equal(bashTerminateFollowupPlan({}).inject, false);
+	assert.equal(bashTerminateFollowupPlan({ terminate: false }).inject, false);
 });
 
 test("⑩ 呈现形态终态（2026-11-26 职责分离）：短拒逐字 + 卡状态变化才发（card null 才不发卡）", () => {

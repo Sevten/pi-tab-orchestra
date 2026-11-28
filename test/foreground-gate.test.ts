@@ -80,7 +80,7 @@ async function bootHarness(mod: Record<string, unknown>, stub?: ForegroundProbe,
 	}));
 	const evDir = join(h.dir, "events", "fg-gate");
 	mkdirSync(evDir, { recursive: true });
-	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-1", sessionId: "s-web1" }) + "\n");
+	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-1", sessionId: "s-web1", originSessionId: "sess-live-1" }) + "\n");
 	await h.handlers.get("session_start")!({}, ctx);
 	const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 	resetWakeBudget();
@@ -98,7 +98,8 @@ async function bootHarness(mod: Record<string, unknown>, stub?: ForegroundProbe,
 
 function appendDeliver(h: ReturnType<typeof makeLiveHarness>, deliveryId: string): void {
 	const evDir = join(h.dir, "events", "fg-gate");
-	appendFileSync(join(evDir, "events.jsonl"), evLine({ id: `ev-${deliveryId}`, type: "deliver", tab: "web-1", sessionId: "s-web1", deliveryId, kind: "提问", summary: `summary-${deliveryId}` }) + "\n");
+	// 结论 kind：PM 域行键剥离提问维度（2026-11-26 拍板⑤），结论投递才翻转指纹。
+	appendFileSync(join(evDir, "events.jsonl"), evLine({ id: `ev-${deliveryId}`, type: "deliver", tab: "web-1", sessionId: "s-web1", deliveryId, kind: "结论", summary: `summary-${deliveryId}` }) + "\n");
 }
 
 

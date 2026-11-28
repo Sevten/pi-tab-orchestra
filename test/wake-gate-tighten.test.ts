@@ -107,6 +107,18 @@ function ctxOf(h: Harness): unknown {
 	};
 }
 
+/**
+ * board-seat-visibility（2026-11-27）：本测试文件的调度员会话（sess-wt）须有 PM
+ * 钉座行——「!dispatched → allow(origin)」退役后无行会话按手动窗禁言，idle 注入
+ * 线永不放行，waitAnchored 等 anchored/no-change 留痕会超时。
+ */
+function pinPmSeat(h: Harness): void {
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = join(h.dir, "tabs.json");
+	writeFileSync(join(h.dir, "tabs.json"), JSON.stringify({
+		tabs: [{ label: "pm-harness", project: process.cwd(), windowId: "@pm-harness", sessionId: "sess-wt", seat: "pm" }],
+	}));
+}
+
 const evLine = (project: string, e: Record<string, unknown>): string =>
 	JSON.stringify({ v: 1, at: new Date().toISOString(), project, ...e }) + "\n";
 
@@ -131,6 +143,7 @@ async function waitAnchored(h: Harness): Promise<void> {
 describe("唤醒触发面收紧：四锚点", () => {
 	test("锚点③ spawn：自操作出口推进基线，下一 idle tick no-change 不唤醒", async () => {
 		const h = makeHarness();
+		pinPmSeat(h);
 		process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 		try {
 			const mod = await import("../board/board.ts");
@@ -159,6 +172,7 @@ describe("唤醒触发面收紧：四锚点", () => {
 
 	test("锚点③ ack：处置交付后基线推进，下一 idle tick 无唤醒", async () => {
 		const h = makeHarness();
+		pinPmSeat(h);
 		process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 		try {
 			const mod = await import("../board/board.ts");
@@ -187,6 +201,7 @@ describe("唤醒触发面收紧：四锚点", () => {
 
 	test("锚点② tab_board 工具渲染成功推进基线；工人交付照常唤醒（回归）", async () => {
 		const h = makeHarness();
+		pinPmSeat(h);
 		process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 		try {
 			const mod = await import("../board/board.ts");
@@ -217,6 +232,7 @@ describe("唤醒触发面收紧：四锚点", () => {
 
 	test("回归：工人退场（exit 事件）照常唤醒", async () => {
 		const h = makeHarness();
+		pinPmSeat(h);
 		process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 		try {
 			const mod = await import("../board/board.ts");
@@ -241,6 +257,7 @@ describe("唤醒触发面收紧：四锚点", () => {
 
 	test("⑥ 留痕签名：no-change / anchored 事件带 signature（指纹摘要）", async () => {
 		const h = makeHarness();
+		pinPmSeat(h);
 		process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 		try {
 			const mod = await import("../board/board.ts");

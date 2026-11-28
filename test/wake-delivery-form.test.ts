@@ -90,7 +90,7 @@ describe("idle 线接线：空唤醒不再起回合（源会话实证形态回�
 			writeFileSync(
 				join(evDir, "events.jsonl"),
 				[
-					ev({ id: "e1", type: "spawn", tab: "web-wdf", sessionId: "s-wdf" }),
+					ev({ id: "e1", type: "spawn", tab: "web-wdf", sessionId: "s-wdf", originSessionId: "sess-live-1" }),
 					ev({ id: "e2", type: "deliver", tab: "web-wdf", sessionId: "s-wdf", deliveryId: "d1", kind: "结论", summary: "首笔交付" }),
 				].join("\n") + "\n",
 			);
@@ -146,7 +146,7 @@ describe("idle 线接线：空唤醒不再起回合（源会话实证形态回�
 			writeFileSync(
 				join(evDir, "events.jsonl"),
 				[
-					ev({ id: "e1", type: "spawn", tab: "web-wdf2", sessionId: "s-wdf2" }),
+					ev({ id: "e1", type: "spawn", tab: "web-wdf2", sessionId: "s-wdf2", originSessionId: "sess-live-1" }),
 					ev({ id: "e2", type: "deliver", tab: "web-wdf2", sessionId: "s-wdf2", deliveryId: "d1", kind: "结论", summary: "首笔交付" }),
 				].join("\n") + "\n",
 			);
