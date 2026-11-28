@@ -1354,7 +1354,7 @@ function notifySeatGateVisibility(ui: unknown, streak: number): void {
 	logGateDebug(SEAT_GATE_HINT);
 }
 
-export function logWakeGate(reason: string, detail?: string, source: "idle" | "input" = "idle"): void {
+export function logWakeGate(reason: string, detail?: string, source: "idle" | "input" | "session_tree" = "idle"): void {
 	try {
 		const now = Date.now();
 		const key = reason.split(":")[0] ?? reason;
@@ -1897,6 +1897,20 @@ export default function boardExtension(pi: ExtensionAPI) {
 		return undefined;
 	});
 
+	// 树切换感知（board-tree-ghost 单②）：/tree 切分支后内核重绘屏幕（chatContainer.clear
+	 // + renderInitialMessages），但滚动区历史渲染输出残留——旧看板卡越积越多（2026-11-28
+	 // 用户拍板「污染当前窗口要修」）。扩展侧可感知：内核 navigateTree 成功后 emit
+	 // session_tree {newLeafId, oldLeafId}（core/extensions/types.d.ts:651/:1175）。
+	 // 处置：重置呈现面基线（lastPushedBoardText=undefined）——切回后首条真人消息
+	 // 搭便车必重投一次现势看板（变化不丢，去重不会静默吞掉切树后的现势态）；
+	 // newLeafId===oldLeafId（同节点，内核已有短路但防御式判等）不动作。
+	pi.on("session_tree", (event) => {
+		if (event.newLeafId === event.oldLeafId) return;
+		lastPushedBoardText = undefined;
+		tailSentThisTurn = false;
+		logWakeGate("tree-switch:baseline-reset", undefined, "session_tree");
+	});
+
 	// session_compact 看板注入分支已退役（2026-11-26 取数面归一单①）：压缩后
 	// 看板基线不再冻结注入，交还 input 搭便车 / idle 唤醒两条活取数线
 	//（assembleBoardWithTmux 现刷）按需带出。lastSessionId 登记保留（快照/账面
@@ -1908,11 +1922,22 @@ export default function boardExtension(pi: ExtensionAPI) {
 	/* unified 压缩管线（2026-11-13 重构单 A 拆至 unified-compaction.ts）：事件/命令在原位置经 unified.registerUnified(pi) 接线 */
 	unified.registerUnified(pi);
 
-	pi.registerMessageRenderer<{ at?: string }>(MSG_BOARD, (message, { outputPad }, theme) => {
+	/* 看板卡渲染折叠（board-tree-ghost 单，2026-11-28 用户拍板「污染当前窗口要修」）：
+	 * 注入卡与看板卡呈现改单行摘要式——renderer 直接返回单行 Text（不带 Box：Box
+	 * 自带 1 行上下 padding，折后仍是 3 行/卡，堆积治理无效）。历史卡在滚动区每张
+	 * 只占 1 行，来回切树不再把窗口堆满。完整明细不丢：/tab-board 手动查询随时
+	 * 展开全量（任务书明示取舍：展开态收窄到手动查询通道）。协议键（customType）
+	 * 与消息 content 不动——LLM 上下文层零变化，只改呈现面；旧会话回放同款折叠。 */
+	const collapsedCard = (raw: string, theme: { fg(color: string, text: string): string }) => {
+		// 单行 = content 首行（看板/计数卡头部行自含四段计数，信息密度已足）；
+		// 多行残留内容在折叠态略去，经 /tab-board 按需取回。
+		const head = raw.split("\n")[0] ?? "";
+		return new Text(theme.fg("dim", head), 0, 0);
+	};
+
+	pi.registerMessageRenderer<{ at?: string }>(MSG_BOARD, (message, _opts, theme) => {
 		const raw = typeof message.content === "string" ? message.content : "";
-		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
-		box.addChild(new Text(raw, 0, 0));
-		return box;
+		return collapsedCard(raw, theme);
 	});
 
 	// 注入卡渲染器（board-inject-parity 单②取舍记录）：[tab-counts] 标签是协议
@@ -1922,11 +1947,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 	// `[customType]` 头）——注册后呈现只画正文，与 MSG_BOARD 等本扩展其余卡同款
 	// 样板（Box + Text）。选 renderer 而非换 customType/改前缀：协议键保持稳定
 	//（wake-delivery-form 等测试与留痕按 customType=tab-counts 对账），零兼容面。
-	pi.registerMessageRenderer(MSG_COUNTS, (message, { outputPad }, theme) => {
+	// 渲染折叠（board-tree-ghost 单）：同 MSG_BOARD——单行摘要，明细走 /tab-board。
+	pi.registerMessageRenderer(MSG_COUNTS, (message, _opts, theme) => {
 		const raw = typeof message.content === "string" ? message.content : "";
-		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
-		box.addChild(new Text(raw, 0, 0));
-		return box;
+		return collapsedCard(raw, theme);
 	});
 
 	// 渲染器保留（tab-violation-recall）：回顾注入已退役，旧会话回放仍能渲染历史卡。
