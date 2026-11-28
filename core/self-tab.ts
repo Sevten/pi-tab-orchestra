@@ -19,6 +19,7 @@
  */
 import {openRegistry, registryPath, type TabRecord} from "../domain/registry.ts";
 import {resolveSeat} from "../domain/seat.ts";
+import {selfDeliverSessionIds} from "../domain/projection.ts";
 import { debugLog } from "./debug.ts";
 
 export interface SelfTabIdentity {
@@ -137,4 +138,47 @@ export interface TabMarkerLike {
 	origin: { cwd: string; sessionId: string; file?: string };
 	label: string;
 	mailbox: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* caller 身份单一 resolver（board-ledger-unify 单①，2026-11-29）        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * caller 身份单一 resolver（board-ledger-unify 单①）：注入链（pushBoard）与
+ * 工具链（tab_board）此前各自拼 sid/self/selfExclude——两链取数前置参数集
+ * 曾分叉（@71 根因），归一边界含「取数前置参数」。本函数是两链共用的唯一
+ * 身份装配出口：
+ * - sid 统一为 `lastSessionId ?? ctx.getSessionId()`（注入链既有 /new 安全网
+ *   口径；工具链以 ctx 为真值传入，调用方注入 lastSessionId 后两链同序）；
+ * - self = selfTabRecordBySession(sid)——sessionId 是对账主键（sessionFile
+ *   uuid 段跨进程稳定），命中即用；未命中不再做 windowId 兜底（对账键不漂移：
+ *   未命中 = 无排除，保守不虚设——manual 窗本无自产回路，winId 键会漂）。
+ * - selfExclude = self 在场时 selfDeliverSessionIds(判定 sid)（自产回执
+ *   免记，2026-11-22 单口径不变）；不在场 = 空集（不排除）。
+ * 纯装配：读 registry（毫秒级），零 LLM，零写路径。
+ */
+export interface CallerIdentity {
+	/** 两链统一会话 id（lastSessionId ?? ctx id；两链同序）。 */
+	sid: string;
+	/** self-tab 单一 resolver 产物（null = 无身份进程）。 */
+	self: SelfTabIdentity | null;
+	/** 自产回执排除集（self 在场 = 判定 sid 集；不在场 = 空集）。 */
+	selfExclude: ReadonlySet<string>;
+	/** 本席自身会话 id（指纹层豁免/呈现面用；= sid 本身，取别名以明语义）。 */
+	selfOrigin?: string;
+}
+
+export function resolveCallerIdentity(
+	ctxSid: string,
+	opts?: { lastSessionId?: string },
+): CallerIdentity {
+	const sid = opts?.lastSessionId ?? ctxSid;
+	const self = selfTabRecordBySession(sid);
+	return {
+		sid,
+		self,
+		selfExclude: self ? selfDeliverSessionIds(sid) : new Set<string>(),
+		...(self ? { selfOrigin: sid } : {}),
+	};
 }

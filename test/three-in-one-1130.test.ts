@@ -232,31 +232,32 @@ test("② routeBackEntries 未注入（旧测试/旧调用方）→ 不吃门（
 
 const row = (over: Record<string, unknown>) => over as never;
 
-test("③ 域收窄时他项目管家席行放行单行（阶段一⑤：按行 windowId 查 registry 现势）；工人行仍滤除", () => {
+test("③ 域收窄时他项目管家席行放行（board-ledger-unify 单二：单一 project 键对账→读 registry seat=pm 放行）；他项目工人行滤除", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-1130-scope-"));
 	const prev = process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = join(dir, "tabs.json");
 	try {
 		const reg = openRegistry(join(dir, "tabs.json"));
 		reg.upsert({ windowId: "@b1", label: "b-pm", project: "adaptixc2", seat: "pm", createdAt: "t" } as never);
-		reg.upsert({ windowId: "@b2", label: "b-worker", project: "adaptixc2", seat: "worker", createdAt: "t" } as never);
+		// 工人席项目（无 pm 记录）：对账命中但 seat=worker → 不放行
+		reg.upsert({ windowId: "@b2", label: "b-worker", project: "epsilon", seat: "worker", createdAt: "t" } as never);
 		const rows = [
 			row({ label: "mine", project: "/opt/workspace/projects/demo", originSessionId: "P" }),
-			row({ label: "b-pm", project: "adaptixc2", windowId: "@b1", seat: "worker" }), // 行内残留字段故意错：现势 pm 为准
-			row({ label: "b-worker", project: "adaptixc2", windowId: "@b2", seat: "pm" }), // 行内残留字段故意错：现势 worker 为准
-			row({ label: "plain", project: "epsilon" }), // 他项目无 windowId 行
+			row({ label: "b-pm", project: "adaptixc2" }), // 真实行源形状：无 windowId，只有 project/label
+			row({ label: "b-worker", project: "epsilon" }), // 对得上账但 seat=worker
+			row({ label: "untracked", project: "nowhere-else" }), // 对不上账 → fail-closed
 		];
 		const res = filterBoardRowsByScope(rows, { scope: { kind: "pm", project: "/opt/workspace/projects/demo" }, callerSessionId: "P" });
 		assert.equal(res.narrowed, true);
 		const labels = res.rows.map((r: { label: string }) => r.label);
-		assert.deepEqual(labels, ["mine", "b-pm"], "跨项目管家行按 registry 现势放行，工人/无窗行滤除");
+		assert.deepEqual(labels, ["mine", "b-pm"], "跨项目管家席（project 对账+seat=pm）放行；工人席/对不上账滤除");
 	} finally {
 		if (prev === undefined) delete process.env.PI_TAB_ORCHESTRA_REGISTRY; else process.env.PI_TAB_ORCHESTRA_REGISTRY = prev;
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
 
-test("③ isPmSeatRow（阶段一⑤）：行 windowId 命中 registry seat=pm = true；无窗/不在册/现势 worker = false（fail-closed）", () => {
+test("③ isPmSeatRow（board-ledger-unify 单二）：project 键对账 + registry 现势 seat=pm = true；真实行源形状（无 windowId）放行；无 project/对不上账 = false（fail-closed 无兕底）", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-1130-row-"));
 	const prev = process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = join(dir, "tabs.json");
@@ -264,10 +265,11 @@ test("③ isPmSeatRow（阶段一⑤）：行 windowId 命中 registry seat=pm =
 		const reg = openRegistry(join(dir, "tabs.json"));
 		reg.upsert({ windowId: "@1", label: "a", project: "/p", seat: "pm", createdAt: "t" } as never);
 		reg.upsert({ windowId: "@2", label: "b", project: "/p", seat: "worker", createdAt: "t" } as never);
-		assert.equal(isPmSeatRow({ windowId: "@1" }), true);
-		assert.equal(isPmSeatRow({ windowId: "@2", seat: "pm" } as never), false, "行内残留字段不作依据（现势 worker）");
-		assert.equal(isPmSeatRow({}), false, "无 windowId → 保守不放行");
-		assert.equal(isPmSeatRow({ windowId: "@99" }), false, "不在册 → 保守不放行");
+		// 真实行源形状：无 windowId、只有 project（退化 11 天无人察觉的根因即 windowId 路径恒 false）
+		assert.equal(isPmSeatRow({ project: "/p" }), true);
+		assert.equal(isPmSeatRow({ project: "p" }), true, "basename 归一同键（projectKey 同源）");
+		assert.equal(isPmSeatRow({}), false, "无 project → fail-closed");
+		assert.equal(isPmSeatRow({ project: "/elsewhere" }), false, "对不上账 → fail-closed（无 label/窗 id 兕底）");
 	} finally {
 		if (prev === undefined) delete process.env.PI_TAB_ORCHESTRA_REGISTRY; else process.env.PI_TAB_ORCHESTRA_REGISTRY = prev;
 		rmSync(dir, { recursive: true, force: true });

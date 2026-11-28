@@ -77,7 +77,7 @@ import { scanAnomalySignals } from "../watchdog/watchdog.ts";
 import { readEvents, emitEvent, projectForTab } from "../core/events.ts";
 import { resolveThresholds } from "../domain/watchdog-core.ts";
 import { execTmux, parseListWindows, LIST_FORMAT, insideTmux } from "../infra/tabs.ts";
-import { dispatchedForm, selfTabRecordBySession } from "../core/self-tab.ts";
+import { dispatchedForm, resolveCallerIdentity, selfTabRecordBySession } from "../core/self-tab.ts";
 import { selfDeliverSessionIds } from "../domain/projection.ts";
 import { readPinnedSeat } from "./pm-charter.ts";
 import { readViolationState, violationWakeHint, type ViolationState } from "../domain/violation-state.ts";
@@ -363,13 +363,24 @@ export function currentSnapshots(): {
  * 任何视图的字段口径（含 ctx%）从这里出发，不再各自拼装。只读不落盘；
  * 落盘由 renderBoardText（渲染路径）负责。
  */
-export function collectRecords(entries: unknown[], sessionId: string, ownership?: OwnershipContext, opts?: { excludeDeliverSessionIds?: ReadonlySet<string> }): {
+export interface BoardRecordOptions {
+	/** 自产回执排除（2026-11-22 单）。 */
+	excludeDeliverSessionIds?: ReadonlySet<string>;
+	/** 本席会话 id（指纹层豁免；board-ledger-unify 单②：投影读参数并入本函数——物理上只存在一次投影读调用）。 */
+	selfOrigin?: string;
+	/** 本席项目（projectKey 归一；ack/void 写点不带 origin 时的豁免回退判据）。 */
+	selfProject?: string;
+}
+
+export function collectRecords(entries: unknown[], sessionId: string, ownership?: OwnershipContext, opts?: BoardRecordOptions): {
 	ledger: BoardLedger;
 	records: TabRecord[];
 	ownership?: OwnershipSummary;
 	projectionDegraded?: string;
 	/** 单 6：不可定位（无 sessionId）的待处置投递——不计未读/不成行/不唤醒，只供清理呈现。 */
 	unlocatableDeliveries?: Array<{ id: string; tab: string; kind: string }>;
+	/** board-ledger-unify 单②：投影读唯一调用点的产物随取数一并下发——pushBoard/工具链复用此投影，不再另起 readProjection。 */
+	projection?: Extract<ProjectionResult, { degraded: false }>;
 } {
 	const unlocatableDeliveries: Array<{ id: string; tab: string; kind: string }> = [];
 	const now = new Date();
@@ -408,7 +419,13 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	let projectionDegraded: string | undefined;
 	let proj: Extract<ProjectionResult, { degraded: false }> | undefined;
 	try {
-		const p: ProjectionResult = readProjection(undefined, { excludeDeliverSessionIds: opts?.excludeDeliverSessionIds });
+		// board-ledger-unify 单②：投影读唯一调用点——selfOrigin/selfProject（假唤醒
+		// 修复单 C 豁免参数）与排除集同参并入，注入链不再另起 readProjection。
+		const p: ProjectionResult = readProjection(undefined, {
+			...(opts?.excludeDeliverSessionIds ? { excludeDeliverSessionIds: opts.excludeDeliverSessionIds } : {}),
+			...(opts?.selfOrigin ? { selfOrigin: opts.selfOrigin } : {}),
+			...(opts?.selfProject ? { selfProject: opts.selfProject } : {}),
+		});
 		if (p.degraded) {
 			projectionDegraded = p.reason;
 		} else {
@@ -645,6 +662,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		records: annotateRegistrySource(annotated.records),
 		ownership: annotated.summary,
 		projectionDegraded,
+		...(proj ? { projection: proj } : {}),
 		unlocatableDeliveries,
 	};
 }
@@ -1326,6 +1344,11 @@ export function ownSessionIdForGate(): string | undefined {
 	return ownSessionId;
 }
 
+/** board-ledger-unify 单①：工具链取本进程 lastSessionId 的桥接（两链 sid 同序）。 */
+export function lastCallerSid(): string | undefined {
+	return lastSessionId;
+}
+
 /* ---- 唤醒门禁留痕（单 10 P0，2026-11-12）：「为什么不推」逐分支可归因 ----
  * 2026-11-12 现场实测（T0→T+40 八场景）：实质变化落账（16:02:38Z deliver）到看板
  * 唤醒实际送达（16:33:23Z）之间有 ~26 分钟静默空窗，而所有否决分支零留痕，事后
@@ -1555,22 +1578,22 @@ export default function boardExtension(pi: ExtensionAPI) {
 	 * 内容物只有看板：正文永不进入本函数（正文由 origin 按需 tab_history 拉取）。
 	 */
 	const pushBoard = async (ctx: { getSessionId(): string; getEntries(): unknown[] }, source: "input" | "idle", evidence?: string[]): Promise<void> => {
-		const sid = lastSessionId ?? ctx.getSessionId();
-		// 自产回执排除集（2026-11-22 自产 deliver 噪音单）：判据收敛在 self-tab 单一 resolver
-		// （selfTabRecordBySession）；registry 未命中（origin/未派遣席）不排除——派遣席位才存在
-		// 「自己经投递管线回写自己」的回路；origin 席的指纹本就过滤自身行。
-		const selfExclude = selfTabRecordBySession(sid) ? selfDeliverSessionIds(sid) : new Set<string>();
-		// 呈现层取数与指纹层同一排除集（2026-11-24 回归单：呈现层 readProjection 未传
-		// excludeDeliverSessionIds，指纹层排除而呈现/台账层全量入账，PM 席自产
-		// delivery 在看板复活为待处置/未读）。
-		// 2026-11-26 归一单②：旧「先经 buildBoardText 落台账」的双刷已消——
-		// collectRecords 本身即落台账（mergeIntoLedger），薄包装退役后一次取数即可。
-		const { records: allRecords, ownership } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext(), { excludeDeliverSessionIds: selfExclude });
+		// board-ledger-unify 单①：caller 身份单一 resolver（两链同参，含 /new 安全网序）。
+		const caller = resolveCallerIdentity(ctx.getSessionId(), ...(lastSessionId ? [{ lastSessionId }] : []));
+		const sid = caller.sid;
+		const selfExclude = caller.selfExclude;
+		// 呈现层取数与指纹层同一排除集（2026-11-24 回归单）：collectRecords 本身即落台账
+		//（mergeIntoLedger），一次取数即可；投影读唯一调用点随取数一并下发（单②）。
+		const { records: allRecords, ownership, projection: collectedProj, projectionDegraded: collectedDegraded } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext(), {
+			excludeDeliverSessionIds: selfExclude,
+			...(caller.selfOrigin ? { selfOrigin: caller.selfOrigin } : {}),
+			selfProject: process.cwd(),
+		});
 		if (process.env.PI_PPS_DEBUG === "1") { const oc = cachedOwnershipContext(); console.error("[OWNDBG]", oc ? "alive=" + [...oc.aliveWindowIds].join(",") : "absent"); }
 		// board-scope 推送路径接线（@97 单）→ 单一装配出口（2026-11-23 三修③）：
 		// prepareBoard 同源组装，与装配体 / tab_board / steward-card 一致。
 		const prepared = prepareBoard(allRecords, {
-			tabMarkerPresent: dispatchedForm(selfTabRecordBySession(sid)),
+			tabMarkerPresent: dispatchedForm(caller.self),
 			stewardRef: resolveStewardRef(ctx.getEntries() as never),
 			registryRows: (() => {
 				try {
@@ -1599,21 +1622,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const anomalyLabels = activeAnomalyFingerprints();
 		const anomalyWindows = anomalyWindowContext();
 		// 事件投影：唤醒判变唯一权威源（降级 → 本轮不推、基线不动、留痕；恢复后变化照常带出）
-		let proj: Extract<ProjectionResult, { degraded: false }> | undefined;
-		let projErr: string | undefined;
-		try {
-			// 自伤豁免读口径（假唤醒修复单 C）：本席 ack/void 不翻转指纹——origin
-			// 精确等值（新事件带 originSessionId）∨ 项目键同源回退（旧写点不带）。
-			const p = readProjection(undefined, {
-				excludeDeliverSessionIds: selfExclude,
-				...(ownSessionId ? { selfOrigin: ownSessionId } : {}),
-				selfProject: process.cwd(),
-			});
-			if (p.degraded) projErr = p.reason;
-			else proj = p;
-		} catch (e) {
-			projErr = e instanceof Error ? e.message : String(e);
-		}
+		// board-ledger-unify 单②：复用 collectRecords 下发的投影（唯一调用点），不再另读。
+		let proj: Extract<ProjectionResult, { degraded: false }> | undefined = collectedProj;
+		let projErr: string | undefined = collectedDegraded;
 		const fp = proj ? wakeFingerprintOf(proj, anomalyLabels, boardScope) : undefined;
 		// 唤醒门禁（单 10 P0 判变单源化）：idle 只认投影指纹——「有事发生了」才算变化。
 		// 旧双轨（entries 派生 sig 翻转 + 修订号升，须同时成立）拆除：跨进程 deliver

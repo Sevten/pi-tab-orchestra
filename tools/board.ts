@@ -21,12 +21,12 @@ import {openRegistry} from "../domain/registry.ts";
 import {resolveSeat} from "../domain/seat.ts";
 import { filterBoardRowsByScope, prepareBoard } from "../domain/scope.ts";
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
-import { dispatchedForm, selfTabRecordBySession } from "../core/self-tab.ts";
+import { dispatchedForm, resolveCallerIdentity, selfTabRecordBySession } from "../core/self-tab.ts";
 import { renderHistory, readSessionReading, type HistoryView } from "../domain/session-reader.ts";
 import { resolveHistoryTarget } from "../domain/history-resolve.ts";
 import { checkHistoryLineage, type LineageEvent } from "../domain/history-lineage.ts";
 import { readEvents, resolveEventsRoot, UNKNOWN_PROJECT_SLUG, DEGRADED_DIR_NAME } from "../core/events.ts";
-import { collectRecords, currentSnapshots, assembleBoardWithTmux, anchorWakeBaseline } from "../board/board.ts";
+import { collectRecords, currentSnapshots, assembleBoardWithTmux, anchorWakeBaseline, lastCallerSid } from "../board/board.ts";
 import { annotateSnapshotRunning } from "../domain/reconcile-core.ts";
 import { applyBoardFilter, validateBoardFilter, zeroHitNote } from "../domain/board-filter.ts";
 import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../domain/dispositions.ts";
@@ -375,10 +375,17 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				// 归属判定上下文现势化（补录十九）：tmux 不可用时降级保守（数据面取数；
 				// 装配体自身的 tmux 现刷由 assembleBoardWithTmux 承担）
 				const ownership = await (await import("../board/board.ts")).refreshOwnershipContext();
-				// 自产回执排除（2026-11-24 回归单）：tab_board 与推送同口径——本席自产
-				// delivery（ sessionId==本席）不入呈现层待处置/未读。
-				const selfExclude = selfTabRecordBySession(sid) ? selfDeliverSessionIds(sid) : new Set<string>();
-				const { records, ownership: summary, unlocatableDeliveries } = collectRecords(entries, sid, ownership, { excludeDeliverSessionIds: selfExclude }); // 与 /tab-board、活卡同一取数管线
+				// board-ledger-unify 单①：caller 身份单一 resolver（两链同参）——工具链以 ctx id
+				// 为真值传入，lastSessionId 由 board.ts 模块态注入（lastCallerSid 桥接，两链同序）。
+				const caller = resolveCallerIdentity(sid, ...(lastCallerSid() ? [{ lastSessionId: lastCallerSid()! }] : []));
+				const selfExclude = caller.selfExclude;
+				// 与 /tab-board、活卡同一取数管线；投影读唯一调用点随取数下发（单②），
+				// 下游对账/清单复用，不再另起 readProjection。
+				const { records, ownership: summary, unlocatableDeliveries, projection: collectedProj } = collectRecords(entries, caller.sid, ownership, {
+					excludeDeliverSessionIds: selfExclude,
+					...(caller.selfOrigin ? { selfOrigin: caller.selfOrigin } : {}),
+					selfProject: process.cwd(),
+				});
 				// 视角统一（2026-11-23 追加拍板 #6）：调用者席位判定复用 caller 侧同款管线——
 				// registry 行按会话 id/sessionFile 匹配（resolveBoardScope 内 sessionHomeProject
 				// 同款）。席位模型坍缩·阶段一：单字段 seat 现势，无启发式补判。
@@ -386,7 +393,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				// prepareBoard 同源组装（席位模型坍缩·阶段一：启发式补判退役，
 				// registry 单字段 seat 即现势）。
 				const prepared = prepareBoard(records, {
-					tabMarkerPresent: dispatchedForm(selfTabRecordBySession(sid)),
+					tabMarkerPresent: dispatchedForm(caller.self),
 					stewardRef: resolveStewardRef(entries as never),
 					registryRows: (() => {
 						try {
@@ -471,7 +478,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				// 单一装配出口（2026-11-25 双视角归一单·方案 C）：tab_board 与注入线同一
 				// 装配体（assembleBoard）；本路径差异仅为数据面——行筛选/限量后的行集与
 				// 历史折叠行数经数据参数传入，装配逻辑无法分叉。
-				const { text } = await assembleBoardWithTmux(entries, sid, {
+				const { text } = await assembleBoardWithTmux(entries, caller.sid, {
 					excludeDeliverSessionIds: selfExclude,
 					...(full || detail ? { allHistory: true } : {}),
 					...(detail ? { detail: true } : {}),

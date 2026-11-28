@@ -19,8 +19,9 @@
  * 红线：纯函数、零 LLM、零写路径；不判唤醒、不碰 watchdog；registry 格式零变更。
  */
 import { sessionHomeProject } from "./convocation.ts";
-import { seatOfWindowId } from "./seat.ts";
+import { openRegistry, registryPath } from "./registry.ts";
 import { projectKey } from "./project-key.ts";
+import { isTestEnv } from "../core/test-guard.ts";
 
 const strip = (p: string): string => p.replace(/[\\/]+$/, "") || "/";
 
@@ -109,16 +110,32 @@ export interface ScopeFilterResult<R> {
 }
 
 /**
- * 跨项目管家行可见（席位模型坍缩·阶段一⑤，2026-11-25）：域收窄（PM 默认域）时，
- * 他项目**管家席**行放行单行（相位/欠账/活债可见）；工人行仍滤除。判定改按行
- * windowId 查 registry 现势（seatOfWindowId）——身份列与过滤域同源，行内残留
- * 席位字段不再作为依据；行无 windowId 或 registry 读不到 → 保守不放行
- * （fail-closed 收口：isPmSeatRow 行内字段判定随之退役）。纯函数（path 可注入测试）。
+ * 跨项目管家行可见（席位模型坍缩·阶段一⑤，2026-11-25；board-ledger-unify 单二
+ * 2026-11-29 重写）：域收窄（PM 默认域）时，他项目**管家席**行放行单行（相位/欠账/
+ * 活债可见）；工人行仍滤除。
+ * 判据 = 行对账 + 读字段（单一 project 键，projectKey 归一比较）：拿行的 project
+ * 在 registry 找到对应记录（同 project 多记录时取 seat=pm 行，唯一记录直取），
+ * 读 record.seat === "pm" 即放行。行 project 缺失或 registry 对不上账 →
+ * fail-closed 不放行，无任何兜底（对不上账 = 账本失明，猜身份是假放行；
+ * 旧 windowId 路径在真实行源形状（无 windowId）下恒 false——退化 11 天无人
+ * 察觉的根因，随本单删除）。纯函数（path 可注入测试）。
  */
-export function isPmSeatRow(r: { windowId?: string }, path?: string): boolean {
-	if (!r.windowId) return false;
+export function isPmSeatRow(
+	r: { project?: string },
+	path?: string,
+): boolean {
+	const rp = r.project;
+	if (!rp) return false;
+	// 测试环境隔离（test-guard 同口径）：不触生产 registry——测试未显式注入时
+	// 读生产台账会造出环境依赖的假放行/假拒绝（本单实测：board-scope 纯注入用例
+	// 撞真机在册 adaptixc2 PM 行）。测试注入 path / 设 env 才读。
+	const effPath = path ?? (process.env["PI_TAB_ORCHESTRA_REGISTRY"] || (isTestEnv() ? undefined : registryPath()));
+	if (!effPath) return false;
 	try {
-		return seatOfWindowId(r.windowId, path) === "pm";
+		const rows = openRegistry(effPath).load().filter((t) => !t.releasedAt);
+		const sameProject = rows.filter((t) => t.project && projectKey(t.project) === projectKey(rp));
+		if (sameProject.length === 0) return false; // 对不上账：fail-closed
+		return sameProject.some((t) => t.seat === "pm");
 	} catch {
 		return false;
 	}

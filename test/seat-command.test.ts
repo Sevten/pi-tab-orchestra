@@ -198,14 +198,14 @@ describe("阶段一⑤：看板身份/过滤域与 registry 行现势一致（is
 		try {
 			const reg = openRegistry(regFile);
 			reg.upsert(rec({ windowId: "@5", label: "p5", project: "/other", seat: "pm" }));
-			// 行内故意带错误残留字段（旧 fail-closed 会误判）——现势 seat=pm 为准
-			assert.equal(isPmSeatRow({ windowId: "@5" }), true, "按行 windowId 查 registry 现势");
+			// board-ledger-unify 单二：project 键对账（行形 = 真实行源：无 windowId，只带 project）
+			assert.equal(isPmSeatRow({ project: "/other" }), true, "project 键对上账 + registry 现势 seat=pm → 放行");
 			// 现势改 worker → 同一行不再放行
 			reg.patch("@5", seatSetPatch("worker"));
-			assert.equal(isPmSeatRow({ windowId: "@5" }), false, "增删随渲染 tick 对齐（现势判定）");
-			// 无 windowId / 不在册 → 保守不放行
+			assert.equal(isPmSeatRow({ project: "/other" }), false, "增删随渲染 tick 对齐（现势判定）");
+			// 无 project / 对不上账 → 保守不放行（fail-closed，无兕底）
 			assert.equal(isPmSeatRow({}), false);
-			assert.equal(isPmSeatRow({ windowId: "@99" }), false);
+			assert.equal(isPmSeatRow({ project: "/nowhere" }), false);
 		} finally {
 			if (prev === undefined) delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 			else process.env.PI_TAB_ORCHESTRA_REGISTRY = prev;

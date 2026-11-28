@@ -1,8 +1,7 @@
 /**
  * seat — 席位语义唯一正本（席位模型坍缩·阶段二地层重建，2026-11-25）：判定读侧
  * （resolveSeat）+ 写点（seatSetPatch / pinnedSeatOf / pinSeat）+ 一项目一管家
- * 判定（pmSeatsToDemote / workerSpawnBlockers / callerIsProjectPm /
- * seatOfWindowId）+ 原 seat-op 变更路径（/seat 命令与 tab_seat 工具共用）（/seat 命令与 tab_seat 工具共用）。
+ * 判定（pmSeatsToDemote / workerSpawnBlockers / callerIsProjectPm）+ 原 seat-op 变更路径（/seat 命令与 tab_seat 工具共用）（/seat 命令与 tab_seat 工具共用）。
  *
  * 用户拍板（2026-11-19，tab_seat 工具单）：agent 侧获得与人侧 /seat 同套语义的
  * 席操作工具；实现上把 /seat handler 的「变更」段抽成本模块共享函数，命令与
@@ -22,7 +21,7 @@
  *     （人侧 "user:/seat"，agent 侧 "agent:tab_seat"）。
  */
 import { emitEvent } from "../core/events.ts";
-import { type TabRecord, registryPath, openRegistry } from "./registry.ts";
+import { type TabRecord, openRegistry } from "./registry.ts";
 import { backfillForSeatWrite, emitBackfillEvent, type OwnIdentityFacts } from "./seat-identity-backfill.ts";
 
 
@@ -397,20 +396,4 @@ export function callerIsProjectPm(
 				(t.sessionFile?.includes(callerSessionId) ?? false)) &&
 			t.seat === "pm",
 	);
-}
-
-/**
- * 看板-席位联动读点（席位模型坍缩·阶段一⑤）：按行 windowId 查 registry
- * 现势席位。过滤域与身份列同源（同一把读点）；读失败/无行 → undefined
- * （保守不放行管家行）。
- */
-export function seatOfWindowId(
-	windowId: string,
-	path = registryPath(),
-): "pm" | "worker" | undefined {
-	try {
-		return openRegistry(path).load().find((t) => t.windowId === windowId)?.seat;
-	} catch {
-		return undefined;
-	}
 }
