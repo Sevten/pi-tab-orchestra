@@ -23,7 +23,7 @@ function snapRow(label: string, project = "p"): TabRecord {
 
 /** 归属模型构造（2026-11-24 重构单单测用；windowIndexByLabel 缺省空）。 */
 function model(overrides: Partial<import("../domain/window-ownership.ts").WindowOwnershipModel> = {}): import("../domain/window-ownership.ts").WindowOwnershipModel {
-	return { available: true, windowIdByLabel: new Map(), aliveWindowIds: new Set(), windowIndexByLabel: new Map(), ...overrides };
+	return { available: true, windowIdByLabel: new Map(), tabIdByLabel: new Map(), aliveWindowIds: new Set(), windowIndexByLabel: new Map(), ...overrides };
 }
 
 describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () => {

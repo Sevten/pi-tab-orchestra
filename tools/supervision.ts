@@ -41,10 +41,12 @@ import {
 } from "../watchdog/watchdog.ts";
 import { projectName } from "../dispatch/dispatch.ts";
 import { tmuxUnavailableMessage, refreshQuestionStatus, type ExtensionState } from "../context.ts";
+import { openRegistry } from "../domain/registry.ts";
 import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { readFileSync } from "node:fs";
 import { setTabSeat, translateWindowIdsInMessage, isSeatAction, SEAT_ACTIONS, type SeatAction } from "../domain/seat.ts";
 import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
+import { isTabIdRef, resolveTabIdRow, tabTerminatedError } from "../domain/tab-id.ts";
 import { type OwnIdentityFacts } from "../domain/seat-identity-backfill.ts";
 
 export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): void {
@@ -178,6 +180,13 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			let liveProject: string | undefined;
 			let liveSessionId: string | undefined;
 			if (params.windowId) {
+				// tab-id 单：T 号寻的前置解析（终止报错；@N 别名透传旧路）。
+				if (isTabIdRef(params.windowId)) {
+					const rows = openRegistry().load();
+					const res = resolveTabIdRow(rows as never[], params.windowId.trim());
+					if (!res) return textResult(tabTerminatedError(params.windowId.trim()));
+					params.windowId = res.windowId;
+				}
 				if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 				const tabs = s.registry.reconcile(await s.tmux.listWindows());
 				const tab = tabs.find((t) => t.windowId === params.windowId);

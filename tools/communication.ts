@@ -50,6 +50,8 @@ import {
 } from "../questions/questions.ts";
 import { resolveOriginSessionId } from "../delivery/delivery.ts";
 import { findDeadTabIdentity, readAllTabEvents, formatDeadTabMessage } from "../domain/dead-tab-lookup.ts";
+import { aliasHintFor } from "../domain/tab-id.ts";
+import { resolveTargetRef } from "../context.ts";
 import { resolveLiveTargetFromSystem, livenessViewFromSystem } from "../domain/reconcile-core.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 
@@ -101,6 +103,11 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
+			// tab-id 单：T 号寻的前置解析（T 号查不到 → 报「已终止」绝不回退；@N 别名
+			// 可寻但回执附「建议改用 T号」）。
+			const refRes = resolveTargetRef(params.windowId, tabs);
+			if (refRes.kind === "terminated") return textResult(refRes.error);
+			const aliasHint = refRes.kind === "alias" ? aliasHintFor(params.windowId, tabs as never[]) : "";
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
 			const m5Deny = checkHandsOnTarget("tab_steer", params.windowId, {
 				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
@@ -154,7 +161,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			return textResult(
 				// 呈现层翻译（2026-11-24 序号化三件套②）：回执里的裸 @N → 「N·窗名」人机形态。
 				translateWindowIdsInMessage(
-					steerReceiptText(resolved.label, verdict),
+					steerReceiptText(resolved.label, verdict) + aliasHint,
 					tabs,
 					new Map((await s.tmux.listWindows()).map((w) => [w.windowId, w.index] as const)),
 				),
@@ -184,6 +191,10 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
+			// tab-id 单：T 号寻的前置解析（同 tab_steer：终止报错 / 别名附建议）。
+			const refRes = resolveTargetRef(params.windowId, tabs);
+			if (refRes.kind === "terminated") return textResult(refRes.error);
+			const aliasHint = refRes.kind === "alias" ? aliasHintFor(params.windowId, tabs as never[]) : "";
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
 			const m5Deny = checkHandsOnTarget("tab_message", params.windowId, {
 				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
@@ -251,7 +262,8 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				`Queued downlink ${dl.id} to ${resolved.label} (${windowDisplayForm(params.windowId, tabs, new Map((await s.tmux.listWindows()).map((w) => [w.windowId, w.index] as const)))}) in ${s.mailboxDir}; ` +
 						"the tab's extension claims it at session_start or within ~3s via polling and injects it as a user message " +
 						(params.task ? "verbatim (task book)." : "with a [downlink from dispatcher] prefix.") +
-						" The message was also rendered to you as a card (§8-9). No re-dispatch happened; the tab keeps its session.",
+						" The message was also rendered to you as a card (§8-9). No re-dispatch happened; the tab keeps its session." +
+					aliasHint,
 				);
 			} catch (err) {
 				return textResult(
@@ -302,6 +314,9 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
+			// tab-id 单：T 号寻的前置解析（同 steer/message）。
+			const refRes = resolveTargetRef(params.windowId, tabs);
+			if (refRes.kind === "terminated") return textResult(refRes.error);
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
 			const m5Deny = checkHandsOnTarget("tab_revoke", params.windowId, {
 				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
@@ -389,6 +404,9 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
+			// tab-id 单：T 号寻的前置解析（同 steer/message）。
+			const refRes = resolveTargetRef(params.windowId, tabs);
+			if (refRes.kind === "terminated") return textResult(refRes.error);
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
 			const m5Deny = checkHandsOnTarget("tab_abort", params.windowId, {
 				callerSessionId: ctx?.sessionManager?.getSessionId?.(),

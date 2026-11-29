@@ -173,6 +173,8 @@ export function isTabAliveByLabel(
 /** 归属判定上下文：tmux 存活集合 + registry 映射 + legacy 新鲜度。 */
 export interface OwnershipContext {
 	windowIdByLabel: WindowIdByLabel;
+	/** label → T 序号（tab-id 单 2026-11-30）：序号列/标签列新取数源；行无号如实缺。 */
+	tabIdByLabel?: Map<string, string>;
 	aliveWindowIds: Set<string>;
 	legacy?: LegacyAliveContext;
 	/** tmux 是否可用；false → 保守跳过整个判定（不产生无主行）。 */

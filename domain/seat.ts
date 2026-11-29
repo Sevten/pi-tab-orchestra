@@ -178,11 +178,15 @@ export interface SeatOpDeps {
  */
 export function windowDisplayForm(
 	windowId: string,
-	rows: { windowId: string; label?: string }[],
+	rows: { windowId: string; label?: string; tabId?: string }[],
 	_indexByWindowId?: Map<string, number>,
 ): string {
-	const name = rows.find((r) => r.windowId === windowId)?.label;
-	return name ? `${windowId}·${name}` : windowId;
+	const row = rows.find((r) => r.windowId === windowId);
+	if (!row?.label) return windowId;
+	// tab-id 口径（规则 7）：寻址段优先 T 号；行无号（惰性待发）回退 @N（不猜）。
+	return typeof row.tabId === "string" && /^T\d+$/.test(row.tabId)
+		? `${row.tabId}·${row.label}`
+		: `${windowId}·${row.label}`;
 }
 
 /**
@@ -193,13 +197,15 @@ export function windowDisplayForm(
  */
 export function translateWindowIdsInMessage(
 	message: string,
-	rows: { windowId: string; label?: string }[],
+	rows: { windowId: string; label?: string; tabId?: string }[],
 	_indexByWindowId?: Map<string, number>,
 ): string {
 	let out = message;
 	for (const r of rows) {
 		if (!r.label) continue;
-		const display = `${r.windowId}·${r.label}`;
+		// tab-id 口径（规则 7）：翻译目标 = T 号（行无号回退 @N，不猜）。
+		const addressing = typeof r.tabId === "string" && /^T\d+$/.test(r.tabId) ? r.tabId : r.windowId;
+		const display = `${addressing}·${r.label}`;
 		const esc = r.windowId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 		out = out.replace(new RegExp(`(?<![\\w@%])${esc}(?![\\d·])`, "g"), display);
 	}

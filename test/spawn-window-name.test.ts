@@ -27,7 +27,8 @@ test("spawn 初始窗名 === recalcWindowName 同源重算值（根因①修复�
     const row = registry.load().find((t) => t.windowId === "@8");
     assert.ok(row, "行已落");
     const expected = recalcWindowName(row, "@8");
-    assert.ok(expected && expected.startsWith("@8·"), `四段名：${expected}`);
+    // tab-id 单（TAB-IDENTITY 规则 7）：spawn 落行即发号，窗名寻址段 = T 号。
+    assert.ok(expected && expected.startsWith(`${row.tabId}·`), `四段名（T 形态）：${expected}`);
     assert.deepEqual(renames, [{ windowId: "@8", name: expected }], "spawn 即按 recalcWindowName 重算 rename（同源）");
   } finally {
     rmSync(dir, { recursive: true, force: true });

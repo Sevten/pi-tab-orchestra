@@ -1082,6 +1082,9 @@ export function renderBoard(
 		 *  @N 口径（2026-11-24 追加拍板）：label → tmux windowId（如 "@4"）；旧
 		 *  windowIndexByLabel（idx）口径退役。 */
 		windowIdByLabel?: Map<string, string>;
+		/** tab-id 单（2026-11-30）：序号列/标签列主取数源 label → T 号；行无号（惰性
+		 *  待发）如实缺——渲染层回退 @N（windowIdByLabel）或「—」，不猜号。 */
+		tabIdByLabel?: Map<string, string>;
 		/** 退役形参（兼容保留；不再消费）。 */
 		windowIndexByLabel?: Map<string, number>;
 		/** 归属模型（2026-11-24 重构单）：本席归属窗核对（存活核对三态）取数；缺省 = 不判失平。 */
@@ -1173,16 +1176,19 @@ export function renderBoard(
 	const selfBudget = opts?.selfBudget;
 	// collapse=false（--full/--detail）：全史展开（历史行仍可查，行为不变）；默认 = 活窗+挂账区。
 	const listRows = opts?.collapse === false ? prefiltered : view;
-	// 拍板单③：序号列只在提供了 windowIdByLabel 时出现（tab_board 全量视图）。
-	// @N 口径（2026-11-24 追加拍板，取代 idx 序号）：列值 = @N（tmux windowId）——
-	// 所见即所寻址：用户看到什么就能直接用什么寻址。
+	// 拍板单③：序号列只在提供了 windowIdByLabel/tabIdByLabel 时出现（tab_board 全量视图）。
+	// tab-id 口径（TAB-IDENTITY 规则 7，2026-11-30）：列值 = T 号（tabIdByLabel 取数）；
+	// 行尚无 T 号（惰性待发）→ 回退 @N（windowIdByLabel）如实呈现（不猜号）。
 	const windowIdByLabel = opts?.windowIdByLabel instanceof Map ? opts.windowIdByLabel : undefined;
-	// 序号列在场（windowIdByLabel/ownershipModel 在场即出现）；所见即所寻址。
+	const tabIdByLabel = opts?.tabIdByLabel instanceof Map ? opts.tabIdByLabel : undefined;
+	// 序号列在场（windowIdByLabel/tabIdByLabel/ownershipModel 在场即出现）；所见即所寻址。
 	const showIndex =
 		opts?.windowIdByLabel !== undefined ||
 		(opts?.ownershipModel?.available === true && opts.ownershipModel.windowIdByLabel.size > 0);
 const indexCol = (label: string): string => {
 		if (!showIndex) return "";
+		const tid = tabIdByLabel?.get(label);
+		if (tid !== undefined) return tid;
 		const wid = modelIndexOf(label);
 		return wid === undefined ? "—" : wid;
 	};
@@ -1194,8 +1200,10 @@ const indexCol = (label: string): string => {
 	// session 时字面可见（如 `@0·pi-tab-orchestra (01a2063b)`）。数据源 = 行
 	// sessionId（快照/投影回填；无 sessionId 的历史行不附——history 段不受影响）。
 	const displayLabelWithSid = (r: TabRecord): string => {
+		const tid = tabIdByLabel?.get(r.label);
 		const wid = modelIndexOf(r.label);
-		const base = wid === undefined ? r.label : `${wid}·${r.label}`;
+		// tab-id 口径：标签列寻址段优先 T 号；行无号回退 @N（不猜）。
+		const base = tid !== undefined ? `${tid}·${r.label}` : wid === undefined ? r.label : `${wid}·${r.label}`;
 		if (r.status !== "running") return base; // history 段不附（历史不重写）
 		const sid = (r as { sessionId?: string }).sessionId;
 		return sid ? `${base} (${sid.slice(0, 8)})` : base;

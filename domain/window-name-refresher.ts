@@ -47,15 +47,16 @@ export interface WindowRenamePlan {
 /** 上限（红线）：一轮补刷 rename 次数封顶 = registry 行数 ×2。 */
 export const RENAME_CAP_MULTIPLIER = 2;
 
-/** 序号前缀形态判定：窗名已带 `@N·` 前缀（N = tmux windowId）。 */
+/** 序号前缀形态判定：窗名已带寻址段前缀（`T37·` tab-id 形态或沿革 `@N·` 形态）。 */
 export function hasIndexPrefix(name: string, windowId: string): boolean {
-	return name.startsWith(`${windowId}·`);
+	return name.startsWith(`${windowId}·`) || /^T\d+·/.test(name);
 }
 
 /**
  * 补刷规划（纯函数，零 IO）：扫 registry 有行窗的 tmux 现名——
- * 缺 `@N·` 前缀（含退化为裸窗名、或漂移到旧 windowId）的 → 产出 rename
- * 任务（目标名 recalcWindowName 同源重算）；已合规 → 无动作。windowId 拿不到
+ * 现名 ≠ 重算目标名（含缺寻址段前缀/退化为裸窗名/漂移到旧 windowId/@N 旧形态）
+ * 的 → 产出 rename 任务（目标名 recalcWindowName 同源重算，tab-id 单 2026-11-30
+ * 起目标形态为 `T37·proj·seat·label`）；已合规 → 无动作。windowId 拿不到
  * （tmux 清单缺行）→ 跳过不猜。
  */
 export function computeWindowNameRefreshPlan(

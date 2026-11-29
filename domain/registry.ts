@@ -12,6 +12,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync as r
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { WindowInfo } from "../core/tab-env.ts";
+import { ensureRowTabIdLocked } from "./tab-id.ts";
 
 export interface TabRecord {
 	windowId: string;
@@ -53,6 +54,10 @@ export interface TabRecord {
 	originCwd?: string;
 	/** 派遣 origin 的会话文件路径（可选）。 */
 	originFile?: string;
+	/** T 序号 tab 标识（TAB-IDENTITY §一，2026-11-30）：全局单调永不重用；绑定
+	 *  sessionId（绑定对象不是窗口）——换窗保号，会话替换行换新号（旧号从行上
+	 *  消失即作废，寻的报「已终止」）。老行无字段 = 惰性待发（首次触碰时分配）。 */
+	tabId?: string;
 }
 
 // 状态目录沿革：原用 pi-project-switcher 名，2026-11-24 停机窗口整体迁至
@@ -204,10 +209,16 @@ export function openRegistry(path = registryPath()) {
 			return stale;
 		},
 		upsert(record: TabRecord): TabRecord[] {
-			const tabs = loadFrom(path).filter((t) => t.windowId !== record.windowId);
-			tabs.push(record);
-			saveTo(path, tabs);
-			return tabs;
+			const tabs = loadFrom(path);
+			const others = tabs.filter((t) => t.windowId !== record.windowId);
+			// T 号（tab-id 单）：spawn/attach/认领建行/自证回填建行首次落行即发号
+			//（锁内同临界区；行已带号（再锚定覆写路径）则保持原号不重发）。
+			const withId =
+				typeof record.tabId === "string" && /^T\d+$/.test(record.tabId)
+					? record
+					: { ...record, tabId: ensureRowTabIdLocked(record, tabs, () => {}) };
+			saveTo(path, [...others, withId]);
+			return loadFrom(path);
 		},
 		remove(windowId: string): TabRecord[] {
 			const tabs = loadFrom(path).filter((t) => t.windowId !== windowId);
@@ -223,7 +234,9 @@ export function openRegistry(path = registryPath()) {
 			return withRegistryLock(path, () => {
 				const tabs = loadFrom(path);
 				if (tabs.some((t) => t.windowId === record.windowId)) return false;
-				saveTo(path, [...tabs, record]);
+				// T 号（tab-id 单，2026-11-30）：自动认领首次纳管即发号（锁内同临界区）。
+				const withId = { ...record, tabId: ensureRowTabIdLocked(record, tabs, (r) => { const i = tabs.findIndex((t) => t.windowId === r.windowId); if (i >= 0) tabs[i] = r; }) };
+				saveTo(path, [...tabs, withId]);
 				return true;
 			});
 		},
@@ -239,6 +252,13 @@ export function openRegistry(path = registryPath()) {
 				const cur = tabs[idx];
 				if (!cur) return undefined;
 				const next = { ...cur, ...fields, windowId };
+				// T 号惰性发号（tab-id 单）：行无号 → 锁内分配；调用方显式传 tabId:
+				// undefined（换会话作废旧号，in 判定区分「未传」与「显式清位」）时不清
+				// 补号，由会话身份回填拍再发新号。
+				if (!/^T\d+$/.test(String(next.tabId ?? "")) && !("tabId" in fields)) {
+					next.tabId = ensureRowTabIdLocked(cur, tabs, () => {});
+				}
+				if (typeof next.tabId !== "string" || !/^T\d+$/.test(next.tabId)) delete next.tabId;
 				tabs[idx] = next;
 				saveTo(path, tabs);
 				return next;

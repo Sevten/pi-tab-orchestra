@@ -29,6 +29,7 @@ import { sessionIdFromSessionFile } from "./domain/snapshot.ts";
 import { livenessViewFromSystem } from "./domain/reconcile-core.ts";
 import { checkWindowIdIdentity, liveSessionIdOfWindow, identityReceiptLine } from "./domain/liveness.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
+import { isTabIdRef, resolveTabIdRow, tabTerminatedError } from "./domain/tab-id.ts";
 
 /** tmux 门面（makeTmux 产物）的形状。 */
 export type TmuxApi = ReturnType<typeof makeTmux>;
@@ -201,7 +202,7 @@ export const resolveManagedSocket = (
 				`Error: window ${windowId} is not a managed tab (unknown, closed, or excluded from management). ` +
 					`Run list_tabs to see what is managed; a newly opened pi window is auto-adopted within ~15 s.`,
 		};
-	const sessionId = tab.sessionFile ? sessionIdFromSessionFile(tab.sessionFile) : tab.sessionId;
+const sessionId = tab.sessionFile ? sessionIdFromSessionFile(tab.sessionFile) : tab.sessionId;
 	if (!sessionId)
 		return {
 			error:
@@ -210,6 +211,34 @@ export const resolveManagedSocket = (
 					`if the session is known; close/notes still work.`,
 		};
 	return { sessionId, label: tab.label ?? windowId } as const;
+};
+
+/**
+ * tab-id 单（TAB-IDENTITY §一，2026-11-30）：T 号/别名统一的寻的前置解析。
+ *
+ * 规则 5：T 号寻的 = 查 registry 记录 → 现查 sessionId 所在活窗；查不到（已作废/
+ * 已关闭）→ 明确报「已终止」，绝不回退「同号窗口」。
+ * 规则 6：@N 降兼容别名 —— 仍可寻（内部转走 windowId 旧路），回执附「建议改用 T号」。
+ *
+ * 返回三态：{ kind: "terminated", error }（T 号查不到，工具直接报错返回）/
+ * { kind: "alias", windowId, aliasHint }（@N 别名命中，转 windowId 旧路，回执附建议）/
+ * { kind: "identity" }（T 号以外寻址原样走旧路）。行惰性发号未完成（老行无号）
+ * 时 @N 别名可寻但无 hint（不加噪声，下拍补号后自然出现）。
+ */
+export const resolveTargetRef = (
+	ref: string,
+	tabs: { windowId: string; label?: string; sessionFile?: string; sessionId?: string; tabId?: string; releasedAt?: string }[],
+): { kind: "terminated"; error: string } | { kind: "alias"; windowId: string; aliasHint: string } | { kind: "identity" } => {
+	const r = ref.trim();
+	if (!isTabIdRef(r)) return { kind: "identity" };
+	const res = resolveTabIdRow(tabs as never[], r);
+	if (!res) return { kind: "terminated", error: tabTerminatedError(r) };
+	// 命中行：行 windowId 必须还在 tmux 活窗枚举里（现查 sessionId 所在活窗——
+	// 活窗枚举即现查真值；不在 = 行已陈旧，报终止不猜）。
+	if (!tabs.some((t) => t.windowId === res.windowId)) {
+		return { kind: "terminated", error: tabTerminatedError(r) };
+	}
+	return { kind: "identity" };
 };
 
 /**

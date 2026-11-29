@@ -182,7 +182,7 @@ const DEFAULT_TTL_MS = 14 * 24 * 3600 * 1000;
  * （ticker 门铃计数、压缩前快照）是同步路径——取最近一次刷新的现势缓存。
  * 初始/不可用时 available=false（保守：不做归属判定，页脚标注核对不可用）。
  */
-let ownershipCtxCache: OwnershipContext = { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
+let ownershipCtxCache: OwnershipContext = { windowIdByLabel: new Map(), tabIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
 /** 本席窗（TMUX_PANE）的 tmux 序号（拍板②：新建窗口即有行有 id；undefined = 非 tmux/未刷新）。 */
 let selfWindowIndex: number | undefined;
 /** 归属上下文最近一次刷新时刻（单 13 TTL 刷新用；0 = 从未刷新）。 */
@@ -220,7 +220,7 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 		const r = await execTmux(["list-windows", "-a", "-F", LIST_FORMAT]);
 		if (r.code !== 0) {
 			logGateDebug(`ownership refresh failed: tmux exit ${r.code}`);
-			ownershipCtxCache = { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
+			ownershipCtxCache = { windowIdByLabel: new Map(), tabIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
 			ownershipCtxFetchedAt = Date.now();
 			return ownershipCtxCache;
 		}
@@ -233,10 +233,11 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 		lastOwnershipModel = m;
 		ownershipCtxCache = {
 			windowIdByLabel: m.windowIdByLabel,
+			tabIdByLabel: m.tabIdByLabel,
 			aliveWindowIds: m.aliveWindowIds,
 			legacy: m.legacy,
 			available: true,
-			// 拍板单③ + @N 口径（2026-11-24 追加拍板）：序号列取数源 = windowIdByLabel。
+			// tab-id 单（2026-11-30）：序号列取数源 = tabIdByLabel（T 号口径，@N 降兼容）。
 		};
 		ownershipCtxFetchedAt = Date.now();
 		// 存活反投影同步装配（ownership-facts-reprojection 单①）：同一份 tmux 清单
@@ -250,7 +251,7 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 		logGateDebug(`ownership refresh failed: ${e instanceof Error ? e.message : String(e)}`);
 		selfWindowIndex = undefined;
 		lastOwnershipModel = undefined;
-		ownershipCtxCache = { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
+		ownershipCtxCache = { windowIdByLabel: new Map(), tabIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
 		ownershipCtxFetchedAt = Date.now();
 	}
 	return ownershipCtxCache;
@@ -989,6 +990,8 @@ export function assembleRenderInputs(
 		recentWindowMs: resolveRecentWindowMs(process.env),
 		...(ownership ? { ownership } : {}),
 		...(windowIdByLabelOut ? { windowIdByLabel: windowIdByLabelOut } : {}),
+		// tab-id 单（2026-11-30）：T 号取数源随归属模型下发（行无号如实缺）。
+		...(lastOwnershipModel?.available ? { tabIdByLabel: lastOwnershipModel.tabIdByLabel } : {}),
 		...(lastOwnershipModel?.available ? { ownershipModel: lastOwnershipModel } : {}),
 		...(opts?.projectionDegraded ? { projectionDegraded: opts.projectionDegraded } : {}),
 		// 计数不可用（ledger-single-source-counting 单·件五）：fail-closed 告警行随参数集下发。

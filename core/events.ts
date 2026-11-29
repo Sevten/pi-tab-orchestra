@@ -36,6 +36,9 @@ export const EVENT_TYPES = [
 	"urgent-wake",
 	// 2026-11-15 P1 1.2：路由边（DESIGN-STEWARDS §3）——源/经/达，机械落账，台账块（1.5）数据源。
 	"route",
+	// tab-id 单（2026-11-30，TAB-IDENTITY §一）：发号留痕（spawn/adopt/惰性发号 +
+	// counter 缺失起步 A3 留痕）。
+	"tab-id",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
