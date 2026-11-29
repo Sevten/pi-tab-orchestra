@@ -115,7 +115,7 @@ function pmRow(over: Record<string, unknown>): TabRecord {
 	} as unknown as TabRecord;
 }
 
-test("域收窄放行他席管家行（既有口径回归：isPmSeatRow project 键对账）", () => {
+test("域收窄放行他席管家行（foreign-pm-row-identity 单回归：行身份对账）", () => {
 	const reg = withRegistry([
 		{ windowId: "@9", label: "a-pm", project: "adaptixc2", seat: "pm", createdAt: "t" },
 	]);

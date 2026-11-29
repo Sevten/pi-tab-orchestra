@@ -111,21 +111,24 @@ export interface ScopeFilterResult<R> {
 
 /**
  * 跨项目管家行可见（席位模型坍缩·阶段一⑤，2026-11-25；board-ledger-unify 单二
- * 2026-11-29 重写）：域收窄（PM 默认域）时，他项目**管家席**行放行单行（相位/欠账/
- * 活债可见）；工人行仍滤除。
- * 判据 = 行对账 + 读字段（单一 project 键，projectKey 归一比较）：拿行的 project
- * 在 registry 找到对应记录（同 project 多记录时取 seat=pm 行，唯一记录直取），
- * 读 record.seat === "pm" 即放行。行 project 缺失或 registry 对不上账 →
- * fail-closed 不放行，无任何兜底（对不上账 = 账本失明，猜身份是假放行；
- * 旧 windowId 路径在真实行源形状（无 windowId）下恒 false——退化 11 天无人
- * 察觉的根因，随本单删除）。纯函数（path 可注入测试）。
+ * 2026-11-29 重写；foreign-pm-row-identity 单 2026-11-29 行身份对账重写）：
+ * 域收窄（PM 默认域）时，他项目**管家席**行放行单行；工人行一律滤除。
+ * 判据 = **行身份对账**（foreign-pm-row-identity 单）：先在同 project 的
+ * registry 现势记录里找 seat=pm 那条（单一 project 键，projectKey 归一比较），
+ * 再断言**本行就是该记录**——行 label 与 registry 记录 label 逐字符等值
+ * （显示面 displayLabelFix 已把行 label 翻译为 registry 现势名，同源成立；
+ * identity 列 @N 不参与）。任一环节对不上：行 project/label 缺失、registry
+ * 失明、无 PM 记录、label 不等 → fail-closed 不放行，无任何兜底链（用户已否）。
+ * 旧口径「项目有 PM 席即整项目放行」丢行身份，致同项目工人行（@13/@77）泄漏
+ * 上看板——本判据修复。纯函数（path 可注入测试）。
  */
 export function isPmSeatRow(
-	r: { project?: string },
+	r: { project?: string; label?: string },
 	path?: string,
 ): boolean {
 	const rp = r.project;
-	if (!rp) return false;
+	const lb = r.label;
+	if (!rp || !lb) return false;
 	// 测试环境隔离（test-guard 同口径）：不触生产 registry——测试未显式注入时
 	// 读生产台账会造出环境依赖的假放行/假拒绝（本单实测：board-scope 纯注入用例
 	// 撞真机在册 adaptixc2 PM 行）。测试注入 path / 设 env 才读。
@@ -134,8 +137,10 @@ export function isPmSeatRow(
 	try {
 		const rows = openRegistry(effPath).load().filter((t) => !t.releasedAt);
 		const sameProject = rows.filter((t) => t.project && projectKey(t.project) === projectKey(rp));
-		if (sameProject.length === 0) return false; // 对不上账：fail-closed
-		return sameProject.some((t) => t.seat === "pm");
+		const pmRec = sameProject.find((t) => t.seat === "pm");
+		if (!pmRec) return false; // 该项目无 PM 席记录：fail-closed
+		// 行身份对账：本行必须就是那条 PM 席记录（label 等值，@N 不参与）
+		return pmRec.label === lb;
 	} catch {
 		return false;
 	}
@@ -207,8 +212,8 @@ export function prepareBoard<
  * 「活着没有」（身份/标签/席标/状态），工作列（任务/待处置/最后回复/轮数/时长/
  * ctx/⚑/未读）全去：他席的待处置/最后回复/对话轮数是他席工作现场信息，对本席
  * 只有噪音价值；跨项目协作走 route/回执邮件，不走看板行。
- * 判据直接复用 isPmSeatRow（project 键对账 + registry 现势 seat，board-ledger-unify
- * 单二同源），不重复实现；本域行（projectKey === 席项目）恒 false（全列照旧）。
+ * 判据直接复用 isPmSeatRow（foreign-pm-row-identity 单：行身份对账——同 project
+ * 的 registry PM 记录 + 行 label 等值，board-ledger-unify 单二同源），不重复实现；本域行（projectKey === 席项目）恒 false（全列照旧）。
  */
 export function isForeignPmSeatRow(
 	r: { project?: string; label?: string },

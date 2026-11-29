@@ -198,8 +198,11 @@ describe("阶段一⑤：看板身份/过滤域与 registry 行现势一致（is
 		try {
 			const reg = openRegistry(regFile);
 			reg.upsert(rec({ windowId: "@5", label: "p5", project: "/other", seat: "pm" }));
-			// board-ledger-unify 单二：project 键对账（行形 = 真实行源：无 windowId，只带 project）
-			assert.equal(isPmSeatRow({ project: "/other" }), true, "project 键对上账 + registry 现势 seat=pm → 放行");
+			// board-ledger-unify 单二 + foreign-pm-row-identity 单：project 键对账
+			// + 行身份对账（行 label = registry PM 记录 label）
+			assert.equal(isPmSeatRow({ project: "/other", label: "p5" }), true, "project 对上账 + 行 label = PM 记录 label → 放行");
+			assert.equal(isPmSeatRow({ project: "/other", label: "p5-worker" }), false, "同项目工人行（label ≠ PM 记录 label）不放行");
+			assert.equal(isPmSeatRow({ project: "/other" }), false, "行 label 缺失 → fail-closed");
 			// 现势改 worker → 同一行不再放行
 			reg.patch("@5", seatSetPatch("worker"));
 			assert.equal(isPmSeatRow({ project: "/other" }), false, "增删随渲染 tick 对齐（现势判定）");

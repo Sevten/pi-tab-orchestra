@@ -1087,7 +1087,8 @@ export function renderBoard(
 		taskbookLookup?: (id: string) => { id: string; at?: string; summary: string } | undefined;
 		/** 跨项目管家行瘦身（pm-row-minimal 单，2026-11-29）：本席域项目（scope.kind
 		 *  = "pm" 时的 scope.project）+ registry 路径——在场时他席管家席行
-		 *（isForeignPmSeatRow 判定，复用 isPmSeatRow project 键对账）渲染为极简单行：
+		 *（isForeignPmSeatRow 判定，复用 isPmSeatRow 行身份对账——同 project 的 registry PM
+		 * 记录 + 行 label 等值）渲染为极简单行：
 		 * 只留身份/标签/席标/状态（活着没有），工作列（任务/待处置/最后回复）与
 		 * wallclock 派生列（轮数/时长/ctx）全去。缺省 = 不瘦身（全列照旧）。 */
 		homeProject?: string;
