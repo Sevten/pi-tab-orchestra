@@ -105,6 +105,30 @@ test("snapshot state: dirty flag tracks changes", () => {
 	assert.equal(s.isDirty(), true);
 });
 
+// ctx% 现势化（ctx-usage-on-compaction 单，2026-11-29 拍板）
+test("snapshot state: setContextPercent refreshes live after compaction (0.95 → 0.18)", () => {
+	const s = makeState();
+	s.onUsage({ input: 1000, output: 100 }, 95);
+	assert.equal(s.render().usage.contextLevel, 0.95);
+	assert.equal(s.isDirty(), false); // render cleared
+	// 压缩后无新 message_end：tick 侧直接重读现势
+	s.setContextPercent(18);
+	assert.equal(s.isDirty(), true); // 值变化才置 dirty
+	assert.equal(s.render().usage.contextLevel, 0.18);
+});
+
+test("snapshot state: setContextPercent no-change tick does not dirty (no write)", () => {
+	const s = makeState();
+	s.setContextPercent(42);
+	s.render();
+	assert.equal(s.isDirty(), false);
+	s.setContextPercent(42); // 同值：不置 dirty
+	assert.equal(s.isDirty(), false);
+	s.setContextPercent(null); // null：keep last known，不覆盖不置 dirty
+	assert.equal(s.isDirty(), false);
+	assert.equal(s.render().usage.contextLevel, 0.42);
+});
+
 test("summarizeToolArgs: command/path extraction and fallback", () => {
 	assert.equal(summarizeToolArgs("bash", { command: "npm  test\n" }), "bash: npm test");
 	assert.equal(summarizeToolArgs("read", { path: "/a/b.ts" }), "read: /a/b.ts");
