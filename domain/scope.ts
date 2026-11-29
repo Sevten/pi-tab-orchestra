@@ -202,6 +202,24 @@ export function prepareBoard<
 }
 
 /**
+ * 跨项目管家行瘦身判据（pm-row-minimal 单，2026-11-29）：本域管家席行（@0 自席）
+ * 之外、经 filterBoardRowsByScope 放行的他席管家席行，渲染为极简单行——只保留
+ * 「活着没有」（身份/标签/席标/状态），工作列（任务/待处置/最后回复/轮数/时长/
+ * ctx/⚑/未读）全去：他席的待处置/最后回复/对话轮数是他席工作现场信息，对本席
+ * 只有噪音价值；跨项目协作走 route/回执邮件，不走看板行。
+ * 判据直接复用 isPmSeatRow（project 键对账 + registry 现势 seat，board-ledger-unify
+ * 单二同源），不重复实现；本域行（projectKey === 席项目）恒 false（全列照旧）。
+ */
+export function isForeignPmSeatRow(
+	r: { project?: string; label?: string },
+	opts: { homeProject?: string; registryPath?: string },
+): boolean {
+	if (!r.project) return false;
+	if (opts.homeProject && projectKey(r.project) === projectKey(opts.homeProject)) return false;
+	return isPmSeatRow(r, opts.registryPath);
+}
+
+/**
  * 唤醒指纹行集作用域过滤（2026-11-23 三修⑤，「可见 ≠ 可打扰」纯函数）：
  * 判变注入只响应本席血缘变化——PM 默认域 = 本席派出行（originSessionId ===
  * 本席会话 id）∨ 行项目 === 席项目（projectByLabel 反查，basename 归一）；
