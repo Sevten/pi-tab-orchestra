@@ -1661,6 +1661,35 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		scheduleSnapshot();
 	});
 
+	// ctx% 现势化（ctx-usage-on-compaction 单，2026-11-29 拍板）：压缩后没有新的
+	// message_end（旧值冻结），压缩事件可达（实证：pi 扩展公开事件 session_compact，
+	// docs/extensions.md「session_before_compact / session_compact / session_compact_failed」）。
+	// 压缩完成即重读 ctx.getContextUsage() 刷快照 + 写一条 compaction 留痕事件
+	//（带 before/after 百分比，before 取当前快照值）。
+	pi.on("session_compact", (_event, ctx) => {
+		s.lastCtx = ctx;
+		const before = s.snapState?.render().usage.contextLevel ?? null;
+		const afterPct = ctx.getContextUsage()?.percent ?? null;
+		snap()?.setContextPercent(afterPct);
+		scheduleSnapshot();
+		try {
+			emitEvent(
+				{
+					type: "system",
+					subtype: "compaction",
+					tab: "self",
+					...(s.mySessionId ? { sessionId: s.mySessionId } : {}),
+					by: "session_compact",
+					...(before !== null ? { before } : {}),
+					...(afterPct !== null ? { after: Math.round(afterPct) / 100 } : {}),
+				} as never,
+				{ text: "上下文压缩完成（ctx% 现势刷新）" },
+			);
+		} catch (err) {
+			debugLog("[pi-tab-orchestra]", `compaction event failed: ${String(err)}`);
+		}
+	});
+
 	pi.on("session_shutdown", () => {
 		s.ctlServer?.stop();
 		s.ctlServer = null;

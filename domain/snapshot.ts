@@ -322,7 +322,20 @@ export class SnapshotState {
 		this.usageTokens.output += u.output ?? 0;
 		this.usageTokens.cacheRead += u.cacheRead ?? 0;
 		this.usageTokens.cost += u.cost ?? 0;
-		if (contextPercent !== null) this.contextPercent = contextPercent; // keep last known
+		this.setContextPercent(contextPercent);
+		this.dirty = true;
+	}
+
+	/**
+	 * ctx% 现势化（ctx-usage-on-compaction 单，2026-11-29 拍板）：压缩发生在回合中/
+	 * 空闲期时没有新的 message_end，旧「keep last known」语义让快照永远停在压缩前
+	 * 水位（实证：/compact 后真实上下文 <20%，看板仍 95%）。tick 侧每拍经
+	 * refreshContextPercent 重读现势；本 setter 值变化才置 dirty——无变化 tick 不写盘。
+	 */
+	setContextPercent(contextPercent: number | null): void {
+		if (contextPercent === null) return; // keep last known（读取失败不覆盖）
+		if (this.contextPercent === contextPercent) return;
+		this.contextPercent = contextPercent;
 		this.dirty = true;
 	}
 
