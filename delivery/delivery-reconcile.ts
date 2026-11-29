@@ -19,8 +19,9 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadMergedDeliveryLedger, type DeliveryRecord } from "../domain/dispositions.ts";
+import { loadMergedDeliveryLedgerStrict, type DeliveryRecord } from "../domain/dispositions.ts";
 import { emitEvent, fixedStateRoot, readEvents } from "../core/events.ts";
+import { readProjection } from "../domain/projection.ts";
 import { assertNotProductionStateRoot } from "../core/test-guard.ts";
 
 /** 一条“账有、事件没有”的投递。 */
@@ -113,7 +114,7 @@ export function reconcileDeliveryEvents(opts: { stateRoot?: string; now?: string
 	const now = opts.now ?? new Date().toISOString();
 	let missing: LostDelivery[];
 	try {
-		const ledger = loadMergedDeliveryLedger("unknown", stateRoot);
+		const ledger = loadMergedDeliveryLedgerStrict("unknown", stateRoot);
 		const eventsDir = join(stateRoot, "events");
 		const ids = new Set<string>();
 		if (existsSync(eventsDir)) {
@@ -154,4 +155,165 @@ export function deliveryReconcileLine(r: DeliveryReconcileResult): string | unde
 	if (r.missing.length === 0) return undefined;
 	const tabs = [...new Set(r.missing.map((m) => m.tab))].join(", ");
 	return `账目核对：${r.missing.length} 条投递缺事件（${tabs}）${r.reported > 0 ? ` · 本轮补报 ${r.reported} 条 reconcile 事件` : " · 已报过（同 id 不重复报）"}`;
+}
+
+/* --------------------------------------------------------------------------- */
+/** 一条「一侧有一侧无」的互核缺口。 */
+/* --------------------------------------------------------------------------- */
+/* 计数一路化后台账是唯一计数源，投影退役出计数职责、只留唤醒指纹/考古/互核。     */
+/* 互核从可选对账升格为必留哨兵：两侧缺口必须报警（reconcile 事件 + watchdog      */
+/* 反馈记录），不许静默；互核通过 → 零留痕（正常启动零留痕纪律）。               */
+
+/* 哨兵：投影 ↔ 台账互核（ledger-single-source-counting 单③，2026-11-29 拍板）   */
+export interface LedgerGap {
+	id: string;
+	tab: string;
+	kind: string;
+	/** 缺口方向：ledger-only = 台账有事件无；projection-only = 投影有台账无。 */
+	direction: "ledger-only" | "projection-only";
+}
+
+export interface SentinelResult {
+	/** 全部缺口（未截断）。空数组 = 互核一致（零留痕）。 */
+	gaps: LedgerGap[];
+	/** 本轮新报警的缺口数（去重后）。 */
+	alerted: number;
+	/** 互核本身没做完（读失败等）；哨兵失败不得静默，调用方如实呈现。 */
+	skipped?: string;
+}
+
+const SENTINEL_REPORTED_FILE = "sentinel-reported.json";
+
+function sentinelReportedPath(stateRoot: string): string {
+	return join(stateRoot, "degraded", SENTINEL_REPORTED_FILE);
+}
+
+function loadSentinelReported(stateRoot: string): Record<string, string> {
+	try {
+		const parsed = JSON.parse(readFileSync(sentinelReportedPath(stateRoot), "utf8")) as { ids?: Record<string, string> };
+		return parsed?.ids && typeof parsed.ids === "object" ? parsed.ids : {};
+	} catch {
+		return {};
+	}
+}
+
+function saveSentinelReported(stateRoot: string, ids: Record<string, string>): void {
+	assertNotProductionStateRoot(join(stateRoot, "degraded"));
+	try {
+		mkdirSync(join(stateRoot, "degraded"), { recursive: true });
+		writeFileSync(sentinelReportedPath(stateRoot), JSON.stringify({ v: 1, ids }, null, "\t"));
+	} catch {
+		/* 去重文件写不进：下轮重复报警（多报不漏报，方向正确） */
+	}
+}
+
+/**
+ * 纯函数：投影 unacked id 集 vs 台账待处置 id 集 → 缺口清单（按 id 归一方向）。
+ * 已处置/voided 的台账记录不算缺口（投影侧也只看 unacked——口径对称）；
+ * 投影侧 manual 投递不进台账也不算缺口（件三口径：manual 不入账）。
+ */
+export function ledgerProjectionGaps(
+	projectionIds: Iterable<{ id: string; manual?: boolean; kind?: string }>,
+	ledgerIds: Iterable<string>,
+): LedgerGap[] {
+	const ledged = new Set<string>();
+	for (const id of ledgerIds) if (id) ledged.add(id);
+	const out: LedgerGap[] = [];
+	const seenP = new Set<string>();
+	for (const p of projectionIds) {
+		if (!p?.id || seenP.has(p.id)) continue;
+		seenP.add(p.id);
+		if (p.manual === true) continue; // 件三：manual 不入台账，非缺口
+		if (!ledged.has(p.id)) out.push({ id: p.id, tab: "?", kind: p.kind ?? "?", direction: "projection-only" });
+	}
+	for (const id of ledged) {
+		if (seenP.has(id)) continue;
+		out.push({ id, tab: "?", kind: "?", direction: "ledger-only" });
+	}
+	return out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/**
+ * 一轮哨兵互核：读台账（严格版）+ 读事件投影 unacked，两侧 id 差集 → 缺口。
+ * 新缺口 → 每条 reconcile 事件（reason=ledger-projection-gap）+ watchdog 反馈
+ * 记录一条 kind=ledger-gap 事件（watchdog_events 可标注 real/false-alarm）；
+ * 互核一致 → 零留痕（不写任何文件/事件）。
+ */
+export function reconcileLedgerSentinel(opts: { stateRoot?: string; now?: string } = {}): SentinelResult {
+	const stateRoot = opts.stateRoot ?? fixedStateRoot();
+	const now = opts.now ?? new Date().toISOString();
+	let gaps: LedgerGap[];
+	try {
+		const ledger = loadMergedDeliveryLedgerStrict("unknown", stateRoot);
+		const ledgerIds: string[] = [];
+		for (const rec of Object.values(ledger.deliveries)) {
+			if (rec.voided) continue; // 死信不参与互核（投影侧已从 unacked 剔除）
+			if (rec.disposition !== "待处置") continue; // 已处置：两侧口径对称
+			ledgerIds.push(rec.id);
+		}
+		// 投影面：全部项目事件日志 fold 出 unacked（互核是全局账目面，不限本席域）。
+		// 投影不可用（事件目录读不了）→ 单向核对（台账有、投影缺）照跑——事件流
+		// 丢账正是哨兵要抓的方向；台账读失败才是 skipped（fail-closed 不猜）。
+		const projectionIds: { id: string; manual?: boolean; kind?: string }[] = [];
+		const proj = readProjection(stateRoot);
+		if (!proj.degraded) {
+			for (const t of proj.tabs.values()) {
+				for (const [id, u] of t.unacked) {
+					projectionIds.push({ id, ...(u.manual ? { manual: true } : {}), kind: u.kind });
+				}
+			}
+		}
+		gaps = ledgerProjectionGaps(projectionIds, ledgerIds);
+	} catch (err) {
+		return { gaps: [], alerted: 0, skipped: err instanceof Error ? err.message : String(err) };
+	}
+	if (gaps.length === 0) return { gaps: [], alerted: 0 }; // 互核一致：零留痕
+	const reported = loadSentinelReported(stateRoot);
+	const fresh = gaps.filter((g) => !reported[g.id]).slice(0, MAX_REPORTS_PER_RUN);
+	for (const g of fresh) {
+		emitEvent(
+			{
+				type: "reconcile",
+				tab: g.tab,
+				deliveryId: g.id,
+				reason: "ledger-projection-gap",
+				note: `${g.direction} ${g.kind}`,
+				at: now,
+				by: "sentinel",
+			},
+			{ stateRoot },
+		);
+		reported[g.id] = now;
+	}
+	if (fresh.length > 0) {
+		saveSentinelReported(stateRoot, reported);
+		// watchdog 反馈记录：kind=ledger-gap 落 watchdog-events.json（可标注）。
+		// 宽限哨兵事件形状复用 WatchdogEvent；写失败不致命（事件面已报警）。
+		try {
+			assertNotProductionStateRoot(join(stateRoot, "watchdog"));
+			const wdDir = join(stateRoot, "watchdog");
+			mkdirSync(wdDir, { recursive: true });
+			const wdEventsPath = join(wdDir, "events.json");
+			let events: unknown[] = [];
+			try {
+				events = JSON.parse(readFileSync(wdEventsPath, "utf8")) as unknown[];
+				if (!Array.isArray(events)) events = [];
+			} catch { /* 无记录：空 */ }
+			const stamp = now.replace(/[^0-9]/g, "");
+			const created = fresh.map((g, i) => ({
+				id: `sent-${stamp}-${i}`,
+				kind: "ledger-gap",
+				originSessionId: "",
+				tabLabel: g.tab,
+				tabProject: "?",
+				deliveryId: g.id,
+				detail: `台账↔投影缺口：${g.direction} ${g.id}（${g.kind}）`,
+				at: now,
+			}));
+			writeFileSync(wdEventsPath, JSON.stringify([...events, ...created].slice(-200), null, "\t"));
+		} catch {
+			/* 反馈记录写失败：事件面报警已在，不再放大 */
+		}
+	}
+	return { gaps, alerted: fresh.length };
 }

@@ -22,7 +22,7 @@
  */
 
 import { assertNotProductionStateRoot } from "../core/test-guard.ts";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { STATE_ROOT } from "./snapshot.ts";
 import type { Projection } from "./projection.ts";
@@ -83,6 +83,9 @@ export interface DeliveryRecord {
 	/** 死信逻辑作废（BOARD-EVENTS-UNIFY §8）：默认视图/计数隐藏，记录仍在，
 	 *  永不物理删除；--all / 事件日志可查。 */
 	voided?: { at: string; reason: string; by: string };
+	/** 件三（board-ledger-unify）：人工对话驱动的投递（真人键盘回合收尾）——计数面
+	 *  排除、不入账面（syncDeliveryToLedger 直接不入账）；事件面回填用（collectRecords）。 */
+	manual?: boolean;
 }
 
 /** 持久化账本（每 origin 会话一份 JSON）。 */
@@ -229,6 +232,11 @@ export function applyAutoFollowUp(ledger: DeliveryLedger, now = Date.now(), stal
  */
 export function applyEventOverlay(ledger: DeliveryLedger, proj: Projection, now = new Date().toISOString()): void {
 	for (const t of proj.tabs.values()) {
+		// 计数一路化（ledger-single-source-counting 单，2026-11-29）：叠加语义 = 台账
+		// 内容恢复面——deliver 事件与台账写同 id 同刻（件二），事件投影的 unacked 回填
+		// 即「把 tab 侧已入账但本席读不到的台账记录补回」（旧进程只写台账/并发丢事件
+		// 两面都由此覆盖）；缺口面由哨兵互核报警（缺口必报警）。叠加同时传播处置态/
+		// 死信（ack/void/reconcile 终态权威回填，台账终态权威序见下）。
 		const ids = new Set([...t.unacked.keys(), ...t.lastDisposition.keys(), ...t.voidedIds]);
 		for (const id of ids) {
 			const voided = t.voidedIds.has(id);
@@ -266,6 +274,7 @@ export function applyEventOverlay(ledger: DeliveryLedger, proj: Projection, now 
 			} else if (un) {
 				rec.disposition = "待处置";
 				rec.kind = un.kind;
+				if (un.manual) rec.manual = true; // 件三：manual 标记随投影回填（计数单点判定消费）
 			}
 		}
 	}
@@ -369,6 +378,55 @@ export function loadMergedDeliveryLedger(sessionId: string, root = resolveStateR
 	return merged;
 }
 
+/**
+ * 严格版合并读取（ledger-single-source-counting 单，2026-11-29 用户拍板）：
+ * 计数一路化的 fail-closed 读入口——「目录不存在 = 从未入账 = 合法空账本」，
+ * 但「目录在而读不到（权限/IO）」必须抛给调用方 fail-closed，不得静默当空账
+ * （否则计数面静默清零 = 吞账）。单个坏文件仍跳过（与宽松版同口径：坏文件
+ * 不等于账目丢失，哨兵互核面会另行暴露）。
+ */
+export function loadMergedDeliveryLedgerStrict(sessionId: string, root = resolveStateRoot()): DeliveryLedger {
+	const dir = deliveryLedgerDir(root);
+	if (!existsSync(dir)) return emptyDeliveryLedger(new Date().toISOString()); // 从未入账 = 合法空
+	let names: string[];
+	try {
+		names = readdirSync(dir);
+	} catch (e) {
+		throw new Error(`delivery ledger unreadable: ${e instanceof Error ? e.message : String(e)}`);
+	}
+	const merged = emptyDeliveryLedger(new Date().toISOString());
+	const mergeOne = (ledger: DeliveryLedger, prefer: boolean): void => {
+		for (const [id, rec] of Object.entries(ledger.deliveries)) {
+			const existing = merged.deliveries[id];
+			if (!existing || prefer || rec.settledAt >= existing.settledAt) merged.deliveries[id] = rec;
+		}
+	};
+	// 本席文件：严格读（fail-closed）——坏 JSON/IO 错误必须抛（不得静默当空账，
+	// 否则计数面静默清零 = 吞账）。与宽松版 loadDeliveryLedger 的差异点。
+	// 文件不存在 = 该会话从未入账 = 合法空（ENOENT 不抛——严格面只管「在而读不到」）。
+	try {
+		const ownRaw = readFileSync(deliveryLedgerPath(sessionId, root), "utf8");
+		const own = parseLedger(ownRaw);
+		if (!own) throw new Error("delivery ledger (own session) unreadable: parse failed");
+		mergeOne(own, true);
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException).code;
+		if (code !== "ENOENT") throw e instanceof Error ? e : new Error(String(e));
+	}
+	for (const name of names) {
+		if (!name.endsWith(".json")) continue;
+		const sid = name.replace(/\.json$/, "");
+		if (sid === sessionId.replace(/[^A-Za-z0-9._-]+/g, "_")) continue;
+		try {
+			const parsed = parseLedger(readFileSync(join(dir, name), "utf8"));
+			if (parsed) mergeOne(parsed, false);
+		} catch {
+			/* 单文件坏：跳过（哨兵互核面另行暴露） */
+		}
+	}
+	return merged;
+}
+
 export function saveDeliveryLedger(sessionId: string, ledger: DeliveryLedger, root = resolveStateRoot()): void {
 	assertNotProductionStateRoot(deliveryLedgerDir(root)); // 审计必修 2：写路径必须过护栏
 	try {
@@ -376,5 +434,61 @@ export function saveDeliveryLedger(sessionId: string, ledger: DeliveryLedger, ro
 		writeFileSync(deliveryLedgerPath(sessionId, root), JSON.stringify(ledger, null, "\t"));
 	} catch {
 		/* 账本写不进去不致命：会话内提取照常工作 */
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* 跨进程写锁（计数一路化单②：tab 侧投递同步入账的并发保护）             */
+/* ------------------------------------------------------------------ */
+
+/** 读-改-写临界区：O_EXCL lockfile + 陈旧锁接管（与 registry.withRegistryLock
+ *  同一套语义，不发明新锁）。消费点 = delivery.ts syncDeliveryToLedger——tab 进程
+ *  settle 收尾写台账，同 origin 多 tab 并发收尾时读改写互踩；进程内天然串行，
+ *  重入放行。锁失败不阻塞主流程（写不进 = 投递照常，哨兵会报「台账缺」缺口）。 */
+const LEDGER_LOCK_STALE_MS = 10_000;
+const ledgerLockDepth = new Map<string, number>();
+
+export function withDeliveryLedgerLock<T>(sessionId: string, fn: () => T, root = resolveStateRoot()): T {
+	const dir = deliveryLedgerDir(root);
+	const lock = `${deliveryLedgerPath(sessionId, root)}.lock`;
+	const depth = ledgerLockDepth.get(lock) ?? 0;
+	if (depth > 0) {
+		ledgerLockDepth.set(lock, depth + 1);
+		try {
+			return fn();
+		} finally {
+			ledgerLockDepth.set(lock, depth);
+		}
+	}
+	let fd: number | undefined;
+	try {
+		mkdirSync(dir, { recursive: true });
+		const deadline = Date.now() + 2000;
+		while (fd === undefined && Date.now() < deadline) {
+			try {
+				fd = openSync(lock, "wx");
+			} catch {
+				// 陈旧锁接管（与 registry 同语义）：超龄即强拆重试
+				try {
+					const st = statSync(lock);
+					if (Date.now() - st.mtimeMs > LEDGER_LOCK_STALE_MS) unlinkSync(lock);
+				} catch { /* 已消失：下轮直接建 */ }
+			}
+		}
+		if (fd !== undefined) {
+			writeSync(fd, String(process.pid));
+		}
+	} catch {
+		/* 锁不可得：退化为无锁执行（写路径幂等由同 id 跳过兜底） */
+	}
+	try {
+		return fn();
+	} finally {
+		if (fd !== undefined) {
+			try {
+				closeSync(fd);
+				unlinkSync(lock);
+			} catch { /* 锁清理失败：陈旧接管面会兜 */ }
+		}
 	}
 }

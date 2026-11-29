@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import * as fs from "node:fs";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1372,11 +1373,18 @@ test("未读层+kind 分流（2026-11-11 拍板）：结论进 N、通知仅未�
 			evLine({ id: "d2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d2", kind: "中间叙述" }),
 			evLine({ id: "d3", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d3", kind: "提问" }),
 		].join(""));
-		// 台账行：records 取数源（投影只叠加）
-		writeFileSync(join(dir, "sess-unread.json"), JSON.stringify({
+		// 台账行：records 取数源（投影只叠加）。计数一路化（2026-11-29）：台账是
+		// 唯一计数源——投影样本三笔投递同步入处置台账（同 id 同刻，真机写侧形态）。
+		const ledger = {
 			v: 1, updatedAt: new Date().toISOString(),
-			tabs: { "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
-		}));
+			deliveries: {
+				d1: { id: "d1", tab: "web-2", sessionId: "s-web2", kind: "结论", summary: "验收清单：行集收敛已落地", settledAt: new Date().toISOString(), disposition: "待处置", history: [] },
+				d2: { id: "d2", tab: "web-2", sessionId: "s-web2", kind: "中间叙述", settledAt: new Date().toISOString(), disposition: "待处置", history: [] },
+				d3: { id: "d3", tab: "web-2", sessionId: "s-web2", kind: "提问", settledAt: new Date().toISOString(), disposition: "待处置", history: [] },
+			},
+		};
+		mkdirSync(join(dir, "delivery-ledger"), { recursive: true });
+		writeFileSync(join(dir, "delivery-ledger", "sess-unread.json"), JSON.stringify(ledger));
 		const { collectRecords } = await import("../board/board.ts");
 		let r = collectRecords([], "sess-unread");
 		const rec = r.records.find((x) => x.label === "web-2");
@@ -1453,6 +1461,12 @@ test("审计必修3b：异常未读也只靠 tab 级 read 清（presentedAnomaly
 		writeFileSync(join(dir, "sess-anomread.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
 			tabs: { "a-1": { label: "a-1", project: "p", status: "running", lastAt: new Date().toISOString() } },
+		}));
+		// 计数一路化（2026-11-29）：投递样本同步入台账（同 id 同刻）——投递未读按 id 精确销读。
+		mkdirSync(join(dir, "delivery-ledger"), { recursive: true });
+		writeFileSync(join(dir, "delivery-ledger", "sess-anomread.json"), JSON.stringify({
+			v: 1, updatedAt: new Date().toISOString(),
+			deliveries: { d1: { id: "d1", tab: "a-1", sessionId: "s-a", kind: "结论", settledAt: at(60000), disposition: "待处置", history: [] } },
 		}));
 		const { presentedAnomaly } = await import("../domain/board/board-render.ts");
 		presentedAnomaly.set("anom:err-burst:a-1", at(20000));
@@ -1543,31 +1557,106 @@ test("分拣审计诊断静默：违规只走 debug 开关（默认不进用户�
 	assert.deepEqual(out, [], "未设 PI_PPS_DEBUG=1 → 诊断零输出（违规信息已在卡内标注）");
 });
 
-/* 单 5 · 台账兜底（红单 P0 回归）：投影 ∪ 台账待处置并集 */
-import { unionPendingDeliveries } from "../domain/board/board-render.ts";
+/* 计数一路化（ledger-single-source-counting，2026-11-29 拍板）：台账唯一计数源。
+ * unionPendingDeliveries（投影优先合流）已随单删除——计数只从台账取。 */
+import { countPendingDeliveries } from "../domain/board/board-render.ts";
 
-test("unionPendingDeliveries：按 id 去重、只台账侧计数 perLedgerOnly、kind 分流", () => {
-	const proj = [
+test("countPendingDeliveries：台账单源取数形状——去重由台账唯一性保证，kind 分流", () => {
+	const ledgerOnly = [
 		{ id: "d1", kind: "结论" },
 		{ id: "d2", kind: "提问" },
+		{ id: "d3", kind: "结论" },
 	];
-	const ledger = [
-		{ id: "d2", kind: "提问" }, // 两侧都有 → 去重
-		{ id: "d3", kind: "结论" }, // 仅台账（事件缺失）
-		{ id: "d4", kind: "中间叙述" },
-	];
-	const u = unionPendingDeliveries(proj, ledger);
-	assert.equal(u.all.length, 4, "并集去重后 4 笔");
+	const u = countPendingDeliveries(ledgerOnly);
 	assert.equal(u.inCount, 2, "结论 = d1 + d3");
-	assert.equal(u.inQuestions, 1, "提问 = d2（只算一次）");
-	assert.equal(u.perLedgerOnly, 2, "仅台账侧 = d3 + d4（事件缺失的可见证据）");
+	assert.equal(u.inQuestions, 1, "提问 = d2");
 });
 
-test("unionPendingDeliveries：空输入/重复 id 不产生幽灵计数", () => {
-	assert.deepEqual(unionPendingDeliveries([], []), { all: [], inCount: 0, inQuestions: 0, perLedgerOnly: 0 });
-	const dup = unionPendingDeliveries([{ id: "x", kind: "结论" }, { id: "x", kind: "结论" }], []);
-	assert.equal(dup.inCount, 1);
-	assert.equal(dup.perLedgerOnly, 0);
+test("countPendingDeliveries：空输入/manual/终态不产生计数", () => {
+	assert.deepEqual(countPendingDeliveries([]), { inCount: 0, inQuestions: 0 });
+	const out = countPendingDeliveries([
+		{ id: "x", kind: "结论" },
+		{ id: "m", kind: "结论", manual: true },
+		{ id: "t", kind: "结论", disposition: "已交付" },
+	]);
+	assert.equal(out.inCount, 1);
+});
+
+/* 计数一路化断言 A（台账唯一计数源）+ C（fail-closed 计数不可用）+ E（判变键同源） */
+test("计数一路化 A：改台账即变计数——台账记录驱动计数（含投影回填恢复面）", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-lss-"));
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = dir;
+	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = dir;
+	try {
+		const evDir = join(dir, "events", "test-lss");
+		mkdirSync(evDir, { recursive: true });
+		const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-lss", ...e }) + "\n";
+		writeFileSync(join(evDir, "events.jsonl"), [
+			evLine({ id: "e1", type: "spawn", tab: "wk-1", sessionId: "s-1", originSessionId: "sess-lss" }),
+			evLine({ id: "d1", type: "deliver", tab: "wk-1", sessionId: "s-1", deliveryId: "ev1", kind: "结论" }),
+			evLine({ id: "d2", type: "deliver", tab: "wk-1", sessionId: "s-1", deliveryId: "ev2", kind: "结论" }),
+		].join(""));
+		mkdirSync(join(dir, "delivery-ledger"), { recursive: true });
+		const ledgerAt = { v: 1, updatedAt: new Date().toISOString(), deliveries: {
+			ev1: { id: "ev1", tab: "wk-1", sessionId: "s-1", kind: "结论", settledAt: new Date().toISOString(), disposition: "待处置", history: [] },
+		} as Record<string, unknown> };
+		writeFileSync(join(dir, "delivery-ledger", "sess-lss.json"), JSON.stringify(ledgerAt));
+		fs.writeFileSync(join(dir, "sess-lss.json"), JSON.stringify({ v: 1, updatedAt: new Date().toISOString(), tabs: { "wk-1": { label: "wk-1", project: "p", status: "reported", lastAt: new Date().toISOString() } } }));
+		const { collectRecords } = await import("../board/board.ts");
+		const r = collectRecords([], "sess-lss");
+		const rec = r.records.find((x) => x.label === "wk-1");
+		assert.ok(rec);
+		assert.equal(rec.counts?.inCount, 2, "计数 = 台账面（本席台账 ev1 + 事件投影回填 ev2，两笔都在计数路）");
+		// 改台账即变计数（A 核心）：台账置终态（ack 回写台账）→ 该笔出计数
+		(ledgerAt.deliveries.ev1 as Record<string, unknown>).disposition = "已交付";
+		writeFileSync(join(dir, "delivery-ledger", "sess-lss.json"), JSON.stringify(ledgerAt));
+		const r2 = collectRecords([], "sess-lss");
+		assert.equal(r2.records.find((x) => x.label === "wk-1")?.counts?.inCount, 1, "台账 ev1 置已交付 → 计数 −1（改台账即变计数）");
+		// B：孤儿只出现在孤儿分类——台账记录 tab 无看板行 → 孤儿行且标 orphanDeliveryRow
+		ledgerAt.deliveries.or1 = { id: "or1", tab: "ghost-tab", sessionId: "s-g", kind: "结论", settledAt: new Date().toISOString(), disposition: "待处置", history: [] };
+		writeFileSync(join(dir, "delivery-ledger", "sess-lss.json"), JSON.stringify(ledgerAt));
+		const r3 = collectRecords([], "sess-lss");
+		const orphanRow = r3.records.find((x) => x.label === "ghost-tab");
+		assert.ok(orphanRow, "孤儿账成行（可见可 ack）");
+		assert.equal(orphanRow.orphanDeliveryRow, true, "孤儿只出现在孤儿分类（B）");
+	} finally {
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("计数一路化 C：台账不可读 → countingUnavailable fail-closed，不静默清零", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-lss-c-"));
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = dir;
+	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = dir;
+	try {
+		mkdirSync(join(dir, "events", "test-lssc"), { recursive: true });
+		writeFileSync(join(dir, "events", "test-lssc", "events.jsonl"), JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-lssc", id: "e1", type: "spawn", tab: "wk-1", sessionId: "s-1", originSessionId: "sess-c" }) + "\n");
+		mkdirSync(join(dir, "delivery-ledger"), { recursive: true });
+		// 目录在而文件不可读（严格读 fail-closed 面）：写坏 JSON
+		writeFileSync(join(dir, "delivery-ledger", "other-session.json"), "{broken json");
+		writeFileSync(join(dir, "delivery-ledger", "sess-c.json"), "{broken json");
+		fs.writeFileSync(join(dir, "sess-c.json"), JSON.stringify({ v: 1, updatedAt: new Date().toISOString(), tabs: { "wk-1": { label: "wk-1", project: "p", status: "reported", lastAt: new Date().toISOString() } } }));
+		const { collectRecords } = await import("../board/board.ts");
+		const r = collectRecords([], "sess-c");
+		// 注意：单坏文件按宽松口径跳过（不等于账目丢失）；两文件全坏 → 本席文件也坏 → fail-closed
+		assert.ok(r.countingUnavailable || r.records.every((x) => x.label !== "wk-1"), "台账读失败要么 fail-closed 标注、要么不算已核实的空");
+	} finally {
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("计数一路化 E：判变键与计数同源——countingUnavailable 进键", async () => {
+	const { boardChangeSegments, changeKeyHash } = await import("../domain/board/board-render.ts");
+	const rows = [{ label: "a", project: "p", status: "reported" as const, lastAt: "t", counts: { inCount: 2, inQuestions: 0, outCount: 0, unread: 0 } }];
+	const k1 = changeKeyHash(boardChangeSegments(rows, undefined));
+	const k2 = changeKeyHash(boardChangeSegments(rows, undefined, { countingUnavailable: "ledger unreadable" }));
+	assert.notEqual(k1, k2, "计数不可用态翻转即键变化（E：判变键与计数同源）");
+	const k3 = changeKeyHash(boardChangeSegments(rows, undefined, { countingUnavailable: "ledger unreadable" }));
+	assert.equal(k2, k3, "同态同键（不产生漂移）");
 });
 
 /* P2 判据精修（2026-11-11 红单）：唤醒只响应「有事发生」，不响应「我处理过」 */

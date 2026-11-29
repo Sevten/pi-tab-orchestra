@@ -31,7 +31,7 @@ import { annotateSnapshotRunning } from "../domain/reconcile-core.ts";
 import { applyBoardFilter, validateBoardFilter, zeroHitNote } from "../domain/board-filter.ts";
 import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../domain/dispositions.ts";
 import { emitEvent, projectForTab, readEmitFailures } from "../core/events.ts";
-import { deliveryReconcileLine, reconcileDeliveryEvents } from "../delivery/delivery-reconcile.ts";
+import { deliveryReconcileLine, reconcileDeliveryEvents, reconcileLedgerSentinel } from "../delivery/delivery-reconcile.ts";
 import { readProjection, projectionRowFor, tabLevelReadNeeded, selfDeliverSessionIds } from "../domain/projection.ts";
 import { collectTaskbooks, renderTaskbookList, renderTaskbookFull, matchTaskbookId, taskbookReminderLine, fallbackTaskbookFromSession, latestDeliverInfo } from "../domain/taskbook.ts";
 import { presentedAnomaly, resolveRecentWindowMs, resolveFullLimit, boundHistoryRows, detailPendingDeliveries, BOARD_FULL_LIMIT_DEFAULT, BOARD_FULL_LIMIT_CAP } from "../domain/board/board-render.ts";
@@ -519,6 +519,14 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				// 看板回报，不漏在日志里；无缺口不刷行。
 				const reconcile = reconcileDeliveryEvents({ stateRoot: resolveStateRoot() });
 				const reconcileLine = deliveryReconcileLine(reconcile);
+				// 计数一路化单③：哨兵（投影↔台账互核）必留——缺口必报警（reconcile 事件
+				// + watchdog 反馈记录），一致零留痕；互核未做完（skipped）如实呈现。
+				const sentinel = reconcileLedgerSentinel({ stateRoot: resolveStateRoot() });
+				const sentinelLine = sentinel.gaps.length > 0
+					? `台账↔投影哨兵：${sentinel.gaps.length} 笔缺口（${[...new Set(sentinel.gaps.map((g) => g.direction))].join("/")}；本轮报警 ${sentinel.alerted}）——已落 reconcile 事件+watchdog 反馈记录`
+					: sentinel.skipped
+						? `台账↔投影哨兵未完成：${sentinel.skipped}`
+						: undefined;
 				const emitFails = readEmitFailures(resolveStateRoot(), 3).filter((x) => x.eventType === "deliver" || x.eventType === "system");
 				const failLine = emitFails.length > 0
 					? `事件写入失败（最近 ${emitFails.length} 条）：${emitFails[emitFails.length - 1]!.at.slice(11, 16)} ${emitFails[emitFails.length - 1]!.eventType}→${emitFails[emitFails.length - 1]!.targetSlug} · ${emitFails[emitFails.length - 1]!.reason}`
@@ -532,7 +540,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 						: undefined;
 				// 历史限量注记（数据面）：装配体负责折叠行呈现，此处只保留工具回执的注记行。
 				const boundNote = historyFold ? `历史限量：限显 ${historyFold.shown}/${historyFold.total} 单（--full 展开受 limit 约束）；全量考古 grep events.jsonl，定点回放用 tab_history` : undefined;
-				const tail = [boundNote, reconcileLine, failLine, unlocLine].filter(Boolean).join("\n");
+				const tail = [boundNote, reconcileLine, sentinelLine, failLine, unlocLine].filter(Boolean).join("\n");
 				return textResult(tail ? `${text}\n${tail}` : text);
 			} catch (err) {
 				return textResult(`Error building tab board: ${err instanceof Error ? err.message : String(err)}`);

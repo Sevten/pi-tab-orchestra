@@ -59,7 +59,6 @@ import {
 	boardChangeKey,
 	wakeDeliveryForm,
 	isLiveOrDebtRow,
-	unionPendingDeliveries,
 	splitLocatablePending,
 	countPendingDeliveries,
 	mechPhaseOf,
@@ -125,7 +124,7 @@ import { resolveStewardRef } from "../core/breadcrumbs.ts";
 import { snapshotFreshLabels } from "./reconcile.ts";
 import {
 	applyAutoFollowUp,
-	loadMergedDeliveryLedger,
+	loadMergedDeliveryLedgerStrict,
 	tabDispositions,
 	type DeliveryRecord,
 } from "../domain/dispositions.ts";
@@ -138,7 +137,7 @@ import { resolveStateRoot } from "../domain/dispositions.ts";
 import type { TabCounts, IdentityTag } from "../domain/board/board-render.ts"; // §15 门铃行带名差集（进/出计数）
 import { identityTagResolver, identityTagOf, type SelfBudgetTag } from "../domain/board/board-render.ts";
 import { applyEventOverlay } from "../domain/dispositions.ts";
-import { reconcileDeliveryEvents } from "../delivery/delivery-reconcile.ts"; // 单 1 必修 3
+import { reconcileDeliveryEvents, reconcileLedgerSentinel } from "../delivery/delivery-reconcile.ts"; // 单 1 必修 3 + 计数一路化单③哨兵
 
 /** 终态台账相位集（事件叠加可覆盖的目标；orphan-snapshot 是渲染层视图不劫）。 */
 const TERMINAL_TAB_STATUS: ReadonlySet<string> = new Set(["exited", "closed", "dead-inferred"]);
@@ -432,6 +431,10 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	records: TabRecord[];
 	ownership?: OwnershipSummary;
 	projectionDegraded?: string;
+	/** 计数不可用（ledger-single-source-counting 单·件四，2026-11-29）：台账严格读
+	 *  失败的 fail-closed reason；undefined = 计数正常。渲染层出「⚠ 计数不可用」行，
+	 *  判变键 pending 段同源翻转（countingUnavailable 变化即键变化）。 */
+	countingUnavailable?: string;
 	/** 单 6：不可定位（无 sessionId）的待处置投递——不计未读/不成行/不唤醒，只供清理呈现。 */
 	unlocatableDeliveries?: Array<{ id: string; tab: string; kind: string }>;
 	/** board-ledger-unify 单②：投影读唯一调用点的产物随取数一并下发——pushBoard/工具链复用此投影，不再另起 readProjection。 */
@@ -499,6 +502,10 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	// §5 投影（BOARD-EVENTS-UNIFY）：一次读出，degraded = 事件日志不可用：
 	// 跳过全部叠加，读数回退旧台账口径（保守不虚计），降级原因随视图标注。
 	let projectionDegraded: string | undefined;
+	// 计数不可用（ledger-single-source-counting 单·件四，2026-11-29）：台账读失败 =
+	// fail-closed——计数面静默清零即吞账，不静默、不回退投影计数；reason 随取数面
+	// 下发（渲染层「⚠ 计数不可用」行 + 判变键 pending 段同源翻转，见 boardChangeSegments）。
+	let countingUnavailable: string | undefined;
 	let proj: Extract<ProjectionResult, { degraded: false }> | undefined;
 	try {
 		// board-ledger-unify 单②：投影读唯一调用点——selfOrigin/selfProject（假唤醒
@@ -547,7 +554,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		/* 异常未读不可得：不计（保守不虚报） */
 	}
 	try {
-		const dl = loadMergedDeliveryLedger(sessionId || "unknown");
+		const dl = loadMergedDeliveryLedgerStrict(sessionId || "unknown");
 		if (proj) applyEventOverlay(dl, proj);
 		applyAutoFollowUp(dl, now.getTime());
 		const byTab = new Map<string, DeliveryRecord[]>();
@@ -560,11 +567,6 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			const u = proj?.tabs.get(rec.tab)?.unacked.get(rec.id);
 			if (u?.summary && !rec.summary) rec.summary = u.summary;
 		}
-		// 单 5：跨行全局去重——同一 deliveryId 可能同时出现在投影与台账（甚至被两侧
-		// 记在不同 label 下，如死账号改名/台账补记）；以投影为准，台账侧只在未被
-		// 任何行认领时补一笔，避免并集把一笔账算成两笔。
-		const projClaimedIds = new Set<string>();
-		if (proj) for (const pt of proj.tabs.values()) for (const id of pt.unacked.keys()) projClaimedIds.add(id);
 		const ledgerClaimedIds = new Set<string>();
 		for (const r of merged) {
 			const list = byTab.get(r.label);
@@ -620,37 +622,21 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			}
 			// 待处置层按 kind 分流（2026-11-11 拍板）：kind:结论 → 进 N（逐条 ack 消）；
 			// kind:提问 → ⚑ pendingQuestions（不进 N）；中间叙述/系统通知 → 仅进未读。
-			// 投影为权威态（voided 已剔除；unacked 已排除已 ack），旧账本只补投影缺失项。
 			const inQ = pt ? unansweredQuestions(pt) : 0;
-			// 件三（board-ledger-unify，2026-11-29 用户拍板）：人工投递不计待处置——真人
-			// 键盘输入驱动的回合收尾投递（manual 标记）不是 tab 交付的任务结论。
-			// **wake-gate-source-unify 单③（2026-11-29 用户拍板「改形状，不是补两处过滤」）：
-			// 此处不再预滤 manual**——三路（投影 unacked / ledgerPending / orphanLedgerPending）
-			// 原始集直接入 unionPendingDeliveries 合流（投影优先、台账只补缺），统一可见性
-			// 谓词 countPendingDeliveries 在合流后单点过滤（manual/terminal），计数与判变键同源。
-			const unackedList = pt ? [...pt.unacked.values()] : [];
-			// 单 5 · 台账兜底（2026-11-11 红单）：投影 ∪ 台账待处置。事件侧缺失（旧进程
-			// 只写台账不写 deliver 事件）时看板仍显示欠账；两侧都有则按 id 去重。
-			const ledgerPending = (list ?? []).filter(
-				(d) => !d.voided && d.disposition === "待处置" && !projClaimedIds.has(d.id) && !ledgerClaimedIds.has(d.id),
-			);
+			// 计数一路化（ledger-single-source-counting 单·件四，2026-11-29 用户拍板）：
+			// 台账是唯一计数源——取数面 = applyEventOverlay 后的台账待处置记录（voided/
+			// 已处置已被覆盖剔除；manual 由 countPendingDeliveries 单点过滤）。投影退役出
+			// 计数职责（unacked 只供指纹/回放/互核/未读销读）；去重由台账 deliveries 对象
+			// 键结构保证（unionPendingDeliveries 已删）。台账记录有孤儿（tab 行已不在）与
+			// 在行两态：在行记录进本行计数，孤儿记录由下方孤儿分类段合成行（渲染分类）。
+			const ledgerPending = (list ?? []).filter((d) => !d.voided && d.disposition === "待处置");
 			for (const d of ledgerPending) ledgerClaimedIds.add(d.id);
-			// 单③·丢账信号留痕：台账兜底真正补进了一条投影里没有的记录 = 事件流丢账证据，
-			// 不许静默接住（留痕 signal:ledger-rescue，per-id，供事后对账）。
-			if (ledgerPending.length > 0) {
-				logWakeGate(
-					"signal:ledger-rescue",
-					`tab=${r.label} ids=${ledgerPending.map((d) => d.id).join(",")}`,
-				);
-			}
-			// 单 6：可定位性分流——投影侧以 tab 的 sessionId 为准，台账侧看记录自身。
-			const union = unionPendingDeliveries(
-				unackedList.map((u) => ({ ...u, sessionId: pt?.sessionId ?? null })),
+			// 单 6：可定位性分流（台账记录看自身 sessionId）。
+			const { locatable, unlocatable } = splitLocatablePending(
 				ledgerPending.map((d) => ({ ...d, sessionId: d.sessionId ?? null })),
 			);
-			const { locatable, unlocatable } = splitLocatablePending(union.all);
 			for (const d of unlocatable) unlocatableDeliveries.push({ id: d.id, tab: r.label, kind: d.kind });
-			// 单③：计数统一走 countPendingDeliveries 合流点（manual/terminal 单点判定）；
+			// 唯一可见性谓词计数点（manual/terminal 单点判定）；
 			// 契约门（contractOpen）只作用 inCount（对话型 tab 零入账，拍板⑥保留）。
 			const counted = countPendingDeliveries(locatable);
 			// 账面三态归位（2026-11-21 看板合一拍板⑥）：**对话型投递零入账**——
@@ -664,11 +650,16 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			// 未读层（2026-11-11 拍板）：M = 未销读实质事件数——未读投递（按 id 精确销读）
 			// + 未查看异常（presentedAnomaly 晚于 lastReadAt）+ 退场未读（终态且无 tab 级查看）。
 			const readIds = pt?.readDeliveryIds ?? new Set<string>();
-			// 单 6：台账独有待处置没有 deliveryId 级 read 可销（事件缺失 → 从未有逐 id
-			// read 事件），改由 **tab 级查看时点** 销：settledAt 晚于 lastReadAt 才算未读。
-			const ledgerOnlyIds = new Set(ledgerPending.map((d) => d.id));
+			// 计数一路化（件四）：台账单源取数——逐 id read 精确销为主；台账记录早于
+			// 投影行建行（台账独有形态残留：记录 sessionId 与行配对但 read 事件从未
+			// 落过）时按 tab 级查看时点销（settledAt 晚于 lastReadAt 才算未读，幽灵
+			// 未读口径同单 6）。close 即已读：readDeliveryIds 含全量 unacked + lastReadAt
+			// 已推到 close 时点，两路同时归零。
+			const ledgerOnlyIds = new Set(
+				ledgerPending.filter((d) => !proj?.tabs.get(d.sessionId ?? "")?.unacked.has(d.id)).map((d) => d.id),
+			);
 			const unreadDeliveries = locatable.filter((u) =>
-				u.manual === true ? false // 件三：manual 不进未读（合流后单点语义同步）
+				u.manual === true ? false // 件三：manual 不进未读（单点语义同步）
 					: ledgerOnlyIds.has(u.id)
 					? !pt?.lastReadAt || (u.settledAt ?? "") > (pt.lastReadAt ?? "")
 					: !readIds.has(u.id),
@@ -700,52 +691,39 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 				}));
 			}
 		}
-		// 单 2（方案 D · S2）：**孤儿投递行**——投递/投影里有「结论待处置或待答」，
-		// 但 board 台账已无该 label 的行（tab 关闭后被 GC/从未落台账）。这些死账
-		// 原来看不见也拿不到 id；合成「已退」行让 N 可发现、id 可复制、ack 可执行。
-		// 归零后自然退出默认视图（isLiveOrDebtRow：inCount=0 且无未读）。
+		// 孤儿降级渲染分类（ledger-single-source-counting 单·件四，2026-11-29 用户拍板）：
+		// 孤儿不再是第三条取数路——台账（唯一计数源）里「label 无看板行」的待处置记录
+		// 降级为**渲染分类**：合成孤儿行只做呈现（状态列缀「孤儿账」），计数与在行同
+		// 一路、同一谓词（台账单源 → 一笔账只从一处数一次）。旧「投影 ∪ 台账孤儿并集」
+		// 取数路随 unionPendingDeliveries 一并退役；台账孤儿账仍可见可 ack（死账不吞）。
 		const rowLabels = new Set(annotated.records.map((r) => r.label));
 		for (const [label, list] of byTab) {
 			if (rowLabels.has(label)) continue;
 			const pt = projectionRowFor(proj, { label });
-			// 件三：孤儿行同口径排除 manual（对账可发现性保留，计数面一致）——
-			// 单③：不预滤，原始集入合流，由 countPendingDeliveries 单点判定。
-			const unackedList = pt ? [...pt.unacked.values()] : [];
-			// 单 5 · 台账兜底：孤儿行同样取并集（台账有、事件无的死账必须可发现可 ack）
-			const orphanLedgerPending = list.filter(
-				(d) => !d.voided && d.disposition === "待处置" && !projClaimedIds.has(d.id) && !ledgerClaimedIds.has(d.id),
-			);
+			const orphanLedgerPending = list.filter((d) => !d.voided && d.disposition === "待处置");
 			for (const d of orphanLedgerPending) ledgerClaimedIds.add(d.id);
-			// 单③·丢账信号留痕：孤儿行台账兜底同口径（事件流丢账证据不许静默接住）。
-			if (orphanLedgerPending.length > 0) {
-				logWakeGate(
-					"signal:ledger-rescue",
-					`tab=${label}(orphan) ids=${orphanLedgerPending.map((d) => d.id).join(",")}`,
-				);
-			}
-			const union = unionPendingDeliveries(
-				unackedList.map((u) => ({ ...u, sessionId: pt?.sessionId ?? null })),
+			const { locatable, unlocatable } = splitLocatablePending(
 				orphanLedgerPending.map((d) => ({ ...d, sessionId: d.sessionId ?? null })),
 			);
-			const { locatable, unlocatable } = splitLocatablePending(union.all);
 			for (const d of unlocatable) unlocatableDeliveries.push({ id: d.id, tab: label, kind: d.kind });
-			// 孤儿行（单 2）：契约可发现性优先——死账必须可见可 ack，不受零入账约束
-			//（行本身即「退出契约未收」的挂账形态）。计数走合流点单点判定（单③）。
+			// 孤儿行：契约可发现性优先——死账必须可见可 ack，不受零入账约束
+			//（行本身即「退出契约未收」的挂账形态）。计数走同一谓词单点判定。
 			const counted = countPendingDeliveries(locatable);
 			const inCount = counted.inCount;
-			const inQuestions = Math.max(pt ? unansweredQuestions(pt) : 0, counted.inQuestions);
+			const inQuestions = counted.inQuestions;
 			if (inCount === 0 && inQuestions === 0) continue;
 			const sorted = [...locatable].sort((a, b) => ((a.settledAt ?? "") < (b.settledAt ?? "") ? -1 : 1));
 			const latest = sorted[sorted.length - 1];
-			const readIds = pt?.readDeliveryIds ?? new Set<string>();
-			// 单 6：孤儿行沿用同一销读口径——台账独有按 tab 级查看时点，投影投递按 id；
-			// 「|| sorted.length」旧写法会把已查看过的孤儿账永远算成未读（幽灵未读）。
-			const orphanLedgerIds = new Set(orphanLedgerPending.map((d) => d.id));
+			// 孤儿账销读（幽灵未读口径同前）：台账记录与事件同 id 同刻——投影 unacked
+			// 在身的记录走逐 id read 精确销（readDeliveryIds；close 即已读同覆盖）；
+			// 投影无此 id（旧写侧残留形态，从未有逐 id read 可落）才按 tab 级查看
+			// 时点销（settledAt 晚于 lastReadAt 才算未读）。
+			const readIdsOrphan = pt?.readDeliveryIds ?? new Set<string>();
+			const orphanProjIds = pt ? new Set(pt.unacked.keys()) : new Set<string>();
 			const unread = locatable.filter((u) =>
-				u.manual === true ? false // 件三：manual 不进未读（合流后单点语义同步）
-					: orphanLedgerIds.has(u.id)
-					? !pt?.lastReadAt || (u.settledAt ?? "") > (pt.lastReadAt ?? "")
-					: !readIds.has(u.id),
+				u.manual === true ? false
+					: orphanProjIds.has(u.id) ? !readIdsOrphan.has(u.id)
+					: !pt?.lastReadAt || (u.settledAt ?? "") > (pt.lastReadAt ?? ""),
 			).length;
 			annotated.records.push({
 				label,
@@ -763,8 +741,11 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 				counts: { inCount, inQuestions, outCount: 0, unread },
 			});
 		}
-	} catch {
-		/* 账本不可读：处置列整列 — */
+	} catch (e) {
+		// fail-closed（件四）：台账不可读 = 计数不可用，不静默当空账（吞账面已随
+		// 单消灭——旧「处置列整列 —」回退正是静默清零形态）。投影不可用不影响
+		// 计数（台账单源），只标 projectionDegraded。
+		countingUnavailable = e instanceof Error ? e.message : String(e);
 	}
 	return {
 		ledger,
@@ -778,6 +759,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		}),
 		ownership: annotated.summary,
 		projectionDegraded,
+		countingUnavailable,
 		...(proj ? { projection: proj } : {}),
 		unlocatableDeliveries,
 	};
@@ -952,7 +934,7 @@ export function assembleRenderInputs(
 	sessionId: string,
 	ownership: OwnershipSummary | undefined,
 	nowMs: number,
-	opts?: { anomalyLabels?: Set<string>; projectionDegraded?: string; homeProject?: string; foreignPmRegistryPath?: string },
+	opts?: { anomalyLabels?: Set<string>; projectionDegraded?: string; countingUnavailable?: string; homeProject?: string; foreignPmRegistryPath?: string },
 ): RenderInputsBundle {
 	// 本席判定集（归一单③同款）：selfIds + registry 现势行 + 本席快照。
 	const selfIds = new Set([sessionId, ...(lastSessionId && lastSessionId !== sessionId ? [lastSessionId] : [])]);
@@ -1009,6 +991,8 @@ export function assembleRenderInputs(
 		...(windowIdByLabelOut ? { windowIdByLabel: windowIdByLabelOut } : {}),
 		...(lastOwnershipModel?.available ? { ownershipModel: lastOwnershipModel } : {}),
 		...(opts?.projectionDegraded ? { projectionDegraded: opts.projectionDegraded } : {}),
+		// 计数不可用（ledger-single-source-counting 单·件五）：fail-closed 告警行随参数集下发。
+		...(opts?.countingUnavailable ? { countingUnavailable: opts.countingUnavailable } : {}),
 		identityOf,
 		anomalyLabels: opts?.anomalyLabels ?? computeAnomalyLabels(),
 		...(anomalyWindowContext() ? { anomalyWindows: anomalyWindowContext() } : {}),
@@ -1107,6 +1091,7 @@ function assembleBoard(
 	// assembleRenderInputs 一处；本行源保证所需的 selfRegRow/selfIds 从产物解构。
 	const bundle = assembleRenderInputs(sessionId, collected.ownership, nowMs, {
 		...(collected.projectionDegraded ? { projectionDegraded: collected.projectionDegraded } : {}),
+		...(collected.countingUnavailable ? { countingUnavailable: collected.countingUnavailable } : {}),
 		// 跨项目管家行瘦身（pm-row-minimal 单）：PM 默认域时传本席域项目——非本域
 		// 管家席行渲染为极简单行；registry 现势读盘与 isPmSeatRow 默认同源。
 		...(prepared.scope.kind === "pm" ? { homeProject: prepared.scope.project } : {}),
@@ -1744,7 +1729,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const selfExclude = caller.selfExclude;
 		// 呈现层取数与指纹层同一排除集（2026-11-24 回归单）：collectRecords 本身即落台账
 		//（mergeIntoLedger），一次取数即可；投影读唯一调用点随取数一并下发（单②）。
-		const { records: allRecords, ownership, projection: collectedProj, projectionDegraded: collectedDegraded } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext(), {
+		const { records: allRecords, ownership, projection: collectedProj, projectionDegraded: collectedDegraded, countingUnavailable: collectedCountingUnavailable } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext(), {
 			excludeDeliverSessionIds: selfExclude,
 			...(caller.selfOrigin ? { selfOrigin: caller.selfOrigin } : {}),
 			selfProject: process.cwd(),
@@ -1830,6 +1815,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 			anomalyLabels,
 			...(anomalyWindows ? { anomalyWindows } : {}),
 			...(boardScope.kind === "pm" ? { homeProject: boardScope.project } : {}),
+			// 计数不可用（件四/五）：fail-closed 告警随参数集下发，判变键 pending 段同源（见下）。
+			...(collectedCountingUnavailable ? { countingUnavailable: collectedCountingUnavailable } : {}),
 		}).inputs;
 		const line0 = renderBoard(records, renderInputs);
 		const line = line0;
@@ -1839,7 +1826,11 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 留痕用同一份段集 diff（diffChangeSegments）——同一份段集，双真值源禁止。
 		// 与渲染面同源（消费同一 records/ownership），覆盖台账/快照行。两条投递线共用同一键。
 		const homeOpts = boardScope.kind === "pm" ? { homeProject: boardScope.project } : undefined;
-		const changeSegs = boardChangeSegments(records, ownership, homeOpts);
+		const changeSegs = boardChangeSegments(records, ownership, {
+			...(homeOpts ?? {}),
+			// 判变键 pending 段与计数同源（E 断言）：计数不可用态进键（件五）。
+			...(collectedCountingUnavailable ? { countingUnavailable: collectedCountingUnavailable } : {}),
+		});
 		const changeKey = changeKeyHash(changeSegs);
 		if (source === "idle" && !evidence?.length) {
 			// blank = 看板无活窗无欠账（用户自己已销账）：永不起回合——无信息可读，起回合就是噪音。
@@ -2398,7 +2389,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 					? records.filter((r) => r.label === filter || r.label.startsWith(filter))
 					: records;
 				// §6 投递→处置时间线（补录十七）：处置账本记录并入时间线
-				const dispositions = Object.values(loadMergedDeliveryLedger(lastSessionId ?? "unknown").deliveries);
+				const dispositions = Object.values(loadMergedDeliveryLedgerStrict(lastSessionId ?? "unknown").deliveries);
 				// 补录三十一：默认收敛为工作集（full=false）；定点查询（tab=）命中即全量展开；
 				// full 展开受 limit（默认 50 封顶 500，超限报错）+ since 约束。验证错误
 				// （limit 超封顶/since 非法）由 ledgerView 抛出、catch 统一回报。
@@ -2409,7 +2400,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 				// codemode 管线（CODEMODE-PIPELINE 拍板单）：结构化出口 = ledgerView 裁剪出的管线消费
 				// 字段面。deliveries 取数 = 投影待处置（含 manual 标记）∪ 台账非 voided 记录（含终态），
 				// 与 applyEventOverlay 同一合流口径；不替脚本做过滤（模板层管）。
-				let ledgerAll = loadMergedDeliveryLedger(lastSessionId ?? "unknown");
+				let ledgerAll = loadMergedDeliveryLedgerStrict(lastSessionId ?? "unknown");
 				try {
 					const projOverlay = readProjection();
 					if (!projOverlay.degraded) applyEventOverlay(ledgerAll, projOverlay);
@@ -2455,6 +2446,20 @@ export default function boardExtension(pi: ExtensionAPI) {
 						}
 					}
 				}
+				// 计数一路化单③（2026-11-29）：哨兵（投影↔台账互核）随 tab_ledger 路径接线
+				// ——缺口必报警（reconcile 事件 + watchdog 反馈记录），一致零留痕；互核未
+				// 做完（skipped）如实随结构化结果回报，不静默。
+				const sentinel = reconcileLedgerSentinel({ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT });
+				const sentinelDetail = sentinel.gaps.length > 0 || sentinel.skipped
+					? {
+							gaps: sentinel.gaps.length,
+							...(sentinel.gaps.length > 0
+								? { byDirection: Object.entries(sentinel.gaps.reduce((m: Record<string, number>, g) => { m[g.direction] = (m[g.direction] ?? 0) + 1; return m; }, {})) }
+								: {}),
+							...(sentinel.alerted > 0 ? { alertedThisRun: sentinel.alerted } : {}),
+							...(sentinel.skipped ? { skipped: sentinel.skipped } : {}),
+						}
+					: undefined;
 				// 单 1 必修 3：账实对账（缺失投递 = 事件里没有、账本里有）随结构化结果回报
 				const rec = reconcileDeliveryEvents({ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT });
 				const recDetail = rec.missing.length > 0 || rec.skipped
@@ -2466,6 +2471,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 							}
 						: undefined;
 				const structured = structuredLedgerView(view, recDetail ? { reconcile: recDetail } : undefined);
+				if (sentinelDetail) structured.sentinel = sentinelDetail;
 				// 补录三十一：考古指引随回报（历史真源不在本工具，全量考古走事件日志/定点回放）
 				const guide =
 					"考古指引：历史真源 = events.jsonl + 处置台账文件；全量考古 grep 事件日志，定点回放用 tab_history（label/sessionId）。";

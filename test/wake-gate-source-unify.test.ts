@@ -21,7 +21,7 @@ process.env.PI_TAB_ORCHESTRA_STATE_ROOT = process.env.PI_TAB_ORCHESTRA_STATE_ROO
 process.env.PI_PPS_FOREGROUND_GATE = "off";
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -30,7 +30,6 @@ import {
 	changeKeyHash,
 	diffChangeSegments,
 	countPendingDeliveries,
-	unionPendingDeliveries,
 	renderBoard,
 	countsLine,
 	type TabRecord,
@@ -121,18 +120,18 @@ describe("③ manual 合流点单点判定", () => {
 		assert.equal(out.inCount, 1, "manual 剔除、非 manual 计入");
 	});
 
-	test("同 deliveryId 跨路只计一次（投影优先，台账只补缺）", () => {
-		const u = unionPendingDeliveries(
-			[{ id: "d1", kind: "结论" }],
-			[{ id: "d1", kind: "结论", manual: true }, { id: "d2", kind: "结论" }],
-		);
-		assert.equal(u.perLedgerOnly, 1, "台账只补投影缺失的 d2");
-		assert.deepEqual(u.all.map((d) => d.id), ["d1", "d2"]);
+	test("同 deliveryId 台账单源只计一次（合流已退役：取数面 = 台账唯一）", () => {
+		// 计数一路化后不再有「投影 + 台账」两路——重复 id 由台账唯一性（deliveries[id]
+		// 对象键）结构保证。此处断言新形状：台账单源原始集经同一谓词计数。
+		const u = countPendingDeliveries([
+			{ id: "d1", kind: "结论" },
+			{ id: "d2", kind: "结论" },
+		] as PendingDeliveryLike[]);
 		assert.equal(u.inCount, 2);
 	});
 
-	test("manual 在台账兜底路同样不计数（合流后单点过滤，无各路自滤）", () => {
-		const u = unionPendingDeliveries([], [{ id: "lm", kind: "结论", manual: true }]);
+	test("manual 在台账单源取数面同样不计数（谓词单点过滤，无各路自滤）", () => {
+		const u = countPendingDeliveries([{ id: "lm", kind: "结论", manual: true }] as PendingDeliveryLike[]);
 		assert.equal(u.inCount, 0, "manual 不进 inCount");
 	});
 
@@ -252,16 +251,15 @@ describe("⑤ 计数与判变键同源 + ⑥ 同刻连续 N≥3 渲染恒定", (
 });
 
 describe("引用形态瘦身判据（单⑤）", () => {
-	test("⑧兜底丢账信号留痕：台账兜底补进投影缺失记录 → signal:ledger-rescue 事件", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "wgsu-rescue-"));
+	test("⑧ 计数一路化·哨兵互核：台账有投影无（丢账）→ 缺口报警留痕；一致 → 零留痕", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "wgsu-sentinel-"));
 		process.env.PI_TAB_ORCHESTRA_STATE_ROOT = dir;
 		process.env.PI_TAB_ORCHESTRA_BOARD_DIR = dir;
 		try {
-			mkdirSync(join(dir, "events", "test-rescue"), { recursive: true });
-			// 事件流里只有 spawn（无 deliver）——台账有待处置记录 = 事件流丢账
-			writeFileSync(join(dir, "events", "test-rescue", "events.jsonl"),
-				JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-rescue", id: "e1", type: "spawn", tab: "wk-r", sessionId: "s-r", originSessionId: "sess-r" }) + "\n");
-			// 事件投影台账（delivery-ledger）：d-ghost 只在台账侧
+			mkdirSync(join(dir, "events", "test-sentinel"), { recursive: true });
+			// 事件流只有 spawn（无 deliver）——台账有待处置记录 = 事件流丢账（缺口必报警）
+			writeFileSync(join(dir, "events", "test-sentinel", "events.jsonl"),
+				JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-sentinel", id: "e1", type: "spawn", tab: "wk-r", sessionId: "s-r", originSessionId: "sess-r" }) + "\n");
 			mkdirSync(join(dir, "delivery-ledger"), { recursive: true });
 			writeFileSync(join(dir, "delivery-ledger", "sess-r.json"), JSON.stringify({
 				v: 1,
@@ -270,22 +268,32 @@ describe("引用形态瘦身判据（单⑤）", () => {
 					"d-ghost": { id: "d-ghost", tab: "wk-r", sessionId: "s-r", kind: "结论", settledAt: new Date().toISOString(), disposition: "待处置", history: [] },
 				},
 			}));
-			const { collectRecords } = await import("../board/board.ts");
-			collectRecords([], "sess-r");
-			// 读回事件日志找 signal:ledger-rescue（wake-gate 落点 slug 可能是本席 cwd
-			// 项目，扫全部 slug）
+			const { reconcileLedgerSentinel } = await import("../delivery/delivery-reconcile.ts");
+			const r1 = reconcileLedgerSentinel({ stateRoot: dir });
+			assert.equal(r1.gaps.length, 1, "缺口被哨兵抓到（台账有、投影无）");
+			assert.equal(r1.gaps[0]!.direction, "ledger-only");
+			assert.equal(r1.alerted, 1, "缺口必报警");
+			// 报警落双面留痕：reconcile 事件（tab 无 registry 归属时落 cwd fallback slug，
+			// 扫全部 slug）+ watchdog 反馈记录（kind=ledger-gap）
 			const evRoot = join(dir, "events");
-			let hits: string[] = [];
-			try {
-				for (const slug of readdirSync(evRoot)) {
-					try {
-						const raw = readFileSync(join(evRoot, slug, "events.jsonl"), "utf8");
-						hits.push(...raw.split("\n").filter((l) => l.includes("signal:ledger-rescue")));
-					} catch { /* 无日志 */ }
-				}
-			} catch { /* 无目录 */ }
-			assert.ok(hits.length >= 1, "丢账证据有留痕（不许静默接住）");
-			assert.ok(hits[0]!.includes("d-ghost"), "留痕带 deliveryId");
+			let raw = "";
+			for (const slug of readdirSync(evRoot)) {
+				const f = join(evRoot, slug, "events.jsonl");
+				if (existsSync(f)) raw += readFileSync(f, "utf8");
+			}
+			assert.ok(raw.includes("ledger-projection-gap") && raw.includes("d-ghost"), "reconcile 事件带 id");
+			const wdRaw = existsSync(join(dir, "watchdog", "events.json")) ? readFileSync(join(dir, "watchdog", "events.json"), "utf8") : "";
+			const wd = JSON.parse(wdRaw || "[]") as { id: string; kind: string; deliveryId?: string }[];
+			assert.ok(wd.some((w) => w.kind === "ledger-gap" && w.deliveryId === "d-ghost"), "watchdog 反馈记录落 kind=ledger-gap");
+			// 同缺口重跑不重复报（去重）；一致 → 零新增留痕
+			const r2 = reconcileLedgerSentinel({ stateRoot: dir });
+			assert.equal(r2.alerted, 0, "同 id 已报过不重复");
+			// 清掉缺口 → 互核一致 → 零留痕（正常启动零留痕纪律）
+			writeFileSync(join(dir, "delivery-ledger", "sess-r.json"), JSON.stringify({ v: 1, updatedAt: new Date().toISOString(), deliveries: {} }));
+			const r3 = reconcileLedgerSentinel({ stateRoot: dir });
+			assert.deepEqual(r3.gaps, []);
+			assert.equal(r3.alerted, 0);
+			assert.equal(r3.skipped, undefined);
 		} finally {
 			delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 			delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;

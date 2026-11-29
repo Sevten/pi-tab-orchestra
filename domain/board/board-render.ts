@@ -67,52 +67,11 @@ export interface PendingDeliveryLike {
 }
 
 /**
- * 待处置投递并集（单 5 · 台账兜底，2026-11-11 红单；wake-gate-source-unify 单③
- * 2026-11-29 收敛为合流点唯一实现）：投影（deliver 事件 fold）是权威态，但**事件缺失时
- * 不得吞账**——台账里有、事件里没有的待处置投递同样必须进看板。
- * 
- * **合流点语义（单③，禁止各路自己 filter）**：按 deliveryId 合并去重（投影优先，
- * 台账只补投影缺失的 id）→ 返回统一原始集 + `perLedgerOnly`（>0 即事件流丢账证据）；
- * terminal/manual/state 过滤**不在本函数**——调用方用 `countPendingDeliveries`
- * 统一可见性谓词计数（三路合流后单点过滤，计数与判变键同源）。
- * 只做纯计算：voided/已处置的过滤由调用方（已 applyEventOverlay 的台账）完成。
- */
-export function unionPendingDeliveries(
-	projected: readonly PendingDeliveryLike[],
-	ledged: readonly PendingDeliveryLike[],
-): { all: PendingDeliveryLike[]; inCount: number; inQuestions: number; perLedgerOnly: number } {
-	const seen = new Set<string>();
-	const all: PendingDeliveryLike[] = [];
-	for (const d of projected) {
-		if (!d.id || seen.has(d.id)) continue;
-		seen.add(d.id);
-		all.push(d);
-	}
-	let perLedgerOnly = 0;
-	for (const d of ledged) {
-		if (!d.id || seen.has(d.id)) continue;
-		seen.add(d.id);
-		all.push(d);
-		perLedgerOnly++;
-	}
-	const counted = countPendingDeliveries(all);
-	return {
-		all,
-		inCount: counted.inCount,
-		inQuestions: counted.inQuestions,
-		perLedgerOnly,
-	};
-}
-
-/**
- * 统一待处置可见性谓词 + 计数（wake-gate-source-unify 单③合流点收敛，
- * 2026-11-29 用户拍板「改形状，不是补两处过滤」）：投影 / ledgerPending /
- * orphanLedgerPending 三路合流后的**唯一**过滤计数点——
- * ① terminal（voided/已处置）由上游（applyEventOverlay 后的台账/投影 fold）剔除，
- *    本层再防御性剔除 voided 形状（DeliveryRecord 带 voided 时隐藏）；
- * ② manual（真人键盘驱动的回合收尾投递）不进任何计数面（件三口径，单点判定）；
- * ③ 可定位性由 splitLocatablePending 分流（unlocatable 不计数不唤醒，同单 6 口径）。
- * 判变键/头部 totals/行计数全部消费本函数——禁止任何调用点自行 filter kind/manual。
+ * 统一待处置可见性谓词 + 计数（wake-gate-source-unify 单③合流点收敛，2026-11-29；
+ * 计数一路化单·件五 2026-11-29：取数面 = 台账唯一计数源，投影退役出计数（unionPendingDeliveries
+ * 已删除——原「投影优先合流」过渡形态不再存在；去重由台账 deliveries 对象键结构保证）。
+ * 本层仍为**唯一**过滤计数点（manual/terminal/voided），计数与判变键同源；可定位性由
+ * splitLocatablePending 分流（unlocatable 不计数不唤醒，同单 6 口径）。
  */
 export function countPendingDeliveries(
 	records: readonly (PendingDeliveryLike & { manual?: boolean; voided?: unknown; disposition?: string })[],
@@ -1092,6 +1051,9 @@ export function renderBoard(
 		debtOnly?: boolean;
 		ownership?: OwnershipSummary;
 		projectionDegraded?: string;
+		/** 计数不可用（ledger-single-source-counting 单·件五，2026-11-29）：台账读失败
+		 *  的 fail-closed 告警文案；在场时渲染「⚠ 计数不可用」行（头部计数不可信）。 */
+		countingUnavailable?: string;
 		project?: string;
 		detailKind?: string;
 		/** 身份标签集（registry 机械取）：label → tag；缺省不标身份列（空串）。 */
@@ -1269,7 +1231,10 @@ const indexCol = (label: string): string => {
 			opts?.homeProject !== undefined && slimByLabels(r);
 		const lc = slimForeignPm ? null : liveCols(r.live, nowMs);
 		const tag = isSelf ? selfIdentityTag! : identityOf(r.label);
-		const phase = `${mechPhaseOf(r)}${!slimForeignPm && mechPhaseOf(r) === "回合内" ? toolRunningTag(r.live, nowMs) : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}` +
+		// 孤儿降级渲染分类（ledger-single-source-counting 单·件四/五，2026-11-29）：
+		// 孤儿投递行不再独立成行——孤儿分类只影响渲染标注（状态列缀「孤儿账」），
+		// 行仍按常规活窗/欠账分区规则进区（isLiveOrDebtRow 义务判据照旧）。
+		const phase = `${mechPhaseOf(r)}${r.orphanDeliveryRow ? "（孤儿账）" : ""}${!slimForeignPm && mechPhaseOf(r) === "回合内" ? toolRunningTag(r.live, nowMs) : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}` +
 			(isAnomalousRow(r, opts) ? " · ⚠异常" : "");
 		rows.push({
 			index: indexCol(r.label),
@@ -1365,6 +1330,9 @@ const indexCol = (label: string): string => {
 		}
 	}
 	if (opts?.projectionDegraded) lines.push(`事件投影不可用（${opts.projectionDegraded}）：读数回退旧台账口径，未虚计`);
+	// 计数不可用告警行（ledger-single-source-counting 单·件五，2026-11-29）：台账单源
+	// 计数后，台账不可读 = fail-closed（计数清零静默即吞账）——渲染层如实告警，不猜。
+	if (opts?.countingUnavailable) lines.push(`⚠ 计数不可用（台账不可读：${opts.countingUnavailable}）——待处置/待我回答计数不可信，不据此唤醒`);
 	return lines.join("\n");
 }
 
@@ -1409,7 +1377,11 @@ export function diffChangeSegments(prev: BoardChangeSegments | undefined, next: 
 const CHANGE_SEG_MAX = 80;
 
 /** 稳定段拼装（判定与留痕同一出口；段值截断，字段名稳定）。 */
-export function boardChangeSegments(records: TabRecord[], ownership?: OwnershipSummary, opts?: { homeProject?: string; registryPath?: string }): BoardChangeSegments {
+export function boardChangeSegments(
+	records: TabRecord[],
+	ownership?: OwnershipSummary,
+	opts?: { homeProject?: string; registryPath?: string; countingUnavailable?: string },
+): BoardChangeSegments {
 	const wl = windowHeldLabels(ownership);
 	const live: TabRecord[] = [];
 	const debt: TabRecord[] = [];
@@ -1447,7 +1419,12 @@ export function boardChangeSegments(records: TabRecord[], ownership?: OwnershipS
 		`live:${live.length}`,
 		`pending:${pendingTotal}`,
 	];
-	return { rows: [...stable(live), ...stable(debt), ...stable(history)], counters };
+	// 计数不可用段（ledger-single-source-counting 单·件五，2026-11-29）：pending 段
+	// 与计数同源之外，计数不可用态本身进键——「计数不可用 ↔ 计数恢复」即变化
+	// （fail-closed 态翻转必须被呈现面看见；countingUnavailable 文案含 reason，
+	// reason 变化亦翻转，不静默）。
+	const countingSeg = opts?.countingUnavailable ? `counting:unavailable` : `counting:ok`;
+	return { rows: [...stable(live), ...stable(debt), ...stable(history)], counters: [...counters, countingSeg] };
 }
 
 /** 兼容形态（旧签名）：boardChangeKey 保留 string 形态供既有调用方/测试消费。 */
@@ -1663,6 +1640,8 @@ export interface LedgerStructuredView {
 	summary: { total: number; running: number; pendingDeliveries: number; pendingQuestions: number };
 	tabs: LedgerStructuredTab[];
 	reconcile?: { lostDeliveries: number; reportedThisRun: number; tabs: string[]; skipped?: string };
+	/** 计数一路化单③（2026-11-29）：哨兵互核缺口面（缺口必报警；一致 = 字段缺席）。 */
+	sentinel?: { gaps: number; byDirection?: [string, number][]; alertedThisRun?: number; skipped?: string };
 }
 
 /**

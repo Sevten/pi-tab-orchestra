@@ -17,6 +17,7 @@
 import { MAILBOX_DIR, writeMailChecked, DELIVERY_KINDS, type DeliveryKind, type DeliveryPayload, type Mail } from "./mailbox.ts";
 import { writeDeliverEvent, fixedStateRoot, shortBusId } from "../core/events.ts";
 import { debugLog } from "../core/debug.ts";
+import { loadDeliveryLedger, recordDelivery, saveDeliveryLedger, withDeliveryLedgerLock } from "../domain/dispositions.ts";
 import { readSessionReading, clipMessage } from "../domain/session-reader.ts";
 import { collectEvidence, execGit, type GitRunner } from "../domain/evidence.ts";
 import { findLastEnter, type EntryLike } from "../core/breadcrumbs.ts";
@@ -201,6 +202,25 @@ export async function deliverOnSettle(deps: SettleDeliveryDeps): Promise<SettleD
 	// deliveryId = 短总线 id（对账/处置键，≤20 字符）。写失败按 emitEvent 口径
 	// 降级（degraded 留证，不阻断投递、不静默——失败可观测面三处可见）。
 	const deliveryId = shortBusId();
+	// 计数一路化（ledger-single-source-counting 单②，2026-11-29 拍板）：台账同步写
+	// ——台账是唯一计数源，事件流只是投影/互核面。写台账与写事件**同 id 同刻**，
+	// 哨兵（reconcileLedgerSentinel）据此互核两侧。台账写失败不静默：debugLog +
+	// 投递照常（事件仍在，哨兵会把「台账缺」报出来——方向反转，缺口必报警）。
+	try {
+		syncDeliveryToLedger({
+			id: deliveryId,
+			tab: deps.label ?? "tab",
+			sessionId: deps.tabSessionId,
+			kind,
+			summary: oneLineOutcome(reply.text, 40),
+			...(deps.lastClaimedDownlinkId ? { inReplyTo: deps.lastClaimedDownlinkId } : {}),
+			...(deps.manual ? { manual: true } : {}),
+			settledAt: at,
+			...(deps.originSessionId ? { originSessionId: deps.originSessionId } : {}),
+		});
+	} catch (err) {
+		debugLog("[delivery]", `delivery ledger sync failed (delivery continues, sentinel will alert the gap): ${err instanceof Error ? err.message : String(err)}`);
+	}
 	try {
 		writeDeliverEvent({
 			deliveryId,
@@ -239,6 +259,52 @@ export async function deliverOnSettle(deps: SettleDeliveryDeps): Promise<SettleD
 function projectNameOf(cwd: string): string {
 	const norm = cwd.replace(/\/+$/, "");
 	return (norm.split("/").pop() || norm) || "/";
+}
+
+/**
+ * 计数一路化（ledger-single-source-counting 单②）：投递即同步入处置台账——
+ * 台账是唯一计数源，deliver 事件只是投影/互核面；两侧同 id 同刻，哨兵
+ * （reconcileLedgerSentinel）据此互核。按 origin 会话文件归属落盘（与其他
+ * 写点同源：dispatch 契约带 originSessionId；缺 origin 的投递不入台账，
+ * 投影侧同样不建债——口径对称，哨兵不误报）。幂等：同 id 已在则跳过。
+ */
+export function syncDeliveryToLedger(rec: {
+	id: string;
+	tab: string;
+	sessionId: string;
+	kind: string;
+	summary?: string;
+	inReplyTo?: string;
+	manual?: boolean;
+	originSessionId?: string;
+	settledAt: string;
+}): void {
+	// manual（真人键盘驱动的回合收尾）不入台账：件三口径——manual 不进任何计数
+	// 面，入账只会制造哨兵噪声。派遣锚点 = dispatch 契约的 originSessionId；
+	// 无 origin = 对话型投递，同样不入账（投影侧也不建债，口径对称）。
+	if (rec.manual || !rec.originSessionId) return;
+	const origin = rec.originSessionId;
+	const at = rec.settledAt;
+	const write = (): void => {
+		const ledger = loadDeliveryLedger(origin);
+		if (ledger.deliveries[rec.id]) return; // 幂等
+		recordDelivery(
+			ledger,
+			{
+				id: rec.id,
+				tab: rec.tab,
+				sessionId: rec.sessionId,
+				kind: rec.kind,
+				...(rec.summary ? { summary: rec.summary } : {}),
+				...(rec.inReplyTo ? { inReplyTo: rec.inReplyTo } : {}),
+				...(rec.manual ? { manual: true } : {}),
+				settledAt: rec.settledAt,
+			},
+			at,
+		);
+		saveDeliveryLedger(origin, ledger);
+	};
+	withDeliveryLedgerLock(origin, write);
 }
 
 /* ------------------------------------------------------------------ */
