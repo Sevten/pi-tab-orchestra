@@ -40,6 +40,11 @@ export interface CloseDecisionInput {
 	ledgerStatus: CloseLedgerStatus;
 	force: boolean;
 	reason: string | undefined;
+	/** codemode 安全边界（CODEMODE-PIPELINE §3.3）：脚本发起的 close（嵌套调用）必须
+	 *  显式 confirmClosingViaScript: true，否则拒——防止批量脚本扫光全账式关窗。 */
+	confirmClosingViaScript?: boolean;
+	/** 调用形态：script（codemode 嵌套调用，带 parentToolCallId）| direct（模型直接调）。 */
+	viaScript?: boolean;
 }
 
 export type CloseDecision =
@@ -56,6 +61,15 @@ export function decideClose(input: CloseDecisionInput): CloseDecision {
 	const reason = input.reason?.trim();
 	if (!reason) {
 		return { ok: false, error: "reason is required: every close/kill is audited into the ledger (who, why, when)." };
+	}
+	// codemode 安全边界（CODEMODE-PIPELINE §3.3 拍板）：脚本发起的 close 必须带显式
+	// confirmClosingViaScript: true（脚本内 close 需确认字段，否则拒）——批量关窗
+	// 额外门槛，脚本不可静默扫窗。模型直接调用不经此门。
+	if (input.viaScript === true && input.confirmClosingViaScript !== true) {
+		return {
+			ok: false,
+			error: "script-initiated close refused: pass confirmClosingViaScript: true explicitly in the script call (codemode safety gate, CODEMODE-PIPELINE §3.3). Before closing, print your close intent (label/reason) with text() for the audit trail.",
+		};
 	}
 	const tab = input.tab;
 	if (!tab) {

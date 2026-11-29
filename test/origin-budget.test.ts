@@ -32,7 +32,7 @@ test("计数：非豁免工具计数（bash/edit/write 及任意第三方），�
 test("豁免制（2026-11-17 翻转）：只读与本扩展工具豁免，未列出一律计数（含第三方扩展工具）", () => {
 	const b = new OriginBudget(cfg());
 	// 纯只读 + 本扩展自有工具：不计数
-	for (const t of ["read", "grep", "find", "ls", "tab_board", "tab_history", "portfolio", "tab_ack", "tab_spawn", "tab_message", "tab_steer", "tab_abort", "tab_close", "tab_urgent", "tab_handoff", "tab_reopen", "tab_remodel", "list_tabs", "list_sessions", "watchdog_events", "switch_here", "migrate_sessions", "route", "go"]) {
+	for (const t of ["read", "grep", "find", "ls", "tab_board", "tab_history", "tab_ledger", "tab_ack", "tab_spawn", "tab_message", "tab_steer", "tab_abort", "tab_close", "tab_urgent", "tab_handoff", "tab_reopen", "tab_remodel", "list_tabs", "list_sessions", "watchdog_events", "switch_here", "migrate_sessions", "route", "go"]) {
 		assert.equal(b.onToolCall(t), false, `${t} 应在豁免清单内（不计数）`);
 	}
 	// 黑名单时代的三种工具照旧计数（非豁免即计）

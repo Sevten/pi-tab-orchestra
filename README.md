@@ -125,7 +125,7 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 尾部追加一行提醒（考虑 `tab_spawn` 派遣）——**只提醒，永不拦截**（硬拦截已退役）。
 用户也能看见：状态栏常驻一行 `预算 N/3`（达阈带 `⚠`），达阈那一次另有一条通知。
 
-- **计数口径 = 豁免制**：豁免 `read/grep/find/ls` 与本扩展自有工具（`tab_*`/`portfolio`/
+- **计数口径 = 豁免制**：豁免 `read/grep/find/ls` 与本扩展自有工具（`tab_*`/`tab_ledger`/
   `list_*`/`route`/`go` 等），**未列出的工具一律计数**（含 bash/edit/write 与任何第三方
   扩展工具如 web_search/MCP）。
 - **启用口径 = 席位**：origin 席与 registry 钉座 `seat=pm` 启用；纯 worker 席不启用

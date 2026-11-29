@@ -201,7 +201,7 @@ export interface TabRecord {
 	closedBy?: string;
 	closedReason?: string;
 	/** GC 对账（补录十七）：相位=running 但窗口消亡且无存活进程时的推断标记。
-	 *  行保留（审计/portfolio 复盘），只是不计入「在跑」。 */
+	 *  行保留（审计/tab_ledger 复盘），只是不计入「在跑」。 */
 	deadAt?: string;
 	deadReason?: string;
 	/** 快照无主标注（补录十九）：渲染时归属判定无持有者的快照行。仅内存视图，
@@ -1339,8 +1339,8 @@ const indexCol = (label: string): string => {
 	}
 	if ((opts?.historyFold ? opts.historyFold.total : zones.history.length) > 0 && opts?.collapse !== false) {
 		const fold = opts?.historyFold
-			? `…历史 ${opts.historyFold.total} 单（限显 ${opts.historyFold.shown}，--full 或 /portfolio 展开）`
-			: `…历史 ${zones.history.length} 单（--full 或 /portfolio 展开）`;
+			? `…历史 ${opts.historyFold.total} 单（限显 ${opts.historyFold.shown}，--full 或 /tab_ledger 展开）`
+			: `…历史 ${zones.history.length} 单（--full 或 /tab_ledger 展开）`;
 		lines.push(fold);
 	}
 	if (opts?.ownership) {
@@ -1513,7 +1513,7 @@ export function countsStateOf(records: TabRecord[], opts?: { ownership?: Ownersh
  * 无任何活窗且无欠账时单行 `活窗 0 · 无欠账`。周期推送退役：只挂 input 事件判变注入。
  */
 /* ------------------------------------------------------------------ */
-/* portfolio 只读工具（DESIGN-final §7 Phase 7）                      */
+/* tab_ledger 只读工具（DESIGN-final §7 Phase 7）                      */
 /* ------------------------------------------------------------------ */
 
 export type TabTimelineEventKind =
@@ -1522,7 +1522,7 @@ export type TabTimelineEventKind =
 	| "report"
 	| "exited"
 	| "closed"
-	// 补录十七（§6）：投递→处置时间线两事件（dispositions 由 portfolio 消费方注入）
+	// 补录十七（§6）：投递→处置时间线两事件（dispositions 由 tab_ledger 消费方注入）
 	| "delivered"
 	| "disposed";
 
@@ -1584,16 +1584,16 @@ export function extractTabEvents(entries: unknown[]): TabTimelineEvent[] {
 
 /* ---------------- 查询结果限量（补录三十一：查询工具结果爆炸治理，2026-11-17 拍板） ---------------- */
 
-/** portfolio full 视图默认限量（按 recency 倒序取最新）。 */
-export const PORTFOLIO_FULL_LIMIT_DEFAULT = 50;
-/** portfolio full 视图单次封顶（超限报错，提示改用筛选/真源考古）。 */
-export const PORTFOLIO_FULL_LIMIT_CAP = 500;
+/** tab_ledger full 视图默认限量（按 recency 倒序取最新）。 */
+export const LEDGER_FULL_LIMIT_DEFAULT = 50;
+/** tab_ledger full 视图单次封顶（超限报错，提示改用筛选/真源考古）。 */
+export const LEDGER_FULL_LIMIT_CAP = 500;
 /** tab_board full 展开默认限量。 */
 export const BOARD_FULL_LIMIT_DEFAULT = 100;
 /** tab_board full 展开单次封顶。 */
 export const BOARD_FULL_LIMIT_CAP = 500;
-/** portfolio 单字段（Outcome/Changes/Open items）截断长度；全文由 tab_history/events.jsonl 兜底。 */
-export const PORTFOLIO_FIELD_CAP = 120;
+/** tab_ledger 单字段（Outcome/Changes/Open items）截断长度；全文由 tab_history/events.jsonl 兜底。 */
+export const LEDGER_FIELD_CAP = 120;
 
 /** limit 解析：缺省取默认；>cap 报错（提示改用筛选或真源考古）；<=0 报错。 */
 export function resolveFullLimit(limit: number | undefined, dflt: number, cap: number): number {
@@ -1617,11 +1617,146 @@ export function recencyOf(r: TabRecord): string {
 }
 
 /** 单字段截断：超长截到 cap 字并以「…(N chars)」带账。 */
-export function truncatePortfolioField(s: string | undefined, cap = PORTFOLIO_FIELD_CAP): string | undefined {
+export function truncateLedgerField(s: string | undefined, cap = LEDGER_FIELD_CAP): string | undefined {
 	if (s == null) return undefined;
 	const one = s.replace(/\s+/g, " ").trim();
 	return one.length > cap ? `${one.slice(0, cap)}…(${one.length} chars, 全文 tab_history 定点拉取)` : one;
 }
+
+/* ------------------------------------------------------------------ */
+/* codemode 管线：结构化台账出口（tab_ledger outputSchema 数据面）        */
+/* ------------------------------------------------------------------ */
+
+/** 投递账目结构化条目（CODEMODE-PIPELINE §1.1：id/kind/state 必备，管线消费字段为准）。 */
+export interface LedgerDelivery {
+	id: string;
+	kind: string;
+	state: string;
+	summary?: string;
+	settledAt?: string;
+	manual?: boolean;
+}
+
+/** 结构化 tab 条目（精简字段：管线消费面；人读长字段 outcome/changes/openItems/timeline 不进）。 */
+export interface LedgerStructuredTab {
+	label: string;
+	project: string;
+	status: string;
+	seat?: "pm" | "worker";
+	pendingQuestions?: number;
+	deliveries: LedgerDelivery[];
+}
+
+/** codemode 脚本从 tab_ledger 拿到的结构化台账（structuredContent 形状）。 */
+export interface LedgerStructuredView {
+	generatedAt: string;
+	summary: { total: number; running: number; pendingDeliveries: number; pendingQuestions: number };
+	tabs: LedgerStructuredTab[];
+	reconcile?: { lostDeliveries: number; reportedThisRun: number; tabs: string[]; skipped?: string };
+}
+
+/**
+ * 结构化台账出口（tab_ledger 工具的 structuredContent 面，CODEMODE-PIPELINE 拍板单）：
+ * 从 ledgerView 的渲染视图裁剪出管线消费字段——deliveries 只含未 voided 的账目
+ * （投影 unacked（含 manual，逐条带标记）∪ 台账非终态非死信），state = 处置档位；
+ * manual/voided/终态照实呈现（模板过滤逻辑在脚本层/单测断言，工具不替脚本做判定）。
+ * pendingDeliveries（可定位性已分流）并入 deliveries；台账独有条目按 settledAt 归并去重。
+ * 纯函数可单测。
+ */
+export function structuredLedgerView(
+	view: ReturnType<typeof ledgerView>,
+	opts?: { reconcile?: LedgerStructuredView["reconcile"] },
+): LedgerStructuredView {
+	const summaryPendingDeliveries = view.tabs.reduce(
+		(acc, t) => acc + (t.deliveries?.pending ?? 0),
+		0,
+	);
+	return {
+		generatedAt: view.generatedAt,
+		summary: {
+			total: view.summary.total,
+			running: view.summary.running,
+			pendingDeliveries: summaryPendingDeliveries,
+			pendingQuestions: view.summary.pendingQuestions,
+		},
+		tabs: view.tabs.map((t) => {
+			const seen = new Set<string>();
+			const deliveries: LedgerDelivery[] = [];
+			// 投影侧待处置（unacked 并集产物，含 manual 标记）优先；台账侧逐条补缺（去重按 id）。
+			for (const pend of t.pendingDeliveries ?? []) {
+				if (seen.has(pend.id)) continue;
+				seen.add(pend.id);
+				const m = pend as typeof pend & { manual?: boolean };
+				deliveries.push({ id: pend.id, kind: pend.kind, state: "待处置", ...(pend.summary ? { summary: pend.summary } : {}), ...(pend.settledAt ? { settledAt: pend.settledAt } : {}), ...(m.manual === true ? { manual: true } : {}) });
+			}
+			for (const rec of t.deliveryRecords ?? []) {
+				if (seen.has(rec.id) || rec.voided) continue; // 死信防御性剔除（口径同 countPendingDeliveries）
+				seen.add(rec.id);
+				const manual = (rec as DeliveryRecord & { manual?: boolean }).manual === true;
+				deliveries.push({ id: rec.id, kind: rec.kind, state: rec.disposition, ...(rec.summary ? { summary: rec.summary } : {}), ...(rec.settledAt ? { settledAt: rec.settledAt } : {}), ...(manual ? { manual: true } : {}) });
+			}
+			const seat = (t as LedgerTab & { registrySeat?: "pm" | "worker" }).registrySeat;
+			return {
+				label: t.label,
+				project: t.project,
+				status: t.status,
+				...(seat ? { seat } : {}),
+				...(t.pendingQuestions ? { pendingQuestions: t.pendingQuestions } : {}),
+				deliveries,
+			};
+		}),
+		...(opts?.reconcile ? { reconcile: opts.reconcile } : {}),
+	};
+}
+
+/** codemode 管线 §1.1 schema（tab_ledger outputSchema）：与 structuredLedgerView 形状对齐（单测断言）。 */
+export const LEDGER_OUTPUT_SCHEMA = {
+	type: "object" as const,
+	properties: {
+		generatedAt: { type: "string" as const },
+		summary: {
+			type: "object" as const,
+			properties: {
+				total: { type: "number" as const },
+				running: { type: "number" as const },
+				pendingDeliveries: { type: "number" as const },
+				pendingQuestions: { type: "number" as const },
+			},
+			required: ["total", "running", "pendingDeliveries", "pendingQuestions"],
+		},
+		tabs: {
+			type: "array" as const,
+			items: {
+				type: "object" as const,
+				properties: {
+					label: { type: "string" as const },
+					project: { type: "string" as const },
+					status: { type: "string" as const },
+					seat: { type: "string" as const, enum: ["pm", "worker"] },
+					pendingQuestions: { type: "number" as const },
+					deliveries: {
+						type: "array" as const,
+						items: {
+							type: "object" as const,
+							properties: {
+								id: { type: "string" as const },
+								kind: { type: "string" as const },
+								state: { type: "string" as const },
+								summary: { type: "string" as const },
+								settledAt: { type: "string" as const },
+								manual: { type: "boolean" as const },
+							},
+							required: ["id", "kind", "state"],
+						},
+					},
+				},
+				required: ["label", "project", "status", "deliveries"],
+			},
+		},
+		reconcile: { type: "object" as const },
+	},
+	required: ["generatedAt", "summary", "tabs"],
+};
 
 /**
  * full 展开限量（tab_board 用）：活窗/欠账行全保留，历史（已结）行按 recency 倒序
@@ -1648,8 +1783,8 @@ export function boundHistoryRows(
 	return { rows: [...keep, ...shown], total: pool.length, shown: shown.length };
 }
 
-/** portfolio 条目：TabRecord 全量字段 + 该 tab 的事件时间线。 */
-export interface PortfolioTab {
+/** tab_ledger 条目：TabRecord 全量字段 + 该 tab 的事件时间线。 */
+export interface LedgerTab {
 	label: string;
 	project: string;
 	status: TabStatus;
@@ -1671,6 +1806,12 @@ export interface PortfolioTab {
 	pendingQuestions?: number;
 	/** §6 处置统计（补录十七）。 */
 	deliveries?: TabDispositions;
+	/** codemode 管线（structuredLedgerView 取数）：未 voided 的台账处置记录（含终态/欠账/追问）。 */
+	deliveryRecords?: DeliveryRecord[];
+	/** 未处置投递（单 2 可发现性，board.ts 取数并入）：逐条带 id + 机械摘要。 */
+	pendingDeliveries?: { id: string; kind: string; settledAt?: string; summary?: string }[];
+	/** 来源叠注（annotateRegistrySource 并入；structuredLedgerView 的 seat 取数面）。 */
+	registrySeat?: "pm" | "worker";
 	timeline: TabTimelineEvent[];
 }
 
@@ -1686,15 +1827,15 @@ export interface PortfolioTab {
  * status/debt 筛选两种模式都生效（语义与 tab_board 同名参数对齐）。
  * 单字段截断：Outcome/Changes/Open items 默认 120 字（fieldCap 可调）。
  */
-export function portfolioView(
+export function ledgerView(
 	records: TabRecord[],
 	events: TabTimelineEvent[],
 	now?: string,
 	dispositions?: DeliveryRecord[],
 	opts?: { full?: boolean; limit?: number; since?: string; status?: string; debt?: boolean; fieldCap?: number },
-): { generatedAt: string; summary: Record<TabStatus, number> & { total: number; pendingQuestions: number }; tabs: PortfolioTab[]; history?: { total: number; shown: number }; bounds?: { mode: "workset" | "full"; limit?: number; since?: string; fieldCap: number } } {
+): { generatedAt: string; summary: Record<TabStatus, number> & { total: number; pendingQuestions: number }; tabs: LedgerTab[]; history?: { total: number; shown: number }; bounds?: { mode: "workset" | "full"; limit?: number; since?: string; fieldCap: number } } {
 	const full = opts?.full ?? true; // 缺省 = 旧全量行为（工具层显式传 false 走工作集）
-	const fieldCap = opts == null ? undefined : (opts.fieldCap ?? PORTFOLIO_FIELD_CAP); // 旧签名不截字段（兼容）
+	const fieldCap = opts == null ? undefined : (opts.fieldCap ?? LEDGER_FIELD_CAP); // 旧签名不截字段（兼容）
 	// status/debt 筛选（两模式同生效）
 	let pool = records;
 	if (opts?.status) pool = pool.filter((r) => r.status === opts.status);
@@ -1708,7 +1849,7 @@ export function portfolioView(
 		pool = work;
 	} else if (opts != null) {
 		// full 展开限量：recency 倒序 + since 过滤 + limit 截取（opts 缺省 = 旧行为不限量）
-		const lim = resolveFullLimit(opts.limit, PORTFOLIO_FULL_LIMIT_DEFAULT, PORTFOLIO_FULL_LIMIT_CAP);
+		const lim = resolveFullLimit(opts.limit, LEDGER_FULL_LIMIT_DEFAULT, LEDGER_FULL_LIMIT_CAP);
 		const sinceTs = parseSinceParam(opts.since);
 		const sorted = [...pool].sort((a, b) => recencyOf(b).localeCompare(recencyOf(a)));
 		const filtered = sinceTs == null ? sorted : sorted.filter((r) => {
@@ -1746,10 +1887,10 @@ export function portfolioView(
 	}
 	const counts = { running: 0, reported: 0, exited: 0, closed: 0, "dead-inferred": 0, "orphan-snapshot": 0 } as Record<TabStatus, number>;
 	let pending = 0;
-	const tabs: PortfolioTab[] = pool.map((r) => {
+	const tabs: LedgerTab[] = pool.map((r) => {
 		counts[r.status]++;
 		pending += r.pendingQuestions ?? 0;
-		// 关闭审计事件（tab_close 写入台账字段，portfolio 时间线机械呈现）
+		// 关闭审计事件（tab_close 写入台账字段，tab_ledger 时间线机械呈现）
 		if (r.status === "closed" && r.closedAt) {
 			buckets.set(r.label, [
 				...(buckets.get(r.label) ?? []),
@@ -1772,9 +1913,9 @@ export function portfolioView(
 			...(r.closedReason ? { closedReason: r.closedReason } : {}),
 			...(r.deadAt ? { deadAt: r.deadAt, ...(r.deadReason ? { deadReason: r.deadReason } : {}) } : {}),
 			...(r.orphanAt ? { orphanAt: r.orphanAt, ...(r.orphanReason ? { orphanReason: r.orphanReason } : {}) } : {}),
-			...(fieldCap != null && r.outcome ? { outcome: truncatePortfolioField(r.outcome, fieldCap) } : r.outcome ? { outcome: r.outcome } : {}),
-			...(fieldCap != null && r.changes ? { changes: truncatePortfolioField(r.changes, fieldCap) } : r.changes ? { changes: r.changes } : {}),
-			...(fieldCap != null && r.openItems ? { openItems: truncatePortfolioField(r.openItems, fieldCap) } : r.openItems ? { openItems: r.openItems } : {}),
+			...(fieldCap != null && r.outcome ? { outcome: truncateLedgerField(r.outcome, fieldCap) } : r.outcome ? { outcome: r.outcome } : {}),
+			...(fieldCap != null && r.changes ? { changes: truncateLedgerField(r.changes, fieldCap) } : r.changes ? { changes: r.changes } : {}),
+			...(fieldCap != null && r.openItems ? { openItems: truncateLedgerField(r.openItems, fieldCap) } : r.openItems ? { openItems: r.openItems } : {}),
 			...(r.pendingQuestions ? { pendingQuestions: r.pendingQuestions } : {}),
 			...(r.deliveries ? { deliveries: r.deliveries } : {}),
 			timeline: buckets.get(r.label) ?? [],
@@ -1789,7 +1930,7 @@ export function portfolioView(
 	return {
 		...base,
 		history: { total: historyTotal, shown: pool.length },
-		bounds: { mode: full ? ("full" as const) : ("workset" as const), ...(full ? { limit: resolveFullLimit(opts.limit, PORTFOLIO_FULL_LIMIT_DEFAULT, PORTFOLIO_FULL_LIMIT_CAP) } : {}), ...(opts.since ? { since: opts.since } : {}), fieldCap: fieldCap ?? PORTFOLIO_FIELD_CAP },
+		bounds: { mode: full ? ("full" as const) : ("workset" as const), ...(full ? { limit: resolveFullLimit(opts.limit, LEDGER_FULL_LIMIT_DEFAULT, LEDGER_FULL_LIMIT_CAP) } : {}), ...(opts.since ? { since: opts.since } : {}), fieldCap: fieldCap ?? LEDGER_FIELD_CAP },
 	};
 }
 

@@ -11,7 +11,7 @@
  *   （exemptTools）内的一切工具调用一律计数——含 bash/edit/write 与任何第三方
  *   扩展工具（web_search/MCP/自定义工具……）。旧口径只数 [bash,edit,write]，
  *   其他扩展工具完全不计（实证：一回合三十次 web_search 零提醒）。豁免清单 =
- *   纯只读（read/grep/find/ls）+ 本扩展自有工具（tab_* / portfolio / list_* …，
+ *   纯只读（read/grep/find/ls）+ 本扩展自有工具（tab_* / tab_ledger / list_* …，
  *   它们本身就是「派出去」这个动作的载体，不该被催）。
  * - 软阈值（默认 3）：不拦截，第 N 次起在该次工具结果尾部追加提醒（考虑 tab_spawn 派遣），
  *   且**同时**经用户可见面（状态栏预算行 + 达阈值时的通知）告知——2026-11-17 实证：
@@ -52,9 +52,9 @@ export const DEFAULT_EXEMPT_READONLY = ["read", "grep", "find", "ls"];
 
 /** 本扩展自有工具：它们本身就是派遣/监督动作的载体，不计入预算。 */
 export const DEFAULT_EXEMPT_SELF_TOOLS = [
+	"tab_ledger",
 	"tab_board",
 	"tab_history",
-	"portfolio",
 	"tab_ack",
 	"tab_spawn",
 	"tab_message",

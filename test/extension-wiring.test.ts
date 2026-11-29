@@ -816,11 +816,11 @@ test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解
 });
 
 /**
- * 复审附带：portfolio 定点查询也是「拉取实际返回」——必须发 tab 级 read
+ * 复审附带：tab_ledger 定点查询也是「拉取实际返回」——必须发 tab 级 read
  * （无 deliveryId），否则异常未读/退场未读永远不清。
- * portfolio 工具由 board.ts 注册（不是 index.ts），故此处单独装 board 扩展。
+ * tab_ledger 工具由 board.ts 注册（不是 index.ts），故此处单独装 board 扩展。
  */
-test("portfolio 定点查询发 tab 级 read（清异常/退场未读），不带 deliveryId", async () => {
+test("tab_ledger 定点查询发 tab 级 read（清异常/退场未读），不带 deliveryId", async () => {
 	const stateRoot = mkdtempSync(join(tmpdir(), "pps-pf-state-"));
 	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = stateRoot;
 	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = stateRoot;
@@ -858,7 +858,7 @@ test("portfolio 定点查询发 tab 级 read（清异常/退场未读），不�
 			sessionManager: { getSessionId: () => "origin-pf", getEntries: () => [] },
 			ui: { notify() {} },
 		};
-		const res = await tools.get("portfolio")!.execute("1" as never, { tab: "tab-pf" } as never, undefined as never, undefined as never, ctx as never);
+		const res = await tools.get("tab_ledger")!.execute("1" as never, { tab: "tab-pf" } as never, undefined as never, undefined as never, ctx as never);
 		assert.match(String((res as { content: [{ text: string }] }).content[0].text), /tab-pf/, "查询命中");
 		const log = allEventsText(stateRoot);
 		const reads = log.split("\n").filter((l) => l.includes('"type":"read"')).map((l) => JSON.parse(l) as Record<string, unknown>);

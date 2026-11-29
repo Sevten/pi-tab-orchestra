@@ -64,6 +64,19 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			return undefined;
 		}
 	};
+	/** tab_ack 参数形状（execute 改 rest 传参后手写镜像；与上方 Type.Object 对齐）。 */
+	interface TabAckParams {
+		deliveryId?: string;
+		windowId?: string;
+		label?: string;
+		sessionId?: string;
+		deliveryIds?: string[];
+		outcomes?: string[];
+		from?: string;
+		outcome: string;
+		note?: string;
+		notes?: string[];
+	}
 	pi.registerTool({
 		name: "tab_ack",
 		label: "Acknowledge a tab delivery in the §6 disposition ledger",
@@ -86,7 +99,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				Type.String({ description: "tmux window id of a LIVE tab (from tab_board). Legacy path: acts on that tab's newest pending delivery. Single form only." }),
 			),
 			deliveryId: Type.Optional(
-				Type.String({ description: "Delivery id (from tab_board --detail / portfolio). Preferred identifier for the SINGLE form; works for closed/exited tabs." }),
+				Type.String({ description: "Delivery id (from tab_board --detail / tab_ledger). Preferred identifier for the SINGLE form; works for closed/exited tabs." }),
 			),
 			label: Type.Optional(
 				Type.String({ description: "Tab label (works offline). Single form: errors out if several pending deliveries match — pass deliveryId or deliveryIds instead." }),
@@ -96,7 +109,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			),
 			deliveryIds: Type.Optional(
 				Type.Array(Type.String(), {
-					description: "Batch by ids: list of delivery ids (from tab_board --detail / portfolio). Pair with outcomes[] (same length) or omit outcomes for same-outcome-for-all. Single invalid id fails alone, does not block the rest.",
+					description: "Batch by ids: list of delivery ids (from tab_board --detail / tab_ledger). Pair with outcomes[] (same length) or omit outcomes for same-outcome-for-all. Single invalid id fails alone, does not block the rest.",
 				}),
 			),
 			outcomes: Type.Optional(
@@ -118,7 +131,12 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				}),
 			),
 		}),
-		async execute(_id, params) {
+		async execute(...execArgs: unknown[]) {
+			const [_id, params] = execArgs as [string, TabAckParams];
+			// codemode 脚本发起留痕（CODEMODE-PIPELINE §3）：嵌套调用带 parentToolCallId
+			//（第 6 参 opts，本版 .d.ts 未声明时运行时仍传）→ by 加 " (via codemode script)"。
+			const callOpts = execArgs[5] as { parentToolCallId?: string } | undefined;
+			const viaScript = typeof callOpts?.parentToolCallId === "string" && callOpts.parentToolCallId !== "";
 			const rawOutcome = params.outcome as (typeof DISPOSITIONS)[number] | undefined;
 			if (rawOutcome !== undefined && !DISPOSITIONS.includes(rawOutcome)) {
 				return textResult(`Error: outcome must be one of ${DISPOSITIONS.join(" / ")}.`);
@@ -187,7 +205,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 					tab: target.tab,
 					outcome: outc,
 					...(note ? { note } : {}),
-					by: `${projectName(process.cwd())} origin`,
+					by: `${projectName(process.cwd())} origin${viaScript ? " (via codemode script)" : ""}`,
 					now: new Date().toISOString(),
 				});
 				if (!res.ok) return `✗ ${target.id}: ${res.error}`;
@@ -206,7 +224,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 					deliveryId: res.record.id,
 					disposition: res.record.disposition,
 					note: res.record.note,
-					by: `${projectName(process.cwd())} origin`,
+					by: `${projectName(process.cwd())} origin${viaScript ? " (via codemode script)" : ""}`,
 					// 离线处置留痕：无活窗（或投递来自已退 tab）时标 offline，审计可辨
 					offline: !liveLabel,
 					...(target.summary ? { summary: target.summary } : {}),
@@ -311,7 +329,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				tab: target.tab,
 				outcome,
 				...(params.note ? { note: params.note } : {}),
-				by: `${projectName(process.cwd())} origin`,
+				by: `${projectName(process.cwd())} origin${viaScript ? " (via codemode script)" : ""}`,
 				now: new Date().toISOString(),
 			});
 			if (!res.ok) return textResult(`Error: ${res.error}`);
@@ -328,7 +346,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				deliveryId: res.record.id,
 				disposition: res.record.disposition,
 				note: res.record.note,
-				by: `${projectName(process.cwd())} origin`,
+				by: `${projectName(process.cwd())} origin${viaScript ? " (via codemode script)" : ""}`,
 				// 离线处置留痕：无活窗（或投递来自已退 tab）时标 offline，审计可辨
 				offline: !liveLabel,
 				...(target.summary ? { summary: target.summary } : {}),

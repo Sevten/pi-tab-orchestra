@@ -2,7 +2,7 @@
  * projection — 读侧投影（BOARD-EVENTS-UNIFY.md §12 P2，§5 拍板）。
  *
  * 单一事实来源：TabView / DebtView 全部由事件日志 fold 得出，看板与
- * portfolio 切到投影读；旧 registry/ledger 本期保留为对照与回退（P3 退役）。
+ * tab_ledger 切到投影读；旧 registry/ledger 本期保留为对照与回退（P3 退役）。
  *
  * 纪律（红线）：
  * - 渲染路径永不读 blob 正文——本模块只用事件元数据（§11-2）；

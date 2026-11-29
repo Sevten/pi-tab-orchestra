@@ -11,7 +11,7 @@
  *  2. `reconcileDeliveryEvents({stateRoot})`：读盘核对；对新发现的缺失 id 发
  *     `reconcile` 事件（reason=delivery-event-missing，去重靠
  *     `<stateRoot>/degraded/reconcile-reported.json`，同 id 只报一次）；
- *     返回本轮缺失/新报计数，供 tab_board / portfolio 直接呈现。
+ *     返回本轮缺失/新报计数，供 tab_board / tab_ledger 直接呈现。
  *
  * 只读账本（P3a：旧格式账本只读回放），只追加 reconcile 事件，绝不改写/删除
  * 投递记录；对账本身失败不抛（辅助面）。
@@ -148,7 +148,7 @@ export function reconcileDeliveryEvents(opts: { stateRoot?: string; now?: string
 	return { missing, reported: fresh.length };
 }
 
-/** 一行供看板/portfolio 直接渲染的结论（无缺失 → undefined，不刷行）。 */
+/** 一行供看板/tab_ledger 直接渲染的结论（无缺失 → undefined，不刷行）。 */
 export function deliveryReconcileLine(r: DeliveryReconcileResult): string | undefined {
 	if (r.skipped) return `账目核对不可用：${r.skipped}`;
 	if (r.missing.length === 0) return undefined;

@@ -45,7 +45,10 @@ import {
 	dropStaleLabelReport,
 	mergeIntoLedger,
 	mergeSnapshots,
-	portfolioView,
+	ledgerView,
+	type LedgerTab,
+	structuredLedgerView,
+	LEDGER_OUTPUT_SCHEMA,
 	extractTabEvents,
 	pruneLedger,
 	renderBoard,
@@ -390,7 +393,7 @@ export function currentSnapshots(): {
 
 /**
  * 取数单一来源（收敛任务 2026-11-08）：提取 + 台账合并（TTL 清理）+ 快照合并。
- * /tab-board、活看板卡、agent 工具（tab_board/portfolio）全部经此函数取数——
+ * /tab-board、活看板卡、agent 工具（tab_board/tab_ledger）全部经此函数取数——
  * 任何视图的字段口径（含 ctx%）从这里出发，不再各自拼装。只读不落盘；
  * 落盘由 renderBoardText（渲染路径）负责。
  */
@@ -505,7 +508,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			list.push(rec);
 			byTab.set(rec.tab, list);
 			// 机械摘要（2026-11-11 未读层）：emit 时生成，投影回填到处置台账记录
-			//（portfolio / board --detail 逐条呈现；零 LLM）
+			//（tab_ledger / board --detail 逐条呈现；零 LLM）
 			const u = proj?.tabs.get(rec.tab)?.unacked.get(rec.id);
 			if (u?.summary && !rec.summary) rec.summary = u.summary;
 		}
@@ -2295,22 +2298,27 @@ export default function boardExtension(pi: ExtensionAPI) {
 
 
 	/* ------------------------------------------------------------ */
-	/* portfolio 只读工具（DESIGN §7 Phase 7：任务台账结构化查询）      */
+	/* tab_ledger 只读工具（任务台账结构化查询 + codemode 管线数据面）  */
 	/* ------------------------------------------------------------ */
 	// 场地兼容：老测试桩/降级环境可能没有 registerTool —— 有才注册（只读工具，缺了不影响看板）
 	if (typeof pi.registerTool === "function")
 		pi.registerTool({
-			name: "portfolio",
-		label: "Task portfolio ledger (read-only)",
+			name: "tab_ledger",
+		label: "Tab disposition ledger (read-only)",
 		description:
 			"Read-only structured view of the deterministic tab lifecycle ledger (§7 Phase 7): per-tab status " +
 			"(running/reported/exited/closed), report outcome & changes (commit), open items, pending questions, and an event " +
 			"timeline (question/answered/report/exited). Zero-LLM; rebuilt from session entries + persisted board ledgers + live snapshots, " +
 			"so it survives restarts and context compaction. " +
+			"**边界**：本工具 = 投递处置账目的结构化出口（disposition ledger 的查询口）；进程/席位归属查 tab_board。" +
 			"默认视图收敛为工作集（在跑 + 欠账/待处置/追问 + 待答），其余历史折一行计数；full=true 展开历史但受 limit " +
 			"（默认 50，按 recency 倒序取最新）与 since（ISO 日期）约束，单次封顶 500（超限报错，改用筛选或 grep " +
 			"events.jsonl 考古）。Outcome/Changes/Open items 单字段截 ~120 字（全文 tab_history 兜底）。 " +
-			"tab=<label> 定点查询：命中即全量展开（含已结 tab）。status/debt 筛选与 tab_board 同名参数对齐。",
+			"tab=<label> 定点查询：命中即全量展开（含已结 tab）。status/debt 筛选与 tab_board 同名参数对齐。 " +
+			"codemode 脚本拿 structuredContent（§1.1 精简 schema：id/kind/state 必备 + label/project/status/seat 管线消费字段；" +
+			"人读长字段不进 schema，要细节走 tab_history）。",
+			// runtime 支持（codemode/execute.js 读 tool.outputSchema），本版 .d.ts 未声明 → 结构兼容断言
+			...(LEDGER_OUTPUT_SCHEMA ? { outputSchema: LEDGER_OUTPUT_SCHEMA } : {}),
 		parameters: Type.Object({
 			tab: Type.Optional(Type.String({ description: "Optional tab label filter (exact or prefix match); matched tabs are shown in full." })),
 			full: Type.Optional(Type.Boolean({ description: "Expand settled history (bounded: default limit 50, cap 500, newest first). Default: workset only + one history-count line." })),
@@ -2334,16 +2342,34 @@ export default function boardExtension(pi: ExtensionAPI) {
 				const dispositions = Object.values(loadMergedDeliveryLedger(lastSessionId ?? "unknown").deliveries);
 				// 补录三十一：默认收敛为工作集（full=false）；定点查询（tab=）命中即全量展开；
 				// full 展开受 limit（默认 50 封顶 500，超限报错）+ since 约束。验证错误
-				// （limit 超封顶/since 非法）由 portfolioView 抛出、catch 统一回报。
+				// （limit 超封顶/since 非法）由 ledgerView 抛出、catch 统一回报。
 				const bounded = filter
 					? { full: true } // 定点查询 = 全量展开该 tab（小结果集，不折行）
 					: { full: params.full === true, ...(params.limit != null ? { limit: params.limit } : {}), ...(params.since ? { since: params.since } : {}), ...(params.status ? { status: params.status } : {}), ...(params.debt === true ? { debt: true } : {}) };
-				const view = portfolioView(selected, extractTabEvents(entries), new Date().toISOString(), dispositions, bounded);
+				const view = ledgerView(selected, extractTabEvents(entries), new Date().toISOString(), dispositions, bounded);
+				// codemode 管线（CODEMODE-PIPELINE 拍板单）：结构化出口 = ledgerView 裁剪出的管线消费
+				// 字段面。deliveries 取数 = 投影待处置（含 manual 标记）∪ 台账非 voided 记录（含终态），
+				// 与 applyEventOverlay 同一合流口径；不替脚本做过滤（模板层管）。
+				let ledgerAll = loadMergedDeliveryLedger(lastSessionId ?? "unknown");
+				try {
+					const projOverlay = readProjection();
+					if (!projOverlay.degraded) applyEventOverlay(ledgerAll, projOverlay);
+				} catch {
+					/* 投影不可用：按台账口径出结构化面 */
+				}
+				const overlayRecords = Object.values(ledgerAll.deliveries).filter((d) => !d.voided);
+				for (const t of view.tabs) {
+					const rec = t as LedgerTab & { registrySeat?: "pm" | "worker" };
+					t.deliveryRecords = overlayRecords.filter((d) => d.tab === t.label);
+					// registry 席位（annotateRegistrySource 已并到 records 上，经 selected 传入 view）
+					const seat = (selected.find((s) => s.label === t.label) as TabRecord & { registrySeat?: "pm" | "worker" } | undefined)?.registrySeat;
+					if (seat) rec.registrySeat = seat;
+				}
 				if (filter && selected.length === 0) {
 					const known = records.map((r) => r.label).join(", ") || "(none)";
 					return textResult(`No tab matches "${filter}". Known labels: ${known}`);
 				}
-				// 未读层销读（2026-11-11 拍板）：portfolio 定点查询 = origin 实际查看过
+				// 未读层销读（2026-11-11 拍板）：tab_ledger 定点查询 = origin 实际查看过
 				// 该 tab → 该 tab 全部未读投递销读（机械，零 LLM）
 				if (filter) {
 					const proj = readProjection();
@@ -2351,7 +2377,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 						for (const r of selected) {
 							const t = projectionRowFor(proj, { label: r.label, sessionId: r.sessionId });
 							if (!t) continue;
-							// tab 级 read（2026-11-11 复审附带）：经 portfolio 定点查看同样要销
+							// tab 级 read（2026-11-11 复审附带）：经 tab_ledger 定点查看同样要销
 							// 异常未读/退场未读（非投递类），与「拉取实际返回即销」同口径。
 							try {
 								emitEvent({ type: "read", tab: r.label, ...(t.sessionId ? { sessionId: t.sessionId } : {}), ...(r.project ? { project: r.project } : {}), by: "origin" }, {});
@@ -2372,23 +2398,25 @@ export default function boardExtension(pi: ExtensionAPI) {
 				}
 				// 单 1 必修 3：账实对账（缺失投递 = 事件里没有、账本里有）随结构化结果回报
 				const rec = reconcileDeliveryEvents({ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT });
-				const withReconcile = rec.missing.length > 0 || rec.skipped
+				const recDetail = rec.missing.length > 0 || rec.skipped
 					? {
-							...view,
-							reconcile: {
 								lostDeliveries: rec.missing.length,
 								reportedThisRun: rec.reported,
 								tabs: [...new Set(rec.missing.map((m) => m.tab))],
 								...(rec.skipped ? { skipped: rec.skipped } : {}),
-							},
-						}
-						: view;
+							}
+						: undefined;
+				const structured = structuredLedgerView(view, recDetail ? { reconcile: recDetail } : undefined);
 				// 补录三十一：考古指引随回报（历史真源不在本工具，全量考古走事件日志/定点回放）
 				const guide =
 					"考古指引：历史真源 = events.jsonl + 处置台账文件；全量考古 grep 事件日志，定点回放用 tab_history（label/sessionId）。";
-				return textResult(JSON.stringify(withReconcile, null, 2) + "\n" + guide);
+				return {
+					content: [{ type: "text" as const, text: JSON.stringify(view, null, 2) + "\n" + guide }],
+					details: undefined,
+					structuredContent: structured,
+				};
 			} catch (err) {
-				return textResult(`Error building portfolio: ${err instanceof Error ? err.message : String(err)}`);
+				return textResult(`Error building tab_ledger: ${err instanceof Error ? err.message : String(err)}`);
 			}
 		},
 	});

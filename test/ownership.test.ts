@@ -254,7 +254,7 @@ describe("补录二十八 三区呈现", () => {
 		// 机械对账拍板 C（2026-11-24）：无主快照行无窗即死——ghost 三行全标 dead-inferred，
 		// 不再有「空闲（快照）」异常行；其待处置义务由 board.ts 孤儿投递行层呈现（非本纯函数层）。
 		assert.ok(!/\| ghost-1 +\|/.test(text) && !/\| ghost-2 +\|/.test(text) && !/\| ghost-debt +\|/.test(text), "无主快照行死亡后不进视图");
-		assert.match(text, /…历史 3 单（--full 或 \/portfolio 展开）/, "死亡快照行折进历史计数");
+		assert.match(text, /…历史 3 单（--full 或 \/tab_ledger 展开）/, "死亡快照行折进历史计数");
 		assert.match(text, /\[tab 看板\] 活窗 1 · 待处置 2 · 待我回答 1 · 异常 0/, "头部四段：活窗 1 · 待处置只余 debt-exited 的 2（无主快照已死，异常 0）");
 	});
 

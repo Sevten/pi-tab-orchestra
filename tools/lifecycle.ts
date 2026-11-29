@@ -283,8 +283,16 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 			force: Type.Optional(
 				Type.Boolean({ description: "Kill the window even mid-run (append-only session files keep everything written). Default false." }),
 			),
+			confirmClosingViaScript: Type.Optional(
+				Type.Boolean({ description: "Required ONLY for codemode script-initiated closes: pass true explicitly (safety gate). Direct model calls omit it." }),
+			),
 		}),
-		async execute(_id, params, _signal, _onUpdate, ctx) {
+		async execute(...execArgs: unknown[]) {
+			const [_id, params, _signal, _onUpdate, ctx] = execArgs as [unknown, { windowId: string; reason: string; force?: boolean; confirmClosingViaScript?: boolean }, AbortSignal | undefined, unknown, import("@earendil-works/pi-coding-agent").ExtensionContext];
+			// codemode 安全边界来源判定：嵌套调用带 parentToolCallId（第 6 参 opts；本版
+			// .d.ts 未声明时运行时仍传——结构兼容读取）。
+			const callOpts = execArgs[5] as { parentToolCallId?: string } | undefined;
+			const viaScript = typeof callOpts?.parentToolCallId === "string" && callOpts.parentToolCallId !== "";
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const reason = params.reason?.trim();
 			const alive = await tmux.listWindows();
@@ -326,6 +334,9 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 				ledgerStatus,
 				force: params.force === true,
 				reason,
+				// codemode 安全边界（CODEMODE-PIPELINE §3.3）：嵌套调用（parentToolCallId 在场）
+				// = 脚本发起；直接模型调用无该字段。仅脚本路径要求显式确认字段。
+				...(viaScript ? { viaScript: true, confirmClosingViaScript: params.confirmClosingViaScript === true } : {}),
 			});
 			if (!decision.ok) return textResult(`Error: ${decision.error}`);
 			const label = tab!.label;
@@ -372,7 +383,7 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 					: {}),
 			});
 			const unfinishedNote = decision.unfinished
-				? ` The tab had unfinished work — it is recorded as an open item in the ledger (portfolio shows it); re-dispatch when appropriate.`
+				? ` The tab had unfinished work — it is recorded as an open item in the ledger (tab_ledger shows it); re-dispatch when appropriate.`
 				: "";
 			// §6 软提醒（补录十七）：该 tab 还有未处置投递 → 提示但不硬拒（放行）。
 			// 单 2 S3：提醒升级为**可直接执行的 tab_ack 清单**（离线处置可用，不再需要活窗）。

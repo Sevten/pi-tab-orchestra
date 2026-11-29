@@ -5,7 +5,7 @@
  * 四笔同形态）：
  *
  *   条目 N     custom_message  customType=tab-counts  details.source="input"
- *              content="[tab 计数] 活窗 0 · 无欠账（明细 tab_board / portfolio）"
+ *              content="[tab 计数] 活窗 0 · 无欠账（明细 tab_board / tab_ledger）"
  *   条目 N+1   message user     content="[tab 计数] 活窗 0 · 无欠账…\n（看板唤醒：用户已沉默 ≥10 分钟且有看板变化，请处置或继续）"
  *
  * 即：**空唤醒 = 一次 ticker 起的 LLM 回合**，而注入走的是本扩展的 input 搭便车线
@@ -38,7 +38,7 @@ import { makeLiveHarness, liveCtx, sleepMs, cleanupLive } from "./helpers/live-h
 process.env.PI_PPS_FOREGROUND_GATE = "off";
 
 describe("wakeDeliveryForm（纯函数三选一）", () => {
-	const BLANK = "[tab 计数] 活窗 0 · 无欠账（明细 tab_board / portfolio）";
+	const BLANK = "[tab 计数] 活窗 0 · 无欠账（明细 tab_board / tab_ledger）";
 	const ROW = "[tab 看板] 活窗 1 · 挂账 0 · 待处置 1 · 未读 0\nweb-1 (a) · 空闲 · 3 · 2m · 40% · 待处置";
 
 	test("① 行有变化 → 起回合（唯一「有事发生」通道）", () => {

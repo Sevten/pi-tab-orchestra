@@ -1,7 +1,7 @@
 /**
  * history-lineage — tab_history 深度内容读取的血缘门禁（2026-11-20 拍板）。
  *
- * 口径：台账级只读（portfolio/tab_board/list_sessions）保持放行；深度内容读取
+ * 口径：台账级只读（tab_ledger/tab_board/list_sessions）保持放行；深度内容读取
  * （tab_history）限本席血缘。目标 tab 必须：
  * ① registry 行 originSessionId === 本进程 sessionId（本席派出），或
  * ② 行归属本席项目（行 project === 调用者席位项目——本席自家工人/自家项目行），
@@ -66,7 +66,7 @@ export type LineageResult = { ok: true } | { ok: false; reason: string };
 
 /** 引导文案（拍板口径原文）。 */
 export const LINEAGE_GUIDE =
-	"route 召集该项目管家，或由 steward 处置（台账级只读 tab_board/portfolio 不受限）。" +
+	"route 召集该项目管家，或由 steward 处置（台账级只读 tab_board/tab_ledger 不受限）。" +
 	"如确需越界读取，可设 PI_PPS_CONVOCATION_GUARD=off 关闭本护栏（教学性反馈，非安全边界）。";
 
 /**

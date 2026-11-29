@@ -41,7 +41,7 @@ import { tmuxUnavailableMessage, type ExtensionState } from "../context.ts";
 
 export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 	// 销读（未读层）：拉取工具实际返回了投递内容才发 read 事件——summary 只销
-	// 最新一条、full/messages 全销；portfolio --detail 同 tab 级全销。零 LLM。
+	// 最新一条、full/messages 全销；tab_ledger --detail 同 tab 级全销。零 LLM。
 	const emitReadEvents = (label: string, view: "summary" | "full"): void => {
 		try {
 			const proj = readProjection();
@@ -191,7 +191,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			const lineageDeny = (display: string, reason: string) =>
 				textResult(`Error: ${reason}`);
 			// 血缘门禁（2026-11-20 拍板）：深度内容读取限本席血缘；台账级（tab_board/
-			// portfolio/list_sessions）不受限。逃生口 PI_PPS_CONVOCATION_GUARD=off。
+			// tab_ledger/list_sessions）不受限。逃生口 PI_PPS_CONVOCATION_GUARD=off。
 			const lineageCheck = (): { display: string; deny?: string } => {
 				try {
 					const rows = openRegistry().load();

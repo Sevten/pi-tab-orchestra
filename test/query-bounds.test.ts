@@ -1,7 +1,7 @@
 /**
  * 查询结果限量（补录三十一：查询工具结果爆炸治理，2026-11-17 拍板）。
  *
- * 覆盖：portfolio 默认工作集 + 历史计数行；full+limit 截取/封顶报错；since 过滤；
+ * 覆盖：tab_ledger 默认工作集 + 历史计数行；full+limit 截取/封顶报错；since 过滤；
  * 字段截断；tab_board full 限量（boundHistoryRows）；既有用法兼容（opts 缺省 = 旧行为）。
  */
 import assert from "node:assert/strict";
@@ -19,8 +19,8 @@ const rec = (over: Partial<TabRecord>): TabRecord =>
 	}) as TabRecord;
 
 test("resolveFullLimit：缺省取默认；超 cap 报错；非法值报错", async () => {
-	const { resolveFullLimit, PORTFOLIO_FULL_LIMIT_DEFAULT, PORTFOLIO_FULL_LIMIT_CAP } = await import("../domain/board/board-render.ts");
-	assert.equal(resolveFullLimit(undefined, PORTFOLIO_FULL_LIMIT_DEFAULT, PORTFOLIO_FULL_LIMIT_CAP), 50);
+	const { resolveFullLimit, LEDGER_FULL_LIMIT_DEFAULT, LEDGER_FULL_LIMIT_CAP } = await import("../domain/board/board-render.ts");
+	assert.equal(resolveFullLimit(undefined, LEDGER_FULL_LIMIT_DEFAULT, LEDGER_FULL_LIMIT_CAP), 50);
 	assert.equal(resolveFullLimit(10, 50, 500), 10);
 	assert.throws(() => resolveFullLimit(501, 50, 500), /超过单次封顶 500/);
 	assert.throws(() => resolveFullLimit(0, 50, 500), /正整数/);
@@ -34,70 +34,70 @@ test("parseSinceParam：缺省 undefined；非法日期报错", async () => {
 	assert.throws(() => parseSinceParam("not-a-date"), /ISO 日期/);
 });
 
-test("portfolio 默认（full=false）：只出工作集 + 历史计数；full=true 展开", async () => {
-	const { portfolioView } = await import("../domain/board/board-render.ts");
+test("tab_ledger 默认（full=false）：只出工作集 + 历史计数；full=true 展开", async () => {
+	const { ledgerView } = await import("../domain/board/board-render.ts");
 	const records = [
 		rec({ label: "live-1", status: "running", lastAt: "2026-11-10T00:00:00Z" }),
 		rec({ label: "debt-1", status: "exited", deliveries: { pending: 1, stalePending: 0, debt: 0, followUp: 0 } as never, lastAt: "2026-11-09T00:00:00Z" }),
 		rec({ label: "old-a", status: "exited", lastAt: "2026-11-01T00:00:00Z" }),
 		rec({ label: "old-b", status: "closed", closedAt: "2026-11-02T00:00:00Z", lastAt: "2026-11-02T00:00:00Z" }),
 	];
-	const view = portfolioView(records, [], "2026-11-11T00:00:00Z", [], { full: false });
+	const view = ledgerView(records, [], "2026-11-11T00:00:00Z", [], { full: false });
 	assert.equal(view.bounds?.mode, "workset");
 	assert.equal(view.summary.total, 2); // 在跑 + 欠账
 	assert.deepEqual(view.tabs.map((t) => t.label).sort(), ["debt-1", "live-1"]);
 	assert.equal(view.history?.total, 2); // old-a/old-b 折计数
 
-	const full = portfolioView(records, [], "2026-11-11T00:00:00Z", [], { full: true });
+	const full = ledgerView(records, [], "2026-11-11T00:00:00Z", [], { full: true });
 	assert.equal(full.bounds?.mode, "full");
 	assert.equal(full.summary.total, 4);
 	assert.equal(full.history?.total, 4);
 });
 
-test("portfolio full+limit：recency 倒序取最新；超 cap 报错；since 过滤", async () => {
-	const { portfolioView } = await import("../domain/board/board-render.ts");
+test("tab_ledger full+limit：recency 倒序取最新；超 cap 报错；since 过滤", async () => {
+	const { ledgerView } = await import("../domain/board/board-render.ts");
 	const records = Array.from({ length: 10 }, (_, i) =>
 		rec({ label: `t-${i}`, status: "exited" as const, lastAt: `2026-11-${String(i + 1).padStart(2, "0")}T00:00:00Z` }),
 	);
-	const view = portfolioView(records, [], "2026-11-12T00:00:00Z", [], { full: true, limit: 3 });
+	const view = ledgerView(records, [], "2026-11-12T00:00:00Z", [], { full: true, limit: 3 });
 	assert.equal(view.summary.total, 3);
 	// recency 倒序：最新 3 单（11/10/09 号）
 	assert.deepEqual(view.tabs.map((t) => t.label), ["t-9", "t-8", "t-7"]);
 	assert.equal(view.history?.total, 10);
 	assert.equal(view.history?.shown, 3);
 
-	const sinceView = portfolioView(records, [], "2026-11-12T00:00:00Z", [], { full: true, limit: 2, since: "2026-11-05" });
+	const sinceView = ledgerView(records, [], "2026-11-12T00:00:00Z", [], { full: true, limit: 2, since: "2026-11-05" });
 	// 11-05 及以后：t-4..t-9 共 6 单，取最新 2
 	assert.deepEqual(sinceView.tabs.map((t) => t.label), ["t-9", "t-8"]);
 	assert.equal(sinceView.history?.total, 6);
 
-	assert.throws(() => portfolioView(records, [], "", [], { full: true, limit: 501 }), /超过单次封顶/);
+	assert.throws(() => ledgerView(records, [], "", [], { full: true, limit: 501 }), /超过单次封顶/);
 });
 
-test("portfolio 字段截断：Outcome/Changes/Open items 单字段 ~120 字带账；opts 缺省不截（兼容）", async () => {
-	const { portfolioView, PORTFOLIO_FIELD_CAP } = await import("../domain/board/board-render.ts");
+test("tab_ledger 字段截断：Outcome/Changes/Open items 单字段 ~120 字带账；opts 缺省不截（兼容）", async () => {
+	const { ledgerView, LEDGER_FIELD_CAP } = await import("../domain/board/board-render.ts");
 	const long = "x".repeat(300);
 	const r = rec({ label: "big", status: "exited", outcome: long, changes: long, openItems: long, lastAt: "2026-11-01T00:00:00Z" });
-	const bounded = portfolioView([r], [], "", [], { full: true });
+	const bounded = ledgerView([r], [], "", [], { full: true });
 	assert.ok(bounded.tabs[0]!.outcome!.includes(`…(300 chars`));
 	assert.ok(bounded.tabs[0]!.outcome!.length < 300);
 	assert.ok(bounded.tabs[0]!.changes!.includes("chars"));
 	assert.ok(bounded.tabs[0]!.openItems!.includes("chars"));
-	assert.equal(bounded.bounds?.fieldCap, PORTFOLIO_FIELD_CAP);
+	assert.equal(bounded.bounds?.fieldCap, LEDGER_FIELD_CAP);
 
-	const legacy = portfolioView([r], []); // 旧签名：不截断（既有用法不劣化）
+	const legacy = ledgerView([r], []); // 旧签名：不截断（既有用法不劣化）
 	assert.equal(legacy.tabs[0]!.outcome, long);
 });
 
-test("portfolio status/debt 筛选（两模式同生效）", async () => {
-	const { portfolioView } = await import("../domain/board/board-render.ts");
+test("tab_ledger status/debt 筛选（两模式同生效）", async () => {
+	const { ledgerView } = await import("../domain/board/board-render.ts");
 	const records = [
 		rec({ label: "run-1", status: "running", lastAt: "2026-11-10T00:00:00Z" }),
 		rec({ label: "rep-1", status: "reported", lastAt: "2026-11-09T00:00:00Z" }),
 	];
-	const byStatus = portfolioView(records, [], "", [], { full: true, status: "reported" });
+	const byStatus = ledgerView(records, [], "", [], { full: true, status: "reported" });
 	assert.deepEqual(byStatus.tabs.map((t) => t.label), ["rep-1"]);
-	const debtOnly = portfolioView(records, [], "", [], { full: true, debt: true });
+	const debtOnly = ledgerView(records, [], "", [], { full: true, debt: true });
 	assert.equal(debtOnly.tabs.length, 0); // 无处置欠账
 });
 

@@ -190,7 +190,7 @@ test("renderBoard（§15 机械形态）：表头列序 + 机械三元组相位 
 	assert.ok(!text.includes("done-4 "), "历史行折叠为计数提示（默认视图只列活窗+欠账）");
 	assert.ok(!text.includes("要点"), "要点列退役（§15 定稿）");
 	assert.ok(!text.includes("最近工具"), "最近工具列退役（§15 定稿）");
-	assert.match(text, /…历史 2 单（--full 或 \/portfolio 展开）/
+	assert.match(text, /…历史 2 单（--full 或 \/tab_ledger 展开）/
 	, "历史行折叠为计数提示");
 });
 
@@ -298,7 +298,7 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		assert.ok(viaNew.length > 0, "/tab-board 输出非空");
 		assert.ok(!viaNew.some((l) => l.includes("api-9 (api)")), "行集收敛：无欠账历史行折叠");
 		const notified = viaNew;
-		assert.ok(notified.join("\n").includes("历史 1 单（--full 或 /portfolio 展开）"), "历史行折叠计数提示仍在场");
+		assert.ok(notified.join("\n").includes("历史 1 单（--full 或 /tab_ledger 展开）"), "历史行折叠计数提示仍在场");
 		// --full = 唯一历史展开开关
 		const viaFull: string[] = [];
 		await commands.get("tab-board")!.handler("--full", { ...ctx, ui: { notify: (t: string) => viaFull.push(t) } });
@@ -1012,7 +1012,7 @@ test("仪表盘收敛：明细只留在跑+欠账者；近窗内已结无欠账�
 	assert.ok(lines.some((l) => /\| r-1 +\|/.test(l) && l.includes("回合内")));
 	assert.ok(!lines.some((l) => /\| f-1 +\|/.test(l)));
 	assert.ok(!lines.some((l) => /\| o-1 +\|/.test(l)));
-	assert.match(text, /…历史 2 单（--full 或 \/portfolio 展开）/);
+	assert.match(text, /…历史 2 单（--full 或 \/tab_ledger 展开）/);
 	// 全史（--all）：逐单全量不折叠
 	const full = renderBoard([running, fresh, old], { collapse: false });
 	assert.ok(full.split("\n").some((l) => /\| o-1 +\|/.test(l) && l.includes("已退")));
@@ -1154,7 +1154,7 @@ test("补录六放宽：none/无 开头即占位，括号注解忽略（真实�
 	for (const ph of [
 		"无（已全部处置）",
 		"none (nothing pending)",
-		"无挂账（详见 /portfolio）",
+		"无挂账（详见 /tab_ledger）",
 		"无（已交付 2026-11-08）。备注：不再跟进",
 	]) {
 		assert.equal(mk(ph)?.openItems, undefined, ph);
@@ -1246,10 +1246,10 @@ test("pendingQuestions：送达失败回执不扣减，仍挂起", () => {
 	assert.equal(records.find((r) => r.label === "api-1")?.pendingQuestions, 1);
 });
 
-/* ---------------- portfolio 只读工具（§7 Phase 7） ---------------------- */
+/* ---------------- tab_ledger 只读工具（§7 Phase 7） ---------------------- */
 
-test("extractTabEvents + portfolioView：结构化台账含时间线与统计", async () => {
-	const { extractTabEvents, portfolioView } = await import("../domain/board/board-render.ts");
+test("extractTabEvents + ledgerView：结构化台账含时间线与统计", async () => {
+	const { extractTabEvents, ledgerView } = await import("../domain/board/board-render.ts");
 	const entries = [
 		custom("tab-question", { n: 1, mailId: "m1", tabSessionId: "s1", tabLabel: "api-1", tabProject: "api", text: "缺事实：用哪个分支？", at: "2026-01-01T01:00:00Z" }),
 		custom("tab-relay", { n: 1, tabSessionId: "s1", tabLabel: "api-1", answer: "用 feature/x", at: "2026-01-01T01:05:00Z", delivered: true }),
@@ -1258,7 +1258,7 @@ test("extractTabEvents + portfolioView：结构化台账含时间线与统计", 
 	];
 	const records = extractTabRecords(entries);
 	const events = extractTabEvents(entries);
-	const view = portfolioView(records, events, "2026-01-03T00:00:00Z");
+	const view = ledgerView(records, events, "2026-01-03T00:00:00Z");
 	assert.equal(view.generatedAt, "2026-01-03T00:00:00Z");
 	assert.equal(view.summary.total, 2);
 	assert.equal(view.summary.reported, 1);
@@ -1301,7 +1301,7 @@ test("renderBoard detail 模式：回执三字段全文逐行附后（tab_board 
 });
 
 /* ------------------------------------------------------------------ */
-/* 处置列退役（§15 定稿，进/出两计数取代）/ --debt 筛选保留 / portfolio 时间线 */
+/* 处置列退役（§15 定稿，进/出两计数取代）/ --debt 筛选保留 / tab_ledger 时间线 */
 
 test("renderBoard（§15）：处置列退役——进/出两计数列取代；--debt 筛选（处置欠账）仍可用", () => {
 	const text = renderBoard(
@@ -1334,7 +1334,7 @@ test("renderBoard debtOnly：只看待处置/有欠账/需追问（tab_board --d
 	assert.ok(/\| clean +\|/.test(all));
 });
 
-test("portfolioView：处置记录转 delivered/disposed 时间线（投递→处置，补录十七）", async () => {
+test("ledgerView：处置记录转 delivered/disposed 时间线（投递→处置，补录十七）", async () => {
 	const records = [{ label: "api-1", project: "p", status: "reported" as const, lastAt: "t" }];
 	const dispositions = [
 		{
@@ -1346,8 +1346,8 @@ test("portfolioView：处置记录转 delivered/disposed 时间线（投递→�
 			],
 		},
 	];
-	const { portfolioView } = await import("../domain/board/board-render.ts");
-	const view = portfolioView(records, [], "2026-11-09T12:00:00Z", dispositions);
+	const { ledgerView } = await import("../domain/board/board-render.ts");
+	const view = ledgerView(records, [], "2026-11-09T12:00:00Z", dispositions);
 	const t = view.tabs[0].timeline;
 	assert.equal(t.filter((e) => e.kind === "delivered").length, 1);
 	assert.equal(t.filter((e) => e.kind === "disposed").length, 1);
