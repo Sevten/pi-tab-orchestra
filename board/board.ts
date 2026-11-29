@@ -273,6 +273,11 @@ export function cachedLivenessView(): LivenessView | undefined {
 	return livenessCtxCache;
 }
 
+/** 测试面：注入存活反投影视图桩（undefined 恢复真实缓存）。 */
+export function setLivenessViewForTest(v: LivenessView | undefined): void {
+	livenessCtxCache = v;
+}
+
 /** 测试/诊断面：归属上下文最近一次刷新时刻（0 = 从未刷新）。 */
 export function ownershipCacheFetchedAt(): number {
 	return ownershipCtxFetchedAt;
@@ -461,6 +466,34 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		now: now.getTime(),
 		freshCutoffMs: resolveRecentWindowMs(process.env),
 	});
+	// 本席行窗 id 回填（board-assembly-regression 单②）：spawn 前本席行可能在
+	// ownership 刷新之前渲染（refreshOwnershipContext fire-and-forget 未落地），
+	// windowIdByLabel 无本行 → 归属判定 verdict=fresh，行进历史区而非活窗区——
+	// spawn 后首拍看板新工人行缺失（@106 实证）。本席窗 id 由 TMUX_PANE 自证：
+	// 取数层回填行 windowId + ownership.windowIdByLabel 补本行映射，归属判定
+	// verdict 即 window（活窗区），与 registry 现势对齐（不猜不硬编：TMUX_PANE
+	// 缺席/registry 无本窗行/快照集合无此行 = 不动）。
+	const pane = process.env.TMUX_PANE;
+	if (pane?.startsWith("%")) {
+		const regHit = (() => {
+			try {
+				return openRegistry(registryPath()).load().find((t) => !t.releasedAt && t.windowId === pane);
+			} catch {
+				return undefined;
+			}
+		})();
+		if (regHit) {
+			for (const r of merged) {
+				if (r.status === "running" && !r.windowId && (r.label === regHit.label || (r as { sessionId?: string }).sessionId === regHit.sessionId)) {
+					r.windowId = pane;
+					if (ownership) {
+						if (!ownership.windowIdByLabel.has(r.label)) ownership.windowIdByLabel.set(r.label, pane);
+						ownership.aliveWindowIds.add(pane);
+					}
+				}
+			}
+		}
+	}
 	// 归属判定（补录十九）：快照行只有有活着的持有者（tmux 窗口/会话近期活动）
 	// 才算在跑；无主 → 快照(无主)（不计在跑，不删文件）；tmux 不可用 → 保守跳过。
 	// 已回执/已自退/已关闭行一律不动。
@@ -1086,7 +1119,7 @@ function assembleBoard(
 	};
 	const rows = (opts?.rowsOverride ?? prepared.rows).map((r) => {
 		const shown = displayLabelFix(r);
-		return shown === r.label ? r : { ...r, label: shown };
+		return shown === r.label ? r : { ...r, label: shown, registryLabel: r.label } as TabRecord;
 	});
 	// tab_board 快照兑底行并入（数据面；仅当调用方提供了兑底集）。
 	const mergedScoped = opts?.snapshotRowsOverride ? [...rows, ...opts.snapshotRowsOverride] : rows;
