@@ -185,17 +185,19 @@ describe("C：fold 层自伤豁免——本席 ack/void 不翻转指纹观察面
 		v: 1, id: `e${Math.random().toString(36).slice(2, 8)}`, at: "2026-11-28T10:00:00.000Z", project: "demo", ...over,
 	});
 
-	test("本席 ack（originSessionId = 本席）→ unacked 保持前态，指纹观察面不翻转", () => {
+	test("本席 ack（originSessionId = 本席）→ ackCount 豁免（观察面计数不涨），账面态读法无关（board-ledger-single-read 单 2026-11-30）", () => {
 		const base = [ev({ type: "spawn", tab: "wk", sessionId: "s-wk", originSessionId: "ME" }), ev({ type: "deliver", tab: "wk", sessionId: "s-wk", originSessionId: "ME", deliveryId: "d1", kind: "结论" })];
 		const withSelfAck = [...base, ev({ type: "ack", tab: "wk", sessionId: "s-wk", originSessionId: "ME", deliveryId: "d1", disposition: "已交付" })];
-		const before = foldProjection(base as never[], { selfOrigin: "ME" });
-		const after = foldProjection(withSelfAck as never[], { selfOrigin: "ME" });
-		assert.equal(after.tabs.get("s-wk")!.unacked.size, 1, "本席 ack 不清 unacked（观察面前态保持）");
-		assert.equal(
-			[...before.tabs.values()].map((t) => `${t.tab}|${t.phase}|${t.unacked.size}`).join(),
-			[...after.tabs.values()].map((t) => `${t.tab}|${t.phase}|${t.unacked.size}`).join(),
-			"指纹观察面逐字节同",
-		);
+		const self = foldProjection(withSelfAck as never[], { selfOrigin: "ME" });
+		const full = foldProjection(withSelfAck as never[], {});
+		// 账面态（lastDisposition/unacked）读法无关——豁免只豁 ackCount。
+		// 旧口径（修复单 C）连账面一起豁免：selfOrigin fold 留 unacked、full fold
+		// 落已交付并写快照 → 同一账面在两种读法/快照命中间摆动（18:36 已退行
+		// 待处置 1↔0 反复翻转→判变→无新事项唤醒的实证根因，board-ledger-single-read 单根治）。
+		assert.equal(self.tabs.get("s-wk")!.unacked.size, 0, "本席 ack 清 unacked（账面态读法无关）");
+		assert.deepEqual([...self.tabs.get("s-wk")!.lastDisposition.entries()].sort(), [...full.tabs.get("s-wk")!.lastDisposition.entries()].sort(), "lastDisposition 两读法一致");
+		assert.equal(self.tabs.get("s-wk")!.ackCount, 0, "本席 ackCount 豁免（指纹计数面稳定）");
+		assert.equal(full.tabs.get("s-wk")!.ackCount, 1, "full fold ackCount 照记");
 	});
 
 	test("他席 ack 照常清账（真世界变化不吞）", () => {
@@ -208,7 +210,7 @@ describe("C：fold 层自伤豁免——本席 ack/void 不翻转指纹观察面
 	test("项目键回退判据：无 origin 的 ack 落在本席项目 → 豁免；他项目 → 照常", () => {
 		const base = [ev({ type: "spawn", tab: "wk", sessionId: "s-wk", originSessionId: "ME" }), ev({ type: "deliver", tab: "wk", sessionId: "s-wk", originSessionId: "ME", deliveryId: "d1", kind: "结论" })];
 		const selfProject = foldProjection([...base, ev({ type: "ack", tab: "wk", sessionId: "s-wk", deliveryId: "d1", disposition: "已交付", project: "/home/me/proj" })] as never[], { selfOrigin: "ME", selfProject: "/home/me/proj" });
-		assert.equal(selfProject.tabs.get("s-wk")!.unacked.size, 1, "项目键同源回退豁免（basename 归一）");
+		assert.equal(selfProject.tabs.get("s-wk")!.ackCount, 0, "项目键同源回退豁免（basename 归一）——豁免只落 ackCount");
 		const otherProject = foldProjection([...base, ev({ type: "ack", tab: "wk", sessionId: "s-wk", deliveryId: "d1", disposition: "已交付", project: "/other/place" })] as never[], { selfOrigin: "ME", selfProject: "/home/me/proj" });
 		assert.equal(otherProject.tabs.get("s-wk")!.unacked.size, 0, "他项目 ack 照常 fold");
 	});
@@ -280,11 +282,14 @@ describe("A + ③ 端到端：基线重锚与自 ack 不唤醒（19:00 形态回
 			await waitAnchored(h);
 			await sleepMs(300);
 			const sentAfterAnchor = h.sent.length;
-			// PM 自 ack（tab_ack 写点形态：ack 事件带本席 originSessionId；无 anchorWakeBaseline
-			// ——对应「自 ack 后前台门禁拦截、延迟到 idle tick」的 19:00 时序）
+			// PM 自 ack（board-ledger-single-read 单 2026-11-30 全链路形态）：tab_ack 写点
+			// = ack 事件带本席 originSessionId + 出口锚定（anchorWakeBaseline 与事件写盘
+			// 同点——账面读法无关后，「我清了自己的账」的指纹稳定由锚点③承担；
+			// 旧「无 anchor 延迟 tick」时序在单一读点世界=账面真变化，照唤醒）。
 			appendFileSync(join(h.dir, "events", "abc-e2e", "events.jsonl"), evLine("abc-e2e", { id: "e3", type: "ack", tab: "wk-e", sessionId: "s-e", originSessionId: "sess-abc", deliveryId: "d1", disposition: "已交付" }));
+			(mod as { anchorWakeBaseline(): void }).anchorWakeBaseline();
 			await sleepMs(600);
-			assert.equal(h.sent.length, sentAfterAnchor, "19:00 形态：PM 自 ack 后 idle tick 不起回合（C 豁免）");
+			assert.equal(h.sent.length, sentAfterAnchor, "19:00 形态：PM 自 ack + 出口锚定 → idle tick 不起回合（作者免报全链路）");
 			// 他席交付照常唤醒（既有语义保住）
 			appendFileSync(join(h.dir, "events", "abc-e2e", "events.jsonl"), evLine("abc-e2e", { id: "e4", type: "deliver", tab: "wk-e", sessionId: "s-e", originSessionId: "sess-abc", deliveryId: "d2", kind: "结论", summary: "新事态发生" }));
 			await waitUntil(() => h.sent.length > sentAfterAnchor, 6000);
