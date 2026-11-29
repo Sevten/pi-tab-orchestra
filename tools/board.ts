@@ -18,6 +18,7 @@ import { insideTmux, unmanagedPiWindows } from "../infra/tabs.ts";
 import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { sourceLabel } from "../infra/manage-scope.ts";
 import {openRegistry} from "../domain/registry.ts";
+import { isTabIdRef, resolveTabIdRow, tabTerminatedError } from "../domain/tab-id.ts";
 import {resolveSeat} from "../domain/seat.ts";
 import { filterBoardRowsByScope, prepareBoard } from "../domain/scope.ts";
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
@@ -113,6 +114,9 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				return textResult("No live tabs.");
 			}
 			const lines = tabs.map((t) => ({
+				// tab-id 单：T 号展示（@N 只保留在 windowId 字段作内部寻址）；老行无号
+				//（惰性待发）→ tabId 如实缺省（下拍补号）。
+				...(typeof t.tabId === "string" ? { tabId: t.tabId } : {}),
 				windowId: t.windowId,
 				label: t.label,
 				project: t.project,
@@ -188,6 +192,16 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			const callerSessionId = ctx.sessionManager.getSessionId();
+			// tab-id 单：T 号寻的前置解析（终止报错；@N 别名透传旧路）。label/sessionId
+			// 寻址不受影响（原样走旧路）。
+			if (params.windowId && isTabIdRef(params.windowId)) {
+				const tabs = openRegistry().load();
+				const res = resolveTabIdRow(tabs as never[], params.windowId.trim());
+				if (!res) return textResult(tabTerminatedError(params.windowId.trim()));
+				// 行命中：转为其现行 windowId 继续（活窗性由下方旧路径如实校验——窗已
+				// 不在则旧路径报 unknown or gone，不猜）。
+				params.windowId = res.windowId;
+			}
 			const lineageDeny = (display: string, reason: string) =>
 				textResult(`Error: ${reason}`);
 			// 血缘门禁（2026-11-20 拍板）：深度内容读取限本席血缘；台账级（tab_board/

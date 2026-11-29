@@ -132,9 +132,13 @@ export function backfillOwnIdentity(deps: BackfillDeps, facts: OwnIdentityFacts)
 				return { backfilled: false, reason: "reanchor-old-still-active" };
 			}
 		}
+		// tab-id 单（规格规则 4）：换会话 → 旧 T 号作废（旧号从 registry 行上消失，
+		// 寻的自然报「已终止」，绝不回退同号窗口）；新会话登记时发新号（patch 写
+		// 路径带锁，无号行惰性补发）。tabId 显式清位 → patch 惰性发号给新号。
 		const next = deps.patch(facts.windowId, {
 			sessionId: facts.sessionId,
 			sessionFile: facts.sessionFile,
+			...(record.tabId ? { tabId: undefined } : {}),
 		});
 		if (!next) return { backfilled: false, reason: "row-vanished" };
 		emitReanchorEvent(next, facts.sessionId);
@@ -265,8 +269,8 @@ export function backfillForSeatWrite(
  */
 export function stripWindowNamePrefixes(raw: string): string {
 	let out = raw.trim();
-	// @N· 前缀（@ 开头 + 寻址段）
-	out = out.replace(/^@[^·]+·/, "");
+	// 寻址段前缀（tab-id 单 2026-11-30 起 T37·，沿革 @N·）：@ 开头或 T+数字开头
+	out = out.replace(/^@[\d]+·/, "").replace(/^T\d+·/, "");
 	// proj·seat· 双段前缀（proj 段 [A-Za-z0-9._-]+，seat 段 pm|w，各跟一个 ·）
 	out = out.replace(/^[A-Za-z0-9._-]+·(?:pm|w)·/, "");
 	return out.trim() || raw.trim();
@@ -405,7 +409,7 @@ export function buildProjAbbrevs(projects: readonly string[]): Map<string, strin
  * 拼装零 LLM，全部来自行字段；幂等。
  */
 export function formatWindowName(
-	rec: Pick<TabRecord, "seat" | "project" | "label">,
+	rec: Pick<TabRecord, "seat" | "project" | "label"> & Partial<Pick<TabRecord, "tabId">>,
 	wid?: string,
 	abbrevs?: Map<string, string>,
 ): string {
@@ -416,9 +420,16 @@ export function formatWindowName(
 	const rawLabel = seat === "pm" ? tail : (typeof rec.label === "string" ? rec.label.trim() : "");
 	if (!rawLabel) return ""; // 无 label 无从判定（调用方报 no-label）
 	const clean = sanitizeLabel(rawLabel);
-	// 截断在 sanitize 之后（… 不在 sanitize 白名单，先截会被剥掉）：@N 寻址段永不截
+	// 截断在 sanitize 之后（… 不在 sanitize 白名单，先截会被剥掉）：寻址段永不截
 	const label = clean.length > WINDOW_NAME_LABEL_MAX ? `${clean.slice(0, WINDOW_NAME_LABEL_MAX)}…` : clean;
-	const prefix = typeof wid === "string" && wid.trim() ? `${wid.trim()}·` : "";
+	// tab-id 单（TAB-IDENTITY 规则 7，2026-11-30）：窗名寻址段改用 T 序号
+	//（`T37·proj·w·label`），@N 不再示人；行尚无 T 号（惰性待发）→ 回退旧 @N 形态
+	//（不猜号、不产裸名；补号拍由窗名补刷同源重算到 T 形态）。
+	const prefix = typeof rec.tabId === "string" && /^T\d+$/.test(rec.tabId)
+		? `${rec.tabId}·`
+		: typeof wid === "string" && wid.trim()
+			? `${wid.trim()}·`
+			: "";
 	return `${prefix}${proj}·${seat}·${label}`;
 }
 

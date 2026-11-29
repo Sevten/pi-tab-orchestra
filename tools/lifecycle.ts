@@ -49,6 +49,7 @@ import { makeSpawnVersionDeps, startSpawnVersionCheck } from "../core/spawn-vers
 import { readMergedLedger } from "../board/board.ts";
 import { openRegistry } from "../domain/registry.ts";
 import { translateWindowIdsInMessage, windowDisplayForm } from "../domain/seat.ts";
+import { resolveTargetRef } from "../context.ts";
 import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
 import {
 	piSend,
@@ -196,6 +197,9 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 		async execute(_id, params) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const tabs = registry.reconcile(await tmux.listWindows());
+			// tab-id 单：T 号寻的前置解析（终止报错 / 别名可寻）。
+			const refRes = resolveTargetRef(params.windowId, tabs);
+			if (refRes.kind === "terminated") return textResult(refRes.error);
 			const resolved = resolveManagedSocket(tabs, params.windowId);
 			if ("error" in resolved) return textResult(String(resolved.error));
 			const factErr = factCheckTargetSession(params.windowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
@@ -222,6 +226,8 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 		async execute(_id, params) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const tabs = registry.reconcile(await tmux.listWindows());
+			const refRes = resolveTargetRef(params.windowId, tabs);
+			if (refRes.kind === "terminated") return textResult(refRes.error);
 			const resolved = resolveManagedSocket(tabs, params.windowId);
 			if ("error" in resolved) return textResult(String(resolved.error));
 			const factErr = factCheckTargetSession(params.windowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
@@ -272,6 +278,8 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 		async execute(_id, params) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const tabs = registry.reconcile(await tmux.listWindows());
+			const refRes = resolveTargetRef(params.windowId, tabs);
+			if (refRes.kind === "terminated") return textResult(refRes.error);
 			const tab = tabs.find((t) => t.windowId === params.windowId);
 			if (!tab) return textResult(`Error: window ${params.windowId} is not a managed tab (unknown or gone).`);
 			const outcome = await performHandoff(tab, params.userNotes);
@@ -303,6 +311,9 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 			const reason = params.reason?.trim();
 			const alive = await tmux.listWindows();
 			const tabs = registry.reconcile(alive);
+			// tab-id 单：T 号寻的前置解析（关窗也走统一寻的；终止报错不回退同号窗）。
+			const closeRefRes = resolveTargetRef(params.windowId, tabs);
+			if (closeRefRes.kind === "terminated") return textResult(closeRefRes.error);
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导；血缘窗/
 			// 本席项目行/无主行放行。逃生口 PI_PPS_CONVOCATION_GUARD=off。
 			const closeDeny = checkHandsOnTarget("tab_close", params.windowId, {

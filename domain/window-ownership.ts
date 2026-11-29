@@ -35,6 +35,8 @@ import {
 export interface OwnershipRegistryRow {
 	label: string;
 	windowId: string;
+	/** T 序号（tab-id 单 2026-11-30）：行尚无号（惰性待发）→ 缺省。 */
+	tabId?: string;
 }
 
 /**
@@ -53,6 +55,9 @@ export interface WindowOwnershipModel {
 	/** label → tmux windowId：存活判定三件套之一，兼 @N 口径序号列取数源
 	 *  （2026-11-24 追加拍板；不含本席窗——本席窗无 registry 行时序号列如实留缺）。 */
 	windowIdByLabel: WindowIdByLabel;
+	/** label → T 序号（tab-id 单 2026-11-30）：序号列/标签列新取数源（@N 口径退役
+	 *  过渡期并存；行无号如实缺——渲染层回退 @N 或「—」）。 */
+	tabIdByLabel: Map<string, string>;
 	aliveWindowIds: Set<string>;
 	legacy?: LegacyAliveContext;
 	windowIndexByLabel: WindowIndexByLabel;
@@ -79,6 +84,9 @@ export function buildOwnershipModel(input: OwnershipModelInput): WindowOwnership
 	return {
 		available: true,
 		windowIdByLabel: new Map(input.registryRows.map((t) => [t.label, t.windowId])),
+		tabIdByLabel: new Map(
+			input.registryRows.flatMap((t) => (typeof t.tabId === "string" ? [[t.label, t.tabId] as const] : [])),
+		),
 		aliveWindowIds: new Set(wins.map((w) => w.windowId)),
 		legacy: { windowNames: new Set(wins.map((w) => w.name)), freshLabels: input.freshLabels ?? new Set() },
 		windowIndexByLabel: new Map(
@@ -93,7 +101,7 @@ export function buildOwnershipModel(input: OwnershipModelInput): WindowOwnership
 
 /** tmux 不可用时的保守模型（映射为空；消费方按 available=false 保守跳过判定）。 */
 export function emptyOwnershipModel(): WindowOwnershipModel {
-	return { available: false, windowIdByLabel: new Map(), aliveWindowIds: new Set(), windowIndexByLabel: new Map() };
+	return { available: false, windowIdByLabel: new Map(), tabIdByLabel: new Map(), aliveWindowIds: new Set(), windowIndexByLabel: new Map() };
 }
 
 /** 存活判定（模型出口）：委托 ownershipVerdict，全城同函数。 */
