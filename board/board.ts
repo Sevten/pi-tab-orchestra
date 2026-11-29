@@ -142,7 +142,8 @@ import { reconcileDeliveryEvents } from "../delivery/delivery-reconcile.ts"; // 
 
 /** 终态台账相位集（事件叠加可覆盖的目标；orphan-snapshot 是渲染层视图不劫）。 */
 const TERMINAL_TAB_STATUS: ReadonlySet<string> = new Set(["exited", "closed", "dead-inferred"]);
-import { annotateSnapshotRunning, type OwnershipContext, type OwnershipSummary } from "../domain/reconcile-core.ts";
+import { annotateSnapshotRunning, livenessViewFromListWindowsOutput, type OwnershipContext, type OwnershipSummary } from "../domain/reconcile-core.ts";
+import type { LivenessView } from "../domain/liveness.ts";
 import { reconcileLedgersFireAndForget, pruneLegacyLedgers, type PruneLegacyResult } from "./reconcile.ts";
 import { gcOrphanSnapshots, maybeAutoGcSnapshots, type GcSnapshotsResult } from "../infra/gc-snapshots.ts";
 import { gcBlobs, type BlobGcResult } from "../infra/gc-blobs.ts";
@@ -239,6 +240,13 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 			// 拍板单③ + @N 口径（2026-11-24 追加拍板）：序号列取数源 = windowIdByLabel。
 		};
 		ownershipCtxFetchedAt = Date.now();
+		// 存活反投影同步装配（ownership-facts-reprojection 单①）：同一份 tmux 清单
+		// 复用（list-windows 输出已在手），不再另起 tmux 调用；失败不阻断归属刷新。
+		try {
+			livenessCtxCache = livenessViewFromListWindowsOutput(r.stdout);
+		} catch {
+			livenessCtxCache = undefined;
+		}
 	} catch (e) {
 		logGateDebug(`ownership refresh failed: ${e instanceof Error ? e.message : String(e)}`);
 		selfWindowIndex = undefined;
@@ -252,9 +260,17 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 /** 归属模型最近一次装配结果（2026-11-24 重构单；undefined = tmux 不可用/未刷新）。 */
 let lastOwnershipModel: WindowOwnershipModel | undefined;
 
+/** 存活反投影视图缓存（同上：undefined = tmux 不可用/未刷新；与归属上下文同拍刷新）。 */
+let livenessCtxCache: LivenessView | undefined;
+
 /** 测试/诊断面：归属模型单一真源出口（渲染核对三态/序号列取数消费）。 */
 export function cachedOwnershipModel(): WindowOwnershipModel | undefined {
 	return lastOwnershipModel;
+}
+
+/** 存活反投影视图出口（装配体/工具链取数；undefined = tmux 不可用/未刷新）。 */
+export function cachedLivenessView(): LivenessView | undefined {
+	return livenessCtxCache;
 }
 
 /** 测试/诊断面：归属上下文最近一次刷新时刻（0 = 从未刷新）。 */
@@ -404,6 +420,11 @@ export interface BoardRecordOptions {
 	selfOrigin?: string;
 	/** 本席项目（projectKey 归一；ack/void 写点不带 origin 时的豁免回退判据）。 */
 	selfProject?: string;
+	/** 存活反投影视图（ownership-facts-reprojection 单①，2026-11-29 拍板）：
+	 *  tmux 窗口 ∩ 进程存活的事实集。undefined = 未供/不可用（保守：不反投影清账，
+	 *  行为同旧版）。供给时：registry 失真行标记无效（看板行集==存活窗集）、
+	 *  活窗行标签改取 tmux 窗名真值（标签同源化拍板①）。 */
+	liveness?: LivenessView;
 }
 
 export function collectRecords(entries: unknown[], sessionId: string, ownership?: OwnershipContext, opts?: BoardRecordOptions): {
@@ -440,6 +461,33 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	// 才算在跑；无主 → 快照(无主)（不计在跑，不删文件）；tmux 不可用 → 保守跳过。
 	// 已回执/已自退/已关闭行一律不动。
 	const annotated = annotateSnapshotRunning(merged, snapshotOriginLabels, ownership);
+	// 存活反投影（ownership-facts-reprojection 单①，2026-11-29 用户拍板）：“登记项与
+	// 进程事实对账，进程不存在即行无效”。数据层实现（非渲染过滤）：liveness 视图在
+	// 手（opts 供给 ∨ 同拍缓存）时——
+	// ① registry 失真行（窗口不在事实存活集）→ 标 dead-inferred（幽灵行不出现）；
+	// ② 活窗行 label 改取 tmux window_name 真值（标签同源化拍板①：一处命名两处
+	//    呈现，看板标签与 tmux 窗名逐字符一致；registry label 失真时仍显示窗名真值）。
+	// tmux 不可用 / 视图未供 → 保守跳过（行为同旧版，不据空事实清账）。
+	const liveness = opts?.liveness ?? cachedLivenessView();
+	let windowNameByLabel = new Map<string, string>();
+	if (liveness?.available) {
+		const invalidated = new Set(liveness.invalidatedLabels);
+		for (const r of annotated.records) {
+			if (invalidated.has(r.label) && r.status === "running") {
+				r.status = "dead-inferred";
+				r.orphanAt = new Date().toISOString();
+				r.orphanReason = "registry 登记与进程事实对账失败：窗口不在存活反投影集（进程不存在即行无效）";
+			}
+		}
+		for (const [wid, name] of liveness.windowNameByWindowId) windowNameByLabel.set(wid, name);
+	}
+	const windowNameFix = (r: { label: string; windowId?: string }): string => {
+		if (!liveness?.available) return r.label;
+		const wid = r.windowId;
+		if (!wid) return r.label;
+		const name = windowNameByLabel.get(wid);
+		return name ?? r.label;
+	};
 	// 来源判定（补录十一）回写台账：快照 dispatched=true 的，入盘后即使 tab
 	// 已结束（无快照），看板仍能以「派遣」呈现（可催可纠的语义不随相位消失）。
 	for (const r of merged) {
@@ -722,7 +770,12 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		ledger,
 		// 来源列叠（补录四十七）：registry 的 type/manual 并到行上，看板据实显示
 		// 「自动 / 手动-attach / 手动 / 派遣 / 自有」；台账行无 registry 记录时不加字段。
-		records: annotateRegistrySource(annotated.records),
+		records: annotateRegistrySource(annotated.records).map((r) => {
+			if (r.status !== "running") return r; // 非活窗区行：历史不重写
+			const shown = windowNameFix(r);
+			if (shown === r.label) return r;
+			return { ...r, label: shown, registryLabel: r.label } as TabRecord;
+		}),
 		ownership: annotated.summary,
 		projectionDegraded,
 		...(proj ? { projection: proj } : {}),
@@ -1015,11 +1068,12 @@ function assembleBoard(
 	});
 	// 行集：装配内默认 = 作用域收窄结果；tab_board 数据面（rowsOverride）只替换
 	// 「行从哪来」，不触碰装配逻辑（同一套身份/序号/异常/渲染管线）。
-	// 显示面单一真源 = registry 现势（2026-11-25 双视角归一单②）：快照/台账行的
-	// label 是 spawn 时刻自报，registry 改名后滞留旧名（实测：registry 已改
-	// pi-tab-orchestra，用户视角仍显示 pi-tab-orchestra-adhoc）。按 sessionId /
-	// windowId 命中 registry 行的，显示 label 改取 registry 现势（不改台账键——
-	 // 投递/寻址仍按旧 label 对账，仅显示面翻译；identityTagOf 也按新名解析）。
+	// 显示面单一真源 = registry 现势（2026-11-25 双视角归一单②）→ 存活反投影升级
+	// （ownership-facts-reprojection 单，2026-11-29 拍板「tmux 窗名为活窗呈现唯一真值」）：
+	// liveness 在手时命中行 label 改取 **tmux window_name**（窗名真值优先于 registry
+	// label——@0 实测窗名复合格式 vs 看板简式的第二处命名漂移面在此消解）；
+	// liveness 缺席（tmux 不可用）时保持 registry 现势回退（旧行为）。不改台账键——
+	// 投递/寻址仍按旧 label 对账，仅显示面翻译；identityTagOf 也按新名解析。
 	const regRowsNow: Array<{ label: string; sessionId?: string; windowId: string; project?: string; releasedAt?: string; seat?: "pm" | "worker" }> = (() => {
 		try {
 			return openRegistry(registryPath()).load() as never;
@@ -1027,15 +1081,20 @@ function assembleBoard(
 			return [];
 		}
 	})();
+	const livenessNow = cachedLivenessView();
 	const displayLabelFix = (r: { label: string; sessionId?: string; windowId?: string }): string => {
-		// 身份链修复单（2026-11-25）：命中序 sessionId > windowId > label——快照兑底
-		// 行（自报 label 可能滞留旧名）与一切 registry 命中行恒取 registry 现势；
-		// label 只作最后一跳兜底（快照 label = registry 旧名时也能翻译）。
+		// 身份链修复单（2026-11-25）：命中序 sessionId > windowId > label。
+		// 标签同源化（2026-11-29 拍板）：tmux 窗名真值优先——先定 registry 行（拿
+		// windowId），再查窗名映射；无 liveness/无窗名如实回退 registry 现势。
 		const live = regRowsNow.filter((t) => !t.releasedAt);
 		const hit =
 			(r.sessionId ? live.find((t) => t.sessionId === r.sessionId) : undefined) ??
 			(r.windowId ? live.find((t) => t.windowId === r.windowId) : undefined) ??
 			live.find((t) => t.label === r.label);
+		if (hit && livenessNow?.available) {
+			const name = livenessNow.windowNameByWindowId.get(hit.windowId);
+			if (name) return name;
+		}
 		return hit?.label ?? r.label;
 	};
 	const rows = (opts?.rowsOverride ?? prepared.rows).map((r) => {

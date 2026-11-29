@@ -86,7 +86,8 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 ## 前提与注意
 
 - pi 必须运行在 tmux 内，否则 tab 功能不可用（明确报错，无降级）
-- 一个会话文件同时只能被一个 pi 进程打开（ownership 守门，重复派遣会被拒绝）
+- 一个会话文件同时只能被一个 pi 进程打开（ownership 守门 + session 锁 fail-closed，重复派遣/双 claim 会被拒绝）
+- **持久引用用 label/项目路径；`@N` 只用于「此刻正看着的窗」的即时动作**（2026-11-29 拍板）：`@N` 是 tmux window id 而非 index，会话被 `/resume`、`/new` 换掉后旧上下文里「@N 是某席」的记忆不可信——所有吃 windowId 的入口核验窗内现行 session（机械探针），绑定不符明确拒绝且回执带真身份（label/项目/席/短 session id）；看板活窗行附短 session id 供核对
 - 升级扩展后需重载 pi / 重启 `pi-web-sessiond`（长宿主进程的模块缓存不自动刷新；新版 watchdog 有版本自保，发现不一致会自停并提示）
 - 依赖：tmux、全局安装的 pi
 

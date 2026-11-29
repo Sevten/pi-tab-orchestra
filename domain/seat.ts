@@ -23,6 +23,7 @@
 import { emitEvent } from "../core/events.ts";
 import { type TabRecord, openRegistry } from "./registry.ts";
 import { backfillForSeatWrite, emitBackfillEvent, type OwnIdentityFacts } from "./seat-identity-backfill.ts";
+import { seatPmIdempotentCheck } from "./liveness.ts";
 
 
 export type PinnedSeat = "pm" | "worker";
@@ -270,6 +271,13 @@ export async function setTabSeat(
 			record = refreshed;
 			tabs = deps.listTabs();
 		}
+	}
+	// ④ 幂等前置（ownership-facts-reprojection 单，2026-11-29 拍板）：本席已是 PM
+	// 且目标就是 pm → 幂等成功，不落 demote 分支（takeover→demote 旧 PM=自己 命中
+	// 自改禁令的报错形态已消灭）。放在身份回填之后：回填才拿得到本席现势 seat。
+	const idem = seatPmIdempotentCheck(action, resolveSeat(record));
+	if (idem) {
+		return { ok: true, level: "info", message: `${idem}${selfBackfillNote ? `\n${selfBackfillNote}` : ""}` };
 	}
 	// 本席自改护栏（③，2026-11-20 用户拍板解禁升格方向）：改自家席位原是自我拔插
 	// 全禁；现允许升格方向（worker→pm），降格（pm→worker）仍禁止自改（防自废

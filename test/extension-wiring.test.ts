@@ -736,6 +736,9 @@ test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解
 	if (!win) return;
 	const regFile = join(mkdtempSync(join(tmpdir(), "pps-wire-reg-")), "tabs.json");
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
+	// 追加②(a) 探针关闭阀：本测试用真 tmux 窗 + 假 sessionId 拼装场地，事实探针
+	// 不可信（现行 session 探针会拒绝假登记）——测试显式关闭（生产无此 env）。
+	process.env.PI_PPS_LIVENESS_PROBE_OFF = "1";
 	try {
 		await withSteward(async (s) => {
 			const stateRoot = process.env.PI_TAB_ORCHESTRA_STATE_ROOT!;
@@ -810,6 +813,7 @@ test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解
 		});
 	} finally {
 		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
+		delete process.env.PI_PPS_LIVENESS_PROBE_OFF;
 		presentedAnomaly.clear();
 		rmSync(join(regFile, ".."), { recursive: true, force: true });
 	}

@@ -12,6 +12,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readdirSync, statSync } from "node:fs";
 import { makeTmux } from "./infra/tabs.ts";
+import { execFileSync } from "node:child_process";
 import { openRegistry } from "./domain/registry.ts";
 
 import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, type PollingHandle } from "./delivery/mailbox.ts";
@@ -25,6 +26,9 @@ import { DEFAULT_BASH_BUDGET, DEFAULT_TIME_BUDGET, type BashBudgetState, type Ba
 import type { WatchdogHandle } from "./watchdog/watchdog.ts";
 import type { IdleWatchdog } from "./infra/idle-exit.ts";
 import { sessionIdFromSessionFile } from "./domain/snapshot.ts";
+import { livenessViewFromSystem } from "./domain/reconcile-core.ts";
+import { checkWindowIdIdentity, liveSessionIdOfWindow, identityReceiptLine } from "./domain/liveness.ts";
+import { resolveStateRoot } from "./domain/dispositions.ts";
 
 /** tmux 门面（makeTmux 产物）的形状。 */
 export type TmuxApi = ReturnType<typeof makeTmux>;
@@ -243,6 +247,85 @@ export const assertDownlinkTargetAnchored = (
 		);
 	}
 	return null;
+};
+
+/**
+ * downlink/控制面寻的事实化（ownership-facts-reprojection 单③，2026-11-29 拍板）：
+ * 窗口已由 tmux 活窗枚举定位（resolved 命中即窗存活），但行 sessionId 可能与实际
+ * 进程会话失真（事故：4 条 downlink 投进无进程会话堆积 19:26 才被消费）。存活
+ * 反投影在手时逐案交叉验证目标 sessionId 的事实存活身份：既不在事实行的
+ * sessionId/sessionFile 内也不在存活窗名映射覆盖内 → 明确拒绝（不猜不换址，
+ * 消灭 D 类静默堆积）。
+ */
+export const factCheckTargetSession = (
+	windowId: string,
+	sessionId: string,
+	label: string,
+	callerAliveWindowIds?: ReadonlySet<string>,
+): string | null => {
+	let view: ReturnType<typeof livenessViewFromSystem>;
+	try { view = livenessViewFromSystem(resolveStateRoot()); } catch { view = undefined; }
+	if (!view) return null; // tmux 不可用：保守（行为同旧版）
+	// 场地不匹配护栏（测试假 tmux/泄漏事实）：目标窗在调用方自己的 tmux 活窗枚举里
+	// 却不在系统事实集 → 两份枚举不同源（假 tmux 注入/环境差异），事实不可信 →
+	// 保守跳过（不据跨源事实拒绝）。真机两份枚举同源，不受影响。
+	const callerSaw = callerAliveWindowIds?.has(windowId) ?? false;
+	const factsSaw = view.liveFacts.some((f) => f.windowId === windowId);
+	if (callerSaw && !factsSaw) return null;
+	const row = view.rows.find((r) => r.windowId === windowId);
+	if (!row) return `Error: window ${windowId} is not in the liveness re-projection (registry row invalidated by facts) — refusing to deliver into a process-less session.`;
+	if (!row.live) {
+		return `Error: ${label} (${windowId}) failed the liveness re-projection (${row.reason ?? "no live process"}) — refusing to deliver into a process-less session (silent-accumulation class D eliminated).`;
+	}
+	// 追加②(a) @N fail-closed 身份核验：登记记录 sessionId vs 窗内现行 session
+	// （pane_pid → ctl socket 机械探针）不一致即拒绝（错误文案含现行 session 短 id）。
+	if (!probeDisabled()) {
+		const check = checkWindowIdIdentity(windowId, row, liveSessionIdOfWindow(windowId, liveProbeIo()));
+		if (!check.ok) return check.error;
+	}
+	return null;
+};
+
+/** 测试隔离阀（显式 env）：探针关闭——测试用假 registry+真 tmux 拼装场地时事实不可信，
+ *  核验退化为既有 factCheck 逻辑（生产不设此 env，fail-closed 不打折）。 */
+const probeDisabled = (): boolean => process.env["PI_PPS_LIVENESS_PROBE_OFF"] === "1";
+
+/** 现行会话探针 IO（机械真值：pane_pid → pi 进程 → ctl socket 文件名）。 */
+const liveProbeIo = () => ({
+	panePid(windowId: string): number | undefined {
+		if (probeDisabled()) return undefined;
+		try {
+			const out = execFileSync("tmux", ["display-message", "-p", "-t", windowId, "#{pane_pid}"], { encoding: "utf8" });
+			const n = Number(out.trim());
+			return Number.isFinite(n) && n > 0 ? n : undefined;
+		} catch {
+			return undefined;
+		}
+	},
+	ctlSocketSessionOf(pid: number): string | undefined {
+		if (probeDisabled()) return undefined;
+		try {
+			const out = execFileSync("lsof", ["-w", "-p", String(pid)], { encoding: "utf8" });
+			const m = out.match(/ctl\/([0-9a-f-]{10,})\.sock/);
+			return m ? m[1] : undefined;
+		} catch {
+			return undefined;
+		}
+	},
+});
+
+/**
+ * 追加②(a) 回执真身份行：动作回执必须附带解析出的真身份
+ * （label/项目/席/session 短 id），让调用方每次动作都被迫核对。
+ */
+export const identityReceipt = (windowId: string, sessionId: string, label: string): string => {
+	try {
+		const row = openRegistry().load().find((t) => t.windowId === windowId);
+		const liveSid = liveSessionIdOfWindow(windowId, liveProbeIo()) ?? sessionId;
+		return identityReceiptLine(windowId, row, liveSid);
+	} catch {
+		return `身份 ${windowId}·${label}（${sessionId.slice(0, 8)}）`;
+	}
 };
 
 export const unreachableHint = (label: string, what: string) =>

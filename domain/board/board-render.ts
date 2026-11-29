@@ -208,6 +208,9 @@ export interface TabRecord {
 	 *  不入盘台账；不计「在跑」，行保留可排查。窗口回归自动恢复 running。 */
 	orphanAt?: string;
 	orphanReason?: string;
+	/** 存活反投影·标签同源化（2026-11-29 拍板）：label 已被 tmux window_name 真值
+	 *  替换时保留 registry 原 label（对账键/寻址仍按 registry 名，呈现用窗名）。 */
+	registryLabel?: string;
 
 	/** 在跑统计（快照合并所得，不入盘真源语义——渲染增强字段）。 */
 	live?: LiveStat;
@@ -1225,6 +1228,16 @@ const indexCol = (label: string): string => {
 	// （windowIdByLabel 单一真源）；取不到 → undefined（渲染层显「—」，如实留缺不猜）。
 	const modelIndexOf = (label: string): string | undefined =>
 		opts?.windowIdByLabel?.get(label);
+	// 追加②(b)（2026-11-29 20:45 拍板）：活窗行标签附短 session id——同一 @N 换
+	// session 时字面可见（如 `@0·pi-tab-orchestra (01a2063b)`）。数据源 = 行
+	// sessionId（快照/投影回填；无 sessionId 的历史行不附——history 段不受影响）。
+	const displayLabelWithSid = (r: TabRecord): string => {
+		const wid = modelIndexOf(r.label);
+		const base = wid === undefined ? r.label : `${wid}·${r.label}`;
+		if (r.status !== "running") return base; // history 段不附（历史不重写）
+		const sid = (r as { sessionId?: string }).sessionId;
+		return sid ? `${base} (${sid.slice(0, 8)})` : base;
+	};
 	interface RowCols {
 		index: string;
 		identity: string;
@@ -1261,7 +1274,7 @@ const indexCol = (label: string): string => {
 		rows.push({
 			index: indexCol(r.label),
 			identity: tag ? `[${tag}]` : "—",
-			label: r.label,
+			label: displayLabelWithSid(r),
 			// bash 预算标记已退役（budget-tag-retire 2026-11-27）：相位不再旁缀「豁免 N · 拒 N」。
 			phase,
 			turns: slimForeignPm ? "" : isSelf && selfBudget?.turns !== undefined ? `${selfBudget.turns}轮` : lc!.turns,
@@ -1279,17 +1292,14 @@ const indexCol = (label: string): string => {
 	// 序号化三件套②（2026-11-24）：标签列窗名形态 `@N·窗名`（追加拍板：idx 序号退役，
 	// 所见即所寻址）。序号列在场（windowIdByLabel 由 tmux 装配）时，行 label 是窗名来源；
 	// 本席行 label 同源。取不到 windowId 时保持原 label。
-	const displayLabel = (label: string): string => {
-		if (!showIndex) return label;
-		const wid = modelIndexOf(label);
-		return wid === undefined ? label : `${wid}·${label}`;
-	};
 	// 十列终稿（派遣上下文回带单⑤，2026-11-25 拍板）：
 	// 序号|身份|标签|状态|对话轮数|运行时长|上下文|任务|待处置|最后回复——备注概念整体退役。
+	// （旧 displayLabel 包装随追加②b displayLabelWithSid 并入退役：标签列全形态在行推进时一次成型。）
 	const headCells = [showIndex ? "序号" : "", "身份", "标签", "状态", "对话轮数", "运行时长", "上下文", "任务", "待处置", "最后回复"].filter(Boolean);
 	const cellOf = (row: RowCols, i: number): string => {
-		// 标签列呈现层翻译（序号化三件套②）：label → 「{index}·{label}」；其余列原样。
-		if (i === (showIndex ? 2 : 1)) return displayLabel(row.label);
+		// 标签列呈现层翻译（序号化三件套② + 追加②b 短 session id）：行推进时已由
+		// displayLabelWithSid 完成「@N·label (shortId)」全形态——此处直取不重复包裹。
+		if (i === (showIndex ? 2 : 1)) return row.label;
 		const picked = [row.index, row.identity, row.label, row.phase, row.turns, row.age, row.ctx, row.task, row.pending, row.lastReply].filter((_, j) => (j === 0 ? showIndex : true));
 		return picked[i];
 	};
@@ -1812,6 +1822,8 @@ export interface LedgerTab {
 	pendingDeliveries?: { id: string; kind: string; settledAt?: string; summary?: string }[];
 	/** 来源叠注（annotateRegistrySource 并入；structuredLedgerView 的 seat 取数面）。 */
 	registrySeat?: "pm" | "worker";
+	/** 存活反投影·标签同源化：label 为 tmux 窗名真值时保留的 registry 原 label。 */
+	registryLabel?: string;
 	timeline: TabTimelineEvent[];
 }
 

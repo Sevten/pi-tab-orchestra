@@ -12,6 +12,94 @@
  */
 
 import { type TabRecord, type TabStatus } from "./board/board-render.ts";
+import { parseListWindows, LIST_FORMAT } from "../infra/tabs.ts";
+import { buildLivenessView, resolveLiveTargetByLabel, type LivenessView, type LiveTargetResolution } from "./liveness.ts";
+import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir, sessionIdFromSessionFile } from "./snapshot.ts";
+import { resolveStateRoot } from "./dispositions.ts";
+import { openRegistry, registryPath, type TabRecord as RegRecord } from "./registry.ts";
+
+/* ---------------------------------------------------------------- */
+/* 存活反投影（ownership-facts-reprojection 单，2026-11-29 拍板①）     */
+/* ---------------------------------------------------------------- */
+
+/**
+ * 存活反投影装配点（IO 集中在此；判定核在 liveness.ts 纯函数）：tmux
+ * list-windows 枚举 + pane_pid 存活探针 + ctl socket 在册扫描。tmux 不可用
+ * （list-windows 失败/非 tmux 环境）→ 返回 undefined（消费方保守跳过判定，
+ * 不据空清单反投影清账）。
+ */
+export function livenessViewFromSystem(root = resolveStateRoot()): LivenessView | undefined {
+	try {
+		const r = execFileSync("tmux", ["list-windows", "-a", "-F", LIST_FORMAT], { encoding: "utf8" });
+		return livenessViewFromListWindowsOutput(r, root);
+	} catch {
+		return undefined;
+	}
+}
+
+/** 从 list-windows 原始输出装配（测试注入形态：与 parseListWindows 同一解析）。 */
+export function livenessViewFromListWindowsOutput(output: string, root = resolveStateRoot()): LivenessView | undefined {
+	try {
+		const windows = parseListWindows(output);
+		const reg = readRegistryRowsForLiveness();
+		return buildLivenessView({
+			windows,
+			registryRows: reg,
+			panePidOf: panePidProbe,
+			ctlSocketAlive: ctlAliveProbe(root),
+		});
+	} catch {
+		return undefined;
+	}
+}
+
+/** registry 行读入（存活反投影最小投影；registry 读写唯一入口 openRegistry 的只读面）。 */
+function readRegistryRowsForLiveness(): Array<{ windowId: string; label: string; sessionFile?: string; sessionId?: string; releasedAt?: string }> {
+	try {
+		return openRegistry(registryPath()).load() as RegRecord[];
+	} catch {
+		return [];
+	}
+}
+
+/** pane_pid 探针：tmux display-message 一次一枚（窗数小，成本可忽略）。 */
+function panePidProbe(paneId: string): number | undefined {
+	try {
+		const out = execFileSync("tmux", ["display-message", "-p", "-t", paneId, "#{pane_pid}"], { encoding: "utf8" });
+		const n = Number(out.trim());
+		return Number.isFinite(n) && n > 0 ? n : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** ctl socket 在册探针（闭包持根）：socket 文件存在即算在册——持有进程死亡
+ *  时 socket 残留由 pane_pid 探针兜底（两证据合一：任一即存活，pid 死且无
+ *  socket 才无效）。 */
+function ctlAliveProbe(root: string) {
+	return (sessionId: string | undefined, sessionFile: string | undefined): boolean => {
+		const sid = sessionId ?? (sessionFile ? sessionIdFromSessionFile(sessionFile) : undefined);
+		if (!sid) return false;
+		return existsSync(join(ctlDir(root), `${sid}.sock`));
+	};
+}
+
+/**
+ * ③ downlink 寻的事实化接线（寻的核在 liveness.resolveLiveTargetByLabel，
+ * 纯函数）：读系统事实 → 按解析存活目标。tmux 不可用 → undefined（调用方
+ * 回退既有路径，保守不据空事实拒绝）。
+ */
+export function resolveLiveTargetFromSystem(
+	label: string,
+	root = resolveStateRoot(),
+): LiveTargetResolution | undefined {
+	const view = livenessViewFromSystem(root);
+	if (!view) return undefined;
+	return resolveLiveTargetByLabel(label, readRegistryRowsForLiveness(), view);
+}
 
 export const DEAD_REASON_DEFAULT =
 	"窗口不在 tmux list-windows 且无存活进程（GC 对账推断）";

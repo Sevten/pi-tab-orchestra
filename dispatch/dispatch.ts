@@ -8,7 +8,7 @@
  */
 
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync, utimesSync } from "node:fs";
 import {
 	buildKickoff,
 	contractReturn,
@@ -43,6 +43,9 @@ import {
 	type GitRunner,
 } from "../domain/evidence.ts";
 import { countActiveTurnsFile } from "../domain/session-reader.ts";
+import { claimSessionLock, sessionConflictMessage, type SessionLockDeps } from "../domain/liveness.ts";
+import { resolveStateRoot } from "../domain/dispositions.ts";
+
 import type { SpawnObservation } from "../watchdog/spawn-vanished.ts";
 
 export interface DispatchPlan {
@@ -322,6 +325,25 @@ export async function dispatchToTab(
 			message: `session ${prepared.file} is already open in tab "${holder.label}" (${holder.windowId}); focus it with /tabs instead of opening a second writer`,
 		};
 	}
+
+	// session 互斥锁（ownership-facts-reprojection 单②，2026-11-29 拍板）：文件锁
+	// fail-closed——第二个进程 claim 同一 session → 明确报错拒绝，不静默并行。
+	// 合法接管路径内建：旧锁持有进程已死（pid 探针）或锁超空闲阈 → 原子接管。
+	// 锁写失败不阻断派遣（锁是加固面，单写者判定主判据仍是 registry holder 检查
+	// + tab 侧 session_start 认领），但拒绝时明确报错（绝不静默并行）。
+	try {
+		const lockIo: SessionLockDeps = {
+			mkdirRecursive: (dir) => mkdirSync(dir, { recursive: true }),
+			readFile: (p) => (existsSync(p) ? readFileSync(p, "utf8") : undefined),
+			statMtimeMs: (p) => { try { return statSync(p).mtimeMs; } catch { return undefined; } },
+			writeExclusive: (p, content) => { try { writeFileSync(p, content, { flag: "wx" }); return true; } catch { return false; } },
+			unlink: (p) => { try { unlinkSync(p); } catch { /* already gone */ } },
+		};
+		const lock = claimSessionLock(prepared.sessionId ?? sessionIdFromSessionFile(prepared.file), resolveStateRoot(), lockIo);
+		if (!lock.ok) {
+			return { ok: false, message: sessionConflictMessage(prepared.sessionId ?? sessionIdFromSessionFile(prepared.file), lock.holder) };
+		}
+	} catch { /* 锁面不可用：不阻断（加固面降级，主判据不变） */ }
 
 	// 席位唯一（SEAT-SINGLE-PM 拍板①，2026-11-16）：同项目已有活正席（seat=pm
 	// ∧ 未 released）时硬拒派遣路径 spawn 新管家席位。与护栏 20 正交——branch

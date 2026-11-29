@@ -50,14 +50,24 @@ import {
 } from "../questions/questions.ts";
 import { resolveOriginSessionId } from "../delivery/delivery.ts";
 import { findDeadTabIdentity, readAllTabEvents, formatDeadTabMessage } from "../domain/dead-tab-lookup.ts";
+import { resolveLiveTargetFromSystem, livenessViewFromSystem } from "../domain/reconcile-core.ts";
+import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
+
 import { resolveStateRoot } from "../domain/dispositions.ts";
 import { readSnapshotFile } from "../domain/snapshot.ts";
+
+/** 本模块内缓存存活反投影（一次执行一读；读失败 = undefined 保守）。 */
+function livenessAvailableView() {
+	try { return livenessViewFromSystem(resolveStateRoot()); } catch { return undefined; }
+}
 import {
 	piSend,
 	refreshQuestionStatus,
 	assertDownlinkTargetAnchored,
 	resolveManagedSocket,
 	tmuxUnavailableMessage,
+	factCheckTargetSession,
+	identityReceipt,
 	unreachableHint,
 	type ExtensionState,
 } from "../context.ts";
@@ -104,6 +114,8 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				if (dead) return textResult(dead);
 				return textResult(String(resolved.error));
 			}
+			const factErr = factCheckTargetSession(params.windowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
+			if (factErr) return textResult(factErr);
 			const prefixed = `[steer from dispatcher ${basename(process.cwd())}] ${params.message}`;
 			try {
 				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "steer", message: prefixed });
@@ -185,6 +197,8 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				if (dead) return textResult(dead);
 				return textResult(String(resolved.error));
 			}
+			const factErr = factCheckTargetSession(params.windowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
+			if (factErr) return textResult(factErr);
 			// 发件寻址真身校验（2026-11-20 最小修复单）：解析产物必须锚定 registry 真身，
 			// 否则拒发不落邮箱（幽灵地址邮件永不可取且无任何可见信号）。
 			const anchorError = assertDownlinkTargetAnchored(tabs, params.windowId, resolved.sessionId);
@@ -301,6 +315,8 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				if (dead) return textResult(dead);
 				return textResult(String(resolved.error));
 			}
+			const factErr = factCheckTargetSession(params.windowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
+			if (factErr) return textResult(factErr);
 			try {
 				const allEvents = readAllTabEvents(resolveStateRoot());
 				const pending = listDownlinksFor(s.mailboxDir, resolved.sessionId);
@@ -386,6 +402,8 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				if (dead) return textResult(dead);
 				return textResult(String(resolved.error));
 			}
+			const factErr = factCheckTargetSession(params.windowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
+			if (factErr) return textResult(factErr);
 			try {
 				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "abort" });
 				if (!resp.success) return textResult(`Error: abort rejected by ${resolved.label}: ${resp.error?.message ?? "unknown"}`);

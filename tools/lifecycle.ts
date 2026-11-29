@@ -54,6 +54,8 @@ import {
 	piSend,
 	refreshQuestionStatus,
 	resolveManagedSocket,
+	factCheckTargetSession,
+	identityReceipt,
 	tmuxUnavailableMessage,
 	unreachableHint,
 	type ExtensionState,
@@ -196,6 +198,8 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 			const tabs = registry.reconcile(await tmux.listWindows());
 			const resolved = resolveManagedSocket(tabs, params.windowId);
 			if ("error" in resolved) return textResult(String(resolved.error));
+			const factErr = factCheckTargetSession(params.windowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
+			if (factErr) return textResult(factErr);
 			try {
 				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "remodel", model: params.model });
 				if (!resp.success) return textResult(`Error: remodel rejected by ${resolved.label}: ${resp.error?.message ?? "unknown"}`);
@@ -220,6 +224,8 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 			const tabs = registry.reconcile(await tmux.listWindows());
 			const resolved = resolveManagedSocket(tabs, params.windowId);
 			if ("error" in resolved) return textResult(String(resolved.error));
+			const factErr = factCheckTargetSession(params.windowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
+			if (factErr) return textResult(factErr);
 			try {
 				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "compact" });
 				if (!resp.success) {

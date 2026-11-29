@@ -10,7 +10,7 @@
  */
 
 import type { ExtensionAPI, ExtensionContext, InputEventResult } from "@earendil-works/pi-coding-agent";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, unlinkSync } from "node:fs";
 import { oldSessionTerminated } from "./domain/reanchor-probe.ts";
 import { basename, join } from "node:path";
 import { debugLog, debugLogger } from "./core/debug.ts";
@@ -114,6 +114,7 @@ import {
 import { deliverOnSettle, resolveTrueOrigin, selfDeliverSuppressed } from "./delivery/delivery.ts";
 import { processDownlinkTx, writePendingMarker, writeConfirmMarker, reconcilePendingMarkers, downlinkAlreadyInjected } from "./delivery/downlink-transaction.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
+import { releaseSessionLock } from "./domain/liveness.ts";
 import {
 	IDLE_CONFIG_FILE,
 	IDLE_ENV_VAR,
@@ -837,6 +838,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			// （ownership 不变量）；实际回写落 system(seat-identity-backfill) 事件留痕、
 			// 幂等。回填后 seat 门禁（readPinnedSeat 按 sessionId 匹配）立即可解析——
 			// 本进程 session_start 早于任何门禁装配，监督面当场恢复。
+			let backfillReason: string | undefined;
 			try {
 				const reg = openRegistry();
 				const res = backfillOwnIdentity(
@@ -859,6 +861,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						windowId: s.myTmuxWindowId,
 					},
 				);
+				backfillReason = res.reason;
 				if (res.backfilled) {
 					const note = res.reason === "reanchored"
 						? `session re-anchored (was: stale sessionId, same window + terminated old session verified)`
@@ -959,6 +962,27 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					{ windowId: s.myTmuxWindowId },
 				);
 				if (rn.reason === "renamed") debugLog("[pi-tab-orchestra]", `rename-window: ${s.myTmuxWindowId} -> ${rn.name}`);
+				// 追加②(c)（2026-11-29 20:45 拍板）会话切换自检降级：本窗在 registry 有行但
+				// 行 sessionId ≠ 本进程会话（且再锚定判据拒绝——旧会话未终结即行身份不属于
+				// 本进程）→ 本进程不是该行登记的会话，把窗名降级为 `@N·未纳管·<短id>`
+				//（剥掉席标，旧 @N 记忆失效字面可见）。只有显式 spawn/adopt//seat pm
+				//（即身份回填/认领成功）才重写身份名——上面 rn 通道已覆盖成功面。
+				if (backfillReason?.startsWith("reanchor-") && backfillReason !== "reanchored" && backfillReason !== "reanchor-same-id") {
+					try {
+						const demoted = `${s.myTmuxWindowId}·未纳管·${(s.mySessionId ?? "").slice(0, 8)}`;
+						const cur = await tmux.listWindows().then((ws) => ws.find((w) => w.windowId === s.myTmuxWindowId)?.name).catch(() => undefined);
+						if (cur !== demoted) {
+							const r2 = await tmux.renameWindow(s.myTmuxWindowId!, demoted);
+							if (r2.ok) {
+								try { await tmux.setWindowOption(s.myTmuxWindowId!, "automatic-rename", "off"); } catch { /* 不阻断 */ }
+								emitEvent({ type: "system", subtype: "seat-identity-backfill", action: "window-demoted", tab: demoted, windowId: s.myTmuxWindowId!, sessionId: s.mySessionId!, reason: backfillReason, by: "session_start" });
+								debugLog("[pi-tab-orchestra]", `window demoted: ${s.myTmuxWindowId} -> ${demoted} (identity drift, reason=${backfillReason})`);
+							}
+						}
+					} catch (err3) {
+						debugLog("[pi-tab-orchestra]", `window demote failed: ${err3 instanceof Error ? err3.message : String(err3)}`);
+					}
+				}
 			} catch (err) {
 				debugLog("[pi-tab-orchestra]", `rename-window failed: ${err instanceof Error ? err.message : String(err)}`);
 			}
@@ -1651,6 +1675,14 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			s.idleTimer = undefined;
 		}
 		s.idleWatchdog?.stop();
+		// session 锁释放（ownership-facts-reprojection 单②）：本进程退出即释放持有的
+		// session 文件锁——reload 场景新进程立即接管（锁 dead-pid 探针可偷，释放是加速面
+		// 非正确性依赖）。释放失败不阻断（陈旧锁仍可被 idle 阈/pid 死探针接管）。
+		try {
+			if (s.mySessionId) {
+				releaseSessionLock(s.mySessionId, resolveStateRoot(), { unlink: (p) => { try { unlinkSync(p); } catch { /* already gone */ } } });
+			}
+		} catch { /* 释放失败不阻断 shutdown */ }
 		if (s.snapState) {
 			s.snapState.onSettled();
 			flushSnapshot();

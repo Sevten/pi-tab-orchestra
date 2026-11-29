@@ -243,3 +243,39 @@ describe("/seat 命令周边（口径更新）", () => {
 		}
 	});
 });
+
+describe("④ /seat pm 幂等（ownership-facts-reprojection 单，2026-11-29 拍板）", () => {
+	/** 内存版 deps（同上方 makeDeps 形状，独立副本避免跨 describe 引用）。 */
+	function makeDeps2(opts: { tabs?: TabRecord[]; selfId?: string } = {}): SeatOpDeps & { patched: Partial<TabRecord>[] } {
+		const tabs = (opts.tabs ?? [rec()]).map((t) => ({ ...t }));
+		const patched: Partial<TabRecord>[] = [];
+		return {
+			patched,
+			listTabs: () => tabs,
+			patch: (id, patch) => {
+				patched.push(patch);
+				const i = tabs.findIndex((t) => t.windowId === id);
+				if (i < 0) return undefined;
+				tabs[i] = { ...tabs[i]!, ...patch } as TabRecord;
+				return tabs[i];
+			},
+			currentWindowId: async () => opts.selfId,
+			excluded: () => false,
+		};
+	}
+	test("④E 已是 PM 席执行 /seat pm → 幂等成功（不落 demote/自改禁令报错）", async () => {
+		const deps = makeDeps2({ tabs: [rec({ windowId: "@1", label: "self", project: "/p", seat: "pm" })], selfId: "@1" });
+		const out = await setTabSeat(deps, "@1", "pm", "agent:tab_seat");
+		assert.equal(out.ok, true, "幂等成功（修复前：takeover→demote 自己命中禁令报错）");
+		assert.equal(out.level, "info");
+		assert.match(out.message, /已是 PM 席/);
+		assert.equal(deps.patched.length, 0, "零写入（幂等 no-op）");
+	});
+	test("④E' worker 升 pm（本席）仍走正常写点（升格方向不受幂等影响）", async () => {
+		const deps = makeDeps2({ tabs: [rec({ windowId: "@1", label: "self", project: "/p", seat: "worker" })], selfId: "@1" });
+		const out = await setTabSeat(deps, "@1", "pm", "agent:tab_seat");
+		assert.equal(out.ok, true, "升格放行");
+		assert.doesNotMatch(out.message, /已是 PM 席/);
+		assert.equal(deps.patched.length, 1, "实际写入发生");
+	});
+});
