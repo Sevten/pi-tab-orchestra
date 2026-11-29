@@ -251,9 +251,18 @@ export function applyEventOverlay(ledger: DeliveryLedger, proj: Projection, now 
 			if (voided && !rec.voided) {
 				rec.voided = { at: now, reason: "dead-letter", by: "event:fold" };
 			}
+			// 豁免 C 残留清除（wake-gate-source-unify 单④，2026-11-29）：台账侧已是终态
+			//（非「待处置」）的投递，投影 unacked 不得再把它拉回「待处置」——此前 un
+			// 优先于 disp，同一 deliveryId 在 applyEventOverlay（un 优先）与台账 list 间
+			// 来回（d1/d2 ↔ d0 摆动），头部计数反复跳变（21↔19）即此源之一。
+			// 判定序：台账终态权威（ack 已写台账）> 投影 unacked；台账仍「待处置」时
+			// 沿旧序（disp 事件优先，un 回填）不变。
 			if (disp) {
 				rec.disposition = disp as Disposition;
 				if (disp === "有欠账" || disp === "已交付" || disp === "已放弃") delete rec.openItem;
+			} else if (rec.disposition !== "待处置") {
+				// 台账终态：投影 unacked 不覆盖（残留清除）；只补 kind 缺失。
+				if (un && !rec.kind) rec.kind = un.kind;
 			} else if (un) {
 				rec.disposition = "待处置";
 				rec.kind = un.kind;

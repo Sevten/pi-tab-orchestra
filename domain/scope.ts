@@ -225,6 +225,54 @@ export function isForeignPmSeatRow(
 }
 
 /**
+ * 他席管家席 label→project 映射（wake-gate-source-unify 单⑤，2026-11-29）：
+ * **一次** registry load 产出的引用形态——renderBoard / boardChangeKey 每次渲染
+ * 只读一次 registry，行级判定消费本映射（isPmSeatRow 的 per-row openRegistry().load()
+ * 病灶物理消灭：N 行渲染 = N 次全量读盘）。映射语义与 isPmSeatRow 行身份对账
+ * 逐字同源：key = PM 记录 label，value = 该记录 project——isForeignPmSeatRowByLabels
+ * 据此复算完全相同的判定（label 等值 + 同项目 projectKey 对账 + 本域排除）。
+ * registry 不可读/测试无注入 → undefined = 不瘦身（保守渲染全列，fail-closed 同向）。
+ * 纯函数（path 可注入测试）。
+ */
+export function foreignPmSeatLabelMap(opts: {
+	homeProject?: string;
+	registryPath?: string;
+}): Map<string, string> | undefined {
+	if (opts.homeProject === undefined) return undefined; // 非 PM 域：不瘦身
+	const effPath = opts.registryPath ?? (process.env["PI_TAB_ORCHESTRA_REGISTRY"] || (isTestEnv() ? undefined : registryPath()));
+	if (!effPath) return undefined;
+	try {
+		const rows = openRegistry(effPath).load().filter((t) => !t.releasedAt);
+		const out = new Map<string, string>();
+		for (const t of rows) {
+			if (t.seat !== "pm" || !t.label || !t.project) continue;
+			if (opts.homeProject && projectKey(t.project) === projectKey(opts.homeProject)) continue; // 本域 PM 记录不瘦身
+			out.set(t.label, t.project);
+		}
+		return out;
+	} catch {
+		return undefined; // registry 失明：fail-closed 不瘦身
+	}
+}
+
+/**
+ * 行级瘦身判定（引用形态）：消费 foreignPmSeatLabelMap 的产物，判定与
+ * isForeignPmSeatRow 逐字同源（label 等值 + 同项目对账 + 本域排除）；
+ * 映射缺省（非 PM 域/registry 失明）= false 不瘦身。
+ */
+export function isForeignPmSeatRowByLabels(
+	r: { project?: string; label?: string },
+	labelMap: Map<string, string> | undefined,
+	homeProject?: string,
+): boolean {
+	if (!labelMap || !r.project || !r.label) return false;
+	const recProject = labelMap.get(r.label);
+	if (!recProject) return false; // 无同 label 的他席 PM 记录：fail-closed
+	if (homeProject !== undefined && projectKey(r.project) === projectKey(homeProject)) return false;
+	return projectKey(r.project) === projectKey(recProject);
+}
+
+/**
  * 唤醒指纹行集作用域过滤（2026-11-23 三修⑤，「可见 ≠ 可打扰」纯函数）：
  * 判变注入只响应本席血缘变化——PM 默认域 = 本席派出行（originSessionId ===
  * 本席会话 id）∨ 行项目 === 席项目（projectByLabel 反查，basename 归一）；

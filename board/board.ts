@@ -58,6 +58,7 @@ import {
 	isLiveOrDebtRow,
 	unionPendingDeliveries,
 	splitLocatablePending,
+	countPendingDeliveries,
 	mechPhaseOf,
 	emptyLedger,
 	idleSeatGate,
@@ -84,6 +85,36 @@ import { readViolationState, violationWakeHint, type ViolationState } from "../d
 import {registryPath, openRegistry} from "../domain/registry.ts";
 import { resolveSeat } from "../domain/seat.ts";
 import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepareBoard, filterWakeRowsByScope, filterAnomalyLabelsByScope, wakeRowKey, type BoardScope } from "../domain/scope.ts";
+import { boardChangeSegments, diffChangeSegments, changeKeyHash, type BoardChangeSegments } from "../domain/board/board-render.ts";
+import { projectKey } from "../domain/project-key.ts";
+
+/**
+ * 瘦身映射派生（wake-gate-source-unify 单⑤，2026-11-29）：从已读入的 registry
+ * 现势行纯派生 label→project 映射——语义与 foreignPmSeatLabelMap（domain/scope.ts）
+ * 同源（seat===pm、非本域、released 剔除），只是数据源由调用方注入，不再单独读盘。
+ * 纯函数可单测。
+ */
+export function foreignPmSeatLabelMapByRows(
+	rows: Array<{ label: string; project?: string; releasedAt?: string; seat?: "pm" | "worker" }>,
+	homeProject: string,
+): Map<string, string> {
+	const out = new Map<string, string>();
+	for (const t of rows) {
+		if (t.seat !== "pm" || !t.label || !t.project) continue;
+		if (projectKey(t.project) === projectKey(homeProject)) continue; // 本域 PM 记录不瘦身
+		out.set(t.label, t.project);
+	}
+	return out;
+}
+
+/** hash 留痕兜底（导入环安全：changeKeyHash 失败降级为空）。 */
+function changeKeyHashSafe(segs: BoardChangeSegments): string {
+	try {
+		return changeKeyHash(segs);
+	} catch {
+		return "";
+	}
+}
 
 /** 尾斜杠归一（board-scope projectKey 同款前段；指纹反查用最小实现）。 */
 const stripTail = (p: string): string => p.replace(/[\\/]+$/, "");
@@ -540,16 +571,27 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			// kind:提问 → ⚑ pendingQuestions（不进 N）；中间叙述/系统通知 → 仅进未读。
 			// 投影为权威态（voided 已剔除；unacked 已排除已 ack），旧账本只补投影缺失项。
 			const inQ = pt ? unansweredQuestions(pt) : 0;
-			// 件三（board-ledger-unify，2026-11-29 用户拍板）：人工投递不计待处置——
-			// 真人键盘输入驱动的回合收尾投递（manual 标记）不是 tab 交付的任务结论，
-			// 不进 N/⚑/未读计数（历史照 fold，明细可查）。
-			const unackedList = pt ? [...pt.unacked.values()].filter((u) => !u.manual) : [];
+			// 件三（board-ledger-unify，2026-11-29 用户拍板）：人工投递不计待处置——真人
+			// 键盘输入驱动的回合收尾投递（manual 标记）不是 tab 交付的任务结论。
+			// **wake-gate-source-unify 单③（2026-11-29 用户拍板「改形状，不是补两处过滤」）：
+			// 此处不再预滤 manual**——三路（投影 unacked / ledgerPending / orphanLedgerPending）
+			// 原始集直接入 unionPendingDeliveries 合流（投影优先、台账只补缺），统一可见性
+			// 谓词 countPendingDeliveries 在合流后单点过滤（manual/terminal），计数与判变键同源。
+			const unackedList = pt ? [...pt.unacked.values()] : [];
 			// 单 5 · 台账兜底（2026-11-11 红单）：投影 ∪ 台账待处置。事件侧缺失（旧进程
 			// 只写台账不写 deliver 事件）时看板仍显示欠账；两侧都有则按 id 去重。
 			const ledgerPending = (list ?? []).filter(
 				(d) => !d.voided && d.disposition === "待处置" && !projClaimedIds.has(d.id) && !ledgerClaimedIds.has(d.id),
 			);
 			for (const d of ledgerPending) ledgerClaimedIds.add(d.id);
+			// 单③·丢账信号留痕：台账兜底真正补进了一条投影里没有的记录 = 事件流丢账证据，
+			// 不许静默接住（留痕 signal:ledger-rescue，per-id，供事后对账）。
+			if (ledgerPending.length > 0) {
+				logWakeGate(
+					"signal:ledger-rescue",
+					`tab=${r.label} ids=${ledgerPending.map((d) => d.id).join(",")}`,
+				);
+			}
 			// 单 6：可定位性分流——投影侧以 tab 的 sessionId 为准，台账侧看记录自身。
 			const union = unionPendingDeliveries(
 				unackedList.map((u) => ({ ...u, sessionId: pt?.sessionId ?? null })),
@@ -557,14 +599,17 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			);
 			const { locatable, unlocatable } = splitLocatablePending(union.all);
 			for (const d of unlocatable) unlocatableDeliveries.push({ id: d.id, tab: r.label, kind: d.kind });
+			// 单③：计数统一走 countPendingDeliveries 合流点（manual/terminal 单点判定）；
+			// 契约门（contractOpen）只作用 inCount（对话型 tab 零入账，拍板⑥保留）。
+			const counted = countPendingDeliveries(locatable);
 			// 账面三态归位（2026-11-21 看板合一拍板⑥）：**对话型投递零入账**——
 			// 待处置 N 只计 open 派遣契约在身的结论投递。契约在身 = 快照
 			// dispatched 标记（tab 侧自报）∨ 投影 spawn 事件 originSessionId
 			// 在身（事件面真源，跨进程可见）。非派遣（手动/对话型）tab 的
 			// 回合收尾只更新看板摘要槽，不入契约账。
 			const contractOpen = Boolean(r.dispatched) || Boolean(pt?.originSessionId);
-			const inCount = contractOpen ? locatable.filter((d) => d.kind === "结论").length : 0;
-			const inQuestions = Math.max(inQ, locatable.filter((d) => d.kind === "提问").length);
+			const inCount = contractOpen ? counted.inCount : 0;
+			const inQuestions = Math.max(inQ, counted.inQuestions);
 			// 未读层（2026-11-11 拍板）：M = 未销读实质事件数——未读投递（按 id 精确销读）
 			// + 未查看异常（presentedAnomaly 晚于 lastReadAt）+ 退场未读（终态且无 tab 级查看）。
 			const readIds = pt?.readDeliveryIds ?? new Set<string>();
@@ -572,7 +617,8 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			// read 事件），改由 **tab 级查看时点** 销：settledAt 晚于 lastReadAt 才算未读。
 			const ledgerOnlyIds = new Set(ledgerPending.map((d) => d.id));
 			const unreadDeliveries = locatable.filter((u) =>
-				ledgerOnlyIds.has(u.id)
+				u.manual === true ? false // 件三：manual 不进未读（合流后单点语义同步）
+					: ledgerOnlyIds.has(u.id)
 					? !pt?.lastReadAt || (u.settledAt ?? "") > (pt.lastReadAt ?? "")
 					: !readIds.has(u.id),
 			).length;
@@ -611,13 +657,21 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		for (const [label, list] of byTab) {
 			if (rowLabels.has(label)) continue;
 			const pt = projectionRowFor(proj, { label });
-			// 件三：孤儿行同口径排除 manual（对账可发现性保留，计数面一致）。
-			const unackedList = pt ? [...pt.unacked.values()].filter((u) => !u.manual) : [];
+			// 件三：孤儿行同口径排除 manual（对账可发现性保留，计数面一致）——
+			// 单③：不预滤，原始集入合流，由 countPendingDeliveries 单点判定。
+			const unackedList = pt ? [...pt.unacked.values()] : [];
 			// 单 5 · 台账兜底：孤儿行同样取并集（台账有、事件无的死账必须可发现可 ack）
 			const orphanLedgerPending = list.filter(
 				(d) => !d.voided && d.disposition === "待处置" && !projClaimedIds.has(d.id) && !ledgerClaimedIds.has(d.id),
 			);
 			for (const d of orphanLedgerPending) ledgerClaimedIds.add(d.id);
+			// 单③·丢账信号留痕：孤儿行台账兜底同口径（事件流丢账证据不许静默接住）。
+			if (orphanLedgerPending.length > 0) {
+				logWakeGate(
+					"signal:ledger-rescue",
+					`tab=${label}(orphan) ids=${orphanLedgerPending.map((d) => d.id).join(",")}`,
+				);
+			}
 			const union = unionPendingDeliveries(
 				unackedList.map((u) => ({ ...u, sessionId: pt?.sessionId ?? null })),
 				orphanLedgerPending.map((d) => ({ ...d, sessionId: d.sessionId ?? null })),
@@ -625,9 +679,10 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			const { locatable, unlocatable } = splitLocatablePending(union.all);
 			for (const d of unlocatable) unlocatableDeliveries.push({ id: d.id, tab: label, kind: d.kind });
 			// 孤儿行（单 2）：契约可发现性优先——死账必须可见可 ack，不受零入账约束
-			//（行本身即「退出契约未收」的挂账形态）。
-			const inCount = locatable.filter((d) => d.kind === "结论").length;
-			const inQuestions = Math.max(pt ? unansweredQuestions(pt) : 0, locatable.filter((d) => d.kind === "提问").length);
+			//（行本身即「退出契约未收」的挂账形态）。计数走合流点单点判定（单③）。
+			const counted = countPendingDeliveries(locatable);
+			const inCount = counted.inCount;
+			const inQuestions = Math.max(pt ? unansweredQuestions(pt) : 0, counted.inQuestions);
 			if (inCount === 0 && inQuestions === 0) continue;
 			const sorted = [...locatable].sort((a, b) => ((a.settledAt ?? "") < (b.settledAt ?? "") ? -1 : 1));
 			const latest = sorted[sorted.length - 1];
@@ -636,7 +691,8 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			// 「|| sorted.length」旧写法会把已查看过的孤儿账永远算成未读（幽灵未读）。
 			const orphanLedgerIds = new Set(orphanLedgerPending.map((d) => d.id));
 			const unread = locatable.filter((u) =>
-				orphanLedgerIds.has(u.id)
+				u.manual === true ? false // 件三：manual 不进未读（合流后单点语义同步）
+					: orphanLedgerIds.has(u.id)
 					? !pt?.lastReadAt || (u.settledAt ?? "") > (pt.lastReadAt ?? "")
 					: !readIds.has(u.id),
 			).length;
@@ -907,6 +963,10 @@ export function assembleRenderInputs(
 		// 跨项目管家行瘦身（pm-row-minimal 单）：本席域项目 + registry 路径进参数集，
 		// 渲染层对非本域管家席行套极简列；缺省（非 PM 域）不瘦身。
 		...(opts?.homeProject !== undefined ? { homeProject: opts.homeProject } : {}),
+		// 单⑤（wake-gate-source-unify）：瘦身判据改引用形态——本函数已读 registry
+		//（regRowLive），瘦身映射直接从该份现势派生（纯派生零额外读盘），渲染层
+		// per-row openRegistry().load() 病灶消灭。
+		...(opts?.homeProject !== undefined ? { foreignPmLabelMap: foreignPmSeatLabelMapByRows(regRowLive, opts.homeProject) } : {}),
 		...(opts?.foreignPmRegistryPath ? { foreignPmRegistryPath: opts.foreignPmRegistryPath } : {}),
 	};
 	return { inputs, selfIds, selfRegRow, snap };
@@ -1128,6 +1188,11 @@ let lastPushedBoardText: string | undefined;
 /** 呈现面判变基线·行键序列版（假唤醒修复单 B）：与 lastPushedBoardText 同点推进。
  *  undefined = 本会话尚未投递过（首见按 changeKey 比对同样判「变」）。 */
 let lastPushedChangeKey: string | undefined;
+/**
+ * 段集基线（wake-gate-source-unify 单②）：与 lastPushedChangeKey 同点推进/复位——
+ * 判定用 hash，留痕 diff 用本基线与现算段集 diff（同一份段集，双真值源禁止）。
+ */
+let lastPushedSegs: BoardChangeSegments | undefined;
 /** 本回合内是否已投过免检尾巴（同一回合不重复塞看板；input 事件=新回合即复位）。 */
 let tailSentThisTurn = false;
 /**
@@ -1404,19 +1469,35 @@ function notifySeatGateVisibility(ui: unknown, streak: number): void {
 	logGateDebug(SEAT_GATE_HINT);
 }
 
-export function logWakeGate(reason: string, detail?: string, source: "idle" | "input" | "session_tree" = "idle"): void {
+export function logWakeGate(reason: string, detail?: string, source: "idle" | "input" | "session_tree" = "idle", changeSegs?: { prev: BoardChangeSegments; next: BoardChangeSegments }): void {
 	try {
 		const now = Date.now();
 		const key = reason.split(":")[0] ?? reason;
 		const min = WAKE_GATE_TRACE_MIN_MS[key] ?? WAKE_GATE_TRACE_DEFAULT_MS;
 		if (now - (wakeGateTraceLast.get(key) ?? 0) < min) return;
 		wakeGateTraceLast.set(key, now);
+		// 段级 diff 留痕（wake-gate-source-unify 单②，2026-11-29 用户拍板「不要只记
+		// hash」）：diff 由判定用的同一份段集算出（diffChangeSegments），日志落
+		// `+pending:19→21`、`-row:label|空闲` 这类增删改段原文，禁止另拼「给人看的键」
+		//（判定与留痕双真值源禁止）。无段集（非判变路径）时 detail 原样落 signature。
+		let diff: string | undefined;
+		if (changeSegs) {
+			const segs = diffChangeSegments(changeSegs.prev, changeSegs.next);
+			diff = segs.length > 0 ? segs.join(" · ").slice(0, 180) : "segs-identical";
+		}
 		emitEvent(
 			{
 				type: "wake-gate",
 				reason,
 				source,
-				...(detail ? { signature: detail.slice(0, 200) } : {}),
+				...(changeSegs
+					? {
+						signature: changeKeyHashSafe(changeSegs.next),
+						...(diff ? { note: diff } : {}),
+					}
+					: detail
+						? { signature: detail.slice(0, 200) }
+						: {}),
 				by: "board",
 			},
 			{ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT },
@@ -1436,6 +1517,8 @@ export function resetWakeGate(): void {
 	resetWakeAnchorsForTest(); // 锚点②③桥接引用一并复位：测试间互不泄漏
 	lastUserInputAt = undefined; // 测试间互不污染（席位修复单②）
 	lastPushedBoardText = undefined; // 呈现面基线（补录五十一）
+	lastPushedChangeKey = undefined; // 行键基线（测试复位同族）
+	lastPushedSegs = undefined; // 段集基线（单②）
 	tailSentThisTurn = false;
 	wakeGateTraceLast.clear(); // 留痕节流窗一并复位：测试间互不吞事件
 }
@@ -1689,13 +1772,13 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const line0 = renderBoard(records, renderInputs);
 		const line = line0;
 		const now = new Date().toISOString();
-		// 判变键（假唤醒修复单 B）：呈现面判变从「渲染全文比对」改「稳定列键比对」
-		//（boardChangeKey：身份|标签|状态|任务|待处置|最后回复 + 三区计数，剥离
-		// 对话轮数/运行时长/上下文 三个 wallclock 派生列）——wallclock/轮数/ctx 漂移
-		// 不再判变（17:44 形态修复）；投递内容仍用全文。与渲染面同源（消费同一
-		// records/ownership），覆盖台账/快照行（wakeRowKey 指纹行集不含 ledger-only
-		// 行——渲染可见而指纹失明的差异由渲染侧补齐）。两条投递线共用同一键。
-		const changeKey = boardChangeKey(records, ownership, boardScope.kind === "pm" ? { homeProject: boardScope.project } : undefined);
+		// 判变键（假唤醒修复单 B；wake-gate-source-unify 单②段集形态 2026-11-29）：
+		// 判定用 hash（boardChangeKey = changeKeyHash(boardChangeSegments(...))），
+		// 留痕用同一份段集 diff（diffChangeSegments）——同一份段集，双真值源禁止。
+		// 与渲染面同源（消费同一 records/ownership），覆盖台账/快照行。两条投递线共用同一键。
+		const homeOpts = boardScope.kind === "pm" ? { homeProject: boardScope.project } : undefined;
+		const changeSegs = boardChangeSegments(records, ownership, homeOpts);
+		const changeKey = changeKeyHash(changeSegs);
 		if (source === "idle" && !evidence?.length) {
 			// blank = 看板无活窗无欠账（用户自己已销账）：永不起回合——无信息可读，起回合就是噪音。
 			// 行集合与 renderBoard 同源（boardZones 两区），故「行非空」⇔ 看板不是空白行。
@@ -1703,8 +1786,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 			const blank = zones.live.length + zones.debt.length === 0;
 			form = wakeDeliveryForm({ boardText: blank ? "" : line, lastPushed: lastPushedBoardText, tailSentThisTurn, changeKey, lastPushedChangeKey });
 			if (form !== "turn") {
-				// 指纹变了但呈现面没变：免检尾巴 / 彻底静默，两条都留痕（可归因）
-				logWakeGate(form === "tail" ? "no-change:tail" : "no-change:pushed", fp);
+				// 指纹变了但呈现面没变：免检尾巴 / 彻底静默，两条都留痕（可归因，带段级 diff）
+				logWakeGate(form === "tail" ? "no-change:tail" : "no-change:pushed", fp, "idle", { prev: lastPushedSegs ?? changeSegs, next: changeSegs });
 			}
 		}
 		if (form === "silent") {
@@ -1740,6 +1823,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 					tailSentThisTurn = true;
 					lastPushedBoardText = line;
 					lastPushedChangeKey = changeKey; // 行键基线同点推进（假唤醒修复单 B）
+					lastPushedSegs = changeSegs; // 段集基线同点推进（单②：diff 与判定同源）
 				} else {
 					if (!allowWakeTurn()) {
 						// 单 1 必修 6：唤醒被预算抑制也要留痕（到了、有变化、但没醒——可归因）
@@ -1761,6 +1845,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 					);
 					lastPushedBoardText = line;
 					lastPushedChangeKey = changeKey; // 行键基线同点推进（假唤醒修复单 B）
+					lastPushedSegs = changeSegs; // 段集基线同点推进（单②）
 				}
 			} else {
 				const baseContent = evidence?.length ? `${line}\n${evidence.join("\n")}` : line;
@@ -1778,7 +1863,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 						lastPushedChangeKey,
 					}) === "silent"
 				) {
-					logWakeGate("no-change:pushed", fp, "input");
+					logWakeGate("no-change:pushed", fp, "input", { prev: lastPushedSegs ?? changeSegs, next: changeSegs });
 					lastStates = countsStateOf(records, { ownership });
 					return;
 				}
@@ -1790,6 +1875,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 				tailSentThisTurn = true;
 				lastPushedBoardText = line;
 				lastPushedChangeKey = changeKey; // 行键基线同点推进（假唤醒修复单 B）
+				lastPushedSegs = changeSegs; // 段集基线同点推进（单②）
 			}
 		} catch (e) {
 			/* stale：放弃（下个 tick/消息重判），留痕可归因；基线不动（变化不丢） */
@@ -1836,6 +1922,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			if (reanchorRetry()) {
 				lastPushedBoardText = undefined; // 行集变了：呈现面基线重锚，防旧指纹误判
 				lastPushedChangeKey = undefined; // 行键基线同点复位（假唤醒修复单 B）
+				lastPushedSegs = undefined; // 段集基线同点复位（单②）
 				needsReanchor = true; // 指纹基线同步重锚（假唤醒修复单 A）
 			}
 		}
@@ -1908,6 +1995,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		lastWakeFp = undefined; // 新会话基线：既有入向事件不回溯唤醒（首个合格 tick 锚定）
 		lastPushedBoardText = undefined; // 呈现面基线：新会话首次判定不接上一会话的旧行
 		lastPushedChangeKey = undefined; // 呈现面行键基线同点复位（假唤醒修复单 B）
+		lastPushedSegs = undefined; // 段集基线同点复位（单②）
 		tailSentThisTurn = false;
 		// 本窗 windowId（2026-11-23 三修②安全网）：ticker 重锚补试定位本窗行用；
 		// TMUX_PANE 直接可解（currentWindowId 同款判定），取不到 = 非 tmux = 无安全网。
@@ -1993,6 +2081,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		if (event.newLeafId === event.oldLeafId) return;
 		lastPushedBoardText = undefined;
 		lastPushedChangeKey = undefined; // 呈现面行键基线同点复位（假唤醒修复单 B）
+		lastPushedSegs = undefined; // 段集基线同点复位（单②）
 		tailSentThisTurn = false;
 		// A（假唤醒修复单，2026-11-28）：切树后同步重锚唤醒指纹基线——原样只清呈现面
 		// 基线，若后续 tick 全走 no-change 早退，基线停在 undefined，下一次指纹翻转

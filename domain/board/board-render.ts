@@ -32,11 +32,12 @@ export type TabStatus =
 import type { TabDispositions, DeliveryRecord } from "../dispositions.ts";
 import { taskbookReminderLine } from "../taskbook.ts";
 import { fmtDuration } from "../../core/ui-util.ts";
+import { createHash } from "node:crypto";
 import { debugLog } from "../../core/debug.ts";
 import type { OwnershipSummary } from "../reconcile-core.ts";
 import { ownershipVerdict, type LegacyAliveContext, type WindowIdByLabel, type WindowIndexByLabel } from "../reconcile-core.ts";
 import { selfOwnedWindowCount, type WindowOwnershipModel } from "../window-ownership.ts";
-import { isForeignPmSeatRow } from "../scope.ts";
+import { isForeignPmSeatRow, isForeignPmSeatRowByLabels } from "../scope.ts";
 /** 本席行型（沿革：SelfBudgetTag 曾含 bashBudgetTag 预算标记，随 budget-tag-retire 单 2026-11-27 退役——快照记账字段保留，退役的只是呈现面）。 */
 export interface SelfBudgetTag {
 	turns?: number;
@@ -60,15 +61,21 @@ export interface PendingDeliveryLike {
 	summary?: string;
 	/** 归属会话（可定位 = 能拉取正文/销读）。缺/null = 幽灵账。 */
 	sessionId?: string | null;
+	/** 件三（board-ledger-unify）：真人键盘驱动的回合收尾投递——合流后由
+	 *  countPendingDeliveries 单点排除计数（wake-gate-source-unify 单③）。 */
+	manual?: boolean;
 }
 
 /**
- * 待处置投递并集（单 5 · 台账兜底，2026-11-11 红单）：
- * 投影（deliver 事件 fold）是权威态，但**事件缺失时不得吞账**——台账里有、事件里没有
- * 的待处置投递同样必须进看板（宁可多显不可漏显）。
- * - 去重键 = deliveryId（同一笔既在投影又在台账只算一次）；
- * - 返回 `perLedgerOnly` 便于对账/诊断（>0 即「事件侧缺失」的可见证据）；
- * - 只做纯计算：voided/已处置的过滤由调用方（已 applyEventOverlay 的台账）完成。
+ * 待处置投递并集（单 5 · 台账兜底，2026-11-11 红单；wake-gate-source-unify 单③
+ * 2026-11-29 收敛为合流点唯一实现）：投影（deliver 事件 fold）是权威态，但**事件缺失时
+ * 不得吞账**——台账里有、事件里没有的待处置投递同样必须进看板。
+ * 
+ * **合流点语义（单③，禁止各路自己 filter）**：按 deliveryId 合并去重（投影优先，
+ * 台账只补投影缺失的 id）→ 返回统一原始集 + `perLedgerOnly`（>0 即事件流丢账证据）；
+ * terminal/manual/state 过滤**不在本函数**——调用方用 `countPendingDeliveries`
+ * 统一可见性谓词计数（三路合流后单点过滤，计数与判变键同源）。
+ * 只做纯计算：voided/已处置的过滤由调用方（已 applyEventOverlay 的台账）完成。
  */
 export function unionPendingDeliveries(
 	projected: readonly PendingDeliveryLike[],
@@ -88,12 +95,38 @@ export function unionPendingDeliveries(
 		all.push(d);
 		perLedgerOnly++;
 	}
+	const counted = countPendingDeliveries(all);
 	return {
 		all,
-		inCount: all.filter((d) => d.kind === "结论").length,
-		inQuestions: all.filter((d) => d.kind === "提问").length,
+		inCount: counted.inCount,
+		inQuestions: counted.inQuestions,
 		perLedgerOnly,
 	};
+}
+
+/**
+ * 统一待处置可见性谓词 + 计数（wake-gate-source-unify 单③合流点收敛，
+ * 2026-11-29 用户拍板「改形状，不是补两处过滤」）：投影 / ledgerPending /
+ * orphanLedgerPending 三路合流后的**唯一**过滤计数点——
+ * ① terminal（voided/已处置）由上游（applyEventOverlay 后的台账/投影 fold）剔除，
+ *    本层再防御性剔除 voided 形状（DeliveryRecord 带 voided 时隐藏）；
+ * ② manual（真人键盘驱动的回合收尾投递）不进任何计数面（件三口径，单点判定）；
+ * ③ 可定位性由 splitLocatablePending 分流（unlocatable 不计数不唤醒，同单 6 口径）。
+ * 判变键/头部 totals/行计数全部消费本函数——禁止任何调用点自行 filter kind/manual。
+ */
+export function countPendingDeliveries(
+	records: readonly (PendingDeliveryLike & { manual?: boolean; voided?: unknown; disposition?: string })[],
+): { inCount: number; inQuestions: number } {
+	let inCount = 0;
+	let inQuestions = 0;
+	for (const d of records) {
+		if (d.voided) continue; // 死信：防御性剔除（主剔除在投影/台账层）
+		if (d.manual === true) continue; // 件三：manual 唯一计数面判定点
+		if (d.disposition !== undefined && d.disposition !== "待处置") continue; // 台账终态不计数
+		if (d.kind === "结论") inCount++;
+		else if (d.kind === "提问") inQuestions++;
+	}
+	return { inCount, inQuestions };
 }
 
 /**
@@ -763,7 +796,8 @@ export function boardZones(records: TabRecord[], ownership?: OwnershipSummary): 
 	return { live, debt, history };
 }
 
-/** 全表进/出总计。 */
+/** 全表进/出总计（wake-gate-source-unify 单① 2026-11-29：语义不变，①的头部取数面
+ *  收敛在调用方 renderBoard/countsLine——传本域可见行，他席管家行不进 totals）。 */
 export function totalsCounts(records: TabRecord[]): TabCounts {
 	const t = { inCount: 0, inQuestions: 0, outCount: 0, unread: 0 };
 	for (const r of records) {
@@ -799,9 +833,16 @@ export function isLiveOrDebtRow(r: TabRecord): boolean {
  * （2026-11-11 口径修正：造数/兜底行曾把出 N 拖成全史累加）。周期推送废除——
  * 只在计数变化且 origin 被真实消息唤醒时随页脚呈现。
  */
-export function countsLine(records: TabRecord[], opts?: { ownership?: OwnershipSummary; anomalyLabels?: Set<string>; anomalyWindows?: AnomalyWindowContext }): string {
+export function countsLine(records: TabRecord[], opts?: { ownership?: OwnershipSummary; anomalyLabels?: Set<string>; anomalyWindows?: AnomalyWindowContext; homeProject?: string; foreignPmRegistryPath?: string; foreignPmLabelMap?: Map<string, string> }): string {
 	const zones = boardZones(records, opts?.ownership);
-	const view = [...zones.live, ...zones.debt];
+	// 头部取数面收敛（wake-gate-source-unify 单①，2026-11-29 用户拍板「不跟踪他项目 /
+	// 他席行只留可见性」）：他席管家席行的 inCount 不进头部 totals——与瘦身渲染口径
+	// 同源（引用映射优先，回落 isForeignPmSeatRow 同一判据）；本域行计数不变。
+	const view = [...zones.live, ...zones.debt].filter(
+		(r) => !(opts?.homeProject !== undefined && (opts.foreignPmLabelMap
+			? isForeignPmSeatRowByLabels(r, opts.foreignPmLabelMap, opts.homeProject)
+			: isForeignPmSeatRow(r, { homeProject: opts.homeProject, ...(opts.foreignPmRegistryPath ? { registryPath: opts.foreignPmRegistryPath } : {}) }))),
+	);
 	const live = zones.live.length;
 	const t = totalsCounts(view);
 	const anom = view.filter((r) => isAnomalousRow(r, opts)).length;
@@ -1093,6 +1134,11 @@ export function renderBoard(
 		 * wallclock 派生列（轮数/时长/ctx）全去。缺省 = 不瘦身（全列照旧）。 */
 		homeProject?: string;
 		foreignPmRegistryPath?: string;
+		/** 瘦身判据引用形态（wake-gate-source-unify 单⑤，2026-11-29）：调用方一次
+		 *  registry load 产出的 label→project 映射（foreignPmSeatLabelMap）；在场时
+		 *  行级判定消费引用（per-row openRegistry().load() 病灶消灭）。缺省 = 旧路径
+		 *  （isForeignPmSeatRow 自取）。 */
+		foreignPmLabelMap?: Map<string, string>;
 	},
 ): string {
 	const nowMs = opts?.nowMs ?? Date.now();
@@ -1100,10 +1146,30 @@ export function renderBoard(
 	// --debt 筛选（tab_board --debt 取数）：只看有处置欠账者（§15 保留）。
 	const prefiltered = opts?.debtOnly ? prefiltered0.filter(hasDispositionDebt) : prefiltered0;
 	const zones = boardZones(prefiltered, opts?.ownership);
+	// 头部取数面收敛（wake-gate-source-unify 单①，2026-11-29）：他席管家席行（瘦身行，
+	// isForeignPmSeatRow 同一判据）的 inCount/inQuestions/unread 不进头部 totals——
+	// 「不跟踪他项目，只留可见性」；行仍渲染（活窗区/挂账区照旧）。与 boardChangeKey
+	// 头部段取数面同源（同判据），禁止再出现「头部动、键不动」。
+	const isForeign = (r: TabRecord): boolean =>
+		opts?.homeProject !== undefined &&
+		isForeignPmSeatRow(r, {
+			homeProject: opts.homeProject,
+			...(opts.foreignPmRegistryPath ? { registryPath: opts.foreignPmRegistryPath } : {}),
+		});
+	// 瘦身判据（单⑤）：引用映射在场即消费引用（零读盘），否则回落 isForeignPmSeatRow
+	// 自取路径（旧行为，装配链未接线时兼容）。
+	const slimByLabels = (r: TabRecord): boolean =>
+		opts?.foreignPmLabelMap
+			? isForeignPmSeatRowByLabels(r, opts.foreignPmLabelMap, opts.homeProject)
+			: isForeign(r);
+	// 头部取数面收敛（单①）：他席管家席行的 inCount/inQuestions/unread 不进头部 totals
+	//（「不跟踪他项目，只留可见性」）——**只收敛计数面，行仍渲染**（活窗区/挂账区照旧，
+	// 瘦身形态不变）；与 boardChangeKey 头部段取数面同源（同判据），禁止「头部动、键不动」。
 	const view = [...zones.live, ...zones.debt];
+	const headerFace = view.filter((r) => !slimByLabels(r));
 	const live = zones.live.length;
-	const t = totalsCounts(view);
-	const anomalous = view.filter((r) => isAnomalousRow(r, opts)).length;
+	const t = totalsCounts(headerFace);
+	const anomalous = headerFace.filter((r) => isAnomalousRow(r, opts)).length;
 	void view;
 	const unread = t.unread > 0 ? `（未读 ${t.unread}）` : "";
 	const header =
@@ -1187,12 +1253,7 @@ const indexCol = (label: string): string => {
 		// 状态（含 ⚠异常/投影缺失标记，异常列行为不变——filterAnomalyLabelsByScope
 		 // 已按域过滤指纹，此处呈现面照旧）；工作列与 wallclock 列全去。
 		const slimForeignPm =
-			opts?.homeProject !== undefined &&
-			isForeignPmSeatRow(r, {
-				homeProject: opts.homeProject,
-				...(opts.foreignPmRegistryPath ? { registryPath: opts.foreignPmRegistryPath } : {}),
-				// 瘦身行仍需席位对账取现势；测试环境守卫由 isPmSeatRow 自带。
-			});
+			opts?.homeProject !== undefined && slimByLabels(r);
 		const lc = slimForeignPm ? null : liveCols(r.live, nowMs);
 		const tag = isSelf ? selfIdentityTag! : identityOf(r.label);
 		const phase = `${mechPhaseOf(r)}${!slimForeignPm && mechPhaseOf(r) === "回合内" ? toolRunningTag(r.live, nowMs) : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}` +
@@ -1307,8 +1368,38 @@ const indexCol = (label: string): string => {
  * 已不渲染，行键同步只留标签|状态——瘦身行只剩状态列，状态不变则指纹不变
  * （任务/待处置/最后回复对他席管家行不再是变化源，不引入新的漂移面）。
  * 呈现面判变（wakeDeliveryForm changeKey）据此比对，投递内容仍用全文。
+ * **段集形态（wake-gate-source-unify 单②，2026-11-29 用户拍板「不要只记 hash」）：**
+ * `boardChangeSegments` 返回稳定段集（rows/live/debt/hist/debtN/liveN…），
+ * `boardChangeKey` = 同一次计算的 hash——判定用 hash、留痕用 `diffChangeSegments`
+ * 的段级 diff 原文（`+pending:19→21`、`-@11|空闲`）；diff 必须由判定用的同一份段集
+ * 算出（双真值源禁止）。字段名稳定，段值可截断。
  */
-export function boardChangeKey(records: TabRecord[], ownership?: OwnershipSummary, opts?: { homeProject?: string; registryPath?: string }): string {
+export interface BoardChangeSegments {
+	/** 行段：`row:<label>|<稳定列>`（活窗+欠账+历史，排序稳定）。 */
+	rows: string[];
+	/** 计数段：`hist:N` / `debt:N` / `live:N` / `pending:N`（域内可见行 inCount 总和）。 */
+	counters: string[];
+}
+
+/** 段集 → 判定 hash（与 diff 同源的唯一判定值）。 */
+export function changeKeyHash(segs: BoardChangeSegments): string {
+	return createHash("sha256").update([...segs.rows, ...segs.counters].join("\n"), "utf8").digest("hex").slice(0, 24);
+}
+
+/** 段级 diff（留痕原文，`+seg`/`-seg`；判定与留痕同源——同一份段集算出）。 */
+export function diffChangeSegments(prev: BoardChangeSegments | undefined, next: BoardChangeSegments): string[] {
+	if (!prev) return [];
+	const p = new Set([...prev.rows, ...prev.counters]);
+	const n = new Set([...next.rows, ...next.counters]);
+	const out: string[] = [];
+	for (const s of n) if (!p.has(s)) out.push(`+${s}`);
+	for (const s of p) if (!n.has(s)) out.push(`-${s}`);
+	return out;
+}
+const CHANGE_SEG_MAX = 80;
+
+/** 稳定段拼装（判定与留痕同一出口；段值截断，字段名稳定）。 */
+export function boardChangeSegments(records: TabRecord[], ownership?: OwnershipSummary, opts?: { homeProject?: string; registryPath?: string }): BoardChangeSegments {
 	const wl = windowHeldLabels(ownership);
 	const live: TabRecord[] = [];
 	const debt: TabRecord[] = [];
@@ -1319,25 +1410,42 @@ export function boardChangeKey(records: TabRecord[], ownership?: OwnershipSummar
 		else if (r.status === "running" && wl && !hasRowObligation(r)) history.push(r);
 		else debt.push(r);
 	}
-	const stable = (list: TabRecord[]): string =>
+	const stable = (list: TabRecord[]): string[] =>
 		list
 			.map((r) => {
 				const phase = `${mechPhaseOf(r)}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}${isAnomalousRow(r) ? " · ⚠异常" : ""}`;
 				// 瘦身列集（pm-row-minimal 单）：他席管家席行只留标签|状态（工作列已不渲染，
 				// 同步不进键——状态不变则指纹不变）。
+				let cols: string;
 				if (opts?.homeProject !== undefined && isForeignPmSeatRow(r, { homeProject: opts.homeProject, ...(opts.registryPath ? { registryPath: opts.registryPath } : {}) })) {
-					return [r.label, phase].join("|");
+					cols = [r.label, phase].join("|");
+				} else {
+					cols = [r.label, phase, r.activeTaskSummary ?? "", pendingCol(r), r.lastDeliverSummary ?? ""].join("|");
 				}
-				return [r.label, phase, r.activeTaskSummary ?? "", pendingCol(r), r.lastDeliverSummary ?? ""].join("|");
+				return `row:${cols.length > CHANGE_SEG_MAX ? cols.slice(0, CHANGE_SEG_MAX - 1) + "…" : cols}`;
 			})
-			.sort()
-			.join("\n");
-	return [
-		stable(live),
-		stable(debt),
-		stable(history),
-		`hist:${history.length} debt:${debt.length} live:${live.length}`,
-	].join("||");
+			.sort();
+	// 头部计数段（单①：与 renderBoard 头部 totals 取数面同源——他席管家行不进
+	// pending 段；键动 ⇔ 头部动，物理同源）。
+	const visible = [...live, ...debt].filter(
+		(r) => !(opts?.homeProject !== undefined && isForeignPmSeatRow(r, { homeProject: opts.homeProject, ...(opts.registryPath ? { registryPath: opts.registryPath } : {}) })),
+	);
+	const pendingTotal = visible.reduce((a, r) => a + countsOf(r).inCount, 0);
+	const counters = [
+		`hist:${history.length}`,
+		`debt:${debt.length}`,
+		`live:${live.length}`,
+		`pending:${pendingTotal}`,
+	];
+	return { rows: [...stable(live), ...stable(debt), ...stable(history)], counters };
+}
+
+/** 兼容形态（旧签名）：boardChangeKey 保留 string 形态供既有调用方/测试消费。 */
+export function boardChangeKeyCompat(records: TabRecord[], ownership?: OwnershipSummary, opts?: { homeProject?: string; registryPath?: string }): string {
+	return boardChangeKey(records, ownership, opts);
+}
+export function boardChangeKey(records: TabRecord[], ownership?: OwnershipSummary, opts?: { homeProject?: string; registryPath?: string }): string {
+	return changeKeyHash(boardChangeSegments(records, ownership, opts));
 }
 
 /**
