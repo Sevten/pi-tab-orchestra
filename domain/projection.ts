@@ -417,8 +417,7 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 					// 写快照——同一账面在两种读法/快照命中与否间摆动（18:36 实证：已退行
 					// 待处置 1↔0 反复翻转→判变→无新事项唤醒）。账面态必须读法无关；
 					// 「我清了自己的账」的指纹稳定由 anchor 同点推进（锚点③）承担。
-					if (bySelf) break;
-					t.ackCount++;
+					if (!bySelf) t.ackCount++;
 				}
 				t.lastDisposition.set(id, (e["disposition"] as string) ?? "待处置");
 				t.lastDispositionAt.set(id, e.at);

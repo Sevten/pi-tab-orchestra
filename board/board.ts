@@ -474,24 +474,28 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	// verdict 即 window（活窗区），与 registry 现势对齐（不猜不硬编：TMUX_PANE
 	// 缺席/registry 无本窗行/快照集合无此行 = 不动）。
 	const pane = process.env.TMUX_PANE;
-	if (pane?.startsWith("%")) {
-		const regHit = (() => {
-			try {
-				return openRegistry(registryPath()).load().find((t) => !t.releasedAt && t.windowId === pane);
-			} catch {
-				return undefined;
-			}
-		})();
-		if (regHit) {
-			for (const r of merged) {
-				if (r.status === "running" && !r.windowId && (r.label === regHit.label || (r as { sessionId?: string }).sessionId === regHit.sessionId)) {
-					r.windowId = pane;
-					if (ownership) {
-						if (!ownership.windowIdByLabel.has(r.label)) ownership.windowIdByLabel.set(r.label, pane);
-						ownership.aliveWindowIds.add(pane);
+	if (pane?.startsWith("%") && ownership?.available) {
+		// registry 现势 label→windowId 补全（board-assembly-regression 单②终稿）：
+		// ownership 刷新竞态窗口内 windowIdByLabel 缺行 → 归属判定 verdict=fresh，
+		// spawn 后首拍新工人行进历史区（@106 实证）。registry 是 label→windowId 的
+		// 单一真源：逐行补缺（不覆盖已判定的映射），本席窗（TMUX_PANE 自证）行
+		// 补进 aliveWindowIds（本席窗必有进程）。不猜不硬编：registry 失明 = 不动。
+		try {
+			for (const t of openRegistry(registryPath()).load()) {
+				if (t.releasedAt) continue;
+				if (!ownership.windowIdByLabel.has(t.label) && t.windowId) {
+					ownership.windowIdByLabel.set(t.label, t.windowId);
+					// 存活补判：registry 行的窗口 ∈ tmux 事实存活集（liveness 在手 =
+					// 本拍 tmux 清单；spawn 竞态窗口内新行刚落 tmux，窗必在清单——
+					// 不在 = 窗已消亡，交给 liveness 反投影清账，不虚判存活）。
+					const liv = opts?.liveness ?? cachedLivenessView();
+					if (liv?.windowNameByWindowId?.has(t.windowId)) {
+						ownership.aliveWindowIds.add(t.windowId);
 					}
 				}
 			}
+		} catch {
+			/* registry 失明：保守不动（归属判定走 fresh/unknown 路径） */
 		}
 	}
 	// 归属判定（补录十九）：快照行只有有活着的持有者（tmux 窗口/会话近期活动）
