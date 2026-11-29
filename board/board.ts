@@ -1484,7 +1484,7 @@ export function lastCallerSid(): string | undefined {
  */
 const wakeGateTraceLast = new Map<string, number>();
 /** 节流下限：no-change 每 5 分钟最多一条，其余 reason 每分钟一条（key 取 reason 首段）。 */
-const WAKE_GATE_TRACE_MIN_MS: Record<string, number> = { "no-change": 5 * 60_000 };
+const WAKE_GATE_TRACE_MIN_MS: Record<string, number> = { "no-change": 5 * 60_000, "pushed": 0 };
 const WAKE_GATE_TRACE_DEFAULT_MS = 60_000;
 
 /** 门禁诊断日志（单 12）：PI_PPS_DEBUG=1 才输出；同前缀同分钟节流，防 tick 连刷。 */
@@ -1516,12 +1516,12 @@ function notifySeatGateVisibility(ui: unknown, streak: number): void {
 	logGateDebug(SEAT_GATE_HINT);
 }
 
-export function logWakeGate(reason: string, detail?: string, source: "idle" | "input" | "session_tree" = "idle", changeSegs?: { prev: BoardChangeSegments; next: BoardChangeSegments }): void {
+export function logWakeGate(reason: string, detail?: string, source: "idle" | "input" | "session_tree" | "tool" | "self-op" = "idle", changeSegs?: { prev: BoardChangeSegments; next: BoardChangeSegments }, noteOverride?: string): void {
 	try {
 		const now = Date.now();
 		const key = reason.split(":")[0] ?? reason;
 		const min = WAKE_GATE_TRACE_MIN_MS[key] ?? WAKE_GATE_TRACE_DEFAULT_MS;
-		if (now - (wakeGateTraceLast.get(key) ?? 0) < min) return;
+		if (min > 0 && now - (wakeGateTraceLast.get(key) ?? 0) < min) return;
 		wakeGateTraceLast.set(key, now);
 		// 段级 diff 留痕（wake-gate-source-unify 单②，2026-11-29 用户拍板「不要只记
 		// hash」）：diff 由判定用的同一份段集算出（diffChangeSegments），日志落
@@ -1537,20 +1537,47 @@ export function logWakeGate(reason: string, detail?: string, source: "idle" | "i
 				type: "wake-gate",
 				reason,
 				source,
-				...(changeSegs
-					? {
-						signature: changeKeyHashSafe(changeSegs.next),
-						...(diff ? { note: diff } : {}),
-					}
-					: detail
-						? { signature: detail.slice(0, 200) }
-						: {}),
+				...(noteOverride
+					? { note: noteOverride }
+					: changeSegs
+						? { signature: changeKeyHashSafe(changeSegs.next), ...(diff ? { note: diff } : {}) }
+						: detail
+							? { signature: detail.slice(0, 200) }
+							: {}),
 				by: "board",
 			},
 			{ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT },
 		);
 	} catch {
 		/* 观察面自身静默降级：留痕失败不得反过来打断主流程 */
+	}
+}
+
+/** 拦截侧降噪（wake-gate-log-fix 单②）：真翻转才落记录，同 reason 10min 节流；
+ *  suppressed=N 记窗口内被吞掉的后续同 reason 拦截次数。 */
+const GATE_TRACE_SUPPRESS_MS = 10 * 60_000;
+const gateSuppressLast = new Map<string, number>();
+const gateSuppressCount = new Map<string, number>();
+
+/**
+ * 指纹快查（wake-gate-log-fix 单②，2026-11-29 用户拍板）：拦截侧落痕的前置判定——
+ * 现算唤醒指纹（与 anchorWakeBaseline 同款口径：readProjection + 自伤豁免 + scope）
+ * 与基线比对。false = 无实质翻转（后台 tick 噪声源头，零日志）；true = 真有变化
+ * 被拦（值得落拦截记录）。投影降级/锚定前保守 false（首个合格 tick 自会锚定）。
+ */
+function wakeChangePending(): boolean {
+	try {
+		if (lastWakeFp === undefined) return false;
+		const own = cachedOwnershipContext();
+		const labels = activeAnomalyFingerprintsRef?.() ?? new Set<string>();
+		const p = readProjection(undefined, {
+			...(ownSessionId ? { selfOrigin: ownSessionId } : {}),
+			selfProject: process.cwd(),
+		});
+		if (p.degraded) return false;
+		return wakeFingerprintOfRef?.(p, labels, currentWakeScope()) !== lastWakeFp;
+	} catch {
+		return false;
 	}
 }
 
@@ -1568,6 +1595,8 @@ export function resetWakeGate(): void {
 	lastPushedSegs = undefined; // 段集基线（单②）
 	tailSentThisTurn = false;
 	wakeGateTraceLast.clear(); // 留痕节流窗一并复位：测试间互不吞事件
+	gateSuppressLast.clear(); // 拦截侧 10min 节流窗复位（wake-gate-log-fix 单②）
+	gateSuppressCount.clear();
 }
 /** 最近活动时刻（idle 判变注入与空闲判定的唯一时间源）。 */
 let lastActivityMs = Date.now();
@@ -1723,6 +1752,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 	 * 内容物只有看板：正文永不进入本函数（正文由 origin 按需 tab_history 拉取）。
 	 */
 	const pushBoard = async (ctx: { getSessionId(): string; getEntries(): unknown[] }, source: "input" | "idle", evidence?: string[]): Promise<void> => {
+		// 放行侧落痕基线采样（wake-gate-log-fix 单①）：进入即拍 prevSegs 快照——
+		// 本函数多处推进/复位基线，尾部落痕必须用推送前的那一份，禁止读后态。
+		const prevSegsAtEntry = lastPushedSegs;
 		// board-ledger-unify 单①：caller 身份单一 resolver（两链同参，含 /new 安全网序）。
 		const caller = resolveCallerIdentity(ctx.getSessionId(), ...(lastSessionId ? [{ lastSessionId }] : []));
 		const sid = caller.sid;
@@ -1937,6 +1969,27 @@ export default function boardExtension(pi: ExtensionAPI) {
 			logGateDebug(`idle wake send failed: ${msg}`);
 			return;
 		}
+		// 放行侧落痕（wake-gate-log-fix 单①，2026-11-29 用户拍板）：仪表装在被拦一侧、
+		// 放行一侧零记录是「什么变化导致了唤醒」查不出的根因之一——真正注入成功时
+		// 记 reason=pushed，note 带段级 diff 原文（段集取判定用的同一份 changeSegs，
+		// 禁止另算）。无 diff 但确实 push（首次锚定后首投等基线缺失场景）记
+		// pushed:anchor 并注明。source 细分（单③）：idle/input 线各为独立 source，
+		// evidence 直推附注，供 grep 归因。
+		{
+			const prevSegs = evidence?.length ? undefined : prevSegsAtEntry;
+			const diffSegs = diffChangeSegments(prevSegs, changeSegs);
+			logWakeGate(
+				diffSegs.length === 0 ? "pushed:anchor" : "pushed",
+				fp,
+				source,
+				{ prev: prevSegs ?? changeSegs, next: changeSegs },
+				diffSegs.length === 0
+					? "anchor：基线缺失/首投，无段级 diff 可记"
+					: evidence?.length
+						? `evidence直推 · ${diffSegs.join(" · ").slice(0, 180)}`
+						: diffSegs.join(" · ").slice(0, 180),
+			);
+		}
 		// 注入成功即推进基线（含唤醒指纹）；异常呈现登记催办时钟（首报时刻，不随重复推送重置）
 		if (fp !== undefined) lastWakeFp = fp;
 		lastStates = countsStateOf(records, { ownership });
@@ -1958,6 +2011,48 @@ export default function boardExtension(pi: ExtensionAPI) {
 		} catch {
 			/* 扫描失败：催办无从谈起（不虚设） */
 		}
+	};
+
+	/**
+	 * 拦截侧降噪落痕（wake-gate-log-fix 单②，2026-11-29 用户拍板）：拦截分支不再
+	 * 每 tick 盲记——先指纹快查（wakeChangePending），无实质翻转零日志（后台窗
+	 * 每 90s 一条 foreground-gate 噪声的根因）；真翻转才落拦截记录并附段级 diff
+	 * （段集与判定同源：lastPushedSegs 基线 vs 现算，同 pushBoard 判定口径取数），
+	 * 同 reason 连续拦截按 10 分钟节流（每条带 suppressed=N）。
+	 */
+	const logGateBlocked = async (reason: string, source: "idle" | "input", ctx?: { getSessionId(): string; getEntries(): unknown[] }): Promise<void> => {
+		try {
+			const key = reason.split(":")[0] ?? reason;
+			if (!wakeChangePending()) {
+				gateSuppressCount.delete(key); // 无翻转：噪声清零（不累计 suppress）
+				return;
+			}
+			const now = Date.now();
+			const suppressed = gateSuppressCount.get(key) ?? 0;
+			if (now - (gateSuppressLast.get(key) ?? 0) < GATE_TRACE_SUPPRESS_MS) {
+				gateSuppressCount.set(key, suppressed + 1);
+				return;
+			}
+			gateSuppressLast.set(key, now);
+			gateSuppressCount.set(key, 0);
+			// diff 段集：与判定同源（lastPushedSegs 基线 vs 现算，取数同 pushBoard）。
+			// 基线缺失（锚定前）或现算失败：无段集，仅落 reason+suppressed。
+			let segs: { prev: BoardChangeSegments; next: BoardChangeSegments } | undefined;
+			if (ctx && lastPushedSegs) {
+				try {
+					const caller = resolveCallerIdentity(ctx.getSessionId(), ...(lastSessionId ? [{ lastSessionId }] : []));
+					const { records, ownership } = collectRecords(ctx.getEntries(), caller.sid, cachedOwnershipContext(), {
+						excludeDeliverSessionIds: caller.selfExclude,
+						...(caller.selfOrigin ? { selfOrigin: caller.selfOrigin } : {}),
+						selfProject: process.cwd(),
+					});
+					const scope = currentWakeScope();
+					const homeOpts = scope?.kind === "pm" ? { homeProject: scope.project } : undefined;
+					segs = { prev: lastPushedSegs, next: boardChangeSegments(records, ownership, homeOpts) };
+				} catch { /* 现算失败：无 diff 可附 */ }
+			}
+			logWakeGate(reason, undefined, source, segs, suppressed > 0 ? `suppressed=${suppressed}` : undefined);
+		} catch { /* 拦截留痕失败静默：不打断主流程 */ }
 	};
 
 	/** ticker：检出 tab 状态变化（仅变化才动）+ idle 判变注入。 */
@@ -1998,7 +2093,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 				// 恢复条件 = 收到用户真实输入；否决留痕（watchdog 唤醒同判见 handlers）。
 				const pauseReason = errorPauseRejectReason(ctx.getSessionId());
 				if (pauseReason) {
-					logWakeGate(`error-pause:${pauseReason}`, undefined, "idle");
+					await logGateBlocked(`error-pause:${pauseReason}`, "idle", { getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() });
 				} else {
 					// 前台门禁（2026-11-19 用户实证单；⑦ 语义解耦 2026-11-26 唤醒触发面收紧单）：
 					// 后台窗/detach/非 tmux 一律不注入——无人看就不烧 token（成本职责保留，
@@ -2010,7 +2105,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 					// watchdog 告警线不经此门。PI_PPS_FOREGROUND_GATE=off 逃生。
 					const fg = foregroundGateDecision(await probeForeground());
 					if (!fg.allow) {
-						logWakeGate(`foreground-gate:${fg.reason}`, undefined, "idle");
+						await logGateBlocked(`foreground-gate:${fg.reason}`, "idle", { getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() });
 					} else {
 							const gate = idleSeatGate(seatGateInputs(ctx.getSessionId()));
 						if (gate.allow) {
@@ -2021,7 +2116,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 							seatGateVisibility.reset();
 							try { (ctx as unknown as { ui?: { setStatus?: (k: string, v?: string) => void } }).ui?.setStatus?.("seat-gate-visibility", undefined); } catch { /* 无 UI */ }
 						} else {
-							logWakeGate(`seat-gate:${gate.reason}`, undefined, "idle");
+							await logGateBlocked(`seat-gate:${gate.reason}`, "idle", { getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() });
 							// ④ 连续拒绝可见性（信息层）：达阈提示一次（状态栏+debug），永不进告警。
 							const v = seatGateVisibility.record();
 							if (v.reached) notifySeatGateVisibility((ctx as unknown as { ui?: unknown }).ui, v.streak);
@@ -2103,7 +2198,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 				seatGateVisibility.reset();
 				try { (ctx as unknown as { ui?: { setStatus?: (k: string, v?: string) => void } }).ui?.setStatus?.("seat-gate-visibility", undefined); } catch { /* 无 UI */ }
 			} else {
-				logWakeGate(`seat-gate:${gate.reason}`, undefined, "input");
+				await logGateBlocked(`seat-gate:${gate.reason}`, "input", ctx.sessionManager);
 				// ④ 连续拒绝可见性（信息层）：达阈提示一次（状态栏+debug），永不进告警。
 				const v = seatGateVisibility.record();
 				if (v.reached) notifySeatGateVisibility((ctx as unknown as { ui?: unknown }).ui, v.streak);
