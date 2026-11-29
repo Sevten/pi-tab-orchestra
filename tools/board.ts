@@ -34,7 +34,7 @@ import { emitEvent, projectForTab, readEmitFailures } from "../core/events.ts";
 import { deliveryReconcileLine, reconcileDeliveryEvents } from "../delivery/delivery-reconcile.ts";
 import { readProjection, projectionRowFor, tabLevelReadNeeded, selfDeliverSessionIds } from "../domain/projection.ts";
 import { collectTaskbooks, renderTaskbookList, renderTaskbookFull, matchTaskbookId, taskbookReminderLine, fallbackTaskbookFromSession, latestDeliverInfo } from "../domain/taskbook.ts";
-import { presentedAnomaly, resolveRecentWindowMs, resolveFullLimit, boundHistoryRows, BOARD_FULL_LIMIT_DEFAULT, BOARD_FULL_LIMIT_CAP } from "../domain/board/board-render.ts";
+import { presentedAnomaly, resolveRecentWindowMs, resolveFullLimit, boundHistoryRows, detailPendingDeliveries, BOARD_FULL_LIMIT_DEFAULT, BOARD_FULL_LIMIT_CAP } from "../domain/board/board-render.ts";
 import type { AnomalyWindowContext } from "../domain/board/board-render.ts";
 import { reconcileLedgersFireAndForget } from "../board/reconcile.ts";
 import { tmuxUnavailableMessage, type ExtensionState } from "../context.ts";
@@ -351,8 +351,10 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			"full=true unfolds full history (no collapse) — bounded: default limit 100 settled rows, newest first, cap 500 (over cap errors; " +
 			"use label/status/q/debt filters or grep events.jsonl for full archaeology); since=<ISO date> narrows settled rows and stacks with limit; " +
 			"all=true is a deprecated alias of full; " +
-			"detail=true prints each tab's full Outcome/Changes/Open items untruncated (same bounded fold as full); debt=true filters to tabs with " +
-			"待处置/有欠账/需追问 deliveries (§6 disposition ledger, 补录十七). Zero-LLM; never disturbs a tab.",
+			"detail=true prints each tab's full Outcome/Changes/Open items untruncated (same bounded fold as full) — 待处置明细已降级为纯考古：逐条明细只留计数行，验收清单走 debtIds=true; " +
+			"debt=true filters to tabs with " +
+			"待处置/有欠账/需追问 deliveries (§6 disposition ledger, 补录十七). " +
+			"debtIds=true = 验收工作台（tab-board-debtids 单）：纯清单输出，每行 `deliveryId | kind | 主题行`，可直接喂 tab_ack；不输出行区/历史折叠/回执三字段/任务书指针/本席行。与 label 组合定位目标 tab（也兼容 status/q 过滤），与 kind 组合只列该 kind（如 kind=提问 → 只列待我回答的）。debtIds 隐含 detail=false、full=false（互斥时 debtIds 优先）。机器可解析：每行第一段即 deliveryId。Zero-LLM; never disturbs a tab.",
 		parameters: Type.Object({
 			full: Type.Optional(Type.Boolean({ description: "Full history: unfold settled historical tabs (bounded: default limit 100, cap 500, newest first). The one history switch." })),
 			all: Type.Optional(Type.Boolean({ description: "(deprecated alias of full — use full=true) Full history: do not collapse settled tabs into a counter line." })),
@@ -361,6 +363,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			detail: Type.Optional(Type.Boolean({ description: "Per-tab full report fields (Outcome/Changes/Open items) on continuation lines; 待处置 list shown in full with ⚑ questions pinned first." })),
 			kind: Type.Optional(Type.String({ description: 'With detail=true: filter the 待处置 list by delivery kind (e.g. "结论" | "提问"); shows shown/total and lists the remainder count.' })),
 			debt: Type.Optional(Type.Boolean({ description: "Only tabs with 待处置/有欠账/需追问 deliveries (§6 处置台账)." })),
+			debtIds: Type.Optional(Type.Boolean({ description: "验收工作台纯清单：每行 `deliveryId | kind | 主题行(≤60字)`，首段即 deliveryId 可直接喂 tab_ack。不输出行区/历史折叠/回执三字段/任务书指针/本席行；与 label/status/q/kind 过滤组合。隐含 detail=false、full=false（互斥时 debtIds 优先）。" })),
 			label: Type.Optional(Type.String({ description: 'Filter by tab label prefix (e.g. "api-" matches api-1a2b3c4d). Empty result says so explicitly.' })),
 			status: Type.Optional(Type.String({ description: 'Filter by board five-state: "在跑" | "已结束" | "待答" | "异常" | "挂账".' })),
 			q: Type.Optional(Type.String({ description: "Fuzzy filter over label/project/outcome/changes/open items/note/last action (case-insensitive substring)." })),
@@ -475,6 +478,22 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 					...(sid ? { callerSessionId: sid } : {}),
 				});
 				boardRows = scopeRes.rows;
+				// 验收工作台纯清单（tab-board-debtids 单，2026-11-29 用户拍板）：debtIds=true
+				// 输出 = 每行 `deliveryId | kind | 主题行`，直接喂 tab_ack。不输出行区/
+				// 历史折叠/回执三字段/任务书指针/本席行（本席状态在常规看板永远可得）。
+				// detail/full 隐含关闭（互斥时 debtIds 优先）；kind 过滤同口径（提问置顶无意义化
+				// 为顺序过滤）。本席行剔除：label 查询语义 =「看 X 的账」。
+				if (params.debtIds === true) {
+					const rows: { id: string; kind: string; summary?: string }[] = [];
+					for (const r of boardRows) {
+						for (const d of detailPendingDeliveries(r, params.kind ? { kind: params.kind } : undefined).rows) {
+							rows.push({ id: d.id, kind: d.kind, ...(d.summary ? { summary: d.summary } : {}) });
+						}
+					}
+					if (rows.length === 0) return textResult(zeroHitNote(f, filtered.total) + `（debtIds 清单为空：待处置 0 笔${params.kind ? `（kind=${params.kind} 过滤后）` : ""}）`);
+					anchorWakeBaseline();
+					return textResult(rows.map((d) => `${d.id} | ${d.kind} | ${(d.summary ?? "").slice(0, 60)}`).join("\n"));
+				}
 				// 单一装配出口（2026-11-25 双视角归一单·方案 C）：tab_board 与注入线同一
 				// 装配体（assembleBoard）；本路径差异仅为数据面——行筛选/限量后的行集与
 				// 历史折叠行数经数据参数传入，装配逻辑无法分叉。
@@ -484,6 +503,8 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 					...(detail ? { detail: true } : {}),
 					...(params.kind ? { detailKind: params.kind } : {}),
 					...(params.debt === true ? { debtOnly: true } : {}),
+					// 本席行退出 label 查询输出（tab-board-debtids 单 ②）：label 过滤命中时置位。
+					...(params.label ? { labelFiltered: true } : {}),
 					...(params.scope === "global" ? { scopeGlobal: true } : {}),
 					rowsOverride: boardRows,
 					snapshotRowsOverride: annotated.records.filter((r) => !known.has(r.label) && snapOrigin.has(r.label)),

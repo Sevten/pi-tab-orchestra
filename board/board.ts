@@ -776,6 +776,9 @@ export interface BoardAssembleOptions extends BoardEntryOptions {
 	snapshotRowsOverride?: TabRecord[];
 	/** tab_board full/detail 展开的历史折叠行数（防「同刻 1 vs 2 单」双视角差）。 */
 	historyFold?: { shown: number; total: number };
+	/** 本席行退出 label 查询输出（tab-board-debtids 单 ②）：label 过滤命中时置位，
+	 *  渲染层本席行不渲染；本席状态在常规看板永远可得。 */
+	labelFiltered?: boolean;
 	/** 外部已取的归属上下文（薄包装「WithTmux」传入；缺省 = 用现势缓存）。 */
 	ownershipOverride?: OwnershipContext;
 }
@@ -837,7 +840,7 @@ export function assembleRenderInputs(
 	sessionId: string,
 	ownership: OwnershipSummary | undefined,
 	nowMs: number,
-	opts?: { anomalyLabels?: Set<string>; projectionDegraded?: string },
+	opts?: { anomalyLabels?: Set<string>; projectionDegraded?: string; homeProject?: string; foreignPmRegistryPath?: string },
 ): RenderInputsBundle {
 	// 本席判定集（归一单③同款）：selfIds + registry 现势行 + 本席快照。
 	const selfIds = new Set([sessionId, ...(lastSessionId && lastSessionId !== sessionId ? [lastSessionId] : [])]);
@@ -901,6 +904,10 @@ export function assembleRenderInputs(
 		selfIds,
 		...(selfIdentityTag ? { selfIdentityTag } : {}),
 		...(selfBudget ? { selfBudget } : {}),
+		// 跨项目管家行瘦身（pm-row-minimal 单）：本席域项目 + registry 路径进参数集，
+		// 渲染层对非本域管家席行套极简列；缺省（非 PM 域）不瘦身。
+		...(opts?.homeProject !== undefined ? { homeProject: opts.homeProject } : {}),
+		...(opts?.foreignPmRegistryPath ? { foreignPmRegistryPath: opts.foreignPmRegistryPath } : {}),
 	};
 	return { inputs, selfIds, selfRegRow, snap };
 }
@@ -978,6 +985,9 @@ function assembleBoard(
 	// assembleRenderInputs 一处；本行源保证所需的 selfRegRow/selfIds 从产物解构。
 	const bundle = assembleRenderInputs(sessionId, collected.ownership, nowMs, {
 		...(collected.projectionDegraded ? { projectionDegraded: collected.projectionDegraded } : {}),
+		// 跨项目管家行瘦身（pm-row-minimal 单）：PM 默认域时传本席域项目——非本域
+		// 管家席行渲染为极简单行；registry 现势读盘与 isPmSeatRow 默认同源。
+		...(prepared.scope.kind === "pm" ? { homeProject: prepared.scope.project } : {}),
 	});
 	const { selfIds, selfRegRow, snap } = bundle;
 	// 数据面 opts（视图形态：全史/detail/域过滤/折叠行数）叠加在唯一参数集上——
@@ -988,6 +998,7 @@ function assembleBoard(
 		...(opts?.detail ? { detail: true } : {}),
 		...(opts?.detailKind ? { detailKind: opts.detailKind } : {}),
 		...(opts?.stewardView ? { stewardView: true } : {}),
+		...(opts?.labelFiltered ? { labelFiltered: true } : {}),
 		...(opts?.project ? { project: opts.project } : {}),
 		...(opts?.historyFold ? { historyFold: opts.historyFold } : {}),
 	};
@@ -1673,6 +1684,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const renderInputs = assembleRenderInputs(sid, ownership, Date.now(), {
 			anomalyLabels,
 			...(anomalyWindows ? { anomalyWindows } : {}),
+			...(boardScope.kind === "pm" ? { homeProject: boardScope.project } : {}),
 		}).inputs;
 		const line0 = renderBoard(records, renderInputs);
 		const line = line0;
@@ -1683,7 +1695,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 不再判变（17:44 形态修复）；投递内容仍用全文。与渲染面同源（消费同一
 		// records/ownership），覆盖台账/快照行（wakeRowKey 指纹行集不含 ledger-only
 		// 行——渲染可见而指纹失明的差异由渲染侧补齐）。两条投递线共用同一键。
-		const changeKey = boardChangeKey(records, ownership);
+		const changeKey = boardChangeKey(records, ownership, boardScope.kind === "pm" ? { homeProject: boardScope.project } : undefined);
 		if (source === "idle" && !evidence?.length) {
 			// blank = 看板无活窗无欠账（用户自己已销账）：永不起回合——无信息可读，起回合就是噪音。
 			// 行集合与 renderBoard 同源（boardZones 两区），故「行非空」⇔ 看板不是空白行。

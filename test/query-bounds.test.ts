@@ -141,7 +141,7 @@ test("renderBoard 小数据 full 行为不劣化（限量只在超限时带账�
 	assert.match(collapsed, /…历史 1 单/); // 默认视图三区折叠语义不变
 });
 
-test("detail 待处置明细（补录三十一追加）：全列 + ⚑提问置顶 + kind 过滤带账", async () => {
+test("detail 待处置明细降级为纯考古视图（tab-board-debtids 单，2026-11-29）：计数行 + debtIds 提示；逐条明细退役；考古三字段保留", async () => {
 	const { renderBoard, detailPendingDeliveries } = await import("../domain/board/board-render.ts");
 	const pending = [
 		{ id: "d-结论-1", kind: "结论", summary: "s1" },
@@ -159,13 +159,11 @@ test("detail 待处置明细（补录三十一追加）：全列 + ⚑提问置�
 	assert.equal(dp.questions, 2);
 	const dq = detailPendingDeliveries(r, { kind: "提问" });
 	assert.deepEqual(dq.rows.map((d) => d.id), ["d-问-2", "d-问-4"]);
-	// 渲染：不再 slice(0,5)，⚑ 前缀 + 总数账
+	// 渲染：考古视图只留计数行 + debtIds 提示（逐条明细退役，验收走 debtIds=true）
 	const text = renderBoard([r], { collapse: false, detail: true });
-	assert.match(text, /待处置×6/);
-	assert.match(text, /d-结论-6/); // 第 6 条不再被截掉
-	assert.match(text, /⚑d-问-2/);
-	// kind 过滤渲染：shown/total + 余量提示
+	assert.match(text, /待处置×6（考古视图不列逐条明细；验收清单 tab_board debtIds=true）/);
+	assert.doesNotMatch(text, /d-结论-6（kind:结论/, "逐条明细不再出现");
+	// kind 过滤：计数行带 shown/total 账（不再有余量提示——明细本体已退役）
 	const filtered = renderBoard([r], { collapse: false, detail: true, detailKind: "提问" });
 	assert.match(filtered, /kind=提问：2\/6/);
-	assert.match(filtered, /另有 4 条非 kind=提问/);
 });

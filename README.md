@@ -43,7 +43,7 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 
 **派遣与自动回报** — `tab_spawn` 支持 clean（新任务）/ adopt（续旧会话）/ carry（带上下文分身）三种模式；投递零 LLM、原文直通用户、懒注入 origin 上下文，可带 `model`、`toolPolicy`（readonly / 白名单 / denyRules，机器强制任务边界）。
 
-**确定性看板** — `tab_board` / `/tab-board`：每个 tab 一行（相位、轮次、运行龄、上下文水位），计数行 `待处置 N / 未读 M / ⚑ / 异常` 一眼看清；`--full` 展开全史，`label/status/q/debt` 组合筛选，零 LLM。
+**确定性看板** — `tab_board` / `/tab-board`：每个 tab 一行（相位、轮次、运行龄、上下文水位），计数行 `待处置 N / 未读 M / ⚑ / 异常` 一眼看清；`--full` 展开全史，`label/status/q/debt` 组合筛选，`debtIds=true` 验收纯清单（每行 `deliveryId | kind | 主题行`，直接喂 tab_ack），`detail=true` 纯考古视图（回执三字段/任务书指针，待处置只留计数），零 LLM。label 过滤时本席行不出现。
 
 **过程观察** — `tab_history` 拉 tab 的 session 文件（append-only，零协作前提，不打扰运行中的 tab）：对话/过程/分支四种视图，`q` 内容定位，`fromTurn` 增量游标续读。
 

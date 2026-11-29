@@ -36,6 +36,7 @@ import { debugLog } from "../../core/debug.ts";
 import type { OwnershipSummary } from "../reconcile-core.ts";
 import { ownershipVerdict, type LegacyAliveContext, type WindowIdByLabel, type WindowIndexByLabel } from "../reconcile-core.ts";
 import { selfOwnedWindowCount, type WindowOwnershipModel } from "../window-ownership.ts";
+import { isForeignPmSeatRow } from "../scope.ts";
 /** 本席行型（沿革：SelfBudgetTag 曾含 bashBudgetTag 预算标记，随 budget-tag-retire 单 2026-11-27 退役——快照记账字段保留，退役的只是呈现面）。 */
 export interface SelfBudgetTag {
 	turns?: number;
@@ -1053,6 +1054,9 @@ export function renderBoard(
 		identityOf?: (label: string) => IdentityTag;
 		/** steward 视角：计数行加 `项目 N` + rollup 行展开。 */
 		stewardView?: boolean;
+		/** 本席行退出 label 查询输出（tab-board-debtids 单 ②）：label 过滤命中时置位，
+		 *  本席行不渲染（本席状态在常规看板永远可得）。缺省 = 常规看板照旧。 */
+		labelFiltered?: boolean;
 		/** 异常信号集（watchdog 五信号现扫）；errStreak 窗口前提上下文。 */
 		anomalyLabels?: Set<string>;
 		anomalyWindows?: AnomalyWindowContext;
@@ -1081,6 +1085,13 @@ export function renderBoard(
 		historyFold?: { shown: number; total: number };
 		/** 派遣上下文回带单④：任务书查找（提醒行用）；缺省 = 提醒行降级形态不展开摘要。 */
 		taskbookLookup?: (id: string) => { id: string; at?: string; summary: string } | undefined;
+		/** 跨项目管家行瘦身（pm-row-minimal 单，2026-11-29）：本席域项目（scope.kind
+		 *  = "pm" 时的 scope.project）+ registry 路径——在场时他席管家席行
+		 *（isForeignPmSeatRow 判定，复用 isPmSeatRow project 键对账）渲染为极简单行：
+		 * 只留身份/标签/席标/状态（活着没有），工作列（任务/待处置/最后回复）与
+		 * wallclock 派生列（轮数/时长/ctx）全去。缺省 = 不瘦身（全列照旧）。 */
+		homeProject?: string;
+		foreignPmRegistryPath?: string;
 	},
 ): string {
 	const nowMs = opts?.nowMs ?? Date.now();
@@ -1123,6 +1134,9 @@ export function renderBoard(
 	// 本席单行化（2026-11-26 归一单③）：本席判定集与身份由装配出口传入——本席窗
 	// 即 registry 行，渲染层只按 selfIds 命中换身份/预算标记，不再渲染第二行。
 	const selfIds_ = opts?.selfIds;
+	// 本席行退出 label 查询输出（tab-board-debtids 单 ②）：判定集在行循环前取出，
+	// 供 labelFiltered 短路（不依赖 opts 自身可选链短路歧义）。
+	const labelFiltered_ = opts?.labelFiltered === true;
 	const selfIdentityTag = opts?.selfIdentityTag;
 	const selfBudget = opts?.selfBudget;
 	// collapse=false（--full/--detail）：全史展开（历史行仍可查，行为不变）；默认 = 活窗+挂账区。
@@ -1164,10 +1178,23 @@ const indexCol = (label: string): string => {
 	// 遗留计数（脏快照）；标记退役=读者消失=竞态面消灭。所有权边界原则：呈现面读
 	// 跨模块写状态前必须自问「这值在我读到时还成立吗」。
 	for (const r of [...listRows].sort((a, b) => urgencyRank(a) - urgencyRank(b))) {
+		// 本席行退出 label 查询输出（tab-board-debtids 单 ②）：源头剔除（列宽计量前），
+		// label 过滤命中时本席行完全不进表体。
+		if (labelFiltered_ && selfIds_ != null && selfIds_.has((r as { sessionId?: string }).sessionId ?? r.label)) continue;
 		const isSelf = selfIds_ != null && selfIds_.has((r as { sessionId?: string }).sessionId ?? r.label);
-		const lc = liveCols(r.live, nowMs);
+		// 跨项目管家行瘦身（pm-row-minimal 单）：他席管家席行只留「活着没有」——
+		// 状态（含 ⚠异常/投影缺失标记，异常列行为不变——filterAnomalyLabelsByScope
+		 // 已按域过滤指纹，此处呈现面照旧）；工作列与 wallclock 列全去。
+		const slimForeignPm =
+			opts?.homeProject !== undefined &&
+			isForeignPmSeatRow(r, {
+				homeProject: opts.homeProject,
+				...(opts.foreignPmRegistryPath ? { registryPath: opts.foreignPmRegistryPath } : {}),
+				// 瘦身行仍需席位对账取现势；测试环境守卫由 isPmSeatRow 自带。
+			});
+		const lc = slimForeignPm ? null : liveCols(r.live, nowMs);
 		const tag = isSelf ? selfIdentityTag! : identityOf(r.label);
-		const phase = `${mechPhaseOf(r)}${mechPhaseOf(r) === "回合内" ? toolRunningTag(r.live, nowMs) : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}` +
+		const phase = `${mechPhaseOf(r)}${!slimForeignPm && mechPhaseOf(r) === "回合内" ? toolRunningTag(r.live, nowMs) : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}` +
 			(isAnomalousRow(r, opts) ? " · ⚠异常" : "");
 		rows.push({
 			index: indexCol(r.label),
@@ -1175,12 +1202,12 @@ const indexCol = (label: string): string => {
 			label: r.label,
 			// bash 预算标记已退役（budget-tag-retire 2026-11-27）：相位不再旁缀「豁免 N · 拒 N」。
 			phase,
-			turns: isSelf && selfBudget?.turns !== undefined ? `${selfBudget.turns}轮` : lc.turns,
-			age: isSelf && selfBudget?.age !== undefined ? selfBudget.age : lc.age,
-			ctx: isSelf && selfBudget?.ctx !== undefined ? selfBudget.ctx : lc.ctx,
-			task: r.activeTaskSummary ?? "",
-			pending: pendingCol(r),
-			lastReply: r.lastDeliverSummary ?? "",
+			turns: slimForeignPm ? "" : isSelf && selfBudget?.turns !== undefined ? `${selfBudget.turns}轮` : lc!.turns,
+			age: slimForeignPm ? "" : isSelf && selfBudget?.age !== undefined ? selfBudget.age : lc!.age,
+			ctx: slimForeignPm ? "" : isSelf && selfBudget?.ctx !== undefined ? selfBudget.ctx : lc!.ctx,
+			task: slimForeignPm ? "" : r.activeTaskSummary ?? "",
+			pending: slimForeignPm ? "" : pendingCol(r),
+			lastReply: slimForeignPm ? "" : r.lastDeliverSummary ?? "",
 		});
 	}
 	// 紧急度排序（§15：⚑提问 > 活窗 > 欠账），--full/--detail 同序。
@@ -1208,7 +1235,10 @@ const indexCol = (label: string): string => {
 	const renderCols = (cells: string[]): string => cells.map((c, i) => padCol(c, widths[i])).join(" | ").trimEnd();
 	// 图例行退役（2026-11-24 格式终稿：两行搞定——头部计数+表体；图例语义并入列名）。
 	const lines: string[] = [header, renderCols(headCells)];
-	for (const row of rows) lines.push(renderCols(headCells.map((_, i) => cellOf(row, i))));
+	for (const row of rows) {
+		// 本席行已在源头剔除（列宽计量前）；此处不再二次判。
+		lines.push(renderCols(headCells.map((_, i) => cellOf(row, i))));
+	}
 	// ⚑/异常/欠账非零项目 rollup 行（仅 steward 视角展开；零项项目 rollup 行不出现）。
 	const rollup = new Map<string, { flag: number; anom: number; debt: number }>();
 	if (opts?.stewardView) {
@@ -1228,22 +1258,18 @@ const indexCol = (label: string): string => {
 		}
 	}
 	if (opts?.detail) {
+		// 验收工作台改造（tab-board-debtids 单，2026-11-29 用户拍板）：detail 待处置
+		// 逐条明细退役——验收（最高频用途）走 debtIds=true 纯清单；detail 降级为纯
+		// 考古视图（Outcome/Changes/Open items/任务书指针/历史折叠保留不变），逐条
+		// 部分只留一行计数 + debtIds 提示。
 		for (const r of listRows) {
 			if (r.outcome) lines.push(`    ${r.label} Outcome: ${r.outcome.replace(/\s+/g, " ").trim()}`);
 			if (r.changes) lines.push(`    ${r.label} Changes: ${r.changes.replace(/\s+/g, " ").trim()}`);
 			if (r.openItems && !isPlaceholderDebt(r.openItems)) lines.push(`    ${r.label} Open items: ${r.openItems.replace(/\s+/g, " ").trim()}`);
 			if (r.pendingDeliveries && r.pendingDeliveries.length > 0) {
-				// 补录三十一追加：全列 + ⚑提问置顶 + kind 过滤（过滤后带 shown/total 账）
 				const dp = detailPendingDeliveries(r, opts?.detailKind ? { kind: opts.detailKind } : undefined);
 				const kindNote = opts?.detailKind ? `（kind=${opts.detailKind}：${dp.rows.length}/${dp.total}）` : `×${dp.rows.length}`;
-				lines.push(
-					`    ${r.label} 待处置${kindNote}: ${dp.rows
-						.map((d) => `${d.kind === "提问" ? "⚑" : ""}${d.id}（kind:${d.kind}${d.summary ? ` · ${d.summary}` : ""}）`)
-						.join(" · ")}`,
-				);
-				if (opts?.detailKind && dp.rows.length < dp.total) {
-					lines.push(`    另有 ${dp.total - dp.rows.length} 条非 kind=${opts.detailKind} 待处置（--detail 不带 kind 过滤查看）`);
-				}
+				lines.push(`    ${r.label} 待处置${kindNote}（考古视图不列逐条明细；验收清单 tab_board debtIds=true）`);
 			}
 			// ④回执头提醒行（派遣上下文回带单，2026-11-25）：--detail 回执字段区同款一行。
 			lines.push(`    ${r.label} ${taskbookReminderLine({ inReplyTo: (r as TabRecord).lastDeliverInReplyTo ?? null, ...((r as TabRecord).lastDeliverAt ? { at: (r as TabRecord).lastDeliverAt } : {}) }, opts?.taskbookLookup)}`);
@@ -1271,13 +1297,17 @@ const indexCol = (label: string): string => {
 }
 
 /**
- * 看板判变键（假唤醒修复单 B，2026-11-28）：渲染行集的**稳定列**序列——身份|标签|状态|
- * 任务|待处置|最后回复（剥离 对话轮数/运行时长/上下文 三个 wallclock 派生列）+ 历史/欠账
- * 折叠计数。与渲染面同源（消费同一 rows/集合），覆盖台账/快照行（投影指纹行集不含
- * ledger-only 行——渲染可见而指纹失明的差异即由此补齐）；wallclock 漂移天然不翻转。
+ * 看板判变键（假唤醒修复单 B，2026-11-28；pm-row-minimal 单 2026-11-29 瘦身列集
+ * 同步）：渲染行集的**稳定列**序列——身份|标签|状态|任务|待处置|最后回复（剥离
+ * 对话轮数/运行时长/上下文 三个 wallclock 派生列）+ 历史/欠账折叠计数。与渲染面
+ * 同源（消费同一 rows/集合），覆盖台账/快照行（投影指纹行集不含 ledger-only 行——
+ * 渲染可见而指纹失明的差异即由此补齐）；wallclock 漂移天然不翻转。
+ * **瘦身列集（pm-row-minimal 单）**：他席管家席行（isForeignPmSeatRow）的工作列
+ * 已不渲染，行键同步只留标签|状态——瘦身行只剩状态列，状态不变则指纹不变
+ * （任务/待处置/最后回复对他席管家行不再是变化源，不引入新的漂移面）。
  * 呈现面判变（wakeDeliveryForm changeKey）据此比对，投递内容仍用全文。
  */
-export function boardChangeKey(records: TabRecord[], ownership?: OwnershipSummary): string {
+export function boardChangeKey(records: TabRecord[], ownership?: OwnershipSummary, opts?: { homeProject?: string; registryPath?: string }): string {
 	const wl = windowHeldLabels(ownership);
 	const live: TabRecord[] = [];
 	const debt: TabRecord[] = [];
@@ -1292,6 +1322,11 @@ export function boardChangeKey(records: TabRecord[], ownership?: OwnershipSummar
 		list
 			.map((r) => {
 				const phase = `${mechPhaseOf(r)}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}${isAnomalousRow(r) ? " · ⚠异常" : ""}`;
+				// 瘦身列集（pm-row-minimal 单）：他席管家席行只留标签|状态（工作列已不渲染，
+				// 同步不进键——状态不变则指纹不变）。
+				if (opts?.homeProject !== undefined && isForeignPmSeatRow(r, { homeProject: opts.homeProject, ...(opts.registryPath ? { registryPath: opts.registryPath } : {}) })) {
+					return [r.label, phase].join("|");
+				}
 				return [r.label, phase, r.activeTaskSummary ?? "", pendingCol(r), r.lastDeliverSummary ?? ""].join("|");
 			})
 			.sort()
