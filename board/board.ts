@@ -147,14 +147,9 @@ import { reconcileLedgersFireAndForget, pruneLegacyLedgers, type PruneLegacyResu
 import { gcOrphanSnapshots, maybeAutoGcSnapshots, type GcSnapshotsResult } from "../infra/gc-snapshots.ts";
 import { gcBlobs, type BlobGcResult } from "../infra/gc-blobs.ts";
 import { voidStaleDeliveries, type VoidStaleResult } from "../infra/void-stale.ts";
-// 前台门禁（2026-11-19 用户实证单）：ticker idle 注入线只在前台激活窗 + attach 会话时触发
-import {
-	FOREGROUND_LIST_FORMAT,
-	FOREGROUND_GATE_ENV_VAR,
-	parseForegroundProbe,
-	foregroundGateDecision,
-	type ForegroundProbe,
-} from "../domain/foreground.ts";
+// 无人值守（C 单，2026-11-30 拍板，规格 §五）：idle 注入准入判据取数口。
+import { initUnattendedFromEnv, isUnattended, setUnattended } from "../domain/unattended.ts";
+initUnattendedFromEnv(); // 模块装载即定初值：PI_PPS_UNATTENDED=1 → on，否则 off（session_start 会再校准）
 
 /** 自定义消息类型（registerMessageRenderer 共用）。 */
 export const MSG_BOARD = "tab-board";
@@ -997,6 +992,8 @@ export function assembleRenderInputs(
 		// 计数不可用（ledger-single-source-counting 单·件五）：fail-closed 告警行随参数集下发。
 		...(opts?.countingUnavailable ? { countingUnavailable: opts.countingUnavailable } : {}),
 		identityOf,
+		// 无人值守标记（C 单，2026-11-30）：on 时头部计数行加「无人值守」，off 不显（省字符）。
+		...(isUnattended() ? { unattended: true } : {}),
 		anomalyLabels: opts?.anomalyLabels ?? computeAnomalyLabels(),
 		...(anomalyWindowContext() ? { anomalyWindows: anomalyWindowContext() } : {}),
 		// 本席单行化三件（归一单③）：判定集传入，渲染层就地合并。
@@ -1159,28 +1156,7 @@ export async function assembleBoardWithTmux(
 	return ownership ? assembleBoard(entries, sessionId, { ...opts, ownershipOverride: ownership }) : assembleBoard(entries, sessionId, opts);
 }
 
-/* ---- 前台门禁（2026-11-19 用户实证单）：ticker idle 注入线只在前台激活窗 + attach 会话时触发。
-   真实现走 tmux list-windows -a 按本进程 TMUX_PANE 定位本窗；测试经 setForegroundProbeStub
-   注入桩覆盖真值表，undefined = 走真实探测。模块级状态：跨 session_start 存续（与 ticker 同级）。 */
-let foregroundProbeStub: (() => ForegroundProbe) | undefined;
-
-/** 测试面：注入前台探测桩；undefined 恢复真实 tmux 探测。 */
-export function setForegroundProbeStub(stub: (() => ForegroundProbe) | undefined): void {
-	foregroundProbeStub = stub;
-}
-
-/** 真实探测：非 tmux 进程直接 no-tmux；否则一次 list-windows -a 定位本窗。失败=probe-failed 口径。 */
-async function probeForeground(): Promise<ForegroundProbe> {
-	if (foregroundProbeStub) return foregroundProbeStub();
-	if (!insideTmux()) return { insideTmux: false, found: false, windowActive: false, sessionAttached: false };
-	try {
-		const r = await execTmux(["list-windows", "-a", "-F", FOREGROUND_LIST_FORMAT]);
-		if (r.code !== 0) return { insideTmux: true, found: false, windowActive: false, sessionAttached: false };
-		return parseForegroundProbe(r.stdout, process.env.TMUX_PANE);
-	} catch {
-		return { insideTmux: true, found: false, windowActive: false, sessionAttached: false };
-	}
-}
+/* ---- 前台门禁整线已退役（C 单，2026-11-30）：替换为无人值守标志（domain/unattended.ts）。 */
 
 /** 当前活跃扩展实例（ticker 跨 session_start 复用；pi 实例可能被重建——扩展重载/
  *  测试多实例——闭包捕获旧 pi 会把空闲唤醒发到旧会话面）。 */
@@ -1837,6 +1813,14 @@ export default function boardExtension(pi: ExtensionAPI) {
 				logWakeGate("no-change", fp);
 				return;
 			}
+			// 无人值守门禁（C 单，2026-11-30 用户拍板，替代前台门禁）：显式声明——off
+			// 永不注入（不管焦点、不管沉默多久）；on 且沉默 ≥ 阈且有变化 → 注入。
+			// 判在锚定之后：off 期间锚点④照常锚定基线（只挡注入，不挡锚定），
+			// 「变化不丢」语义即切 on 后第一个合格 tick 仍能带出积压变化。
+			if (!isUnattended()) {
+				await logGateBlocked("unattended-gate:off", "idle", ctx);
+				return;
+			}
 			// 有变化 → 走下方推送（预算限流在发送前判定）
 		}
 		// 呈现面判变（补录五十一，**渲染后**才判）：idle 线走到这里 = 指纹已翻转（或 evidence
@@ -2019,7 +2003,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 	/**
 	 * 拦截侧降噪落痕（wake-gate-log-fix 单②，2026-11-29 用户拍板）：拦截分支不再
 	 * 每 tick 盲记——先指纹快查（wakeChangePending），无实质翻转零日志（后台窗
-	 * 每 90s 一条 foreground-gate 噪声的根因）；真翻转才落拦截记录并附段级 diff
+	 * 每 90s 一条门禁噪声的根因）；真翻转才落拦截记录并附段级 diff
 	 * （段集与判定同源：lastPushedSegs 基线 vs 现算，同 pushBoard 判定口径取数），
 	 * 同 reason 连续拦截按 10 分钟节流（每条带 suppressed=N）。
 	 */
@@ -2098,18 +2082,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 				if (pauseReason) {
 					await logGateBlocked(`error-pause:${pauseReason}`, "idle", { getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() });
 				} else {
-					// 前台门禁（2026-11-19 用户实证单；⑦ 语义解耦 2026-11-26 唤醒触发面收紧单）：
-					// 后台窗/detach/非 tmux 一律不注入——无人看就不烧 token（成本职责保留，
-					// 拦截时不注入照旧）；信息判定与前台解耦——判变只跟四锚点走（① pushBoard
-					// 注入成功 ② tab_board 工具渲染成功 ③ 管家自操作 spawn/close/ack/steer
-					// ④ 空闲首 tick 锚定）。拦截期间基线照冻（锚点都不触发即不推进）；放行后
-					// 下一 tick 按四锚点口径比对——「变化不丢」语义即：前台不可见期间不销义务，
-					// 回前台后第一个合格 tick 仍能带出。手动窗/自动认领窗同判；S1 搭便车与
-					// watchdog 告警线不经此门。PI_PPS_FOREGROUND_GATE=off 逃生。
-					const fg = foregroundGateDecision(await probeForeground());
-					if (!fg.allow) {
-						await logGateBlocked(`foreground-gate:${fg.reason}`, "idle", { getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() });
-					} else {
+					// 无人值守门禁（C 单，2026-11-30 用户拍板，替代前台门禁）判在 pushBoard
+					// 内（本函数 idle 分支的指纹判定后）：off 时仍然锚定基线（否则 off 期间
+					// 基线永远缺席，切 on 后首 tick 会把积压变化吸进锚定基线、「变化不丢」破），
+					// 只是不注入。S1 搭便车与 watchdog 告警线不经此门。
 							const gate = idleSeatGate(seatGateInputs(ctx.getSessionId()));
 						if (gate.allow) {
 							// 渲染时同步现势化（2026-11-24 拍板 4：工人行=活窗机械强一致，去
@@ -2124,7 +2100,6 @@ export default function boardExtension(pi: ExtensionAPI) {
 							const v = seatGateVisibility.record();
 							if (v.reached) notifySeatGateVisibility((ctx as unknown as { ui?: unknown }).ui, v.streak);
 						}
-					}
 				}
 			}
 		} catch (e) {
@@ -2138,6 +2113,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		prevOwnSessionId = lastSessionId && lastSessionId !== ctx.sessionManager.getSessionId() ? lastSessionId : undefined;
 		lastSessionId = ctx.sessionManager.getSessionId();
 		ownSessionId = lastSessionId;
+		initUnattendedFromEnv(); // 无人值守：随会话生灭，重启（新会话）回 env 初值（缺省 off，fail-safe）
 		lastActivityMs = Date.now();
 		lastUserInputAt = undefined; // 新会话基线：异常态暂停状态不跨会话携带
 		unified.resetFlag();

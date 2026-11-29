@@ -1,0 +1,159 @@
+/**
+ * 无人值守（C 单，2026-11-30 用户拍板，规格 docs/TAB-IDENTITY-AND-CONCURRENCY.md §五）：
+ * 显式声明替代前台门禁——idle 注入准入判据 =「unattended=on 且沉默 ≥ 阈且有变化」。
+ * 断言映射：C1 off 沉默+有变化不注入；C2 on 沉默+有变化注入/无变化不注入；
+ * C3 切 on 基线锚定带出积压；C4 看板头部 on 显 off 不显；C5 重启回 off；
+ * C6 foreground 零残留由 grep 证据另证。
+ */
+import assert from "node:assert/strict";
+import { test, describe } from "node:test";
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	UNATTENDED_ENV_VAR,
+	initUnattendedFromEnv,
+	isUnattended,
+	setUnattended,
+	resetUnattendedForTest,
+} from "../domain/unattended.ts";
+import { renderBoard } from "../domain/board/board-render.ts";
+import { makeLiveHarness, cleanupLive, liveCtx, sleepMs } from "./helpers/live-harness.ts";
+
+/* ---- 纯函数：env 初值解析 ---- */
+
+describe("unattended env 初值", () => {
+	test("PI_PPS_UNATTENDED=1 → on；缺失/其他值 → off（fail-safe）", () => {
+		resetUnattendedForTest();
+		initUnattendedFromEnv({});
+		assert.equal(isUnattended(), false, "缺省 off");
+		initUnattendedFromEnv({ [UNATTENDED_ENV_VAR]: "1" });
+		assert.equal(isUnattended(), true, "env=1 → on");
+		initUnattendedFromEnv({ [UNATTENDED_ENV_VAR]: "0" });
+		assert.equal(isUnattended(), false, "非 1 一律 off");
+		initUnattendedFromEnv({ [UNATTENDED_ENV_VAR]: "on" });
+		assert.equal(isUnattended(), false, "on 字面值不算（只认 1）");
+	});
+});
+
+/* ---- tick 集成：准入判据 C1/C2/C3 ---- */
+
+process.env.PI_TAB_ORCHESTRA_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-unattended-root-"));
+
+const evLine = (e: Record<string, unknown>): string =>
+	JSON.stringify({ v: 1, at: new Date().toISOString(), project: "unat", ...e }) + "\n";
+
+async function boot(unattended: boolean) {
+	const h = makeLiveHarness();
+	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
+	process.env.PI_PPS_BOARD_TICK_MS = "250";
+	const evDir = join(h.dir, "events", "unat");
+	mkdirSync(evDir, { recursive: true });
+	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e0", type: "spawn", tab: "web-1", sessionId: "s-web1", originSessionId: "sess-live-1" }));
+	writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
+		v: 1, updatedAt: new Date().toISOString(),
+		tabs: { "web-1": { label: "web-1", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+	}));
+	const mod = await import("../board/board.ts");
+	(mod as { resetWakeGate(): void }).resetWakeGate();
+	if (unattended) process.env[UNATTENDED_ENV_VAR] = "1"; else delete process.env[UNATTENDED_ENV_VAR];
+	setUnattended(unattended); // session_start 会从 env 再校准（双保险同值）
+	(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
+	await h.handlers.get("session_start")!({}, liveCtx(h, []));
+	const { resetWakeBudget } = await import("../domain/board/board-render.ts");
+	resetWakeBudget();
+	return h;
+}
+
+function appendDeliver(h: ReturnType<typeof makeLiveHarness>, deliveryId: string): void {
+	const evDir = join(h.dir, "events", "unat");
+	appendFileSync(join(evDir, "events.jsonl"), evLine({ id: `ev-${deliveryId}`, type: "deliver", tab: "web-1", sessionId: "s-web1", deliveryId, kind: "结论", summary: `summary-${deliveryId}` }));
+}
+
+async function waitUntil(cond: () => boolean, timeoutMs = 6000): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (cond()) return;
+		await sleepMs(50);
+	}
+	throw new Error("waitUntil 超时");
+}
+
+describe("unattended tick 准入", () => {
+	test("C1 off：沉默满且有变化 → 不注入", async () => {
+		const h = await boot(false);
+		try {
+			await sleepMs(500); // 等锚定 tick 流过
+			const before = h.sent.length;
+			appendDeliver(h, "d1");
+			await sleepMs(700); // ≥2 个 tick 全在 off
+			assert.equal(h.sent.length, before, "off：有变化零注入");
+		} finally {
+			delete process.env[UNATTENDED_ENV_VAR];
+			setUnattended(false);
+			cleanupLive(h);
+		}
+	});
+
+	test("C2 on：沉默满且有变化 → 注入；无变化 → 不注入", async () => {
+		const h = await boot(true);
+		try {
+			await sleepMs(500);
+			const before = h.sent.length;
+			await sleepMs(400); // 无变化再等几个 tick
+			assert.equal(h.sent.length, before, "on 无变化零注入");
+			appendDeliver(h, "d2");
+			await waitUntil(() => h.sent.length >= before + 1);
+			assert.equal((h.sent[h.sent.length - 1] as unknown as { content: string }).content.includes("[tab 看板]"), true, "注入内容是看板");
+		} finally {
+			delete process.env[UNATTENDED_ENV_VAR];
+			setUnattended(false);
+			cleanupLive(h);
+		}
+	});
+
+	test("C3 切 on 瞬间：基线锚定带出积压变化（变化不丢）", async () => {
+		const h = await boot(false);
+		try {
+			await sleepMs(500); // off 期间锚定基线
+			appendDeliver(h, "d3"); // off 期间积压变化
+			await sleepMs(500);
+			assert.equal(h.sent.length, 0, "off 期间积压不注入");
+			// 切 on（生产 = /unattended on；此处直设模块态，env 同步防 session_start 回摆）
+			process.env[UNATTENDED_ENV_VAR] = "1";
+			setUnattended(true);
+			await waitUntil(() => h.sent.length >= 1);
+			assert.equal((h.sent[h.sent.length - 1] as unknown as { content: string }).content.includes("[tab 看板]"), true, "on 后下一合格 tick 带出积压");
+		} finally {
+			delete process.env[UNATTENDED_ENV_VAR];
+			setUnattended(false);
+			cleanupLive(h);
+		}
+	});
+});
+
+/* ---- C4：看板头部标记 ---- */
+
+describe("unattended 头部标记", () => {
+	const row = { label: "a-1", project: "a", status: "running" as const, lastAt: new Date().toISOString() };
+	test("C4 on 时头部含「无人值守」、off 时不含", () => {
+		const on = renderBoard([row], { nowMs: Date.parse("2026-11-30T00:00:00Z"), unattended: true });
+		assert.match(on.split("\n")[0]!, /· 无人值守$/, "on：头部计数行带标记");
+		const off = renderBoard([row], { nowMs: Date.parse("2026-11-30T00:00:00Z") });
+		assert.ok(!off.includes("无人值守"), "off：头部不显（省字符）");
+	});
+});
+
+/* ---- C5：重启（新会话）回 off / env 初值 ---- */
+
+describe("unattended 生命周期", () => {
+	test("C5 不持久化：initUnattendedFromEnv 无 env → off（重启回默认）", () => {
+		setUnattended(true);
+		assert.equal(isUnattended(), true, "运行时可 on");
+		delete process.env[UNATTENDED_ENV_VAR];
+		initUnattendedFromEnv();
+		assert.equal(isUnattended(), false, "重启（session_start 调 initUnattendedFromEnv）回 off");
+	});
+});
+
+void readFileSync; // 防呆：保持 import 面最小

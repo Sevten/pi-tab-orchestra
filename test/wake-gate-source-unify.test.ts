@@ -18,7 +18,9 @@
  * 测试隔离纪律：STATE_ROOT/REGISTRY 动态 import 前设好；临时目录隔离。
  */
 process.env.PI_TAB_ORCHESTRA_STATE_ROOT = process.env.PI_TAB_ORCHESTRA_STATE_ROOT ?? "/tmp/wgsu-placeholder";
-process.env.PI_PPS_FOREGROUND_GATE = "off";
+// C 单：前台门禁退役（原 PI_PPS_FOREGROUND_GATE=off 逃生口一并退役）
+process.env.PI_PPS_UNATTENDED = "1"; // C 单：tick 注入准入改无人值守标志（本文件依赖 tick 注入现实行为）
+
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 import { existsSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, readFileSync, readdirSync } from "node:fs";

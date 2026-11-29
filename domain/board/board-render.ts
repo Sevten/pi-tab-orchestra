@@ -795,7 +795,7 @@ export function isLiveOrDebtRow(r: TabRecord): boolean {
  * （2026-11-11 口径修正：造数/兜底行曾把出 N 拖成全史累加）。周期推送废除——
  * 只在计数变化且 origin 被真实消息唤醒时随页脚呈现。
  */
-export function countsLine(records: TabRecord[], opts?: { ownership?: OwnershipSummary; anomalyLabels?: Set<string>; anomalyWindows?: AnomalyWindowContext; homeProject?: string; foreignPmRegistryPath?: string; foreignPmLabelMap?: Map<string, string> }): string {
+export function countsLine(records: TabRecord[], opts?: { ownership?: OwnershipSummary; anomalyLabels?: Set<string>; anomalyWindows?: AnomalyWindowContext; homeProject?: string; foreignPmRegistryPath?: string; foreignPmLabelMap?: Map<string, string>; unattended?: boolean }): string {
 	const zones = boardZones(records, opts?.ownership);
 	// 头部取数面收敛（wake-gate-source-unify 单①，2026-11-29 用户拍板「不跟踪他项目 /
 	// 他席行只留可见性」）：他席管家席行的 inCount 不进头部 totals——与瘦身渲染口径
@@ -809,7 +809,8 @@ export function countsLine(records: TabRecord[], opts?: { ownership?: OwnershipS
 	const t = totalsCounts(view);
 	const anom = view.filter((r) => isAnomalousRow(r, opts)).length;
 	// 2026-11-24 格式终稿：头部四段（活窗/待处置/待我回答/异常），无挂账段无时间戳。
-	return `[tab 看板] 活窗 ${live} · 待处置 ${t.inCount} · 待我回答 ${t.inQuestions} · 异常 ${anom}`;
+	// C 单（2026-11-30）：on 时追加「无人值守」标记；off 不显（省字符）。
+	return `[tab 看板] 活窗 ${live} · 待处置 ${t.inCount} · 待我回答 ${t.inQuestions} · 异常 ${anom}` + (opts?.unattended ? " · 无人值守" : "");
 }
 
 /** 计数判变键（§15 定稿）：默认视图域的 活窗+进/出 三元组，计数没变 = 零注入。 */
@@ -1060,6 +1061,8 @@ export function renderBoard(
 		identityOf?: (label: string) => IdentityTag;
 		/** steward 视角：计数行加 `项目 N` + rollup 行展开。 */
 		stewardView?: boolean;
+		/** 无人值守标记（C 单，2026-11-30）：on 时头部计数行加「无人值守」；off 不显。 */
+		unattended?: boolean;
 		/** 本席行退出 label 查询输出（tab-board-debtids 单 ②）：label 过滤命中时置位，
 		 *  本席行不渲染（本席状态在常规看板永远可得）。缺省 = 常规看板照旧。 */
 		labelFiltered?: boolean;
@@ -1145,6 +1148,7 @@ export function renderBoard(
 		// 无挂账段（看板恒为实时装配；挂账区义务仍折历史行可见，只是不进头部计数）；
 		// ⚑ 呈现名「待我回答」（本域 ⚑ 计数合法）。
 		`[tab 看板] 活窗 ${live} · 待处置 ${t.inCount} · 待我回答 ${t.inQuestions} · 异常 ${anomalous}` +
+		(opts?.unattended ? " · 无人值守" : "") +
 		(opts?.stewardView ? ` · 项目 ${new Set(view.map((r) => r.project || "?")).size}` : "");
 	if (prefiltered.length === 0) {
 		// 格式终稿残留清理①（2026-11-24）：头部行全链路唯一——空表也只头部一行，

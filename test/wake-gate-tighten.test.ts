@@ -10,7 +10,9 @@
  * 前台门禁逃生口关闭；每用例自建临时状态根 + harness。
  */
 process.env.PI_TAB_ORCHESTRA_STATE_ROOT = process.env.PI_TAB_ORCHESTRA_STATE_ROOT ?? "/tmp/wake-gate-tighten-placeholder";
-process.env.PI_PPS_FOREGROUND_GATE = "off";
+// C 单：前台门禁退役（原 PI_PPS_FOREGROUND_GATE=off 逃生口一并退役）
+process.env.PI_PPS_UNATTENDED = "1"; // C 单：tick 注入准入改无人值守标志（本文件依赖 tick 注入现实行为）
+
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
