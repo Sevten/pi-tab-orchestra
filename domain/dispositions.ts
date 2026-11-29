@@ -492,3 +492,53 @@ export function withDeliveryLedgerLock<T>(sessionId: string, fn: () => T, root =
 		}
 	}
 }
+
+/* ------------------------------------------------------------------ */
+/* 看板账面单一读点（board-ledger-single-read 单，2026-11-30）           */
+/* ------------------------------------------------------------------ */
+
+import { readProjection } from "./projection.ts";
+
+/**
+ * 看板账面快照（唯一读点）：严格读合并台账 + 事件投影叠加 + 提问超时自动联动，
+ * 一次调用产出全部账面消费面共用的同一份账本。
+ *
+ * 四处消费（本单拍板：四处同一读点，各自不再有取数路径）：
+ *   ① 头部 totals（board.ts collectRecords pending 计数）
+ *   ② 行级 pendingCol（同一 records.counts 下发，渲染层零独立取数）
+ *   ③ 判变键 boardChangeSegments（pending 段与计数同源）
+ *   ④ 自操作锚定 anchorWakeBaseline（锚定读同一账本投影）
+ *
+ * 投影读参数（excludeDeliverSessionIds/selfOrigin/selfProject）由调用方传入，
+ * 与 fold/overlay 口径同源——**本函数是投影在账面上的唯一合流点**：anchor 与
+ * 取数链传同一组参数即读到同一份账面（fail-closed 投影降级不阻断：台账口径兜底，
+ * reason 由调用方经 countingUnavailable 呈现）。
+ */
+export interface BoardLedgerSnapshot {
+	ledger: DeliveryLedger;
+	projection: Projection | undefined;
+	/** 投影降级原因（undefined = 投影可用）。 */
+	projectionDegraded?: string;
+}
+
+export function readBoardLedgerSnapshot(
+	sessionId: string,
+	opts: {
+		excludeDeliverSessionIds?: ReadonlySet<string>;
+		selfOrigin?: string;
+		selfProject?: string;
+	} = {},
+): BoardLedgerSnapshot {
+	const ledger = loadMergedDeliveryLedgerStrict(sessionId || "unknown");
+	const p = readProjection(undefined, {
+		...(opts.excludeDeliverSessionIds?.size ? { excludeDeliverSessionIds: opts.excludeDeliverSessionIds } : {}),
+		...(opts.selfOrigin ? { selfOrigin: opts.selfOrigin } : {}),
+		...(opts.selfProject ? { selfProject: opts.selfProject } : {}),
+	});
+	if (p.degraded) {
+		return { ledger, projection: undefined, projectionDegraded: p.reason };
+	}
+	applyEventOverlay(ledger, p);
+	applyAutoFollowUp(ledger, Date.now());
+	return { ledger, projection: p };
+}

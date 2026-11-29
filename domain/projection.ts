@@ -400,30 +400,26 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 				break;
 			}
 			case "ack": {
-				// ack 蕴含 consume：一条 ack 即该投递的终态
-				t.ackCount++;
-				// 自伤豁免·观察面跳过（假唤醒修复单 C，2026-11-28）：本席自己 ack
-				// （origin === 本席 ∨ 项目键同）时 ackCount/lastDisposition/unacked
-				// 均不动——「我清了自己的账」不翻转指纹；账面（deliverCount/ackCount
-				// 之上层消费）由事件日志本身可追溯，此处只保观察面稳定。
-				// 他席/用户 ack 照常 fold（真世界变化）。lastDisposition 缺记时
-				// voidedIds/unacked 语义与台账侧一致性由台账叠加（applyEventOverlay）
-				// 保持——本席 ack 的台账侧终态照常由 ackDelivery 写台账文件，本处只
-				// 影响投影层指纹贡献。
+				// ack 蕴含 consume：一条 ack 即该投递的终态（board-ledger-single-read 单
+				// 2026-11-30：账面态 lastDisposition/unacked 读法无关，本席 ack 照 fold；
+				// ackCount 计数豁免见下方 bySelf 块）。
+				const id = (e["deliveryId"] as string) ?? "";
 				{
 					const evOrigin = typeof e["originSessionId"] === "string" ? (e["originSessionId"] as string) : undefined;
 					const evProject = typeof e.project === "string" ? e.project : undefined;
-					// 归属判据：显式 originSessionId 精确等值（新事件）；缺省回退项目键
-					// 同一（ack 写点不带 origin，事件落点即本席项目——projectKey 归一与
-					// scope 血缘同源，basename/绝对路径等价）。他席/用户动作照常 fold。
-					// 豁免门 = selfOrigin 在身；仅传 selfProject（无本席 id）不豁免——
-					// 项目级宽判据单独成立会误吞他席同项目动作（保守口径：宁可多唤醒）。
 					const bySelf = selfOrigin
 						? (evOrigin ? evOrigin === selfOrigin : Boolean(selfProject && evProject && projectKey(evProject) === projectKey(selfProject)))
 						: false;
+					// board-ledger-single-read 单（2026-11-30）根治：豁免收窄为**只豁免 ackCount
+					// 计数**，lastDisposition/unacked 账面态照 fold——旧实现（修复单 C）连账面
+					// 一起豁免，本席 ack 后 selfOrigin fold 把投递留在 unacked（台账 overlay
+					// 保持待处置），而 full fold（watchdog/tab_ledger/无参读）会落已交付并
+					// 写快照——同一账面在两种读法/快照命中与否间摆动（18:36 实证：已退行
+					// 待处置 1↔0 反复翻转→判变→无新事项唤醒）。账面态必须读法无关；
+					// 「我清了自己的账」的指纹稳定由 anchor 同点推进（锚点③）承担。
 					if (bySelf) break;
+					t.ackCount++;
 				}
-				const id = (e["deliveryId"] as string) ?? "";
 				t.lastDisposition.set(id, (e["disposition"] as string) ?? "待处置");
 				t.lastDispositionAt.set(id, e.at);
 				t.unacked.delete(id);
