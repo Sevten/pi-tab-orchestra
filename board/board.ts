@@ -1612,12 +1612,14 @@ function wakeChangePending(): boolean {
 		if (lastWakeFp === undefined) return false;
 		const own = cachedOwnershipContext();
 		const labels = activeAnomalyFingerprintsRef?.() ?? new Set<string>();
-		const p = readProjection(undefined, {
+		// board-ledger-single-read 单（2026-11-30）：快查也走唯一读点（同参同源，
+		// 指纹与基线同一账面口径）。
+		const snap = readBoardLedgerSnapshot(ownSessionId ?? lastSessionId ?? "unknown", {
 			...(ownSessionId ? { selfOrigin: ownSessionId } : {}),
 			selfProject: process.cwd(),
 		});
-		if (p.degraded) return false;
-		return wakeFingerprintOfRef?.(p, labels, currentWakeScope()) !== lastWakeFp;
+		if (!snap.projection) return false;
+		return wakeFingerprintOfRef?.(snap.projection, labels, currentWakeScope()) !== lastWakeFp;
 	} catch {
 		return false;
 	}
