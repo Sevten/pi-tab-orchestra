@@ -139,19 +139,20 @@ test("③ 兜底：事件流缺失时工人 session 首条消息可重建（兜�
 	rmSync(dir, { recursive: true, force: true });
 });
 
-test("⑤ 十列渲染：表头十列；认领窗任务列空/待处置 0/最后回复空；有数时三列如实投影", async () => {
+test("⑤ 九列渲染（2026-12-01 追加③修订：任务列退役、最后回复→最新输出）：认领窗待处置 0/最新输出空；待处置列如实投影", async () => {
 	const { renderBoard } = await import("../domain/board/board-render.ts");
 	const rec = (label: string, extra: Partial<import("../domain/board/board-render.ts").TabRecord> = {}): import("../domain/board/board-render.ts").TabRecord =>
 		({ label, project: "p", status: "running", lastAt: AT, ...extra } as import("../domain/board/board-render.ts").TabRecord);
-	// 空值形态：认领窗（无活跃任务书/无回执）任务列空、待处置 0、最后回复空
+	// 空值形态：认领窗待处置 0、最新输出空（任务列已退役）
 	const empty = renderBoard([rec("empty-1")], { nowMs: 0 });
-	assert.match(empty, /任务 \| 待处置 \| 最后回复/);
-	assert.match(empty.split("\n")[2], /\| empty-1 \| 回合内 \| —\s+\| —\s+\| —\s+\|\s+\| 0\s+\|\s*$/, "空值形态：任务列空/待处置 0/最后回复空");
+	assert.match(empty, /待处置 \| 最新输出/);
+	assert.ok(!empty.includes("| 任务 |"), "任务列已退役（九列终稿）");
+	assert.match(empty.split("\n")[2], /\| empty-1 \| 回合内 \| —\s+\| —\s+\| —\s+\| 0\s+\|\s*$/, "空值形态：待处置 0/最新输出空");
 	// 有数形态
 	const filled = renderBoard([
 		rec("busy-1", { activeTaskSummary: "【任务书回带单】", pendingDeliveries: [{ id: "d1", kind: "结论" }], lastDeliverSummary: "修好了 gate", counts: { inCount: 3, inQuestions: 0, outCount: 0, unread: 0 } }),
 	], { nowMs: 0 });
-	assert.match(filled, /\| 【任务书回带单】\s+\| 待处置 3\s+\| 修好了 gate/, "任务/待处置/最后回复三列如实投影");
+	assert.match(filled, /\| 待处置 3\s+\| 修好了 gate/, "待处置/最新输出列如实投影（任务列退役；lastDeliverSummary 兜底层仍生效）");
 });
 
 test("④ 回执头提醒行：全形态（含 id/时间/摘要/取全文指引）与降级「未关联」形态", async () => {

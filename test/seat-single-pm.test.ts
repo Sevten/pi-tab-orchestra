@@ -303,8 +303,8 @@ test("worker 席收平：同项目正席在场 → 其余行身份列 [工人]�
 		assert.equal(identityOf("deputy-1"), "工人", "registry 机械取：正席同项目 worker 行恒 [工人]");
 		assert.equal(identityOf("pm-seat"), "管家", "正席行身份标签（席位标记全覆盖拍板：他席 PM → 管家）");
 		const text = renderBoard(rows as never, { identityOf });
-		assert.match(text, /\[管家\] +\| pm-seat/);
-		assert.match(text, /\[工人\] +\| deputy-1/);
+		assert.match(text, /管家 +\| pm-seat/);
+		assert.match(text, /工人 +\| deputy-1/);
 		assert.doesNotMatch(text, /\[副席\]/, "副席形态已从显示面收平");
 	} finally {
 		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
