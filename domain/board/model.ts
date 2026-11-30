@@ -16,7 +16,6 @@ import {
 	type SelfBudgetTag,
 	type TabCounts,
 	type TabRecord,
-	type OwnershipSummary,
 	boardChangeSegments,
 	renderBoard,
 	totalsCounts,
@@ -24,6 +23,7 @@ import {
 	countsOf,
 } from "./board-render.ts";
 import type { WindowOwnershipModel } from "../window-ownership.ts";
+import type { OwnershipSummary } from "../reconcile-core.ts";
 
 /* ------------------------------------------------------------------ */
 /* 注入依赖（先建型，S3 接线）                                          */
