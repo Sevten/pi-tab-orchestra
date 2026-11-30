@@ -34,8 +34,9 @@ import { wakeDeliveryForm } from "../domain/board/board-render.ts";
 import { makeLiveHarness, liveCtx, sleepMs, cleanupLive } from "./helpers/live-harness.ts";
 
 // 前台门禁（2026-11-19）：本文件用例依赖 ticker idle 注入现实行为，测试进程非前台
-// 激活窗——门禁逃生口整体关闭（门禁真值表在 test/foreground-gate.test.ts 专项覆盖）。
-process.env.PI_PPS_FOREGROUND_GATE = "off";
+// C 单（2026-11-30）：前台门禁退役；tick 注入准入改无人值守标志。
+process.env.PI_PPS_UNATTENDED = "1";
+
 
 describe("wakeDeliveryForm（纯函数三选一）", () => {
 	const BLANK = "[tab 计数] 活窗 0 · 无欠账（明细 tab_board / tab_ledger）";

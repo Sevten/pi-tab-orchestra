@@ -36,6 +36,7 @@ import {
 } from "./infra/handoff.ts";
 import { projectName, type DispatchPlan } from "./dispatch/dispatch.ts";
 import { resolveSeat } from "./domain/seat.ts";
+import { isUnattended, setUnattended } from "./domain/unattended.ts";
 import { type TabRecord } from "./domain/registry.ts";
 import { setTabSeat, translateWindowIdsInMessage, isSeatAction } from "./domain/seat.ts";
 import { type OwnIdentityFacts } from "./domain/seat-identity-backfill.ts";
@@ -692,6 +693,29 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			}
 			const outcome = await performHandoff(tab, userNotes);
 			notifyQuiet(ctx, outcome.ok ? outcome.message : `Error: ${outcome.error}`, outcome.ok ? "info" : "error");
+		},
+	});
+
+	// 无人值守（C 单，2026-11-30 拍板，规格 §五）：运行时切换 idle 注入准入。
+	// per 进程/会话，不持久化——重启回 env 初值（缺省 off，fail-safe）。
+	pi.registerCommand("unattended", {
+		description:
+			"Toggle unattended idle wake (idle board injection): /unattended on|off; no argument shows current state. Not persisted — resets to off on restart",
+		handler: async (args, ctx) => {
+			const raw = (args ?? "").trim().toLowerCase();
+			if (raw === "") {
+				notifyQuiet(ctx, `unattended: ${isUnattended() ? "on" : "off"}（idle 唤醒${isUnattended() ? "开启：沉默 ≥ 阈且有变化时注入" : "关闭：永不注入"}）`, "info");
+				return;
+			}
+			if (raw !== "on" && raw !== "off") {
+				notifyQuiet(ctx, `usage: /unattended [on|off] — got "${raw}"`, "error");
+				return;
+			}
+			setUnattended(raw === "on");
+			try {
+				emitEvent({ type: "system", subtype: "unattended-set", by: "user:/unattended", note: raw });
+			} catch { /* 留痕失败不影响切换 */ }
+			notifyQuiet(ctx, `unattended: ${raw === "on" ? "on — 沉默 ≥ 阈且有变化时注入（首个合格 tick 带出积压变化）" : "off — 永不注入"}`, "info");
 		},
 	});
 
