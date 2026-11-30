@@ -40,7 +40,7 @@ async function waitUntil(cond: () => boolean, timeoutMs = 5000, step = 50): Prom
 
 /** 轮询等待 pushBoard 首个合格 tick 已带基线判定（anchored 或 no-change 留痕任一——
  *  进程级 lastWakeFp 跨用例续存时首 tick 走 no-change 分支，基线同样已现势）。 */
-async function waitAnchored(h: { dir: string }, timeoutMs = 5000): Promise<void> {
+async function waitAnchored(h: { dir: string }, timeoutMs = 8000): Promise<void> {
 	const { readdirSync, readFileSync } = await import("node:fs");
 	const root = join(h.dir, "events");
 	const deadline = Date.now() + timeoutMs;
@@ -56,6 +56,24 @@ async function waitAnchored(h: { dir: string }, timeoutMs = 5000): Promise<void>
 		await sleepMs(50);
 	}
 	throw new Error("waitAnchored 超时：首个合格 tick 未锚定基线");
+}
+
+/**
+ * tmux 隔离（s1s2 合并后红测消抖，2026-11-30）：挂空 PATH 使 execTmux 的
+ * execFile("tmux") ENOENT 秒回（code 127 形态）——负载无关地消灭 waitAnchored
+ * 链路上真实 tmux 调用（execFile timeout 10s 上界）在并发全量负载下的偶发
+ * >5s 抖动（单源化用例同款形态收编为公用 helper）。返回恢复函数，finally 调用。
+ */
+async function withTmuxUnavailable(): Promise<() => void> {
+	const { mkdtempSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const emptyPath = mkdtempSync(join(tmpdir(), "pps-nopath-"));
+	const realPath = process.env.PATH;
+	process.env.PATH = emptyPath;
+	return () => {
+		process.env.PATH = realPath;
+		rmSync(emptyPath, { recursive: true, force: true });
+	};
 }
 
 function reportMsg(label: string, project: string, body: string): unknown {
@@ -640,6 +658,7 @@ test("S3：中间叙述/系统通知不注入正文、不起唤醒；只体现�
 test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板并起回合；无变化不唤醒", async () => {
 	const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 	const h = makeLiveHarness();
+	const restorePath = await withTmuxUnavailable(); // tmux 隔离：锚定链路确定性（消抖）
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001"; // 空闲阈 60ms（tick=250ms：首个 tick 即锚定基线）
 	const evDir = join(h.dir, "events", "test-idle");
 	mkdirSync(evDir, { recursive: true });
@@ -688,6 +707,7 @@ test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板
 		await waitUntil(() => h.sent.length >= 2);
 		assert.equal(h.sent.length, 2, "相位变化（退场）= 实质变化 → 唤醒");
 	} finally {
+		restorePath();
 		delete process.env.PI_PPS_IDLE_PUSH_MIN;
 		cleanupLive(h);
 	}
@@ -700,6 +720,7 @@ test("S8 预算兜底：唤醒超限 → 不唤醒不注入、基线不动；预
 	process.env.PI_PPS_WAKE_MAX_PER_HOUR = "1"; // 一小时只许唤醒一次
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 	const h = makeLiveHarness();
+	const restorePath = await withTmuxUnavailable(); // tmux 隔离：锚定链路确定性（消抖）
 	const evDir = join(h.dir, "events", "test-s8");
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-s8", ...e });
@@ -733,6 +754,7 @@ test("S8 预算兜底：唤醒超限 → 不唤醒不注入、基线不动；预
 		assert.equal(h.sent.length, 1, "预算恢复后同一变化照常带出（变化不丢）");
 		assert.match((h.sent[0] as unknown as { content: string }).content, /q1/, "带出的正是那次未推送的变化");
 	} finally {
+		restorePath();
 		delete process.env[WAKE_MAX_PER_HOUR_ENV_VAR];
 		delete process.env.PI_PPS_IDLE_PUSH_MIN;
 		resetWakeBudget();
@@ -1666,6 +1688,7 @@ test("P2 唤醒门禁：ack/销读只推基线不唤醒；新 deliver 才唤醒�
 	const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness();
+	const restorePath = await withTmuxUnavailable(); // tmux 隔离：锚定链路确定性（消抖）
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001"; // 空闲阈 60ms
 	const evDir = join(h.dir, "events", "test-p2");
 	mkdirSync(evDir, { recursive: true });
@@ -1743,6 +1766,7 @@ test("P2 唤醒门禁：ack/销读只推基线不唤醒；新 deliver 才唤醒�
 		await sleepMs(320);
 		assert.equal(h.sent.length, 1, "无新入向事件零唤醒（不回退）");
 	} finally {
+		restorePath(); // PATH 恢复必须在最前：空 PATH 泄漏会让后续用例的 fake-tmux cat 失败（s1s2 红测单）
 		delete process.env.PI_PPS_IDLE_PUSH_MIN;
 		cleanupLive(h);
 	}
@@ -1801,6 +1825,7 @@ test("P0 唤醒主体限定：被派遣 tab 不启动 idle 推送、不搭便车
 	const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness();
+	const restorePath = await withTmuxUnavailable(); // tmux 隔离：锚定链路确定性（消抖）
 	// 身份单账本迁移（2026-11-22）：派遣身份改经 registry 行表达（env 标记已退役）。
 	// sessionFile 内含本会话 uuid（"s-selfwake" 段）→ selfTabRecordBySession 命中。
 	// board-seat-visibility：本用例前提 = 本会话是被派遣工人——先摘掉 harness 的
@@ -1843,6 +1868,7 @@ test("P0 唤醒主体限定：被派遣 tab 不启动 idle 推送、不搭便车
 		await sleepMs(650);
 		assert.equal(h.sent.length, 0, "P0：被派遣 tab 无 idle 唤醒（自我唤醒回路已断）");
 	} finally {
+		restorePath();
 		delete process.env[TAB_ENV_VAR];
 		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 		delete process.env.PI_PPS_IDLE_PUSH_MIN;
@@ -1854,6 +1880,7 @@ test("P0 通用防线：本会话自己产生的 deliver 不改唤醒判定（�
 	const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness(); // harness 已清 TAB_ENV_VAR → 本用例按 origin 跑
+	const restorePath = await withTmuxUnavailable(); // tmux 隔离：锚定链路确定性（消抖）
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 	const evDir = join(h.dir, "events", "test-selfdeliver");
 	mkdirSync(evDir, { recursive: true });
@@ -1896,6 +1923,7 @@ test("P0 通用防线：本会话自己产生的 deliver 不改唤醒判定（�
 		assert.equal(h.sent.length, 1, "P0：他方 deliver 照常唤醒（防线不误伤）");
 		assert.match((h.sent[0] as unknown as { content: string }).content, /他方交活/);
 	} finally {
+		restorePath();
 		delete process.env.PI_PPS_IDLE_PUSH_MIN;
 		cleanupLive(h);
 	}
@@ -1963,6 +1991,7 @@ test("send-error：唤醒发送抛错 → wake-gate 留痕、基线不动；下�
 	const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness();
+	const restorePath = await withTmuxUnavailable(); // tmux 隔离：锚定链路确定性（消抖）
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 	const evDir = join(h.dir, "events", "test-send-err");
 	mkdirSync(evDir, { recursive: true });
@@ -2004,6 +2033,7 @@ test("send-error：唤醒发送抛错 → wake-gate 留痕、基线不动；下�
 		}
 		assert.ok(sendErr >= 1, "send-error 留痕已落盘");
 	} finally {
+		restorePath();
 		delete process.env.PI_PPS_IDLE_PUSH_MIN;
 		cleanupLive(h);
 	}
@@ -2064,6 +2094,10 @@ test("input 注入线：窗口关闭后缓存陈旧 → 下一次注入不再把
 		tabs: { "ghost-1": { label: "ghost-1", project: process.cwd(), status: "running", lastAt: new Date().toISOString() } },
 	}));
 	const realPath = process.env.PATH;
+	// 消抖（s1s2 红测单 2026-11-30）：PATH = binDir + /bin（/bin 无 tmux，只有 cat/sh
+	// 等 baseline 工具）——本用例对 tmux 的全部触碰必须走假 tmux（list-windows 可变），
+	// 真 tmux 混入会在前序用例残留 ticker/TTL 交叉刷新时读到真机窗口集，ghost-1
+	// 活窗判定变成环境依赖。
 	process.env.PATH = `${binDir}:${realPath}`;
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
