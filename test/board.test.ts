@@ -199,7 +199,8 @@ test("renderBoard（§15 机械形态）：表头列序 + 机械三元组相位 
 	const lines = text.split("\n");
 	// 2026-11-24 格式终稿：头部四段（活窗/待处置/待我回答/异常），无图例、无时间戳、无挂账段。
 	assert.match(lines[0], /^\[tab 看板\] 活窗 2 · 待处置 3 · 待我回答 1 · 异常 0$/);
-	assert.match(lines[1], /^身份 \| 标签 .*任务 \| 待处置 .*最后回复$/);
+	// 九列终稿（2026-12-01 追加③修订拍板）：任务列退役、最后回复改名最新输出。
+	assert.match(lines[1], /^身份 \| 标签 .*待处置 .*最新输出$/);
 	// 紧急度排序：⚑提问 > 活窗 > 欠账；相位 = 机械三元组；本行状态 = ⚑/待处置行（摘要槽）
 	assert.match(text, /\| api-1 \| 回合内/);
 	assert.match(text, /待处置 1 · ⚑ 1/, "十列终稿：待处置列 = 计数+⚑（countsCol 摘要槽退役）");
@@ -247,10 +248,10 @@ test("renderBoard: 缺值填 —；已结束行照排轮次/龄/ctx%（补录十
 		{ nowMs, collapse: false },
 	);
 	const row = text.split("\n")[2];
-	// 派遣上下文回带单⑤十列终稿（2026-11-25）：身份/标签/状态/对话轮数/运行时长/上下文/任务/待处置/最后回复；备注退役。
-	assert.match(row, /\| old  \| 空闲 \| 12轮     \| 12\.0h    \| 42%    \|\s+\| 0\s+\|\s*$/);
+	// 九列终稿（2026-12-01 追加③修订拍板）：任务列退役、最后回复改名最新输出。
+	assert.match(row, /\| old  \| 空闲 \| 12轮     \| 12\.0h    \| 42%    \| 0\s+\|\s*$/);
 	const bare = renderBoard([{ label: "bare", project: "p", status: "running", lastAt: "" }], { nowMs });
-	assert.match(bare.split("\n")[2], /\| bare \| 回合内 \| —\s+\| —\s+\| —\s+\|\s+\| 0\s+\|\s*$/);
+	assert.match(bare.split("\n")[2], /\| bare \| 回合内 \| —\s+\| —\s+\| —\s+\| 0\s+\|\s*$/);
 	const idle = renderBoard([{ label: "idler", project: "p", status: "running", lastAt: "", live: { phase: "idle" } }], { nowMs, collapse: false });
 	assert.match(idle.split("\n")[2], /\| 空闲 \|/);
 });
