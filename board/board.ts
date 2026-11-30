@@ -2115,20 +2115,16 @@ export default function boardExtension(pi: ExtensionAPI) {
 				}
 			} else {
 				const baseContent = evidence?.length ? `${line}\n${evidence.join("\n")}` : line;
-				// 呈现面去重（2026-11-22 拍板）：搭便车线与 idle 线共用呈现面基线
-				// lastPushedBoardText——上次投递后看板文本没变 → 后来者 silent（呈现冗余
-				// 不重投，ctx 慢性膨胀收敛）；变了 → 照发（变化不丢）。首见必投。
-				// evidence 直推（watchdog 告警等免检通道）不经此门，永远照发。
-				if (
-					!evidence?.length &&
-					wakeDeliveryForm({
-						boardText: line,
-						lastPushed: lastPushedBoardText,
-						tailSentThisTurn,
-						changeKey,
-						lastPushedChangeKey,
-					}) === "silent"
-				) {
+				// 搭便车设计语义（本文件:1423 基线声明处注释）：搭便车线**每条真人消息
+				// 都重投**现势看板——用户在场就该看到当前看板，不构成「新信息」，不走
+				// 呈现面判变门（changeKey===基线 → silent 的门只属于 idle 线形态判定）。
+				// S2 回归（2026-11-30 用户实证「搭便车再没发生过」）根因即 input 分支
+				// 误消费 wakeDeliveryForm 的 silent 判：idle 线推进过基线后，此后每条
+				// 用户消息都被「无变化」吞掉。回归锁 hitchhike-regression.test.ts
+				// 锁死本语义（基线在身 + 无变化 → 必重投）。
+				// evidence 直推（watchdog 告警等免检通道）同口径照发。仅保留同回合免检
+				// 尾巴窗口语义：本回合已投过则静默（tailSentThisTurn，防同回合重复塞卡）。
+				if (!evidence?.length && tailSentThisTurn) {
 					logWakeGate("no-change:pushed", fp, "input", { prev: lastPushedSegs ?? changeSegs, next: changeSegs });
 					lastStates = countsStateOf(records, { ownership });
 					return;
