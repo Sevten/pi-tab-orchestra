@@ -13,7 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { filterBoardRowsByScope } from "../domain/scope.ts";
-import { renderBoard, boardChangeKey, type TabRecord } from "../domain/board/board-render.ts";
+import { renderBoard, type TabRecord } from "../domain/board/board-render.ts";
+import { buildBoardModel, modelChangeKey } from "../domain/board/model.ts";
 import { identityTagResolver } from "../domain/board/board-render.ts";
 import { openRegistry } from "../domain/registry.ts";
 
@@ -214,18 +215,23 @@ test("唤醒指纹联动：他席管家行工作列变化不翻转呈现面判�
 	]);
 	try {
 		const base = pmRow({ live: { phase: "idle" } });
-		const k0 = boardChangeKey([base], undefined, { homeProject: HOME, registryPath: reg });
+		const k0 = modelChangeKeyOfRecords([base], undefined, { homeProject: HOME, registryPath: reg });
 		// 工作列漂移（任务/最后回复/待处置变化）：不翻转
 		const drifted = pmRow({
 			live: { phase: "idle" },
 			activeTaskSummary: "新任务书",
 			lastDeliverSummary: "新结论",
 		});
-		assert.equal(boardChangeKey([drifted], undefined, { homeProject: HOME, registryPath: reg } as never), k0, "瘦身行只剩状态列，工作列漂移不判变");
+		assert.equal(modelChangeKeyOfRecords([drifted], undefined, { homeProject: HOME, registryPath: reg } as never), k0, "瘦身行只剩状态列，工作列漂移不判变");
 		// 状态变化：照常翻转（活着没有这一个事实变了）
 		const busy = pmRow({ live: { phase: "turn" } });
-		assert.notEqual(boardChangeKey([busy], undefined, { homeProject: HOME, registryPath: reg } as never), k0, "状态变化 = 真变化");
+		assert.notEqual(modelChangeKeyOfRecords([busy], undefined, { homeProject: HOME, registryPath: reg } as never), k0, "状态变化 = 真变化");
 	} finally {
 		rmSync(reg, { force: true });
 	}
 });
+
+/** 测试辅助：records → model 判变键（S2 c8：boardChangeKey 独立出口退役后的等价出口）。 */
+function modelChangeKeyOfRecords(records: TabRecord[], ownership?: unknown, opts?: { homeProject?: string; registryPath?: string; countingUnavailable?: string }): string {
+	return modelChangeKey(buildBoardModel({ records, ...(ownership ? { ownership: ownership as never } : {}), ...(opts?.homeProject !== undefined ? { homeProject: opts.homeProject } : {}), ...(opts?.registryPath ? { foreignPmRegistryPath: opts.registryPath } : {}), ...(opts?.countingUnavailable ? { countingUnavailable: opts.countingUnavailable } : {}) }));
+}

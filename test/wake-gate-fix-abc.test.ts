@@ -29,7 +29,8 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TAB_ENV_VAR } from "../core/tab-env.ts";
-import { wakeDeliveryForm, boardChangeKey, type TabRecord } from "../domain/board/board-render.ts";
+import { wakeDeliveryForm, type TabRecord } from "../domain/board/board-render.ts";
+import { buildBoardModel, modelChangeKey } from "../domain/board/model.ts";
 import { foldProjection } from "../domain/projection.ts";
 
 const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -138,20 +139,20 @@ describe("B：boardChangeKey 稳定列键——wallclock/轮数漂移不判变",
 	};
 
 	test("对话轮数/运行时长/上下文漂移 → 同一 changeKey（wallclock 派生列剥离）", () => {
-		const before = boardChangeKey([base]);
+		const before = modelChangeKeyOfRecords([base]);
 		const drifted: TabRecord = {
 			...base,
 			live: { ...base.live!, turns: 17, startedAt: new Date(Date.now() - 600_000).toISOString(), ctxPercent: 88 },
 		};
-		assert.equal(boardChangeKey([drifted]), before, "轮数/时长/ctx 漂移不翻转呈现面判变键（17:44 形态修复）");
+		assert.equal(modelChangeKeyOfRecords([drifted]), before, "轮数/时长/ctx 漂移不翻转呈现面判变键（17:44 形态修复）");
 	});
 
 	test("行集实质变化 → changeKey 翻转（真变化不丢）", () => {
-		const before = boardChangeKey([base]);
+		const before = modelChangeKeyOfRecords([base]);
 		const delivered: TabRecord = { ...base, status: "reported", lastDeliverSummary: "结论落地", lastDeliverAt: new Date().toISOString() };
-		assert.notEqual(boardChangeKey([delivered]), before, "最后回复列变化 = 真变化，照常翻转");
+		assert.notEqual(modelChangeKeyOfRecords([delivered]), before, "最后回复列变化 = 真变化，照常翻转");
 		const exited: TabRecord = { ...base, status: "exited" };
-		assert.notEqual(boardChangeKey([exited]), before, "退场变化照常翻转");
+		assert.notEqual(modelChangeKeyOfRecords([exited]), before, "退场变化照常翻转");
 	});
 
 	test("wakeDeliveryForm：changeKey 路径取代全文比对；无 changeKey 退回全文（兼容）", () => {
@@ -303,3 +304,8 @@ describe("A + ③ 端到端：基线重锚与自 ack 不唤醒（19:00 形态回
 		}
 	});
 });
+
+/** 测试辅助：records → model 判变键（S2 c8：boardChangeKey 独立出口退役后的等价出口）。 */
+function modelChangeKeyOfRecords(records: TabRecord[], ownership?: unknown, opts?: { homeProject?: string; registryPath?: string; countingUnavailable?: string }): string {
+	return modelChangeKey(buildBoardModel({ records, ...(ownership ? { ownership: ownership as never } : {}), ...(opts?.homeProject !== undefined ? { homeProject: opts.homeProject } : {}), ...(opts?.registryPath ? { foreignPmRegistryPath: opts.registryPath } : {}), ...(opts?.countingUnavailable ? { countingUnavailable: opts.countingUnavailable } : {}) }));
+}

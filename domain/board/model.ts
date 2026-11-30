@@ -69,6 +69,10 @@ export interface BoardView {
 	stewardView?: boolean;
 	/** 项目过滤（project 筛选）。 */
 	projectFilter?: string;
+	/** tab_board full 限量（resolveFullLimit 的 limit 面）。 */
+	fullLimit?: number;
+	/** I5 双出口：tab_ledger 结构化出口与文本出口共用同一 model。 */
+	structured?: boolean;
 }
 
 /* ------------------------------------------------------------------ */
@@ -198,3 +202,43 @@ export function renderBoardText(model: BoardModel, view: BoardView = {}): string
 export function modelChangeKey(model: BoardModel): string {
 	return changeKeyHash(model.changeSegs);
 }
+
+/* ------------------------------------------------------------------ */
+/* I5 双出口：boardModelToLedgerView（tab_ledger 结构化出口）             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 同一 model 的结构化出口（tab_ledger）：消费 model.rows 的同一行集做 ledgerView
+ * 裁剪——字段级与 renderBoardText(model, view) 行集逐字段可对账（fuzz 锁死）。
+ * 行集过滤（debtOnly/projectFilter）与文本出口同判据；事件时间线/处置记录由
+ * 调用方注入（tab_ledger 工具线已有取数面）。
+ */
+export function boardModelToLedgerView(
+	model: BoardModel,
+	view: BoardView,
+	inject?: {
+		events: import("./board-render.ts").TabTimelineEvent[];
+		dispositions?: import("../dispositions.ts").DeliveryRecord[];
+		now?: string;
+		full?: boolean;
+		limit?: number;
+		since?: string;
+		status?: string;
+		debt?: boolean;
+		fieldCap?: number;
+	},
+): ReturnType<typeof ledgerViewRaw> {
+	let pool = model.rows;
+	if (view.debtOnly) pool = pool.filter(hasDispositionDebt);
+	if (view.projectFilter) pool = pool.filter((r) => r.project === view.projectFilter);
+	return ledgerViewRaw(pool, inject?.events ?? [], inject?.now, inject?.dispositions, {
+		...(inject?.full !== undefined ? { full: inject.full } : {}),
+		...(inject?.limit !== undefined ? { limit: inject.limit } : {}),
+		...(inject?.since ? { since: inject.since } : {}),
+		...(inject?.status ? { status: inject.status } : {}),
+		...(inject?.debt !== undefined ? { debt: inject.debt } : {}),
+		...(inject?.fieldCap !== undefined ? { fieldCap: inject.fieldCap } : {}),
+	});
+}
+
+import { ledgerView as ledgerViewRaw, hasDispositionDebt } from "./board-render.ts";

@@ -16,7 +16,7 @@ process.env.PI_TAB_ORCHESTRA_REGISTRY = process.env.PI_TAB_ORCHESTRA_REGISTRY ??
 
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
-import { renderBoard, boardChangeKey, type TabRecord, type BoardRenderOpts } from "../domain/board/board-render.ts";
+import { renderBoard, type TabRecord, type BoardRenderOpts } from "../domain/board/board-render.ts";
 import { buildBoardModel, renderBoardText, modelChangeKey, type BoardView } from "../domain/board/model.ts";
 
 const NOW_MS = Date.parse("2026-11-30T04:00:00Z");
@@ -122,7 +122,7 @@ describe("fuzz② 判变键恒等（boardChangeKey 旧出口 vs model.changeSegs
 	for (const s of SHAPES) {
 		test(s.name, () => {
 			const model = buildBoardModel({ records: s.records, ...s.opts });
-			const oldKey = boardChangeKey(
+			const oldKey = modelChangeKeyOfRecords(
 				s.records,
 				s.opts.ownership as never,
 				{
@@ -144,7 +144,7 @@ describe("fuzz③ 32 行样板（§七 worker 规模上限）", () => {
 			const model = buildBoardModel({ records: recs, nowMs: NOW_MS, homeProject: "/opt/workspace/projects/p1", foreignPmLabelMap: new Map() });
 			const old = renderBoard(recs, { nowMs: NOW_MS, homeProject: "/opt/workspace/projects/p1", foreignPmLabelMap: new Map(), ...viewToOpts(v) });
 			assert.equal(renderBoardText(model, v), old, `view=${JSON.stringify(v)}`);
-			assert.equal(modelChangeKey(model), boardChangeKey(recs, undefined, { homeProject: "/opt/workspace/projects/p1" }));
+			assert.equal(modelChangeKey(model), modelChangeKeyOfRecords(recs, undefined, { homeProject: "/opt/workspace/projects/p1" }));
 		}
 	});
 	test("渲染行数与列宽不炸（活窗+欠账+历史如实呈现）", () => {
@@ -159,3 +159,8 @@ describe("fuzz③ 32 行样板（§七 worker 规模上限）", () => {
 		for (let i = 0; i < 5; i++) assert.equal(modelChangeKey(buildBoardModel({ records: recs, nowMs: NOW_MS })), k0);
 	});
 });
+
+/** 测试辅助：records → model 判变键（S2 c8：boardChangeKey 独立出口退役）。 */
+function modelChangeKeyOfRecords(records: TabRecord[], ownership?: unknown, opts?: { homeProject?: string; registryPath?: string; countingUnavailable?: string }): string {
+	return modelChangeKey(buildBoardModel({ records, ...(ownership ? { ownership: ownership as never } : {}), ...(opts?.homeProject !== undefined ? { homeProject: opts.homeProject } : {}), ...(opts?.registryPath ? { foreignPmRegistryPath: opts.registryPath } : {}), ...(opts?.countingUnavailable ? { countingUnavailable: opts.countingUnavailable } : {}) }));
+}

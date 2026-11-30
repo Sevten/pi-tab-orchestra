@@ -56,7 +56,6 @@ import {
 	countsKey,
 	countsOf,
 	boardZones,
-	boardChangeKey,
 	wakeDeliveryForm,
 	isLiveOrDebtRow,
 	splitLocatablePending,
@@ -89,8 +88,8 @@ import { resolveSeat } from "../domain/seat.ts";
 import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepareBoard, filterWakeRowsByScope, filterAnomalyLabelsByScope, wakeRowKey, type BoardScope } from "../domain/scope.ts";
 // 看板结构重构单（board-restructure S2，2026-11-30）：三消费线收敛 State.tick——
 // 一次 snapshot + buildBoardModel + 同 tickMs memo（I1 同 tick 同快照机械保证）。
-import { buildBoardModel, type BoardModel, type BoardView, type BoardModelInput } from "../domain/board/model.ts";
-import { boardChangeSegments, diffChangeSegments, changeKeyHash, type BoardChangeSegments } from "../domain/board/board-render.ts";
+import { buildBoardModel, boardModelToLedgerView, type BoardModel, type BoardView, type BoardModelInput } from "../domain/board/model.ts";
+import { diffChangeSegments, changeKeyHash, type BoardChangeSegments } from "../domain/board/board-render.ts";
 import { projectKey } from "../domain/project-key.ts";
 
 /**
@@ -960,7 +959,8 @@ export interface RenderInputsBundle {
  * 本席三件套（selfIds/selfIdentityTag：身份+轮数+时长+上下文）、
  * identityOf、异常集、序号列/归属模型——全部渲染所需参数只在此处拼装一次；
  * 所有取数线（装配体/pushBoard idle/搭便车/未来调用点）一律
- * `renderBoard(records, renderInputs)` 消费同一对象，参数清单靠人肉对齐的
+ * （沿革注释：S2 前为 renderBoard(records, renderInputs)——已收敛 (model.rows, renderInputs)）
+ * 消费同一对象，参数清单靠人肉对齐的
  * 双路径病灶物理消灭。纯取数（registry/快照读），零装配逻辑。
  */
 export function assembleRenderInputs(
@@ -2205,15 +2205,14 @@ export default function boardExtension(pi: ExtensionAPI) {
 			let segs: { prev: BoardChangeSegments; next: BoardChangeSegments } | undefined;
 			if (ctx && lastPushedSegs) {
 				try {
+					// S2 c8：拦截侧 diff 段集也走 State.tick 同帧 model.changeSegs（I2——
+					// 旧独立 boardChangeSegments(records) 现算退役）。
 					const caller = resolveCallerIdentity(ctx.getSessionId(), ...(lastSessionId ? [{ lastSessionId }] : []));
-					const { records, ownership } = collectRecords(ctx.getEntries(), caller.sid, cachedOwnershipContext(), {
-						excludeDeliverSessionIds: caller.selfExclude,
+					const frame = await boardState.tick(ctx.getEntries(), caller.sid, {
+						...(caller.selfExclude?.size ? { excludeDeliverSessionIds: caller.selfExclude } : {}),
 						...(caller.selfOrigin ? { selfOrigin: caller.selfOrigin } : {}),
-						selfProject: process.cwd(),
 					});
-					const scope = currentWakeScope();
-					const homeOpts = scope?.kind === "pm" ? { homeProject: scope.project } : undefined;
-					segs = { prev: lastPushedSegs, next: boardChangeSegments(records, ownership, homeOpts) };
+					segs = { prev: lastPushedSegs, next: frame.model.changeSegs };
 				} catch { /* 现算失败：无 diff 可附 */ }
 			}
 			logWakeGate(reason, undefined, source, segs, suppressed > 0 ? `suppressed=${suppressed}` : undefined);
@@ -2650,7 +2649,21 @@ export default function boardExtension(pi: ExtensionAPI) {
 				const bounded = filter
 					? { full: true } // 定点查询 = 全量展开该 tab（小结果集，不折行）
 					: { full: params.full === true, ...(params.limit != null ? { limit: params.limit } : {}), ...(params.since ? { since: params.since } : {}), ...(params.status ? { status: params.status } : {}), ...(params.debt === true ? { debt: true } : {}) };
-				const view = ledgerView(selected, extractTabEvents(entries), new Date().toISOString(), dispositions, bounded);
+				// I5 双出口（board-restructure S2 c8，2026-11-30）：结构化出口切
+				// boardModelToLedgerView——消费 tick 帧的 model.rows 同一行集（与文本出口
+				// 逐字段可对账），行筛选（tab= 前缀）保持工具线语义。
+				const tickFrame = await boardState.tick(entries, lastSessionId ?? ctx.sessionManager.getSessionId(), { force: true });
+				const view = boardModelToLedgerView(tickFrame.model, { structured: true }, {
+					events: extractTabEvents(entries),
+					dispositions,
+					now: new Date().toISOString(),
+					...(bounded as { full?: boolean; limit?: number; since?: string; status?: string; debt?: boolean }),
+				});
+				// tab= 前缀筛选语义保留：model.rows 全集 → selected 子集再过 ledgerView。
+				if (filter) {
+					const viewFiltered = ledgerView(selected, extractTabEvents(entries), new Date().toISOString(), dispositions, bounded);
+					Object.assign(view, viewFiltered);
+				}
 				// codemode 管线（CODEMODE-PIPELINE 拍板单）：结构化出口 = ledgerView 裁剪出的管线消费
 				// 字段面。deliveries 取数 = 投影待处置（含 manual 标记）∪ 台账非 voided 记录（含终态），
 				// 与 applyEventOverlay 同一合流口径；不替脚本做过滤（模板层管）。

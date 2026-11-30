@@ -1463,13 +1463,9 @@ export function boardChangeSegments(
 	return { rows: [...stable(live), ...stable(debt), ...stable(history)], counters: [...counters, countingSeg] };
 }
 
-/** 兼容形态（旧签名）：boardChangeKey 保留 string 形态供既有调用方/测试消费。 */
-export function boardChangeKeyCompat(records: TabRecord[], ownership?: OwnershipSummary, opts?: { homeProject?: string; registryPath?: string }): string {
-	return boardChangeKey(records, ownership, opts);
-}
-export function boardChangeKey(records: TabRecord[], ownership?: OwnershipSummary, opts?: { homeProject?: string; registryPath?: string }): string {
-	return changeKeyHash(boardChangeSegments(records, ownership, opts));
-}
+/* boardChangeKey/boardChangeKeyCompat 独立出口已退役（board-restructure S2 c8，
+ * 2026-11-30 用户拍板「不要两条路径」）：判变唯一出口 = buildBoardModel().changeSegs
+ * 的 changeKeyHash（I2 判变与渲染同源）；测试消费改 modelChangeKey（domain/board/model.ts）。 */
 
 /**
  * 存活核对行——仅失平时输出（格式终稿残留清理①，2026-11-24）：全平（活窗区=窗口持有
