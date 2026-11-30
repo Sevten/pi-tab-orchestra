@@ -27,7 +27,7 @@ import type { TabRecord } from "../domain/registry.ts";
 const rec = (over: Partial<TabRecord>): TabRecord => ({
 	windowId: "@1",
 	label: "t",
-	project: "/proj/b",
+	project: "/opt/workspace/projects/proj-b",
 	createdAt: "t",
 	...over,
 });
@@ -42,23 +42,23 @@ test("convocation · sameHome 同家判定（缺陷①）：root/code 互认同�
 });
 
 test("convocation · 缺陷①：root 席 spawn/读写 code 子目录放行，反向亦然，真他项目仍拦", () => {
-	const tabs = [rec({ project: "/p/r" }), rec({ project: "/p/r/code" }), rec({ project: "/proj/c" })];
+	const tabs = [rec({ project: "/p/r" }), rec({ project: "/p/r/code" }), rec({ project: "/opt/workspace/projects/proj-c" })];
 	const rootSeat: ReturnType<typeof callerSeat> = { kind: "pm", project: "/p/r" };
 	const codeSeat: ReturnType<typeof callerSeat> = { kind: "pm", project: "/p/r/code" };
 	assert.equal(isForeignProject(tabs, rootSeat, "/p/r/code"), false);
 	assert.equal(isForeignProject(tabs, rootSeat, "/p/r/code/sub/file.ts"), false);
 	assert.equal(isForeignProject(tabs, codeSeat, "/p/r"), false);
-	assert.equal(isForeignProject(tabs, codeSeat, "/proj/c"), true, "真他项目仍拦");
+	assert.equal(isForeignProject(tabs, codeSeat, "/opt/workspace/projects/proj-c"), true, "真他项目仍拦");
 	assert.equal(stewardBlockedTarget(tabs, "/p/r", "/p/r/code"), false);
 	// M1 文件/命令子串：同家子目录放行、真外国拦
-	const tabs2 = [rec({ project: "/p/r/code" }), rec({ project: "/proj/c" })];
+	const tabs2 = [rec({ project: "/p/r/code" }), rec({ project: "/opt/workspace/projects/proj-c" })];
 	assert.equal(
 		convocationToolError(tabs2, { toolName: "read", input: { path: "/p/r/x.ts" }, seatProject: "/p/r/code" }),
 		undefined,
 		"M1 read 同家父项目放行",
 	);
 	assert.ok(
-		convocationToolError(tabs2, { toolName: "read", input: { path: "/proj/c/x.ts" }, seatProject: "/p/r/code" }),
+		convocationToolError(tabs2, { toolName: "read", input: { path: "/opt/workspace/projects/proj-c/x.ts" }, seatProject: "/p/r/code" }),
 		"M1 read 真外国拦",
 	);
 	assert.equal(
@@ -67,29 +67,29 @@ test("convocation · 缺陷①：root 席 spawn/读写 code 子目录放行，�
 		"M1 bash 子串同家放行",
 	);
 	assert.ok(
-		convocationToolError(tabs2, { toolName: "bash", input: { command: "ls /proj/c" }, seatProject: "/p/r/code" }),
+		convocationToolError(tabs2, { toolName: "bash", input: { command: "ls /opt/workspace/projects/proj-c" }, seatProject: "/p/r/code" }),
 		"M1 bash 子串真外国拦",
 	);
 });
 
 test("convocation · 席位判定：registry 席位记录优先——命中活席记录即该项目席", () => {
 	// 显式 pm 席
-	const pm = rec({ label: "pm-b", project: "/proj/b", sessionId: "sess-pm", seat: "pm" });
+	const pm = rec({ label: "pm-b", project: "/opt/workspace/projects/proj-b", sessionId: "sess-pm", seat: "pm" });
 	assert.deepEqual(callerSeat([pm], { callerSessionId: "sess-pm", stewardRef: null }), {
 		kind: "pm",
-		project: "/proj/b",
+		project: "/opt/workspace/projects/proj-b",
 	});
 	// sessionFile uuid 段匹配（callerIsProjectPm 同款）
-	const worker = rec({ label: "w", project: "/proj/b", sessionFile: "/x/2026_abc-sess-9.jsonl", seat: "worker" });
+	const worker = rec({ label: "w", project: "/opt/workspace/projects/proj-b", sessionFile: "/x/2026_abc-sess-9.jsonl", seat: "worker" });
 	assert.deepEqual(callerSeat([worker], { callerSessionId: "sess-9", stewardRef: { cwd: "/steward" } }), {
 		kind: "worker",
-		project: "/proj/b",
+		project: "/opt/workspace/projects/proj-b",
 	});
 	// released 记录不算活席 → 不命中
 	const released = rec({ sessionId: "sess-x", releasedAt: "t", seat: "pm" });
 	assert.equal(sessionHomeProject([released], "sess-x"), undefined);
 	// 钉座 pm（无显式）也是 pm 席
-	const pinned = rec({ project: "/proj/c", sessionId: "s2", seat: "pm" });
+	const pinned = rec({ project: "/opt/workspace/projects/proj-c", sessionId: "s2", seat: "pm" });
 	assert.equal(callerSeat([pinned], { callerSessionId: "s2", stewardRef: null }).kind, "pm");
 });
 
@@ -102,49 +102,51 @@ test("convocation · 席位判定：steward 显式化（阶段一④）——无
 
 test("convocation · M2 越界判定：本项目放行 / registry 其他项目拦截 / 清单外（ops/services/research）不拦", () => {
 	const tabs = [
-		rec({ project: "/proj/b" }),
-		rec({ project: "/proj/c" }),
+		rec({ project: "/opt/workspace/projects/proj-b" }),
+		rec({ project: "/opt/workspace/projects/proj-c" }),
 	];
-	const seat: ReturnType<typeof callerSeat> = { kind: "pm", project: "/proj/b" };
+	const seat: ReturnType<typeof callerSeat> = { kind: "pm", project: "/opt/workspace/projects/proj-b" };
 	// 本项目 → 不拦；registry 清单只记根目录，子目录不在清单 → 不拦（教学性口径）
-	assert.equal(isForeignProject(tabs, seat, "/proj/b"), false);
-	assert.equal(isForeignProject(tabs, seat, "/proj/b/sub/dir"), false);
+	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/projects/proj-b"), false);
+	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/projects/proj-b/sub/dir"), false);
 	// 尾斜杠归一
-	assert.equal(isForeignProject(tabs, seat, "/proj/c/"), true);
-	// 清单外路径（机器运维域/无主项目）→ 新判据 sameHome 外一律拦
-	// （convocation-spawn-firsttouch 2026-11-28：无主项目首触即拦）
-	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/ops"), true);
-	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/services/tts"), true);
-	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/research/upstream"), true);
+	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/projects/proj-c/"), true);
+	// 2026-11-30 拍板收窄：projects 域外（ops/services/research//tmp/$HOME）一律放行，
+	// 域内无主（不在册/无管家席）项目同样放行——取代 convocation-spawn-firsttouch
+	// 2026-11-28「无主项目首触即拦」口径
+	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/ops"), false);
+	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/services/tts"), false);
+	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/research/upstream"), false);
+	assert.equal(isForeignProject(tabs, seat, "/tmp/wt-restructure"), false);
 	// 无席位项目（steward/none）→ 不拦（M2 只对席位 spawn 拦）
-	assert.equal(isForeignProject(tabs, { kind: "none" }, "/proj/c"), false);
+	assert.equal(isForeignProject(tabs, { kind: "none" }, "/opt/workspace/projects/proj-c"), false);
 });
 
 test("convocation · M1 大管家席：一切已知项目目录零接触，自身目录放行", () => {
-	const tabs = [rec({ project: "/proj/b" }), rec({ project: "/steward" })];
-	assert.equal(stewardBlockedTarget(tabs, "/steward", "/proj/b"), true);
+	const tabs = [rec({ project: "/opt/workspace/projects/proj-b" }), rec({ project: "/steward" })];
+	assert.equal(stewardBlockedTarget(tabs, "/steward", "/opt/workspace/projects/proj-b"), true);
 	assert.equal(stewardBlockedTarget(tabs, "/steward/", "/steward"), false);
 	assert.equal(stewardBlockedTarget(tabs, "/steward", "/opt/workspace/ops"), false); // 运维域不拦
 });
 
-test("convocation · M2 越界判定（convocation-spawn-firsttouch 四态）：同家 false / 跨项目 true / 无主项目 true / 无席位 false", () => {
+test("convocation · M2 越界判定（2026-11-30 收窄四态）：同家 false / 在册跨项目 true / 无主项目 false / 域外 false / 无席位 false", () => {
 	const tabs = [
-		rec({ project: "/proj/b" }),
-		rec({ project: "/proj/c" }),
+		rec({ project: "/opt/workspace/projects/proj-b" }),
+		rec({ project: "/opt/workspace/projects/proj-c" }),
 	];
-	const seat: ReturnType<typeof callerSeat> = { kind: "pm", project: "/proj/b" };
+	const seat: ReturnType<typeof callerSeat> = { kind: "pm", project: "/opt/workspace/projects/proj-b" };
 	// ① 同项目/同家子目录 → false
-	assert.equal(isForeignProject(tabs, seat, "/proj/b"), false);
-	assert.equal(isForeignProject(tabs, seat, "/proj/b/sub/dir"), false);
+	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/projects/proj-b"), false);
+	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/projects/proj-b/sub/dir"), false);
 	// ② registry 在册跨项目 → true
-	assert.equal(isForeignProject(tabs, seat, "/proj/c/"), true);
-	// ③ 无主项目（不在册）→ true（首触即拦，@37 实证修复）
-	assert.equal(isForeignProject(tabs, seat, "/proj/unregistered"), true);
-	assert.equal(isForeignProject([], seat, "/anywhere/else"), true, "空 registry 亦拦");
+	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/projects/proj-c/"), true);
+	// ③ 2026-11-30 收窄：域内无主项目（无管家席）→ false；域外（/tmp 等）→ false
+	assert.equal(isForeignProject(tabs, seat, "/opt/workspace/projects/proj-unregistered"), false);
+	assert.equal(isForeignProject([], seat, "/tmp/anywhere-else"), false, "域外放行（2026-11-30 拍板）");
 	// ④ 无席位项目身份（steward/none）→ false（M2 只对 PM/worker 席拦；
 	// steward 席在 convocationSpawnError 内走 stewardBlockedTarget 独立分支，
 	// 不经本函数；无 seat.project 即 none 同型）
-	assert.equal(isForeignProject(tabs, { kind: "none" }, "/proj/c"), false);
+	assert.equal(isForeignProject(tabs, { kind: "none" }, "/opt/workspace/projects/proj-c"), false);
 	assert.equal(isForeignProject([], { kind: "none" }, "/anywhere"), false, "无 seat.project = 不拦");
 });
 
@@ -167,7 +169,7 @@ test("convocation · 逃生口 PI_PPS_CONVOCTION_GUARD=off", () => {
 });
 
 test("convocation · 引导文案含召集/上交两路", () => {
-	const g = boundaryGuide("/proj/c");
+	const g = boundaryGuide("/opt/workspace/projects/proj-c");
 	assert.match(g, /route 召集该项目管家/);
 	assert.match(g, /上交大管家/);
 	assert.match(g, /教学性反馈/);
@@ -176,13 +178,13 @@ test("convocation · 引导文案含召集/上交两路", () => {
 /* ---------------- M3 传声筒 ---------------- */
 
 test("convocation · M3：跨项目协作线往返 ≥3 次且窗口内有用户消息穿插触发；穿插回合不计但标记在场", () => {
-	const c = new MegaphoneCounter("/proj/b");
+	const c = new MegaphoneCounter("/opt/workspace/projects/proj-b");
 	// 穿插回合：窗口重开 + 标记在场（不计回合）
 	c.onTurnEnd({ userMessageInTurn: true });
 	assert.equal(c.snapshot().rounds, 0);
 	assert.equal(c.snapshot().sawUser, true);
 	// 跨项目协作线：开线 + 此后自主协作
-	c.noteDelivery("/proj/c", "llm-pm"); // 替用户送话 +1（开线）
+	c.noteDelivery("/opt/workspace/projects/proj-c", "llm-pm"); // 替用户送话 +1（开线）
 	c.onTurnEnd({ userMessageInTurn: false });
 	assert.equal(c.snapshot().rounds, 2);
 	assert.equal(c.shouldHint(), false);
@@ -201,8 +203,8 @@ test("convocation · M3：跨项目协作线往返 ≥3 次且窗口内有用户
 });
 
 test("convocation · M3：纯自主协作（窗口内无用户消息）永不触发", () => {
-	const c = new MegaphoneCounter("/proj/b");
-	c.noteDelivery("/proj/c", "t");
+	const c = new MegaphoneCounter("/opt/workspace/projects/proj-b");
+	c.noteDelivery("/opt/workspace/projects/proj-c", "t");
 	c.onTurnEnd({ userMessageInTurn: false });
 	c.onTurnEnd({ userMessageInTurn: false });
 	assert.equal(c.snapshot().rounds, 3);
@@ -210,8 +212,8 @@ test("convocation · M3：纯自主协作（窗口内无用户消息）永不触
 });
 
 test("convocation · M3：用户消息穿插重开窗口（rounds 归零）", () => {
-	const c = new MegaphoneCounter("/proj/b");
-	c.noteDelivery("/proj/c", "t");
+	const c = new MegaphoneCounter("/opt/workspace/projects/proj-b");
+	c.noteDelivery("/opt/workspace/projects/proj-c", "t");
 	c.onTurnEnd({ userMessageInTurn: false });
 	c.onTurnEnd({ userMessageInTurn: false });
 	assert.equal(c.snapshot().rounds, 3);
@@ -221,7 +223,7 @@ test("convocation · M3：用户消息穿插重开窗口（rounds 归零）", ()
 });
 
 test("convocation · M3：无协作线时回合结束不计数（自指线开不出来，D 修复核心）", () => {
-	const c = new MegaphoneCounter("/proj/b");
+	const c = new MegaphoneCounter("/opt/workspace/projects/proj-b");
 	// 旧接线 turn_end 恒以 cwd 项目开线 → 自指线累积 → 真机首例即误报。
 	// 现在线只能由跨项目 noteDelivery 开出；无线的回合一律不计。
 	for (let i = 0; i < 5; i++) c.onTurnEnd({ userMessageInTurn: false });
@@ -238,7 +240,7 @@ test("convocation · M3：回执消化/机械台账动作不计入（consumeMech
 
 test("convocation · M3：阈值常量 = 3（拍板口径），提示文案信息层措辞", () => {
 	assert.equal(MEGAPHONE_ROUND_THRESHOLD, 3);
-	const h = megaphoneHint("/proj/c", "llm-pm", 3);
+	const h = megaphoneHint("/opt/workspace/projects/proj-c", "llm-pm", 3);
 	assert.match(h, /信息层提示，非告警/);
 	assert.match(h, /route 召集/);
 	assert.match(h, /软判断档/);
