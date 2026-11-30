@@ -103,6 +103,26 @@ export async function reconcileLedgers(opts?: {
 	}
 	// ② label→windowId 映射：registry（含已消亡行——映射以 windowId 为准）
 	const reg = openRegistry(opts?.registryFile ?? registryPath()).load();
+	// tab-id 单·存量收编回归修复（2026-12-01 实证）：老行（reload 前在册）无 tabId =
+	// 「惰性待发」，但惰性发号只在 registry 写路径触发——纯渲染 tick 永不触碰 →
+	// formatWindowName 回退 @N 形态 → 补刷判据「现名 === 重算值」恒差一个寻址段，
+	// 每轮产出目标仍是 @N 形态（老窗名已与之相等）→ 零任务，老窗窗名/序号列永不
+	// 收编 T 形态。修法：补刷规划前对「tmux 在场 ∧ 无 tabId」的行做一次同源惰性
+	// 发号（registry.patch 同一锁内路径，幂等；已带号行零动作），此后重算目标即
+	// T 形态，首轮 rename 收编，次轮幂等。
+	try {
+		for (const t of reg) {
+			if (t.releasedAt) continue;
+			if (typeof t.tabId === "string" && /^T\d+$/.test(t.tabId)) continue;
+			if (!winsForRefresh?.some((w) => w.windowId === t.windowId)) continue;
+			openRegistry(opts?.registryFile ?? registryPath()).patch(t.windowId, {});
+		}
+		// patch 可能产生了新号 → 重读（本轮补刷目标名/序号列映射取新值）
+		reg.length = 0;
+		reg.push(...openRegistry(opts?.registryFile ?? registryPath()).load());
+	} catch (err) {
+		log(`reconcile: tabId lazy issuance failed (显示层不阻断): ${err instanceof Error ? err.message : String(err)}`);
+	}
 	const windowIdByLabel: WindowIdByLabel = new Map(reg.map((t) => [t.label, t.windowId]));
 
 	const marked: string[] = [];
