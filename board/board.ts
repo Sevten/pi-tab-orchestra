@@ -1331,6 +1331,18 @@ function eventsStampFingerprint(): string {
 			const st = statSync(dlDir);
 			fp += `dl:${st.mtimeMs};`;
 		} catch { /* 无台账目录：零贡献 */ }
+		// ctl 快照 stamps（warn 线数据源）：tab 侧每事件刷快照——回合活动也翻帧
+		//（tick ② snapshot 的 records 经 mergeSnapshots 消费 currentSnapshots()）。
+		const ctlDirP = join(root, "ctl");
+		if (existsSync(ctlDirP)) {
+			for (const name of readdirSync(ctlDirP).sort()) {
+				if (!name.endsWith(".status.json")) continue;
+				try {
+					const st = statSync(join(ctlDirP, name));
+					fp += `snap:${name.replace(/\.status\.json$/, "")}:${st.size},${st.mtimeMs};`;
+				} catch { /* 竞态删除：跳过 */ }
+			}
+		}
 		return fp || "empty";
 	} catch {
 		return "volatile";
