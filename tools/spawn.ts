@@ -47,7 +47,11 @@ import { resolveRecipientOnDisk } from "../watchdog/watchdog.ts";
 import { writeWatchdogMail } from "../delivery/mailbox.ts";
 import { MAILBOX_DIR } from "../core/tab-env.ts";
 
-const MAX_TABS = 8;
+// tab 上限（2026-11-30 用户拍板两连升 8→16→32）：大型项目完全可能一次性派出大量工人
+// 并行工作，不过分限制工人数量。PI_PPS_TAB_LIMIT 可调（需 reload 生效），缺省 32。
+// 上限含义 = 本扩展纳管的 tab 总数（活窗 + 登记行），不是 tmux 上限。
+// 注：上限提高不改变并发纪律——同仓并发仍须 worktree 隔离（B 单目录锁排队落地后机械化）。
+const MAX_TABS = Number(process.env.PI_PPS_TAB_LIMIT ?? "32") || 32;
 
 /**
  * M2 召集制越界拒绝（补录六十二拍板，2026-11-20）：项目管家席（含大管家席）
