@@ -692,7 +692,10 @@ export function isWindowZoneRow(r: TabRecord, windowLabels?: Set<string>): boole
 	if (mechPhaseOf(r) === "已退") return false;
 	if (!windowLabels) return true; // 无归属信息/tmux 不可用：保守（行为同旧版）
 	// running 行必须窗口持有才进活窗区；reported 等非终态行仍持窗（消亡者已被标 dead-inferred）
-	if (r.status === "running") return windowLabels.has(r.label);
+	// T1561 修复（2026-11-30，方案 A）：查表键 = registryLabel ?? label——标签同源化
+	//（aa10a44）后活窗行 label = tmux 窗名真值，翻译后名不在 windowIdByLabel 键集
+	//（registry 简式 label）→ 恒 miss → 全部 running 行掉历史区（活窗 0，命令线实证）。
+	if (r.status === "running") return windowLabels.has((r as { registryLabel?: string }).registryLabel ?? r.label);
 	return true;
 }
 
@@ -1045,9 +1048,12 @@ export function identityTagResolver(selfSessionIds?: ReadonlySet<string>): (labe
  * 旧 ●/■ fold 判定与「管家看板」常态注入退役（撤入按需 /steward-board）。
  * opts.detail：--detail 模式附回执三字段与 note 全文；opts.debtOnly = --debt 筛选。
  */
-export function renderBoard(
-	records: TabRecord[],
-	opts?: {
+/** renderBoard opts 面完整形状（看板结构重构单 S1，2026-11-30）：**旧 opts 面冻结**——
+ *  本类型是重构前参数面快照，S1 起禁止新增字段（review 红线，board-restructure 单）；
+ *  消费方逐步迁 buildBoardModel + renderBoardText（domain/board/model.ts），
+ *  S2 切换完成后本签名收敛为 (model, view)。
+ */
+export type BoardRenderOpts = {
 		now?: string;
 		nowMs?: number;
 		recentWindowMs?: number;
@@ -1114,8 +1120,12 @@ export function renderBoard(
 		 *  行级判定消费引用（per-row openRegistry().load() 病灶消灭）。缺省 = 旧路径
 		 *  （isForeignPmSeatRow 自取）。 */
 		foreignPmLabelMap?: Map<string, string>;
-	},
-): string {
+	};
+
+/** 渲染核心（S1 结构重构单）：renderBoard 函数体原样搬移——旧签名 renderBoard 与
+ *  新 model 层 renderBoardText 委托同一核心，逐字符等价由结构保证（fuzz 套件锁死）。
+ */
+function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 	const nowMs = opts?.nowMs ?? Date.now();
 	const prefiltered0 = opts?.project ? records.filter((r) => r.project === opts.project) : records;
 	// --debt 筛选（tab_board --debt 取数）：只看有处置欠账者（§15 保留）。
@@ -1195,6 +1205,7 @@ export function renderBoard(
 		(opts?.ownershipModel?.available === true && opts.ownershipModel.windowIdByLabel.size > 0);
 const indexCol = (label: string): string => {
 		if (!showIndex) return "";
+		// T1561 修复：T 号/窗号键 = registry 原名（翻译后 label 不在映射键集）。
 		const tid = tabIdByLabel?.get(label);
 		if (tid !== undefined) return tid;
 		const wid = modelIndexOf(label);
@@ -1208,8 +1219,10 @@ const indexCol = (label: string): string => {
 	// session 时字面可见（如 `@0·pi-tab-orchestra (01a2063b)`）。数据源 = 行
 	// sessionId（快照/投影回填；无 sessionId 的历史行不附——history 段不受影响）。
 	const displayLabelWithSid = (r: TabRecord): string => {
-		const tid = tabIdByLabel?.get(r.label);
-		const wid = modelIndexOf(r.label);
+		// T1561 修复：T 号/@N 取数键 = registry 原名（行 label 已是窗名真值，不在映射键集）。
+		const addrKey = (r as { registryLabel?: string }).registryLabel ?? r.label;
+		const tid = tabIdByLabel?.get(addrKey);
+		const wid = modelIndexOf(addrKey);
 		// tab-id 口径：标签列寻址段优先 T 号；行无号回退 @N（不猜）。
 		const base = tid !== undefined ? `${tid}·${r.label}` : wid === undefined ? r.label : `${wid}·${r.label}`;
 		if (r.status !== "running") return base; // history 段不附（历史不重写）
@@ -1253,7 +1266,8 @@ const indexCol = (label: string): string => {
 		const phase = `${mechPhaseOf(r)}${r.orphanDeliveryRow ? "（孤儿账）" : ""}${!slimForeignPm && mechPhaseOf(r) === "回合内" ? toolRunningTag(r.live, nowMs) : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}` +
 			(isAnomalousRow(r, opts) ? " · ⚠异常" : "");
 		rows.push({
-			index: indexCol(r.label),
+			// T1561 修复：序号列取数键 = registry 原名（翻译后 label 不在 windowIdByLabel/tabIdByLabel 键集）。
+			index: indexCol((r as { registryLabel?: string }).registryLabel ?? r.label),
 			identity: tag ? `[${tag}]` : "—",
 			label: displayLabelWithSid(r),
 			// bash 预算标记已退役（budget-tag-retire 2026-11-27）：相位不再旁缀「豁免 N · 拒 N」。
@@ -1352,6 +1366,12 @@ const indexCol = (label: string): string => {
 	return lines.join("\n");
 }
 
+/** 渲染入口（旧签名，冻结）：委托 renderBoardCore，本体在核心函数内（S1 结构重构单）。
+ *  opts 面冻结——新增字段禁止（review 红线）；消费方迁 model 层 renderBoardText。 */
+export function renderBoard(records: TabRecord[], opts?: BoardRenderOpts): string {
+	return renderBoardCore(records, opts);
+}
+
 /**
  * 看板判变键（假唤醒修复单 B，2026-11-28；pm-row-minimal 单 2026-11-29 瘦身列集
  * 同步）：渲染行集的**稳定列**序列——身份|标签|状态|任务|待处置|最后回复（剥离
@@ -1443,13 +1463,9 @@ export function boardChangeSegments(
 	return { rows: [...stable(live), ...stable(debt), ...stable(history)], counters: [...counters, countingSeg] };
 }
 
-/** 兼容形态（旧签名）：boardChangeKey 保留 string 形态供既有调用方/测试消费。 */
-export function boardChangeKeyCompat(records: TabRecord[], ownership?: OwnershipSummary, opts?: { homeProject?: string; registryPath?: string }): string {
-	return boardChangeKey(records, ownership, opts);
-}
-export function boardChangeKey(records: TabRecord[], ownership?: OwnershipSummary, opts?: { homeProject?: string; registryPath?: string }): string {
-	return changeKeyHash(boardChangeSegments(records, ownership, opts));
-}
+/* boardChangeKey/boardChangeKeyCompat 独立出口已退役（board-restructure S2 c8，
+ * 2026-11-30 用户拍板「不要两条路径」）：判变唯一出口 = buildBoardModel().changeSegs
+ * 的 changeKeyHash（I2 判变与渲染同源）；测试消费改 modelChangeKey（domain/board/model.ts）。 */
 
 /**
  * 存活核对行——仅失平时输出（格式终稿残留清理①，2026-11-24）：全平（活窗区=窗口持有
