@@ -47,6 +47,59 @@ export interface BashBudgetConfig {
 
 export const DEFAULT_BASH_BUDGET: BashBudgetConfig = { budget: 3, exemptGrant: 2 };
 
+/* ---- 运行时覆盖层（/budget 命令，2026-12-01 拍板：闸门降级为可选项）---- */
+
+/**
+ * bash 预算闸运行时覆盖（/budget 命令写入；进程内，**不落盘**——重启回默认，
+ * 与 /unattended 同款知情默认）。双维独立：count = 次数维，timeMs = 时间维；
+ * 维值 "off" = 该维关闭（无闸）；数值 = 改额。override 为 null 或对应维
+ * undefined 时走原链（DEFAULT/env 配置）。语义纪律：reset() 不清 override
+ *（开关跨回合持续，reset 只重置计数）；off 维度上 bash_budget_exempt 直接
+ * 放行（该维无闸则豁免无意义，不计豁免次数）；override 是读取层分支，
+ * 拦截状态机函数主体不大改（红线）。
+ */
+export interface BashBudgetOverride {
+	/** 次数维覆盖："off" 关 | 数值 = 次/回合。undefined = 走原链。 */
+	count?: number | "off";
+	/** 时间维覆盖："off" 关 | 数值 = 硬顶毫秒（改额时 warnMs 钳到 min(原 warn, 新 budget)）。 */
+	timeMs?: number | "off";
+}
+
+/* ---- 进程内覆盖层单例（/budget 命令写入；看板头部标记同源取数；不落盘）---- */
+
+let budgetOverride: BashBudgetOverride | null = null;
+
+/** 当前覆盖层（拦截面/命令/看板取数单一口）。 */
+export function getBudgetOverride(): BashBudgetOverride | null {
+	return budgetOverride;
+}
+
+/** 运行时写入（/budget 命令与测试面共用）。 */
+export function setBudgetOverride(v: BashBudgetOverride | null): void {
+	budgetOverride = v;
+}
+
+/** 测试复位：回 null（测试间互不泄漏）。 */
+export function resetBudgetOverrideForTest(): void {
+	budgetOverride = null;
+}
+
+/** 次数维有效上限（读取层）：override off → 无闸（"off"）；数值 → 该值；否则 cfg.budget。 */
+export function effectiveCountBudget(override: BashBudgetOverride | null | undefined, cfg: BashBudgetConfig): number | "off" {
+	const o = override?.count;
+	if (o === "off") return "off";
+	if (typeof o === "number" && Number.isFinite(o) && o > 0) return o;
+	return cfg.budget;
+}
+
+/** 时间维有效配置：override off → null（无闸）；数值 → {budgetMs: o, warnMs: min(cfg.warnMs, o)}；否则回落原配置。 */
+export function effectiveTimeBudget(override: BashBudgetOverride | null | undefined, cfg: TimeBudgetConfig): TimeBudgetConfig | null {
+	const o = override?.timeMs;
+	if (o === "off") return null;
+	if (typeof o === "number" && Number.isFinite(o) && o > 0) return { budgetMs: o, warnMs: Math.min(cfg.warnMs, o) };
+	return cfg;
+}
+
 /* ---- 卡片状态机（2026-11-26 文案终稿单：状态变化才发卡 + 催停一次）---- */
 
 /** 卡片状态机共享字段（次数维/时间维各持一份；回合边界随 reset 归零）。 */
@@ -322,4 +375,89 @@ export function isBackgroundedCommand(command: string): boolean {
 	const stripped = command.replace(/'[^']*'|"[^"]*"/g, (m) => " ".repeat(m.length));
 	// 裸 & 存在且命令以它收尾（允许尾随空白/重定向?/子 shell 复杂形态保守不算）
 	return /(^|[\s;(|])&[\s]*(?:$|[;)])/.test(stripped.trimEnd()) || stripped.trimEnd().endsWith("&");
+}
+
+/* ---- /budget 命令（2026-12-01 拍板：闸门降级为可选项，运行时开关）---- */
+
+/** /budget 参数解析结果（纯函数；命令层消费）。 */
+export type BudgetCommandPlan =
+	| { kind: "show" }
+	| { kind: "set"; override: BashBudgetOverride }
+	| { kind: "usage"; got: string };
+
+/**
+ * /budget 参数解析（纯函数）。
+ * - 无参 = show；`off` = 双维全关；`on` = 恢复默认（空 override，命令层置 null）
+ * - `10` = 次数 10/回合；`10 120s` / `10 120` = 次数 10 + 时间 120s
+ * - `count off|on|N` / `time off|on|<秒>` = 单维；时间 0/off = 关时间维
+ */
+export function parseBudgetArgs(raw: string): BudgetCommandPlan {
+	const args = raw.trim().toLowerCase().split(/\s+/).filter(Boolean);
+	if (args.length === 0) return { kind: "show" };
+	if (args.length === 1 && args[0] === "off") return { kind: "set", override: { count: "off", timeMs: "off" } };
+	if (args.length === 1 && args[0] === "on") return { kind: "set", override: {} };
+
+	const parseCount = (tok: string): number | undefined => {
+		const n = Number(tok);
+		return Number.isInteger(n) && n > 0 ? n : undefined;
+	};
+	const parseTimeMs = (tok: string): number | "off" | undefined => {
+		if (tok === "off") return "off";
+		const m = /^(\d+)s?$/.exec(tok);
+		if (!m) return undefined;
+		const n = Number(m[1]);
+		return n === 0 ? "off" : n * 1000;
+	};
+
+	// 单维形态：count|time 开头
+	if (args.length === 2 && (args[0] === "count" || args[0] === "time")) {
+		if (args[0] === "count") {
+			if (args[1] === "on") return { kind: "set", override: { count: undefined } };
+			if (args[1] === "off") return { kind: "set", override: { count: "off" } };
+			const c = parseCount(args[1]);
+			if (c !== undefined) return { kind: "set", override: { count: c } };
+		} else {
+			const t = parseTimeMs(args[1]);
+			if (t !== undefined) return { kind: "set", override: { timeMs: t } };
+		}
+		return { kind: "usage", got: raw.trim() };
+	}
+
+	// 双参数形态：`10` / `10 120s`
+	const c = parseCount(args[0]);
+	if (c === undefined) return { kind: "usage", got: raw.trim() };
+	if (args.length === 1) return { kind: "set", override: { count: c } };
+	const t = parseTimeMs(args[1]);
+	if (t === undefined) return { kind: "usage", got: raw.trim() };
+	return { kind: "set", override: { count: c, timeMs: t } };
+}
+
+/** /budget 查询回执文案（命令层取数后拼）。 */
+export function budgetStatusText(params: {
+	override: BashBudgetOverride | null | undefined;
+	countBudget: number | "off";
+	exemptUsed: boolean;
+	frontMs: number;
+	timeCfg: TimeBudgetConfig | null;
+}): string {
+	const countPart =
+		params.countBudget === "off"
+			? `次数 off（无闸）`
+			: `次数 ${params.countBudget}/回合 · 豁免${params.exemptUsed ? "已用" : "未用"}`;
+	const timePart =
+		params.timeCfg === null
+			? `时间 off（无闸）`
+			: `时间 ${Math.round(params.frontMs / 1000)}s/${Math.round(params.timeCfg.budgetMs / 1000)}s（警戒 ${Math.round(params.timeCfg.warnMs / 1000)}s）`;
+	return `bash 预算闸：${countPart} · ${timePart}`;
+}
+
+/** /budget 改额回执一行（改了什么/生效范围/恢复方式）。 */
+export function budgetSetText(override: BashBudgetOverride | null): string {
+	if (override === null) return "bash 预算闸已恢复默认（次数 3/回合 · 时间 60s/警戒 30s）——本回合立即生效；不落盘，重启亦回默认";
+	const parts: string[] = [];
+	if (override.count === "off") parts.push("次数维关闭");
+	else if (typeof override.count === "number") parts.push(`次数改为 ${override.count}/回合`);
+	if (override.timeMs === "off") parts.push("时间维关闭");
+	else if (typeof override.timeMs === "number") parts.push(`时间改为 ${Math.round(override.timeMs / 1000)}s`);
+	return `bash 预算闸已调整：${parts.join("、")}——本回合立即生效，跨回合持续；/budget on 恢复默认（不落盘，重启亦回默认）`;
 }
