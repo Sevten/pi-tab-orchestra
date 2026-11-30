@@ -1337,6 +1337,18 @@ function eventsStampFingerprint(): string {
 	}
 }
 
+/** 工具线 tick 桥（S2 c7）：tools/board.ts 经此取帧——BoardState 类本体 S3 收拢 30 let 时才公开。 */
+export function boardTickForTool(
+	entries: unknown[],
+	sessionId: string,
+	opts?: {
+		excludeDeliverSessionIds?: ReadonlySet<string>;
+		scopeGlobal?: boolean;
+	},
+): Promise<BoardTick> {
+	return boardState.tick(entries, sessionId, opts);
+}
+
 /** TTL 判据 + await 现刷（tick ① 的唯一 tmux 触点；TTL 未到零 tmux 调用）。 */
 async function maybeRefreshOwnershipAsync(maxAgeMs: number = OWNERSHIP_TTL_DEFAULT_MS): Promise<void> {
 	if (Date.now() - ownershipCtxFetchedAt < maxAgeMs) return;
