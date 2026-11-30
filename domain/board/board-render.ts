@@ -692,7 +692,10 @@ export function isWindowZoneRow(r: TabRecord, windowLabels?: Set<string>): boole
 	if (mechPhaseOf(r) === "已退") return false;
 	if (!windowLabels) return true; // 无归属信息/tmux 不可用：保守（行为同旧版）
 	// running 行必须窗口持有才进活窗区；reported 等非终态行仍持窗（消亡者已被标 dead-inferred）
-	if (r.status === "running") return windowLabels.has(r.label);
+	// T1561 修复（2026-11-30，方案 A）：查表键 = registryLabel ?? label——标签同源化
+	//（aa10a44）后活窗行 label = tmux 窗名真值，翻译后名不在 windowIdByLabel 键集
+	//（registry 简式 label）→ 恒 miss → 全部 running 行掉历史区（活窗 0，命令线实证）。
+	if (r.status === "running") return windowLabels.has((r as { registryLabel?: string }).registryLabel ?? r.label);
 	return true;
 }
 
@@ -1202,6 +1205,7 @@ function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 		(opts?.ownershipModel?.available === true && opts.ownershipModel.windowIdByLabel.size > 0);
 const indexCol = (label: string): string => {
 		if (!showIndex) return "";
+		// T1561 修复：T 号/窗号键 = registry 原名（翻译后 label 不在映射键集）。
 		const tid = tabIdByLabel?.get(label);
 		if (tid !== undefined) return tid;
 		const wid = modelIndexOf(label);
@@ -1215,8 +1219,10 @@ const indexCol = (label: string): string => {
 	// session 时字面可见（如 `@0·pi-tab-orchestra (01a2063b)`）。数据源 = 行
 	// sessionId（快照/投影回填；无 sessionId 的历史行不附——history 段不受影响）。
 	const displayLabelWithSid = (r: TabRecord): string => {
-		const tid = tabIdByLabel?.get(r.label);
-		const wid = modelIndexOf(r.label);
+		// T1561 修复：T 号/@N 取数键 = registry 原名（行 label 已是窗名真值，不在映射键集）。
+		const addrKey = (r as { registryLabel?: string }).registryLabel ?? r.label;
+		const tid = tabIdByLabel?.get(addrKey);
+		const wid = modelIndexOf(addrKey);
 		// tab-id 口径：标签列寻址段优先 T 号；行无号回退 @N（不猜）。
 		const base = tid !== undefined ? `${tid}·${r.label}` : wid === undefined ? r.label : `${wid}·${r.label}`;
 		if (r.status !== "running") return base; // history 段不附（历史不重写）
@@ -1260,7 +1266,8 @@ const indexCol = (label: string): string => {
 		const phase = `${mechPhaseOf(r)}${r.orphanDeliveryRow ? "（孤儿账）" : ""}${!slimForeignPm && mechPhaseOf(r) === "回合内" ? toolRunningTag(r.live, nowMs) : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}` +
 			(isAnomalousRow(r, opts) ? " · ⚠异常" : "");
 		rows.push({
-			index: indexCol(r.label),
+			// T1561 修复：序号列取数键 = registry 原名（翻译后 label 不在 windowIdByLabel/tabIdByLabel 键集）。
+			index: indexCol((r as { registryLabel?: string }).registryLabel ?? r.label),
 			identity: tag ? `[${tag}]` : "—",
 			label: displayLabelWithSid(r),
 			// bash 预算标记已退役（budget-tag-retire 2026-11-27）：相位不再旁缀「豁免 N · 拒 N」。
