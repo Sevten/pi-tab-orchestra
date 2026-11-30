@@ -22,6 +22,9 @@
 
 import {type TabRecord} from "./registry.ts";
 import {resolveSeat} from "./seat.ts";
+import {guardWindowActive} from "./guard-off.ts";
+import {emitEvent} from "../core/events.ts";
+import {STATE_ROOT, STATE_ROOT_ENV_VAR} from "./snapshot.ts";
 void resolveSeat;
 
 const strip = (p: string): string => p.replace(/[\\/]+$/, "") || "/";
@@ -42,10 +45,37 @@ export function sameHome(a: string, b: string): boolean {
 	return x === y || x.startsWith(y + "/") || y.startsWith(x + "/");
 }
 
-/** 护栏开关（PI_PPS_CONVOCTION_GUARD=off 逃生口；缺省开）。 */
+/** 护栏开关三层判定（2026-11-30 `/guard-off` 单）：env off（永久）> 运行时临时
+ *  放开窗（guard-off.json 未过期）> 缺省开。签名兼容（M1/M2 消费点零改动）。 */
 export function guardEnabled(env: Record<string, string | undefined> = process.env): boolean {
 	const v = (env.PI_PPS_CONVOCTION_GUARD ?? "").trim().toLowerCase();
-	return v !== "off";
+	if (v === "off") return false; // env 永久关：优先级最高，不算「跳过」
+	if (guardWindowActive()) {
+		traceGuardOffSkip(); // 放开窗生效而本应拦截 → 可审计留痕（节流，不刷屏）
+		return false;
+	}
+	return true;
+}
+
+/**
+ * skip 留痕（/guard-off 单③）：放开窗内拦截面放行时落 system(guard-off-skip)
+ * 事件（wake-gate 同款节流纪律：同进程 1min 一条，防 tool_call 热路径刷事件流）。
+ * 放在 guardEnabled 开关层 = M1/M2 两消费点零改动（红线）。留痕失败静默降级，
+ * 绝不反过来打断拦截判定。
+ */
+let guardOffSkipLastTraceMs = 0;
+function traceGuardOffSkip(): void {
+	try {
+		const now = Date.now();
+		if (now - guardOffSkipLastTraceMs < 60_000) return;
+		guardOffSkipLastTraceMs = now;
+		emitEvent(
+			{ type: "system", subtype: "guard-off-skip", by: "guard", note: "拦截面经临时放开窗放行（/guard-off 窗未过期）" },
+			{ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT },
+		);
+	} catch {
+		/* 观察面自身静默降级 */
+	}
 }
 
 /**
