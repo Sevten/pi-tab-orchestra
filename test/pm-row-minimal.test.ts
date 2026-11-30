@@ -78,7 +78,7 @@ test("两链一致性含瘦身形态样本：注入线 ≡ 装配线（他席管
 	try {
 		const asmLine = h.assembly.split("\n").find((l: string) => l.includes("far-pm")) ?? "";
 		assert.ok(asmLine, "装配线：他席管家行放行在场");
-		assert.match(asmLine, /\[管家\]/, "装配线：席标在场");
+		assert.match(asmLine, /(^|\| )管家( +\||$)/, "装配线：席标在场");
 		assert.ok(!/\d+轮/.test(asmLine), "装配线：瘦身行无轮数列");
 		// 注入线同参复现（同 assembleRenderInputs + 同 renderBoard ⇒ 逐字节一致）：
 		// homeProject 同参注入线自取——pushBoard 侧与装配体同判（scope.kind==pm）。
@@ -157,7 +157,7 @@ test("他席管家行瘦身渲染：身份/标签/席标/状态在场，工作�
 		);
 		const line = text.split("\n").find((l) => l.includes("a-pm")) ?? "";
 		assert.ok(line, "他席管家行在场");
-		assert.match(line, /\[管家\]/, "席标在场");
+		assert.match(line, /(^|\| )管家( \||$)/, "席标在场");
 		assert.match(line, /@9/, "序号列在场（所见即所寻址）");
 		assert.ok(!line.includes("41轮"), "对话轮数去除");
 		assert.ok(!line.includes("重构 c2 模块"), "任务列去除");
