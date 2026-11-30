@@ -30,7 +30,7 @@ import { createUnifiedCompaction } from "../domain/unified-compaction.ts";
 import { buildOwnershipModel, type WindowOwnershipModel } from "../domain/window-ownership.ts";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -1169,11 +1169,16 @@ class BoardState {
 		} catch {
 			registryFp = "unreadable";
 		}
-		const memoKey = `${sessionId}|${entries.length}|${registryFp}|${(opts?.excludeDeliverSessionIds?.size ?? 0)}|${opts?.scopeGlobal ? 1 : 0}|${opts?.ownershipOverride ? "own-inj" : "own-ttl"}`;
-		// ④ 同 tickMs memo：同一 nowMs 内重复 tick 返回同一帧（零重复取数零重复渲染）。
-		// memo 只对「无数据面差异」的常规 tick 生效；带 rowsOverride 等差异参数的调用
-		// 每次现算（差异面是 view 层再投影，不能被上一帧吞掉）。
-		if (!opts?.force && !opts?.rowsOverride && !opts?.snapshotRowsOverride && this.lastTick && this.lastKey === memoKey && nowMs - this.lastTick.atMs < resolveBoardTickMs(process.env)) {
+		// 世界态指纹（I1 memo 正确性）：事件日志 stamp（字节+mtime 聚合）+ 台账 mtime
+		// ——entries 之外的账面变化（他席 deliver 落事件流）也必须现算（测试实证：
+		// S1 搭便车第三拍依赖事件流增量被旧帧吞掉 = 漏变化）。readProjection 的
+		// stamps 同款判据，此处独立轻扫（只 stat 不读）。
+		const worldFp = eventsStampFingerprint();
+		const memoKey = `${sessionId}|${entries.length}|${registryFp}|${worldFp}|${(opts?.excludeDeliverSessionIds?.size ?? 0)}|${opts?.scopeGlobal ? 1 : 0}|${opts?.ownershipOverride ? "own-inj" : "own-ttl"}`;
+		// ④ memo：键全等（同会话/同条目/同 registry/同事件日志 stamps/同参数面）即复用
+		// 同一帧（I1 三线同帧；tickMs 窗口不再单独判——键已含世界态，跨窗口键变即现算）。
+		// 带 rowsOverride 等差异参数的调用每次现算（差异面是 view 层再投影）。
+		if (!opts?.force && !opts?.rowsOverride && !opts?.snapshotRowsOverride && this.lastTick && this.lastKey === memoKey) {
 			return this.lastTick;
 		}
 		// ① tmux 现刷 await（TTL 缓存仅过期才现刷）：同帧一次 list-windows，
@@ -1302,6 +1307,35 @@ class BoardState {
 
 /** 进程级 BoardState 单例（三消费线共用；S3 收拢 30 let 时成为唯一宿主）。 */
 const boardState = new BoardState();
+
+/**
+ * 世界态指纹（I1 memo 正确性配套）：stateRoot/events 全 slug 的 [size,mtime] 聚合
+ * （readProjection stamps 同款判据，只 stat 不读）+ 交付台账目录 mtime。
+ * 事件流/台账任一落盘变化 → 指纹变 → memo 失效现算。任何读失败 = "volatile"
+ *（保守：下一拍现算，不缓存旧帧）。
+ */
+function eventsStampFingerprint(): string {
+	try {
+		const root = process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT;
+		const eventsDir = join(root, "events");
+		let fp = "";
+		const slugs = existsSync(eventsDir) ? readdirSync(eventsDir).sort() : [];
+		for (const slug of slugs) {
+			try {
+				const st = statSync(join(eventsDir, slug, "events.jsonl"));
+				fp += `${slug}:${st.size},${st.mtimeMs};`;
+			} catch { /* 无日志文件：零贡献 */ }
+		}
+		const dlDir = join(root, "delivery-ledger");
+		try {
+			const st = statSync(dlDir);
+			fp += `dl:${st.mtimeMs};`;
+		} catch { /* 无台账目录：零贡献 */ }
+		return fp || "empty";
+	} catch {
+		return "volatile";
+	}
+}
 
 /** TTL 判据 + await 现刷（tick ① 的唯一 tmux 触点；TTL 未到零 tmux 调用）。 */
 async function maybeRefreshOwnershipAsync(maxAgeMs: number = OWNERSHIP_TTL_DEFAULT_MS): Promise<void> {
@@ -1894,42 +1928,23 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 放行侧落痕基线采样（wake-gate-log-fix 单①）：进入即拍 prevSegs 快照——
 		// 本函数多处推进/复位基线，尾部落痕必须用推送前的那一份，禁止读后态。
 		const prevSegsAtEntry = lastPushedSegs;
-		// board-ledger-unify 单①：caller 身份单一 resolver（两链同参，含 /new 安全网序）。
+		// board-restructure S2 c6（2026-11-30）：注入线切 State.tick（消费线②）——
+		// 与装配体/tab_board 同帧取数（I1），判变取 model.changeSegs（I2）。
 		const caller = resolveCallerIdentity(ctx.getSessionId(), ...(lastSessionId ? [{ lastSessionId }] : []));
 		const sid = caller.sid;
-		const selfExclude = caller.selfExclude;
-		// 呈现层取数与指纹层同一排除集（2026-11-24 回归单）：collectRecords 本身即落台账
-		//（mergeIntoLedger），一次取数即可；投影读唯一调用点随取数一并下发（单②）。
-		const { records: allRecords, ownership, projection: collectedProj, projectionDegraded: collectedDegraded, countingUnavailable: collectedCountingUnavailable } = collectRecords(ctx.getEntries(), sid, cachedOwnershipContext(), {
-			excludeDeliverSessionIds: selfExclude,
+		const t = await boardState.tick(ctx.getEntries(), sid, {
+			...(caller.selfExclude?.size ? { excludeDeliverSessionIds: caller.selfExclude } : {}),
 			...(caller.selfOrigin ? { selfOrigin: caller.selfOrigin } : {}),
-			selfProject: process.cwd(),
 		});
 		if (process.env.PI_PPS_DEBUG === "1") { const oc = cachedOwnershipContext(); console.error("[OWNDBG]", oc ? "alive=" + [...oc.aliveWindowIds].join(",") : "absent"); }
-		// board-scope 推送路径接线（@97 单）→ 单一装配出口（2026-11-23 三修③）：
-		// prepareBoard 同源组装，与装配体 / tab_board / steward-card 一致。
-		const prepared = prepareBoard(allRecords, {
-			tabMarkerPresent: dispatchedForm(caller.self),
-			stewardRef: resolveStewardRef(ctx.getEntries() as never),
-			registryRows: (() => {
-				try {
-					// 席位模型坍缩·阶段一：启发式补判退役——registry 单字段 seat 即现势。
-					return openRegistry(registryPath()).load() as never;
-				} catch {
-					return [];
-				}
-			})(),
-			...(sid ? { callerSessionId: sid } : {}),
-			cwd: process.cwd(),
-			...(scopeGlobalRequested(process.env) ? { globalRequested: true } : {}),
-		});
+		const { prepared, ownership, projection: collectedProj, projectionDegraded: collectedDegraded, countingUnavailable: collectedCountingUnavailable, model } = t;
 		const boardScope = prepared.scope;
-		const records = prepared.rows;
+		const records = t.records;
 		// board-scope 留痕（2026-11-22 排查单）：作用域分档+收窄结果每次推送均落 wake-gate，
 		// 实机复核不再靠猜（60s 节流同 logGateDebug 口径）。
 		logWakeGate(
 			`board-scope:${boardScope.kind}${"project" in boardScope && boardScope.project ? `:${boardScope.project.replace(/[\\/]+$/, "")}` : ""}`,
-			`narrowed=${prepared.narrowed} rows=${records.length}/${allRecords.length}${prepared.narrowed ? ` caller=${sid}` : ""}`,
+			`narrowed=${prepared.narrowed} rows=${records.length}/${t.allRecords.length}${prepared.narrowed ? ` caller=${sid}` : ""}`,
 			source,
 		);
 		// 全局水位行退役（2026-11-24 拍板）：管家席异常本就在管家席行状态上可见，
@@ -1990,32 +2005,23 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 注入线零拼参数（board-inject-parity 单结构归一）：与装配体同源消费同一
 		// renderInputs 完整参数集（assembleRenderInputs 唯一出口）——本席三件套/
 		// 异常集/序号列/归属模型与装配线逐字节同参，漏传病灶物理消灭。
+		// 渲染与判变同源（I2）：本帧 model 一次算齐——渲染取 renderBoardText(model, view)，
+		// 判变取 model.changeSegs（旧 boardChangeSegments 独立现算已随 S2 退役）。
 		const renderInputs = assembleRenderInputs(sid, ownership, Date.now(), {
 			anomalyLabels,
 			...(anomalyWindows ? { anomalyWindows } : {}),
 			...(boardScope.kind === "pm" ? { homeProject: boardScope.project } : {}),
-			// 计数不可用（件四/五）：fail-closed 告警随参数集下发，判变键 pending 段同源（见下）。
 			...(collectedCountingUnavailable ? { countingUnavailable: collectedCountingUnavailable } : {}),
 		}).inputs;
-		const line0 = renderBoard(records, renderInputs);
-		const line = line0;
+		const line = renderBoard(t.model.rows, renderInputs);
 		const now = new Date().toISOString();
-		// 判变键（假唤醒修复单 B；wake-gate-source-unify 单②段集形态 2026-11-29）：
-		// 判定用 hash（boardChangeKey = changeKeyHash(boardChangeSegments(...))），
-		// 留痕用同一份段集 diff（diffChangeSegments）——同一份段集，双真值源禁止。
-		// 与渲染面同源（消费同一 records/ownership），覆盖台账/快照行。两条投递线共用同一键。
-		const homeOpts = boardScope.kind === "pm" ? { homeProject: boardScope.project } : undefined;
-		const changeSegs = boardChangeSegments(records, ownership, {
-			...(homeOpts ?? {}),
-			// 判变键 pending 段与计数同源（E 断言）：计数不可用态进键（件五）。
-			...(collectedCountingUnavailable ? { countingUnavailable: collectedCountingUnavailable } : {}),
-		});
+		const changeSegs = t.model.changeSegs;
 		const changeKey = changeKeyHash(changeSegs);
 		if (source === "idle" && !evidence?.length) {
 			// blank = 看板无活窗无欠账（用户自己已销账）：永不起回合——无信息可读，起回合就是噪音。
 			// 行集合与 renderBoard 同源（boardZones 两区），故「行非空」⇔ 看板不是空白行。
-			const zones = boardZones(records, ownership);
-			const blank = zones.live.length + zones.debt.length === 0;
+			// blank 判定与渲染同源（I2）：model.zones 本帧产物（旧 boardZones 独立现算退役）。
+			const blank = t.model.zones.live.length + t.model.zones.debt.length === 0;
 			form = wakeDeliveryForm({ boardText: blank ? "" : line, lastPushed: lastPushedBoardText, tailSentThisTurn, changeKey, lastPushedChangeKey });
 			if (form !== "turn") {
 				// 指纹变了但呈现面没变：免检尾巴 / 彻底静默，两条都留痕（可归因，带段级 diff）
