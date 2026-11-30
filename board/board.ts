@@ -133,8 +133,7 @@ import {
 // BOARD-EVENTS-UNIFY P2：读侧投影（TabView/DebtView 由事件日志 fold；degraded 保守降级）
 import { readProjection, projectionRowFor, unansweredQuestions, TERMINAL_PHASES, type ProjectionResult, type ProjectionTab } from "../domain/projection.ts";
 import { getBlob, type TabEvent } from "../core/events.ts";
-import { readAllDownlinkEvents, readAllDeliverEvents, taskbookSummary } from "../domain/taskbook.ts";
-import { readAllTabEvents } from "../domain/dead-tab-lookup.ts";
+import { readAllDeliverEvents } from "../domain/taskbook.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
 import type { TabCounts, IdentityTag } from "../domain/board/board-render.ts"; // §15 门铃行带名差集（进/出计数）
 import { identityTagResolver, identityTagOf, type SelfBudgetTag } from "../domain/board/board-render.ts";
@@ -641,9 +640,8 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 					if (ld.inReplyTo) r.lastDeliverInReplyTo = ld.inReplyTo;
 					r.lastDeliverAt = ld.at;
 				}
-				// 十列·任务列 = 活跃 downlink 正文首行【】≤30 字（认领窗/无活跃任务书为空；纯机械投影）。
-				const at = activeTaskSummaryOf(pt);
-				if (at) r.activeTaskSummary = at;
+				// 任务列退役（2026-12-01 追加③修订拍板）：activeTaskSummary 取数链整体退役
+				//（标签列 slug 承担「是什么任务」；goal 字段保留供 tab_ledger structured 出口）。
 				// P3b 承诺清单：goal/startedAt（事件层投影；提取失败留空展示回退 tab 名）
 				if (pt.goal) r.goal = pt.goal;
 				if (pt.startedAt) r.startedAt = pt.startedAt;
@@ -859,38 +857,8 @@ function lastDeliverOf(pt: ProjectionTab): { summary: string; inReplyTo?: string
 	}
 }
 
-/** 事件投影行 → 活跃 downlink（outstanding 配对存活者）正文首行【】摘要。 */
-function activeTaskSummaryOf(pt: ProjectionTab): string | undefined {
-	try {
-		if (pt.outstandingDownlink <= 0) return undefined;
-		const downs = readAllDownlinkEvents(resolveStateRoot()).filter((e) => pt.sessionId && e.sessionId === pt.sessionId);
-		// 从最新往回找第一条未被 consume/revoke 配对销账的（活跃 = outstanding 在身）
-		const consumed = new Set<string>();
-		for (const ev of readAllTabEvents(resolveStateRoot())) {
-			if ((ev.type === "consume" || ev.type === "revoke") && typeof ev["downlinkId"] === "string") consumed.add(ev["downlinkId"] as string);
-		}
-		for (let i = downs.length - 1; i >= 0; i--) {
-			const id = typeof downs[i]["downlinkId"] === "string" ? (downs[i]["downlinkId"] as string) : downs[i].id;
-			if (consumed.has(id)) continue;
-			const raw = downs[i] as { bodyRef?: unknown; project?: unknown };
-			const bodyRef = typeof raw.bodyRef === "string" ? raw.bodyRef : "";
-			return taskbookSummary(downText(resolveStateRoot(), bodyRef, raw.project));
-		}
-		return undefined;
-	} catch {
-		return undefined;
-	}
-}
+/** activeTaskSummaryOf 已退役（2026-12-01 追加③修订拍板：任务列删除）。 */
 
-function downText(stateRoot: string, bodyRef: string, project?: unknown): string {
-	if (!bodyRef) return "";
-	try {
-		const slug = typeof project === "string" && project ? project : "_unknown";
-		return getBlob(join(stateRoot, "events", slug), bodyRef);
-	} catch {
-		return "";
-	}
-}
 
 export interface BoardEntryOptions {
 	allHistory?: boolean; project?: string; detail?: boolean; detailKind?: string; stewardView?: boolean; scopeGlobal?: boolean; excludeDeliverSessionIds?: ReadonlySet<string>;

@@ -36,8 +36,8 @@ test("③ 本席单行渲染：selfIds 命中行身份换 [本席=管家]（self
 		selfIds: new Set(["s-pm"]),
 		selfIdentityTag: "本席=管家",
 	});
-	assert.match(text, /\[本席=管家\] +\| pm-row/, "本席行 = registry 行本身，身份 [本席=管家]");
-	assert.ok(!/\[本席\] +\|/.test(text.split("\n").find((l) => l.includes("pm-row")) ?? ""), "无第二行 selfRow 形态");
+	assert.match(text, /本席=管家 +\| pm-row/, "本席行 = registry 行本身，身份 本席=管家（去方括号形态）");
+	assert.ok(!/\[\] +\|/.test(text.split("\n").find((l) => l.includes("pm-row")) ?? ""), "无第二行 selfRow 形态");
 	const wLine = text.split("\n").find((l) => l.includes("w-1"));
 	assert.ok(wLine && !wLine.includes("本席"), "他席行不受 selfIds 污染");
 });
@@ -61,7 +61,7 @@ test("⑤ mock 同形态数据端到端：pm+auto-adopted 行渲染 [管家]（�
 	const text = renderBoard(rows as never, {
 		identityOf: (l) => (l === "pm-row" ? identityTagOf({ label: l, registrySeat: "pm", registryType: "auto-adopted" }) : ""),
 	});
-	assert.match(text, /\[管家\] +\| pm-row/, "他视角：PM 席 + 认领型 → [管家]（修复前实测 [认领]）");
+	assert.match(text, /管家 +\| pm-row/, "他视角：PM 席 + 认领型 → 管家（去方括号形态；修复前实测 [认领]）");
 });
 
 test("⑥ 预算标记退役（budget-tag-retire 2026-11-27）：本席行不再旁缀「豁免 N · 拒 N」，轮数/上下文并入不受影响，他席行同样无标记", () => {
