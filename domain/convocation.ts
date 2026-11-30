@@ -149,7 +149,87 @@ export function isForeignProject(
 ): boolean {
 	if (!seat.project) return false; // 大管家 steward 席另行全拦（M1 用 steward 参数）
 	const t = strip(targetPath);
-	return !sameHome(t, seat.project); // 同家（含子目录）放行，其余一律 foreign
+	// 2026-11-30 拍板收窄：projects 域外（/tmp、$HOME、ops/services/research 等）
+	// 一律不拦——PM 查证自家 /tmp worktree 属合法回路。
+	if (!inProjectsDomain(t)) return false;
+	if (sameHome(t, seat.project)) return false; // 同家（含子目录）放行，其余一律 foreign
+	// 域内且非同家：仅该项目在册（存在管家席）才拦；无主项目首触不拦（拍板）。
+	return knownProjects(tabs).includes(projectsDomainKey(t)!);
+}
+
+/**
+ * projects 域根（2026-11-30 拍板「召集制护栏误伤面收窄」）：护栏只拦真正的
+ * 项目文件接触——目标落在 projects 域且该项目在册（存在管家席）才拦；
+ * /tmp、$HOME 及 projects 域外一切目录不拦（PM 查证自家 worktree 落在
+ * /tmp 被子串误拦 4 连拒的收口）。
+ */
+export const PROJECTS_ROOT = "/opt/workspace/projects";
+
+/** 目标路径是否落在 projects 域之下（含根本身）。 */
+export function inProjectsDomain(p: string): boolean {
+	const t = strip(p);
+	return t === PROJECTS_ROOT || t.startsWith(PROJECTS_ROOT + "/");
+}
+
+/** projects 域内路径的归属 projectKey（根下第一段；域外返回 undefined）。 */
+export function projectsDomainKey(p: string): string | undefined {
+	if (!inProjectsDomain(p)) return undefined;
+	const rel = strip(p).slice(PROJECTS_ROOT.length + 1);
+	return PROJECTS_ROOT + "/" + (rel.split("/")[0] ?? "");
+}
+
+/**
+ * 从命令中提取实际目标路径（不必穷尽，覆盖实测误拦形态）：
+ * ① GIT_DIR=X / GIT_WORK_TREE=X 环境赋值前缀；② git -C X；③ cd X；
+ * ④ 其余绝对路径/~/$HOME 开头的 token（cat /x、ls /x 等直接路径参数）。
+ * 返回去重后的候选路径（~/$HOME 展开为 HOME；无法展开保持原样）。
+ */
+export function extractTargetPaths(cmd: string): string[] {
+	const out: string[] = [];
+	const home = process.env.HOME ?? "";
+	const push = (raw: string) => {
+		const v = raw.replace(/^["']+|["']+$/g, "").replace(/^\\ /g, " ");
+		if (!v) return;
+		const expanded = home && v.startsWith("~/") ? home + v.slice(1) : v;
+		out.push(expanded);
+	};
+	for (const m of cmd.matchAll(/(?:GIT_DIR|GIT_WORK_TREE)=(?:"([^"]+)"|'([^']+)'|(\S+))/g))
+		push(m[1] ?? m[2] ?? m[3]);
+	for (const m of cmd.matchAll(/\bcd\s+(?:"([^"]+)"|'([^']+)'|(\S+))/g))
+		push(m[1] ?? m[2] ?? m[3]);
+	for (const m of cmd.matchAll(/\bgit\s+(?:[^\s;|&]+\s+)*-C\s+(?:"([^"]+)"|'([^']+)'|(\S+))/g))
+		push(m[1] ?? m[2] ?? m[3]);
+	// 直接路径参数：绝对路径 / ~ / $HOME 开头的裸 token（引号内也命中）
+	for (const m of cmd.matchAll(/(?:^|[\s=;|&(:<"'])((?:~|\$HOME|\/)(?:[^\s"'`;|&<>]|\\ )+)/g))
+		push(m[1].replace(/^\$HOME/, home || "$HOME"));
+	return [...new Set(out)];
+}
+
+/**
+ * bash 命令目标归属判定（2026-11-30 拍板收窄版，替代「整条命令含项目路径
+ * 子串」口径）：提取实际目标路径 → 域外（/tmp、$HOME、projects 之外）放行 →
+ * 域内按 projectKey 归属：本席项目（含子目录/worktree 登记匹配由 sameHome +
+ * 域外放行覆盖）放行；在册他项目拦；不在册（无管家席）不拦。
+ * 无目标路径可提取（纯管道/读 stdin 等）→ 维持现行为（子串保守拦）。
+ */
+export function commandTargetBlocked(
+	tabs: TabRecord[],
+	seatProject: string,
+	cmd: string,
+): string | undefined {
+	const targets = extractTargetPaths(cmd);
+	if (targets.length === 0) {
+		const hit = knownProjects(tabs).find((k) => !sameHome(k, seatProject) && cmd.includes(k));
+		return hit ? `Error: ${boundaryGuide(cmd)}（命令含项目路径子串）` : undefined;
+	}
+	for (const t of targets) {
+		if (!inProjectsDomain(t)) continue; // /tmp、$HOME 及 projects 域外一切不拦
+		if (sameHome(t, seatProject)) continue; // 本席项目（含子目录）放行
+		const key = projectsDomainKey(t)!;
+		if (!knownProjects(tabs).includes(key)) continue; // 无管家席项目不拦（拍板）
+		return `Error: ${boundaryGuide(t)}`;
+	}
+	return undefined;
 }
 
 /** M1 大管家席拦截：对一切 registry 已知项目目录零接触（自身目录除外）。 */
@@ -166,7 +246,8 @@ export function stewardBlockedTarget(
 /** M1/M2 统一引导文案（拍板原文 + 教学性定位）。 */
 export function boundaryGuide(target: string): string {
 	return (
-		`目标属其他项目：先 route 召集该项目管家（带三段信封）；` +
+		`目标属其他项目（判定域：projects 域内在册项目；/tmp、$HOME 及 projects 域外目录不拦）：` +
+		`先 route 召集该项目管家（带三段信封）；` +
 		`无管家席项目/不可分割跨项目整体 → 上交大管家，由其在自己目录派 worker；` +
 		`需在该项目建席（无主项目首触）→ 只走 route seat:"pm"（用户名义建席通道）。` +
 		`（召集制护栏·教学性反馈，非安全边界。目标：${target}）`
@@ -235,10 +316,7 @@ export function convocationToolError(
 	if (M1_COMMAND_TOOLS.has(opts.toolName)) {
 		const cmd = commandOfInput(opts.input);
 		if (!cmd) return undefined;
-		const hit = knownProjects(tabs).find(
-			(k) => !sameHome(k, seatP) && cmd.includes(k),
-		);
-		return hit ? `Error: ${boundaryGuide(opts.toolName)}（命令含项目路径子串）` : undefined;
+		return commandTargetBlocked(tabs, seatP, cmd);
 	}
 	return undefined;
 }
