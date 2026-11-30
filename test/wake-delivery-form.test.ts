@@ -130,7 +130,7 @@ describe("idle 线接线：空唤醒不再起回合（源会话实证形态回�
 		}
 	});
 
-	test("呈现面去重（2026-11-22 拍板）：idle 投递后无变化 → 用户 input 不重投同文本；变化后 input 照发且基线推进", async () => {
+	test("搭便车设计语义（fix/hitchhike-regression 单 2026-11-30）：idle 投递后无变化 → 用户 input 仍重投现势看板；变化后照发（原「呈现面去重」门已拆——它吞掉了 S2 后所有搭便车）", async () => {
 		const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 		const { resetWakeGate } = await import("../board/board.ts");
 		const h = makeLiveHarness();
@@ -169,23 +169,23 @@ describe("idle 线接线：空唤醒不再起回合（源会话实证形态回�
 			const idleTurnCount = h.sent.filter((s) => s.customType === "user-message").length;
 			assert.equal(idleTurnCount, 1);
 
-			// ② idle 注入后无变化 → 用户 input（搭便车线）→ 同文本不重投（去重核心断言）
+			// ② idle 注入后无变化 → 用户 input（搭便车线）→ 仍重投现势看板（设计语义：
+			// 搭便车每条真人消息都重投，不判变——原「同文本不重投」断言是 S2 回归形态）
 			const cardsBefore = h.sent.filter((s) => s.customType === "tab-counts").length;
 			await h.handlers.get("input")!({ source: "interactive" }, ctx);
 			const cardsAfter = h.sent.filter((s) => s.customType === "tab-counts").length;
-			assert.equal(cardsAfter, cardsBefore, "同文本搭便车不重投（呈现面去重）");
+			assert.equal(cardsAfter, cardsBefore + 1, "基线在身 + 无变化 → 搭便车仍重投（不判变）");
 
-			// ③ 变化后 input → 照发（变化不丢），且基线推进：再来一次同文本 input 又静默
+			// ③ 变化后 input → 照发（变化不丢）
 			fs.appendFileSync(join(evDir, "events.jsonl"), ev({ id: "e4", type: "deliver", tab: "web-wdf2", sessionId: "s-wdf2", deliveryId: "d3", kind: "结论", summary: "第三笔" }) + "\n");
 			await sleepMs(400); // idle 线可能先带出；无论谁带，基线都已推进
 			const mid = h.sent.filter((s) => s.customType === "tab-counts").length + h.sent.filter((s) => s.customType === "user-message").length;
 			assert.ok(mid > 0 + idleTurnCount, "变化后至少一条投递");
 			const before2 = h.sent.length;
 			await h.handlers.get("input")!({ source: "interactive" }, ctx);
-			assert.equal(
-				h.sent.filter((s) => s.customType === "tab-counts").length,
-				h.sent.slice(0, before2).filter((s) => s.customType === "tab-counts").length,
-				"基线推进后同文本再 input 又静默",
+			assert.ok(
+				h.sent.slice(before2).some((s) => s.customType === "tab-counts"),
+				"基线推进后同文本再 input 仍重投（搭便车永不因无变化跳过）",
 			);
 		} finally {
 			delete process.env.PI_PPS_IDLE_PUSH_MIN;

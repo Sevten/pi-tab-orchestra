@@ -608,15 +608,17 @@ test("S1 搭便车：每次 input 始终附一份看板；无正文、无事件�
 		assert.match(first.content, /\| web-2 \|/, "表格形态（2026-11-24 三视图归一）");
 		assert.match(first.content, /待处置 1/, "看板字段：待处置 N");
 		assert.doesNotMatch(first.content, /\[E1\]|正式回复（/, "无事件归因正文（v2：内容物只有看板）");
-		// 第二次 input：呈现面去重（2026-11-22 拍板）——看板无变化 → 不重投同文本
+		// 第二次 input：搭便车设计语义（board.ts:1423）——每条真人消息都重投现势
+		// 看板，不走呈现面判变门（fix/hitchhike-regression 单 2026-11-30：原「无变化
+		// 不重投」断言是 S2 回归形态，已被拆——原门把基线在身后的所有搭便车吞掉）。
 		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
-		assert.equal(h.sent.length, 1, "无变化 → 搭便车不重投同文本（呈现面去重）");
+		assert.equal(h.sent.length, 2, "无变化也重投：搭便车不判变（用户在场即见现势看板）");
 		// 新交付 → 看板字段变化（进 2 + 新摘要），正文仍不出现
 		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "deliver", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1", deliveryId: "d2", kind: "结论", summary: "第二件事完成" }) + "\n");
 		// 账面三态（拍板⑥）：契约在身（originSessionId=本席）才入待处置；已注入 spawn 事件补契约标记
 		await h.handlers.get("input")!({ type: "input", text: "hi3", source: "interactive" }, ctx);
-		assert.equal(h.sent.length, 2, "变化 → 照发且基线推进");
-		const third = h.sent[1] as unknown as { content: string };
+		assert.equal(h.sent.length, 3, "变化 → 照发且基线推进");
+		const third = h.sent[2] as unknown as { content: string };
 		assert.match(third.content, /待处置 2/, "待处置 N 随交付增加");
 		assert.match(third.content, /第二件事完成/, "机械摘要进看板（S3）");
 	} finally {
