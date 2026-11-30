@@ -1124,6 +1124,9 @@ export type BoardRenderOpts = {
 		/** 护栏临时放开标记（/guard-off 单 2026-11-30）：窗未过期时头部计数行加
 		 *  「护栏放开」（放开期间可见，不静默）；off 不显。 */
 		guardOff?: boolean;
+		/** bash 预算闸调整标记（/budget 单 2026-12-01）：override 非空时头部计数行加
+		 *  「预算调整」（不静默；恢复默认/重启后消失）。 */
+		budgetAdjusted?: boolean;
 		/** 本席行退出 label 查询输出（tab-board-debtids 单 ②）：label 过滤命中时置位，
 		 *  本席行不渲染（本席状态在常规看板永远可得）。缺省 = 常规看板照旧。 */
 		labelFiltered?: boolean;
@@ -1215,6 +1218,7 @@ function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 		`[tab 看板] 活窗 ${live} · 待处置 ${t.inCount} · 待我回答 ${t.inQuestions} · 异常 ${anomalous}` +
 		(opts?.unattended ? " · 无人值守" : "") +
 		(opts?.guardOff ? " · 护栏放开" : "") +
+		(opts?.budgetAdjusted ? " · 预算调整" : "") +
 		(opts?.stewardView ? ` · 项目 ${new Set(view.map((r) => r.project || "?")).size}` : "");
 	if (prefiltered.length === 0) {
 		// 格式终稿残留清理①（2026-11-24）：头部行全链路唯一——空表也只头部一行，
