@@ -1050,94 +1050,26 @@ export function assembleRenderInputs(
 }
 
 /**
- * 看板装配出口（方案 C 单一装配体；2026-11-26 取数面归一单②终态；2026-11-27
- * board-inject-parity 单：渲染参数集亦归一——renderInputs 单一对象经本出口随
- * 装配产物一并下发，所有消费线 renderBoard(records, renderInputs) 零拼参数）：看板文本唯一
- * 的装配逻辑物理所在——作用域（prepareBoard）、快照自报、本席单行（身份走
- * identityTagOf + label 取 registry 现势 + 预算标记并入）、身份解析、序号列、
- * 存活核对、历史折叠全部只在此发生。模块外不可直接调用（不导出）；外部唯一
- * 取数线 = assembleBoardWithTmux（现刷归属模型进装配；缓存薄包装已随归一单②
- * 整体退役——压缩注入链与「有没有变」门铃比对机制同单退役，判变由 wake 指纹
- * wakeFingerprintOf 承担）。
+ * 看板装配出口（board-restructure S2 c5 切线，2026-11-30）：装配逻辑收进
+ * BoardState.tick（同 tickMs memo，I1）——本函数只做「取帧 + 视图形态叠加 +
+ * 渲染」：数据面（rowsOverride/snapshotRowsOverride）经 tick 参数传入，视图面
+ * （allHistory/detail/stewardView 等）在 renderInputs 上叠加。renderBoard 消费
+ * 同一帧的 renderInputs——三线同帧（I1），判变取 model.changeSegs（I2）。
  */
-function assembleBoard(
+async function assembleBoard(
 	entries: unknown[],
 	sessionId: string,
 	opts?: BoardAssembleOptions,
-): { text: string; records: TabRecord[]; ownership?: OwnershipSummary } {
-	const nowMs = Date.now();
-	const now = new Date(nowMs);
-	// 归属上下文（2026-11-26 归一单②）：唯一取数线 WithTmux 已现场刷新传入；
-	// 异常兜底（刷新失败传 undefined）读现势缓存保守降级。
-	const collected = collectRecords(entries, sessionId, opts?.ownershipOverride ?? cachedOwnershipContext(), { excludeDeliverSessionIds: opts?.excludeDeliverSessionIds });
-	// 看板作用域分档（2026-11-21 拍板）→ 单一装配出口：prepareBoard 一次组装
-	// resolveBoardScope + filterBoardRowsByScope，三条入口同源。席位模型坍缩·阶段一：
-	// registry 单字段 seat 即现势，无启发式补判。
-	const prepared = prepareBoard(collected.records, {
-		tabMarkerPresent: dispatchedForm(selfTabRecordBySession(sessionId)),
-		stewardRef: resolveStewardRef(entries as never),
-		registryRows: (() => {
-			try {
-				return openRegistry(registryPath()).load() as never;
-			} catch {
-				return [];
-			}
-		})(),
-		...(sessionId ? { callerSessionId: sessionId } : {}),
-		cwd: process.cwd(),
-		...(opts?.scopeGlobal ? { globalRequested: true } : {}),
+): Promise<{ text: string; records: TabRecord[]; ownership?: OwnershipSummary }> {
+	const t = await boardState.tick(entries, sessionId, {
+		...(opts?.ownershipOverride ? { ownershipOverride: opts.ownershipOverride } : {}),
+		...(opts?.excludeDeliverSessionIds ? { excludeDeliverSessionIds: opts.excludeDeliverSessionIds } : {}),
+		...(opts?.rowsOverride ? { rowsOverride: opts.rowsOverride } : {}),
+		...(opts?.snapshotRowsOverride ? { snapshotRowsOverride: opts.snapshotRowsOverride } : {}),
+		...(opts?.scopeGlobal ? { scopeGlobal: true } : {}),
 	});
-	// 行集：装配内默认 = 作用域收窄结果；tab_board 数据面（rowsOverride）只替换
-	// 「行从哪来」，不触碰装配逻辑（同一套身份/序号/异常/渲染管线）。
-	// 显示面单一真源 = registry 现势（2026-11-25 双视角归一单②）→ 存活反投影升级
-	// （ownership-facts-reprojection 单，2026-11-29 拍板「tmux 窗名为活窗呈现唯一真值」）：
-	// liveness 在手时命中行 label 改取 **tmux window_name**（窗名真值优先于 registry
-	// label——@0 实测窗名复合格式 vs 看板简式的第二处命名漂移面在此消解）；
-	// liveness 缺席（tmux 不可用）时保持 registry 现势回退（旧行为）。不改台账键——
-	// 投递/寻址仍按旧 label 对账，仅显示面翻译；identityTagOf 也按新名解析。
-	const regRowsNow: Array<{ label: string; sessionId?: string; windowId: string; project?: string; releasedAt?: string; seat?: "pm" | "worker" }> = (() => {
-		try {
-			return openRegistry(registryPath()).load() as never;
-		} catch {
-			return [];
-		}
-	})();
-	const livenessNow = cachedLivenessView();
-	const displayLabelFix = (r: { label: string; sessionId?: string; windowId?: string }): string => {
-		// 身份链修复单（2026-11-25）：命中序 sessionId > windowId > label。
-		// 标签同源化（2026-11-29 拍板）：tmux 窗名真值优先——先定 registry 行（拿
-		// windowId），再查窗名映射；无 liveness/无窗名如实回退 registry 现势。
-		const live = regRowsNow.filter((t) => !t.releasedAt);
-		const hit =
-			(r.sessionId ? live.find((t) => t.sessionId === r.sessionId) : undefined) ??
-			(r.windowId ? live.find((t) => t.windowId === r.windowId) : undefined) ??
-			live.find((t) => t.label === r.label);
-		if (hit && livenessNow?.available) {
-			const name = livenessNow.windowNameByWindowId.get(hit.windowId);
-			if (name) return name;
-		}
-		return hit?.label ?? r.label;
-	};
-	const rows = (opts?.rowsOverride ?? prepared.rows).map((r) => {
-		const shown = displayLabelFix(r);
-		return shown === r.label ? r : { ...r, label: shown, registryLabel: r.label } as TabRecord;
-	});
-	// tab_board 快照兑底行并入（数据面；仅当调用方提供了兑底集）。
-	const mergedScoped = opts?.snapshotRowsOverride ? [...rows, ...opts.snapshotRowsOverride] : rows;
-	// 渲染完整参数集（board-inject-parity 单）：唯一拼装点，三件套/异常集/序号列全在
-	// assembleRenderInputs 一处；本行源保证所需的 selfRegRow/selfIds 从产物解构。
-	const bundle = assembleRenderInputs(sessionId, collected.ownership, nowMs, {
-		...(collected.projectionDegraded ? { projectionDegraded: collected.projectionDegraded } : {}),
-		...(collected.countingUnavailable ? { countingUnavailable: collected.countingUnavailable } : {}),
-		// 跨项目管家行瘦身（pm-row-minimal 单）：PM 默认域时传本席域项目——非本域
-		// 管家席行渲染为极简单行；registry 现势读盘与 isPmSeatRow 默认同源。
-		...(prepared.scope.kind === "pm" ? { homeProject: prepared.scope.project } : {}),
-	});
-	const { selfIds, selfRegRow, snap } = bundle;
-	// 数据面 opts（视图形态：全史/detail/域过滤/折叠行数）叠加在唯一参数集上——
-	// 只替「视图形态」，渲染主参数（三件套/异常集/序号列/归属）仍是单一来源。
 	const renderInputs: BoardRenderInputs = {
-		...bundle.inputs,
+		...t.renderInputs,
 		...(opts?.allHistory ? { collapse: false as const } : {}),
 		...(opts?.detail ? { detail: true } : {}),
 		...(opts?.detailKind ? { detailKind: opts.detailKind } : {}),
@@ -1146,36 +1078,8 @@ function assembleBoard(
 		...(opts?.project ? { project: opts.project } : {}),
 		...(opts?.historyFold ? { historyFold: opts.historyFold } : {}),
 	};
-	// ③ 本席单行化（2026-11-26 取数面归一单③；board-inject-parity 单：三件套计算
-	// 已上收 assembleRenderInputs 唯一出口，此处只保行源合并）：selfRow 自监控行
-	// 退役——本席窗在看板只渲染一行（即其 registry 行），判定集/身份/预算标记经
-	// renderInputs 传入渲染层，渲染层对命中行就地换身份/预算标记。
-	// 本席行 = registry 行：registry 自席行不在现行集（快照/投影/台账都可能缺席
-	// 本席行）时并入一行——单行化的行源保证；已在场（含 sessionId 或 label 命中）
-	// 则不重复并入。
-	const selfRowMerged = mergedScoped.some(
-		(r) => (r.sessionId && selfIds.has(r.sessionId)) || (selfRegRow && r.label === selfRegRow.label),
-	);
-	const mergedFinal =
-		!selfRowMerged && selfRegRow
-			? [
-					...mergedScoped,
-					// project 取 registry 现势（PM 域收窄判据：行 project 必须 ∈ 本域；
-					// 旧写法 stripTail(cwd) 含 /code 段曾恒不匹配 → 本席行被域滤掉）。
-					{
-						label: selfRegRow.label,
-						project: selfRegRow.project,
-						status: "running",
-						lastAt: snap?.lastEventAt ?? new Date(nowMs).toISOString(),
-						// 本席行 = registry 行直投（归一单③行源保证）：不参与快照无主
-						// annotate 判定（collectRecords 之后并行），不折历史不标孤儿；
-						// 窗消亡的真实失平交存活核对行报警（单行化不吞报警器）。
-						dispatched: false,
-					} as TabRecord,
-				]
-			: mergedScoped;
-	const text = renderBoard(mergedFinal, renderInputs);
-	return { text, records: mergedScoped, ownership: collected.ownership };
+	const text = renderBoard(t.model.rows, renderInputs);
+	return { text, records: t.records, ...(t.ownership ? { ownership: t.ownership } : {}) };
 }
 
 /**
@@ -1230,7 +1134,9 @@ export interface BoardTick {
  */
 class BoardState {
 	private lastTick: BoardTick | undefined;
-	private lastTickAtMs = 0;
+	/** memo 键（I1）：同一 tickMs **且**同一会话 entries 快照才复用——跨会话/条目
+	 *  增长（新投递/新回执入 entries）必须现算，否则同拍新事件被旧帧吞掉。 */
+	private lastKey = "";
 
 	/**
 	 * 三消费线唯一取数入口。sessionId/entries 由调用方注入（host 桥 S3 收拢）。
@@ -1247,20 +1153,38 @@ class BoardState {
 			/** tab_board 数据面（行集/兑底行/折叠行数）——view 层差异，不经 memo 合并。 */
 			rowsOverride?: TabRecord[];
 			snapshotRowsOverride?: TabRecord[];
+			/** 测试 seam / 上游已刷新（归一单②）：显式注入归属上下文，跳过现刷。 */
+			ownershipOverride?: OwnershipContext;
 			// 强制重算（测试 seam；TTL/ memo 均跳过）
 			force?: boolean;
 		},
 	): Promise<BoardTick> {
 		const nowMs = Date.now();
+		// registry 内容指纹（现势行数+label 集）：memo 键含它——registry 现势变化
+		//（同一 tickMs 内行 label/seat 改写）必须现算，不能被旧帧吞掉。
+		let registryFp = "";
+		try {
+			const regRows = openRegistry(registryPath()).load() as never[];
+			registryFp = `${regRows.length}:${regRows.map((r) => (r as { label: string }).label).sort().join(",")}`;
+		} catch {
+			registryFp = "unreadable";
+		}
+		const memoKey = `${sessionId}|${entries.length}|${registryFp}|${(opts?.excludeDeliverSessionIds?.size ?? 0)}|${opts?.scopeGlobal ? 1 : 0}|${opts?.ownershipOverride ? "own-inj" : "own-ttl"}`;
 		// ④ 同 tickMs memo：同一 nowMs 内重复 tick 返回同一帧（零重复取数零重复渲染）。
 		// memo 只对「无数据面差异」的常规 tick 生效；带 rowsOverride 等差异参数的调用
 		// 每次现算（差异面是 view 层再投影，不能被上一帧吞掉）。
-		if (!opts?.force && !opts?.rowsOverride && !opts?.snapshotRowsOverride && this.lastTick && nowMs - this.lastTick.atMs < resolveBoardTickMs(process.env)) {
+		if (!opts?.force && !opts?.rowsOverride && !opts?.snapshotRowsOverride && this.lastTick && this.lastKey === memoKey && nowMs - this.lastTick.atMs < resolveBoardTickMs(process.env)) {
 			return this.lastTick;
 		}
 		// ① tmux 现刷 await（TTL 缓存仅过期才现刷）：同帧一次 list-windows，
 		// 「渲染先于归属落地」竞态窗结构性消灭（T169 实例②根治形态）。
-		await maybeRefreshOwnershipAsync();
+		// 归一单② seam：调用方显式注入归属上下文时尊重注入，不再二次刷新覆盖。
+		if (opts?.ownershipOverride) {
+			ownershipCtxCache = opts.ownershipOverride;
+			ownershipCtxFetchedAt = Date.now();
+		} else {
+			await maybeRefreshOwnershipAsync();
+		}
 		const caller = resolveCallerIdentity(sessionId, ...(lastSessionId ? [{ lastSessionId }] : []));
 		// ② snapshot：账面单一读点（collectRecords 内 readBoardLedgerSnapshot）+
 		// 身份/异常/作用域一次装配。
@@ -1353,7 +1277,7 @@ class BoardState {
 			atMs: nowMs,
 		};
 		this.lastTick = boardTick;
-		this.lastTickAtMs = nowMs;
+		this.lastKey = memoKey;
 		return boardTick;
 	}
 
@@ -1372,7 +1296,7 @@ class BoardState {
 	/** 测试/进程内复位（同 tickMs memo 清空）。 */
 	reset(): void {
 		this.lastTick = undefined;
-		this.lastTickAtMs = 0;
+		this.lastKey = "";
 	}
 }
 
