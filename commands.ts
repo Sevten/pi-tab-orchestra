@@ -37,6 +37,14 @@ import {
 import { projectName, type DispatchPlan } from "./dispatch/dispatch.ts";
 import { resolveSeat } from "./domain/seat.ts";
 import { isUnattended, setUnattended } from "./domain/unattended.ts";
+import {
+	GUARD_OFF_DEFAULT_MIN,
+	guardWindowActive,
+	parseGuardOffArg,
+	readGuardOffState,
+	setGuardOffWindow,
+	cancelGuardOffWindow,
+} from "./domain/guard-off.ts";
 import { type TabRecord } from "./domain/registry.ts";
 import { setTabSeat, translateWindowIdsInMessage, isSeatAction } from "./domain/seat.ts";
 import { type OwnIdentityFacts } from "./domain/seat-identity-backfill.ts";
@@ -716,6 +724,40 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 				emitEvent({ type: "system", subtype: "unattended-set", by: "user:/unattended", note: raw });
 			} catch { /* 留痕失败不影响切换 */ }
 			notifyQuiet(ctx, `unattended: ${raw === "on" ? "on — 沉默 ≥ 阈且有变化时注入（首个合格 tick 带出积压变化）" : "off — 永不注入"}`, "info");
+		},
+	});
+
+	// 召集护栏临时放开（2026-11-30 用户拍板）：运行时越过域内拦截的开关，替代
+	// 改 PI_PPS_CONVOCTION_GUARD env 重启。三形态：无参=查/开缺省 30min；
+	// /guard-off 60 = 放开 60min；cancel/再次切换 = 立即恢复。状态存 state root
+	// guard-off.json——重启后未到期仍生效（临时语义，到期自然恢复，文件可手删）。
+	pi.registerCommand("guard-off", {
+		description:
+			`Temporarily lift the convocation guard: /guard-off [min|cancel] — no argument lifts for ${GUARD_OFF_DEFAULT_MIN} min, a number lifts for that many minutes, cancel (or toggling back) restores immediately. Survives restart until expiry; state file ${"guard-off.json"} in the state root`,
+		handler: async (args, ctx) => {
+			const parsed = parseGuardOffArg(args ?? "");
+			if (parsed.kind === "usage") {
+				notifyQuiet(ctx, `usage: /guard-off [min|cancel] — got "${(args ?? "").trim()}"`, "error");
+				return;
+			}
+			if (parsed.kind === "show") {
+				if (guardWindowActive()) {
+					const st = readGuardOffState();
+					const minLeft = st ? Math.ceil((st.until - Date.now()) / 60_000) : 0;
+					notifyQuiet(ctx, `护栏已临时放开（剩余约 ${minLeft} 分钟，至 ${st ? new Date(st.until).toLocaleTimeString("zh-CN", { hour12: false }) : "?"}）`, "info");
+				} else {
+					notifyQuiet(ctx, `护栏生效中（域内拦截开）。/guard-off ${GUARD_OFF_DEFAULT_MIN} 临时放开 ${GUARD_OFF_DEFAULT_MIN} 分钟`, "info");
+				}
+				return;
+			}
+			if (parsed.kind === "cancel") {
+				cancelGuardOffWindow();
+				notifyQuiet(ctx, "护栏已恢复（域内拦截重新生效）", "info");
+				return;
+			}
+			const st = setGuardOffWindow(parsed.min);
+			const hhmm = new Date(st.until).toLocaleTimeString("zh-CN", { hour12: false });
+			notifyQuiet(ctx, `护栏已临时放开至 ${hhmm}（${Math.round(parsed.min)} 分钟）——projects 域内拦截暂停；到期自动恢复，/guard-off cancel 立即恢复`, "info");
 		},
 	});
 
