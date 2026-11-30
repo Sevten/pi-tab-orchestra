@@ -201,8 +201,9 @@ test("本域管家行（自席）不受影响：全列照旧", () => {
 		);
 		const line = text.split("\n").find((l) => l.includes("self-pm")) ?? "";
 		assert.match(line, /7轮/, "本席轮数保留");
-		assert.match(line, /本域任务/, "本席任务列保留");
-		assert.match(line, /本域结论/, "本席最后回复保留");
+		// 任务列退役（2026-12-01 追加③修订拍板）——本席行同样无任务列。
+		assert.ok(!line.includes("本域任务"), "本席任务列退役（九列终稿）");
+		assert.match(line, /本域结论/, "本席最新输出保留");
 		assert.match(line, /50%/, "本席 ctx 保留");
 	} finally {
 		rmSync(reg, { force: true });

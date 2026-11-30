@@ -858,13 +858,61 @@ function liveCols(live: LiveStat | undefined, nowMs: number): { turns: string; a
  * 相位列缀「（tool: 摘要首段, 已进行时长）」。数据源 = activity-facts 的
  * currentTool（snapshot.ts tool_execution_start 记录，end 即清）。零 LLM。
  */
-export function toolRunningTag(live: LiveStat | undefined, nowMs: number): string {
+/**
+ * 工具 id 类内部标识过滤（2026-12-01 追加②b 拍板）：bash jobId / deliveryId /
+ * sessionId 等内部 id（形如 mx*-* / 纯 hash）不出现在呈现面——出类别名或省略。
+ * 纯函数：命中 id 形态的词 → 类别名（tool 名）；否则原词。
+ */
+export function sanitizeToolBrief(brief: string, tool: string): string {
+	const w = brief.trim();
+	// 纯 hash（≥8 位十六进制/字母数字混排无语义）或 mx*- jobId 形态 → 类别名
+	// mx 后至少一位字母数字再接 -段（真实 jobId：mx7f2a01bc-deliver 形态）；
+	// 防误伤短语义词（如 mx1-abc 这类可读测试样本不作 id 过滤——宁缺勿假）。
+	if (/^mx[\w]{6,}-[\w-]+$/.test(w) || /^[0-9a-f]{12,}$/i.test(w)) return tool;
+	return w;
+}
+
+/**
+ * 最新输出列取数（2026-12-01 追加②/③拍板，取代状态列缀 toolRunningTag）：
+ * 回合内且快照报 currentTool 时 → 「工具名: 摘要, 时长」三层降级的第一层。
+ * 明细瘦身三规（追加②）：a) 工具名双前缀去重（外层 tool 与内层 label 同名只显一次）；
+ * b) 内部 id（jobId/deliveryId 等 mx*-* / 纯 hash）不出现在呈现面；
+ * c) 明细 >20 字符截断为「工具名…, 时长」形态。零 LLM。
+ */
+export function latestOutputOf(live: LiveStat | undefined, nowMs: number): string {
 	const ct = live?.currentTool;
 	if (!ct?.startedAt) return "";
 	const started = Date.parse(ct.startedAt);
 	if (!Number.isFinite(started)) return "";
-	const brief = (ct.summary || ct.tool).replace(/\s+/g, " ").slice(0, 30);
-	return `（${ct.tool}: ${brief}, ${fmtDuration(nowMs - started)}）`;
+	const dur = fmtDuration(nowMs - started);
+	const raw = (ct.summary || ct.tool).replace(/\s+/g, " ").trim();
+	// a) 双前缀去重：外层工具名与内层 label 同名只显一次——摘要即工具名（bash→bash）
+	// 或摘要以「tool: 」前缀开头且前缀段 === tool（bash: bash: npm test 形态，
+	// 外层 tool + 内层 label 同名叠加）→ 去掉一层。
+	let brief = raw;
+	const prefix = `${ct.tool}: `;
+	if (brief === ct.tool) brief = "";
+	else if (brief.startsWith(prefix)) brief = brief.slice(prefix.length);
+	else {
+		const m = /^(\S+):\s*(.+)$/.exec(brief);
+		if (m && m[1] === ct.tool) brief = m[2]!;
+	}
+	brief = sanitizeToolBrief(brief, ct.tool);
+	// c) 明细 >20 字符 → 「工具名…, 时长」形态
+	if (brief.length > 20) brief = `${brief.slice(0, 19)}…`;
+	return brief ? `${ct.tool}: ${brief}, ${dur}` : `${ct.tool}, ${dur}`;
+}
+
+/**
+ * 旧状态列缀形态（toolRunningTag，2026-11-23 单 B #3）：2026-12-01 追加②/③拍板
+ * 后状态列回归纯机械相位，工具明细移入最新输出列（latestOutputOf）。本函数退役，
+ * 保留导出供历史测试与消费面平稳迁移（直通 latestOutputOf 的工具名+时长核心）。
+ */
+export function toolRunningTag(live: LiveStat | undefined, nowMs: number): string {
+	const out = latestOutputOf(live, nowMs);
+	if (!out) return "";
+	// 旧形态包裹：以 （） 包起，保留「tool: brief, dur」结构（历史测试兼容面）
+	return `（${out}）`;
 }
 
 /**
@@ -1241,7 +1289,6 @@ const indexCol = (label: string): string => {
 		turns: string;
 		age: string;
 		ctx: string;
-		task: string;
 		pending: string;
 		lastReply: string;
 	}
@@ -1267,7 +1314,9 @@ const indexCol = (label: string): string => {
 		// 孤儿降级渲染分类（ledger-single-source-counting 单·件四/五，2026-11-29）：
 		// 孤儿投递行不再独立成行——孤儿分类只影响渲染标注（状态列缀「孤儿账」），
 		// 行仍按常规活窗/欠账分区规则进区（isLiveOrDebtRow 义务判据照旧）。
-		const phase = `${mechPhaseOf(r)}${r.orphanDeliveryRow ? "（孤儿账）" : ""}${!slimForeignPm && mechPhaseOf(r) === "回合内" ? toolRunningTag(r.live, nowMs) : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}` +
+		// 状态列纯机械相位（2026-12-01 追加②/③拍板）：工具明细移出状态列入最新输出
+		// 列（latestOutputOf）；孤儿账/投影缺失/异常标注保留（机械标注非工具明细）。
+		const phase = `${mechPhaseOf(r)}${r.orphanDeliveryRow ? "（孤儿账）" : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}` +
 			(isAnomalousRow(r, opts) ? " · ⚠异常" : "");
 		rows.push({
 			// T1561 修复：序号列取数键 = registry 原名（翻译后 label 不在 windowIdByLabel/tabIdByLabel 键集）。
@@ -1281,9 +1330,14 @@ const indexCol = (label: string): string => {
 			turns: slimForeignPm ? "" : isSelf && selfBudget?.turns !== undefined ? `${selfBudget.turns}轮` : lc!.turns,
 			age: slimForeignPm ? "" : isSelf && selfBudget?.age !== undefined ? selfBudget.age : lc!.age,
 			ctx: slimForeignPm ? "" : isSelf && selfBudget?.ctx !== undefined ? selfBudget.ctx : lc!.ctx,
-			task: slimForeignPm ? "" : r.activeTaskSummary ?? "",
+			// 任务列退役（2026-12-01 追加③修订拍板）：标签列 slug 已承担「是什么任务」
+			//（与任务列 70%+ 重复），最新输出列已覆盖动态信息——两头不靠，砍掉。
+			// activeTaskSummary 取数链同步退役（board.ts activeTaskSummaryOf）。
 			pending: slimForeignPm ? "" : pendingCol(r),
-			lastReply: slimForeignPm ? "" : r.lastDeliverSummary ?? "",
+			// 最新输出列（2026-12-01 追加②/③拍板，原「最后回复」改名）：三层降级取数
+			// a) 最新工具调用摘要（latestOutputOf）b) 最新 deliver/中间叙述首行
+			//（lastDeliverSummary，board.ts 回填）c) 都无则空。
+			lastReply: slimForeignPm ? "" : latestOutputOf(r.live, nowMs) || r.lastDeliverSummary || "",
 		});
 	}
 	// 紧急度排序（§15：⚑提问 > 活窗 > 欠账），--full/--detail 同序。
@@ -1296,12 +1350,14 @@ const indexCol = (label: string): string => {
 	// 十列终稿（派遣上下文回带单⑤，2026-11-25 拍板）：
 	// 序号|身份|标签|状态|对话轮数|运行时长|上下文|任务|待处置|最后回复——备注概念整体退役。
 	// （旧 displayLabel 包装随追加②b displayLabelWithSid 并入退役：标签列全形态在行推进时一次成型。）
-	const headCells = [showIndex ? "序号" : "", "身份", "标签", "状态", "对话轮数", "运行时长", "上下文", "任务", "待处置", "最后回复"].filter(Boolean);
+	// 九列终稿（2026-12-01 追加③修订拍板）：任务列退役（标签列 slug 承担「是什么」）
+	// + 「最后回复」改名「最新输出」（三层降级取数）；十列沿革见 git blame 派遣上下文回带单⑤。
+	const headCells = [showIndex ? "序号" : "", "身份", "标签", "状态", "对话轮数", "运行时长", "上下文", "待处置", "最新输出"].filter(Boolean);
 	const cellOf = (row: RowCols, i: number): string => {
 		// 标签列呈现层翻译（序号化三件套② + 追加②b 短 session id）：行推进时已由
 		// displayLabelWithSid 完成「@N·label (shortId)」全形态——此处直取不重复包裹。
 		if (i === (showIndex ? 2 : 1)) return row.label;
-		const picked = [row.index, row.identity, row.label, row.phase, row.turns, row.age, row.ctx, row.task, row.pending, row.lastReply].filter((_, j) => (j === 0 ? showIndex : true));
+		const picked = [row.index, row.identity, row.label, row.phase, row.turns, row.age, row.ctx, row.pending, row.lastReply].filter((_, j) => (j === 0 ? showIndex : true));
 		return picked[i];
 	};
 	const widths = headCells.map((h, i) => Math.max(dispWidth(h), ...rows.map((row) => dispWidth(cellOf(row, i)))));
@@ -1444,7 +1500,7 @@ export function boardChangeSegments(
 				if (opts?.homeProject !== undefined && isForeignPmSeatRow(r, { homeProject: opts.homeProject, ...(opts.registryPath ? { registryPath: opts.registryPath } : {}) })) {
 					cols = [r.label, phase].join("|");
 				} else {
-					cols = [r.label, phase, r.activeTaskSummary ?? "", pendingCol(r), r.lastDeliverSummary ?? ""].join("|");
+					cols = [r.label, phase, pendingCol(r), r.lastDeliverSummary ?? ""].join("|");
 				}
 				return `row:${cols.length > CHANGE_SEG_MAX ? cols.slice(0, CHANGE_SEG_MAX - 1) + "…" : cols}`;
 			})
