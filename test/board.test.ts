@@ -12,8 +12,10 @@ import { openRegistry } from "../domain/registry.ts";
 // legacy 路径会真写台账，不隔离会污染真机状态并造成跨用例计数漂移）。
 process.env.PI_TAB_ORCHESTRA_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-boardtest-root-"));
 // 前台门禁（2026-11-19）：本文件历史用例依赖 ticker idle 注入现实行为，测试进程非前台
-// 激活窗——门禁逃生口整体关闭（门禁真值表在 test/foreground-gate.test.ts 专项覆盖）。
-process.env.PI_PPS_FOREGROUND_GATE = "off";
+// C 单（2026-11-30）：前台门禁整线退役；tick 注入准入改无人值守标志——本文件历史
+// 用例依赖 tick 注入现实行为，统一设 PI_PPS_UNATTENDED=1（session_start 会从 env 校准）。
+process.env.PI_PPS_UNATTENDED = "1";
+
 import {
 	extractTabRecords,
 	type TabRecord,
@@ -1752,7 +1754,6 @@ test("wake-gate 留痕：锚定/无变化分支落结构化事件，同 reason �
 	const { resetWakeGate } = await import("../board/board.ts");
 	const h = makeLiveHarness();
 	process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
-	process.env.PI_PPS_FOREGROUND_GATE = "off"; // 显式双保险（文件顶部已置）：防门禁否决挤掉 wake-gate 留痕
 	const evDir = join(h.dir, "events", "test-wg");
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-wg", ...e });
@@ -1791,7 +1792,6 @@ test("wake-gate 留痕：锚定/无变化分支落结构化事件，同 reason �
 		assert.equal(anchored!.source, "idle", "留痕标注来源通道");
 	} finally {
 		delete process.env.PI_PPS_IDLE_PUSH_MIN;
-		process.env.PI_PPS_FOREGROUND_GATE = "off"; // 恢复文件级口径（后续用例仍依赖 tick 注入）
 		cleanupLive(h);
 	}
 });
@@ -2113,7 +2113,6 @@ test("board-scope 推送路径：PM 域会话 pushBoard 注入卡只含本席血
 		tabs: [{ label: "pm-demo", project: "/opt/workspace/projects/demo", windowId: "@5", sessionId: "sess-live-1", originSessionId: "grand", seat: "pm" }],
 	}));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
-	process.env.PI_PPS_FOREGROUND_GATE = "off";
 	// tmux 不可用（PATH 摘除）：归属判定降级保守（available=false）→ 行不过
 	// 无主消亡推断，PM 域过滤本身得以隔离验证（窗口归属真值表另有专项覆盖）。
 	const realPath = process.env.PATH;
@@ -2496,7 +2495,6 @@ test("注入线 ≡ 装配线（board-inject-parity 核心断言）：同刻同�
 	const regFile = join(h.dir, "registry.json");
 	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "parity-pm", project: process.cwd(), windowId: "@7", sessionId: "sess-parity", seat: "pm" }] }));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
-	process.env.PI_PPS_FOREGROUND_GATE = "off";
 	try {
 		const mod = await import("../board/board.ts") as unknown as {
 			default: (pi: unknown) => void;
