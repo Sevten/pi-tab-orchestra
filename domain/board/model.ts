@@ -90,6 +90,8 @@ export interface BoardModelInput {
 	countingUnavailable?: string;
 	identityOf?: (label: string) => IdentityTag;
 	unattended?: boolean;
+	/** 护栏临时放开标记（/guard-off 单）：窗未过期时置位，呈现层头部显「护栏放开」。 */
+	guardOff?: boolean;
 	anomalyLabels?: Set<string>;
 	anomalyWindows?: AnomalyWindowContext;
 	selfIds?: ReadonlySet<string>;
@@ -181,6 +183,7 @@ export function renderBoardText(model: BoardModel, view: BoardView = {}): string
 		...(i.identityOf ? { identityOf: i.identityOf } : {}),
 		...(view.stewardView ? { stewardView: true } : {}),
 		...(i.unattended ? { unattended: true } : {}),
+		...(i.guardOff ? { guardOff: true } : {}),
 		...(view.labelFiltered ? { labelFiltered: true } : {}),
 		...(i.anomalyLabels ? { anomalyLabels: i.anomalyLabels } : {}),
 		...(i.anomalyWindows ? { anomalyWindows: i.anomalyWindows } : {}),

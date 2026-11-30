@@ -151,6 +151,7 @@ import { gcBlobs, type BlobGcResult } from "../infra/gc-blobs.ts";
 import { voidStaleDeliveries, type VoidStaleResult } from "../infra/void-stale.ts";
 // 无人值守（C 单，2026-11-30 拍板，规格 §五）：idle 注入准入判据取数口。
 import { initUnattendedFromEnv, isUnattended, setUnattended } from "../domain/unattended.ts";
+import { guardWindowActive } from "../domain/guard-off.ts";
 initUnattendedFromEnv(); // 模块装载即定初值：PI_PPS_UNATTENDED=1 → on，否则 off（session_start 会再校准）
 
 /** 自定义消息类型（registerMessageRenderer 共用）。 */
@@ -1031,6 +1032,9 @@ export function assembleRenderInputs(
 		identityOf,
 		// 无人值守标记（C 单，2026-11-30）：on 时头部计数行加「无人值守」，off 不显（省字符）。
 		...(isUnattended() ? { unattended: true } : {}),
+		// 护栏临时放开标记（/guard-off 单 2026-11-30）：放开窗未过期时头部加「护栏放开」
+		//（放开期间可见，不静默；到期自然消失）。取数 = guardWindowActive 现读现判。
+		...(guardWindowActive() ? { guardOff: true } : {}),
 		anomalyLabels: opts?.anomalyLabels ?? computeAnomalyLabels(),
 		...(anomalyWindowContext() ? { anomalyWindows: anomalyWindowContext() } : {}),
 		// 本席单行化三件（归一单③）：判定集传入，渲染层就地合并。
