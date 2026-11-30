@@ -20,8 +20,8 @@ import {
 	renderBoard,
 	totalsCounts,
 	boardZones,
-	countsOf,
 } from "./board-render.ts";
+import { changeKeyHash } from "./board-render.ts";
 import type { WindowOwnershipModel } from "../window-ownership.ts";
 import type { OwnershipSummary } from "../reconcile-core.ts";
 
@@ -195,10 +195,6 @@ export function renderBoardText(model: BoardModel, view: BoardView = {}): string
 }
 
 /** 模型判变 hash（I2）：model.changeSegs 的 changeKeyHash——与旧 boardChangeKey 同一出口。 */
-import { changeKeyHash } from "./board-render.ts";
 export function modelChangeKey(model: BoardModel): string {
 	return changeKeyHash(model.changeSegs);
 }
-
-// countsOf 保留导入占位（S3 wake/rowView 派生消费）；此处未用不导出。
-void countsOf;
