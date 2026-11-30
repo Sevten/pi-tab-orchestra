@@ -32,32 +32,32 @@ const rec = (over: Partial<TabRecord>): TabRecord => ({
 	createdAt: "t",
 	...over,
 });
-const tabs = [rec({ project: "/proj/b" }), rec({ project: "/proj/c" })];
+const tabs = [rec({ project: "/proj/b" }), rec({ project: "/opt/workspace/projects/proj-c" })];
 const STEWARD = "/opt/workspace/steward";
 
 test("① steward read 他项目 ×3 放行、第 4 次拒", () => {
 	let count = 0;
 	for (let i = 1; i <= 3; i++) {
-		const v = stewardReadGate(tabs, { toolName: "read", targetPath: "/proj/c/x.ts", stewardProject: STEWARD, count });
+		const v = stewardReadGate(tabs, { toolName: "read", targetPath: "/opt/workspace/projects/proj-c/x.ts", stewardProject: STEWARD, count });
 		assert.equal(v.allowed, true, `第 ${i} 次应放行`);
 		if (!v.allowed) return;
 		assert.equal(v.foreign, true);
 		count = v.count;
 	}
 	assert.equal(count, 3);
-	const v4 = stewardReadGate(tabs, { toolName: "read", targetPath: "/proj/c/x.ts", stewardProject: STEWARD, count });
+	const v4 = stewardReadGate(tabs, { toolName: "read", targetPath: "/opt/workspace/projects/proj-c/x.ts", stewardProject: STEWARD, count });
 	assert.equal(v4.allowed, false);
 	if (!v4.allowed) assert.match(v4.reason, /配额已耗尽/);
 	// M1 纯函数口径：steward read 放行（配额在接线层管），write/edit/bash 照拦
 	assert.equal(
-		convocationToolError(tabs, { toolName: "read", input: { file_path: "/proj/c/x" }, seatProject: STEWARD }),
+		convocationToolError(tabs, { toolName: "read", input: { file_path: "/opt/workspace/projects/proj-c/x" }, seatProject: STEWARD }),
 		undefined,
 	);
 });
 
 test("② env 覆盖：=2 提前达限；=0 不限制（不计数）；非法回退默认", () => {
 	const g = (count: number, env?: Record<string, string | undefined>) =>
-		stewardReadGate(tabs, { toolName: "read", targetPath: "/proj/c/x", stewardProject: STEWARD, count, env });
+		stewardReadGate(tabs, { toolName: "read", targetPath: "/opt/workspace/projects/proj-c/x", stewardProject: STEWARD, count, env });
 	assert.equal(g(2, { PI_PPS_STEWARD_READ_QUOTA: "2" }).allowed, false);
 	assert.equal(g(1, { PI_PPS_STEWARD_READ_QUOTA: "2" }).allowed, true);
 	// 0 = 不限制：任意次数放行且计数不增长
@@ -72,10 +72,10 @@ test("② env 覆盖：=2 提前达限；=0 不限制（不计数）；非法回
 
 test("③ steward write/edit/bash/powershell 他项目照拦（M1 收窄回归）", () => {
 	for (const [tool, input] of [
-		["write", { file_path: "/proj/c/x.ts" }],
-		["edit", { file_path: "/proj/c/x.ts" }],
-		["bash", { command: "cat /proj/c/package.json" }],
-		["powershell", { command: "Get-Content /proj/c/package.json" }],
+		["write", { file_path: "/opt/workspace/projects/proj-c/x.ts" }],
+		["edit", { file_path: "/opt/workspace/projects/proj-c/x.ts" }],
+		["bash", { command: "cat /opt/workspace/projects/proj-c/package.json" }],
+		["powershell", { command: "Get-Content /opt/workspace/projects/proj-c/package.json" }],
 	] as const) {
 		assert.ok(
 			convocationToolError(tabs, { toolName: tool, input, seatProject: STEWARD }),
@@ -98,7 +98,7 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 		checkHandsOnTarget("tab_close", "@1", {
 			callerSessionId: "s-steward",
 			callerProject: STEWARD,
-			registryRows: [{ windowId: "@1", project: "/proj/c", label: "x" }],
+			registryRows: [{ windowId: "@1", project: "/opt/workspace/projects/proj-c", label: "x" }],
 		}),
 		undefined,
 	);
@@ -107,7 +107,7 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 		checkHandsOnTarget("tab_close", "@1", {
 			callerSessionId: "s-pm",
 			callerProject: "/proj/b",
-			registryRows: [{ windowId: "@1", project: "/proj/c", label: "x" }],
+			registryRows: [{ windowId: "@1", project: "/opt/workspace/projects/proj-c", label: "x" }],
 		}),
 	);
 	// history 血缘门禁：steward 豁免保留（他项目行放行）——steward 席位行先行
@@ -119,7 +119,7 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 				callerSessionId: "s-steward",
 				registryRows: [
 					{ windowId: "@0", project: STEWARD, label: "steward", sessionId: "s-steward" },
-					{ windowId: "@2", project: "/proj/c", label: "x" },
+					{ windowId: "@2", project: "/opt/workspace/projects/proj-c", label: "x" },
 				],
 			},
 		),
@@ -128,14 +128,14 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 	// 无豁免的普通调用者要拦（回归：豁免只给 steward 归属项目）
 	const denied = checkHistoryLineage(
 		{ windowId: "@2", label: "x" },
-		{ callerSessionId: "s-other", registryRows: [{ windowId: "@2", project: "/proj/c", label: "x" }] },
+		{ callerSessionId: "s-other", registryRows: [{ windowId: "@2", project: "/opt/workspace/projects/proj-c", label: "x" }] },
 	);
 	assert.notDeepEqual(denied, { ok: true });
 });
 
 test("⑥ 普通 PM 席 read 他项目不受配额影响、照旧拦", () => {
 	assert.ok(
-		convocationToolError(tabs, { toolName: "read", input: { file_path: "/proj/c/x" }, seatProject: "/proj/b" }),
+		convocationToolError(tabs, { toolName: "read", input: { file_path: "/opt/workspace/projects/proj-c/x" }, seatProject: "/proj/b" }),
 		"PM 席跨项目 read 照拦",
 	);
 });
