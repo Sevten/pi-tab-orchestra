@@ -1045,9 +1045,12 @@ export function identityTagResolver(selfSessionIds?: ReadonlySet<string>): (labe
  * 旧 ●/■ fold 判定与「管家看板」常态注入退役（撤入按需 /steward-board）。
  * opts.detail：--detail 模式附回执三字段与 note 全文；opts.debtOnly = --debt 筛选。
  */
-export function renderBoard(
-	records: TabRecord[],
-	opts?: {
+/** renderBoard opts 面完整形状（看板结构重构单 S1，2026-11-30）：**旧 opts 面冻结**——
+ *  本类型是重构前参数面快照，S1 起禁止新增字段（review 红线，board-restructure 单）；
+ *  消费方逐步迁 buildBoardModel + renderBoardText（domain/board/model.ts），
+ *  S2 切换完成后本签名收敛为 (model, view)。
+ */
+export type BoardRenderOpts = {
 		now?: string;
 		nowMs?: number;
 		recentWindowMs?: number;
@@ -1114,8 +1117,12 @@ export function renderBoard(
 		 *  行级判定消费引用（per-row openRegistry().load() 病灶消灭）。缺省 = 旧路径
 		 *  （isForeignPmSeatRow 自取）。 */
 		foreignPmLabelMap?: Map<string, string>;
-	},
-): string {
+	};
+
+/** 渲染核心（S1 结构重构单）：renderBoard 函数体原样搬移——旧签名 renderBoard 与
+ *  新 model 层 renderBoardText 委托同一核心，逐字符等价由结构保证（fuzz 套件锁死）。
+ */
+function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 	const nowMs = opts?.nowMs ?? Date.now();
 	const prefiltered0 = opts?.project ? records.filter((r) => r.project === opts.project) : records;
 	// --debt 筛选（tab_board --debt 取数）：只看有处置欠账者（§15 保留）。
@@ -1350,6 +1357,12 @@ const indexCol = (label: string): string => {
 	// 计数后，台账不可读 = fail-closed（计数清零静默即吞账）——渲染层如实告警，不猜。
 	if (opts?.countingUnavailable) lines.push(`⚠ 计数不可用（台账不可读：${opts.countingUnavailable}）——待处置/待我回答计数不可信，不据此唤醒`);
 	return lines.join("\n");
+}
+
+/** 渲染入口（旧签名，冻结）：委托 renderBoardCore，本体在核心函数内（S1 结构重构单）。
+ *  opts 面冻结——新增字段禁止（review 红线）；消费方迁 model 层 renderBoardText。 */
+export function renderBoard(records: TabRecord[], opts?: BoardRenderOpts): string {
+	return renderBoardCore(records, opts);
 }
 
 /**
