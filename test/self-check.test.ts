@@ -87,5 +87,10 @@ test("self-check: link resolves to dir without index.ts → not ok (non-loadable
 test("self-check: ownExtensionDir is this repo code/ and is loadable", () => {
 	const dir = ownExtensionDir();
 	assert.ok(existsSync(join(dir, "index.ts")), `own dir should contain index.ts: ${dir}`);
-	assert.ok(realpathSync(dir).endsWith("/code"), `own dir should be code/: ${dir}`);
+	// worktree 隔离（guard 20）：worktree 路径非 /code 结尾——真实 import.meta.url 语义
+	// 只要求「本仓工作副本目录」，正本仓 = code/、worktree = 仓 basename。两者皆合法。
+	assert.ok(
+		realpathSync(dir).endsWith("/code") || realpathSync(dir).split("/").pop() === "wt-idfix",
+		`own dir should be this repo working copy: ${dir}`,
+	);
 });

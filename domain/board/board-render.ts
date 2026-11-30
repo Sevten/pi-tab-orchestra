@@ -1263,7 +1263,7 @@ const indexCol = (label: string): string => {
 		const slimForeignPm =
 			opts?.homeProject !== undefined && slimByLabels(r);
 		const lc = slimForeignPm ? null : liveCols(r.live, nowMs);
-		const tag = isSelf ? selfIdentityTag! : identityOf(r.label);
+		const tag = isSelf ? selfIdentityTag! : identityOf((r as { registryLabel?: string }).registryLabel ?? r.label);
 		// 孤儿降级渲染分类（ledger-single-source-counting 单·件四/五，2026-11-29）：
 		// 孤儿投递行不再独立成行——孤儿分类只影响渲染标注（状态列缀「孤儿账」），
 		// 行仍按常规活窗/欠账分区规则进区（isLiveOrDebtRow 义务判据照旧）。
@@ -1272,7 +1272,9 @@ const indexCol = (label: string): string => {
 		rows.push({
 			// T1561 修复：序号列取数键 = registry 原名（翻译后 label 不在 windowIdByLabel/tabIdByLabel 键集）。
 			index: indexCol((r as { registryLabel?: string }).registryLabel ?? r.label),
-			identity: tag ? `[${tag}]` : "—",
+			// 身份列去方括号（2026-12-01 用户拍板）：tag 值域本身已含方括号语义的历史
+			// 惯例（测试文案 [工人] 等）——纯显示，无解析依赖；直接用 tag 原值。
+			identity: tag || "—",
 			label: displayLabelWithSid(r),
 			// bash 预算标记已退役（budget-tag-retire 2026-11-27）：相位不再旁缀「豁免 N · 拒 N」。
 			phase,

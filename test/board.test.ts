@@ -2336,7 +2336,7 @@ test("身份列断言（本席单行化）：本席 registry 行走 identityTagO
 	};
 	assert.match((await mk("pm", "self-pm-row")).line ?? "", /本席=管家/, "本席 seat=pm → [本席=管家]");
 	assert.match((await mk("worker", "self-worker-row")).line ?? "", /本席=工人/, "本席 seat=worker → [本席=工人]");
-	assert.match((await mk(undefined, "self-bare-row")).line ?? "", /\[本席\]/, "无席位行 → 纯 [本席]");
+	assert.match((await mk(undefined, "self-bare-row")).line ?? "", /本席(?!=)/, "无席位行 → 纯 本席");
 });
 
 test("预算标记退役（budget-tag-retire 2026-11-27）：本席快照 bashBudget 非零 → 行仍在但不再旁缀豁免/拒（竞态面消灭：写者记账线/读者渲染线同监听 input 无顺序约定）", async () => {

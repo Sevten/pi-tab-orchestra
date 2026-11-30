@@ -159,7 +159,7 @@ test("E① 标签同源化（registryLabel≠label）后他席管家行仍瘦身
 			void col; void cell;
 		}
 		// 六列全空断言：行内除标签列外无任何数字内容（轮数/时长/ctx/任务/待处置/最后回复）
-		const cells = line.split("|").map((c) => c.trim()).filter((c) => c && !c.includes("far-pm") && !c.includes("@11") && c !== "[管家]");
+		const cells = line.split("|").map((c) => c.trim()).filter((c) => c && !c.includes("far-pm") && !c.includes("@11") && c !== "管家");
 		assert.ok(cells.every((c) => c === "空闲" || c === "回合内" || c === "已退" || c === "—" || c === ""), `瘦身行仅剩状态列（cells=${JSON.stringify(cells)}）`);
 	} finally {
 		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
