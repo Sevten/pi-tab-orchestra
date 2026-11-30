@@ -20,14 +20,14 @@ import { sourceLabel } from "../infra/manage-scope.ts";
 import {openRegistry} from "../domain/registry.ts";
 import { isTabIdRef, resolveTabIdRow, tabTerminatedError } from "../domain/tab-id.ts";
 import {resolveSeat} from "../domain/seat.ts";
-import { filterBoardRowsByScope, prepareBoard } from "../domain/scope.ts";
+import { filterBoardRowsByScope } from "../domain/scope.ts";
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
 import { dispatchedForm, resolveCallerIdentity, selfTabRecordBySession } from "../core/self-tab.ts";
 import { renderHistory, readSessionReading, type HistoryView } from "../domain/session-reader.ts";
 import { resolveHistoryTarget } from "../domain/history-resolve.ts";
 import { checkHistoryLineage, type LineageEvent } from "../domain/history-lineage.ts";
 import { readEvents, resolveEventsRoot, UNKNOWN_PROJECT_SLUG, DEGRADED_DIR_NAME } from "../core/events.ts";
-import { collectRecords, currentSnapshots, assembleBoardWithTmux, anchorWakeBaseline, lastCallerSid } from "../board/board.ts";
+import { collectRecords, currentSnapshots, assembleBoardWithTmux, anchorWakeBaseline, lastCallerSid, boardTickForTool } from "../board/board.ts";
 import { annotateSnapshotRunning } from "../domain/reconcile-core.ts";
 import { applyBoardFilter, validateBoardFilter, zeroHitNote } from "../domain/board-filter.ts";
 import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../domain/dispositions.ts";
@@ -389,41 +389,20 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				// 台账对账 GC（补录十七，触发①看板渲染）：fire-and-forget，不阻塞渲染
 				reconcileLedgersFireAndForget(debugLogger("[pi-tab-orchestra reconcile]"));
 				const entries = ctx.sessionManager.getEntries();
-				// 归属判定上下文现势化（补录十九）：tmux 不可用时降级保守（数据面取数；
-				// 装配体自身的 tmux 现刷由 assembleBoardWithTmux 承担）
-				const ownership = await (await import("../board/board.ts")).refreshOwnershipContext();
-				// board-ledger-unify 单①：caller 身份单一 resolver（两链同参）——工具链以 ctx id
-				// 为真值传入，lastSessionId 由 board.ts 模块态注入（lastCallerSid 桥接，两链同序）。
+				// board-restructure S2 c7（2026-11-30）：工具线切 State.tick（消费线③）——
+				// 与装配体/注入线同帧取数（I1）。caller 身份单一 resolver（两链同参）。
 				const caller = resolveCallerIdentity(sid, ...(lastCallerSid() ? [{ lastSessionId: lastCallerSid()! }] : []));
 				const selfExclude = caller.selfExclude;
-				// 与 /tab-board、活卡同一取数管线；投影读唯一调用点随取数下发（单②），
-				// 下游对账/清单复用，不再另起 readProjection。
-				const { records, ownership: summary, unlocatableDeliveries, projection: collectedProj } = collectRecords(entries, caller.sid, ownership, {
+				// tick 取帧（boardState 未导出前经 tickBridge；c8 收口时 State 成为唯一宿主）
+				const t = await boardTickForTool(entries, caller.sid, {
 					excludeDeliverSessionIds: selfExclude,
-					...(caller.selfOrigin ? { selfOrigin: caller.selfOrigin } : {}),
-					selfProject: process.cwd(),
+					...(params.scope === "global" ? { scopeGlobal: true } : {}),
 				});
-				// 视角统一（2026-11-23 追加拍板 #6）：调用者席位判定复用 caller 侧同款管线——
-				// registry 行按会话 id/sessionFile 匹配（resolveBoardScope 内 sessionHomeProject
-				// 同款）。席位模型坍缩·阶段一：单字段 seat 现势，无启发式补判。
-				// 看板作用域分档 → 单一装配出口（2026-11-23 三修③ + 视角统一 #6）：
-				// prepareBoard 同源组装（席位模型坍缩·阶段一：启发式补判退役，
-				// registry 单字段 seat 即现势）。
-				const prepared = prepareBoard(records, {
-					tabMarkerPresent: dispatchedForm(caller.self),
-					stewardRef: resolveStewardRef(entries as never),
-					registryRows: (() => {
-						try {
-							return openRegistry().load() as never;
-						} catch {
-							return [];
-						}
-					})(),
-					...(sid ? { callerSessionId: sid } : {}),
-					cwd: process.cwd(),
-					...(params.scope === "global" ? { globalRequested: true } : {}),
-				});
-				
+				const { records, prepared, unlocatableDeliveries } = {
+					records: t.allRecords,
+					prepared: t.prepared,
+					unlocatableDeliveries: t.unlocatableDeliveries,
+				};
 				// 自发会话兜底：近窗内有快照但台账无记录的（手工/reopen 的 pi 会话）
 				// 也以在跑行呈现——tab_status 的可见性职责由看板口径继承。
 				const known = new Set(records.map((r) => r.label));
@@ -451,6 +430,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				}
 				// 自发会话兼快照行（补录十九）：与主管线同口径的归属判定
 				const snapOrigin = new Set(currentSnapshots().map((sh) => sh.label).filter((l) => !known.has(l)));
+				const ownership = await (await import("../board/board.ts")).refreshOwnershipContext();
 				const annotated = annotateSnapshotRunning(records, snapOrigin, ownership);
 				// 补录二十二②：行级筛选（label 前缀 / 五态 / q 模糊），AND 组合；
 				// 零命中一句明示。默认无参 = 现状不过滤。渲染核心不动（@114 域）。
