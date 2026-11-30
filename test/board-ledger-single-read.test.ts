@@ -23,7 +23,8 @@ import { fileURLToPath } from "node:url";
 
 import { foldProjection } from "../domain/projection.ts";
 import { applyEventOverlay, readBoardLedgerSnapshot } from "../domain/dispositions.ts";
-import { boardChangeSegments, boardChangeKey, renderBoard, type TabRecord } from "../domain/board/board-render.ts";
+import { boardChangeSegments, renderBoard, type TabRecord } from "../domain/board/board-render.ts";
+import { buildBoardModel, modelChangeKey } from "../domain/board/model.ts";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -110,13 +111,13 @@ function exitedRowWithCounts(inCount: number): TabRecord {
 }
 
 test("C/D① 已退行 ack 后 N 次渲染判变键恒定（pending 段不翻）", () => {
-	const before = boardChangeKey([exitedRowWithCounts(1)], undefined, {});
+	const before = modelChangeKeyOfRecords([exitedRowWithCounts(1)], undefined, {});
 	// ack 后账面落终态：行级 counts.inCount = 0（同一 records 下发）
-	const after = boardChangeKey([exitedRowWithCounts(0)], undefined, {});
+	const after = modelChangeKeyOfRecords([exitedRowWithCounts(0)], undefined, {});
 	// 连续 3 次渲染同账面：键恒定（恒定 ≠ 还原——翻转一次是账面真变化，之后必须稳住）
-	const k1 = boardChangeKey([exitedRowWithCounts(0)], undefined, {});
-	const k2 = boardChangeKey([exitedRowWithCounts(0)], undefined, {});
-	const k3 = boardChangeKey([exitedRowWithCounts(0)], undefined, {});
+	const k1 = modelChangeKeyOfRecords([exitedRowWithCounts(0)], undefined, {});
+	const k2 = modelChangeKeyOfRecords([exitedRowWithCounts(0)], undefined, {});
+	const k3 = modelChangeKeyOfRecords([exitedRowWithCounts(0)], undefined, {});
 	assert.equal(k1, k2, "第 2 次渲染键恒定");
 	assert.equal(k2, k3, "第 3 次渲染键恒定");
 	assert.notEqual(before, after, "账面真变化（1→0）照翻（变化不吞）");
@@ -212,3 +213,8 @@ test("F① spawn 后首拍（ownership 未刷新）本席行 windowId 回填 →
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+/** 测试辅助：records → model 判变键（S2 c8：boardChangeKey 独立出口退役后的等价出口）。 */
+function modelChangeKeyOfRecords(records: TabRecord[], ownership?: unknown, opts?: { homeProject?: string; registryPath?: string; countingUnavailable?: string }): string {
+	return modelChangeKey(buildBoardModel({ records, ...(ownership ? { ownership: ownership as never } : {}), ...(opts?.homeProject !== undefined ? { homeProject: opts.homeProject } : {}), ...(opts?.registryPath ? { foreignPmRegistryPath: opts.registryPath } : {}), ...(opts?.countingUnavailable ? { countingUnavailable: opts.countingUnavailable } : {}) }));
+}

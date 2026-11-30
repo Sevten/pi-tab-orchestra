@@ -27,7 +27,6 @@ import { existsSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, readFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-	boardChangeKey,
 	boardChangeSegments,
 	changeKeyHash,
 	diffChangeSegments,
@@ -37,6 +36,7 @@ import {
 	type TabRecord,
 	type PendingDeliveryLike,
 } from "../domain/board/board-render.ts";
+import { buildBoardModel, modelChangeKey } from "../domain/board/model.ts";
 import { isForeignPmSeatRowByLabels } from "../domain/scope.ts";
 import { applyEventOverlay, emptyDeliveryLedger } from "../domain/dispositions.ts";
 import { foldProjection } from "../domain/projection.ts";
@@ -248,7 +248,7 @@ describe("⑤ 计数与判变键同源 + ⑥ 同刻连续 N≥3 渲染恒定", (
 	test("⑧ 判定与留痕同源：hash(segs) === boardChangeKey（双真值源禁止）", () => {
 		const rows = [homeWorkerRow({ live: { phase: "idle" } })];
 		const segs = boardChangeSegments(rows, undefined);
-		assert.equal(changeKeyHash(segs), boardChangeKey(rows, undefined));
+		assert.equal(changeKeyHash(segs), modelChangeKey(buildBoardModel({ records: rows })));
 	});
 });
 
