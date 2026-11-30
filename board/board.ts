@@ -123,9 +123,9 @@ const stripTail = (p: string): string => p.replace(/[\\/]+$/, "");
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
 import { snapshotFreshLabels } from "./reconcile.ts";
 import {
-	applyAutoFollowUp,
-	loadMergedDeliveryLedgerStrict,
+	readBoardLedgerSnapshot,
 	tabDispositions,
+	type DeliveryLedger,
 	type DeliveryRecord,
 } from "../domain/dispositions.ts";
 // BOARD-EVENTS-UNIFY P2：读侧投影（TabView/DebtView 由事件日志 fold；degraded 保守降级）
@@ -271,6 +271,11 @@ export function cachedOwnershipModel(): WindowOwnershipModel | undefined {
 /** 存活反投影视图出口（装配体/工具链取数；undefined = tmux 不可用/未刷新）。 */
 export function cachedLivenessView(): LivenessView | undefined {
 	return livenessCtxCache;
+}
+
+/** 测试面：注入存活反投影视图桩（undefined 恢复真实缓存）。 */
+export function setLivenessViewForTest(v: LivenessView | undefined): void {
+	livenessCtxCache = v;
 }
 
 /** 测试/诊断面：归属上下文最近一次刷新时刻（0 = 从未刷新）。 */
@@ -461,6 +466,38 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		now: now.getTime(),
 		freshCutoffMs: resolveRecentWindowMs(process.env),
 	});
+	// 本席行窗 id 回填（board-assembly-regression 单②）：spawn 前本席行可能在
+	// ownership 刷新之前渲染（refreshOwnershipContext fire-and-forget 未落地），
+	// windowIdByLabel 无本行 → 归属判定 verdict=fresh，行进历史区而非活窗区——
+	// spawn 后首拍看板新工人行缺失（@106 实证）。本席窗 id 由 TMUX_PANE 自证：
+	// 取数层回填行 windowId + ownership.windowIdByLabel 补本行映射，归属判定
+	// verdict 即 window（活窗区），与 registry 现势对齐（不猜不硬编：TMUX_PANE
+	// 缺席/registry 无本窗行/快照集合无此行 = 不动）。
+	const pane = process.env.TMUX_PANE;
+	if (pane?.startsWith("%") && ownership?.available) {
+		// registry 现势 label→windowId 补全（board-assembly-regression 单②终稿）：
+		// ownership 刷新竞态窗口内 windowIdByLabel 缺行 → 归属判定 verdict=fresh，
+		// spawn 后首拍新工人行进历史区（@106 实证）。registry 是 label→windowId 的
+		// 单一真源：逐行补缺（不覆盖已判定的映射），本席窗（TMUX_PANE 自证）行
+		// 补进 aliveWindowIds（本席窗必有进程）。不猜不硬编：registry 失明 = 不动。
+		try {
+			for (const t of openRegistry(registryPath()).load()) {
+				if (t.releasedAt) continue;
+				if (!ownership.windowIdByLabel.has(t.label) && t.windowId) {
+					ownership.windowIdByLabel.set(t.label, t.windowId);
+					// 存活补判：registry 行的窗口 ∈ tmux 事实存活集（liveness 在手 =
+					// 本拍 tmux 清单；spawn 竞态窗口内新行刚落 tmux，窗必在清单——
+					// 不在 = 窗已消亡，交给 liveness 反投影清账，不虚判存活）。
+					const liv = opts?.liveness ?? cachedLivenessView();
+					if (liv?.windowNameByWindowId?.has(t.windowId)) {
+						ownership.aliveWindowIds.add(t.windowId);
+					}
+				}
+			}
+		} catch {
+			/* registry 失明：保守不动（归属判定走 fresh/unknown 路径） */
+		}
+	}
 	// 归属判定（补录十九）：快照行只有有活着的持有者（tmux 窗口/会话近期活动）
 	// 才算在跑；无主 → 快照(无主)（不计在跑，不删文件）；tmux 不可用 → 保守跳过。
 	// 已回执/已自退/已关闭行一律不动。
@@ -508,19 +545,18 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	// 下发（渲染层「⚠ 计数不可用」行 + 判变键 pending 段同源翻转，见 boardChangeSegments）。
 	let countingUnavailable: string | undefined;
 	let proj: Extract<ProjectionResult, { degraded: false }> | undefined;
+	// board-ledger-single-read 单（2026-11-30）：账面单一读点 readBoardLedgerSnapshot——
+	// 头部 totals / 行级 pendingCol / 判变键 / 锚定四处共用本快照，各自不再有取数路径。
+	let dl: DeliveryLedger | undefined;
 	try {
-		// board-ledger-unify 单②：投影读唯一调用点——selfOrigin/selfProject（假唤醒
-		// 修复单 C 豁免参数）与排除集同参并入，注入链不再另起 readProjection。
-		const p: ProjectionResult = readProjection(undefined, {
+		const snap = readBoardLedgerSnapshot(sessionId || "unknown", {
 			...(opts?.excludeDeliverSessionIds ? { excludeDeliverSessionIds: opts.excludeDeliverSessionIds } : {}),
 			...(opts?.selfOrigin ? { selfOrigin: opts.selfOrigin } : {}),
 			...(opts?.selfProject ? { selfProject: opts.selfProject } : {}),
 		});
-		if (p.degraded) {
-			projectionDegraded = p.reason;
-		} else {
-			proj = p;
-		}
+		dl = snap.ledger;
+		proj = snap.projection as typeof proj;
+		if (snap.projectionDegraded) projectionDegraded = snap.projectionDegraded;
 	} catch (e) {
 		projectionDegraded = e instanceof Error ? e.message : String(e);
 	}
@@ -555,9 +591,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		/* 异常未读不可得：不计（保守不虚报） */
 	}
 	try {
-		const dl = loadMergedDeliveryLedgerStrict(sessionId || "unknown");
-		if (proj) applyEventOverlay(dl, proj);
-		applyAutoFollowUp(dl, now.getTime());
+		if (!dl) throw new Error(projectionDegraded ?? "delivery ledger unreadable");
 		const byTab = new Map<string, DeliveryRecord[]>();
 		for (const rec of Object.values(dl.deliveries)) {
 			const list = byTab.get(rec.tab) ?? [];
@@ -1086,7 +1120,7 @@ function assembleBoard(
 	};
 	const rows = (opts?.rowsOverride ?? prepared.rows).map((r) => {
 		const shown = displayLabelFix(r);
-		return shown === r.label ? r : { ...r, label: shown };
+		return shown === r.label ? r : { ...r, label: shown, registryLabel: r.label } as TabRecord;
 	});
 	// tab_board 快照兑底行并入（数据面；仅当调用方提供了兑底集）。
 	const mergedScoped = opts?.snapshotRowsOverride ? [...rows, ...opts.snapshotRowsOverride] : rows;
@@ -1455,15 +1489,20 @@ export function anchorWakeBaseline(): void {
 	try {
 		const own = cachedOwnershipContext();
 		const labels = activeAnomalyFingerprintsRef?.() ?? new Set<string>();
-		const p = readProjection(undefined, {
+		// board-ledger-single-read 单（2026-11-30）：锚定读同一账面快照（与头部/行级/判变
+		// 键同一读点同参）——旧实现独立 readProjection 且 degraded return 基线不动，
+		// 事件写盘→投影可读的窗口期内锚定冻进旧指纹（tab_ack 后同回合+下一 tick 仍判
+		// 变化的实证根因）。账面读点降级不阻断：投影缺位时台账口径指纹照算（fail-open
+		// 只影响指纹的 unacked 层，台账终态权威序由 overlay 兜底）。
+		const snap = readBoardLedgerSnapshot(ownSessionId ?? lastSessionId ?? "unknown", {
 			...(ownSessionId ? { selfOrigin: ownSessionId } : {}),
 			selfProject: process.cwd(),
 		});
-		if (p.degraded) return; // 投影降级：基线不动（变化不丢，下一 tick 照常判）
+		const p = snap.projection ?? { tabs: new Map<string, never>(), debts: [], degraded: false } as never;
 		const scope = currentWakeScope();
 		// 自伤豁免同源（假唤醒修复单 C）：自操作出口锚定用的投影与 idle tick 同款
 		// 豁免口径——否则出口锚定会把本动作的贡献冻结进基线，之后 tick 反而判变化。
-		lastWakeFp = wakeFingerprintOfRef?.(p, labels, scope);
+		lastWakeFp = wakeFingerprintOfRef?.(p as never, labels, scope);
 	} catch {
 		/* 锚定失败静默：下一 tick 照常判变 */
 	}
@@ -1573,12 +1612,14 @@ function wakeChangePending(): boolean {
 		if (lastWakeFp === undefined) return false;
 		const own = cachedOwnershipContext();
 		const labels = activeAnomalyFingerprintsRef?.() ?? new Set<string>();
-		const p = readProjection(undefined, {
+		// board-ledger-single-read 单（2026-11-30）：快查也走唯一读点（同参同源，
+		// 指纹与基线同一账面口径）。
+		const snap = readBoardLedgerSnapshot(ownSessionId ?? lastSessionId ?? "unknown", {
 			...(ownSessionId ? { selfOrigin: ownSessionId } : {}),
 			selfProject: process.cwd(),
 		});
-		if (p.degraded) return false;
-		return wakeFingerprintOfRef?.(p, labels, currentWakeScope()) !== lastWakeFp;
+		if (!snap.projection) return false;
+		return wakeFingerprintOfRef?.(snap.projection, labels, currentWakeScope()) !== lastWakeFp;
 	} catch {
 		return false;
 	}
@@ -2487,7 +2528,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 					? records.filter((r) => r.label === filter || r.label.startsWith(filter))
 					: records;
 				// §6 投递→处置时间线（补录十七）：处置账本记录并入时间线
-				const dispositions = Object.values(loadMergedDeliveryLedgerStrict(lastSessionId ?? "unknown").deliveries);
+				// board-ledger-single-read 单：tab_ledger 账面也走唯一读点（同参同源）。
+				const _ledgerSnap = readBoardLedgerSnapshot(lastSessionId ?? "unknown", { selfProject: process.cwd() });
+				const dispositions = Object.values(_ledgerSnap.ledger.deliveries) as DeliveryRecord[];
 				// 补录三十一：默认收敛为工作集（full=false）；定点查询（tab=）命中即全量展开；
 				// full 展开受 limit（默认 50 封顶 500，超限报错）+ since 约束。验证错误
 				// （limit 超封顶/since 非法）由 ledgerView 抛出、catch 统一回报。
@@ -2498,14 +2541,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 				// codemode 管线（CODEMODE-PIPELINE 拍板单）：结构化出口 = ledgerView 裁剪出的管线消费
 				// 字段面。deliveries 取数 = 投影待处置（含 manual 标记）∪ 台账非 voided 记录（含终态），
 				// 与 applyEventOverlay 同一合流口径；不替脚本做过滤（模板层管）。
-				let ledgerAll = loadMergedDeliveryLedgerStrict(lastSessionId ?? "unknown");
-				try {
-					const projOverlay = readProjection();
-					if (!projOverlay.degraded) applyEventOverlay(ledgerAll, projOverlay);
-				} catch {
-					/* 投影不可用：按台账口径出结构化面 */
-				}
-				const overlayRecords = Object.values(ledgerAll.deliveries).filter((d) => !d.voided);
+				const overlayRecords = Object.values(_ledgerSnap.ledger.deliveries).filter((d: DeliveryRecord) => !d.voided);
 				for (const t of view.tabs) {
 					const rec = t as LedgerTab & { registrySeat?: "pm" | "worker" };
 					t.deliveryRecords = overlayRecords.filter((d) => d.tab === t.label);

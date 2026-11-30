@@ -123,11 +123,16 @@ export interface ScopeFilterResult<R> {
  * 上看板——本判据修复。纯函数（path 可注入测试）。
  */
 export function isPmSeatRow(
-	r: { project?: string; label?: string },
+	r: { project?: string; label?: string; registryLabel?: string },
 	path?: string,
 ): boolean {
 	const rp = r.project;
-	const lb = r.label;
+	// 行身份对账（foreign-pm-row-identity 单）：对账键优先行携带的 registryLabel
+	//（board-assembly-regression 单 2026-11-30：标签同源化 aa10a44 后活窗行 label
+	// 直取 tmux window_name 真值——老窗四段旧形态 vs registry 简式 label 漂移，
+	// label 等值判据静默 miss；registryLabel 由取数层在 rename 翻译时随行携带），
+	// 缺省回落行 label（旧口径，不改既有行为）。
+	const lb = r.registryLabel ?? r.label;
 	if (!rp || !lb) return false;
 	// 测试环境隔离（test-guard 同口径）：不触生产 registry——测试未显式注入时
 	// 读生产台账会造出环境依赖的假放行/假拒绝（本单实测：board-scope 纯注入用例
@@ -261,12 +266,13 @@ export function foreignPmSeatLabelMap(opts: {
  * 映射缺省（非 PM 域/registry 失明）= false 不瘦身。
  */
 export function isForeignPmSeatRowByLabels(
-	r: { project?: string; label?: string },
+	r: { project?: string; label?: string; registryLabel?: string },
 	labelMap: Map<string, string> | undefined,
 	homeProject?: string,
 ): boolean {
 	if (!labelMap || !r.project || !r.label) return false;
-	const recProject = labelMap.get(r.label);
+	// 对账键同 isPmSeatRow：registryLabel 优先（标签同源化漂移修复），缺省行 label。
+	const recProject = labelMap.get(r.registryLabel ?? r.label);
 	if (!recProject) return false; // 无同 label 的他席 PM 记录：fail-closed
 	if (homeProject !== undefined && projectKey(r.project) === projectKey(homeProject)) return false;
 	return projectKey(r.project) === projectKey(recProject);
