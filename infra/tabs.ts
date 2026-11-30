@@ -46,7 +46,21 @@ export const execTmux: TmuxRunner = (args) =>
 		);
 	});
 
-export function makeTmux(runner: TmuxRunner = execTmux) {
+/** 测试密封护栏（T7930 merge-hang 排查）：NODE_ENV=test 下拦 tmux **改动面**——
+ *  session_start 收编链会 rename-window/set-option 到真实活窗（实测两次改掉本席
+ *  窗名），spawn/kill/swap/send-keys 同为真实副作用。只读查询（display-message /
+ *  list-windows）放行：认领/身份链的 windowId 现查语义保真，且无副作用。
+ *  PI_PPS_TEST_TMUX=1 显式解除密封（写面单测需真窗时）。 */
+const TMUX_MUTATION_SUBCOMMANDS = new Set(["rename-window", "set-option", "new-window", "kill-window", "swap-window", "select-window", "send-keys", "kill-pane", "split-window", "detach", "kill-session"]);
+function sealedRun(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+	if (process.env["NODE_ENV"] === "test" && process.env["PI_PPS_TEST_TMUX"] !== "1"
+		&& args.length > 0 && TMUX_MUTATION_SUBCOMMANDS.has(args[0])) {
+		return Promise.resolve({ code: 127, stdout: "", stderr: `tmux mutation sealed in tests (NODE_ENV=test; set PI_PPS_TEST_TMUX=1 to override): ${args[0]}` });
+	}
+	return execTmux(args);
+}
+
+export function makeTmux(runner: TmuxRunner = sealedRun) {
 	async function run(args: string[]): Promise<{ ok: boolean; stdout: string; stderr: string }> {
 		const r = await runner(args);
 		return { ok: r.code === 0, stdout: r.stdout, stderr: r.stderr };

@@ -62,7 +62,19 @@ export interface TabEvent {
 	[k: string]: unknown;
 }
 
+/** fsync 窗口（毫秒）：默认 1000；0 = 事件写路径完全不做 fsync（测试/低耐久场景）。 */
 const FSYNC_MS_DEFAULT = 1000;
+
+/** fsync 全局开关：env 显式置 0（或 "off"）时，事件流与 blob 写都不 fsync。
+ *  背景（T7930 merge-hang 排查）：本机 ext4 高负载下单次 fsync 可达 2-4s，
+ *  写线程上的同步 fsync 会把 session_start 与事件驱动测试拖住——npm test
+ *  已默认置 0（测试不欠磁盘耐久性债）；生产不受影响。 */
+export function fsyncEnabled(): boolean {
+	const raw = process.env["PI_PPS_EVENTS_FSYNC_MS"];
+	if (raw === undefined) return FSYNC_MS_DEFAULT > 0;
+	const n = Number(raw);
+	return Number.isFinite(n) && n > 0;
+}
 
 /** 无法解析项目来源的事件落这里（显式可见，不再混进 cwd 同名 slug）。 */
 export const UNKNOWN_PROJECT_SLUG = "_unknown";
@@ -139,7 +151,7 @@ function atomicWrite(path: string, text: string): void {
 	const fd = openSync(tmp, "wx");
 	try {
 		writeSync(fd, text, 0, "utf8");
-		fsyncSync(fd);
+		if (fsyncEnabled()) fsyncSync(fd);
 	} finally {
 		closeSync(fd);
 	}
@@ -228,6 +240,7 @@ const lastFsync = new Map<string, number>();
 const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 function scheduleFsync(root: string, fd: number): void {
+	if (!fsyncEnabled()) return;
 	const ms = Number(process.env["PI_PPS_EVENTS_FSYNC_MS"] ?? FSYNC_MS_DEFAULT);
 	const now = Date.now();
 	const last = lastFsync.get(root) ?? 0;
