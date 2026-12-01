@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 
 import { supervisionRoleGate, type SupervisionRoleGateInput } from "../domain/board/board-render.ts";
 import { TAB_ENV_VAR } from "../core/tab-env.ts";
@@ -232,13 +233,19 @@ describe("⑤ 纪律提醒用户可见：tool_call 计数驱动状态栏纪律�
 	before(() => {
 		mkdirSync(extensionsDir, { recursive: true });
 		// 本仓工作副本根 = 本测试文件向上两级（test/ → repo 根），index.ts 在场。
-		symlinkSync(join(import.meta.dirname!, "..", ".."), join(extensionsDir, "pi-tab-orchestra"), "dir");
+		// 注意：软链 target 必须绝对路径——相对 target 相对「链接所在目录」解析，
+		// '..' 链会把根算错（实测 link → /tmp，index.ts 永远不在场 → 自检恒红）。
+		// URL 相对解析基于「文件路径」（非目录）：test/file.ts 向上三级才到 repo 根。
+		const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+		symlinkSync(repoRoot, join(extensionsDir, "pi-tab-orchestra"), "dir");
 	});
 	after(() => rmSync(fakeHome, { recursive: true, force: true }));
-	const withHome = <T>(fn: () => T): T => {
+	// 注意：fn 是异步工厂——必须在 await 之后才恢复 HOME（同步 finally 会在
+	// session_start 跑完前把 HOME 还回去，自检读回外层 HOME，fixture 失效）。
+	const withHome = async <T>(fn: () => Promise<T>): Promise<T> => {
 		const saved = process.env.HOME;
 		process.env.HOME = fakeHome;
-		try { return fn(); } finally { if (saved === undefined) delete process.env.HOME; else process.env.HOME = saved; }
+		try { return await fn(); } finally { if (saved === undefined) delete process.env.HOME; else process.env.HOME = saved; }
 	};
 	const saved = new Map(KEY.map((k) => [k, process.env[k]]));
 	try {

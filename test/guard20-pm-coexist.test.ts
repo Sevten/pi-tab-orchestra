@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { test, after } from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,6 +15,25 @@ const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-guard20-"));
 process.env.PI_PPS_TEST = "1";
 process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
 process.env.PI_TAB_ORCHESTRA_MAILBOX = mkdtempSync(join(tmpdir(), "pps-g20-mailbox-")); // 邮箱根隔离（2026-11-23 假提问事故防线）：downlink 不落生产邮箱
+
+// CI 密封（2026-12-02）：本文件含章程注入形态断言（软层）——正本路径走 PI_PPS_CHARTER_DOC
+// env 缝（lazy 读，import 顺序无关）。fixture = 仓内最小全文（含被断言的节标题）。
+process.env.PI_PPS_CHARTER_DOC = (() => {
+	const p = join(tmpdir(), "pps-g20-charter.md");
+	writeFileSync(p, [
+		"# CHARTER-PM — 项目管家章程",
+		"",
+		"## 一、角色定位",
+		"",
+		"你是**项目管家**：本项目 pi 会话的协调者角色。具体干活的只有 tab。",
+		"",
+		"## 四、派人纪律",
+		"",
+		"实施型任务一律转派不亲做。",
+		"",
+	].join("\n"));
+	return p;
+})();
 
 after(() => rmSync(STATE_ROOT, { recursive: true, force: true }));
 
