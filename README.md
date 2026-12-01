@@ -1,228 +1,189 @@
-# pi-tab-orchestra（沿革：曾名 pi-project-switcher，2026-11-23 改名）
+# pi-tab-orchestra
 
-一个 pi 扩展：把多个 pi 进程当作 tmux 窗口里的 tab 来编排——agent 可以把任务派遣到后台 tab，tab 完成后自动回报，全程可监控、可干预。让一个会话同时推进多件事，而不丢监督。
+A pi extension: orchestrate multiple pi processes as tabs in tmux windows — dispatch tasks to background tabs from an agent session, get automatic report-backs when they finish, and monitor or intervene the whole way through. Run many things in parallel from one session without losing supervision.
 
-## 为什么需要
+## Why
 
-| 痛点 | 解法 |
+| Pain point | Solution |
 |---|---|
-| 一个会话只能干一件事，改 A 等构建时干瞪眼 | `tab_spawn` 把任务派给后台 tab（独立 pi 进程），本会话零打扰继续手头工作 |
-| 后台任务跑着跑着就失联：不知道进展、不知道死没死 | 投递是扩展的机械职责——tab 每回合收尾自动把回复投回来源会话，确定性看板随时看全局 |
-| 后台跑偏了只能等它跑完再看 | `tab_steer` 打断纠偏、`tab_abort` 中止、`tab_remodel` 原地换模型、`tab_urgent` 紧急直唤来源 |
+| One session can only do one thing — you sit idle while a build runs | `tab_spawn` dispatches the task to a background tab (an independent pi process); your session keeps working, undisturbed |
+| Background jobs go dark: no progress, no heartbeat, no way to tell if they died | Delivery is the extension's mechanical duty — the tab's reply is mailed back to the origin session automatically at the end of every turn, with a deterministic board showing the global picture at any time |
+| A background job drifting off-course means waiting until it finishes to find out | `tab_steer` interrupts to correct course, `tab_abort` cancels, `tab_remodel` swaps models in place, `tab_urgent` urgently wakes the origin session |
 
-## 快速开始
+## Quick start
 
 ```bash
-# 1. 用户级安装（tab 里的 pi 也靠它收契约、发报告）
+# 1. Install at user level (tabs rely on it too, to receive task books and mail reports)
 ln -s /path/to/pi-tab-orchestra ~/.pi/agent/extensions/pi-tab-orchestra
 
-# 2. 始终在 tmux 里启动 pi（tab 功能的前提）
+# 2. Always start pi inside tmux (a hard prerequisite for tab features)
 alias pi='tmux new-session -A -s pi-main pi'
 ```
 
-然后直接用自然语言说：
+Then just talk to your agent in natural language:
 
-> “去 /path/to/api 修一下登录 bug，修完汇报。”
+> "Go fix the login bug in /path/to/api and report back when done."
 
-agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的回复会作为卡片自动出现在你面前（不触发额外的 LLM 回合），问题会标 `@N` 等你直接答 `@N <答复>`。随时 `/tab-board` 看全局，`/tabs` 切进 tab 亲自接管。
+The agent calls `tab_spawn` to dispatch a new tab and keeps doing whatever else you asked. When the tab finishes, its reply appears in front of you as a card automatically (no extra LLM turn is spent); questions are tagged `@N` for you to answer directly with `@N <reply>`. Check `/tab-board` for the global picture any time, and `/tabs` to switch into a tab and take over yourself.
 
-## 一个典型的工作流
+## A typical workflow
 
 ```text
-你（origin 会话）                    后台 tab（独立 pi 进程）
-│ "去修登录 bug，修完汇报"        │
-├── tab_spawn ──────────────────→  读代码、写测试、修 bug
-│ 继续手头的重构，零打扰            │ 修完，回合收尾
-│ ←── 卡片自动出现："修好了，commit abc123"
-│ `/tab-board` 看全局 ──────────→  （或还在跑：看行内水位/轮次）
-│ `@1 顺便补个 changelog` ──────→  收到追问，继续干
-└── `/tabs` 切进去亲自接管           （或 `/handoff` 带简报切换）
+You (origin session)                     Background tab (independent pi process)
+│ "go fix the login bug, report back"  │
+├── tab_spawn ─────────────────────→    reads code, writes tests, fixes bug
+│ keep refactoring, zero interruptions │ done, turn ends
+│ ←── card appears: "fixed, commit abc123"
+│ `/tab-board` for the big picture ──→  (or still running: watch its meters)
+│ `@1 also add a changelog entry` ──→   gets the follow-up, keeps working
+└── `/tabs` to switch in and take over   (or `/handoff` for a briefed switch)
 ```
 
-## 核心特性
+## Features
 
-**派遣与自动回报** — `tab_spawn` 支持 clean（新任务）/ adopt（续旧会话）/ carry（带上下文分身）三种模式；投递零 LLM、原文直通用户、懒注入 origin 上下文，可带 `model`、`toolPolicy`（readonly / 白名单 / denyRules，机器强制任务边界）。
+**Dispatch & automatic report-back** — `tab_spawn` supports three modes: clean (new task) / adopt (resume an old session) / carry (a fork carrying full context). Delivery is zero-LLM, passes the tab's reply through verbatim, and lazily injects it into the origin's context. Task books can pin a `model` and a `toolPolicy` (readonly / allowlist / denyRules — a machine-enforced task boundary).
 
-**确定性看板** — `tab_board` / `/tab-board`：每个 tab 一行（相位、轮次、运行龄、上下文水位），计数行 `待处置 N / 未读 M / ⚑ / 异常` 一眼看清；`--full` 展开全史，`label/status/q/debt` 组合筛选，`debtIds=true` 验收纯清单（每行 `deliveryId | kind | 主题行`，直接喂 tab_ack），`detail=true` 纯考古视图（回执三字段/任务书指针，待处置只留计数），零 LLM。label 过滤时本席行不出现。
+**Deterministic board** — `tab_board` / `/tab-board`: one line per tab (phase, turns, run age, context watermark) plus a counter line (`pending N / unread M / ⚑ / anomalies`) at a glance. `--full` unfolds history; `label/status/q/debt` combine as filters; `debtIds=true` prints a pure acceptance checklist (`deliveryId | kind | subject`, feedable straight into `tab_ack`); `detail=true` is a pure archaeology view. Zero LLM. When filtering by label, the board's own seat line is omitted.
 
-**过程观察** — `tab_history` 拉 tab 的 session 文件（append-only，零协作前提，不打扰运行中的 tab）：对话/过程/分支四种视图，`q` 内容定位，`fromTurn` 增量游标续读。
+**Process observation** — `tab_history` reads a tab's session file directly (append-only; zero cooperation needed; never disturbs a running tab): dialogue / process / branch views, `q` content search, incremental `fromTurn` cursors.
 
-**过程干预** — `tab_steer`（打断纠偏）/ `tab_message`（给空闲 tab 追加任务，持久下行队列）/ `tab_abort`（中止回合留窗）/ `tab_remodel`（供应商异常时原地换模型不丢记忆）/ `tab_close`（两档关闭，reason 审计入账）。
+**Process intervention** — `tab_steer` (interrupt with a correction) / `tab_message` (append a task to an idle tab via a durable downlink queue) / `tab_abort` (cancel the turn, keep the window) / `tab_remodel` (swap models in place when a provider misbehaves, without losing the tab's memory) / `tab_close` (two grades of close, reason required and audited).
 
-**紧急唤醒** — `tab_urgent`：tab 侧出事时直唤来源会话，仅四个封闭理由码（现场过期 / 半开的不可逆操作 / 窗口将关 / 数据在丢），机械节流防滥用。
+**Urgent wake** — `tab_urgent`: when things go wrong on the tab side, it can urgently wake the dispatching session — through a closed channel of exactly four reason codes (evidence expiring / an irreversible operation left half-open / an approaching deadline / data being lost), with mechanical throttling against abuse.
 
-**监督与处置** — watchdog 常驻只盯纯异常五信号（err-burst / provider-error / tool-void-burst / out-stuck / turn-hung），状态提醒类永不打扰、只上看板；err-burst 口径注：纪律闸拒绝（bash 预算闸次数/时间维 block，anomaly-signal-hygiene 2026-11-29）不构成异常、不计 failStreak——闸拦住→agent 按指引收尾是机制正常工作；`tab_ack` 投递处置台账（已交付/欠账/追问/放弃），死信与 GC 一条 `--void-stale` / `--gc-*` 收拾干净。
+**Supervision & disposition** — a resident watchdog watches only the five pure-anomaly signals (err-burst / provider-error / tool-void-burst / out-stuck / turn-hung); status reminders never alert, they only show up on the board. `tab_ack` is the disposition ledger for deliveries (delivered / owed / follow-up / abandoned); dead letters and GC are handled with a single `--void-stale` / `--gc-*`.
 
-**默认全纳管** — 任何 tmux 里跑着的 pi 窗口都被自动认领进看板与工具面（来源标「自动」，约 15s 内，每拍至多 3 窗），无需 `/attach`；用户显式说「不让碰」的窗才例外：`/detach <windowId>`（临时/持久，进程不动）或 `PI_PPS_UNMANAGED_WINDOWS="@1,@5"`（env 持久排除）。非 pi 窗口（bash/vim 等）不在纳管范围。
+**Everything managed by default** — any pi window running in tmux is automatically claimed into the board and the tool surface (source: "auto", within ~15s, at most 3 windows per beat) — no `/attach` needed. Only windows the user explicitly excludes are off-limits: `/detach <windowId>` (temporary or persistent, process untouched) or `PI_PPS_UNMANAGED_WINDOWS="@1,@5"` (persistent env exclusion). Non-pi windows (bash, vim, etc.) are out of scope.
 
-**手动协作同样一等公民** — `/tabs` 手动开/切/关/排除，`/attach` 把被 `/detach` 的窗重新纳管（与 `/detach` 成对），`/handoff` 前台切换带机械交接简报、回来时自动出回执；`tab_reopen` 零注入重开旧会话供浏览。
+**Manual collaboration is a first-class citizen too** — `/tabs` to open/switch/close/exclude windows manually, `/attach` to re-manage a detached window, `/handoff` to switch the foreground with a mechanical handoff brief (an automatic receipt is generated when you come back), and `tab_reopen` to re-open an old session with zero injected messages, just for browsing.
 
-### 纪律与边界
+### Discipline & boundaries
 
-- **tab 形态是唯一形态**：无 tmux 即无 tab 功能，明确报错、不做进程内降级
-- **投递不靠模型自觉**：投递是扩展在 `agent_settled` 钩子上的机械职责（零 LLM），tab 忘标 `kind` 也兜底为「结论」——原文永远直通用户，不丢弃、不延迟
-- **默认全纳管，排除要显式**：pi 窗口自动进看板与工具面；`/detach` 或 `PI_PPS_UNMANAGED_WINDOWS` 显式排除的窗才不可管（`/attach` 可重新纳管）。硬的边界不变：用户前台窗口与自身窗口永不被关闭，`tab_close` 理由必填并审计入账
-- **紧急唤醒是封闭通道**：`tab_urgent` 只收四个理由码、10 分钟节流、每 tab 每日 3 次封顶，每次唤醒必须事后交代事实
-- **告警永不哄骗**：watchdog 只盯纯异常五信号并陈述事实，不处置、不生成内容；状态提醒一律上看板、不告警
+- **Tab form is the only form**: without tmux there are no tab features — an explicit error, never an in-process fallback
+- **Delivery never relies on model discipline**: delivery is the extension's mechanical duty on the `agent_settled` hook (zero LLM); even if a tab forgets to tag its reply, it falls back to "conclusion" — the verbatim text always reaches the user, never dropped or delayed
+- **Managed by default; exclusion must be explicit**: pi windows join the board and tool surface automatically; only windows excluded via `/detach` or `PI_PPS_UNMANAGED_WINDOWS` are unmanageable (`/attach` re-manages them). The hard edges don't move: the user's foreground window and the extension's own window are never closed, and `tab_close` requires a reason that is audited
+- **Urgent wake is a closed channel**: `tab_urgent` accepts exactly four reason codes, is throttled to one call per 10 minutes and 3 per tab per day, and every wake must be post-mortemed with facts
+- **Alerts never lie**: the watchdog only watches the five pure-anomaly signals and states facts — it never takes action or generates content; status reminders belong on the board, never in alerts
 
-### 附加信号（呈现面 = 邮件，非看板）
+### Additional signal (presentation surface = mail, not the board)
 
-- **spawn-vanished（第六信号，2026-11-28 拍板）**：worker 出生即失踪检测——spawn 后在扩展
-  session_start 完成前秒死（快照未建、任务书未消费）→ 五信号全无数据源，异常体系结构性不可见。
-  判定：spawn 事件落账后 60s（`PI_PPS_WD_SPAWN_VANISHED_SEC` 可覆）**单点判定**（不轮询）：
-  ctl 快照文件存在 ∨ downlink consume 事件落账，任一即静默撤销（零留痕）；皆无 → 触发。
-  spawn 失败本身不进观察（没 spawn 成功就没有 vanished 可言）；手动开窗不观察。
-  呈现：watchdog 邮件直达派遣方 PM 席（归心规则同补录四十），**不进看板异常面**（死窗无活窗
-  行，邮件面是唯一干净出口）；事件落 `watchdog/events.json`（kind `spawn-vanished`），
-  `watchdog_events` 可标 real/false-alarm。代码：`watchdog/spawn-vanished.ts`；
-  五信号历史口径不变（不改为六信号），本节即其附加呈现面说明。
+- **spawn-vanished (a sixth signal, decided 2026-11-28)**: detects workers that die at birth — a tab that exits between spawn and the extension's `session_start` (snapshot not yet built, task book not yet consumed) is structurally invisible to the five signals. Detection: 60s after the spawn event lands (override with `PI_PPS_WD_SPAWN_VANISHED_SEC`), a single-point check (no polling) — if the ctl snapshot file exists OR a downlink-consume event has landed, the pending detection is silently withdrawn; otherwise it fires. Manual windows are not observed. Presentation: a watchdog mail straight to the dispatching PM seat, never onto the board's anomaly surface (a dead window has no live row; mail is the only clean exit). Events land in `watchdog/events.json` (kind `spawn-vanished`), annotatable as real/false-alarm via `watchdog_events`. Code: `watchdog/spawn-vanished.ts`; the five-signal taxonomy is unchanged — this is an additional presentation surface.
 
-### 会话迁移与多项目
+### Session migration & multi-project
 
-- `/switch-here <路径>`：当前会话**原地**迁到目标项目继续（不新开 tab、不换窗格）
-- `/switch-project <路径>`：在别的项目开一个新 tab（或 picker 选旧会话 adopt）
-- `migrate_sessions`：把历史会话文件迁入目标项目并修正头部（项目改名/目录合并用）
+- `/switch-here <path>`: move the current session to another project **in place** (no new tab, no new pane)
+- `/switch-project <path>`: open a new tab in another project (or pick an old session to adopt)
+- `migrate_sessions`: migrate historical session files into a target project and fix their headers (for project renames / merged directories)
 
-## 前提与注意
+## Prerequisites & caveats
 
-- pi 必须运行在 tmux 内，否则 tab 功能不可用（明确报错，无降级）
-- 一个会话文件同时只能被一个 pi 进程打开（ownership 守门 + session 锁 fail-closed，重复派遣/双 claim 会被拒绝）
-- **持久引用用 label/项目路径；`@N` 只用于「此刻正看着的窗」的即时动作**（2026-11-29 拍板）：`@N` 是 tmux window id 而非 index，会话被 `/resume`、`/new` 换掉后旧上下文里「@N 是某席」的记忆不可信——所有吃 windowId 的入口核验窗内现行 session（机械探针），绑定不符明确拒绝且回执带真身份（label/项目/席/短 session id）；看板活窗行附短 session id 供核对
-- 升级扩展后需重载 pi / 重启 `pi-web-sessiond`（长宿主进程的模块缓存不自动刷新；新版 watchdog 有版本自保，发现不一致会自停并提示）
-- 依赖：tmux、全局安装的 pi
+- pi must run inside tmux; otherwise tab features are unavailable (explicit error, no fallback)
+- A session file can be opened by at most one pi process at a time (ownership gatekeeper + fail-closed session locking; duplicate dispatches and double claims are refused)
+- **Use labels/project paths for persistent references; `@N` only for immediate actions on the window you're looking at right now** (decided 2026-11-29): `@N` is a tmux window id, not an index — after a session is replaced by `/resume` or `/new`, stale memories of "what @N was" are untrustworthy. Every windowId entry point verifies the live session inside the window (mechanical probe) and refuses mismatches, returning the true identity (label / project / seat / short session id) in the receipt
+- After upgrading the extension, reload pi / restart `pi-web-sessiond` (long-lived host processes don't refresh their module cache; the new watchdog self-checks versions and stops itself with a notice on mismatch)
+- Dependencies: tmux, and a globally installed pi
 
-## 文档
+## Documentation
 
-- **架构与现状** → [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md)（按子系统组织，以代码为真值）
-- **设计决策与为什么** → [docs/DESIGN-final.md](../docs/DESIGN-final.md)
-- **看板与事件口径** → [docs/BOARD-EVENTS-UNIFY.md](../docs/BOARD-EVENTS-UNIFY.md)、通信架构 → [docs/COMM-ARCH-V2.md](../docs/COMM-ARCH-V2.md)
-- **完整使用手册** → docs/GUIDE.md（即将发布）
+Internal design docs (Chinese) live in the private workspace repo; this public release ships code + this README. Full usage guide: coming soon.
 
-## 速查
+## Quick reference
 
-| 工具 / 命令 | 一句话 |
+| Tool / command | One-liner |
 |---|---|
-| `tab_spawn` | 派遣新 tab（clean / adopt / carry，可钉模型与任务边界） |
-| `route` / `go` | 带话切换（接力信封必填）/ 纯切现场（零投递）——同项目多窗只认管家正席（seat=pm），非正席窗看板标「·副席」 |
-| `tab_message` | 给已有 tab 追加任务（不打断当前回合） |
-| `tab_history` | 拉取 tab 的过程/对话/分支视图（零协作前提） |
-| `tab_steer` / `tab_abort` | 打断纠偏 / 中止回合（进程留窗） |
-| `tab_remodel` / `tab_urgent` | 原地换模型 / 封闭理由码紧急直唤 |
-| `tab_board` / `/tab-board` | 确定性生命周期看板（同名同源） |
-| `tab_ack` | 投递处置台账（活窗与离线皆可） |
-| `tab_note` / `tab_reopen` | 自由笔记 / 零注入重开旧会话 |
-| `/tabs` / `/detach` / `/attach` | 手动开关切换 / 排除纳管窗（进程不动）/ 重新纳管 |
-| `/handoff` / `/handoff back` | 带简报切前台 / 回切自动出回执 |
-| `/switch-here` / `/switch-project` | 原地迁项目 / 新项目开 tab |
-| `watchdog_events` | 标注告警真伪，攒阈值校准数据 |
+| `tab_spawn` | dispatch a new tab (clean / adopt / carry; pin model & task boundary) |
+| `route` / `go` | switch with a relay envelope (required) / pure focus switch (zero delivery) — multi-window same-project addressing only accepts the steward seat (seat=pm); non-steward windows are marked "deputy" on the board |
+| `tab_message` | append a task to an existing tab (without interrupting its current turn) |
+| `tab_history` | pull a tab's process / dialogue / branch views (zero cooperation needed) |
+| `tab_steer` / `tab_abort` | interrupt with a correction / cancel the turn (process stays in its window) |
+| `tab_remodel` / `tab_urgent` | swap models in place / urgent wake via closed reason codes |
+| `tab_board` / `/tab-board` | deterministic lifecycle board (same name, same source) |
+| `tab_ack` | delivery disposition ledger (works online and offline) |
+| `tab_note` / `tab_reopen` | free-form notes / re-open an old session with zero injection |
+| `/tabs` / `/detach` / `/attach` | manual open/switch/close / exclude a window (process untouched) / re-manage |
+| `/handoff` / `/handoff back` | foreground switch with a brief / automatic receipt on return |
+| `/switch-here` / `/switch-project` | move in place / open a tab in another project |
+| `watchdog_events` | annotate alerts as real/false-alarm, accumulating threshold-calibration data |
 
-完整命令参考与配置项 → docs/GUIDE.md（即将发布）。
+Naming note: `tab_spawn` is the canonical name for dispatching — after the v2 narrowing it only spawns new child tabs and no longer "switches" the current session; the old `switch_project` name survives only as a deprecated schema-compatible alias. `return_project` / `ask_user` are retired: delivery is the extension's mechanical duty — a tab ending its turn IS the delivery.
 
-命名说明：`tab_spawn` 是派遣的正名——v2 收窄后它只派生新子 tab，不再"切换"当前会话；旧名 `switch_project`/`switch_project` 仅为 schema 兼容保留的废弃别名。`return_project`/`ask_user` 已退役：投递是扩展的机械职责，tab 结束回合即自动送达。
+## Origin turn budget (soft reminder)
 
-## origin 回合预算（软提醒）
+The commanding seat (origin / PM seat) counts **non-read-only tool calls** per turn; from the 3rd call onward a reminder line is appended to that tool's result (suggesting `tab_spawn`) — **reminder only, never a hard block** (hard blocking is retired). The user sees it too: a persistent status-line counter `budget N/3` (with `⚠` at threshold), plus a one-shot notice on the crossing turn.
 
-指挥席（origin 席 / PM 席）会话内**非只读工具调用**每回合计数，第 3 次起在该次工具结果
-尾部追加一行提醒（考虑 `tab_spawn` 派遣）——**只提醒，永不拦截**（硬拦截已退役）。
-用户也能看见：状态栏常驻一行 `预算 N/3`（达阈带 `⚠`），达阈那一次另有一条通知。
+- **Counting = exemption list**: `read/grep/find/ls` and the extension's own tools (`tab_*`/`tab_ledger`/`list_*`/`route`/`go` etc.) are exempt; **anything not listed counts** (bash/edit/write and any third-party extension tools such as web_search/MCP).
+- **Activation = seat**: origin seats and registry-pinned `seat=pm` seats enable it; pure worker seats don't (they're governed by toolPolicy); legacy unpinned records conservatively don't enable it.
+- Config precedence: env `PI_TAB_ORCHESTRA_ORIGIN_BUDGET` (JSON, full override) > project-level `.pi/origin-budget.json` > built-in defaults; fields: `enabled` / `softThreshold` / `exemptTools`. **Explicit off**: `{"enabled": false}` (file or env).
+- Legacy config compatibility: `longTools` (blacklist semantics) merges into `exemptTools` as a union — no crash, never becomes "all exempt"; `hardThreshold` / `maxConsecutiveBlocks` are retired and silently ignored.
+- The watchdog's activation follows the same seat criterion (PM seats also run a watchdog; pure worker seats don't — tab-side anomalies go through the errorWatcher path instead).
 
-- **计数口径 = 豁免制**：豁免 `read/grep/find/ls` 与本扩展自有工具（`tab_*`/`tab_ledger`/
-  `list_*`/`route`/`go` 等），**未列出的工具一律计数**（含 bash/edit/write 与任何第三方
-  扩展工具如 web_search/MCP）。
-- **启用口径 = 席位**：origin 席与 registry 钉座 `seat=pm` 启用；纯 worker 席不启用
-  （受 toolPolicy 约束）；无钉座老记录保守回退不启用。
-- 配置优先级：env `PI_TAB_ORCHESTRA_ORIGIN_BUDGET`（JSON 整体覆盖）>
-  项目级 `.pi/origin-budget.json` > 内置默认；字段：`enabled` / `softThreshold` /
-  `exemptTools`。**显式关闭**：`{"enabled": false}`（文件或 env）。
-- 老配置兼容：`longTools`（黑名单语义）按并集并入 `exemptTools`，不崩、不会变成全豁免；
-  `hardThreshold` / `maxConsecutiveBlocks` 已退役，静默容忍忽略。
-- watchdog 启用口径同此席位判据（PM 席也起 watchdog；纯 worker 席不起，tab 侧异常走
-  errorWatcher 原路）。
+### Violation governance, two layers
 
-### 违规治理双层（补录五十二）
+The soft reminder is a **within-turn** signal (counters reset each turn) — in practice a PM seat kept powering through 16 front-loaded reminders in one turn, partly because of "amnesia between turns". Two layers close that gap:
 
-软提醒是**回合内**信号（新回合计数清零）——实测 PM 席连吃提醒仍 16 次前台硬扛，根因之一是
-「回合间失忆」。两层补上：
+- **Layer A — startup injection**: turn end writes the final violation count to `STATE_ROOT/violation-state.json`; if the previous turn reached the **escalation tier** (≥ soft threshold + 2), `session_start` injects a `tab-violation-recall` discipline recap card (doesn't touch the turn, costs no wake budget). It expires the moment the user speaks: the card only talks about the previous turn. Corrupt / missing / legacy-format files are treated as zero violations (never blocks startup).
+- **Layer B — wake gating**: when the previous turn crossed the escalation tier, idle board wakes still happen, but the tail changes from "please dispose or continue" to "this turn is dispatch/read-only — run long actions in the background or via a tab", traced as `wake-gate reason=violation-gate:N`. **Turns started by genuine user input are never gated**; a turn with zero violations resets the counter and lifts the gate.
 
-- **层 A 启动注入**：回合收尾把最终违规计数落盘 `STATE_ROOT/violation-state.json`；下一回合
-  开工时若上一回合已达**升级档**（≥ 软阈值+2），session_start 注入一张 `tab-violation-recall`
-  纪律回顾卡（不碰回合、不耗唤醒预算）。用户发话即失效：注入只说上回合的事。
-  文件损坏/缺失/老格式 → 一律按零违规（不会阻塞开工）。
-- **层 B 唤醒降级**：上一回合过升级档时，idle 看板唤醒照常发生，但尾巴由「请处置或继续」
-  换成「本回合限派单/只读——如需长动作请后台跑或派 tab」，事件留痕
-  `wake-gate reason=violation-gate:N`。**用户真实输入起的回合永不拦**；一次零违规回合计数清零、
-  门自动抬起。
-
-## 开发
+## Development
 
 ```bash
-npm test                          # 纯函数单测（node:test）
-node scripts/e2e-tabs.ts          # 无模型 e2e：spawn/就绪/粘贴
-npx tsx scripts/e2e-adopt.ts      # 无模型 e2e：默认全纳管（自动认领/detach/attach），隔离 tmux 场地
-debug: PI_PPS_DEBUG=1             # 内部诊断输出到 stderr（默认静默）
+npm test                          # pure-function unit tests (node:test)
+node scripts/e2e-tabs.ts          # no-model e2e: spawn / readiness / paste
+npx tsx scripts/e2e-adopt.ts      # no-model e2e: default-managed claim/detach/attach, isolated tmux fixture
+debug: PI_PPS_DEBUG=1             # internal diagnostics to stderr (silent by default)
 ```
 
-### 冒烟脚本（`scripts/`，改产品口径时同单复跑）
+### Smoke scripts (`scripts/` — re-run in the same commit when changing product behavior)
 
-两类：**零模型冒烟**（12 项，隔离 tmp 场地，不发模型、不需要 tmux——`npm run smoke` 跑这一批）
-与**真机 e2e**（`e2e-*`、`smoke-qchannel-tui.mjs`，需 tmux，部分需真模型；按需手动）。
-另有一项归类遗留 `smoke-reopen.ts`（`node --test` 形态，无 tmux、无模型，可单跑，待拍板归位）。
+Two categories: **zero-model smoke** (12 items, isolated tmp fixtures, no model calls, no tmux — `npm run smoke` runs this batch) and **real-machine e2e** (`e2e-*`, `smoke-qchannel-tui.mjs`; need tmux, some need a real model; run manually as needed). One straggler, `smoke-reopen.ts` (`node --test` form, no tmux, no model, runnable standalone; classification pending).
 
 ```bash
-npm run smoke                     # 零模型冒烟全量（12 项，逐条记账，约 11~18s）
-npx tsx scripts/run-smoke.ts smoke-counts smoke-board   # 只跑部分
-node scripts/e2e-route.ts         # 真机 e2e（隔离 tmux socket，零模型）示例
+npm run smoke                     # full zero-model smoke (12 items, individually accounted, ~11–18s)
+npx tsx scripts/run-smoke.ts smoke-counts smoke-board   # run a subset
+node scripts/e2e-route.ts         # real-machine e2e example (isolated tmux socket, zero model)
 ```
 
-`npm run smoke` 跑 `scripts/run-smoke.ts`：逐条串行，**退出码 0 且输出有结论标记**才算过
-（哑绿=失败）；每脚本有断言下限（防悄悄删断言）；90s 超时整组杀；runner 注入
-`PI_PPS_TEST=1` + 事件项目 `smoke-junk` + 兜底隔离 STATE_ROOT（`.tmp/`）。真机 e2e 层
-（`e2e-*`、`smoke-qchannel-tui.mjs`）不进本入口，按需手动。
+`npm run smoke` runs `scripts/run-smoke.ts`: serially, one by one — **exit code 0 AND a conclusion marker in the output** is required to count as passing (silent green = failure); each script has a minimum assertion count (guards against quietly deleting assertions); a 90s timeout kills the whole batch; the runner injects `PI_PPS_TEST=1` + event project `smoke-junk` + an isolated fallback STATE_ROOT (`.tmp/`). Real-machine e2e (`e2e-*`, `smoke-qchannel-tui.mjs`) is not part of this entry point and runs manually as needed.
 
-#### 各脚本覆盖什么 / 哪些需 tmux
+#### What each script guards / what needs tmux
 
-**全部 12 项都不需要 tmux、不需要模型、不需要 pi 进程**——它们跑在隔离 tmp 场地
-（`mkdtemp` + 兜底 `STATE_ROOT`）。tmux 只出现在夹具文本与假替身里（如
-`smoke-board-zones` 手工构造 `OwnershipContext`、`smoke-downlink` 用 `fakeTmux`）。
+**None of the 12 smoke items need tmux, a model, or a pi process** — they run in isolated tmp fixtures (`mkdtemp` + fallback `STATE_ROOT`). tmux appears only in fixture text and fake stand-ins (e.g. `smoke-board-zones` hand-builds an `OwnershipContext`, `smoke-downlink` uses a `fakeTmux`).
 
-| 脚本 | 守什么（变了就得同步改断言的面） |
+| Script | What it guards (change the assertions in the same commit if the behavior changes) |
 |---|---|
-| `smoke-17.ts` | 信封结构化（必需字段/缺字段留 —/截断标记）、§6 处置台账（入账→ack 五档→幂等→open item）、§8-4 系统通知入队 |
-| `smoke-align.ts` | COMM-ARCH-V2 对齐：接收人列表、懒注入预算折叠、死信口径、`from=user` 作者标记 |
-| `smoke-board.ts` | `tab_board` 工具路径 ≡ `/tab-board` 命令路径逐行一致（+ 非空渲染、缺 ownership 必生差异的否定对照） |
-| `smoke-board-zones.ts` | 看板三区呈现（活窗区/挂账区/历史折叠）+ 存活核对行口径 |
-| `smoke-counts.ts` | 注入面零改写（前缀字节不变、零 `context_edit`）、`turn_end` 边界、⚑ 计数真源 `countsLine` |
-| `smoke-delivery.ts` | `agent_settled` → 机械投递全回路（三种 kind + 未分类兜底） |
-| `smoke-downlink.ts` | 建窗与投递分离、任务书原样注入、取件恰好一次、队列按会话隔离、下行 TTL 收尾 |
-| `smoke-guard20-coexist.ts` | 护栏 20 收窄 × 席位唯一（PM 与同仓活工人共存放行、PM 不放松、工人×工人互斥） |
-| `smoke-origin-budget.ts` | origin 回合预算：无配置场地第 3 次长动作出软提醒且不拦截、老配置字段容忍忽略 |
-| `smoke-retire.ts` | **退役≠移除**：三个退役面在**运行时注册表**里仍注册、description 即退役口径、`execute` 无投递副作用（体内零投递原语）、`--close` 保留、harvest 撤除、settle 接 |
-| `smoke-seat-pm.ts` | SEAT-SINGLE-PM 路径 A：同项目活正席时拒开新管家席、`go` 切焦零下行 |
-| `events-smoke.ts` | 事件日志与旧存储真机对照（`downlink`/`consume` 同 id 同序） |
+| `smoke-17.ts` | envelope structure (required fields / missing-field dash / truncation markers), §6 disposition ledger (record → ack five outcomes → idempotency → open items), §8-4 system notification enqueue |
+| `smoke-align.ts` | COMM-ARCH-V2 alignment: recipient lists, lazy-injection budget folding, dead-letter semantics, `from=user` authorship markers |
+| `smoke-board.ts` | `tab_board` tool path ≡ `/tab-board` command path, line by line (+ non-empty rendering, and a negative control: missing ownership must produce a diff) |
+| `smoke-board-zones.ts` | board three-zone presentation (live / debt / folded history) + liveness-check row semantics |
+| `smoke-counts.ts` | injection surface is zero-rewrite (prefix bytes unchanged, zero `context_edit`), `turn_end` boundary, `countsLine` as the ⚑ source of truth |
+| `smoke-delivery.ts` | `agent_settled` → mechanical delivery full loop (three kinds + unclassified fallback) |
+| `smoke-downlink.ts` | window creation vs. delivery separation, task book injected verbatim, exactly-once pickup, per-session queue isolation, downlink TTL cleanup |
+| `smoke-guard20-coexist.ts` | guard 20 narrowing × seat uniqueness (PM coexisting with a live worker of the same repo is allowed, PM is not relaxed, worker × worker is mutually exclusive) |
+| `smoke-origin-budget.ts` | origin turn budget: on a config-free fixture the 3rd long action emits a soft reminder without blocking; legacy config fields are tolerated and ignored |
+| `smoke-retire.ts` | **retired ≠ removed**: three retired surfaces are still registered in the runtime registry, description = retirement semantics, `execute` has no delivery side effects (zero delivery primitives in-body), `--close` preserved, harvest removed, settle wired |
+| `smoke-seat-pm.ts` | SEAT-SINGLE-PM path A: a live steward seat in the same project refuses a new PM seat; `go` focus switch does zero downlink |
+| `events-smoke.ts` | event log vs. legacy storage on a real machine (`downlink`/`consume` same id, same order) |
 
-**不在 `npm run smoke` 内**（需 tmux/真模型故按需手动，或属归类遗留）：
+**Not in `npm run smoke`** (need tmux / a real model, so manual as needed; or classification pending):
 
-| 脚本 | 需要什么 |
+| Script | Needs |
 |---|---|
-| `e2e-tabs.ts` / `e2e-marker.ts` / `e2e-route.ts` | **tmux**（真起 pi TUI 验就绪/面包屑/路由），**零模型** |
-| `e2e-adopt.ts` | **tmux**（默认全纳管：自动认领 / `/detach` / `/attach` 重新纳管 / 本席不认领），**零模型**；`/tmp` 隔离场地（临时 HOME + `PI_CODING_AGENT_DIR`） |
-| `e2e-model.ts` / `e2e-handoff.ts` | tmux + **真模型**（要真跑一个模型回合验 `--model` 生效 / handoff 简报） |
-| `smoke-qchannel-tui.mjs` | tmux + 两个真 pi 进程 + 真模型（提问→答复→@me 全链路） |
-| `smoke-reopen.ts` | 无 tmux，但是 `node --test` 形态（可单跑；归类遗留待拍板） |
+| `e2e-tabs.ts` / `e2e-marker.ts` / `e2e-route.ts` | **tmux** (boots a real pi TUI to verify readiness / breadcrumbs / routing), **zero model** |
+| `e2e-adopt.ts` | **tmux** (default-managed: auto-claim / `/detach` / `/attach` re-manage / own seat not claimed), **zero model**; `/tmp` isolated fixture (temp HOME + `PI_CODING_AGENT_DIR`) |
+| `e2e-model.ts` / `e2e-handoff.ts` | tmux + **real model** (runs a real model turn to verify `--model` / handoff briefs) |
+| `smoke-qchannel-tui.mjs` | tmux + two real pi processes + a real model (question → reply → @me full chain) |
+| `smoke-reopen.ts` | no tmux, but `node --test` form (runnable standalone; classification pending) |
 
-**改哪就跑**：动 `board/`、`domain/`、`delivery/`、`dispatch/`、`infra/`、`tools/`、`handlers.ts`、
-`commands.ts` 或任一脚本 → 必跑 `npm run smoke`（纪律正本 `docs/ARCHITECTURE.md` §11）。
+**Change what, run what**: touching `board/`, `domain/`, `delivery/`, `dispatch/`, `infra/`, `tools/`, `handlers.ts`, `commands.ts` or any script → always run `npm run smoke`.
 
-纪律（详见 `docs/ARCHITECTURE.md` §11）：
+Discipline (see the internal design docs for the full record):
 
-- 脚本断言写的是**产品现状**：产品口径变更（重构路径、解析口径、字段/入口退役）必须同单
-  改脚本断言；断了无人复跑即「守卫自己坏了」（2026-11-17 体检：12 冒烟中 3 真坏）。
-- 不许为了让脚本通过改产品代码；发现产品缺陷上报，不在脚本单里动手。
-- 隔离场地是硬要求：`mkdtemp` + `PI_TAB_ORCHESTRA_STATE_ROOT`/台账目录指 tmp，禁写
-  `~/.pi/agent/pi-tab-orchestra`。
+- Script assertions describe **current product behavior**: product-semantics changes (refactored paths, parsing semantics, field/entry retirement) must update the script assertions in the same commit; guards left broken are "guards that broke themselves".
+- Never change product code to make a script pass; report product defects instead of patching them inside the script's commit.
+- Isolated fixtures are a hard requirement: `mkdtemp` + `PI_TAB_ORCHESTRA_STATE_ROOT`/ledger dirs pointed at tmp; never write the real `~/.pi/agent/pi-tab-orchestra`.
 
-全回路验证靠真实模型调用与实际使用。新会话的标签、投递记录、面包屑等状态存于 `~/.pi/agent/pi-tab-orchestra/`，格式变更向后兼容（老 tab 进程可能仍在跑）。
+Full-loop verification relies on real model calls and real usage. Labels, delivery records, breadcrumbs and other state for new sessions live in `~/.pi/agent/pi-tab-orchestra/`; format changes must stay backward-compatible (old tab processes may still be running).
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE).
