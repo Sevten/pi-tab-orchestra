@@ -463,12 +463,12 @@ test("⑩ 呈现形态终态（2026-11-26 职责分离）：短拒逐字 + 卡�
 	assert.match(handlers, /if \(rv\.card && rv\.terminate !== true\) \{[\s\S]{0,600}bashBudgetCardText\(rv\.card!, s\.bashBudgetConfig\)[\s\S]{0,300}triggerTurn: false/, "次数维卡按状态机 rv.card 判，terminate 不发");
 	assert.match(handlers, /bashBudgetShortRejectText\(s\.bashBudget\)/, "次数维短拒带豁免状态（三短句分发）");
 	// 时间维同构
-	assert.match(handlers, /if \(tv\.card && tv\.terminate !== true\) \{[\s\S]{0,600}timeBudgetCardText\(s\.timeBudgetConfig, frontMs\)[\s\S]{0,300}triggerTurn: false/, "时间维卡按状态机 tv.card 判，terminate 不发");
-	assert.match(handlers, /timeBudgetShortRejectText\(s\.timeBudgetConfig\)/, "时间维短拒带配置");
+	assert.match(handlers, /if \(tv\.card && tv\.terminate !== true\) \{[\s\S]{0,600}timeBudgetCardText\(tcfg!, frontMs\)[\s\S]{0,300}triggerTurn: false/, "时间维卡按状态机 tv.card 判，terminate 不发（/budget 覆盖层：配置经 tcfg 读取层）");
+	assert.match(handlers, /timeBudgetShortRejectText\(tcfg!\)/, "时间维短拒带配置（/budget 覆盖层 tcfg）");
 
 	// 同一事件不双发：每个拒绝分支至多一次 sendMessage
 	const countBranch = handlers.match(/emitBashBudgetEvent\("reject"[\s\S]{0,1600}?bashBudgetShortRejectText\(s\.bashBudget\)/)![0];
 	assert.equal(countBranch.match(/MSG_DISCIPLINE_NOTICE/g)?.length, 1, "次数维拒绝分支单卡不双发");
-	const timeBranch = handlers.match(/emitTimeBudgetEvent\("time-reject"[\s\S]{0,1600}?timeBudgetShortRejectText\(s\.timeBudgetConfig\)/)![0];
+	const timeBranch = handlers.match(/emitTimeBudgetEvent\("time-reject"[\s\S]{0,1600}?timeBudgetShortRejectText\(tcfg!\)/)![0];
 	assert.equal(timeBranch.match(/MSG_DISCIPLINE_NOTICE/g)?.length, 1, "时间维拒绝分支单卡不双发");
 });
