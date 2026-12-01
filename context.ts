@@ -200,7 +200,7 @@ export const resolveManagedSocket = (
 			// 「regisry 有没有这一行」与「会话身份是否可寻」（ctl socket 寻址）。
 			error:
 				`Error: window ${windowId} is not a managed tab (unknown, closed, or excluded from management). ` +
-					`Run list_tabs to see what is managed; a newly opened pi window is auto-adopted within ~15 s.`,
+					`A newly opened pi window is auto-adopted within ~15 s; check tab_board for current identities.`,
 		};
 const sessionId = tab.sessionFile ? sessionIdFromSessionFile(tab.sessionFile) : tab.sessionId;
 	if (!sessionId)
@@ -251,7 +251,7 @@ export const assertDownlinkTargetAnchored = (
 	if (!tab)
 		return (
 			`Error: window ${windowId} is not a managed tab (unknown, closed, or excluded from management). ` +
-			`Run list_tabs to see what is managed; a newly opened pi window is auto-adopted within ~15 s.`
+			`A newly opened pi window is auto-adopted within ~15 s; check tab_board for current identities.`
 		);
 	const liveMatch =
 		!tab.releasedAt &&

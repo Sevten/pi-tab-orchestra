@@ -403,7 +403,7 @@ export function resolveLiveTargetByLabel(
 		return {
 			ok: false,
 			error:
-				`Error: no registry row matches label "${raw}". Run tab_board / list_tabs for live labels; ` +
+				`Error: no registry row matches label "${raw}". Run tab_board for current identities; ` +
 				`refusing to guess a delivery target.`,
 		};
 	}
