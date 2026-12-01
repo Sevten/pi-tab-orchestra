@@ -60,25 +60,31 @@ export type SessionFileIdOf = (sessionFile: string) => string | undefined;
 
 /**
  * 从会话事件日志判退场（轻量替代整链 readProjection）：该 sessionId 最新
- * exit/close 事件晚于最新 spawn/adopt/reopen 即已退。日志读失败 = 不可判定
+ * exit/close 事件晚于最新 spawn/adopt/reopen 即已退。时间戳相同（同毫秒落盘）
+ * 时按日志顺序判（后落盘者胜——文件序是真实发生序）。日志读失败 = 不可判定
  * （返回空集，保守不标已退）。
  */
 export function collectExitedSessionIds(stateRoot: string): Set<string> {
 	const out = new Set<string>();
 	try {
 		const events = readEvents(resolveEventsRoot(undefined, stateRoot));
-		const last: Record<string, { terminal: number; lifecycle: number }> = {};
-		for (const e of events) {
+		const last: Record<string, { terminal: number; lifecycle: number; terminalIdx: number; lifecycleIdx: number }> = {};
+		for (const [idx, e] of events.entries()) {
 			const sid = typeof e.sessionId === "string" ? e.sessionId : "";
 			if (!sid) continue;
 			const t = Date.parse(e.at);
 			if (!Number.isFinite(t)) continue;
-			const rec = (last[sid] ??= { terminal: 0, lifecycle: 0 });
-			if (e.type === "exit" || e.type === "close") rec.terminal = Math.max(rec.terminal, t);
-			else if (e.type === "spawn" || e.type === "adopt" || e.type === "reopen") rec.lifecycle = Math.max(rec.lifecycle, t);
+			const rec = (last[sid] ??= { terminal: 0, lifecycle: 0, terminalIdx: -1, lifecycleIdx: -1 });
+			if (e.type === "exit" || e.type === "close") {
+				rec.terminal = Math.max(rec.terminal, t);
+				rec.terminalIdx = idx;
+			} else if (e.type === "spawn" || e.type === "adopt" || e.type === "reopen") {
+				rec.lifecycle = Math.max(rec.lifecycle, t);
+				rec.lifecycleIdx = idx;
+			}
 		}
 		for (const [sid, r] of Object.entries(last)) {
-			if (r.terminal > r.lifecycle) out.add(sid);
+			if (r.terminal > r.lifecycle || (r.terminal === r.lifecycle && r.terminalIdx > r.lifecycleIdx)) out.add(sid);
 		}
 	} catch {
 		/* 事件日志不可读：不可判定，保守不标已退 */
