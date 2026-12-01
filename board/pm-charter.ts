@@ -28,8 +28,10 @@ import type { ExtensionState } from "../context.ts";
 import { Box, Text } from "@earendil-works/pi-tui";
 
 export const MSG_PM_CHARTER = "pm-charter";
-/** 章程全文正本（枢纽仓 docs；读不到时 /pm-charter 退化为内置块）。 */
-export const CHARTER_DOC_PATH = "/opt/workspace/projects/pi-tab-orchestra/docs/CHARTER-PM.md";
+/** 章程全文正本（枢纽仓 docs；读不到时 /pm-charter 退化为内置块）。
+ *  env 覆盖（PI_PPS_CHARTER_DOC，测试缝/非本机部署缝）：逐调用读——与
+ *  STATE_ROOT 同族口径，测试用 fixture 章程文件密封，不依赖本机绝对路径。 */
+export const CHARTER_DOC_PATH = process.env["PI_PPS_CHARTER_DOC"] ?? "/opt/workspace/projects/pi-tab-orchestra/docs/CHARTER-PM.md";
 
 export type Role = "origin" | "worker" | "pm";
 

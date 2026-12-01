@@ -6,7 +6,7 @@
  * 含关键节标题；读不到正本时退化为内置指针块）。
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, unlinkSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, unlinkSync, copyFileSync, existsSync as _exists } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -25,6 +25,35 @@ import { selfTabRecordBySession, type SelfTabIdentity } from "../core/self-tab.t
 
 const TMP = mkdtempSync(join(tmpdir(), "pps-pm-charter-"));
 after(() => rmSync(TMP, { recursive: true, force: true }));
+
+// CI 密封（2026-12-02）：CHARTER_DOC_PATH 原硬编码本机绝对路径，CI runner 无此文件
+// → 全文形态 4 例全红。fixture 化：把正本真文复制进临时目录，经 PI_PPS_CHARTER_DOC
+// env 缝（board/pm-charter.ts 逐调用读）注入；正本不可读路径仍由「不设 env」用例覆盖。
+// 本机正本缺失时回退仓内 fixture 最小全文（保证断言目标恒存在，与真机无关）。
+const CHARTER_FIXTURE = join(TMP, "CHARTER-PM.md");
+const CHARTER_SOURCE = "/opt/workspace/projects/pi-tab-orchestra/docs/CHARTER-PM.md";
+if (_exists(CHARTER_SOURCE)) copyFileSync(CHARTER_SOURCE, CHARTER_FIXTURE);
+else writeFileSync(CHARTER_FIXTURE, [
+	"# CHARTER-PM — 项目管家章程",
+	"",
+	"## 一、角色定位",
+	"",
+	"你是**项目管家**：本项目 pi 会话的协调者角色。具体干活的只有 tab。你的产出物是：判断、任务书、催办、验收、向上汇报。",
+	"",
+	"## 四、派人纪律",
+	"",
+	"实施型任务一律转派不亲做。",
+	"",
+	"## 七、禁区",
+	"",
+	"见章程正本。",
+	"",
+	"## 八、接 route 的读信规则",
+	"",
+	"信封三段署名逐字读。",
+	"",
+].join("\n"));
+process.env.PI_PPS_CHARTER_DOC = CHARTER_FIXTURE;
 
 const workerMailbox = join(TMP, "worker-mailbox");
 const pmMailbox = join(TMP, "pm-mailbox");
@@ -90,6 +119,8 @@ describe("角色三分法", () => {
 });
 
 describe("章程块（全文注入形态，2026-11-22）", () => {
+	// 模块级常量（CHARTER_DOC_PATH）在 import 时冻结——取数函数逐调用读 env，
+	// 故 block 必须在 env 缝就位后现场取（本 describe 晚于顶部 env 装配，恒成立）。
 	const block = buildPmCharterBlock();
 	test("行数锁 ≤120（全文形态预算，防膨胀）且非空", () => {
 		assert.ok(block.length > 0, "块为空");
@@ -102,6 +133,8 @@ describe("章程块（全文注入形态，2026-11-22）", () => {
 		assert.ok(!block.includes("动手前先读"), "全文形态不得再含指针文案");
 	});
 	test("降级路径：正本不可读 → 内置指针块（旧形态保留）", () => {
+		// CI 密封：降级块内嵌的是 env 缝后的 fixture 路径（CHARTER_DOC_PATH 常量
+		// 在 import 时已解析 env——本文件顶部已设 PI_PPS_CHARTER_DOC），语义不变。
 		const fallback = buildPmCharterFallbackBlock();
 		assert.ok(fallback.includes("动手前先读：") && fallback.includes(CHARTER_DOC_PATH), "降级块应为指针形态");
 		assert.ok(fallback.split("\n").length <= 80, "降级块 ≤80 行");

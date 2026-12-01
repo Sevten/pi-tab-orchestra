@@ -97,7 +97,18 @@ export function selfProject(cwd: string): string {
  * 判据锚点）：本会话归属项目 = /opt/workspace/steward → M1 / M5 / history-lineage
  * 三道门禁直接放行（正权监督面）。豁免只给 steward 项目归属的行，不给普通窗。
  */
-export const STEWARD_HOME_PROJECT = "/opt/workspace/steward";
+/**
+ * 大管家席位项目目录（运维域）。
+ * env 覆盖（PI_PPS_STEWARD_HOME，测试缝/非本机部署缝）：**逐调用读**——本模块
+ * 被 tools/spawn 等测试文件顶层 import，模块级常量会在测试装配 env 之前冻结。
+ * 与 resolveStateRoot（domain/dispositions.ts）同族口径。
+ */
+export const STEWARD_HOME_PROJECT_DEFAULT = "/opt/workspace/steward";
+export function stewardHomeProject(env: Record<string, string | undefined> = process.env): string {
+	return env["PI_PPS_STEWARD_HOME"] || STEWARD_HOME_PROJECT_DEFAULT;
+}
+/** 兼容面：既有消费点仍按常量形态引用（值 = 缺省正本路径）。 */
+export const STEWARD_HOME_PROJECT = STEWARD_HOME_PROJECT_DEFAULT;
 
 /**
  * 调用者角色的归属项目（角色判定口径的落点）：调用会话命中本项目活窗记录

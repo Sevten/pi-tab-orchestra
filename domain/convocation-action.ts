@@ -23,7 +23,7 @@
  * 红线：纯函数、零 LLM、零写路径；registry 格式零变更。
  */
 
-import { sameProject, guardEnabled, sessionHomeProject, selfProject, STEWARD_HOME_PROJECT } from "./convocation.ts";
+import { sameProject, guardEnabled, sessionHomeProject, selfProject, stewardHomeProject } from "./convocation.ts";
 
 /** registry 行的只读投影（TabRecord 子集，测试可注入）。 */
 export interface ActionRegistryRow {
@@ -84,7 +84,7 @@ export function callerOwnsRow(
  */
 export function stewardExempt(roleProject: string | undefined): boolean {
 	if (!roleProject) return false;
-	return sameProject(roleProject, STEWARD_HOME_PROJECT);
+	return sameProject(roleProject, stewardHomeProject());
 }
 
 /**

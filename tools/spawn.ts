@@ -34,7 +34,7 @@ import { anchorWakeBaseline } from "../board/board.ts";
 import { readFileSync } from "node:fs";
 import {type TabRecord} from "../domain/registry.ts";
 import {callerIsProjectPm, pmRolesToDemote, resolveRole, roleSetPatch, workerSpawnBlockers} from "../domain/role.ts";
-import { boundaryGuide, callerRole, guardEnabled, isForeignProject, sameHome, sameProject, STEWARD_HOME_PROJECT } from "../domain/convocation.ts";
+import { boundaryGuide, callerRole, guardEnabled, isForeignProject, sameHome, sameProject, stewardHomeProject } from "../domain/convocation.ts";
 import { resolveStewardRef, type EntryLike } from "../core/breadcrumbs.ts";
 import { emitEvent } from "../core/events.ts";
 import { downlinkPending, discardDownlink } from "../delivery/downlink.ts";
@@ -70,7 +70,7 @@ export function convocationSpawnError(
 	if (!guardEnabled(opts.env)) return undefined;
 	// 大管家显式化（角色单字段化④）：steward = 本进程项目归属 steward 项目。
 	const cwd = process.cwd();
-	const stewardHome = sameProject(cwd, STEWARD_HOME_PROJECT) ? cwd : undefined;
+	const stewardHome = sameProject(cwd, stewardHomeProject()) ? cwd : undefined;
 	const role = callerRole(tabs, {
 		callerSessionId: opts.callerSessionId,
 		stewardRef: opts.stewardRef,

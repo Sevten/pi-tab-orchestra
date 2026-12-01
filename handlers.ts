@@ -94,7 +94,7 @@ import {
 
 import { POLICY_ENV_VAR, type EntryLike } from "./dispatch/dispatch.ts";
 import { loadMergedDeliveryLedger } from "./domain/dispositions.ts";
-import { MegaphoneCounter, callerRole, convocationToolError, guardEnabled, megaphoneHint, selfProject, sameProject, STEWARD_HOME_PROJECT } from "./domain/convocation.ts";
+import { MegaphoneCounter, callerRole, convocationToolError, guardEnabled, megaphoneHint, selfProject, sameProject, stewardHomeProject } from "./domain/convocation.ts";
 import {
 	SnapshotState,
 	ctlSocketPath,
@@ -180,7 +180,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		try {
 			const inReg = s.registry.load(); // 只读在册记录——reconcile([]) 会把整份 registry 清空（2026-11-20 排查单根因，勿改回）
 			const cwd = process.cwd();
-			const stewardHome = sameProject(cwd, STEWARD_HOME_PROJECT) ? cwd : undefined;
+			const stewardHome = sameProject(cwd, stewardHomeProject()) ? cwd : undefined;
 			return callerRole(inReg, {
 				callerSessionId: ctx.sessionManager.getSessionId(),
 				stewardRef: resolveStewardRef(ctx.sessionManager.getEntries() as EntryLike[]),
