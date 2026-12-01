@@ -38,6 +38,16 @@ import { projectName, type DispatchPlan } from "./dispatch/dispatch.ts";
 import { resolveSeat } from "./domain/seat.ts";
 import { isUnattended, setUnattended } from "./domain/unattended.ts";
 import {
+	budgetSetText,
+	budgetStatusText,
+	effectiveCountBudget,
+	effectiveTimeBudget,
+	getBudgetOverride,
+	parseBudgetArgs,
+	setBudgetOverride,
+	type BashBudgetOverride,
+} from "./domain/bash-budget.ts";
+import {
 	GUARD_OFF_DEFAULT_MIN,
 	guardWindowActive,
 	parseGuardOffArg,
@@ -758,6 +768,50 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			const st = setGuardOffWindow(parsed.min);
 			const hhmm = new Date(st.until).toLocaleTimeString("zh-CN", { hour12: false });
 			notifyQuiet(ctx, `护栏已临时放开至 ${hhmm}（${Math.round(parsed.min)} 分钟）——projects 域内拦截暂停；到期自动恢复，/guard-off cancel 立即恢复`, "info");
+		},
+	});
+
+	// bash 预算闸运行时开关（2026-12-01 拍板：闸门降级为可选项）：/budget 查询/
+	// off/on/改额。状态存进程内单例（domain/bash-budget.ts getBudgetOverride，
+	// 不落盘，重启回默认，与 /unattended 同款知情默认）；override 是读取层分支，
+	// 拦截面状态机主体不动（红线）。本回合立即生效；跨回合持续（reset 只重置计数，
+	// 不清 override）。
+	pi.registerCommand("budget", {
+		description:
+			"Bash budget gate runtime control: /budget shows state; off = both dims off; on = defaults (3/turn, 60s, warn 30s); N = count/turn; N Ms = count + time; count|time off|on|N. Not persisted — resets on restart",
+		handler: async (args, ctx) => {
+			const raw = args ?? "";
+			const plan = parseBudgetArgs(raw);
+			if (plan.kind === "usage") {
+				notifyQuiet(ctx, `usage: /budget [off|on|N|N <120s|120>|count off|on|N|time off|on|S] — got "${plan.got}"`, "error");
+				return;
+			}
+			if (plan.kind === "show") {
+				notifyQuiet(ctx, budgetStatusText({
+					override: getBudgetOverride(),
+					countBudget: effectiveCountBudget(getBudgetOverride(), s.bashBudgetConfig),
+					exemptUsed: s.bashBudget?.exemptUsed ?? false,
+					frontMs: s.timeBudget?.frontMs ?? 0,
+					timeCfg: effectiveTimeBudget(getBudgetOverride(), s.timeBudgetConfig),
+				}), "info");
+				return;
+			}
+			// set 形态：空 override = on（恢复默认 → null）；否则合并进现有 override
+			//（单维 on = 清该维，其余维不动）。
+			if (Object.keys(plan.override).length === 0) {
+				setBudgetOverride(null);
+			} else {
+				const next: BashBudgetOverride = { ...(getBudgetOverride() ?? {}) };
+				for (const [k, v] of Object.entries(plan.override)) {
+					if (v === undefined) delete next[k as keyof BashBudgetOverride];
+					else next[k as keyof BashBudgetOverride] = v as never;
+				}
+				setBudgetOverride(Object.keys(next).length === 0 ? null : next);
+			}
+			try {
+				emitEvent({ type: "system", subtype: "budget-set", by: "user:/budget", note: raw.trim() });
+			} catch { /* 留痕失败不影响切换 */ }
+			notifyQuiet(ctx, budgetSetText(getBudgetOverride()), "info");
 		},
 	});
 

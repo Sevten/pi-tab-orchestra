@@ -279,7 +279,7 @@ describe("追加② @N fail-closed 身份核验（2026-11-29 20:45 拍板）", (
 });
 
 describe("追加②(b) 看板行短 session id（renderBoard）", () => {
-	it("running 行标签附短 id；非 running 行不附（history 不重写）", async () => {
+	it("running 行标签不含短 session id（标签列瘦身单 2026-12-01：短 id 呈现面退役，回落任务 slug）", async () => {
 		const { renderBoard, countsLine } = await import("../domain/board/board-render.ts");
 		const rec = (over: Record<string, unknown>) => ({
 			label: "w1", project: "p", status: "running", lastAt: "",
@@ -289,8 +289,10 @@ describe("追加②(b) 看板行短 session id（renderBoard）", () => {
 			[rec({ sessionId: "01a2063b-8141-77fd-8020-75fdca5314f5" }), rec({ label: "w2", sessionId: "01a226f0-48da-7659-8c51-308b32c7fd4f" }), rec({ label: "old-1", status: "exited", exitedAt: "2026-01-01T00:00:00Z", sessionId: "01addddd-dddd-dddd-dddd-dddddddddddd" })],
 			{},
 		);
-		assert.match(text, /w1 \(01a2063b\)/, "running 行附短 id");
-		assert.match(text, /w2 \(01a226f0\)/);
-		assert.doesNotMatch(text, /old-1 \(01addddd\)/, "history 行不附短 id（历史不重写）");
+		assert.match(text, /\| w1 +\|/, "running 行标签 = slug 原样");
+		assert.match(text, /\| w2 +\|/);
+		assert.doesNotMatch(text, /\(01a2063b\)/, "短 session id 不再附（呈现面退役）");
+		assert.doesNotMatch(text, /\(01a226f0\)/);
+		assert.doesNotMatch(text, /\(01addddd\)/);
 	});
 });
