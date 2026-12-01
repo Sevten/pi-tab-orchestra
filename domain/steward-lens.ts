@@ -84,12 +84,12 @@ export function collectRouteEdges(stateRoot: string): StewardEdge[] {
  */
 export function renderLedgerBlock(
 	edges: StewardEdge[],
-	opts?: { recentN?: number; /** 活席标签集：只全列涉及活席的边，其余折叠为一行计数（2026-11-19）。 */
+	opts?: { recentN?: number; /** 活窗标签集：只全列涉及活窗的边，其余折叠为一行计数（2026-11-19）。 */
 	activeLabels?: ReadonlySet<string> },
 ): string {
 	const n = opts?.recentN ?? LEDGER_RECENT_N;
 	const active = opts?.activeLabels;
-	// 活席过滤（展示层口径）：涉及活席（to 或 from 在活席集）的边全列，陈旧边折叠计数；不传则维持旧行为。
+	// 活窗过滤（展示层口径）：涉及活窗（to 或 from 在活窗集）的边全列，陈旧边折叠计数；不传则维持旧行为。
 	const live = active ? edges.filter((e) => active.has(e.to) || active.has(e.from)) : edges;
 	const staleCount = active ? edges.length - live.length : 0;
 	if (live.length === 0) {
@@ -122,7 +122,7 @@ export type StewardPhase = "活跃" | "空闲" | "失活";
 export interface StewardRollupRow {
 	project: string;
 	phase: StewardPhase;
-	/** ● = 对话席位（收到过路由边）；■ = 纯执行（只有派遣）。 */
+	/** ● = 对话角色（收到过路由边）；■ = 纯执行（只有派遣）。 */
 	mark: "●" | "■";
 	tabs: number;
 	flag: number;

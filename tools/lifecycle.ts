@@ -48,7 +48,7 @@ import { notifyQuiet } from "../core/ui-util.ts";
 import { makeSpawnVersionDeps, startSpawnVersionCheck } from "../core/spawn-version-check.ts";
 import { readMergedLedger } from "../board/board.ts";
 import { openRegistry } from "../domain/registry.ts";
-import { translateWindowIdsInMessage, windowDisplayForm } from "../domain/seat.ts";
+import { translateWindowIdsInMessage, windowDisplayForm } from "../domain/role.ts";
 import { resolveTabAddress, type AddressableRow } from "../domain/tab-address.ts";
 import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
 import {
@@ -320,7 +320,7 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 			if (!closeAddr.ok) return textResult(closeAddr.error);
 			const closeWindowId = closeAddr.row.windowId;
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导；血缘窗/
-			// 本席项目行/无主行放行。逃生口 PI_PPS_CONVOCATION_GUARD=off。
+			// 本会话项目行/无主行放行。逃生口 PI_PPS_CONVOCATION_GUARD=off。
 			const closeDeny = checkHandsOnTarget("tab_close", closeWindowId, {
 				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
 				callerProject: deriveActionCallerProject(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),

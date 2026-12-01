@@ -1,17 +1,17 @@
 /**
- * convocation — 召集制机械面（补录六十二拍板，2026-11-20）：M1 席位文件边界护栏、
+ * convocation — 召集制机械面（补录六十二拍板，2026-11-20）：M1 角色文件边界护栏、
  * M2 tab_spawn 越界拒绝、M3 传声筒计数、M4 /route 命令的**共享机械判定**层。
  *
  * 设计要点（全部纯函数/进程内状态，零 LLM、零告警）：
- * - 席位判定口径（席位模型坍缩·阶段一 2026-11-25）：registry 单字段 seat 现势——
- *   调用者会话命中本项目活席记录且 seat=pm → 本项目管家席；否则按 enter 面包屑回溯的派遣方
- *   目录（isStewardLens 同款「无 enter + 无派遣标记 = origin」口径）判大管家席。
- *   不裸信 env/启发式单一信号，与 SEAT-SINGLE-PM 优先级链一致。
- * - 拦截面（M1/M2）：M1 = registry 已知项目清单 ∩ 非本席自身项目；M2（PM/worker）
+ * - 角色判定口径（角色单字段化 2026-11-25）：registry 单字段 role 现势——
+ *   调用者会话命中本项目活窗记录且 role=pm → 本项目管家；否则按 enter 面包屑回溯的派遣方
+ *   目录（isStewardLens 同款「无 enter + 无派遣标记 = origin」口径）判大管家。
+ *   不裸信 env/启发式单一信号，与 ROLE-SINGLE-PM 优先级链一致。
+ * - 拦截面（M1/M2）：M1 = registry 已知项目清单 ∩ 非本会话自身项目；M2（PM/worker）
  *   = sameHome 之外一律拦（2026-11-28 改写，无主项目首触即拦，knownProjects
  *   仅作文案增强快路径）。ops/services/
  *   research 等机器运维域不在 registry 清单里，M1 天然不拦（M2 spawn 侧运维域
- *   目标同样拒——spawn 进运维域建席不在 PM 派工语义内）。清单来源统一
+ *   目标同样拒——spawn 进运维域建管家不在 PM 派工语义内）。清单来源统一
  *   knownProjects()，测试可注入。
  * - 逃生口（沿用仓内 PI_PPS_* 惯例）：PI_PPS_CONVOCTION_GUARD=off 关 M1/M2
  *   护栏（拼写修正别名一并接受）。护栏定位=教学性反馈，非安全边界，逃生口
@@ -21,11 +21,11 @@
  */
 
 import {type TabRecord} from "./registry.ts";
-import {resolveSeat} from "./seat.ts";
+import {resolveRole} from "./role.ts";
 import {guardWindowActive} from "./guard-off.ts";
 import {emitEvent} from "../core/events.ts";
 import {STATE_ROOT, STATE_ROOT_ENV_VAR} from "./snapshot.ts";
-void resolveSeat;
+void resolveRole;
 
 const strip = (p: string): string => p.replace(/[\\/]+$/, "") || "/";
 
@@ -35,8 +35,8 @@ export function sameProject(a: string, b: string): boolean {
 }
 
 /**
- * 同家判定（2026-11-20 缺陷①拍板）：目标与席项目共享路径前缀（一方向另一方
- * 的直接子路径）→ 同一项目家，不算外国。root 席 spawn code 子目录、code 席
+ * 同家判定（2026-11-20 缺陷①拍板）：目标与归属项目共享路径前缀（一方向另一方
+ * 的直接子路径）→ 同一项目家，不算外国。root 会话 spawn code 子目录、code 会话
  * spawn root 均放行；真他项目仍拦。sameProject（精确等价）语义保留不动。
  */
 export function sameHome(a: string, b: string): boolean {
@@ -87,23 +87,23 @@ export function knownProjects(tabs: TabRecord[]): string[] {
 	return [...new Set(tabs.map((t) => strip(t.project)))];
 }
 
-/** 本进程自身项目目录（steward 席口径；归一化）。 */
+/** 本进程自身项目目录（steward口径；归一化）。 */
 export function selfProject(cwd: string): string {
 	return strip(cwd);
 }
 
 /**
- * steward 大管家正席归属项目（2026-11-20 用户拍板「steward 席豁免」的机械
- * 判据锚点）：本席归属项目 = /opt/workspace/steward → M1 / M5 / history-lineage
- * 三道门禁直接放行（正权监督面）。豁免只给 steward 项目归属的席，不给普通窗。
+ * steward 大管家管家归属项目（2026-11-20 用户拍板「steward豁免」的机械
+ * 判据锚点）：本会话归属项目 = /opt/workspace/steward → M1 / M5 / history-lineage
+ * 三道门禁直接放行（正权监督面）。豁免只给 steward 项目归属的行，不给普通窗。
  */
 export const STEWARD_HOME_PROJECT = "/opt/workspace/steward";
 
 /**
- * 调用者席位的归属项目（席位判定口径的落点）：调用会话命中本项目活席记录
+ * 调用者角色的归属项目（角色判定口径的落点）：调用会话命中本项目活窗记录
  * （sessionId 或 sessionFile uuid 段匹配，callerIsProjectPm 同款匹配）即视为
- * 该项目席位——无论席别（pm 席与普通 worker 席都守自己的项目边界；
- * 大管家席另由 no-enter 口径判定，见 isStewardSeatSession）。
+ * 该项目角色——无论角色（pm 角色与普通 worker都守自己的项目边界；
+ * 大管家另由 no-enter 口径判定，见 isStewardRoleSession）。
  */
 export function sessionHomeProject(
 	tabs: TabRecord[],
@@ -119,24 +119,24 @@ export function sessionHomeProject(
 	return hit ? strip(hit.project) : undefined;
 }
 
-/** 席位判定读点（M1/M2 共用）：返回调用者的席位身份。 */
-export interface CallerSeat {
+/** 角色判定读点（M1/M2 共用）：返回调用者的角色。 */
+export interface CallerRole {
 	kind: "pm" | "worker" | "steward" | "none";
-	/** 席位归属项目目录（归一化）。 */
+	/** 角色归属项目目录（归一化）。 */
 	project?: string;
 }
 
 /**
- * 席位判定（选型说明见文件头）：
- * ① 调用会话命中活席记录 → 该项目席（pm 由单字段 seat 判；worker 席同样在
- *    本席项目内不受 M1/M2 拦截——工人派遣是合法形态，
+ * 角色判定（选型说明见文件头）：
+ * ① 调用会话命中活窗记录 → 该项目会话（pm 由单字段 role 判；worker同样在
+ *    本会话项目内不受 M1/M2 拦截——工人派遣是合法形态，
  *    边界由任务书管辖）；
- * ② 无席记录 + 无 enter 面包屑 + 无派遣标记 → 大管家席（steward，
+ * ② 无行记录 + 无 enter 面包屑 + 无派遣标记 → 大管家（steward，
  *    isStewardLens 同款口径）；
  * ③ 其余（enter 回溯有指针 = 被派遣 tab 自身）→ none（不参与 M1/M2 判定，
  *    worker 护栏由 toolPolicy 管）。
  */
-export function callerSeat(
+export function callerRole(
 	tabs: TabRecord[],
 	opts: {
 		callerSessionId?: string;
@@ -144,21 +144,21 @@ export function callerSeat(
 		 *  「被派遣 tab」的 none 兜底，不再触发 steward 推断。 */
 		stewardRef: unknown;
 		/** 大管家显式化（阶段一④）：调用方判定的本进程归属项目（cwd 归一）。
-		 *  命中 STEWARD_HOME_PROJECT → steward 席；否则无席 = none。 */
+		 *  命中 STEWARD_HOME_PROJECT → steward；否则无行 = none。 */
 		stewardHome?: string;
 		cwd?: string;
 		env?: Record<string, string | undefined>;
 	},
-): CallerSeat {
+): CallerRole {
 	const home = sessionHomeProject(tabs, opts.callerSessionId);
 	if (home) {
 		const rec = tabs.find(
 			(t) => !t.releasedAt && strip(t.project) === home,
 		);
-		return { kind: rec && rec.seat === "pm" ? "pm" : "worker", project: home };
+		return { kind: rec && rec.role === "pm" ? "pm" : "worker", project: home };
 	}
 	// 大管家显式化（阶段一④）：steward 身份由项目归属机械推出——调用方按
-	// STEWARD_HOME_PROJECT 归属判定后走 steward 通道；无席记录 + 无 enter
+	// STEWARD_HOME_PROJECT 归属判定后走 steward 通道；无行记录 + 无 enter
 	// 面包屑不再推断全局 steward（旧启发式已删）。
 	if (opts.stewardHome && sameProject(opts.stewardHome, selfProject(opts.cwd ?? ""))) return { kind: "steward", project: opts.stewardHome };
 	return { kind: "none" };
@@ -166,30 +166,30 @@ export function callerSeat(
 
 /**
  * 目标是否越界（M2 PM/worker 判定，convocation-spawn-firsttouch 2026-11-28 改写）：
- * 拦截 = 目标不与本席项目同家（sameHome 之外一律 foreign，不再以 registry
+ * 拦截 = 目标不与本会话项目同家（sameHome 之外一律 foreign，不再以 registry
  * 在册为条件——原 knownProjects 清单口径下无主项目首触天然不拦，与补录
- * 六十二「删除无管家席项目回退跨项目 tab_spawn」拍板相抵触，@37 实证漏拦）。
- * 无席位项目身份（steward/none）→ false（steward 另有 stewardBlockedTarget
- * 全拦，none 非席位行为不变）。knownProjects 快路径保留作文案增强用。
+ * 六十二「删除无管家项目回退跨项目 tab_spawn」拍板相抵触，@37 实证漏拦）。
+ * 无角色项目身份（steward/none）→ false（steward 另有 stewardBlockedTarget
+ * 全拦，none 非角色行为不变）。knownProjects 快路径保留作文案增强用。
  */
 export function isForeignProject(
 	tabs: TabRecord[],
-	seat: CallerSeat,
+	role: CallerRole,
 	targetPath: string,
 ): boolean {
-	if (!seat.project) return false; // 大管家 steward 席另行全拦（M1 用 steward 参数）
+	if (!role.project) return false; // 大管家 steward另行全拦（M1 用 steward 参数）
 	const t = strip(targetPath);
 	// 2026-11-30 拍板收窄：projects 域外（/tmp、$HOME、ops/services/research 等）
 	// 一律不拦——PM 查证自家 /tmp worktree 属合法回路。
 	if (!inProjectsDomain(t)) return false;
-	if (sameHome(t, seat.project)) return false; // 同家（含子目录）放行，其余一律 foreign
-	// 域内且非同家：仅该项目在册（存在管家席）才拦；无主项目首触不拦（拍板）。
+	if (sameHome(t, role.project)) return false; // 同家（含子目录）放行，其余一律 foreign
+	// 域内且非同家：仅该项目在册（存在管家）才拦；无主项目首触不拦（拍板）。
 	return knownProjects(tabs).includes(projectsDomainKey(t)!);
 }
 
 /**
  * projects 域根（2026-11-30 拍板「召集制护栏误伤面收窄」）：护栏只拦真正的
- * 项目文件接触——目标落在 projects 域且该项目在册（存在管家席）才拦；
+ * 项目文件接触——目标落在 projects 域且该项目在册（存在管家）才拦；
  * /tmp、$HOME 及 projects 域外一切目录不拦（PM 查证自家 worktree 落在
  * /tmp 被子串误拦 4 连拒的收口）。
  */
@@ -238,38 +238,38 @@ export function extractTargetPaths(cmd: string): string[] {
 /**
  * bash 命令目标归属判定（2026-11-30 拍板收窄版，替代「整条命令含项目路径
  * 子串」口径）：提取实际目标路径 → 域外（/tmp、$HOME、projects 之外）放行 →
- * 域内按 projectKey 归属：本席项目（含子目录/worktree 登记匹配由 sameHome +
- * 域外放行覆盖）放行；在册他项目拦；不在册（无管家席）不拦。
+ * 域内按 projectKey 归属：本会话项目（含子目录/worktree 登记匹配由 sameHome +
+ * 域外放行覆盖）放行；在册他项目拦；不在册（无管家）不拦。
  * 无目标路径可提取（纯管道/读 stdin 等）→ 维持现行为（子串保守拦）。
  */
 export function commandTargetBlocked(
 	tabs: TabRecord[],
-	seatProject: string,
+	roleProject: string,
 	cmd: string,
 ): string | undefined {
 	const targets = extractTargetPaths(cmd);
 	if (targets.length === 0) {
-		const hit = knownProjects(tabs).find((k) => !sameHome(k, seatProject) && cmd.includes(k));
+		const hit = knownProjects(tabs).find((k) => !sameHome(k, roleProject) && cmd.includes(k));
 		return hit ? `Error: ${boundaryGuide(cmd)}（命令含项目路径子串）` : undefined;
 	}
 	for (const t of targets) {
 		if (!inProjectsDomain(t)) continue; // /tmp、$HOME 及 projects 域外一切不拦
-		if (sameHome(t, seatProject)) continue; // 本席项目（含子目录）放行
+		if (sameHome(t, roleProject)) continue; // 本会话项目（含子目录）放行
 		const key = projectsDomainKey(t)!;
-		if (!knownProjects(tabs).includes(key)) continue; // 无管家席项目不拦（拍板）
+		if (!knownProjects(tabs).includes(key)) continue; // 无管家项目不拦（拍板）
 		return `Error: ${boundaryGuide(t)}`;
 	}
 	return undefined;
 }
 
-/** M1 大管家席拦截：对一切 registry 已知项目目录零接触（自身目录除外）。 */
+/** M1 大管家拦截：对一切 registry 已知项目目录零接触（自身目录除外）。 */
 export function stewardBlockedTarget(
 	tabs: TabRecord[],
-	seatProject: string,
+	roleProject: string,
 	targetPath: string,
 ): boolean {
 	const t = strip(targetPath);
-	if (sameHome(t, seatProject)) return false; // 同家（含子目录）放行（缺陷①）
+	if (sameHome(t, roleProject)) return false; // 同家（含子目录）放行（缺陷①）
 	return knownProjects(tabs).includes(t);
 }
 
@@ -278,14 +278,14 @@ export function boundaryGuide(target: string): string {
 	return (
 		`目标属其他项目（判定域：projects 域内在册项目；/tmp、$HOME 及 projects 域外目录不拦）：` +
 		`先 route 召集该项目管家（带三段信封）；` +
-		`无管家席项目/不可分割跨项目整体 → 上交大管家，由其在自己目录派 worker；` +
-		`需在该项目建席（无主项目首触）→ 只走 route seat:"pm"（用户名义建席通道）。` +
+		`无管家项目/不可分割跨项目整体 → 上交大管家，由其在自己目录派 worker；` +
+		`需在该项目建管家（无主项目首触）→ 只走 route role:"pm"（用户名义建管家通道）。` +
 		`（召集制护栏·教学性反馈，非安全边界。目标：${target}）`
 	);
 }
 
 /* ------------------------------------------------------------------ */
-/* M1 席位文件边界护栏（教学性）                                         */
+/* M1 角色文件边界护栏（教学性）                                         */
 /* ------------------------------------------------------------------ */
 
 /** M1 拦截面：文件路径工具 + 命令工具（bash 子串形态）。 */
@@ -318,35 +318,35 @@ export function convocationToolError(
 	opts: {
 		toolName: string;
 		input: unknown;
-		/** 本席归属项目（归一化）；无席位身份 → 不拦。steward 席传本进程 cwd。 */
-		seatProject?: string;
+		/** 本会话归属项目（归一化）；无角色 → 不拦。steward传本进程 cwd。 */
+		roleProject?: string;
 		env?: Record<string, string | undefined>;
 	},
 ): string | undefined {
 	if (!guardEnabled(opts.env)) return undefined;
-	if (!opts.seatProject) return undefined; // 无席位身份（被派遣 tab 等）→ 不拦
-	// steward 席豁免（2026-11-20 用户拍板，**收窄版**；与 convocation-action.stewardExempt /
-	// history-lineage.stewardExempt 口径一致，注释互引）：本席归属项目 =
+	if (!opts.roleProject) return undefined; // 无角色（被派遣 tab 等）→ 不拦
+	// steward豁免（2026-11-20 用户拍板，**收窄版**；与 convocation-action.stewardExempt /
+	// history-lineage.stewardExempt 口径一致，注释互引）：本会话归属项目 =
 	// /opt/workspace/steward → 只对 **read** 豁免本纯函数拦截（read 改走
 	// domain/steward-read-quota.ts 的跨项目配额放行，由 handlers 接线，本函数
-	// 不计数）；write/edit/bash/powershell 恢复与其他席一致拦截——原豁免过宽
-	// （steward 可直接改他项目文件 = 绕过管家实施）。判据机械（seatProject
+	// 不计数）；write/edit/bash/powershell 恢复与其他会话一致拦截——原豁免过宽
+	// （steward 可直接改他项目文件 = 绕过管家实施）。判据机械（roleProject
 	// 字符串比对，含末段 slug 等价）。
-	const seatP = opts.seatProject.replace(/[\\/]+$/, "");
-	if (sameProject(seatP, STEWARD_HOME_PROJECT) && opts.toolName === "read") return undefined;
+	const targetP = opts.roleProject.replace(/[\\/]+$/, "");
+	if (sameProject(targetP, STEWARD_HOME_PROJECT) && opts.toolName === "read") return undefined;
 	if (M1_FILE_TOOLS.has(opts.toolName)) {
 		const p = filePathOf(opts.input);
 		if (!p) return undefined;
-		// 命中判据：路径前缀属于某已知项目目录（非本席同家）。
+		// 命中判据：路径前缀属于某已知项目目录（非本会话同家）。
 		const hit = knownProjects(tabs).find(
-			(k) => !sameHome(k, seatP) && (p === k || p.startsWith(k + "/")),
+			(k) => !sameHome(k, targetP) && (p === k || p.startsWith(k + "/")),
 		);
 		return hit ? `Error: ${boundaryGuide(p)}` : undefined;
 	}
 	if (M1_COMMAND_TOOLS.has(opts.toolName)) {
 		const cmd = commandOfInput(opts.input);
 		if (!cmd) return undefined;
-		return commandTargetBlocked(tabs, seatP, cmd);
+		return commandTargetBlocked(tabs, targetP, cmd);
 	}
 	return undefined;
 }
@@ -358,9 +358,9 @@ export function convocationToolError(
 export const MEGAPHONE_ROUND_THRESHOLD = 3;
 
 /**
- * M3 自指豁免判定口径（2026-11-20 排查单 D）：对面席位归属项目 == 本会话归属
- * 项目（本进程 cwd 的归一化项目名）时不计数——与自动认领「本席不自认领」同款
- * 自指豁免。理由：PM 席与自己项目的工人 tab 往返是召集制的常规回路（交付卡片
+ * M3 自指豁免判定口径（2026-11-20 排查单 D）：对面角色归属项目 == 本会话归属
+ * 项目（本进程 cwd 的归一化项目名）时不计数——与自动认领「本会话不自认领」同款
+ * 自指豁免。理由：PM与自己项目的工人 tab 往返是召集制的常规回路（交付卡片
  * 回流/回执消化），不是「替用户跨项目传声」；真机首例触发即为该误报。
  */
 export function isSelfProject(target: string | undefined, ownProject: string | undefined): boolean {
@@ -375,7 +375,7 @@ export class MegaphoneCounter {
 	/** 窗口内是否出现过用户消息（拍板：穿插才提示；纯自主协作不触发）。 */
 	private sawUser = false;
 	private hinted = false;
-	/** 本席归属项目（自指豁免用；缺省 = 不豁免，旧行为不变）。 */
+	/** 本会话归属项目（自指豁免用；缺省 = 不豁免，旧行为不变）。 */
 	private readonly ownProject?: string;
 
 	constructor(ownProject?: string) {
@@ -387,7 +387,7 @@ export class MegaphoneCounter {
 		/* 机械动作不计数：tab_ack / 看板 / 对账等只读记账面 */
 	}
 
-	/** 对席投递（替用户送话）：计一次协作信号。自指（对面席 = 本席项目）不计数。 */
+	/** 对会话投递（替用户送话）：计一次协作信号。自指（对面会话 = 本会话项目）不计数。 */
 	noteDelivery(project: string, label: string): void {
 		if (isSelfProject(project, this.ownProject)) return; // 自指豁免：交付卡片回流不是传声
 		if (strip(project) === strip(this.project ?? "")) {
@@ -403,8 +403,8 @@ export class MegaphoneCounter {
 
 	/**
 	 * 回合结束（2026-11-20 排查单 D 收口）：结算维度改为**当前协作线**（本线 =
-	 * 最近一次跨项目 noteDelivery 开出的线），不再以本席 cwd 项目开线计数——
-	 * 旧接线 turn_end 恒传 cwd 项目，唯一能累积的恰是自指线（PM 席与自己项目
+	 * 最近一次跨项目 noteDelivery 开出的线），不再以本会话 cwd 项目开线计数——
+	 * 旧接线 turn_end 恒传 cwd 项目，唯一能累积的恰是自指线（PM与自己项目
 	 * 工人 tab 的往返），真机首例触发即为该误报。现在：
 	 * - 用户消息穿插 → 窗口重开（rounds 归零）+ 标记在场；
 	 * - 无协作线 → 不计数；
@@ -422,7 +422,7 @@ export class MegaphoneCounter {
 		this.rounds += 1;
 	}
 
-	/** 用户直接在该席项目现场输入（off-ramp）：计数清零（inWindow 置在场）。 */
+	/** 用户直接在该归属项目现场输入（off-ramp）：计数清零（inWindow 置在场）。 */
 	reset(inWindow = true): void {
 		this.rounds = 0;
 		if (inWindow) this.sawUser = true;
@@ -455,7 +455,7 @@ export class MegaphoneCounter {
 /** M3 提示文案（信息层；明示不告警）。 */
 export function megaphoneHint(project: string, label: string | undefined, rounds: number): string {
 	return (
-		`[召集制·信息层提示，非告警] 你与项目 ${project} 的席位「${label ?? "?"}」已往返 ${rounds} 次，` +
+		`[召集制·信息层提示，非告警] 你与项目 ${project} 的角色「${label ?? "?"}」已往返 ${rounds} 次，` +
 		`且期间有用户消息穿插——你可能正替用户传声。考虑 route 召集该项目管家，把对话连同用户一起带过去；` +
 		`拿不准就先问用户一句「要不要召集」（软判断档，不静默切也不静默留）。`
 	);

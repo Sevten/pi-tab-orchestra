@@ -30,11 +30,11 @@ export default function (pi: ExtensionAPI) {
 
 	// 自定义消息卡片（提问/投递/下行/回执/墓碑）——呈现层，零机械效果。
 	registerRenderers(pi, s);
-	// P1 1.5 大管家镜头卡 + 台账块（origin 席位搭便车注入；PM 镜头=看板自动过滤）。
+	// P1 1.5 大管家镜头卡 + 台账块（origin 角色搭便车注入；PM 镜头=看板自动过滤）。
 	// 注册序最先：input 事件多 handler 时后注册者的返回值覆盖前者，本卡恒返回
 	// undefined，必须排在 board 的 input 处理器之前以免吞掉其 handled 结果。
 	registerStewardCard(pi, s);
-	// P2 第二单：项目管家章程常驻块（PM 席 session_start 注入+压缩重注；不注册 input，不碰 1.5 注册序契约）
+	// P2 第二单：项目管家章程常驻块（PM session_start 注入+压缩重注；不注册 input，不碰 1.5 注册序契约）
 	registerPmCharter(pi, s);
 
 	// 事件处理器 + 运行时管道：快照自报、policy/预算装配、ctl 控制面、

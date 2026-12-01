@@ -1,5 +1,5 @@
 /**
- * registry — registry 读写唯一入口（席位模型坍缩·阶段二地层重建，2026-11-25；
+ * registry — registry 读写唯一入口（角色单字段化·阶段二地层重建，2026-11-25；
  * 沿革 DESIGN-v2.md §6 ownership.ts）。
  *
  * tmux is the source of truth for liveness; this registry is bookkeeping:
@@ -41,11 +41,15 @@ export interface TabRecord {
 	 *  不依赖 sessionFile。 */
 	sessionId?: string;
 	createdAt: string;
-	/** 席位标记·单字段（席位模型坍缩重构·阶段一，2026-11-25）：本 tab 的席位。
-	 *  pm = 项目管家席位；缺省/worker = 任务工人。显式 /seat（或 tab_spawn
-	 *  seat:"pm" 建席供给）为唯一升席通道；无启发式推断。老记录无此字段 →
+	/** 角色标记·单字段（角色单字段化重构·阶段一，2026-11-25）：本 tab 的角色。
+	 *  pm = 项目管家角色；缺省/worker = 任务工人。显式 /role（或 tab_spawn
+	 *  role:"pm" 建管家供给）为唯一升为管家通道；无启发式推断。老记录无此字段 →
 	 *  视为 worker（缺省）。 */
-	seat?: "pm" | "worker";
+	role?: "pm" | "worker";
+	/** 角色字段·一次性迁移标记（role-rename 单，2026-12-02）：registry 首次读盘把
+	 *  旧字段 seat 搬成 role 并写本标记后，迁移代码可删（删除条件：全部窗 reload
+	 *  后任一进程读盘即完成迁移；此标记存在 = 迁移已发生）。 */
+	rolesMigratedAt?: string;
 	/** tab 身份单账本（BACKLOG 3b45982，2026-11-22 用户拍板「不做兼容层」）：
 	 *  本 tab 的邮箱目录。不可由 originSessionId 确定性推导（deps.mailboxDir 可注入），
 	 *  故为行字段；dispatch 在 spawn 后写行时补齐。 */
@@ -86,18 +90,40 @@ export function registryPath(): string {
 function loadFrom(path: string): TabRecord[] {
 	try {
 		if (!existsSync(path)) return [];
-		const parsed = JSON.parse(readFileSync(path, "utf8")) as { tabs?: TabRecord[] };
-		return Array.isArray(parsed.tabs) ? parsed.tabs.filter((t) => t && typeof t.windowId === "string") : [];
+		const parsed = JSON.parse(readFileSync(path, "utf8")) as {
+			tabs?: (TabRecord & { seat?: unknown })[];
+			rolesMigratedAt?: string;
+		};
+		if (!Array.isArray(parsed.tabs)) return [];
+		const rows = parsed.tabs.filter((t) => t && typeof t.windowId === "string");
+		// role-rename 单（2026-12-02）：seat→role 一次性迁移。读侧兼容旧字段：
+		// role ?? seat（显式优先），搬完写 rolesMigratedAt 标记落盘（幂等——
+		// 标记在即不再迁移，之后本迁移块可整体删除）。
+		const needsMigration = !parsed.rolesMigratedAt && rows.some((t) => "seat" in t);
+		const migrated = needsMigration
+			? rows.map((t) => {
+					const { seat, ...rest } = t as TabRecord & { seat?: "pm" | "worker" };
+					return rest.role === undefined && (seat === "pm" || seat === "worker") ? { ...rest, role: seat } : rest;
+				})
+			: rows;
+		if (needsMigration) {
+			try {
+				saveTo(path, migrated, new Date().toISOString());
+			} catch {
+				/* 落盘失败不阻断读：读侧兼容本就生效，下次读再试 */
+			}
+		}
+		return migrated;
 	} catch {
 		return []; // corrupt file: start fresh rather than block tab features
 	}
 }
 
-function saveTo(path: string, tabs: TabRecord[]): void {
+function saveTo(path: string, tabs: TabRecord[], rolesMigratedAt?: string): void {
 	const dir = join(path, "..");
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 	const tmp = `${path}.${process.pid}.tmp`;
-	writeFileSync(tmp, JSON.stringify({ tabs }, null, "\t"));
+	writeFileSync(tmp, JSON.stringify(rolesMigratedAt ? { tabs, rolesMigratedAt } : { tabs }, null, "\t"));
 	renameSync(tmp, path);
 }
 
@@ -194,8 +220,8 @@ export function openRegistry(path = registryPath()) {
 		 *
 		 * 【空活窗集不落盘（2026-11-20 排查单 A/C 根因修复）】alive.length === 0
 		 * 无法区分「tmux 真的没有窗」与「调用方根本没读 tmux」——历史上
-		 * seatIdentity 曾以 reconcile([]) 当只读读点用，实际把整份 registry
-		 * 清空；下一个认领拍把派遣窗重新记为 auto-adopted（报告契约/席位标记/
+		 * roleIdentity 曾以 reconcile([]) 当只读读点用，实际把整份 registry
+		 * 清空；下一个认领拍把派遣窗重新记为 auto-adopted（报告契约/角色标记/
 		 * originSessionId 全丢 → tab_ack 失账、tab_close "unknown or gone"）。
 		 * 现在空集只读不写：真正的清账由带非空活窗集的 reconcile 完成。
 		 */
@@ -285,7 +311,7 @@ export function holderOfSessionFile(
 	return tabs.find((t) => t.sessionFile === sessionFile);
 }
 
-export type PinnedSeat = "pm" | "worker";
+export type PinnedRole = "pm" | "worker";
 /** Records for windows that no longer appear in `alive`. Pure helper. */
 export function deadRecords(tabs: TabRecord[], alive: WindowInfo[]): TabRecord[] {
 	const aliveIds = new Set(alive.map((w) => w.windowId));

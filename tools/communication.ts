@@ -41,7 +41,7 @@ import { sourceCoordsLine } from "../dispatch/templates.ts";
 import { countActiveTurnsFile } from "../domain/session-reader.ts";
 import { emitEvent, projectForTab } from "../core/events.ts";
 import { classifyInjection, steerReceiptText } from "../domain/steer-visibility.ts";
-import { translateWindowIdsInMessage, windowDisplayForm } from "../domain/seat.ts";
+import { translateWindowIdsInMessage, windowDisplayForm } from "../domain/role.ts";
 import {
 	MSG_DELIVERY,
 	MSG_DOWNLINK,

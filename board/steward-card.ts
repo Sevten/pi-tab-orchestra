@@ -3,7 +3,7 @@
  *
  * 镜头判定选型（渲染视角，非 1.4 的寻址问题）：**无派遣身份的会话** ——
  * 无派遣身份（dispatchedForm=false，registry 行无 originSessionId）且自己会话里无 enter 面包屑（resolveStewardRef
- * 同口径）＝「没人派我、我不是任何 tab」＝ origin 席位 → 大管家镜头。
+ * 同口径）＝「没人派我、我不是任何 tab」＝ origin 角色 → 大管家镜头。
  * 被派遣会话（任务 tab / 1.3 供给的项目管家）不渲染本卡：tab 保持既有看板
  * 不变（红线），项目管家走 PM 镜头 = 现有看板 + 自动 project 过滤（board.ts）。
  *
@@ -33,7 +33,7 @@ export const MSG_STEWARD_BOARD = "steward-board";
  * 本会话是否按大管家镜头渲染（机械判定；见文件头选型说明）。
  * 身份单账本迁移（2026-11-22）：非派遣形态 = dispatchedForm=false（registry 行无
  * originSessionId），env 派遣标记已退役；sessionId 取会话文件内含 uuid 口径
- *（selfTabRecordBySession 同 pinnedSeatOf）。 */
+ *（selfTabRecordBySession 同 pinnedRoleOf）。 */
 export function isStewardLens(
 	entries: unknown[],
 	_env: Record<string, string | undefined> = process.env,
@@ -55,7 +55,7 @@ export function buildStewardLensText(
 	void windowsAlive;
 	// 单一装配出口（2026-11-23 三修③）：镜头卡行集与 buildBoardText/tab_board 同源——
 	// prepareBoard 一次组装 resolve+filter。镜头卡（/steward-board）本就是手动拉取，
-	// 语义 = 全量目视；PM 域下经 prepareBoard 收窄到本席血缘（与其他入口同口径）。
+	// 语义 = 全量目视；PM 域下经 prepareBoard 收窄到本会话血缘（与其他入口同口径）。
 	const allRows = registry
 		.load()
 		.filter((r) => !r.releasedAt)
@@ -75,7 +75,7 @@ export function buildStewardLensText(
 	const records = prepared.rows as typeof allRows;
 	const proj = readProjection(stateRoot);
 	const edges = collectRouteEdges(stateRoot);
-	// 活席集（展示层口径）：registry 未释放记录的 label 集 = 当前实际打开的窗口；
+	// 活窗集（展示层口径）：registry 未释放记录的 label 集 = 当前实际打开的窗口；
 	// 卡路径不拉 tmux（真活窗判定留给 tab_board 全量），此处只用于折叠陈旧路由边
 	// （2026-11-19 用户拍板收紧：弃投影 phase=running，改 registry 活窗集）。活窗为 0
 	// 时不会全列任何边。

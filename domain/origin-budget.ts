@@ -19,8 +19,8 @@
  * - 回合边界与 P6 回合归属判定一致（input 事件即新回合起点），回合开始计数清零；
  *   回合**收尾**的最终计数落盘跨回合存活（补录五十二：见 file 尾 endTurn 与
  *   domain/violation-state.ts——一个回合内清不掉的历史，下一个回合开工要看得见）；
- * - 启用与否按**席位**判（supervisionSeatGate，2026-11-17 家族收口单）：origin 席与
- *   PM 席启用，纯工人席不启用（工人受 toolPolicy 约束，预算管的是指挥席）。
+ * - 启用与否按**角色**判（supervisionRoleGate，2026-11-17 家族收口单）：origin与
+ *   PM启用，纯工人不启用（工人受 toolPolicy 约束，预算管的是指挥角色）。
  *
  * 配置（env 优先；无任何配置时按内置默认启用软提醒）：
  * - 项目级 `.pi/origin-budget.json`（场地显式配置，随项目走）；
@@ -233,7 +233,7 @@ export function resolveOriginBudget(sources: {
 }
 
 /**
- * 状态栏纪律行（origin 席位件，2026-11-17 拍板：软提醒必须用户可见；
+ * 状态栏纪律行（origin 角色件，2026-11-17 拍板：软提醒必须用户可见；
  * 纪律提醒通道改造 2026-11-22：状态栏「预算 N/3」改「纪律 N/3」）。
  * 用户可见形态复用既有 `ctx.ui.setStatus` 面（与自退计时 `tab-idle` 同一注入面，
  * 不引入新通道）：`纪律 2/3`（未达阈）/ `纪律 3/3 ⚠`（达阈）。
@@ -246,9 +246,9 @@ export function budgetStatusText(count: number, threshold: number): string | nul
 
 /**
  * 模型侧纪律警告卡文案（纪律提醒通道改造 2026-11-22 拍板：独立系统卡，
- * 不再追加到工具结果尾部；文案去黑话，用户拍板定稿）。
+ * 不再追加到工具结果尾部；文案去术语，用户拍板定稿）。
  *
- * 病灶：PM 席连吃 10 次旧文案仍前台硬扛（2026-11-18 凌晨实证）——文案太温和、
+ * 病灶：PM连吃 10 次旧文案仍前台硬扛（2026-11-18 凌晨实证）——文案太温和、
  * 且藏在工具结果尾部不够醒目。分级：
  *  - 达阈起每次（系统纪律警告）：角色错位点破 + 明确动作（后台语法/派 tab）；
  *  - ≥阈值+2 次（系统纪律警告·再次）：语气加重——协调者回合应秒级返回。
@@ -263,7 +263,7 @@ export function budgetReminderText(count: number, threshold: number): string {
 
 /**
  * 用户可见提醒文案（notify 行）：与模型侧纪律警告卡同源同数，一眼可辨"我被提醒过"。
- * 纪律提醒通道改造 2026-11-22：去黑话定稿两级文案。
+ * 纪律提醒通道改造 2026-11-22：去术语定稿两级文案。
  */
 export function budgetNoticeText(count: number, threshold: number): string {
 	if (count >= threshold + 2) {

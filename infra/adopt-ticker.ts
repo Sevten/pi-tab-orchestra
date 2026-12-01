@@ -2,10 +2,10 @@
  * auto-adopt ticker — 「默认全纳管」的常驻认领回路（补录四十七，2026-11-18）。
  *
  * 形状与 idle/exit 看门狗同构：*纯装配在 infra（adopt-auto.ts），接线在
- * handlers.session_start*。每个 pi 进程（origin 席、PM 席、工人席都一样——
- * 「默认纳管」是场所级语义，不按席位分）启动后每 `ADOPT_TICK_MS`（15s）跑一拍：
+ * handlers.session_start*。每个 pi 进程（origin、PM、工人都一样——
+ * 「默认纳管」是场所级语义，不按角色分）启动后每 `ADOPT_TICK_MS`（15s）跑一拍：
  *
- *   扫 tmux → 过滤（非死/pi·node/不在册/非本席/不在排除清单）→ 逐个
+ *   扫 tmux → 过滤（非死/pi·node/不在册/非本会话/不在排除清单）→ 逐个
  *   registry.adoptIfAbsent（锁内 set-if-absent，多实例并发只有一个赢家）
  *   → 赢家写 system(subtype=auto-adopt) 事件 → 看板多一行「自动」。
  *
@@ -13,7 +13,7 @@
  * 认领要跨进程写 registry + 落事件，不是纯读；首拍之后绝大多数 tick 是空扫
  * （一次 tmux list-windows），成本可忽略。
  *
- * 硬约束：本席永不自认领（currentWindowId 作 excludeWindowId 传下去）；任何
+ * 硬约束：本会话永不自认领（currentWindowId 作 excludeWindowId 传下去）；任何
  * 一拍失败只记 debug，绝不抛出（扩展其它面照常工作）。
  */
 

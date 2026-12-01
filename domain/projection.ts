@@ -61,7 +61,7 @@ export interface ProjectionTab {
 	voidedIds: Set<string>;
 	/** P3b 承诺清单：任务一句话（spawn 提取写入；adopt/reopen 继承；fold 取首个非空，不可原地改写）。 */
 	goal?: string;
-	/** 契约标记（拍板⑥）：派遣流 spawn 的 originSessionId=派遣席会话 id；在身 ⇒ open 契约。 */
+	/** 契约标记（拍板⑥）：派遣流 spawn 的 originSessionId=派遣归属会话 id；在身 ⇒ open 契约。 */
 	originSessionId?: string;
 	/** P3b 承诺清单：首个生命周期事件时间（spawn/adopt/reopen at；「已等时长」取数）。 */
 	startedAt?: string;
@@ -85,8 +85,8 @@ export interface Projection {
 export const TERMINAL_PHASES: ReadonlySet<string> = new Set(["exited", "closed", "dead-inferred"]);
 
 /**
- * 自产回执排除集（2026-11-22 自产 deliver 噪音单）：本席会话的 deliver 事件不建
- * unacked（不生成待处置债）。判据收敛在单一 resolver：本席 = selfTabRecordBySession
+ * 自产回执排除集（2026-11-22 自产 deliver 噪音单）：本会话会话的 deliver 事件不建
+ * unacked（不生成待处置债）。判据收敛在单一 resolver：本会话 = selfTabRecordBySession
  * 命中的 registry 行（或本进程自身会话 id）。无 id = 空集（不排除）。
  */
 export function selfDeliverSessionIds(sessionId: string | undefined): Set<string> {
@@ -205,14 +205,14 @@ export interface FoldOptions {
 	/** 回执未处置超时（挂账判据），默认 24h。 */
 	receiptStaleMs?: number;
 	/** 自产回执排除（2026-11-22 自产 deliver 噪音单）：这些 sessionId 的 deliver
-	 *  事件照 fold 进 deliverCount（历史可追溯），但不建 unacked——本席自己回给自己的
+	 *  事件照 fold 进 deliverCount（历史可追溯），但不建 unacked——本会话自己回给自己的
 	 *  投递不生成待处置债（见 projection.test.ts「自产回执不生成 unacked」）。 */
 	excludeDeliverSessionIds?: ReadonlySet<string>;
-	/** 本席会话 id（假唤醒修复单 C，2026-11-28）：ack/void 的操作面归属判据——
-	 *  事件 origin === 本席（或 projectKey(事件项目) === projectKey(本席 cwd)）的
+	/** 本会话会话 id（假唤醒修复单 C，2026-11-28）：ack/void 的操作面归属判据——
+	 *  事件 origin === 本会话（或 projectKey(事件项目) === projectKey(本会话 cwd)）的
 	 *  处置类事件照 fold（账面可追溯），但不翻转 dN 观察面（unacked/lastDisposition/
 	 *  voidedIds 保持投影前态），指纹层据此不把「PM 自己清账」当世界变化。
-	/** 本席项目（projectKey 归一比较；ack/void 写点不带 origin 时的回退判据）。 */
+	/** 本会话项目（projectKey 归一比较；ack/void 写点不带 origin 时的回退判据）。 */
 	selfProject?: string;
 	/** 未提供 = 全量 fold（旧口径，不豁免）。 */
 	selfOrigin?: string;
@@ -370,13 +370,13 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 			case "deliver": {
 				t.deliverCount++;
 				// 契约血缘标记（假唤醒修复单 C，2026-11-28）：deliver 事件 originSessionId
-				// = 派遣席会话 id（tab 侧 writeDeliverEvent 写入血统 origin；旧事件无此
+				// = 派遣归属会话 id（tab 侧 writeDeliverEvent 写入血统 origin；旧事件无此
 				// 字段则行 origin 与交付面契约判定同源回退 spawn 行值）。fold 取首个非空。
 				if (!t.originSessionId && typeof e["originSessionId"] === "string" && (e["originSessionId"] as string).trim()) {
 					t.originSessionId = (e["originSessionId"] as string).trim();
 				}
 				const id = (e["deliveryId"] as string) ?? e.id;
-				// 自产回执免记（2026-11-22 单）：本席自己经投递管线回写自己的 deliver 不建
+				// 自产回执免记（2026-11-22 单）：本会话自己经投递管线回写自己的 deliver 不建
 				// unacked（事件照 fold，deliverCount/历史照记，只是不生成待处置债）。
 				if (opts.excludeDeliverSessionIds?.has(e.sessionId ?? "")) break;
 				t.unacked.set(id, {
@@ -401,7 +401,7 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 			}
 			case "ack": {
 				// ack 蕴含 consume：一条 ack 即该投递的终态（board-ledger-single-read 单
-				// 2026-11-30：账面态 lastDisposition/unacked 读法无关，本席 ack 照 fold；
+				// 2026-11-30：账面态 lastDisposition/unacked 读法无关，本会话 ack 照 fold；
 				// ackCount 计数豁免见下方 bySelf 块）。
 				const id = (e["deliveryId"] as string) ?? "";
 				{
@@ -412,7 +412,7 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 						: false;
 					// board-ledger-single-read 单（2026-11-30）根治：豁免收窄为**只豁免 ackCount
 					// 计数**，lastDisposition/unacked 账面态照 fold——旧实现（修复单 C）连账面
-					// 一起豁免，本席 ack 后 selfOrigin fold 把投递留在 unacked（台账 overlay
+					// 一起豁免，本会话 ack 后 selfOrigin fold 把投递留在 unacked（台账 overlay
 					// 保持待处置），而 full fold（watchdog/tab_ledger/无参读）会落已交付并
 					// 写快照——同一账面在两种读法/快照命中与否间摆动（18:36 实证：已退行
 					// 待处置 1↔0 反复翻转→判变→无新事项唤醒）。账面态必须读法无关；
@@ -425,8 +425,8 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 				break;
 			}
 			case "void":
-				// 自伤豁免·观察面跳过（假唤醒修复单 C）：本席项目的 void（死信 GC /
-				// 自产清账）不翻转指纹（voidedIds/unacked 前态保持）；他席项目 void
+				// 自伤豁免·观察面跳过（假唤醒修复单 C）：本会话项目的 void（死信 GC /
+				// 自产清账）不翻转指纹（voidedIds/unacked 前态保持）；他会话项目 void
 				// 照常 fold（世界变化）。
 				if (selfOrigin || selfProject) {
 					const evOrigin = typeof e["originSessionId"] === "string" ? (e["originSessionId"] as string) : undefined;
@@ -804,7 +804,7 @@ export function readProjection(stateRoot?: string, opts: FoldOptions = {}): Proj
 		// 自产回执排除读不回写快照（排除集是读视角，不是事件态——回写会把排除后的
 		// unacked 固化进缓存，无排除的读会丢账；见命中路径的幂等补滤）。
 		const dir = snapshotPathOf(root);
-		// 自产回执排除 / 本席处置豁免（2026-11-22 单 + 假唤醒修复单 C）：排除/豁免
+		// 自产回执排除 / 本会话处置豁免（2026-11-22 单 + 假唤醒修复单 C）：排除/豁免
 		// 是读视角不是事件态——回写会把过滤后的观察面固化进缓存，全量读丢账。
 		// 快照永远存完整 fold 态；命中路径的补滤与 stamps 失效共同保证排除读正确。
 		const skipSnapshotWrite = Boolean(opts.excludeDeliverSessionIds?.size) || Boolean(opts.selfOrigin) || Boolean(opts.selfProject);

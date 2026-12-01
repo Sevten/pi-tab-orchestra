@@ -12,7 +12,7 @@
  * /unified 独有价值保留（/compact 没有的增益，2026-11-25 差异面清理单后）：
  * ① 拦截来源区分：只有扩展发起（/unified、tab_compact 遥控）才拦截——原生
  *    /compact 与自动压缩不拦截（拦截标志 TTL 语义不变，换的只是摘要生成内核）；
- * ② 项目上下文一行 customInstructions（本扩展席位形态的自报，软提示非硬钳）。
+ * ② 项目上下文一行 customInstructions（本扩展角色形态的自报，软提示非硬钳）。
  * （已拆除：卡尾活看板卡——看板到达模型有三通道：回合末自动推送 / idle+搭便车线 /
  * 用户转发；压缩时刻基线无增量价值。差异面仅剩拦截区分 + 一行自报 + 体积收敛软指令。）
  *
@@ -105,7 +105,7 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 		const { fed, pressure } = prev ? injectVolumeHeader(prev) : { fed: "", pressure: "normal" as const };
 		const converge = convergenceInstructions(pressure, extractRetainSet(prev));
 		const projectHint = [
-			"本会话运行于 pi 多 tab 编排扩展（pi-tab-orchestra）的席位上；摘要请保留 tab 标签、看板/session 坐标与投递状态等编排坐标（verbatim）。",
+			"本会话运行于 pi 多 tab 编排扩展（pi-tab-orchestra）的角色上；摘要请保留 tab 标签、看板/session 坐标与投递状态等编排坐标（verbatim）。",
 			...(fed ? [`<summary-volume-anchor>请基于 <previous-summary> 更新（原文前缀 ${fed.slice(0, fed.indexOf("\n"))} 为体积水位标注，读取后不必复述）</summary-volume-anchor>`] : []),
 			converge,
 		].join("\n");

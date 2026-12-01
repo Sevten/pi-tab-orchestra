@@ -50,7 +50,7 @@ async function waitUntil(cond: () => boolean, timeoutMs: number): Promise<void> 
 	}
 }
 
-/** 真实装配（同 supervision-seat-gate.test.ts 的口径）。 */
+/** 真实装配（同 supervision-role-gate.test.ts 的口径）。 */
 async function assemble(poison?: boolean) {
 	const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
 	const sent: string[] = [];

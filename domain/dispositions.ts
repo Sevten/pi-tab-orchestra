@@ -234,7 +234,7 @@ export function applyEventOverlay(ledger: DeliveryLedger, proj: Projection, now 
 	for (const t of proj.tabs.values()) {
 		// 计数一路化（ledger-single-source-counting 单，2026-11-29）：叠加语义 = 台账
 		// 内容恢复面——deliver 事件与台账写同 id 同刻（件二），事件投影的 unacked 回填
-		// 即「把 tab 侧已入账但本席读不到的台账记录补回」（旧进程只写台账/并发丢事件
+		// 即「把 tab 侧已入账但本会话读不到的台账记录补回」（旧进程只写台账/并发丢事件
 		// 两面都由此覆盖）；缺口面由哨兵互核报警（缺口必报警）。叠加同时传播处置态/
 		// 死信（ack/void/reconcile 终态权威回填，台账终态权威序见下）。
 		const ids = new Set([...t.unacked.keys(), ...t.lastDisposition.keys(), ...t.voidedIds]);
@@ -401,7 +401,7 @@ export function loadMergedDeliveryLedgerStrict(sessionId: string, root = resolve
 			if (!existing || prefer || rec.settledAt >= existing.settledAt) merged.deliveries[id] = rec;
 		}
 	};
-	// 本席文件：严格读（fail-closed）——坏 JSON/IO 错误必须抛（不得静默当空账，
+	// 本会话文件：严格读（fail-closed）——坏 JSON/IO 错误必须抛（不得静默当空账，
 	// 否则计数面静默清零 = 吞账）。与宽松版 loadDeliveryLedger 的差异点。
 	// 文件不存在 = 该会话从未入账 = 合法空（ENOENT 不抛——严格面只管「在而读不到」）。
 	try {

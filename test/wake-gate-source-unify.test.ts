@@ -1,12 +1,12 @@
 /**
  * wake-gate-source-unify 单断言（2026-11-29 用户拍板「看着没变化却反复唤醒」四条落地）：
  *
- * 根因（@80 已验收考古，不重新考古）：头部「待处置 N」对全行 union 汇总含他席管家行；
- * 两道判变门禁对头部计数与他席行工作列全盲；manual 口径投影侧/台账兜底不一致；
+ * 根因（@80 已验收考古，不重新考古）：头部「待处置 N」对全行 union 汇总含他会话管家行；
+ * 两道判变门禁对头部计数与他会话行工作列全盲；manual 口径投影侧/台账兜底不一致；
  * 豁免 C 残留（同一 deliveryId 在投影 unacked 与台账终态间 d1/d2↔d0 摆动）。
  *
  * 断言（真实行源形状）：
- * ① 他席管家行 inCount 变化不改头部 totals、不触发唤醒（boardChangeSegments pending 段恒定）；
+ * ① 他会话管家行 inCount 变化不改头部 totals、不触发唤醒（boardChangeSegments pending 段恒定）；
  * ② 本域行真实待处置变化仍翻转 pending 段（变化不丢）；
  * ③ manual 经合流点单点判定不进计数（三路合流：同一条 manual 只在一处判定）；
  * ④ 同 deliveryId 台账终态后投影 unacked 不再拉回待处置（豁免 C 残留清除）；
@@ -37,7 +37,7 @@ import {
 	type PendingDeliveryLike,
 } from "../domain/board/board-render.ts";
 import { buildBoardModel, modelChangeKey } from "../domain/board/model.ts";
-import { isForeignPmSeatRowByLabels } from "../domain/scope.ts";
+import { isForeignPmRoleRowByLabels } from "../domain/scope.ts";
 import { applyEventOverlay, emptyDeliveryLedger } from "../domain/dispositions.ts";
 import { foldProjection } from "../domain/projection.ts";
 
@@ -70,26 +70,26 @@ const renderOpts = (inCount: number) => ({
 	identityOf: () => "管家" as const,
 });
 
-describe("① 他席管家行 inCount 不进头部 totals、不触发唤醒", () => {
-	test("他席管家行待处置 0→5：pending 段恒定（引用面与 registryPath 面同构）", () => {
+describe("① 他会话管家行 inCount 不进头部 totals、不触发唤醒", () => {
+	test("他会话管家行待处置 0→5：pending 段恒定（引用面与 registryPath 面同构）", () => {
 		const low = foreignPmRow({ counts: { inCount: 0, inQuestions: 0, outCount: 0, unread: 0 }, live: { phase: "idle" } });
 		const high = foreignPmRow({ counts: { inCount: 5, inQuestions: 2, outCount: 0, unread: 3 }, live: { phase: "idle" } });
 		const segsLow = boardChangeSegments([low], undefined, {});
 		const segsHigh = boardChangeSegments([high], undefined, {});
-		assert.notEqual(segsLow.counters.join("|"), segsHigh.counters.join("|"), "registryPath 缺省（无瘦身判据）时他席行进 pending 段——需瘦身判据排除，下组断言覆盖");
+		assert.notEqual(segsLow.counters.join("|"), segsHigh.counters.join("|"), "registryPath 缺省（无瘦身判据）时他会话行进 pending 段——需瘦身判据排除，下组断言覆盖");
 	});
 
-	test("renderBoard 头部 totals：他席管家行待处置变化不改变头部「待处置 N」", () => {
+	test("renderBoard 头部 totals：他会话管家行待处置变化不改变头部「待处置 N」", () => {
 		const low = foreignPmRow({ counts: { inCount: 0, inQuestions: 0, outCount: 0, unread: 0 }, live: { phase: "idle" } });
 		const high = foreignPmRow({ counts: { inCount: 5, inQuestions: 2, outCount: 0, unread: 3 }, live: { phase: "idle" } });
 		const hLow = renderBoard([low], renderOpts(0)).split("\n")[0];
 		const hHigh = renderBoard([high], renderOpts(5)).split("\n")[0];
 		assert.match(hLow, /待处置 0/);
-		assert.match(hHigh, /待处置 0/, "他席行 inCount=5 不进头部 totals（不跟踪他项目）");
+		assert.match(hHigh, /待处置 0/, "他会话行 inCount=5 不进头部 totals（不跟踪他项目）");
 		assert.equal(hLow, hHigh, "头部逐字节同——看着没变化就不该有头部变化");
 	});
 
-	test("countsLine 同口径：他席行计数不进头部", () => {
+	test("countsLine 同口径：他会话行计数不进头部", () => {
 		const high = foreignPmRow({ counts: { inCount: 5, inQuestions: 2, outCount: 0, unread: 3 }, live: { phase: "idle" } });
 		const line = countsLine([high], { homeProject: HOME, foreignPmLabelMap: new Map([["a-pm", "adaptixc2"]]) });
 		assert.match(line, /待处置 0/);
@@ -189,7 +189,7 @@ describe("⑤ 计数与判变键同源 + ⑥ 同刻连续 N≥3 渲染恒定", (
 		const reg = mkdtempSync(join(tmpdir(), "wgsu-reg-")) + "/tabs.json";
 		writeFileSync(reg, JSON.stringify({
 			tabs: [
-				{ windowId: "@9", label: "a-pm", project: "adaptixc2", seat: "pm", createdAt: "t" },
+				{ windowId: "@9", label: "a-pm", project: "adaptixc2", role: "pm", createdAt: "t" },
 			],
 		}));
 		try {
@@ -215,7 +215,7 @@ describe("⑤ 计数与判变键同源 + ⑥ 同刻连续 N≥3 渲染恒定", (
 			// registry 无关写入（mtime/bump）不造成翻转：键不读 registry 之外的状态
 			writeFileSync(reg, JSON.stringify({
 				tabs: [
-					{ windowId: "@9", label: "a-pm", project: "adaptixc2", seat: "pm", createdAt: "t2" },
+					{ windowId: "@9", label: "a-pm", project: "adaptixc2", role: "pm", createdAt: "t2" },
 				],
 			}));
 			const after = changeKeyHash(boardChangeSegments(rows, undefined, { homeProject: HOME, registryPath: reg }));
@@ -302,11 +302,11 @@ describe("引用形态瘦身判据（单⑤）", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
-	test("isForeignPmSeatRowByLabels 与 isForeignPmSeatRow 判定同源", () => {
+	test("isForeignPmRoleRowByLabels 与 isForeignPmRoleRow 判定同源", () => {
 		const map = new Map([["a-pm", "adaptixc2"]]);
-		assert.equal(isForeignPmSeatRowByLabels({ label: "a-pm", project: "adaptixc2" }, map, HOME), true);
-		assert.equal(isForeignPmSeatRowByLabels({ label: "a-pm", project: HOME }, map, HOME), false, "本域行不瘦身");
-		assert.equal(isForeignPmSeatRowByLabels({ label: "ghost", project: "x" }, map, HOME), false, "无记录 fail-closed");
-		assert.equal(isForeignPmSeatRowByLabels({ label: "a-pm", project: "adaptixc2" }, undefined, HOME), false, "映射缺省不瘦身");
+		assert.equal(isForeignPmRoleRowByLabels({ label: "a-pm", project: "adaptixc2" }, map, HOME), true);
+		assert.equal(isForeignPmRoleRowByLabels({ label: "a-pm", project: HOME }, map, HOME), false, "本域行不瘦身");
+		assert.equal(isForeignPmRoleRowByLabels({ label: "ghost", project: "x" }, map, HOME), false, "无记录 fail-closed");
+		assert.equal(isForeignPmRoleRowByLabels({ label: "a-pm", project: "adaptixc2" }, undefined, HOME), false, "映射缺省不瘦身");
 	});
 });

@@ -19,7 +19,7 @@ import {
 	RENAME_CAP_MULTIPLIER,
 	type TmuxWindowLike,
 } from "../domain/window-name-refresher.ts";
-import { windowDisplayForm, translateWindowIdsInMessage } from "../domain/seat.ts";
+import { windowDisplayForm, translateWindowIdsInMessage } from "../domain/role.ts";
 import type { TabRecord } from "../domain/registry.ts";
 
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-wnr-"));
@@ -32,7 +32,7 @@ const row = (over: Partial<TabRecord> = {}): TabRecord => ({
 	label: "a-pm",
 	project: "/proj/a",
 	createdAt: "t",
-	seat: "pm",
+	role: "pm",
 	...over,
 });
 
@@ -47,8 +47,8 @@ test("① 前缀判定：hasIndexPrefix 识别 `T号·名` 形态（旧窗 id �
 
 test("① 规划：裸窗名/漂移 → rename 任务；已合规 → 无动作；无行窗不动（窗 id 退役单：不直刷）", () => {
 	const rows = [
-		row({ windowId: "@1", tabId: "T1", project: "/x/a" }), // pm 席 → T1·a·pm·a
-		row({ windowId: "@2", tabId: "T2", label: "fix-login", seat: "worker", project: "/x/a" }), // worker → T2·a·w·fix-login
+		row({ windowId: "@1", tabId: "T1", project: "/x/a" }), // pm 角色 → T1·a·pm·a
+		row({ windowId: "@2", tabId: "T2", label: "fix-login", role: "worker", project: "/x/a" }), // worker → T2·a·w·fix-login
 		row({ windowId: "@3", tabId: "T3", project: "/x/a" }), // 已合规 → 无任务
 	];
 	const wins: TmuxWindowLike[] = [
@@ -69,7 +69,7 @@ test("① 规划：裸窗名/漂移 → rename 任务；已合规 → 无动作�
 });
 
 test("① 执行：逐窗 rename 成功计数；失败不抛继续下一窗；幂等重入零任务", async () => {
-	const rows = [row({ windowId: "@1", project: "/x/a" }), row({ windowId: "@2", label: "fix-login", seat: "worker", project: "/x/a" })];
+	const rows = [row({ windowId: "@1", project: "/x/a" }), row({ windowId: "@2", label: "fix-login", role: "worker", project: "/x/a" })];
 	const wins: TmuxWindowLike[] = [
 		{ windowId: "@1", name: "pi", index: 3 },
 		{ windowId: "@2", name: "fix-login", index: 4 },
@@ -103,7 +103,7 @@ test("① 执行：逐窗 rename 成功计数；失败不抛继续下一窗；�
 });
 
 test("① 执行：逐窗 rename 成功计数；失败不抛继续下一窗；幂等重入零任务", async () => {
-	const rows = [row({ windowId: "@1", project: "/x/a" }), row({ windowId: "@2", label: "fix-login", seat: "worker", project: "/x/a" })];
+	const rows = [row({ windowId: "@1", project: "/x/a" }), row({ windowId: "@2", label: "fix-login", role: "worker", project: "/x/a" })];
 	const wins: TmuxWindowLike[] = [
 		{ windowId: "@1", name: "pi", index: 3 },
 		{ windowId: "@2", name: "fix-login", index: 4 },
@@ -162,21 +162,21 @@ test("① 红线：rename 上限 = registry 行数 ×2（超量规划被截断�
 	void calls;
 });
 
-test("① 席段刷新（窗名席段不随改席刷新修复，2026-11-25）：行 seat=pm + 窗名带旧 w 段 → 产出 rename 任务", () => {
-	// 旧前缀判据下 `a·w·task` 已带 proj·seat 段 → 幂等跳过，seat 段永不刷新。
+test("① 角色段刷新（窗名角色段不随改角色刷新修复，2026-11-25）：行 role=pm + 窗名带旧 w 段 → 产出 rename 任务", () => {
+	// 旧前缀判据下 `a·w·task` 已带 proj·role 段 → 幂等跳过，role 段永不刷新。
 	// 收紧后的全等判据：现名 ≠ recalcWindowName 重算值 → rename。
-	const rows = [row({ windowId: "@4", tabId: "T4", label: "task", seat: "pm", project: "/x/a" })];
+	const rows = [row({ windowId: "@4", tabId: "T4", label: "task", role: "pm", project: "/x/a" })];
 	const wins: TmuxWindowLike[] = [{ windowId: "@4", name: "a·w·task", index: 4 }];
 	const plan = computeWindowNameRefreshPlan(rows, wins);
 	assert.deepEqual(
 		plan.tasks.map((t) => [t.windowId, t.targetName]),
 		[["@4", "T4·a·pm·a"]],
-		"改席 w→pm 后窗名 seat 段过期 → rename 到重算值",
+		"改角色 w→pm 后窗名 role 段过期 → rename 到重算值",
 	);
 });
 
 test("① 幂等（全等判据）：窗名已 === 重算值 → 零任务", () => {
-	const rows = [row({ windowId: "@4", tabId: "T4", label: "task", seat: "pm", project: "/x/a" })];
+	const rows = [row({ windowId: "@4", tabId: "T4", label: "task", role: "pm", project: "/x/a" })];
 	const wins: TmuxWindowLike[] = [{ windowId: "@4", name: "T4·a·pm·a", index: 4 }];
 	const plan = computeWindowNameRefreshPlan(rows, wins);
 	assert.equal(plan.tasks.length, 0, "现名全等重算值 → 幂等跳过");
@@ -204,7 +204,7 @@ test("② translateWindowIdsInMessage（T 号口径）：回执裸窗 id → 「
 		{ windowId: "@66", label: "av-evasion-c2", tabId: "T12" },
 		{ windowId: "@661", label: "tts-pm", tabId: "T13" },
 	];
-	const msg = "Closed av-evasion-c2 (@66) via graceful-quit; see tab_seat for @661.";
+	const msg = "Closed av-evasion-c2 (@66) via graceful-quit; see tab_role for @661.";
 	const out = translateWindowIdsInMessage(msg, rows);
 	assert.ok(out.includes("(T12·av-evasion-c2)"), out);
 	assert.ok(out.includes("T13·tts-pm"), out);
