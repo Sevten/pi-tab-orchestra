@@ -14,6 +14,8 @@
  * lastFormalReply / oneLineOutcome（同一取数口径）。
  */
 
+import { readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { MAILBOX_DIR, writeMailChecked, DELIVERY_KINDS, type DeliveryKind, type DeliveryPayload, type Mail } from "./mailbox.ts";
 import { writeDeliverEvent, fixedStateRoot, shortBusId } from "../core/events.ts";
 import { debugLog } from "../core/debug.ts";
@@ -135,6 +137,30 @@ export function resolveTrueOrigin(i: {
 	return i.breadcrumbOrigin ?? null;
 }
 
+/**
+ * origin 会话文件在盘定位（role-rename 单追加节②，纯 fs 探测可注入）：扫 sessions
+ * 根下 `<ts>_<sessionId>.jsonl`。找不到 = origin 会话不在本机/已终结 → 投递无接收方。
+ */
+export function findOriginSessionFile(originSessionId: string, sessionsRoot: string): string | null {
+	let dirs: string[];
+	try {
+		dirs = readdirSync(sessionsRoot);
+	} catch {
+		return null;
+	}
+	for (const dir of dirs) {
+		const sub = join(sessionsRoot, dir);
+		try {
+			if (!statSync(sub).isDirectory()) continue;
+			const hit = readdirSync(sub).find((n) => n.endsWith(`_${originSessionId}.jsonl`));
+			if (hit) return join(sub, hit);
+		} catch {
+			continue;
+		}
+	}
+	return null;
+}
+
 export interface SettleDeliveryDeps {
 	/** origin 会话 id（血统面包屑解析结果，resolveTrueOrigin 修正后；null = 无血统指针，不投）。 */
 	originSessionId: string | null;
@@ -153,8 +179,15 @@ export interface SettleDeliveryDeps {
 	skipSameAs?: string | undefined;
 	/** 本 tab 最后认领的 downlink id（②in-reply-to 机械关联）：有则盖在 deliver 事件上。 */
 	lastClaimedDownlinkId?: string | undefined;
-	/** 件三（board-ledger-unify）：真人输入驱动的回合 → 投递 manual，计数面排除。 */
-	manual?: boolean;
+	/** role-rename 单追加节①（2026-12-02 用户拍板）：本回合由真人消息驱动（非任务书/
+	 *  下行/steer）→ 该回合最终回复**不落 deliver 事件、不进台账**（对话不是交付，
+	 *  连投递面都不进——与件三「manual 不进计数」相比收紧一层：零事件零账）。
+	 */
+	humanTurn?: boolean;
+	/** role-rename 单追加节②（2026-12-02 用户拍板）：origin 会话文件在盘探测（可
+	 * 注入 fake；缺省扫 sessions 根）。undefined = 不探测（向后兼容旧测试/调用方）。
+	 */
+	originSessionFileExists?: (originSessionId: string) => boolean;
 }
 
 export interface SettleDeliveryOutcome {
@@ -183,6 +216,18 @@ export async function deliverOnSettle(deps: SettleDeliveryDeps): Promise<SettleD
 	// → 零邮件（下游零 deliver 事件/零台账/零 deliverCount）。判定纯函数可单测。
 	if (selfDeliverSuppressed({ selfSessionId: deps.tabSessionId, origin: deps.originSessionId })) {
 		return { ok: false, message: "self-delivery suppressed at emit layer: target session == origin (own session); no mail, no deliver event, no ledger" };
+	}
+	// role-rename 单追加节①（2026-12-02）：真人对话回合不出账——回合驱动来源 =
+	// 真人消息（interactive input）→ 该回合最终回复不落 deliver 事件、不进台账。
+	// 对话不是交付：零事件零账（比件三 manual 更收紧一层），台账/事件/计数面全静默。
+	if (deps.humanTurn) {
+		return { ok: false, message: "human turn suppressed at emit layer: this turn was driven by a real user message — the reply is conversation, not a task delivery; no deliver event, no ledger" };
+	}
+	// role-rename 单追加节②（2026-12-02）：origin 无活窗不收账——origin 会话文件
+	// 不在盘（会话已终结/不在本机）→ 投递无接收方，直接丢弃（不留死账：零事件
+	// 零台账零信封）。探测可注入；未注入 = 不探测（旧测试/调用方向后兼容）。
+	if (deps.originSessionFileExists && !deps.originSessionFileExists(deps.originSessionId)) {
+		return { ok: false, message: "origin session gone at emit layer: no live session file on disk for the origin — delivery dropped (no dead ledger entry)" };
 	}
 	if (!deps.tabSessionId) {
 		return { ok: false, message: "current session has no id; cannot route replies back" };
@@ -214,7 +259,6 @@ export async function deliverOnSettle(deps: SettleDeliveryDeps): Promise<SettleD
 			kind,
 			summary: oneLineOutcome(reply.text, 40),
 			...(deps.lastClaimedDownlinkId ? { inReplyTo: deps.lastClaimedDownlinkId } : {}),
-			...(deps.manual ? { manual: true } : {}),
 			settledAt: at,
 			...(deps.originSessionId ? { originSessionId: deps.originSessionId } : {}),
 		});
@@ -235,7 +279,6 @@ export async function deliverOnSettle(deps: SettleDeliveryDeps): Promise<SettleD
 			turn: reply.turn,
 			commit: evidence?.head ?? null,
 			...(deps.lastClaimedDownlinkId ? { inReplyTo: deps.lastClaimedDownlinkId } : {}),
-			...(deps.manual ? { manual: true } : {}),
 			settledAt: at,
 			stateRoot: fixedStateRoot(),
 		});

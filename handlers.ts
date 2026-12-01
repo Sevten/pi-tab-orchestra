@@ -115,7 +115,8 @@ import {
 	readViolationState,
 	writeViolationState,
 } from "./domain/violation-state.ts";
-import { deliverOnSettle, resolveTrueOrigin, selfDeliverSuppressed } from "./delivery/delivery.ts";
+import { deliverOnSettle, findOriginSessionFile, resolveTrueOrigin, selfDeliverSuppressed } from "./delivery/delivery.ts";
+import { homedir } from "node:os";
 import { processDownlinkTx, writePendingMarker, writeConfirmMarker, reconcilePendingMarkers, downlinkAlreadyInjected } from "./delivery/downlink-transaction.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
 import { releaseSessionLock } from "./domain/liveness.ts";
@@ -379,8 +380,13 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			// 派遣上下文回带单②（2026-11-25）：最后认领的 downlink id 机械盖在回执上
 			//（in-reply-to 关联，零 LLM；取数 = 会话文件 confirm 标记/claim 记录的进程内缓存）。
 			...(s.lastClaimedDownlinkId ? { lastClaimedDownlinkId: s.lastClaimedDownlinkId } : {}),
-			// 件三（board-ledger-unify）：真人输入驱动的回合 → 投递 manual，计数面排除。
-			...(lastTurnWasManual ? { manual: true } : {}),
+			// role-rename 单追加节①（2026-12-02）：真人对话回合不出账——回合驱动来源 =
+			// 真人消息（turn_start 时的 input source）→ 零 deliver 事件零台账。
+			...(lastTurnWasManual ? { humanTurn: true } : {}),
+			// role-rename 单追加节②：origin 无活窗不收账——origin 会话文件不在盘 =
+			// 无接收方，投递丢弃（不留死账）。探测器用本机 sessions 根扫盘。
+			originSessionFileExists: (sid: string) =>
+				findOriginSessionFile(sid, join(homedir(), ".pi", "agent", "sessions")) !== null,
 		});
 		if (outcome.delivered && outcome.text) s.lastDeliveredText = outcome.text;
 	};
@@ -514,12 +520,33 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		);
 	};
 
-	/** 事件游标投影收信（终态读侧入口）：单条 deliver 事件 → 幂等投影 → 事实管线。 */
+	/** 事件游标投影收信（终态读侧入口）：单条 deliver 事件 → 幂等投影 → 事实管线。
+	 *  role-rename 单追加节③（2026-12-02）：机械重投影去重——同 tab 同 summary
+	 *  短时间重复投递不重复入账。deliveryId 是唯一总线 id，但 tab 侧重投影（同一
+	 *  回复因 cursor 重置/全量重拉/多源触发重写）可能产生新 id 同内容的重复投递；
+	 *  指纹 = tab+summary+短时间窗（60s，PI_PPS_DELIVERY_DEDUP_MS 可调），命中
+	 *  → 丢弃（不渲染不计数不提问路由），机械去重不留痕（重投影不是新事实）。 */
+	const DELIVERY_DEDUP_MS = Number(process.env["PI_PPS_DELIVERY_DEDUP_MS"] ?? "60000") || 60000;
+	const recentDeliveryFingerprints = new Map<string, number>();
+	const isReprojectedDuplicate = (p: { tabSessionId: string; summary?: string; settledAt: string }): boolean => {
+		if (!p.summary) return false; // 无 summary 不构成指纹（诚实降级，不误杀）
+		const fp = `${p.tabSessionId}|${p.summary}`;
+		const at = Date.parse(p.settledAt) || 0;
+		const seen = recentDeliveryFingerprints.get(fp);
+		if (seen !== undefined && at - seen < DELIVERY_DEDUP_MS && at >= seen) return true;
+		// 指纹表收口：超过窗口的旧指纹清掉（内存有界）
+		if (recentDeliveryFingerprints.size > 256) {
+			for (const [k, v] of recentDeliveryFingerprints) if (at - v > DELIVERY_DEDUP_MS) recentDeliveryFingerprints.delete(k);
+		}
+		recentDeliveryFingerprints.set(fp, at);
+		return false;
+	};
 	const receiveDeliverEvent = (e: TabEvent) => {
 		const p = projectDeliverEvent(resolveStateRoot(), e);
 		if (!p) return;
 		if (seenDeliveries.has(p.deliveryId)) return;
 		seenDeliveries.add(p.deliveryId);
+		if (isReprojectedDuplicate(p)) return;
 		const sys = e["system"] as SystemNotice | undefined;
 		receiveDeliveryFacts(p, sys ? { system: sys } : {});
 	};
