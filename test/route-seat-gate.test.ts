@@ -5,7 +5,7 @@
  * 误投 adaptixc2 工人席（av-evasion-c2 @137）。本单锁四条判据：
  * 1. 路径寻址无 PM 席 → 拒 + 引导（seat:"pm" 建席 / 直寻逃生门），不落供给；
  * 2. 多活席含 PM 席 → 自动选 PM 席；
- * 3. T 号/label 直寻逃生门：放行 + 回执附「⚠ 非管家席直投」标注 + 事件留痕；@N/%N fail-closed 拒绝；
+ * 3. T 号/label 直寻逃生门：放行 + 回执附「⚠ 非管家席直投」标注 + 事件留痕；窗 id 形态 fail-closed 拒绝；
  * 4. go 同口径（纯切换也过 seat 判定）。
  */
 import assert from "node:assert/strict";
@@ -141,7 +141,7 @@ test("方案甲②：多活席含 PM 席 → 路径寻址自动选 PM 席（不�
 
 /* ③ 直寻逃生门：放行 + 标注 --------------------------------------------- */
 
-test("方案甲③：T 号直寻命中 worker → 放行投递，回执含「⚠ 非管家席直投」标注，事件留痕；@N 拒绝", async () => {
+test("方案甲③：T 号直寻命中 worker → 放行投递，回执含「⚠ 非管家席直投」标注，事件留痕；窗 id 形态拒绝", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-rsg-escape-"));
 	try {
 		const tmux = fakeTmux([{ windowId: "@11", name: "proj-a-w1" }]);

@@ -132,7 +132,7 @@ test("resolveRouteTarget: 多 tab 同项目 → 歧义报错列出候选 label",
 
 /* 三缺陷单（2026-11-21 真机实证）-------------------------------------- */
 
-test("三缺陷①（窗 id 退役单 2026-12-01）：T 号直达绕过席位过滤；@N/%N fail-closed 拒绝带真身份", () => {
+test("三缺陷①（窗 id 退役单 2026-12-01）：T 号直达绕过席位过滤；窗 id 形态 fail-closed 拒绝带真身份", () => {
 	const live = new Set(["@0", "@79"]);
 	const records = [
 		rec({ windowId: "@0", label: "pi", project: "/opt/workspace/steward", tabId: "T2" }),
@@ -144,7 +144,7 @@ test("三缺陷①（窗 id 退役单 2026-12-01）：T 号直达绕过席位过
 		assert.ok(r.ok, tid);
 		assert.ok(r.ok && records.find((rec) => rec.tabId === tid) === r.record);
 	}
-	// @N/%N 退役 → fail-closed 拒绝（真身份回执：T 号 + label）
+	// 窗 id 形态退役 → fail-closed 拒绝（真身份回执：T 号 + label）
 	const at = resolveRouteTarget(records, "@79", live);
 	assert.equal(at.ok, false);
 	assert.match(at.ok ? "" : at.error, /retired/);
