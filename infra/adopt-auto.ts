@@ -13,7 +13,7 @@
  *   - **非 pi 窗口不纳管**（tmux currentCommand 过滤保留——拍板语境是 pi 会话窗）。
  *
  * 关键约束（都在本模块里机械保证，调用方不必重复判断）：
- *   1. 本席永不自认领（`excludeWindowId` = $TMUX_PANE 解析出的窗口；自己管自己没有意义且会递归）。
+ *   1. 本会话永不自认领（`excludeWindowId` = $TMUX_PANE 解析出的窗口；自己管自己没有意义且会递归）。
  *   2. 幂等：已在 registry 的窗口不重认领；并发认领由 registry 的 O_EXCL 锁串行化 +
  *      upsert 前在**锁内**重读去重（见 ownership.adoptIfAbsent / adoptAutoIfAbsent）。
  *   3. 限速：认领周期默认 15s（`ADOPT_TICK_MS`），单次 tick 最多认领
@@ -29,7 +29,7 @@ import type { WindowInfo } from "./tabs.ts";
 import { unmanagedPiWindows } from "./tabs.ts";
 import { sanitizeLabel } from "../core/ui-util.ts";
 import type { TabRecord } from "../domain/registry.ts";
-import { stripWindowNamePrefixes } from "../domain/seat-identity-backfill.ts";
+import { stripWindowNamePrefixes } from "../domain/role-identity-backfill.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
 import { UNMANAGED_FILE_NAME } from "./manage-scope.ts";
 
@@ -115,7 +115,7 @@ export interface AdoptDecisionInput {
 	alive: WindowInfo[];
 	/** registry 现有窗口 id（已在册 = 不重认领）。 */
 	managedWindowIds: Iterable<string>;
-	/** 本席窗口（$TMUX_PANE 解析；永不认领自己）。 */
+	/** 本会话窗口（$TMUX_PANE 解析；永不认领自己）。 */
 	selfWindowId?: string;
 	/** 用户显式排除清单（/detach ∪ env；缺省 = 无排除）。 */
 	excluded?: Iterable<string>;
@@ -123,7 +123,7 @@ export interface AdoptDecisionInput {
 	enabled?: boolean;
 }
 
-/** 待认领窗口（纯，幂等）：非死、pi/node、不在册、非本席、不在排除清单。 */
+/** 待认领窗口（纯，幂等）：非死、pi/node、不在册、非本会话、不在排除清单。 */
 export function candidatesForAdopt(input: AdoptDecisionInput): WindowInfo[] {
 	if (input.enabled === false) return [];
 	const excluded = new Set(input.excluded ?? []);

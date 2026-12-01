@@ -1,8 +1,8 @@
 /**
  * steward 跨项目 read 配额（2026-11-20 拍板收窄）单测：
  * ① read 他项目 ×3 放行、第 4 次拒；② env 覆盖（=2 提前达限；=0 不限制）；
- * ③ write/edit/bash 他项目照拦（M1 收窄回归）；④ 本席项目 read 不计数；
- * ⑤ M5/history steward 豁免回归不变；⑥ 普通 PM 席不受配额影响照旧拦；
+ * ③ write/edit/bash 他项目照拦（M1 收窄回归）；④ 本会话项目 read 不计数；
+ * ⑤ M5/history steward 豁免回归不变；⑥ 普通 PM不受配额影响照旧拦；
  * ⑦ quotaDecision / 持久化状态读写与坏文件兜底。
  */
 import assert from "node:assert/strict";
@@ -50,7 +50,7 @@ test("① steward read 他项目 ×3 放行、第 4 次拒", () => {
 	if (!v4.allowed) assert.match(v4.reason, /配额已耗尽/);
 	// M1 纯函数口径：steward read 放行（配额在接线层管），write/edit/bash 照拦
 	assert.equal(
-		convocationToolError(tabs, { toolName: "read", input: { file_path: "/opt/workspace/projects/proj-c/x" }, seatProject: STEWARD }),
+		convocationToolError(tabs, { toolName: "read", input: { file_path: "/opt/workspace/projects/proj-c/x" }, roleProject: STEWARD }),
 		undefined,
 	);
 });
@@ -78,13 +78,13 @@ test("③ steward write/edit/bash/powershell 他项目照拦（M1 收窄回归�
 		["powershell", { command: "Get-Content /opt/workspace/projects/proj-c/package.json" }],
 	] as const) {
 		assert.ok(
-			convocationToolError(tabs, { toolName: tool, input, seatProject: STEWARD }),
+			convocationToolError(tabs, { toolName: tool, input, roleProject: STEWARD }),
 			`${tool} 对 steward 应恢复拦截`,
 		);
 	}
 });
 
-test("④ steward 本席项目/清单外 read 不计数", () => {
+test("④ steward 本会话项目/清单外 read 不计数", () => {
 	for (const p of [`${STEWARD}/CHARTER-PM.md`, "/opt/workspace/ops/NOTES.md", "/tmp/x"]) {
 		const v = stewardReadGate(tabs, { toolName: "read", targetPath: p, stewardProject: STEWARD, count: 2 });
 		assert.equal(v.allowed, true);
@@ -102,7 +102,7 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 		}),
 		undefined,
 	);
-	// 普通 PM 席 M5 照拦
+	// 普通 PM M5 照拦
 	assert.ok(
 		checkHandsOnTarget("tab_close", "@1", {
 			callerSessionId: "s-pm",
@@ -110,8 +110,8 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 			registryRows: [{ windowId: "@1", project: "/opt/workspace/projects/proj-c", label: "x" }],
 		}),
 	);
-	// history 血缘门禁：steward 豁免保留（他项目行放行）——steward 席位行先行
-	// （deriveCallerProject 需命中本席行才能判出 steward 归属）。
+	// history 血缘门禁：steward 豁免保留（他项目行放行）——steward 角色行先行
+	// （deriveCallerProject 需命中本会话行才能判出 steward 归属）。
 	assert.deepEqual(
 		checkHistoryLineage(
 			{ windowId: "@2", label: "x" },
@@ -133,10 +133,10 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 	assert.notDeepEqual(denied, { ok: true });
 });
 
-test("⑥ 普通 PM 席 read 他项目不受配额影响、照旧拦", () => {
+test("⑥ 普通 PM read 他项目不受配额影响、照旧拦", () => {
 	assert.ok(
-		convocationToolError(tabs, { toolName: "read", input: { file_path: "/opt/workspace/projects/proj-c/x" }, seatProject: "/proj/b" }),
-		"PM 席跨项目 read 照拦",
+		convocationToolError(tabs, { toolName: "read", input: { file_path: "/opt/workspace/projects/proj-c/x" }, roleProject: "/proj/b" }),
+		"PM跨项目 read 照拦",
 	);
 });
 

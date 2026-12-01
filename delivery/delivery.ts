@@ -121,8 +121,8 @@ export function selfDeliverSuppressed(i: {
 }
 
 /**
- * origin 身份修正器（chokepoint 同单，2026-11-22 漏网审计）：PM 供给席的 registry
- * 行 originSessionId 恒为本席自身会话 id（供给时刻 originate 上下文 == 本席），是
+ * origin 身份修正器（chokepoint 同单，2026-11-22 漏网审计）：PM 供给会话的 registry
+ * 行 originSessionId 恒为本会话自身会话 id（供给时刻 originate 上下文 == 本会话），是
  * 「行值身份」而非「血统身份」——直接兜底会把自产投递的 origin 解析成 self，令
  * selfDeliverSuppressed 恒 false（2c76dbe 后 15:29–15:51 四条漏网 deliver 的根因）。
  * 面包屑（会话文件内持久 enter 标记）才是血统真值；身份行不再兜底，缺面包屑 =

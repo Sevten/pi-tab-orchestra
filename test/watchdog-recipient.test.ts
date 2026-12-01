@@ -42,7 +42,7 @@ test("out-stuck 字段完整性：label/project/deliveryId/sender 四字段全�
 				toProject: "/opt/workspace/projects/tts",
 				queuedAt: ago(45),
 				originSessionId: "origin-1",
-				senderLabel: "pm-seat",
+				senderLabel: "pm-role",
 			},
 		],
 		TH,
@@ -55,7 +55,7 @@ test("out-stuck 字段完整性：label/project/deliveryId/sender 四字段全�
 	assert.match(s.detail, /dl-tab1-1700000000000-abcd1234/, "deliveryId 在正文可解析");
 	assert.equal(s.tabLabel, "worker-a");
 	assert.equal(s.tabProject, "/opt/workspace/projects/tts");
-	assert.equal(s.sender, "pm-seat");
+	assert.equal(s.sender, "pm-role");
 	for (const v of [s.tabLabel, s.tabProject, s.sender, s.detail]) {
 		assert.ok(typeof v === "string" && v.trim().length > 0, `字段非空：${v}`);
 		assert.notEqual(v, "?", "字段不留裸 `?`");
@@ -100,7 +100,7 @@ test("out-stuck 字段完整性：邮件正文含机械可解析的归心行（k
 				toProject: "/p",
 				queuedAt: ago(45),
 				originSessionId: "o",
-				senderLabel: "pm-seat",
+				senderLabel: "pm-role",
 			},
 		],
 		TH,
@@ -110,7 +110,7 @@ test("out-stuck 字段完整性：邮件正文含机械可解析的归心行（k
 	assert.match(line, /tab=worker-a/);
 	assert.match(line, /project=\/p/);
 	assert.match(line, /delivery=dl-abc-1-deadbeef/);
-	assert.match(line, /sender=pm-seat/);
+	assert.match(line, /sender=pm-role/);
 	assert.match(line, /session=t-1/);
 	assert.ok(!line.includes("?"), "机械行不含 `?`");
 });
@@ -161,20 +161,20 @@ test("退化文案：recipient 缺省时 recipientLine 也如实标注", () => {
 /* ③ PM 收件人解析两态                                                 */
 /* ------------------------------------------------------------------ */
 
-test("PM 收件人解析命中：tab 会话 → registry origin → 该席 mailbox 地址 + 展示名", () => {
+test("PM 收件人解析命中：tab 会话 → registry origin → 该会话 mailbox 地址 + 展示名", () => {
 	const r = resolveAlertRecipient({
 		tabSessionId: "tab-sid",
 		// 信号侧自带的 origin 与 registry 不一致 → 以 registry（ownership 真源）为准
 		signalOriginSessionId: "stale-origin",
 		tabs: { "tab-sid": { originSessionId: "pm-sid", label: "worker-a" } },
 		mailboxes: { "pm-sid": "mailbox-dir" },
-		seatLabels: { "pm-sid": "pm-seat" },
+		roleLabels: { "pm-sid": "pm-role" },
 	});
 	assert.equal(r.resolved, true);
 	assert.equal(r.originSessionId, "pm-sid");
 	assert.equal(r.mailbox, "mailbox-dir", "投递用 mailbox 地址（不是会话 id）");
-	assert.equal(r.label, "pm-seat", "收件人取 PM 席展示名");
-	assert.match(recipientLine(r), /PM 席解析命中/);
+	assert.equal(r.label, "pm-role", "收件人取 PM展示名");
+	assert.match(recipientLine(r), /PM解析命中/);
 });
 
 test("PM 收件人解析命中：registry 无行 → 退信号侧 origin；无展示名退会话短 id", () => {
@@ -185,7 +185,7 @@ test("PM 收件人解析命中：registry 无行 → 退信号侧 origin；无�
 	});
 	assert.equal(r.resolved, true);
 	assert.equal(r.mailbox, "mailbox-dir");
-	assert.match(r.label, /^席 01234567/, "无展示名时如实给会话短 id");
+	assert.match(r.label, /^会话 01234567/, "无展示名时如实给会话短 id");
 });
 
 test("PM 收件人解析未命中：registry 有 origin 但邮箱地址表里没有 → 未解析（不猜地址）", () => {
@@ -327,7 +327,7 @@ test("补录四十五：同步返回 void（调用方不依赖结果，注入优
 /* 磁盘侧收件人解析（真实文件隔离）                                     */
 /* ------------------------------------------------------------------ */
 
-test("resolveRecipientOnDisk：registry + 邮箱地址表就位即命中 PM 席", async () => {
+test("resolveRecipientOnDisk：registry + 邮箱地址表就位即命中 PM", async () => {
 	const { resolveRecipientOnDisk } = await import("../watchdog/watchdog.ts");
 	const root = mkdtempSync(join(tmpdir(), "pps-recip-"));
 	const mailbox = join(root, "mailbox");
@@ -340,7 +340,7 @@ test("resolveRecipientOnDisk：registry + 邮箱地址表就位即命中 PM 席"
 		JSON.stringify({
 			tabs: [
 				{ windowId: "@1", label: "worker-a", project: "/p", sessionFile: tabFile, originSessionId: "pm-sid" },
-				// 另一行证明 PM 席展示名来自「它派出的 tab 的 origin 标签」
+				// 另一行证明 PM展示名来自「它派出的 tab 的 origin 标签」
 			],
 		}),
 	);
@@ -353,7 +353,7 @@ test("resolveRecipientOnDisk：registry + 邮箱地址表就位即命中 PM 席"
 	// 地址 = 会话 id。早期实现错填 basename(mailboxDir)，导致向导心后的投递飞向
 	// 一个叫「mailbox」的假会话（集成单测 ① 实测抓到，此处锁定正确语义）。
 	assert.equal(r.mailbox, "pm-sid", "投递地址是会话 id，不是邮箱目录名");
-	assert.equal(r.label, "worker-a", "PM 席展示名 = 它派出的 tab 的 origin 标签");
+	assert.equal(r.label, "worker-a", "PM展示名 = 它派出的 tab 的 origin 标签");
 });
 
 test("resolveRecipientOnDisk：注册表/邮箱都空 → 未解析但保守回退（不炸）", async () => {

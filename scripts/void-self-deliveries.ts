@@ -2,8 +2,8 @@
  * scripts/void-self-deliveries.ts — 自产回执存量清账（一次性，2026-11-22 自产
  * deliver 噪音单第 3 项）。
  *
- * 判据（与投递层免记同源）：deliver 事件 sessionId === 本席 sessionId（经
- * core/self-tab.ts selfTabRecordBySession 命中的 registry 行 / 本席会话 id 自身）。
+ * 判据（与投递层免记同源）：deliver 事件 sessionId === 本会话 sessionId（经
+ * core/self-tab.ts selfTabRecordBySession 命中的 registry 行 / 本会话会话 id 自身）。
  * 处置：对未 ack/未 void 的自产 deliver 落 void 事件（BOARD-EVENTS-UNIFY §8 死信
  * 通道，幂等——已处置 id 天然跳过），账面归零、事件记录保留可追溯。
  *
@@ -21,7 +21,7 @@ function main() {
 	const sessionIdx = args.indexOf("--session");
 	const selfSessionId = sessionIdx >= 0 ? args[sessionIdx + 1] : process.env["PI_SELF_SESSION_ID"];
 	if (!selfSessionId) {
-		console.error("需要本席 sessionId：--session <id> 或 env PI_SELF_SESSION_ID");
+		console.error("需要本会话 sessionId：--session <id> 或 env PI_SELF_SESSION_ID");
 		process.exit(2);
 	}
 	const root = fixedStateRoot();

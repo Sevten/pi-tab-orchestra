@@ -108,7 +108,7 @@ export function writeDownlink(
 		writeFileSync(target, JSON.stringify(full, null, "\t"));
 	} catch (err) {
 		// 2026-11-20 夜真机实证（缺陷②）：写失败被吞 → 上游报「Queued」假成功，
-		// 收件席邮箱无文件、死信箱亦无。写失败≠投递成功，如实透出 errno/路径。
+		// 收件方邮箱无文件、死信箱亦无。写失败≠投递成功，如实透出 errno/路径。
 		const e = err instanceof Error ? err : new Error(String(err));
 		throw new Error(
 			`downlink write failed (NOT delivered): path=${target} errno=${(e as NodeJS.ErrnoException).errno ?? "-"}: ${e.message}`,

@@ -4,11 +4,11 @@
  * A 项（route 落信校验）：带话路由时寻址产物必须锚定 registry 真身；
  *   ① 目标为裸行（无 sessionId 真身）→ 报错、不落邮箱、不记面包屑；
  *   ② 正常寻址 → 落信成功。
- * B 项（steward 席豁免）：
- *   ① steward 席 read 他项目文件放行（M1）；
- *   ② steward 席 tab_history 他项目行放行（history-lineage）；
- *   ③ steward 席 tab_close 他项目窗放行（M5）；
- *   ④ 普通 PM 席同样操作仍拒（豁免不泛滥）。
+ * B 项（steward豁免）：
+ *   ① steward read 他项目文件放行（M1）；
+ *   ② steward tab_history 他项目行放行（history-lineage）；
+ *   ③ steward tab_close 他项目窗放行（M5）；
+ *   ④ 普通 PM同样操作仍拒（豁免不泛滥）。
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -76,7 +76,7 @@ test("A① route 目标为裸行（无 sessionId 真身）→ 报错不落邮箱
 		// 已释放行（releasedAt 置位，存活但已交付）+ provision 产物新 sessionId 与
 		// 行内真身不一致 —— 寻址产物无真身锦定（活行要求 releasedAt 未置）→ 拒发。
 		const { deps } = routeSetup(dir, {
-			windowId: "@tgt", label: "tts-pm-abcd", project: OTHER, seat: "pm" as const,
+			windowId: "@tgt", label: "tts-pm-abcd", project: OTHER, role: "pm" as const,
 			sessionId: GHOST, sessionFile: "/s/ghost.jsonl", releasedAt: "2026-11-19T00:00:00.000Z",
 		});
 		const withProvision = {
@@ -100,7 +100,7 @@ test("A①b route 解析产物与行内真身不匹配（幽灵地址）→ 拒�
 	try {
 		// provision 注入产物 sessionId 与 registry 行真身不一致（幽灵地址形态）。
 		const { deps } = routeSetup(dir, {
-			windowId: "@tgt", label: "tts-pm-abcd", project: OTHER, seat: "pm" as const,
+			windowId: "@tgt", label: "tts-pm-abcd", project: OTHER, role: "pm" as const,
 			sessionId: GHOST, sessionFile: "/s/ghost.jsonl",
 		});
 		const withProvision = {
@@ -124,7 +124,7 @@ test("A② 正常寻址 → 落信成功", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-route-anchor-ok-"));
 	try {
 		const { deps } = routeSetup(dir, {
-			windowId: "@tgt", label: "tts-pm-abcd", project: OTHER, seat: "pm" as const,
+			windowId: "@tgt", label: "tts-pm-abcd", project: OTHER, role: "pm" as const,
 			sessionId: "aaaa1111-2222-4333-8444-555566667777",
 		});
 		const out = await runRoute(deps as never, { target: OTHER, message: "带话" });
@@ -136,7 +136,7 @@ test("A② 正常寻址 → 落信成功", async () => {
 	}
 });
 
-/* ---------------- B 项：steward 席豁免 ---------------- */
+/* ---------------- B 项：steward豁免 ---------------- */
 
 const otherRows = [
 	{
@@ -144,32 +144,32 @@ const otherRows = [
 		label: "tts-pm",
 		project: OTHER,
 		sessionId: "aaaa2222-3333-4444-8555-666677778888",
-		seat: "pm" as const,
+		role: "pm" as const,
 	},
 ];
 
-test("B① steward 席 read 他项目文件放行（M1）", () => {
+test("B① steward read 他项目文件放行（M1）", () => {
 	const err = convocationToolError(otherRows as never, {
 		toolName: "read",
 		input: { path: join(OTHER, "code", "a.ts") },
-		seatProject: STEWARD,
+		roleProject: STEWARD,
 		env: {},
 	});
 	assert.equal(err, undefined);
 });
 
-test("B①b steward 席 bash 含他项目路径：M1 收窄后照拦（2026-11-20 拍板：仅 read 配额豁免）", () => {
+test("B①b steward bash 含他项目路径：M1 收窄后照拦（2026-11-20 拍板：仅 read 配额豁免）", () => {
 	const err = convocationToolError(otherRows as never, {
 		toolName: "bash",
 		input: { command: `tail -20 ${OTHER}/code/a.ts` },
-		seatProject: STEWARD,
+		roleProject: STEWARD,
 		env: {},
 	});
 	assert.ok(err, "steward 跨项目 bash 应恢复拦截");
 });
 
-test("B② steward 席 tab_history 他项目行放行（history-lineage）", () => {
-	// steward 席自身命中 registry 行（project = /opt/workspace/steward）→ 豁免放行。
+test("B② steward tab_history 他项目行放行（history-lineage）", () => {
+	// steward自身命中 registry 行（project = /opt/workspace/steward）→ 豁免放行。
 	const stewardRows = [{ windowId: "@self", label: "steward", project: STEWARD, sessionId: ME }];
 	const verdict = checkHistoryLineage(
 		{ windowId: "@1" },
@@ -178,7 +178,7 @@ test("B② steward 席 tab_history 他项目行放行（history-lineage）", () 
 	assert.ok(verdict.ok, JSON.stringify(verdict));
 });
 
-test("B③ steward 席 tab_close 他项目窗放行（M5）", () => {
+test("B③ steward tab_close 他项目窗放行（M5）", () => {
 	assert.equal(
 		checkHandsOnTarget("tab_close", "@1", { callerSessionId: ME, callerProject: STEWARD, registryRows: otherRows, env: {} }),
 		undefined,
@@ -189,14 +189,14 @@ test("B③ steward 席 tab_close 他项目窗放行（M5）", () => {
 	);
 });
 
-test("B④ 普通 PM 席同样操作仍拒（豁免不泛滥）", () => {
+test("B④ 普通 PM同样操作仍拒（豁免不泛滥）", () => {
 	const pmProject = "/opt/workspace/projects/pi-time-context";
 	// M1 仍拒
 	assert.ok(
 		convocationToolError(otherRows as never, {
 			toolName: "read",
 			input: { path: join(OTHER, "code", "a.ts") },
-			seatProject: pmProject,
+			roleProject: pmProject,
 			env: {},
 		}),
 	);
@@ -221,7 +221,7 @@ test("B⑤ steward 豁免不跨过逃生口语义：guard 关闭时旧行为不�
 		convocationToolError(otherRows as never, {
 			toolName: "read",
 			input: { path: join(OTHER, "code", "a.ts") },
-			seatProject: pmNonSteward(),
+			roleProject: pmNonSteward(),
 			env: { PI_PPS_CONVOCTION_GUARD: "off", PI_PPS_CONVOCATION_GUARD: "off" },
 		}),
 		undefined,

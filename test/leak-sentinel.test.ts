@@ -61,7 +61,7 @@ test("泄漏哨兵：真实 runRoute 全链路后生产状态根零增量", asyn
 
 	const registry = {
 		load: () => [
-			{ windowId: "@w2", label: "proj-b-def456", project: PROJ_B, seat: "pm" as const, sessionId: "b-1", dead: false, createdAt: new Date().toISOString() },
+			{ windowId: "@w2", label: "proj-b-def456", project: PROJ_B, role: "pm" as const, sessionId: "b-1", dead: false, createdAt: new Date().toISOString() },
 		],
 		upsert: () => {},
 		persist: () => {},

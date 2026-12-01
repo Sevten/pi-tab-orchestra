@@ -15,7 +15,7 @@
  * 纯规划（computeRenameTasks）+ 一个执行器（applyWindowNameRefresh），tmux/registry
  * 由调用方注入；红线上限 = registry 行数 ×2。
  */
-import { recalcWindowName } from "./seat-identity-backfill.ts";
+import { recalcWindowName } from "./role-identity-backfill.ts";
 import type { TabRecord } from "./registry.ts";
 
 /** tmux 窗最小投影（调用方从 list-windows 注入；name/index 是补刷判据）。 */
@@ -40,7 +40,7 @@ export interface WindowRenameTask {
 
 export interface WindowRenamePlan {
 	tasks: WindowRenameTask[];
-	/** 判不了席/无 label 等跳过明细（如实留缺不猜）。 */
+	/** 判不了角色/无 label 等跳过明细（如实留缺不猜）。 */
 	skipped: { windowId: string; label: string; reason: string }[];
 }
 
@@ -56,7 +56,7 @@ export function hasIndexPrefix(name: string, windowId: string): boolean {
 /**
  * 补刷规划（纯函数，零 IO）：扫 registry 有行窗的 tmux 现名——
  * 现名 ≠ 重算目标名（含缺寻址段前缀/退化为裸窗名/漂移旧形态）的 → 产出 rename 任务
- *（目标名 recalcWindowName 同源重算，形态 `T37·proj·seat·label`）；已合规 → 无动作。
+ *（目标名 recalcWindowName 同源重算，形态 `T37·proj·role·label`）；已合规 → 无动作。
  * windowId 拿不到（tmux 清单缺行）→ 跳过不猜。
  */
 export function computeWindowNameRefreshPlan(
@@ -74,13 +74,13 @@ export function computeWindowNameRefreshPlan(
 		}
 		const target = recalcWindowName(row, win.windowId);
 		if (!target) {
-			plan.skipped.push({ windowId: row.windowId, label: row.label, reason: "recalcWindowName 无目标名（无 label 且判不了席），不动" });
+			plan.skipped.push({ windowId: row.windowId, label: row.label, reason: "recalcWindowName 无目标名（无 label 且判不了角色），不动" });
 			continue;
 		}
-		if (win.name === target) continue; // 幂等（窗名席段不随改席刷新修复，2026-11-25）：有行窗
+		if (win.name === target) continue; // 幂等（窗名角色段不随改角色刷新修复，2026-11-25）：有行窗
 		// 判据从「前缀匹配」收紧为「现名 === 重算目标名全等」——前缀判定过宽，
-		// 改席（w→pm）后窗名四段的 seat 段过期仍带正确前缀，前缀判定
-		// 会把它当已合规跳过，seat 段永不刷新。全等判定下过期席段 → 产出 rename。
+		// 改角色（w→pm）后窗名四段的 role 段过期仍带正确前缀，前缀判定
+		// 会把它当已合规跳过，role 段永不刷新。全等判定下过期角色段 → 产出 rename。
 		plan.tasks.push({
 			windowId: row.windowId,
 			label: row.label,

@@ -9,7 +9,7 @@
  *      unacked/overlay 后 disposition）逐字节一致（豁免只豁 ackCount）。
  *   C. 判据① tab_ack 后同回合+下一 tick 判变不翻（作者免报全链路，端到端）。
  *   D. 判据② 已退行 ack 后 N 次渲染行段恒定（pending 段不翻）。
- *   E. 判据③ 他席 PM 行六列全空（registryLabel 对账修复锁）。
+ *   E. 判据③ 他会话 PM 行六列全空（registryLabel 对账修复锁）。
  *   F. 判据④ 新 spawn 工人行首 tick 必现（TMUX_PANE 自证回填锁）。
  */
 process.env.PI_TAB_ORCHESTRA_STATE_ROOT = process.env.PI_TAB_ORCHESTRA_STATE_ROOT ?? "/tmp/pps-single-read-placeholder";
@@ -89,9 +89,9 @@ test("B② overlay 后台账 disposition 确定落终态（不再随读法/快�
 	assert.equal(lb.deliveries.d1.disposition, "已交付", "full 读法 overlay 落终态（两种读法同账面）");
 });
 
-test("B③ ackCount 豁免保留：本席 ack 不涨 ackCount（指纹计数面稳定），他席照涨", () => {
+test("B③ ackCount 豁免保留：本会话 ack 不涨 ackCount（指纹计数面稳定），他会话照涨", () => {
 	const a = foldProjection(SELF_ACK as never[], { selfOrigin: "ME", selfProject: "/home/me/proj" });
-	assert.equal(a.tabs.get("s-wk")!.ackCount, 0, "本席 ackCount 豁免");
+	assert.equal(a.tabs.get("s-wk")!.ackCount, 0, "本会话 ackCount 豁免");
 	const b = foldProjection(SELF_ACK as never[], {});
 	assert.equal(b.tabs.get("s-wk")!.ackCount, 1, "full fold ackCount 照记");
 });
@@ -132,28 +132,28 @@ test("C/D② 行段 pendingCol 渲染恒定：已退行 待处置 1↔0 不再�
 });
 
 /* ------------------------------------------------------------------ */
-/* E. 他席 PM 行六列全空（回归1 锁：registryLabel 对账）                 */
+/* E. 他会话 PM 行六列全空（回归1 锁：registryLabel 对账）                 */
 /* ------------------------------------------------------------------ */
 
-test("E① 标签同源化（registryLabel≠label）后他席管家行仍瘦身（六列全空）", async () => {
+test("E① 标签同源化（registryLabel≠label）后他会话管家行仍瘦身（六列全空）", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-single-read-e-"));
 	const reg = join(dir, "tabs.json");
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = reg;
 	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = dir;
 	try {
 		const { openRegistry } = await import("../domain/registry.ts");
-		const { isForeignPmSeatRowByLabels } = await import("../domain/scope.ts");
-		openRegistry(reg).upsert({ windowId: "@11", label: "far-pm", project: "/tmp/other-proj", createdAt: "t", seat: "pm" } as never);
+		const { isForeignPmRoleRowByLabels } = await import("../domain/scope.ts");
+		openRegistry(reg).upsert({ windowId: "@11", label: "far-pm", project: "/tmp/other-proj", createdAt: "t", role: "pm" } as never);
 		// 活窗行 label 已被 tmux 窗名真值替换（registryLabel 保留原 label）
 		const row = { label: "@11·oth·pm·far-pm", registryLabel: "far-pm", project: "other-proj", status: "running" } as unknown as TabRecord;
 		const map = new Map([["far-pm", "/tmp/other-proj"]]);
-		assert.equal(isForeignPmSeatRowByLabels(row, map, "/tmp/fake-home"), true, "registryLabel 对账命中（label 漂移不 miss）");
+		assert.equal(isForeignPmRoleRowByLabels(row, map, "/tmp/fake-home"), true, "registryLabel 对账命中（label 漂移不 miss）");
 		const rendered = renderBoard([row], {
 			now: new Date().toISOString(), nowMs: Date.now(),
 			homeProject: "/tmp/fake-home", foreignPmLabelMap: map,
 		});
 		const line = rendered.split("\n").find((l) => l.includes("far-pm")) ?? "";
-		assert.ok(line, "他席管家行在场");
+		assert.ok(line, "他会话管家行在场");
 		for (const col of ["轮", "待处置", "⚑"]) {
 			const cell = line.split("|").map((c) => c.trim()).find((c) => /\d/.test(c) && !c.includes("@11"));
 			void col; void cell;
@@ -172,7 +172,7 @@ test("E① 标签同源化（registryLabel≠label）后他席管家行仍瘦身
 /* F. 新 spawn 工人行首 tick 必现（回归2 锁）                            */
 /* ------------------------------------------------------------------ */
 
-test("F① spawn 后首拍（ownership 未刷新）本席行 windowId 回填 → 活窗区必现", async () => {
+test("F① spawn 后首拍（ownership 未刷新）本会话行 windowId 回填 → 活窗区必现", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-single-read-f-"));
 	const reg = join(dir, "tabs.json");
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = reg;
@@ -182,8 +182,8 @@ test("F① spawn 后首拍（ownership 未刷新）本席行 windowId 回填 →
 	try {
 		const { openRegistry } = await import("../domain/registry.ts");
 		const mod = await import("../board/board.ts");
-		openRegistry(reg).upsert({ windowId: "@0", label: "pto-pm", project: "/tmp/fake-home", createdAt: "t", sessionId: "sess-home", seat: "pm" } as never);
-		openRegistry(reg).upsert({ windowId: "@106", label: "T121", project: "/tmp/fake-home", createdAt: "t", sessionId: "01a22873-1c2c-75d6-a87d-6d431b8e9621", originSessionId: "sess-home", seat: "worker" } as never);
+		openRegistry(reg).upsert({ windowId: "@0", label: "pto-pm", project: "/tmp/fake-home", createdAt: "t", sessionId: "sess-home", role: "pm" } as never);
+		openRegistry(reg).upsert({ windowId: "@106", label: "T121", project: "/tmp/fake-home", createdAt: "t", sessionId: "01a22873-1c2c-75d6-a87d-6d431b8e9621", originSessionId: "sess-home", role: "worker" } as never);
 		const { writeSnapshotFile } = await import("../domain/snapshot.ts");
 		writeSnapshotFile(dir, {
 			v: 1, sessionId: "01a22873-1c2c-75d6-a87d-6d431b8e9621", label: "T121", project: "/tmp/fake-home", dispatched: true, phase: "idle",

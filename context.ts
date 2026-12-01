@@ -68,11 +68,11 @@ export interface ExtensionState {
 	policyEnforcer: PolicyEnforcer | null;
 	/** origin 回合预算（§7 Backlog）：反向约束 origin 自身的长动作回合。 */
 	originBudget: OriginBudget | null;
-	/** bash 预算闸门（2026-11-22 拍板，方案 A）：本回合状态（origin/PM 席才持有）；null = worker 不受限。 */
+	/** bash 预算闸门（2026-11-22 拍板，方案 A）：本回合状态（origin/PM才持有）；null = worker 不受限。 */
 	bashBudget: BashBudgetState | null;
 	/** bash 预算闸门配置（测试可注入覆盖）。 */
 	bashBudgetConfig: BashBudgetConfig;
-	/** bash 预算闸门·时间维状态（2026-11-23 拍板补装）：origin/PM 席才持有；null = worker 不受限。 */
+	/** bash 预算闸门·时间维状态（2026-11-23 拍板补装）：origin/PM才持有；null = worker 不受限。 */
 	timeBudget: TimeBudgetState | null;
 	/** 时间维配置（env 可调；测试可注入覆盖）。 */
 	timeBudgetConfig: TimeBudgetConfig;
@@ -339,7 +339,7 @@ const liveProbeIo = () => ({
 
 /**
  * 追加②(a) 回执真身份行：动作回执必须附带解析出的真身份
- * （label/项目/席/session 短 id），让调用方每次动作都被迫核对。
+ * （label/项目/角色/session 短 id），让调用方每次动作都被迫核对。
  */
 export const identityReceipt = (windowId: string, sessionId: string, label: string): string => {
 	try {

@@ -83,8 +83,8 @@ test("M3 接线：同项目往返 ≥3 且穿插在场 → 一次性 sendUserMes
 		}
 		assert.equal(userMessages.length, 0, "纯自主协作（窗口内无用户消息）不触发");
 
-		// 自指回归（D 核心判据）：用户消息穿插 + 本席项目（cwd）回合 ≥3 → **不注入**。
-		// 旧接线在此恰注入一次——把 PM 席自己项目的常规回路误计成传声。
+		// 自指回归（D 核心判据）：用户消息穿插 + 本会话项目（cwd）回合 ≥3 → **不注入**。
+		// 旧接线在此恰注入一次——把 PM自己项目的常规回路误计成传声。
 		await fire("input", { type: "input", text: "问一下进度", source: "interactive" });
 		await fire("turn_start", {});
 		await fire("agent_start", {});
@@ -94,16 +94,16 @@ test("M3 接线：同项目往返 ≥3 且穿插在场 → 一次性 sendUserMes
 			await fire("turn_start", {});
 			await fire("agent_start", {});
 			await fire("agent_end", {});
-			await fire("turn_end", {}); // 本席项目回合 1..3
+			await fire("turn_end", {}); // 本会话项目回合 1..3
 		}
-		assert.equal(userMessages.length, 0, "自指豁免：本席项目往返不计数、不注入");
+		assert.equal(userMessages.length, 0, "自指豁免：本会话项目往返不计数、不注入");
 
-		// 继续本席项目回合：依旧不注入（豁免是恒等的，不是一次性消费）
+		// 继续本会话项目回合：依旧不注入（豁免是恒等的，不是一次性消费）
 		await fire("input", { type: "input", text: "再问一次", source: "interactive" });
 		for (let i = 0; i < 3; i++) {
 			await fire("turn_end", {});
 		}
-		assert.equal(userMessages.length, 0, "本席项目往返持续豁免");
+		assert.equal(userMessages.length, 0, "本会话项目往返持续豁免");
 	} finally {
 		await fire("session_shutdown", { type: "session_shutdown" });
 		await new Promise((r) => setTimeout(r, 120)); // 轮询器/定时器收尾窗口

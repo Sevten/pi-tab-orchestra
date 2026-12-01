@@ -88,13 +88,13 @@ test("buildRouteInMarker: 形如 [routed-in·时间·来源]，isRouteInMarker �
 /* 目标解析（机械，不猜） ------------------------------------------------ */
 
 function rec(over: Partial<TabRecord> = {}): TabRecord {
-	// 阶段一：无启发式，route 落点只认单字段 seat——route 场景目标默认 PM 席
+	// 阶段一：无启发式，route 落点只认单字段 role——route 场景目标默认 PM
 	//（旧启发式对干净会话判 pm 的等价显式形态）；worker 场景由调用处覆盖。
 	return {
 		windowId: "@1",
 		label: "proj-a-abc123",
 		project: "/proj/a",
-		seat: "pm",
+		role: "pm",
 		createdAt: "t",
 		...over,
 	};
@@ -132,11 +132,11 @@ test("resolveRouteTarget: 多 tab 同项目 → 歧义报错列出候选 label",
 
 /* 三缺陷单（2026-11-21 真机实证）-------------------------------------- */
 
-test("三缺陷①（窗 id 退役单 2026-12-01）：T 号直达绕过席位过滤；窗 id 形态 fail-closed 拒绝带真身份", () => {
+test("三缺陷①（窗 id 退役单 2026-12-01）：T 号直达绕过角色过滤；窗 id 形态 fail-closed 拒绝带真身份", () => {
 	const live = new Set(["@0", "@79"]);
 	const records = [
 		rec({ windowId: "@0", label: "pi", project: "/opt/workspace/steward", tabId: "T2" }),
-		rec({ windowId: "@79", label: "pi", project: "/proj/x", seat: "worker", sessionId: "x-1", sessionFile: "/s/x.jsonl", tabId: "T9" }),
+		rec({ windowId: "@79", label: "pi", project: "/proj/x", role: "worker", sessionId: "x-1", sessionFile: "/s/x.jsonl", tabId: "T9" }),
 	];
 	// T 号直达（显式指向，worker 也直达——逃生门语义保留）
 	for (const tid of ["T2", "T9"]) {
@@ -154,15 +154,15 @@ test("三缺陷①（窗 id 退役单 2026-12-01）：T 号直达绕过席位过
 	assert.match(pct.ok ? "" : pct.error, /retired/);
 });
 
-test("三缺陷② 活窗在但席位不合格：runRoute 如实报错含引导，不落 auto-provision（方案甲：路径寻址改为 PM 席引导）", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pps-route-seatblock-"));
+test("三缺陷② 活窗在但角色不合格：runRoute 如实报错含引导，不落 auto-provision（方案甲：路径寻址改为 PM引导）", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pps-route-roleblock-"));
 	try {
 		let provisionCalled = 0;
 		const deps = {
 			tmux: fakeTmux(["@1"]),
 			registry: { load: () => [
 				rec({ windowId: "@self", label: "steward", project: "/steward" }),
-				rec({ windowId: "@1", label: "pi", project: "/opt/workspace/steward", seat: "worker", sessionId: "w-1", sessionFile: "/s/w.jsonl" }),
+				rec({ windowId: "@1", label: "pi", project: "/opt/workspace/steward", role: "worker", sessionId: "w-1", sessionFile: "/s/w.jsonl" }),
 			] },
 			mailboxDir: dir,
 			self: { label: "other", project: "/proj/other", sessionId: "o-1", file: "/s/o.jsonl", windowId: "@9" },
@@ -178,9 +178,9 @@ test("三缺陷② 活窗在但席位不合格：runRoute 如实报错含引导�
 		const out = await runRoute(deps as never, { target: "/opt/workspace/steward", message: "hi" });
 		assert.equal(out.ok, false);
 		assert.match(out.message, /live tab exists/);
-		// 方案甲（2026-11-24 拍板）：路径寻址命中非 PM 席 → PM 席专用引导（seat:"pm"
-		// 建席 / 直寻逃生门）；窗 id 退役单后引导走 tab id 直寻。
-		assert.match(out.message, /\/seat pm/);
+		// 方案甲（2026-11-24 拍板）：路径寻址命中非 PM → PM专用引导（role:"pm"
+		// 建管家 / 直寻逃生门）；窗 id 退役单后引导走 tab id 直寻。
+		assert.match(out.message, /\/role pm/);
 		assert.match(out.message, /tab id or label/);
 		assert.equal(provisionCalled, 0, "不落供给");
 		assert.equal(readdirSync(dir).filter((f) => f.startsWith("dl-")).length, 0, "不投递");
@@ -302,7 +302,7 @@ test("runRoute: 机械错误路径——自指/无活会话/歧义前缀；空�
 			c: rec({ windowId: "@b2", label: "proj-a-uvw", project: "/proj/a", sessionId: "a-3" }),
 		}, ["@b1", "@b2"]);
 		// 空信封：route 工具层硬拒（两工具方案）——纯切现场请用 go。机械层由
-			// emptyEnvelopeError 提供文案，seat-single-pm.test.ts 另测。
+			// emptyEnvelopeError 提供文案，role-single-pm.test.ts 另测。
 			const { emptyEnvelopeError } = await import("../tools/route.ts");
 			assert.match(emptyEnvelopeError(), /\bgo\b/);
 		// 歧义：两 tab 同项目（带信封同理）
@@ -330,8 +330,8 @@ test("planAutoProvision: 目录不存在 → 显式报错（不留下半个会�
 	assert.ok(!out.ok && /does not exist or is not a directory/.test(out.error));
 });
 
-test("planAutoProvision: 席位模型坍缩·阶段一——合格复活只认 registry 席位现势；无合格者 → 全新 spawn", async () => {
-	// registry 死记录 seat=pm（合格候选）；列出的无席会话缺省 worker（无启发式）
+test("planAutoProvision: 角色单字段化——合格复活只认 registry 角色现势；无合格者 → 全新 spawn", async () => {
+	// registry 死记录 role=pm（合格候选）；列出的无归属会话缺省 worker（无启发式）
 	// → 不再作为管家复活，adopt 死记录文件
 	const out = await planAutoProvision(
 		{
@@ -345,8 +345,8 @@ test("planAutoProvision: 席位模型坍缩·阶段一——合格复活只认 r
 		"/proj/a",
 		new Set(), // @dead 不在活窗集 → 死
 	);
-	assert.ok(out.ok && out.plan.mode === "adopt" && out.plan.adoptFile === "/s/dead.jsonl", "唯一合格候选 = registry 席位 pm 的死记录");
-	// 无任何 seat=pm 记录 → 全新 spawn（无席历史会话缺省 worker，不复活为管家）
+	assert.ok(out.ok && out.plan.mode === "adopt" && out.plan.adoptFile === "/s/dead.jsonl", "唯一合格候选 = registry 角色 pm 的死记录");
+	// 无任何 role=pm 记录 → 全新 spawn（无行历史会话缺省 worker，不复活为管家）
 	const fresh = await planAutoProvision(
 		{ existsDir: () => true, listSessionsFn: async () => [{ file: "/s/new.jsonl", modified: "2026-11-15T00:00:00.000Z" }] },
 		[],

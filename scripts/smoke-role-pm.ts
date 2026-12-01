@@ -1,9 +1,9 @@
 /**
- * Smoke: SEAT-SINGLE-PM 路径 A（2026-11-16 拍板，含两工具方案改拍）。
+ * Smoke: ROLE-SINGLE-PM 路径 A（2026-11-16 拍板，含两工具方案改拍）。
  * 纯机械验证，无需真实 tmux / 模型调用：
- *  1. 同项目活正席（seat=pm）存在时，派遣路径 spawn 新管家席位被拒（branch 不可覆盖）；
+ *  1. 同项目活管家（role=pm）存在时，派遣路径 spawn 新管家角色被拒（branch 不可覆盖）；
  *  2. go（runRoute 无 message 形态）切焦点成功、零下行、返回显式声明。
- * Run: npx tsx scripts/smoke-seat-pm.ts
+ * Run: npx tsx scripts/smoke-role-pm.ts
  */
 
 import { mkdtempSync, rmSync, readdirSync } from "node:fs";
@@ -14,7 +14,7 @@ import { openRegistry } from "../domain/registry.ts";
 import { runRoute } from "../tools/route.ts";
 import { emptyEnvelopeError } from "../tools/route.ts";
 
-const STATE = mkdtempSync(join(tmpdir(), "pps-smoke-seat-"));
+const STATE = mkdtempSync(join(tmpdir(), "pps-smoke-role-"));
 process.env.PI_PPS_TEST = "1";
 process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE;
 
@@ -25,10 +25,10 @@ const check = (name: string, ok: boolean, detail = "") => {
 };
 
 async function main() {
-	// 1) 活正席存在 → 派遣路径 spawn 新管家席位被拒（branch 尝试覆盖仍被拒）
+	// 1) 活管家存在 → 派遣路径 spawn 新管家角色被拒（branch 尝试覆盖仍被拒）
 	const dir1 = join(STATE, "unique");
 	const registry = openRegistry(`${dir1}/tabs.json`);
-	registry.upsert({ windowId: "@1", label: "proj-a-pm", project: "/proj/a", seat: "pm", createdAt: "t" });
+	registry.upsert({ windowId: "@1", label: "proj-a-pm", project: "/proj/a", role: "pm", createdAt: "t" });
 	const deps = {
 		tmux: { spawnTab: async () => ({ ok: true, windowId: "@9", paneId: "%9", message: "" }), sendText: async () => true },
 		registry,
@@ -39,9 +39,9 @@ async function main() {
 		mailboxDir: dir1,
 	};
 	const noBranch = await dispatchToTab(deps as never, { mode: "clean", targetCwd: "/proj/a", briefing: undefined });
-	check("seat-unique: spawn rejected", !noBranch.ok && /project-manager seat/.test(noBranch.message), noBranch.message.slice(0, 80));
+	check("role-unique: spawn rejected", !noBranch.ok && /project-manager role/.test(noBranch.message), noBranch.message.slice(0, 80));
 	const withBranch = await dispatchToTab(deps as never, { mode: "clean", targetCwd: "/proj/a", briefing: undefined, branch: "worktree /tmp/wt" });
-	check("seat-unique: branch does NOT override", !withBranch.ok && /project-manager seat/.test(withBranch.message), withBranch.message.slice(0, 80));
+	check("role-unique: branch does NOT override", !withBranch.ok && /project-manager role/.test(withBranch.message), withBranch.message.slice(0, 80));
 
 	// 2) route 空信封被拒且指引 go
 	check("route: empty envelope rejected, points to go", /\bgo\b/.test(emptyEnvelopeError()));
@@ -64,7 +64,7 @@ async function main() {
 			registry: {
 				load: () => [
 					{ windowId: "@self", label: "steward", project: "/steward", createdAt: "t" },
-					{ windowId: "@tgt", label: "proj-a-pm", project: "/proj/a", seat: "pm", sessionId: "a-1", sessionFile: "/s/a.jsonl", createdAt: "t" },
+					{ windowId: "@tgt", label: "proj-a-pm", project: "/proj/a", role: "pm", sessionId: "a-1", sessionFile: "/s/a.jsonl", createdAt: "t" },
 				],
 			},
 			mailboxDir: dir2,

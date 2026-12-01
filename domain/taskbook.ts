@@ -26,7 +26,7 @@ export interface TaskbookEntry {
 	text: string;
 	/** true = 任务书（task:true）；false = 追加任务。 */
 	task: boolean;
-	/** 检索锚点：派遣席会话 id（事件 originSessionId；缺 = 未带）。 */
+	/** 检索锚点：派遣归属会话 id（事件 originSessionId；缺 = 未带）。 */
 	originSessionId?: string;
 	/** 对应回执数（deliver 事件 inReplyTo === 本 id）。 */
 	deliveries: number;

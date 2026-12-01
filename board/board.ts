@@ -25,7 +25,7 @@
 
 import { debugLog, debugLogger } from "../core/debug.ts";
 import { notifyQuiet, textResult } from "../core/ui-util.ts";
-import { SeatGateVisibilityCounter, resolveSeatGateVisibilityN, SEAT_GATE_VISIBILITY_HINT as SEAT_GATE_HINT } from "../domain/seat-gate-visibility.ts";
+import { RoleGateVisibilityCounter, resolveRoleGateVisibilityN, ROLE_GATE_VISIBILITY_HINT as ROLE_GATE_HINT } from "../domain/role-gate-visibility.ts";
 import { createUnifiedCompaction } from "../domain/unified-compaction.ts";
 import { buildOwnershipModel, type WindowOwnershipModel } from "../domain/window-ownership.ts";
 import { Box, Text } from "@earendil-works/pi-tui";
@@ -62,7 +62,7 @@ import {
 	countPendingDeliveries,
 	mechPhaseOf,
 	emptyLedger,
-	idleSeatGate,
+	idleRoleGate,
 	errorPauseGate,
 	violationGate,
 	errStreakHighWaterMark,
@@ -81,10 +81,10 @@ import { resolveThresholds } from "../domain/watchdog-core.ts";
 import { execTmux, parseListWindows, LIST_FORMAT, insideTmux } from "../infra/tabs.ts";
 import { dispatchedForm, resolveCallerIdentity, selfTabRecordBySession } from "../core/self-tab.ts";
 import { selfDeliverSessionIds } from "../domain/projection.ts";
-import { readPinnedSeat } from "./pm-charter.ts";
+import { readPinnedRole } from "./pm-charter.ts";
 import { readViolationState, violationWakeHint, type ViolationState } from "../domain/violation-state.ts";
 import {registryPath, openRegistry} from "../domain/registry.ts";
-import { resolveSeat } from "../domain/seat.ts";
+import { resolveRole } from "../domain/role.ts";
 import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepareBoard, filterWakeRowsByScope, filterAnomalyLabelsByScope, wakeRowKey, type BoardScope } from "../domain/scope.ts";
 // 看板结构重构单（board-restructure S2，2026-11-30）：三消费线收敛 State.tick——
 // 一次 snapshot + buildBoardModel + 同 tickMs memo（I1 同 tick 同快照机械保证）。
@@ -94,17 +94,17 @@ import { projectKey } from "../domain/project-key.ts";
 
 /**
  * 瘦身映射派生（wake-gate-source-unify 单⑤，2026-11-29）：从已读入的 registry
- * 现势行纯派生 label→project 映射——语义与 foreignPmSeatLabelMap（domain/scope.ts）
- * 同源（seat===pm、非本域、released 剔除），只是数据源由调用方注入，不再单独读盘。
+ * 现势行纯派生 label→project 映射——语义与 foreignPmRoleLabelMap（domain/scope.ts）
+ * 同源（role===pm、非本域、released 剔除），只是数据源由调用方注入，不再单独读盘。
  * 纯函数可单测。
  */
-export function foreignPmSeatLabelMapByRows(
-	rows: Array<{ label: string; project?: string; releasedAt?: string; seat?: "pm" | "worker" }>,
+export function foreignPmRoleLabelMapByRows(
+	rows: Array<{ label: string; project?: string; releasedAt?: string; role?: "pm" | "worker" }>,
 	homeProject: string,
 ): Map<string, string> {
 	const out = new Map<string, string>();
 	for (const t of rows) {
-		if (t.seat !== "pm" || !t.label || !t.project) continue;
+		if (t.role !== "pm" || !t.label || !t.project) continue;
 		if (projectKey(t.project) === projectKey(homeProject)) continue; // 本域 PM 记录不瘦身
 		out.set(t.label, t.project);
 	}
@@ -181,7 +181,7 @@ const DEFAULT_TTL_MS = 14 * 24 * 3600 * 1000;
  * 初始/不可用时 available=false（保守：不做归属判定，页脚标注核对不可用）。
  */
 let ownershipCtxCache: OwnershipContext = { windowIdByLabel: new Map(), tabIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
-/** 本席窗（TMUX_PANE）的 tmux 序号（拍板②：新建窗口即有行有 id；undefined = 非 tmux/未刷新）。 */
+/** 本会话窗（TMUX_PANE）的 tmux 序号（拍板②：新建窗口即有行有 id；undefined = 非 tmux/未刷新）。 */
 let selfWindowIndex: number | undefined;
 /** 归属上下文最近一次刷新时刻（单 13 TTL 刷新用；0 = 从未刷新）。 */
 let ownershipCtxFetchedAt = 0;
@@ -225,7 +225,7 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 		const wins = parseListWindows(r.stdout);
 		const reg = openRegistry(registryPath()).load();
 		// 归属模型单一装配器（2026-11-24 归属判定重构单）：存活三件套 + 序号映射
-		// + 本席窗（TMUX_PANE 自证）一次装配，不再手拼（序号列键=label，反查补丁退役）。
+		// + 本会话窗（TMUX_PANE 自证）一次装配，不再手拼（序号列键=label，反查补丁退役）。
 		const m = buildOwnershipModel({ windows: wins, registryRows: reg, selfPane: process.env.TMUX_PANE, freshLabels: snapshotFreshLabels() });
 		selfWindowIndex = m.selfWindow?.index;
 		lastOwnershipModel = m;
@@ -281,7 +281,7 @@ export function ownershipCacheFetchedAt(): number {
 	return ownershipCtxFetchedAt;
 }
 
-/** 测试/诊断面：本席窗 tmux 序号（拍板②：序号列=实窗 id；undefined = 非 tmux/未刷新）。 */
+/** 测试/诊断面：本会话窗 tmux 序号（拍板②：序号列=实窗 id；undefined = 非 tmux/未刷新）。 */
 export function ownershipSelfWindowIndex(): number | undefined {
 	return selfWindowIndex;
 }
@@ -427,9 +427,9 @@ export function currentSnapshots(): {
 export interface BoardRecordOptions {
 	/** 自产回执排除（2026-11-22 单）。 */
 	excludeDeliverSessionIds?: ReadonlySet<string>;
-	/** 本席会话 id（指纹层豁免；board-ledger-unify 单②：投影读参数并入本函数——物理上只存在一次投影读调用）。 */
+	/** 本会话会话 id（指纹层豁免；board-ledger-unify 单②：投影读参数并入本函数——物理上只存在一次投影读调用）。 */
 	selfOrigin?: string;
-	/** 本席项目（projectKey 归一；ack/void 写点不带 origin 时的豁免回退判据）。 */
+	/** 本会话项目（projectKey 归一；ack/void 写点不带 origin 时的豁免回退判据）。 */
 	selfProject?: string;
 	/** 存活反投影视图（ownership-facts-reprojection 单①，2026-11-29 拍板）：
 	 *  tmux 窗口 ∩ 进程存活的事实集。undefined = 未供/不可用（保守：不反投影清账，
@@ -472,20 +472,20 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		now: now.getTime(),
 		freshCutoffMs: resolveRecentWindowMs(process.env),
 	});
-	// 本席行窗 id 回填（board-assembly-regression 单②）：spawn 前本席行可能在
+	// 本会话行窗 id 回填（board-assembly-regression 单②）：spawn 前本会话行可能在
 	// ownership 刷新之前渲染（refreshOwnershipContext fire-and-forget 未落地），
 	// windowIdByLabel 无本行 → 归属判定 verdict=fresh，行进历史区而非活窗区——
-	// spawn 后首拍看板新工人行缺失（@106 实证）。本席窗 id 由 TMUX_PANE 自证：
+	// spawn 后首拍看板新工人行缺失（@106 实证）。本会话窗 id 由 TMUX_PANE 自证：
 	// 取数层回填行 windowId + ownership.windowIdByLabel 补本行映射，归属判定
 	// verdict 即 window（活窗区），与 registry 现势对齐（不猜不硬编：TMUX_PANE
-	// 缺席/registry 无本窗行/快照集合无此行 = 不动）。
+	// 缺失/registry 无本窗行/快照集合无此行 = 不动）。
 	const pane = process.env.TMUX_PANE;
 	if (pane?.startsWith("%") && ownership?.available) {
 		// registry 现势 label→windowId 补全（board-assembly-regression 单②终稿）：
 		// ownership 刷新竞态窗口内 windowIdByLabel 缺行 → 归属判定 verdict=fresh，
 		// spawn 后首拍新工人行进历史区（实证）。registry 是 label→windowId 的
-		// 单一真源：逐行补缺（不覆盖已判定的映射），本席窗（TMUX_PANE 自证）行
-		// 补进 aliveWindowIds（本席窗必有进程）。不猜不硬编：registry 失明 = 不动。
+		// 单一真源：逐行补缺（不覆盖已判定的映射），本会话窗（TMUX_PANE 自证）行
+		// 补进 aliveWindowIds（本会话窗必有进程）。不猜不硬编：registry 失明 = 不动。
 		try {
 			for (const t of openRegistry(registryPath()).load()) {
 				if (t.releasedAt) continue;
@@ -656,8 +656,8 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 				if (pt.startedAt) r.startedAt = pt.startedAt;
 				// 血缘标记回填（@103 回归修复，2026-11-22）：spawn 事件的 originSessionId
 				// （派遣契约的事件面真源）此前只进契约判定（contractOpen），未回填行——
-				// board-scope 血缘判据 r.originSessionId === 本席会话 id 恒 false，PM 域
-				// 收窄把本席派出行全滤掉（活窗 0）。fold 取首个非空，同口径回填。
+				// board-scope 血缘判据 r.originSessionId === 本会话会话 id 恒 false，PM 域
+				// 收窄把本会话派出行全滤掉（活窗 0）。fold 取首个非空，同口径回填。
 				if (!r.originSessionId && pt.originSessionId) r.originSessionId = pt.originSessionId;
 			}
 			// 待处置层按 kind 分流（2026-11-11 拍板）：kind:结论 → 进 N（逐条 ack 消）；
@@ -810,9 +810,9 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
  * （/tab-board --full）。
  */
 /**
- * 身份列标注（2026-11-25 worker 细分收平拍板）：副席标注层已退役（deputyLabels
+ * 身份列标注（2026-11-25 worker 细分收平拍板）：副角色标注层已退役（deputyLabels
  * 唯一消费点 identityTagResolver 随单收平——worker 恒 [工人]；2026-11-24 严格归一
- * 曾以项目名缀「·副席」
+ * 曾以项目名缀「·副管家」
  * 旧标注层退役，单一标注面）。registry 不可读时静默不标（保守不虚标）。
  */
 /**
@@ -821,7 +821,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
  * 派遣 / 自有。按 windowId 优先匹配、再按 label 兜底（老行无 windowId）。零 LLM。
  */
 export function annotateRegistrySource<R extends { label: string; windowId?: string }>(records: R[]): R[] {
-	let reg: { windowId: string; label: string; type?: string; manual?: boolean; seat?: "pm" | "worker"; sessionFile?: string }[];
+	let reg: { windowId: string; label: string; type?: string; manual?: boolean; role?: "pm" | "worker"; sessionFile?: string }[];
 	try {
 		reg = openRegistry(registryPath()).load();
 	} catch {
@@ -836,11 +836,11 @@ export function annotateRegistrySource<R extends { label: string; windowId?: str
 		const extra: Record<string, unknown> = {};
 		if (hit.type === "auto-adopted" || hit.type === "attached") extra.registryType = hit.type;
 		if (hit.manual) extra.registryManual = true;
-		// 席位（席位模型坍缩·阶段一）：单字段 seat 现势，看板行同步显示。
+		// 角色（角色单字段化）：单字段 role 现势，看板行同步显示。
 		try {
-			extra.registrySeat = resolveSeat(hit);
+			extra.registryRole = resolveRole(hit);
 		} catch {
-			/* 席位判定失败不虚标（观察面自身静默降级） */
+			/* 角色判定失败不虚标（观察面自身静默降级） */
 		}
 		return Object.keys(extra).length ? { ...r, ...extra } : r;
 	});
@@ -880,8 +880,8 @@ export interface BoardAssembleOptions extends BoardEntryOptions {
 	snapshotRowsOverride?: TabRecord[];
 	/** tab_board full/detail 展开的历史折叠行数（防「同刻 1 vs 2 单」双视角差）。 */
 	historyFold?: { shown: number; total: number };
-	/** 本席行退出 label 查询输出（tab-board-debtids 单 ②）：label 过滤命中时置位，
-	 *  渲染层本席行不渲染；本席状态在常规看板永远可得。 */
+	/** 本会话行退出 label 查询输出（tab-board-debtids 单 ②）：label 过滤命中时置位，
+	 *  渲染层本会话行不渲染；本会话状态在常规看板永远可得。 */
 	labelFiltered?: boolean;
 	/** 外部已取的归属上下文（薄包装「WithTmux」传入；缺省 = 用现势缓存）。 */
 	ownershipOverride?: OwnershipContext;
@@ -921,20 +921,20 @@ const computeAnomalyLabels = (): Set<string> => {
  */
 export type BoardRenderInputs = NonNullable<Parameters<typeof renderBoard>[1]>;
 
-/** assembleRenderInputs 产物：inputs + 本席单行化装配所需的中间件（行源保证用）。 */
+/** assembleRenderInputs 产物：inputs + 本会话单行化装配所需的中间件（行源保证用）。 */
 export interface RenderInputsBundle {
 	inputs: BoardRenderInputs;
-	/** 本席判定集（含 registry 行 label 补登记）——selfRowMerged 判定消费。 */
+	/** 本会话判定集（含 registry 行 label 补登记）——selfRowMerged 判定消费。 */
 	selfIds: Set<string>;
-	/** registry 现势本席行（在场即给）——本席行并入的行源。 */
-	selfRegRow: { label: string; sessionId?: string; windowId: string; project?: string; releasedAt?: string; seat?: "pm" | "worker" } | undefined;
-	/** 本席快照（readSnapshotFile(lastSessionId)；null = 无快照场地）。 */
+	/** registry 现势本会话行（在场即给）——本会话行并入的行源。 */
+	selfRegRow: { label: string; sessionId?: string; windowId: string; project?: string; releasedAt?: string; role?: "pm" | "worker" } | undefined;
+	/** 本会话快照（readSnapshotFile(lastSessionId)；null = 无快照场地）。 */
 	snap: ReturnType<typeof readSnapshotFile>;
 }
 
 /**
  * 渲染完整参数集装配（唯一出口，board-inject-parity 单 2026-11-27 结构归一）：
- * 本席三件套（selfIds/selfIdentityTag：身份+轮数+时长+上下文）、
+ * 本会话三件套（selfIds/selfIdentityTag：身份+轮数+时长+上下文）、
  * identityOf、异常集、序号列/归属模型——全部渲染所需参数只在此处拼装一次；
  * 所有取数线（装配体/pushBoard idle/搭便车/未来调用点）一律
  * （沿革注释：S2 前为 renderBoard(records, renderInputs)——已收敛 (model.rows, renderInputs)）
@@ -947,11 +947,11 @@ export function assembleRenderInputs(
 	nowMs: number,
 	opts?: { anomalyLabels?: Set<string>; projectionDegraded?: string; countingUnavailable?: string; homeProject?: string; foreignPmRegistryPath?: string },
 ): RenderInputsBundle {
-	// 本席判定集（归一单③同款）：selfIds + registry 现势行 + 本席快照。
+	// 本会话判定集（归一单③同款）：selfIds + registry 现势行 + 本会话快照。
 	const selfIds = new Set([sessionId, ...(lastSessionId && lastSessionId !== sessionId ? [lastSessionId] : [])]);
 	const snap = lastSessionId ? readSnapshotFile(process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT, lastSessionId) : null;
 	const identityOf = identityTagResolver(selfIds);
-	const regRowsNow: Array<{ label: string; sessionId?: string; windowId: string; project?: string; releasedAt?: string; seat?: "pm" | "worker" }> = (() => {
+	const regRowsNow: Array<{ label: string; sessionId?: string; windowId: string; project?: string; releasedAt?: string; role?: "pm" | "worker" }> = (() => {
 		try {
 			return openRegistry(registryPath()).load() as never;
 		} catch {
@@ -964,9 +964,9 @@ export function assembleRenderInputs(
 		(snap?.sessionId ? regRowLive.find((t) => t.sessionId === snap.sessionId) : undefined) ??
 		regRowLive.find((t) => [...selfIds].some((sid) => sid && (t.sessionId === sid))) ??
 		regRowLive.find((t) => t.project && stripTail(t.project).split(/[\\/]/).pop() === stripTail(process.cwd()).split(/[\\/]/).pop());
-	// 本席身份：registry 行在场走 identityTagOf 六形态；无行（裸窗 origin）回落纯「本席」。
+	// 本会话身份：registry 行在场走 identityTagOf 六形态；无行（裸窗 origin）回落纯「本会话」。
 	const selfIdentityTag = selfRegRow
-		? identityTagOf({ label: selfRegRow.label, sessionId: selfRegRow.sessionId ?? snap?.sessionId, registrySeat: selfRegRow.seat }, selfIds)
+		? identityTagOf({ label: selfRegRow.label, sessionId: selfRegRow.sessionId ?? snap?.sessionId, registryRole: selfRegRow.role }, selfIds)
 		: snap
 			? identityTagOf({ label: snap.label, sessionId: snap.sessionId }, selfIds)
 			: undefined;
@@ -984,7 +984,7 @@ export function assembleRenderInputs(
 	const selfBudget: SelfBudgetTag | undefined = selfRegRow
 		? (() => {
 				if (!snap) return undefined;
-				// 任务段口径（2026-12-01 拍板）：本席行两列同段口径——轮数 = 段内新增，
+				// 任务段口径（2026-12-01 拍板）：本会话行两列同段口径——轮数 = 段内新增，
 				// 时长 = 段龄（running 用 now，idle 用 segmentEndAt 冻结）；旧快照无段字段回退旧口径。
 				const segStart = Date.parse(snap.segmentStartAt ?? "");
 				const hasSeg = Number.isFinite(segStart);
@@ -1000,7 +1000,7 @@ export function assembleRenderInputs(
 				};
 			})()
 		: undefined;
-	// 本席判定集补登记：registry 行 label（渲染层 selfIds 命中按 sessionId ?? label 判）。
+	// 本会话判定集补登记：registry 行 label（渲染层 selfIds 命中按 sessionId ?? label 判）。
 	if (selfRegRow) selfIds.add(selfRegRow.label);
 	const inputs: BoardRenderInputs = {
 		now: new Date(nowMs).toISOString(),
@@ -1024,17 +1024,17 @@ export function assembleRenderInputs(
 		...(getBudgetOverride() ? { budgetAdjusted: true } : {}),
 		anomalyLabels: opts?.anomalyLabels ?? computeAnomalyLabels(),
 		...(anomalyWindowContext() ? { anomalyWindows: anomalyWindowContext() } : {}),
-		// 本席单行化三件（归一单③）：判定集传入，渲染层就地合并。
+		// 本会话单行化三件（归一单③）：判定集传入，渲染层就地合并。
 		selfIds,
 		...(selfIdentityTag ? { selfIdentityTag } : {}),
 		...(selfBudget ? { selfBudget } : {}),
-		// 跨项目管家行瘦身（pm-row-minimal 单）：本席域项目 + registry 路径进参数集，
-		// 渲染层对非本域管家席行套极简列；缺省（非 PM 域）不瘦身。
+		// 跨项目管家行瘦身（pm-row-minimal 单）：本会话域项目 + registry 路径进参数集，
+		// 渲染层对非本域管家行套极简列；缺省（非 PM 域）不瘦身。
 		...(opts?.homeProject !== undefined ? { homeProject: opts.homeProject } : {}),
 		// 单⑤（wake-gate-source-unify）：瘦身判据改引用形态——本函数已读 registry
 		//（regRowLive），瘦身映射直接从该份现势派生（纯派生零额外读盘），渲染层
 		// per-row openRegistry().load() 病灶消灭。
-		...(opts?.homeProject !== undefined ? { foreignPmLabelMap: foreignPmSeatLabelMapByRows(regRowLive, opts.homeProject) } : {}),
+		...(opts?.homeProject !== undefined ? { foreignPmLabelMap: foreignPmRoleLabelMapByRows(regRowLive, opts.homeProject) } : {}),
 		...(opts?.foreignPmRegistryPath ? { foreignPmRegistryPath: opts.foreignPmRegistryPath } : {}),
 	};
 	return { inputs, selfIds, selfRegRow, snap };
@@ -1102,7 +1102,7 @@ export interface BoardTick {
 	ownership?: OwnershipSummary;
 	/** 渲染完整参数集（assembleRenderInputs 唯一出口产物）。 */
 	renderInputs: BoardRenderInputs;
-	/** 本席装配中间件（行源保证/selfRegRow/快照）。 */
+	/** 本会话装配中间件（行源保证/selfRegRow/快照）。 */
 	bundle: RenderInputsBundle;
 	/** prepareBoard 产物（作用域 + 收窄结果）。 */
 	prepared: ReturnType<typeof prepareBoard>;
@@ -1152,7 +1152,7 @@ class BoardState {
 	): Promise<BoardTick> {
 		const nowMs = Date.now();
 		// registry 内容指纹（现势行数+label 集）：memo 键含它——registry 现势变化
-		//（同一 tickMs 内行 label/seat 改写）必须现算，不能被旧帧吞掉。
+		//（同一 tickMs 内行 label/role 改写）必须现算，不能被旧帧吞掉。
 		let registryFp = "";
 		try {
 			const regRows = openRegistry(registryPath()).load() as never[];
@@ -1161,7 +1161,7 @@ class BoardState {
 			registryFp = "unreadable";
 		}
 		// 世界态指纹（I1 memo 正确性）：事件日志 stamp（字节+mtime 聚合）+ 台账 mtime
-		// ——entries 之外的账面变化（他席 deliver 落事件流）也必须现算（测试实证：
+		// ——entries 之外的账面变化（他会话 deliver 落事件流）也必须现算（测试实证：
 		// S1 搭便车第三拍依赖事件流增量被旧帧吞掉 = 漏变化）。readProjection 的
 		// stamps 同款判据，此处独立轻扫（只 stat 不读）。
 		const worldFp = eventsStampFingerprint();
@@ -1204,7 +1204,7 @@ class BoardState {
 			...(opts?.scopeGlobal || scopeGlobalRequested(process.env) ? { globalRequested: true } : {}),
 		});
 		// 行集（装配内默认 = 作用域收窄结果；tab_board 数据面 rowsOverride 只替行源）。
-		const regRowsNow: Array<{ label: string; sessionId?: string; windowId: string; project?: string; releasedAt?: string; seat?: "pm" | "worker" }> = (() => {
+		const regRowsNow: Array<{ label: string; sessionId?: string; windowId: string; project?: string; releasedAt?: string; role?: "pm" | "worker" }> = (() => {
 			try {
 				return openRegistry(registryPath()).load() as never;
 			} catch {
@@ -1234,7 +1234,7 @@ class BoardState {
 			...(collected.countingUnavailable ? { countingUnavailable: collected.countingUnavailable } : {}),
 			...(prepared.scope.kind === "pm" ? { homeProject: prepared.scope.project } : {}),
 		});
-		// 本席单行化行源保证：registry 自席行不在现行集时并入一行（归一单③）。
+		// 本会话单行化行源保证：registry 本会话行不在现行集时并入一行（归一单③）。
 		const { selfIds, selfRegRow, snap } = bundle;
 		const selfRowMerged = mergedScoped.some(
 			(r) => (r.sessionId && selfIds.has(r.sessionId)) || (selfRegRow && r.label === selfRegRow.label),
@@ -1438,7 +1438,7 @@ let lastStructureKey = "";
  * 无限回路（@130 现场实证：待处置 1→7 全是自己被自己叫醒产生的回复）。tab 侧保留
  * /tab-board 手动查询。
  */
-let dispatchedTab = false; // 仅统计/兼容保留：唤醒权已改按席位判定（idleSeatGate）
+let dispatchedTab = false; // 仅统计/兼容保留：唤醒权已改按角色判定（idleRoleGate）
 /** 本进程自己的会话 id：通用防线用——本会话自己产生的 deliver 不算「有事发生」。 */
 let ownSessionId: string | undefined;
 /** 本进程上一会话 id（/new 同进程轮换，2026-11-23 三修②安全网）：session_start
@@ -1470,16 +1470,16 @@ function reanchorRowSid(): string | undefined {
 	}
 }
 
-/** 本会话最近一次真人输入时点（席位修复单②：异常态暂停的恢复判据）。 */
+/** 本会话最近一次真人输入时点（角色修复单②：异常态暂停的恢复判据）。 */
 let lastUserInputAt: string | undefined;
 
 /**
- * 唤醒席位门禁输入采集：纯函数 idleSeatGate（board-core）的现场取数。
- * board-seat-visibility 收严单（2026-11-27 拍板）后判定只看 dispatched+钉座——
+ * 唤醒角色门禁输入采集：纯函数 idleRoleGate（board-core）的现场取数。
+ * board-role-visibility 收严单（2026-11-27 拍板）后判定只看 dispatched+钉定角色——
  * 原 ownLiveWorkers/ownPending（「工人兼派遣来源」放行判据）随 worker-dispatcher
  * 分支一并退役，取数面同步删除。
  */
-function seatGateInputs(sid: string | undefined): {
+function roleGateInputs(sid: string | undefined): {
 	dispatched: boolean;
 	pinned: "pm" | "worker" | undefined;
 } {
@@ -1487,14 +1487,14 @@ function seatGateInputs(sid: string | undefined): {
 	const dispatched = dispatchedForm(self);
 	let pinned: "pm" | "worker" | undefined;
 	try {
-		pinned = self?.seat ?? readPinnedSeat(sid);
+		pinned = self?.role ?? readPinnedRole(sid);
 	} catch {
 		/* 读不到 = 老记录语义：保守禁言 */
 	}
 	return { dispatched, pinned };
 }
 /**
- * 异常态注入门禁取数（席位修复单②）：本会话快照的错误栏 + 真人输入时点。
+ * 异常态注入门禁取数（角色修复单②）：本会话快照的错误栏 + 真人输入时点。
  * 快照读不到/无错误 → 全零（放行）；取数失败同义（观察面自身静默降级）。
  */
 function errorPauseInputs(sid: string | undefined): { apiFailStreak: number; lastErrorAt?: string; lastUserInputAt?: string } {
@@ -1522,7 +1522,7 @@ function errorPauseInputs(sid: string | undefined): { apiFailStreak: number; las
 }
 
 /** 异常态门禁判定（两条注入线同用）：暂停时返回 reason 供留痕，放行返回 undefined。
- *  导出供 handlers 的 watchdog 唤醒注入线同判（席位修复单②：watchdog 唤醒同判）。 */
+ *  导出供 handlers 的 watchdog 唤醒注入线同判（角色修复单②：watchdog 唤醒同判）。 */
 export function errorPauseRejectReason(sid: string | undefined): string | undefined {
 	const gate = errorPauseGate(errorPauseInputs(sid));
 	return gate.paused ? gate.reason : undefined;
@@ -1688,18 +1688,18 @@ export function logGateDebug(msg: string): void {
 	}
 }
 
-/** seat-gate 连续拒绝可见性（④，2026-11-20 拍板）：信息层计数器（idle+input 两线共用；
+/** role-gate 连续拒绝可见性（④，2026-11-20 拍板）：信息层计数器（idle+input 两线共用；
  *  达阈提示一次，放行即复位；永不进 watchdog 告警）。 */
-const seatGateVisibility = new SeatGateVisibilityCounter(resolveSeatGateVisibilityN());
+const roleGateVisibility = new RoleGateVisibilityCounter(resolveRoleGateVisibilityN());
 /** 可见性提示的呈现面：状态栏（有 UI）+ debug 行；取不到 UI 静默降级 debug。 */
-function notifySeatGateVisibility(ui: unknown, streak: number): void {
+function notifyRoleGateVisibility(ui: unknown, streak: number): void {
 	try {
 		const u = ui as { setStatus?: (k: string, v?: string) => void } | undefined;
-		u?.setStatus?.("seat-gate-visibility", `seat-gate ×${streak}：监督面失效（本席无席位身份，考虑 /seat）`);
+		u?.setStatus?.("role-gate-visibility", `role-gate ×${streak}：监督面失效（本会话无角色，考虑 /role）`);
 	} catch {
 		/* 无 UI：降级 debug */
 	}
-	logGateDebug(SEAT_GATE_HINT);
+	logGateDebug(ROLE_GATE_HINT);
 }
 
 export function logWakeGate(reason: string, detail?: string, source: "idle" | "input" | "session_tree" | "tool" | "self-op" = "idle", changeSegs?: { prev: BoardChangeSegments; next: BoardChangeSegments }, noteOverride?: string): void {
@@ -1777,7 +1777,7 @@ export function resetWakeGate(): void {
 	lastStates = undefined;
 	lastWakeFp = undefined;
 	resetWakeAnchorsForTest(); // 锚点②③桥接引用一并复位：测试间互不泄漏
-	lastUserInputAt = undefined; // 测试间互不污染（席位修复单②）
+	lastUserInputAt = undefined; // 测试间互不污染（角色修复单②）
 	lastPushedBoardText = undefined; // 呈现面基线（补录五十一）
 	lastPushedChangeKey = undefined; // 行键基线（测试复位同族）
 	lastPushedSegs = undefined; // 段集基线（单②）
@@ -1840,21 +1840,21 @@ export default function boardExtension(pi: ExtensionAPI) {
 	): string => {
 		// 唤醒主体作用域（2026-11-23 三修⑤，「可见 ≠ 可打扰」）：行集过滤判定收敛在
 		// domain/filterWakeRowsByScope 纯函数（与 filterBoardRowsByScope 同尺），此处
-		// 只注入 registry label→project 反查。PM 默认域 = 本席血缘；他项目工人/管家行
+		// 只注入 registry label→project 反查。PM 默认域 = 本会话血缘；他项目工人/管家行
 		// 不进指纹（看板可见但不唤醒）。steward/none/global 维持全量指纹不变。
 		let projectByLabel: Map<string, string> | undefined;
-		let seatByLabelRef: Map<string, "pm" | "worker"> | undefined;
+		let roleByLabelRef: Map<string, "pm" | "worker"> | undefined;
 		try {
 			projectByLabel = new Map(openRegistry(registryPath()).load().map((r) => [r.label, r.project]));
-			seatByLabelRef = new Map(
+			roleByLabelRef = new Map(
 				openRegistry(registryPath())
 					.load()
-					.filter((r) => r.seat)
-					.map((r) => [r.label, r.seat as "pm" | "worker"]),
+					.filter((r) => r.role)
+					.map((r) => [r.label, r.role as "pm" | "worker"]),
 			);
 		} catch {
 			projectByLabel = undefined; // registry 不可读：行 project 缺失 = 不判血缘（保守不唤醒）
-			seatByLabelRef = undefined;
+			roleByLabelRef = undefined;
 		}
 		const rows = filterWakeRowsByScope([...pr.tabs.values()], {
 			scope,
@@ -1862,13 +1862,13 @@ export default function boardExtension(pi: ExtensionAPI) {
 			...(projectByLabel ? { projectByLabel } : {}),
 		})
 			.map((t) => {
-				// ⑤ 他项目管家行血缘判据（2026-11-26 收紧单）：行 project/seat 来自投影行
+				// ⑤ 他项目管家行血缘判据（2026-11-26 收紧单）：行 project/role 来自投影行
 				// 与 registry 反查，home/caller 来自当前作用域——与渲染面同源。
 				return wakeRowKey(
 					{
 						...t,
 						project: (t as { tab: string }).tab && projectByLabel?.get((t as { tab: string }).tab),
-						seat: seatByLabelRef?.get((t as { tab: string }).tab),
+						role: roleByLabelRef?.get((t as { tab: string }).tab),
 					},
 					scope,
 					{
@@ -1884,8 +1884,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 「被唤醒」——语义冲突。水位行已整体退役（2026-11-24），该冲突随之消解（lastPushedBoardText
 		// 已含），指纹只认域内血缘行。
 		// 拍板重申（2026-11-23 唤醒域严格化 a）：异常信号集按域过滤——他项目来源的
-		// 异常信号不得进 PM 域指纹（否则他项目 err-burst 也翻转本席指纹触发注入）。
-		// 判据同 filterWakeRowsByScope：信号 tab 项目 ∈ 本域，或 origin = 本席。
+		// 异常信号不得进 PM 域指纹（否则他项目 err-burst 也翻转本会话指纹触发注入）。
+		// 判据同 filterWakeRowsByScope：信号 tab 项目 ∈ 本域，或 origin = 本会话。
 		const inScopeAnomalies = scope?.kind === "pm"
 			? filterAnomalyLabelsByScope(anomalyLabels, scope, projectByLabel)
 			: anomalyLabels;
@@ -1962,7 +1962,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			`narrowed=${prepared.narrowed} rows=${records.length}/${t.allRecords.length}${prepared.narrowed ? ` caller=${sid}` : ""}`,
 			source,
 		);
-		// 全局水位行退役（2026-11-24 拍板）：管家席异常本就在管家席行状态上可见，
+		// 全局水位行退役（2026-11-24 拍板）：管家异常本就在管家行状态上可见，
 		// 全局行统计冗余；他项目信息走 --full/--scope-global 参数路径。指纹也不再
 		// 有水位行维度（原「水位行不入指纹」的语义冲突随之消解）。
 		const anomalyLabels = activeAnomalyFingerprints();
@@ -2018,7 +2018,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 最多当一次免检尾巴；本回合已投过则彻底静默。见 wakeDeliveryForm 三选一注释。
 		let form: "turn" | "tail" | "silent" = "turn";
 		// 注入线零拼参数（board-inject-parity 单结构归一）：与装配体同源消费同一
-		// renderInputs 完整参数集（assembleRenderInputs 唯一出口）——本席三件套/
+		// renderInputs 完整参数集（assembleRenderInputs 唯一出口）——本会话三件套/
 		// 异常集/序号列/归属模型与装配线逐字节同参，漏传病灶物理消灭。
 		// 渲染与判变同源（I2）：本帧 model 一次算齐——渲染取 renderBoardText(model, view)，
 		// 判变取 model.changeSegs（旧 boardChangeSegments 独立现算已随 S2 退役）。
@@ -2253,14 +2253,14 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 管线同信封）；注入后基线更新，同一次变化终身注入一次；无变化零注入；
 		// origin 活跃（回合内/刚输入）时不注入，等空闲窗判（不打断）。
 		try {
-			// 看板注入按席位判定（board-seat-visibility 收严单，2026-11-27 拍板：仅 PM 席
-			// 可见）：沿革=补录三十·追加单（2026-11-17）按钉座判——原「!dispatched →
+			// 看板注入按角色判定（board-role-visibility 收严单，2026-11-27 拍板：仅 PM
+			// 可见）：沿革=补录三十·追加单（2026-11-17）按钉定角色判——原「!dispatched →
 			// allow(origin)」是 identity 未区分手动窗时代的产物，2026-11-24「无身份≠PM」
-			// 后手动窗语义应算 worker；本单收严为四态：手动窗/工人/无钉座老记录一律
-			// 禁言，仅钉座 pm 放行；工人的看板需求走 /tab-board 手动查询（人的通道，
-			// 不受席位门禁）。否决一律留痕。
+			// 后手动窗语义应算 worker；本单收严为四态：手动窗/工人/无钉定角色老记录一律
+			// 禁言，仅钉定角色 pm 放行；工人的看板需求走 /tab-board 手动查询（人的通道，
+			// 不受角色门禁）。否决一律留痕。
 			if (Date.now() - lastActivityMs >= resolveIdlePushMin(process.env) * 60000) {
-				// 异常态暂停（席位修复单②，2026-11-18）：上一回合 LLM 调用失败（429/额度
+				// 异常态暂停（角色修复单②，2026-11-18）：上一回合 LLM 调用失败（429/额度
 				// 耗尽）时 idle 唤醒短路不注入——否则错误滚屏每 10 分钟灌一轮上下文。
 				// 恢复条件 = 收到用户真实输入；否决留痕（watchdog 唤醒同判见 handlers）。
 				const pauseReason = errorPauseRejectReason(ctx.getSessionId());
@@ -2269,21 +2269,21 @@ export default function boardExtension(pi: ExtensionAPI) {
 				} else {
 					// 无人值守门禁（C 单，2026-11-30 用户拍板，替代前台门禁）判在 pushBoard
 					// 内（本函数 idle 分支的指纹判定后）：off 时仍然锚定基线（否则 off 期间
-					// 基线永远缺席，切 on 后首 tick 会把积压变化吸进锚定基线、「变化不丢」破），
+					// 基线永远缺失，切 on 后首 tick 会把积压变化吸进锚定基线、「变化不丢」破），
 					// 只是不注入。S1 搭便车与 watchdog 告警线不经此门。
-							const gate = idleSeatGate(seatGateInputs(ctx.getSessionId()));
+							const gate = idleRoleGate(roleGateInputs(ctx.getSessionId()));
 						if (gate.allow) {
 							// 渲染时同步现势化（2026-11-24 拍板 4：工人行=活窗机械强一致，去
 							// fire-and-forget 竞态；崩溃残留靠渲染时 reconcile 自愈）。
 							await refreshOwnershipContext();
 							await pushBoard({ getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() }, "idle");
-							seatGateVisibility.reset();
-							try { (ctx as unknown as { ui?: { setStatus?: (k: string, v?: string) => void } }).ui?.setStatus?.("seat-gate-visibility", undefined); } catch { /* 无 UI */ }
+							roleGateVisibility.reset();
+							try { (ctx as unknown as { ui?: { setStatus?: (k: string, v?: string) => void } }).ui?.setStatus?.("role-gate-visibility", undefined); } catch { /* 无 UI */ }
 						} else {
-							await logGateBlocked(`seat-gate:${gate.reason}`, "idle", { getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() });
+							await logGateBlocked(`role-gate:${gate.reason}`, "idle", { getSessionId: () => ctx.getSessionId(), getEntries: () => ctx.getEntries() });
 							// ④ 连续拒绝可见性（信息层）：达阈提示一次（状态栏+debug），永不进告警。
-							const v = seatGateVisibility.record();
-							if (v.reached) notifySeatGateVisibility((ctx as unknown as { ui?: unknown }).ui, v.streak);
+							const v = roleGateVisibility.record();
+							if (v.reached) notifyRoleGateVisibility((ctx as unknown as { ui?: unknown }).ui, v.streak);
 						}
 				}
 			}
@@ -2319,7 +2319,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			getEntries: () => ctx.sessionManager.getEntries(),
 		};
 		// 单实例语义：session_start 只保留一个 ticker（扩展重载/重复装载不堆叠）。
-		// 被派遣 tab 仍挂 ticker（快照 GC/归属 TTL）；tick 内 idle 推送按席位门禁 idleSeatGate 判。
+		// 被派遣 tab 仍挂 ticker（快照 GC/归属 TTL）；tick 内 idle 推送按角色门禁 idleRoleGate 判。
 		if (ticker) clearInterval(ticker);
 		ticker = setInterval(tick, resolveBoardTickMs(process.env));
 		ticker.unref?.();
@@ -2335,7 +2335,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 新回合起点（补录五十一）：免检尾巴的「每回合只投一次」窗口从此重开。
 		// 必须在搭便车投递之前复位——本次 input 本身就是这一回合的起点。
 		tailSentThisTurn = false;
-		// 真人输入时点（席位修复单②）：interactive = 用户真实输入，是异常态暂停的
+		// 真人输入时点（角色修复单②）：interactive = 用户真实输入，是异常态暂停的
 		// 恢复判据（错误后用户发话 → 暂停解除）。扩展注入不算——那是任务书/steer。
 		if ((event as { source?: string }).source === "interactive") {
 			lastUserInputAt = new Date().toISOString();
@@ -2344,11 +2344,11 @@ export default function boardExtension(pi: ExtensionAPI) {
 		//（triggerTurn:false，随当前回合入上下文，不独立起回合）；计数没变零注入。
 		// 替代退役的 ticker 周期门铃行——watchdog 恢复唯一主动敲门。
 		try {
-			// 搭便车线同用席位门禁（board-seat-visibility 收严单 2026-11-27：仅 PM 席可见；
-			// 沿革=2026-11-17 用户实证「派遣来源的 PM 席搭便车看板也被禁」后按钉座放行）。
-			// 现行：PM 放行，手动窗/工人/无钉座老记录一律禁言（tab 侧仍可 /tab-board
+			// 搭便车线同用角色门禁（board-role-visibility 收严单 2026-11-27：仅 PM可见；
+			// 沿革=2026-11-17 用户实证「派遣来源的 PM搭便车看板也被禁」后按钉定角色放行）。
+			// 现行：PM 放行，手动窗/工人/无钉定角色老记录一律禁言（tab 侧仍可 /tab-board
 			// 手动查询），否决留痕 source=input。异常态不拦搭便车线（用户在场，看板随回合无害）。
-			const gate = idleSeatGate(seatGateInputs(ctx.sessionManager.getSessionId()));
+			const gate = idleRoleGate(roleGateInputs(ctx.sessionManager.getSessionId()));
 			if (process.env.PI_PPS_DEBUG === "1") console.error("[PG]", gate.reason);
 			if (gate.allow) {
 				// 归属上下文现势化（2026-11-19 缺口单）：与 /tab-board、tab_board 同口径——
@@ -2359,13 +2359,13 @@ export default function boardExtension(pi: ExtensionAPI) {
 				// refreshOwnershipContext 内部落 available=false（保守不误判），行为同旧版。
 				await refreshOwnershipContext();
 				await pushBoard({ getSessionId: () => ctx.sessionManager.getSessionId(), getEntries: () => ctx.sessionManager.getEntries() }, "input");
-				seatGateVisibility.reset();
-				try { (ctx as unknown as { ui?: { setStatus?: (k: string, v?: string) => void } }).ui?.setStatus?.("seat-gate-visibility", undefined); } catch { /* 无 UI */ }
+				roleGateVisibility.reset();
+				try { (ctx as unknown as { ui?: { setStatus?: (k: string, v?: string) => void } }).ui?.setStatus?.("role-gate-visibility", undefined); } catch { /* 无 UI */ }
 			} else {
-				await logGateBlocked(`seat-gate:${gate.reason}`, "input", ctx.sessionManager);
+				await logGateBlocked(`role-gate:${gate.reason}`, "input", ctx.sessionManager);
 				// ④ 连续拒绝可见性（信息层）：达阈提示一次（状态栏+debug），永不进告警。
-				const v = seatGateVisibility.record();
-				if (v.reached) notifySeatGateVisibility((ctx as unknown as { ui?: unknown }).ui, v.streak);
+				const v = roleGateVisibility.record();
+				if (v.reached) notifyRoleGateVisibility((ctx as unknown as { ui?: unknown }).ui, v.streak);
 			}
 		} catch {
 			/* 投影不可用：放弃本次页脚，不干扰用户回合 */
@@ -2527,8 +2527,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 			}
 			return;
 		}
-		// 视角统一（2026-11-23 追加拍板 #6）：用户命令与本席 PM 卡同源同过滤——
-		// buildBoardText 内部走 prepareBoard 同一条管线（caller 席位判定 + PM 默认域
+		// 视角统一（2026-11-23 追加拍板 #6）：用户命令与本会话 PM 卡同源同过滤——
+		// buildBoardText 内部走 prepareBoard 同一条管线（caller 角色判定 + PM 默认域
 		// 收窄 + 全局水位行同款文案），拒绝双轨；--scope-global / --full 语义与
 		// tab_board 工具 scope="global" / full=true 镜像一致。
 		// 丢行根因修复（2026-11-24 三视图归一单）：渲染前现势化 ownership——命令路径
@@ -2621,12 +2621,12 @@ export default function boardExtension(pi: ExtensionAPI) {
 			"(running/reported/exited/closed), report outcome & changes (commit), open items, pending questions, and an event " +
 			"timeline (question/answered/report/exited). Zero-LLM; rebuilt from session entries + persisted board ledgers + live snapshots, " +
 			"so it survives restarts and context compaction. " +
-			"**边界**：本工具 = 投递处置账目的结构化出口（disposition ledger 的查询口）；进程/席位归属查 tab_board。" +
+			"**边界**：本工具 = 投递处置账目的结构化出口（disposition ledger 的查询口）；进程/角色归属查 tab_board。" +
 			"默认视图收敛为工作集（在跑 + 欠账/待处置/追问 + 待答），其余历史折一行计数；full=true 展开历史但受 limit " +
 			"（默认 50，按 recency 倒序取最新）与 since（ISO 日期）约束，单次封顶 500（超限报错，改用筛选或 grep " +
 			"events.jsonl 考古）。Outcome/Changes/Open items 单字段截 ~120 字（全文 tab_history 兜底）。 " +
 			"tab=<label> 定点查询：命中即全量展开（含已结 tab）。status/debt 筛选与 tab_board 同名参数对齐。 " +
-			"codemode 脚本拿 structuredContent（§1.1 精简 schema：id/kind/state 必备 + label/project/status/seat 管线消费字段；" +
+			"codemode 脚本拿 structuredContent（§1.1 精简 schema：id/kind/state 必备 + label/project/status/role 管线消费字段；" +
 			"人读长字段不进 schema，要细节走 tab_history）。",
 			// runtime 支持（codemode/execute.js 读 tool.outputSchema），本版 .d.ts 未声明 → 结构兼容断言
 			...(LEDGER_OUTPUT_SCHEMA ? { outputSchema: LEDGER_OUTPUT_SCHEMA } : {}),
@@ -2644,7 +2644,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 				await refreshOwnershipContext(); // 活窗计数现势化（2026-11-11 拍板：只数真实活跃窗口）
 				const entries = ctx.sessionManager.getEntries();
 				const { records } = collectRecords(entries, lastSessionId ?? ctx.sessionManager.getSessionId(), cachedOwnershipContext()); // 只读：不落盘台账
-				// 副席标注（SEAT-SINGLE-PM）：与 /tab-board 同口径的渲染层标注
+				// 副角色标注（ROLE-SINGLE-PM）：与 /tab-board 同口径的渲染层标注
 				const filter = params.tab?.trim();
 				const selected = filter
 					? records.filter((r) => r.label === filter || r.label.startsWith(filter))
@@ -2679,11 +2679,11 @@ export default function boardExtension(pi: ExtensionAPI) {
 				// 与 applyEventOverlay 同一合流口径；不替脚本做过滤（模板层管）。
 				const overlayRecords = Object.values(_ledgerSnap.ledger.deliveries).filter((d: DeliveryRecord) => !d.voided);
 				for (const t of view.tabs) {
-					const rec = t as LedgerTab & { registrySeat?: "pm" | "worker" };
+					const rec = t as LedgerTab & { registryRole?: "pm" | "worker" };
 					t.deliveryRecords = overlayRecords.filter((d) => d.tab === t.label);
-					// registry 席位（annotateRegistrySource 已并到 records 上，经 selected 传入 view）
-					const seat = (selected.find((s) => s.label === t.label) as TabRecord & { registrySeat?: "pm" | "worker" } | undefined)?.registrySeat;
-					if (seat) rec.registrySeat = seat;
+					// registry 角色（annotateRegistrySource 已并到 records 上，经 selected 传入 view）
+					const role = (selected.find((s) => s.label === t.label) as TabRecord & { registryRole?: "pm" | "worker" } | undefined)?.registryRole;
+					if (role) rec.registryRole = role;
 				}
 				if (filter && selected.length === 0) {
 					const known = records.map((r) => r.label).join(", ") || "(none)";

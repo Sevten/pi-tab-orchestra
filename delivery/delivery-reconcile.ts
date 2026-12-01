@@ -251,7 +251,7 @@ export function reconcileLedgerSentinel(opts: { stateRoot?: string; now?: string
 			if (rec.disposition !== "待处置") continue; // 已处置：两侧口径对称
 			ledgerIds.push(rec.id);
 		}
-		// 投影面：全部项目事件日志 fold 出 unacked（互核是全局账目面，不限本席域）。
+		// 投影面：全部项目事件日志 fold 出 unacked（互核是全局账目面，不限本会话域）。
 		// 投影不可用（事件目录读不了）→ 单向核对（台账有、投影缺）照跑——事件流
 		// 丢账正是哨兵要抓的方向；台账读失败才是 skipped（fail-closed 不猜）。
 		const projectionIds: { id: string; manual?: boolean; kind?: string }[] = [];

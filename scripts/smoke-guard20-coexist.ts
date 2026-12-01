@@ -1,8 +1,8 @@
 /**
- * Smoke: 护栏 20 收窄 × 席位唯一交叉盲区修复（2026-11-17 拍板，软层先行）。
+ * Smoke: 护栏 20 收窄 × 角色唯一交叉盲区修复（2026-11-17 拍板，软层先行）。
  * 纯机械验证，无需真实 tmux / 模型调用：
- *  1. 同仓活工人（seat=worker）在场 → PM auto-provision（无任务书）放行，registry 双窗共存；
- *  2. 同仓活 PM 在场 → 再供给被拒（席位唯一不放松）；
+ *  1. 同仓活工人（role=worker）在场 → PM auto-provision（无任务书）放行，registry 双窗共存；
+ *  2. 同仓活 PM 在场 → 再供给被拒（角色唯一不放松）；
  *  3. 工人×工人同仓 → 护栏 20 现行为（无 branch 拒，有 branch 过）。
  * Run: npx tsx scripts/smoke-guard20-coexist.ts
  */
@@ -44,7 +44,7 @@ async function main() {
 	// 1) 同仓活工人 → PM 供给放行
 	const d1 = join(STATE, "worker");
 	const r1 = openRegistry(`${d1}/tabs.json`);
-	r1.upsert({ windowId: "@1", label: "time-context-p1-rest", project: "/proj/tc", seat: "worker", createdAt: "t" });
+	r1.upsert({ windowId: "@1", label: "time-context-p1-rest", project: "/proj/tc", role: "worker", createdAt: "t" });
 	const out1 = await dispatchToTab(mkDeps(d1, r1) as never, {
 		mode: "clean",
 		targetCwd: "/proj/tc",
@@ -52,18 +52,18 @@ async function main() {
 	} as never);
 	check("① worker 在场 → PM 供给放行", out1.ok === true, out1.message);
 	const recs = r1.load();
-	check("① registry 双窗共存（PM + worker 可同显）", recs.length === 2 && recs.find((r) => r.seat === "pm") !== undefined);
+	check("① registry 双窗共存（PM + worker 可同显）", recs.length === 2 && recs.find((r) => r.role === "pm") !== undefined);
 
 	// 2) 同仓活 PM → 再供给拒
 	const d2 = join(STATE, "pm");
 	const r2 = openRegistry(`${d2}/tabs.json`);
-	r2.upsert({ windowId: "@1", label: "tc-pm", project: "/proj/tc", seat: "pm", createdAt: "t" });
+	r2.upsert({ windowId: "@1", label: "tc-pm", project: "/proj/tc", role: "pm", createdAt: "t" });
 	const out2 = await dispatchToTab(mkDeps(d2, r2) as never, {
 		mode: "clean",
 		targetCwd: "/proj/tc",
 		briefing: undefined,
 	} as never);
-	check("② 活 PM 在场 → 再供给被拒（席位唯一）", out2.ok === false && /project-manager seat/.test(out2.message), out2.message);
+	check("② 活 PM 在场 → 再供给被拒（角色唯一）", out2.ok === false && /project-manager role/.test(out2.message), out2.message);
 
 	// 3) 工人×工人 → 护栏 20 现行为
 	const out3 = await dispatchToTab(mkDeps(d2, r2) as never, {
