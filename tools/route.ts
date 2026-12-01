@@ -139,7 +139,7 @@ export function liveCandidatesForTarget(
 /**
  * 机械解析路由目标（纯函数，可单测）。匹配序：T 号直达（tab-id 规则 5，显式指向
  * 不加席位过滤）→ 项目路径精确 → label 精确 → label 唯一前缀；只认活窗记录。
- * tmux 窗/pane id 形态已退役：fail-closed 拒绝（真身份回执，@N 退役单 2026-12-01）。
+ * tmux 窗/pane id 形态已退役：fail-closed 拒绝（真身份回执，窗 id 退役单 2026-12-01）。
  * 0/多命中与死窗都是显式错误（不猜）。
  */
 export function resolveRouteTarget(
@@ -152,7 +152,7 @@ export function resolveRouteTarget(
 	const alive = records.filter((r) => aliveWindowIds.has(r.windowId));
 	const known = [...new Set(records.map((r) => r.project))];
 
-	// @N 退役单（2026-12-01）：窗/pane id 直达寻址退役——fail-closed 拒绝（真身份回执）。
+	// 窗 id 退役单（2026-12-01）：窗/pane id 直达寻址退役——fail-closed 拒绝（真身份回执）。
 	// T 号寻址补位（tab-id 规则 5：查 registry 行 → 现查活窗）。
 	if (/^[@%]\d+$/.test(t)) {
 		const row = records.find((r) => r.windowId === t);
@@ -449,7 +449,7 @@ export async function runRoute(
 	const records = deps.registry.load();
 	const windows = await deps.tmux.listWindows();
 	const aliveWindowIds = new Set(windows.filter((w) => !w.dead).map((w) => w.windowId));
-	// pane id 预翻译退役（@N 退役单 2026-12-01）：pane id 不再翻译，交给 resolveRouteTarget
+	// pane id 预翻译退役（窗 id 退役单 2026-12-01）：pane id 不再翻译，交给 resolveRouteTarget
 	// fail-closed 拒绝。T 号不在预翻译（解析层现查）。
 	const normTarget = plan.target.trim();
 	const resolved0 = resolveRouteTarget(records, normTarget, aliveWindowIds, {
@@ -467,7 +467,7 @@ export async function runRoute(
 	//   （seat:"pm" 建席 / 直寻逃生门），绝不落供给（供给被 guard 20 拦）；
 	// - T 号/label 直寻：显式逃生门保留放行，但回执/事件附 ⚠ 非管家席直投标注。
 	// 直寻判定：T 号或非路径形态（label）= 用户显式指定窗；路径 = 项目管家寻址。
-	//（窗/pane id 形态已退役为 fail-closed 拒绝，不算直寻——@N 退役单 2026-12-01。）
+	//（窗/pane id 形态已退役为 fail-closed 拒绝，不算直寻——窗 id 退役单 2026-12-01。）
 	const isDirectAddressing = /^T\d+$/.test(normTarget) || (!normTarget.startsWith("/") && !/^[@%]\d+$/.test(normTarget));
 	// 直寻逃生门标注（方案甲②，resolved.ok 分支内判定置位）。
 	let nonStewardDirect = false;

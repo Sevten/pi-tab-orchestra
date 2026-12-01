@@ -262,14 +262,14 @@ export function backfillForSeatWrite(
 /**
  * 现名剥前缀（窗名递归拼接防线，2026-11-25 PM 实机诊断随单）：用 tmux 现名当 label
  * 的落行点（selfClaimRow / attach / auto-adopt 回落）若现名已是（或漂移成）四段
- * 规范名 `@N·proj·seat·label`，整名落 label 会让下一轮 recalcWindowName 把「旧名
- * 的 label 段」再拼一次 —— `@N·c·w·` 前缀逐轮自我嵌套（实测
- * `@10·c·w·10-c-w-10-c-w-10-…`，24 字符截断封顶）。落行前机械剥掉「@N·」「proj·」
+ * 规范名 `T37·proj·seat·label`（或旧窗 id 前缀形态），整名落 label 会让下一轮
+ * recalcWindowName 把「旧名的 label 段」再拼一次 —— 前缀逐轮自我嵌套（24 字符
+ * 截断封顶）。落行前机械剥掉寻址段「proj·」
  * 「seat·」三段前缀（存在才剥，剥后为空回退原名），label 段只留真实任务名。
  */
 export function stripWindowNamePrefixes(raw: string): string {
 	let out = raw.trim();
-	// 寻址段前缀（tab-id 单 2026-11-30 起 T37·，沿革 @N·）：@ 开头或 T+数字开头
+	// 寻址段前缀（tab-id 单 2026-11-30 起 T37·；旧窗 id 前缀形态一并剥——存量收编）
 	out = out.replace(/^@[\d]+·/, "").replace(/^T\d+·/, "");
 	// proj·seat· 双段前缀（proj 段 [A-Za-z0-9._-]+，seat 段 pm|w，各跟一个 ·）
 	out = out.replace(/^[A-Za-z0-9._-]+·(?:pm|w)·/, "");
@@ -332,7 +332,7 @@ export function selfClaimRow(
 /* 窗名四段规范名（2026-11-24 窗名格式终稿拍板）                          */
 /* ------------------------------------------------------------------ */
 
-/** label 段机械截断阈值（@N 寻址段永不截）。 */
+/** label 段机械截断阈值（寻址段永不截）。 */
 export const WINDOW_NAME_LABEL_MAX = 24;
 
 /** proj 缩写最大长度。 */
@@ -401,8 +401,8 @@ export function buildProjAbbrevs(projects: readonly string[]): Map<string, strin
 }
 
 /**
- * 窗名四段规范名（终稿拍板）：`@N·<proj>·<seat>·<label>`——
- * - @N：tmux windowId（wid 缺省 = 无前缀形态，纯函数单测/无 tmux 清单不猜）；
+ * 窗名四段规范名（终稿拍板；窗 id 退役单 2026-12-01 收敛）：`T37·<proj>·<seat>·<label>`——
+ * - 寻址段：T 号（tab-id 单；行无号 → 无前缀形态，纯函数单测/无 tmux 清单不猜）；
  * - proj：项目缩写（projAbbrevBase；调用方可传 buildProjAbbrevs 产出的冲突消解映射）；
  * - seat：pm / w（worker 缩写；resolveSeat 统一尺——单字段，缺省 w）；
  * - label：PM 行 = 项目全名（尾段）；工人行 = 行 label（任务名）；>24 字符截断加 …。
@@ -422,14 +422,10 @@ export function formatWindowName(
 	const clean = sanitizeLabel(rawLabel);
 	// 截断在 sanitize 之后（… 不在 sanitize 白名单，先截会被剥掉）：寻址段永不截
 	const label = clean.length > WINDOW_NAME_LABEL_MAX ? `${clean.slice(0, WINDOW_NAME_LABEL_MAX)}…` : clean;
-	// tab-id 单（TAB-IDENTITY 规则 7，2026-11-30）：窗名寻址段改用 T 序号
-	//（`T37·proj·w·label`），@N 不再示人；行尚无 T 号（惰性待发）→ 回退旧 @N 形态
-	//（不猜号、不产裸名；补号拍由窗名补刷同源重算到 T 形态）。
-	const prefix = typeof rec.tabId === "string" && /^T\d+$/.test(rec.tabId)
-		? `${rec.tabId}·`
-		: typeof wid === "string" && wid.trim()
-			? `${wid.trim()}·`
-			: "";
+	// tab-id 单（TAB-IDENTITY 规则 7，2026-11-30；窗 id 退役单 2026-12-01 收敛）：窗名
+	// 寻址段 = T 号（`T37·proj·w·label`）；行尚无 T 号（惰性待发）→ 无前缀形态
+	//（不猜号、窗 id 不示人；补号拍由窗名补刷同源重算到 T 形态）。wid 仅兼容形参。
+	void wid;
 	return `${prefix}${proj}·${seat}·${label}`;
 }
 
@@ -462,9 +458,9 @@ export interface RenameOutcome {
  *     （proj 取行 project 路径尾段，projectName 同款）；
  *   - 其余（工人/自动认领/判不了席）→ 既有 label 原样（spawn 时已合规）。
  *
- * 窗名四段规范名（2026-11-24 窗名格式终稿拍板）：调用方传入 tmux windowId
- * （wid 参数）时，目标名形态 `@4·pto·w·fix-login`——所见即所寻址。
- * 缺省（纯函数单测/无 tmux 清单）保持无 @N 前缀形态——不猜不硬编。
+ * 窗名四段规范名（2026-11-24 窗名格式终稿拍板；窗 id 退役单 2026-12-01 收敛）：
+ * 行有 T 号时目标名形态 `T7·pto·w·fix-login`——所见即所寻址。
+ * 缺省（纯函数单测/无 tmux 清单/行无号）保持无前缀形态——不猜不硬编。
  * 残行兑底（identity-backfill ②）：seat 判不了席按工人段（w）呈现，
  * status/originCwd 等身份字段缺失不再阻塞窗名产出（窗名是纯显示层）。
  */
@@ -481,8 +477,8 @@ export function recalcWindowName(
  *   - 只改本窗（facts.windowId 即本 pane 所在窗）；
  *   - 目标名 = recalcWindowName 重算（存量老格式 label 的 PM 行收编为
  *     `<proj>-pm`；工人行保持 label 原样；registry label 不回写）；
- *   - 窗名 @N 前缀（2026-11-24 追加拍板）：facts.windowId 即本窗 id，目标名形如
- *     `@2·pi-tab-orchestra-pm`（所见即所寻址）。
+ *   - 窗名寻址段（2026-11-24 拍板；tab-id 单起 T 号）：目标名形如
+ *     `T37·pi-tab-orchestra-pm`（所见即所寻址；行无号 → 无前缀形态）。
  *   - 幂等：窗名已等于规范名 → 无动作；行不存在/无 label → 如实不动；
  *   - 绝不碰他窗；rename 失败不抛（名字是显示层，监督不受影响）。
  */

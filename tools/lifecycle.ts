@@ -191,13 +191,13 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 		label: "Switch tab's model at runtime",
 		description: TAB_REMODEL_DESCRIPTION,
 		parameters: Type.Object({
-			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window ids (@N/%N) are retired and refused." }),
+			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window/pane ids are retired and refused." }),
 			model: Type.String({ description: "Target model: \"id\", \"provider/id\", or \"name:thinking-level\" (resolved by the tab against its own catalog)." }),
 		}),
 		async execute(_id, params) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const tabs = registry.reconcile(await tmux.listWindows());
-			// @N 退役单（2026-12-01）：统一寻址层（T 号/label/项目路径；@N/%N fail-closed 拒绝）。
+			// 窗 id 退役单（2026-12-01）：统一寻址层（T 号/label/项目路径；窗 id fail-closed 拒绝）。
 			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
 			if (!addr.ok) return textResult(addr.error);
 			const tabWindowId = addr.row.windowId;
@@ -222,12 +222,12 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 		label: "Remotely compact a tab's context",
 		description: TAB_COMPACT_DESCRIPTION,
 		parameters: Type.Object({
-			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window ids (@N/%N) are retired and refused." }),
+			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window/pane ids are retired and refused." }),
 		}),
 		async execute(_id, params) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const tabs = registry.reconcile(await tmux.listWindows());
-			// @N 退役单（2026-12-01）：统一寻址层。
+			// 窗 id 退役单（2026-12-01）：统一寻址层。
 			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
 			if (!addr.ok) return textResult(addr.error);
 			const tabWindowId = addr.row.windowId;
@@ -271,7 +271,7 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 		description: TAB_HANDOFF_DESCRIPTION,
 		promptSnippet: "tab_handoff: switch the foreground to a tab with a handoff brief; /handoff back returns with a mechanical receipt.",
 		parameters: Type.Object({
-			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window ids (@N/%N) are retired and refused." }),
+			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window/pane ids are retired and refused." }),
 			userNotes: Type.Optional(
 				Type.String({
 					description: "Recent user preferences/constraints relevant to this task that the tab lacks (minimal; merged into the brief's User notes section).",
@@ -281,7 +281,7 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 		async execute(_id, params) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const tabs = registry.reconcile(await tmux.listWindows());
-			// @N 退役单（2026-12-01）：统一寻址层。
+			// 窗 id 退役单（2026-12-01）：统一寻址层。
 			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
 			if (!addr.ok) return textResult(addr.error);
 			const tab = tabs.find((t) => t.windowId === addr.row.windowId);
@@ -296,7 +296,7 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 		label: "Close a managed tab's window",
 		description: TAB_CLOSE_DESCRIPTION,
 		parameters: Type.Object({
-			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window ids (@N/%N) are retired and refused." }),
+			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window/pane ids are retired and refused." }),
 			reason: Type.String({ description: "Why this tab is being closed (audited into the ledger: who, why, when)." }),
 			force: Type.Optional(
 				Type.Boolean({ description: "Kill the window even mid-run (append-only session files keep everything written). Default false." }),
@@ -315,7 +315,7 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 			const reason = params.reason?.trim();
 			const alive = await tmux.listWindows();
 			const tabs = registry.reconcile(alive);
-			// @N 退役单（2026-12-01）：统一寻址层（关窗也走统一寻址）。
+			// 窗 id 退役单（2026-12-01）：统一寻址层（关窗也走统一寻址）。
 			const closeAddr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
 			if (!closeAddr.ok) return textResult(closeAddr.error);
 			const closeWindowId = closeAddr.row.windowId;
@@ -440,7 +440,7 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 			// 锚点③（2026-11-26 唤醒触发面收紧单）：关窗成功 = 管家自操作——行集/相位
 			// 变化即刻入基线（作者免报）。close 事件已在上文 emit，投影现读已含本动作。
 			anchorWakeBaseline();
-			// 呈现层翻译（2026-11-24 序号化三件套②）：裸 @N → 「N·窗名」人机形态。
+			// 呈现层翻译（三件套②；窗 id 退役单收敛）：裸窗 id → 「T号·窗名」人机形态。
 			return textResult(
 				translateWindowIdsInMessage(
 					`Closed ${label} (${tab!.windowId}) via ${closedBy}; reason: "${reason}"${unfinishedNote}${ackReminder}`,
@@ -536,7 +536,7 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 				...(reopenGoal ? { goal: reopenGoal } : {}),
 				by: "origin",
 			});
-			// 呈现层翻译（2026-11-24 序号化三件套②）：裸 @N → 「N·窗名」人机形态。
+			// 呈现层翻译（三件套②；窗 id 退役单收敛）：裸窗 id → 「T号·窗名」人机形态。
 			const aliveNow = await tmux.listWindows();
 			return textResult(
 				`Reopened ${label} in window ${windowDisplayForm(spawn.windowId, aliveNow, new Map(aliveNow.map((w) => [w.windowId, w.index] as const)))} (${params.path}) with zero messages — ` +

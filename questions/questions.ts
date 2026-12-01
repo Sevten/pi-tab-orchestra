@@ -38,7 +38,7 @@ export const STATUS_KEY = "tab-questions";
 
 /** 一条挂起的问题（origin 侧视角）。 */
 export interface PendingQuestion {
-	/** 本会话内的展示编号（@N 路由用），由 origin 收到时分配。 */
+	/** 本会话内的展示编号（提问路由用），由 origin 收到时分配。 */
 	n: number;
 	/** mailbox 邮件 id，用于溯源。 */
 	mailId: string;
@@ -114,7 +114,7 @@ export interface DeliveryDetails {
 
 /**
  * 投递卡片进上下文的正文（补录十七：结构化信封头）：第一行保留路由头
- * （@N/#N 直回肌肉记忆不变）；二三行为结构化字段（窗口/会话/相位/结算+龄/
+ * （@n/#n 直回肌肉记忆不变，n = 本会话提问计数，非 tmux 窗 id）；二三行为结构化字段（窗口/会话/相位/结算+龄/
  * 轮/commit/ctx/序号/模型），缺字段诚实留 —；截断时附「全文 N 行，本次呈现
  * M 行」。原文在 details 里，渲染器直通用户。
  */
@@ -242,7 +242,7 @@ export class QuestionBoard {
 		const all = this.list();
 		if (all.length === 0) return undefined;
 		const list = all.map((q) => `@${q.n} ${q.tabLabel}`).join(" ");
-		return `⚑ ${this.size} 条待答：@N 直回 tab（${list}） · 直接输入=回管家`;
+		return `⚑ ${this.size} 条待答：@编号 直回 tab（${list}） · 直接输入=回管家`;
 	}
 }
 
@@ -253,9 +253,9 @@ export class QuestionBoard {
 export type Routing =
 	/** 无挂起问题：完全放行，管家正常处理。 */
 	| { kind: "passthrough" }
-	/** 剥掉 @N 前缀后的答案送达该问题；explicit = 用户点名（非默认）。 */
+	/** 剥掉 @n 前缀后的答案送达该问题；explicit = 用户点名（非默认）。 */
 	| { kind: "answer"; target: PendingQuestion; text: string; explicit: boolean }
-	/** 只输入 @N：不回答，仅把默认目标切到它。 */
+	/** 只输入 @n：不回答，仅把默认目标切到它。 */
 	| { kind: "select"; target: PendingQuestion }
 	/** @me 前缀：剥掉前缀后交给管家 LLM（transform，正常起回合）。 */
 	| { kind: "mine"; text: string }
@@ -268,14 +268,15 @@ const NUM_RE = /^@(\d+)(?:[ \t]+([\s\S]+))?$/;
 /**
  * 真人输入路由（补录十三③：默认 origin，显式 @tab 直回 tab）。
  *
- * - `@N <答复>` / `@N`：直回提问的 tab（显式点名，唯一进 tab 的通道）；
+ * - `@n <答复>` / `@n`：直回提问的 tab（n = 状态栏展示的提问编号，显式点名，
+ *   唯一进 tab 的通道；与 tmux 窗 id 无关）；
  * - `@me <...>`：兼容旧肌肉记忆，语义与默认相同（剥前缀后交给管家）；
  * - 其余一切（含挂起问题时）：默认回 origin——管家带着懒注入的投递原文
  *   处理，不再被“默认答案是 tab”劫持。
  */
 export function routeInput(raw: string, board: QuestionBoard): Routing {
 	if (!raw.trim()) return { kind: "passthrough" };
-	// 无挂起问题：完全放行（@N/@me 也不拦截——空看板绝不消费输入）。
+	// 无挂起问题：完全放行（@n/@me 也不拦截——空看板绝不消费输入）。
 	if (board.size === 0) return { kind: "passthrough" };
 
 	const me = ME_RE.exec(raw);
@@ -373,7 +374,7 @@ export function tombstoneCardText(d: TombstoneDetails): string {
 /**
  * 重建：沿用原编号（不改变默认目标语义，调用方按需 setDefault）。
  *
- * 已解决提问的持久化过滤（⚑盲区单）：卡片区分子两路「不经过 @N 直答」的解决——
+ * 已解决提问的持久化过滤（⚑盲区单）：卡片区分子两路「不经过 @n 直答」的解决——
  * - ack 已处置：提问投递（mailId = 投递 id）已非待处置 → mailIds 命中即弃；
  * - 管家下行转达：该 tab 在提问之后收到过 downlink → downlinks 按 sessionId+时刻命中即弃。
  *   两者都直接清除内存看板，但会话历史里的问题卡片抹不掉；不在这里过滤，重启后 ⚑ 复活。

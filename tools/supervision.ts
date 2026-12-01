@@ -180,7 +180,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			let liveProject: string | undefined;
 			let liveSessionId: string | undefined;
 			if (params.tab) {
-				// @N 退役单（2026-12-01）：统一寻址层（T 号/label/项目路径；@N/%N fail-closed 拒绝）。
+				// 窗 id 退役单（2026-12-01）：统一寻址层（T 号/label/项目路径；窗 id fail-closed 拒绝）。
 				const addr = resolveTabAddress(params.tab, openRegistry().load() as AddressableRow[]);
 				if (!addr.ok) return textResult(addr.error);
 				if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
@@ -235,7 +235,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 					...(target.summary ? { summary: target.summary } : {}),
 				});
 				// ack 蕴含 consume（BOARD-EVENTS-UNIFY §3.3）：kind:提问 处置即已读，
-				// 待答路由同步撤卡（不需再 @N 回答）。
+				// 待答路由同步撤卡（不需再 @编号 回答）。
 				if (res.record.kind === "提问") {
 					for (const q of s.board.list()) {
 						if (q.mailId === res.record.id) s.board.remove(q.n);
@@ -357,7 +357,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				...(target.summary ? { summary: target.summary } : {}),
 			});
 			// ack 蕴含 consume（BOARD-EVENTS-UNIFY §3.3）：kind:提问 处置即已读，
-			// 待答路由同步撤卡（不需再 @N 回答）。
+			// 待答路由同步撤卡（不需再 @编号 回答）。
 			if (res.record.kind === "提问") {
 				for (const q of s.board.list()) {
 					if (q.mailId === res.record.id) s.board.remove(q.n);
@@ -464,7 +464,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 		parameters: Type.Object({
 			// 隐式本窗（identity-backfill ④，2026-11-24）：windowId 可省略 → 默认目标=本窗
 			// （TMUX_PANE 自证）。显式目标形态不变。
-			tab: Type.Optional(Type.String({ description: "Target tab by tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Omit = this window itself (TMUX_PANE self-resolved). Window ids (@N/%N) are retired and refused." })),
+			tab: Type.Optional(Type.String({ description: "Target tab by tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Omit = this window itself (TMUX_PANE self-resolved). Window/pane ids are retired and refused." })),
 			action: Type.Union(
 				SEAT_ACTIONS.map((a) => Type.Literal(a)),
 				{ description: "pm = pin as project manager seat (one per project — hard-refused if another live PM exists, pass force to take over and demote the old PM to worker); worker = demote to worker; clear = retired alias of worker." },
@@ -478,7 +478,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			}
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行改席 = 席位治理越权，机械拒+召集引导。
 			const seatTabs = s.registry.reconcile(await s.tmux.listWindows());
-			// @N 退役单（2026-12-01）：统一寻址层；隐式本窗（identity-backfill ④）：tab 缺省 → 本窗自证。
+			// 窗 id 退役单（2026-12-01）：统一寻址层；隐式本窗（identity-backfill ④）：tab 缺省 → 本窗自证。
 			let targetWindowId: string;
 			if (params.tab) {
 				const addr = resolveTabAddress(params.tab, seatTabs as AddressableRow[]);
@@ -517,7 +517,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				action as SeatAction,
 				"agent:tab_seat",
 			);
-			// 呈现层翻译（2026-11-24 序号化三件套②）：回执里的裸 @N → 「N·窗名」人机形态。
+			// 呈现层翻译（三件套②；窗 id 退役单收敛）：回执里的裸窗 id → 「T号·窗名」人机形态。
 			const idxByWid = new Map(alive.map((w) => [w.windowId, w.index] as const));
 			return textResult(translateWindowIdsInMessage(outcome.message, alive, idxByWid));
 		},

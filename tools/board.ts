@@ -114,7 +114,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				return textResult("No live tabs.");
 			}
 			const lines = tabs.map((t) => ({
-				// tab-id 单：T 号展示（@N 只保留在 windowId 字段作内部寻址）；老行无号
+				// tab-id 单：T 号展示（tmux 窗 id 只保留在内部字段）；老行无号
 				//（惰性待发）→ tabId 如实缺省（下拍补号）。
 				...(typeof t.tabId === "string" ? { tabId: t.tabId } : {}),
 				windowId: t.windowId,
@@ -192,7 +192,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			const callerSessionId = ctx.sessionManager.getSessionId();
-			// @N 退役单（2026-12-01）：tab 参数统一寻址（T 号/label；@N/%N fail-closed 拒绝）。
+			// 窗 id 退役单（2026-12-01）：tab 参数统一寻址（T 号/label；窗 id 形态 fail-closed 拒绝）。
 			// 解析命中 → 转其现行 windowId 继续（活窗性由下方旧路径如实校验——窗已不在则
 			// 旧路径报 unknown or gone，不猜）。label/sessionId 寻址不受影响。
 			if (params.tab) {
