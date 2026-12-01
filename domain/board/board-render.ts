@@ -1271,19 +1271,16 @@ const indexCol = (label: string): string => {
 	// （windowIdByLabel 单一真源）；取不到 → undefined（渲染层显「—」，如实留缺不猜）。
 	const modelIndexOf = (label: string): string | undefined =>
 		opts?.windowIdByLabel?.get(label);
-	// 追加②(b)（2026-11-29 20:45 拍板）：活窗行标签附短 session id——同一 @N 换
-	// session 时字面可见（如 `@0·pi-tab-orchestra (01a2063b)`）。数据源 = 行
-	// sessionId（快照/投影回填；无 sessionId 的历史行不附——history 段不受影响）。
-	const displayLabelWithSid = (r: TabRecord): string => {
-		// T1561 修复：T 号/@N 取数键 = registry 原名（行 label 已是窗名真值，不在映射键集）。
-		const addrKey = (r as { registryLabel?: string }).registryLabel ?? r.label;
-		const tid = tabIdByLabel?.get(addrKey);
-		const wid = modelIndexOf(addrKey);
-		// tab-id 口径：标签列寻址段优先 T 号；行无号回退 @N（不猜）。
-		const base = tid !== undefined ? `${tid}·${r.label}` : wid === undefined ? r.label : `${wid}·${r.label}`;
-		if (r.status !== "running") return base; // history 段不附（历史不重写）
-		const sid = (r as { sessionId?: string }).sessionId;
-		return sid ? `${base} (${sid.slice(0, 8)})` : base;
+	// 标签列瘦身（2026-12-01 用户拍板）：只显任务 slug——①寻址段前缀（T 号/@N·）退役
+	//（序号列已承担寻址，「所见即所寻址」由序号列独任）；②proj·seat 段退役（身份列已
+	// 承担席位）；③尾部 (sessionId) 短 id 退役（内部寻址信息不示人）。取数 = 行 label
+	//（窗名真值）按 · 分隔取尾段；无 · 分隔回退原 label（不硬造）；空 label 回退原值。
+	// tmux 窗名四段形态（formatWindowName）不动——窗名承担 tmux 侧寻址职责，受众不同。
+	const labelSlugOf = (r: TabRecord): string => {
+		const raw = r.label ?? "";
+		if (raw.trim() === "") return raw;
+		const i = raw.lastIndexOf("·");
+		return i >= 0 ? raw.slice(i + 1) : raw;
 	};
 	interface RowCols {
 		index: string;
@@ -1328,7 +1325,7 @@ const indexCol = (label: string): string => {
 			// 身份列去方括号（2026-12-01 用户拍板）：tag 值域本身已含方括号语义的历史
 			// 惯例（测试文案 [工人] 等）——纯显示，无解析依赖；直接用 tag 原值。
 			identity: tag || "—",
-			label: displayLabelWithSid(r),
+			label: labelSlugOf(r),
 			// bash 预算标记已退役（budget-tag-retire 2026-11-27）：相位不再旁缀「豁免 N · 拒 N」。
 			phase,
 			turns: slimForeignPm ? "" : isSelf && selfBudget?.turns !== undefined ? `${selfBudget.turns}轮` : lc!.turns,
@@ -1348,18 +1345,21 @@ const indexCol = (label: string): string => {
 	// 列宽 = 各列最大显示宽度（表头参与计量）。
 	// 表头列终稿（2026-11-24 拍板严格归一）：序号|身份|标签|状态|对话轮数|运行时长|上下文|备注
 	// 单一列集，无项目列双轨（他项目信息走 --full）；序号列由 windowIdByLabel 在场与否决定。
-	// 序号化三件套②（2026-11-24）：标签列窗名形态 `@N·窗名`（追加拍板：idx 序号退役，
-	// 所见即所寻址）。序号列在场（windowIdByLabel 由 tmux 装配）时，行 label 是窗名来源；
-	// 本席行 label 同源。取不到 windowId 时保持原 label。
+	// 标签列形态沿革：序号化三件套②（2026-11-24）`@N·窗名` → tab-id 单（2026-11-30）
+	// `T 号·label` + 追加②b 短 session id → **标签列瘦身（2026-12-01 用户拍板）只显任务
+	// slug**（四重冗余清零：tabId· 前缀与序号列重复、proj·seat 段与身份列重复、尾部
+	// sessionId 内部寻址信息）；（旧 displayLabel / displayLabelWithSid 包装随本单退役，
+	// 沿革见 git blame。）
 	// 十列终稿（派遣上下文回带单⑤，2026-11-25 拍板）：
 	// 序号|身份|标签|状态|对话轮数|运行时长|上下文|任务|待处置|最后回复——备注概念整体退役。
-	// （旧 displayLabel 包装随追加②b displayLabelWithSid 并入退役：标签列全形态在行推进时一次成型。）
+	// （旧 displayLabel / displayLabelWithSid 包装随标签列瘦身单 2026-12-01 退役：标签列
+	// 全形态在行推进时一次成型。）
 	// 九列终稿（2026-12-01 追加③修订拍板）：任务列退役（标签列 slug 承担「是什么」）
 	// + 「最后回复」改名「最新输出」（三层降级取数）；十列沿革见 git blame 派遣上下文回带单⑤。
 	const headCells = [showIndex ? "序号" : "", "身份", "标签", "状态", "对话轮数", "运行时长", "上下文", "待处置", "最新输出"].filter(Boolean);
 	const cellOf = (row: RowCols, i: number): string => {
-		// 标签列呈现层翻译（序号化三件套② + 追加②b 短 session id）：行推进时已由
-		// displayLabelWithSid 完成「@N·label (shortId)」全形态——此处直取不重复包裹。
+		// 标签列呈现层翻译（标签列瘦身单 2026-12-01）：行推进时已由 labelSlugOf 完成
+		// 「只显任务 slug」——此处直取不重复包裹。
 		if (i === (showIndex ? 2 : 1)) return row.label;
 		const picked = [row.index, row.identity, row.label, row.phase, row.turns, row.age, row.ctx, row.pending, row.lastReply].filter((_, j) => (j === 0 ? showIndex : true));
 		return picked[i];
