@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 
-import { roleOf, buildPmCharterBlock, buildPmCharterFallbackBlock, buildPmCharterFullText, CHARTER_DOC_PATH } from "../board/pm-charter.ts";
+import { roleOf, buildPmCharterBlock, buildPmCharterFallbackBlock, buildPmCharterFullText, charterDocPath } from "../board/pm-charter.ts";
 import { openRegistry, type TabRecord } from "../domain/registry.ts";
 
 /** 临时 registry 写行替身（身份单账本：角色判定读 registry）。 */
@@ -136,7 +136,7 @@ describe("章程块（全文注入形态，2026-11-22）", () => {
 		// CI 密封：降级块内嵌的是 env 缝后的 fixture 路径（CHARTER_DOC_PATH 常量
 		// 在 import 时已解析 env——本文件顶部已设 PI_PPS_CHARTER_DOC），语义不变。
 		const fallback = buildPmCharterFallbackBlock();
-		assert.ok(fallback.includes("动手前先读：") && fallback.includes(CHARTER_DOC_PATH), "降级块应为指针形态");
+		assert.ok(fallback.includes("动手前先读：") && fallback.includes(charterDocPath()), "降级块应为指针形态（路径 = env 缝现值）；");
 		assert.ok(fallback.split("\n").length <= 80, "降级块 ≤80 行");
 	});
 	test("正本可读时 /pm-charter 与常驻块同源（同一全文）", () => {
