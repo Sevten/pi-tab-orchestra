@@ -94,7 +94,7 @@ export function resolveTabAddress(ref: string, rows: AddressableRow[]): TabAddre
 	if (byProject.length > 1) {
 		return {
 			ok: false,
-			error: `Error: ${byProject.length} live tabs hold project ${tt} (${byProject.map((r) => (r.tabId ? `${r.tabId}(${r.label})` : r.label)).join(", ")}) — pass the tab id or label of the intended seat.`,
+			error: `Error: ${byProject.length} live tabs hold project ${tt} (${byProject.map((r) => (r.tabId ? `${r.tabId}(${r.label})` : r.label)).join(", ")}) — pass the tab id or label of the intended role.`,
 		};
 	}
 	return {

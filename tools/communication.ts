@@ -41,7 +41,7 @@ import { sourceCoordsLine } from "../dispatch/templates.ts";
 import { countActiveTurnsFile } from "../domain/session-reader.ts";
 import { emitEvent, projectForTab } from "../core/events.ts";
 import { classifyInjection, steerReceiptText } from "../domain/steer-visibility.ts";
-import { translateWindowIdsInMessage, windowDisplayForm } from "../domain/seat.ts";
+import { translateWindowIdsInMessage, windowDisplayForm } from "../domain/role.ts";
 import {
 	MSG_DELIVERY,
 	MSG_DOWNLINK,
@@ -74,6 +74,22 @@ import {
 } from "../context.ts";
 
 export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState): void {
+	/**
+	 * 活窗未登记归因（role-rename 单三件套②，2026-12-01 用户拍板，纯函数可单测）：
+	 * tmux 活窗里 label 匹配目标（精确/前缀）但 registry 无行 → 「活窗未登记」
+	 * 指引 /attach；无活窗命中 → null（真未知，沿用现有文案，不建议 list_tabs——
+	 * 它不列未纳管窗）。
+	 */
+	const aliveUnregisteredHint = (ref: string, alive: { name?: string; label?: string }[]): string | null => {
+		const t = ref.trim();
+		if (!t) return null;
+		const hit = alive.find((w) => w.label === t || w.name === t || (t.length > 0 && (typeof w.label === "string" && w.label.startsWith(t) || typeof w.name === "string" && w.name.startsWith(t))));
+		if (!hit) return null;
+		return (
+			`Error: "${t}" is alive but not registered as a managed tab ` +
+			"(not dispatched, not /attach-ed); run /attach in this window to manage it, then re-address."
+		);
+	};
 	/**
 	 * 死 tab 结构化报错（2026-11-22 拍板单）：寻址失败时查 registry 全量行 + 事件
 	 * 日志 close/exit，能定位目标会话身份则返回结构化建议（三选一）替代裸报错；
@@ -221,6 +237,23 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
+			// role-rename 单三件套②（2026-12-01 用户拍板）：归因决策树——第一判定（与登记
+			// 状态无关）= 目标是本窗 → 硬拒绝 cannot message yourself。这个窗就是你的
+			// 会话，能否投递与你登记没登记无关；后两者（活窗未登记 / 真未知）是「目标
+			// 不是你、但也找不到」的两种归因，不是「自己给自己」的子类。
+			if (s.myTmuxWindowId) {
+				const selfRow = selfTabRecordBySession(s.mySessionId);
+				const selfTabId = selfRow?.record.tabId;
+				const selfAddr = resolveTabAddress(params.tab, [
+					{ windowId: s.myTmuxWindowId, label: selfRow?.label ?? basename(process.cwd()), ...(selfTabId ? { tabId: selfTabId } : {}) },
+				] as AddressableRow[]);
+				const selfHit = selfAddr.ok || params.tab === selfTabId;
+				if (selfHit) {
+					return textResult(
+						`Error: cannot message yourself — ${selfTabId ?? "this window"} is this window (your own session); handle the task in this turn.`,
+					);
+				}
+			}
 			const registry = openRegistry();
 			// 窗 id 退役单（2026-12-01）：统一寻址层（同 tab_steer：先寻址后 reconcile）。
 			const fullRows = registry.load() as AddressableRow[];
@@ -228,6 +261,10 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			if (!addr.ok) {
 				const dead = deadTabErrorByRef(params.tab);
 				if (dead) return textResult(dead);
+				// role-rename 单三件套②：活窗未登记归因——tmux 有活窗 + pi 进程在跑，但
+				// registry 无行（未派遣、未 /attach）→ 给 /attach 指引，不与真未知混淆。
+				const aliveHint = aliveUnregisteredHint(params.tab, await s.tmux.listWindows());
+				if (aliveHint) return textResult(aliveHint);
 				return textResult(addr.error);
 			}
 			const tabs = registry.reconcile(await s.tmux.listWindows());

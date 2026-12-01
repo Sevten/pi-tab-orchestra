@@ -39,9 +39,9 @@ import { resolveStewardRef } from "../core/breadcrumbs.ts";
 export { resolveStewardRef };
 import type { ExtensionState, RegistryApi, TmuxApi } from "../context.ts";
 import type { TabRecord } from "../domain/registry.ts";
-import {resolveSeat, seatSetPatch} from "../domain/seat.ts";
-import { pmSeatHolder } from "../core/guards.ts";
-import { demoteExistingPmSeats } from "./spawn.ts";
+import {resolveRole, roleSetPatch} from "../domain/role.ts";
+import { pmRoleHolder } from "../core/guards.ts";
+import { demoteExistingPmRoles } from "./spawn.ts";
 
 /** 单侧会话指针（面包屑 源/经/达 共用形状）。 */
 export interface RouteEndpoint {
@@ -71,7 +71,7 @@ export interface ProvisionOutcome {
 
 export interface RouteDeps {
 	tmux: Pick<TmuxApi, "listWindows" | "focusTab">;
-	// fresh-seat：seat:"pm" 通路需要 reconcile（同动作降席清单）+ patch（seat 写点）。
+	// fresh-role：role:"pm" 通路需要 reconcile（同动作降为工人清单）+ patch（role 写点）。
 	registry: Pick<RegistryApi, "load" | "reconcile" | "patch">;
 	mailboxDir: string;
 	/** 路由发起方（当前会话）身份。 */
@@ -87,7 +87,7 @@ export interface RouteDeps {
 	/** 项目会话列举（默认 listSessions，按 modified 降序；测试注入）。 */
 	listSessionsFn?: (project: string) => Promise<{ file: string; modified: string }[]>;
 	/** 发件真身校验的 registry 单行读点（A 项 2026-11-20）：按 windowId 现读
-	 *  一行（建席供给后的行必须现读，非派遣时快照）。缺省未注入时跳过校验
+	 *  一行（建管家供给后的行必须现读，非派遣时快照）。缺省未注入时跳过校验
 	 *  （向后兼容旧测试/调用方）；生产接线 depsFor 必注入。 */
 	registryRowOf?: (windowId: string) =>
 		| { windowId: string; label?: string; sessionId?: string; sessionFile?: string; releasedAt?: string }
@@ -95,7 +95,7 @@ export interface RouteDeps {
 	/** 本会话条目读取（route 回发弹确认，2026-11-22：resolveRouteBack 取回切指针。
 	 *  缺省未注入时跳过确认门（向后兼容旧测试）；生产接线 depsFor 必注入。 */
 	routeBackEntries?: () => unknown[];
-	/** 候选会话文件全文读取（SEAT-SINGLE-PM 拍板③启发式扫描；缺省 readFileSync；
+	/** 候选会话文件全文读取（ROLE-SINGLE-PM 拍板③启发式扫描；缺省 readFileSync；
 	 *  测试注入。读不到返回 ""）。 */
 	readSessionText?: (file: string) => string;
 }
@@ -104,11 +104,11 @@ export interface RoutePlan {
 	/** 绝对项目目录路径，或目标 tab 的 label（精确/唯一前缀）。 */
 	target: string;
 	/**
-	 * 强制新建席位（fresh-seat 单，2026-11-19）："pm" = 不路由到既有活席，机械
-	 * 降席重建——先降既有活正席（同 tab_spawn seat:"pm"），再全新 clean spawn
-	 * （无任务书）+ seat:"pm" 写点。不传 = 现行为完全不变。
+	 * 强制新建角色（fresh-role 单，2026-11-19）："pm" = 不路由到既有活窗，机械
+	 * 降为工人重建——先降既有活管家（同 tab_spawn role:"pm"），再全新 clean spawn
+	 * （无任务书）+ role:"pm" 写点。不传 = 现行为完全不变。
 	 */
-	seat?: string;
+	role?: string;
 	/** 接力信封（用户原话/任务/交接说明三段署名）。可空 = 纯切现场（go 工具
 	 *  走此形态；route 工具层强制必填）。 */
 	message?: string;
@@ -123,7 +123,7 @@ const stripSlashes = (p: string): string => p.replace(/[\\/]+$/, "");
 /**
  * 活窗候选（2026-11-21 真机三缺陷单②）：目标（项目路径 / label 精确或唯一前缀）
  * 命中的活窗记录。runRoute 用它区分「项目确无活窗 → 可 auto-provision」与
- * 「活窗在但席位不合格 → 如实报错 + 引导，绝不落供给（供给会被 guard 20 拦）」。
+ * 「活窗在但角色不合格 → 如实报错 + 引导，绝不落供给（供给会被 guard 20 拦）」。
  */
 export function liveCandidatesForTarget(
 	records: TabRecord[],
@@ -138,7 +138,7 @@ export function liveCandidatesForTarget(
 
 /**
  * 机械解析路由目标（纯函数，可单测）。匹配序：T 号直达（tab-id 规则 5，显式指向
- * 不加席位过滤）→ 项目路径精确 → label 精确 → label 唯一前缀；只认活窗记录。
+ * 不加角色过滤）→ 项目路径精确 → label 精确 → label 唯一前缀；只认活窗记录。
  * tmux 窗/pane id 形态已退役：fail-closed 拒绝（真身份回执，窗 id 退役单 2026-12-01）。
  * 0/多命中与死窗都是显式错误（不猜）。
  */
@@ -188,17 +188,17 @@ export function resolveRouteTarget(
 
 	const byProject = alive.filter((r) => stripSlashes(r.project) === t);
 	if (byProject.length === 1) {
-		// 席位落点校验（席位修复单①，2026-11-18）：单记录捷径与多窗正席同一把尺——
+		// 角色落点校验（角色修复单①，2026-11-18）：单记录捷径与多窗管家同一把尺——
 		// 唯一活记录是 worker（或启发式命中的任务工人老会话）不作管家落点，
-		// 报 ambiguous 风格错误（列候选 + 提示 label//seat 显式指定）。
+		// 报 ambiguous 风格错误（列候选 + 提示 label//role 显式指定）。
 		const rec = byProject[0]!;
-		if (routeSeatEligible(rec)) return { ok: true, record: rec };
-		return { ok: false, error: routeSeatRejectError(rec) };
+		if (routeRoleEligible(rec)) return { ok: true, record: rec };
+		return { ok: false, error: routeRoleRejectError(rec) };
 	}
 	if (byProject.length > 1) {
-		// 席位唯一解析（SEAT-SINGLE-PM 拍板①）：多窗同项目时只认正席——统一尺
-		// resolveSeat（席位模型坍缩·阶段一：单字段 seat）。
-		const pm = byProject.filter((r) => resolveSeat(r) === "pm");
+		// 角色唯一解析（ROLE-SINGLE-PM 拍板①）：多窗同项目时只认管家——统一尺
+		// resolveRole（角色单字段化：单字段 role）。
+		const pm = byProject.filter((r) => resolveRole(r) === "pm");
 		if (pm.length === 1) return { ok: true, record: pm[0] };
 		return {
 			ok: false,
@@ -237,59 +237,59 @@ export function resolveRouteTarget(
 }
 
 /**
- * 席位落点校验（席位修复单①，2026-11-18）：route/go 的活记录落点必须是管家席。
- * 单记录捷径与多窗席位唯一解析同一把尺（SEAT-SINGLE-PM 拍板①③同族）：
- * - registry 有 seat 标记：pm → 合格；worker → 永不作管家落点（default-manage-all
- *   误投事故实证：项目下唯一活记录是 worker 也被当落点，任务投进工人席）；
- * - 无 seat 字段老记录/手动窗 → 保守回退启发式：会话文件带任务书痕迹（Dispatch
+ * 角色落点校验（角色修复单①，2026-11-18）：route/go 的活记录落点必须是管家。
+ * 单记录捷径与多窗角色唯一解析同一把尺（ROLE-SINGLE-PM 拍板①③同族）：
+ * - registry 有 role 标记：pm → 合格；worker → 永不作管家落点（default-manage-all
+ *   误投事故实证：项目下唯一活记录是 worker 也被当落点，任务投进工人）；
+ * - 无 role 字段老记录/手动窗 → 保守回退启发式：会话文件带任务书痕迹（Dispatch
  *   contract / downlink 任务信封 / 派遣红线清单）者拒。文件读不到（sessionFile
- *   缺失/已被清理）→ 保守放行（老会话常态；不再为读不到的文件误伤正席）。
+ *   缺失/已被清理）→ 保守放行（老会话常态；不再为读不到的文件误伤管家）。
  *
  * 纯函数（可单测）：落点合格与否的机械判定，不含错误文案组装。
  */
-export function routeSeatEligible(record: Pick<TabRecord, "seat">): boolean {
-	// 席位模型坍缩·阶段一：单字段 seat，route 落点判定与全局统一尺 resolveSeat 同源。
-	return resolveSeat(record) === "pm";
+export function routeRoleEligible(record: Pick<TabRecord, "role">): boolean {
+	// 角色单字段化：单字段 role，route 落点判定与全局统一尺 resolveRole 同源。
+	return resolveRole(record) === "pm";
 }
 
-/** 单记录捷径不合格时的 ambiguous 风格报错（席位修复单①：列候选 + 两条例外出路）。 */
-export function routeSeatRejectError(record: Pick<TabRecord, "seat" | "project" | "label" | "windowId">): string {
+/** 单记录捷径不合格时的 ambiguous 风格报错（角色修复单①：列候选 + 两条例外出路）。 */
+export function routeRoleRejectError(record: Pick<TabRecord, "role" | "project" | "label" | "windowId">): string {
 	return (
 		`ambiguous target: the only live tab for ${record.project} is "${record.label}" (${record.windowId}), ` +
-		`which is a worker seat (seat=${resolveSeat(record)}) — workers are never steward targets. ` +
-		"Pass the tab id/label of a PM-seat tab explicitly, or set its seat with /seat first."
+		`which is a worker role (role=${resolveRole(record)}) — workers are never steward targets. ` +
+		"Pass the tab id/label of a PM-role tab explicitly, or set its role with /role first."
 	);
 }
 
 /* ------------------------------------------------------------------ */
-/* 方案甲·route 席位目标校验（2026-11-24 用户拍板，adaptixc2 误投事故）  */
+/* 方案甲·route 角色目标校验（2026-11-24 用户拍板，adaptixc2 误投事故）  */
 /* ------------------------------------------------------------------ */
 
 /**
- * PM 席位不符报错（方案甲）：项目路径寻址命中非 PM 席活窗 → 报错引导两条出路
- * （route seat:"pm" 建席 / 窗口直寻显式逃生门）。纯函数（可单测）。
+ * PM 角色不符报错（方案甲）：项目路径寻址命中非 PM活窗 → 报错引导两条出路
+ * （route role:"pm" 建管家 / 窗口直寻显式逃生门）。纯函数（可单测）。
  */
-export function routePmSeatRequiredError(
+export function routePmRoleRequiredError(
 	records: TabRecord[],
 	project: string,
 ): string {
 	const live = records.filter((r) => r.project.replace(/[\\/]+$/, "") === project.replace(/[\\/]+$/, ""));
 	const listed = live.map((r) => `"${r.label}" (${r.windowId})`).join(", ");
 	return (
-		`Error: no PM seat is live for ${project} — route by project path targets the project manager seat only. ` +
+		`Error: no PM role is live for ${project} — route by project path targets the project manager role only. ` +
 		`Live tab(s): ${listed || "(none)"}. Fix it either way: ` +
-		'(1) route { target: "<project>", seat: "pm" } force-creates the PM seat, or ' +
+		'(1) route { target: "<project>", role: "pm" } force-creates the PM role, or ' +
 		'(2) route by tab id or label (explicit escape hatch, delivered with a ⚠ non-steward direct-delivery note), ' +
-		"or /seat pm that tab (addressed by tab id) first."
+		"or /role pm that tab (addressed by tab id) first."
 	);
 }
 
 /**
- * 直寻逃生门标注行（方案甲）：T 号/label 直寻命中非 PM 席时，回执与事件
- * 附「⚠ 非管家席直投」标注——投递语义不变，只加可见信号。
+ * 直寻逃生门标注行（方案甲）：T 号/label 直寻命中非 PM时，回执与事件
+ * 附「⚠ 非管家直投」标注——投递语义不变，只加可见信号。
  */
 export const NON_STEWARD_DIRECT_NOTE =
-	"⚠ 非管家席直投（non-steward direct delivery）: target resolved by window/label direct addressing is not a PM seat — the envelope was delivered there anyway (explicit escape hatch).";
+	"⚠ 非管家直投（non-steward direct delivery）: target resolved by window/label direct addressing is not a PM role — the envelope was delivered there anyway (explicit escape hatch).";
 
 /** 单文件 mtime（stat 失败 → epoch，排序退居末位不炸）。 */
 function mtimeOf(file: string): number {
@@ -301,18 +301,18 @@ function mtimeOf(file: string): number {
 }
 
 /**
- * 候选会话能否入座管家席（SEAT-SINGLE-PM 拍板③，纯函数）：
- * - registry 有 seat 标记：pm → 合格；worker → 永不合格；
+ * 候选会话能否接管管家（ROLE-SINGLE-PM 拍板③，纯函数）：
+ * - registry 有 role 标记：pm → 合格；worker → 永不合格；
  * - 无标记（老记录/手工会话）→ 启发式扫描文件：有任务书（Dispatch contract /
  *   downlink 任务信封）或派遣记录（enter 面包屑）或 toolPolicy 声明的 → 视为
  *   工人会话，永不作为管家复活；干净的普通会话 → 合格。
  */
-export function qualifiesForPmSeat(
-	seat: "pm" | "worker" | undefined,
+export function qualifiesForPmRole(
+	role: "pm" | "worker" | undefined,
 ): boolean {
-	// 席位模型坍缩·阶段一：启发式（会话文件痕迹判席）已退役——只认 registry
-	// 单字段 seat 现势；fileText 参数随启发式一并退役（保留调用点形态简化）。
-	return seat === "pm";
+	// 角色单字段化：启发式（会话文件痕迹判角色）已退役——只认 registry
+	// 单字段 role 现势；fileText 参数随启发式一并退役（保留调用点形态简化）。
+	return role === "pm";
 }
 
 /**
@@ -328,8 +328,8 @@ export async function planAutoProvision(
 	records: TabRecord[],
 	target: string,
 	aliveWindowIds: ReadonlySet<string>,
-	// fresh-seat 单（2026-11-19）：route seat:"pm" 时自动供给拒绝 adopt（建席 =
-	// 全新 clean spawn，保记忆的复活会让旧席语义残留），机械判据 = 显式参数，
+	// fresh-role 单（2026-11-19）：route role:"pm" 时自动供给拒绝 adopt（建管家 =
+	// 全新 clean spawn，保记忆的复活会让旧行语义残留），机械判据 = 显式参数，
 	// 不做信封语义猜测（建议方向②否决理由见 DESIGN-final 补录）。
 	opts?: { forceSpawn?: boolean },
 ): Promise<{ ok: true; plan: ProvisionPlan } | { ok: false; error: string }> {
@@ -338,7 +338,7 @@ export async function planAutoProvision(
 	let deadFile: string | undefined;
 	if (isPath) {
 		project = stripSlashes(target);
-		// 路径寻址同样考虑该项目死记录（席位合格者可复活，历史连续口径同 label 寻址）。
+		// 路径寻址同样考虑该项目死记录（角色合格者可复活，历史连续口径同 label 寻址）。
 		deadFile = records.find(
 			(r) => !aliveWindowIds.has(r.windowId) && stripSlashes(r.project) === project,
 		)?.sessionFile;
@@ -364,13 +364,13 @@ export async function planAutoProvision(
 	if (!dirOk(project)) {
 		return { ok: false, error: `cannot auto-provision: ${project} does not exist or is not a directory` };
 	}
-	// 复活候选：registry 死记录的会话文件 ∪ 项目下列出的历史会话。席位过滤
-	// （席位模型坍缩·阶段一）：worker 席永不作为管家复活，取「次新的合格会话」
+	// 复活候选：registry 死记录的会话文件 ∪ 项目下列出的历史会话。角色过滤
+	// （角色单字段化）：worker永不作为管家复活，取「次新的合格会话」
 	//（mtime 降序首个合格者）；全无合格者 → 全新 spawn。
 	const listFn = deps.listSessionsFn ?? listSessions;
-	const seatByFile = new Map<string, "pm" | "worker" | undefined>();
+	const roleByFile = new Map<string, "pm" | "worker" | undefined>();
 	for (const r of records) {
-		if (r.sessionFile && !seatByFile.has(r.sessionFile)) seatByFile.set(r.sessionFile, r.seat);
+		if (r.sessionFile && !roleByFile.has(r.sessionFile)) roleByFile.set(r.sessionFile, r.role);
 	}
 	const candidates: { file: string; m: number }[] = [];
 	const seen = new Set<string>();
@@ -394,7 +394,7 @@ export async function planAutoProvision(
 	candidates.sort((a, b) => b.m - a.m);
 	let best: string | undefined;
 	for (const c of candidates) {
-		if (qualifiesForPmSeat(seatByFile.get(c.file))) {
+		if (qualifiesForPmRole(roleByFile.get(c.file))) {
 			best = c.file;
 			break;
 		}
@@ -415,7 +415,7 @@ function endpointOf(r: TabRecord): RouteEndpoint {
 }
 
 const ROUTE_BACK_CONFIRM_TEXT =
-		"CONFIRM REQUIRED: 目标 = 你的回切指针来源（派遣方），疑似把活转回派活方。「结论交付 = 本席回复 + 看板可见，不 route 回任何人」（CHARTER-PM 主循环第 5 步，2026-11-22 拍板）；若确是派遣方追加的新任务，请带 confirm: true 重发。";
+		"CONFIRM REQUIRED: 目标 = 你的回切指针来源（派遣方），疑似把活转回派活方。「结论交付 = 本会话回复 + 看板可见，不 route 回任何人」（CHARTER-PM 主循环第 5 步，2026-11-22 拍板）；若确是派遣方追加的新任务，请带 confirm: true 重发。";
 
 /**
  * route 回发弹确认（d953bcc 条目②，2026-11-22 拍板，纯弹确认防线）：目标解析
@@ -438,12 +438,12 @@ export async function runRoute(
 	deps: RouteDeps,
 	plan: RoutePlan,
 ): Promise<{ ok: boolean; message: string; marker?: RouteMarker }> {
-	// SEAT-SINGLE-PM 拍板②·两工具方案（2026-11-16 用户改拍）：route 强制信封，
+	// ROLE-SINGLE-PM 拍板②·两工具方案（2026-11-16 用户改拍）：route 强制信封，
 	// 纯切现场走 go 工具（runRoute 的空 message 形态仅供 go 复用）。
 	const hasMessage = Boolean(plan.message && plan.message.trim());
-	// fresh-seat 单（2026-11-19）：seat:"pm" = 强制新建席位（与 tab_spawn
-	// seat:"pm" 同语义：先降既有活正席，再全新 clean spawn + seat:"pm"）。
-	const seatPm = (plan.seat ?? "").toLowerCase() === "pm";
+	// fresh-role 单（2026-11-19）：role:"pm" = 强制新建角色（与 tab_spawn
+	// role:"pm" 同语义：先降既有活管家，再全新 clean spawn + role:"pm"）。
+	const rolePm = (plan.role ?? "").toLowerCase() === "pm";
 
 	// 目标解析（机械，不猜）：存活集来自单次 list-windows（不信 registry 滞后态）
 	const records = deps.registry.load();
@@ -453,34 +453,34 @@ export async function runRoute(
 	// fail-closed 拒绝。T 号不在预翻译（解析层现查）。
 	const normTarget = plan.target.trim();
 	const resolved0 = resolveRouteTarget(records, normTarget, aliveWindowIds, {
-		// 席位修复单①：单记录捷径的启发式扫描用同一读点（测试可注入）。
+		// 角色修复单①：单记录捷径的启发式扫描用同一读点（测试可注入）。
 		...(deps.readSessionText ? { readSessionText: deps.readSessionText } : {}),
 	});
 	let resolved: ReturnType<typeof resolveRouteTarget> = resolved0;
 	let target: RouteEndpoint | undefined;
 	let provisioned: ProvisionPlan["mode"] | undefined;
 	let demoted: { label: string; windowId: string; from: string }[] = [];
-	// 方案甲·席目标校验（2026-11-24 拍板）：多活席消歧后任意活窗均放行曾致误投
-	// 工人席（adaptixc2 @137 实例）。口径：
-	// - 项目路径寻址：只接受 PM 席——单 worker 记录（既有 routeSeatEligible 捷径）
-	//   与多活席含 PM 席（pmSeatHolder 同尺）均按 PM 判；无 PM 席 → 报错引导
-	//   （seat:"pm" 建席 / 直寻逃生门），绝不落供给（供给被 guard 20 拦）；
-	// - T 号/label 直寻：显式逃生门保留放行，但回执/事件附 ⚠ 非管家席直投标注。
+	// 方案甲·角色目标校验（2026-11-24 拍板）：多活窗消歧后任意活窗均放行曾致误投
+	// 工人（adaptixc2 @137 实例）。口径：
+	// - 项目路径寻址：只接受 PM——单 worker 记录（既有 routeRoleEligible 捷径）
+	//   与多活窗含 PM（pmRoleHolder 同尺）均按 PM 判；无 PM → 报错引导
+	//   （role:"pm" 建管家 / 直寻逃生门），绝不落供给（供给被 guard 20 拦）；
+	// - T 号/label 直寻：显式逃生门保留放行，但回执/事件附 ⚠ 非管家直投标注。
 	// 直寻判定：T 号或非路径形态（label）= 用户显式指定窗；路径 = 项目管家寻址。
 	//（窗/pane id 形态已退役为 fail-closed 拒绝，不算直寻——窗 id 退役单 2026-12-01。）
 	const isDirectAddressing = /^T\d+$/.test(normTarget) || (!normTarget.startsWith("/") && !/^[@%]\d+$/.test(normTarget));
 	// 直寻逃生门标注（方案甲②，resolved.ok 分支内判定置位）。
 	let nonStewardDirect = false;
-	if (!resolved.ok && !seatPm) {
+	if (!resolved.ok && !rolePm) {
 		const cands = liveCandidatesForTarget(records, normTarget, aliveWindowIds);
 		if (cands.length > 0) {
 			const listed = cands.map((c) => `"${c.label}" (${c.windowId}, ${c.project})`).join(", ");
-			// 方案甲：路径寻址（非直寻）命中非 PM 席 → PM 专用引导（seat:"pm" 建席 /
+			// 方案甲：路径寻址（非直寻）命中非 PM → PM 专用引导（role:"pm" 建管家 /
 			// 直寻逃生门）；label 寻址是用户显式指定，维持既有 ambiguous/引导口径。
 			const guidance = isDirectAddressing
 				? "auto-provision is NOT attempted while a live tab holds it. " +
-					"Fix the seat with /seat pm in that window, or route by its tab id to address it directly."
-				: routePmSeatRequiredError(records, normTarget) +
+					"Fix the role with /role pm in that window, or route by its tab id to address it directly."
+				: routePmRoleRequiredError(records, normTarget) +
 					" Auto-provision is NOT attempted while a live tab holds it.";
 			return {
 				ok: false,
@@ -494,11 +494,11 @@ export async function runRoute(
 		if (deps.self.windowId && record.windowId === deps.self.windowId) {
 			return { ok: false, message: "Error: target is the current window — the user is already talking to this session." };
 		}
-	// 方案甲①：路径寻址且项目多活席含 PM 席 → 自动选 PM 席（pmSeatHolder 与
-		// 多窗正席解析同尺：seat=pm 且非启发式）。路径寻址下唯一活记录非 PM 时
-		// resolveRouteTarget 的 routeSeatEligible 捷径已报错，不会到这。
-		if (!isDirectAddressing && !seatPm && resolved.ok) {
-			const holder = pmSeatHolder(records, resolved.record.project);
+	// 方案甲①：路径寻址且项目多活窗含 PM → 自动选 PM（pmRoleHolder 与
+		// 多窗管家解析同尺：role=pm 且非启发式）。路径寻址下唯一活记录非 PM 时
+		// resolveRouteTarget 的 routeRoleEligible 捷径已报错，不会到这。
+		if (!isDirectAddressing && !rolePm && resolved.ok) {
+			const holder = pmRoleHolder(records, resolved.record.project);
 			if (holder && holder.windowId !== resolved.record.windowId) {
 				const re = resolveRouteTarget(records, holder.windowId, aliveWindowIds);
 				if (re.ok) {
@@ -507,10 +507,10 @@ export async function runRoute(
 				}
 			}
 		}
-		// 直寻逃生门标注（方案甲②）：T 号/label 直寻命中非 PM 席 → 回执/事件附
-		// ⚠ 非管家席直投标注（投递语义不变，只加可见信号）。
+		// 直寻逃生门标注（方案甲②）：T 号/label 直寻命中非 PM → 回执/事件附
+		// ⚠ 非管家直投标注（投递语义不变，只加可见信号）。
 		if (isDirectAddressing) {
-			nonStewardDirect = resolveSeat(resolved.record) !== "pm";
+			nonStewardDirect = resolveRole(resolved.record) !== "pm";
 		}
 		// 回发弹确认（d953bcc 条目②，2026-11-22）：带信封 route 的目标 = 本会话回切
 		// 指针来源（resolveRouteBack）→ 疑似把活递回派活方（实错型 2026-11-22）。
@@ -530,25 +530,25 @@ export async function runRoute(
 				return { ok: false, message: `Error: ${ROUTE_BACK_CONFIRM_TEXT}` };
 			}
 		}
-		if (!seatPm) {
+		if (!rolePm) {
 			target = endpointOf(record);
 		}
 	}
-	if (!resolved.ok || seatPm) {
+	if (!resolved.ok || rolePm) {
 		// P1 1.3 自动供给：项目无活会话 → 机械 spawn/adopt（§9 生命周期），路由不因
 		// 「那边还没人」而失败；失败如实报告不静默。
-		// fresh-seat：seat:"pm" 时同动作降席（tab_spawn seat:"pm" 同序：先降再派），
-		// 降席失败如实报错中止（不留两席）；建席目标项目取活记录路径（label 目标
-		// 在活席命中时失去路径信息）。
-		const provTarget = seatPm && resolved.ok ? resolved.record.project : plan.target;
-		if (seatPm) {
-			const r = await demoteExistingPmSeats(deps, provTarget);
+		// fresh-role：role:"pm" 时同动作降为工人（tab_spawn role:"pm" 同序：先降再派），
+		// 降为工人失败如实报错中止（不留两会话）；建管家目标项目取活记录路径（label 目标
+		// 在活窗命中时失去路径信息）。
+		const provTarget = rolePm && resolved.ok ? resolved.record.project : plan.target;
+		if (rolePm) {
+			const r = await demoteExistingPmRoles(deps, provTarget);
 			if (r.error) return { ok: false, message: r.error };
 			demoted = r.demoted;
 		}
 		const provisioned1 = await planAutoProvision(deps, records, provTarget, aliveWindowIds,
-			seatPm ? { forceSpawn: true } : undefined);
-		if (!provisioned1.ok) return { ok: false, message: `Error: ${resolved.ok ? "freshSeat request conflicts with the resolved live seat" : resolved.error} ${provisioned1.error}` };
+			rolePm ? { forceSpawn: true } : undefined);
+		if (!provisioned1.ok) return { ok: false, message: `Error: ${resolved.ok ? "freshRole request conflicts with the resolved live role" : resolved.error} ${provisioned1.error}` };
 		const provision = deps.provision;
 		if (!provision) return { ok: false, message: "Error: auto-provision unavailable in this context." };
 		const prov = await provision(provisioned1.plan);
@@ -556,29 +556,29 @@ export async function runRoute(
 			return { ok: false, message: `Error: auto-provision failed (${provisioned1.plan.mode} ${provisioned1.plan.targetCwd}) — ${prov.message}` };
 		}
 		provisioned = provisioned1.plan.mode;
-		const seatProject = provisioned1.plan.targetCwd;
+		const roleProject = provisioned1.plan.targetCwd;
 		target = {
-			label: prov.label ?? projectName(seatProject),
-			project: seatProject,
+			label: prov.label ?? projectName(roleProject),
+			project: roleProject,
 			...(prov.sessionId ? { sessionId: prov.sessionId } : {}),
 			...(prov.sessionFile ? { file: prov.sessionFile } : {}),
 			windowId: prov.windowId,
 		};
-		// fresh-seat 显式建席写点（tab_spawn seat:"pm" 同款）：供给成功后写
-		// seat:"pm"（last-write-wins）+ 事件留痕。
-		if (seatPm) {
-			const patched = deps.registry.patch(target.windowId!, seatSetPatch("pm"));
+		// fresh-role 显式建管家写点（tab_spawn role:"pm" 同款）：供给成功后写
+		// role:"pm"（last-write-wins）+ 事件留痕。
+		if (rolePm) {
+			const patched = deps.registry.patch(target.windowId!, roleSetPatch("pm"));
 			emitEvent({
 				type: "system",
-				subtype: "seat-set",
+				subtype: "role-set",
 				tab: target.label,
-				project: seatProject,
+				project: roleProject,
 				...(prov.sessionId ? { sessionId: prov.sessionId } : {}),
 				windowId: prov.windowId,
 				action: "pm",
-				from: { seat: "pm", source: "pinned" },
-				to: patched ? resolveSeat(patched) : { seat: "pm", source: "explicit" },
-				by: "agent:route seat=pm",
+				from: { role: "pm", source: "pinned" },
+				to: patched ? resolveRole(patched) : { role: "pm", source: "explicit" },
+				by: "agent:route role=pm",
 			});
 		}
 	}
@@ -671,7 +671,7 @@ export async function runRoute(
 		routeFrom: { label: sourceLabel, cwd: deps.self.project, ...(deps.self.sessionId ? { sessionId: deps.self.sessionId } : {}) },
 		routeVia: { label: sourceLabel, cwd: deps.self.project },
 		routeTo: { label: target.label, cwd: target.project, sessionId: targetSessionId },
-		// 方案甲②：直寻逃生门命中非 PM 席 → 事件留痕（回执同标）。
+		// 方案甲②：直寻逃生门命中非 PM → 事件留痕（回执同标）。
 		...(nonStewardDirect ? { nonStewardDirect: true } : {}),
 		...(mail ? { downlinkId: mail.id } : {}),
 	}, { text: hasMessage ? plan.message! : "" });
@@ -694,16 +694,16 @@ export async function runRoute(
 			"Your reply stays in this session (steward) — do not send commentary to the target; the user's original words travel down only.",
 		);
 	}
-	// 方案甲②：直寻逃生门命中非 PM 席 → 回执附「⚠ 非管家席直投」标注行
+	// 方案甲②：直寻逃生门命中非 PM → 回执附「⚠ 非管家直投」标注行
 	// （事件层 nonStewardDirect 同源判定；投递语义不变，只加可见信号）。
 	if (nonStewardDirect) {
 		lines.push(NON_STEWARD_DIRECT_NOTE);
 	}
-	if (seatPm) {
+	if (rolePm) {
 		lines.push(
-			`Fresh PM seat created (seat="pm") for ${target.project}` +
+			`Fresh PM role created (role="pm") for ${target.project}` +
 				(demoted.length
-					? `; previous PM seat(s) demoted to worker in the same action: ${demoted.map((d) => `"${d.label}" (${d.windowId}, was ${d.from})`).join(", ")}`
+					? `; previous PM role(s) demoted to worker in the same action: ${demoted.map((d) => `"${d.label}" (${d.windowId}, was ${d.from})`).join(", ")}`
 					: "") +
 				".",
 		);
@@ -719,12 +719,12 @@ Mechanics:
 - envelope carries the relay envelope verbatim (组装纪律见 CHARTER-PM「接 route」节) — typically three signed sections: [交接说明·给用户] / [任务·给项目管家] / [原话引用·用户]. Never rewritten, never annotated; your commentary stays in your own session. The target receives "[routed-in·<time>·<your-label>]" + the envelope text.
 - A route breadcrumb (源/经/达) is written to your session; "go back to the previous one" resolves mechanically from it.
 - The route edge is recorded mechanically in the event log (steward-side ledger).
-- Ambiguity and self-routing errors are explicit; auto-provisioning failures are reported honestly (no half-created session is hidden). Seat gate (方案甲 2026-11-24): addressing by PROJECT PATH targets the project's PM seat only — if no PM seat is live, route errors with guidance (route seat:"pm" to force-create the seat, or address the tab directly by id/label); if several live tabs hold the project, the PM seat is selected automatically. Tab id (T-number) or label direct addressing is an explicit escape hatch: it bypasses the seat gate but the receipt carries a "⚠ 非管家席直投 (non-steward direct delivery)" note and the route event records nonStewardDirect: true. A live tab that fails seat filtering blocks auto-provision and errors with guidance (/seat pm or route by tab id).
-- seat: "pm" = force-create the project's PM seat (freshSeat): never routes to an existing live seat — live PM seat(s) are demoted to worker in the same action (mirrors tab_spawn seat:"pm"), then a fresh clean spawn (no task book) is created and recorded seat:"pm"; auto-provision refuses adopt under this flag. Existing behavior is unchanged when seat is omitted.`;
+- Ambiguity and self-routing errors are explicit; auto-provisioning failures are reported honestly (no half-created session is hidden). Role gate (方案甲 2026-11-24): addressing by PROJECT PATH targets the project's PM role only — if no PM role is live, route errors with guidance (route role:"pm" to force-create the role, or address the tab directly by id/label); if several live tabs hold the project, the PM role is selected automatically. Tab id (T-number) or label direct addressing is an explicit escape hatch: it bypasses the role gate but the receipt carries a "⚠ 非管家直投 (non-steward direct delivery)" note and the route event records nonStewardDirect: true. A live tab that fails role filtering blocks auto-provision and errors with guidance (/role pm or route by tab id).
+- role: "pm" = force-create the project's PM role (freshRole): never routes to an existing live role — live PM role(s) are demoted to worker in the same action (mirrors tab_spawn role:"pm"), then a fresh clean spawn (no task book) is created and recorded role:"pm"; auto-provision refuses adopt under this flag. Existing behavior is unchanged when role is omitted.`;
 
 const GO_DESCRIPTION = `Pure focus switch to a target project's live session, without carrying any message (纯切换到目标项目现场，不携带任何消息).
 
-Resolves the target exactly like route (tab id T-number direct → registry project path → label → unique prefix; several live tabs of the same project resolve to the PM seat), auto-provisions when nobody is live (fresh spawn, or adopt of its latest PM-eligible session to preserve memory), writes the route breadcrumb (回切指针照旧), and switches focus with a single select-window. NOTHING is delivered to the target; the success reply explicitly states that no message was delivered. To hand over words or a relay envelope, use route; for unattended task dispatch, use tab_spawn.`;
+Resolves the target exactly like route (tab id T-number direct → registry project path → label → unique prefix; several live tabs of the same project resolve to the PM role), auto-provisions when nobody is live (fresh spawn, or adopt of its latest PM-eligible session to preserve memory), writes the route breadcrumb (回切指针照旧), and switches focus with a single select-window. NOTHING is delivered to the target; the success reply explicitly states that no message was delivered. To hand over words or a relay envelope, use route; for unattended task dispatch, use tab_spawn.`;
 
 /** route 空信封拒绝（两工具方案：没话就没信封——纯切现场请用 go）。 */
 export function emptyEnvelopeError(): string {
@@ -732,15 +732,15 @@ export function emptyEnvelopeError(): string {
 }
 
 /**
- * fresh-seat 单（2026-11-19）：route seat 参数校验（纯函数）。只有 "pm"
- * （大小写不敏感）；不传/空 = 现行为完全不变。语义与 tab_spawn seat:"pm"
- * 对齐：显式建席（降席重建），遇冲突如实报错，不猜不降级。
+ * fresh-role 单（2026-11-19）：route role 参数校验（纯函数）。只有 "pm"
+ * （大小写不敏感）；不传/空 = 现行为完全不变。语义与 tab_spawn role:"pm"
+ * 对齐：显式建管家（降为工人重建），遇冲突如实报错，不猜不降级。
  */
-export function routeSeatError(seat: string | undefined): string | undefined {
-	if (!seat) return undefined;
-	const normalized = seat.trim().toLowerCase();
+export function routeRoleError(role: string | undefined): string | undefined {
+	if (!role) return undefined;
+	const normalized = role.trim().toLowerCase();
 	if (normalized !== "pm") {
-		return `Error: route seat only accepts "pm" (got "${seat}") — it force-creates the project's PM seat (demote live PM seats, fresh clean spawn, seat="pm"). For routing to the existing seat, omit seat; for a pure focus switch, use the ` + "`go` tool instead.";
+		return `Error: route role only accepts "pm" (got "${role}") — it force-creates the project's PM role (demote live PM roles, fresh clean spawn, role="pm"). For routing to the existing manager, omit role; for a pure focus switch, use the ` + "`go` tool instead.";
 	}
 	return undefined;
 }
@@ -750,16 +750,16 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 	const params = Type.Object({
 		target: Type.String({
 			description:
-				"Absolute path of the target project directory, the tab label (exact, or a unique prefix), or the tab id (T-number — direct addressing). Seat gate: project-path addressing targets the project's PM seat only (no live PM seat → error with guidance: route seat:\"pm\" force-creates the seat, or address the tab directly by id/label; several live tabs → the PM seat is selected automatically). Tab id / label direct addressing is the explicit escape hatch — it bypasses the seat gate but the receipt carries a ⚠ non-steward direct-delivery note. A LIVE session routes directly; a project with no live session is auto-provisioned (fresh spawn, or adopt of its latest PM-eligible session to preserve memory — no task book attached; behavior is governed by the project's own AGENTS.md). If a live tab exists but is not a PM seat, route fails with guidance (use /seat pm or route by tab id) instead of auto-provisioning.",
+				"Absolute path of the target project directory, the tab label (exact, or a unique prefix), or the tab id (T-number — direct addressing). Role gate: project-path addressing targets the project's PM role only (no live PM role → error with guidance: route role:\"pm\" force-creates the role, or address the tab directly by id/label; several live tabs → the PM role is selected automatically). Tab id / label direct addressing is the explicit escape hatch — it bypasses the role gate but the receipt carries a ⚠ non-steward direct-delivery note. A LIVE session routes directly; a project with no live session is auto-provisioned (fresh spawn, or adopt of its latest PM-eligible session to preserve memory — no task book attached; behavior is governed by the project's own AGENTS.md). If a live tab exists but is not a PM role, route fails with guidance (use /role pm or route by tab id) instead of auto-provisioning.",
 		}),
 		envelope: Type.String({
 			description:
 				"The relay envelope, verbatim — the exact text to hand over (接力信封；组装纪律见 CHARTER-PM「接 route」节，典型三段署名：[交接说明·给用户]/[任务·给项目管家]/[原话引用·用户]). Do not paraphrase, summarize, or append your own commentary; commentary stays in your session. For a pure focus switch with nothing to deliver, use the `go` tool instead.",
 		}),
-		seat: Type.Optional(
+		role: Type.Optional(
 			Type.String({
 				description:
-					'"pm" = force-create this project\'s PM seat (freshSeat): never routes to an existing live seat — live PM seat(s) are demoted to worker in the same action (mirrors tab_spawn seat:"pm"), then a fresh clean spawn (no task book) is created and recorded seat:"pm"; auto-provision refuses adopt under this flag. Only "pm" is accepted; omit for the existing routing behavior.',
+					'"pm" = force-create this project\'s PM role (freshRole): never routes to an existing live role — live PM role(s) are demoted to worker in the same action (mirrors tab_spawn role:"pm"), then a fresh clean spawn (no task book) is created and recorded role:"pm"; auto-provision refuses adopt under this flag. Only "pm" is accepted; omit for the existing routing behavior.',
 			}),
 		),
 		confirm: Type.Optional(
@@ -784,7 +784,7 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 		},
 		appendRouteEntry: (type, data) => pi.appendEntry(type, data),
 		// A 项（2026-11-20）：发件真身校验的 registry 行读点（单行即时读，非
-		// 派遣时的 records 快照——建席路径供给后的行必须现读）。
+		// 派遣时的 records 快照——建管家路径供给后的行必须现读）。
 		registryRowOf: (windowId: string) =>
 			s.registry.load().find((r) => r.windowId === windowId),
 		// 回发弹确认读点（2026-11-22 d953bcc 条目②）：本会话条目 → resolveRouteBack。
@@ -829,17 +829,17 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 		description: ROUTE_DESCRIPTION,
 		parameters: params,
 		async execute(_id, p, _signal, _onUpdate, ctx) {
-			// 两工具方案（SEAT-SINGLE-PM 拍板②改拍，2026-11-16）：信封必填——
+			// 两工具方案（ROLE-SINGLE-PM 拍板②改拍，2026-11-16）：信封必填——
 			// 没话就没信封，纯切现场走 go（「route 了但没带话」在 schema 上不可表达）。
 			if (!p.envelope || !p.envelope.trim()) {
 				return textResult(emptyEnvelopeError());
 			}
-			const seatErr = routeSeatError(p.seat as string | undefined);
-			if (seatErr) return textResult(seatErr);
+			const roleErr = routeRoleError(p.role as string | undefined);
+			if (roleErr) return textResult(roleErr);
 			const outcome = await runRoute(depsFor(ctx), {
 				target: p.target,
 				message: p.envelope,
-				...(p.seat ? { seat: p.seat as string } : {}),
+				...(p.role ? { role: p.role as string } : {}),
 				...(p.confirm === true ? { confirm: true } : {}),
 			});
 			return textResult(outcome.message);
@@ -847,12 +847,12 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 	};
 	pi.registerTool(routeTool);
 
-	// go —— 纯切现场（SEAT-SINGLE-PM 拍板②改拍）：零投递，复用 route 的解析/
+	// go —— 纯切现场（ROLE-SINGLE-PM 拍板②改拍）：零投递，复用 route 的解析/
 	// 供给/面包屑/焦点全部既有机械；返回显式声明「已切现场，无投递」。
 	const goParams = Type.Object({
 		target: Type.String({
 			description:
-				"Absolute path of the target project directory, the tab label (exact, or a unique prefix), or the tab id (T-number — direct addressing). Seat gate (same as route): project-path addressing targets the project's PM seat only (no live PM seat → error with guidance: /seat pm or go by tab id; several live tabs → the PM seat is selected automatically). Tab id / label direct addressing is the explicit escape hatch — it bypasses the seat gate but the receipt carries a ⚠ non-steward direct-delivery note. A LIVE session goes directly; a project with no live session is auto-provisioned (fresh spawn, or adopt of its latest PM-eligible session to preserve memory — no task book attached; behavior is governed by the project's own AGENTS.md). If a live tab exists but is not a PM seat, the switch fails with guidance (use /seat pm or go by tab id) instead of auto-provisioning.",
+				"Absolute path of the target project directory, the tab label (exact, or a unique prefix), or the tab id (T-number — direct addressing). Role gate (same as route): project-path addressing targets the project's PM role only (no live PM role → error with guidance: /role pm or go by tab id; several live tabs → the PM role is selected automatically). Tab id / label direct addressing is the explicit escape hatch — it bypasses the role gate but the receipt carries a ⚠ non-steward direct-delivery note. A LIVE session goes directly; a project with no live session is auto-provisioned (fresh spawn, or adopt of its latest PM-eligible session to preserve memory — no task book attached; behavior is governed by the project's own AGENTS.md). If a live tab exists but is not a PM role, the switch fails with guidance (use /role pm or go by tab id) instead of auto-provisioning.",
 		}),
 	});
 	const goTool: ToolDefinition<typeof goParams> = {

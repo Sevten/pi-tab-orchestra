@@ -2,14 +2,14 @@
  * commands-convocation — M4：`/route` 用户命令（召集制显式触发档，补录六十二
  * 拍板三档之一·短期档，2026-11-20）。
  *
- * - 执行 = 携带信封召集目标席位：信封由用户在命令参数里给（`/route <目标> <信封>`），
+ * - 执行 = 携带信封召集目标角色：信封由用户在命令参数里给（`/route <目标> <信封>`），
  *   机械层复用 route 工具同一 deps 管线（runRoute；解析/供给/面包屑/焦点全同）；
  * - 参数补全：目标名（label 精确/唯一前缀）与 registry 项目清单（knownProjects），
  *   经 registerCommand 的 getArgumentCompletions 提供；
  * - 目标缺省 = 只列候选（教学：告诉用户怎么用）；信封缺省 = 显式报错指路 go
  *   （「route 了但没带话」在机械上不可表达，与 route 工具同口径）。
  *
- * overlay 席位选择面板 = 中期档 stretch goal（拍板可不做）；输入框内联 @ 属上游
+ * overlay 角色选择面板 = 中期档 stretch goal（拍板可不做）；输入框内联 @ 属上游
  * feature request，不在本单。
  */
 
@@ -27,7 +27,7 @@ export function registerConvocationCommands(
 	deps: { depsFor: (ctx: CommandCtx) => RouteDeps },
 ): void {
 	pi.registerCommand("route", {
-		description: "召集目标项目席位（携带信封的 route；用法 /route <项目> <信封>）",
+		description: "召集目标项目角色（携带信封的 route；用法 /route <项目> <信封>）",
 		getArgumentCompletions: (argumentPrefix: string) => {
 			const known = new Map<string, string>();
 			try {
@@ -63,7 +63,7 @@ export function registerConvocationCommands(
 					.map(([project, label]) => `  ${label} — ${project}`);
 				notifyQuiet(
 					ctx,
-					`用法：/route <项目路径或 label> <信封正文>（召集 = 携带三段信封把目标席位请进对话）\n` +
+					`用法：/route <项目路径或 label> <信封正文>（召集 = 携带三段信封把目标角色请进对话）\n` +
 						(lines.length ? `在册项目：\n${lines.join("\n")}` : "registry 暂无在册项目。"),
 					"info",
 				);

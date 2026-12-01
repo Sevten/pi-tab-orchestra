@@ -33,8 +33,8 @@ import { readProjection, releasedLabels, inheritGoal } from "../domain/projectio
 import { anchorWakeBaseline } from "../board/board.ts";
 import { readFileSync } from "node:fs";
 import {type TabRecord} from "../domain/registry.ts";
-import {callerIsProjectPm, pmSeatsToDemote, resolveSeat, seatSetPatch, workerSpawnBlockers} from "../domain/seat.ts";
-import { boundaryGuide, callerSeat, guardEnabled, isForeignProject, sameHome, sameProject, STEWARD_HOME_PROJECT } from "../domain/convocation.ts";
+import {callerIsProjectPm, pmRolesToDemote, resolveRole, roleSetPatch, workerSpawnBlockers} from "../domain/role.ts";
+import { boundaryGuide, callerRole, guardEnabled, isForeignProject, sameHome, sameProject, STEWARD_HOME_PROJECT } from "../domain/convocation.ts";
 import { resolveStewardRef, type EntryLike } from "../core/breadcrumbs.ts";
 import { emitEvent } from "../core/events.ts";
 import { downlinkPending, discardDownlink } from "../delivery/downlink.ts";
@@ -54,114 +54,158 @@ import { MAILBOX_DIR } from "../core/tab-env.ts";
 const MAX_TABS = Number(process.env.PI_PPS_TAB_LIMIT ?? "32") || 32;
 
 /**
- * M2 召集制越界拒绝（补录六十二拍板，2026-11-20）：项目管家席（含大管家席）
+ * M2 召集制越界拒绝（补录六十二拍板，2026-11-20）：项目管家（含大管家）
  * 向**非自身项目目录** spawn 被拒，报错附引导文案。纯函数（可单测）：
- * - route 自动供给建席路径不受影响（route 走 runRoute 的 supply 通路，不经过
- *   本判定；且供给是路由层行为不是席位 spawn）；
- * - 席位判定口径同文件头；knownProjects 仅作文案增强（不再作 foreignness 判据，
+ * - route 自动供给建管家路径不受影响（route 走 runRoute 的 supply 通路，不经过
+ *   本判定；且供给是路由层行为不是角色 spawn）；
+ * - 角色判定口径同文件头；knownProjects 仅作文案增强（不再作 foreignness 判据，
  *   见 isForeignProject 注释）。
- * - 非席位普通会话（callerSeat 判 none）spawn 行为不变；
- * - 本项目内派 worker 不拦（席位的职责）；worker 席在本席项目内同样不拦。
+ * - 非角色普通会话（callerRole 判 none）spawn 行为不变；
+ * - 本项目内派 worker 不拦（角色的职责）；worker在本会话项目内同样不拦。
  */
 export function convocationSpawnError(
 	tabs: TabRecord[],
 	opts: { targetCwd: string; callerSessionId?: string; stewardRef: unknown; env?: Record<string, string | undefined> },
 ): string | undefined {
 	if (!guardEnabled(opts.env)) return undefined;
-	// 大管家显式化（席位模型坍缩·阶段一④）：steward = 本进程项目归属 steward 项目。
+	// 大管家显式化（角色单字段化④）：steward = 本进程项目归属 steward 项目。
 	const cwd = process.cwd();
 	const stewardHome = sameProject(cwd, STEWARD_HOME_PROJECT) ? cwd : undefined;
-	const seat = callerSeat(tabs, {
+	const role = callerRole(tabs, {
 		callerSessionId: opts.callerSessionId,
 		stewardRef: opts.stewardRef,
 		...(stewardHome ? { stewardHome, cwd } : {}),
 		env: opts.env,
 	});
-	if (seat.kind === "steward") {
-		// 大管家席：对一切 registry 已知项目目录 spawn 被拒（自身项目零接触由
+	if (role.kind === "steward") {
+		// 大管家：对一切 registry 已知项目目录 spawn 被拒（自身项目零接触由
 		// known 清单同款归一判定；route/go 路由层供给不在本判定路径）。
 		const t = opts.targetCwd.replace(/[\\/]+$/, "") || "/";
 		const known = (tabs as { project: string }[]).map((p) => p.project.replace(/[\\/]+$/, "") || "/");
-		// 缺险①：steward 席自家项目（含子目录）零接触豁免；其他已知项目仍拦。
+		// 缺险①：steward自家项目（含子目录）零接触豁免；其他已知项目仍拦。
 		const knownForeign = known.filter((k) => !sameHome(k, process.cwd()));
 		return knownForeign.includes(t) ? `Error: ${boundaryGuide(opts.targetCwd)}` : undefined;
 	}
-	if (seat.kind === "pm" || seat.kind === "worker") {
-		return isForeignProject(tabs, seat, opts.targetCwd)
+	if (role.kind === "pm" || role.kind === "worker") {
+		return isForeignProject(tabs, role, opts.targetCwd)
 			? `Error: ${boundaryGuide(opts.targetCwd)}`
 			: undefined;
 	}
-	return undefined; // none：非席位普通会话，行为不变
+	return undefined; // none：非角色普通会话，行为不变
 }
 
 /* ------------------------------------------------------------------ */
-/* 显式建席单（2026-11-18）：tab_spawn seat:"pm" 建席通路               */
+/* 显式建管家单（2026-11-18）：tab_spawn role:"pm" 建管家通路               */
 /* ------------------------------------------------------------------ */
 
 /**
- * seat 参数校验（纯函数）：只有 "pm"（大小写不敏感）；只能走无任务书 clean
- * 供给（带任务书 = 工人，与建席契约冲突）；无 seat 返回 undefined（普通派遣）。
+ * role 参数校验（纯函数）：只有 "pm"（大小写不敏感）；只能走无任务书 clean
+ * 供给（带任务书 = 工人，与建管家契约冲突）；无 role 返回 undefined（普通派遣）。
  */
-export function seatSpawnError(
-	seat: string | undefined,
+export function roleSpawnError(
+	role: string | undefined,
 	concreteMode: "adopt" | "clean" | "carry",
 	briefing?: string,
 ): string | undefined {
-	const normalized = (seat ?? "").toLowerCase();
-	if (!seat) return undefined;
+	const normalized = (role ?? "").toLowerCase();
+	if (!role) return undefined;
 	if (normalized !== "pm") {
-		return `Error: seat only accepts "pm" (got "${seat}"). A worker seat is created by dispatching with a briefing/kickoff instead.`;
+		return `Error: role only accepts "pm" (got "${role}"). A worker role is created by dispatching with a briefing/kickoff instead.`;
 	}
 	if (concreteMode !== "clean" || Boolean(briefing?.trim())) {
-		return 'Error: seat:"pm" creates the project\'s PM seat via a clean spawn WITHOUT a task book — a task book makes the session a worker. Drop briefing (and use mode clean), or drop seat.';
+		return 'Error: role:"pm" creates the project\'s PM role via a clean spawn WITHOUT a task book — a task book makes the session a worker. Drop briefing (and use mode clean), or drop role.';
 	}
 	return undefined;
 }
 
+/**
+ * tab 身份呈现形态（role-rename 单，三件套①）：T 号 + label（所见即所寻址）；
+ * 行无 T 号 → 只显 label（窗 id 不示人）。
+ */
+function tabDisplay(t: { label: string; tabId?: string }): string {
+	return typeof t.tabId === "string" && /^T\d+$/.test(t.tabId) ? `${t.tabId}·${t.label}` : t.label;
+}
+
+export interface WorkerSpawnGuardInput {
+	target: string;
+	blockers: { label: string; role: "pm" | "worker"; tabId?: string }[];
+	/** 调用者自身 registry 行（有身份才给分态文案；无行 = 未登记）。 */
+	callerLabel?: string;
+	callerRole?: "pm" | "worker";
+	callerTabId?: string;
+}
+
+/**
+ * 工人派遣拒绝的三态文案（role-rename 单三件套①，2026-12-01 用户拍板，纯函数）：
+ * - 调用者是该项目管家 → 本函数不会被调用（callerIsProjectPm 豁免先行）；
+ * - 已登记非管家 → 报自身角色 + 指路 route 交给项目管家；
+ * - 未登记 → 指路先在窗内 /role 认领。
+ * - 目标项目无管家有工人 → 指路 tab_message 追加任务或 route 建管家。
+ * 指代一律 T 号 + label，禁窗 id。
+ */
+export function workerSpawnGuardError(i: WorkerSpawnGuardInput): string {
+	const blockerList = i.blockers.map((b) => tabDisplay(b)).join(", ");
+	const pm = i.blockers.find((b) => b.role === "pm");
+	if (i.callerRole) {
+		const self = tabDisplay({ label: i.callerLabel ?? "?", ...(i.callerTabId ? { tabId: i.callerTabId } : {}) });
+		return (
+			`Error: 无权派遣：你当前角色是工人（${self}），只有管家能往 ${i.target} 派工人；` +
+			(pm
+				? `该项目管家是 ${tabDisplay(pm)}，用 route 交给他。`
+				: `现有工人 ${blockerList}——用 tab_message 追加任务，或 route 建管家。`) +
+			" 补录五十四：一项目一管家。"
+		);
+	}
+	return (
+		`Error: 无权派遣：本窗未登记角色（目标项目 ${i.target} 已有活窗 ${blockerList}）。` +
+		"先在窗内执行 /role 认领（管家或工人）后再派遣。"
+	);
+}
+
 /** Demotion result row. */
-export interface DemotedSeat {
+export interface DemotedRole {
 	label: string;
 	windowId: string;
-	/** Prior seat verdict, "pm(explicit)" style. */
+	/** Prior role verdict, "pm(explicit)" style. */
 	from: string;
 }
 
 /**
- * 同动作降席：目标项目已有活正席（单字段 seat=pm）→ 逐席写
- * seat:"worker" + system(seat-set) 事件留痕。任一席消失（列表与补丁
- * 之间窗口关了）→ 如实报错，调用方中止建席（不留两席）。
+ * 同动作降为工人：目标项目已有活管家（单字段 role=pm）→ 逐行写
+ * role:"worker" + system(role-set) 事件留痕。任一会话消失（列表与补丁
+ * 之间窗口关了）→ 如实报错，调用方中止建管家（不留两会话）。
  */
-export async function demoteExistingPmSeats(
-	// fresh-seat 单（2026-11-19）放宽为结构化窄依赖：route seat:"pm" 同动作降席
+export async function demoteExistingPmRoles(
+	// fresh-role 单（2026-11-19）放宽为结构化窄依赖：route role:"pm" 同动作降为工人
 	// 复用本函数（route 侧 deps 只有 tmux.listWindows + registry.reconcile/patch）。
 	s: {
 		tmux: Pick<TmuxApi, "listWindows">;
 		registry: Pick<RegistryApi, "reconcile" | "patch">;
 	},
 	targetCwd: string,
-): Promise<{ demoted: DemotedSeat[]; error?: undefined } | { demoted: []; error: string }> {
+): Promise<{ demoted: DemotedRole[]; error?: undefined } | { demoted: []; error: string }> {
 	const alive = await s.tmux.listWindows();
 	const aliveIds = new Set(alive.filter((w) => !w.dead).map((w) => w.windowId));
 	const tabs = s.registry.reconcile(alive).filter((t) => aliveIds.has(t.windowId));
-	const targets = pmSeatsToDemote(tabs, targetCwd, undefined);
-	const demoted: DemotedSeat[] = [];
+	const targets = pmRolesToDemote(tabs, targetCwd, undefined);
+	const demoted: DemotedRole[] = [];
 	for (const t of targets) {
-		const before = resolveSeat(t);
-		const next = s.registry.patch(t.windowId, seatSetPatch("worker"));
+		const before = resolveRole(t);
+		const next = s.registry.patch(t.windowId, roleSetPatch("worker"));
 		if (!next) {
-			return { demoted: [], error: `Error: could not demote existing PM seat "${t.label}" (${t.windowId}) — it vanished between listing and patching; retry.` };
+			return { demoted: [], error: `Error: could not demote existing PM role "${t.label}" (${t.windowId}) — it vanished between listing and patching; retry.` };
 		}
 		emitEvent({
 			type: "system",
-			subtype: "seat-set",
+			subtype: "role-set",
 			tab: t.label,
 			project: t.project,
 			...(t.sessionId ? { sessionId: t.sessionId } : {}),
 			windowId: t.windowId,
 			action: "worker",
-			from: { seat: before },
-			to: { seat: resolveSeat(next) },
-			by: "agent:tab_spawn seat=pm",
+			from: { role: before },
+			to: { role: resolveRole(next) },
+			by: "agent:tab_spawn role=pm",
 		});
 		demoted.push({ label: t.label, windowId: t.windowId, from: before });
 	}
@@ -270,7 +314,7 @@ export async function runDispatch(
 				project: plan.targetCwd,
 				...(res.sessionId ? { sessionId: res.sessionId } : {}),
 				// 契约标记（2026-11-21 看板合一拍板⑥）：派遣流（非 manual）记
-				// originSessionId = 本席会话 id——账面三态「open 派遣契约」的事件面真源，
+				// originSessionId = 本会话会话 id——账面三态「open 派遣契约」的事件面真源，
 				// 投影按此判 contractOpen（对话型投递零入账）。与 registry upsert 同判
 				//（dispatch/dispatch.ts：!deps.manual && marker && origin.sessionId）。
 				...(!opts?.manual && origin.sessionId ? { originSessionId: origin.sessionId } : {}),
@@ -312,10 +356,10 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 				description:
 					'Absolute path of the target project directory. Must already exist and look like a project (e.g. contains .git, AGENTS.md/CLAUDE.md, package.json, or .pi).',
 			}),
-			seat: Type.Optional(
+			role: Type.Optional(
 				Type.String({
 					description:
-						'"pm" = explicitly create this project\'s PM seat: clean spawn WITHOUT a task book, recorded seat:"pm" at supply time. If the project already has a live PM seat, it is demoted (seat:"worker") in the same action — one project holds one PM seat. Only pm is accepted; a task book (briefing/kickoff) combined with seat is rejected.',
+						'"pm" = explicitly create this project\'s PM role: clean spawn WITHOUT a task book, recorded role:"pm" at supply time. If the project already has a live PM role, it is demoted (role:"worker") in the same action — one project holds one PM role. Only pm is accepted; a task book (briefing/kickoff) combined with role is rejected.',
 				}),
 			),
 			mode: Type.Optional(
@@ -408,14 +452,14 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			if (!check.ok) return textResult(`Error: ${check.error}`);
 
 			const concreteMode = resolveMode(params.mode as SwitchMode | undefined, Boolean(params.sessionId));
-			const seatParam = (params.seat ?? "").toLowerCase();
+			const roleParam = (params.role ?? "").toLowerCase();
 
 			// M2 召集制越界拒绝（补录六十二拍板 + convocation-spawn-firsttouch
-			// 2026-11-28 改写）：PM/worker 席向 sameHome 之外的任何目录 spawn 被拒
-			// +引导（建席走 route seat:"pm" 用户通道；派工 route 召集管家或上交
+			// 2026-11-28 改写）：PM/worker向 sameHome 之外的任何目录 spawn 被拒
+			// +引导（建管家走 route role:"pm" 用户通道；派工 route 召集管家或上交
 			// 大管家）——不再以 registry 在册为条件，无主项目首触即拦（@37 实证
-			// 修复）。route 自动供给建席走 runRoute 的 supply 通路不经过此处，
-			// 不受影响；非席位普通会话行为不变。
+			// 修复）。route 自动供给建管家走 runRoute 的 supply 通路不经过此处，
+			// 不受影响；非角色普通会话行为不变。
 			const convoTabs = s.registry.reconcile(await s.tmux.listWindows());
 			const convoErr = convocationSpawnError(convoTabs, {
 				targetCwd: params.path,
@@ -427,36 +471,46 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			if (concreteMode === "adopt" && !params.sessionId) {
 				return textResult("Error: adopt mode requires sessionId (from list_sessions).");
 			}
-			// seat:"pm" 豁免 clean briefing 强制（建席矛盾修复 2026-11-19）：无任务书
-			// clean 正是 seat:"pm" 的规定形态；带任务书的冲突由 seatSpawnError 专责报错。
-			if (concreteMode === "clean" && !params.briefing && seatParam !== "pm") {
+			// role:"pm" 豁免 clean briefing 强制（建管家矛盾修复 2026-11-19）：无任务书
+			// clean 正是 role:"pm" 的规定形态；带任务书的冲突由 roleSpawnError 专责报错。
+			if (concreteMode === "clean" && !params.briefing && roleParam !== "pm") {
 				return textResult("Error: clean mode requires a self-contained briefing.");
 			}
 			if (concreteMode === "adopt" && !params.kickoff) {
 				return textResult("Error: adopt mode requires a kickoff message.");
 			}
 
-			// 显式建席单（2026-11-18）：seat:"pm" 只能走「无任务书 clean 供给」通路——
-			const seatErr = seatSpawnError(params.seat, concreteMode, params.briefing);
-			if (seatErr) return textResult(seatErr);
+			// 显式建管家单（2026-11-18）：role:"pm" 只能走「无任务书 clean 供给」通路——
+			const roleErr = roleSpawnError(params.role, concreteMode, params.briefing);
+			if (roleErr) return textResult(roleErr);
 
 			// 工人派遣硬拦截（补录五十四，2026-11-18 用户拍板）：带任务书（briefing/
-			// kickoff）的工人派遣，目标项目存在任何活席 → 直接拒绝，指路 route/
-			// tab_message 交项目管家派单（一项目一管家）。豁免：seat:"pm" 建席本身；
-			// 项目无任何活席；调用者本人即该项目活管家席（callerIsProjectPm，
+			// kickoff）的工人派遣，目标项目存在任何活窗 → 直接拒绝，指路 route/
+			// tab_message 交项目管家派单（一项目一管家）。豁免：role:"pm" 建管家本身；
+			// 项目无任何活窗；调用者本人即该项目活管家（callerIsProjectPm，
 			// 2026-11-19 用户拍板——管家派人乃章程第一条职责，否则自指死锁）。
 			// 判据复用 domain/registry.ts 优先级链口径
-			// （workerSpawnBlockers，含启发式正席，宽于 pmSeatsToDemote）。
+			// （workerSpawnBlockers，含启发式管家，宽于 pmRolesToDemote）。
 			const hasTaskBook = Boolean(params.briefing?.trim()) || Boolean(params.kickoff?.trim());
-			if (seatParam !== "pm" && hasTaskBook) {
+			if (roleParam !== "pm" && hasTaskBook) {
 				const aliveNow = await s.tmux.listWindows();
 				const liveTabs = s.registry.reconcile(aliveNow);
 				if (!callerIsProjectPm(liveTabs, params.path, ctx.sessionManager.getSessionId())) {
-					const blockers = workerSpawnBlockers(liveTabs, params.path);
+					const blockers = workerSpawnBlockers(liveTabs, params.path, ctx.sessionManager.getSessionId());
 					if (blockers.length > 0) {
-						return textResult(
-							`Error: target project already has a live seat (${blockers.map((b) => `"${b.label}" (${b.windowId})`).join(", ")}) — dispatch workers through the project's manager, not directly. Use route (hand the task envelope to its PM seat) or tab_message (append to a live tab). 补录五十四：一项目一管家。`,
-						);
+						// role-rename 单（2026-12-02）三态文案：按调用者角色给分态拒绝
+						//（指代一律 T 号 + label，禁窗 id）。纯函数 workerSpawnGuardError
+						// 可单测；此处只是取数。
+						const callerRow = liveTabs.find(
+							(t) =>
+								(t.sessionId === ctx.sessionManager.getSessionId() ||
+									(t.sessionFile?.includes(ctx.sessionManager.getSessionId() ?? "\u0000") ?? false)),
+							);
+						return textResult(workerSpawnGuardError({
+							target: params.path,
+							blockers: blockers.map((b) => ({ label: b.label, role: resolveRole(b), tabId: b.tabId })),
+							...(callerRow ? { callerLabel: callerRow.label, callerRole: resolveRole(callerRow), callerTabId: callerRow.tabId } : {}),
+						}));
 					}
 				}
 			}
@@ -502,12 +556,12 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 				...(toolPolicy ? { toolPolicy } : {}),
 			};
 
-			// 显式建席降席（同一动作内）：同项目已有活正席（seat=pm）→
-			// 先降 seat:"worker"（system seat-set 事件留痕）再派遣，SEAT-SINGLE-PM
-			// 不变量不破。降席失败如实报错（不留两席）。
+			// 显式建管家降为工人（同一动作内）：同项目已有活管家（role=pm）→
+			// 先降 role:"worker"（system role-set 事件留痕）再派遣，ROLE-SINGLE-PM
+			// 不变量不破。降为工人失败如实报错（不留两会话）。
 			let demoted: { label: string; windowId: string; from: string }[] = [];
-			if (seatParam === "pm") {
-				const r = await demoteExistingPmSeats(s, plan.targetCwd);
+			if (roleParam === "pm") {
+				const r = await demoteExistingPmRoles(s, plan.targetCwd);
 				if (r.error) return textResult(r.error);
 				demoted = r.demoted;
 			}
@@ -518,20 +572,20 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 				file: ctx.sessionManager.getSessionFile(),
 			});
 
-			// 显式建席写点：供给成功后写 seat:"pm"（单字段，last-write-wins）+ 事件留痕。
-			if (outcome.ok && seatParam === "pm" && outcome.windowId) {
-				const patched = s.registry.patch(outcome.windowId, seatSetPatch("pm"));
+			// 显式建管家写点：供给成功后写 role:"pm"（单字段，last-write-wins）+ 事件留痕。
+			if (outcome.ok && roleParam === "pm" && outcome.windowId) {
+				const patched = s.registry.patch(outcome.windowId, roleSetPatch("pm"));
 				emitEvent({
 					type: "system",
-					subtype: "seat-set",
+					subtype: "role-set",
 					tab: outcome.label ?? plan.targetCwd,
 					project: plan.targetCwd,
 					...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
 					windowId: outcome.windowId,
 					action: "pm",
-					from: { seat: "worker" },
-					to: { seat: patched ? resolveSeat(patched) : "pm" },
-					by: "agent:tab_spawn seat=pm",
+					from: { role: "worker" },
+					to: { role: patched ? resolveRole(patched) : "pm" },
+					by: "agent:tab_spawn role=pm",
 				});
 			}
 
@@ -542,14 +596,14 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			const contractNote = outcome.ok
 				? `\nThe dispatch contract was appended to the injected message. You may continue your work here; use /tabs to switch focus.`
 				: "";
-			const seatNote = outcome.ok && seatParam === "pm"
-				? `\nPM seat created (seat="pm") for ${plan.targetCwd}` +
+			const roleNote = outcome.ok && roleParam === "pm"
+				? `\nPM role created (role="pm") for ${plan.targetCwd}` +
 					(demoted.length
-						? `; previous PM seat(s) demoted to worker in the same action: ${demoted.map((d) => `"${d.label}" (${d.windowId}, was ${d.from})`).join(", ")}`
+						? `; previous PM role(s) demoted to worker in the same action: ${demoted.map((d) => `"${d.label}" (${d.windowId}, was ${d.from})`).join(", ")}`
 						: "") +
 					"."
 				: "";
-			return textResult(outcome.message + contractNote + seatNote);
+			return textResult(outcome.message + contractNote + roleNote);
 		},
 	};
 

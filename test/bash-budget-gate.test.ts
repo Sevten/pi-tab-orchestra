@@ -205,7 +205,7 @@ test("⑤ 回合重置：新回合（bashBudgetReset）计数、豁免与卡状�
 
 test("⑥ worker 不受限：状态不装配（null）= 闸门不拦（接线层语义，此处锁域函数与装配判据）", () => {
 	const src = readFileSync(join(import.meta.dirname, "..", "handlers.ts"), "utf8");
-	assert.match(src, /seatOf\(selfTabRecordBySession\(s\.mySessionId\)\) === "worker" \? null : bashBudgetReset\(\)/, "worker 席 bashBudget 恒 null");
+	assert.match(src, /roleOf\(selfTabRecordBySession\(s\.mySessionId\)\) === "worker" \? null : bashBudgetReset\(\)/, "worker bashBudget 恒 null");
 	const st = bashBudgetReset();
 	let allowed = 0;
 	for (let i = 0; i < 6; i++) {
@@ -385,7 +385,7 @@ test("⑨ bash_budget_exempt 工具形态：一句话描述、无参数 schema�
 	const exec = src.match(/execute: async \(\) => \{[\s\S]*?isError: false[\s\S]*?\},\n\t\t\} as never\)/) ?? src.match(/registerBashBudgetExemptTool[\s\S]{0,2000}/)![0];
 	assert.match(src, /bashBudgetExemptRepeatText\(\) }\], isError: true } as never/, "重复申请回执 isError:true（红色失败）");
 	assert.match(src, /text: v\.reason }\], isError: false } as never/, "授予回执 isError:false（绿色不变）");
-	assert.match(src, /s\.bashBudget = seatOf[\s\S]{0,200}registerBashBudgetExemptTool\(pi\);/, "session_start 装配后立即注册");
+	assert.match(src, /s\.bashBudget = roleOf[\s\S]{0,200}registerBashBudgetExemptTool\(pi\);/, "session_start 装配后立即注册");
 	// 拦截面豁免分支退役：不 block、不授予
 	const intercept = src.match(/if \(s\.bashBudget && event\.toolName === BASH_BUDGET_EXEMPT_TOOL\) \{[\s\S]{0,60}?\n\t\t\}/)![0];
 	assert.ok(!intercept.includes("bashBudgetStep"), "拦截面不再做授予判定（execute 单一职责）");

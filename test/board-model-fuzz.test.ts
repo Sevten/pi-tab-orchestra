@@ -34,7 +34,7 @@ const shapeA: TabRecord[] = [
 	{ label: "doc-3", project: "/opt/workspace/projects/docs", status: "exited", exitedAt: "2026-11-28T10:00:00Z", lastAt: "2026-11-28T10:00:00Z", counts: { inCount: 0, inQuestions: 0, outCount: 0, unread: 0 } } as never,
 ];
 
-/** 形态 B：PM 域 + 他席管家行瘦身（foreignPmLabelMap 引用形态）+ 本席行。 */
+/** 形态 B：PM 域 + 他会话管家行瘦身（foreignPmLabelMap 引用形态）+ 本会话行。 */
 const shapeB: TabRecord[] = [
 	{ label: "a-pm", project: "adaptixc2", status: "running", lastAt: "2026-11-30T03:00:00Z", counts: { inCount: 5, inQuestions: 2, outCount: 0, unread: 3 }, live: { phase: "idle" } } as never,
 	{ label: "wk-1", project: "/opt/workspace/projects/demo", status: "running", lastAt: "2026-11-30T03:58:00Z", originSessionId: "origin-sess", counts: { inCount: 1, inQuestions: 0, outCount: 0, unread: 0 }, live: { phase: "running", turns: 3 } } as never,
@@ -55,8 +55,8 @@ const ownershipMismatchModel = {
 };
 
 const SHAPES: Array<{ name: string; records: TabRecord[]; opts: BoardRenderOpts }> = [
-	{ name: "A-混合区", records: shapeA, opts: { nowMs: NOW_MS, recentWindowMs: 168 * 3600_000, anomalyLabels: new Set(["api-2"]), selfIds: new Set(["self-sess"]), selfIdentityTag: "本席=管家", identityOf: () => "工人", unattended: true } },
-	{ name: "B-PM域瘦身", records: shapeB, opts: { nowMs: NOW_MS, homeProject: "/opt/workspace/projects/demo", foreignPmLabelMap: new Map([["a-pm", "adaptixc2"]]), selfIds: new Set(["self-sess", "self-row"]), selfIdentityTag: "本席=管家", selfBudget: { turns: 42, age: "3.2h", ctx: "58%" }, identityOf: () => "管家" } },
+	{ name: "A-混合区", records: shapeA, opts: { nowMs: NOW_MS, recentWindowMs: 168 * 3600_000, anomalyLabels: new Set(["api-2"]), selfIds: new Set(["self-sess"]), selfIdentityTag: "本会话=管家", identityOf: () => "工人", unattended: true } },
+	{ name: "B-PM域瘦身", records: shapeB, opts: { nowMs: NOW_MS, homeProject: "/opt/workspace/projects/demo", foreignPmLabelMap: new Map([["a-pm", "adaptixc2"]]), selfIds: new Set(["self-sess", "self-row"]), selfIdentityTag: "本会话=管家", selfBudget: { turns: 42, age: "3.2h", ctx: "58%" }, identityOf: () => "管家" } },
 	{ name: "C-失平降级", records: shapeC, opts: { nowMs: NOW_MS, ownership: { available: true, window: 1, fresh: 0, unknown: 0, orphaned: 0, orphanLabels: [], windowLabels: ["live-1"], unknownLabels: [], deadInferred: 0 }, ownershipModel: ownershipMismatchModel as never, projectionDegraded: "event-log unreadable", countingUnavailable: "ledger parse error", anomalyWindows: { windowIdByLabel: new Map([["live-1", "@7"]]), aliveWindowIds: new Set(["@7"]) } } },
 ];
 

@@ -603,8 +603,8 @@ export function writeDeliverEvent(i: {
 	tabLabel: string;
 	tabSessionId: string;
 	tabProject?: string;
-	/** 派遣席会话 id（假唤醒修复单 C，2026-11-28）：deliver 事件的契约血缘标记——
-	 *  fold 层据此识别行 origin，指纹层据此豁免本席对血缘行的处置贡献。缺省不带
+	/** 派遣归属会话 id（假唤醒修复单 C，2026-11-28）：deliver 事件的契约血缘标记——
+	 *  fold 层据此识别行 origin，指纹层据此豁免本会话对血缘行的处置贡献。缺省不带
 	 *  （旧调用方兼容，血缘回退 spawn 行值）。 */
 	originSessionId?: string;
 	/** 件三（board-ledger-unify）：真人输入驱动的回合 → 投递 manual，计数面排除。 */

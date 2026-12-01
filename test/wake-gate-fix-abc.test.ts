@@ -7,13 +7,13 @@
  * ② 基线 undefined「首见必投」：tree-switch/session_start 重置呈现面基线后，
  *    no-change 早退不重锚，首个指纹翻转被 wakeDeliveryForm 判成 turn（19:00 形态）；
  * ③ 自伤翻转不豁免：PM 自己 ack 清账（d1→d0）翻转指纹，经前台门禁延迟以 idle
- *    形态送达——「变化是本席自己的处置，不是世界的新事态」。
+ *    形态送达——「变化是本会话自己的处置，不是世界的新事态」。
  *
  * 修复三件：
  * A（基线重锚）：呈现面基线重置点同步标记 needsReanchor，下个 idle tick 锚定不投；
  * B（行键判变）：wakeDeliveryForm 判变改用 boardChangeKey 稳定列键（与渲染面同源、
  *   剥离 wallclock 派生列），lastPushedBoardText 只保留投递内容/搭便车去重职责；
- * C（自伤豁免）：fold 层剔除本席 ack/void 的观察面贡献（unacked/lastDisposition/
+ * C（自伤豁免）：fold 层剔除本会话 ack/void 的观察面贡献（unacked/lastDisposition/
  *   voidedIds 前态保持）——deliverCount/ackCount 照记（账面可追溯），指纹不翻转。
  *
  * 测试隔离纪律（与 wake-gate-tighten 同款）：STATE_ROOT 动态 import 前设好；
@@ -110,10 +110,10 @@ function ctxOf(h: Harness): unknown {
 	};
 }
 
-function pinPmSeat(h: Harness): void {
+function pinPmRole(h: Harness): void {
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = join(h.dir, "tabs.json");
 	writeFileSync(join(h.dir, "tabs.json"), JSON.stringify({
-		tabs: [{ label: "pm-harness", project: process.cwd(), windowId: "@pm-harness", sessionId: "sess-abc", seat: "pm" }],
+		tabs: [{ label: "pm-harness", project: process.cwd(), windowId: "@pm-harness", sessionId: "sess-abc", role: "pm" }],
 	}));
 }
 
@@ -183,12 +183,12 @@ describe("B：boardChangeKey 稳定列键——wallclock/轮数漂移不判变",
 
 /* ---------------- C：fold 层自伤豁免 ---------------- */
 
-describe("C：fold 层自伤豁免——本席 ack/void 不翻转指纹观察面", () => {
+describe("C：fold 层自伤豁免——本会话 ack/void 不翻转指纹观察面", () => {
 	const ev = (over: Record<string, unknown>): Record<string, unknown> => ({
 		v: 1, id: `e${Math.random().toString(36).slice(2, 8)}`, at: "2026-11-28T10:00:00.000Z", project: "demo", ...over,
 	});
 
-	test("本席 ack（originSessionId = 本席）→ ackCount 豁免（观察面计数不涨），账面态读法无关（board-ledger-single-read 单 2026-11-30）", () => {
+	test("本会话 ack（originSessionId = 本会话）→ ackCount 豁免（观察面计数不涨），账面态读法无关（board-ledger-single-read 单 2026-11-30）", () => {
 		const base = [ev({ type: "spawn", tab: "wk", sessionId: "s-wk", originSessionId: "ME" }), ev({ type: "deliver", tab: "wk", sessionId: "s-wk", originSessionId: "ME", deliveryId: "d1", kind: "结论" })];
 		const withSelfAck = [...base, ev({ type: "ack", tab: "wk", sessionId: "s-wk", originSessionId: "ME", deliveryId: "d1", disposition: "已交付" })];
 		const self = foldProjection(withSelfAck as never[], { selfOrigin: "ME" });
@@ -197,20 +197,20 @@ describe("C：fold 层自伤豁免——本席 ack/void 不翻转指纹观察面
 		// 旧口径（修复单 C）连账面一起豁免：selfOrigin fold 留 unacked、full fold
 		// 落已交付并写快照 → 同一账面在两种读法/快照命中间摆动（18:36 已退行
 		// 待处置 1↔0 反复翻转→判变→无新事项唤醒的实证根因，board-ledger-single-read 单根治）。
-		assert.equal(self.tabs.get("s-wk")!.unacked.size, 0, "本席 ack 清 unacked（账面态读法无关）");
+		assert.equal(self.tabs.get("s-wk")!.unacked.size, 0, "本会话 ack 清 unacked（账面态读法无关）");
 		assert.deepEqual([...self.tabs.get("s-wk")!.lastDisposition.entries()].sort(), [...full.tabs.get("s-wk")!.lastDisposition.entries()].sort(), "lastDisposition 两读法一致");
-		assert.equal(self.tabs.get("s-wk")!.ackCount, 0, "本席 ackCount 豁免（指纹计数面稳定）");
+		assert.equal(self.tabs.get("s-wk")!.ackCount, 0, "本会话 ackCount 豁免（指纹计数面稳定）");
 		assert.equal(full.tabs.get("s-wk")!.ackCount, 1, "full fold ackCount 照记");
 	});
 
-	test("他席 ack 照常清账（真世界变化不吞）", () => {
+	test("他会话 ack 照常清账（真世界变化不吞）", () => {
 		const base = [ev({ type: "spawn", tab: "wk", sessionId: "s-wk", originSessionId: "ME" }), ev({ type: "deliver", tab: "wk", sessionId: "s-wk", originSessionId: "ME", deliveryId: "d1", kind: "结论" })];
 		const withOtherAck = [...base, ev({ type: "ack", tab: "wk", sessionId: "s-wk", originSessionId: "OTHER", deliveryId: "d1", disposition: "已交付" })];
 		const after = foldProjection(withOtherAck as never[], { selfOrigin: "ME" });
-		assert.equal(after.tabs.get("s-wk")!.unacked.size, 0, "他席 ack 照常清账（指纹翻转）");
+		assert.equal(after.tabs.get("s-wk")!.unacked.size, 0, "他会话 ack 照常清账（指纹翻转）");
 	});
 
-	test("项目键回退判据：无 origin 的 ack 落在本席项目 → 豁免；他项目 → 照常", () => {
+	test("项目键回退判据：无 origin 的 ack 落在本会话项目 → 豁免；他项目 → 照常", () => {
 		const base = [ev({ type: "spawn", tab: "wk", sessionId: "s-wk", originSessionId: "ME" }), ev({ type: "deliver", tab: "wk", sessionId: "s-wk", originSessionId: "ME", deliveryId: "d1", kind: "结论" })];
 		const selfProject = foldProjection([...base, ev({ type: "ack", tab: "wk", sessionId: "s-wk", deliveryId: "d1", disposition: "已交付", project: "/home/me/proj" })] as never[], { selfOrigin: "ME", selfProject: "/home/me/proj" });
 		assert.equal(selfProject.tabs.get("s-wk")!.ackCount, 0, "项目键同源回退豁免（basename 归一）——豁免只落 ackCount");
@@ -231,7 +231,7 @@ describe("C：fold 层自伤豁免——本席 ack/void 不翻转指纹观察面
 describe("A + ③ 端到端：基线重锚与自 ack 不唤醒（19:00 形态回归）", () => {
 	test("A：tree-switch 重置后首个 idle tick 重锚不投（anchored:reanchor）", async () => {
 		const h = makeHarness();
-		pinPmSeat(h);
+		pinPmRole(h);
 		process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 		try {
 			const mod = await import("../board/board.ts");
@@ -266,9 +266,9 @@ describe("A + ③ 端到端：基线重锚与自 ack 不唤醒（19:00 形态回
 		}
 	});
 
-	test("③ 端到端（19:00 形态）：PM 自 ack → 延迟 tick → 不起回合；他席交付照常唤醒", async () => {
+	test("③ 端到端（19:00 形态）：PM 自 ack → 延迟 tick → 不起回合；他会话交付照常唤醒", async () => {
 		const h = makeHarness();
-		pinPmSeat(h);
+		pinPmRole(h);
 		process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 		try {
 			const mod = await import("../board/board.ts");
@@ -286,17 +286,17 @@ describe("A + ③ 端到端：基线重锚与自 ack 不唤醒（19:00 形态回
 			await sleepMs(300);
 			const sentAfterAnchor = h.sent.length;
 			// PM 自 ack（board-ledger-single-read 单 2026-11-30 全链路形态）：tab_ack 写点
-			// = ack 事件带本席 originSessionId + 出口锚定（anchorWakeBaseline 与事件写盘
+			// = ack 事件带本会话 originSessionId + 出口锚定（anchorWakeBaseline 与事件写盘
 			// 同点——账面读法无关后，「我清了自己的账」的指纹稳定由锚点③承担；
 			// 旧「无 anchor 延迟 tick」时序在单一读点世界=账面真变化，照唤醒）。
 			appendFileSync(join(h.dir, "events", "abc-e2e", "events.jsonl"), evLine("abc-e2e", { id: "e3", type: "ack", tab: "wk-e", sessionId: "s-e", originSessionId: "sess-abc", deliveryId: "d1", disposition: "已交付" }));
 			(mod as { anchorWakeBaseline(): void }).anchorWakeBaseline();
 			await sleepMs(600);
 			assert.equal(h.sent.length, sentAfterAnchor, "19:00 形态：PM 自 ack + 出口锚定 → idle tick 不起回合（作者免报全链路）");
-			// 他席交付照常唤醒（既有语义保住）
+			// 他会话交付照常唤醒（既有语义保住）
 			appendFileSync(join(h.dir, "events", "abc-e2e", "events.jsonl"), evLine("abc-e2e", { id: "e4", type: "deliver", tab: "wk-e", sessionId: "s-e", originSessionId: "sess-abc", deliveryId: "d2", kind: "结论", summary: "新事态发生" }));
 			await waitUntil(() => h.sent.length > sentAfterAnchor, 6000);
-			assert.ok(h.sent.length > sentAfterAnchor, "他席交付照常唤醒（真变化不吞）");
+			assert.ok(h.sent.length > sentAfterAnchor, "他会话交付照常唤醒（真变化不吞）");
 		} finally {
 			delete process.env.PI_PPS_IDLE_PUSH_MIN;
 			delete process.env.PI_TAB_ORCHESTRA_REGISTRY;

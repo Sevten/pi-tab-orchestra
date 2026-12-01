@@ -45,7 +45,7 @@ test("存量收编①：reconcile 后 reload 前老行（无 tabId）惰性发�
 		// 老行：无 tabId（reload 前在册），窗名仍是旧前缀形态
 		openRegistry(h.regFile).upsert({
 			windowId: "@11", label: "adaptix", project: "/x/a",
-			createdAt: "t", seat: "pm", type: "auto-adopted", sessionId: "old-sess",
+			createdAt: "t", role: "pm", type: "auto-adopted", sessionId: "old-sess",
 		});
 		const wins: WindowInfo[] = [{ windowId: "@11", name: "@11·a·pm·adaptix", index: 3, paneId: "%0", dead: false, active: true, currentCommand: "pi", currentPath: "/x/a" }];
 		await reconcileLedgers({ aliveWindowIds: new Set(["@11"]), windows: wins, registryFile: h.regFile, renameWindow: () => true });
@@ -63,7 +63,7 @@ test("存量收编②：幂等——次轮零任务、counter 不再推进", asy
 	try {
 		openRegistry(h.regFile).upsert({
 			windowId: "@89", label: "pdt", project: "/x/b",
-			createdAt: "t", seat: "pm", type: "auto-adopted",
+			createdAt: "t", role: "pm", type: "auto-adopted",
 		});
 		const wins = [{ windowId: "@89", name: "@89·b·pm·pdt", index: 6, paneId: "%0", dead: false, active: true, currentCommand: "pi", currentPath: "/x/b" }];
 		await reconcileLedgers({ aliveWindowIds: new Set(["@89"]), windows: wins, registryFile: h.regFile, renameWindow: () => true });
@@ -79,7 +79,7 @@ test("存量收编②：幂等——次轮零任务、counter 不再推进", asy
 test("存量收编③：counter 惰性起步 = 现有最大号 +1（单调无重置）", async () => {
 	const h = harness();
 	try {
-		openRegistry(h.regFile).upsert({ windowId: "@1", label: "x", project: "/p", createdAt: "t", seat: "worker", tabId: "T50" });
+		openRegistry(h.regFile).upsert({ windowId: "@1", label: "x", project: "/p", createdAt: "t", role: "worker", tabId: "T50" });
 		openRegistry(h.regFile).upsert({ windowId: "@2", label: "y", project: "/p", createdAt: "t" }); // 无号老行
 		const wins = [{ windowId: "@1", name: "T50·p·w·x", index: 1, paneId: "%0", dead: false, active: true, currentCommand: "pi", currentPath: "/p" }, { windowId: "@2", name: "pi", index: 2, paneId: "%1", dead: false, active: true, currentCommand: "pi", currentPath: "/p" }];
 		await reconcileLedgers({ aliveWindowIds: new Set(["@1", "@2"]), windows: wins as never, registryFile: h.regFile, renameWindow: () => true });

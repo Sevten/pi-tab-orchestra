@@ -99,12 +99,12 @@ test("spawn-vanished: ①无快照无消费 → 触发（事件落账 + 邮件�
 	assert.equal((ev as { deliveryId?: string }).deliveryId, "dl-test01");
 	assert.match(ev.detail, /无 ctl 快照也无任务书消费/);
 	assert.match(ev.detail, /dl-test01/);
-	// 邮件直达 PM：目标地址 = 派遣方 PM 席 origin id；正文带 event id 与收件人行
+	// 邮件直达 PM：目标地址 = 派遣方 PM origin id；正文带 event id 与收件人行
 	assert.equal(mails.length, 1);
 	assert.equal(mails[0].target, "pm-sid-1");
 	assert.match(mails[0].text, /spawn-vanished/);
 	assert.match(mails[0].text, /\{event wd-spawn-test-1\}/);
-	assert.match(mails[0].text, /收件人 steward（PM 席解析命中）/);
+	assert.match(mails[0].text, /收件人 steward（PM解析命中）/);
 	rmSync(root, { recursive: true, force: true });
 });
 

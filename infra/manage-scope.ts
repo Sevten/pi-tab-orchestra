@@ -16,7 +16,7 @@
  * - `attachDecision`：/attach 翻转后的语义（已纳管 → 提示无需 attach；被排除 →
  *   重新纳管路径；其它 → 旧「认窗」路径）。
  *
- * 硬约束（不变）：本席（$TMUX_PANE 窗口）永不自认领、不可被关闭——已由
+ * 硬约束（不变）：本会话（$TMUX_PANE 窗口）永不自认领、不可被关闭——已由
  * `unmanagedPiWindows` 的 excludeWindowId 与 `decideClose` 的前台/自身判定守门。
  */
 

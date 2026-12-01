@@ -3,10 +3,10 @@
  *
  * 纯函数级用例见 `watchdog-recipient.test.ts`（解析两态、退化文案、字段完整性）；
  * 本文件验证**接线**——解析结果是否真的改变了邮件投递地址：
- *  ① 解析命中 → 首报异常投递到 PM 席邮箱（而非 tab 的 origin 本址）；
- *  ② 催办与首报收件人一致（同一异常不得拆到两个席位）；
+ *  ① 解析命中 → 首报异常投递到 PM邮箱（而非 tab 的 origin 本址）；
+ *  ② 催办与首报收件人一致（同一异常不得拆到两个角色）；
  *  ③ 解析不到 → 保守回退现行为（投递到 origin 本址），正文如实标注「收件人未解析」；
- *  ④ PM 席已退出（不在活 origin 集合）→ 不投（不越过「绝不投给已死会话」）。
+ *  ④ PM已退出（不在活 origin 集合）→ 不投（不越过「绝不投给已死会话」）。
  */
 
 import assert from "node:assert/strict";
@@ -95,28 +95,28 @@ const tickAt = (root: string, mailbox: string) =>
 const got = (mailbox: string, addr: string, marker: string) =>
 	listMailFor(mailbox, addr).filter((m) => (m.delivery?.text ?? "").includes(marker));
 
-test("① 解析命中 → 异常首报投递到 PM 席邮箱（不是 tab 的 origin 本址）", async () => {
+test("① 解析命中 → 异常首报投递到 PM邮箱（不是 tab 的 origin 本址）", async () => {
 	const root = tempDir();
 	const mailbox = tempDir();
 	try {
-		// tab 的 origin 是 origin-1；但 registry 记录其 originSessionId = pm-1（PM 席）
+		// tab 的 origin 是 origin-1；但 registry 记录其 originSessionId = pm-1（PM）
 		seedAll(root, { tabSessionId: "t-1", tabLabel: "tab-t-1", origin: "origin-1", registryOrigin: "pm-1" });
 		// 两个地址都在活 origin 集合里？liveOrigins 只看 registry 的 originSessionId → 只有 pm-1。
 		// 故信号侧 origin-1 实际拿不到投递；这正是归心的效果。
 		seedMailboxAddress(mailbox, "pm-1");
 		seedMailboxAddress(mailbox, "origin-1");
 		tickAt(root, mailbox);
-		assert.equal(got(mailbox, "pm-1", "[watchdog·异常]").length, 1, "PM 席收到首报");
+		assert.equal(got(mailbox, "pm-1", "[watchdog·异常]").length, 1, "PM收到首报");
 		assert.equal(got(mailbox, "origin-1", "[watchdog·异常]").length, 0, "origin 本址不再收（归心生效）");
 		const text = got(mailbox, "pm-1", "[watchdog·异常]")[0].delivery?.text ?? "";
-		assert.match(text, /PM 席解析命中/, "正文标注解析命中");
+		assert.match(text, /PM解析命中/, "正文标注解析命中");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 		rmSync(mailbox, { recursive: true, force: true });
 	}
 });
 
-test("② 催办与首报同一收件人（同一异常不拆到两个席位）", async () => {
+test("② 催办与首报同一收件人（同一异常不拆到两个角色）", async () => {
 	const root = tempDir();
 	const mailbox = tempDir();
 	try {
@@ -142,8 +142,8 @@ test("② 催办与首报同一收件人（同一异常不拆到两个席位）"
 		);
 		tickAt(root, mailbox); // 催办
 		const urged = got(mailbox, "pm-2", "[watchdog·催办]");
-		assert.equal(urged.length, 1, "催办投到同一 PM 席");
-		assert.match(urged[0].delivery?.text ?? "", /PM 席解析命中/, "催办正文同样标注收件人");
+		assert.equal(urged.length, 1, "催办投到同一 PM");
+		assert.match(urged[0].delivery?.text ?? "", /PM解析命中/, "催办正文同样标注收件人");
 		assert.equal(
 			(urged[0].delivery?.system as { subtype?: string } | undefined)?.subtype,
 			"urge",
@@ -173,7 +173,7 @@ test("③ 解析不到（无邮箱地址表）→ 保守回退现行为，正文
 	}
 });
 
-test("④ PM 席已退出（不在活 origin 集合）→ 不投递（不越过「绝不投给已死会话」）", async () => {
+test("④ PM已退出（不在活 origin 集合）→ 不投递（不越过「绝不投给已死会话」）", async () => {
 	const root = tempDir();
 	const mailbox = tempDir();
 	try {
@@ -183,8 +183,8 @@ test("④ PM 席已退出（不在活 origin 集合）→ 不投递（不越过�
 		seedMailboxAddress(mailbox, "dead-origin");
 		tickAt(root, mailbox);
 		// registry 真源 = origin-4，故解析命中的是 origin-4（活）→ 投递
-		assert.equal(got(mailbox, "origin-4", "[watchdog·异常]").length, 1, "按 registry 真源定向，活席收到");
-		assert.equal(got(mailbox, "dead-origin", "[watchdog·异常]").length, 0, "死席收不到");
+		assert.equal(got(mailbox, "origin-4", "[watchdog·异常]").length, 1, "按 registry 真源定向，活窗收到");
+		assert.equal(got(mailbox, "dead-origin", "[watchdog·异常]").length, 0, "死会话收不到");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 		rmSync(mailbox, { recursive: true, force: true });

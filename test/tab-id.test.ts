@@ -29,8 +29,8 @@ import {
 } from "../domain/tab-id.ts";
 import { openRegistry } from "../domain/registry.ts";
 import { appendEvent, readEvents } from "../core/events.ts";
-import { formatWindowName, stripWindowNamePrefixes } from "../domain/seat-identity-backfill.ts";
-import { windowDisplayForm, translateWindowIdsInMessage } from "../domain/seat.ts";
+import { formatWindowName, stripWindowNamePrefixes } from "../domain/role-identity-backfill.ts";
+import { windowDisplayForm, translateWindowIdsInMessage } from "../domain/role.ts";
 import { hasIndexPrefix } from "../domain/window-name-refresher.ts";
 import type { TabRecord } from "../domain/registry.ts";
 
@@ -209,9 +209,9 @@ describe("tab-id 解析与断言", () => {
 
 describe("tab-id 呈现层", () => {
 	test("窗名：有 T 号 → T37·proj·w·label；无号无前缀（窗 id 不示人）；strip 双形态", () => {
-		const withT = formatWindowName({ seat: "worker", project: "/x/a", label: "fix", tabId: "T7" }, "@2");
+		const withT = formatWindowName({ role: "worker", project: "/x/a", label: "fix", tabId: "T7" }, "@2");
 		assert.equal(withT, "T7·a·w·fix");
-		const noT = formatWindowName({ seat: "worker", project: "/x/a", label: "fix" }, "@2");
+		const noT = formatWindowName({ role: "worker", project: "/x/a", label: "fix" }, "@2");
 		assert.equal(noT, "a·w·fix", "无 T 号 → 无寻址段前缀（窗 id 退役单 2026-12-01）");
 		assert.equal(stripWindowNamePrefixes("T7·a·w·fix"), "fix");
 		assert.equal(stripWindowNamePrefixes("@2·a·w·fix"), "fix", "旧窗 id 前缀形态仍可剥（存量收编）");

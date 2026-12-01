@@ -100,13 +100,13 @@ export function makeLiveHarness(): LiveHarness {
 	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = dir;
 	process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
 	process.env.PI_PPS_BOARD_TICK_MS = "250";
-	// board-seat-visibility 收严单（2026-11-27）：测试调度员 = PM 席——老四态里
+	// board-role-visibility 收严单（2026-11-27）：测试调度员 = PM——老四态里
 	// 「!dispatched → allow(origin)」退役后，无行会话按手动窗禁言；用例里的被测
-	// 会话（sess-live-1）需要 PM 钉座行才能进注入线。
+	// 会话（sess-live-1）需要 PM 钉定角色行才能进注入线。
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = join(dir, "tabs.json");
 	openRegistry(join(dir, "tabs.json")).upsert({
 		windowId: "@pm-harness", label: "pm-harness", project: process.cwd(), createdAt: "t",
-		sessionId: "sess-live-1", seat: "pm",
+		sessionId: "sess-live-1", role: "pm",
 	});
 	return harness;
 }

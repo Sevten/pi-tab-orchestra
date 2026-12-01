@@ -38,7 +38,7 @@ test("M4 /route：补全=registry 项目清单；执行=信封 verbatim 下行�
 	const savedReg = process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = tabsJson;
 	writeFileSync(tabsJson, JSON.stringify({ tabs: [
-		{ windowId: "@9", label: "tts-pm", project: projDir, createdAt: new Date().toISOString(), seat: "pm" },
+		{ windowId: "@9", label: "tts-pm", project: projDir, createdAt: new Date().toISOString(), role: "pm" },
 	] }));
 
 	const api = {

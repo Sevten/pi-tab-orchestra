@@ -10,7 +10,7 @@
  *      （真实 index.ts + 真实 /detach 命令处理 + 真实事件/registry 写），
  *      比往 TUI 里打字更确定，也不引入模型回合；
  *   ③ /attach 可重新纳管（attachDecision=readopt → 排除清单清除 → 下一拍/立即重新入册）；
- *   ④ 本席永不出现在认领行（本席 windowId 作 excludeWindowId，且永远不进 registry）。
+ *   ④ 本会话永不出现在认领行（本会话 windowId 作 excludeWindowId，且永远不进 registry）。
  *
  * Run: node scripts/e2e-adopt.ts     （或 npx tsx scripts/e2e-adopt.ts）
  * 不在 `npm test` / `npm run smoke` 里 —— 需真 tmux + pi 安装。
@@ -222,15 +222,15 @@ async function main() {
 
 	const registry = openRegistry(REGISTRY);
 	const surface = await extensionSurface();
-	// 本席判定（④ 断言的前提）：$TMUX_PANE 必须指向**本 tmux server**的 pane。
+	// 本会话判定（④ 断言的前提）：$TMUX_PANE 必须指向**本 tmux server**的 pane。
 	// 若脚本在真实 tmux 里跑却带着对侧 server 的 pane id，tmux 会跨 socket 解析失败
-	// （parseListWindows 为空）→ currentWindowId=undefined → 本席排除静默失效。
-	// 这是实测踩到的坑：此时**明确失败**，不假装「本席已排除」。
+	// （parseListWindows 为空）→ currentWindowId=undefined → 本会话排除静默失效。
+	// 这是实测踩到的坑：此时**明确失败**，不假装「本会话已排除」。
 	if (!process.env["TMUX_PANE"]) {
-		console.log("warn: 无 TMUX_PANE —— 本席判定不可用，④ 断言按「无本席」降级");
+		console.log("warn: 无 TMUX_PANE —— 本会话判定不可用，④ 断言按「无本会话」降级");
 	} else if (!(await tmux.currentWindowId())) {
 		throw new Error(
-			"TMUX_PANE 指向的 pane 不在 TMUX 指向的 tmux server 上（跨 socket）——本席排除会静默失效。" +
+			"TMUX_PANE 指向的 pane 不在 TMUX 指向的 tmux server 上（跨 socket）——本会话排除会静默失效。" +
 				"请在独立 tmux server 里跑：tmux -S <sock> new-session -d; TMUX=<sock>,0,0 TMUX_PANE=<本窗pane> node scripts/e2e-adopt.ts",
 		);
 	}
@@ -243,7 +243,7 @@ async function main() {
 			return "n/a";
 		}
 	})();
-	console.log(`场地：${TMP_HOME} · 本席 ${selfId ?? "(非 tmux)"} (${selfWin?.currentPath ?? "?"}) · 分支 ${branchBefore}`);
+	console.log(`场地：${TMP_HOME} · 本会话 ${selfId ?? "(非 tmux)"} (${selfWin?.currentPath ?? "?"}) · 分支 ${branchBefore}`);
 
 	const spawned: string[] = [];
 	try {
@@ -292,9 +292,9 @@ async function main() {
 		check("⑥ 幂等：重复一拍零新增认领", again.adopted.length === 0, `adopted=${again.adopted.length}`);
 		check("⑥ 幂等：registry 行数不增", registry.load().length === rows.length);
 
-		// ④ 本席永不自认领
+		// ④ 本会话永不自认领
 		check(
-			"④ 本席窗口不出现在认领结果里",
+			"④ 本会话窗口不出现在认领结果里",
 			first.adopted.every((r) => r.windowId !== selfId) && !registry.load().some((r) => r.windowId === selfId),
 			`selfId=${selfId}`,
 		);

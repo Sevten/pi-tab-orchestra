@@ -2,8 +2,8 @@
  * 发射层 chokepoint（2026-11-22 漏网审计单）。
  *
  * 背景：2c76dbe 把 selfDeliverSuppressed 散布在 deliverOnSettle/handlers settleDelivery
- * 两个分支，PM 席「看板唤醒起回合」路径的 origin 兜底解析命中 registry 身份行
- * （PM 供给行 originSessionId == 本席自身 id）→ origin==self 判定恒 false →
+ * 两个分支，PM「看板唤醒起回合」路径的 origin 兜底解析命中 registry 身份行
+ * （PM 供给行 originSessionId == 本会话自身 id）→ origin==self 判定恒 false →
  * events.jsonl 漏出 15:29/15:30/15:41/15:51 四条自产 deliver。本单收口：
  *
  * ① chokepoint：writeMailChecked = 全部投递写点（deliverOnSettle / watchdog /
@@ -49,9 +49,9 @@ const mailCount = (dir: string, sessionId: string) => listMailFor(dir, sessionId
 
 /* ---------------- ① chokepoint 纯函数判定 ---------------- */
 
-test("mailWriteSuppressed：同会话回环拦截；他席放行；无血统指针保守拦截", () => {
+test("mailWriteSuppressed：同会话回环拦截；他会话放行；无血统指针保守拦截", () => {
 	assert.equal(mailWriteSuppressed({ originSessionId: "SELF", selfSessionId: "SELF" }), true, "origin==self 拦截");
-	assert.equal(mailWriteSuppressed({ originSessionId: "OTHER", selfSessionId: "SELF" }), false, "他席放行");
+	assert.equal(mailWriteSuppressed({ originSessionId: "OTHER", selfSessionId: "SELF" }), false, "他会话放行");
 	assert.equal(mailWriteSuppressed({ originSessionId: null, selfSessionId: "SELF" }), true, "无血统指针保守拦截");
 	assert.equal(mailWriteSuppressed({ originSessionId: "OTHER", selfSessionId: undefined }), false, "无 host 注入仅拦无指针");
 });
@@ -62,7 +62,7 @@ test("resolveTrueOrigin：面包屑唯一权威；身份行不再兜底（PM 行
 	assert.equal(resolveTrueOrigin({}), null);
 });
 
-test("writeMailChecked：自产/无血统零邮件；他席照常落箱（端到端）", () => {
+test("writeMailChecked：自产/无血统零邮件；他会话照常落箱（端到端）", () => {
 	const dir = tmpMailbox();
 	try {
 		configureMailWrite({ selfSessionId: "SELF" });
@@ -70,7 +70,7 @@ test("writeMailChecked：自产/无血统零邮件；他席照常落箱（端到
 		assert.equal(writeMailChecked(mailOf(null), { dir }), null, "无血统：返回 null 不落箱");
 		assert.equal(existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".json")).length : 0, 0, "零邮件落盘");
 		const m = writeMailChecked(mailOf("OTHER"), { dir });
-		assert.ok(m, "他席照常落箱");
+		assert.ok(m, "他会话照常落箱");
 		assert.equal(mailCount(dir, "OTHER"), 1);
 	} finally {
 		resetMailWrite();
@@ -112,8 +112,8 @@ test("deliverOnSettle：无血统指针（null origin）零邮件——诚实降
 	assert.ok(!existsSync(dir) || readdirSync(dir).filter((f) => f.endsWith(".json")).length === 0);
 });
 
-test("watchdog 催办例外：watchdog 管线对 PM 席（origin==本席）催办合法自达，不受 chokepoint 拦截", () => {
-	// writeWatchdogMail 直接走 writeMail 原语（无豁免）——PM 席是工人 tab 的 origin，
+test("watchdog 催办例外：watchdog 管线对 PM（origin==本会话）催办合法自达，不受 chokepoint 拦截", () => {
+	// writeWatchdogMail 直接走 writeMail 原语（无豁免）——PM是工人 tab 的 origin，
 	// S6 催办必须能到达本进程邮箱。这里只验证原语路径未被 chokepoint 包裹。
 	const dir = tmpMailbox();
 	try {
@@ -126,7 +126,7 @@ test("watchdog 催办例外：watchdog 管线对 PM 席（origin==本席）催�
 	}
 });
 
-test("selfDeliverSuppressed 前置判定保持（防御纵深）：origin==self 抑制；他席/无 id 不抑制", () => {
+test("selfDeliverSuppressed 前置判定保持（防御纵深）：origin==self 抑制；他会话/无 id 不抑制", () => {
 	assert.equal(selfDeliverSuppressed({ selfSessionId: "SELF", origin: "SELF" }), true);
 	assert.equal(selfDeliverSuppressed({ selfSessionId: "SELF", origin: "OTHER" }), false);
 	assert.equal(selfDeliverSuppressed({ selfSessionId: undefined, origin: "SELF" }), false);

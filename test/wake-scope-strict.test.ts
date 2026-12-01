@@ -30,7 +30,7 @@ const row = (over: Partial<{ tab: string; phase: string; deliverCount: number; o
 });
 
 describe("唤醒域严格化：filterWakeRowsByScope（PM 域行集）", () => {
-	test("他项目工人行/管家行不进 PM 域指纹行集；本域行与本席派出行进", () => {
+	test("他项目工人行/管家行不进 PM 域指纹行集；本域行与本会话派出行进", () => {
 		const rows = [
 			row({ tab: "other-w2", originSessionId: "other-origin" }),
 			row({ tab: "other-pm", originSessionId: "other-origin" }),

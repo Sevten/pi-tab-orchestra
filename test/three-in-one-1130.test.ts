@@ -1,10 +1,10 @@
 /**
  * 三合一单断言（2026-11-22，d953bcc 条目①②③）：
  * ① 发射层自产豁免：selfDeliverSuppressed 纯函数 + deliverOnSettle 零邮件 +
- *    接线层（handlers settleDelivery 同判据）+ 非本席观察者指纹不变（③ 端到端口径）；
+ *    接线层（handlers settleDelivery 同判据）+ 非本会话观察者指纹不变（③ 端到端口径）；
  * ② route 回发弹确认：routeBackConfirmNeeded 纯函数 + runRoute 门（不静默执行 /
  *    confirm 放行 / go 形态不吃门）；
- * ③ 跨项目管家行可见：filterBoardRowsByScope 对他项目管家席行放行单行、工人行
+ * ③ 跨项目管家行可见：filterBoardRowsByScope 对他项目管家行放行单行、工人行
  *    仍滤除（看见≠介入，零污染边界）。
  */
 import assert from "node:assert/strict";
@@ -17,7 +17,7 @@ import { selfDeliverSuppressed, deliverOnSettle } from "../delivery/delivery.ts"
 import { foldProjection } from "../domain/projection.ts";
 import { BREADCRUMB_ROUTE, type RouteMarker } from "../core/breadcrumbs.ts";
 import { runRoute, routeBackConfirmNeeded, emptyEnvelopeError } from "../tools/route.ts";
-import { filterBoardRowsByScope, isPmSeatRow } from "../domain/scope.ts";
+import { filterBoardRowsByScope, isPmRoleRow } from "../domain/scope.ts";
 import { openRegistry } from "../domain/registry.ts";
 import type { TabRecord } from "../domain/registry.ts";
 
@@ -30,7 +30,7 @@ process.env.PI_PPS_EVENTS_PROJECT = "three1130-junk";
 
 /* ============ ① 发射层自产豁免 ============ */
 
-test("① selfDeliverSuppressed：origin==self 抑制；他席/无 id 不抑制", () => {
+test("① selfDeliverSuppressed：origin==self 抑制；他会话/无 id 不抑制", () => {
 	assert.equal(selfDeliverSuppressed({ selfSessionId: "SELF", origin: "SELF" }), true);
 	assert.equal(selfDeliverSuppressed({ selfSessionId: "SELF", origin: "OTHER" }), false);
 	assert.equal(selfDeliverSuppressed({ selfSessionId: "SELF", origin: null }), false);
@@ -57,7 +57,7 @@ test("① deliverOnSettle：origin == tabSessionId → 零邮件、零投递（�
 	}
 });
 
-test("① 他席投递照常落邮件（豁免不误伤正常 tab 回执）", async () => {
+test("① 他会话投递照常落邮件（豁免不误伤正常 tab 回执）", async () => {
 	const mailbox = mkdtempSync(join(tmpdir(), "pps-other-deliv-"));
 	try {
 		const r = await deliverOnSettle({
@@ -76,9 +76,9 @@ test("① 他席投递照常落邮件（豁免不误伤正常 tab 回执）", as
 	}
 });
 
-/** ③ 端到端口径（验收断言 ③）：非本席观察者（scope=global）的唤醒指纹。
+/** ③ 端到端口径（验收断言 ③）：非本会话观察者（scope=global）的唤醒指纹。
  *  读侧口径同 board.ts wakeFingerprintOf：foldProjection 后行集
- *  `${tab}|${phase}|d${deliverCount}` 排序（观察者非本席 → 排除集为空）。 */
+ *  `${tab}|${phase}|d${deliverCount}` 排序（观察者非本会话 → 排除集为空）。 */
 const observerFingerprint = (events: object[]): string => {
 	const p = foldProjection(events as never[], { now: Date.parse("2026-11-22T11:00:00.000Z") });
 	if (p.degraded) throw new Error("degraded");
@@ -100,7 +100,7 @@ const writeSession = (msgs: string[]): string => {
 
 const baseEvents = [{ v: 1, id: "s0", at: "2026-11-22T10:00:00.000Z", type: "spawn", tab: "t1", sessionId: "SELF" }];
 
-test("① 端到端：自产 deliver 前后，非本席观察者（scope=global）的唤醒指纹不变", async () => {
+test("① 端到端：自产 deliver 前后，非本会话观察者（scope=global）的唤醒指纹不变", async () => {
 	// 发射层（真管线）：origin == self → 零邮件 → 永无 deliver 事件 → 观察者指纹不变
 	const mailbox = mkdtempSync(join(tmpdir(), "pps-e2e-mb-"));
 	try {
@@ -116,7 +116,7 @@ test("① 端到端：自产 deliver 前后，非本席观察者（scope=global�
 		assert.equal(readdirSync(mailbox).length, 0, "邮箱空 → receiveDelivery 不会被触发 → deliver 事件永不存在");
 		const baseline = observerFingerprint(baseEvents);
 		assert.equal(observerFingerprint(baseEvents), baseline, "无新事件：观察者指纹不变（发射层根治的下游效果）");
-		// 对照：他席真实投递事件存在时，观察者指纹照常翻转（豁免不吞他席信号）
+		// 对照：他会话真实投递事件存在时，观察者指纹照常翻转（豁免不吞他会话信号）
 		const withOther = [...baseEvents, { v: 1, id: "d1", at: "2026-11-22T10:01:00.000Z", type: "deliver", tab: "t1", sessionId: "OTHER", deliveryId: "d1", kind: "结论", settledAt: "2026-11-22T10:01:00.000Z" }];
 		assert.notEqual(observerFingerprint(withOther), baseline);
 	} finally {
@@ -144,7 +144,7 @@ const recLike = (over: Partial<TabRecord>): TabRecord => ({
 	...over,
 } as TabRecord);
 
-test("② routeBackConfirmNeeded：目标=回切指针来源 → true；他席 → false；无指针 → false", () => {
+test("② routeBackConfirmNeeded：目标=回切指针来源 → true；他会话 → false；无指针 → false", () => {
 	const back = { cwd: "/steward", sessionId: "steward-1" };
 	assert.equal(routeBackConfirmNeeded({ resolvedTargetSessionId: "steward-1", back }), true);
 	assert.equal(routeBackConfirmNeeded({ resolvedTargetCwd: "/steward", back }), true);
@@ -162,7 +162,7 @@ test("② runRoute：目标=回切指针来源 + 信封 → 拒绝静默执行�
 				listWindows: async () => [{ windowId: "@tgt", paneId: "%tgt", index: 1, name: "a", dead: false, active: false, currentCommand: "pi", currentPath: "/steward" }],
 				focusTab: async (w: string) => { calls.push(`focus:${w}`); return true; },
 			},
-			registry: { load: () => [recLike({ windowId: "@tgt", label: "steward-pm", project: "/steward", seat: "pm", sessionId: "steward-1", sessionFile: "/s/steward.jsonl" })], reconcile: () => [], patch: () => undefined },
+			registry: { load: () => [recLike({ windowId: "@tgt", label: "steward-pm", project: "/steward", role: "pm", sessionId: "steward-1", sessionFile: "/s/steward.jsonl" })], reconcile: () => [], patch: () => undefined },
 			mailboxDir: dir,
 			self: { label: "a-pm", project: "/proj/a", sessionId: "a-1", file: "/s/a.jsonl", windowId: "@self" },
 			appendRouteEntry: (type: string, data?: unknown) => { appended.push({ type, data }); },
@@ -195,7 +195,7 @@ test("② go 形态（纯切现场，无信封）不吃回发确认门", async (
 				listWindows: async () => [{ windowId: "@tgt", paneId: "%tgt", index: 1, name: "a", dead: false, active: false, currentCommand: "pi", currentPath: "/steward" }],
 				focusTab: async () => true,
 			},
-			registry: { load: () => [recLike({ windowId: "@tgt", label: "steward-pm", project: "/steward", seat: "pm", sessionId: "steward-1", sessionFile: "/s/steward.jsonl" })], reconcile: () => [], patch: () => undefined },
+			registry: { load: () => [recLike({ windowId: "@tgt", label: "steward-pm", project: "/steward", role: "pm", sessionId: "steward-1", sessionFile: "/s/steward.jsonl" })], reconcile: () => [], patch: () => undefined },
 			mailboxDir: dir,
 			self: { label: "a-pm", project: "/proj/a", sessionId: "a-1", file: "/s/a.jsonl", windowId: "@self" },
 			routeBackEntries: () => [entryOf(marker({ target: { cwd: "/proj/a", sessionId: "a-1" } }))],
@@ -216,7 +216,7 @@ test("② routeBackEntries 未注入（旧测试/旧调用方）→ 不吃门（
 				listWindows: async () => [{ windowId: "@tgt", paneId: "%tgt", index: 1, name: "a", dead: false, active: false, currentCommand: "pi", currentPath: "/steward" }],
 				focusTab: async () => true,
 			},
-			registry: { load: () => [recLike({ windowId: "@tgt", label: "steward-pm", project: "/steward", seat: "pm", sessionId: "steward-1", sessionFile: "/s/steward.jsonl" })], reconcile: () => [], patch: () => undefined },
+			registry: { load: () => [recLike({ windowId: "@tgt", label: "steward-pm", project: "/steward", role: "pm", sessionId: "steward-1", sessionFile: "/s/steward.jsonl" })], reconcile: () => [], patch: () => undefined },
 			mailboxDir: dir,
 			self: { label: "a-pm", project: "/proj/a", sessionId: "a-1", file: "/s/a.jsonl", windowId: "@self" },
 			now: () => new Date("2026-11-22T10:00:00.000Z"),
@@ -232,49 +232,49 @@ test("② routeBackEntries 未注入（旧测试/旧调用方）→ 不吃门（
 
 const row = (over: Record<string, unknown>) => over as never;
 
-test("③ 域收窄时他项目管家席行放行（foreign-pm-row-identity 单：行身份对账——同 project 的 registry PM 记录 + 行 label 等值）；他项目工人行滤除", () => {
+test("③ 域收窄时他项目管家行放行（foreign-pm-row-identity 单：行身份对账——同 project 的 registry PM 记录 + 行 label 等值）；他项目工人行滤除", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-1130-scope-"));
 	const prev = process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = join(dir, "tabs.json");
 	try {
 		const reg = openRegistry(join(dir, "tabs.json"));
-		reg.upsert({ windowId: "@b1", label: "b-pm", project: "adaptixc2", seat: "pm", createdAt: "t" } as never);
-		// 工人席项目（无 pm 记录）：对账命中但 seat=worker → 不放行
-		reg.upsert({ windowId: "@b2", label: "b-worker", project: "epsilon", seat: "worker", createdAt: "t" } as never);
-		// 同项目工人行（@13/@77 形态：项目有 PM 席但行非 PM 席）——回归回归单核心泄漏
-		reg.upsert({ windowId: "@b3", label: "b-worker2", project: "adaptixc2", seat: "worker", createdAt: "t" } as never);
+		reg.upsert({ windowId: "@b1", label: "b-pm", project: "adaptixc2", role: "pm", createdAt: "t" } as never);
+		// 工人项目（无 pm 记录）：对账命中但 role=worker → 不放行
+		reg.upsert({ windowId: "@b2", label: "b-worker", project: "epsilon", role: "worker", createdAt: "t" } as never);
+		// 同项目工人行（@13/@77 形态：项目有 PM但行非 PM）——回归回归单核心泄漏
+		reg.upsert({ windowId: "@b3", label: "b-worker2", project: "adaptixc2", role: "worker", createdAt: "t" } as never);
 		const rows = [
 			row({ label: "mine", project: "/opt/workspace/projects/demo", originSessionId: "P" }),
 			row({ label: "b-pm", project: "adaptixc2" }), // 真实行源形状：无 windowId，只有 project/label
-			row({ label: "b-worker", project: "epsilon" }), // 对得上账但 seat=worker
-			row({ label: "b-worker2", project: "adaptixc2" }), // 项目有 PM 席但本行是工人行 → 滤除
+			row({ label: "b-worker", project: "epsilon" }), // 对得上账但 role=worker
+			row({ label: "b-worker2", project: "adaptixc2" }), // 项目有 PM但本行是工人行 → 滤除
 			row({ label: "untracked", project: "nowhere-else" }), // 对不上账 → fail-closed
 		];
 		const res = filterBoardRowsByScope(rows, { scope: { kind: "pm", project: "/opt/workspace/projects/demo" }, callerSessionId: "P" });
 		assert.equal(res.narrowed, true);
 		const labels = res.rows.map((r: { label: string }) => r.label);
-		assert.deepEqual(labels, ["mine", "b-pm"], "跨项目管家席（行身份对账）放行；工人席（含 PM 席项目工人行）/对不上账滤除");
+		assert.deepEqual(labels, ["mine", "b-pm"], "跨项目管家（行身份对账）放行；工人（含 PM项目工人行）/对不上账滤除");
 	} finally {
 		if (prev === undefined) delete process.env.PI_TAB_ORCHESTRA_REGISTRY; else process.env.PI_TAB_ORCHESTRA_REGISTRY = prev;
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
 
-test("③ isPmSeatRow（foreign-pm-row-identity 单）：行身份对账——project 对账 + registry 现势 seat=pm + 行 label = PM 记录 label = true；同项目工人行/无 label/对不上账 = false（fail-closed 无兕底）", () => {
+test("③ isPmRoleRow（foreign-pm-row-identity 单）：行身份对账——project 对账 + registry 现势 role=pm + 行 label = PM 记录 label = true；同项目工人行/无 label/对不上账 = false（fail-closed 无兕底）", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-1130-row-"));
 	const prev = process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = join(dir, "tabs.json");
 	try {
 		const reg = openRegistry(join(dir, "tabs.json"));
-		reg.upsert({ windowId: "@1", label: "a", project: "/p", seat: "pm", createdAt: "t" } as never);
-		reg.upsert({ windowId: "@2", label: "b", project: "/p", seat: "worker", createdAt: "t" } as never);
+		reg.upsert({ windowId: "@1", label: "a", project: "/p", role: "pm", createdAt: "t" } as never);
+		reg.upsert({ windowId: "@2", label: "b", project: "/p", role: "worker", createdAt: "t" } as never);
 		// 真实行源形状：无 windowId、只有 project+label
-		assert.equal(isPmSeatRow({ project: "/p", label: "a" }), true);
-		assert.equal(isPmSeatRow({ project: "p", label: "a" }), true, "basename 归一同键（projectKey 同源）");
-		assert.equal(isPmSeatRow({ project: "/p", label: "b" }), false, "同项目工人行（label 对不上 PM 记录）→ 不放行");
-		assert.equal(isPmSeatRow({ project: "/p" }), false, "行 label 缺失 → fail-closed");
-		assert.equal(isPmSeatRow({}), false, "无 project → fail-closed");
-		assert.equal(isPmSeatRow({ project: "/elsewhere", label: "a" }), false, "对不上账 → fail-closed（无兕底）");
+		assert.equal(isPmRoleRow({ project: "/p", label: "a" }), true);
+		assert.equal(isPmRoleRow({ project: "p", label: "a" }), true, "basename 归一同键（projectKey 同源）");
+		assert.equal(isPmRoleRow({ project: "/p", label: "b" }), false, "同项目工人行（label 对不上 PM 记录）→ 不放行");
+		assert.equal(isPmRoleRow({ project: "/p" }), false, "行 label 缺失 → fail-closed");
+		assert.equal(isPmRoleRow({}), false, "无 project → fail-closed");
+		assert.equal(isPmRoleRow({ project: "/elsewhere", label: "a" }), false, "对不上账 → fail-closed（无兕底）");
 	} finally {
 		if (prev === undefined) delete process.env.PI_TAB_ORCHESTRA_REGISTRY; else process.env.PI_TAB_ORCHESTRA_REGISTRY = prev;
 		rmSync(dir, { recursive: true, force: true });
@@ -282,7 +282,7 @@ test("③ isPmSeatRow（foreign-pm-row-identity 单）：行身份对账——pr
 });
 
 test("③ 非 PM 域（steward/none/global）不受影响：管家行放行逻辑只在收窄域生效", () => {
-	const rows = [row({ label: "x", project: "other", seat: "pm" }), row({ label: "y", project: "other" })];
+	const rows = [row({ label: "x", project: "other", role: "pm" }), row({ label: "y", project: "other" })];
 	for (const scope of [{ kind: "steward" as const }, { kind: "none" as const }, { kind: "worker" as const, project: "/z" }]) {
 		assert.equal(filterBoardRowsByScope(rows, { scope }).rows.length, 2);
 	}
