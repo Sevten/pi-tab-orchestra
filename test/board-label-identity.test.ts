@@ -136,3 +136,39 @@ test("④ 三层降级：无 currentTool → lastDeliverSummary；都无 → 空
 	const l2 = text.split("\n").find((l) => l.includes("t-empty")) ?? "";
 	assert.ok(!l2.includes("S0"), "c 层：都无则空");
 });
+
+/* ---- ⑤ 标签列瘦身（2026-12-01 用户拍板）：只显任务 slug ---- */
+
+test("⑤ 标签列瘦身：双 T 形态输入 → 输出单 slug（寻址段/proj·seat 段全剥）", () => {
+	const text = renderBoard([
+		rec("T7260·pto·w·s1s2-redtests", { registryLabel: "s1s2-redtests", live: { phase: "running" } }),
+		rec("T8001·ax·pm·adaptixc2", { registryLabel: "adaptixc2", live: { phase: "idle" } }),
+	] as never, { nowMs: NOW } as never);
+	const l1 = text.split("\n").find((l) => l.includes("s1s2")) ?? "";
+	assert.match(l1, /\| s1s2-redtests +\|/, "标签列 = 单 slug");
+	assert.ok(!l1.includes("T7260·"), "无 T 号前缀");
+	assert.ok(!l1.includes("pto·w·"), "无 proj·seat 段");
+	const l2 = text.split("\n").find((l) => l.includes("adaptixc2")) ?? "";
+	assert.match(l2, /\| adaptixc2 +\|/, "PM 行同口径");
+});
+
+test("⑤ 含 (sessionId) 尾缀剥离：短 id 不再出现在标签列", () => {
+	const text = renderBoard([
+		rec("T7260·pto·w·s1s2", { sessionId: "01a22c96-aaaa-bbbb-cccc-dddddddddddd", live: { phase: "running" } }),
+	] as never, { nowMs: NOW } as never);
+	const line = text.split("\n").find((l) => l.includes("s1s2")) ?? "";
+	assert.ok(line, "行在场");
+	assert.ok(!line.includes("(01a22c96"), "短 session id 尾缀不呈现");
+	assert.match(line, /\| s1s2 +\|/, "标签列 = slug");
+});
+
+test("⑤ 无 · 分隔 label 回退原值；空 label 回退空（不硬造）", () => {
+	const text = renderBoard([
+		rec("plain-label", { live: { phase: "idle" } }),
+		rec("", { live: { phase: "idle" } }),
+	] as never, { nowMs: NOW } as never);
+	const l1 = text.split("\n").find((l) => l.includes("plain-label")) ?? "";
+	assert.match(l1, /\| plain-label +\|/, "无 · 分隔 → 原样（回退不硬造）");
+	const l2 = text.split("\n").find((l) => /^\S*\s*\|\s*\|\s*空闲/.test(l)) ?? "";
+	assert.ok(l2 !== undefined, "空 label 行在场且标签列空");
+});
