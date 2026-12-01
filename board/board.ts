@@ -369,14 +369,16 @@ export function readMergedLedger(sessionId: string): BoardLedger {
 /** 本机全部状态快照压成看板需要的最小形状（含补录二在跑统计字段 + 补录四错误栏 + 补录十一来源判定）。 */
 export function currentSnapshots(): {
 	label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string;
-	turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string;
+	turns?: number; startedAt?: string; segmentStartAt?: string; segmentTurns?: number; segmentEndAt?: string;
+	ctxPercent?: number | null; lastAction?: string; model?: string; lastTools?: { tool: string; summary: string; at: string; ok: boolean }[];
 	errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean;
 	/** 当前在跑的工具调用（单 B #3：看板行调用态数据源，2026-11-23 拍板）。 */
 	currentTool?: { tool: string; summary: string; startedAt: string };
 }[] {
 	const out: {
 		label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string;
-		turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string;
+		turns?: number; startedAt?: string; segmentStartAt?: string; segmentTurns?: number; segmentEndAt?: string;
+		ctxPercent?: number | null; lastAction?: string; model?: string; lastTools?: { tool: string; summary: string; at: string; ok: boolean }[];
 		errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean;
 		currentTool?: { tool: string; summary: string; startedAt: string };
 	}[] = [];
@@ -395,6 +397,12 @@ export function currentSnapshots(): {
 				lastEventAt: s.lastEventAt,
 				turns: s.turnCount,
 				startedAt: s.startedAt,
+				// 任务段口径（2026-12-01 拍板）：段字段透传（快照层单一来源）。
+				...(s.segmentStartAt ? { segmentStartAt: s.segmentStartAt } : {}),
+				...(typeof s.segmentTurns === "number" ? { segmentTurns: s.segmentTurns } : {}),
+				...(s.segmentEndAt ? { segmentEndAt: s.segmentEndAt } : {}),
+				// 追加②：lastTools 透传（四层降级②历史工具取数源）。
+				...(s.lastTools?.length ? { lastTools: s.lastTools } : {}),
 				ctxPercent: s.usage.contextLevel,
 				...(last ? { lastAction: last.tool } : {}),
 				...(s.model ? { model: s.model } : {}),
@@ -974,11 +982,23 @@ export function assembleRenderInputs(
 	// 快照记账字段（domain/snapshot.ts bashBudget + handlers.ts setBashBudget）保留不动——
 	// violation-state 跨回合存活依赖快照，退役的只是呈现面。
 	const selfBudget: SelfBudgetTag | undefined = selfRegRow
-		? {
-				...(snap ? { turns: snap.turnCount } : {}),
-				...(snap && Number.isFinite(Date.parse(snap.startedAt)) ? { age: fmtDuration(nowMs - Date.parse(snap.startedAt)) } : {}),
-				...(snap && snap.usage.contextLevel != null ? { ctx: `${Math.round(snap.usage.contextLevel * 100)}%` } : {}),
-			}
+		? (() => {
+				if (!snap) return undefined;
+				// 任务段口径（2026-12-01 拍板）：本席行两列同段口径——轮数 = 段内新增，
+				// 时长 = 段龄（running 用 now，idle 用 segmentEndAt 冻结）；旧快照无段字段回退旧口径。
+				const segStart = Date.parse(snap.segmentStartAt ?? "");
+				const hasSeg = Number.isFinite(segStart);
+				const running = snap.phase !== "idle";
+				const segEnd = Date.parse(snap.segmentEndAt ?? "");
+				const ageMs = hasSeg
+					? (running || !Number.isFinite(segEnd) ? nowMs - segStart : segEnd - segStart)
+					: (Number.isFinite(Date.parse(snap.startedAt)) ? nowMs - Date.parse(snap.startedAt) : NaN);
+				return {
+					...(typeof snap.segmentTurns === "number" ? { turns: snap.segmentTurns } : { turns: snap.turnCount }),
+					...(Number.isFinite(ageMs) ? { age: fmtDuration(ageMs) } : {}),
+					...(snap.usage.contextLevel != null ? { ctx: `${Math.round(snap.usage.contextLevel * 100)}%` } : {}),
+				};
+			})()
 		: undefined;
 	// 本席判定集补登记：registry 行 label（渲染层 selfIds 命中按 sessionId ?? label 判）。
 	if (selfRegRow) selfIds.add(selfRegRow.label);

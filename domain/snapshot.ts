@@ -79,6 +79,14 @@ export interface StatusSnapshot {
 	expectedSilence?: { minutes: number; declaredAt: string };
 	/** bash 预算闸门本回合状态（2026-11-22 拍板④：看板「豁免 N / 拒 N」标记数据源）。 */
 	bashBudget?: { allowed: number; exempt: number; rejects: number };
+	/** 任务段口径（2026-12-01 拍板）：段起点 = 最近一次 idle→running 相位跃迁
+	 *  （含首次启动）；进程重启 = 新段。startedAt 保留会话启动语义
+	 *  （dropStaleLabelReport 消费者不动），段统计走独立字段。 */
+	segmentStartAt?: string;
+	/** 段末冻结点：onSettled 时写；idle/reported 冻结显示取（segmentEndAt - segmentStartAt）。 */
+	segmentEndAt?: string;
+	/** 段内轮数 = 会话总轮数 - segmentTurnBase（跃迁前一刻的会话总轮数）。 */
+	segmentTurns?: number;
 	usage: {
 		turns: number;
 		inputTokens: number;
@@ -162,16 +170,29 @@ export class SnapshotState {
 	/** 纪律闸拒绝登记（anomaly-signal-hygiene）：对应 tool_execution_end 不计 failStreak。 */
 	private pendingGateRejects = 0;
 	private readonly startedAt: string;
+	/** 任务段口径（2026-12-01 拍板）：段起点/段基线，idle→running 跃迁时重置。
+	 *  无压缩特判（压缩不改相位、不动本字段）；steer 不经过 idle，段不变。 */
+	private segmentStartAt: string;
+	private segmentTurnBase = 0;
+	private segmentEndAt: string | null = null;
+	/** 段活动标志：开段幂等键（pi 事件序 turn_start 先于 agent_start，两处都可开段，
+	 *  先到者定基线——turn_start 在递增前捕获基线，本轮即段内第 1 轮）。 */
+	private segmentActive = false;
 
 	readonly opts: SnapshotOpts;
 
 	constructor(opts: SnapshotOpts) {
 		this.opts = opts;
 		this.startedAt = opts.now();
+		// 首段起点 = 进程启动（首次 idle→running 跃迁前的临时段）；
+		// segmentTurnBase 在 setBaseTurns（resume 基座）与每次跃迁时刷新。
+		this.segmentStartAt = this.startedAt;
 	}
 
 	setBaseTurns(n: number): void {
 		this.baseTurns = n;
+		// resume 基座：首段的轮数基线 = 跃迁前（进程启动时）的会话总轮数。
+		if (this.turnCount === 0) this.segmentTurnBase = n;
 		this.dirty = true;
 	}
 
@@ -182,7 +203,20 @@ export class SnapshotState {
 		this.dirty = true;
 	}
 
+	/** 任务段口径：idle→running 相位跃迁检测（turn_start 递增前 / agent_start 各查一次，
+	 *  segmentActive 幂等——同一轮两事件只开一次段）。记录段起点 + 跃迁前一刻的
+	 *  会话总轮数（基线）。压缩/steer 不经过 idle → 天然不重置（无特判分支）。 */
+	private beginSegmentIfIdle(): void {
+		if (this.segmentActive || this.phase !== "idle") return;
+		this.segmentActive = true;
+		this.segmentStartAt = this.opts.now();
+		this.segmentTurnBase = this.baseTurns + this.turnCount;
+		this.segmentEndAt = null;
+		this.dirty = true;
+	}
+
 	onTurnStart(): void {
+		this.beginSegmentIfIdle();
 		this.turnCount += 1;
 		// 异常防护：闸拒绝登记与 tool_execution_end 同回合配对消费；跨回合残留
 		// 一律清零，防登记泄漏吞掉后续回合的真实失败计数。
@@ -191,6 +225,7 @@ export class SnapshotState {
 	}
 
 	onAgentStart(): void {
+		this.beginSegmentIfIdle();
 		this.phase = "streaming";
 		this.dirty = true;
 	}
@@ -205,6 +240,10 @@ export class SnapshotState {
 	/** agent_settled: pi will not continue automatically. */
 	onSettled(): void {
 		this.phase = "idle";
+		// 段末冻结点（idle 冻结显示取数）：只在段内写，idle 期间反复 settle 不动它。
+		if (this.segmentEndAt === null) this.segmentEndAt = this.opts.now();
+		// 段结束：下次 idle→running 跃迁重新成段。
+		this.segmentActive = false;
 		this.dirty = true;
 	}
 
@@ -361,6 +400,9 @@ export class SnapshotState {
 			phase: this.phase,
 			turnCount: this.baseTurns + this.turnCount,
 			startedAt: this.startedAt,
+			segmentStartAt: this.segmentStartAt,
+			...(this.segmentEndAt ? { segmentEndAt: this.segmentEndAt } : {}),
+			segmentTurns: Math.max(0, this.baseTurns + this.turnCount - this.segmentTurnBase),
 			lastEventAt: this.opts.now(),
 			lastAgentEndAt: this.lastAgentEndAt,
 			lastTools: [...this.lastTools],
