@@ -137,8 +137,9 @@ export function liveCandidatesForTarget(
 }
 
 /**
- * 机械解析路由目标（纯函数，可单测）。匹配序：windowId 直达（@N/%N，显式指向
+ * 机械解析路由目标（纯函数，可单测）。匹配序：T 号直达（tab-id 规则 5，显式指向
  * 不加席位过滤）→ 项目路径精确 → label 精确 → label 唯一前缀；只认活窗记录。
+ * tmux 窗/pane id 形态已退役：fail-closed 拒绝（真身份回执，@N 退役单 2026-12-01）。
  * 0/多命中与死窗都是显式错误（不猜）。
  */
 export function resolveRouteTarget(
@@ -151,12 +152,24 @@ export function resolveRouteTarget(
 	const alive = records.filter((r) => aliveWindowIds.has(r.windowId));
 	const known = [...new Set(records.map((r) => r.project))];
 
-	// windowId 直达寻址（2026-11-21 真机三缺陷单①）：@N/%N 是显式指向——用户已经
-	// 指名道姓，与 tab_close/tab_seat 的 windowId 语义一致；跳过席位过滤
-	// （routeSeatEligible 只约束「项目路径/label 模糊寻址」的落点）。
+	// @N 退役单（2026-12-01）：窗/pane id 直达寻址退役——fail-closed 拒绝（真身份回执）。
+	// T 号寻址补位（tab-id 规则 5：查 registry 行 → 现查活窗）。
 	if (/^[@%]\d+$/.test(t)) {
-		const byWindow = alive.filter((r) => r.windowId === t);
-		if (byWindow.length === 1) return { ok: true, record: byWindow[0]! };
+		const row = records.find((r) => r.windowId === t);
+		return {
+			ok: false,
+			error:
+				`Error: window id '${t}' is retired — route addressing is by project path, label, or tab id (T-number). ` +
+				(row?.tabId
+					? `Its current identity is ${row.tabId} (label: ${row.label ?? "?"}); route by that tab id or the project path.`
+					: row
+						? `The tab currently there is "${row.label}"; route by its tab id (see tab_board) or the project path.`
+						: "No managed tab lives there; check tab_board for current identities."),
+		};
+	}
+	if (/^T\d+$/.test(t)) {
+		const byTab = alive.filter((r) => r.tabId === t && !r.releasedAt);
+		if (byTab.length === 1) return { ok: true, record: byTab[0]! };
 		return {
 			ok: false,
 			error:
@@ -208,7 +221,7 @@ export function resolveRouteTarget(
 				byLabelExact
 					.map((r) => `"${r.label}" (${r.windowId}, ${r.project})`)
 					.join(", ") +
-				" — route <windowId> or the full project path instead.",
+				" — route by tab id or the full project path instead.",
 		};
 	}
 	const byPrefix = alive.filter((r) => r.label.startsWith(t) && t.length > 0);
@@ -244,7 +257,7 @@ export function routeSeatRejectError(record: Pick<TabRecord, "seat" | "project" 
 	return (
 		`ambiguous target: the only live tab for ${record.project} is "${record.label}" (${record.windowId}), ` +
 		`which is a worker seat (seat=${resolveSeat(record)}) — workers are never steward targets. ` +
-		"Pass the tab label of a PM-seat tab explicitly, or set its seat with /seat first."
+		"Pass the tab id/label of a PM-seat tab explicitly, or set its seat with /seat first."
 	);
 }
 
@@ -266,13 +279,13 @@ export function routePmSeatRequiredError(
 		`Error: no PM seat is live for ${project} — route by project path targets the project manager seat only. ` +
 		`Live tab(s): ${listed || "(none)"}. Fix it either way: ` +
 		'(1) route { target: "<project>", seat: "pm" } force-creates the PM seat, or ' +
-		'(2) address the window directly (route <@N window id> — explicit escape hatch, delivered with a ⚠ non-steward direct-delivery note), ' +
-		"or /seat pm the window first."
+		'(2) route by tab id or label (explicit escape hatch, delivered with a ⚠ non-steward direct-delivery note), ' +
+		"or /seat pm that tab (addressed by tab id) first."
 	);
 }
 
 /**
- * 直寻逃生门标注行（方案甲）：@N/%N 或 label 直寻命中非 PM 席时，回执与事件
+ * 直寻逃生门标注行（方案甲）：T 号/label 直寻命中非 PM 席时，回执与事件
  * 附「⚠ 非管家席直投」标注——投递语义不变，只加可见信号。
  */
 export const NON_STEWARD_DIRECT_NOTE =
@@ -436,11 +449,9 @@ export async function runRoute(
 	const records = deps.registry.load();
 	const windows = await deps.tmux.listWindows();
 	const aliveWindowIds = new Set(windows.filter((w) => !w.dead).map((w) => w.windowId));
-	// %N 形态预翻译（tmux pane id）：活窗里 paneId 命中 → 改用其 windowId 形态。
-	const rawTarget = plan.target.trim();
-	const normTarget = /^%\d+$/.test(rawTarget)
-		? (windows.find((w) => w.paneId === rawTarget)?.windowId ?? rawTarget)
-		: rawTarget;
+	// pane id 预翻译退役（@N 退役单 2026-12-01）：pane id 不再翻译，交给 resolveRouteTarget
+	// fail-closed 拒绝。T 号不在预翻译（解析层现查）。
+	const normTarget = plan.target.trim();
 	const resolved0 = resolveRouteTarget(records, normTarget, aliveWindowIds, {
 		// 席位修复单①：单记录捷径的启发式扫描用同一读点（测试可注入）。
 		...(deps.readSessionText ? { readSessionText: deps.readSessionText } : {}),
@@ -454,9 +465,10 @@ export async function runRoute(
 	// - 项目路径寻址：只接受 PM 席——单 worker 记录（既有 routeSeatEligible 捷径）
 	//   与多活席含 PM 席（pmSeatHolder 同尺）均按 PM 判；无 PM 席 → 报错引导
 	//   （seat:"pm" 建席 / 直寻逃生门），绝不落供给（供给被 guard 20 拦）；
-	// - @N/%N 或 label 直寻：显式逃生门保留放行，但回执/事件附 ⚠ 非管家席直投标注。
-	// 直寻判定：@N/%N 或非路径形态（label）= 用户显式指定窗；路径 = 项目管家寻址。
-	const isDirectAddressing = /^[@%]\d+$/.test(normTarget) || !normTarget.startsWith("/");
+	// - T 号/label 直寻：显式逃生门保留放行，但回执/事件附 ⚠ 非管家席直投标注。
+	// 直寻判定：T 号或非路径形态（label）= 用户显式指定窗；路径 = 项目管家寻址。
+	//（窗/pane id 形态已退役为 fail-closed 拒绝，不算直寻——@N 退役单 2026-12-01。）
+	const isDirectAddressing = /^T\d+$/.test(normTarget) || (!normTarget.startsWith("/") && !/^[@%]\d+$/.test(normTarget));
 	// 直寻逃生门标注（方案甲②，resolved.ok 分支内判定置位）。
 	let nonStewardDirect = false;
 	if (!resolved.ok && !seatPm) {
@@ -467,7 +479,7 @@ export async function runRoute(
 			// 直寻逃生门）；label 寻址是用户显式指定，维持既有 ambiguous/引导口径。
 			const guidance = isDirectAddressing
 				? "auto-provision is NOT attempted while a live tab holds it. " +
-					"Fix the seat with /seat pm in that window, or route <windowId> to address it directly."
+					"Fix the seat with /seat pm in that window, or route by its tab id to address it directly."
 				: routePmSeatRequiredError(records, normTarget) +
 					" Auto-provision is NOT attempted while a live tab holds it.";
 			return {
@@ -495,7 +507,7 @@ export async function runRoute(
 				}
 			}
 		}
-		// 直寻逃生门标注（方案甲②）：@N/%N 或 label 直寻命中非 PM 席 → 回执/事件附
+		// 直寻逃生门标注（方案甲②）：T 号/label 直寻命中非 PM 席 → 回执/事件附
 		// ⚠ 非管家席直投标注（投递语义不变，只加可见信号）。
 		if (isDirectAddressing) {
 			nonStewardDirect = resolveSeat(resolved.record) !== "pm";
@@ -707,12 +719,12 @@ Mechanics:
 - envelope carries the relay envelope verbatim (组装纪律见 CHARTER-PM「接 route」节) — typically three signed sections: [交接说明·给用户] / [任务·给项目管家] / [原话引用·用户]. Never rewritten, never annotated; your commentary stays in your own session. The target receives "[routed-in·<time>·<your-label>]" + the envelope text.
 - A route breadcrumb (源/经/达) is written to your session; "go back to the previous one" resolves mechanically from it.
 - The route edge is recorded mechanically in the event log (steward-side ledger).
-- Ambiguity and self-routing errors are explicit; auto-provisioning failures are reported honestly (no half-created session is hidden). Seat gate (方案甲 2026-11-24): addressing by PROJECT PATH targets the project's PM seat only — if no PM seat is live, route errors with guidance (route seat:"pm" to force-create the seat, or address the window directly); if several live tabs hold the project, the PM seat is selected automatically. Window id (@N/%N) or label direct addressing is an explicit escape hatch: it bypasses the seat gate but the receipt carries a "⚠ 非管家席直投 (non-steward direct delivery)" note and the route event records nonStewardDirect: true. A live tab that fails seat filtering blocks auto-provision and errors with guidance (/seat pm or route <windowId>).
+- Ambiguity and self-routing errors are explicit; auto-provisioning failures are reported honestly (no half-created session is hidden). Seat gate (方案甲 2026-11-24): addressing by PROJECT PATH targets the project's PM seat only — if no PM seat is live, route errors with guidance (route seat:"pm" to force-create the seat, or address the tab directly by id/label); if several live tabs hold the project, the PM seat is selected automatically. Tab id (T-number) or label direct addressing is an explicit escape hatch: it bypasses the seat gate but the receipt carries a "⚠ 非管家席直投 (non-steward direct delivery)" note and the route event records nonStewardDirect: true. A live tab that fails seat filtering blocks auto-provision and errors with guidance (/seat pm or route <windowId>).
 - seat: "pm" = force-create the project's PM seat (freshSeat): never routes to an existing live seat — live PM seat(s) are demoted to worker in the same action (mirrors tab_spawn seat:"pm"), then a fresh clean spawn (no task book) is created and recorded seat:"pm"; auto-provision refuses adopt under this flag. Existing behavior is unchanged when seat is omitted.`;
 
 const GO_DESCRIPTION = `Pure focus switch to a target project's live session, without carrying any message (纯切换到目标项目现场，不携带任何消息).
 
-Resolves the target exactly like route (window id @N/%N direct → registry project path → label → unique prefix; several live tabs of the same project resolve to the PM seat), auto-provisions when nobody is live (fresh spawn, or adopt of its latest PM-eligible session to preserve memory), writes the route breadcrumb (回切指针照旧), and switches focus with a single select-window. NOTHING is delivered to the target; the success reply explicitly states that no message was delivered. To hand over words or a relay envelope, use route; for unattended task dispatch, use tab_spawn.`;
+Resolves the target exactly like route (tab id T-number direct → registry project path → label → unique prefix; several live tabs of the same project resolve to the PM seat), auto-provisions when nobody is live (fresh spawn, or adopt of its latest PM-eligible session to preserve memory), writes the route breadcrumb (回切指针照旧), and switches focus with a single select-window. NOTHING is delivered to the target; the success reply explicitly states that no message was delivered. To hand over words or a relay envelope, use route; for unattended task dispatch, use tab_spawn.`;
 
 /** route 空信封拒绝（两工具方案：没话就没信封——纯切现场请用 go）。 */
 export function emptyEnvelopeError(): string {
@@ -738,7 +750,7 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 	const params = Type.Object({
 		target: Type.String({
 			description:
-				"Absolute path of the target project directory, the tab label (exact, or a unique prefix), or the window id (@N or %N — direct addressing). Seat gate: project-path addressing targets the project's PM seat only (no live PM seat → error with guidance: route seat:\"pm\" force-creates the seat, or address the window directly; several live tabs → the PM seat is selected automatically). Window id / label direct addressing is the explicit escape hatch — it bypasses the seat gate but the receipt carries a ⚠ non-steward direct-delivery note. A LIVE session routes directly; a project with no live session is auto-provisioned (fresh spawn, or adopt of its latest PM-eligible session to preserve memory — no task book attached; behavior is governed by the project's own AGENTS.md). If a live tab exists but is not a PM seat, route fails with guidance (use /seat pm or route <windowId>) instead of auto-provisioning.",
+				"Absolute path of the target project directory, the tab label (exact, or a unique prefix), or the tab id (T-number — direct addressing). Seat gate: project-path addressing targets the project's PM seat only (no live PM seat → error with guidance: route seat:\"pm\" force-creates the seat, or address the window directly; several live tabs → the PM seat is selected automatically). Tab id / label direct addressing is the explicit escape hatch — it bypasses the seat gate but the receipt carries a ⚠ non-steward direct-delivery note. A LIVE session routes directly; a project with no live session is auto-provisioned (fresh spawn, or adopt of its latest PM-eligible session to preserve memory — no task book attached; behavior is governed by the project's own AGENTS.md). If a live tab exists but is not a PM seat, route fails with guidance (use /seat pm or route <windowId>) instead of auto-provisioning.",
 		}),
 		envelope: Type.String({
 			description:
@@ -840,7 +852,7 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 	const goParams = Type.Object({
 		target: Type.String({
 			description:
-				"Absolute path of the target project directory, the tab label (exact, or a unique prefix), or the window id (@N or %N — direct addressing). Seat gate (same as route): project-path addressing targets the project's PM seat only (no live PM seat → error with guidance: /seat pm or go <windowId>; several live tabs → the PM seat is selected automatically). Window id / label direct addressing is the explicit escape hatch — it bypasses the seat gate but the receipt carries a ⚠ non-steward direct-delivery note. A LIVE session goes directly; a project with no live session is auto-provisioned (fresh spawn, or adopt of its latest PM-eligible session to preserve memory — no task book attached; behavior is governed by the project's own AGENTS.md). If a live tab exists but is not a PM seat, the switch fails with guidance (use /seat pm or go <windowId>) instead of auto-provisioning.",
+				"Absolute path of the target project directory, the tab label (exact, or a unique prefix), or the tab id (T-number — direct addressing). Seat gate (same as route): project-path addressing targets the project's PM seat only (no live PM seat → error with guidance: /seat pm or go <windowId>; several live tabs → the PM seat is selected automatically). Tab id / label direct addressing is the explicit escape hatch — it bypasses the seat gate but the receipt carries a ⚠ non-steward direct-delivery note. A LIVE session goes directly; a project with no live session is auto-provisioned (fresh spawn, or adopt of its latest PM-eligible session to preserve memory — no task book attached; behavior is governed by the project's own AGENTS.md). If a live tab exists but is not a PM seat, the switch fails with guidance (use /seat pm or go by tab id) instead of auto-provisioning.",
 		}),
 	});
 	const goTool: ToolDefinition<typeof goParams> = {
