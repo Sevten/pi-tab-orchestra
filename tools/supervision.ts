@@ -46,7 +46,7 @@ import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { readFileSync } from "node:fs";
 import { setTabSeat, translateWindowIdsInMessage, isSeatAction, SEAT_ACTIONS, type SeatAction } from "../domain/seat.ts";
 import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
-import { isTabIdRef, resolveTabIdRow, tabTerminatedError } from "../domain/tab-id.ts";
+import { resolveTabAddress, type AddressableRow } from "../domain/tab-address.ts";
 import { type OwnIdentityFacts } from "../domain/seat-identity-backfill.ts";
 
 export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): void {
@@ -69,7 +69,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 	/** tab_ack 参数形状（execute 改 rest 传参后手写镜像；与上方 Type.Object 对齐）。 */
 	interface TabAckParams {
 		deliveryId?: string;
-		windowId?: string;
+		tab?: string;
 		label?: string;
 		sessionId?: string;
 		deliveryIds?: string[];
@@ -85,7 +85,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 		description:
 			"Mark the disposition of tab delivery(ies) in the §6 ledger: only writes disposition records — zero LLM, " +
 			"no judgment, nothing is sent back to the tab. Works offline too. THREE forms:\n" +
-			"1) Single (legacy): identify ONE delivery with deliveryId (preferred) / windowId (live) / label / sessionId.\n" +
+			"1) Single (legacy): identify ONE delivery with deliveryId (preferred) / tab (live) / label / sessionId.\n" +
 			"2) Batch by ids: deliveryIds[] + outcomes[] (same length, per-item) — or omit outcomes to apply the single " +
 			"outcome to all ids. An invalid id fails alone and does NOT block the rest; the result lists successes and " +
 			"failures separately.\n" +
@@ -97,8 +97,8 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			"change is kept in the record's history. The note is stored verbatim — missing notes get a programmatic " +
 			"fallback, never generated content.",
 		parameters: Type.Object({
-			windowId: Type.Optional(
-				Type.String({ description: "tmux window id of a LIVE tab (from tab_board). Legacy path: acts on that tab's newest pending delivery. Single form only." }),
+			tab: Type.Optional(
+				Type.String({ description: "Tab id (T-number), label, or project path of a LIVE tab (from tab_board). Acts on that tab's newest pending delivery. Single form only." }),
 			),
 			deliveryId: Type.Optional(
 				Type.String({ description: "Delivery id (from tab_board --detail / tab_ledger). Preferred identifier for the SINGLE form; works for closed/exited tabs." }),
@@ -120,7 +120,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				}),
 			),
 			from: Type.Optional(
-				Type.String({ description: "Batch by label: apply the single outcome to ALL pending deliveries under this tab label at once; returns the per-item list. Mutually exclusive with deliveryId/deliveryIds/windowId." }),
+				Type.String({ description: "Batch by label: apply the single outcome to ALL pending deliveries under this tab label at once; returns the per-item list. Mutually exclusive with deliveryId/deliveryIds/tab." }),
 			),
 			outcome: Type.String({
 				description: "Disposition: 待处置 | 已交付 | 有欠账 | 需追问 | 已放弃",
@@ -148,11 +148,11 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			const batchFrom = params.from;
 			const isBatchIds = Array.isArray(ids) && ids.length > 0;
 			// 形态互斥校验：from / deliveryIds / 单笔标识不混用
-			if (batchFrom && (isBatchIds || params.deliveryId || params.windowId || params.label || params.sessionId)) {
-				return textResult("Error: from=<label> is a standalone batch form; do not combine it with deliveryId/deliveryIds/windowId/label/sessionId.");
+			if (batchFrom && (isBatchIds || params.deliveryId || params.tab || params.label || params.sessionId)) {
+				return textResult("Error: from=<label> is a standalone batch form; do not combine it with deliveryId/deliveryIds/tab/label/sessionId.");
 			}
-			if (isBatchIds && (params.deliveryId || params.windowId || params.label || params.sessionId)) {
-				return textResult("Error: deliveryIds is the batch form; do not combine it with deliveryId/windowId/label/sessionId.");
+			if (isBatchIds && (params.deliveryId || params.tab || params.label || params.sessionId)) {
+				return textResult("Error: deliveryIds is the batch form; do not combine it with deliveryId/tab/label/sessionId.");
 			}
 			if (outcomes && !isBatchIds) {
 				return textResult("Error: outcomes[] only applies to the deliveryIds batch form.");
@@ -174,23 +174,19 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			}
 			if (!s.mySessionId) return textResult("Error: no session id; the disposition ledger is per-origin-session.");
 			// 单 2（方案 D）：身份解析与活性解耦——不再一上来就要求 insideTmux + 活窗。
-			// 活窗路径（windowId）保持旧行为与旧文案；离线路径按 deliveryId/label/sessionId 解析；
+			// 活窗路径（tab）保持旧行为与旧文案；离线路径按 deliveryId/label/sessionId 解析；
 			// 批量形态（deliveryIds / from=<label>，补录二十九）纯离线，不与活窗路径混用。
 			let liveLabel: string | undefined;
 			let liveProject: string | undefined;
 			let liveSessionId: string | undefined;
-			if (params.windowId) {
-				// tab-id 单：T 号寻的前置解析（终止报错；@N 别名透传旧路）。
-				if (isTabIdRef(params.windowId)) {
-					const rows = openRegistry().load();
-					const res = resolveTabIdRow(rows as never[], params.windowId.trim());
-					if (!res) return textResult(tabTerminatedError(params.windowId.trim()));
-					params.windowId = res.windowId;
-				}
+			if (params.tab) {
+				// @N 退役单（2026-12-01）：统一寻址层（T 号/label/项目路径；@N/%N fail-closed 拒绝）。
+				const addr = resolveTabAddress(params.tab, openRegistry().load() as AddressableRow[]);
+				if (!addr.ok) return textResult(addr.error);
 				if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 				const tabs = s.registry.reconcile(await s.tmux.listWindows());
-				const tab = tabs.find((t) => t.windowId === params.windowId);
-				if (!tab) return textResult(`Error: window ${params.windowId} is not a managed tab (unknown or gone).`);
+				const tab = tabs.find((t) => t.windowId === addr.row.windowId);
+				if (!tab) return textResult(`Error: tab ${addr.display} is not a managed tab (unknown or gone).`);
 				liveLabel = tab.label;
 				liveProject = tab.project;
 				liveSessionId = tab.sessionFile ? sessionIdFromSessionFile(tab.sessionFile) : undefined;
@@ -468,7 +464,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 		parameters: Type.Object({
 			// 隐式本窗（identity-backfill ④，2026-11-24）：windowId 可省略 → 默认目标=本窗
 			// （TMUX_PANE 自证）。显式目标形态不变。
-			windowId: Type.Optional(Type.String({ description: "tmux window id of the managed tab (from tab_board); '@' prefix optional. Omit = this window itself (TMUX_PANE self-resolved)." })),
+			tab: Type.Optional(Type.String({ description: "Target tab by tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Omit = this window itself (TMUX_PANE self-resolved). Window ids (@N/%N) are retired and refused." })),
 			action: Type.Union(
 				SEAT_ACTIONS.map((a) => Type.Literal(a)),
 				{ description: "pm = pin as project manager seat (one per project — hard-refused if another live PM exists, pass force to take over and demote the old PM to worker); worker = demote to worker; clear = retired alias of worker." },
@@ -480,13 +476,21 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			if (!isSeatAction(action)) {
 				return textResult(`Error: seat action takes pm | worker (got "${action}").`);
 			}
-			// 隐式本窗（identity-backfill ④）：windowId 缺省 → 本窗自证；解析失败如实拒。
-			const targetWindowId = params.windowId ?? (await s.tmux.currentWindowId());
-			if (!targetWindowId) {
-				return textResult("Error: no target window given and this process is not inside tmux (cannot self-resolve). Provide windowId.");
-			}
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行改席 = 席位治理越权，机械拒+召集引导。
 			const seatTabs = s.registry.reconcile(await s.tmux.listWindows());
+			// @N 退役单（2026-12-01）：统一寻址层；隐式本窗（identity-backfill ④）：tab 缺省 → 本窗自证。
+			let targetWindowId: string;
+			if (params.tab) {
+				const addr = resolveTabAddress(params.tab, seatTabs as AddressableRow[]);
+				if (!addr.ok) return textResult(addr.error);
+				targetWindowId = addr.row.windowId;
+			} else {
+				const selfId = await s.tmux.currentWindowId();
+				if (!selfId) {
+					return textResult("Error: no target given and this process is not inside tmux (cannot self-resolve). Provide the tab parameter.");
+				}
+				targetWindowId = selfId;
+			}
 			const m5Deny = checkHandsOnTarget("tab_seat", targetWindowId, {
 				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
 				callerProject: deriveActionCallerProject(seatTabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),

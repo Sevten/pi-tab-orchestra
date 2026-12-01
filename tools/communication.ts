@@ -50,8 +50,7 @@ import {
 } from "../questions/questions.ts";
 import { resolveOriginSessionId } from "../delivery/delivery.ts";
 import { findDeadTabIdentity, readAllTabEvents, formatDeadTabMessage } from "../domain/dead-tab-lookup.ts";
-import { aliasHintFor } from "../domain/tab-id.ts";
-import { resolveTargetRef } from "../context.ts";
+import { resolveTabAddress, type AddressableRow } from "../domain/tab-address.ts";
 import { resolveLiveTargetFromSystem, livenessViewFromSystem } from "../domain/reconcile-core.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 
@@ -96,32 +95,31 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 		label: "Steer tab mid-run",
 		description: TAB_STEER_DESCRIPTION,
 		parameters: Type.Object({
-			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
+			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window ids (@N/%N) are retired and refused." }),
 			message: Type.String({ description: "The steering message; injected into the tab's current turn when it is idle, or queued until the current tool call ends." }),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
-			// tab-id 单：T 号寻的前置解析（T 号查不到 → 报「已终止」绝不回退；@N 别名
-			// 可寻但回执附「建议改用 T号」）。
-			const refRes = resolveTargetRef(params.windowId, tabs);
-			if (refRes.kind === "terminated") return textResult(refRes.error);
-			const aliasHint = refRes.kind === "alias" ? aliasHintFor(params.windowId, tabs as never[]) : "";
+			// @N 退役单（2026-12-01）：统一寻址层（T 号/label/项目路径；@N/%N fail-closed 拒绝带真身份）。
+			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
+			if (!addr.ok) return textResult(addr.error);
+			const tabWindowId = addr.row.windowId;
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
-			const m5Deny = checkHandsOnTarget("tab_steer", params.windowId, {
+			const m5Deny = checkHandsOnTarget("tab_steer", tabWindowId, {
 				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
 				callerProject: deriveActionCallerProject(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
 				registryRows: tabs,
 			});
 			if (m5Deny) return textResult(m5Deny);
-			const resolved = resolveManagedSocket(tabs, params.windowId);
+			const resolved = resolveManagedSocket(tabs, tabWindowId);
 			if ("error" in resolved) {
-				const dead = deadTabError(params.windowId, tabs);
+				const dead = deadTabError(tabWindowId, tabs);
 				if (dead) return textResult(dead);
 				return textResult(String(resolved.error));
 			}
-			const factErr = factCheckTargetSession(params.windowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
+			const factErr = factCheckTargetSession(tabWindowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
 			if (factErr) return textResult(factErr);
 			const prefixed = `[steer from dispatcher ${basename(process.cwd())}] ${params.message}`;
 			try {
@@ -142,10 +140,10 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			// §8-9：origin→tab 消息也渲染给用户（原文只进 details，上下文留信封头）。
 			const echo: DownlinkDetails = {
 				tabLabel: resolved.label,
-				...(tabs.find((t) => t.windowId === params.windowId)?.project
-					? { tabProject: tabs.find((t) => t.windowId === params.windowId)!.project }
+				...(tabs.find((t) => t.windowId === tabWindowId)?.project
+					? { tabProject: tabs.find((t) => t.windowId === tabWindowId)!.project }
 					: {}),
-				windowId: params.windowId,
+				windowId: tabWindowId,
 				text: params.message,
 				at: new Date().toISOString(),
 			};
@@ -161,7 +159,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			return textResult(
 				// 呈现层翻译（2026-11-24 序号化三件套②）：回执里的裸 @N → 「N·窗名」人机形态。
 				translateWindowIdsInMessage(
-					steerReceiptText(resolved.label, verdict) + aliasHint,
+					steerReceiptText(resolved.label, verdict),
 					tabs,
 					new Map((await s.tmux.listWindows()).map((w) => [w.windowId, w.index] as const)),
 				),
@@ -178,7 +176,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 		label: "Send downlink message to tab",
 		description: TAB_MESSAGE_DESCRIPTION,
 		parameters: Type.Object({
-			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
+			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window ids (@N/%N) are retired and refused." }),
 			message: Type.String({ description: "Downlink message body (task instruction / follow-up)." }),
 			task: Type.Optional(
 				Type.Boolean({
@@ -191,28 +189,28 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
-			// tab-id 单：T 号寻的前置解析（同 tab_steer：终止报错 / 别名附建议）。
-			const refRes = resolveTargetRef(params.windowId, tabs);
-			if (refRes.kind === "terminated") return textResult(refRes.error);
-			const aliasHint = refRes.kind === "alias" ? aliasHintFor(params.windowId, tabs as never[]) : "";
+			// @N 退役单（2026-12-01）：统一寻址层（同 tab_steer）。
+			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
+			if (!addr.ok) return textResult(addr.error);
+			const tabWindowId = addr.row.windowId;
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
-			const m5Deny = checkHandsOnTarget("tab_message", params.windowId, {
+			const m5Deny = checkHandsOnTarget("tab_message", tabWindowId, {
 				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
 				callerProject: deriveActionCallerProject(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
 				registryRows: tabs,
 			});
 			if (m5Deny) return textResult(m5Deny);
-			const resolved = resolveManagedSocket(tabs, params.windowId);
+			const resolved = resolveManagedSocket(tabs, tabWindowId);
 			if ("error" in resolved) {
-				const dead = deadTabError(params.windowId, tabs);
+				const dead = deadTabError(tabWindowId, tabs);
 				if (dead) return textResult(dead);
 				return textResult(String(resolved.error));
 			}
-			const factErr = factCheckTargetSession(params.windowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
+			const factErr = factCheckTargetSession(tabWindowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
 			if (factErr) return textResult(factErr);
 			// 发件寻址真身校验（2026-11-20 最小修复单）：解析产物必须锚定 registry 真身，
 			// 否则拒发不落邮箱（幽灵地址邮件永不可取且无任何可见信号）。
-			const anchorError = assertDownlinkTargetAnchored(tabs, params.windowId, resolved.sessionId);
+			const anchorError = assertDownlinkTargetAnchored(tabs, tabWindowId, resolved.sessionId);
 			if (anchorError) return textResult(anchorError);
 			// 源会话坐标（2026-11-17 拍板「无条件附加」）：task:true 任务书与 tab_spawn
 			// 同口径，尾部机械追加定位坐标；task:false 通知类不占版面。
@@ -243,10 +241,10 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				// §8-9：同一条消息也回显给用户。
 				const echo: DownlinkDetails = {
 					tabLabel: resolved.label,
-					...(tabs.find((t) => t.windowId === params.windowId)?.project
-						? { tabProject: tabs.find((t) => t.windowId === params.windowId)!.project }
+					...(tabs.find((t) => t.windowId === tabWindowId)?.project
+						? { tabProject: tabs.find((t) => t.windowId === tabWindowId)!.project }
 						: {}),
-					windowId: params.windowId,
+					windowId: tabWindowId,
 					text: params.message,
 					...(params.task ? { task: true } : {}),
 					at: new Date().toISOString(),
@@ -259,11 +257,10 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				);
 				return textResult(
 					// 呈现层翻译（2026-11-24 序号化三件套②）：裸 @N → 「N·窗名」人机形态。
-				`Queued downlink ${dl.id} to ${resolved.label} (${windowDisplayForm(params.windowId, tabs, new Map((await s.tmux.listWindows()).map((w) => [w.windowId, w.index] as const)))}) in ${s.mailboxDir}; ` +
+				`Queued downlink ${dl.id} to ${resolved.label} (${addr.display}) in ${s.mailboxDir}; ` +
 						"the tab's extension claims it at session_start or within ~3s via polling and injects it as a user message " +
 						(params.task ? "verbatim (task book)." : "with a [downlink from dispatcher] prefix.") +
-						" The message was also rendered to you as a card (§8-9). No re-dispatch happened; the tab keeps its session." +
-					aliasHint,
+						" The message was also rendered to you as a card (§8-9). No re-dispatch happened; the tab keeps its session.",
 				);
 			} catch (err) {
 				return textResult(
@@ -294,7 +291,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			"no events. Before revoking or replacing an already-sent instruction, query first: unconsumed → revoke " +
 			"(physical retraction, zero pollution); consumed → dispatch a replacement task book, do NOT try revoke.",
 		parameters: Type.Object({
-			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
+			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window ids (@N/%N) are retired and refused." }),
 			query: Type.Optional(
 				Type.Boolean({
 					description:
@@ -314,23 +311,24 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
-			// tab-id 单：T 号寻的前置解析（同 steer/message）。
-			const refRes = resolveTargetRef(params.windowId, tabs);
-			if (refRes.kind === "terminated") return textResult(refRes.error);
+			// @N 退役单（2026-12-01）：统一寻址层（同 steer/message）。
+			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
+			if (!addr.ok) return textResult(addr.error);
+			const tabWindowId = addr.row.windowId;
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
-			const m5Deny = checkHandsOnTarget("tab_revoke", params.windowId, {
+			const m5Deny = checkHandsOnTarget("tab_revoke", tabWindowId, {
 				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
 				callerProject: deriveActionCallerProject(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
 				registryRows: tabs,
 			});
 			if (m5Deny) return textResult(m5Deny);
-			const resolved = resolveManagedSocket(tabs, params.windowId);
+			const resolved = resolveManagedSocket(tabs, tabWindowId);
 			if ("error" in resolved) {
-				const dead = deadTabError(params.windowId, tabs);
+				const dead = deadTabError(tabWindowId, tabs);
 				if (dead) return textResult(dead);
 				return textResult(String(resolved.error));
 			}
-			const factErr = factCheckTargetSession(params.windowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
+			const factErr = factCheckTargetSession(tabWindowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
 			if (factErr) return textResult(factErr);
 			try {
 				const allEvents = readAllTabEvents(resolveStateRoot());
@@ -398,29 +396,30 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 		label: "Abort tab's current run",
 		description: TAB_ABORT_DESCRIPTION,
 		parameters: Type.Object({
-			windowId: Type.String({ description: "tmux window id of the managed tab (from tab_board)." }),
+			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window ids (@N/%N) are retired and refused." }),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
-			// tab-id 单：T 号寻的前置解析（同 steer/message）。
-			const refRes = resolveTargetRef(params.windowId, tabs);
-			if (refRes.kind === "terminated") return textResult(refRes.error);
+			// @N 退役单（2026-12-01）：统一寻址层（同 steer/message）。
+			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
+			if (!addr.ok) return textResult(addr.error);
+			const tabWindowId = addr.row.windowId;
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
-			const m5Deny = checkHandsOnTarget("tab_abort", params.windowId, {
+			const m5Deny = checkHandsOnTarget("tab_abort", tabWindowId, {
 				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
 				callerProject: deriveActionCallerProject(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
 				registryRows: tabs,
 			});
 			if (m5Deny) return textResult(m5Deny);
-			const resolved = resolveManagedSocket(tabs, params.windowId);
+			const resolved = resolveManagedSocket(tabs, tabWindowId);
 			if ("error" in resolved) {
-				const dead = deadTabError(params.windowId, tabs);
+				const dead = deadTabError(tabWindowId, tabs);
 				if (dead) return textResult(dead);
 				return textResult(String(resolved.error));
 			}
-			const factErr = factCheckTargetSession(params.windowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
+			const factErr = factCheckTargetSession(tabWindowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
 			if (factErr) return textResult(factErr);
 			try {
 				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "abort" });
