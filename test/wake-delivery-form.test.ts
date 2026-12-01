@@ -31,7 +31,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { wakeDeliveryForm } from "../domain/board/board-render.ts";
-import { makeLiveHarness, liveCtx, sleepMs, cleanupLive } from "./helpers/live-harness.ts";
+import { makeLiveHarness, liveCtx, sleepMs, cleanupLive, waitUntil, waitAnchored, readWakeGateReasons, withTmuxUnavailable } from "./helpers/live-harness.ts";
 
 // 前台门禁（2026-11-19）：本文件用例依赖 ticker idle 注入现实行为，测试进程非前台
 // C 单（2026-11-30）：前台门禁退役；tick 注入准入改无人值守标志。
@@ -83,6 +83,7 @@ describe("idle 线接线：空唤醒不再起回合（源会话实证形态回�
 		const evDir = join(h.dir, "events", "test-wdf");
 		mkdirSync(evDir, { recursive: true });
 		const ev = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-wdf", ...e });
+		const restorePath = await withTmuxUnavailable(); // tmux 隔离：锚定链路确定性（消抖，同 board.test 公用 helper）
 		try {
 			const mod = await import("../board/board.ts");
 			(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
@@ -102,13 +103,13 @@ describe("idle 线接线：空唤醒不再起回合（源会话实证形态回�
 			await h.handlers.get("session_start")!({}, ctx);
 			resetWakeBudget();
 			resetWakeGate();
-			await sleepMs(400); // 锚定 tick（首 tick 只锚基线）
+			await waitAnchored(h); // 锚定 tick（首 tick 只锚基线；轮询等待，不依赖 tick 相位）
 			assert.equal(h.sent.length, 0, "锚定 tick 不投递");
 
 			// ① 真变化（新 deliver）→ 起回合一次
 			const fs = await import("node:fs");
 			fs.appendFileSync(join(evDir, "events.jsonl"), ev({ id: "e3", type: "deliver", tab: "web-wdf", sessionId: "s-wdf", deliveryId: "d2", kind: "结论", summary: "第二笔" }) + "\n");
-			await sleepMs(400);
+			await waitUntil(() => h.sent.length >= 1); // 真变化 → idle 起回合（变化 tick 完成即满足）
 			assert.equal(h.sent.length, 1, "真变化 → 起一次回合");
 			assert.equal(h.sent[0]!.customType, "user-message", "起回合形态（sendUserMessage）");
 			assert.match(h.sent[0]!.content, /看板唤醒/);
@@ -125,6 +126,7 @@ describe("idle 线接线：空唤醒不再起回合（源会话实证形态回�
 			// ③ 尾巴形态细节：卡片带 details.tail=true（与搭便车卡区分，看板/日志可辨）
 			for (const t of tails) assert.equal((t.details as { tail?: boolean } | undefined)?.tail, true, "免检尾巴卡自标 tail:true");
 		} finally {
+			restorePath();
 			delete process.env.PI_PPS_IDLE_PUSH_MIN;
 			cleanupLive(h);
 		}
@@ -139,6 +141,7 @@ describe("idle 线接线：空唤醒不再起回合（源会话实证形态回�
 		mkdirSync(evDir, { recursive: true });
 		const ev = (e: Record<string, unknown>): string =>
 			JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-wdf2", ...e });
+		const restorePath = await withTmuxUnavailable(); // tmux 隔离：锚定链路确定性（消抖）
 		try {
 			const mod = await import("../board/board.ts");
 			(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
@@ -158,13 +161,13 @@ describe("idle 线接线：空唤醒不再起回合（源会话实证形态回�
 			await h.handlers.get("session_start")!({}, ctx);
 			resetWakeBudget();
 			resetWakeGate();
-			await sleepMs(400); // 锚定 tick（首 tick 只锚基线）
+			await waitAnchored(h); // 锚定 tick（轮询等待，不依赖 tick 相位）
 			assert.equal(h.sent.length, 0, "锚定 tick 不投递");
 
 			// ① idle 真变化 → 起回合一次（基线锁定为当前看板行）
 			const fs = await import("node:fs");
 			fs.appendFileSync(join(evDir, "events.jsonl"), ev({ id: "e3", type: "deliver", tab: "web-wdf2", sessionId: "s-wdf2", deliveryId: "d2", kind: "结论", summary: "第二笔" }) + "\n");
-			await sleepMs(400);
+			await waitUntil(() => h.sent.length >= 1); // 真变化 → idle 起回合（变化 tick 完成即满足）
 			assert.equal(h.sent.length, 1, "真变化 → idle 起一次回合");
 			const idleTurnCount = h.sent.filter((s) => s.customType === "user-message").length;
 			assert.equal(idleTurnCount, 1);
@@ -177,8 +180,9 @@ describe("idle 线接线：空唤醒不再起回合（源会话实证形态回�
 			assert.equal(cardsAfter, cardsBefore + 1, "基线在身 + 无变化 → 搭便车仍重投（不判变）");
 
 			// ③ 变化后 input → 照发（变化不丢）
+			const beforeChange3 = h.sent.length;
 			fs.appendFileSync(join(evDir, "events.jsonl"), ev({ id: "e4", type: "deliver", tab: "web-wdf2", sessionId: "s-wdf2", deliveryId: "d3", kind: "结论", summary: "第三笔" }) + "\n");
-			await sleepMs(400); // idle 线可能先带出；无论谁带，基线都已推进
+			await waitUntil(() => h.sent.length > beforeChange3); // idle 线可能先带出；无论谁带，基线都已推进
 			const mid = h.sent.filter((s) => s.customType === "tab-counts").length + h.sent.filter((s) => s.customType === "user-message").length;
 			assert.ok(mid > 0 + idleTurnCount, "变化后至少一条投递");
 			const before2 = h.sent.length;
@@ -188,6 +192,7 @@ describe("idle 线接线：空唤醒不再起回合（源会话实证形态回�
 				"基线推进后同文本再 input 仍重投（搭便车永不因无变化跳过）",
 			);
 		} finally {
+			restorePath();
 			delete process.env.PI_PPS_IDLE_PUSH_MIN;
 			cleanupLive(h);
 		}

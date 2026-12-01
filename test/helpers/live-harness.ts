@@ -4,7 +4,7 @@
  * 与 board.test.ts 里的同名工厂逐字同源：改一处必须改另一处（两边都在断言同一套
  * 进程级判变/投递语义，口径漂移会让两侧用例互相打脸）。
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -19,6 +19,60 @@ export interface LiveHarness {
 }
 
 export const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** tmux 隔离（s1s2 合并后红测消抖，2026-11-30）：挂空 PATH 使 execTmux 的
+ * execFile("tmux") ENOENT 秒回（code 127 形态）——负载无关地消灭锚定链路上真实
+ * tmux 调用在并发全量负载下的偶发抖动。返回恢复函数，finally 调用。 */
+export async function withTmuxUnavailable(): Promise<() => void> {
+	const { mkdtempSync: mks } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const emptyPath = mks(join(tmpdir(), "pps-nopath-"));
+	const realPath = process.env.PATH;
+	process.env.PATH = emptyPath;
+	return () => {
+		process.env.PATH = realPath;
+		rmSync(emptyPath, { recursive: true, force: true });
+	};
+}
+
+/** 确定性等待：轮询直到 cond 成立或超时（替代依赖真实 tick 相位的固定 sleep——
+ *  全量并发负载下 250ms tick 可能被推迟，固定 sleep 窗偶发漏拍；fsync 抖动同源）。 */
+export async function waitUntil(cond: () => boolean, timeoutMs = 8000, step = 50): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (cond()) return;
+		await sleepMs(step);
+	}
+	throw new Error("waitUntil 超时（tick 驱动条件未在时限内成立）");
+}
+
+/** 读某状态根下全部 wake-gate 事件行的 reason（锚定/拦截/放行留痕判定口径）。 */
+export function readWakeGateReasons(root: string): string[] {
+	const out: string[] = [];
+	let slugs: string[] = [];
+	try {
+		slugs = readdirSync(join(root, "events"));
+	} catch {
+		return out;
+	}
+	for (const slug of slugs) {
+		try {
+			for (const line of readFileSync(join(root, "events", slug, "events.jsonl"), "utf8").split("\n")) {
+				if (!line.trim()) continue;
+				try {
+					const e = JSON.parse(line) as { type?: string; reason?: string };
+					if (e.type === "wake-gate" && e.reason) out.push(e.reason);
+				} catch { /* 半行（fsync 残行）：跳过 */ }
+			}
+		} catch { /* slug 无日志：继续 */ }
+	}
+	return out;
+}
+
+/** 轮询等待 pushBoard 首个合格 tick 已带基线判定（anchored 或 no-change 留痕任一）。 */
+export async function waitAnchored(h: LiveHarness, timeoutMs = 8000): Promise<void> {
+	await waitUntil(() => readWakeGateReasons(h.dir).some((r) => r === "anchored" || r === "no-change"), timeoutMs);
+}
 
 export function makeLiveHarness(): LiveHarness {
 	const dir = mkdtempSync(join(tmpdir(), "pps-board-live-"));
