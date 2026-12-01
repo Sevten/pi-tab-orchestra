@@ -2,12 +2,12 @@
  * watchdog — 扩展常驻的 tab 异常看门狗调度器（DESIGN-final §7 Phase 9，
  * ▲已决 2026-11-08：形态定为扩展常驻 setInterval，外部脚本/cron 形态退役）。
  *
- * 与邮箱轮询同级的 setInterval，随 pps 扩展生命周期启停；启用口径按**席位**
- * （handlers 的 supervisionSeatGate，2026-11-17 家族收口单）：origin 席与钉座
- * pm 席启动（PM 席名下 ⚑/欠账须有人催办），纯工人席不启动（被观察对象，也省
- * 一份 IO；tab 侧自身异常走 errorWatcher 原路），无钉座老记录回退不启动。
+ * 与邮箱轮询同级的 setInterval，随 pps 扩展生命周期启停；启用口径按**角色**
+ * （handlers 的 supervisionRoleGate，2026-11-17 家族收口单）：origin与钉定角色
+ * pm 角色启动（PM名下 ⚑/欠账须有人催办），纯工人不启动（被观察对象，也省
+ * 一份 IO；tab 侧自身异常走 errorWatcher 原路），无钉定角色老记录回退不启动。
  * 注意 tick 内的 `dispatched` 维度是「派遣 vs origin」的收件人语义，与启动
- * 门禁的席位维度是两回事。多 origin 并存时共享磁盘冷却状态天然去重。
+ * 门禁的角色维度是两回事。多 origin 并存时共享磁盘冷却状态天然去重。
  *
  * 取舍（用户知情接受）：pi 未运行时 watchdog 不工作。异常恰好发生在全部
  * pi 进程都不在的窗口，只能等下一个会话启动后的首扫补报（冷却状态在
@@ -647,7 +647,7 @@ export function inspectDownlinkVersion(
  *  ① registry：tab 会话 id → originSessionId（ownership 真源）+ 展示标签；
  *  ② mailbox 地址表：会话 id → 地址（= 该会话信箱在前缀寻址体系里的目录名）。
  *     **不能用会话 id 当邮箱名**（与 originSessionId 分属两套寻址，混用会投给不存在的会话）；
- *  ③ PM 席展示名表：会话 id → 「它派出的 tab 的 origin 标签」（看板无席位列时的展示名来源）。
+ *  ③ PM展示名表：会话 id → 「它派出的 tab 的 origin 标签」（看板无角色列时的展示名来源）。
  * 读盘失败一律当「表空」——解析不到就如实标注，回退现行为，不虚报也不猜地址。
  */
 export function resolveRecipientOnDisk(
@@ -657,13 +657,13 @@ export function resolveRecipientOnDisk(
 	mailboxDir: string,
 ): WatchRecipient {
 	const tabs: Record<string, { originSessionId?: string; label?: string }> = {};
-	const seatLabels: Record<string, string> = {};
+	const roleLabels: Record<string, string> = {};
 	try {
 		for (const t of scanRegistryTabs(root)) {
 			const sid = t.sessionFile ? sessionIdFromSessionFile(t.sessionFile) : "";
 			if (!sid) continue;
 			tabs[sid] = { ...(t.originSessionId ? { originSessionId: t.originSessionId } : {}), label: t.label };
-			if (t.originSessionId && !seatLabels[t.originSessionId]) seatLabels[t.originSessionId] = t.label;
+			if (t.originSessionId && !roleLabels[t.originSessionId]) roleLabels[t.originSessionId] = t.label;
 		}
 	} catch {
 		/* 注册表不可读：空表（解析不到 → 如实标注） */
@@ -673,7 +673,7 @@ export function resolveRecipientOnDisk(
 		signalOriginSessionId,
 		tabs,
 		mailboxes: scanMailboxAddresses(mailboxDir),
-		seatLabels,
+		roleLabels,
 	});
 }
 
@@ -874,8 +874,8 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	// tab+证据行（detail 内含失败次数/挂死时长/命令分类）+发现时间，让 origin 一眼
 	// 可处置；看板行同时标异常（双面可见）。同指纹只报一次（跨重启由 state 去重）。
 	const reportedNext: Record<string, string> = {};
-	// 收件人解析（补录四十，PM 席逐层归心）：每条信号解析成「该 tab 的 origin/PM 席」——
-	// 命中即定向投递该席邮箱；解析不到保守回退现行为（liveOrigins 校验后照旧投递），
+	// 收件人解析（补录四十，PM逐层归心）：每条信号解析成「该 tab 的 origin/PM」——
+	// 命中即定向投递该会话邮箱；解析不到保守回退现行为（liveOrigins 校验后照旧投递），
 	// 并在正文/事件里如实标注「收件人未解析」。解析结果挂到 signal.recipient 上，
 	// appendEvents 落事件时一并留痕（事故后可从事件里读回收件人链）。
 	const recipientFor = (s: WatchSignal): WatchRecipient => {
@@ -930,7 +930,7 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 		const waited = Math.round((now - pMs) / 60000);
 		onceNext[fp] = new Date(now).toISOString();
 		// 催办同样归心（补录四十收口）：催办针对同一异常信号，收件人应与首报一致——
-		// 否则「首报进 PM 席、催办回旧 origin」会把同一条异常拆到两个席位，归心半途而废。
+		// 否则「首报进 PM、催办回旧 origin」会把同一条异常拆到两个角色，归心半途而废。
 		const rcpt = recipientFor(s);
 		urged.push({
 			originSessionId: s.originSessionId,
@@ -951,8 +951,8 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	} catch {
 		/* 注册表不可读：不寄（保守，不瞎投） */
 	}
-	// 收件人解析命中（补录四十）：PM 席由 registry ownership 解析得出，按**同一个活 origin
-	// 集合**校验后定向投递（不绕过「绝不投给已死会话」这条硬规矩——解析到的席可能已退出）。
+	// 收件人解析命中（补录四十）：PM由 registry ownership 解析得出，按**同一个活 origin
+	// 集合**校验后定向投递（不绕过「绝不投给已死会话」这条硬规矩——解析到的行可能已退出）。
 	// 未解析 = 走现行为（下面 liveOrigins 过滤）。收件人表 = 投递地址 → 该地址的信号行。
 	const recipientOf = (s: WatchSignal | undefined) => (s?.recipient?.resolved ? s.recipient : undefined);
 	const liveResolved = (s: WatchSignal | undefined): boolean => {
@@ -996,7 +996,7 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 		box.kinds.add(kind);
 		byOrigin.set(origin, box);
 	};
-	// 投递地址（补录四十）：解析命中的 PM 席按该席地址定向；未解析 = 现行为（信封 origin 本址）。
+	// 投递地址（补录四十）：解析命中的 PM按该会话地址定向；未解析 = 现行为（信封 origin 本址）。
 	// 地址来自 scanMailboxAddresses（文件名前缀，与 listMailFor 同一寻址口径）。
 	const addr = scanMailboxAddresses(deps.mailboxDir);
 	for (let i = 0; i < anomalies.length; i++) {
@@ -1005,7 +1005,7 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 		const target = (r && addr[r.originSessionId]) || a.originSessionId;
 		push(target, `${a.line} {event ${idOf.get(i)}}`, "anomaly");
 	}
-	// 催办同口径归心（补录四十收口）：解析命中的 PM 席按该席地址定向，未解析 = 现行为。
+	// 催办同口径归心（补录四十收口）：解析命中的 PM按该会话地址定向，未解析 = 现行为。
 	urged.forEach((u, i) => {
 		const r = u.recipient?.resolved ? u.recipient : undefined;
 		const target = (r && addr[r.originSessionId]) || u.originSessionId;

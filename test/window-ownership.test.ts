@@ -1,11 +1,11 @@
 /**
  * 归属模型专项单测（2026-11-24 归属判定彻底重构单）。
  * 覆盖验收判据：
- * ① 本项目窗 + 本席窗 ↔ 行双向映射正确；
+ * ① 本项目窗 + 本会话窗 ↔ 行双向映射正确；
  * ② 他项目窗不入映射不计核对；
  * ③ spawn/关窗增减行同帧（渲染层读 registry+tmux 同源快照——模型一次装配）；
  * ④ 核对三态（全平静默 / 失平一行 / tmux 不可用一行）；
- * ⑤ 序号列映射正确（含本席行）。
+ * ⑤ 序号列映射正确（含本会话行）。
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -28,7 +28,7 @@ const win = (windowId: string, index: number, opts?: Partial<WindowInfo>): Windo
 const model = buildOwnershipModel;
 
 describe("归属模型：装配（唯一装配器）", () => {
-	it("①registry 行窗 + 本席窗一次装配：双向映射/序号/本席窗齐备", () => {
+	it("①registry 行窗 + 本会话窗一次装配：双向映射/序号/本会话窗齐备", () => {
 		const m = model({
 			windows: [win("@1", 1), win("@2", 2)],
 			registryRows: [
@@ -44,23 +44,23 @@ describe("归属模型：装配（唯一装配器）", () => {
 		assert.deepEqual(m.selfWindow, { windowId: "@2", index: 2 });
 	});
 
-	it("①b dead 窗不入模型；无 selfPane 不设本席窗", () => {
+	it("①b dead 窗不入模型；无 selfPane 不设本会话窗", () => {
 		const m = model({ windows: [win("@1", 1, { dead: true }), win("@2", 2)], registryRows: [{ label: "a", windowId: "@2" }] });
 		assert.deepEqual([...m.aliveWindowIds], ["@2"]);
 		assert.equal(m.selfWindow, undefined);
 	});
 
-	it("②他项目窗（不在 registry、非本席）不入映射：selfOwnedWindowCount 不计", () => {
+	it("②他项目窗（不在 registry、非本会话）不入映射：selfOwnedWindowCount 不计", () => {
 		const m = model({
 			windows: [win("@1", 1), win("@2", 2), win("@3", 3)],
 			registryRows: [{ label: "mine", windowId: "@1" }],
-			selfPane: "%3", // 本席窗 = @3
+			selfPane: "%3", // 本会话窗 = @3
 		});
-		assert.equal(selfOwnedWindowCount(m, ["mine"]), 2, "本席归属 = 行窗 @1 + 本席窗 @3；@2 不计");
+		assert.equal(selfOwnedWindowCount(m, ["mine"]), 2, "本会话归属 = 行窗 @1 + 本会话窗 @3；@2 不计");
 	});
 
-	it("②b 本席窗有 registry 行时归属窗数不双计（2026-11-26 取数面归一单④）", () => {
-		// 病灶回归锚：本席窗 @2 有 registry 行 pm-b → 行与自证同窗，归属窗数恒 1。
+	it("②b 本会话窗有 registry 行时归属窗数不双计（2026-11-26 取数面归一单④）", () => {
+		// 病灶回归锚：本会话窗 @2 有 registry 行 pm-b → 行与自证同窗，归属窗数恒 1。
 		const m = model({
 			windows: [win("@1", 1), win("@2", 2)],
 			registryRows: [
@@ -69,10 +69,10 @@ describe("归属模型：装配（唯一装配器）", () => {
 			],
 			selfPane: "%2",
 		});
-		assert.equal(selfOwnedWindowCount(m, ["worker-a", "pm-b"]), 2, "行窗 @1 + 本席窗 @2（pm-b 行与自证同窗只计一次）");
+		assert.equal(selfOwnedWindowCount(m, ["worker-a", "pm-b"]), 2, "行窗 @1 + 本会话窗 @2（pm-b 行与自证同窗只计一次）");
 	});
 
-	it("③同源快照：一次 list-windows 装配出生存集+序号+本席窗（同帧性单测锚）", () => {
+	it("③同源快照：一次 list-windows 装配出生存集+序号+本会话窗（同帧性单测锚）", () => {
 		// 同一 windows 数组喂装配器——三个出口（alive/index/self）必然同帧，不存在
 		// 「序号取第二次 tmux 调用」式漂移（旧 refreshOwnershipContext 手拼已收编）。
 		const windows = [win("@7", 7)];
@@ -103,23 +103,23 @@ describe("归属模型：判定出口", () => {
 describe("归属模型：核对三态（renderBoard 集成）", () => {
 	const snapRow = (label: string): import("../domain/board/board-render.ts").TabRecord => ({ label, project: "p", status: "running", lastAt: "" });
 
-	it("④a 全平（活窗区行数 = 本席归属窗数）→ 静默", () => {
+	it("④a 全平（活窗区行数 = 本会话归属窗数）→ 静默", () => {
 		const m = model({ windows: [win("@1", 1)], registryRows: [{ label: "a", windowId: "@1" }] });
 		const text = renderBoard([snapRow("a")], { nowMs: 0, ownershipModel: m });
 		assert.ok(!text.includes("存活核对"), `全平静默，实际：${text}`);
 	});
 
 	it("④b 失平（行在窗关 / 窗在行缺）→ 一行如实呈现", () => {
-		// 行在窗关：annotate 口径下窗口不持有 → 行折历史（活窗区 0），但本席归属窗也 0 ——
-		// 同帧口径下「行在窗关」的失平形态 = 本席窗在场而活窗区空（真实真机形态）；
-		// 「窗已关」侧由 reconcile GC 减行承接（本席窗关 → 行少 → 失平呈现）。
+		// 行在窗关：annotate 口径下窗口不持有 → 行折历史（活窗区 0），但本会话归属窗也 0 ——
+		// 同帧口径下「行在窗关」的失平形态 = 本会话窗在场而活窗区空（真实真机形态）；
+		// 「窗已关」侧由 reconcile GC 减行承接（本会话窗关 → 行少 → 失平呈现）。
 		const m1 = model({ windows: [], registryRows: [], selfPane: "%7" });
 		const t1 = renderBoard([{ label: "x", project: "p", status: "running", lastAt: "" } as never], { nowMs: 0, ownershipModel: m1, ownership: { available: true, window: 0, fresh: 0, unknown: 0, orphaned: 0, deadInferred: 0, orphanLabels: [], windowLabels: [], unknownLabels: [] } });
-		assert.ok(!t1.includes("存活核对"), "行无窗无本席窗 → 归属域全平，静默（不虚报）");
-		// 窗在行缺：本席窗在场但活窗区空（空表早退路径也须带核对行）
+		assert.ok(!t1.includes("存活核对"), "行无窗无本会话窗 → 归属域全平，静默（不虚报）");
+		// 窗在行缺：本会话窗在场但活窗区空（空表早退路径也须带核对行）
 		const m2 = model({ windows: [win("@5", 5)], registryRows: [], selfPane: "%5" });
 		const t2 = renderBoard([], { nowMs: 0, ownershipModel: m2, ownership: { available: true, window: 0, fresh: 0, unknown: 0, orphaned: 0, deadInferred: 0, orphanLabels: [], windowLabels: [], unknownLabels: [] } });
-		assert.match(t2, /存活核对：活窗区 0 ≠ 本席归属窗 1.*少 1 行（窗在而看板无行）/, t2);
+		assert.match(t2, /存活核对：活窗区 0 ≠ 本会话归属窗 1.*少 1 行（窗在而看板无行）/, t2);
 	});
 
 	it("④c tmux 不可用 → 「存活核对不可用」一行（带 ownership 时）；模型缺省 → 静默", () => {
@@ -130,13 +130,13 @@ describe("归属模型：核对三态（renderBoard 集成）", () => {
 	});
 
 	it("④d 他项目窗在场不造成假失平（机械一致拍板①的核心回归锚）", () => {
-		// 本席 1 窗 + 他项目 5 窗：旧口径数全服务器窗（0≠6 假失平），新口径只在归属域判。
+		// 本会话 1 窗 + 他项目 5 窗：旧口径数全服务器窗（0≠6 假失平），新口径只在归属域判。
 		const m = model({
 			windows: [win("@1", 1), win("@2", 2), win("@3", 3), win("@4", 4), win("@5", 5), win("@6", 6)],
 			registryRows: [{ label: "mine", windowId: "@1" }],
 		});
 		const text = renderBoard([snapRow("mine")], { nowMs: 0, ownershipModel: m });
-		assert.ok(!text.includes("存活核对"), `他项目 5 窗不得触发本席失平，实际：${text}`);
+		assert.ok(!text.includes("存活核对"), `他项目 5 窗不得触发本会话失平，实际：${text}`);
 	});
 });
 

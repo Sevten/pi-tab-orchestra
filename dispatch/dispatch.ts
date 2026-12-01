@@ -27,13 +27,13 @@ import { type Tmux } from "../infra/tabs.ts";
 import { irreversibleSection } from "./templates.ts";
 import { policyClause, type ToolPolicy } from "../core/policy.ts";
 import { sanitizeLabel } from "../core/ui-util.ts";
-import { projectHolder, pmSeatHolder, pmWorkerCoexistAllowed } from "../core/guards.ts";
+import { projectHolder, pmRoleHolder, pmWorkerCoexistAllowed } from "../core/guards.ts";
 
 /** P6: policy 走独立 env（所有派遣都受限，契约已统一为 return） */
 export const POLICY_ENV_VAR = "PI_TAB_ORCHESTRA_POLICY";
 import type { TabRegistry, TabRecord } from "../domain/registry.ts";
-import {pinSeat} from "../domain/seat.ts";
-import { recalcWindowName } from "../domain/seat-identity-backfill.ts";
+import {pinRole} from "../domain/role.ts";
+import { recalcWindowName } from "../domain/role-identity-backfill.ts";
 import { MAILBOX_DIR } from "../core/tab-env.ts";
 import { buildDownlinkEnv, DOWNLINK_ENV_VAR, writeDownlink } from "../core/tab-env.ts";
 import { EXPECTED_SILENCE_ENV_VAR, sessionIdFromSessionFile } from "../domain/snapshot.ts";
@@ -133,12 +133,12 @@ export function projectName(cwd: string): string {
 }
 
 /**
- * 派遣席位判定（SEAT-SINGLE-PM 拍板③，2026-11-16，纯函数）：任务书非空 =
+ * 派遣角色判定（ROLE-SINGLE-PM 拍板③，2026-11-16，纯函数）：任务书非空 =
  * worker（任务工人）；无任务书（route 自动供给的 clean 无 briefing / adopt 无
- * kickoff）= pm（项目管家席位）。carry 恒有正文 → worker。与 tab 侧 seatOf
+ * kickoff）= pm（项目管家角色）。carry 恒有正文 → worker。与 tab 侧 roleOf
  * （pm-charter，运行时 env+邮箱判）同口径的派遣时静态版本。
  */
-export function seatOfPlan(plan: DispatchPlan): "pm" | "worker" {
+export function roleOfPlan(plan: DispatchPlan): "pm" | "worker" {
 	const body =
 		plan.mode === "adopt"
 			? (plan.kickoff ?? "")
@@ -217,7 +217,7 @@ function clipTaskName(name: string, max = 20): string {
 
 /**
  * 分层回落标签（拍板单①，纯函数）：label 未显式指定时的生成规范——
- *   PM 席（无任务书供给）`<proj>-pm`；工人（带任务书）`<proj>-任务名`；
+ *   PM（无任务书供给）`<proj>-pm`；工人（带任务书）`<proj>-任务名`；
  *   自动认领 `<proj>-adhoc`（见 buildAutoAdoptRecord）。
  * 会话尾号哈希不再示人（registry 主键/寻址不受影响，只改显示名）。
  * 任务名取自任务书首个像目标句的行（extractGoal，零 LLM），截短防超宽；
@@ -225,7 +225,7 @@ function clipTaskName(name: string, max = 20): string {
  */
 export function layeredLabel(plan: DispatchPlan): string {
 	const proj = sanitizeLabel(projectName(plan.targetCwd));
-	if (seatOfPlan(plan) === "pm") return `${proj}-pm`;
+	if (roleOfPlan(plan) === "pm") return `${proj}-pm`;
 	const task = clipTaskName(sanitizeLabel(extractGoal(plan.mode === "adopt" ? plan.kickoff : plan.briefing)));
 	// sanitizeLabel 全非 ASCII 折叠后回落 "tab"（core/ui-util 兜底）——同样视作无任务名。
 	return task && task !== "…" && task !== "tab" ? `${proj}-${task}` : `${proj}-adhoc`;
@@ -297,8 +297,8 @@ export interface DispatchDeps {
 	onSpawnVanishedWatch?: (obs: SpawnObservation) => void;
 	/** 护栏 20 同仓并发防护钩子（注入便于单测；缺省直接用 guards.projectHolder）。 */
 	holderOf?: typeof projectHolder;
-	/** 席位唯一防护钩子（SEAT-SINGLE-PM，注入便于单测；缺省 guards.pmSeatHolder）。 */
-	pmSeatOf?: typeof pmSeatHolder;
+	/** 角色唯一防护钩子（ROLE-SINGLE-PM，注入便于单测；缺省 guards.pmRoleHolder）。 */
+	pmRoleOf?: typeof pmRoleHolder;
 	/** spawn 侧扩展版本校验（补录五十）：**在返回结果之后**异步起跑，不参与本次派遣的成败。
 	 *  缺省不装（纯单测无需真实 ctl 面）；生产由 tools/spawn 与 tools/lifecycle 注入。 */
 	spawnVersionHook?: (info: { windowId: string; label: string }) => void;
@@ -345,17 +345,17 @@ export async function dispatchToTab(
 		}
 	} catch { /* 锁面不可用：不阻断（加固面降级，主判据不变） */ }
 
-	// 席位唯一（SEAT-SINGLE-PM 拍板①，2026-11-16）：同项目已有活正席（seat=pm
-	// ∧ 未 released）时硬拒派遣路径 spawn 新管家席位。与护栏 20 正交——branch
+	// 角色唯一（ROLE-SINGLE-PM 拍板①，2026-11-16）：同项目已有活管家（role=pm
+	// ∧ 未 released）时硬拒派遣路径 spawn 新管家角色。与护栏 20 正交——branch
 	// 隔离写权，不隔离「谁是管家」，此拒不允许 branch 覆盖；手动开窗不拦。
-	if (!deps.manual && seatOfPlan(plan) === "pm") {
-		const pmHolder = (deps.pmSeatOf ?? pmSeatHolder)(deps.tabs, plan.targetCwd);
+	if (!deps.manual && roleOfPlan(plan) === "pm") {
+		const pmHolder = (deps.pmRoleOf ?? pmRoleHolder)(deps.tabs, plan.targetCwd);
 		if (pmHolder) {
 			return {
 				ok: false,
 				message:
-					`project ${plan.targetCwd} already has a live project-manager seat: tab "${pmHolder.label}" (${pmHolder.windowId}). ` +
-					"One project holds one PM seat; route to it (or focus it with /tabs) instead of spawning a second steward. " +
+					`project ${plan.targetCwd} already has a live project-manager role: tab "${pmHolder.label}" (${pmHolder.windowId}). ` +
+					"One project holds one PM role; route to it (or focus it with /tabs) instead of spawning a second steward. " +
 					"Worker dispatches (with a task book) are not blocked by this guard.",
 			};
 		}
@@ -366,14 +366,14 @@ export async function dispatchToTab(
 	// 本人在场的选择，不拦。
 	if (!deps.manual) {
 		const repoHolder = (deps.holderOf ?? projectHolder)(deps.tabs, plan.targetCwd);
-		// 护栏 20 收窄（2026-11-17 拍板，软层先行）：供给目标为 PM 席位时，同仓活
+		// 护栏 20 收窄（2026-11-17 拍板，软层先行）：供给目标为 PM 角色时，同仓活
 		// 工人窗放行——PM 不写码，无写写冲突；同仓不变式变为「至多 1 个 PM + N 个
-		// 工人」。持有者无 seat 标记按现行为拒；工人×工人维持互斥（branch 声明路径
-		// 不变）；席位唯一检查（上方）保证已有活 PM 时不再供给第二个 PM。
+		// 工人」。持有者无 role 标记按现行为拒；工人×工人维持互斥（branch 声明路径
+		// 不变）；角色唯一检查（上方）保证已有活 PM 时不再供给第二个 PM。
 		if (
 			repoHolder &&
 			!plan.branch?.trim() &&
-			!pmWorkerCoexistAllowed(repoHolder, seatOfPlan(plan))
+			!pmWorkerCoexistAllowed(repoHolder, roleOfPlan(plan))
 		) {
 			return {
 				ok: false,
@@ -475,12 +475,12 @@ export async function dispatchToTab(
 				}
 			: {}),
 		...(plan.branch?.trim() ? { branch: plan.branch.trim() } : {}),
-		// 席位标记（SEAT-SINGLE-PM 拍板③）：只记派遣路径；手动窗无 seat（普通会话）。
-		...(!deps.manual ? { seat: seatOfPlan(plan) } : {}),
+		// 角色标记（ROLE-SINGLE-PM 拍板③）：只记派遣路径；手动窗无 role（普通会话）。
+		...(!deps.manual ? { role: roleOfPlan(plan) } : {}),
 		createdAt: new Date().toISOString(),
 	});
 
-	// 窗名四段同源（窗名席段不随改席刷新·根因①，2026-11-25）：spawn 初始名只是
+	// 窗名四段同源（窗名角色段不随改角色刷新·根因①，2026-11-25）：spawn 初始名只是
 	// 裸 label（T 号在发号前不可知，四段式的寻址段拼不出来）——落地行
 	// 后立即按 recalcWindowName 同源重算 rename 一次，从源头不产「裸 label 名」
 	// 这个错名窗口期（首个 reconcile 拍前看板/寻址所见即规范名）。失败不抛

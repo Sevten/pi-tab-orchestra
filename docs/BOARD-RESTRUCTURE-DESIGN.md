@@ -1,6 +1,6 @@
 # 看板结构重构 S0 设计稿（board-restructure 单）
 
-> 作者：T·restructure-s0 工人席（worktree /tmp/wt-restructure，分支 `restructure/s0-design`）。
+> 作者：T·restructure-s0 工人（worktree /tmp/wt-restructure，分支 `restructure/s0-design`）。
 > 日期：2026-11-30。规格正本：docs/TAB-IDENTITY-AND-CONCURRENCY.md §六；诊断输入：docs/BOARD-ASSEMBLY-DIAGNOSIS.md（T169）。
 > 本稿只设计不实施。全部结论基于 origin/main d68ae32 代码实证（行号以该 HEAD 为准）。
 
@@ -168,12 +168,12 @@ board/board.ts 模块级 `let` 逐个（行号为 d68ae32）。「迁入」= S3 
 | 14 | `tailSentThisTurn` (1257) | 贴尾门铃（回合内） | 迁入 BoardState.pushBaseline.tailSentThisTurn | 回合生命周期，session_start 复位语义保留 |
 | 15 | `inboundRevision` (1264) | 旧双轨判变计数 | **退役** | 注释自证「不再参与唤醒判定」；noteInboundEvent 调用点一并删 |
 | 16 | `lastStructureKey` (1265) | 旧结构键判变遗留 | **退役**（resetWakeGate 复位点同步删） | 判变已段集化（单②），双跑确认零消费即删 |
-| 17 | `dispatchedTab` (1273) | 仅统计/兼容保留 | **退役** | 注释自证唤醒权已按席位判定（idleSeatGate） |
+| 17 | `dispatchedTab` (1273) | 仅统计/兼容保留 | **退役** | 注释自证唤醒权已按角色判定（idleRoleGate） |
 | 18 | `ownSessionId` (1275) | 唤醒域 self 排除 | 迁入 BoardState.self.ownSessionId | 身份态 |
 | 19 | `prevOwnSessionId` (1278) | 换会话判定 | 迁入 BoardState.self.prevSessionId | 同上 |
 | 20 | `ownWindowId` (1280) | 本席窗 id | 迁入 BoardState.self.windowId | TMUX_PANE 自证，快照 self 字段 |
 | 21 | `reanchorRetry` (1286) | 重锚重试回调 | 迁入 BoardState.host.reanchorRetry | 回调桥非领域态 |
-| 22 | `lastUserInputAt` (1306) | 席位修复单②输入时刻 | 迁入 BoardState.self.lastUserInputAt | error-pause/seat gate 输入 |
+| 22 | `lastUserInputAt` (1306) | 角色修复单②输入时刻 | 迁入 BoardState.self.lastUserInputAt | error-pause/role gate 输入 |
 | 23 | `wakeFingerprintOfRef` (1420) | 指纹函数回调桥 | **退役**（改 BoardState 内聚指纹纯函数 + scope 入参） | ref 桥是测试后门+执行顺序耦合；S1 指纹改纯函数 `wakeFingerprintOf(model, scope)` |
 | 24 | `currentWakeScopeRef` (1427) | 作用域回调桥 | **退役**（scope 解析进 snapshot） | 同上；snapshot.scope 承载 |
 | 25 | `activeAnomalyFingerprintsRef` (1428) | 异常指纹回调桥 | **退役**（anomaly 集入 snapshot） | 同上 |
@@ -318,7 +318,7 @@ BoardState.tick({ sessionId, entries }):
 | watchdog 五信号 | 阈值 per-tab（resolveThresholds），Map 按 label 键控 | 无规模瓶颈；校验点：turn-hung 扫描 32 活窗一轮 < tick 周期（e2e 观测） |
 | adopt 单拍上限 | ADOPT_MAX_PER_TICK=3 分拍 | 32 窗认领需 11 拍；维持不变（分拍落账是事故防线，不为规模调大），看板可显「认领排队中」 |
 | spawn 容量判定 | MAX_TABS=32（tools/spawn.ts 54） | 测试断言全部走注入 maxTabs 参数（5/8），**无产品耦合断言**——「测试断言随 32 更新」无对象（见 §八） |
-| 席位门禁/并发纪律 | workerSpawnBlockers 同项目活席全列 | 32 行遍历成本可忽略；语义不变 |
+| 角色门禁/并发纪律 | workerSpawnBlockers 同项目活窗全列 | 32 行遍历成本可忽略；语义不变 |
 | tab_board full 限量 | BOARD_FULL_LIMIT 默认/cap | 校验点：cap ≥ 32 时活窗+欠账行不被限量截断（活窗行不过滤，现状语义已保证；S2 加回归锁） |
 | 节流留痕 Map | wakeGateTraceLast 等 per-key | 32 键量级无虞；S3 迁 State 时顺带加 TTY 无关的条目上限（防长期驻留泄漏，现为无界 Map——32 并发下 32×键种仍小，列为低风险） |
 

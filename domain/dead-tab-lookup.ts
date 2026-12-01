@@ -1,7 +1,7 @@
 /**
  * dead-tab-lookup — 死 tab 结构化寻址（2026-11-22 拍板单）。
  *
- * 背景：PM 席向已关闭 tab 发 tab_message / tab_steer 时收到裸报错
+ * 背景：PM向已关闭 tab 发 tab_message / tab_steer 时收到裸报错
  * 「not a managed tab (unknown, closed, or excluded…)」——
  * 拍板形态：机械层不自动复活进程、不写邮箱寄存，但报错升级为**结构化建议**：
  * 目标会话身份（label/sessionId）、关闭时间与原因（registry 行 + close/exit

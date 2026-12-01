@@ -9,7 +9,7 @@ process.env.PI_TAB_ORCHESTRA_MAILBOX = mkdtempSync(join(tmpdir(), "pps-spawnname
 test("spawn 初始窗名 === recalcWindowName 同源重算值（根因①修复断言）", async () => {
   const { dispatchToTab } = await import("../dispatch/dispatch.ts");
   const { openRegistry } = await import("../domain/registry.ts");
-  const { recalcWindowName } = await import("../domain/seat-identity-backfill.ts");
+  const { recalcWindowName } = await import("../domain/role-identity-backfill.ts");
   const dir = mkdtempSync(join(tmpdir(), "pps-spawnname-"));
   process.env.PI_TAB_ORCHESTRA_STATE_ROOT = dir;
   try {

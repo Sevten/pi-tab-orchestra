@@ -1,10 +1,10 @@
 /**
- * seat-identity-backfill — 裸行身份回填（2026-11-20 拍板四项之一）。
+ * role-identity-backfill — 裸行身份回填（2026-11-20 拍板四项之一）。
  *
  * 背景：2026-11-20 registry 清账事故（reconcile([]) 误清，40f7891 已修）留下批
- * 裸行：`type: "auto-adopted"` 无 sessionId 无 seat（含 PM 席——route 供给建席
- * 但身份被抹）。后果：seat 门禁按 sessionId 匹配失败 → 看板定时注入 + input
- * 搭便车 + origin 预算提醒三张监督面同失（seat-gate:legacy-no-seat）。
+ * 裸行：`type: "auto-adopted"` 无 sessionId 无 role（含 PM——route 供给建管家
+ * 但身份被抹）。后果：role 门禁按 sessionId 匹配失败 → 看板定时注入 + input
+ * 搭便车 + origin 预算提醒三张监督面同失（role-gate:legacy-no-role）。
  *
  * 回填口径（纯机械自证，非猜测）：
  *   - 仅限「目标窗 == 本进程所在窗（$TMUX_PANE 解析）」的场景——本进程对自身
@@ -13,7 +13,7 @@
  *     判据（见下方 re-anchor 注释块），机械自证同一窗才更新；
  *   - sessionFile 也不回写已有值（同不变量）；sessionId 与 sessionFile 一并补齐；
  *   - 幂等：行已带身份 = 无动作；行不存在 = 无动作（如实报告）；
- *   - 每次实际回写落 system(subtype=seat-identity-backfill) 事件留痕。
+ *   - 每次实际回写落 system(subtype=role-identity-backfill) 事件留痕。
  *
  * 纯函数 + 一个写入口（backfillOwnIdentity），registry/事件由调用方注入，可单测。
  */
@@ -21,7 +21,7 @@
 import { emitEvent } from "../core/events.ts";
 import { sanitizeLabel } from "../core/ui-util.ts";
 import {type TabRecord} from "./registry.ts";
-import {resolveSeat} from "./seat.ts";
+import {resolveRole} from "./role.ts";
 
 /**
  * 同窗会话轮换再锚定（2026-11-20 缺陷②拍板）：本窗行 sessionId 过期（大管家窗
@@ -104,7 +104,7 @@ export function sessionDirSegment(sessionFile: string | undefined): string | und
 }
 
 /**
- * 本席自证回填：本窗行存在且缺 sessionId 时，用自身会话事实回写
+ * 本会话自证回填：本窗行存在且缺 sessionId 时，用自身会话事实回写
  * sessionId/sessionFile；行 sessionId 与本进程不同（同窗会话轮换）且三重机械
  * 自证齐备时，合法再锚定（更新 sessionId/sessionFile，事件留痕 action=re-anchor）。
  */
@@ -157,7 +157,7 @@ export function backfillOwnIdentity(deps: BackfillDeps, facts: OwnIdentityFacts)
 	return { backfilled: true, reason: "backfilled" };
 }
 
-/** 事件留痕（system/subtype=seat-identity-backfill）。emit 失败由调用方兜底不阻断。 */
+/** 事件留痕（system/subtype=role-identity-backfill）。emit 失败由调用方兜底不阻断。 */
 export function emitBackfillEvent(
 	record: TabRecord,
 	sessionId: string,
@@ -167,7 +167,7 @@ export function emitBackfillEvent(
 	emitEvent(
 		{
 			type: "system",
-			subtype: "seat-identity-backfill",
+			subtype: "role-identity-backfill",
 			tab: record.label,
 			...(record.project ? { project: record.project } : {}),
 			sessionId,
@@ -179,7 +179,7 @@ export function emitBackfillEvent(
 }
 
 /**
- * 再锚定事件留痕：system(subtype=seat-identity-backfill, action=re-anchor)。
+ * 再锚定事件留痕：system(subtype=role-identity-backfill, action=re-anchor)。
  * 记录旧 sessionId → 新 sessionId 换防轨迹，供回溯审计（缺陷②拍板：留痕必达）。
  */
 export function emitReanchorEvent(
@@ -190,7 +190,7 @@ export function emitReanchorEvent(
 	emitEvent(
 		{
 		type: "system",
-		subtype: "seat-identity-backfill",
+		subtype: "role-identity-backfill",
 		action: "re-anchor",
 		tab: record.label,
 		...(record.project ? { project: record.project } : {}),
@@ -204,27 +204,27 @@ export function emitReanchorEvent(
 }
 
 /* ------------------------------------------------------------------ */
-/* ② 钉座写点身份回填（同口径，目标窗 == 本进程 pane 场景）              */
+/* ② 钉定角色写点身份回填（同口径，目标窗 == 本进程 pane 场景）              */
 /* ------------------------------------------------------------------ */
 
-export interface SeatWriteBackfillOutcome {
-	/** 是否已回填（回填成功后调用方可继续原 seat 写点）。 */
+export interface RoleWriteBackfillOutcome {
+	/** 是否已回填（回填成功后调用方可继续原 role 写点）。 */
 	backfilled: boolean;
 	/** 用户可读说明（未回填时给出如实原因）。 */
 	message: string;
 }
 
 /**
- * 钉座写点（seatSetPatch 调用方）前置回填：目标行缺 sessionId 且目标窗 ==
+ * 钉定角色写点（roleSetPatch 调用方）前置回填：目标行缺 sessionId 且目标窗 ==
  * 本进程 pane → 按同①的自证口径回填；他窗缺身份 → 如实报「行缺身份，无法
  * 锚定」不猜；已有 sessionId → 无动作放行。
  */
-export function backfillForSeatWrite(
+export function backfillForRoleWrite(
 	deps: BackfillDeps,
 	facts: OwnIdentityFacts,
 	targetWindowId: string,
 	by: string,
-): SeatWriteBackfillOutcome {
+): RoleWriteBackfillOutcome {
 	if (!facts.windowId || facts.windowId !== targetWindowId) {
 		// 他窗：本进程对目标窗的会话事实无第一手知识，不猜。
 		const rows = deps.registryLoad();
@@ -233,14 +233,14 @@ export function backfillForSeatWrite(
 		if (bare) {
 			return {
 				backfilled: false,
-				message: `行 ${targetWindowId} 缺会话身份（裸行），且非本进程所在窗——无法锚定，不猜测。可切到该窗后在窗内执行 /seat，或等其 session_start 自证回填。`,
+				message: `行 ${targetWindowId} 缺会话身份（裸行），且非本进程所在窗——无法锚定，不猜测。可切到该窗后在窗内执行 /role，或等其 session_start 自证回填。`,
 			};
 		}
 		return { backfilled: false, message: "" };
 	}
 	const res = backfillOwnIdentity(deps, facts);
 	if (res.reason === "backfilled") {
-		return { backfilled: true, message: `已按本进程会话事实回填 ${targetWindowId} 的 sessionId/sessionFile（seat-identity-backfill 留痕）。` };
+		return { backfilled: true, message: `已按本进程会话事实回填 ${targetWindowId} 的 sessionId/sessionFile（role-identity-backfill 留痕）。` };
 	}
 	return { backfilled: false, message: "" };
 }
@@ -250,11 +250,11 @@ export function backfillForSeatWrite(
 /* ------------------------------------------------------------------ */
 
 /**
- * 本席自建行（backfillOwnIdentity 的 no-row 兑底）：session_start 时本窗在
+ * 本会话自建行（backfillOwnIdentity 的 no-row 兑底）：session_start 时本窗在
  * registry 零落行（用户手动开的 pi 从来没有建行入口，auto-adopted 行全部来自
  * spawn/adopt 路径）→ 用自身第一手事实（TMUX_PANE、会话 id/file、cwd、tmux 现
  * 窗名）落行。manual 形态也落 worker：无身份 ≠ PM（c53ca4a 拍板），手动窗默认
- * 零约束工人席，用户要 PM 再 /seat pm 显式升格。与既有 auto-adopt 语义不冲突：
+ * 零约束工人，用户要 PM 再 /role pm 显式升格。与既有 auto-adopt 语义不冲突：
  * type=auto-adopted 表「补录四十七默认全纳管」的来源；manual=true 表用户手开
  * （board 消费逻辑两者同权进活窗区，仅来源列区分）。
  * 纯函数：构造返回，registry.upsert 与事件由调用方执行（可单测）。
@@ -262,16 +262,16 @@ export function backfillForSeatWrite(
 /**
  * 现名剥前缀（窗名递归拼接防线，2026-11-25 PM 实机诊断随单）：用 tmux 现名当 label
  * 的落行点（selfClaimRow / attach / auto-adopt 回落）若现名已是（或漂移成）四段
- * 规范名 `T37·proj·seat·label`（或旧窗 id 前缀形态），整名落 label 会让下一轮
+ * 规范名 `T37·proj·role·label`（或旧窗 id 前缀形态），整名落 label 会让下一轮
  * recalcWindowName 把「旧名的 label 段」再拼一次 —— 前缀逐轮自我嵌套（24 字符
  * 截断封顶）。落行前机械剥掉寻址段「proj·」
- * 「seat·」三段前缀（存在才剥，剥后为空回退原名），label 段只留真实任务名。
+ * 「role·」三段前缀（存在才剥，剥后为空回退原名），label 段只留真实任务名。
  */
 export function stripWindowNamePrefixes(raw: string): string {
 	let out = raw.trim();
 	// 寻址段前缀（tab-id 单 2026-11-30 起 T37·；旧窗 id 前缀形态一并剥——存量收编）
 	out = out.replace(/^@[\d]+·/, "").replace(/^T\d+·/, "");
-	// proj·seat· 双段前缀（proj 段 [A-Za-z0-9._-]+，seat 段 pm|w，各跟一个 ·）
+	// proj·role· 双段前缀（proj 段 [A-Za-z0-9._-]+，role 段 pm|w，各跟一个 ·）
 	out = out.replace(/^[A-Za-z0-9._-]+·(?:pm|w)·/, "");
 	return out.trim() || raw.trim();
 }
@@ -294,7 +294,7 @@ export function buildSelfClaimRow(facts: {
 		...(facts.sessionFile ? { sessionFile: facts.sessionFile } : {}),
 		manual: true,
 		type: "auto-adopted",
-		seat: "worker" as const,
+		role: "worker" as const,
 		createdAt: now,
 	};
 }
@@ -401,23 +401,23 @@ export function buildProjAbbrevs(projects: readonly string[]): Map<string, strin
 }
 
 /**
- * 窗名四段规范名（终稿拍板；窗 id 退役单 2026-12-01 收敛）：`T37·<proj>·<seat>·<label>`——
+ * 窗名四段规范名（终稿拍板；窗 id 退役单 2026-12-01 收敛）：`T37·<proj>·<role>·<label>`——
  * - 寻址段：T 号（tab-id 单；行无号 → 无前缀形态，纯函数单测/无 tmux 清单不猜）；
  * - proj：项目缩写（projAbbrevBase；调用方可传 buildProjAbbrevs 产出的冲突消解映射）；
- * - seat：pm / w（worker 缩写；resolveSeat 统一尺——单字段，缺省 w）；
+ * - role：pm / w（worker 缩写；resolveRole 统一尺——单字段，缺省 w）；
  * - label：PM 行 = 项目全名（尾段）；工人行 = 行 label（任务名）；>24 字符截断加 …。
  * 拼装零 LLM，全部来自行字段；幂等。
  */
 export function formatWindowName(
-	rec: Pick<TabRecord, "seat" | "project" | "label"> & Partial<Pick<TabRecord, "tabId">>,
+	rec: Pick<TabRecord, "role" | "project" | "label"> & Partial<Pick<TabRecord, "tabId">>,
 	wid?: string,
 	abbrevs?: Map<string, string>,
 ): string {
-	// 席位模型坍缩·阶段一：单字段 seat（resolveSeat 统一尺），缺省 w。
-	const seat = resolveSeat(rec as TabRecord) === "pm" ? "pm" : "w";
+	// 角色单字段化：单字段 role（resolveRole 统一尺），缺省 w。
+	const role = resolveRole(rec as TabRecord) === "pm" ? "pm" : "w";
 	const tail = projectTail(rec.project || "");
 	const proj = abbrevs?.get(rec.project || "") ?? projAbbrevBase(rec.project || "");
-	const rawLabel = seat === "pm" ? tail : (typeof rec.label === "string" ? rec.label.trim() : "");
+	const rawLabel = role === "pm" ? tail : (typeof rec.label === "string" ? rec.label.trim() : "");
 	if (!rawLabel) return ""; // 无 label 无从判定（调用方报 no-label）
 	const clean = sanitizeLabel(rawLabel);
 	// 截断在 sanitize 之后（… 不在 sanitize 白名单，先截会被剥掉）：寻址段永不截
@@ -427,7 +427,7 @@ export function formatWindowName(
 	//（不猜号、窗 id 不示人；补号拍由窗名补刷同源重算到 T 形态）。wid 仅兼容形参。
 	void wid;
 	const prefix = typeof rec.tabId === "string" && /^T\d+$/.test(rec.tabId) ? `${rec.tabId}·` : "";
-	return `${prefix}${proj}·${seat}·${label}`;
+	return `${prefix}${proj}·${role}·${label}`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -455,18 +455,18 @@ export interface RenameOutcome {
  * 落地（c35a504）之前，原样用作窗名目标 = 收编只对「已经合名」的窗生效，
  * 自相矛盾。重算口径（只算窗名，**不改 registry label**——label 兼作看板
  * 显示与寻址键的一部分，改之牵连面大，窗名是纯显示层）：
- *   - PM 席行（单字段 seat=pm）→ `<proj>-pm`
+ *   - PM行（单字段 role=pm）→ `<proj>-pm`
  *     （proj 取行 project 路径尾段，projectName 同款）；
- *   - 其余（工人/自动认领/判不了席）→ 既有 label 原样（spawn 时已合规）。
+ *   - 其余（工人/自动认领/判不了角色）→ 既有 label 原样（spawn 时已合规）。
  *
  * 窗名四段规范名（2026-11-24 窗名格式终稿拍板；窗 id 退役单 2026-12-01 收敛）：
  * 行有 T 号时目标名形态 `T7·pto·w·fix-login`——所见即所寻址。
  * 缺省（纯函数单测/无 tmux 清单/行无号）保持无前缀形态——不猜不硬编。
- * 残行兑底（identity-backfill ②）：seat 判不了席按工人段（w）呈现，
+ * 残行兑底（identity-backfill ②）：role 判不了角色按工人段（w）呈现，
  * status/originCwd 等身份字段缺失不再阻塞窗名产出（窗名是纯显示层）。
  */
 export function recalcWindowName(
-	rec: Pick<TabRecord, "seat" | "project" | "label">,
+	rec: Pick<TabRecord, "role" | "project" | "label">,
 	wid?: string,
 ): string {
 	return formatWindowName(rec, wid);

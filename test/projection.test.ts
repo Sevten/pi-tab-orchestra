@@ -386,7 +386,7 @@ test("自产回执不生成 unacked（不生成待处置债）；读侧排除为
 	// 不带排除：原行为不变（正常 tab 回执照常成债）
 	const p0 = foldProjection(events, { now: NOW });
 	assert.equal(rowOf(p0, "a")!.unacked.size, 2);
-	// 他席 deliver 不受本席排除影响
+	// 他会话 deliver 不受本会话排除影响
 	const p2 = foldProjection(
 		[ev({ type: "spawn", tab: "b", sessionId: "OTHER" }), ev({ type: "deliver", tab: "b", sessionId: "OTHER", deliveryId: "d3", kind: "结论", settledAt: AT })],
 		{ now: NOW, excludeDeliverSessionIds: self },

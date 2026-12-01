@@ -64,7 +64,7 @@ export interface BoardView {
 	debtOnly?: boolean;
 	/** 历史折叠行数（tab_board full 限量的限量带账）。 */
 	historyFold?: { shown: number; total: number };
-	/** 本席行退出 label 查询输出（tab-board-debtids 单②）。 */
+	/** 本会话行退出 label 查询输出（tab-board-debtids 单②）。 */
 	labelFiltered?: boolean;
 	stewardView?: boolean;
 	/** 项目过滤（project 筛选）。 */
@@ -110,7 +110,7 @@ export interface BoardModel {
 	rows: TabRecord[];
 	/** 三区划分（boardZones 纯函数，一次算好）。 */
 	zones: { live: TabRecord[]; debt: TabRecord[]; history: TabRecord[] };
-	/** 头部 totals（他席管家行瘦身同源取数面）。 */
+	/** 头部 totals（他会话管家行瘦身同源取数面）。 */
 	totals: TabCounts;
 	/** 判变段（boardChangeSegments 产物——旧 boardChangeKey 出口 = changeKeyHash(changeSegs)）。 */
 	changeSegs: BoardChangeSegments;
@@ -146,14 +146,14 @@ export function buildBoardModel(input: BoardModelInput): BoardModel {
 	};
 }
 
-/** isForeignPmSeatRowByLabels 直引（model 层不复制判据；import 见下）。 */
-import { isForeignPmSeatRowByLabels } from "../scope.ts";
+/** isForeignPmRoleRowByLabels 直引（model 层不复制判据；import 见下）。 */
+import { isForeignPmRoleRowByLabels } from "../scope.ts";
 function isForeignByLabels(
 	r: { project?: string; label?: string; registryLabel?: string },
 	labelMap: Map<string, string>,
 	homeProject: string,
 ): boolean {
-	return isForeignPmSeatRowByLabels(r, labelMap, homeProject);
+	return isForeignPmRoleRowByLabels(r, labelMap, homeProject);
 }
 
 /* ------------------------------------------------------------------ */

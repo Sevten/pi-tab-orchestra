@@ -5,14 +5,14 @@
  * 1. idle 是唯一重置信号：段起点 = 最近一次 idle→running 相位跃迁（含首次启动）；
  * 2. 压缩不重置、不特判：快照层没有压缩分支（压缩不改相位 → 天然不重置）；
  * 3. steer 不重置（steer 不经过 idle，同一任务段）；
- * 4. 本席（PM 自身）同语义（selfBudget 段口径）；
+ * 4. 本会话（PM 自身）同语义（selfBudget 段口径）；
  * 5. idle 冻结段末值（segmentEndAt - segmentStartAt）；
  * 6. 会话级累计（turnCount/startedAt）不进看板，留 tab_ledger 取数；
  * 7. startedAt 语义不变（dropStaleLabelReport 消费者），段统计走独立字段。
  *
  * 覆盖：①跃迁重置 ②段内多轮累计 ③压缩条目存在不影响（无特判分支）
  * ④steer 不重置 ⑤idle 冻结 ⑥reported 冻结 ⑦segmentTurnBase 持久化/重启重置
- * ⑧本席行同语义 + 追加②四层降级 / 追加③括号时间形态。
+ * ⑧本会话行同语义 + 追加②四层降级 / 追加③括号时间形态。
  */
 
 import assert from "node:assert/strict";
@@ -165,15 +165,15 @@ test("⑦ segmentTurnBase 快照持久化/重启重置：新 SnapshotState = 新
 	}
 });
 
-test("⑧ 本席行同语义：selfBudget 段口径（经 board.ts 取数路径的快照字段）", () => {
+test("⑧ 本会话行同语义：selfBudget 段口径（经 board.ts 取数路径的快照字段）", () => {
 	const { s, clock } = mkState();
 	s.setBaseTurns(10);
 	s.onTurnStart();
 	s.onAgentStart();
 	s.onTurnStart();
 	const snap = s.render();
-	// 本席行取数 = 快照段字段（board.ts selfBudget：segmentTurns 优先于 turnCount）
-	assert.equal(snap.segmentTurns, 2, "本席行轮数 = 段内新增（非会话累计 12）");
+	// 本会话行取数 = 快照段字段（board.ts selfBudget：segmentTurns 优先于 turnCount）
+	assert.equal(snap.segmentTurns, 2, "本会话行轮数 = 段内新增（非会话累计 12）");
 	assert.notEqual(snap.segmentTurns, snap.turnCount, "与 turnCount 口径分离");
 	const live: LiveStat = {
 		phase: snap.phase,

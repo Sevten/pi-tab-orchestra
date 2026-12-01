@@ -4,7 +4,7 @@
  * 拍板原话：「任何开启的 tmux 窗口默认你都应该可以管理，默认都应该进看板。
  * 只有用户显式指定不让你碰的，才不进看板，不让你管理。」
  *
- * 本文件守的是**判定层**（纯函数）：新窗认领 / 已在册不重复 / 本席排除 /
+ * 本文件守的是**判定层**（纯函数）：新窗认领 / 已在册不重复 / 本会话排除 /
  * 排除清单（env ∪ 文件）/ 非 pi 窗不纳管 / 单拍上限与推迟 / 幂等 / 事件落盘。
  */
 
@@ -102,7 +102,7 @@ test("candidatesForAdopt: 非 pi 窗不纳管（拍板语境是 pi 会话窗）�
 	);
 });
 
-test("candidatesForAdopt: 本席永不自认领（自己管自己没有意义且会递归）", () => {
+test("candidatesForAdopt: 本会话永不自认领（自己管自己没有意义且会递归）", () => {
 	const alive = [win({ windowId: "@1" }), win({ windowId: "@2" })];
 	assert.deepEqual(
 		candidatesForAdopt({ alive, managedWindowIds: [], selfWindowId: "@1" }).map((w) => w.windowId),
@@ -244,7 +244,7 @@ test("adoptAuto: 已在 registry 的派遣行不被覆盖（自动认领绝不�
 		label: "dispatched-tab",
 		project: "/p/x",
 		originSessionId: "origin-sid",
-		seat: "worker",
+		role: "worker",
 		createdAt: "2026-11-17T00:00:00.000Z",
 	};
 	const h = harness([dispatched]);
@@ -254,7 +254,7 @@ test("adoptAuto: 已在 registry 的派遣行不被覆盖（自动认领绝不�
 		const row = h.registry.load().find((r) => r.windowId === "@1")!;
 		assert.equal(row.type, undefined, "既有行的类型不变");
 		assert.equal(row.originSessionId, "origin-sid");
-		assert.equal(row.seat, "worker");
+		assert.equal(row.role, "worker");
 	} finally {
 		rmSync(h.dir, { recursive: true, force: true });
 	}
@@ -350,7 +350,7 @@ test("resolveManageScope: registry 行（auto-adopted）→ managed，来源=aut
 	assert.ok(scope.kind === "managed" && scope.source === "auto-adopted");
 });
 
-test("resolveManageScope: 被排除 → excluded；未到认领拍 → pending-adopt；非 pi → not-pi；本席 → self", () => {
+test("resolveManageScope: 被排除 → excluded；未到认领拍 → pending-adopt；非 pi → not-pi；本会话 → self", () => {
 	const alive = [win({ windowId: "@5" }), win({ windowId: "@6" }), win({ windowId: "@7", currentCommand: "vim" }), win({ windowId: "@8" })];
 	const base = { alive, records: [], selfWindowId: "@8" };
 	const ex = resolveManageScope({ ...base, excluded: ["@5"] }, "@5");
@@ -439,7 +439,7 @@ test("attachDecision: 被 /detach 排除 → readopt（重新纳管路径）；�
 	assert.equal(fresh.kind, "adopt-pi-window");
 });
 
-test("attachDecision: 非 pi / 本席 / 死窗 / 不存在 → 显式错误", () => {
+test("attachDecision: 非 pi / 本会话 / 死窗 / 不存在 → 显式错误", () => {
 	const notPi = attachDecision([], [win({ windowId: "@5", currentCommand: "vim" })], [], "@0", "@5");
 	assert.equal(notPi.kind, "error");
 	const self = attachDecision([], [win({ windowId: "@5" })], [], "@5", "@5");
@@ -466,7 +466,7 @@ test("decideClose: 自动认领行可被关闭（这正是「默认可管理」�
 	assert.ok(force.ok && force.mode === "kill" && force.unfinished === true);
 });
 
-test("decideClose: 老 attached / 手动 / 前台窗 / 本席 仍拒绝（既有语义不变）", () => {
+test("decideClose: 老 attached / 手动 / 前台窗 / 本会话 仍拒绝（既有语义不变）", () => {
 	const base = { foregroundWindowId: "@1", ownWindowId: "@1", isIdle: true, ledgerStatus: undefined as undefined, force: false, reason: "x" };
 	const attached: TabRecord = { windowId: "@5", label: "att", project: "/p", type: "attached", createdAt: "now" };
 	assert.match((decideClose({ ...base, tab: attached }) as { error: string }).error, /attach authorizes steer\/abort only/);

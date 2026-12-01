@@ -8,7 +8,7 @@
  * ② 进程级事件链：input（搭便车）→ turn_end → idle tick 全链注入不中断、基线
  *   不丢——2026-12-01 实机「链路中断」误报的真因即全测试面停在纯函数层，无进程
  *   级链锁。idle 线在回合内不注入属设计（不误判为中断）。
- * ③ 存活核对全平静默：本席常态场景（本席窗 + registry 行窗，T 窗名 vs registry
+ * ③ 存活核对全平静默：本会话常态场景（本会话窗 + registry 行窗，T 窗名 vs registry
  *   原 label 键族）不得输出「存活核对」行——恒失平常驻噪音 bug（查表键 miss，
  *   registryLabel ?? label 同源化修复）的回归锁。
  */
@@ -104,8 +104,8 @@ test("board-same-view ②：进程级事件链 input→turn_end→idle tick 注�
 	}
 });
 
-test("board-same-view ③：本席常态场景存活核对全平静默（registryLabel 键族回归锁）", async () => {
-	// 纯函数层直证：本席窗 + worker 窗（T 窗名 ≠ registry 原 label），活窗区 2 行
+test("board-same-view ③：本会话常态场景存活核对全平静默（registryLabel 键族回归锁）", async () => {
+	// 纯函数层直证：本会话窗 + worker 窗（T 窗名 ≠ registry 原 label），活窗区 2 行
 	// 经 registryLabel 同源键查表 → 归属窗 2 → 全平 → 不输出「存活核对」行。
 	const { buildOwnershipModel } = await import("../domain/window-ownership.ts");
 	type TabRecord = import("../domain/board/board-render.ts").TabRecord;
@@ -139,7 +139,7 @@ test("board-same-view ③：本席常态场景存活核对全平静默（registr
 		ownership: { available: true, window: 2, fresh: 2, unknown: 0, orphaned: 0, orphanLabels: [], windowLabels: ["pm-orig", "worker-orig"], unknownLabels: [], deadInferred: 0 },
 		ownershipModel: m as never,
 	});
-	assert.ok(!text.includes("存活核对"), `本席常态（活窗区 ${2} = 归属窗 ${2}）必须全平静默；实际输出：\n${text}`);
+	assert.ok(!text.includes("存活核对"), `本会话常态（活窗区 ${2} = 归属窗 ${2}）必须全平静默；实际输出：\n${text}`);
 });
 
 /* ---------- 复用 board.test.ts 的 live harness 形状（最小副本，避免耦合） ---------- */
@@ -184,7 +184,7 @@ function makeLiveHarness(): LiveHarness {
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = join(dir, "tabs.json");
 	openRegistry(join(dir, "tabs.json")).upsert({
 		windowId: "@pm-harness", label: "pm-harness", project: process.cwd(), createdAt: "t",
-		sessionId: "sess-live-1", seat: "pm",
+		sessionId: "sess-live-1", role: "pm",
 	});
 	return harness;
 }

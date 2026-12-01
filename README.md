@@ -103,7 +103,7 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 | 工具 / 命令 | 一句话 |
 |---|---|
 | `tab_spawn` | 派遣新 tab（clean / adopt / carry，可钉模型与任务边界） |
-| `route` / `go` | 带话切换（接力信封必填）/ 纯切现场（零投递）——同项目多窗只认管家正席（seat=pm），非正席窗看板标「·副席」 |
+| `route` / `go` | 带话切换（接力信封必填）/ 纯切现场（零投递）——同项目多窗只认管家正席（role=pm），非管家窗看板标「·副管家」 |
 | `tab_message` | 给已有 tab 追加任务（不打断当前回合） |
 | `tab_history` | 拉取 tab 的过程/对话/分支视图（零协作前提） |
 | `tab_steer` / `tab_abort` | 打断纠偏 / 中止回合（进程留窗） |
@@ -129,14 +129,14 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 - **计数口径 = 豁免制**：豁免 `read/grep/find/ls` 与本扩展自有工具（`tab_*`/`tab_ledger`/
   `list_*`/`route`/`go` 等），**未列出的工具一律计数**（含 bash/edit/write 与任何第三方
   扩展工具如 web_search/MCP）。
-- **启用口径 = 席位**：origin 席与 registry 钉座 `seat=pm` 启用；纯 worker 席不启用
+- **启用口径 = 角色**：origin 与 registry 角色 `role=pm` 启用；纯 worker 不启用
   （受 toolPolicy 约束）；无钉座老记录保守回退不启用。
 - 配置优先级：env `PI_TAB_ORCHESTRA_ORIGIN_BUDGET`（JSON 整体覆盖）>
   项目级 `.pi/origin-budget.json` > 内置默认；字段：`enabled` / `softThreshold` /
   `exemptTools`。**显式关闭**：`{"enabled": false}`（文件或 env）。
 - 老配置兼容：`longTools`（黑名单语义）按并集并入 `exemptTools`，不崩、不会变成全豁免；
   `hardThreshold` / `maxConsecutiveBlocks` 已退役，静默容忍忽略。
-- watchdog 启用口径同此席位判据（PM 席也起 watchdog；纯 worker 席不起，tab 侧异常走
+- watchdog 启用口径同此角色判据（PM 也起 watchdog；纯 worker 不起，tab 侧异常走
   errorWatcher 原路）。
 
 ### 违规治理双层（补录五十二）
@@ -194,10 +194,10 @@ node scripts/e2e-route.ts         # 真机 e2e（隔离 tmux socket，零模型�
 | `smoke-counts.ts` | 注入面零改写（前缀字节不变、零 `context_edit`）、`turn_end` 边界、⚑ 计数真源 `countsLine` |
 | `smoke-delivery.ts` | `agent_settled` → 机械投递全回路（三种 kind + 未分类兜底） |
 | `smoke-downlink.ts` | 建窗与投递分离、任务书原样注入、取件恰好一次、队列按会话隔离、下行 TTL 收尾 |
-| `smoke-guard20-coexist.ts` | 护栏 20 收窄 × 席位唯一（PM 与同仓活工人共存放行、PM 不放松、工人×工人互斥） |
+| `smoke-guard20-coexist.ts` | 护栏 20 收窄 × 角色唯一（PM 与同仓活工人共存放行、PM 不放松、工人×工人互斥） |
 | `smoke-origin-budget.ts` | origin 回合预算：无配置场地第 3 次长动作出软提醒且不拦截、老配置字段容忍忽略 |
 | `smoke-retire.ts` | **退役≠移除**：三个退役面在**运行时注册表**里仍注册、description 即退役口径、`execute` 无投递副作用（体内零投递原语）、`--close` 保留、harvest 撤除、settle 接 |
-| `smoke-seat-pm.ts` | SEAT-SINGLE-PM 路径 A：同项目活正席时拒开新管家席、`go` 切焦零下行 |
+| `smoke-role-pm.ts` | ROLE-SINGLE-PM 路径 A：同项目活管家时拒开新管家、`go` 切焦零下行 |
 | `events-smoke.ts` | 事件日志与旧存储真机对照（`downlink`/`consume` 同 id 同序） |
 
 **不在 `npm run smoke` 内**（需 tmux/真模型故按需手动，或属归类遗留）：

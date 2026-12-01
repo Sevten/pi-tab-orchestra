@@ -1,9 +1,9 @@
 /**
- * seat-identity-backfill 单（2026-11-20 拍板四项之①②③）。
+ * role-identity-backfill 单（2026-11-20 拍板四项之①②③）。
  *
  * ① 残留裸行收编：本窗行缺 sessionId → 自证回填；已有 sessionId 的行绝不触碰。
- * ② 钉座写点回填：目标窗 == 本 pane 且缺身份 → 回填；他窗缺身份 → 如实拒。
- * ③ 本席自认领解禁：升格放行、降格/clear 拒绝（在 seat-tool.test.ts 亦覆盖，
+ * ② 钉定角色写点回填：目标窗 == 本 pane 且缺身份 → 回填；他窗缺身份 → 如实拒。
+ * ③ 本会话自认领解禁：升格放行、降格/clear 拒绝（在 role-tool.test.ts 亦覆盖，
  *    这里补回填×升格组合与事件留痕）。
  */
 import { describe, test } from "node:test";
@@ -16,10 +16,10 @@ const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-backfill-state-"));
 process.env.PI_PPS_TEST = "1";
 process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
 
-import { backfillOwnIdentity, backfillForSeatWrite, emitBackfillEvent, sessionDirSegment } from "../domain/seat-identity-backfill.ts";
+import { backfillOwnIdentity, backfillForRoleWrite, emitBackfillEvent, sessionDirSegment } from "../domain/role-identity-backfill.ts";
 // 下方 describe 内再取 selfClaimRow/buildSelfClaimRow/recalcWindowName（本文件顶部 import 集中）
-import { selfClaimRow, buildSelfClaimRow, recalcWindowName } from "../domain/seat-identity-backfill.ts";
-import { setTabSeat } from "../domain/seat.ts";
+import { selfClaimRow, buildSelfClaimRow, recalcWindowName } from "../domain/role-identity-backfill.ts";
+import { setTabRole } from "../domain/role.ts";
 import { openRegistry, type TabRecord } from "../domain/registry.ts";
 import { readEvents, resolveEventsRoot } from "../core/events.ts";
 
@@ -88,12 +88,12 @@ describe("① 残留裸行收编（backfillOwnIdentity）", () => {
 		const c = memDeps([rec({ windowId: "@9" })]);
 		assert.deepEqual(backfillOwnIdentity(c.deps, { sessionId: "s", sessionFile: undefined, windowId: "@1" }), { backfilled: false, reason: "no-row" });
 	});
-	test("emitBackfillEvent 落 system(seat-identity-backfill) 事件", () => {
+	test("emitBackfillEvent 落 system(role-identity-backfill) 事件", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pps-backfill-events-"));
 		try {
 			process.env.PI_PPS_EVENTS_PROJECT = "test-junk";
 			emitBackfillEvent(rec({ label: "w1", project: "evtest" }), "sess-ev", "session_start", dir);
-			const ev = readEvents(resolveEventsRoot("evtest", dir)).find((e) => (e as { subtype?: string }).subtype === "seat-identity-backfill");
+			const ev = readEvents(resolveEventsRoot("evtest", dir)).find((e) => (e as { subtype?: string }).subtype === "role-identity-backfill");
 			assert.ok(ev, "事件存在");
 			assert.equal(ev!.type, "system");
 			assert.equal(ev!.sessionId, "sess-ev");
@@ -165,7 +165,7 @@ describe("②' 同窗会话轮换再锚定（缺陷②，2026-11-20 拍板）", 
 		assert.equal(sessionDirSegment("/s/plain/old.jsonl"), undefined);
 		assert.equal(sessionDirSegment(undefined), undefined);
 	});
-	test("re-anchor 事件断言（落 system/subtype=seat-identity-backfill, action=re-anchor）", async () => {
+	test("re-anchor 事件断言（落 system/subtype=role-identity-backfill, action=re-anchor）", async () => {
 		const { deps } = memDeps([
 			rec({ windowId: "@0", sessionId: "old-sess", sessionFile: `/s/${DIR}/old.jsonl`, label: "steward", project: "reanchor-evtest" }),
 		]);
@@ -173,10 +173,10 @@ describe("②' 同窗会话轮换再锚定（缺陷②，2026-11-20 拍板）", 
 		try {
 			let evArgs: unknown;
 			// 用 deps.emit 替身不能验证 emitEvent 真实落盘；直接调 emitReanchorEvent 验证事件流。
-			const { emitReanchorEvent } = await import("../domain/seat-identity-backfill.ts");
+			const { emitReanchorEvent } = await import("../domain/role-identity-backfill.ts");
 			process.env.PI_PPS_EVENTS_PROJECT = "reanchor-evtest";
 			emitReanchorEvent({ windowId: "@0", label: "steward", project: "reanchor-evtest", sessionId: "old-sess" } as TabRecord, "new-sess", dir);
-			const ev = readEvents(resolveEventsRoot("reanchor-evtest", dir)).find((e) => (e as { subtype?: string }).subtype === "seat-identity-backfill" && (e as { action?: string }).action === "re-anchor");
+			const ev = readEvents(resolveEventsRoot("reanchor-evtest", dir)).find((e) => (e as { subtype?: string }).subtype === "role-identity-backfill" && (e as { action?: string }).action === "re-anchor");
 			assert.ok(ev, "re-anchor 事件存在");
 			assert.equal((ev as { oldSessionId?: string }).oldSessionId, "old-sess");
 			assert.equal((ev as { sessionId?: string }).sessionId, "new-sess");
@@ -187,29 +187,29 @@ describe("②' 同窗会话轮换再锚定（缺陷②，2026-11-20 拍板）", 
 	});
 });
 
-describe("② 钉座写点回填（backfillForSeatWrite）", () => {
+describe("② 钉定角色写点回填（backfillForRoleWrite）", () => {
 	test("目标窗 == 本 pane 且缺身份 → 回填成功", () => {
 		const { store, deps } = memDeps([rec()]);
-		const res = backfillForSeatWrite(deps, { sessionId: "sess-2", sessionFile: "/s/2.jsonl", windowId: "@1" }, "@1", "user:/seat");
+		const res = backfillForRoleWrite(deps, { sessionId: "sess-2", sessionFile: "/s/2.jsonl", windowId: "@1" }, "@1", "user:/role");
 		assert.equal(res.backfilled, true);
 		assert.match(res.message, /回填/);
 		assert.equal(store[0]!.sessionId, "sess-2");
 	});
 	test("他窗缺身份 → 如实报「无法锚定」不猜", () => {
 		const { store, deps } = memDeps([rec({ windowId: "@7", label: "w7" })]);
-		const res = backfillForSeatWrite(deps, { sessionId: "sess-2", sessionFile: undefined, windowId: "@1" }, "@7", "user:/seat");
+		const res = backfillForRoleWrite(deps, { sessionId: "sess-2", sessionFile: undefined, windowId: "@1" }, "@7", "user:/role");
 		assert.equal(res.backfilled, false);
 		assert.match(res.message, /无法锚定/);
 		assert.equal(store[0]!.sessionId, undefined, "他窗身份不被本进程伪造");
 	});
 	test("他窗已有身份 → 静默放行（空消息）", () => {
 		const { deps } = memDeps([rec({ windowId: "@7", sessionId: "x" })]);
-		const res = backfillForSeatWrite(deps, { sessionId: "sess-2", sessionFile: undefined, windowId: "@1" }, "@7", "user:/seat");
+		const res = backfillForRoleWrite(deps, { sessionId: "sess-2", sessionFile: undefined, windowId: "@1" }, "@7", "user:/role");
 		assert.equal(res.backfilled, false);
 		assert.equal(res.message, "");
 	});
-	test("组合：裸行 + setTabSeat（ownIdentity 注入）→ 门禁可解析的 sessionId 在案 + seat-set 留痕", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "pps-backfill-seat-"));
+	test("组合：裸行 + setTabRole（ownIdentity 注入）→ 门禁可解析的 sessionId 在案 + role-set 留痕", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pps-backfill-role-"));
 		try {
 			const reg = openRegistry(join(dir, "tabs.json"));
 			reg.upsert(rec({ windowId: "@3", label: "pm-w", project: "/proj/b" }));
@@ -220,11 +220,11 @@ describe("② 钉座写点回填（backfillForSeatWrite）", () => {
 				excluded: () => false,
 				ownIdentity: { sessionId: "sess-pm", sessionFile: "/s/pm.jsonl", windowId: "@3" },
 			};
-			const out = await setTabSeat(deps, "@3", "pm", "agent:tab_seat");
+			const out = await setTabRole(deps, "@3", "pm", "agent:tab_role");
 			assert.equal(out.ok, true, "③ 升格路径经回填后放行");
 			const row = reg.load().find((t) => t.windowId === "@3")!;
-			assert.equal(row.sessionId, "sess-pm", "sessionId 已回填（seat 门禁可解析）");
-			assert.equal(row.seat, "pm");
+			assert.equal(row.sessionId, "sess-pm", "sessionId 已回填（role 门禁可解析）");
+			assert.equal(row.role, "pm");
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -252,7 +252,7 @@ describe("① 认领建行（无行窗自建行）", () => {
 		assert.equal(rec.originCwd, "/opt/workspace/projects/demo");
 		assert.equal(rec.manual, true);
 		assert.equal(rec.type, "auto-adopted");
-		assert.equal(rec.seat, "worker", "手动形态也落 worker（用户拍板）");
+		assert.equal(rec.role, "worker", "手动形态也落 worker（用户拍板）");
 		assert.equal(rec.sessionId, "sess-x");
 		assert.equal(rec.sessionFile, "/s/sess-x.jsonl");
 	});
@@ -295,9 +295,9 @@ describe("① 认领建行（无行窗自建行）", () => {
 	});
 
 	test("残行兜底（②）：字段残缺行（status/originCwd 缺失）也能产出四段窗名", () => {
-		// recalcWindowName 只依赖 project/seat/label/tabId——残缺身份字段不阻塞
+		// recalcWindowName 只依赖 project/role/label/tabId——残缺身份字段不阻塞
 		const stub = { windowId: "@4", tabId: "T4", label: "demo", project: "/p/demo" } as never;
-		// 无 seat 字段（判不了席）→ w 段兜底，照产出
+		// 无 role 字段（判不了角色）→ w 段兜底，照产出
 		assert.ok(recalcWindowName(stub, "@4").startsWith("T4·"), "残行照产出四段名（T 号寻址段）");
 	});
 });
