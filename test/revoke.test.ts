@@ -358,7 +358,7 @@ test("工具接线：tab_revoke query:true → 三态清单回执，且零副作
 			const res = (await tools.get("tab_revoke")!.execute("t" as never, params as never, undefined as never, undefined as never, {} as never)) as { content?: Array<{ text?: string }> };
 			return (res.content ?? []).map((c) => c.text ?? "").join("\n");
 		};
-		const out = await run({ windowId: "@7", query: true });
+		const out = await run({ tab: "worker-q", query: true });
 		assert.match(out, /下行三态清单（worker-q/);
 		assert.match(out, /排队中 1 条/);
 		assert.match(out, new RegExp(pendingDl.id));
@@ -370,7 +370,7 @@ test("工具接线：tab_revoke query:true → 三态清单回执，且零副作
 		assert.equal(readdirSync(join(root, "mailbox")).sort().join(","), queueBefore);
 		assert.equal(readFileSync(eventsFile, "utf8"), eventsBefore);
 		// 对照：无 query 的缺省 revoke 仍物理撤回最新未消费
-		const out2 = await run({ windowId: "@7" });
+		const out2 = await run({ tab: "worker-q" });
 		assert.match(out2, /Revoked/);
 		assert.equal(listDownlinksFor(join(root, "mailbox"), sid).length, 0, "缺省 revoke 物理移除");
 	} finally {

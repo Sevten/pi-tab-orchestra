@@ -49,7 +49,7 @@ import {
 	type DownlinkDetails,
 } from "../questions/questions.ts";
 import { resolveOriginSessionId } from "../delivery/delivery.ts";
-import { findDeadTabIdentity, readAllTabEvents, formatDeadTabMessage } from "../domain/dead-tab-lookup.ts";
+import { findDeadTabIdentity, readAllTabEvents, formatDeadTabMessage, DEAD_TAB_ADVICE } from "../domain/dead-tab-lookup.ts";
 import { resolveTabAddress, type AddressableRow } from "../domain/tab-address.ts";
 import { resolveLiveTargetFromSystem, livenessViewFromSystem } from "../domain/reconcile-core.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
@@ -90,6 +90,32 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			return null; // 身份查证失败：裸报错兜底，不虚构
 		}
 	};
+		// 窗 id 退役单：统一寻址失败（no-match）时的死 tab 兜查——reconcile 每次调用
+		// 都会把死行清账，后续调用的 registry.load() 已无该行；按 ref（T号/label）在
+		// 事件流 close/exit 里兜身份，命中则返回结构化建议（本测 ⑦ 场景）。
+		const deadTabErrorByRef = (ref: string): string | null => {
+			try {
+				const events = readAllTabEvents(resolveStateRoot());
+				const hit = events
+					.filter((e) => (e.type === "close" || e.type === "exit") && (e.tab === ref || (e as { tabId?: string }).tabId === ref))
+					.sort((a, b) => (a.at ?? "") < (b.at ?? "") ? 1 : -1)[0];
+				if (!hit) return null;
+				const identity: { label?: string; sessionId?: string } = {
+					...(hit.tab ? { label: hit.tab } : {}),
+					...(typeof hit.sessionId === "string" ? { sessionId: hit.sessionId } : {}),
+				};
+				if (!identity.label && !identity.sessionId) return null;
+				const lines = [
+					`Error: tab "${ref}" is CLOSED (not running). Structured lookup follows; nothing was delivered.`,
+					`- target session: label=${identity.label ?? "(unknown)"} sessionId=${identity.sessionId ?? "(unknown)"}`,
+					identity.sessionId ? `- history: tab_history sessionId=${identity.sessionId} (read-only, works for closed tabs)` : null,
+					`- advice: ${DEAD_TAB_ADVICE}`,
+				];
+				return lines.filter((l) => l !== null).join("\n");
+			} catch {
+				return null;
+			}
+		};
 	pi.registerTool({
 		name: "tab_steer",
 		label: "Steer tab mid-run",
@@ -101,10 +127,18 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const registry = openRegistry();
-			const tabs = registry.reconcile(await s.tmux.listWindows());
 			// 窗 id 退役单（2026-12-01）：统一寻址层（T 号/label/项目路径；窗 id fail-closed 拒绝带真身份）。
-			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
-			if (!addr.ok) return textResult(addr.error);
+			// 行集 = reconcile **之前**的 registry 全量（含死行）——reconcile 会把死行清账，
+			// 先寻址后清账，死 tab 命中行 → 落下方 resolveManagedSocket 报错路径，
+			// deadTabError 结构化建议可达；活窗性仍由 reconciled 集如实校验。
+			const fullRows = registry.load() as AddressableRow[];
+			const addr = resolveTabAddress(params.tab, fullRows);
+			if (!addr.ok) {
+				const dead = deadTabErrorByRef(params.tab);
+				if (dead) return textResult(dead);
+				return textResult(addr.error);
+			}
+			const tabs = registry.reconcile(await s.tmux.listWindows());
 			const tabWindowId = addr.row.windowId;
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
 			const m5Deny = checkHandsOnTarget("tab_steer", tabWindowId, {
@@ -188,10 +222,15 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const registry = openRegistry();
+			// 窗 id 退役单（2026-12-01）：统一寻址层（同 tab_steer：先寻址后 reconcile）。
+			const fullRows = registry.load() as AddressableRow[];
+			const addr = resolveTabAddress(params.tab, fullRows);
+			if (!addr.ok) {
+				const dead = deadTabErrorByRef(params.tab);
+				if (dead) return textResult(dead);
+				return textResult(addr.error);
+			}
 			const tabs = registry.reconcile(await s.tmux.listWindows());
-			// 窗 id 退役单（2026-12-01）：统一寻址层（同 tab_steer）。
-			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
-			if (!addr.ok) return textResult(addr.error);
 			const tabWindowId = addr.row.windowId;
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
 			const m5Deny = checkHandsOnTarget("tab_message", tabWindowId, {
@@ -312,7 +351,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
 			// 窗 id 退役单（2026-12-01）：统一寻址层（同 steer/message）。
-			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
+			const addr = resolveTabAddress(params.tab, openRegistry().load() as AddressableRow[]);
 			if (!addr.ok) return textResult(addr.error);
 			const tabWindowId = addr.row.windowId;
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
@@ -403,7 +442,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
 			// 窗 id 退役单（2026-12-01）：统一寻址层（同 steer/message）。
-			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
+			const addr = resolveTabAddress(params.tab, openRegistry().load() as AddressableRow[]);
 			if (!addr.ok) return textResult(addr.error);
 			const tabWindowId = addr.row.windowId;
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。

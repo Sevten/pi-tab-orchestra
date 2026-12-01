@@ -5,7 +5,7 @@
  * 误投 adaptixc2 工人席（av-evasion-c2 @137）。本单锁四条判据：
  * 1. 路径寻址无 PM 席 → 拒 + 引导（seat:"pm" 建席 / 直寻逃生门），不落供给；
  * 2. 多活席含 PM 席 → 自动选 PM 席；
- * 3. @N/label 直寻逃生门：放行 + 回执附「⚠ 非管家席直投」标注 + 事件留痕；
+ * 3. T 号/label 直寻逃生门：放行 + 回执附「⚠ 非管家席直投」标注 + 事件留痕；@N/%N fail-closed 拒绝；
  * 4. go 同口径（纯切换也过 seat 判定）。
  */
 import assert from "node:assert/strict";
@@ -93,7 +93,7 @@ test("方案甲①：路径寻址命中 worker 席（唯一活记录）→ 拒 +
 		assert.equal(out.ok, false);
 		assert.match(out.message, /no PM seat is live/);
 		assert.match(out.message, /seat: "pm"/);
-		assert.match(out.message, /address the window directly/);
+		assert.match(out.message, /route by tab id or label/);
 		assert.equal(provisionCalled, 0, "不落供给（guard 20 会拦）");
 		assert.equal(tmux.calls.length, 0, "不切焦点");
 	} finally {
@@ -141,15 +141,15 @@ test("方案甲②：多活席含 PM 席 → 路径寻址自动选 PM 席（不�
 
 /* ③ 直寻逃生门：放行 + 标注 --------------------------------------------- */
 
-test("方案甲③：@N 直寻命中 worker → 放行投递，回执含「⚠ 非管家席直投」标注，事件留痕", async () => {
+test("方案甲③：T 号直寻命中 worker → 放行投递，回执含「⚠ 非管家席直投」标注，事件留痕；@N 拒绝", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-rsg-escape-"));
 	try {
 		const tmux = fakeTmux([{ windowId: "@11", name: "proj-a-w1" }]);
 		const deps = depsFor(dir, [
 			rec({ windowId: "@self", label: "steward", project: "/steward" }),
-			rec({ windowId: "@11", label: "proj-a-w1", project: "/proj/a", seat: "worker", sessionId: "w1", sessionFile: "/s/w1.jsonl" }),
+			rec({ windowId: "@11", label: "proj-a-w1", project: "/proj/a", seat: "worker", sessionId: "w1", sessionFile: "/s/w1.jsonl", tabId: "T11" }),
 		], tmux);
-		const out = await runRoute(deps, { target: "@11", message: "带话" });
+		const out = await runRoute(deps, { target: "T11", message: "带话" });
 		assert.equal(out.ok, true, out.message);
 		assert.match(out.message, /⚠ 非管家席直投/, "回执附标注");
 		assert.ok(out.message.includes(NON_STEWARD_DIRECT_NOTE.split(":")[0]!.trim()));
@@ -168,9 +168,9 @@ test("方案甲③：@N 直寻命中 worker → 放行投递，回执含「⚠ �
 			const tmux2 = fakeTmux([{ windowId: "@12", name: "proj-a-pm" }]);
 			const deps2 = depsFor(dir2, [
 				rec({ windowId: "@self", label: "steward", project: "/steward" }),
-				rec({ windowId: "@12", label: "proj-a-pm", project: "/proj/a", seat: "pm", sessionId: "a-pm", sessionFile: "/s/a-pm.jsonl" }),
+				rec({ windowId: "@12", label: "proj-a-pm", project: "/proj/a", seat: "pm", sessionId: "a-pm", sessionFile: "/s/a-pm.jsonl", tabId: "T12" }),
 			], tmux2);
-			const out2 = await runRoute(deps2, { target: "@12", message: "带话" });
+			const out2 = await runRoute(deps2, { target: "T12", message: "带话" });
 			assert.equal(out2.ok, true);
 			assert.ok(!out2.message.includes("⚠ 非管家席直投"), "PM 席直寻无标注");
 		} finally {
@@ -183,20 +183,20 @@ test("方案甲③：@N 直寻命中 worker → 放行投递，回执含「⚠ �
 
 /* ④ go 同口径 ----------------------------------------------------------- */
 
-test("方案甲④：go（纯切换）同口径——路径寻址无 PM 席拒；@N 直寻放行无门", async () => {
+test("方案甲④：go（纯切换）同口径——路径寻址无 PM 席拒；T 号直寻放行无门", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pps-rsg-go-"));
 	try {
 		const tmux = fakeTmux([{ windowId: "@11", name: "proj-a-w1" }]);
 		const deps = depsFor(dir, [
 			rec({ windowId: "@self", label: "steward", project: "/steward" }),
-			rec({ windowId: "@11", label: "proj-a-w1", project: "/proj/a", seat: "worker", sessionId: "w1", sessionFile: "/s/w1.jsonl" }),
+			rec({ windowId: "@11", label: "proj-a-w1", project: "/proj/a", seat: "worker", sessionId: "w1", sessionFile: "/s/w1.jsonl", tabId: "T11" }),
 		], tmux);
 		// go 路径寻址：过 seat 判定 → 拒
 		const denied = await runRoute(deps, { target: "/proj/a" });
 		assert.equal(denied.ok, false);
 		assert.match(denied.message, /no PM seat is live/);
-		// go 直寻：逃生门放行（纯切，无信无标注行内容差异，但照常切焦点）
-		const go = await runRoute(deps, { target: "@11" });
+		// go 直寻（T 号）：逃生门放行（纯切，无信无标注行内容差异，但照常切焦点）
+		const go = await runRoute(deps, { target: "T11" });
 		assert.equal(go.ok, true, go.message);
 		assert.deepEqual(tmux.calls.slice(-1), ["focus:@11"]);
 		// go 多活席含 PM 席：自动选 PM 席

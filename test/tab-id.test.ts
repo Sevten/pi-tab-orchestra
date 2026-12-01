@@ -1,11 +1,11 @@
 /**
- * tab-id 单（TAB-IDENTITY §一，2026-11-30）：T 序号替代 @N 作为 tab 标识。
+ * tab-id 单（TAB-IDENTITY §一，2026-11-30）：T 序号作为 tab 标识（窗 id 退役单 2026-12-01 收敛呈现）。
  * 断言：
  * - A1 换窗保号寻的成功（resolveTabIdRow 按 tabId 命中行，行 windowId 现查）；
  * - A2 会话替换后旧号报「已终止」不投递（行 tabId 清位 → 查不到）；
  * - A3 重启不复用号（counter 持久单调）；counter 缺失按现有最大号+1 且留痕
  *   （tab-id 事件 action=bootstrap）；损坏 fail-closed 报错不猜号；
- * - A4 @N 别名寻的回执带建议（aliasHintFor）。
+ * - A4 [退役] 窗 id 别名路径已删除；aliasHintFor 仅存测试引用。
  * 全套单测：发号锁、幂等惰性发号、upsert/patch/adoptIfAbsent 自动补号、
  * 窗名/呈现层 T 形态。
  */
@@ -181,14 +181,14 @@ describe("tab-id 解析与断言", () => {
 		assert.equal(resolveTabIdRow(closed as never[], "T4"), null);
 	});
 
-	test("A4 @N 别名 hint：命中行带 T 号 → 建议文案；无号 → 空串", () => {
+	test("A4 [退役保留] aliasHintFor：命中行带 T 号 → 建议文案；无号 → 空串", () => {
 		const rows = [row({ windowId: "@9", tabId: "T4", label: "x" })];
 		assert.match(aliasHintFor("@9", rows as never[]), /prefer its tab id T4/);
 		const noId = [row({ windowId: "@9", label: "x" })];
 		assert.equal(aliasHintFor("@9", noId as never[]), "");
 	});
 
-	test("形态判定：T 号 / @N / 其他", () => {
+	test("形态判定：T 号 / 窗 id / 其他", () => {
 		assert.ok(isTabIdRef("T37"));
 		assert.ok(!isTabIdRef("@37"));
 		assert.ok(!isTabIdRef("37"));
@@ -196,7 +196,7 @@ describe("tab-id 解析与断言", () => {
 		assert.ok(!isWindowIdRef("T37"));
 	});
 
-	test("寻的前置解析：T 号未命中 → terminated；@N → identity（旧路）", async () => {
+	test("寻的前置解析（退役保留）：T 号未命中 → terminated；窗 id → identity（旧路）", async () => {
 		const { resolveTargetRef } = await import("../context.ts");
 		const tabs = [row({ windowId: "@9", tabId: "T4", label: "x" })];
 		assert.equal(resolveTargetRef("@9", tabs as never[]).kind, "identity");
@@ -208,22 +208,22 @@ describe("tab-id 解析与断言", () => {
 });
 
 describe("tab-id 呈现层", () => {
-	test("窗名：有 T 号 → T37·proj·w·label；无号回退 @N；strip 双形态", () => {
+	test("窗名：有 T 号 → T37·proj·w·label；无号无前缀（窗 id 不示人）；strip 双形态", () => {
 		const withT = formatWindowName({ seat: "worker", project: "/x/a", label: "fix", tabId: "T7" }, "@2");
 		assert.equal(withT, "T7·a·w·fix");
 		const noT = formatWindowName({ seat: "worker", project: "/x/a", label: "fix" }, "@2");
-		assert.equal(noT, "@2·a·w·fix");
+		assert.equal(noT, "a·w·fix", "无 T 号 → 无寻址段前缀（窗 id 退役单 2026-12-01）");
 		assert.equal(stripWindowNamePrefixes("T7·a·w·fix"), "fix");
-		assert.equal(stripWindowNamePrefixes("@2·a·w·fix"), "fix");
+		assert.equal(stripWindowNamePrefixes("@2·a·w·fix"), "fix", "旧窗 id 前缀形态仍可剥（存量收编）");
 		assert.ok(hasIndexPrefix("T7·a·w·fix", "@7"), "T 形态算合规前缀");
 	});
 
-	test("回执呈现：windowDisplayForm/translate 用 T 号，无号回退 @N", () => {
+	test("回执呈现：windowDisplayForm/translate 用 T 号；无号行只显 label/不替换", () => {
 		const rows = [{ windowId: "@5", label: "task", tabId: "T11" }, { windowId: "@6", label: "old" }];
 		assert.equal(windowDisplayForm("@5", rows as never[]), "T11·task");
-		assert.equal(windowDisplayForm("@6", rows as never[]), "@6·old");
+		assert.equal(windowDisplayForm("@6", rows as never[]), "old", "无号只显 label");
 		const msg = translateWindowIdsInMessage("check @5 and @6", rows as never[]);
 		assert.ok(msg.includes("T11·task"));
-		assert.ok(msg.includes("@6·old"));
+		assert.ok(msg.includes("@6"), "无号行不替换（不猜号）");
 	});
 });
