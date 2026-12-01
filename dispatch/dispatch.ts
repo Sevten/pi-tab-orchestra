@@ -481,7 +481,7 @@ export async function dispatchToTab(
 	});
 
 	// 窗名四段同源（窗名席段不随改席刷新·根因①，2026-11-25）：spawn 初始名只是
-	// 裸 label（windowId 在 tmux 应答前不可知，四段式的 @N 段拼不出来）——落地行
+	// 裸 label（T 号在发号前不可知，四段式的寻址段拼不出来）——落地行
 	// 后立即按 recalcWindowName 同源重算 rename 一次，从源头不产「裸 label 名」
 	// 这个错名窗口期（首个 reconcile 拍前看板/寻址所见即规范名）。失败不抛
 	// （显示层；reconcile 补刷兜底）。

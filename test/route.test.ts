@@ -132,24 +132,26 @@ test("resolveRouteTarget: 多 tab 同项目 → 歧义报错列出候选 label",
 
 /* 三缺陷单（2026-11-21 真机实证）-------------------------------------- */
 
-test("三缺陷① windowId 直达：@N/%N 命中活窗绕过席位过滤（worker 也直达）", () => {
+test("三缺陷①（窗 id 退役单 2026-12-01）：T 号直达绕过席位过滤；窗 id 形态 fail-closed 拒绝带真身份", () => {
 	const live = new Set(["@0", "@79"]);
 	const records = [
-		rec({ windowId: "@0", label: "pi", project: "/opt/workspace/steward" }),
-		rec({ windowId: "@79", label: "pi", project: "/proj/x", seat: "worker", sessionId: "x-1", sessionFile: "/s/x.jsonl" }),
+		rec({ windowId: "@0", label: "pi", project: "/opt/workspace/steward", tabId: "T2" }),
+		rec({ windowId: "@79", label: "pi", project: "/proj/x", seat: "worker", sessionId: "x-1", sessionFile: "/s/x.jsonl", tabId: "T9" }),
 	];
-	for (const wid of ["@0", "@79"]) {
-		const r = resolveRouteTarget(records, wid, live);
-		assert.ok(r.ok, wid);
-		assert.equal(r.ok ? r.record.windowId : "", wid);
+	// T 号直达（显式指向，worker 也直达——逃生门语义保留）
+	for (const tid of ["T2", "T9"]) {
+		const r = resolveRouteTarget(records, tid, live);
+		assert.ok(r.ok, tid);
+		assert.ok(r.ok && records.find((rec) => rec.tabId === tid) === r.record);
 	}
+	// 窗 id 形态退役 → fail-closed 拒绝（真身份回执：T 号 + label）
+	const at = resolveRouteTarget(records, "@79", live);
+	assert.equal(at.ok, false);
+	assert.match(at.ok ? "" : at.error, /retired/);
+	assert.match(at.ok ? "" : at.error, /T9/, "真身份回执带 T 号");
 	const pct = resolveRouteTarget(records, "%2", live);
-	assert.equal(pct.ok, false); // registry 记的是 @N，%N 未命中 → 如实报错
-	assert.match(pct.ok ? "" : pct.error, /no live window %2/);
-	// windowId 不存在 → 如实报错并列活窗
-	const missing = resolveRouteTarget(records, "@99", live);
-	assert.equal(missing.ok, false);
-	assert.match(missing.ok ? "" : missing.error, /@0, @79/);
+	assert.equal(pct.ok, false);
+	assert.match(pct.ok ? "" : pct.error, /retired/);
 });
 
 test("三缺陷② 活窗在但席位不合格：runRoute 如实报错含引导，不落 auto-provision（方案甲：路径寻址改为 PM 席引导）", async () => {
@@ -177,9 +179,9 @@ test("三缺陷② 活窗在但席位不合格：runRoute 如实报错含引导�
 		assert.equal(out.ok, false);
 		assert.match(out.message, /live tab exists/);
 		// 方案甲（2026-11-24 拍板）：路径寻址命中非 PM 席 → PM 席专用引导（seat:"pm"
-		// 建席 / 直寻逃生门）；label 寻址（本测旧口径）维持 /seat pm + route <windowId>。
+		// 建席 / 直寻逃生门）；窗 id 退役单后引导走 tab id 直寻。
 		assert.match(out.message, /\/seat pm/);
-		assert.match(out.message, /route <@N window id>/);
+		assert.match(out.message, /tab id or label/);
 		assert.equal(provisionCalled, 0, "不落供给");
 		assert.equal(readdirSync(dir).filter((f) => f.startsWith("dl-")).length, 0, "不投递");
 	} finally {
@@ -198,7 +200,7 @@ test("三缺陷③ 同 label 两窗：歧义报错列 project + windowId，引�
 	assert.match(r.error, /ambiguous label pi/);
 	assert.match(r.error, /@0, \/opt\/workspace\/steward/);
 	assert.match(r.error, /@79, \/proj\/x/);
-	assert.match(r.error, /route <windowId>/);
+	assert.match(r.error, /route by tab id/);
 });
 
 function fakeTmux(extraWindows: string[] = []) {

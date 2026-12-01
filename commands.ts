@@ -296,7 +296,7 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 				"user:/seat",
 				{ force: /\s--force|^--force/.test(raw) || false },
 			);
-			// 呈现层翻译（2026-11-24 序号化三件套②）：回执里的裸 @N → 「N·窗名」人机形态
+			// 呈现层翻译（三件套②；窗 id 退役单收敛）：回执里的裸窗 id → 「T号·窗名」人机形态
 			// （内部寻址 id 不变，事件层保留原始形态）。
 			notifyQuiet(
 				ctx,

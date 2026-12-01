@@ -235,7 +235,7 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 			aliveWindowIds: m.aliveWindowIds,
 			legacy: m.legacy,
 			available: true,
-			// tab-id 单（2026-11-30）：序号列取数源 = tabIdByLabel（T 号口径，@N 降兼容）。
+			// tab-id 单（2026-11-30）：序号列取数源 = tabIdByLabel（T 号口径）。
 		};
 		ownershipCtxFetchedAt = Date.now();
 		// 存活反投影同步装配（ownership-facts-reprojection 单①）：同一份 tmux 清单
@@ -483,7 +483,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	if (pane?.startsWith("%") && ownership?.available) {
 		// registry 现势 label→windowId 补全（board-assembly-regression 单②终稿）：
 		// ownership 刷新竞态窗口内 windowIdByLabel 缺行 → 归属判定 verdict=fresh，
-		// spawn 后首拍新工人行进历史区（@106 实证）。registry 是 label→windowId 的
+		// spawn 后首拍新工人行进历史区（实证）。registry 是 label→windowId 的
 		// 单一真源：逐行补缺（不覆盖已判定的映射），本席窗（TMUX_PANE 自证）行
 		// 补进 aliveWindowIds（本席窗必有进程）。不猜不硬编：registry 失明 = 不动。
 		try {
@@ -1002,17 +1002,12 @@ export function assembleRenderInputs(
 		: undefined;
 	// 本席判定集补登记：registry 行 label（渲染层 selfIds 命中按 sessionId ?? label 判）。
 	if (selfRegRow) selfIds.add(selfRegRow.label);
-	// 序号列（@N 口径）：归属模型在场且 windowIdByLabel 非空即出现（两线同口径）。
-	const windowIdByLabelOut = lastOwnershipModel?.available && lastOwnershipModel.windowIdByLabel.size > 0
-		? lastOwnershipModel.windowIdByLabel
-		: undefined;
 	const inputs: BoardRenderInputs = {
 		now: new Date(nowMs).toISOString(),
 		nowMs,
 		recentWindowMs: resolveRecentWindowMs(process.env),
 		...(ownership ? { ownership } : {}),
-		...(windowIdByLabelOut ? { windowIdByLabel: windowIdByLabelOut } : {}),
-		// tab-id 单（2026-11-30）：T 号取数源随归属模型下发（行无号如实缺）。
+		// tab-id 单（2026-11-30；窗 id 退役单归一）：T 号取数源随归属模型下发（行无号如实缺）。
 		...(lastOwnershipModel?.available ? { tabIdByLabel: lastOwnershipModel.tabIdByLabel } : {}),
 		...(lastOwnershipModel?.available ? { ownershipModel: lastOwnershipModel } : {}),
 		...(opts?.projectionDegraded ? { projectionDegraded: opts.projectionDegraded } : {}),

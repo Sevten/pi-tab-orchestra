@@ -117,7 +117,7 @@ export interface ScopeFilterResult<R> {
  * registry 现势记录里找 seat=pm 那条（单一 project 键，projectKey 归一比较），
  * 再断言**本行就是该记录**——行 label 与 registry 记录 label 逐字符等值
  * （显示面 displayLabelFix 已把行 label 翻译为 registry 现势名，同源成立；
- * identity 列 @N 不参与）。任一环节对不上：行 project/label 缺失、registry
+ * identity 列不参与）。任一环节对不上：行 project/label 缺失、registry
  * 失明、无 PM 记录、label 不等 → fail-closed 不放行，无任何兜底链（用户已否）。
  * 旧口径「项目有 PM 席即整项目放行」丢行身份，致同项目工人行（@13/@77）泄漏
  * 上看板——本判据修复。纯函数（path 可注入测试）。
@@ -144,7 +144,7 @@ export function isPmSeatRow(
 		const sameProject = rows.filter((t) => t.project && projectKey(t.project) === projectKey(rp));
 		const pmRec = sameProject.find((t) => t.seat === "pm");
 		if (!pmRec) return false; // 该项目无 PM 席记录：fail-closed
-		// 行身份对账：本行必须就是那条 PM 席记录（label 等值，@N 不参与）
+		// 行身份对账：本行必须就是那条 PM 席记录（label 等值）
 		return pmRec.label === lb;
 	} catch {
 		return false;
