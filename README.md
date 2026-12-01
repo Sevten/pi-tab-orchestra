@@ -24,7 +24,7 @@ alias pi='tmux new-session -A -s pi-main pi'
 
 > “去 /path/to/api 修一下登录 bug，修完汇报。”
 
-agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的回复会作为卡片自动出现在你面前（不触发额外的 LLM 回合），问题会标 `@N` 等你直接答 `@N <答复>`。随时 `/tab-board` 看全局，`/tabs` 切进 tab 亲自接管。
+agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的回复会作为卡片自动出现在你面前（不触发额外的 LLM 回合），问题会带提问编号（`@n`），你直接答 `@n <答复>` 即可送达该 tab（编号与 tmux 窗 id 无关）。随时 `/tab-board` 看全局，`/tabs` 切进 tab 亲自接管。
 
 ## 一个典型的工作流
 
@@ -53,7 +53,7 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 
 **监督与处置** — watchdog 常驻只盯纯异常五信号（err-burst / provider-error / tool-void-burst / out-stuck / turn-hung），状态提醒类永不打扰、只上看板；err-burst 口径注：纪律闸拒绝（bash 预算闸次数/时间维 block，anomaly-signal-hygiene 2026-11-29）不构成异常、不计 failStreak——闸拦住→agent 按指引收尾是机制正常工作；`tab_ack` 投递处置台账（已交付/欠账/追问/放弃），死信与 GC 一条 `--void-stale` / `--gc-*` 收拾干净。
 
-**默认全纳管** — 任何 tmux 里跑着的 pi 窗口都被自动认领进看板与工具面（来源标「自动」，约 15s 内，每拍至多 3 窗），无需 `/attach`；用户显式说「不让碰」的窗才例外：`/detach <windowId>`（临时/持久，进程不动）或 `PI_PPS_UNMANAGED_WINDOWS="@1,@5"`（env 持久排除）。非 pi 窗口（bash/vim 等）不在纳管范围。
+**默认全纳管** — 任何 tmux 里跑着的 pi 窗口都被自动认领进看板与工具面（来源标「自动」，约 15s 内，每拍至多 3 窗），无需 `/attach`；用户显式说「不让碰」的窗才例外：`/detach <tab>`（按 T 号或 label；临时/持久，进程不动）或 `PI_PPS_UNMANAGED_WINDOWS` env 持久排除（tmux 窗 id 形态——tmux 协议层自证）。非 pi 窗口（bash/vim 等）不在纳管范围。
 
 **手动协作同样一等公民** — `/tabs` 手动开/切/关/排除，`/attach` 把被 `/detach` 的窗重新纳管（与 `/detach` 成对），`/handoff` 前台切换带机械交接简报、回来时自动出回执；`tab_reopen` 零注入重开旧会话供浏览。
 
@@ -87,7 +87,7 @@ agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的�
 
 - pi 必须运行在 tmux 内，否则 tab 功能不可用（明确报错，无降级）
 - 一个会话文件同时只能被一个 pi 进程打开（ownership 守门 + session 锁 fail-closed，重复派遣/双 claim 会被拒绝）
-- **持久引用用 label/项目路径；`@N` 只用于「此刻正看着的窗」的即时动作**（2026-11-29 拍板）：`@N` 是 tmux window id 而非 index，会话被 `/resume`、`/new` 换掉后旧上下文里「@N 是某席」的记忆不可信——所有吃 windowId 的入口核验窗内现行 session（机械探针），绑定不符明确拒绝且回执带真身份（label/项目/席/短 session id）；看板活窗行附短 session id 供核对
+- **tab 寻址 = T 号 / label / 项目路径；tmux 窗 id（`@N`/`%N`）已彻底退役**（2026-12-01 拍板，承接 2026-11-29 拍板与 TAB-IDENTITY 规格）：所有工具的目标参数是 `tab`（T 号、label 精确/唯一前缀、或项目路径）；传窗 id/pane id 明确拒绝且回执带真身份（该窗现行 T 号 + label，fail-closed 迁移自 2026-11-29 绑定核验）。T 号绑定 sessionId 而非窗口：换窗保号、换会话作废；`/resume`、`/new` 换掉会话后旧引用不可信——机械探针核验窗内现行 session，绑定不符拒绝；看板序号列即 T 号，所见即所寻址
 - 升级扩展后需重载 pi / 重启 `pi-web-sessiond`（长宿主进程的模块缓存不自动刷新；新版 watchdog 有版本自保，发现不一致会自停并提示）
 - 依赖：tmux、全局安装的 pi
 
