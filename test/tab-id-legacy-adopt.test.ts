@@ -1,9 +1,9 @@
 /**
- * tab-id 存量收编回归锁（2026-12-01 用户实证 reload 后老窗序号列/窗名仍 @N 形态）：
+ * tab-id 存量收编回归锁（2026-12-01 用户实证 reload 后老窗序号列/窗名仍旧形态）：
  *
  * 病灶：老行（reload 前在册）无 tabId = 惰性待发，但惰性发号只在 registry 写路径
- * 触发——纯渲染 tick 永不触碰 → formatWindowName 回退 @N 形态 → 补刷「现名 ===
- * 重算值」判据下目标仍是 @N 形态（与老窗名相等）→ 零任务，老窗永不收编 T 形态。
+ * 触发——纯渲染 tick 永不触碰 → formatWindowName 回退无前缀形态 → 补刷「现名 ===
+ * 重算值」判据下目标仍非 T 形态（与老窗名相等）→ 零任务，老窗永不收编 T 形态。
  *
  * 修法：reconcile 窗名补刷规划前对「tmux 在场 ∧ 无 tabId」行做一次同源惰性发号
  *（registry.patch 同一锁内路径，幂等）。
@@ -42,7 +42,7 @@ function cleanup(dir: string) {
 test("存量收编①：reconcile 后 reload 前老行（无 tabId）惰性发号，补刷目标名 = T 形态", async () => {
 	const h = harness();
 	try {
-		// 老行：无 tabId（reload 前在册），窗名仍是 @N 旧形态
+		// 老行：无 tabId（reload 前在册），窗名仍是旧前缀形态
 		openRegistry(h.regFile).upsert({
 			windowId: "@11", label: "adaptix", project: "/x/a",
 			createdAt: "t", seat: "pm", type: "auto-adopted", sessionId: "old-sess",

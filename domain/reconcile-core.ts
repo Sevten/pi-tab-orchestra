@@ -111,9 +111,6 @@ export const LEGACY_DEAD_REASON =
 /** label → windowId（registry/tabs.json 供；台账行本身不持 windowId）。 */
 export type WindowIdByLabel = Map<string, string>;
 
-/** label → tmux window_index（拍板单③：看板行首序号列取数；不在册/tmux 不可用 → 缺省）。 */
-export type WindowIndexByLabel = Map<string, number>;
-
 /**
  * 历史行第二条存活判定路径的上下文（补录十八）：仅对无 windowId 的行生效。
  * windowNames = tmux list-windows 全部 window_name（label 即窗口名）；
@@ -179,8 +176,6 @@ export interface OwnershipContext {
 	legacy?: LegacyAliveContext;
 	/** tmux 是否可用；false → 保守跳过整个判定（不产生无主行）。 */
 	available: boolean;
-	/** 拍板单③：label → tmux 序号（list-windows window_index）；缺省 = 不渲染序号列。 */
-	windowIndexByLabel?: WindowIndexByLabel;
 }
 
 /** 归属标注结果：构成计数（页脚自证用）+ 被标无主的 label。 */

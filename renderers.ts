@@ -2,7 +2,7 @@
  * renderers — 自定义消息卡片渲染器（自 index.ts 巨石拆出，2026-11-14 重构单）。
  *
  * 五张卡的呈现层：tab 提问卡、settle 投递卡、origin→tab 下行回显卡、
- * @N 回答回执卡、tab 自退墓碑卡。只动 UI 呈现，零机械侧效果；
+ * 提问直答回执卡、tab 自退墓碑卡。只动 UI 呈现，零机械侧效果；
  * content 同时是 LLM 上下文里的文本（自带一行抬头），渲染时把抬头换成
  * 带样式的表头，不重复展示。
  */
@@ -59,7 +59,7 @@ export function registerRenderers(pi: ExtensionAPI, _s: ExtensionState): void {
 		const hint = theme.fg(
 			"dim",
 			d?.kind === "提问"
-				? `↳ @N <答复> 直回 tab · 直接输入=回管家 · 拉模式：正文不进对话（/tab-board / tab_history）`
+				? `↳ @编号 <答复> 直回 tab · 直接输入=回管家 · 拉模式：正文不进对话（/tab-board / tab_history）`
 				: "↳ 一行唤起（拉模式）：明细 /tab-board",
 		);
 		const body = d?.text ? `\n${d.text}` : "";

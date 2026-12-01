@@ -2,7 +2,7 @@
  * dead-tab-lookup — 死 tab 结构化寻址（2026-11-22 拍板单）。
  *
  * 背景：PM 席向已关闭 tab 发 tab_message / tab_steer 时收到裸报错
- * 「window @N is not a managed tab (unknown, closed, or excluded…)」——
+ * 「not a managed tab (unknown, closed, or excluded…)」——
  * 拍板形态：机械层不自动复活进程、不写邮箱寄存，但报错升级为**结构化建议**：
  * 目标会话身份（label/sessionId）、关闭时间与原因（registry 行 + close/exit
  * 事件）、续用 vs 新窗的判断框架与三选一指引，PM 一次拿全自行决策。
@@ -71,7 +71,7 @@ export function formatDeadTabMessage(hit: DeadTabIdentity): string {
  * 邮箱下行信封身份源：读 mailbox 下全部 dl-*.json，找 targetSessionId 前缀含
  * windowId 数字串（如 "@107" → "-107-"）且 sender 真实在场的信封；信封 sender
  * label/project 是 spawn 时 origin 写入的真实值（历史事实）。定位不到 → null。
- * 注意：@N 与 id 段只是机械前缀匹配（tmux windowId 数字串），不是语义推断；
+ * 注意：id 段只是机械前缀匹配（下行 id 内嵌的目标窗数字段），不是语义推断；
  * 多封命中取 at 最新。
  */
 function readDownlinkByIdentity(mailboxDir: string, windowId: string): DeadTabIdentity | null {
