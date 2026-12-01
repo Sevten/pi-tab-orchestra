@@ -242,8 +242,8 @@ describe("F 活窗区==存活窗集断言核（assertLiveZoneConsistency）", ()
 	});
 });
 
-describe("追加② @N fail-closed 身份核验（2026-11-29 20:45 拍板）", () => {
-		test("@N 绑定不符必拒（错误含现行短 id 与「已更换」）", () => {
+describe("追加② 目标身份 fail-closed 核验（2026-11-29 拍板；窗 id 退役单改口径）", () => {
+		test("绑定不符必拒（错误含现行短 id 与「已更换」）", () => {
 		const r = checkWindowIdIdentity(
 			"@0",
 			{ label: "pi-tab-orchestra", project: "/p", seat: "pm", sessionId: "01a2063b-8141-77fd-8020-75fdca5314f5" },
@@ -261,7 +261,7 @@ describe("追加② @N fail-closed 身份核验（2026-11-29 20:45 拍板）", (
 		assert.equal(r.ok, false);
 		if (!r.ok) assert.match(r.error, /未纳管|no live pi session/);
 	});
-	test("无 registry 行 → 未纳管拒绝（@N 不绑定任何席）", () => {
+	test("无 registry 行 → 未纳管拒绝（窗 id 不绑定任何席）", () => {
 		const r = checkWindowIdIdentity("@9", undefined, "01aabbcc");
 		assert.equal(r.ok, false);
 		if (!r.ok) assert.match(r.error, /未纳管/);

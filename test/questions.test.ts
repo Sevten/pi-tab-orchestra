@@ -39,11 +39,11 @@ test("board numbers questions and defaults to the newest", () => {
 	assert.equal(board.get(2), undefined);
 });
 
-test("statusText lists pending @N targets (v2: default is origin)", () => {
-	assert.equal(makeBoard("one").statusText(), "⚑ 1 条待答：@N 直回 tab（@1 api-0000） · 直接输入=回管家");
+test("statusText lists pending question-number targets (v2: default is origin)", () => {
+	assert.equal(makeBoard("one").statusText(), "⚑ 1 条待答：@编号 直回 tab（@1 api-0000） · 直接输入=回管家");
 	assert.equal(
 		makeBoard("one", "two").statusText(),
-		"⚑ 2 条待答：@N 直回 tab（@1 api-0000 @2 api-0001） · 直接输入=回管家",
+		"⚑ 2 条待答：@编号 直回 tab（@1 api-0000 @2 api-0001） · 直接输入=回管家",
 	);
 	const empty = new QuestionBoard();
 	assert.equal(empty.statusText(), undefined);
@@ -82,7 +82,7 @@ test("@me strips the prefix and hands the text to the steward LLM", () => {
 	assert.deepEqual(routeInput("@me", board), { kind: "notice", message: "用法：@me <要管家处理的内容>（与直接输入同义）" });
 });
 
-test("@N answers that question; @N alone only switches the default target", () => {
+test("@n answers that question; @n alone only switches the default target", () => {
 	const board = makeBoard("first", "second");
 	const answered = routeInput("@1 use postgres", board);
 	assert.equal(answered.kind === "answer" && answered.target.n, 1);
@@ -96,7 +96,7 @@ test("@N answers that question; @N alone only switches the default target", () =
 	assert.deepEqual(routeInput("plain answer", board), { kind: "passthrough" });
 });
 
-test("@N of an unknown or answered question is a notice, not a passthrough", () => {
+test("@n of an unknown or answered question is a notice, not a passthrough", () => {
 	const board = makeBoard("first", "second");
 	board.remove(1);
 	const r = routeInput("@1 hello", board);
@@ -190,7 +190,7 @@ test("rebuildPending ignores junk entries", () => {
 	assert.deepEqual(rebuildPending([{}, null, { type: "message" }, { type: "custom_message", customType: "tab-question", details: { n: "x" } }]), []);
 });
 
-test("a rebuilt board routes like the original (v2: explicit @N after rebuild)", () => {
+test("a rebuilt board routes like the original (v2: explicit @n after rebuild)", () => {
 	const board = new QuestionBoard();
 	for (const q of rebuildPending([card(4), card(5), relay(4, true)])) board.seed(q);
 	const r = routeInput("@5 go with B", board);
@@ -198,7 +198,7 @@ test("a rebuilt board routes like the original (v2: explicit @N after rebuild)",
 	assert.equal(r.kind === "answer" && r.target.tabSessionId, "sess-tab-5");
 });
 
-/* ⚑盲区单：不经过 @N 直答的两条解决路径，重启后不得复活 */
+/* ⚑盲区单：不经过 @n 直答的两条解决路径，重启后不得复活 */
 
 test("rebuildPending：ack 已处置的提问（mailIds 命中）→ 丢弃；未处置的保留", () => {
 	const q1 = card(1), q2 = card(2);

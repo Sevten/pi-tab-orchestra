@@ -295,9 +295,9 @@ describe("① 认领建行（无行窗自建行）", () => {
 	});
 
 	test("残行兜底（②）：字段残缺行（status/originCwd 缺失）也能产出四段窗名", () => {
-		// recalcWindowName 只依赖 windowId/project/seat/label——残缺身份字段不阻塞
-		const stub = { windowId: "@4", label: "demo", project: "/p/demo" } as never;
+		// recalcWindowName 只依赖 project/seat/label/tabId——残缺身份字段不阻塞
+		const stub = { windowId: "@4", tabId: "T4", label: "demo", project: "/p/demo" } as never;
 		// 无 seat 字段（判不了席）→ w 段兜底，照产出
-		assert.ok(recalcWindowName(stub, "@4").startsWith("@4·"), "残行照产出四段名");
+		assert.ok(recalcWindowName(stub, "@4").startsWith("T4·"), "残行照产出四段名（T 号寻址段）");
 	});
 });

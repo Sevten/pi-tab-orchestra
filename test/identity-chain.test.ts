@@ -42,16 +42,16 @@ test("③ 本席单行渲染：selfIds 命中行身份换 [本席=管家]（self
 	assert.ok(wLine && !wLine.includes("本席"), "他席行不受 selfIds 污染");
 });
 
-test("④ renderBoard 标签列：只显任务 slug（标签列瘦身单 2026-12-01）；序号列仍显 @N（寻址职责归序号列）", () => {
+test("④ renderBoard 标签列：只显任务 slug（标签列瘦身单 2026-12-01）；序号列 = T 号（窗 id 退役单 2026-12-01）", () => {
 	const rows = [{ label: "pm-row", project: "/p", status: "running" as const, lastAt: "", sessionId: "s-pm" }];
 	const text = renderBoard(rows as never, {
 		selfIds: new Set(["s-pm"]),
 		selfIdentityTag: "本席=管家",
-		windowIdByLabel: new Map([["pm-row", "@0"]]),
+		tabIdByLabel: new Map([["pm-row", "T0"]]),
 	});
-	assert.match(text, /@0 +\|/, "序号列 = @N（寻址面保留）");
-	assert.match(text, /\| pm-row +\|/, "标签列 = 任务 slug（无 @N· 前缀）");
-	assert.doesNotMatch(text, /@0·/, "标签列无寻址段前缀");
+	assert.match(text, /T0 +\|/, "序号列 = T 号（寻址面唯一取数）");
+	assert.match(text, /\| pm-row +\|/, "标签列 = 任务 slug（无寻址段前缀）");
+	assert.doesNotMatch(text, /T0·/, "标签列无寻址段前缀");
 });
 
 test("⑤ mock 同形态数据端到端：pm+auto-adopted 行渲染 [管家]（他视角）", () => {

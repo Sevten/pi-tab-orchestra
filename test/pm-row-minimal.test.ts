@@ -149,7 +149,7 @@ test("他席管家行瘦身渲染：身份/标签/席标/状态在场，工作�
 			],
 			{
 				nowMs: Date.parse("2026-11-29T10:01:00.000Z"),
-				windowIdByLabel: new Map([["a-pm", "@9"]]),
+				tabIdByLabel: new Map([["a-pm", "T9"]]),
 				identityOf: identityTagResolver(),
 				homeProject: HOME,
 				foreignPmRegistryPath: reg,
@@ -158,7 +158,7 @@ test("他席管家行瘦身渲染：身份/标签/席标/状态在场，工作�
 		const line = text.split("\n").find((l) => l.includes("a-pm")) ?? "";
 		assert.ok(line, "他席管家行在场");
 		assert.match(line, /(^|\| )管家( \||$)/, "席标在场");
-		assert.match(line, /@9/, "序号列在场（所见即所寻址）");
+		assert.match(line, /T9/, "序号列在场（所见即所寻址，T 号口径）");
 		assert.ok(!line.includes("41轮"), "对话轮数去除");
 		assert.ok(!line.includes("重构 c2 模块"), "任务列去除");
 		assert.ok(!line.includes("半开着的门已封"), "最后回复去除");
@@ -196,7 +196,7 @@ test("本域管家行（自席）不受影响：全列照旧", () => {
 				selfIds: new Set(["SELF", "self-pm"]),
 				selfIdentityTag: "本席=管家" as never,
 				selfBudget: { turns: 7, age: "3h", ctx: "50%" },
-				windowIdByLabel: new Map([["self-pm", "@0"]]),
+				tabIdByLabel: new Map([["self-pm", "T0"]]),
 			},
 		);
 		const line = text.split("\n").find((l) => l.includes("self-pm")) ?? "";
