@@ -64,8 +64,8 @@ test("单B#3 看板行调用态：mergeSnapshots 带出 currentTool，toolRunnin
 		{ label: "t1", project: "p", phase: "streaming", lastEventAt: new Date().toISOString(), currentTool: { tool: "bash", summary: "bash: npm test", startedAt: new Date(Date.now() - 4 * 60000).toISOString() } },
 	]);
 	const tag = toolRunningTag(recs[0].live, Date.now());
-	// 追加②a（2026-12-01）：双前缀去重——外层 tool 与内层 label 同名只显一次。
-	assert.match(tag, /（bash: npm test, \d+m）/);
+	// 追加②a（2026-12-01）：双前缀去重；追加③（同日拍板）：时间标记统一括号形态、不带逗号。
+	assert.match(tag, /（bash: npm test（\d+m））/);
 	// 无 currentTool / 空闲 tab 不缀
 	assert.equal(toolRunningTag(undefined, Date.now()), "");
 	const recs2 = mergeSnapshots([], [{ label: "t2", project: "p", phase: "idle", lastEventAt: new Date().toISOString() }]);

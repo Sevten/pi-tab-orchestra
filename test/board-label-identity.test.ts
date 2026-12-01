@@ -95,19 +95,19 @@ test("③ 九列形态：表头无「任务」；「最后回复」改名「最�
 	assert.ok(!line.includes("修好了 gate"), "a 层在场时 b 层不并列（三层降级序：工具明细优先）");
 });
 
-test("④a 双前缀去重：外层工具名与内层 label 同名只显一次", () => {
+test("④a 双前缀去重：外层工具名与内层 label 同名只显一次（追加③括号形态）", () => {
 	const live = { currentTool: { tool: "deferred_wait", summary: "deferred_wait job", startedAt: AT } } as never as LiveStat;
 	// 摘要含工具名前缀（真实形态：summary = "deferred_wait: mx…" 由外层 label 叠加产生）
 	const livep = { currentTool: { tool: "deferred_wait", summary: "deferred_wait: mx1-abc", startedAt: AT } } as never as LiveStat;
-	assert.match(latestOutputOf(livep, NOW + 120000), /^deferred_wait: mx1-abc, 2m$/, "内层 label 带 tool: 前缀且同名 → 去重一层");
+	assert.match(latestOutputOf(livep, NOW + 120000), /^deferred_wait: mx1-abc（2m）$/, "内层 label 带 tool: 前缀且同名 → 去重一层");
 	// 摘要不带前缀（deferred_wait job）→ 原样（无假去重）
-	assert.match(latestOutputOf(live, NOW + 120000), /^deferred_wait: deferred_wait job, 2m$/, "摘要非工具名/非前缀形态 → 原样（不误伤）");
+	assert.match(latestOutputOf(live, NOW + 120000), /^deferred_wait: deferred_wait job（2m）$/, "摘要非工具名/非前缀形态 → 原样（不误伤）");
 	// 外层与内层完全同名 → 只显一次
 	const live2 = { currentTool: { tool: "bash", summary: "bash", startedAt: AT } } as never as LiveStat;
-	assert.match(latestOutputOf(live2, NOW + 60000), /^bash, 1m$/, "摘要即工具名本身 → 只显一次");
+	assert.match(latestOutputOf(live2, NOW + 60000), /^bash（1m）$/, "摘要即工具名本身 → 只显一次");
 	// 现状基线：外层 tool 名与内层 label 不同名 → 原样
 	const live3 = { currentTool: { tool: "bash", summary: "npm test", startedAt: AT } } as never as LiveStat;
-	assert.match(latestOutputOf(live3, NOW + 60000), /^bash: npm test, 1m$/);
+	assert.match(latestOutputOf(live3, NOW + 60000), /^bash: npm test（1m）$/);
 });
 
 test("④b 内部 id 过滤：jobId / 纯 hash 不出现在呈现面（出类别名）", () => {
@@ -115,14 +115,14 @@ test("④b 内部 id 过滤：jobId / 纯 hash 不出现在呈现面（出类别
 	assert.equal(sanitizeToolBrief("01a2063b8141", "read"), "read", "纯 hash → 类别名");
 	assert.equal(sanitizeToolBrief("验收测试", "bash"), "验收测试", "普通摘要原样");
 	const live = { currentTool: { tool: "bash", summary: "mx7f2a01bc-xyz", startedAt: AT } } as never as LiveStat;
-	assert.match(latestOutputOf(live, NOW + 60000), /^bash(, 1m|: bash, 1m)$/, "端到端：id 被滤为类别名");
+	assert.match(latestOutputOf(live, NOW + 60000), /^bash(（1m）|: bash（1m）)$/, "端到端：id 被滤为类别名");
 });
 
 test("④c 明细 >20 字符截断为「工具名…, 时长」形态", () => {
 	const long = "这是一个非常非常非常非常长的验收测试命令描述超过二十个字符上限了";
 	const live = { currentTool: { tool: "bash", summary: long, startedAt: AT } } as never as LiveStat;
 	const out = latestOutputOf(live, NOW + 60000);
-	assert.match(out, /^bash: .{19}…, 1m$/, `截断形态：${out}`);
+	assert.match(out, /^bash: .{19}…（1m）$/, `截断形态：${out}`);
 	assert.ok(!out.includes(long), "原文不透传");
 });
 
