@@ -5,7 +5,7 @@
  * 行；裸行（无 sessionId，2026-11-20 registry 清账事故遗留）匹配失败 → 三张监督
  * 面同失且拒绝只落 wake-gate 事件，用户侧无可见提示。①②修复根因后此场景应不再
  * 发生，但可见性兜底仍要：连续拒绝 ≥N 次（默认 5，PI_PPS_ROLE_GATE_VISIBILITY_N
- * 可配）时给一行状态栏/debug 提示（如「监督面失效：本会话无角色，考虑 /role」）。
+ * 可配）时给一行状态栏/debug 提示（「本窗未登记角色 → 看板注入被拒 ×N。在窗内 /role 认领（管家或工人）后恢复。」）。
  *
  * 红线：信息层，**永不进 watchdog 告警**——不写 wd 事件、不走邮箱唤醒。
  */
@@ -14,7 +14,7 @@ export const ROLE_GATE_VISIBILITY_ENV_VAR = "PI_PPS_ROLE_GATE_VISIBILITY_N";
 export const ROLE_GATE_VISIBILITY_DEFAULT_N = 5;
 
 export const ROLE_GATE_VISIBILITY_HINT =
-	"监督面失效：本会话无角色，看板注入/预算提醒已被 role 门禁连续拒绝 —— 考虑在窗内执行 /role 认领角色（或重启会话触发自证回填）。";
+	"本窗未登记角色 → 看板注入被拒 ×N。在窗内 /role 认领（管家或工人）后恢复（或重启会话触发自证回填）。";
 
 /** 阈值解析（env 可配；非法值回退默认 5；0/负 = 关闭可见性）。 */
 export function resolveRoleGateVisibilityN(env: Record<string, string | undefined> = process.env): number {

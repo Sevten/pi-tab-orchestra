@@ -118,6 +118,50 @@ export function roleSpawnError(
 	return undefined;
 }
 
+/**
+ * tab 身份呈现形态（role-rename 单，三件套①）：T 号 + label（所见即所寻址）；
+ * 行无 T 号 → 只显 label（窗 id 不示人）。
+ */
+function tabDisplay(t: { label: string; tabId?: string }): string {
+	return typeof t.tabId === "string" && /^T\d+$/.test(t.tabId) ? `${t.tabId}·${t.label}` : t.label;
+}
+
+export interface WorkerSpawnGuardInput {
+	target: string;
+	blockers: { label: string; role: "pm" | "worker"; tabId?: string }[];
+	/** 调用者自身 registry 行（有身份才给分态文案；无行 = 未登记）。 */
+	callerLabel?: string;
+	callerRole?: "pm" | "worker";
+	callerTabId?: string;
+}
+
+/**
+ * 工人派遣拒绝的三态文案（role-rename 单三件套①，2026-12-01 用户拍板，纯函数）：
+ * - 调用者是该项目管家 → 本函数不会被调用（callerIsProjectPm 豁免先行）；
+ * - 已登记非管家 → 报自身角色 + 指路 route 交给项目管家；
+ * - 未登记 → 指路先在窗内 /role 认领。
+ * - 目标项目无管家有工人 → 指路 tab_message 追加任务或 route 建管家。
+ * 指代一律 T 号 + label，禁窗 id。
+ */
+export function workerSpawnGuardError(i: WorkerSpawnGuardInput): string {
+	const blockerList = i.blockers.map((b) => tabDisplay(b)).join(", ");
+	const pm = i.blockers.find((b) => b.role === "pm");
+	if (i.callerRole) {
+		const self = tabDisplay({ label: i.callerLabel ?? "?", ...(i.callerTabId ? { tabId: i.callerTabId } : {}) });
+		return (
+			`Error: 无权派遣：你当前角色是工人（${self}），只有管家能往 ${i.target} 派工人；` +
+			(pm
+				? `该项目管家是 ${tabDisplay(pm)}，用 route 交给他。`
+				: `现有工人 ${blockerList}——用 tab_message 追加任务，或 route 建管家。`) +
+			" 补录五十四：一项目一管家。"
+		);
+	}
+	return (
+		`Error: 无权派遣：本窗未登记角色（目标项目 ${i.target} 已有活窗 ${blockerList}）。` +
+		"先在窗内执行 /role 认领（管家或工人）后再派遣。"
+	);
+}
+
 /** Demotion result row. */
 export interface DemotedRole {
 	label: string;
@@ -452,11 +496,21 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 				const aliveNow = await s.tmux.listWindows();
 				const liveTabs = s.registry.reconcile(aliveNow);
 				if (!callerIsProjectPm(liveTabs, params.path, ctx.sessionManager.getSessionId())) {
-					const blockers = workerSpawnBlockers(liveTabs, params.path);
+					const blockers = workerSpawnBlockers(liveTabs, params.path, ctx.sessionManager.getSessionId());
 					if (blockers.length > 0) {
-						return textResult(
-							`Error: target project already has a live role (${blockers.map((b) => `"${b.label}" (${b.windowId})`).join(", ")}) — dispatch workers through the project's manager, not directly. Use route (hand the task envelope to its PM role) or tab_message (append to a live tab). 补录五十四：一项目一管家。`,
-						);
+						// role-rename 单（2026-12-02）三态文案：按调用者角色给分态拒绝
+						//（指代一律 T 号 + label，禁窗 id）。纯函数 workerSpawnGuardError
+						// 可单测；此处只是取数。
+						const callerRow = liveTabs.find(
+							(t) =>
+								(t.sessionId === ctx.sessionManager.getSessionId() ||
+									(t.sessionFile?.includes(ctx.sessionManager.getSessionId() ?? "\u0000") ?? false)),
+							);
+						return textResult(workerSpawnGuardError({
+							target: params.path,
+							blockers: blockers.map((b) => ({ label: b.label, role: resolveRole(b), tabId: b.tabId })),
+							...(callerRow ? { callerLabel: callerRow.label, callerRole: resolveRole(callerRow), callerTabId: callerRow.tabId } : {}),
+						}));
 					}
 				}
 			}

@@ -1695,7 +1695,7 @@ const roleGateVisibility = new RoleGateVisibilityCounter(resolveRoleGateVisibili
 function notifyRoleGateVisibility(ui: unknown, streak: number): void {
 	try {
 		const u = ui as { setStatus?: (k: string, v?: string) => void } | undefined;
-		u?.setStatus?.("role-gate-visibility", `role-gate ×${streak}：监督面失效（本会话无角色，考虑 /role）`);
+		u?.setStatus?.("role-gate-visibility", `role-gate ×${streak}：本窗未登记角色 → 看板注入被拒 ×${streak}。在窗内 /role 认领（管家或工人）后恢复。`);
 	} catch {
 		/* 无 UI：降级 debug */
 	}

@@ -49,7 +49,8 @@ describe("连续拒绝计数器", () => {
 		assert.equal(fifth.streak, 5);
 		assert.equal(c.record().reached, false, "同段内不重复提示");
 		assert.equal(c.record().reached, false);
-		assert.match(ROLE_GATE_VISIBILITY_HINT, /监督面失效/);
+		assert.match(ROLE_GATE_VISIBILITY_HINT, /本窗未登记角色/);
+		assert.match(ROLE_GATE_VISIBILITY_HINT, /看板注入被拒 /);
 		assert.match(ROLE_GATE_VISIBILITY_HINT, new RegExp("/role"));
 	});
 	test("自配阈值 N=2", () => {

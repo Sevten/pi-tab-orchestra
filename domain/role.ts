@@ -380,11 +380,26 @@ export async function setTabRole(
  * 更宽：有标记/无标记一概算活窗）→ tab_spawn 带任务书的工人派遣改道项目管家
  * （route / tab_message），保证一项目一管家。豁免（调用方判定，本函数不管）：
  * role:"pm" 建管家本身；项目无任何活窗（返回空数组即放行）。
+ * role-rename 单（2026-12-02）：排除调用者自己（callerSessionId / sessionFile
+ * uuid 段命中行不算 blocker）——否则调用者自己被列为目标项目活窗，造成自指死锁
+ * （同项目内 PM 派工人时 callerIsProjectPm 未命中（如 worker 姿态）+ 自己是唯一
+ * blocker → 拒绝自己派人）。
  */
-export function workerSpawnBlockers(tabs: TabRecord[], project: string): TabRecord[] {
+export function workerSpawnBlockers(
+	tabs: TabRecord[],
+	project: string,
+	callerSessionId?: string,
+): TabRecord[] {
 	const key = project.replace(/\/+$/, "") || "/";
 	return tabs.filter(
-		(t) => !t.releasedAt && (t.project.replace(/\/+$/, "") || "/") === key,
+		(t) =>
+			!t.releasedAt &&
+			(t.project.replace(/\/+$/, "") || "/") === key &&
+			!(
+				callerSessionId &&
+				(t.sessionId === callerSessionId ||
+					(t.sessionFile?.includes(callerSessionId) ?? false))
+			),
 	);
 }
 
