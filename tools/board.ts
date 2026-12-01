@@ -148,7 +148,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			"A turn = one user message plus everything until the next user message " +
 			"(the injected kickoff/steer counts as a turn start). Views: 'summary' (last assistant reply — " +
 			"also how you pull an exited tab's final report), " +
-			"'messages' (user/assistant dialogue), 'full' (also tool calls and results), 'tree' (list all " +
+			"'messages' (dialogue text only), 'full' (dialogue + tool calls + results), 'tree' (list all " +
 			"/tree branches with turn counts and last-message snippets), 'raw' (per-entry JSONL view: " +
 			"type/id/timestamp + key fields per line — compaction shows summary/tokensBefore/firstKeptEntryId/details, " +
 			"custom shows customType/data; for compaction/event debugging; assistant lines include declared " +
