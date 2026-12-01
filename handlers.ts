@@ -86,6 +86,10 @@ import {
 	type BashBudgetCardKey,
 	type BashBudgetConfig,
 	DEFAULT_BASH_BUDGET,
+	effectiveCountBudget,
+	effectiveTimeBudget,
+	getBudgetOverride,
+	type BashBudgetOverride,
 } from "./domain/bash-budget.ts";
 
 import { POLICY_ENV_VAR, type EntryLike } from "./dispatch/dispatch.ts";
@@ -735,6 +739,10 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				// 授予判定单一在此（2026-11-26 文案终稿单）：授予走 execute 正常返回
 				//（isError:false 绿色）——拦截面 block 渲染红色失败的误导形态已退役。
 				if (!s.bashBudget) return { content: [{ type: "text", text: "预算闸门未装配（worker 席或降级环境），豁免不可用。" }], isError: true } as never;
+				// /budget 覆盖层（2026-12-01）：次数维关闭时豁免无意义——直接放行，不计豁免次数。
+				if (effectiveCountBudget(getBudgetOverride(), s.bashBudgetConfig) === "off") {
+					return { content: [{ type: "text", text: "次数维已关闭（/budget off），无闸可豁免。" }], isError: false } as never;
+				}
 				if (s.bashBudget.exemptUsed) {
 					// 卡⑤取消（2026-11-26）：重复申请不加卡，工具结果单句已够。
 					// budget-tag-retire 追加单（2026-11-27 用户拍板）：改 isError:true 红色——
@@ -1418,9 +1426,12 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		if (s.bashBudget && event.toolName === "bash") {
 			const input = (event as { input?: { command?: string } }).input;
 			// 时间维（2026-11-23 拍板补装）：次数维先判（豁免额度记账）；时间维次之。
+			// /budget 覆盖层（2026-12-01）：读取层分支——时间维 off → 整段跳过（不判不记卡）；
+			// 数值改额 → 以覆盖值替换配置（warnMs 钳到不超过新硬顶）。状态机主体不动（红线）。
+			const tcfg = effectiveTimeBudget(getBudgetOverride(), s.timeBudgetConfig);
 			const frontMs = s.timeBudget?.frontMs ?? 0;
 			const bg = typeof input?.command === "string" && isBackgroundedCommand(input.command);
-			const tv = timeBudgetStep(s.timeBudget!, frontMs, s.timeBudgetConfig);
+			const tv = tcfg ? timeBudgetStep(s.timeBudget!, frontMs, tcfg) : ({ action: "allow" } as ReturnType<typeof timeBudgetStep>);
 
 			if (!bg && tv.action === "reject") {
 				// 呈现形态（2026-11-26 文案终稿单，职责分离）：工具结果 = 纯失败事实
@@ -1443,7 +1454,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				if (tv.card && tv.terminate !== true) {
 					try {
 						pi.sendMessage(
-							{ customType: MSG_DISCIPLINE_NOTICE, content: tv.card === "time" ? timeBudgetCardText(s.timeBudgetConfig, frontMs) : bashBudgetCardText("stop", s.bashBudgetConfig), display: true, details: { at: new Date().toISOString(), kind: tv.card === "time" ? "time-first-reject" : "stop-card" } },
+							{ customType: MSG_DISCIPLINE_NOTICE, content: tv.card === "time" ? timeBudgetCardText(tcfg!, frontMs) : bashBudgetCardText("stop", s.bashBudgetConfig), display: true, details: { at: new Date().toISOString(), kind: tv.card === "time" ? "time-first-reject" : "stop-card" } },
 							{ triggerTurn: false },
 						);
 					} catch (err) {
@@ -1453,14 +1464,18 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				// anomaly-signal-hygiene（2026-11-29）：闸拒绝不构成异常——登记后
 				// onToolEnd 不计 failStreak（内核对被拦调用回 isError:true）。
 				snap()?.markGateReject();
-				return { block: true, reason: timeBudgetShortRejectText(s.timeBudgetConfig), ...(tv.terminate ? { terminate: true } : {}) };
+				return { block: true, reason: timeBudgetShortRejectText(tcfg!), ...(tv.terminate ? { terminate: true } : {}) };
 			}
 			if (!bg && tv.action === "allow-warn") {
 				emitTimeBudgetEvent("time-warn", frontMs, input?.command);
 				// 警戒不拦：下次工具调用入口附提示——拦截面无附注通道，注入状态栏 + 一次性事件。
-				s.lastCtx?.ui?.setStatus?.(TIME_STATUS_KEY, timeBudgetWarnText(s.timeBudgetConfig, frontMs));
+				s.lastCtx?.ui?.setStatus?.(TIME_STATUS_KEY, timeBudgetWarnText(tcfg!, frontMs));
 			}
-			const v = bashBudgetStep(s.bashBudget, undefined, s.bashBudgetConfig);
+			// 次数维（/budget 覆盖层 2026-12-01）：off → 无闸跳过判定；数值改额 → 以覆盖值
+			// 替换 cfg.budget（豁免通道仍在——改额不取消豁免）。off 时短拒/卡/终止全链路
+			// 不可达（次数维无闸则无拒绝），状态机主体不动（红线）。
+			const countCap = effectiveCountBudget(getBudgetOverride(), s.bashBudgetConfig);
+			const v = countCap === "off" ? { action: "allow" } : bashBudgetStep(s.bashBudget, undefined, { ...s.bashBudgetConfig, budget: countCap });
 			const rv = v as { action: string; reason?: string; card?: BashBudgetCardKey | null; terminate?: boolean };
 			if (rv.action === "reject" || rv.terminate) {
 				// 呈现形态（2026-11-26 文案终稿单）：短拒 = 纯失败事实一句；卡按
