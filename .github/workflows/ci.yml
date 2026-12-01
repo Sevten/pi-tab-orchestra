@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # npm install (not ci): the repo intentionally ships without a lockfile
+      - run: npm install
+      - run: npx tsc --noEmit
+      # Tests are sealed by design: they never mutate tmux, fsync is disabled,
+      # and PI_TAB_ORCHESTRA_STATE_ROOT is pointed at a fresh temp dir, so CI runs green.
+      - run: timeout 400 npm test
