@@ -207,6 +207,14 @@ export interface LiveStat {
 	phase?: string;
 	turns?: number;
 	startedAt?: string;
+	/** 任务段口径（2026-12-01 拍板）：段起点（idle→running 跃迁点）与段内轮数。
+	 *  快照层单一来源（snapshot.ts）；旧快照无此字段时 liveCols 逐项缺省。 */
+	segmentStartAt?: string;
+	segmentTurns?: number;
+	/** 段末冻结点（idle/settling 快照自报；渲染侧 idle 冻结取值）。 */
+	segmentEndAt?: string;
+	/** 最近工具环（快照 lastTools 透传；四层降级②历史工具取数源）。 */
+	lastTools?: { tool: string; summary: string; at: string; ok: boolean }[];
 	ctxPercent?: number | null;
 	lastAction?: string;
 	model?: string;
@@ -431,7 +439,7 @@ function userText(content: unknown): string {
  */
 export function mergeSnapshots(
 	records: TabRecord[],
-	snapshots: { label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string; turns?: number; startedAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string; errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean; currentTool?: { tool: string; summary: string; startedAt: string } }[],
+	snapshots: { label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string; turns?: number; startedAt?: string; segmentStartAt?: string; segmentTurns?: number; segmentEndAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string; errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean; lastTools?: { tool: string; summary: string; at: string; ok: boolean }[]; currentTool?: { tool: string; summary: string; startedAt: string } }[],
 	opts?: { now?: number; freshCutoffMs?: number },
 ): TabRecord[] {
 	const out = records.map((r) => ({ ...r }));
@@ -441,6 +449,12 @@ export function mergeSnapshots(
 			...(s.phase ? { phase: s.phase } : {}),
 			...(typeof s.turns === "number" ? { turns: s.turns } : {}),
 			...(s.startedAt ? { startedAt: s.startedAt } : {}),
+			// 任务段口径（2026-12-01 拍板）：段字段透传（快照层单一来源）。
+			...(s.segmentStartAt ? { segmentStartAt: s.segmentStartAt } : {}),
+			...(typeof s.segmentTurns === "number" ? { segmentTurns: s.segmentTurns } : {}),
+			...(s.segmentEndAt ? { segmentEndAt: s.segmentEndAt } : {}),
+			// 追加②：lastTools 透传（四层降级②历史工具取数源；渲染端不做重算）。
+			...(s.lastTools?.length ? { lastTools: s.lastTools } : {}),
 			...(s.ctxPercent !== undefined ? { ctxPercent: s.ctxPercent } : {}),
 			...(s.lastAction ? { lastAction: s.lastAction } : {}),
 			...(s.model ? { model: s.model } : {}),
@@ -841,13 +855,29 @@ export function isAnomalousRow(r: TabRecord, opts?: { anomalyLabels?: Set<string
 	return errStreakHighWaterMark(r, opts?.anomalyWindows);
 }
 
-/** 单行在跑统计段逐项值（表格列取数）：缺省 — 由拼接处填。要点/最近工具列已退役（§15 定稿）。 */
+/**
+ * 单行在跑统计段逐项值（表格列取数）：缺省 — 由拼接处填。要点/最近工具列已退役（§15 定稿）。
+ * 任务段口径（2026-12-01 拍板）：轮数 = 段内新增（segmentTurns）；时长 = 段龄
+ * （running：nowMs - segmentStartAt；idle/reported/exited：segmentEndAt - segmentStartAt
+ *  冻结段末值）。旧快照无段字段时回退旧口径（startedAt/turns），不硬造。
+ */
 function liveCols(live: LiveStat | undefined, nowMs: number): { turns: string; age: string; ctx: string; model: string } {
 	if (!live) return { turns: "—", age: "—", ctx: "—", model: "—" };
-	const started = Date.parse(live.startedAt ?? "");
+	const segStart = Date.parse(live.segmentStartAt ?? "");
+	const hasSeg = Number.isFinite(segStart);
+	const running = live.phase !== "idle";
+	let age: number | null = null;
+	if (hasSeg) {
+		const segEnd = Date.parse(live.segmentEndAt ?? "");
+		age = running || !Number.isFinite(segEnd) ? nowMs - segStart : segEnd - segStart;
+	} else {
+		const started = Date.parse(live.startedAt ?? "");
+		if (Number.isFinite(started)) age = nowMs - started; // 旧快照回退（进程龄，兼容窗）
+	}
 	return {
-		turns: typeof live.turns === "number" ? `${live.turns}轮` : "—",
-		age: Number.isFinite(started) ? fmtDuration(nowMs - started) : "—",
+		turns: typeof live.segmentTurns === "number" ? `${live.segmentTurns}轮`
+			: typeof live.turns === "number" ? `${live.turns}轮` : "—",
+		age: age !== null && Number.isFinite(age) ? fmtDuration(age) : "—",
 		ctx: typeof live.ctxPercent === "number" ? `${Math.round(live.ctxPercent * 100)}%` : "—",
 		model: live.model ?? "—",
 	};
@@ -879,28 +909,77 @@ export function sanitizeToolBrief(brief: string, tool: string): string {
  * b) 内部 id（jobId/deliveryId 等 mx*-* / 纯 hash）不出现在呈现面；
  * c) 明细 >20 字符截断为「工具名…, 时长」形态。零 LLM。
  */
-export function latestOutputOf(live: LiveStat | undefined, nowMs: number): string {
+/** in-turn 机械相位（四层降级②③门控）：streaming/settling 视为回合内；idle/未知不视。 */
+function livePhaseInTurn(live: LiveStat | undefined): boolean {
+	const p = live?.phase;
+	return p === "running" || p === "streaming" || p === "settling";
+}
+
+/** 时长段：进行中不带「前」，已完成带「前」（追加③格式统一拍板）。 */
+function ageTag(ms: number, done: boolean): string {
+	return done ? `${fmtDuration(ms)}前` : fmtDuration(ms);
+}
+
+/**
+ * 最新输出列取数（2026-12-01 追加②③拍板终稿，四层降级）：
+ * ① 回合内且快照报 currentTool → 「工具名: 摘要（时长）」（进行中不带「前」）；
+ * ② 回合内无 currentTool 但有 lastTools → 最后一条 → 「工具名: 摘要（Nm前）」；
+ * ③ 回合内连 lastTools 也没有 → 「生成中（段龄）」（段起点取数，无段起点如实空）；
+ * ④ deliver 摘要（第三参传入）带「（Nh前）」相对时间后缀，有 at 数据才加）；⑤ 空。
+ * ②③ 只在回合内显示（idle 冻结态不伪装成「正在跑」）。时间标记全部统一
+ * 「相对时长 + 前」括号后缀形态（追加③拍板）；20 字截断与内部 id 过滤只对
+ * 摘要段生效，时长段不参与截断。零 LLM。
+ */
+export function latestOutputOf(
+	live: LiveStat | undefined,
+	nowMs: number,
+	deliver?: { summary?: string; at?: string },
+): string {
 	const ct = live?.currentTool;
-	if (!ct?.startedAt) return "";
-	const started = Date.parse(ct.startedAt);
-	if (!Number.isFinite(started)) return "";
-	const dur = fmtDuration(nowMs - started);
-	const raw = (ct.summary || ct.tool).replace(/\s+/g, " ").trim();
-	// a) 双前缀去重：外层工具名与内层 label 同名只显一次——摘要即工具名（bash→bash）
-	// 或摘要以「tool: 」前缀开头且前缀段 === tool（bash: bash: npm test 形态，
-	// 外层 tool + 内层 label 同名叠加）→ 去掉一层。
+	if (ct?.startedAt) {
+		const started = Date.parse(ct.startedAt);
+		if (Number.isFinite(started)) {
+			const brief = toolBrief(ct.summary, ct.tool);
+			return brief ? `${ct.tool}: ${brief}（${fmtDuration(nowMs - started)}）` : `${ct.tool}（${fmtDuration(nowMs - started)}）`;
+		}
+	}
+	if (livePhaseInTurn(live)) {
+		const last = live?.lastTools?.[live.lastTools.length - 1];
+		if (last?.at) {
+			const at = Date.parse(last.at);
+			if (Number.isFinite(at)) {
+				const brief = toolBrief(last.summary, last.tool);
+				return brief ? `${last.tool}: ${brief}（${ageTag(nowMs - at, true)}）` : `${last.tool}（${ageTag(nowMs - at, true)}）`;
+			}
+		}
+		// ③ 生成中：段龄（segmentStartAt 单一来源；无段字段时退 startedAt 不妥——
+		// 进程龄含空闲，宁缺勿假）
+		const segStart = Date.parse(live?.segmentStartAt ?? "");
+		if (Number.isFinite(segStart)) return `生成中（${fmtDuration(nowMs - segStart)}）`;
+	}
+	// ④ lastDeliverSummary + 相对时间后缀（有 at 数据才加；无时刻如实不加）
+	const ds = deliver?.summary?.trim();
+	if (ds) {
+		const at = Date.parse(deliver?.at ?? "");
+		return Number.isFinite(at) ? `${ds}（${ageTag(nowMs - at, true)}）` : ds;
+	}
+	return "";
+}
+
+/** 摘要段加工：双前缀去重 + 内部 id 过滤 + 20 字截断（时长段不参与）。 */
+function toolBrief(summary: string | undefined, tool: string): string {
+	const raw = (summary || tool).replace(/\s+/g, " ").trim();
 	let brief = raw;
-	const prefix = `${ct.tool}: `;
-	if (brief === ct.tool) brief = "";
+	const prefix = `${tool}: `;
+	if (brief === tool) brief = "";
 	else if (brief.startsWith(prefix)) brief = brief.slice(prefix.length);
 	else {
 		const m = /^(\S+):\s*(.+)$/.exec(brief);
-		if (m && m[1] === ct.tool) brief = m[2]!;
+		if (m && m[1] === tool) brief = m[2]!;
 	}
-	brief = sanitizeToolBrief(brief, ct.tool);
-	// c) 明细 >20 字符 → 「工具名…, 时长」形态
+	brief = sanitizeToolBrief(brief, tool);
 	if (brief.length > 20) brief = `${brief.slice(0, 19)}…`;
-	return brief ? `${ct.tool}: ${brief}, ${dur}` : `${ct.tool}, ${dur}`;
+	return brief;
 }
 
 /**
@@ -1338,7 +1417,9 @@ const indexCol = (label: string): string => {
 			// 最新输出列（2026-12-01 追加②/③拍板，原「最后回复」改名）：三层降级取数
 			// a) 最新工具调用摘要（latestOutputOf）b) 最新 deliver/中间叙述首行
 			//（lastDeliverSummary，board.ts 回填）c) 都无则空。
-			lastReply: slimForeignPm ? "" : latestOutputOf(r.live, nowMs) || r.lastDeliverSummary || "",
+			// 追加②③：四层降级——a) currentTool b) lastTools（回合内） c) 生成中
+			// d) 最新 deliver 摘要+相对时间后缀（board.ts 回填 lastDeliverAt）。
+			lastReply: slimForeignPm ? "" : (latestOutputOf(r.live, nowMs, { summary: r.lastDeliverSummary, at: r.lastDeliverAt }) || r.lastDeliverSummary || ""),
 		});
 	}
 	// 紧急度排序（§15：⚑提问 > 活窗 > 欠账），--full/--detail 同序。
@@ -1504,7 +1585,10 @@ export function boardChangeSegments(
 				if (opts?.homeProject !== undefined && isForeignPmSeatRow(r, { homeProject: opts.homeProject, ...(opts.registryPath ? { registryPath: opts.registryPath } : {}) })) {
 					cols = [r.label, phase].join("|");
 				} else {
-					cols = [r.label, phase, pendingCol(r), r.lastDeliverSummary ?? ""].join("|");
+					// 判变键不含时长段（相对时间每 tick 变化，会把同状态判成变化）：不传 nowMs
+					// 语义 = 不带时间后缀；live 缺省传 undefined，①②c 层不进键（相对时长不稳定）。
+					const outBrief = (r as TabRecord).lastDeliverSummary ?? "";
+					cols = [r.label, phase, pendingCol(r), outBrief].join("|");
 				}
 				return `row:${cols.length > CHANGE_SEG_MAX ? cols.slice(0, CHANGE_SEG_MAX - 1) + "…" : cols}`;
 			})
