@@ -2147,17 +2147,26 @@ export default function boardExtension(pi: ExtensionAPI) {
 		{
 			const prevSegs = evidence?.length ? undefined : prevSegsAtEntry;
 			const diffSegs = diffChangeSegments(prevSegs, changeSegs);
+			// anchor 标签只给「基线缺失/首投」真形态（board-same-view 单②，2026-12-01 实机
+			// 定性：06:13:09 与 06:21:30 两次 pushed:anchor 均为误标——行集无变化重复投递
+			// 时 diff 为空但基线在身，不是基线缺失；诊断标签混淆会误导排查方向）。诊断面
+			// 与判定面同源但语义分离：reanchor/session_tree 等**复位动作**在 logWakeGate
+			// 侧有独立 reason（anchored:reanchor / tree-switch:baseline-reset），不靠 anchor
+			// 反推。
+			const anchorCase = prevSegsAtEntry === undefined;
 			logWakeGate(
-				diffSegs.length === 0 ? "pushed:anchor" : "pushed",
+				anchorCase ? "pushed:anchor" : "pushed",
 				fp,
 				source,
 				{ prev: prevSegs ?? changeSegs, next: changeSegs },
-				diffSegs.length === 0
+				anchorCase
 					? "anchor：基线缺失/首投，无段级 diff 可记"
 					: evidence?.length
 						? `evidence直推 · ${diffSegs.join(" · ").slice(0, 180)}`
-						: diffSegs.join(" · ").slice(0, 180),
-			);
+						: diffSegs.length === 0
+							? "re-push（段集与上次基线相同，同状态重投）"
+							: diffSegs.join(" · ").slice(0, 180),
+				);
 		}
 		// 注入成功即推进基线（含唤醒指纹）；异常呈现登记催办时钟（首报时刻，不随重复推送重置）
 		if (fp !== undefined) lastWakeFp = fp;
@@ -2411,22 +2420,23 @@ export default function boardExtension(pi: ExtensionAPI) {
 	/* unified 压缩管线（2026-11-13 重构单 A 拆至 unified-compaction.ts）：事件/命令在原位置经 unified.registerUnified(pi) 接线 */
 	unified.registerUnified(pi);
 
-	/* 看板卡渲染折叠（board-tree-ghost 单，2026-11-28 用户拍板「污染当前窗口要修」）：
-	 * 注入卡与看板卡呈现改单行摘要式——renderer 直接返回单行 Text（不带 Box：Box
-	 * 自带 1 行上下 padding，折后仍是 3 行/卡，堆积治理无效）。历史卡在滚动区每张
-	 * 只占 1 行，来回切树不再把窗口堆满。完整明细不丢：/tab-board 手动查询随时
-	 * 展开全量（任务书明示取舍：展开态收窄到手动查询通道）。协议键（customType）
-	 * 与消息 content 不动——LLM 上下文层零变化，只改呈现面；旧会话回放同款折叠。 */
-	const collapsedCard = (raw: string, theme: { fg(color: string, text: string): string }) => {
-		// 单行 = content 首行（看板/计数卡头部行自含四段计数，信息密度已足）；
-		// 多行残留内容在折叠态略去，经 /tab-board 按需取回。
-		const head = raw.split("\n")[0] ?? "";
-		return new Text(theme.fg("dim", head), 0, 0);
+	/* 看板卡呈现（board-same-view 单，2026-12-01 用户拍板「用户看到的与 LLM 上下文看到的必须一模一样」）：
+	 * 全量渲染（Box+Text 完整 raw）——禁止截断内容本体。board-tree-ghost 单（2026-11-28）
+	 * 引入的单行折叠（collapsedCard 只画首行）与上下文层全量内容构成两套呈现，且当回合
+	 * 注入卡同样被折叠（用户 14:14-14:16 实证注入位单行卡），已废；「历史卡堆积占屏」
+	 * 的原始动机若要治理，走渲染层视觉弱化等另解，不许再截内容。同一 renderer 同时
+	 * 服务历史卡回放与当回合注入（pi 内核两路径共用 registerMessageRenderer 注册），
+	 * 一致性由 board-same-view 回归锁逐字节断言。
+	 */
+	const boardCard = (raw: string, theme: { bg(color: string, text: string): string }, outputPad: number) => {
+		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
+		box.addChild(new Text(raw, 0, 0));
+		return box;
 	};
 
-	pi.registerMessageRenderer<{ at?: string }>(MSG_BOARD, (message, _opts, theme) => {
+	pi.registerMessageRenderer<{ at?: string }>(MSG_BOARD, (message, { outputPad }, theme) => {
 		const raw = typeof message.content === "string" ? message.content : "";
-		return collapsedCard(raw, theme);
+		return boardCard(raw, theme, outputPad);
 	});
 
 	// 注入卡渲染器（board-inject-parity 单②取舍记录）：[tab-counts] 标签是协议
@@ -2436,10 +2446,11 @@ export default function boardExtension(pi: ExtensionAPI) {
 	// `[customType]` 头）——注册后呈现只画正文，与 MSG_BOARD 等本扩展其余卡同款
 	// 样板（Box + Text）。选 renderer 而非换 customType/改前缀：协议键保持稳定
 	//（wake-delivery-form 等测试与留痕按 customType=tab-counts 对账），零兼容面。
-	// 渲染折叠（board-tree-ghost 单）：同 MSG_BOARD——单行摘要，明细走 /tab-board。
-	pi.registerMessageRenderer(MSG_COUNTS, (message, _opts, theme) => {
+	// 渲染器（board-same-view 单）：同 MSG_BOARD——全量 Box+Text，与上下文层同一出口；
+	// collapsedCard 单行折叠已废（用户拍板「不许两套呈现」，见上方 board-same-view 注释块）。
+	pi.registerMessageRenderer(MSG_COUNTS, (message, { outputPad }, theme) => {
 		const raw = typeof message.content === "string" ? message.content : "";
-		return collapsedCard(raw, theme);
+		return boardCard(raw, theme, outputPad);
 	});
 
 	// 渲染器保留（tab-violation-recall）：回顾注入已退役，旧会话回放仍能渲染历史卡。

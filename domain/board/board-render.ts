@@ -1632,12 +1632,17 @@ function ownershipMismatch(
 	zones: { live: TabRecord[] },
 ): boolean {
 	if (!m?.available) return false;
-	return zones.live.length !== selfOwnedWindowCount(m, zones.live.map((r) => r.label));
+	// 查表键 = registryLabel ?? label（board-same-view 单③，2026-12-01）：活窗区行
+	// label 是窗名真值（T 形态，displayLabelFix 改写），registry 键是原 label——
+	// 按 label 裸查表会 miss，把行窗不认作归属窗 → 本席环境恒失平常驻噪音
+	//（用户实证第 4 问）。与 T1561/identityOf 同款键族，标签同源化归一。
+	return zones.live.length !==
+		selfOwnedWindowCount(m, zones.live.map((r) => r.registryLabel ?? r.label));
 }
 
 /** 失平核对行（本席归属域口径）：活窗区 vs 本席归属窗，失平才输出。 */
 function selfOwnedMismatchLine(m: WindowOwnershipModel, zones: { live: TabRecord[] }): string {
-	const owned = selfOwnedWindowCount(m, zones.live.map((r) => r.label));
+	const owned = selfOwnedWindowCount(m, zones.live.map((r) => r.registryLabel ?? r.label));
 	const live = zones.live.length;
 	return (
 		`存活核对：活窗区 ${live} ${live === owned ? "=" : "≠"} 本席归属窗 ${owned}` +

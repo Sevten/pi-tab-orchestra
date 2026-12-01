@@ -31,8 +31,8 @@ test("write/list/deliver roundtrip: only own mail is visible", () => {
 		const mine = listMailFor(dir, "sess-abc");
 		assert.equal(mine.length, 1);
 		assert.equal(mine[0].report, BASE.report);
-		// 短总线 id（总线统一单追加面）：`<ms36>-<hex4>`，≤20 字符，无 origin 前缀段
-		assert.match(mine[0].id, /^[0-9a-z]+-[0-9a-f]{8}$/);
+		// 短总线 id（总线统一单追加面；2026-12-01 同毫秒保序后仲裁段 = 序号2位36进制+hex4）：≤20 字符，无 origin 前缀段
+		assert.match(mine[0].id, /^[0-9a-z]+-[0-9a-z]{2}[0-9a-f]{4}$/);
 		assert.ok(mine[0].id.length <= 20, `id length ${mine[0].id.length} <= 20`);
 		assert.equal(listMailFor(dir, "sess-other").length, 1);
 		assert.equal(listMailFor(dir, "none").length, 0);

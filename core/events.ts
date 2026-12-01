@@ -309,8 +309,19 @@ export function newEventId(): string {
  * 保序：36 进制毫秒段作前缀，字典序 = 时间序（游标按 id 排序安全）。
  */
 export function shortBusId(now = Date.now()): string {
-	return `${now.toString(36)}-${randomBytes(4).toString("hex")}`;
+	// 同毫秒保序（revoke.test 队列序 flake 根治，2026-12-01）：毫秒段前缀相同后字典序
+	// 落在随机 hex 上，同毫秒写入的队列序由随机数裁决 → 顺序偶发翻转。改用进程内
+	// 递增序号作同毫秒仲裁段：字典序严格 = 写入序（跨进程仍由毫秒段主导，序号不跨进程）。
+	if (now === lastBusIdMs) {
+		lastBusIdSeq += 1;
+	} else {
+		lastBusIdMs = now;
+		lastBusIdSeq = 0;
+	}
+	return `${now.toString(36)}-${lastBusIdSeq.toString(36).padStart(2, "0")}${randomBytes(2).toString("hex")}`;
 }
+let lastBusIdMs = -1;
+let lastBusIdSeq = 0;
 
 /** 短 id 首段毫秒解码（36 进制；非 [0-9a-z]+ 形状或非法数值 → null）。 */
 export function decodeBusIdMs(id: string): number | null {
