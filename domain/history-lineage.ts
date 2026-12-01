@@ -16,7 +16,7 @@
  * 红线：纯函数、零 LLM、零写路径；registry 格式零变更。
  */
 
-import { sameProject, guardEnabled, STEWARD_HOME_PROJECT } from "./convocation.ts";
+import { sameProject, guardEnabled, stewardHomeProject } from "./convocation.ts";
 
 const lastSeg = (p: string): string => p.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).pop() ?? p;
 
@@ -34,7 +34,7 @@ function projectMatches(a: string, b: string): boolean {
  */
 function stewardExempt(callerProject: string | undefined): boolean {
 	if (!callerProject) return false;
-	return sameProject(callerProject, STEWARD_HOME_PROJECT);
+	return sameProject(callerProject, stewardHomeProject());
 }
 
 /** registry 行的只读投影（TabRecord 子集，测试可注入）。 */

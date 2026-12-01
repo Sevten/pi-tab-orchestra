@@ -203,8 +203,20 @@ test("⑦工具接线：tab_message 寻址死 tab → 结构化建议（含 labe
 		(registerCommunicationTools as unknown as (pi: unknown, s: unknown) => void)(api, fakeState);
 
 		const run = async (name: string, params: Record<string, unknown>) => {
-			const res = (await tools.get(name)!.execute("t" as never, params as never, undefined as never, undefined as never, {} as never)) as { content?: Array<{ text?: string }> };
-			return (res.content ?? []).map((c) => c.text ?? "").join("\n");
+			// CI 密封（2026-12-02）：工具入口守卫 insideTmux() 读进程级 TMUX env——CI runner
+			// 不在 tmux 内恒拒。用例考的是死 tab 寻址建议不是 tmux 门槛；注入 scoped env
+			//（fixture 化本机在册状态），用后逐字段恢复。
+			const savedTmux = process.env.TMUX;
+			const savedPane = process.env.TMUX_PANE;
+			process.env.TMUX = process.env.TMUX ?? "pps-test-fake";
+			process.env.TMUX_PANE = process.env.TMUX_PANE ?? "%1";
+			try {
+				const res = (await tools.get(name)!.execute("t" as never, params as never, undefined as never, undefined as never, {} as never)) as { content?: Array<{ text?: string }> };
+				return (res.content ?? []).map((c) => c.text ?? "").join("\n");
+			} finally {
+				if (savedTmux === undefined) delete process.env.TMUX; else process.env.TMUX = savedTmux;
+				if (savedPane === undefined) delete process.env.TMUX_PANE; else process.env.TMUX_PANE = savedPane;
+			}
 		};
 
 		// tab_message：死 tab → 结构化建议（不下发、不寄存）。
