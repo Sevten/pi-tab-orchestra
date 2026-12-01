@@ -1,6 +1,6 @@
 # board-assembly-regression 单·结构诊断报告（根治方案级）
 
-> 作者：T169·board-assembly-regression 工人席（worktree /tmp/wt-boardfix，分支
+> 作者：T169·board-assembly-regression 工人（worktree /tmp/wt-boardfix，分支
 > `fix/board-assembly-regression`）。日期：2026-11-30。用户拍板：看板渲染/装配链
 > 反复出回归 → 评估是否需要彻底重构。
 

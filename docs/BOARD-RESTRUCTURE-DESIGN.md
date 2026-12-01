@@ -1,6 +1,6 @@
 # 看板结构重构 S0 设计稿（board-restructure 单）
 
-> 作者：T·restructure-s0 工人席（worktree /tmp/wt-restructure，分支 `restructure/s0-design`）。
+> 作者：T·restructure-s0 工人（worktree /tmp/wt-restructure，分支 `restructure/s0-design`）。
 > 日期：2026-11-30。规格正本：docs/TAB-IDENTITY-AND-CONCURRENCY.md §六；诊断输入：docs/BOARD-ASSEMBLY-DIAGNOSIS.md（T169）。
 > 本稿只设计不实施。全部结论基于 origin/main d68ae32 代码实证（行号以该 HEAD 为准）。
 
