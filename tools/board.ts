@@ -420,6 +420,11 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 							phase: snap.phase,
 							...(typeof snap.turns === "number" ? { turns: snap.turns } : {}),
 							...(snap.startedAt ? { startedAt: snap.startedAt } : {}),
+							// 任务段口径 + lastTools 透传（与 mergeSnapshots 同口径）。
+							...(snap.segmentStartAt ? { segmentStartAt: snap.segmentStartAt } : {}),
+							...(typeof snap.segmentTurns === "number" ? { segmentTurns: snap.segmentTurns } : {}),
+							...(snap.segmentEndAt ? { segmentEndAt: snap.segmentEndAt } : {}),
+							...(snap.lastTools?.length ? { lastTools: snap.lastTools } : {}),
 							...(snap.ctxPercent != null ? { ctxPercent: snap.ctxPercent } : {}),
 							...(snap.lastAction ? { lastAction: snap.lastAction } : {}),
 							...(snap.model ? { model: snap.model } : {}),
