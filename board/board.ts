@@ -151,6 +151,7 @@ import { voidStaleDeliveries, type VoidStaleResult } from "../infra/void-stale.t
 // 无人值守（C 单，2026-11-30 拍板，规格 §五）：idle 注入准入判据取数口。
 import { initUnattendedFromEnv, isUnattended, setUnattended } from "../domain/unattended.ts";
 import { guardWindowActive } from "../domain/guard-off.ts";
+import { getBudgetOverride } from "../domain/bash-budget.ts";
 initUnattendedFromEnv(); // 模块装载即定初值：PI_PPS_UNATTENDED=1 → on，否则 off（session_start 会再校准）
 
 /** 自定义消息类型（registerMessageRenderer 共用）。 */
@@ -1003,6 +1004,9 @@ export function assembleRenderInputs(
 		// 护栏临时放开标记（/guard-off 单 2026-11-30）：放开窗未过期时头部加「护栏放开」
 		//（放开期间可见，不静默；到期自然消失）。取数 = guardWindowActive 现读现判。
 		...(guardWindowActive() ? { guardOff: true } : {}),
+		// bash 预算闸调整标记（/budget 单 2026-12-01）：override 非空时头部加「预算调整」
+		//（不静默；/budget on 恢复默认后消失；不落盘，重启自然消失）。取数 = 同域单例。
+		...(getBudgetOverride() ? { budgetAdjusted: true } : {}),
 		anomalyLabels: opts?.anomalyLabels ?? computeAnomalyLabels(),
 		...(anomalyWindowContext() ? { anomalyWindows: anomalyWindowContext() } : {}),
 		// 本席单行化三件（归一单③）：判定集传入，渲染层就地合并。
