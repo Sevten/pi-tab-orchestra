@@ -406,7 +406,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	/**
 	 * 补录十三②：settle 投递收信。BOARD-EVENTS-UNIFY §8（§15 定稿收敛）：
 	 * kind 结论/中间叙述/提问 只落事件+看板计数（提问零信封——⚑进计数 +
-	 * watchdog 提问超时兜底；@N 路由登记与状态行保留）；仅系统通知保留一行
+	 * watchdog 提问超时兜底；提问编号路由登记与状态行保留）；仅系统通知保留一行
 	 * 唤起（不带正文，正文看 /tab-board 或 tab_history）。懒注入退役。
 	 * 补录十七：信封结构化（窗口/相位/commit/ctx/序号，缺字段诚实留 —）+
 	 * 投递即入 §6 处置台账（待处置）；kind 系统通知的 tombstone 子类照常
@@ -437,7 +437,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				p.text,
 			);
 		}
-		// kind 提问：入问答看板拿 @n（与旧 question 邮件同一路由编号空间）。
+		// kind 提问：入问答看板拿 @n（提问编号，非 tmux 窗 id）。
 		let q: PendingQuestion | undefined;
 		if (p.kind === "提问") {
 			q = board.add({
@@ -494,7 +494,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		const mode = deliveryRenderMode(d.kind, Boolean(opts.system));
 		if (mode === "silent") {
 			// 拉模式（§15 定稿）：中间叙述/提问只落事件+看板计数（提问走 ⚑ 进计数
-			// + @N 路由登记）；E1 结论仅在本 wake 预算超限时走此懒注入降级路径。
+			// + 提问编号路由登记）；E1 结论仅在本 wake 预算超限时走此懒注入降级路径。
 			if (q) refreshQuestionStatus(s);
 			return;
 		}
@@ -552,7 +552,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			case "select":
 				board.setDefault(r.target.n);
 				refreshQuestionStatus(s);
-				notifyQuiet(ctx, `默认目标 → @${r.target.n}（${r.target.tabLabel}）；@N <答复> 直回`, "info");
+				notifyQuiet(ctx, `默认目标 → @${r.target.n}（${r.target.tabLabel}）；@编号 <答复> 直回`, "info");
 				return { action: "handled" };
 			case "mine":
 				// 剥前缀后正常起回合（与直接输入同义）；懒注入同样先随行
@@ -941,8 +941,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			// 到分层规范名（只改本窗、幂等、不碰他窗；失败不抛，显示层不阻断监督）。
 			try {
 				const reg2 = openRegistry();
-				// 窗名 @N 前缀（2026-11-24 追加拍板）：目标名形态 `@N·规范名`，
-				// windowId 取自本窗自证，不猜不硬编。
+				// 窗名寻址段前缀（2026-11-24 拍板；tab-id 单起 T 号）：目标名形态
+				// `T37·规范名`，tmux 窗 id 只在 tmux 协议层，不猜不硬编。
 				const rn = await renameOwnWindowToLabel(
 					{
 						currentName: async () => {
@@ -972,8 +972,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				if (rn.reason === "renamed") debugLog("[pi-tab-orchestra]", `rename-window: ${s.myTmuxWindowId} -> ${rn.name}`);
 				// 追加②(c)（2026-11-29 20:45 拍板）会话切换自检降级：本窗在 registry 有行但
 				// 行 sessionId ≠ 本进程会话（且再锚定判据拒绝——旧会话未终结即行身份不属于
-				// 本进程）→ 本进程不是该行登记的会话，把窗名降级为 `@N·未纳管·<短id>`
-				//（剥掉席标，旧 @N 记忆失效字面可见）。只有显式 spawn/adopt//seat pm
+				// 本进程）→ 本进程不是该行登记的会话，把窗名降级为 `<窗id>·未纳管·<短id>`
+				//（剥掉席标，旧窗 id 记忆失效字面可见）。只有显式 spawn/adopt//seat pm
 				//（即身份回填/认领成功）才重写身份名——上面 rn 通道已覆盖成功面。
 				if (backfillReason?.startsWith("reanchor-") && backfillReason !== "reanchored" && backfillReason !== "reanchor-same-id") {
 					try {

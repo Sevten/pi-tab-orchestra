@@ -281,7 +281,7 @@ export function sessionConflictMessage(sessionId: string, holder?: { pid?: numbe
 }
 
 /* ------------------------------------------------------------------ */
-/* 追加② @N fail-closed 身份核验（2026-11-29 20:45 用户拍板）           */
+/* 追加② 目标身份 fail-closed 核验（2026-11-29 拍板；窗 id 退役单改口径） */
 /* ------------------------------------------------------------------ */
 
 /**
@@ -306,18 +306,18 @@ export function shortSessionId(sessionId: string | undefined): string {
 	return sessionId ? sessionId.slice(0, 8) : "";
 }
 
-/** @N 身份核验结论（纯判定核）。 */
+/** 目标身份核验结论（纯判定核）。 */
 export type WindowIdIdentityCheck =
 	| { ok: true; liveSessionId: string; shortId: string }
 	| { ok: false; error: string };
 
 /**
- * @N 寻的身份核验（追加②(a)，fail-closed）：登记记录的 sessionId vs 窗内现行
+ * 目标寻的身份核验（追加②(a)，fail-closed）：登记记录的 sessionId vs 窗内现行
  * session（pane_pid → ctl socket 机械探针）。不一致 → 拒绝并报错（文案含现行
  * session 短 id 与状态）；探不到现行 session → 「未纳管」拒绝。**回执必须附带
  * 解析出的真身份**（label/项目/席/session 短 id）——每次动作都被迫核对。
- * @N 是 tmux window id 而非 index；会话被 /resume 或 /new 换掉后旧记忆里的
- * 「@N 是某席」不能信，只信现势。
+ * 面向 LLM/用户的寻址已全面走 T 号/label（窗 id 退役单 2026-12-01）；本核验守的
+ * 是「行绑定的窗里现跑的进程是不是登记的那个会话」这一机械事实，与寻址形态无关。
  */
 export function checkWindowIdIdentity(
 	windowId: string,
@@ -330,7 +330,7 @@ export function checkWindowIdIdentity(
 			ok: false,
 			error:
 				`Error: window ${windowId} has no registry row — 未纳管（no managed identity）. ` +
-				`@N bindings are not stable across /resume / /new; address by label or re-check tab_board.`,
+				`Addressing by window id is retired and not stable across /resume / /new; use tab id or label (re-check tab_board).`,
 		};
 	}
 	if (!liveSessionId) {
@@ -338,7 +338,7 @@ export function checkWindowIdIdentity(
 			ok: false,
 			error:
 				`Error: window ${windowId} (${row.label}) has no live pi session detectable (process gone or not a pi-tab-orchestra tab) — 已更换/未纳管. ` +
-				`Refusing to act on a stale @N binding; use tab_board for current identities.`,
+				`Refusing to act on a stale binding; use tab_board for current identities.`,
 		};
 	}
 	const rowSid = row.sessionId ?? (row.sessionFile ? sessionIdShortFromSessionFile(row.sessionFile) : undefined);
@@ -346,9 +346,9 @@ export function checkWindowIdIdentity(
 		return {
 			ok: false,
 			error:
-				`Error: @${windowId.replace("@", "")} identity drift — registry row holds session ${short(rowSid)} but the live process on this window runs session ${short(liveSessionId)}（已更换：/resume / /new 会换掉会话，旧 @N 记忆不可信）. ` +
+				`Error: target identity drift — registry row holds session ${short(rowSid)} but the live process on this window runs session ${short(liveSessionId)}（已更换：/resume / /new 会换掉会话，旧窗 id 记忆不可信）. ` +
 				`Live identity: label=${row.label} project=${row.project ?? "?"} seat=${row.seat ?? "worker"} session=${short(liveSessionId)}. ` +
-				`Refusing to act; address by label or re-check tab_board.`,
+				`Refusing to act; address by tab id or label and re-check tab_board.`,
 		};
 	}
 	if (!rowSid) {

@@ -1,12 +1,12 @@
 /**
- * tab-address — 工具寻址统一层（@N 退役单 2026-12-01，结构性消灭）。
+ * tab-address — 工具寻址统一层（窗 id 退役单 2026-12-01，结构性消灭）。
  *
- * 拍板（用户 2026-12-01 20:33「彻底退役」）：面向 LLM/用户的 @N/%N 寻址语义整体退役。
+ * 拍板（用户 2026-12-01 20:33「彻底退役」）：面向 LLM/用户的 tmux 窗 id 寻址语义整体退役。
  * 工具参数不再接受 tmux 窗 id；寻址 = **T 号 / label（精确或唯一前缀）/ 项目路径**。
  * tmux window id 只保留在不外露的内部字段（registry 行 / 事件层）与 tmux 协议层。
  *
- * fail-closed 语义迁移（原 @N 绑定不符拒绝 → 新寻址同款）：
- * - @N/%N 形态传入 → 明确拒绝，回执带解析到的真身份（该窗 T 号 + label），指路新寻址；
+ * fail-closed 语义迁移（原窗 id 绑定不符拒绝 → 新寻址同款）：
+ * - 窗 id/pane id 形态传入 → 明确拒绝，回执带解析到的真身份（该窗 T 号 + label），指路新寻址；
  * - T 号查不到/已作废 → 「已终止」（tab-id 规则 5 原文，绝不回退同号窗口）；
  * - label 歧义 → 列候选拒绝，不猜。
  *
@@ -26,7 +26,7 @@ export interface AddressableRow {
 	terminated?: boolean;
 }
 
-/** 寻址失败文案：@N/%N 显式拒绝 + 真身份回执（fail-closed 迁移的核心回执）。 */
+/** 寻址失败文案：窗 id 显式拒绝 + 真身份回执（fail-closed 迁移的核心回执）。 */
 export function windowIdRetiredError(ref: string, row: AddressableRow | undefined): string {
 	const n = ref.replace(/^[@%]/, "");
 	const identity = row?.tabId
@@ -49,17 +49,17 @@ const stripSlashes = (p: string): string => p.replace(/[\\/]+$/, "").replace(/\\
 
 /**
  * 统一寻址（纯）。匹配序：
- * ① @N/%N → fail-closed 拒绝（真身份回执）；
+ * ① 窗 id/pane id → fail-closed 拒绝（真身份回执）；
  * ② T 号 → registry 行命中且未作废/未释放；查不到 → 「已终止」；
  * ③ label 精确 → 唯一命中；多命中 → 列候选拒绝；
  * ④ label 唯一前缀 → 命中；多/零命中 → 拒绝（不猜）；
  * ⑤ 项目路径（全径或尾段）→ 唯一命中；多命中列候选。
- * 裸数字（tmux index）不寻址——retired 语义与 @N 同款拒绝。
+ * 裸数字（tmux index）不寻址——retired 语义与窗 id 同款拒绝。
  */
 export function resolveTabAddress(ref: string, rows: AddressableRow[]): TabAddressResolution {
 	const t = ref.trim();
 	if (!t) return { ok: false, error: "Error: empty target — address by tab id (T-number), label, or project path." };
-	// ① @N/%N / 裸数字：退役形态，fail-closed 拒绝（带真身份）。
+	// ① 窗 id/pane id/裸数字：退役形态，fail-closed 拒绝（带真身份）。
 	if (/^[@%]\d+$/.test(t) || /^\d+$/.test(t)) {
 		const wid = /^[@%]/.test(t) ? (t.startsWith("%") ? undefined : t) : undefined;
 		const row = wid ? rows.find((r) => r.windowId === wid) : undefined;

@@ -3,7 +3,7 @@
  *
  * Command builders are pure functions returning tmux CLI arg arrays so they
  * can be unit-tested without a tmux server. The executor is a thin
- * child_process wrapper; window ids (@N) are the stable addressing scheme —
+ * child_process wrapper; tmux window ids are the internal addressing scheme —
  * labels are display-only and may be renamed by the user.
  */
 

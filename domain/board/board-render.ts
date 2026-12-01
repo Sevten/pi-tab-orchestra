@@ -35,7 +35,7 @@ import { fmtDuration } from "../../core/ui-util.ts";
 import { createHash } from "node:crypto";
 import { debugLog } from "../../core/debug.ts";
 import type { OwnershipSummary } from "../reconcile-core.ts";
-import { ownershipVerdict, type LegacyAliveContext, type WindowIdByLabel, type WindowIndexByLabel } from "../reconcile-core.ts";
+import { ownershipVerdict, type LegacyAliveContext, type WindowIdByLabel } from "../reconcile-core.ts";
 import { selfOwnedWindowCount, type WindowOwnershipModel } from "../window-ownership.ts";
 import { isForeignPmSeatRow, isForeignPmSeatRowByLabels } from "../scope.ts";
 /** 本席行型（沿革：SelfBudgetTag 曾含 bashBudgetTag 预算标记，随 budget-tag-retire 单 2026-11-27 退役——快照记账字段保留，退役的只是呈现面）。 */
@@ -172,7 +172,7 @@ export interface TabRecord {
 	registryLabel?: string;
 
 	/** 本席行窗 id 回填（board-assembly-regression 单②，2026-11-30）：TMUX_PANE 自证。
-	 *  内存视图字段（presentational，不入盘）；归属判定 windowIdByLabel miss 时兜底。 */
+	 *  内存视图字段（presentational，不入盘）；归属判定 windowIdByLabel（存活三件套，非呈现）miss 时兜底。 */
 	windowId?: string;
 
 	/** 在跑统计（快照合并所得，不入盘真源语义——渲染增强字段）。 */
@@ -707,7 +707,7 @@ export function isWindowZoneRow(r: TabRecord, windowLabels?: Set<string>): boole
 	if (!windowLabels) return true; // 无归属信息/tmux 不可用：保守（行为同旧版）
 	// running 行必须窗口持有才进活窗区；reported 等非终态行仍持窗（消亡者已被标 dead-inferred）
 	// T1561 修复（2026-11-30，方案 A）：查表键 = registryLabel ?? label——标签同源化
-	//（aa10a44）后活窗行 label = tmux 窗名真值，翻译后名不在 windowIdByLabel 键集
+	//（aa10a44）后活窗行 label = tmux 窗名真值，翻译后名不在 windowIdByLabel 键集（归属判定，非呈现）
 	//（registry 简式 label）→ 恒 miss → 全部 running 行掉历史区（活窗 0，命令线实证）。
 	if (r.status === "running") return windowLabels.has((r as { registryLabel?: string }).registryLabel ?? r.label);
 	return true;
@@ -1224,15 +1224,9 @@ export type BoardRenderOpts = {
 	selfIdentityTag?: IdentityTag;
 	selfBudget?: SelfBudgetTag;
 	/** 拍板单③：序号列数据（tab_board 全量视图）；缺省 = 不显示序号列。 */
-		/** 拍板单③：序号列数据（tab_board 全量视图）；缺省 = 不显示序号列。
-		 *  @N 口径（2026-11-24 追加拍板）：label → tmux windowId（如 "@4"）；旧
-		 *  windowIndexByLabel（idx）口径退役。 */
-		windowIdByLabel?: Map<string, string>;
-		/** tab-id 单（2026-11-30）：序号列/标签列主取数源 label → T 号；行无号（惰性
-		 *  待发）如实缺——渲染层回退 @N（windowIdByLabel）或「—」，不猜号。 */
+		/** tab-id 单（2026-11-30；窗 id 退役单 2026-12-01 归一）：序号列唯一取数源
+		 *  label → T 号；行无号（惰性待发）如实缺——渲染显「—」，不猜号。 */
 		tabIdByLabel?: Map<string, string>;
-		/** 退役形参（兼容保留；不再消费）。 */
-		windowIndexByLabel?: Map<string, number>;
 		/** 归属模型（2026-11-24 重构单）：本席归属窗核对（存活核对三态）取数；缺省 = 不判失平。 */
 		ownershipModel?: WindowOwnershipModel;
 		/** 历史折叠行数（2026-11-25 双视角归一单）：tab_board full 限量经数据参数传入；
@@ -1329,28 +1323,19 @@ function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 	const selfBudget = opts?.selfBudget;
 	// collapse=false（--full/--detail）：全史展开（历史行仍可查，行为不变）；默认 = 活窗+挂账区。
 	const listRows = opts?.collapse === false ? prefiltered : view;
-	// 拍板单③：序号列只在提供了 windowIdByLabel/tabIdByLabel 时出现（tab_board 全量视图）。
-	// tab-id 口径（TAB-IDENTITY 规则 7，2026-11-30）：列值 = T 号（tabIdByLabel 取数）；
-	// 行尚无 T 号（惰性待发）→ 回退 @N（windowIdByLabel）如实呈现（不猜号）。
-	const windowIdByLabel = opts?.windowIdByLabel instanceof Map ? opts.windowIdByLabel : undefined;
+	// 序号列（tab-id 口径，TAB-IDENTITY 规则 7；窗 id 退役单 2026-12-01 归一）：
+	// 列值 = T 号（tabIdByLabel 取数）；行尚无 T 号（惰性待发）→ 如实显「—」（不猜号）。
+	// 序号列在场 = tabIdByLabel 或归属模型在场（tab_board 全量视图）。
 	const tabIdByLabel = opts?.tabIdByLabel instanceof Map ? opts.tabIdByLabel : undefined;
-	// 序号列在场（windowIdByLabel/tabIdByLabel/ownershipModel 在场即出现）；所见即所寻址。
 	const showIndex =
-		opts?.windowIdByLabel !== undefined ||
+		tabIdByLabel !== undefined ||
 		(opts?.ownershipModel?.available === true && opts.ownershipModel.windowIdByLabel.size > 0);
 const indexCol = (label: string): string => {
 		if (!showIndex) return "";
-		// T1561 修复：T 号/窗号键 = registry 原名（翻译后 label 不在映射键集）。
-		const tid = tabIdByLabel?.get(label);
-		if (tid !== undefined) return tid;
-		const wid = modelIndexOf(label);
-		return wid === undefined ? "—" : wid;
+		// T 号键 = registry 原名（翻译后 label 不在映射键集——T1561 修复口径保留）。
+		return tabIdByLabel?.get(label) ?? "—";
 	};
-	// 序号列模型出口（2026-11-25 双视角归一单）：@N 口径——label → tmux windowId
-	// （windowIdByLabel 单一真源）；取不到 → undefined（渲染层显「—」，如实留缺不猜）。
-	const modelIndexOf = (label: string): string | undefined =>
-		opts?.windowIdByLabel?.get(label);
-	// 标签列瘦身（2026-12-01 用户拍板）：只显任务 slug——①寻址段前缀（T 号/@N·）退役
+	// 标签列瘦身（2026-12-01 用户拍板）：只显任务 slug——寻址段前缀（T 号）退役
 	//（序号列已承担寻址，「所见即所寻址」由序号列独任）；②proj·seat 段退役（身份列已
 	// 承担席位）；③尾部 (sessionId) 短 id 退役（内部寻址信息不示人）。取数 = 行 label
 	//（窗名真值）按 · 分隔取尾段；无 · 分隔回退原 label（不硬造）；空 label 回退原值。
@@ -1399,7 +1384,7 @@ const indexCol = (label: string): string => {
 		const phase = `${mechPhaseOf(r)}${r.orphanDeliveryRow ? "（孤儿账）" : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}` +
 			(isAnomalousRow(r, opts) ? " · ⚠异常" : "");
 		rows.push({
-			// T1561 修复：序号列取数键 = registry 原名（翻译后 label 不在 windowIdByLabel/tabIdByLabel 键集）。
+			// T1561 修复：序号列取数键 = registry 原名（翻译后 label 不在 tabIdByLabel 键集）。
 			index: indexCol((r as { registryLabel?: string }).registryLabel ?? r.label),
 			// 身份列去方括号（2026-12-01 用户拍板）：tag 值域本身已含方括号语义的历史
 			// 惯例（测试文案 [工人] 等）——纯显示，无解析依赖；直接用 tag 原值。
@@ -1425,8 +1410,8 @@ const indexCol = (label: string): string => {
 	// 紧急度排序（§15：⚑提问 > 活窗 > 欠账），--full/--detail 同序。
 	// 列宽 = 各列最大显示宽度（表头参与计量）。
 	// 表头列终稿（2026-11-24 拍板严格归一）：序号|身份|标签|状态|对话轮数|运行时长|上下文|备注
-	// 单一列集，无项目列双轨（他项目信息走 --full）；序号列由 windowIdByLabel 在场与否决定。
-	// 标签列形态沿革：序号化三件套②（2026-11-24）`@N·窗名` → tab-id 单（2026-11-30）
+	// 单一列集，无项目列双轨（他项目信息走 --full）；序号列由 tabIdByLabel/归属模型在场与否决定。
+	// 标签列形态沿革：序号化三件套②（2026-11-24 寻址段）→ tab-id 单（2026-11-30）
 	// `T 号·label` + 追加②b 短 session id → **标签列瘦身（2026-12-01 用户拍板）只显任务
 	// slug**（四重冗余清零：tabId· 前缀与序号列重复、proj·seat 段与身份列重复、尾部
 	// sessionId 内部寻址信息）；（旧 displayLabel / displayLabelWithSid 包装随本单退役，

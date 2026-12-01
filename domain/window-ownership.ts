@@ -28,7 +28,6 @@ import {
 	type LegacyAliveContext,
 	type OwnershipVerdict,
 	type WindowIdByLabel,
-	type WindowIndexByLabel,
 } from "./reconcile-core.ts";
 
 /** registry 行的归属模型所需最小投影（TabRecord 兼容）。 */
@@ -43,24 +42,21 @@ export interface OwnershipRegistryRow {
  * 归属模型：一次装配，处处取数。
  * - windowIdByLabel / aliveWindowIds / legacy：存活判定三件套（ownershipVerdict 入参，
  *   与 reconcile GC / watchdog / 渲染归属标注同函数同口径，不漂移）；
- * - windowIndexByLabel：label → tmux window_index（@N 口径退役前遗留；保留兼容）；
- * - windowIdByLabel：label → tmux windowId（@N，2026-11-24 追加拍板：序号列取数源，
- *   所见即所寻址）；
+ * - windowIdByLabel：label → tmux windowId（存活判定三件套之一；tmux 协议层实现
+ *   细节，不外露）；
  * - selfWindow：本席窗（TMUX_PANE 自证）。本席窗可能无 registry 行（origin 席），
  *   但它属于本席归属窗集合；序号列经 ownershipSelfWindowIndex 呈现。
  */
 export interface WindowOwnershipModel {
 	/** tmux 是否可用；false → 保守（不做归属判定，映射为空）。 */
 	available: boolean;
-	/** label → tmux windowId：存活判定三件套之一，兼 @N 口径序号列取数源
-	 *  （2026-11-24 追加拍板；不含本席窗——本席窗无 registry 行时序号列如实留缺）。 */
+	/** label → tmux windowId：存活判定三件套之一（不含本席窗——本席窗无 registry 行
+	 *  时序号列如实留缺）。 */
 	windowIdByLabel: WindowIdByLabel;
-	/** label → T 序号（tab-id 单 2026-11-30）：序号列/标签列新取数源（@N 口径退役
-	 *  过渡期并存；行无号如实缺——渲染层回退 @N 或「—」）。 */
+	/** label → T 序号（tab-id 单 2026-11-30）：序号列取数源；行无号如实缺（渲染显「—」）。 */
 	tabIdByLabel: Map<string, string>;
 	aliveWindowIds: Set<string>;
 	legacy?: LegacyAliveContext;
-	windowIndexByLabel: WindowIndexByLabel;
 	selfWindow?: { windowId: string; index: number };
 }
 
@@ -79,7 +75,6 @@ export interface OwnershipModelInput {
 /** 归属模型装配（唯一装配器）：本席窗 = selfPane 所在窗；映射只含 registry 行 + 本席窗序号。 */
 export function buildOwnershipModel(input: OwnershipModelInput): WindowOwnershipModel {
 	const wins = input.windows.filter((w) => !w.dead);
-	const labelByWindowId = new Map(input.registryRows.map((t) => [t.windowId, t.label]));
 	const selfWin = input.selfPane ? wins.find((w) => w.paneId === input.selfPane) : undefined;
 	return {
 		available: true,
@@ -89,19 +84,13 @@ export function buildOwnershipModel(input: OwnershipModelInput): WindowOwnership
 		),
 		aliveWindowIds: new Set(wins.map((w) => w.windowId)),
 		legacy: { windowNames: new Set(wins.map((w) => w.name)), freshLabels: input.freshLabels ?? new Set() },
-		windowIndexByLabel: new Map(
-			wins.flatMap((w) => {
-				const label = labelByWindowId.get(w.windowId);
-				return label ? [[label, w.index] as const] : [];
-			}),
-		),
 		...(selfWin ? { selfWindow: { windowId: selfWin.windowId, index: selfWin.index } } : {}),
 	};
 }
 
 /** tmux 不可用时的保守模型（映射为空；消费方按 available=false 保守跳过判定）。 */
 export function emptyOwnershipModel(): WindowOwnershipModel {
-	return { available: false, windowIdByLabel: new Map(), tabIdByLabel: new Map(), aliveWindowIds: new Set(), windowIndexByLabel: new Map() };
+	return { available: false, windowIdByLabel: new Map(), tabIdByLabel: new Map(), aliveWindowIds: new Set() };
 }
 
 /** 存活判定（模型出口）：委托 ownershipVerdict，全城同函数。 */
@@ -112,16 +101,6 @@ export function verdictOf(m: WindowOwnershipModel, label: string): OwnershipVerd
 /** 行存活（模型出口）：verdict !== "none"。 */
 export function isLabelAlive(m: WindowOwnershipModel, label: string): boolean {
 	return verdictOf(m, label) !== "none";
-}
-
-/**
- * 序号取数（模型出口，键=label 单一键）：registry 行窗 + 本席窗都可取；
- * 未知 label → undefined（渲染层显「—」，如实留缺不猜）。
- */
-export function windowIndexOf(m: WindowOwnershipModel, label: string): number | undefined {
-	const idx = m.windowIndexByLabel.get(label);
-	if (idx !== undefined) return idx;
-	return undefined;
 }
 
 /**

@@ -172,9 +172,9 @@ export interface SeatOpDeps {
 }
 
 /**
- * 呈现层翻译（2026-11-24 序号化三件套②；追加拍板 @N 口径）：窗 id → 「@N·窗名」
- * 人机形态（N = windowId 本体，所见即所寻址）。取不到窗名时原样返回 @N（如实留缺
- * 不虚构）。内部 id 保留在 details/事件层；呈现层一律经此函数。
+ * 呈现层翻译（2026-11-24 序号化三件套②；窗 id 退役单 2026-12-01 收敛）：窗标识 →
+ * 「T37·窗名」人机形态（所见即所寻址）。行无 T 号 → 只显 label（tmux 窗 id 是协议层
+ * 实现细节，不再示人）。内部 id 保留在 details/事件层；呈现层一律经此函数。
  */
 export function windowDisplayForm(
 	windowId: string,
@@ -182,18 +182,16 @@ export function windowDisplayForm(
 	_indexByWindowId?: Map<string, number>,
 ): string {
 	const row = rows.find((r) => r.windowId === windowId);
-	if (!row?.label) return windowId;
-	// tab-id 口径（规则 7）：寻址段优先 T 号；行无号（惰性待发）回退 @N（不猜）。
+	if (!row?.label) return row?.tabId ?? windowId;
 	return typeof row.tabId === "string" && /^T\d+$/.test(row.tabId)
 		? `${row.tabId}·${row.label}`
-		: `${windowId}·${row.label}`;
+		: row.label;
 }
 
 /**
- * 席操作回执呈现层翻译（三件套②；追加拍板 @N 口径）：把 message 里的裸 @N/%N
- * 形态换成人机「@N·窗名」形态（内部寻址 id 不变，只改呈现）。indexByWindowId
- * 缺失（tmux 不可用/调用方未供）→ 原文返回（如实留缺不猜）。@N 命中即换
- * （N 本体就是 windowId，不再需要 idx 映射；%N pane id 无窗名源，保持原样）。
+ * 席操作回执呈现层翻译（三件套②；窗 id 退役单 2026-12-01 收敛）：把 message 里的
+ * 裸窗 id 形态换成人机「T37·窗名」形态（内部寻址 id 不变，只改呈现）。行无 T 号 →
+ * 只显 label（窗 id 是 tmux 协议层实现细节，不再示人）。缺失行原文保留（如实留缺不猜）。
  */
 export function translateWindowIdsInMessage(
 	message: string,
@@ -203,8 +201,9 @@ export function translateWindowIdsInMessage(
 	let out = message;
 	for (const r of rows) {
 		if (!r.label) continue;
-		// tab-id 口径（规则 7）：翻译目标 = T 号（行无号回退 @N，不猜）。
-		const addressing = typeof r.tabId === "string" && /^T\d+$/.test(r.tabId) ? r.tabId : r.windowId;
+		// tab-id 口径（规则 7）：翻译目标 = T 号；行无号只显 label（窗 id 不示人）。
+		const addressing = typeof r.tabId === "string" && /^T\d+$/.test(r.tabId) ? r.tabId : null;
+		if (!addressing) continue;
 		const display = `${addressing}·${r.label}`;
 		const esc = r.windowId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 		out = out.replace(new RegExp(`(?<![\\w@%])${esc}(?![\\d·])`, "g"), display);

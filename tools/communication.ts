@@ -95,14 +95,14 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 		label: "Steer tab mid-run",
 		description: TAB_STEER_DESCRIPTION,
 		parameters: Type.Object({
-			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window ids (@N/%N) are retired and refused." }),
+			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window/pane ids are retired and refused." }),
 			message: Type.String({ description: "The steering message; injected into the tab's current turn when it is idle, or queued until the current tool call ends." }),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
-			// @N 退役单（2026-12-01）：统一寻址层（T 号/label/项目路径；@N/%N fail-closed 拒绝带真身份）。
+			// 窗 id 退役单（2026-12-01）：统一寻址层（T 号/label/项目路径；窗 id fail-closed 拒绝带真身份）。
 			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
 			if (!addr.ok) return textResult(addr.error);
 			const tabWindowId = addr.row.windowId;
@@ -157,7 +157,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			// 已落，即刻锚定基线（作者免报）。失败/拒收不锚定（catch 路径不走此处）。
 			anchorWakeBaseline();
 			return textResult(
-				// 呈现层翻译（2026-11-24 序号化三件套②）：回执里的裸 @N → 「N·窗名」人机形态。
+				// 呈现层翻译（三件套②；窗 id 退役单收敛）：回执里的裸窗 id → 「T号·窗名」人机形态。
 				translateWindowIdsInMessage(
 					steerReceiptText(resolved.label, verdict),
 					tabs,
@@ -176,7 +176,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 		label: "Send downlink message to tab",
 		description: TAB_MESSAGE_DESCRIPTION,
 		parameters: Type.Object({
-			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window ids (@N/%N) are retired and refused." }),
+			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window/pane ids are retired and refused." }),
 			message: Type.String({ description: "Downlink message body (task instruction / follow-up)." }),
 			task: Type.Optional(
 				Type.Boolean({
@@ -189,7 +189,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
-			// @N 退役单（2026-12-01）：统一寻址层（同 tab_steer）。
+			// 窗 id 退役单（2026-12-01）：统一寻址层（同 tab_steer）。
 			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
 			if (!addr.ok) return textResult(addr.error);
 			const tabWindowId = addr.row.windowId;
@@ -256,7 +256,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 					),
 				);
 				return textResult(
-					// 呈现层翻译（2026-11-24 序号化三件套②）：裸 @N → 「N·窗名」人机形态。
+					// 呈现层翻译（三件套②；窗 id 退役单收敛）：裸窗 id → 「T号·窗名」人机形态。
 				`Queued downlink ${dl.id} to ${resolved.label} (${addr.display}) in ${s.mailboxDir}; ` +
 						"the tab's extension claims it at session_start or within ~3s via polling and injects it as a user message " +
 						(params.task ? "verbatim (task book)." : "with a [downlink from dispatcher] prefix.") +
@@ -291,7 +291,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			"no events. Before revoking or replacing an already-sent instruction, query first: unconsumed → revoke " +
 			"(physical retraction, zero pollution); consumed → dispatch a replacement task book, do NOT try revoke.",
 		parameters: Type.Object({
-			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window ids (@N/%N) are retired and refused." }),
+			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window/pane ids are retired and refused." }),
 			query: Type.Optional(
 				Type.Boolean({
 					description:
@@ -311,7 +311,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
-			// @N 退役单（2026-12-01）：统一寻址层（同 steer/message）。
+			// 窗 id 退役单（2026-12-01）：统一寻址层（同 steer/message）。
 			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
 			if (!addr.ok) return textResult(addr.error);
 			const tabWindowId = addr.row.windowId;
@@ -396,13 +396,13 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 		label: "Abort tab's current run",
 		description: TAB_ABORT_DESCRIPTION,
 		parameters: Type.Object({
-			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window ids (@N/%N) are retired and refused." }),
+			tab: Type.String({ description: "Target tab: tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Window/pane ids are retired and refused." }),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const registry = openRegistry();
 			const tabs = registry.reconcile(await s.tmux.listWindows());
-			// @N 退役单（2026-12-01）：统一寻址层（同 steer/message）。
+			// 窗 id 退役单（2026-12-01）：统一寻址层（同 steer/message）。
 			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
 			if (!addr.ok) return textResult(addr.error);
 			const tabWindowId = addr.row.windowId;

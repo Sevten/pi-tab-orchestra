@@ -97,7 +97,6 @@ export interface BoardModelInput {
 	selfIds?: ReadonlySet<string>;
 	selfIdentityTag?: IdentityTag;
 	selfBudget?: SelfBudgetTag;
-	windowIdByLabel?: Map<string, string>;
 	tabIdByLabel?: Map<string, string>;
 	ownershipModel?: WindowOwnershipModel;
 	taskbookLookup?: (id: string) => { id: string; at?: string; summary: string } | undefined;
@@ -190,7 +189,6 @@ export function renderBoardText(model: BoardModel, view: BoardView = {}): string
 		...(i.selfIds ? { selfIds: i.selfIds } : {}),
 		...(i.selfIdentityTag ? { selfIdentityTag: i.selfIdentityTag } : {}),
 		...(i.selfBudget ? { selfBudget: i.selfBudget } : {}),
-		...(i.windowIdByLabel ? { windowIdByLabel: i.windowIdByLabel } : {}),
 		...(i.tabIdByLabel ? { tabIdByLabel: i.tabIdByLabel } : {}),
 		...(i.ownershipModel ? { ownershipModel: i.ownershipModel } : {}),
 		...(i.taskbookLookup ? { taskbookLookup: i.taskbookLookup } : {}),
