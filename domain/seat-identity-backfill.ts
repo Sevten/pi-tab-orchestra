@@ -426,6 +426,7 @@ export function formatWindowName(
 	// 寻址段 = T 号（`T37·proj·w·label`）；行尚无 T 号（惰性待发）→ 无前缀形态
 	//（不猜号、窗 id 不示人；补号拍由窗名补刷同源重算到 T 形态）。wid 仅兼容形参。
 	void wid;
+	const prefix = typeof rec.tabId === "string" && /^T\d+$/.test(rec.tabId) ? `${rec.tabId}·` : "";
 	return `${prefix}${proj}·${seat}·${label}`;
 }
 
