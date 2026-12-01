@@ -2636,7 +2636,7 @@ test("注入线 ≡ 装配线逐字节（parity 核心）：同刻同参渲染�
 	}
 });
 
-test("tab-counts 渲染折叠单行：注册的渲染器产出单行摘要（board-tree-ghost 单：协议标识不进画面，历史卡不再堆积）", async () => {
+test("tab-counts 渲染全量同源：renderer 产出完整 content（board-same-view 单，2026-12-01 用户拍板：用户看到的与 LLM 上下文看到的一模一样，collapsedCard 首行折叠已废）", async () => {
 	const renderers = new Map<string, unknown>();
 	const boardExt = (await import("../board/board.ts")).default as unknown as (a: unknown) => void;
 	boardExt({
@@ -2654,16 +2654,16 @@ test("tab-counts 渲染折叠单行：注册的渲染器产出单行摘要（boa
 		appendEntry() {},
 	});
 	const r = renderers.get("tab-counts") as
-		| ((m: { content: string }, o: { outputPad: number }, th: { fg: (k: string, t: string) => string }) => { render: (w: number) => string[] } | undefined)
+		| ((m: { content: string }, o: { outputPad: number }, th: { bg: (k: string, t: string) => string }) => { render: (w: number) => string[] } | undefined)
 		| undefined;
-	assert.ok(typeof r === "function", "tab-counts 渲染器已注册（呈现面协议标识治理的前提）");
-	// 渲染折叠（board-tree-ghost 单）：多行 content 折成首行单行摘要，无 Box 包裹。
-	const card = r!({ content: "[tab 看板] 活窗 1\n明细行A\n明细行B" }, { outputPad: 1 }, { fg: (_k, t) => t });
+	assert.ok(typeof r === "function", "tab-counts 渲染器已注册");
+	// 同源断言（board-same-view 单）：多行 content 全量呈现，逐行都在——禁止折叠截断内容本体。
+	const card = r!({ content: "[tab 看板] 活窗 1\n明细行A\n明细行B" }, { outputPad: 1 }, { bg: (_k, t) => t });
 	assert.ok(card, "渲染器产出组件");
 	const lines = card!.render(200);
-	assert.ok(lines.length === 1, `折叠后单行（实得 ${lines.length} 行）`);
 	const text = lines.join("\n");
-	assert.match(text, /\[tab 看板\] 活窗 1/, "首行摘要（计数头）在场");
-	assert.ok(!text.includes("明细行"), "折叠态不展开明细行（明细走 /tab-board 手动查询）");
+	assert.match(text, /\[tab 看板\] 活窗 1/, "头部行在场");
+	assert.match(text, /明细行A/, "明细行 A 全量呈现（不得截断）");
+	assert.match(text, /明细行B/, "明细行 B 全量呈现（不得截断）");
 	assert.ok(!text.includes("[tab-counts]"), "呈现面无 [tab-counts] 标签头（协议标识不进画面）");
 });
