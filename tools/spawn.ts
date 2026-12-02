@@ -42,6 +42,10 @@ import { watchKickoff } from "../dispatch/kickoff.ts";
 import { piSend, requireDirInfo, tmuxUnavailableMessage, type ExtensionState, type RegistryApi, type TmuxApi } from "../context.ts";
 import { makeSpawnVersionDeps, startSpawnVersionCheck } from "../core/spawn-version-check.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
+import { resolveLockKey, isWorktreeClean } from "../domain/dir-lock.ts";
+import { execGit } from "../domain/evidence.ts";
+import { findSameKeyHolder, enqueueFor, queueReceiptText, takeQueued, hasQueued, buildWorktree, mergeWorktreeBranch, type LockableTab } from "../domain/dir-queue-wiring.ts";
+import { probeHolderIdle } from "../domain/dir-queue-runner.ts";
 import { watchSpawn, type SpawnObservation } from "../watchdog/spawn-vanished.ts";
 import { resolveRecipientOnDisk } from "../watchdog/watchdog.ts";
 import { writeWatchdogMail } from "../delivery/mailbox.ts";
@@ -391,6 +395,29 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 					"Explicit branch/worktree isolation declaration, required only when another live tab already holds the same repo (guard 20): state the branch or worktree this tab will work in; recorded in the registry.",
 				}),
 			),
+			worktree: Type.Optional(
+				Type.String({
+					description:
+						'B 单 §2.6 worktree 双路径（唯一绕过队列的通道）：机械执行 git worktree add <base>/wt-<slug> -b <branch>（缺省分支 = 本参数值）并软链 node_modules；该 tab 不持主副本锁、不入队、立即 spawn。路径二：与 queueId 同传 = 出队改主意（出队+建 worktree+立即 spawn）。',
+				}),
+			),
+			queueId: Type.Optional(
+				Type.String({
+					description:
+						'排号回执里的队列条目 id（如 P1）：与 cancel:true 同传 = 取消排队；与 worktree 同传 = 出队改主意（建 worktree 立即 spawn，队列后续条目位置前移）。',
+				}),
+			),
+			cancel: Type.Optional(
+				Type.Boolean({
+					description: "与 queueId 同传：取消该排队条目（从队列移除，位置前移给后续）。",
+				}),
+			),
+			dirtyOk: Type.Optional(
+				Type.Boolean({
+					description:
+						'§2.2 逃生口：显式声明可在前序脏树上放行出队（事件+看板留痕）。默认排队等干净。',
+				}),
+			),
 			model: Type.Optional(
 				Type.String({
 					description:
@@ -564,6 +591,70 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 				const r = await demoteExistingPmRoles(s, plan.targetCwd);
 				if (r.error) return textResult(r.error);
 				demoted = r.demoted;
+			}
+
+			// ---- B 单 §2.6：队列操作路径（cancel / 改主意 worktree）先于一切派遣逻辑。 ----
+			if (params.queueId) {
+				const qid = params.queueId.trim();
+				if (!hasQueued(qid, resolveStateRoot())) {
+					return textResult(`Error: queue entry ${qid} not found (already dispatched or cancelled; check tab_board).`);
+				}
+				if (params.cancel === true) {
+					const { entry } = takeQueued(qid, resolveStateRoot());
+					return textResult(`Cancelled queue entry ${entry?.id ?? qid} (${entry?.kind ?? "?"}); later entries move up.`);
+				}
+				// 路径二：排队后改主意 → 出队 + 建 worktree + 立即 spawn。
+				const wtBranch = mergeWorktreeBranch(params.worktree, params.branch);
+				if (!wtBranch) {
+					return textResult(`Error: ${qid} is queued — pass worktree (or branch) to leave the queue via a worktree, or cancel:true to drop it.`);
+				}
+				const topRes = await execGit(["rev-parse", "--show-toplevel"], dirInfo.existsAsDir ? params.path : process.cwd());
+				const repo = (topRes?.stdout ?? "").trim();
+				if (!repo) return textResult(`Error: cannot resolve repo root for worktree creation (${params.path}).`);
+				const wt = await buildWorktree({ branch: wtBranch, repo });
+				if (!wt.ok) return textResult(`Error: ${wt.message}`);
+				takeQueued(qid, resolveStateRoot()); // 放行即出队（后续条目位置前移）
+				plan.targetCwd = wt.path!;
+				plan.branch = wtBranch;
+			}
+
+			// ---- B 单 §2.6 路径一：显式 worktree → 机械建、改 cwd、隔离不入队。 ----
+			if (!params.queueId && params.worktree?.trim()) {
+				const wtBranch = mergeWorktreeBranch(params.worktree, params.branch);
+				const topRes = await execGit(["rev-parse", "--show-toplevel"], params.path);
+				const repo = (topRes?.stdout ?? "").trim();
+				if (!repo) return textResult(`Error: cannot resolve repo root for worktree creation (${params.path}) — is it a git repo?`);
+				const wt = await buildWorktree({ branch: wtBranch!, repo });
+				if (!wt.ok) return textResult(`Error: ${wt.message}`);
+				plan.targetCwd = wt.path!;
+				plan.branch = wtBranch;
+			}
+
+			// ---- B 单 §2.1/§2.3：同键排队判定（显式 worktree / 队列操作已改写 targetCwd 后，
+			// 键已不同 → 不排队；pm 建管家、manual 派遣不入队）。 ----
+			if (!params.queueId && !params.worktree && roleParam !== "pm") {
+				const lockKey = await resolveLockKey(execGit, plan.targetCwd);
+				const aliveTabs: LockableTab[] = s.registry.reconcile(await s.tmux.listWindows());
+				const holder = await findSameKeyHolder(lockKey, aliveTabs);
+				if (holder?.sessionId) {
+					// 放行判定（§2.2 丙）：持有者空闲 ∧ 干净 → 直接派遣（同拍竞态由单写者
+					// 规则与护栏 20 兕底）；否则入队。
+					const idle = await probeHolderIdle(holder.sessionId);
+					const clean = idle === true ? await isWorktreeClean(execGit, holder.project ?? plan.targetCwd) : null;
+					const releasable = idle === true && clean === true;
+					if (!releasable) {
+						const reason = idle === false ? "前序回合内" : clean === false ? "前序空闲但脏" : "前序状态未知";
+						const r = enqueueFor({
+							lockKey,
+							kind: "spawn" as const,
+							payload: { kind: "spawn" as const, plan: plan as unknown as Record<string, unknown>, origin: { cwd: ctx.cwd, sessionId: ctx.sessionManager.getSessionId(), ...(ctx.sessionManager.getSessionFile() ? { file: ctx.sessionManager.getSessionFile()! } : {}) } },
+							dispatcherSessionId: ctx.sessionManager.getSessionId(),
+							...(params.dirtyOk === true ? { dirtyOk: true } : {}),
+							blockReason: reason,
+						});
+						return textResult(queueReceiptText(r, lockKey));
+					}
+				}
 			}
 
 			const outcome = await runDispatch(s, plan, {
