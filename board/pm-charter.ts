@@ -28,8 +28,21 @@ import type { ExtensionState } from "../context.ts";
 import { Box, Text } from "@earendil-works/pi-tui";
 
 export const MSG_PM_CHARTER = "pm-charter";
-/** 章程全文正本（枢纽仓 docs；读不到时 /pm-charter 退化为内置块）。 */
-export const CHARTER_DOC_PATH = "/opt/workspace/projects/pi-tab-orchestra/docs/CHARTER-PM.md";
+/** 章程全文正本（枢纽仓 docs；读不到时 /pm-charter 退化为内置块）。
+ *  env 覆盖（PI_PPS_CHARTER_DOC，测试缝/非本机部署缝）：逐调用读——与
+ *  STATE_ROOT 同族口径，测试用 fixture 章程文件密封，不依赖本机绝对路径。 */
+/** 章程全文正本缺省路径（枢纽仓 docs）。 */
+export const CHARTER_DOC_PATH_DEFAULT = "/opt/workspace/projects/pi-tab-orchestra/docs/CHARTER-PM.md";
+/**
+ * 章程正本解析（env 缝 PI_PPS_CHARTER_DOC）：**逐调用读**——本模块被多个测试文件
+ * 顶层 import，模块级常量会在测试装配 fixture env 之前冻结（STeward home 同款教训）。
+ * 与 resolveStateRoot（domain/dispositions.ts）同族口径。
+ */
+export function charterDocPath(env: Record<string, string | undefined> = process.env): string {
+	return env["PI_PPS_CHARTER_DOC"] || CHARTER_DOC_PATH_DEFAULT;
+}
+/** 兼容面：既有消费点仍按常量形态引用（值 = 缺省正本路径）。 */
+export const CHARTER_DOC_PATH = CHARTER_DOC_PATH_DEFAULT;
 
 export type Role = "origin" | "worker" | "pm";
 
@@ -89,7 +102,7 @@ export function buildPmCharterFallbackBlock(): string {
 		"具体干活的只有 tab；你的产出物是判断、任务书、催办、验收、向上汇报。",
 		"",
 		"接 route / 派人纪律 / 向上汇报 / 禁区等全部细则，以章程正本全文为准，动手前先读：",
-		CHARTER_DOC_PATH,
+		charterDocPath(),
 	].join("\n");
 }
 
@@ -99,8 +112,9 @@ export function buildPmCharterFallbackBlock(): string {
  */
 export function buildPmCharterBlock(): string {
 	try {
-		if (existsSync(CHARTER_DOC_PATH)) {
-			return readFileSync(CHARTER_DOC_PATH, "utf8").trim();
+		const docPath = charterDocPath();
+		if (existsSync(docPath)) {
+			return readFileSync(docPath, "utf8").trim();
 		}
 	} catch {
 		/* fall through */
@@ -142,7 +156,7 @@ const injectPmCharter = (pi: ExtensionAPI, ctx: ExtensionContext, idempotent = f
 export function buildPmCharterFullText(): string {
 	const block = buildPmCharterBlock();
 	if (block !== buildPmCharterFallbackBlock()) return block;
-	return `[项目管家章程]（正本 ${CHARTER_DOC_PATH} 当前不可读，以下为内置块）\n${block}`;
+	return `[项目管家章程]（正本 ${charterDocPath()} 当前不可读，以下为内置块）\n${block}`;
 }
 
 export function registerPmCharter(pi: ExtensionAPI, _s: ExtensionState): void {

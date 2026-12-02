@@ -9,11 +9,12 @@
  *   ① PM 钉定角色 → 启用；② 纯 worker → 不启用；③ 无钉定角色老记录 → 保守回退不启用。
  * 另加接线端到端：真实 session_start 后 origin s.originBudget 非空、worker为空。
  */
-import { describe, test } from "node:test";
+import { describe, test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 
 import { supervisionRoleGate, type SupervisionRoleGateInput } from "../domain/board/board-render.ts";
 import { TAB_ENV_VAR } from "../core/tab-env.ts";
@@ -223,6 +224,29 @@ describe("接线端到端：session_start 按角色装配预算/watchdog（真�
 /* -------------- ⑤ 软提醒用户可见形态（接线层：setStatus + notify） -------------- */
 
 describe("⑤ 纪律提醒用户可见：tool_call 计数驱动状态栏纪律行并在达阈时 notify + 独立系统卡", () => {
+	// CI 密封（2026-12-02）：session_start 的扩展自检（selfCheckExtension）探测
+	// 用户级安装软链 ~/.pi/agent/extensions/pi-tab-orchestra——本机在册而 CI runner
+	// 无 → 自检异常 → notifyQuiet 1 次 → 「不打扰」断言红。fixture 化：定向 HOME 到
+	// 临时目录并预建可用软链（指向本仓工作副本，index.ts 在场），自检恒绿。
+	const fakeHome = mkdtempSync(join(tmpdir(), "pps-sup-home-"));
+	const extensionsDir = join(fakeHome, ".pi", "agent", "extensions");
+	before(() => {
+		mkdirSync(extensionsDir, { recursive: true });
+		// 本仓工作副本根 = 本测试文件向上两级（test/ → repo 根），index.ts 在场。
+		// 注意：软链 target 必须绝对路径——相对 target 相对「链接所在目录」解析，
+		// '..' 链会把根算错（实测 link → /tmp，index.ts 永远不在场 → 自检恒红）。
+		// URL 相对解析基于「文件路径」（非目录）：test/file.ts 向上三级才到 repo 根。
+		const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+		symlinkSync(repoRoot, join(extensionsDir, "pi-tab-orchestra"), "dir");
+	});
+	after(() => rmSync(fakeHome, { recursive: true, force: true }));
+	// 注意：fn 是异步工厂——必须在 await 之后才恢复 HOME（同步 finally 会在
+	// session_start 跑完前把 HOME 还回去，自检读回外层 HOME，fixture 失效）。
+	const withHome = async <T>(fn: () => Promise<T>): Promise<T> => {
+		const saved = process.env.HOME;
+		process.env.HOME = fakeHome;
+		try { return await fn(); } finally { if (saved === undefined) delete process.env.HOME; else process.env.HOME = saved; }
+	};
 	const saved = new Map(KEY.map((k) => [k, process.env[k]]));
 	try {
 		test("计数逐次可见（记账照旧）+ 软提醒对 origin退役（拍板⑤，2026-11-22）：状态行/notify/discipline-notice 卡不再出现，闸门拒绝文案承载教育", async () => {
@@ -232,7 +256,8 @@ describe("⑤ 纪律提醒用户可见：tool_call 计数驱动状态栏纪律�
 				PI_TAB_ORCHESTRA_STATE_ROOT: join(TMP, "state-ui"),
 				PI_TAB_ORCHESTRA_MAILBOX_DIR: mailbox,
 			});
-			const h = await startupWith({ sessionId: SID_ORIGIN, marker: false, stateRoot: join(TMP, "state-ui") });
+			// CI 密封：HOME 定向到 fixture 软链环境（见 describe 头注释）。
+			const h = await withHome(() => startupWith({ sessionId: SID_ORIGIN, marker: false, stateRoot: join(TMP, "state-ui") }));
 				try {
 				// 无身份（无行）≠PM（2026-11-24 拍板）：空 registry 启动的进程不装预算闸
 				// 与纪律计数面，按裸 pi 语义零约束。原「origin软提醒退役」用例前提

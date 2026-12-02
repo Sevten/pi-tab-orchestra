@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { test, after } from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,6 +15,25 @@ const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-guard20-"));
 process.env.PI_PPS_TEST = "1";
 process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
 process.env.PI_TAB_ORCHESTRA_MAILBOX = mkdtempSync(join(tmpdir(), "pps-g20-mailbox-")); // 邮箱根隔离（2026-11-23 假提问事故防线）：downlink 不落生产邮箱
+
+// CI 密封（2026-12-02）：本文件含章程注入形态断言（软层）——正本路径走 PI_PPS_CHARTER_DOC
+// env 缝（lazy 读，import 顺序无关）。fixture = 仓内最小全文（含被断言的节标题）。
+process.env.PI_PPS_CHARTER_DOC = (() => {
+	const p = join(tmpdir(), "pps-g20-charter.md");
+	writeFileSync(p, [
+		"# CHARTER-PM — 项目管家章程",
+		"",
+		"## 一、角色定位",
+		"",
+		"你是**项目管家**：本项目 pi 会话的协调者角色。具体干活的只有 tab。",
+		"",
+		"## 四、派人纪律",
+		"",
+		"实施型任务一律转派不亲做。",
+		"",
+	].join("\n"));
+	return p;
+})();
 
 after(() => rmSync(STATE_ROOT, { recursive: true, force: true }));
 
@@ -48,17 +67,21 @@ function deps(dir: string, registry: ReturnType<typeof openRegistry>) {
 	};
 }
 
+// CI 密封修复（2026-12-02）：原 `const t = await tmp(...)`（Symbol.asyncDispose）
+// 是 TC39 explicit resource management 语法，本地 Node 24 支持而 CI Node 22 不支持
+//（SyntaxError: Unexpected identifier 't'，整文件 0 例可跑）。改普通 helper：
+// 临时目录集中登记、after 钩子统一删除，语义等价，Node 版本无关。
+const tmpDirs: string[] = [];
 async function tmp(name: string) {
 	const fs = await import("node:fs/promises");
-	const dir = await fs.mkdtemp(`/tmp/pps-g20-${name}-`);
-	return {
-		dir,
-		[Symbol.asyncDispose]: () => fs.rm(dir, { recursive: true, force: true }),
-	};
+	const dir = await fs.mkdtemp(join(tmpdir(), "pps-tmp-" + name + "-"));
+	tmpDirs.push(dir);
+	return { dir };
 }
+after(() => { for (const d of tmpDirs) rmSync(d, { recursive: true, force: true }); });
 
 test("① 同仓活工人在场 → PM 供给放行（无 branch 也过）", async () => {
-	await using t = await tmp("worker");
+	const t = await tmp("worker");
 	const registry = openRegistry(`${t.dir}/tabs.json`);
 	registry.upsert({ windowId: "@1", label: "proj-b-w1", project: "/proj/b", role: "worker", createdAt: "t" });
 	const out = await dispatchToTab(deps(t.dir, registry) as never, plan({ targetCwd: "/proj/b", briefing: undefined }));
@@ -70,7 +93,7 @@ test("① 同仓活工人在场 → PM 供给放行（无 branch 也过）", asy
 });
 
 test("② 同仓活 PM 在场 → 再供给被拒（角色唯一不放松；护栏 20 收窄不越过它）", async () => {
-	await using t = await tmp("pm");
+	const t = await tmp("pm");
 	const registry = openRegistry(`${t.dir}/tabs.json`);
 	registry.upsert({ windowId: "@1", label: "proj-b-pm1", project: "/proj/b", role: "pm", createdAt: "t" });
 	const out = await dispatchToTab(deps(t.dir, registry) as never, plan({ targetCwd: "/proj/b", briefing: undefined }));
@@ -80,7 +103,7 @@ test("② 同仓活 PM 在场 → 再供给被拒（角色唯一不放松；护�
 });
 
 test("③ 工人×工人同仓 → 护栏 20 现行为不变（无 branch 拒；有 branch 过）", async () => {
-	await using t = await tmp("ww");
+	const t = await tmp("ww");
 	const registry = openRegistry(`${t.dir}/tabs.json`);
 	registry.upsert({ windowId: "@1", label: "proj-b-w1", project: "/proj/b", role: "worker", createdAt: "t" });
 	const d = deps(t.dir, registry) as never;
@@ -92,7 +115,7 @@ test("③ 工人×工人同仓 → 护栏 20 现行为不变（无 branch 拒；
 });
 
 test("向后兼容：持有者无 role 字段 = 普通窗，PM 供给照拒（现行为）", async () => {
-	await using t = await tmp("legacy");
+	const t = await tmp("legacy");
 	const registry = openRegistry(`${t.dir}/tabs.json`);
 	registry.upsert({ windowId: "@1", label: "proj-b-old", project: "/proj/b", createdAt: "t" });
 	const out = await dispatchToTab(deps(t.dir, registry) as never, plan({ targetCwd: "/proj/b", briefing: undefined }));

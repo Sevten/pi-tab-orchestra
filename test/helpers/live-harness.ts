@@ -4,8 +4,10 @@
  * 与 board.test.ts 里的同名工厂逐字同源：改一处必须改另一处（两边都在断言同一套
  * 进程级判变/投递语义，口径漂移会让两侧用例互相打脸）。
  */
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { after } from "node:test";
 import { join } from "node:path";
 
 import { TAB_ENV_VAR } from "../../core/tab-env.ts";
@@ -73,6 +75,22 @@ export function readWakeGateReasons(root: string): string[] {
 export async function waitAnchored(h: LiveHarness, timeoutMs = 8000): Promise<void> {
 	await waitUntil(() => readWakeGateReasons(h.dir).some((r) => r === "anchored" || r === "no-change"), timeoutMs);
 }
+
+// CI 密封（2026-12-02，二轮）：session_start 的扩展自检（selfCheckExtension）探测
+// 用户级安装软链 ~/.pi/agent/extensions/pi-tab-orchestra——CI runner 无 → 自检异常 →
+// notifyQuiet + system(self-check) 事件落盘。事件进投影会合成第 4 行历史行（跨会话
+// 兜底断言 3→4）、改变看板列宽（S1/S3 表格断言）与活窗计数。fixture：定向 HOME 到
+// 一次性目录并预建绝对路径软链（new URL("..", import.meta.url) 自 helpers/ 文件
+// 上跳一级 = test/；再 new URL("..", testDir) = repo 根）。
+const fixtureHome = mkdtempSync(join(tmpdir(), "pps-live-home-"));
+const fixtureExt = join(fixtureHome, ".pi", "agent", "extensions");
+mkdirSync(fixtureExt, { recursive: true });
+symlinkSync(fileURLToPath(new URL("../..", import.meta.url)), join(fixtureExt, "pi-tab-orchestra"), "dir");
+process.env.HOME = fixtureHome;
+after(() => {
+	delete process.env.HOME;
+	rmSync(fixtureHome, { recursive: true, force: true });
+});
 
 export function makeLiveHarness(): LiveHarness {
 	const dir = mkdtempSync(join(tmpdir(), "pps-board-live-"));

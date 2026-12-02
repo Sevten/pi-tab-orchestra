@@ -79,17 +79,21 @@ test("③ pmRoleHolder（阶段一）：单字段 role（pm=管家；worker/缺�
 
 /* ④ 同动作降为工人 ------------------------------------------------------------- */
 
+// CI 密封修复（2026-12-02）：原 `const t = await tmp(...)`（Symbol.asyncDispose）
+// 是 TC39 explicit resource management 语法，本地 Node 24 支持而 CI Node 22 不支持
+//（SyntaxError: Unexpected identifier 't'，整文件 0 例可跑）。改普通 helper：
+// 临时目录集中登记、after 钩子统一删除，语义等价，Node 版本无关。
+const tmpDirs: string[] = [];
 async function tmp(name: string) {
 	const fs = await import("node:fs/promises");
-	const dir = await fs.mkdtemp(`/tmp/pps-provision-${name}-`);
-	return {
-		dir,
-		[Symbol.asyncDispose]: () => fs.rm(dir, { recursive: true, force: true }),
-	};
+	const dir = await fs.mkdtemp(join(tmpdir(), "pps-provision-" + name + "-"));
+	tmpDirs.push(dir);
+	return { dir };
 }
+after(() => { for (const d of tmpDirs) rmSync(d, { recursive: true, force: true }); });
 
 test("④ demoteExistingPmRoles：patch role=worker + role-set 事件留痕；消失窗报错", async () => {
-	await using t = await tmp("demote");
+	const t = await tmp("demote");
 	const registry = openRegistry(`${t.dir}/tabs.json`);
 	registry.upsert(rec({ windowId: "@1", label: "old-pm", role: "pm", sessionId: "s-old" }));
 	const s = {
@@ -119,7 +123,7 @@ test("④ demoteExistingPmRoles：patch role=worker + role-set 事件留痕；�
 	assert.ok(roleEvent.includes("agent:tab_spawn role=pm"), "demotion audited with explicit-role builder identity");
 
 	// 窗已死：reconcile 先落账清理 → 无降为工人目标、无报错（陈旧行不阻碍建管家）
-	await using t2 = await tmp("stale");
+	const t2 = await tmp("stale");
 	const registry2 = openRegistry(`${t2.dir}/tabs.json`);
 	registry2.upsert(rec({ windowId: "@9", label: "ghost-pm", role: "pm" }));
 	const sGhost = {
