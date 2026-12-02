@@ -38,7 +38,7 @@ import {
 	writeHandoff,
 	type HandoffFacts,
 } from "../infra/handoff.ts";
-import { renderHistory, readSessionReading, countActiveTurnsFile } from "../domain/session-reader.ts";
+import { renderHistory, readSessionReading, countActiveStepsFile } from "../domain/session-reader.ts";
 import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../domain/dispositions.ts";
 import { readProjection, inheritGoal } from "../domain/projection.ts";
 import { anchorWakeBaseline } from "../board/board.ts";
@@ -105,7 +105,7 @@ export function makeHandoffHelpers(s: ExtensionState) {
 		return facts;
 	};
 
-	/** 交接本体：注入简报（[handoff from dispatcher] 标注）→ 记 sinceTurn 检查点 → swap。 */
+	/** 交接本体：注入简报（[handoff from dispatcher] 标注）→ 记 sinceStep 检查点 → swap。 */
 	const performHandoff = async (
 		tab: ManagedTab,
 		userNotes?: string,
@@ -132,12 +132,12 @@ export function makeHandoffHelpers(s: ExtensionState) {
 				error: unreachableHint(resolved.label, "handoff") + ` (${err instanceof Error ? err.message : String(err)})`,
 			};
 		}
-		const sinceTurn = tab.sessionFile ? countActiveTurnsFile(tab.sessionFile) : 0;
+		const sinceStep = tab.sessionFile ? countActiveStepsFile(tab.sessionFile) : 0;
 		writeHandoff(resolveStateRoot(), s.mySessionId, {
 			windowId: tab.windowId,
 			label: tab.label,
 			project: tab.project,
-			sinceTurn,
+			sinceStep,
 			at: new Date().toISOString(),
 		});
 		const selfId = await tmux.currentWindowId();
@@ -151,7 +151,7 @@ export function makeHandoffHelpers(s: ExtensionState) {
 		};
 	};
 
-	/** 切回回执：机械生成，自 sinceTurn+1 增量压缩，不依赖 tab 自述。 */
+	/** 切回回执：机械生成，自 sinceStep+1 增量压缩，不依赖 tab 自述。 */
 	const handoffReceipt = (
 		tabs: ManagedTab[],
 	): { ok: true; text: string } | { ok: false; error: string } => {
@@ -170,12 +170,12 @@ export function makeHandoffHelpers(s: ExtensionState) {
 		} catch (err) {
 			return { ok: false, error: `cannot read ${tab.label}'s session file: ${err instanceof Error ? err.message : String(err)}` };
 		}
-		const turns = Math.max(0, reading.totalRounds - record.sinceTurn);
-		const body = renderHistory(reading, { view: "messages", fromTurn: record.sinceTurn + 1, tail: 20 });
+		const steps = Math.max(0, reading.totalSteps - record.sinceStep);
+		const body = renderHistory(reading, { view: "messages", fromStep: record.sinceStep + 1, tail: 20 });
 		writeHandoff(resolveStateRoot(), s.mySessionId, { ...record, receiptAt: new Date().toISOString() });
 		return {
 			ok: true,
-			text: `${buildReceiptHeader({ ...record, turns })}\n\n${body.text}`,
+			text: `${buildReceiptHeader({ ...record, turns: steps })}\n\n${body.text}`,
 		};
 	};
 

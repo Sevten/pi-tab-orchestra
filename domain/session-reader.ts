@@ -24,6 +24,8 @@ export type HistoryView = "summary" | "messages" | "full" | "tree" | "raw";
 
 export interface TurnMessage {
 	role: "user" | "assistant" | "toolResult" | "compaction";
+	/** assistant 消息的步号（history-step 单：step = 分支上 assistant message 条目序号，1 起） */
+	step?: number;
 	/** 已拼好的文本（user/assistant 文本块；toolResult 为内容摘要） */
 	text: string;
 	/** 模型调用错误（stopReason=error）：原文 + 起始（补录四④兜底） */
@@ -44,8 +46,10 @@ export interface TurnRecord {
 
 /** raw 视图条目（补录二十九：压缩/事件类排查显影）：活动路径逐 entry 一行。 */
 export interface RawEntryRecord {
-	/** 所在轮次（第 N 个 user 消息所在轮，1 起；首个 user 消息之前为 0） */
+	/** 所在轮次（第 N 个 user 消息所在轮，1 起；首个 user 消息之前为 0）——只作标签 */
 	turn: number;
+	/** 步号（history-step 单）：assistant message 条目序号；toolResult 归属其 toolCall 所在 assistant 消息；首个 assistant 之前为 0 */
+	step: number;
 	id: string;
 	type: string;
 	timestamp?: string;
@@ -56,8 +60,10 @@ export interface RawEntryRecord {
 export interface BranchInfo {
 	leafId: string;
 	isCurrent: boolean;
-	/** 该分支路径上的轮次总数 */
+	/** 该分支路径上的轮次总数（标签口径：user 消息数） */
 	turnCount: number;
+	/** 该分支路径上的步数（assistant message 条目数） */
+	stepCount: number;
 	/** 路径上最后一条消息的摘要 */
 	lastText: string;
 	/** 相对查询路径在第几轮分叉（1 起）；同路径为 null */
@@ -67,6 +73,8 @@ export interface BranchInfo {
 export interface SessionReading {
 	turns: TurnRecord[];
 	totalRounds: number;
+	/** 活动路径步数（assistant message 条目数）——tab_history 的主坐标 */
+	totalSteps: number;
 	/** 实际读取的分支 leaf（缺省 = 活动路径 = 文件末条 entry） */
 	branchLeaf: string | null;
 	branches: BranchInfo[];
@@ -86,13 +94,16 @@ export interface SessionReading {
 
 export interface HistoryOptions {
 	view: HistoryView;
-	fromTurn?: number;
-	toTurn?: number;
+	/** 起步（inclusive，1-based）。旧 fromTurn/toTurn 已删除（history-step 单）：步是唯一坐标，回合只作标签。 */
+	fromStep?: number;
+	toStep?: number;
+	/** raw=custom：显式显影 custom/custom_message 条目（默认隐藏，不占步号） */
+	rawCustom?: boolean;
 	/** 条目寻址起点（raw 视图 `[#id]` 前缀里的 id，免疫压缩重排；可带可不带 `#` 前缀） */
 	entryId?: string;
 	tail?: number;
 	branchLeaf?: string;
-	/** 内容锚定过滤：只保留命中的轮（大小写不敏感，匹配消息文本/工具调用/工具结果） */
+	/** 内容锚定过滤（history-step 单条目化）：只保留命中的条目（messages/full 为 assistant 块，raw 为 entry），不再整回合返回 */
 	q?: string;
 	/**
 	 * 作者过滤（COMM-ARCH-V2 §4）："user" = 只保留含用户直通回复
@@ -118,6 +129,18 @@ export const BUDGET = {
 	totalLines: 2000,
 	totalBytes: 50 * 1024,
 } as const;
+
+// ---- 总量硬上限（history-step 单⑧，env 可调）----
+
+export function historyMaxBytes(): number {
+	const n = Number(process.env["PI_PPS_HISTORY_MAX_BYTES"]);
+	return Number.isFinite(n) && n > 0 ? n : 8 * 1024;
+}
+
+export function historyMaxEntries(): number {
+	const n = Number(process.env["PI_PPS_HISTORY_MAX_ENTRIES"]);
+	return Number.isFinite(n) && n > 0 ? n : 200;
+}
 
 export function capLine(line: string, max = BUDGET.line): string {
 	if (line.length <= max) return line;
@@ -252,6 +275,10 @@ function isUserEntry(e: SessionEntry): boolean {
 	return e.type === "message" && (e as { message?: { role?: string } }).message?.role === "user";
 }
 
+function isAssistantEntry(e: SessionEntry): boolean {
+	return e.type === "message" && (e as { message?: { role?: string } }).message?.role === "assistant";
+}
+
 function entryText(e: SessionEntry): string {
 	const m = (e as { message?: { content?: unknown } }).message;
 	return textBlocks(m?.content);
@@ -279,6 +306,7 @@ function enumerateBranches(entries: SessionEntry[], readingLeaf: string | null):
 	return leaves.map((leaf) => {
 		const path = pathToRoot(entries, leaf.id);
 		const turnCount = path.filter(isUserEntry).length;
+		const stepCount = path.filter(isAssistantEntry).length;
 		// 分叉点：从 leaf 沿父链走，第一个落在查询路径上的 entry
 		let divergence: SessionEntry | null = null;
 		let walk: SessionEntry | undefined = leaf;
@@ -308,6 +336,7 @@ function enumerateBranches(entries: SessionEntry[], readingLeaf: string | null):
 			leafId: leaf.id,
 			isCurrent: leaf.id === (readingLeaf ?? entries[entries.length - 1].id),
 			turnCount,
+			stepCount,
 			lastText,
 			forkTurn,
 		};
@@ -348,6 +377,9 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 
 	const turns: TurnRecord[] = [];
 	let current: TurnRecord | null = null;
+	// history-step 单：步号只计 assistant message 条目（1 起）；toolResult 归属其 toolCall 所在 assistant 消息。
+	let stepCounter = 0;
+	let lastAssistantStep = 0;
 	for (const entry of ctxEntries) {
 		const msgs = sessionEntryToContextMessages(entry);
 		for (const msg of msgs) {
@@ -359,6 +391,8 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 				const uts = typeof (msg as { timestamp?: unknown }).timestamp === "string" || typeof (msg as { timestamp?: unknown }).timestamp === "number" ? String((msg as { timestamp?: unknown }).timestamp) : undefined;
 				current.messages.push({ role: "user", text: textBlocks((msg as { content?: unknown }).content), ...(uts ? { at: uts } : {}) });
 			} else if (role === "assistant" && current) {
+				stepCounter++;
+				lastAssistantStep = stepCounter;
 				const content = (msg as { content?: unknown }).content;
 				const text = textBlocks(content);
 				const calls = Array.isArray(content)
@@ -379,6 +413,7 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 				current.messages.push({
 					role: "assistant",
 					text,
+					step: stepCounter,
 					...(errorMessage ? { errorMessage, at: ts } : {}),
 					...(stopReason === "error" && !errorMessage ? { errorMessage: "(provider error, no message)", at: "" } : {}),
 					...(ts ? { at: ts } : {}),
@@ -391,6 +426,7 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 					text: textBlocks(r.content),
 					toolName: r.toolName,
 					isError: r.isError,
+					...(lastAssistantStep ? { step: lastAssistantStep } : {}),
 					...(entryId ? { entryId } : {}),
 				});
 			} else if ((msg as { role?: string }).role === "system" && current) {
@@ -405,10 +441,15 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 	// 此前出现的 user 消息数（首个 user 前为 0）。compaction/custom 等在此显影。
 	const rawEntries: RawEntryRecord[] = [];
 	let rawTurn = 0;
+	let rawStep = 0;
 	for (const e of ctxEntries) {
-		if (sessionEntryToContextMessages(e).some((m) => m.role === "user")) rawTurn++;
+		const msgs = sessionEntryToContextMessages(e);
+		if (msgs.some((m) => m.role === "user")) rawTurn++;
+		if (msgs.some((m) => m.role === "assistant")) rawStep++;
+		// custom 条目不占步号（history-step 单③）；compaction/其他条目也不占步号。
 		rawEntries.push({
 			turn: rawTurn,
+			step: rawStep,
 			id: e.id,
 			type: e.type,
 			timestamp: typeof (e as { timestamp?: unknown }).timestamp === "string" ? (e as { timestamp: string }).timestamp : undefined,
@@ -418,6 +459,7 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 	return {
 		turns,
 		totalRounds: turns.length,
+		totalSteps: stepCounter,
 		branchLeaf: leafId ?? (entries.length ? entries[entries.length - 1].id : null),
 		branches: enumerateBranches(entries, leafId),
 		offPathEntries,
@@ -448,10 +490,14 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 			const keptIdx = onPath.findIndex((e) => e.id === comp.firstKeptEntryId);
 			if (keptIdx < 0) return [];
 			let t = 0;
+			let s = 0;
 			return onPath.slice(0, keptIdx).map((e) => {
-				if (sessionEntryToContextMessages(e).some((m) => m.role === "user")) t++;
+				const ms = sessionEntryToContextMessages(e);
+				if (ms.some((m) => m.role === "user")) t++;
+				if (ms.some((m) => m.role === "assistant")) s++;
 				return {
 					turn: t,
+					step: s,
 					id: e.id,
 					type: e.type,
 					...(typeof (e as { timestamp?: unknown }).timestamp === "string" ? { timestamp: (e as { timestamp: string }).timestamp } : {}),
@@ -479,34 +525,56 @@ export function countActiveTurnsFile(sessionFile: string): number {
 	}
 }
 
+/** handoff 检查点用（history-step 单⑫）：活动路径步数（assistant message 条目数）。 */
+export function countActiveStepsFile(sessionFile: string): number {
+	try {
+		return parseSessionEntries(readFileSync(sessionFile, "utf8")).filter(
+			(e): e is SessionEntry => e.type !== "session" && e.type === "message" && (e as { message?: { role?: string } }).message?.role === "assistant",
+		).length;
+	} catch {
+		return 0;
+	}
+}
+
 // ---- 渲染 ----
+
+/**
+ * 用户注入形态判定（回合边界分隔行用）：按前缀区分类别。
+ */
+function userInjectionKind(text: string): string {
+	if (text.startsWith("[reply from user ")) return "用户消息";
+	if (text.startsWith("[steer from dispatcher]")) return "steer";
+	if (text.startsWith("[downlink from dispatcher")) return "downlink";
+	if (text.startsWith("[handoff from dispatcher]")) return "handoff";
+	if (text.startsWith("[routed-in")) return "投递";
+	return "用户消息";
+}
 
 function renderTurn(turn: TurnRecord, view: HistoryView): string {
 	const lines: string[] = [];
 	for (const m of turn.messages) {
-		// 单 B #8：toolResult 先过结果体截断保护（原始文本口径），再常规限长。
 		const body = m.role === "toolResult" ? clipMessage(clipToolResult(m.text, m.entryId)) : clipMessage(m.text);
 		const at = m.at ? ` · ${fmtLocalTime(m.at)}` : "";
+		const tag = (m.role === "assistant" || m.role === "toolResult") && m.step != null ? `[T${turn.turn}·S${m.step}] ` : `[T${turn.turn}] `;
 		if (m.role === "user") {
-			lines.push(`[turn ${turn.turn}] 用户:${at}`);
+			lines.push(`${tag}用户:${at}`);
 			lines.push(body);
 		} else if (m.role === "assistant") {
 			if (body) {
-				lines.push(`[turn ${turn.turn}] 助手:${at}`);
+				lines.push(`${tag}助手:${at}`);
 				lines.push(body);
 			}
-			// 补录四④：错误回合兜底——无正文但带错误原文时直显原文，不渲染空白
-			else if (m.errorMessage) lines.push(`[turn ${turn.turn}] 助手（错误回合）：${clipMessage(m.errorMessage)}${m.at ? ` · ${fmtLocalTime(m.at)}` : ""}`);
+			else if (m.errorMessage) lines.push(`${tag}助手（错误回合）：${clipMessage(m.errorMessage)}${m.at ? ` · ${fmtLocalTime(m.at)}` : ""}`);
 			if (view === "full" && m.toolCalls?.length) {
 				for (const c of m.toolCalls) lines.push(`  ⚙ ${c.name}(${c.args})`);
 			}
 		} else if (m.role === "toolResult") {
 			if (view === "full") {
-				lines.push(`  ↳ ${m.toolName ?? "tool"}${m.isError ? " [错误]" : ""}: ${body.split("\n")[0].slice(0, 200)}`);
-				if (body.includes("toolResult 截断")) lines.push(...body.split("\n").slice(1).map((l) => `  ↳ ${l}`));
+				lines.push(`  ↳ ${m.toolName ?? "tool"}${m.isError ? " [错误]" : ""}: ${body.split("\\n")[0].slice(0, 200)}`);
+				if (body.includes("toolResult 截断")) lines.push(...body.split("\\n").slice(1).map((l) => `  ↳ ${l}`));
 			}
 		} else if (m.role === "compaction") {
-			lines.push(`[turn ${turn.turn}]（压缩摘要，非对话原文）:`);
+			lines.push(`${tag}（压缩摘要，非对话原文）:`);
 			lines.push(body);
 		}
 	}
@@ -545,14 +613,14 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 			// 压缩点本身与归档段条目不在重建上下文里（rawEntries 首个即压缩点或其后）
 			reading.archivedEntries.some((e) => e.id === want) ||
 			reading.compaction?.id === want;
-		entryFrom = reading.rawEntries[idx]?.turn;
+		entryFrom = reading.rawEntries[idx]?.step;
 	}
 	if (reading.branches.length > 1) {
 		const note = reading.branches
 			.filter((b) => !b.isCurrent)
 			.map((b) => {
 				const fork = b.forkTurn ? `自第 ${b.forkTurn} 轮分出` : "独立分支";
-				return `${fork}，${b.turnCount} 轮`;
+				return `${fork}，${b.turnCount} 回合 · ${b.stepCount} 步`;
 			})
 			.join("；");
 		head.push(`本会话另有 ${reading.branches.length - 1} 条分支：${note}（view: "tree" 枚举）`);
@@ -563,7 +631,7 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 		for (const b of reading.branches) {
 			const snippet = clipMessage(b.lastText).split("\n").slice(-1)[0]?.slice(0, 120) ?? "";
 			lines.push(
-				`  @${b.leafId}${b.isCurrent ? "（当前）" : ""} ${b.turnCount} 轮 · ${snippet}`,
+				`  @${b.leafId}${b.isCurrent ? "（当前）" : ""} ${b.turnCount} 回合 · ${b.stepCount} 步 · ${snippet}`,
 			);
 		}
 		return { text: lines.join("\n"), droppedRange: null, truncated: false };
@@ -602,37 +670,46 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 	}
 
 	if (view === "raw") {
-		// 补录二十九：逐条目视图——compaction/custom 等事件条目显影，压缩类排查
-		// 不再手写脚本扫 JSONL。轮次窗口/q/tail 与 messages/full 同口径。
-		const all = reading.rawEntries;
-		const fromT = Math.max(0, opts.fromTurn ?? entryFrom ?? 0);
-		const maxTurn = all.length ? all[all.length - 1].turn : 0;
-		const toT = opts.toTurn ?? Math.max(maxTurn, fromT);
-		let sel = all.filter((e) => e.turn >= fromT && e.turn <= toT);
+		// 补录二十九 + history-step 单：逐条目视图——compaction 等事件条目显影，
+		// custom/custom_message 默认隐藏（rawCustom=true 才显示，不占步号）。
+		// step 窗口（fromStep/toStep，inclusive，1-based）为唯一坐标；回合只作标签。
+		const all = (opts.rawCustom ? reading.rawEntries : reading.rawEntries.filter((e) => e.type !== "custom" && e.type !== "custom_message"));
+		const fromS = Math.max(0, opts.fromStep ?? entryFrom ?? 0);
+		const maxStep = all.length ? all[all.length - 1].step : 0;
+		const toS = opts.toStep ?? Math.max(maxStep, fromS);
+		let sel = all.filter((e) => e.step >= fromS && e.step <= toS);
 		const lines: string[] = [];
 		let truncatedRaw = false;
 		let droppedRaw: [number, number] | null = null;
 		if (opts.q) {
 			const needle = opts.q.toLowerCase();
 			const before = sel.length;
+			// history-step 单④：q 只保留命中条目（不再整回合返回），命中条目步号在行内回带。
 			sel = sel.filter((e) => `${e.type} ${e.text}`.toLowerCase().includes(needle));
 			lines.push(`（q="${opts.q}"：${before} 条中命中 ${sel.length} 条）`);
 		}
 		if (opts.tail != null && sel.length > opts.tail) {
-			droppedRaw = [sel[0].turn, sel[sel.length - opts.tail].turn - 1];
+			droppedRaw = [sel[0].step, sel[sel.length - opts.tail].step - 1];
 			sel = sel.slice(-opts.tail);
 		}
-		let blocks = sel.map((e) => `[#${e.id}] t${e.turn} ${fmtLocalTime(e.timestamp)} ${e.type} · ${e.text}`);
+		let blocks = sel.map((e) => `[#${e.id}] [T${e.turn}·S${e.step}] ${fmtLocalTime(e.timestamp)} ${e.type} · ${e.text}`);
+		// 总量硬上限（history-step 单⑧）：条目 + 字节双限，超限丢最老条目并标注分页游标。
+		let hardCut = false;
 		while (
 			blocks.length > 1 &&
 			(blocks.reduce((n, b) => n + b.split("\n").length, 0) > BUDGET.totalLines ||
-				Buffer.byteLength(blocks.join("\n"), "utf8") > BUDGET.totalBytes)
+				Buffer.byteLength(blocks.join("\n"), "utf8") > BUDGET.totalBytes ||
+				blocks.length > historyMaxEntries())
 		) {
 			blocks.shift();
 			truncatedRaw = true;
+			hardCut = true;
 		}
 		const outRaw = [...lines, ...blocks];
-		outRaw.push(`— raw 共 ${all.length} 条（显示 ${blocks.length} 条；轮次窗 ${fromT}–${toT}）`);
+		if (hardCut) {
+			outRaw.push(`（截断于 S${blocks.length ? sel[0].step : fromS}：超上限 ${historyMaxEntries()} 条/${Math.round(historyMaxBytes() / 1024)}KB——共 ${maxStep} 步，用 fromStep/toStep 分页取余段）`);
+		}
+		outRaw.push(`— raw 共 ${all.length} 条（显示 ${blocks.length} 条；步窗 ${fromS}–${toS}；共 ${reading.totalSteps} 步${reading.totalRounds !== reading.totalSteps ? ` · ${reading.totalRounds} 回合` : ""}；下次 fromStep=${reading.totalSteps + 1}）`);
 		return { text: outRaw.join("\n"), droppedRange: droppedRaw, truncated: truncatedRaw };
 	}
 
@@ -669,23 +746,38 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 		};
 	}
 
-	// messages / full：范围 → tail → 单轮预算 → 全局预算
-	const from = Math.max(1, opts.fromTurn ?? entryFrom ?? 1);
-	const to = Math.min(reading.totalRounds, opts.toTurn ?? reading.totalRounds);
-	let sliced = reading.turns.filter((t) => t.turn >= from && t.turn <= to);
+	// messages / full（history-step 单）：步号窗（fromStep/toStep，inclusive）→
+	// q 条目化 → tail（按条目）→ 回合边界分隔 → 总量硬上限 → 丢最老块并标注。
+	const turnsFiltered = reading.turns;
+	const from = Math.max(1, opts.fromStep ?? entryFrom ?? 1);
+	const to = Math.min(reading.totalSteps, opts.toStep ?? reading.totalSteps);
+	type Item = { kind: "turnStart"; turn: number; firstText: string } | { kind: "msg"; turn: number; msg: TurnMessage };
+	let items: Item[] = [];
+	for (const t of turnsFiltered) {
+		if (t.messages.length && t.messages[0].role === "user") {
+			items.push({ kind: "turnStart", turn: t.turn, firstText: t.messages[0].text });
+		}
+		for (const m of t.messages) items.push({ kind: "msg", turn: t.turn, msg: m });
+	}
+	// 步窗过滤：assistant/toolResult 按 step 归属；user 与回合头不受窗过滤（保留上下文）。
+	items = items.filter((it) =>
+		it.kind === "turnStart" ||
+		it.msg.role !== "assistant" && it.msg.role !== "toolResult" ||
+		(it.msg.step != null && it.msg.step >= from && it.msg.step <= to),
+	);
 	let droppedRange: [number, number] | null = null;
-	if (sliced.length === 0) {
-		// 压缩感知报错（2026-11-22 拍板②）：轮号在压缩后重排，旧 fromTurn 常
-		// 落在压缩点之前 → 误导性空区间。改为指向 entryId/q 直达。
+	// 空窗压缩感知报错：步号窗落在范围外 → 指向 q/entryId 直达。
+	const inWindow = reading.turns.some((t) => t.messages.some((m) => m.role === "assistant" && m.step != null && m.step >= from && m.step <= to));
+	if (!inWindow && reading.totalSteps > 0) {
 		const comp = reading.compaction;
 		const staleNote = comp
-			? `当前会话有压缩点（#${comp.id}，tokensBefore=${comp.tokensBefore ?? "?"}），压缩后轮号自压缩点重排：旧 fromTurn 可能已失效。`
+			? `当前会话有压缩点（#${comp.id}，tokensBefore=${comp.tokensBefore ?? "?"}）：压缩前历史不可达（仅存于压缩摘要）。`
 			: "";
 		return {
 			text: [
 				...head,
-				`（第 ${from}–${to} 轮无记录；当前共 ${reading.totalRounds} 轮）${staleNote ? "\n" + staleNote : ""}`,
-				comp ? '建议：用 view="raw" + q 过滤定位目标后拿 entryId 直达（entryId 免疫压缩重排），或用 tail 取最新 N 轮。' : "",
+				`（步 ${from}–${to} 无 assistant 消息；当前共 ${reading.totalSteps} 步）${staleNote ? "\n" + staleNote : ""}`,
+				'建议：用 view="raw" + q 过滤定位目标后拿 entryId 直达（entryId 免疫坐标重排），或用 tail 取最新条目。',
 			].filter(Boolean).join("\n"),
 			droppedRange: null,
 			truncated: false,
@@ -693,14 +785,15 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 	}
 	let matchNote: string | null = null;
 	if (opts.from === "user") {
-		const before = sliced.length;
-		sliced = sliced.filter((t) =>
-			t.messages.some((m) => m.role === "user" && m.text.startsWith(HISTORY_USER_PREFIX)),
+		const before = items.length;
+		items = items.filter((it) =>
+			it.kind === "turnStart" && it.firstText.startsWith(HISTORY_USER_PREFIX) ||
+			it.kind === "msg" && it.msg.role !== "user" ,
 		);
-		matchNote = `（from=user：${before} 轮中命中 ${sliced.length} 轮；每条含用户直通回复与其后 tab 回复成对）`;
-		if (sliced.length === 0) {
+		matchNote = `（from=user：命中含用户直通回复的回合，保留其后 tab 回复成对）`;
+		if (!items.some((it) => it.kind === "turnStart")) {
 			return {
-				text: [...head, matchNote, "（无用户直通回复；用户↔tab 对话可能走的是管家转述）"].join("\n"),
+				text: [...head, "（无用户直通回复；用户↔tab 对话可能走的是管家转述）"].join("\n"),
 				droppedRange: null,
 				truncated: false,
 			};
@@ -708,16 +801,19 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 	}
 	if (opts.q) {
 		const needle = opts.q.toLowerCase();
-		const hit = (t: TurnRecord) =>
-			t.messages.some((m) => {
-				const corpus = [m.text, m.toolName ?? ""];
-				for (const c of m.toolCalls ?? []) corpus.push(c.name, c.args);
-				return corpus.join("\n").toLowerCase().includes(needle);
-			});
-		const before = sliced.length;
-		sliced = sliced.filter(hit);
-		matchNote = `（q="${opts.q}"：${before} 轮中命中 ${sliced.length} 轮${opts.fromTurn == null && before > 30 ? `；命中偏多，建议加 fromTurn 收窄或加大 tail` : ""}）`;
-		if (sliced.length === 0) {
+		const before = items.length;
+		// history-step 单④：q 条目化——只保留命中条目（assistant 块整块保留：
+		// 其文本/toolCalls 命中即整条 assistant 消息 + 归属 toolResult），不再整回合返回。
+		const hitMsg = (m: TurnMessage) => {
+			const corpus = [m.text, m.toolName ?? ""];
+			for (const c of m.toolCalls ?? []) corpus.push(c.name, c.args);
+			return corpus.join("\n").toLowerCase().includes(needle);
+		};
+		items = items.filter((it) =>
+			it.kind === "turnStart" ? false : hitMsg(it.msg),
+		);
+		matchNote = `（q="${opts.q}"：${before} 条中命中 ${items.length} 条${before > 30 && opts.fromStep == null ? `；命中偏多，建议加 fromStep 收窄或用 tail` : ""}）`;
+		if (items.length === 0) {
 			return {
 				text: [...head, matchNote, "（无命中；可放宽范围或换关键词）"].join("\n"),
 				droppedRange: null,
@@ -725,38 +821,50 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 			};
 		}
 	}
-
-	if (opts.tail != null && sliced.length > opts.tail) {
-		const oldest = sliced[0].turn;
-		const newestKept = sliced[sliced.length - opts.tail].turn;
-		droppedRange = [oldest, newestKept - 1];
-		sliced = sliced.slice(-opts.tail);
+	if (opts.tail != null && items.length > opts.tail) {
+		items = items.slice(-opts.tail);
 	}
-
-	let blocks = sliced.map((t) => renderTurn(t, view));
+	// 渲染：回合边界分隔行（history-step 单⑤）+ [T回合·S步] 标签。
+	const blocks: { text: string; step: number }[] = [];
+	let lastTurnRendered = -1;
+	for (const it of items) {
+		if (it.kind === "turnStart") {
+			if (it.turn !== lastTurnRendered) {
+				blocks.push({ text: `── 回合 ${it.turn} · ${userInjectionKind(it.firstText)} ──`, step: 0 });
+				lastTurnRendered = it.turn;
+			}
+			continue;
+		}
+		const rendered = renderTurn({ turn: it.turn, messages: [it.msg] }, view);
+		if (it.msg.role === "toolResult" && view !== "full") continue;
+		if (!rendered.trim()) continue;
+		blocks.push({ text: rendered, step: it.msg.step ?? 0 });
+	}
 	let truncated = false;
-	// 全局预算：超了从最老轮开始丢
-	const measure = (bs: string[]) => {
-		const joined = bs.join("\n");
-		return { lines: bs.reduce((n, b) => n + b.split("\n").length, 0), bytes: Buffer.byteLength(joined, "utf8") };
+	// 总量硬上限（history-step 单⑧）：条目 + 字节双限，超限丢最老块并标注分页游标。
+	const measure = (bs: { text: string }[]) => {
+		const joined = bs.map((b) => b.text).join("\n");
+		return { lines: bs.reduce((n, b) => n + b.text.split("\n").length, 0), bytes: Buffer.byteLength(joined, "utf8") };
 	};
-	while (blocks.length > 1 && measure(blocks).lines > BUDGET.totalLines || blocks.length > 1 && measure(blocks).bytes > BUDGET.totalBytes) {
-		const dropped = sliced.shift()!;
-		blocks.shift();
-		const r: [number, number] = [dropped.turn, dropped.turn];
-		droppedRange = droppedRange ? [droppedRange[0], r[1]] : r;
+	while (
+		blocks.length > 1 &&
+		(measure(blocks).lines > BUDGET.totalLines ||
+			measure(blocks).bytes > historyMaxBytes() ||
+			blocks.length > historyMaxEntries())
+	) {
+		const dropped = blocks.shift()!;
+		if (dropped.step > 0) droppedRange = droppedRange ? [droppedRange[0], dropped.step] : [dropped.step, dropped.step];
 		truncated = true;
 	}
-
 	const out = [...head];
-	// 单 B #6：footer 头部化——总轮数+增量游标提一行到结果头（长结果第一眼可见）。
-	out.push(`— 当前共 ${reading.totalRounds} 轮（branchLeaf=${reading.branchLeaf ?? "?"}）；增量游标：下次 fromTurn=${reading.totalRounds + 1} 携带本 branchLeaf`);
+	// 头部：总步数 + 步游标（history-step 单②）。
+	out.push(`— 当前共 ${reading.totalSteps} 步 · ${reading.totalRounds} 回合（branchLeaf=${reading.branchLeaf ?? "?"}）；增量游标：下次 fromStep=${reading.totalSteps + 1} 携带本 branchLeaf`);
 	if (matchNote) out.push(matchNote);
 	if (droppedRange) {
-		// 单 B #7：体积省略透明化——附原因与绕行建议（改用 raw/entryId 直达）。
-		out.push(`（第 ${droppedRange[0]}–${droppedRange[1]} 轮因全局体积预算省略——结果超 ${BUDGET.totalLines} 行/${Math.round(BUDGET.totalBytes / 1024)}KB 上限，最老轮先丢；绕行：缩窄 fromTurn/toTurn、加大 tail 前先用 q 过滤，或 view="raw" + entryId 直达目标条目）`);
+		// 单 B #7：体积省略透明化——附原因与绕行建议（step 分页）。
+		out.push(`（步 ${droppedRange[0]}–${droppedRange[1]} 及更早内容因总量上限省略——结果超 ${historyMaxEntries()} 条/${Math.round(historyMaxBytes() / 1024)}KB 上限，最老块先丢${reading.compaction ? "；压缩前历史不可达（仅存于压缩摘要）" : ""}；绕行：用 fromStep/toStep 分页，或 view="raw" + entryId 直达目标条目）`);
 	}
-	out.push(...blocks);
+	out.push(...blocks.map((b) => b.text));
 	// 单 B #12：liveness 元信号——末条 entry 时间 + 文件仍在增长提示（排障判活用）。
 	if (reading.lastEntryAt) {
 		out.push(`— 末条 entry：${fmtLocalTime(reading.lastEntryAt)}（本地时区；若远晚于当前时间，文件可能已停增——tab 或已退/挂死）`);
