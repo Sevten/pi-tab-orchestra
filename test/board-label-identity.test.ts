@@ -4,7 +4,7 @@
  * ① 身份列非「—」：他会话 PM 行（registryLabel ≠ label 场景）与本域工人行身份列
  *    必须有身份判定——根因 = 标签同源化后行 label 是 tmux 窗名真值，
  *    identityOf 按 registry label 建表必 miss；修法 = 取数键 registryLabel ?? label。
- * ② 身份列去方括号：值域直出（本会话=管家 / 管家 / 工人 / 本会话=工人）。
+ * ② 身份列去方括号：值域直出（管家（本会话） / 管家 / 工人 / 工人（本会话））。
  * ③ 九列形态：任务列退役（标签列 slug 承担「是什么任务」）、「最后回复」改名
  *    「最新输出」、状态列纯机械相位（工具明细移入最新输出列）。
  * ④ 最新输出三层降数 + 明细瘦身三规：a) 双前缀去重；b) 内部 id 过滤；
@@ -54,13 +54,13 @@ test("①② 他会话 PM 行（标签同源化 registryLabel≠label）+ 本域
 test("② 身份列四形态快照断言（identityTagOf 值域直出，无方括号）", () => {
 	const mk = (selfTag: string | undefined, rows: unknown[], extra = {}) =>
 		renderBoard(rows as never, { nowMs: NOW, ...(selfTag ? { selfIdentityTag: selfTag as never } : {}), ...extra } as never);
-	// 本会话=管家
-	const t1 = mk("本会话=管家", [rec("pm-row", { sessionId: "s1" })], { selfIds: new Set(["s1"]) } as never);
-	assert.match(t1.split("\n").find((l) => l.includes("pm-row")) ?? "", /本会话=管家( +\||$)/);
-	assert.ok(!t1.includes("[本会话=管家]"));
-	// 本会话=工人
-	const t2 = mk("本会话=工人", [rec("w-row", { sessionId: "s1" })], { selfIds: new Set(["s1"]) } as never);
-	assert.match(t2.split("\n").find((l) => l.includes("w-row")) ?? "", /本会话=工人( +\||$)/);
+	// 管家（本会话）
+	const t1 = mk("管家（本会话）", [rec("pm-row", { sessionId: "s1" })], { selfIds: new Set(["s1"]) } as never);
+	assert.match(t1.split("\n").find((l) => l.includes("pm-row")) ?? "", /管家（本会话）( +\||$)/);
+	assert.ok(!t1.includes("[管家（本会话）]"));
+	// 工人（本会话）
+	const t2 = mk("工人（本会话）", [rec("w-row", { sessionId: "s1" })], { selfIds: new Set(["s1"]) } as never);
+	assert.match(t2.split("\n").find((l) => l.includes("w-row")) ?? "", /工人（本会话）( +\||$)/);
 	// 管家（他会话）
 	const t3 = mk(undefined, [rec("boss")], { identityOf: () => "管家" as never } as never);
 	const l3 = t3.split("\n").find((l) => l.includes("boss")) ?? "";

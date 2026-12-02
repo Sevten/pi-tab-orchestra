@@ -194,7 +194,7 @@ test("本域管家行（自会话）不受影响：全列照旧", () => {
 				homeProject: HOME,
 				foreignPmRegistryPath: reg,
 				selfIds: new Set(["SELF", "self-pm"]),
-				selfIdentityTag: "本会话=管家" as never,
+				selfIdentityTag: "管家（本会话）" as never,
 				selfBudget: { turns: 7, age: "3h", ctx: "50%" },
 				tabIdByLabel: new Map([["self-pm", "T0"]]),
 			},
