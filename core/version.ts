@@ -63,13 +63,16 @@ export function computeCodeVersion(dir: string = extensionDir()): string {
 /** 进程实际加载的代码版本（模块首载冻结；重载 pi 才会变）。 */
 export const LOADED_CODE_VERSION = computeCodeVersion();
 
-/** 信号面清单（对外可观测：debug tick 行与文档引用同一常量）。 */
+/** 信号面清单（对外可观测：debug tick 行与文档引用同一常量）。退化模式矩阵单
+ *  （2026-12-02）新增 tool-loop / output-repetition（与 watchdog-core SignalKind 同源）。 */
 export const WATCHDOG_SIGNAL_KINDS = [
 	"err-burst",
 	"provider-error",
 	"tool-void-burst",
 	"out-stuck",
 	"turn-hung",
+	"tool-loop",
+	"output-repetition",
 ] as const;
 
 /** 剥掉 `+dirty` 后缀只留提交 SHA（非 SHA 形态的版本戳原样返回）。 */
