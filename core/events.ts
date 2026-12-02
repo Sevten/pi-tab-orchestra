@@ -309,8 +309,19 @@ export function newEventId(): string {
  * 保序：36 进制毫秒段作前缀，字典序 = 时间序（游标按 id 排序安全）。
  */
 export function shortBusId(now = Date.now()): string {
-	return `${now.toString(36)}-${randomBytes(4).toString("hex")}`;
+	// 同毫秒保序（revoke.test 队列序 flake 根治，2026-12-01）：毫秒段前缀相同后字典序
+	// 落在随机 hex 上，同毫秒写入的队列序由随机数裁决 → 顺序偶发翻转。改用进程内
+	// 递增序号作同毫秒仲裁段：字典序严格 = 写入序（跨进程仍由毫秒段主导，序号不跨进程）。
+	if (now === lastBusIdMs) {
+		lastBusIdSeq += 1;
+	} else {
+		lastBusIdMs = now;
+		lastBusIdSeq = 0;
+	}
+	return `${now.toString(36)}-${lastBusIdSeq.toString(36).padStart(2, "0")}${randomBytes(2).toString("hex")}`;
 }
+let lastBusIdMs = -1;
+let lastBusIdSeq = 0;
 
 /** 短 id 首段毫秒解码（36 进制；非 [0-9a-z]+ 形状或非法数值 → null）。 */
 export function decodeBusIdMs(id: string): number | null {
@@ -592,8 +603,8 @@ export function writeDeliverEvent(i: {
 	tabLabel: string;
 	tabSessionId: string;
 	tabProject?: string;
-	/** 派遣席会话 id（假唤醒修复单 C，2026-11-28）：deliver 事件的契约血缘标记——
-	 *  fold 层据此识别行 origin，指纹层据此豁免本席对血缘行的处置贡献。缺省不带
+	/** 派遣归属会话 id（假唤醒修复单 C，2026-11-28）：deliver 事件的契约血缘标记——
+	 *  fold 层据此识别行 origin，指纹层据此豁免本会话对血缘行的处置贡献。缺省不带
 	 *  （旧调用方兼容，血缘回退 spawn 行值）。 */
 	originSessionId?: string;
 	/** 件三（board-ledger-unify）：真人输入驱动的回合 → 投递 manual，计数面排除。 */

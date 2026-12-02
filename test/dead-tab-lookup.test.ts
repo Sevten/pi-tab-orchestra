@@ -203,12 +203,24 @@ test("⑦工具接线：tab_message 寻址死 tab → 结构化建议（含 labe
 		(registerCommunicationTools as unknown as (pi: unknown, s: unknown) => void)(api, fakeState);
 
 		const run = async (name: string, params: Record<string, unknown>) => {
-			const res = (await tools.get(name)!.execute("t" as never, params as never, undefined as never, undefined as never, {} as never)) as { content?: Array<{ text?: string }> };
-			return (res.content ?? []).map((c) => c.text ?? "").join("\n");
+			// CI 密封（2026-12-02）：工具入口守卫 insideTmux() 读进程级 TMUX env——CI runner
+			// 不在 tmux 内恒拒。用例考的是死 tab 寻址建议不是 tmux 门槛；注入 scoped env
+			//（fixture 化本机在册状态），用后逐字段恢复。
+			const savedTmux = process.env.TMUX;
+			const savedPane = process.env.TMUX_PANE;
+			process.env.TMUX = process.env.TMUX ?? "pps-test-fake";
+			process.env.TMUX_PANE = process.env.TMUX_PANE ?? "%1";
+			try {
+				const res = (await tools.get(name)!.execute("t" as never, params as never, undefined as never, undefined as never, {} as never)) as { content?: Array<{ text?: string }> };
+				return (res.content ?? []).map((c) => c.text ?? "").join("\n");
+			} finally {
+				if (savedTmux === undefined) delete process.env.TMUX; else process.env.TMUX = savedTmux;
+				if (savedPane === undefined) delete process.env.TMUX_PANE; else process.env.TMUX_PANE = savedPane;
+			}
 		};
 
 		// tab_message：死 tab → 结构化建议（不下发、不寄存）。
-		const msg = await run("tab_message", { windowId: "@55", message: "hello" });
+		const msg = await run("tab_message", { tab: "worker-dead", message: "hello" });
 		assert.match(msg, /worker-dead/);
 		assert.match(msg, /01a1ffff-aaaa-4bbb-8ccc-ddddeeeeffff/);
 		assert.match(msg, /任务交付验收通过/);
@@ -220,13 +232,13 @@ test("⑦工具接线：tab_message 寻址死 tab → 结构化建议（含 labe
 		assert.equal(existsSync(join(root, "mailbox")) ? readdirSync(join(root, "mailbox")).filter((n) => n.startsWith("dl-")).length : 0, 0, "死 tab 投递不落邮箱");
 
 		// tab_steer 同款结构化报错。
-		const steerMsg = await run("tab_steer", { windowId: "@55", message: "nudge" });
+		const steerMsg = await run("tab_steer", { tab: "worker-dead", message: "nudge" });
 		assert.match(steerMsg, /worker-dead/);
 		assert.match(steerMsg, /tab_spawn mode=adopt/);
 
-		// 真未知窗口：两源皆无身份 → 保持裸报错（not a managed tab，不虚构身份）。
-		const unknownMsg = await run("tab_message", { windowId: "@999", message: "x" });
-		assert.match(unknownMsg, /not a managed tab/);
+		// 真未知目标：寻址层 no-match 报错（不虚构身份）。
+		const unknownMsg = await run("tab_message", { tab: "no-such-tab-anywhere", message: "x" });
+		assert.match(unknownMsg, /no managed tab matches/);
 		assert.doesNotMatch(unknownMsg, /tab_reopen sessionId=/);
 	} finally {
 		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;

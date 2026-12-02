@@ -1,12 +1,12 @@
 /**
  * 派遣登记 × 自动认领 × registry 对账竞态单测（2026-11-20 排查单 A/B/C）。
  *
- * 实证现场：PM 席 tab_spawn clean 派遣 @69 后，registry 行被改写为
- * type=auto-adopted → 报告契约（originSessionId/seat/sessionFile）丢失 →
+ * 实证现场：PM tab_spawn clean 派遣 @69 后，registry 行被改写为
+ * type=auto-adopted → 报告契约（originSessionId/role/sessionFile）丢失 →
  * deliver 事件缺失（tab_ack "no delivery recorded"）、tab_close
  * "unknown or gone"。
  *
- * 根因（本单复现并锁定）：handlers.seatIdentity 以 `registry.reconcile([])`
+ * 根因（本单复现并锁定）：handlers.roleIdentity 以 `registry.reconcile([])`
  * 当「只读读点」用，而 reconcile 会把空活窗集的过滤结果（= 空）**落盘**——
  * 整份 registry 被清空；下一个认领拍把派遣窗重新记为 auto-adopted
  * （events.jsonl 实证：windowId @68 每隔数秒被重复 auto-adopt，说明行在
@@ -15,7 +15,7 @@
  *
  * 修复双保险：
  * ① reconcile 空活窗集只读不写（不可信清账依据）；
- * ② seatIdentity 类只读读点改用 registry.load()。
+ * ② roleIdentity 类只读读点改用 registry.load()。
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -32,7 +32,7 @@ const dispatchedRow = (windowId: string): TabRecord => ({
 	sessionFile: "/sessions/2026-11-19T16-46-xx_01a1f4b4.jsonl",
 	sessionId: "01a1f4b4-135c-735c-a905-34779c965117",
 	originSessionId: "01a1f345-876c-70d6-a001-be841442cd86",
-	seat: "worker",
+	role: "worker",
 	createdAt: "2026-11-19T16:46:44.000Z",
 });
 
@@ -45,7 +45,7 @@ test("排查单 A/C · reconcile 空活窗集只读不写：registry 不再被�
 	const file = tmpRegistryFile();
 	const reg = openRegistry(file);
 	reg.upsert(dispatchedRow("@69"));
-	reg.upsert({ windowId: "@68", label: "pm-seat", project: "/proj/pi-tab-orchestra", createdAt: "t" });
+	reg.upsert({ windowId: "@68", label: "pm-role", project: "/proj/pi-tab-orchestra", createdAt: "t" });
 
 	// 事故形态：调用方没读 tmux，传空活窗集（旧代码在此把整份 registry 清空）
 	const out = reg.reconcile([]);
@@ -92,7 +92,7 @@ test("排查单 B · 竞态另一序：认领先写、派遣 upsert 后到 → �
 	const row = reg.load().find((t) => t.windowId === "@69")!;
 	assert.equal(row.type, undefined);
 	assert.equal(row.originSessionId, "01a1f345-876c-70d6-a001-be841442cd86");
-	assert.equal(row.seat, "worker");
+	assert.equal(row.role, "worker");
 });
 
 test("排查单 C · 修复后真序复现（事故时间线）：派遣登记 → 空集读点 → 认领拍，行保持派遣形态", () => {

@@ -44,14 +44,14 @@ import { tmuxUnavailableMessage, refreshQuestionStatus, type ExtensionState } fr
 import { openRegistry } from "../domain/registry.ts";
 import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { readFileSync } from "node:fs";
-import { setTabSeat, translateWindowIdsInMessage, isSeatAction, SEAT_ACTIONS, type SeatAction } from "../domain/seat.ts";
+import { setTabRole, translateWindowIdsInMessage, isRoleAction, ROLE_ACTIONS, type RoleAction } from "../domain/role.ts";
 import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
-import { isTabIdRef, resolveTabIdRow, tabTerminatedError } from "../domain/tab-id.ts";
-import { type OwnIdentityFacts } from "../domain/seat-identity-backfill.ts";
+import { resolveTabAddress, type AddressableRow } from "../domain/tab-address.ts";
+import { type OwnIdentityFacts } from "../domain/role-identity-backfill.ts";
 
 export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): void {
-	/** ② 钉座写点身份回填（2026-11-20 拍板）：本进程会话事实（tab_seat 工具侧；
-	 *  与 /seat 命令侧同口径）。tmux 不可用/窗 id 取不到时 undefined，行为同旧版。 */
+	/** ② 钉定角色写点身份回填（2026-11-20 拍板）：本进程会话事实（tab_role 工具侧；
+	 *  与 /role 命令侧同口径）。tmux 不可用/窗 id 取不到时 undefined，行为同旧版。 */
 	const ownIdentity = async (): Promise<OwnIdentityFacts | undefined> => {
 		try {
 			const windowId = await s.tmux.currentWindowId();
@@ -69,7 +69,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 	/** tab_ack 参数形状（execute 改 rest 传参后手写镜像；与上方 Type.Object 对齐）。 */
 	interface TabAckParams {
 		deliveryId?: string;
-		windowId?: string;
+		tab?: string;
 		label?: string;
 		sessionId?: string;
 		deliveryIds?: string[];
@@ -85,7 +85,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 		description:
 			"Mark the disposition of tab delivery(ies) in the §6 ledger: only writes disposition records — zero LLM, " +
 			"no judgment, nothing is sent back to the tab. Works offline too. THREE forms:\n" +
-			"1) Single (legacy): identify ONE delivery with deliveryId (preferred) / windowId (live) / label / sessionId.\n" +
+			"1) Single (legacy): identify ONE delivery with deliveryId (preferred) / tab (live) / label / sessionId.\n" +
 			"2) Batch by ids: deliveryIds[] + outcomes[] (same length, per-item) — or omit outcomes to apply the single " +
 			"outcome to all ids. An invalid id fails alone and does NOT block the rest; the result lists successes and " +
 			"failures separately.\n" +
@@ -97,8 +97,8 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			"change is kept in the record's history. The note is stored verbatim — missing notes get a programmatic " +
 			"fallback, never generated content.",
 		parameters: Type.Object({
-			windowId: Type.Optional(
-				Type.String({ description: "tmux window id of a LIVE tab (from tab_board). Legacy path: acts on that tab's newest pending delivery. Single form only." }),
+			tab: Type.Optional(
+				Type.String({ description: "Tab id (T-number), label, or project path of a LIVE tab (from tab_board). Acts on that tab's newest pending delivery. Single form only." }),
 			),
 			deliveryId: Type.Optional(
 				Type.String({ description: "Delivery id (from tab_board --detail / tab_ledger). Preferred identifier for the SINGLE form; works for closed/exited tabs." }),
@@ -120,7 +120,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				}),
 			),
 			from: Type.Optional(
-				Type.String({ description: "Batch by label: apply the single outcome to ALL pending deliveries under this tab label at once; returns the per-item list. Mutually exclusive with deliveryId/deliveryIds/windowId." }),
+				Type.String({ description: "Batch by label: apply the single outcome to ALL pending deliveries under this tab label at once; returns the per-item list. Mutually exclusive with deliveryId/deliveryIds/tab." }),
 			),
 			outcome: Type.String({
 				description: "Disposition: 待处置 | 已交付 | 有欠账 | 需追问 | 已放弃",
@@ -148,11 +148,11 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			const batchFrom = params.from;
 			const isBatchIds = Array.isArray(ids) && ids.length > 0;
 			// 形态互斥校验：from / deliveryIds / 单笔标识不混用
-			if (batchFrom && (isBatchIds || params.deliveryId || params.windowId || params.label || params.sessionId)) {
-				return textResult("Error: from=<label> is a standalone batch form; do not combine it with deliveryId/deliveryIds/windowId/label/sessionId.");
+			if (batchFrom && (isBatchIds || params.deliveryId || params.tab || params.label || params.sessionId)) {
+				return textResult("Error: from=<label> is a standalone batch form; do not combine it with deliveryId/deliveryIds/tab/label/sessionId.");
 			}
-			if (isBatchIds && (params.deliveryId || params.windowId || params.label || params.sessionId)) {
-				return textResult("Error: deliveryIds is the batch form; do not combine it with deliveryId/windowId/label/sessionId.");
+			if (isBatchIds && (params.deliveryId || params.tab || params.label || params.sessionId)) {
+				return textResult("Error: deliveryIds is the batch form; do not combine it with deliveryId/tab/label/sessionId.");
 			}
 			if (outcomes && !isBatchIds) {
 				return textResult("Error: outcomes[] only applies to the deliveryIds batch form.");
@@ -174,23 +174,19 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			}
 			if (!s.mySessionId) return textResult("Error: no session id; the disposition ledger is per-origin-session.");
 			// 单 2（方案 D）：身份解析与活性解耦——不再一上来就要求 insideTmux + 活窗。
-			// 活窗路径（windowId）保持旧行为与旧文案；离线路径按 deliveryId/label/sessionId 解析；
+			// 活窗路径（tab）保持旧行为与旧文案；离线路径按 deliveryId/label/sessionId 解析；
 			// 批量形态（deliveryIds / from=<label>，补录二十九）纯离线，不与活窗路径混用。
 			let liveLabel: string | undefined;
 			let liveProject: string | undefined;
 			let liveSessionId: string | undefined;
-			if (params.windowId) {
-				// tab-id 单：T 号寻的前置解析（终止报错；@N 别名透传旧路）。
-				if (isTabIdRef(params.windowId)) {
-					const rows = openRegistry().load();
-					const res = resolveTabIdRow(rows as never[], params.windowId.trim());
-					if (!res) return textResult(tabTerminatedError(params.windowId.trim()));
-					params.windowId = res.windowId;
-				}
+			if (params.tab) {
+				// 窗 id 退役单（2026-12-01）：统一寻址层（T 号/label/项目路径；窗 id fail-closed 拒绝）。
+				const addr = resolveTabAddress(params.tab, openRegistry().load() as AddressableRow[]);
+				if (!addr.ok) return textResult(addr.error);
 				if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 				const tabs = s.registry.reconcile(await s.tmux.listWindows());
-				const tab = tabs.find((t) => t.windowId === params.windowId);
-				if (!tab) return textResult(`Error: window ${params.windowId} is not a managed tab (unknown or gone).`);
+				const tab = tabs.find((t) => t.windowId === addr.row.windowId);
+				if (!tab) return textResult(`Error: tab ${addr.display} is not a managed tab (unknown or gone).`);
 				liveLabel = tab.label;
 				liveProject = tab.project;
 				liveSessionId = tab.sessionFile ? sessionIdFromSessionFile(tab.sessionFile) : undefined;
@@ -227,8 +223,8 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 					...(projectOfTarget ? { project: projectOfTarget } : {}),
 					...((target.sessionId ?? live?.sessionId) ? { sessionId: target.sessionId ?? live?.sessionId } : {}),
 					// 自伤豁免血缘标记（假唤醒修复单 C，2026-11-28）：ack 事件的 originSessionId
-					// = 本席会话 id——fold 层据此判「本席对自己派遣血缘的处置」，指纹层豁免
-					// 该贡献（PM 自 ack 清账不翻转指纹）；他席/用户 ack 不带本席 id，照常翻转。
+					// = 本会话会话 id——fold 层据此判「本会话对自己派遣血缘的处置」，指纹层豁免
+					// 该贡献（PM 自 ack 清账不翻转指纹）；他会话/用户 ack 不带本会话 id，照常翻转。
 					...(s.mySessionId ? { originSessionId: s.mySessionId } : {}),
 					deliveryId: res.record.id,
 					disposition: res.record.disposition,
@@ -239,7 +235,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 					...(target.summary ? { summary: target.summary } : {}),
 				});
 				// ack 蕴含 consume（BOARD-EVENTS-UNIFY §3.3）：kind:提问 处置即已读，
-				// 待答路由同步撤卡（不需再 @N 回答）。
+				// 待答路由同步撤卡（不需再 @编号 回答）。
 				if (res.record.kind === "提问") {
 					for (const q of s.board.list()) {
 						if (q.mailId === res.record.id) s.board.remove(q.n);
@@ -350,7 +346,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				tab: target.tab,
 				...(projectOfTarget ? { project: projectOfTarget } : {}),
 				...((target.sessionId ?? liveSessionId) ? { sessionId: target.sessionId ?? liveSessionId } : {}),
-				// 自伤豁免血缘标记（假唤醒修复单 C，同上）：本席会话 id 随 ack 事件落盘。
+				// 自伤豁免血缘标记（假唤醒修复单 C，同上）：本会话会话 id 随 ack 事件落盘。
 				...(s.mySessionId ? { originSessionId: s.mySessionId } : {}),
 				deliveryId: res.record.id,
 				disposition: res.record.disposition,
@@ -361,7 +357,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				...(target.summary ? { summary: target.summary } : {}),
 			});
 			// ack 蕴含 consume（BOARD-EVENTS-UNIFY §3.3）：kind:提问 处置即已读，
-			// 待答路由同步撤卡（不需再 @N 回答）。
+			// 待答路由同步撤卡（不需再 @编号 回答）。
 			if (res.record.kind === "提问") {
 				for (const q of s.board.list()) {
 					if (q.mailId === res.record.id) s.board.remove(q.n);
@@ -449,48 +445,56 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 		},
 	});
 
-	// tab_seat（2026-11-19 用户拍板）：agent 侧席操作。语义与 /seat 命令同一共享核心
-	// （domain/seat.ts setTabSeat）：一项目一 PM（重复时提示不硬拒，显式席 last-write-wins）、
-	// 每次改动 emitEvent system(seat-set) 留痕（by:"agent:tab_seat"，人侧为 "user:/seat"——
-	// 两署名共用同一事件流，即本地审计形态）。覆盖 tab_spawn seat:"pm" 之外的
+	// tab_role（2026-11-19 用户拍板）：agent 侧角色操作。语义与 /role 命令同一共享核心
+	// （domain/role.ts setTabRole）：一项目一 PM（重复时提示不硬拒，显式角色 last-write-wins）、
+	// 每次改动 emitEvent system(role-set) 留痕（by:"agent:tab_role"，人侧为 "user:/role"——
+	// 两署名共用同一事件流，即本地审计形态）。覆盖 tab_spawn role:"pm" 之外的
 	// 「只罢黜/降级不重建」场景。
-	const TAB_SEAT_DESCRIPTION =
-		"Set / demote a managed tab's seat: action pm | worker (clear is accepted as a retired alias of worker). " +
-		'Semantics identical to the human-side /seat command (shared core, seat-collapse P1 2026-11-25): single seat field {pm, worker}, default worker. ' +
-		"One project holds one PM seat: promoting pm while another live PM exists is HARD-REFUSED — re-run with --force to take over (the old PM seat is demoted to worker in the same action, event-traced). " +
-		"Every change emits a system(seat-set) event signed by agent:tab_seat; the human /seat command signs " +
-		"user:/seat — both feed the same local audit stream. " +
-		'Demote-only scenarios that tab_spawn seat:"pm" (demote + rebuild combo) does not cover.';
+	const TAB_ROLE_DESCRIPTION =
+		"Set / demote a managed tab's role: action pm | worker (clear is accepted as a retired alias of worker). " +
+		'Semantics identical to the human-side /role command (shared core, role-collapse P1 2026-11-25): single role field {pm, worker}, default worker. ' +
+		"One project holds one PM role: promoting pm while another live PM exists is HARD-REFUSED — re-run with --force to take over (the old PM role is demoted to worker in the same action, event-traced). " +
+		"Every change emits a system(role-set) event signed by agent:tab_role; the human /role command signs " +
+		"user:/role — both feed the same local audit stream. " +
+		'Demote-only scenarios that tab_spawn role:"pm" (demote + rebuild combo) does not cover.';
 	pi.registerTool({
-		name: "tab_seat",
-		label: "Set / clear a tab's seat (agent-side /seat)",
-		description: TAB_SEAT_DESCRIPTION,
+		name: "tab_role",
+		label: "Set / clear a tab's role (agent-side /role)",
+		description: TAB_ROLE_DESCRIPTION,
 		parameters: Type.Object({
 			// 隐式本窗（identity-backfill ④，2026-11-24）：windowId 可省略 → 默认目标=本窗
 			// （TMUX_PANE 自证）。显式目标形态不变。
-			windowId: Type.Optional(Type.String({ description: "tmux window id of the managed tab (from tab_board); '@' prefix optional. Omit = this window itself (TMUX_PANE self-resolved)." })),
+			tab: Type.Optional(Type.String({ description: "Target tab by tab id (T-number), label (exact or unique prefix), or project path — from tab_board. Omit = this window itself (TMUX_PANE self-resolved). Window/pane ids are retired and refused." })),
 			action: Type.Union(
-				SEAT_ACTIONS.map((a) => Type.Literal(a)),
-				{ description: "pm = pin as project manager seat (one per project — hard-refused if another live PM exists, pass force to take over and demote the old PM to worker); worker = demote to worker; clear = retired alias of worker." },
+				ROLE_ACTIONS.map((a) => Type.Literal(a)),
+				{ description: "pm = pin as project manager role (one per project — hard-refused if another live PM exists, pass force to take over and demote the old PM to worker); worker = demote to worker; clear = retired alias of worker." },
 			),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 			const action: string = params.action;
-			if (!isSeatAction(action)) {
-				return textResult(`Error: seat action takes pm | worker (got "${action}").`);
+			if (!isRoleAction(action)) {
+				return textResult(`Error: role action takes pm | worker (got "${action}").`);
 			}
-			// 隐式本窗（identity-backfill ④）：windowId 缺省 → 本窗自证；解析失败如实拒。
-			const targetWindowId = params.windowId ?? (await s.tmux.currentWindowId());
-			if (!targetWindowId) {
-				return textResult("Error: no target window given and this process is not inside tmux (cannot self-resolve). Provide windowId.");
+			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行改角色 = 角色治理越权，机械拒+召集引导。
+			const roleTabs = s.registry.reconcile(await s.tmux.listWindows());
+			// 窗 id 退役单（2026-12-01）：统一寻址层；隐式本窗（identity-backfill ④）：tab 缺省 → 本窗自证。
+			let targetWindowId: string;
+			if (params.tab) {
+				const addr = resolveTabAddress(params.tab, roleTabs as AddressableRow[]);
+				if (!addr.ok) return textResult(addr.error);
+				targetWindowId = addr.row.windowId;
+			} else {
+				const selfId = await s.tmux.currentWindowId();
+				if (!selfId) {
+					return textResult("Error: no target given and this process is not inside tmux (cannot self-resolve). Provide the tab parameter.");
+				}
+				targetWindowId = selfId;
 			}
-			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行改席 = 席位治理越权，机械拒+召集引导。
-			const seatTabs = s.registry.reconcile(await s.tmux.listWindows());
-			const m5Deny = checkHandsOnTarget("tab_seat", targetWindowId, {
+			const m5Deny = checkHandsOnTarget("tab_role", targetWindowId, {
 				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
-				callerProject: deriveActionCallerProject(seatTabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
-				registryRows: seatTabs,
+				callerProject: deriveActionCallerProject(roleTabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
+				registryRows: roleTabs,
 			});
 			if (m5Deny) return textResult(m5Deny);
 			const alive = await s.tmux.listWindows();
@@ -501,7 +505,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 					return "";
 				}
 			};
-			const outcome = await setTabSeat(
+			const outcome = await setTabRole(
 				{
 					listTabs: () => s.registry.reconcile(alive),
 					patch: (id, patch) => s.registry.patch(id, patch),
@@ -510,10 +514,10 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 					...(await (async () => { const oi = await ownIdentity(); return oi ? { ownIdentity: oi } : {}; })()),
 				},
 				targetWindowId,
-				action as SeatAction,
-				"agent:tab_seat",
+				action as RoleAction,
+				"agent:tab_role",
 			);
-			// 呈现层翻译（2026-11-24 序号化三件套②）：回执里的裸 @N → 「N·窗名」人机形态。
+			// 呈现层翻译（三件套②；窗 id 退役单收敛）：回执里的裸窗 id → 「T号·窗名」人机形态。
 			const idxByWid = new Map(alive.map((w) => [w.windowId, w.index] as const));
 			return textResult(translateWindowIdsInMessage(outcome.message, alive, idxByWid));
 		},

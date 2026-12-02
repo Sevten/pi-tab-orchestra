@@ -281,7 +281,7 @@ export function sessionConflictMessage(sessionId: string, holder?: { pid?: numbe
 }
 
 /* ------------------------------------------------------------------ */
-/* 追加② @N fail-closed 身份核验（2026-11-29 20:45 用户拍板）           */
+/* 追加② 目标身份 fail-closed 核验（2026-11-29 拍板；窗 id 退役单改口径） */
 /* ------------------------------------------------------------------ */
 
 /**
@@ -306,22 +306,22 @@ export function shortSessionId(sessionId: string | undefined): string {
 	return sessionId ? sessionId.slice(0, 8) : "";
 }
 
-/** @N 身份核验结论（纯判定核）。 */
+/** 目标身份核验结论（纯判定核）。 */
 export type WindowIdIdentityCheck =
 	| { ok: true; liveSessionId: string; shortId: string }
 	| { ok: false; error: string };
 
 /**
- * @N 寻的身份核验（追加②(a)，fail-closed）：登记记录的 sessionId vs 窗内现行
+ * 目标寻的身份核验（追加②(a)，fail-closed）：登记记录的 sessionId vs 窗内现行
  * session（pane_pid → ctl socket 机械探针）。不一致 → 拒绝并报错（文案含现行
  * session 短 id 与状态）；探不到现行 session → 「未纳管」拒绝。**回执必须附带
- * 解析出的真身份**（label/项目/席/session 短 id）——每次动作都被迫核对。
- * @N 是 tmux window id 而非 index；会话被 /resume 或 /new 换掉后旧记忆里的
- * 「@N 是某席」不能信，只信现势。
+ * 解析出的真身份**（label/项目/角色/session 短 id）——每次动作都被迫核对。
+ * 面向 LLM/用户的寻址已全面走 T 号/label（窗 id 退役单 2026-12-01）；本核验守的
+ * 是「行绑定的窗里现跑的进程是不是登记的那个会话」这一机械事实，与寻址形态无关。
  */
 export function checkWindowIdIdentity(
 	windowId: string,
-	row: { label: string; project?: string; seat?: "pm" | "worker"; sessionId?: string; sessionFile?: string } | undefined,
+	row: { label: string; project?: string; role?: "pm" | "worker"; sessionId?: string; sessionFile?: string } | undefined,
 	liveSessionId: string | undefined,
 ): WindowIdIdentityCheck {
 	const short = (s: string | undefined): string => (s ? s.slice(0, 8) : "?");
@@ -330,7 +330,7 @@ export function checkWindowIdIdentity(
 			ok: false,
 			error:
 				`Error: window ${windowId} has no registry row — 未纳管（no managed identity）. ` +
-				`@N bindings are not stable across /resume / /new; address by label or re-check tab_board.`,
+				`Addressing by window id is retired and not stable across /resume / /new; use tab id or label (re-check tab_board).`,
 		};
 	}
 	if (!liveSessionId) {
@@ -338,7 +338,7 @@ export function checkWindowIdIdentity(
 			ok: false,
 			error:
 				`Error: window ${windowId} (${row.label}) has no live pi session detectable (process gone or not a pi-tab-orchestra tab) — 已更换/未纳管. ` +
-				`Refusing to act on a stale @N binding; use tab_board for current identities.`,
+				`Refusing to act on a stale binding; use tab_board for current identities.`,
 		};
 	}
 	const rowSid = row.sessionId ?? (row.sessionFile ? sessionIdShortFromSessionFile(row.sessionFile) : undefined);
@@ -346,9 +346,9 @@ export function checkWindowIdIdentity(
 		return {
 			ok: false,
 			error:
-				`Error: @${windowId.replace("@", "")} identity drift — registry row holds session ${short(rowSid)} but the live process on this window runs session ${short(liveSessionId)}（已更换：/resume / /new 会换掉会话，旧 @N 记忆不可信）. ` +
-				`Live identity: label=${row.label} project=${row.project ?? "?"} seat=${row.seat ?? "worker"} session=${short(liveSessionId)}. ` +
-				`Refusing to act; address by label or re-check tab_board.`,
+				`Error: target identity drift — registry row holds session ${short(rowSid)} but the live process on this window runs session ${short(liveSessionId)}（已更换：/resume / /new 会换掉会话，旧窗 id 记忆不可信）. ` +
+				`Live identity: label=${row.label} project=${row.project ?? "?"} role=${row.role ?? "worker"} session=${short(liveSessionId)}. ` +
+				`Refusing to act; address by tab id or label and re-check tab_board.`,
 		};
 	}
 	if (!rowSid) {
@@ -368,12 +368,12 @@ function sessionIdShortFromSessionFile(sessionFile: string): string | undefined 
 /** 回执真身份行（追加②(a) 后半）：动作回执必须附带，让调用方核对。 */
 export function identityReceiptLine(
 	windowId: string,
-	row: { label: string; project?: string; seat?: "pm" | "worker" } | undefined,
+	row: { label: string; project?: string; role?: "pm" | "worker" } | undefined,
 	liveSessionId: string | undefined,
 ): string {
 	const short = liveSessionId ? liveSessionId.slice(0, 8) : "?";
 	if (!row) return `身份 ${windowId}·未纳管·${short}`;
-	return `身份 ${windowId}·${row.label}（${row.project ? row.project.split("/").pop() : "?"}·${row.seat === "pm" ? "pm" : "w"}·${short}）`;
+	return `身份 ${windowId}·${row.label}（${row.project ? row.project.split("/").pop() : "?"}·${row.role === "pm" ? "pm" : "w"}·${short}）`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -403,7 +403,7 @@ export function resolveLiveTargetByLabel(
 		return {
 			ok: false,
 			error:
-				`Error: no registry row matches label "${raw}". Run tab_board / list_tabs for live labels; ` +
+				`Error: no registry row matches label "${raw}". Run tab_board for current identities; ` +
 				`refusing to guess a delivery target.`,
 		};
 	}
@@ -431,22 +431,22 @@ export function resolveLiveTargetByLabel(
 }
 
 /* ------------------------------------------------------------------ */
-/* ④ /seat pm 幂等判定核（纯函数，seat.ts 接线消费）                    */
+/* ④ /role pm 幂等判定核（纯函数，role.ts 接线消费）                    */
 /* ------------------------------------------------------------------ */
 
 /**
- * 幂等前置判定（2026-11-29 拍板④）：本席已是 PM 且目标就是 pm → 幂等成功。
+ * 幂等前置判定（2026-11-29 拍板④）：本会话已是 PM 且目标就是 pm → 幂等成功。
  * 返回 null = 非幂等场景（走正常写点）；返回字符串 = 幂等成功回执文案。
- * takeover 路径只在目标是**他人** PM 席时走 demote-他人——本席自己命中的
+ * takeover 路径只在目标是**他人** PM时走 demote-他人——本会话自己命中的
  * demote 集必须整体豁免（old PM = 自己 = 禁令自撞）。
  */
-export function seatPmIdempotentCheck(
+export function rolePmIdempotentCheck(
 	action: "pm" | "worker",
-	currentSeat: "pm" | "worker" | undefined,
+	currentRole: "pm" | "worker" | undefined,
 ): string | null {
 	if (action !== "pm") return null;
-	if (currentSeat === "pm") {
-		return "已是 PM 席（seat pm idempotent no-op）— one project holds one PM seat; nothing changed.";
+	if (currentRole === "pm") {
+		return "已是 PM（role pm idempotent no-op）— one project holds one PM role; nothing changed.";
 	}
 	return null;
 }

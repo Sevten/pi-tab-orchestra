@@ -151,20 +151,20 @@ export interface WatchSignal {
 	 *  设为可选：五信号构造面（evaluateSignals 等）不因新增字段而全面返工，
 	 *  需要该字段的消费点一律按 `s.sender ?? ""` 或判定侧兜底读取。 */
 	sender?: string;
-	/** 告警收件人（收件人解析结果，补录四十）：originSessionId = 该 tab 的 PM 席
-	 *  （派遣方/owning origin），缺省即现行为；mailbox = 该席的 mailbox 地址
+	/** 告警收件人（收件人解析结果，补录四十）：originSessionId = 该 tab 的 PM
+	 *  （派遣方/owning origin），缺省即现行为；mailbox = 该会话的 mailbox 地址
 	 *  （= mailbox 目录名，与 originSessionId 分属两套寻址，混用会投给不存在的会话）。
 	 *  解析不到时如实标注「收件人未解析」，不伪造地址。 */
 	recipient?: WatchRecipient;
 }
 
-/** 告警收件人（PM 席解析结果）：恒给出人读 label，解析失败如实标注。 */
+/** 告警收件人（PM解析结果）：恒给出人读 label，解析失败如实标注。 */
 export interface WatchRecipient {
 	/** 人读收件人标签（tab 展示名 / 会话短 id）；未解析 = 「（收件人未解析）」形态。 */
 	label: string;
-	/** PM 席的 mailbox 地址（= 投信箱目录名）。 */
+	/** PM的 mailbox 地址（= 投信箱目录名）。 */
 	mailbox: string;
-	/** PM 席的 origin 会话 id（不含 mailbox 时为空——此时以 mailbox 转发/直接寻址）。 */
+	/** PM的 origin 会话 id（不含 mailbox 时为空——此时以 mailbox 转发/直接寻址）。 */
 	originSessionId: string;
 	/** 解析是否命中（false = 保守回退：现行为投递 + 正文如实标注）。 */
 	resolved: boolean;
@@ -175,11 +175,11 @@ export const RECIPIENT_UNRESOLVED = "收件人未解析";
 
 /**
  * PM 收件人解析（补录四十，2026-11-17 用户拍板「watchdog 告警逐层归心」）：
- * 告警应定位到**该 tab 的 origin/PM 席**（即派遣它、持有它 ownership 的会话），
+ * 告警应定位到**该 tab 的 origin/PM**（即派遣它、持有它 ownership 的会话），
  * 而不是泛播。解析链（纯函数，候选表由调用方从磁盘现取）：
  *   ① tab 会话 id → 当前注册表里的 origin 会话 id（ownership 真源）；
- *   ② PM 席地址 = mailbox 目录名（与 originSessionId 分属两套寻址）；
- *   ③ 展示标签：能认出「该 PM 席的展示名」时用它（即该席派出的 tab 的 origin 标签），
+ *   ② PM地址 = mailbox 目录名（与 originSessionId 分属两套寻址）；
+ *   ③ 展示标签：能认出「该 PM的展示名」时用它（即该会话派出的 tab 的 origin 标签），
  *      否则退会话短 id；
  *   ④ ①② 任一缺失 → resolved:false，label 用 RECIPIENT_UNRESOLVED 占位，
  *      originSessionId/mailbox 退到调用方给的保守值（现行为），由调用方照旧投递。
@@ -193,8 +193,8 @@ export function resolveAlertRecipient(input: {
 	tabs?: Record<string, { originSessionId?: string; label?: string }>;
 	/** 当前 mailbox 地址表：会话 id → 地址（= 投信箱目录名）。 */
 	mailboxes?: Record<string, string>;
-	/** PM 席展示标签表：会话 id → 展示名（该席派出的 tab 的 origin 标签）。 */
-	seatLabels?: Record<string, string>;
+	/** PM展示标签表：会话 id → 展示名（该会话派出的 tab 的 origin 标签）。 */
+	roleLabels?: Record<string, string>;
 }): WatchRecipient {
 	const tabSid = input.tabSessionId ?? "";
 	const regOrigin = tabSid ? input.tabs?.[tabSid]?.originSessionId : undefined;
@@ -205,7 +205,7 @@ export function resolveAlertRecipient(input: {
 	for (const sid of candidates) {
 		const box = input.mailboxes?.[sid];
 		if (!box) continue;
-		const label = input.seatLabels?.[sid] ?? shortSeatId(sid);
+		const label = input.roleLabels?.[sid] ?? shortRoleId(sid);
 		return { label, mailbox: box, originSessionId: sid, resolved: true };
 	}
 	const fallbackBox = candidates.length > 0 ? (input.mailboxes?.[candidates[0]] ?? candidates[0]) : input.signalOriginSessionId;
@@ -218,15 +218,15 @@ export function resolveAlertRecipient(input: {
 }
 
 /** 会话 id 的人读短形态（解析到会话但认不出展示名时用；不做猜测性改写）。 */
-function shortSeatId(sid: string): string {
-	return sid.length > 8 ? `席 ${sid.slice(0, 8)}` : `席 ${sid}`;
+function shortRoleId(sid: string): string {
+	return sid.length > 8 ? `会话 ${sid.slice(0, 8)}` : `会话 ${sid}`;
 }
 
 /** 告警收件人一行（进邮件正文与事件留痕；未解析如实标注，不用 `?`）。 */
 export function recipientLine(r: WatchRecipient | undefined): string {
 	if (!r) return `收件人 ${RECIPIENT_UNRESOLVED}（保守回退：按现行为投递）`;
 	return r.resolved
-		? `收件人 ${r.label}（PM 席解析命中）`
+		? `收件人 ${r.label}（PM解析命中）`
 		: `收件人 ${RECIPIENT_UNRESOLVED}（保守回退：按原地址投递，请人工确认归属）`;
 }
 
@@ -610,7 +610,7 @@ export function findOriginInEntries(entries: unknown[]): { originSessionId: stri
 /** 唤醒邮件正文（经既有 mailbox 管道注入为 followUp，origin 收到即起回合）。
  *  P8 联动：blocked/needs-decision 同族信号（未答 ask_user）附 /handoff
  *  亲自接管建议；其余信号不带。
- *  逐层归心（补录四十）：每条信号带**收件人一行**——解析到 PM 席就报是谁，
+ *  逐层归心（补录四十）：每条信号带**收件人一行**——解析到 PM就报是谁，
  *  解析不到就如实标注「收件人未解析」（不用 `?`）。 */
 export function formatAlert(originProject: string, signals: (WatchSignal & { eventId?: string })[]): string {
 	const lines = signals.map((s) => {
@@ -680,7 +680,7 @@ export function appendEvents(
 		originSessionId: s.originSessionId,
 		tabLabel: s.tabLabel,
 		tabProject: s.tabProject,
-		// 补录四十六：归心字段随事件持久化（事故后可从 events.json 反查是哪条下行/哪个席）
+		// 补录四十六：归心字段随事件持久化（事故后可从 events.json 反查是哪条下行/哪个会话）
 		...(s.deliveryId ? { deliveryId: s.deliveryId } : {}),
 		...(s.sender ? { sender: s.sender } : {}),
 		...(s.tabSessionId ? { tabSessionId: s.tabSessionId } : {}),

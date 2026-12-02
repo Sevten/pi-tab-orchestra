@@ -168,9 +168,9 @@ kickoff/briefing: relay the user's instruction (in the user's language) plus any
 
 Same-repo concurrency (guard 20): if another live tab already holds the target repo, the spawn is rejected unless you pass branch="<branch-or-worktree declaration>" stating the isolation; prefer spawning a branch/worktree path instead.
 
-Manager-only dispatch (补录五十四): a worker dispatch (with briefing/kickoff) to a project that has ANY live seat is rejected — route the task through that project's manager (route / tab_message) instead. Exemptions: seat:"pm" seat creation, or the project has no live seat at all.
+Manager-only dispatch (补录五十四): a worker dispatch (with briefing/kickoff) to a project that has ANY live role is rejected — route the task through that project's manager (route / tab_message) instead. Exemptions: role:"pm" role creation, or the project has no live role at all.
 
-Explicit PM-seat creation (seat:"pm", 2026-11-18): clean spawn WITHOUT a task book that records seat:"pm" — the way to create/replace a project's project-manager seat on the user's behalf. If the project already has a live PM seat, it is demoted to worker (seat:"worker") in the same action; one project holds one PM seat. Cannot be combined with a task book (briefing/kickoff).
+Explicit PM-role creation (role:"pm", 2026-11-18): clean spawn WITHOUT a task book that records role:"pm" — the way to create/replace a project's project-manager role on the user's behalf. If the project already has a live PM role, it is demoted to worker (role:"worker") in the same action; one project holds one PM role. Cannot be combined with a task book (briefing/kickoff).
 
 Multiple tabs may be spawned in parallel within limits; list_tabs shows current ones.`;
 

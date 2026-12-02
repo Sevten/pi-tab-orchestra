@@ -1,13 +1,13 @@
 /**
  * ownership-facts-reprojection 单（2026-11-29 用户拍板）：
- * 存活反投影 + session 互斥 + downlink 寻的事实化 + /seat pm 幂等 + 标签同源化。
+ * 存活反投影 + session 互斥 + downlink 寻的事实化 + /role pm 幂等 + 标签同源化。
  *
  * 断言映射：
  * A 幽灵行不出现（进程不在 → 行无效）→ buildLivenessView / collectRecords 反投影
  * B 双进程 claim 同 session 第二个报错（fail-closed）→ claimSessionLock
  * C reload 合法接管成功（旧锁持有进程已死 → stealable）→ sessionLockStealable
  * D downlink 投递寻的命中存活进程（registry 失真也不误投）→ resolveLiveTargetByLabel
- * E 已是 PM 执行 /seat pm 幂等成功 → seatPmIdempotentCheck
+ * E 已是 PM 执行 /role pm 幂等成功 → rolePmIdempotentCheck
  * F 看板活窗区==tmux 存活窗口集 → assertLiveZoneConsistency
  * G 活窗行标签逐字符等于 tmux window_name；history 区不重写 → collectRecords 标签同源化
  *
@@ -29,7 +29,7 @@ import {
 	sessionLockHolderPid,
 	sessionConflictMessage,
 	resolveLiveTargetByLabel,
-	seatPmIdempotentCheck,
+	rolePmIdempotentCheck,
 	checkWindowIdIdentity,
 	identityReceiptLine,
 	assertLiveZoneConsistency,
@@ -209,17 +209,17 @@ describe("③ downlink 寻的事实化（resolveLiveTargetByLabel）", () => {
 	});
 });
 
-describe("④ /seat pm 幂等（seatPmIdempotentCheck）", () => {
+describe("④ /role pm 幂等（rolePmIdempotentCheck）", () => {
 	it("E 已是 PM 且目标 pm → 幂等成功文案（不落 demote 分支）", () => {
-		const r = seatPmIdempotentCheck("pm", "pm");
+		const r = rolePmIdempotentCheck("pm", "pm");
 		assert.ok(r, "返回幂等文案");
-		assert.match(r!, /已是 PM 席/);
+		assert.match(r!, /已是 PM/);
 	});
 	it("worker 升 pm / 目标 worker → 非幂等（走正常写点）", () => {
-		assert.equal(seatPmIdempotentCheck("pm", "worker"), null);
-		assert.equal(seatPmIdempotentCheck("worker", "pm"), null);
-		assert.equal(seatPmIdempotentCheck("worker", "worker"), null);
-		assert.equal(seatPmIdempotentCheck("pm", undefined), null);
+		assert.equal(rolePmIdempotentCheck("pm", "worker"), null);
+		assert.equal(rolePmIdempotentCheck("worker", "pm"), null);
+		assert.equal(rolePmIdempotentCheck("worker", "worker"), null);
+		assert.equal(rolePmIdempotentCheck("pm", undefined), null);
 	});
 });
 
@@ -242,11 +242,11 @@ describe("F 活窗区==存活窗集断言核（assertLiveZoneConsistency）", ()
 	});
 });
 
-describe("追加② @N fail-closed 身份核验（2026-11-29 20:45 拍板）", () => {
-		test("@N 绑定不符必拒（错误含现行短 id 与「已更换」）", () => {
+describe("追加② 目标身份 fail-closed 核验（2026-11-29 拍板；窗 id 退役单改口径）", () => {
+		test("绑定不符必拒（错误含现行短 id 与「已更换」）", () => {
 		const r = checkWindowIdIdentity(
 			"@0",
-			{ label: "pi-tab-orchestra", project: "/p", seat: "pm", sessionId: "01a2063b-8141-77fd-8020-75fdca5314f5" },
+			{ label: "pi-tab-orchestra", project: "/p", role: "pm", sessionId: "01a2063b-8141-77fd-8020-75fdca5314f5" },
 			"01a99999-aaaa-bbbb-cccc-ddddeeeeffff",
 		);
 		assert.equal(r.ok, false);
@@ -261,17 +261,17 @@ describe("追加② @N fail-closed 身份核验（2026-11-29 20:45 拍板）", (
 		assert.equal(r.ok, false);
 		if (!r.ok) assert.match(r.error, /未纳管|no live pi session/);
 	});
-	test("无 registry 行 → 未纳管拒绝（@N 不绑定任何席）", () => {
+	test("无 registry 行 → 未纳管拒绝（窗 id 不绑定任何会话）", () => {
 		const r = checkWindowIdIdentity("@9", undefined, "01aabbcc");
 		assert.equal(r.ok, false);
 		if (!r.ok) assert.match(r.error, /未纳管/);
 	});
 	test("一致 → 成功且回执带真身份（identityReceiptLine）", () => {
 		const sid = "01a2063b-8141-77fd-8020-75fdca5314f5";
-		const r = checkWindowIdIdentity("@0", { label: "pi-tab-orchestra", project: "/opt/workspace/projects/pi-tab-orchestra", seat: "pm", sessionId: sid }, sid);
+		const r = checkWindowIdIdentity("@0", { label: "pi-tab-orchestra", project: "/opt/workspace/projects/pi-tab-orchestra", role: "pm", sessionId: sid }, sid);
 		assert.equal(r.ok, true);
 		if (r.ok) assert.equal(r.shortId, "01a2063b");
-		const line = identityReceiptLine("@0", { label: "pi-tab-orchestra", project: "/opt/workspace/projects/pi-tab-orchestra", seat: "pm" }, sid);
+		const line = identityReceiptLine("@0", { label: "pi-tab-orchestra", project: "/opt/workspace/projects/pi-tab-orchestra", role: "pm" }, sid);
 		assert.match(line, /01a2063b/);
 		assert.match(line, /pi-tab-orchestra/);
 		assert.match(line, /pm/);

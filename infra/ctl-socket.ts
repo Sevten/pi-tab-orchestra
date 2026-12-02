@@ -230,7 +230,7 @@ export class CtlServer {
 			let queue: Promise<void> = Promise.resolve();
 			// 对端存活防御（补录五十五B，route-adopt 消亡根因修复）：探针方
 			// （callCtl 150ms/750ms 超时、auto-adopt/session-hint 认窗探测）会在
-			// 应答到达前 destroy 连接；本席事件循环忙（启动期尤其如此）时迟到的
+			// 应答到达前 destroy 连接；本会话事件循环忙（启动期尤其如此）时迟到的
 			// socket.write 撞 EPIPE——旧代码连接 socket 未接 error 监听 →
 			// uncaughtException → 宿主 pi 整进程退出（tab 拉起 ~3s 静默消亡）。
 			// 控制面是尽力而为面：对端消失即静默清场，绝不拖垮宿主。

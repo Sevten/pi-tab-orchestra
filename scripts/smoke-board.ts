@@ -8,7 +8,7 @@
  * 2026-11-17 修复（冒烟脚本体检）：原脚本手工重建工具路径的参数，只传 `records` 不传
  * `ownership`，而产品的两条路径都带归属上下文（`tools/board.ts:263` 先
  * `await refreshOwnershipContext()` 再 `collectRecords(entries, sid, ownership)`；
- * 命令路径装配线同源）。归属上下文缺席时渲染层按
+ * 命令路径装配线同源）。归属上下文缺失时渲染层按
  * 「存活核对不可用」走另一分支（`domain/board/board-render.ts` renderBoard 页脚，`a545ee0` 起
  * 空表也输出该行），两条路径本就不可比——旧断言因此恒红。
  * 现按工具真实代码装配参数，使对比成立；同时补一条**否定对照**：
@@ -51,7 +51,7 @@ const sid = "smoke-session";
 /* ---- 路径 A：/tab-board 命令路径 ----
  * 2026-11-26 取数面归一单②后：命令路径与工具路径统一 assembleBoardWithTmux（现刷归属
  * 模型进装配），双路径时序彩票已根除——本冒烟守的「两入口同源同口径」不变量不变。
- * （归属上下文缺席时渲染层按「存活核对不可用」分支呈现，两路径同判。） */
+ * （归属上下文缺失时渲染层按「存活核对不可用」分支呈现，两路径同判。） */
 await refreshOwnershipContext();
 const boardText = (await assembleBoardWithTmux(entries, sid, {})).text;
 
@@ -65,7 +65,7 @@ const toolText = renderBoard(records, {
 	ownership: summary,
 	// 归属模型同源装配（2026-11-24 重构单）：核对/序号列与命令路径同出口。
 	...(cachedOwnershipModel() ? { ownershipModel: cachedOwnershipModel()! } : {}),
-	// 拍板单③：与 tools/board.ts 同源装配（tmux 可用时序号列两入口一致出现）。@N 口径。
+	// 与 tools/board.ts 同源装配（tmux 可用时序号列两入口一致出现）。T 号口径。
 	...(ownership.available && ownership.windowIdByLabel && ownership.windowIdByLabel.size > 0
 		? { windowIdByLabel: ownership.windowIdByLabel }
 		: {}),

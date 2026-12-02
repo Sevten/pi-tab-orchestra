@@ -4,7 +4,7 @@
  * 三件验收判据：
  * ① debtIds=true 输出 = 纯清单 N 行，每行 `deliveryId | kind | 主题行`，首段 deliveryId
  *    格式合法（可直接喂 tab_ack）；kind 过滤组合；不输出行区/历史折叠/回执三字段。
- * ② 本席行退出 label 查询输出（labelFiltered）；默认看板本席行照旧。
+ * ② 本会话行退出 label 查询输出（labelFiltered）；默认看板本会话行照旧。
  * ③ detail 降级为纯考古视图：无逐条待处置明细，有计数行与 debtIds 提示。
  */
 
@@ -42,7 +42,7 @@ test("① debtIds 清单形态：N 行 `deliveryId | kind | 主题(≤60)`，无
 			counts: { inCount: 2, inQuestions: 1, outCount: 0, unread: 0 },
 		}),
 	];
-	// 渲染层负责本席行退出；debtIds 清单 = 渲染输出转清单。先验证「考古面退役」：
+	// 渲染层负责本会话行退出；debtIds 清单 = 渲染输出转清单。先验证「考古面退役」：
 	const detail = renderBoard(rows, { nowMs: 0, detail: true });
 	assert.doesNotMatch(detail, /dl-bbbbbbbb-1111（kind:结论/, "detail 不再列逐条明细");
 	assert.match(detail, /待处置×2（考古视图不列逐条明细；验收清单 tab_board debtIds=true）/, "计数行 + debtIds 提示");
@@ -60,16 +60,16 @@ test("① debtIds 清单形态：N 行 `deliveryId | kind | 主题(≤60)`，无
 	assert.ok(lines[1]!.split(" | ")[2]!.length <= 60, "主题行 ≤60 字");
 });
 
-test("② 本席行退出 label 查询输出；默认看板本席行照旧", () => {
+test("② 本会话行退出 label 查询输出；默认看板本会话行照旧", () => {
 	const selfIds = new Set(["sess-self"]);
 	const rows: Rec[] = [
 		rec("worker-1", { sessionId: "sess-tab", pendingDeliveries: [pend("dl-c1", "结论")] }),
 		rec("self-pm", { sessionId: "sess-self" }),
 	];
-	const withLabel = renderBoard(rows, { nowMs: 0, selfIds, selfIdentityTag: "本席=管家", labelFiltered: true });
-	assert.doesNotMatch(withLabel, /self-pm/, "label 过滤命中：本席行不渲染");
+	const withLabel = renderBoard(rows, { nowMs: 0, selfIds, selfIdentityTag: "本会话=管家", labelFiltered: true });
+	assert.doesNotMatch(withLabel, /self-pm/, "label 过滤命中：本会话行不渲染");
 	assert.match(withLabel, /worker-1/);
-	const def = renderBoard(rows, { nowMs: 0, selfIds, selfIdentityTag: "本席=管家" });
-	assert.match(def, /self-pm/, "默认看板：本席行照旧");
+	const def = renderBoard(rows, { nowMs: 0, selfIds, selfIdentityTag: "本会话=管家" });
+	assert.match(def, /self-pm/, "默认看板：本会话行照旧");
 	assert.match(def, /worker-1/);
 });

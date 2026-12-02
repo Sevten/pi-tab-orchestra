@@ -35,7 +35,7 @@ import {
 	type HandoffCandidate,
 } from "./infra/handoff.ts";
 import { projectName, type DispatchPlan } from "./dispatch/dispatch.ts";
-import { resolveSeat } from "./domain/seat.ts";
+import { resolveRole } from "./domain/role.ts";
 import { isUnattended, setUnattended } from "./domain/unattended.ts";
 import {
 	budgetSetText,
@@ -56,8 +56,8 @@ import {
 	cancelGuardOffWindow,
 } from "./domain/guard-off.ts";
 import { type TabRecord } from "./domain/registry.ts";
-import { setTabSeat, translateWindowIdsInMessage, isSeatAction } from "./domain/seat.ts";
-import { type OwnIdentityFacts } from "./domain/seat-identity-backfill.ts";
+import { setTabRole, translateWindowIdsInMessage, isRoleAction } from "./domain/role.ts";
+import { type OwnIdentityFacts } from "./domain/role-identity-backfill.ts";
 import { buildHandoffBrief } from "./dispatch/templates.ts";
 import { makeHandoffHelpers } from "./tools/lifecycle.ts";
 import { runDispatch } from "./tools/spawn.ts";
@@ -70,7 +70,7 @@ type CommandCtx = Parameters<
 
 export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 	const { tmux, registry } = s;
-	/** ② 钉座写点身份回填（2026-11-20 拍板）：本进程会话事实（/seat 与 tab_seat
+	/** ② 钉定角色写点身份回填（2026-11-20 拍板）：本进程会话事实（/role 与 tab_role
 	 *  共用；tmux 不可用/窗 id 取不到时 undefined，行为同旧版）。 */
 	const ownIdentity = async (): Promise<OwnIdentityFacts | undefined> => {
 		try {
@@ -221,12 +221,12 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 		},
 	});
 
-	// 席位修复单③（2026-11-18 用户拍板）：/seat 声明+修复+审计三职。优先级链
-	// = 显式 /seat > 钉座 > 启发式；显式写 registry（last-write-wins 覆盖钉座），
-	// system(subtype=seat-set) 事件留痕；clear = 摘显式席回退启发式重判（钉座保留）。
-	pi.registerCommand("seat", {
+	// 角色修复单③（2026-11-18 用户拍板）：/role 声明+修复+审计三职。优先级链
+	// = 显式 /role > 钉定角色 > 启发式；显式写 registry（last-write-wins 覆盖钉定角色），
+	// system(subtype=role-set) 事件留痕；clear = 摘显式角色回退启发式重判（钉定角色保留）。
+	pi.registerCommand("role", {
 		description:
-			"Set / demote / inspect a tab's seat: /seat <windowId> pm|worker (clear = retired alias of worker; --force promotes pm over an existing live PM, demoting it); no argument lists all managed tabs with their single-field seat (default worker)",
+			"Set / demote / inspect a tab's role: /role <windowId> pm|worker (clear = retired alias of worker; --force promotes pm over an existing live PM, demoting it); no argument lists all managed tabs with their single-field role (default worker)",
 		handler: async (args, ctx) => {
 			if (!insideTmux()) {
 				notifyQuiet(ctx, tmuxUnavailableMessage(), "error");
@@ -241,23 +241,23 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 					return "";
 				}
 			};
-			const seatLine = (t: TabRecord) => {
-				// 席位模型坍缩·阶段一：单字段 seat 现势（无来源分层）。
-				return `${t.windowId} ${t.label} (${t.project}) — seat=${resolveSeat(t)}`;
+			const roleLine = (t: TabRecord) => {
+				// 角色单字段化：单字段 role 现势（无来源分层）。
+				return `${t.windowId} ${t.label} (${t.project}) — role=${resolveRole(t)}`;
 			};
 			const raw = (args ?? "").trim();
 			if (!raw) {
-				// 审计形态：全列席位（阶段一：单字段现势，无来源分层）
-				const lines = tabs.length ? tabs.map(seatLine).join("\n") : "No managed tabs right now.";
-				notifyQuiet(ctx, `Seats (单字段：pm = 项目管家，缺省 worker)：\n${lines}\n/seat <windowId> pm|worker`, "info");
+				// 审计形态：全列角色（阶段一：单字段现势，无来源分层）
+				const lines = tabs.length ? tabs.map(roleLine).join("\n") : "No managed tabs right now.";
+				notifyQuiet(ctx, `Roles (单字段：pm = 项目管家，缺省 worker)：\n${lines}\n/role <windowId> pm|worker`, "info");
 				return;
 			}
 			const force = /(?:^|\s)--force(?:\s|$)/.test(raw);
 			const parts = raw.replace(/(?:^|\s)--force(?:\s|$)/, " ").trim().split(/\s+/);
-			// /seat 隐式本窗（identity-backfill ④，2026-11-24）：动作词后缺目标 →
+			// /role 隐式本窗（identity-backfill ④，2026-11-24）：动作词后缺目标 →
 			// 默认目标=本窗（TMUX_PANE 自证）；显式目标形态不变。此前 "pm" 被当
 			// 窗口寻址参数（报 "window @pm is not a managed tab"）。
-			const implicitSelf = isSeatAction(parts[0] ?? "") && parts.length === 1;
+			const implicitSelf = isRoleAction(parts[0] ?? "") && parts.length === 1;
 			const targetRaw = implicitSelf
 				? await tmux.currentWindowId()
 				: parts[0]!;
@@ -269,21 +269,21 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			const action = (implicitSelf ? parts[0]! : (parts[1] ?? "")).toLowerCase();
 			const record = tabs.find((t) => t.windowId === windowId);
 			if (!record) {
-				notifyQuiet(ctx, `Error: window ${windowId} is not a managed tab — see /seat (no argument) for the list.`, "error");
+				notifyQuiet(ctx, `Error: window ${windowId} is not a managed tab — see /role (no argument) for the list.`, "error");
 				return;
 			}
-			// /detach 排除窗不可用（不在纳管面 = 无席位可改）
+			// /detach 排除窗不可用（不在纳管面 = 无角色可改）
 			const cfg = loadUnmanagedConfig();
 			if (cfg.excluded.has(windowId)) {
-				notifyQuiet(ctx, `Error: window ${windowId} is excluded from management (/detach) — re-adopt with /attach ${windowId} before setting its seat.`, "error");
+				notifyQuiet(ctx, `Error: window ${windowId} is excluded from management (/detach) — re-adopt with /attach ${windowId} before setting its role.`, "error");
 				return;
 			}
 			if (!action) {
-				notifyQuiet(ctx, seatLine(record), "info");
+				notifyQuiet(ctx, roleLine(record), "info");
 				return;
 			}
-			// 变更段 = 共享核心 seat-op（tab_seat 工具同款，2026-11-19 抽取；护栏与事件留痕都在 seat-op 里）。
-			const outcome = await setTabSeat(
+			// 变更段 = 共享核心 role-op（tab_role 工具同款，2026-11-19 抽取；护栏与事件留痕都在 role-op 里）。
+			const outcome = await setTabRole(
 				{
 					listTabs: () => registry.reconcile(alive),
 					patch: (id, patch) => registry.patch(id, patch),
@@ -293,10 +293,10 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 				},
 				targetRaw,
 				action as "pm" | "worker" | "clear",
-				"user:/seat",
+				"user:/role",
 				{ force: /\s--force|^--force/.test(raw) || false },
 			);
-			// 呈现层翻译（2026-11-24 序号化三件套②）：回执里的裸 @N → 「N·窗名」人机形态
+			// 呈现层翻译（三件套②；窗 id 退役单收敛）：回执里的裸窗 id → 「T号·窗名」人机形态
 			// （内部寻址 id 不变，事件层保留原始形态）。
 			notifyQuiet(
 				ctx,

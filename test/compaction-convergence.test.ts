@@ -127,7 +127,7 @@ test("10 轮累积压缩体积曲线不发散（拍板核心验收）", () => {
 		"## Progress",
 		"### Done",
 		"- [x] 归属模型单一真源落地（domain/window-ownership.ts，npm test 1183 全绿，smoke 13/13）",
-		"- [x] 核对口径改本席归属域，他项目窗不入核对（回归锚 test/window-ownership.test.ts）",
+		"- [x] 核对口径改本会话归属域，他项目窗不入核对（回归锚 test/window-ownership.test.ts）",
 		"### In Progress",
 		"- [ ] 累积摘要体积收敛机制落地与验收",
 		"## Key Decisions",

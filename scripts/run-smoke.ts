@@ -45,11 +45,11 @@ const CASES: Case[] = [
 	{ file: "smoke-counts.ts", minMarks: 7, guards: "注入面零改写 + 计数真源（补录八）" },
 	{ file: "smoke-delivery.ts", minMarks: 0, guards: "settle 自动投递机制全回路（补录十三①）" },
 	{ file: "smoke-downlink.ts", minMarks: 12, guards: "下行队列建窗/投递分离 + 队列隔离 + TTL 收尾" },
-	{ file: "smoke-guard20-coexist.ts", minMarks: 3, guards: "护栏 20 收窄 × 席位唯一（PM/工人同仓共存）" },
+	{ file: "smoke-guard20-coexist.ts", minMarks: 3, guards: "护栏 20 收窄 × 角色唯一（PM/工人同仓共存）" },
 	{ file: "smoke-origin-budget.ts", minMarks: 0, guards: "origin 回合预算：无配置场地软提醒、长动作不拦截" },
 	{ file: "smoke-retire.ts", minMarks: 10, guards: "退役≠移除：真实注册面 + 顾问行为面 + 反向" },
-	{ file: "smoke-seat-pm.ts", minMarks: 2, guards: "SEAT-SINGLE-PM 路径 A：正席唯一 + go 零下行" },
-	{ file: "smoke-seat-backfill.ts", minMarks: 10, guards: "裸行收编+钉座回填+本席自认领解禁（2026-11-20 拍板①②③）" },
+	{ file: "smoke-role-pm.ts", minMarks: 2, guards: "ROLE-SINGLE-PM 路径 A：管家唯一 + go 零下行" },
+	{ file: "smoke-role-backfill.ts", minMarks: 10, guards: "裸行收编+钉定角色回填+本会话自认领解禁（2026-11-20 拍板①②③）" },
 	{ file: "events-smoke.ts", minMarks: 0, guards: "事件日志与旧存储真机对照（BOARD §12 P1）" },
 ];
 

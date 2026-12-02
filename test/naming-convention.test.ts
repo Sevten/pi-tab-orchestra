@@ -1,6 +1,6 @@
 /**
  * 窗口/会话命名规范 + 看板序号列（拍板单 2026-11-21「命名机械层落位」）。
- * ① label 分层生成（layeredLabel：PM 席 <proj>-pm / 工人 <proj>-任务名 / 回落 adhoc，
+ * ① label 分层生成（layeredLabel：PM <proj>-pm / 工人 <proj>-任务名 / 回落 adhoc，
  *    会话尾号哈希不再示人）；
  * ② spawn 传 pi --name（会话语义名与窗口 label 同源）；
  * ③ 看板序号列（renderBoard + windowIndexByLabel：tab_board 全量视图出现，注入卡不出现）；
@@ -8,10 +8,10 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { layeredLabel, seatOfPlan, type DispatchPlan } from "../dispatch/dispatch.ts";
+import { layeredLabel, roleOfPlan, type DispatchPlan } from "../dispatch/dispatch.ts";
 import { buildAutoAdoptRecord } from "../infra/adopt-auto.ts";
 import { renderBoard, type TabRecord as BoardTabRecord } from "../domain/board/board-render.ts";
-import { recalcWindowName, renameOwnWindowToLabel } from "../domain/seat-identity-backfill.ts";
+import { recalcWindowName, renameOwnWindowToLabel } from "../domain/role-identity-backfill.ts";
 import type { TabRecord } from "../domain/registry.ts";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,8 +26,8 @@ function plan(over: Partial<DispatchPlan> = {}): DispatchPlan {
 
 /* ① label 分层生成 ------------------------------------------------------ */
 
-test("layeredLabel: PM 席（无任务书）→ <proj>-pm", () => {
-	assert.equal(seatOfPlan(plan({ briefing: undefined })), "pm");
+test("layeredLabel: PM（无任务书）→ <proj>-pm", () => {
+	assert.equal(roleOfPlan(plan({ briefing: undefined })), "pm");
 	assert.equal(layeredLabel(plan({ briefing: undefined })), "b-pm");
 	assert.equal(layeredLabel(plan({ briefing: "   " })), "b-pm");
 });
@@ -113,19 +113,19 @@ function dispLen(s: string): number {
 	return w;
 }
 
-test("renderBoard 序号列（@N 口径）：windowIdByLabel 提供时行首出现 @N；缺序号显 —", () => {
-	const ids = new Map([["w1", "@3"]]);
+test("renderBoard 序号列（T 号口径）：tabIdByLabel 提供时行首出现 T 号；缺号如实显 —（窗 id 退役单 2026-12-01）", () => {
+	const ids = new Map([["w1", "T3"]]);
 	const text = renderBoard([baseRow("w1", "/p"), baseRow("w2", "/p")], {
-		windowIdByLabel: ids,
+		tabIdByLabel: ids,
 	} as unknown as Parameters<typeof renderBoard>[1]);
 	assert.ok(text.includes("序号 | 身份"), `表头含序号列：${text.split("\n")[2]}`);
 	const rowLine = text.split("\n").find((l) => l.includes("w1"));
-	assert.ok(rowLine?.trimStart().startsWith("@3"), `w1 行首 @3（所见即所寻址）：${rowLine}`);
+	assert.ok(rowLine?.trimStart().startsWith("T3"), `w1 行首 T3（所见即所寻址）：${rowLine}`);
 	const w2Line = text.split("\n").find((l) => l.includes("w2"));
-	assert.ok(w2Line?.trimStart().startsWith("—"), `缺序号如实显 —：${w2Line}`);
+	assert.ok(w2Line?.trimStart().startsWith("—"), `缺号如实显 —：${w2Line}`);
 });
 
-test("renderBoard 序号列：未提供 windowIdByLabel（注入卡路径）→ 无序号列", () => {
+test("renderBoard 序号列：未提供 tabIdByLabel（注入卡路径）→ 无序号列", () => {
 	const text = renderBoard([baseRow("w1", "/p")], {} as unknown as Parameters<typeof renderBoard>[1]);
 	assert.doesNotMatch(text, /序号 \| 身份/, "卡路径不拉 tmux 的纪律不变");
 });
@@ -148,11 +148,11 @@ test("renameOwnWindowToLabel: 行 label → rename；已合规范幂等；无行
 		},
 	};
 	const r1 = await renameOwnWindowToLabel(deps, regRows(rows), { windowId: "@1" });
-	assert.deepEqual(r1, { named: true, reason: "renamed", name: "@1·b·w·b-pm" }, "四段名：@N·proj·seat·label（PM 行 label 段=项目全名 b）");
-	assert.equal(renamed, "@1·b·w·b-pm");
+	assert.deepEqual(r1, { named: true, reason: "renamed", name: "b·w·b-pm" }, "无号行：无寻址段前缀形态（窗 id 退役单）");
+	assert.equal(renamed, "b·w·b-pm");
 
 	const r2 = await renameOwnWindowToLabel(
-		{ currentName: async () => "@1·b·w·b-pm", rename: () => { throw new Error("must not rename"); } },
+		{ currentName: async () => "b·w·b-pm", rename: () => { throw new Error("must not rename"); } },
 		regRows(rows),
 		{ windowId: "@1" },
 	);
@@ -178,7 +178,7 @@ test("renameOwnWindowToLabel: rename 失败如实报告不抛", async () => {
 
 /* ④b 存量 PM 行窗名重算（2026-11-22 修复：老格式 label 不再阻塞收编） ---- */
 
-// seatHeuristic 工人痕迹：会话文件带派遗契约标记 = worker；无痕 = pm 候选。
+// roleHeuristic 工人痕迹：会话文件带派遗契约标记 = worker；无痕 = pm 候选。
 const WORKER_TEXT = '---- Dispatch contract:';
 
 async function renameWithDeps(rows: TabRecord[], deps: Record<string, unknown>) {
@@ -203,30 +203,30 @@ const workerRow = (extra: Partial<TabRecord> = {}) =>
 
 test("存量 PM 行窗名重算收编：老格式 label 的 pm 行 → <proj>-pm", async () => {
 	const renamed: string[] = [];
-	// 钉座 pm：老格式 label，窗名 != 目标 → 收编为 pi-tab-orchestra-pm
+	// 钉定角色 pm：老格式 label，窗名 != 目标 → 收编为 pi-tab-orchestra-pm
 	// （沿革：本用例曾断言旧项目名 pi-tab-orchestra-pm，2026-11-23 改名随行）
 	const r = await renameWithDeps(
-		[pmRow({ seat: "pm" })],
+		[pmRow({ role: "pm" })],
 		nameDeps("legacy-window-name", renamed),
 	);
-	assert.deepEqual(r, { named: true, reason: "renamed", name: "@1·pto·pm·pi-tab-orchestra" });
-	assert.deepEqual(renamed, ["@1·pto·pm·pi-tab-orchestra"]);
-	// 显席 pm：seatExplicit 优先于钉座
+	assert.deepEqual(r, { named: true, reason: "renamed", name: "pto·pm·pi-tab-orchestra" });
+	assert.deepEqual(renamed, ["pto·pm·pi-tab-orchestra"]);
+	// 显式角色 pm：roleExplicit 优先于钉定角色
 	const r2 = await renameWithDeps(
-		[pmRow({ seat: "pm" })],
+		[pmRow({ role: "pm" })],
 		nameDeps("old-name", []),
 	);
-	assert.equal(r2.name, "@1·pto·pm·pi-tab-orchestra");
-	// 席位模型坍缩·阶段一：无 seat 字段（缺省 worker）→ 不重算（工人段/老格式保持）
+	assert.equal(r2.name, "pto·pm·pi-tab-orchestra");
+	// 角色单字段化：无 role 字段（缺省 worker）→ 不重算（工人段/老格式保持）
 	const r3 = await renameWithDeps(
 		[pmRow({})],
 		nameDeps("old-name", []),
 	);
-	assert.notEqual(r3.name, "@1·pto·pm·pi-tab-orchestra");
+	assert.notEqual(r3.name, "pto·pm·pi-tab-orchestra");
 	// 幂等：窗名已是四段规范名 → 无动作
 	const r4 = await renameWithDeps(
-		[pmRow({ seat: "pm" })],
-		nameDeps("@1·pto·pm·pi-tab-orchestra", []),
+		[pmRow({ role: "pm" })],
+		nameDeps("pto·pm·pi-tab-orchestra", []),
 	);
 	assert.equal(r4.reason, "already-conformant");
 });
@@ -235,42 +235,44 @@ test("已合规工人行不动；label 保留老格式不回写 registry", async
 	const renamed: string[] = [];
 	// 工人痕迹 + 四段合规名 → 无动作
 	const r = await renameWithDeps(
-		[workerRow({ seat: "worker" })],
-		nameDeps("@1·p·w·proj-fix-login", renamed),
+		[workerRow({ role: "worker" })],
+		nameDeps("p·w·proj-fix-login", renamed),
 	);
 	assert.equal(r.reason, "already-conformant");
 	assert.deepEqual(renamed, []);
 	// 工人行窗名 != 规范名 → rename 到四段规范名（label 段 = 行 label 原样）
 	const r2 = await renameWithDeps(
-		[workerRow({ seat: "worker", label: "legacy-worker-name" })],
+		[workerRow({ role: "worker", label: "legacy-worker-name" })],
 		nameDeps("whatever", renamed),
 	);
-	assert.deepEqual(r2, { named: true, reason: "renamed", name: "@1·p·w·legacy-worker-name" });
+	assert.deepEqual(r2, { named: true, reason: "renamed", name: "p·w·legacy-worker-name" });
 	// registry label 本身从不被修改：重算只算窗名（纯函数，无写副作用）
-	const row = pmRow({ seat: "pm" });
+	const row = pmRow({ role: "pm" });
 	const target = recalcWindowName(row);
 	assert.equal(target, "pto·pm·pi-tab-orchestra");
 	assert.equal(row.label, "pi-tab-orchestra-pm", "label 原样不变");
 });
 
-/* ④c 窗名四段规范名（2026-11-24 窗名格式终稿拍板：`@N·<proj>·<seat>·<label>`） ---- */
+/* ④c 窗名四段规范名（窗 id 退役单 2026-12-01 收敛：`T号·<proj>·<role>·<label>`，无号无前缀） ---- */
 
-import { projAbbrevBase, buildProjAbbrevs } from "../domain/seat-identity-backfill.ts";
+import { projAbbrevBase, buildProjAbbrevs } from "../domain/role-identity-backfill.ts";
 
-test("recalcWindowName 四段形态：`@N·<proj>·<seat>·<label>`；缺 wid 回落无前缀形态", () => {
-	const row = pmRow({ seat: "pm", project: "/opt/workspace/projects/pi-tab-orchestra" });
-	// PM 行：@N + proj 缩写（pi-tab-orchestra→pto）+ pm + label=项目全名
-	assert.equal(recalcWindowName(row, "@0"), "@0·pto·pm·pi-tab-orchestra");
-	// 工人行：seat 段 = w，label 段 = 任务名（proj-fix-login → 取任务名段？——终稿：工人 label 段 = 行 label 原样）
-	const wrow = workerRow({ seat: "worker", label: "fix-login" });
-	assert.equal(recalcWindowName(wrow, "@4"), "@4·p·w·fix-login", "proj=proj 单段 4 字 >3 → 首字母 p");
-	// 缺省（undefined）→ 无 @N 前缀形态，不猜不硬编
-	assert.equal(recalcWindowName(row), "pto·pm·pi-tab-orchestra");
-	assert.equal(recalcWindowName(wrow, undefined), "p·w·fix-login");
-	// label >24 字符机械截断加 …（@N 寻址段永不截）
-	const longLabel = workerRow({ seat: "worker", label: "a-very-long-task-name-beyond-twenty-four-characters" });
+test("recalcWindowName 四段形态：`T号·<proj>·<role>·<label>`；无号无前缀形态（窗 id 退役单）", () => {
+	const row = pmRow({ role: "pm", tabId: "T31", project: "/opt/workspace/projects/pi-tab-orchestra" });
+	// PM 行：T 号 + proj 缩写（pi-tab-orchestra→pto）+ pm + label=项目全名
+	assert.equal(recalcWindowName(row, "@0"), "T31·pto·pm·pi-tab-orchestra");
+	// 工人行：role 段 = w，label 段 = 行 label 原样
+	const wrow = workerRow({ role: "worker", tabId: "T32", label: "fix-login" });
+	assert.equal(recalcWindowName(wrow, "@4"), "T32·p·w·fix-login", "proj=proj 单段 4 字 >3 → 首字母 p");
+	// 行无号 → 无寻址段前缀形态，不猜不硬编（wid 形参只兼容，不再示人）
+	assert.equal(recalcWindowName(row), "T31·pto·pm·pi-tab-orchestra", "行带 T 号即入寻址段（wid 缺省不影响）");
+	assert.equal(recalcWindowName(wrow, undefined), "T32·p·w·fix-login");
+	// 行无号（tabId 缺失）→ 无寻址段前缀形态（不猜号、窗 id 不示人）
+	assert.equal(recalcWindowName({ role: "worker", label: "fix-login", project: "/x/p" }), "p·w·fix-login");
+	// label >24 字符机械截断加 …（寻址段永不截）
+	const longLabel = workerRow({ role: "worker", tabId: "T33", label: "a-very-long-task-name-beyond-twenty-four-characters" });
 	const name = recalcWindowName(longLabel, "@9");
-	assert.ok(name.startsWith("@9·"), `@N 段在首：${name}`);
+	assert.ok(name.startsWith("T33·"), `T 号段在首：${name}`);
 	assert.ok(name.endsWith("…"), `超长 label 截断加 …：${name}`);
 });
 
@@ -285,31 +287,31 @@ test("projAbbrevBase / buildProjAbbrevs：分词取首字母 ≤3；冲突取更
 	assert.ok(m.get("/a/pi-tab-orchestra")!.startsWith("p"), "扩长仍以同字母开头");
 });
 
-test("renameOwnWindowToLabel 带 wid：目标名带 @N；窗名=旧规范名 → 重命名刷新（存量手工名收编）；幂等回归", async () => {
+test("renameOwnWindowToLabel：无号行目标名无前缀；窗名=旧规范名 → 重命名刷新（存量手工名收编）；幂等回归", async () => {
 	const renamed: string[] = [];
 	// 窗名已是规范名但带旧/无序号 → 带 index 重算后不等 → rename
 	const r = await renameWithDeps(
-		[pmRow({ seat: "pm" })],
+		[pmRow({ role: "pm" })],
 		nameDeps("pi-tab-orchestra-pm", renamed),
 	);
 	// 存量手工名（旧规范名 pi-tab-orchestra-pm）→ 收编为四段规范名
 	assert.equal(r.reason, "renamed");
-	assert.deepEqual(renamed, ["@1·pto·pm·pi-tab-orchestra"]);
+	assert.deepEqual(renamed, ["pto·pm·pi-tab-orchestra"]);
 	const deps = { ...nameDeps("pi-tab-orchestra-pm", renamed) };
-	const r2 = await renameOwnWindowToLabel(deps as never, regRows([pmRow({ seat: "pm", project: "/opt/workspace/projects/pi-tab-orchestra" })]), { windowId: "@1" });
-	assert.deepEqual(r2, { named: true, reason: "renamed", name: "@1·pto·pm·pi-tab-orchestra" });
-	assert.deepEqual(renamed, ["@1·pto·pm·pi-tab-orchestra", "@1·pto·pm·pi-tab-orchestra"]);
+	const r2 = await renameOwnWindowToLabel(deps as never, regRows([pmRow({ role: "pm", project: "/opt/workspace/projects/pi-tab-orchestra" })]), { windowId: "@1" });
+	assert.deepEqual(r2, { named: true, reason: "renamed", name: "pto·pm·pi-tab-orchestra" });
+	assert.deepEqual(renamed, ["pto·pm·pi-tab-orchestra", "pto·pm·pi-tab-orchestra"]);
 	// 幂等：窗名已等于带序号目标名 → 无动作
 	const renamed3: string[] = [];
 	const r3 = await renameOwnWindowToLabel(
-		nameDeps("@1·pto·pm·pi-tab-orchestra", renamed3) as never,
-		regRows([pmRow({ seat: "pm", project: "/opt/workspace/projects/pi-tab-orchestra" })]),
+		nameDeps("pto·pm·pi-tab-orchestra", renamed3) as never,
+		regRows([pmRow({ role: "pm", project: "/opt/workspace/projects/pi-tab-orchestra" })]),
 		{ windowId: "@1" },
 	);
 	assert.equal(r3.reason, "already-conformant");
 	assert.deepEqual(renamed3, []);
 	// label 不被回写（序号只进窗名，registry 不动）
-	const row = pmRow({ seat: "pm" });
+	const row = pmRow({ role: "pm" });
 	await renameOwnWindowToLabel(nameDeps("x", []) as never, regRows([row]), { windowId: "@1", index: 3 });
 	assert.equal(row.label, "pi-tab-orchestra-pm", "registry label 原样");
 });

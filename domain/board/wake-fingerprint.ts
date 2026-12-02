@@ -12,11 +12,11 @@
 import { filterWakeRowsByScope, filterAnomalyLabelsByScope, wakeRowKey, type BoardScope } from "../scope.ts";
 import type { ProjectionTab, ProjectionResult } from "../projection.ts";
 
-/** registry 反查注入面：label → project / seat（调用方一次 load 产出，纯函数不读盘）。 */
+/** registry 反查注入面：label → project / role（调用方一次 load 产出，纯函数不读盘）。 */
 export interface WakeFingerprintDeps {
 	ownSessionId?: string;
 	projectByLabel?: Map<string, string>;
-	seatByLabel?: Map<string, "pm" | "worker">;
+	roleByLabel?: Map<string, "pm" | "worker">;
 }
 
 /** 纯函数唤醒指纹：行集（排除本会话行）× 相位 × deliver 累计数 × 异常信号集。 */
@@ -28,7 +28,7 @@ export function wakeFingerprintOf(
 ): string {
 	const ownSessionId = deps?.ownSessionId;
 	const projectByLabel = deps?.projectByLabel;
-	const seatByLabel = deps?.seatByLabel;
+	const roleByLabel = deps?.roleByLabel;
 	const rows = filterWakeRowsByScope([...projection.tabs.values()], {
 		scope,
 		...(ownSessionId ? { ownSessionId } : {}),
@@ -39,7 +39,7 @@ export function wakeFingerprintOf(
 				{
 					...t,
 					project: (t as { tab: string }).tab && projectByLabel?.get((t as { tab: string }).tab),
-					...(seatByLabel ? { seat: seatByLabel.get((t as { tab: string }).tab) } : {}),
+					...(roleByLabel ? { role: roleByLabel.get((t as { tab: string }).tab) } : {}),
 				},
 				scope,
 				{

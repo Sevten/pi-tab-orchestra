@@ -1,13 +1,13 @@
 /**
- * steward-read-quota — steward 席跨项目 read 配额（2026-11-20 用户拍板）。
+ * steward-read-quota — steward跨项目 read 配额（2026-11-20 用户拍板）。
  *
  * 背景：@80 给 steward 加 M1 豁免后用户复核拍板 M1 豁免过宽（steward 可直接改
  * 他项目文件 = 绕过管家实施），收窄为：M1 处 steward 的 write/edit/bash/powershell
- * 恢复拦截（与其他席一致）；`read` 走**配额放行**——保留轻量查看他项目回答用户的
+ * 恢复拦截（与其他会话一致）；`read` 走**配额放行**——保留轻量查看他项目回答用户的
  * 能力，超配额后拒 + 引导（route 召集该项目管家或由管家代查）。
  *
  * 口径：
- * - 配额只对**跨项目** read 消耗（本席项目 / registry 清单外路径不计数）；
+ * - 配额只对**跨项目** read 消耗（本会话项目 / registry 清单外路径不计数）；
  * - 计数器会话级持久化：`STATE_ROOT/steward-read-quota.json`，按 sessionId 键
  *   （violation-state 同款模式：零依赖 json、跨回合存活、坏文件不阻塞——解析
  *   失败按零计数处理）；
@@ -152,7 +152,7 @@ export function stewardReadGate(
 	},
 ): { allowed: true; count: number; foreign: boolean } | { allowed: false; reason: string } {
 	if (!guardEnabled(opts.env)) return { allowed: true, count: opts.count, foreign: false };
-	// 跨项目判定与 M1 拦截面同尺：registry 已知项目清单 ∩ 非本席目录。
+	// 跨项目判定与 M1 拦截面同尺：registry 已知项目清单 ∩ 非本会话目录。
 	const p = opts.targetPath.replace(/[\\/]+$/, "");
 	const sp = opts.stewardProject.replace(/[\\/]+$/, "");
 	const known = [...new Set(tabs.map((t) => t.project.replace(/[\\/]+$/, "")))];

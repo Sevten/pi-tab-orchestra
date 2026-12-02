@@ -1,10 +1,10 @@
 /**
  * 看板呈现面回归锁（2026-12-01 用户实证四批拍板，2026-12-01 实施单）：
  *
- * ① 身份列非「—」：他席 PM 行（registryLabel ≠ label 场景）与本域工人行身份列
+ * ① 身份列非「—」：他会话 PM 行（registryLabel ≠ label 场景）与本域工人行身份列
  *    必须有身份判定——根因 = 标签同源化后行 label 是 tmux 窗名真值，
  *    identityOf 按 registry label 建表必 miss；修法 = 取数键 registryLabel ?? label。
- * ② 身份列去方括号：值域直出（本席=管家 / 管家 / 工人 / 本席=工人）。
+ * ② 身份列去方括号：值域直出（本会话=管家 / 管家 / 工人 / 本会话=工人）。
  * ③ 九列形态：任务列退役（标签列 slug 承担「是什么任务」）、「最后回复」改名
  *    「最新输出」、状态列纯机械相位（工具明细移入最新输出列）。
  * ④ 最新输出三层降数 + 明细瘦身三规：a) 双前缀去重；b) 内部 id 过滤；
@@ -25,7 +25,7 @@ const rec = (label: string, extra: Record<string, unknown> = {}): Record<string,
 	label, project: "/p", status: "running", lastAt: AT, ...extra,
 });
 
-test("①② 他席 PM 行（标签同源化 registryLabel≠label）+ 本域工人行：身份列非「—」且无方括号", () => {
+test("①② 他会话 PM 行（标签同源化 registryLabel≠label）+ 本域工人行：身份列非「—」且无方括号", () => {
 	// 标签同源化后：活窗行 label = tmux 窗名真值（T 号四段形态），registryLabel 保留原名
 	const text = renderBoard([
 		rec("T7260·pto·w·s1s2", { registryLabel: "s1s2-redtests", live: { phase: "running" } }),
@@ -37,9 +37,9 @@ test("①② 他席 PM 行（标签同源化 registryLabel≠label）+ 本域工
 	assert.ok(line, "工人行在场");
 	assert.match(line, /(^|\| )工人( +\||$)/, "本域工人行身份列 = 工人（registryLabel 键命中）");
 	assert.ok(!line.includes("—  |") || !/^\s*—\s*\|/.test(line.split("|")[0] ?? ""), "身份列非「—」");
-	assert.ok(!line.includes("[工人]") && !line.includes("[管家]") && !line.includes("[本席"), "身份列无方括号（2026-12-01 追加①拍板）");
+	assert.ok(!line.includes("[工人]") && !line.includes("[管家]") && !line.includes("[本会话"), "身份列无方括号（2026-12-01 追加①拍板）");
 
-	// 他席 PM 行：identityOf 按 registry 原名命中 → 管家（无括号）
+	// 他会话 PM 行：identityOf 按 registry 原名命中 → 管家（无括号）
 	const text2 = renderBoard([
 		rec("T8000·ax·pm·adaptix", { registryLabel: "adaptixc2", live: { phase: "idle" } }),
 	] as never, {
@@ -47,26 +47,26 @@ test("①② 他席 PM 行（标签同源化 registryLabel≠label）+ 本域工
 		identityOf: (l: string) => (l === "adaptixc2" ? "管家" : ""),
 	} as never);
 	const line2 = text2.split("\n").find((l) => l.includes("adaptix")) ?? "";
-	assert.match(line2, /(^|\| )管家( +\||$)/, "他席 PM 行身份列 = 管家（回归锁：修复前实测「—」）");
+	assert.match(line2, /(^|\| )管家( +\||$)/, "他会话 PM 行身份列 = 管家（回归锁：修复前实测「—」）");
 	assert.ok(!line2.includes("[管家]"), "去方括号");
 });
 
 test("② 身份列四形态快照断言（identityTagOf 值域直出，无方括号）", () => {
 	const mk = (selfTag: string | undefined, rows: unknown[], extra = {}) =>
 		renderBoard(rows as never, { nowMs: NOW, ...(selfTag ? { selfIdentityTag: selfTag as never } : {}), ...extra } as never);
-	// 本席=管家
-	const t1 = mk("本席=管家", [rec("pm-row", { sessionId: "s1" })], { selfIds: new Set(["s1"]) } as never);
-	assert.match(t1.split("\n").find((l) => l.includes("pm-row")) ?? "", /本席=管家( +\||$)/);
-	assert.ok(!t1.includes("[本席=管家]"));
-	// 本席=工人
-	const t2 = mk("本席=工人", [rec("w-row", { sessionId: "s1" })], { selfIds: new Set(["s1"]) } as never);
-	assert.match(t2.split("\n").find((l) => l.includes("w-row")) ?? "", /本席=工人( +\||$)/);
-	// 管家（他席）
+	// 本会话=管家
+	const t1 = mk("本会话=管家", [rec("pm-row", { sessionId: "s1" })], { selfIds: new Set(["s1"]) } as never);
+	assert.match(t1.split("\n").find((l) => l.includes("pm-row")) ?? "", /本会话=管家( +\||$)/);
+	assert.ok(!t1.includes("[本会话=管家]"));
+	// 本会话=工人
+	const t2 = mk("本会话=工人", [rec("w-row", { sessionId: "s1" })], { selfIds: new Set(["s1"]) } as never);
+	assert.match(t2.split("\n").find((l) => l.includes("w-row")) ?? "", /本会话=工人( +\||$)/);
+	// 管家（他会话）
 	const t3 = mk(undefined, [rec("boss")], { identityOf: () => "管家" as never } as never);
 	const l3 = t3.split("\n").find((l) => l.includes("boss")) ?? "";
 	assert.match(l3, /(^|\| )管家( +\||$)/);
 	assert.ok(!l3.includes("[管家]"));
-	// 工人（他席）
+	// 工人（他会话）
 	const t4 = mk(undefined, [rec("wk")], { identityOf: () => "工人" as never } as never);
 	const l4 = t4.split("\n").find((l) => l.includes("wk")) ?? "";
 	assert.match(l4, /(^|\| )工人( +\||$)/);
@@ -139,7 +139,7 @@ test("④ 三层降级：无 currentTool → lastDeliverSummary；都无 → 空
 
 /* ---- ⑤ 标签列瘦身（2026-12-01 用户拍板）：只显任务 slug ---- */
 
-test("⑤ 标签列瘦身：双 T 形态输入 → 输出单 slug（寻址段/proj·seat 段全剥）", () => {
+test("⑤ 标签列瘦身：双 T 形态输入 → 输出单 slug（寻址段/proj·role 段全剥）", () => {
 	const text = renderBoard([
 		rec("T7260·pto·w·s1s2-redtests", { registryLabel: "s1s2-redtests", live: { phase: "running" } }),
 		rec("T8001·ax·pm·adaptixc2", { registryLabel: "adaptixc2", live: { phase: "idle" } }),
@@ -147,7 +147,7 @@ test("⑤ 标签列瘦身：双 T 形态输入 → 输出单 slug（寻址段/pr
 	const l1 = text.split("\n").find((l) => l.includes("s1s2")) ?? "";
 	assert.match(l1, /\| s1s2-redtests +\|/, "标签列 = 单 slug");
 	assert.ok(!l1.includes("T7260·"), "无 T 号前缀");
-	assert.ok(!l1.includes("pto·w·"), "无 proj·seat 段");
+	assert.ok(!l1.includes("pto·w·"), "无 proj·role 段");
 	const l2 = text.split("\n").find((l) => l.includes("adaptixc2")) ?? "";
 	assert.match(l2, /\| adaptixc2 +\|/, "PM 行同口径");
 });
