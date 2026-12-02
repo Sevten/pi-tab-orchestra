@@ -40,6 +40,8 @@ export interface ToolLoopObservation {
 	normalized: string;
 	/** 输出指纹（FNV-1a 或调用方传入哈希；空输出 = ""）。 */
 	outputHash: string;
+	/** 采集时刻的机器状态签名（可选；空缺失 = 未取证）。 */
+	stateSig?: string;
 }
 
 /** tool-loop 采集环上限：覆盖 ≥5 重复窗口留足余量；每回合清空。 */
@@ -288,10 +290,10 @@ export class SnapshotState {
 	 * tool_execution_end 输出指纹入环；写环即 dirty。零副作用（只记录不告警——
 	 * L4 禁用，判定在 watchdog 侧）。
 	 */
-	pushLoopObservation(tool: string, summary: string, output: string, outputHash?: string): void {
+	pushLoopObservation(tool: string, summary: string, output: string, stateSig?: string): void {
 		this.loopRing = [
 			...this.loopRing.slice(-(TOOL_LOOP_RING_CAP - 1)),
-			{ tool, normalized: normalizeCommand(summary), outputHash: outputHash ?? outputFingerprint({ tool, summary, output }) },
+			{ tool, normalized: normalizeCommand(summary), outputHash: outputFingerprint({ tool, summary, output }), ...(stateSig ? { stateSig } : {}) },
 		];
 		this.dirty = true;
 	}
