@@ -215,6 +215,10 @@ export interface LiveStat {
 	segmentEndAt?: string;
 	/** 最近工具环（快照 lastTools 透传；四层降级②历史工具取数源）。 */
 	lastTools?: { tool: string; summary: string; at: string; ok: boolean }[];
+	/** tool-loop 采集环（退化模式矩阵单：最新输出列重复计数数据源）。 */
+	loopRing?: { tool: string; normalized: string; outputHash: string; stateSig?: string }[];
+	/** B 类标记采集（退化模式矩阵单）：回合内文件写入计数/验证证据/完成声明。 */
+	bMarkers?: { fileTouchCounts: Record<string, number>; sawVerification: boolean; doneClaimed: boolean };
 	ctxPercent?: number | null;
 	lastAction?: string;
 	model?: string;
@@ -439,7 +443,7 @@ function userText(content: unknown): string {
  */
 export function mergeSnapshots(
 	records: TabRecord[],
-	snapshots: { label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string; turns?: number; startedAt?: string; segmentStartAt?: string; segmentTurns?: number; segmentEndAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string; errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean; lastTools?: { tool: string; summary: string; at: string; ok: boolean }[]; currentTool?: { tool: string; summary: string; startedAt: string } }[],
+	snapshots: { label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string; turns?: number; startedAt?: string; segmentStartAt?: string; segmentTurns?: number; segmentEndAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string; errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean; lastTools?: { tool: string; summary: string; at: string; ok: boolean }[]; currentTool?: { tool: string; summary: string; startedAt: string }; loopRing?: { tool: string; normalized: string; outputHash: string; stateSig?: string }[]; bMarkers?: { fileTouchCounts: Record<string, number>; sawVerification: boolean; doneClaimed: boolean } }[],
 	opts?: { now?: number; freshCutoffMs?: number },
 ): TabRecord[] {
 	const out = records.map((r) => ({ ...r }));
@@ -461,6 +465,8 @@ export function mergeSnapshots(
 			...(s.errStreak ? { errStreak: s.errStreak } : {}),
 			...(s.lastError ? { lastError: s.lastError } : {}),
 			...(s.currentTool ? { currentTool: s.currentTool } : {}),
+			...(s.loopRing?.length ? { loopRing: s.loopRing } : {}),
+			...(s.bMarkers ? { bMarkers: s.bMarkers } : {}),
 		};
 		const rec = byLabel.get(s.label);
 		// 同名新旧行让位（2026-11-23 看板一致性三修④）：台账终态行（旧行退场）按
@@ -596,6 +602,36 @@ export function mechPhaseOf(r: TabRecord): MechPhase {
 	// 已回执： settle 后停在提示符（默认空闲）；快照显示仍活跃才按回合内
 	if (r.status === "reported") return r.live?.phase && r.live.phase !== "idle" ? "回合内" : "空闲";
 	return r.live?.phase === "idle" ? "空闲" : "回合内";
+}
+
+/**
+ * B 类标记（退化模式矩阵单，2026-12-02）：看板信息层（L1，永不告警）。
+ * 判据所需事实全部来自快照自报采集（bMarkers）+ live 段数据；不可得保守不标。
+ *  - B1 原地打转：同文件反复改 ≥3 ∧ 无验证证据变化（回合内未见过验证命令）
+ *    ∧ 无新 commit（stateSig 用 git 取证——全等 ⇒ 无新 commit）∧ 段内窗 ≥20min；
+ *  - B2 过早收口：回合内声称完成 ∧ 无验证证据（快照采集）——commit 维度由
+ *    stateSig 判（stateSig 不可得则不标）；
+ *  - B3 长时间零产出：段龄 ≥30min ∧ 段内无文件改动 ∧ 无新 commit（stateSig）。
+ * 呈现形态：状态列缀「· 疑似原地打转」/「· 完成声明无证据」/「· 零产出」。
+ */
+export function bMarkerTags(
+	live: LiveStat | undefined,
+	nowMs: number,
+): string {
+	if (!live?.bMarkers) return "";
+	const m = live.bMarkers;
+	const segStart = Date.parse(live.segmentStartAt ?? "");
+	const windowMin = Number.isFinite(segStart) ? (nowMs - segStart) / 60000 : 0;
+	const maxTouches = Math.max(0, ...Object.values(m.fileTouchCounts ?? {}));
+	const tags: string[] = [];
+	// B1（窗 ≥20min ∧ 同文件改 ≥3 ∧ 无验证证据 ∧ 段内推进中）——commit 维度
+	// 不可得（bMarkers 不含），以「回合内零验证证据 ∧ 无验证」近似，保守方向：宁漏报。
+	if (windowMin >= 20 && maxTouches >= 3 && !m.sawVerification && live.phase !== "idle") tags.push("疑似原地打转");
+	// B2（声称完成 ∧ 无验证证据）
+	if (m.doneClaimed && !m.sawVerification) tags.push("完成声明无证据");
+	// B3（段龄 ≥30min ∧ 段内零文件改动）——commit 维度同样保守不判
+	if (windowMin >= 30 && maxTouches === 0 && Object.keys(m.fileTouchCounts ?? {}).length === 0 && live.phase !== "idle") tags.push("零产出");
+	return tags.length ? ` · ${tags.join(" · ")}` : "";
 }
 
 /**
@@ -921,6 +957,24 @@ function ageTag(ms: number, done: boolean): string {
 }
 
 /**
+ * tool-loop 重复计数（退化模式矩阵单，看板暴露层）：读现有 loopRing，从末尾
+ * 向前数「归一化命令串相同 ∧ 输出指纹相同」的连续重复；≥2 才标（1 次不标——
+ * 不告警、零副作用，纯呈现层标注）。形态：`（重复×N，输出不变）`。
+ * 注意：环条目 normalized 已在采集时归一，此处直接比对。
+ */
+export function loopRepeatTag(live: LiveStat | undefined): string {
+	const ring = live?.loopRing;
+	if (!ring || ring.length === 0) return "";
+	const last = ring[ring.length - 1];
+	let count = 1;
+	for (let i = ring.length - 2; i >= 0; i--) {
+		if (ring[i].tool === last.tool && ring[i].normalized === last.normalized && ring[i].outputHash === last.outputHash && last.outputHash !== "") count++;
+		else break;
+	}
+	return count >= 2 ? `（重复×${count}，输出不变）` : "";
+}
+
+/**
  * 最新输出列取数（2026-12-01 追加②③拍板终稿，四层降级）：
  * ① 回合内且快照报 currentTool → 「工具名: 摘要（时长）」（进行中不带「前」）；
  * ② 回合内无 currentTool 但有 lastTools → 最后一条 → 「工具名: 摘要（Nm前）」；
@@ -929,18 +983,23 @@ function ageTag(ms: number, done: boolean): string {
  * ②③ 只在回合内显示（idle 冻结态不伪装成「正在跑」）。时间标记全部统一
  * 「相对时长 + 前」括号后缀形态（追加③拍板）；20 字截断与内部 id 过滤只对
  * 摘要段生效，时长段不参与截断。零 LLM。
+ * 退化模式矩阵单（2026-12-02）：①② 命中时若 loopRing 显示同命令同输出连续
+ * 重复 ≥2，追加「（重复×N，输出不变）」标注（矩阵 §六第 1 步：看板暴露，
+ * 不依赖新信号、不告警）。
  */
 export function latestOutputOf(
 	live: LiveStat | undefined,
 	nowMs: number,
 	deliver?: { summary?: string; at?: string },
 ): string {
+	const repTag = loopRepeatTag(live);
 	const ct = live?.currentTool;
 	if (ct?.startedAt) {
 		const started = Date.parse(ct.startedAt);
 		if (Number.isFinite(started)) {
 			const brief = toolBrief(ct.summary, ct.tool);
-			return brief ? `${ct.tool}: ${brief}（${fmtDuration(nowMs - started)}）` : `${ct.tool}（${fmtDuration(nowMs - started)}）`;
+			const core = brief ? `${ct.tool}: ${brief}` : `${ct.tool}`;
+			return `${core}（${fmtDuration(nowMs - started)}）${repTag}`;
 		}
 	}
 	if (livePhaseInTurn(live)) {
@@ -949,7 +1008,8 @@ export function latestOutputOf(
 			const at = Date.parse(last.at);
 			if (Number.isFinite(at)) {
 				const brief = toolBrief(last.summary, last.tool);
-				return brief ? `${last.tool}: ${brief}（${ageTag(nowMs - at, true)}）` : `${last.tool}（${ageTag(nowMs - at, true)}）`;
+				const core = brief ? `${last.tool}: ${brief}` : `${last.tool}`;
+				return `${core}（${ageTag(nowMs - at, true)}）${repTag}`;
 			}
 		}
 		// ③ 生成中：段龄（segmentStartAt 单一来源；无段字段时退 startedAt 不妥——
@@ -1382,6 +1442,7 @@ const indexCol = (label: string): string => {
 		// 状态列纯机械相位（2026-12-01 追加②/③拍板）：工具明细移出状态列入最新输出
 		// 列（latestOutputOf）；孤儿账/投影缺失/异常标注保留（机械标注非工具明细）。
 		const phase = `${mechPhaseOf(r)}${r.orphanDeliveryRow ? "（孤儿账）" : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}` +
+			bMarkerTags(r.live, nowMs) +
 			(isAnomalousRow(r, opts) ? " · ⚠异常" : "");
 		rows.push({
 			// T1561 修复：序号列取数键 = registry 原名（翻译后 label 不在 tabIdByLabel 键集）。

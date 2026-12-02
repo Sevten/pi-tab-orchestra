@@ -30,6 +30,8 @@ const TH = {
 	toolVoidBurstMax: 3,
 	silenceGraceMin: 10,
 	silenceMaxMin: 120,
+	toolLoopRepeatMin: 5,
+	outputRepetitionMin: 10,
 };
 
 function snap(over: Partial<SnapshotView>): SnapshotView {

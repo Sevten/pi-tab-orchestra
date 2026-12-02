@@ -94,6 +94,8 @@ export interface WatchdogFileConfig {
 	toolVoidBurstMax?: number;
 	silenceGraceMin?: number;
 	silenceMaxMin?: number;
+	toolLoopRepeatMin?: number;
+	outputRepetitionMin?: number;
 }
 
 export interface WatchdogRunConfig {
@@ -140,6 +142,8 @@ export function resolveWatchdogConfig(
 			toolVoidBurstMax: pick(envNum(env.PI_PPS_WD_TOOL_VOID_MAX), fileNum(file.toolVoidBurstMax), 3),
 			silenceGraceMin: pick(envNum(env.PI_PPS_WD_SILENCE_GRACE_MIN), fileNum(file.silenceGraceMin), 10),
 			silenceMaxMin: pick(envNum(env.PI_PPS_WD_SILENCE_MAX_MIN), fileNum(file.silenceMaxMin), 120),
+			toolLoopRepeatMin: pick(envNum(env.PI_PPS_WD_TOOL_LOOP_MIN), fileNum(file.toolLoopRepeatMin), 5),
+			outputRepetitionMin: pick(envNum(env.PI_PPS_WD_OUTPUT_REP_MIN), fileNum(file.outputRepetitionMin), 10),
 		},
 	};
 }
@@ -222,6 +226,8 @@ export function scanSnapshots(root: string): SnapshotView[] {
 				...(isLastError(s.lastError) ? { lastError: s.lastError } : {}),
 				...(typeof s.errorMailedAt === "string" ? { errorMailedAt: s.errorMailedAt } : {}),
 				...(isExpectedSilence(s.expectedSilence) ? { expectedSilence: s.expectedSilence } : {}),
+			...(Array.isArray(s.loopRing) && s.loopRing.length ? { loopRing: s.loopRing } : {}),
+			...(typeof s.outputTail === "string" && s.outputTail ? { outputTail: s.outputTail } : {}),
 			});
 		} catch {
 			/* 坏快照跳过 */
@@ -784,9 +790,11 @@ export function filterDeadSignals(
 	);
 }
 
-/** E2 异常事件种类（2026-11-11 实质变化判据）：计数不可见、需看板注入/催办的信号面。 */
+/** E2 异常事件种类（2026-11-11 实质变化判据）：计数不可见、需看板注入/催办的信号面。
+ *  退化模式矩阵单（2026-12-02）：tool-loop / output-repetition 收进异常面（A 类告警）。 */
 export const E2_KINDS: ReadonlySet<string> = new Set([
 	"provider-error", "err-burst", "tool-void-burst", "out-stuck", "turn-hung",
+	"tool-loop", "output-repetition",
 ]);
 
 /**

@@ -204,10 +204,10 @@ test("PM 收件人解析未命中：registry 有 origin 但邮箱地址表里没
 /* ④ 既有五信号语义不破                                                */
 /* ------------------------------------------------------------------ */
 
-test("五信号清单不变（纯异常五信号，状态提醒类不得复活）", () => {
+test("信号面清单：五信号 + 矩阵 A6/A7（状态提醒类不得复活）", () => {
 	assert.deepEqual(
 		[...WATCHDOG_SIGNAL_KINDS].sort(),
-		["err-burst", "out-stuck", "provider-error", "tool-void-burst", "turn-hung"].sort(),
+		["err-burst", "out-stuck", "output-repetition", "provider-error", "tool-loop", "tool-void-burst", "turn-hung"].sort(),
 	);
 });
 
@@ -219,6 +219,8 @@ test("五信号判据阈值不破：resolveThresholds 既有默认值仍在", ()
 	assert.equal(th.toolVoidBurstMax, 3);
 	assert.equal(th.silenceGraceMin, 10);
 	assert.equal(th.silenceMaxMin, 120);
+	assert.equal(th.toolLoopRepeatMin, 5);
+	assert.equal(th.outputRepetitionMin, 10);
 });
 
 /* ------------------------------------------------------------------ */
