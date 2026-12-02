@@ -55,8 +55,8 @@ const ownershipMismatchModel = {
 };
 
 const SHAPES: Array<{ name: string; records: TabRecord[]; opts: BoardRenderOpts }> = [
-	{ name: "A-混合区", records: shapeA, opts: { nowMs: NOW_MS, recentWindowMs: 168 * 3600_000, anomalyLabels: new Set(["api-2"]), selfIds: new Set(["self-sess"]), selfIdentityTag: "本会话=管家", identityOf: () => "工人", unattended: true } },
-	{ name: "B-PM域瘦身", records: shapeB, opts: { nowMs: NOW_MS, homeProject: "/opt/workspace/projects/demo", foreignPmLabelMap: new Map([["a-pm", "adaptixc2"]]), selfIds: new Set(["self-sess", "self-row"]), selfIdentityTag: "本会话=管家", selfBudget: { turns: 42, age: "3.2h", ctx: "58%" }, identityOf: () => "管家" } },
+	{ name: "A-混合区", records: shapeA, opts: { nowMs: NOW_MS, recentWindowMs: 168 * 3600_000, anomalyLabels: new Set(["api-2"]), selfIds: new Set(["self-sess"]), selfIdentityTag: "管家（本会话）", identityOf: () => "工人", unattended: true } },
+	{ name: "B-PM域瘦身", records: shapeB, opts: { nowMs: NOW_MS, homeProject: "/opt/workspace/projects/demo", foreignPmLabelMap: new Map([["a-pm", "adaptixc2"]]), selfIds: new Set(["self-sess", "self-row"]), selfIdentityTag: "管家（本会话）", selfBudget: { turns: 42, age: "3.2h", ctx: "58%" }, identityOf: () => "管家" } },
 	{ name: "C-失平降级", records: shapeC, opts: { nowMs: NOW_MS, ownership: { available: true, window: 1, fresh: 0, unknown: 0, orphaned: 0, orphanLabels: [], windowLabels: ["live-1"], unknownLabels: [], deadInferred: 0 }, ownershipModel: ownershipMismatchModel as never, projectionDegraded: "event-log unreadable", countingUnavailable: "ledger parse error", anomalyWindows: { windowIdByLabel: new Map([["live-1", "@7"]]), aliveWindowIds: new Set(["@7"]) } } },
 ];
 

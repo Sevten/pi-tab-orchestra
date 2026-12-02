@@ -2229,7 +2229,7 @@ test("装配出口确定性 sanity：同状态同输入 assembleBoardWithTmux �
 	}
 });
 
-test("身份列断言（本会话单行化）：本会话 registry 行走 identityTagOf（本会话=管家 / 本会话=工人 / 无行 → 本会话），无第二行", async () => {
+test("身份列断言（本会话单行化）：本会话 registry 行走 identityTagOf（管家（本会话） / 工人（本会话） / 无行 → 本会话），无第二行", async () => {
 	const mk = async (role: string | undefined, label: string): Promise<{ text: string; line?: string }> => {
 		const h = makeLiveHarness();
 		const regFile2 = join(h.dir, `reg-${label}.json`);
@@ -2265,8 +2265,8 @@ test("身份列断言（本会话单行化）：本会话 registry 行走 identi
 			cleanupLive(h);
 		}
 	};
-	assert.match((await mk("pm", "self-pm-row")).line ?? "", /本会话=管家/, "本会话 role=pm → [本会话=管家]");
-	assert.match((await mk("worker", "self-worker-row")).line ?? "", /本会话=工人/, "本会话 role=worker → [本会话=工人]");
+	assert.match((await mk("pm", "self-pm-row")).line ?? "", /管家（本会话）/, "本会话 role=pm → [管家（本会话）]");
+	assert.match((await mk("worker", "self-worker-row")).line ?? "", /工人（本会话）/, "本会话 role=worker → [工人（本会话）]");
 	assert.match((await mk(undefined, "self-bare-row")).line ?? "", /本会话(?!=)/, "无角色行 → 纯 本会话");
 });
 
@@ -2366,11 +2366,11 @@ test("历史折叠行数：tab_board full 限量经 historyFold 数据参数进�
 
 /* 角色标记全覆盖（2026-11-24 拍板）：身份列四形态 */
 
-test("身份列角色标记全覆盖：本会话=管家 / 本会话=工人 / 他会话管家 / 他会话工人（identityTagOf 机械四形态）", async () => {
+test("身份列角色标记全覆盖：管家（本会话） / 工人（本会话） / 他会话管家 / 他会话工人（identityTagOf 机械四形态）", async () => {
 	const { identityTagOf } = await import("../domain/board/board-render.ts");
 	const selfIds = new Set(["self-sess"]);
-	assert.equal(identityTagOf({ label: "me", sessionId: "self-sess", registryRole: "pm" }, selfIds), "本会话=管家");
-	assert.equal(identityTagOf({ label: "me2", sessionId: "self-sess", registryRole: "worker" }, selfIds), "本会话=工人");
+	assert.equal(identityTagOf({ label: "me", sessionId: "self-sess", registryRole: "pm" }, selfIds), "管家（本会话）");
+	assert.equal(identityTagOf({ label: "me2", sessionId: "self-sess", registryRole: "worker" }, selfIds), "工人（本会话）");
 	assert.equal(identityTagOf({ label: "me3", sessionId: "self-sess" }, selfIds), "本会话", "裸窗/无身份本会话保留 [本会话]");
 	assert.equal(identityTagOf({ label: "boss", sessionId: "other-1", registryRole: "pm" }), "管家");
 	assert.equal(identityTagOf({ label: "wkr", sessionId: "other-2", registryRole: "worker" }), "工人");
@@ -2445,7 +2445,7 @@ test("渲染参数集出口：assembleRenderInputs 导出且返回 inputs/selfId
 		assert.ok(b.inputs.selfIds instanceof Set, "inputs.selfIds 判定集在场");
 		assert.ok(b.inputs.selfBudget && typeof (b.inputs.selfBudget as { turns?: number }).turns === "number", "轮数仍进参数集；预算标记已退役（budget-tag-retire）");
 		assert.ok(!(b.inputs.selfBudget as { bashBudgetTag?: string }).bashBudgetTag, "参数集无预算标记（budget-tag-retire 退役）");
-		assert.equal(b.inputs.selfIdentityTag, "本会话=管家", "本会话身份进参数集");
+		assert.equal(b.inputs.selfIdentityTag, "管家（本会话）", "本会话身份进参数集");
 		assert.equal(b.selfRegRow?.label, "inputs-pm", "registry 现势本会话行（行源保证件）");
 		assert.ok(b.inputs.anomalyLabels instanceof Set, "异常集进参数集（装配/注入不再各扫一遍）");
 		assert.ok(b.inputs.identityOf instanceof Function, "identityOf 进参数集");
@@ -2484,7 +2484,7 @@ test("注入线 ≡ 装配线（board-inject-parity 核心断言）：同刻同�
 		// 装配线（/tab-board / tab_board 同一出口）
 		const assembly = (await mod.assembleBoardWithTmux(h.entries, "sess-parity", { ownershipOverride: { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false } })).text;
 		const selfLine = assembly.split("\n").find((l: string) => l.includes("parity-pm")) ?? "";
-		assert.match(selfLine, /本会话=管家/, "装配线：本会话身份在场");
+		assert.match(selfLine, /管家（本会话）/, "装配线：本会话身份在场");
 		assert.ok(!selfLine.includes("豁免") && !selfLine.includes("拒 1"), "装配线：预算标记不再呈现（budget-tag-retire）");
 		assert.match(assembly.split("\n").find((l: string) => l.includes("标签")) ?? "", /序号/, "装配线：序号列表头在场");
 	} finally {
@@ -2556,7 +2556,7 @@ test("注入线 ≡ 装配线逐字节（parity 核心）：同刻同参渲染�
 		for (const [name, text] of [["装配线", assembly], ["注入线", injected]] as const) {
 			const line = text.split("\n").find((l) => l.includes("parity-pm")) ?? "";
 			assert.ok(!line.includes("豁免") && !line.includes("拒 1"), `${name}：预算标记不再呈现（退役后两线一致）`);
-			assert.match(line, /本会话=管家/, `${name}：本会话身份在场`);
+			assert.match(line, /管家（本会话）/, `${name}：本会话身份在场`);
 		}
 	} finally {
 		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;

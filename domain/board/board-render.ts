@@ -1125,8 +1125,8 @@ export function padCol(s: string, w: number): string {
 
 /** 身份文本标签机械取自 registry（③ + 角色标记全覆盖拍板 2026-11-24）；不推断。 */
 export type IdentityTag =
-	| "本会话=管家"
-	| "本会话=工人"
+	| "管家（本会话）"
+	| "工人（本会话）"
 	| "本会话"
 	| "管家"
 	| "工人"
@@ -1157,11 +1157,11 @@ export function identityTagOf(
 	const role = r.registryRole;
 	if (self) {
 		// 角色标记全覆盖（2026-11-24 拍板）：本会话行带角色形态——本会话钉 pm →
-		// [本会话=管家]（2026-11-26 看板取数面归一单⑤：显示面词汇生态正字，pm 字面量
-		// 只留窗名角色段与命令参数面）；本会话显式角色 worker → [本会话=工人]；无身份/裸窗 →
+		// [管家（本会话）]（2026-11-26 看板取数面归一单⑤：显示面词汇生态正字，pm 字面量
+		// 只留窗名角色段与命令参数面）；本会话显式角色 worker → [工人（本会话）]；无身份/裸窗 →
 		// [本会话]（现形态）。
-		if (role === "pm") return "本会话=管家";
-		if (role === "worker") return "本会话=工人";
+		if (role === "pm") return "管家（本会话）";
+		if (role === "worker") return "工人（本会话）";
 		return "本会话";
 	}
 	if (role === "pm") return "管家";
@@ -1213,7 +1213,7 @@ export function identityTagResolver(selfSessionIds?: ReadonlySet<string>): (labe
 				let selfTag: IdentityTag = "本会话";
 				if (selfRec) {
 					try {
-						selfTag = resolveRole(selfRec) === "pm" ? "本会话=管家" : "本会话=工人";
+						selfTag = resolveRole(selfRec) === "pm" ? "管家（本会话）" : "工人（本会话）";
 					} catch {
 						/* 角色判定失败回落纯 [本会话] */
 					}

@@ -66,10 +66,10 @@ test("② 本会话行退出 label 查询输出；默认看板本会话行照旧
 		rec("worker-1", { sessionId: "sess-tab", pendingDeliveries: [pend("dl-c1", "结论")] }),
 		rec("self-pm", { sessionId: "sess-self" }),
 	];
-	const withLabel = renderBoard(rows, { nowMs: 0, selfIds, selfIdentityTag: "本会话=管家", labelFiltered: true });
+	const withLabel = renderBoard(rows, { nowMs: 0, selfIds, selfIdentityTag: "管家（本会话）", labelFiltered: true });
 	assert.doesNotMatch(withLabel, /self-pm/, "label 过滤命中：本会话行不渲染");
 	assert.match(withLabel, /worker-1/);
-	const def = renderBoard(rows, { nowMs: 0, selfIds, selfIdentityTag: "本会话=管家" });
+	const def = renderBoard(rows, { nowMs: 0, selfIds, selfIdentityTag: "管家（本会话）" });
 	assert.match(def, /self-pm/, "默认看板：本会话行照旧");
 	assert.match(def, /worker-1/);
 });
