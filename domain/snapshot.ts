@@ -11,6 +11,7 @@
  */
 
 import { assertNotProductionStateRoot } from "../core/test-guard.ts";
+import { outputFingerprint, normalizeCommand, type ToolCallObservation } from "./tool-loop-core.ts";
 import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
@@ -30,6 +31,22 @@ export const STATE_ROOT = (() => {
 })();
 
 export type Phase = "idle" | "streaming" | "settling";
+
+/** 回合内工具调用观测环条目（tool-loop 单，2026-12-02）：tab 侧采集、快照自报，
+ *  watchdog 侧消费。cap = TOOL_LOOP_RING_CAP（环上限）。 */
+export interface ToolLoopObservation {
+	tool: string;
+	/** 归一化后的命令串（写入时归一，环内幂等）。 */
+	normalized: string;
+	/** 输出指纹（FNV-1a 或调用方传入哈希；空输出 = ""）。 */
+	outputHash: string;
+}
+
+/** tool-loop 采集环上限：覆盖 ≥5 重复窗口留足余量；每回合清空。 */
+export const TOOL_LOOP_RING_CAP = 20;
+
+/** A7 后缀锚长度（与 tool-loop-core 默认同源，采集面只留尾部）。 */
+export const OUTPUT_TAIL_CHARS = 400;
 
 export interface ToolTrace {
 	tool: string;
@@ -79,6 +96,10 @@ export interface StatusSnapshot {
 	expectedSilence?: { minutes: number; declaredAt: string };
 	/** bash 预算闸门本回合状态（2026-11-22 拍板④：看板「豁免 N / 拒 N」标记数据源）。 */
 	bashBudget?: { allowed: number; exempt: number; rejects: number };
+	/** tool-loop 采集环（退化模式矩阵单 2026-12-02）：回合内最近工具调用观测；旧快照缺失 = 无数据（信号跳过）。 */
+	loopRing?: ToolLoopObservation[];
+	/** A7 采集：最近一条 assistant 输出尾部（≤ OUTPUT_TAIL_CHARS）。 */
+	outputTail?: string;
 	/** 任务段口径（2026-12-01 拍板）：段起点 = 最近一次 idle→running 相位跃迁
 	 *  （含首次启动）；进程重启 = 新段。startedAt 保留会话启动语义
 	 *  （dropStaleLabelReport 消费者不动），段统计走独立字段。 */
@@ -158,6 +179,8 @@ export class SnapshotState {
 	private lastVoidTool: string | null = null;
 	/** 上一条 assistant 消息宣布、尚未见到执行的 tool 名（下条 assistant 消息时结算）。 */
 	private pendingTools: string[] = [];
+	/** tool-loop 采集环（退化模式矩阵单）：回合内最近 N 次工具调用观测，onTurnStart 清空。 */
+	private loopRing: ToolLoopObservation[] = [];
 	private executedTools = new Set<string>();
 	private lastError: { message: string; at: string } | null = null;
 	private errorMailedAt: string | null = null;
@@ -218,6 +241,8 @@ export class SnapshotState {
 	onTurnStart(): void {
 		this.beginSegmentIfIdle();
 		this.turnCount += 1;
+		// tool-loop 采集环按回合清空（判据①「同回合内」的机械口径）。
+		this.loopRing = [];
 		// 异常防护：闸拒绝登记与 tool_execution_end 同回合配对消费；跨回合残留
 		// 一律清零，防登记泄漏吞掉后续回合的真实失败计数。
 		if (this.pendingGateRejects !== 0) this.pendingGateRejects = 0;
@@ -237,6 +262,14 @@ export class SnapshotState {
 		this.dirty = true;
 	}
 
+	/** tool-loop：把最近一次工具调用的输出指纹回填到环末条（end 侧与 start 配对）。 */
+	fillLoopObservationOutput(output: string): void {
+		const last = this.loopRing[this.loopRing.length - 1];
+		if (!last) return;
+		last.outputHash = outputFingerprint({ tool: last.tool, summary: last.normalized, output });
+		this.dirty = true;
+	}
+
 	/** agent_settled: pi will not continue automatically. */
 	onSettled(): void {
 		this.phase = "idle";
@@ -244,6 +277,29 @@ export class SnapshotState {
 		if (this.segmentEndAt === null) this.segmentEndAt = this.opts.now();
 		// 段结束：下次 idle→running 跃迁重新成段。
 		this.segmentActive = false;
+		this.dirty = true;
+	}
+
+	/** A7 采集：同一 assistant 输出尾部（onAssistantText 覆盖写入）。 */
+	private outputTail = "";
+
+	/**
+	 * tool-loop 采集环推进（退化模式矩阵单）：tool_execution_start 摘要 +
+	 * tool_execution_end 输出指纹入环；写环即 dirty。零副作用（只记录不告警——
+	 * L4 禁用，判定在 watchdog 侧）。
+	 */
+	pushLoopObservation(tool: string, summary: string, output: string, outputHash?: string): void {
+		this.loopRing = [
+			...this.loopRing.slice(-(TOOL_LOOP_RING_CAP - 1)),
+			{ tool, normalized: normalizeCommand(summary), outputHash: outputHash ?? outputFingerprint({ tool, summary, output }) },
+		];
+		this.dirty = true;
+	}
+
+	/** A7 采集：同一 assistant 输出尾部（onAssistantText 覆盖写入）。 */
+	onAssistantText(text: string): void {
+		if (typeof text !== "string") return;
+		this.outputTail = text.length > OUTPUT_TAIL_CHARS ? text.slice(-OUTPUT_TAIL_CHARS) : text;
 		this.dirty = true;
 	}
 
@@ -415,6 +471,8 @@ export class SnapshotState {
 			...(this.errorMailedAt ? { errorMailedAt: this.errorMailedAt } : {}),
 			...(this.expectedSilence ? { expectedSilence: { ...this.expectedSilence } } : {}),
 			...(this.bashBudget ? { bashBudget: { ...this.bashBudget } } : {}),
+			...(this.loopRing.length ? { loopRing: [...this.loopRing] } : {}),
+			...(this.outputTail ? { outputTail: this.outputTail } : {}),
 			usage: {
 				turns: this.usageTurns,
 				inputTokens: this.usageTokens.input,
@@ -425,6 +483,20 @@ export class SnapshotState {
 			},
 		};
 	}
+}
+
+/**
+ * tool 结果文本抽取（退化模式矩阵单）：AgentToolResult 形态（content 数组 text 块）
+ * 或裸字符串；其余形态如实空（输出不可比 = 信号②不成立，保守不告警）。
+ */
+export function extractResultText(result: unknown): string {
+	if (typeof result === "string") return result;
+	if (result && typeof result === "object" && Array.isArray((result as { content?: unknown }).content)) {
+		return ((result as { content: unknown[] }).content as { type?: unknown; text?: unknown }[])
+			.map((b) => (b?.type === "text" ? String(b.text ?? "") : ""))
+			.join("");
+	}
+	return "";
 }
 
 /** Short human digest of a tool call for the lastTools trace. */

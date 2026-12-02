@@ -1,0 +1,180 @@
+/**
+ * tool-loop-core — A6/A7 退化信号纯判定（watchdog 退化模式矩阵单，2026-12-02
+ * 用户批准立项；设计正本 docs/WATCHDOG-DEGRADATION-MATRIX.md §四）。
+ *
+ * **A6 · 命令重复死循环（tool-loop）**：三条件复合判据，**同时成立**才告警：
+ *   ① 同回合内归一化命令串重复 ≥ toolLoopRepeatMin（默认 5）；
+ *   ② 这 N 次的输出哈希相等**且非空**；
+ *   ③ 期间零状态变化（调用方传入：无新 commit ∧ 工作树无 diff 变化）。
+ * 为什么三条同时：②排除「轮询等文件出现」（输出在变）；③排除「重试失败命令/
+ * 批量验证」（通常伴随文件改动）。仅①单独用必然伪阳（合法轮询/重试/批量验证）。
+ *
+ * **A7 · 重复字符退化（output-repetition）**：同一 assistant 输出长度 >200
+ * 字符且后缀 50-gram 在全文出现 ≥ outputRepetitionMin（默认 10）→ 告警 +
+ * 建议 tab_remodel（典型供应商/token 级退化，换模型常可解）。
+ *
+ * 边界（矩阵 §一/§五硬约束）：
+ *  - A 类进告警（L2 提示性邮件），**不自动中断**（L4 禁用——watchdog 是观测者
+ *    不是操作者，中断权留给 PM：tab_abort / tab_steer）；
+ *  - 不自动中断 ⇒ 快照/判定零副作用，本模块零 IO；
+ *  - 不穷举：只实现矩阵内的 A6/A7，不发明新信号。
+ *
+ * 归一化（A6 判据①）：剥离 `echo X\d+` 自增计数器、毫秒/秒级 timestamp、
+ * pwd 前缀、连续空白——role-rename 实测案例（`echo X78/X79/X80`）归一后同串。
+ */
+
+/* ------------------------------------------------------------------ */
+/* A6 · tool-loop                                                      */
+/* ------------------------------------------------------------------ */
+
+/** 最近一次工具调用的最小观测视图（快照 lastTools / 回合内采集环的公共子集）。 */
+export interface ToolCallObservation {
+	/** 工具名（bash / read / …）。 */
+	tool: string;
+	/** 归一化前的调用摘要（命令串首行；采集面兜底可用 summarizeToolArgs 形态）。 */
+	summary: string;
+	/** 输出文本（或其哈希）；空串/缺失 = 输出不可比。 */
+	output?: string;
+	/** 输出哈希（采集面已哈希时传这个，跳过重复哈希计算）。 */
+	outputHash?: string;
+}
+
+export interface ToolLoopOptions {
+	/** 归一化命令串重复阈值（≥ 告警）。默认 5（矩阵 A6 判据①）。 */
+	repeatMin?: number;
+}
+
+export interface ToolLoopResult {
+	loop: boolean;
+	/** 命中的归一化命令串（loop=false 时为空串）。 */
+	command: string;
+	/** 该串的重复次数（loop=false 时 0）。 */
+	repeatCount: number;
+	/** 输出哈希（指纹；冷却去重用）。 */
+	fingerprint: string;
+}
+
+/** 输出指纹：已有哈希直用；否则 FNV-1a 32bit（纯函数，无 node 依赖）。 */
+export function outputFingerprint(o: ToolCallObservation): string {
+	if (o.outputHash) return o.outputHash;
+	const text = o.output ?? "";
+	if (text === "") return "";
+	let h = 0x811c9dc5;
+	for (let i = 0; i < text.length; i++) {
+		h ^= text.charCodeAt(i);
+		h = Math.imul(h, 0x01000193);
+	}
+	return (h >>> 0).toString(16);
+}
+
+/**
+ * 归一化命令串（A6 判据①）：剥离易变量片段后留稳定核心。
+ * - `echo X<数字>`（自增计数器，role-rename 实测形态）→ `echo X*`；
+ * - Unix/ms 级时间戳（≥10 位数字串）→ `*`；
+ * - ISO 时刻片段（`2026-12-02T…Z`）→ `*`；
+ * - 连续空白折叠、trim。
+ */
+export function normalizeCommand(summary: string): string {
+	return (summary ?? "")
+		.replace(/echo\s+X\d+/gi, "echo X*")
+		.replace(/\b\d{10,}\b/g, "*")
+		.replace(/\d{4}-\d{2}-\d{2}T[\d:.-]+Z?/g, "*")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+/**
+ * A6 复合判据（纯函数）：归一化命令重复 ≥ repeatMin ∧ 这 N 次输出哈希相等且
+ * 非空 ∧ 零状态变化（zeroStateChange 由调用方机械判定后传入——本模块不跑 git）。
+ * 多个候选串同时命中时取重复次数最多者。
+ */
+export function detectToolLoop(
+	recentCalls: readonly ToolCallObservation[],
+	zeroStateChange: boolean,
+	options: ToolLoopOptions = {},
+): ToolLoopResult {
+	const empty: ToolLoopResult = { loop: false, command: "", repeatCount: 0, fingerprint: "" };
+	if (!zeroStateChange || !recentCalls?.length) return empty;
+	const repeatMin = options.repeatMin ?? 5;
+	// key = `${tool}|${normalized}` → { count, hash }（哈希必须全等才累计）
+	const groups = new Map<string, { count: number; hash: string }>();
+	for (const c of recentCalls) {
+		const key = `${c.tool}|${normalizeCommand(c.summary)}`;
+		const hash = outputFingerprint(c);
+		const g = groups.get(key);
+		if (!g) {
+			groups.set(key, { count: 1, hash });
+			continue;
+		}
+		// 输出变了（哈希不同）：重置计数（②排除轮询等文件出现——输出在变不告警）
+		g.count = g.hash === hash ? g.count + 1 : 1;
+		g.hash = hash;
+	}
+	let best: { command: string; count: number; hash: string } | null = null;
+	for (const [key, g] of groups) {
+		if (g.count < repeatMin || g.hash === "") continue; // 非空输出才可比（②）
+		if (!best || g.count > best.count) {
+			const [tool, normalized] = splitKey(key);
+			best = { command: `${tool}: ${normalized}`, count: g.count, hash: g.hash };
+		}
+	}
+	if (!best) return empty;
+	return { loop: true, command: best.command, repeatCount: best.count, fingerprint: best.hash };
+}
+
+function splitKey(key: string): [string, string] {
+	const i = key.indexOf("|");
+	return i < 0 ? [key, ""] : [key.slice(0, i), key.slice(i + 1)];
+}
+
+/* ------------------------------------------------------------------ */
+/* A7 · output-repetition                                              */
+/* ------------------------------------------------------------------ */
+
+export interface OutputRepetitionOptions {
+	/** 后缀 n-gram 的 n。默认 50（矩阵 A7）。 */
+	gramSize?: number;
+	/** n-gram 出现次数阈值（≥ 告警）。默认 10。 */
+	repeatMin?: number;
+	/** 最小输出长度（> 才评；短文本无意义）。默认 200。 */
+	minLength?: number;
+}
+
+export interface OutputRepetitionResult {
+	repetitive: boolean;
+	/** 输出长度（字符）。 */
+	length: number;
+	/** 命中 n-gram 的出现次数。 */
+	repeatCount: number;
+}
+
+const EMPTY_REP: OutputRepetitionResult = { repetitive: false, length: 0, repeatCount: 0 };
+
+/**
+ * A7 判据（纯函数）：同一 assistant 输出长度 > minLength 且后缀 n-gram 在全文
+ * 出现 ≥ repeatMin（n 默认 50、阈值默认 10、长度默认 >200）。
+ * 实现：取全文**末尾** n 个字符为锚 n-gram，非重叠计数其在全文出现次数——
+ * 退化输出通常以同一段循环收尾，这是机械上最稳的锚点。
+ */
+export function detectOutputRepetition(
+	output: string,
+	options: OutputRepetitionOptions = {},
+): OutputRepetitionResult {
+	const text = output ?? "";
+	const gramSize = options.gramSize ?? 50;
+	const repeatMin = options.repeatMin ?? 10;
+	const minLength = options.minLength ?? 200;
+	if (text.length <= minLength || text.length < gramSize) return { ...EMPTY_REP, length: text.length };
+	const gram = text.slice(-gramSize);
+	let count = 0;
+	let idx = text.indexOf(gram);
+	while (idx >= 0) {
+		count++;
+		idx = text.indexOf(gram, idx + gramSize); // 非重叠
+	}
+	return {
+		repetitive: count >= repeatMin,
+		length: text.length,
+		repeatCount: count,
+	};
+}

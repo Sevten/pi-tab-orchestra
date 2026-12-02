@@ -99,6 +99,7 @@ import {
 	SnapshotState,
 	ctlSocketPath,
 	sessionIdFromSessionFile,
+	extractResultText,
 	summarizeToolArgs,
 	writeSnapshotFile,
 	readSnapshotFile,
@@ -1650,6 +1651,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	pi.on("tool_execution_start", (event) => {
 		// P-watchdog：当前在跑命令入快照（watchdog ③“单命令超长”信号源）
 		snap()?.onToolStart(event.toolName, summarizeToolArgs(event.toolName, event.args));
+		// tool-loop 采集（退化模式矩阵单）：命令摘要入环（输出指纹在 end 侧补齐）。
+		snap()?.pushLoopObservation(event.toolName, summarizeToolArgs(event.toolName, event.args), "");
 		scheduleSnapshot();
 		// 时间维记账起点：前台命令开始计时（闸门只查入口，绝不掐在跑的命令）。
 		if (s.bashBudget && s.timeBudget && event.toolName === "bash") {
@@ -1658,6 +1661,11 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	});
 	pi.on("tool_execution_end", (event) => {
 		snap()?.onToolEnd(event.toolName, summarizeToolArgs(event.toolName, (event as { args?: unknown }).args), event.isError);
+		// tool-loop 采集（退化模式矩阵单）：输出指纹回填环末条（与 start 摘要配对）。
+		{
+			const text = extractResultText((event as { result?: unknown }).result);
+			snap()?.fillLoopObservationOutput(text);
+		}
 		scheduleSnapshot();
 		// 时间维记账：前台 wall time 累计（后台命令在闸门入口已跳过记账；被拒/被截的命令无 start 无记账）。
 		if (s.bashBudget && s.timeBudget && event.toolName === "bash" && turnToolStartAt) {
@@ -1678,8 +1686,15 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		return names;
 	};
 	pi.on("message_end", (event, ctx) => {
-		const m = event.message as { role?: string; usage?: { input?: number; output?: number; cacheRead?: number; cost?: number }; stopReason?: string; errorMessage?: string };
+		const m = event.message as { role?: string; usage?: { input?: number; output?: number; cacheRead?: number; cost?: number }; stopReason?: string; errorMessage?: string; content?: unknown };
 		if (m?.role !== "assistant") return;
+		// A7 采集（退化模式矩阵单）：assistant 文本尾部入快照（output-repetition 信号源）。
+		if (s.snapState && Array.isArray(m.content)) {
+			const text = m.content
+				.map((b) => (b as { type?: unknown; text?: unknown })?.type === "text" ? String((b as { text?: unknown }).text ?? "") : "")
+				.join("");
+			if (text) s.snapState.onAssistantText(text);
+		}
 		// 补录四①②：模型调用错误自报快照（lastError/apiFailStreak）+ 源头即时带话
 		// （ErrorWatcher 达阈值即投 mailbox，携带错误原文；每 episode 仅一封）。
 		if (s.snapState) {
