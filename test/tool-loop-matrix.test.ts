@@ -20,6 +20,7 @@ import {
 	outputFingerprint,
 	type ToolCallObservation,
 } from "../domain/tool-loop-core.ts";
+// detectDegradationMarkers imported below with the B-class section
 import { evaluateSignals, resolveThresholds, type SnapshotView } from "../domain/watchdog-core.ts";
 import { SnapshotState } from "../domain/snapshot.ts";
 
@@ -236,4 +237,66 @@ test("看板暴露·latestOutputOf：①层工具明细 + 重复计数并列", (
 	// ④层（deliver 摘要）不带（环只描述工具调用）
 	const live3 = { phase: "running" } as never as LiveStat;
 	assert.ok(!latestOutputOf(live3, NOW, { summary: "结论", at: min(1) }).includes("重复"));
+});
+
+/* ---------------------------- B 类看板标记（信息层，永不告警） ---------------------------- */
+
+import { bMarkerTags } from "../domain/board/board-render.ts";
+import { detectDegradationMarkers } from "../domain/tool-loop-core.ts";
+
+test("B 类·detectDegradationMarkers：B1/B2/B3 判据与保守不标", () => {
+	// 纯函数直接测（矩阵判据原义）
+	// B1：同文件改 ≥3 ∧ 测试结果不变 ∧ 无 commit ∧ 窗 ≥20min
+	assert.equal(detectDegradationMarkers({
+		fileTouchCounts: { "a.ts": 3, "b.ts": 1 }, testResultChanged: false, hasNewCommit: false, windowMin: 25,
+		claimedDone: false, hasVerificationEvidence: false, hasCommit: false, turnAgeMin: 25, noFileChanges: false,
+	}).spinningInPlace, true);
+	// B1 反例：测试结果有变 → 不标
+	assert.equal(detectDegradationMarkers({
+		fileTouchCounts: { "a.ts": 3 }, testResultChanged: true, hasNewCommit: false, windowMin: 25,
+		claimedDone: false, hasVerificationEvidence: false, hasCommit: false, turnAgeMin: 25, noFileChanges: false,
+	}).spinningInPlace, false);
+	// B1 反例：测试结果不可得（undefined）→ 保守不标
+	assert.equal(detectDegradationMarkers({
+		fileTouchCounts: { "a.ts": 3 }, hasNewCommit: false, windowMin: 25,
+		claimedDone: false, hasVerificationEvidence: false, hasCommit: false, turnAgeMin: 25, noFileChanges: false,
+	}).spinningInPlace, false);
+	// B2：声称完成 ∧ 无 commit ∧ 无验证证据
+	const d = detectDegradationMarkers({
+		fileTouchCounts: {}, hasNewCommit: false, windowMin: 5,
+		claimedDone: true, hasVerificationEvidence: false, hasCommit: false, turnAgeMin: 5, noFileChanges: false,
+	});
+	assert.equal(d.prematureClosure, true);
+	// B2 反例：有验证证据 → 不标
+	assert.equal(detectDegradationMarkers({
+		fileTouchCounts: {}, hasNewCommit: false, windowMin: 5,
+		claimedDone: true, hasVerificationEvidence: true, hasCommit: false, turnAgeMin: 5, noFileChanges: false,
+	}).prematureClosure, false);
+	// B3：≥30min 零 commit 零文件改动
+	assert.equal(detectDegradationMarkers({
+		fileTouchCounts: {}, hasNewCommit: false, windowMin: 35,
+		claimedDone: false, hasVerificationEvidence: false, hasCommit: false, turnAgeMin: 35, noFileChanges: true,
+	}).zeroOutput, true);
+	// B3 反例：有文件改动 → 不标
+	assert.equal(detectDegradationMarkers({
+		fileTouchCounts: {}, hasNewCommit: false, windowMin: 35,
+		claimedDone: false, hasVerificationEvidence: false, hasCommit: false, turnAgeMin: 35, noFileChanges: false,
+	}).zeroOutput, false);
+});
+
+test("B 类·看板状态列缀标：疑似原地打转 / 完成声明无证据 / 零产出（信息层，无告警路径）", () => {
+	const base = { phase: "running", segmentStartAt: new Date(NOW - 25 * 60000).toISOString() };
+	const b1 = bMarkerTags({ ...base, bMarkers: { fileTouchCounts: { "a.ts": 3 }, sawVerification: false, doneClaimed: false } } as never, NOW);
+	assert.match(b1, /疑似原地打转/);
+	const b2 = bMarkerTags({ ...base, bMarkers: { fileTouchCounts: {}, sawVerification: false, doneClaimed: true } } as never, NOW);
+	assert.match(b2, /完成声明无证据/);
+	const b3 = bMarkerTags({ phase: "running", segmentStartAt: new Date(NOW - 35 * 60000).toISOString(), bMarkers: { fileTouchCounts: {}, sawVerification: false, doneClaimed: false } } as never, NOW);
+	assert.match(b3, /零产出/);
+	// 反例：窗口不足 / 空闲态不标
+	const young = bMarkerTags({ ...base, segmentStartAt: new Date(NOW - 5 * 60000).toISOString(), bMarkers: { fileTouchCounts: { "a.ts": 3 }, sawVerification: false, doneClaimed: false } } as never, NOW);
+	assert.equal(young, "");
+	const idle = bMarkerTags({ phase: "idle", segmentStartAt: new Date(NOW - 35 * 60000).toISOString(), bMarkers: { fileTouchCounts: {}, sawVerification: false, doneClaimed: false } } as never, NOW);
+	assert.equal(idle, "", "空闲冻结态不伪装成进行中，B1/B3 不标（B2 完成声明与相位无关，另断言）");
+	// 无 bMarkers（旧快照）→ 不标
+	assert.equal(bMarkerTags({ phase: "running" } as never, NOW), "");
 });

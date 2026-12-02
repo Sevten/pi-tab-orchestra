@@ -24,6 +24,78 @@
  */
 
 /* ------------------------------------------------------------------ */
+/* B 类 · 半可机械判定（看板信息层，永不告警）                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * B 类标记判定（矩阵 §二 B1/B2/B3）：全部只进看板信息层（L1 提示，无邮件），
+ * **不写入 watchdog 告警通道**（2026-11-11 定稿：状态提醒类永不告警）。
+ * 判据所需全部事实由调用方从快照/台账/事件流机械取数后传入，本模块零 IO。
+ */
+
+/** 单文件修改计数（回合窗口内；同文件反复改 = 同一路径出现多次）。 */
+export interface FileTouchObservation {
+	path: string;
+}
+
+export interface DegradationMarkersInput {
+	/** B1：窗口（分钟）内各文件被写/edit 的次数（路径 → 次数）。 */
+	fileTouchCounts: Record<string, number>;
+	/** B1：窗口内测试结果是否变化（true = 有变化，不标）。不可得 = undefined（保守不标）。 */
+	testResultChanged?: boolean;
+	/** B1/B3：窗口内是否有新 commit。 */
+	hasNewCommit: boolean;
+	/** B1：观察窗（分钟）。 */
+	windowMin: number;
+	/** B2：最近回执/陈述声称完成。 */
+	claimedDone: boolean;
+	/** B2：窗口内有验证证据（测试日志/tsc 输出类工具调用在场）。 */
+	hasVerificationEvidence: boolean;
+	/** B2：窗口内有 commit（同 hasNewCommit，单独传以便独立调用）。 */
+	hasCommit: boolean;
+	/** B3：回合内运行时长（分钟）。 */
+	turnAgeMin: number;
+	/** B3：窗口内零文件改动。 */
+	noFileChanges: boolean;
+	/** 阈值（env 可配沿 PI_PPS_WD_*；调用方解析后传入）。 */
+	thresholds?: {
+		b1FileRetouchMin?: number;
+		b1WindowMin?: number;
+		b3ZeroOutputMin?: number;
+	};
+}
+
+export interface DegradationMarkers {
+	/** B1 原地打转（同文件反复改 ≥3 ∧ 测试结果不变 ∧ 无新 commit，窗 ≥20min）。 */
+	spinningInPlace: boolean;
+	/** B2 过早收口（声称完成 ∧ 无 commit ∧ 无验证证据）。 */
+	prematureClosure: boolean;
+	/** B3 长时间零产出（≥30min 零 commit 零文件改动）。 */
+	zeroOutput: boolean;
+}
+
+/** B 类标记纯判定（多条件同时成立才有区分度；不可得的事实保守不标）。 */
+export function detectDegradationMarkers(input: DegradationMarkersInput): DegradationMarkers {
+	const th = input.thresholds ?? {};
+	const b1Window = th.b1WindowMin ?? 20;
+	const b1Retouch = th.b1FileRetouchMin ?? 3;
+	const b3Min = th.b3ZeroOutputMin ?? 30;
+	const maxTouches = Math.max(0, ...Object.values(input.fileTouchCounts ?? {}));
+	return {
+		// B1：测试结果不可得（undefined）→ 保守不标（区分度不足）
+		spinningInPlace:
+			input.windowMin >= b1Window &&
+			!input.hasNewCommit &&
+			maxTouches >= b1Retouch &&
+			input.testResultChanged === false,
+		prematureClosure:
+			input.claimedDone && !input.hasCommit && !input.hasVerificationEvidence,
+		zeroOutput:
+			input.turnAgeMin >= b3Min && !input.hasNewCommit && input.noFileChanges,
+	};
+}
+
+/* ------------------------------------------------------------------ */
 /* A6 · tool-loop                                                      */
 /* ------------------------------------------------------------------ */
 
