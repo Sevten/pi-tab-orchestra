@@ -60,8 +60,6 @@ import { resolveLockKey } from "../domain/dir-lock.ts";
 import { findSameKeyHolder, enqueueFor, queueReceiptText } from "../domain/dir-queue-wiring.ts";
 import { probeHolderIdle } from "../domain/dir-queue-runner.ts";
 import { execGit, parseStatus } from "../domain/evidence.ts";
-import { isWorktreeClean } from "../domain/dir-lock.ts";
-import { execGit } from "../domain/evidence.ts";
 
 /** 本模块内缓存存活反投影（一次执行一读；读失败 = undefined 保守）。 */
 function livenessAvailableView() {
