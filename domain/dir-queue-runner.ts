@@ -32,9 +32,9 @@ import { isWorktreeClean, resolveLockKey } from "./dir-lock.ts";
 /** 出队执行依赖（测试注入面）。 */
 export interface QueueDrainDeps {
 	/** 判定某锁键当前持有者：返回 null = 无活持有者（出队立即放行——前序已退场）。 */
-	holderOf: (lockKey: string) => { sessionId: string; windowId: string; label: string; project?: string; cwd: string } | null;
+	holderOf: (lockKey: string) => Promise<{ sessionId: string; windowId: string; label: string; project?: string; cwd: string } | null>;
 	/** 持有者是否空闲（true=空闲；false=回合内；null=不可判定）。 */
-	isIdle: (holder: { sessionId: string; windowId: string }) => boolean | null;
+	isIdle: (holder: { sessionId: string; windowId: string }) => boolean | null | Promise<boolean | null>;
 	/** spawn 执行（runDispatch 适配器）。 */
 	dispatch: (entry: QueueEntry) => Promise<{ ok: boolean; message: string }>;
 	/** message 执行（writeDownlink 适配器）。 */
@@ -103,11 +103,11 @@ export async function runQueueDrain(deps: QueueDrainDeps): Promise<{ dequeued: Q
 		const head = q.entries.find((e) => e.lockKey === lockKey);
 		if (!head || head.state === "orphan") continue;
 		let decision: { ok: boolean; reason?: string };
-		const holder = deps.holderOf(lockKey);
+		const holder = await deps.holderOf(lockKey);
 		if (!holder) {
 			decision = { ok: true }; // 前序已退场：立即放行
 		} else {
-			const idle = deps.isIdle(holder);
+			const idle = await deps.isIdle(holder);
 			const clean = await isWorktreeClean(deps.git ?? execGit, holder.cwd).catch(() => null);
 			const d = releaseDecision({ idle, clean: clean === null ? null : clean }, head.dirtyOk);
 			decision = d.ok ? { ok: true } : { ok: false, reason: d.reason };
