@@ -1613,6 +1613,18 @@ function currentWakeScope(): BoardScope | undefined {
 }
 
 /** 测试面：复位锚点③引用（与 resetWakeGate 同族，防测试间泄漏）。 */
+/* ---- B 单 §2.3：队列 drain 生产接线（tools/spawn 注入 dispatch 适配器） ---- */
+import { drainQueues } from "../delivery/dir-queue-drain.ts";
+/** runDispatch 适配器（由 index.ts 装配时注入，避免 board→tools 循环依赖）；未注入 = 队列只标不执行。 */
+let queueDispatchAdapter: ((entry: import("../domain/dir-queue.ts").QueueEntry) => Promise<{ ok: boolean; message: string }>) | null = null;
+export function setQueueDispatchAdapter(fn: ((entry: import("../domain/dir-queue.ts").QueueEntry) => Promise<{ ok: boolean; message: string }>) | null): void {
+	queueDispatchAdapter = fn;
+}
+async function runQueuedDrain(): Promise<{ dequeued: number; marked: number }> {
+	if (!queueDispatchAdapter) return { dequeued: 0, marked: 0 };
+	return drainQueues(queueDispatchAdapter);
+}
+
 export function resetWakeAnchorsForTest(): void {
 	wakeFingerprintOfRef = undefined;
 	currentWakeScopeRef = undefined;
@@ -2239,6 +2251,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 	const tick = async (): Promise<void> => {
 		// 自动档无主快照 GC（补录二十）：默认关（env 未设零开销）；1h 节流
 		maybeAutoGcSnapshots(debugLogger("[pi-tab-orchestra snapshot-gc]"));
+		// B 单 §2.3：队列出队机械执行（fire-and-forget，异常静默不打断 tick）。
+		// B4 保障：本调用只写 queue.json / spawn / 注入，不改看板判变键——队列行由
+		// renderBoardText 读盘呈现，不进 records/countsKey/wakeFingerprint。
+		void runQueuedDrain().catch((e) => logGateDebug(`dir-queue drain failed: ${e instanceof Error ? e.message : String(e)}`));
 		// 归属上下文 TTL 刷新（单 13）：到期才真刷新，成本一次时间比较
 		maybeRefreshOwnership();
 		// 重锚安全网（2026-11-23 三修②）：本窗行 sessionId 与当前会话 id 不一致
