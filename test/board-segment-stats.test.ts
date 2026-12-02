@@ -117,7 +117,7 @@ test("⑤ idle 冻结段末值：settle 后 segmentEndAt 固定，反复 settle 
 	};
 	const cols = latestAgeCols(live, clock.ms(100));
 	assert.equal(cols.age, fmtOf(2), "idle 冻结：段末值而非持续增长");
-	assert.equal(cols.turns, "3轮");
+	assert.equal(cols.turns, "3步");
 });
 
 test("⑥ reported 冻结：回执后相位停 idle，段末值冻结不动", () => {
@@ -181,7 +181,7 @@ test("⑧ 本会话行同语义：selfBudget 段口径（经 board.ts 取数路�
 		segmentEndAt: snap.segmentEndAt,
 		segmentTurns: snap.segmentTurns,
 	};
-	assert.equal(latestAgeCols(live, clock.ms(10)).turns, "2轮");
+	assert.equal(latestAgeCols(live, clock.ms(10)).turns, "2步");
 });
 
 test("快照合并透传：mergeSnapshots 带出段字段与 lastTools（追加②）", () => {
@@ -261,7 +261,7 @@ function latestAgeCols(live: LiveStat, nowMs: number): { turns: string; age: str
 	const running = live.phase !== "idle";
 	const ageMs = running || !Number.isFinite(segEnd) ? nowMs - segStart : segEnd - segStart;
 	return {
-		turns: `${live.segmentTurns}轮`,
+		turns: `${live.segmentTurns}步`,
 		age: fmtOf(ageMs / 60000),
 	};
 }

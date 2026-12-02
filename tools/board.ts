@@ -361,7 +361,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 		label: "Tab lifecycle board (read-only)",
 			description:
 			"Read-only view of the deterministic tab lifecycle board — the same single source and renderer as /tab-board and the live board card. " +
-			"Each line = one tab: label (project) · phase (running/reported/exited/closed) · turns · age · ctx%, plus " +
+			"Each line = one tab: label (project) · phase (running/reported/exited/closed) · steps (col 步数; snapshot turns = pi turn_start agent-loop steps) · age · ctx%, plus " +
 			"report outcome, changes and open items where present, and counts written in plain Chinese: 待处置 N (deliveries the tab handed " +
 			"back that you have not yet accepted; ⚑ = pending questions among them), 未读 N (you have not looked), ⚠异常 (needs checking). " +
 			"A header legend explains the markers. 出 N (origin→tab unforeseen downlinks) appears only with full=true. " +

@@ -268,7 +268,7 @@ test("renderBoard: 缺值填 —；已结束行照排轮次/龄/ctx%（补录十
 	);
 	const row = text.split("\n")[2];
 	// 九列终稿（2026-12-01 追加③修订拍板）：任务列退役、最后回复改名最新输出。
-	assert.match(row, /\| old  \| 空闲 \| 12轮     \| 12\.0h    \| 42%    \| 0\s+\|\s*$/);
+	assert.match(row, /\| old  \| 空闲 \| 12步 \| 12\.0h    \| 42%    \| 0\s+\|\s*$/);
 	const bare = renderBoard([{ label: "bare", project: "p", status: "running", lastAt: "" }], { nowMs });
 	assert.match(bare.split("\n")[2], /\| bare \| 回合内 \| —\s+\| —\s+\| —\s+\| 0\s+\|\s*$/);
 	const idle = renderBoard([{ label: "idler", project: "p", status: "running", lastAt: "", live: { phase: "idle" } }], { nowMs, collapse: false });

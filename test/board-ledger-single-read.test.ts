@@ -154,7 +154,7 @@ test("E① 标签同源化（registryLabel≠label）后他会话管家行仍瘦
 		});
 		const line = rendered.split("\n").find((l) => l.includes("far-pm")) ?? "";
 		assert.ok(line, "他会话管家行在场");
-		for (const col of ["轮", "待处置", "⚑"]) {
+		for (const col of ["步", "待处置", "⚑"]) {
 			const cell = line.split("|").map((c) => c.trim()).find((c) => /\d/.test(c) && !c.includes("@11"));
 			void col; void cell;
 		}

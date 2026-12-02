@@ -77,7 +77,7 @@ test("⑥ 预算标记退役（budget-tag-retire 2026-11-27）：本会话行不
 	});
 	const selfLine = text.split("\n").find((l) => l.includes("pm-row")) ?? "";
 	assert.ok(!selfLine.includes("豁免") && !selfLine.includes("拒"), "本会话行无预算标记（已退役）");
-	assert.match(selfLine, /7轮/, "轮数并入不受影响");
+	assert.match(selfLine, /7步/, "步数并入不受影响");
 	const wLine = text.split("\n").find((l) => l.includes("w-1")) ?? "";
 	assert.ok(!wLine.includes("豁免"), "他会话行无预算标记");
 });
