@@ -343,7 +343,7 @@ export function filterBoardRowsByScope<
 		(r) =>
 			(r.project ? projectKey(r.project) === projectKey(home) : false) ||
 			(opts.callerSessionId ? r.originSessionId === opts.callerSessionId : false) ||
-			isPmRoleRow(r, opts.registryPath),
+			(r.role === "pm" || isPmRoleRow(r, opts.registryPath)),
 	);
 	return { rows: filtered, scope, narrowed: true };
 }
