@@ -38,7 +38,8 @@ test("entryId 直达：压缩后条目定位起点轮（messages 视图）", () 
 	const r = loadReading(content);
 	const out = renderHistory(r, { view: "messages", entryId: ids.post }).text;
 	assert.ok(out.includes("压缩后问题"));
-	assert.ok(!out.includes("压缩前问题"));
+	// 步窗只过滤 assistant/toolResult 条目；回合标签行（user 边界）保留为上下文（history-step 单：歧义 fail-closed 少显示为原则下的统一标签口径）
+	assert.ok(!out.includes("压缩前回答"));
 	// 带 # 前缀等价
 	const out2 = renderHistory(r, { view: "messages", entryId: `#${ids.post}` }).text;
 	assert.ok(out2.includes("压缩后问题"));
@@ -49,7 +50,7 @@ test("entryId + q 组合（messages 视图）", () => {
 	const r = loadReading(content);
 	const out = renderHistory(r, { view: "messages", entryId: ids.post, q: "压缩后问题" }).text;
 	assert.ok(out.includes("压缩后问题"));
-	const miss = renderHistory(r, { view: "messages", entryId: ids.post, q: "压缩前" }).text;
+	const miss = renderHistory(r, { view: "messages", entryId: ids.post, q: "压缩前回答" }).text;
 	assert.ok(miss.includes("无命中"));
 });
 
@@ -117,12 +118,12 @@ test("entryId 不存在时诚实报错", () => {
 	assert.match(out, /不存在/);
 });
 
-test("fromTurn 旧值早于压缩点：压缩感知报错替代误导空区间", () => {
+test("fromStep 旧值超出总步数：压缩感知报错替代误导空区间", () => {
 	const { content } = build();
 	const r = loadReading(content);
-	// 压缩后 totalRounds 重排（本 fixture 仍 2 轮），旧 fromTurn=11 落在范围外
-	const out = renderHistory(r, { view: "messages", fromTurn: 11, toTurn: 11 }).text;
-	assert.match(out, /无记录/);
+	// 旧 fromStep=11 超出总步数 → 落在范围外
+	const out = renderHistory(r, { view: "messages", fromStep: 11, toStep: 11 }).text;
+	assert.match(out, /无 assistant 消息/);
 	assert.match(out, /压缩点/);
 	assert.match(out, /entryId/);
 	assert.match(out, /q/);
@@ -135,8 +136,9 @@ test("无压缩会话：空区间报错保持原样（不误导）", () => {
 		message: { role: "user", content: [{ type: "text", text: "唯一一轮" }] },
 	});
 	const r = loadReading(lines.map((l) => JSON.stringify(l)).join("\n"));
-	const out = renderHistory(r, { view: "messages", fromTurn: 5, toTurn: 6 }).text;
-	assert.match(out, /无记录/);
+	const out = renderHistory(r, { view: "messages", fromStep: 5, toStep: 6 }).text;
+	// 0 步会话（无 assistant 条目）：步窗过滤后仅回合标签行呈现，不误导（不报压缩）
+	assert.ok(out.includes("唯一一轮"));
 	assert.ok(!out.includes("压缩点"));
 });
 

@@ -87,11 +87,11 @@ test("handoffMarker：区别于 steer 前缀", () => {
 	assert.notEqual(handoffMarker("steward"), "[steer from dispatcher steward]");
 });
 
-test("buildReceiptHeader：含 sinceTurn 与增量轮数", () => {
-	const h = buildReceiptHeader({ label: "web", project: "p", sinceTurn: 5, at: "2026-11-08T12:00:00Z", turns: 3 });
+test("buildReceiptHeader：含 sinceStep 与增量步数", () => {
+	const h = buildReceiptHeader({ label: "web", project: "p", sinceStep: 5, at: "2026-11-08T12:00:00Z", turns: 3 });
 	assert.match(h, /\[handoff receipt\] web \(p\)/);
-	assert.match(h, /sinceTurn 5/);
-	assert.match(h, /3 turn\(s\) since then:/);
+	assert.match(h, /sinceStep 5/);
+	assert.match(h, /3 step\(s\) since then:/);
 });
 
 test("handoff 记录：写入/读回/坏文件护栏", () => {
@@ -102,7 +102,7 @@ test("handoff 记录：写入/读回/坏文件护栏", () => {
 			windowId: "@3",
 			label: "web-1a2b3c4d",
 			project: "web",
-			sinceTurn: 7,
+			sinceStep: 7,
 			at: "2026-11-08T12:00:00Z",
 		};
 		writeHandoff(dir, "o1", rec);

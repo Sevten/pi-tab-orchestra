@@ -37,8 +37,10 @@ test("raw 视图：compaction 条目显影（summary 首行/tokensBefore/firstKe
 	assert.ok(out.includes("details="));
 });
 
-test("raw 视图：custom/custom_message 条目显影（customType + data）", () => {
-	const out = renderHistory(loadReading(build()), { view: "raw" }).text;
+test("raw 视图：custom/custom_message 默认隐藏，rawCustom=true 显影（history-step 单③）", () => {
+	const def = renderHistory(loadReading(build()), { view: "raw" }).text;
+	assert.ok(!def.includes("customType=pps-board-snapshot"), "默认不显影 custom");
+	const out = renderHistory(loadReading(build()), { view: "raw", rawCustom: true }).text;
 	assert.ok(out.includes("customType=pps-board-snapshot"));
 	assert.ok(out.includes('"unread": 2') || out.includes('"unread":2'));
 	assert.ok(out.includes("customType=pps-card"));
@@ -60,20 +62,20 @@ test("raw 视图：q 过滤对 raw 生效（大小写不敏感，只留命中条
 	assert.ok(!out2.includes("第二轮问题"));
 });
 
-test("raw 视图：轮次窗口（fromTurn/toTurn）+ tail 组合", () => {
+test("raw 视图：步窗（fromStep/toStep）+ tail 组合", () => {
 	const r = loadReading(build());
-	const w1 = renderHistory(r, { view: "raw", fromTurn: 2, toTurn: 2 }).text;
-	assert.ok(w1.includes("第二轮问题"));
-	assert.ok(!w1.includes("第一轮问题"));
+	const w1 = renderHistory(r, { view: "raw", fromStep: 2, toStep: 2 }).text;
+	assert.ok(w1.includes("第二轮回答"), "步2 assistant 在窗内");
+	assert.ok(!w1.includes("第一轮回答"));
 	assert.ok(!w1.includes("tokensBefore=48000"));
 	const w2 = renderHistory(r, { view: "raw", tail: 2 }).text;
 	assert.ok(w2.includes("第二轮回答"));
 	assert.ok(!w2.includes("第一轮问题"));
-	// 首个 user 之前的 compaction 摘要条目归 turn 0；turn=1 窗口含第一轮消息条目
-	const w3 = renderHistory(r, { view: "raw", fromTurn: 1, toTurn: 1 }).text;
-	assert.ok(w3.includes("第一轮问题"));
-	assert.ok(!w3.includes("第二轮问题"));
-	assert.ok(!w3.includes("tokensBefore=48000")); // compaction 在 turn 0，不在窗口内
+	// 首个 assistant 之前 compaction 步号为 0；步1 窗口含第一轮 assistant 条目
+	const w3 = renderHistory(r, { view: "raw", fromStep: 1, toStep: 1 }).text;
+	assert.ok(w3.includes("第一轮回答"));
+	assert.ok(!w3.includes("第二轮回答"));
+	assert.ok(!w3.includes("tokensBefore=48000")); // compaction 步号 0，不在窗口内
 	const w4 = renderHistory(r, { view: "raw" }).text;
 	assert.ok(w4.includes("tokensBefore=48000")); // 缺省窗口含 turn 0 摘要条目
 });

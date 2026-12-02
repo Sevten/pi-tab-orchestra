@@ -570,8 +570,8 @@ function renderTurn(turn: TurnRecord, view: HistoryView): string {
 			}
 		} else if (m.role === "toolResult") {
 			if (view === "full") {
-				lines.push(`  ↳ ${m.toolName ?? "tool"}${m.isError ? " [错误]" : ""}: ${body.split("\\n")[0].slice(0, 200)}`);
-				if (body.includes("toolResult 截断")) lines.push(...body.split("\\n").slice(1).map((l) => `  ↳ ${l}`));
+				lines.push(`  ↳ ${m.toolName ?? "tool"}${m.isError ? " [错误]" : ""}: ${body.split("\n")[0].slice(0, 200)}`);
+				if (body.includes("toolResult 截断")) lines.push(...body.split("\n").slice(1).map((l) => `  ↳ ${l}`));
 			}
 		} else if (m.role === "compaction") {
 			lines.push(`${tag}（压缩摘要，非对话原文）:`);
@@ -786,9 +786,11 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 	let matchNote: string | null = null;
 	if (opts.from === "user") {
 		const before = items.length;
+		// 命中回合的回合头（含直通回复原文）+ 命中回合内的非 user 条目（tab 回复成对）。
+		const keptTurns = new Set(items.filter((it) => it.kind === "turnStart" && it.firstText.startsWith(HISTORY_USER_PREFIX)).map((it) => it.turn));
 		items = items.filter((it) =>
-			it.kind === "turnStart" && it.firstText.startsWith(HISTORY_USER_PREFIX) ||
-			it.kind === "msg" && it.msg.role !== "user" ,
+			it.kind === "turnStart" && keptTurns.has(it.turn) ||
+			it.kind === "msg" && keptTurns.has(it.turn) && it.msg.role !== "user",
 		);
 		matchNote = `（from=user：命中含用户直通回复的回合，保留其后 tab 回复成对）`;
 		if (!items.some((it) => it.kind === "turnStart")) {
@@ -830,7 +832,7 @@ export function renderHistory(reading: SessionReading, opts: HistoryOptions): Re
 	for (const it of items) {
 		if (it.kind === "turnStart") {
 			if (it.turn !== lastTurnRendered) {
-				blocks.push({ text: `── 回合 ${it.turn} · ${userInjectionKind(it.firstText)} ──`, step: 0 });
+				blocks.push({ text: `── 回合 ${it.turn} · ${userInjectionKind(it.firstText)} ──\n[T${it.turn}] 用户: ${clipMessage(it.firstText).split("\n")[0].slice(0, 200)}`, step: 0 });
 				lastTurnRendered = it.turn;
 			}
 			continue;
