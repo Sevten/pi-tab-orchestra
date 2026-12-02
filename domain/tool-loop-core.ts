@@ -20,7 +20,7 @@
  *  - 不穷举：只实现矩阵内的 A6/A7，不发明新信号。
  *
  * 归一化（A6 判据①）：剥离 `echo X\d+` 自增计数器、毫秒/秒级 timestamp、
- * pwd 前缀、连续空白——role-rename 实测案例（`echo X78/X79/X80`）归一后同串。
+ * ISO 时刻片段、连续空白——role-rename 实测案例（`echo X78/X79/X80`）归一后同串。
  */
 
 /* ------------------------------------------------------------------ */
@@ -37,6 +37,9 @@ export interface ToolCallObservation {
 	output?: string;
 	/** 输出哈希（采集面已哈希时传这个，跳过重复哈希计算）。 */
 	outputHash?: string;
+	/** 采集时刻的机器状态签名（`<commit>|<dirty数>`；空串 = 未采集/不可得）。
+	 *  A6 判据③「期间零状态变化」由本字段机械判定：组内全部非空签名相等且至少一个非空。 */
+	stateSig?: string;
 }
 
 export interface ToolLoopOptions {
@@ -72,7 +75,6 @@ export function outputFingerprint(o: ToolCallObservation): string {
  * - `echo X<数字>`（自增计数器，role-rename 实测形态）→ `echo X*`；
  * - Unix/ms 级时间戳（≥10 位数字串）→ `*`；
  * - ISO 时刻片段（`2026-12-02T…Z`）→ `*`；
- * - 连续空白折叠、trim。
  */
 export function normalizeCommand(summary: string): string {
 	return (summary ?? "")
@@ -85,34 +87,38 @@ export function normalizeCommand(summary: string): string {
 
 /**
  * A6 复合判据（纯函数）：归一化命令重复 ≥ repeatMin ∧ 这 N 次输出哈希相等且
- * 非空 ∧ 零状态变化（zeroStateChange 由调用方机械判定后传入——本模块不跑 git）。
+ * 非空 ∧ 期间零状态变化——③ 由观测条目自带的 stateSig 机械判定：组内全部
+ * 非空签名相等 ∧ 至少一个非空（全部空 = 采集面未取证，③不可证 → 保守不告警）。
  * 多个候选串同时命中时取重复次数最多者。
  */
 export function detectToolLoop(
 	recentCalls: readonly ToolCallObservation[],
-	zeroStateChange: boolean,
 	options: ToolLoopOptions = {},
 ): ToolLoopResult {
 	const empty: ToolLoopResult = { loop: false, command: "", repeatCount: 0, fingerprint: "" };
-	if (!zeroStateChange || !recentCalls?.length) return empty;
+	if (!recentCalls?.length) return empty;
 	const repeatMin = options.repeatMin ?? 5;
-	// key = `${tool}|${normalized}` → { count, hash }（哈希必须全等才累计）
-	const groups = new Map<string, { count: number; hash: string }>();
+	// key = `${tool}|${normalized}` → { count, hash, sigs }（哈希必须全等才累计）
+	const groups = new Map<string, { count: number; hash: string; sigs: string[] }>();
 	for (const c of recentCalls) {
 		const key = `${c.tool}|${normalizeCommand(c.summary)}`;
 		const hash = outputFingerprint(c);
 		const g = groups.get(key);
 		if (!g) {
-			groups.set(key, { count: 1, hash });
+			groups.set(key, { count: 1, hash, sigs: c.stateSig ? [c.stateSig] : [] });
 			continue;
 		}
 		// 输出变了（哈希不同）：重置计数（②排除轮询等文件出现——输出在变不告警）
 		g.count = g.hash === hash ? g.count + 1 : 1;
 		g.hash = hash;
+		if (c.stateSig) g.sigs.push(c.stateSig);
 	}
 	let best: { command: string; count: number; hash: string } | null = null;
 	for (const [key, g] of groups) {
 		if (g.count < repeatMin || g.hash === "") continue; // 非空输出才可比（②）
+		// ③ 零状态变化：组内全部非空 stateSig 相等 ∧ 至少一个非空
+		const sigs = [...new Set(g.sigs)];
+		if (sigs.length !== 1 || sigs[0] === "") continue;
 		if (!best || g.count > best.count) {
 			const [tool, normalized] = splitKey(key);
 			best = { command: `${tool}: ${normalized}`, count: g.count, hash: g.hash };

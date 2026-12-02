@@ -53,6 +53,7 @@ import {
 } from "./questions/questions.ts";
 import { renderHistory, readSessionReading, countActiveTurnsFile } from "./domain/session-reader.ts";
 import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "./infra/ctl-socket.ts";
+import { gitStateSignature } from "./infra/git-state.ts";
 import { resolveRegistryModel } from "./domain/remodel-core.ts";
 import { PolicyEnforcer, validatePolicy, type ToolPolicy } from "./core/policy.ts";
 import {
@@ -1651,8 +1652,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	pi.on("tool_execution_start", (event) => {
 		// P-watchdog：当前在跑命令入快照（watchdog ③“单命令超长”信号源）
 		snap()?.onToolStart(event.toolName, summarizeToolArgs(event.toolName, event.args));
-		// tool-loop 采集（退化模式矩阵单）：命令摘要入环（输出指纹在 end 侧补齐）。
-		snap()?.pushLoopObservation(event.toolName, summarizeToolArgs(event.toolName, event.args), "");
+		// tool-loop 采集（退化模式矩阵单）：命令摘要入环（输出指纹在 end 侧补齐；
+		// stateSig 由 gitStateSignature 机械取证——零状态变化判据③的原料）。
+		snap()?.pushLoopObservation(event.toolName, summarizeToolArgs(event.toolName, event.args), "", gitStateSignature());
 		scheduleSnapshot();
 		// 时间维记账起点：前台命令开始计时（闸门只查入口，绝不掐在跑的命令）。
 		if (s.bashBudget && s.timeBudget && event.toolName === "bash") {
