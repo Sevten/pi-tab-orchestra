@@ -1312,6 +1312,37 @@ export type BoardRenderOpts = {
 /** 渲染核心（S1 结构重构单）：renderBoard 函数体原样搬移——旧签名 renderBoard 与
  *  新 model 层 renderBoardText 委托同一核心，逐字符等价由结构保证（fuzz 套件锁死）。
  */
+import { readQueue, formatQueueEntry, type QueueEntry } from "../dir-queue.ts";
+
+/**
+ * 队列行（B 单 §2.4）：读盘（queue.json）纯呈现——不进 records、不进 countsKey、
+ * 不进 wakeFingerprint（B4：可显示不唤醒）。空队列零输出。
+ */
+export function renderQueueLines(nowMs: number, tabIdByLabel?: Map<string, string>): string[] {
+	try {
+		const q = readQueue();
+		if (q.entries.length === 0) return [];
+		return q.entries.map((e) => queueLineOf(e, nowMs, tabIdByLabel));
+	} catch {
+		return [];
+	}
+}
+
+function queueLineOf(e: QueueEntry, nowMs: number, tabIdByLabel?: Map<string, string>): string {
+	// 持有者标签不可得（队列行只知锁键）：显示锁键尾段。
+	const holder = (e.lockKey.split("/").filter(Boolean).pop() ?? e.lockKey);
+	const line = formatQueueEntry(e, holder, nowMs);
+	const orphanMark = e.state === "orphan" ? " · ⚠orphan（派单方已死，保留待人工处置）" : "";
+	const dirtyMark = e.dirtyOk ? " · dirty-ok（显式放行脏树）" : "";
+	return line + orphanMark + dirtyMark;
+}
+
+/** 队列行尾巴（主路径与空表路径共用；空队列零输出）。 */
+function renderQueueSuffix(nowMs: number, opts?: BoardRenderOpts): string {
+	const lines = renderQueueLines(nowMs, opts?.tabIdByLabel instanceof Map ? opts.tabIdByLabel : undefined);
+	return lines.length ? "\n" + lines.join("\n") : "";
+}
+
 function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 	const nowMs = opts?.nowMs ?? Date.now();
 	const prefiltered0 = opts?.project ? records.filter((r) => r.project === opts.project) : records;
@@ -1369,7 +1400,7 @@ function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 		return (
 			`${header}\n（本会话没有 tab 记录${opts?.project ? `（project 过滤：${opts.project}）` : ""}）` +
 			(ownershipLine ? `\n${ownershipLine}` : "")
-		);
+		) + renderQueueSuffix(nowMs, opts);
 	}
 	// 定宽对齐列（④）：先拼原始列，再按各列最大显示宽度补空格（汉字宽 2）。
 	const identityOf = opts?.identityOf ?? (() => "" as IdentityTag);
@@ -1556,6 +1587,8 @@ const indexCol = (label: string): string => {
 	// 计数不可用告警行（ledger-single-source-counting 单·件五，2026-11-29）：台账单源
 	// 计数后，台账不可读 = fail-closed（计数清零静默即吞账）——渲染层如实告警，不猜。
 	if (opts?.countingUnavailable) lines.push(`⚠ 计数不可用（台账不可读：${opts.countingUnavailable}）——待处置/待我回答计数不可信，不据此唤醒`);
+	// B 单 §2.4 队列行（B4：不进判变键，可显示不唤醒）：空队列零输出。
+	lines.push(...renderQueueLines(nowMs, opts?.tabIdByLabel instanceof Map ? opts.tabIdByLabel : undefined));
 	return lines.join("\n");
 }
 

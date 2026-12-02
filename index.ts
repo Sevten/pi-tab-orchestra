@@ -24,9 +24,17 @@ import { registerSupervisionTools } from "./tools/supervision.ts";
 import { registerProjectTools } from "./tools/project.ts";
 import { registerCommands } from "./commands.ts";
 import { registerConvocationCommands } from "./commands-convocation.ts";
+import { runDispatch } from "./tools/spawn.ts";
+import { setQueueDispatchAdapter } from "./board/board.ts";
 
 export default function (pi: ExtensionAPI) {
 	const s = createState(pi);
+
+	// B 单 §2.3：队列出队的 spawn 适配器（看板 tick 每 void 调用 runQueuedDrain）。
+	setQueueDispatchAdapter((entry) => {
+		const p = entry.payload as { kind: "spawn"; plan: never; origin: { cwd: string; sessionId: string; file?: string } };
+		return runDispatch(s, p.plan, { cwd: p.origin.cwd, sessionId: p.origin.sessionId, ...(p.origin.file ? { file: p.origin.file } : {}) });
+	});
 
 	// 自定义消息卡片（提问/投递/下行/回执/墓碑）——呈现层，零机械效果。
 	registerRenderers(pi, s);

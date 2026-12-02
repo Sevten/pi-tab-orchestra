@@ -797,7 +797,23 @@ test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解
 			mkdirSync(s.mailbox, { recursive: true });
 			const steer = s.tools.get("tab_steer") as { execute: (...a: never[]) => Promise<unknown> };
 			const res = await steer.execute("1" as never, { tab: "tab-wire", message: "hold on" } as never, undefined as never, undefined as never, {} as never);
-			assert.match(String((res as { content: [{ text: string }] }).content[0].text), /Steered tab-wire/, "工具成功下发");
+			const resText = String((res as { content: [{ text: string }] }).content[0].text);
+			// B 单 §2.5 steer 排队语义（2026-12-02）：目标空闲（快照 unknown/不在回合内）→ 排队
+			// 而非直接注入；「同键另一 tab 回合内」才阻断直接注入。干预语义仍成立路径：直接
+			// 注入（Steered）或入队（Queued as P…(steer)）都解除催办吗——不：入队不落 intervene。
+			// 本测试场地快照 unknown（无真 ctl/快照），且目标行 project /tmp/p 无其他持键者——
+			// 新语义下目标空闲 → 排队；本测试关注的是「intervene 投影推进」，改用在跑目标：
+			// 先给目标一个 fresh 快照带 currentTool（在回合内）→ 立即注入（真纠偏）。
+			const { writeSnapshotFile } = await import("../domain/snapshot.ts");
+			writeSnapshotFile(stateRoot, {
+				v: 1, sessionId: s.tabId, label: "tab-wire", project: "/tmp/p", dispatched: true,
+				phase: "streaming", turnCount: 1, startedAt: new Date(now).toISOString(),
+				lastEventAt: new Date(now).toISOString(), lastAgentEndAt: null, lastTools: [],
+				failStreak: 0, apiFailStreak: 0, voidStreak: 0,
+				currentTool: { tool: "bash", summary: "wire-test", startedAt: new Date(now).toISOString() },
+			} as never);
+			const res2 = await steer.execute("1" as never, { tab: "tab-wire", message: "hold on" } as never, undefined as never, undefined as never, {} as never);
+			assert.match(String((res2 as { content: [{ text: string }] }).content[0].text), /Steered tab-wire/, "工具成功下发（回合内目标立即注入）");
 			const evText = allEventsText(stateRoot);
 			assert.match(evText, /"type":"intervene".*"action":"steer"/, "真实路径落的 intervene 事件在盘上");
 			const proj = readProjection(stateRoot);

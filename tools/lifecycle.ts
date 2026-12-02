@@ -48,6 +48,7 @@ import { notifyQuiet } from "../core/ui-util.ts";
 import { makeSpawnVersionDeps, startSpawnVersionCheck } from "../core/spawn-version-check.ts";
 import { readMergedLedger } from "../board/board.ts";
 import { openRegistry } from "../domain/registry.ts";
+import { execGit, parseStatus } from "../domain/evidence.ts";
 import { translateWindowIdsInMessage, windowDisplayForm } from "../domain/role.ts";
 import { resolveTabAddress, type AddressableRow } from "../domain/tab-address.ts";
 import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
@@ -363,6 +364,21 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 			if (!decision.ok) return textResult(`Error: ${decision.error}`);
 			const label = tab!.label;
 
+			// B 单 §2.7：关窗脏树告知不拦截——关闭前跑 status --porcelain，脏则回执附
+			// 一行脏文件摘要 + close 事件留痕 dirtyFiles；force 同样留痕。不阻塞。
+			let dirtyNote = "";
+			let dirtyFiles: string[] | undefined;
+			if (tab!.project) {
+				try {
+					const st = await execGit(["status", "--porcelain"], tab!.project);
+					const lines = parseStatus(st?.stdout);
+					if (lines && lines.length > 0) {
+						dirtyFiles = lines;
+						dirtyNote = ` 工作路径 ${tab!.project} 有未提交改动（${lines.length} 文件：${lines.slice(0, 5).join("; ")}${lines.length > 5 ? "; …" : ""}）。`;
+					}
+				} catch { /* git 不可用：不附摘要，不拦截 */ }
+			}
+
 			// 执行关闭
 			let closedBy: "graceful-quit" | "kill-window";
 			if (decision.mode === "graceful") {
@@ -403,6 +419,7 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 				...(decision.unfinished
 					? { openItem: `未竟任务：tab 被 origin 强制关闭（${reason}），待重派` }
 					: {}),
+				...(dirtyFiles ? { dirtyFiles } : {}),
 			});
 			const unfinishedNote = decision.unfinished
 				? ` The tab had unfinished work — it is recorded as an open item in the ledger (tab_ledger shows it); re-dispatch when appropriate.`
@@ -443,7 +460,7 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 			// 呈现层翻译（三件套②；窗 id 退役单收敛）：裸窗 id → 「T号·窗名」人机形态。
 			return textResult(
 				translateWindowIdsInMessage(
-					`Closed ${label} (${tab!.windowId}) via ${closedBy}; reason: "${reason}"${unfinishedNote}${ackReminder}`,
+					`Closed ${label} (${tab!.windowId}) via ${closedBy}; reason: "${reason}"${dirtyNote}${unfinishedNote}${ackReminder}`,
 					alive,
 					new Map(alive.map((w) => [w.windowId, w.index] as const)),
 				),

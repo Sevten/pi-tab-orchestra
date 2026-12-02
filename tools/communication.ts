@@ -56,6 +56,10 @@ import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 
 import { resolveStateRoot } from "../domain/dispositions.ts";
 import { readSnapshotFile } from "../domain/snapshot.ts";
+import { resolveLockKey } from "../domain/dir-lock.ts";
+import { findSameKeyHolder, enqueueFor, queueReceiptText } from "../domain/dir-queue-wiring.ts";
+import { probeHolderIdle } from "../domain/dir-queue-runner.ts";
+import { execGit, parseStatus } from "../domain/evidence.ts";
 
 /** 本模块内缓存存活反投影（一次执行一读；读失败 = undefined 保守）。 */
 function livenessAvailableView() {
@@ -171,6 +175,39 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			}
 			const factErr = factCheckTargetSession(tabWindowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
 			if (factErr) return textResult(factErr);
+			// B 单 §2.5 steer 排队语义：目标回合内 → 立即注入（真纠偏，不改现状）；
+			// 目标空闲 → 排队（无在发生的事可纠，本质是派活）；目标空闲但同键有另一
+			// tab 回合内 → 一律排队到其回合结束（避免两进程同写一目录）。
+			const steerVerdict = (() => {
+				try { return classifyInjection(readSnapshotFile(resolveStateRoot(), resolved.sessionId)); } catch { return { state: "unknown" } as const; }
+			})();
+			const sameKeyBusy = await (async () => {
+				try {
+					const lk = await resolveLockKey(execGit, tabs.find((t) => t.windowId === tabWindowId)?.project ?? process.cwd());
+					const others = tabs.filter((t) => t.windowId !== tabWindowId);
+					const holder = await findSameKeyHolder(lk, others);
+					if (!holder?.sessionId) return null;
+					const idle = await probeHolderIdle(holder.sessionId);
+					return idle === false ? holder : null;
+				} catch { return null; }
+			})();
+			const mustQueueSteer = steerVerdict.state !== "queued" || sameKeyBusy !== null;
+			if (mustQueueSteer) {
+				const targetProject = tabs.find((t) => t.windowId === tabWindowId)?.project;
+				if (targetProject) {
+					try {
+						const lk = await resolveLockKey(execGit, targetProject);
+						const r = enqueueFor({
+							lockKey: lk,
+							kind: "steer" as const,
+							payload: { kind: "steer" as const, tabRef: params.tab, text: `[steer from dispatcher ${basename(process.cwd())}] ${params.message}` },
+							dispatcherSessionId: ctx?.sessionManager?.getSessionId?.(),
+							blockReason: steerVerdict.state === "queued" ? "同键另一 tab 回合内" : "目标空闲（排队派活）",
+						});
+						return textResult(queueReceiptText(r, lk));
+					} catch { /* 锁键解析失败：退回直接注入路径 */ }
+				}
+			}
 			const prefixed = `[steer from dispatcher ${basename(process.cwd())}] ${params.message}`;
 			try {
 				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "steer", message: prefixed });
@@ -296,6 +333,32 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 						s.mySessionFile ? countActiveTurnsFile(s.mySessionFile) : null,
 					)}`
 				: params.message;
+			// B 单 §2.5：目标空闲但同键有另一 tab 回合内 → 一律排队到其回合结束。
+			{
+				let queuedText: string | null = null;
+				try {
+					const targetProject = tabs.find((t) => t.windowId === tabWindowId)?.project;
+					if (targetProject) {
+						const lk = await resolveLockKey(execGit, targetProject);
+						const others = tabs.filter((t) => t.windowId !== tabWindowId);
+						const holder = await findSameKeyHolder(lk, others);
+						if (holder?.sessionId) {
+							const idle = await probeHolderIdle(holder.sessionId);
+							if (idle === false) {
+								const r = enqueueFor({
+									lockKey: lk,
+									kind: "message" as const,
+									payload: { kind: "message" as const, tabRef: params.tab, text, ...(params.task ? { task: true } : {}) },
+									dispatcherSessionId: ctx?.sessionManager?.getSessionId?.(),
+									blockReason: "同键另一 tab 回合内",
+								});
+								queuedText = queueReceiptText(r, lk);
+							}
+						}
+					}
+				} catch { /* 锁键面失败：走既有直接投递 */ }
+				if (queuedText) return textResult(queuedText);
+			}
 			try {
 				const dl = writeDownlink(s.mailboxDir, {
 					targetSessionId: resolved.sessionId,
