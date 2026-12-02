@@ -127,10 +127,16 @@ const evLine = (project: string, e: Record<string, unknown>): string =>
 /** 场景装配：PM origin + 一名本域工人（spawn 事件 + registry 行注入）。 */
 async function setupPmWithWorker(h: Harness, label: string, slug: string, workerSessionId: string): Promise<void> {
 	mkdirSync(join(h.dir, "events", slug), { recursive: true });
-	writeFileSync(join(h.dir, "events", slug, "events.jsonl"), evLine(slug, { id: "e0", type: "spawn", tab: label, sessionId: workerSessionId, originSessionId: "sess-wt" }));
+	// origin-retire 单：归属=事件 project/行 project（出身字段退役）；契约开闸=快照 dispatched
+	writeFileSync(join(h.dir, "events", slug, "events.jsonl"), evLine(slug, { id: "e0", type: "spawn", tab: label, sessionId: workerSessionId, project: process.cwd() }));
+	mkdirSync(join(h.dir, "ctl"), { recursive: true });
+	writeFileSync(join(h.dir, "ctl", `${workerSessionId}.status.json`), JSON.stringify({
+		v: 1, sessionId: workerSessionId, label, project: process.cwd(), dispatched: true,
+		phase: "idle", failStreak: 0, lastEventAt: new Date().toISOString(), usage: { contextLevel: 0.1 }, lastTools: [],
+	}));
 	writeFileSync(join(h.dir, "sess-wt.json"), JSON.stringify({
 		v: 1, updatedAt: new Date().toISOString(),
-		tabs: { [label]: { label, project: "demo", status: "running", lastAt: new Date().toISOString(), originSessionId: "sess-wt", role: "worker" } },
+		tabs: { [label]: { label, project: process.cwd(), status: "running", lastAt: new Date().toISOString(), role: "worker" } },
 	}));
 }
 
@@ -299,12 +305,10 @@ describe("⑤ 他项目 PM 行可见不唤醒（wakeRowKey 纯函数面）", () 
 		assert.equal(k2, "", "相位翻转仍剔出");
 	});
 
-	test("本域管家行与血缘内行不剔除（本会话派出的 PM 行照常进指纹）", () => {
-		const ownPm = { tab: "home-pm", phase: "running", deliverCount: 1, project: "home", role: "pm" as const, originSessionId: "sess-wt" };
+	test("本域管家行不剔除（origin-retire 单：归属唯一判据，出身支退役）", () => {
+		const ownPm = { tab: "home-pm", phase: "running", deliverCount: 1, project: "home", role: "pm" as const };
 		const k = wakeRowKey(ownPm, pmScope, { homeProject: "/opt/workspace/projects/home/", callerSessionId: "sess-wt" });
-		assert.match(k, /home-pm\|running\|/, "本域血缘 PM 行进指纹（basename 归一 + origin 血缘双判据任一成立）");
-		const lineagePm = { tab: "child-pm", phase: "running", deliverCount: 0, project: "elsewhere", role: "pm" as const, originSessionId: "sess-wt" };
-		assert.match(wakeRowKey(lineagePm, pmScope, { homeProject: "/opt/workspace/projects/home", callerSessionId: "sess-wt" }), /child-pm/, "本会话派出（origin 血缘）PM 行进指纹");
+		assert.match(k, /home-pm\|running\|/, "本域 PM 行进指纹（projectKey 归一）");
 	});
 
 	test("血缘信息缺失保守不剔除；非 PM 域口径不变", () => {

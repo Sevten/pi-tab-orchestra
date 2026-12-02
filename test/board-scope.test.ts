@@ -28,12 +28,12 @@ const row = (over: Partial<ScopeRegistryRow>): ScopeRegistryRow => ({
 	...over,
 });
 
-test("作用域分档：PM（registry 会话归属 + 钉定角色 pm）默认域 = 本会话血缘", () => {
+test("作用域分档：PM（registry 会话归属 + 钉定角色 pm）默认域 = 归属项目", () => {
 	const scope = resolveBoardScope({
 		tabMarkerPresent: false,
 		stewardRef: { project: "/somewhere" }, // 有 enter 指针（被派遣形态）
 		registryRows: [
-			row({ windowId: "@pm", label: "pm-demo", role: "pm", sessionId: "ORIGIN", originSessionId: "GRAND" }),
+			row({ windowId: "@pm", label: "pm-demo", role: "pm", sessionId: "ORIGIN" }),
 		],
 		callerSessionId: "ORIGIN",
 	});
@@ -44,7 +44,7 @@ test("作用域分档：角色单字段化——无行记录 + 无 enter 指针�
 	const scope = resolveBoardScope({
 		tabMarkerPresent: false,
 		stewardRef: null,
-		registryRows: [row({ originSessionId: "OTHER" })],
+		registryRows: [row({})],
 		callerSessionId: "S3",
 	});
 	assert.deepEqual(scope, { kind: "none" }, "stewardRef 推断已删：无行 = none");
@@ -55,7 +55,7 @@ test("作用域分档：steward 显式化——isStewardHome（项目归属机�
 		tabMarkerPresent: false,
 		stewardRef: null,
 		isStewardHome: true,
-		registryRows: [row({ originSessionId: "OTHER" })],
+		registryRows: [row({})],
 		callerSessionId: "S3",
 	});
 	assert.deepEqual(scope, { kind: "steward" });
@@ -80,7 +80,7 @@ test("作用域分档：显式角色/钉定角色 pm 优先于派遣标记（202
 		tabMarkerPresent: true, // PM进程 env 里标记未清（合法形态）
 		stewardRef: null,
 		registryRows: [
-			row({ windowId: "@89", label: "pps-pm", sessionId: "PM-SID", role: "pm", originSessionId: "ORIGIN" }),
+			row({ windowId: "@89", label: "pps-pm", sessionId: "PM-SID", role: "pm" }),
 		],
 		callerSessionId: "PM-SID",
 		cwd: "/opt/workspace/projects/demo",
@@ -99,10 +99,10 @@ test("作用域分档：派遣标记 + 不可靠角色记录 → 仍 worker（�
 	assert.deepEqual(scope, { kind: "worker", project: "/opt/workspace/projects/demo" });
 });
 
-test("取数域过滤：PM 默认域 = 本项目行 + 本会话派出行（originSessionId 血缘）", () => {
+test("取数域过滤：PM 默认域 = 本项目行（origin-retire 单：归属唯一判据，出身支退役）", () => {
 	const rows = [
 		{ project: "/opt/workspace/projects/demo", originSessionId: "P" },
-		{ project: "/opt/workspace/projects/other/", originSessionId: "P" }, // 他项目但他会话派出 → 血缘保留
+		{ project: "/opt/workspace/projects/other/", originSessionId: "P" }, // 他项目行 → 过滤（出身不再是判据）
 		{ project: "/opt/workspace/projects/other", originSessionId: "Q" }, // 纯他项目行 → 过滤
 	];
 	const res = filterBoardRowsByScope(rows, {
@@ -110,7 +110,7 @@ test("取数域过滤：PM 默认域 = 本项目行 + 本会话派出行（origi
 		callerSessionId: "P",
 	});
 	assert.equal(res.narrowed, true);
-	assert.deepEqual(res.rows, rows.slice(0, 2));
+	assert.deepEqual(res.rows, rows.slice(0, 1));
 });
 
 test("取数域过滤：显式 global（参数/env）看全量；steward/tab 原样返回", () => {
@@ -163,7 +163,7 @@ test("@103 回归①：行 project=basename（快照/事件口径）≠ 归属�
 	assert.deepEqual(res.rows.map((r) => r.label), ["pps-identity-ledger"]);
 });
 
-test("@103 回归②：originSessionId 血缘——投影回填后行带派遣归属会话 id → 命中（含他项目派出）", () => {
+test("@103 回归②（origin-retire 改判）：他项目行不再凭出身血缘命中——归属唯一判据", () => {
 	const rows = [
 		{ label: "mine-dispatched", project: "other-project", status: "running", originSessionId: "ORIGIN-SID" },
 		{ label: "not-mine", project: "foreign-project", status: "running", originSessionId: "SOMEONE-ELSE" },
@@ -172,7 +172,8 @@ test("@103 回归②：originSessionId 血缘——投影回填后行带派遣�
 		scope: { kind: "pm", project: "/opt/workspace/projects/pi-tab-orchestra" },
 		callerSessionId: "ORIGIN-SID",
 	});
-	assert.deepEqual(res.rows.map((r) => r.label), ["mine-dispatched"]);
+	// origin-retire 单：他项目派出行改由归属项目过滤（跨项目可见性走 role=pm 行），血缘保留退役
+	assert.deepEqual(res.rows.map((r) => r.label), []);
 });
 
 /* ==================================================================== */
@@ -187,7 +188,7 @@ test("@103 回归②：originSessionId 血缘——投影回填后行带派遣�
 
 test("视角统一①：同一行集 + 同一 caller 判定 → 用户命令视图 == PM 工具视图（prepareBoard 同源断言）", () => {
 	const registryRows: ScopeRegistryRow[] = [
-		row({ windowId: "@pm", label: "pm-demo", role: "pm", sessionId: "PMSESS", originSessionId: "GRAND" }),
+		row({ windowId: "@pm", label: "pm-demo", role: "pm", sessionId: "PMSESS" }),
 	];
 	const allRows = [
 		{ label: "web-mine", project: "/opt/workspace/projects/demo", status: "running", originSessionId: "PMSESS", sessionId: "s1" },
@@ -217,7 +218,7 @@ test("视角统一①：同一行集 + 同一 caller 判定 → 用户命令视�
 
 test("视角统一②：全量参数两侧镜像（命令 --scope-global == 工具 scope=global）", () => {
 	const registryRows: ScopeRegistryRow[] = [
-		row({ windowId: "@pm", label: "pm-demo", role: "pm", sessionId: "PMSESS", originSessionId: "GRAND" }),
+		row({ windowId: "@pm", label: "pm-demo", role: "pm", sessionId: "PMSESS" }),
 	];
 	const allRows = [
 		{ label: "web-mine", project: "/opt/workspace/projects/demo", status: "running", originSessionId: "PMSESS", sessionId: "s1" },

@@ -58,7 +58,7 @@ export function handsOnBoundaryGuide(
 }
 
 /**
- * 调用者会话 id 是否锚定该行（originSessionId / sessionId / sessionFile uuid 段，
+ * 调用者会话 id 是否锚定该行（sessionId / sessionFile uuid 段；出身支已退役，
  * history-lineage 同款匹配口径）。
  */
 export function callerOwnsRow(
@@ -66,8 +66,9 @@ export function callerOwnsRow(
 	callerSessionId: string | undefined,
 ): boolean {
 	if (!callerSessionId) return false;
+	// origin-retire 单（2026-12-02）：出身支退役——锚定 = 自身行（sessionId/
+	// sessionFile 段）或归属项目，不再比对 originSessionId。
 	return (
-		row.originSessionId === callerSessionId ||
 		row.sessionId === callerSessionId ||
 		(row.sessionFile?.includes(callerSessionId) ?? false)
 	);
@@ -94,8 +95,8 @@ export function stewardExempt(roleProject: string | undefined): boolean {
  * ① 非动手面工具 → 放行（read 类台账工具不在家族内）；
  * ② 逃生口关 → 放行；
  * ③ windowId 寻址不到 registry 行 → 放行（无主快照/挂账行不拦，原寻址报错兜底）；
- * ④ 行命中本会话血缘（originSessionId / sessionId / sessionFile 段）→ 放行；
- * ⑤ 行 project 等价本会话项目 → 放行（本会话自家工人，无 originSessionId 行）；
+ * ④ 行命中本会话锚定（sessionId / sessionFile 段）→ 放行；
+ * ⑤ 行 project 等价本会话项目 → 放行（本会话自家工人）；
  * ⑥ 其余（他项目行）→ 拒 + 三段引导文案。
  *
  * callerSessionId 为 undefined（调用者身份不可知，如测试/裸环境）时不拦——

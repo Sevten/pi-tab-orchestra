@@ -22,7 +22,7 @@ const labelMap = new Map<string, string>([
 	["home-pm", "/proj/home"],
 ]);
 
-const row = (over: Partial<{ tab: string; phase: string; deliverCount: number; originSessionId: string; sessionId: string; unacked: [string, { kind: string; settledAt: string }][] }>) => ({
+const row = (over: Partial<{ tab: string; phase: string; deliverCount: number; sessionId: string; unacked: [string, { kind: string; settledAt: string }][] }>) => ({
 	tab: "",
 	phase: "running",
 	deliverCount: 0,
@@ -30,16 +30,18 @@ const row = (over: Partial<{ tab: string; phase: string; deliverCount: number; o
 });
 
 describe("唤醒域严格化：filterWakeRowsByScope（PM 域行集）", () => {
-	test("他项目工人行/管家行不进 PM 域指纹行集；本域行与本会话派出行进", () => {
+	test("他项目工人行/管家行不进 PM 域指纹行集；本域行进（origin-retire 单：出身支退役）", () => {
 		const rows = [
-			row({ tab: "other-w2", originSessionId: "other-origin" }),
-			row({ tab: "other-pm", originSessionId: "other-origin" }),
-			row({ tab: "home-w1", originSessionId: "home-origin" }),
-			row({ tab: "x", originSessionId: "ME", sessionId: "s-x" }),
+			row({ tab: "other-w2" }),
+			row({ tab: "other-pm" }),
+			row({ tab: "home-w1" }),
+			row({ tab: "x", sessionId: "s-x" }),
 		];
 		const kept = filterWakeRowsByScope(rows as never[], { scope: pmScope, ownSessionId: "ME", projectByLabel: labelMap });
 		const tabs = kept.map((t) => (t as { tab: string }).tab).sort();
-		assert.deepEqual(tabs, ["home-w1", "x"], `他项目两行（含管家行）必须被剔除：${tabs}`);
+		// 本会话自身行（sessionId == ownSessionId 语义下的 s-x? 不——x 的 sessionId 是
+		// s-x，ownSessionId 是 ME）按归属判不出（labelMap 无 x 条目）→ 剔除（保守不唤醒）。
+		assert.deepEqual(tabs, ["home-w1"], `非本域行剔除（归属唯一判据）：${tabs}`);
 	});
 });
 

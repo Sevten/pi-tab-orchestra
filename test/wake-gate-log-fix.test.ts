@@ -74,10 +74,10 @@ async function boot(unattended: boolean): Promise<Boot> {
 	process.env.PI_PPS_BOARD_TICK_MS = "250";
 	const evDir = join(h.dir, "events", "wglf");
 	mkdirSync(evDir, { recursive: true });
-	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e0", type: "spawn", tab: "web-1", sessionId: "s-web1", originSessionId: "sess-live-1" }));
+	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e0", type: "spawn", tab: "web-1", sessionId: "s-web1", project: process.cwd() }));
 	writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 		v: 1, updatedAt: new Date().toISOString(),
-		tabs: { "web-1": { label: "web-1", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+		tabs: { "web-1": { label: "web-1", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 	}));
 	const mod = await import("../board/board.ts");
 	(mod as { resetWakeGate(): void }).resetWakeGate(); // 进程级判变基线复位：同文件用例间互不泄漏

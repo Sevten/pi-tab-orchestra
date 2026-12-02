@@ -71,7 +71,7 @@ export const readPinnedRole = (sessionId: string | undefined): PinnedRole | unde
  * 角色判定（纯函数；self/readPin 均可注入便于单测）。
  * 身份单账本迁移（2026-11-22，BACKLOG 3b45982）：判定入参从 env 标记改为
  * self-tab 身份行（selfTabRecordBySession 结果）——marker 非空 ⇔ 行有
- * originSessionId（dispatchedForm）。优先级不变：registry 单字段 role 现势时
+ * dispatched 哨兵（dispatchedForm；origin-retire 单后出身不再参与）。优先级不变：registry 单字段 role 现势时
  * 角色恒定；无字段（缺省 worker 老记录/读不到）→ 保守维持既有邮箱机械判据。
  */
 export function roleOf(

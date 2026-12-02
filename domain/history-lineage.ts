@@ -153,14 +153,13 @@ export function checkHistoryLineage(
 	// registry 行判定
 	const row = findRow(opts.registryRows, target);
 	if (row) {
-		if (opts.callerSessionId && row.originSessionId === opts.callerSessionId) return { ok: true };
+		// origin-retire 单（2026-12-02，事故③回归锁）：现任管家的历史读取按归属放行
+		//——出身支（row.originSessionId === 本会话）退役，project 匹配是唯一判据。
 		if (row.project && callerProject && sameProject(row.project, callerProject)) return { ok: true };
-		// 行在册但非本会话血缘：他项目角色行（含无主/手工行无 originSessionId 且项目异主）
 		return {
 			ok: false,
 			reason:
-				`tab "${display}" 非本会话血缘（registry 行 originSessionId 不匹配本会话，` +
-				`行项目 ${row.project || "未知"} 不属本会话项目），深度内容读取拒绝。` +
+				`tab "${display}" 非本域（行项目 ${row.project || "未知"} 不属本会话项目），深度内容读取拒绝。` +
 				`引导：${LINEAGE_GUIDE}`,
 		};
 	}

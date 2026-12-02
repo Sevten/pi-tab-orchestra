@@ -662,11 +662,6 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 				// P3b 承诺清单：goal/startedAt（事件层投影；提取失败留空展示回退 tab 名）
 				if (pt.goal) r.goal = pt.goal;
 				if (pt.startedAt) r.startedAt = pt.startedAt;
-				// 血缘标记回填（@103 回归修复，2026-11-22）：spawn 事件的 originSessionId
-				// （派遣契约的事件面真源）此前只进契约判定（contractOpen），未回填行——
-				// board-scope 血缘判据 r.originSessionId === 本会话会话 id 恒 false，PM 域
-				// 收窄把本会话派出行全滤掉（活窗 0）。fold 取首个非空，同口径回填。
-				if (!r.originSessionId && pt.originSessionId) r.originSessionId = pt.originSessionId;
 			}
 			// 待处置层按 kind 分流（2026-11-11 拍板）：kind:结论 → 进 N（逐条 ack 消）；
 			// kind:提问 → ⚑ pendingQuestions（不进 N）；中间叙述/系统通知 → 仅进未读。
@@ -689,10 +684,10 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			const counted = countPendingDeliveries(locatable);
 			// 账面三态归位（2026-11-21 看板合一拍板⑥）：**对话型投递零入账**——
 			// 待处置 N 只计 open 派遣契约在身的结论投递。契约在身 = 快照
-			// dispatched 标记（tab 侧自报）∨ 投影 spawn 事件 originSessionId
-			// 在身（事件面真源，跨进程可见）。非派遣（手动/对话型）tab 的
-			// 回合收尾只更新看板摘要槽，不入契约账。
-			const contractOpen = Boolean(r.dispatched) || Boolean(pt?.originSessionId);
+			// dispatched 标记（tab 侧自报）。origin-retire 单（2026-12-02）：出身
+			// 事件面回填退役，契约判定归属唯一（快照 dispatched）。非派遣
+			//（手动/对话型）tab 的回合收尾只更新看板摘要槽，不入契约账。
+			const contractOpen = Boolean(r.dispatched);
 			const inCount = contractOpen ? counted.inCount : 0;
 			const inQuestions = Math.max(inQ, counted.inQuestions);
 			// 未读层（2026-11-11 拍板）：M = 未销读实质事件数——未读投递（按 id 精确销读）
@@ -1876,10 +1871,21 @@ export default function boardExtension(pi: ExtensionAPI) {
 			projectByLabel = undefined; // registry 不可读：行 project 缺失 = 不判血缘（保守不唤醒）
 			roleByLabelRef = undefined;
 		}
+		// origin-retire 单（2026-12-02）：事件面 project 反查兜底——registry 无行的
+		// 投影 tab（已退/他进程写的行）按 spawn/deliver 事件携带的 project 归属判定
+		//（事件流是审计真源；出身支退役后这是归属信息的第二来源）。
+		const eventProjectByLabel = new Map<string, string>();
+		for (const t of pr.tabs.values()) {
+			const evProject = (t as { project?: string }).project;
+			if (typeof evProject === "string" && evProject) eventProjectByLabel.set(t.tab, evProject);
+		}
+		const mergedProjectByLabel = projectByLabel
+			? new Map([...projectByLabel, ...[...eventProjectByLabel].filter(([k]) => !projectByLabel!.has(k))])
+			: eventProjectByLabel;
 		const rows = filterWakeRowsByScope([...pr.tabs.values()], {
 			scope,
 			ownSessionId,
-			...(projectByLabel ? { projectByLabel } : {}),
+			...(mergedProjectByLabel.size ? { projectByLabel: mergedProjectByLabel } : {}),
 		})
 			.map((t) => {
 				// ⑤ 他项目管家行血缘判据（2026-11-26 收紧单）：行 project/role 来自投影行
@@ -1887,7 +1893,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 				return wakeRowKey(
 					{
 						...t,
-						project: (t as { tab: string }).tab && projectByLabel?.get((t as { tab: string }).tab),
+						project: (t as { tab: string }).tab && mergedProjectByLabel.get((t as { tab: string }).tab),
 						role: roleByLabelRef?.get((t as { tab: string }).tab),
 					},
 					scope,
@@ -1907,7 +1913,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 异常信号不得进 PM 域指纹（否则他项目 err-burst 也翻转本会话指纹触发注入）。
 		// 判据同 filterWakeRowsByScope：信号 tab 项目 ∈ 本域，或 origin = 本会话。
 		const inScopeAnomalies = scope?.kind === "pm"
-			? filterAnomalyLabelsByScope(anomalyLabels, scope, projectByLabel)
+			? filterAnomalyLabelsByScope(anomalyLabels, scope, mergedProjectByLabel)
 			: anomalyLabels;
 		return [...rows.sort(), `anom:${[...inScopeAnomalies].sort().join(",")}`].join("\n");
 	};
