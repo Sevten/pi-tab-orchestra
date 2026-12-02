@@ -69,7 +69,7 @@ test("matchWindowProbe: only live probes with a matching self-reported windowId 
 	assert.equal(matchWindowProbe(probes, "@7"), undefined);
 });
 
-test("buildAttachedRecord: type=attached, no originSessionId (control only, no ownership change)", () => {
+test("buildAttachedRecord: type=attached, no dispatched marker (control only, no ownership change)", () => {
 	const now = "2026-11-08T04:00:00.000Z";
 	const r = buildAttachedRecord(win(), "sess-uuid", "/home/x/.pi/agent/sessions/--d--/t_sess-uuid.jsonl", now);
 	assert.deepEqual(r, {
@@ -81,7 +81,7 @@ test("buildAttachedRecord: type=attached, no originSessionId (control only, no o
 		type: "attached",
 		createdAt: now,
 	});
-	assert.equal(r.originSessionId, undefined);
+	assert.equal(r.dispatched, undefined);
 });
 
 test("buildAttachedRecord: sessionFile optional, label falls back to windowId", () => {

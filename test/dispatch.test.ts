@@ -71,15 +71,15 @@ test("projectName", () => {
 
 /* tab marker（已退役）：markerFromIdentity 由 registry 行构造面包屑入参 ------ */
 
-test("markerFromIdentity: identity row shapes breadcrumb input; null without origin", async () => {
+test("markerFromIdentity: identity row shapes breadcrumb input; null without dispatched marker", async () => {
 	const { markerFromIdentity } = await import("../core/self-tab.ts");
 	const good = markerFromIdentity({
-		record: { windowId: "@1", label: "l", project: "/p", createdAt: "t", originSessionId: "s1", mailbox: "/m" },
-		label: "l", mailbox: "/m", originSessionId: "s1", originCwd: "/a",
+		record: { windowId: "@1", label: "l", project: "/p", createdAt: "t", dispatched: true, mailbox: "/m" },
+		label: "l", mailbox: "/m",
 	});
-	assert.equal(good?.origin.sessionId, "s1");
+	assert.equal(good?.origin.sessionId, "", "出身坐标退役：origin 会话 id 诚实留空");
 	assert.equal(markerFromIdentity(null), null);
-	assert.equal(markerFromIdentity({ record: { windowId: "@1", label: "l", project: "/p", createdAt: "t" }, label: "l" }), null); // 无 originSessionId = 非派遣
+	assert.equal(markerFromIdentity({ record: { windowId: "@1", label: "l", project: "/p", createdAt: "t" }, label: "l" }), null); // 无 dispatched 标记 = 非派遣
 });
 
 /* tab enter breadcrumb ----------------------------------------------- */

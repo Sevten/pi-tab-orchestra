@@ -336,13 +336,16 @@ test("resolveRecipientOnDisk：registry + 邮箱地址表就位即命中 PM", as
 	mkdirSync(mailbox, { recursive: true });
 	mkdirSync(join(root, "sessions"), { recursive: true });
 	const tabFile = join(root, "sessions", "2026-11-18T00-00-00Z_tab-sid.jsonl");
+	const pmFile = join(root, "sessions", "2026-11-18T00-00-00Z_pm-sid.jsonl");
 	writeFileSync(tabFile, "");
+	writeFileSync(pmFile, "");
 	writeFileSync(
 		join(root, "tabs.json"),
 		JSON.stringify({
 			tabs: [
-				{ windowId: "@1", label: "worker-a", project: "/p", sessionFile: tabFile, originSessionId: "pm-sid" },
-				// 另一行证明 PM展示名来自「它派出的 tab 的 origin 标签」
+				{ windowId: "@1", label: "worker-a", project: "/p", sessionFile: tabFile, dispatched: true },
+				// PM 行：归属项目现行管家（origin-retire 单：收件人=归属项目现任 PM）
+				{ windowId: "@2", label: "pm-harness", project: "/p", sessionFile: pmFile, role: "pm" },
 			],
 		}),
 	);
@@ -355,7 +358,7 @@ test("resolveRecipientOnDisk：registry + 邮箱地址表就位即命中 PM", as
 	// 地址 = 会话 id。早期实现错填 basename(mailboxDir)，导致向导心后的投递飞向
 	// 一个叫「mailbox」的假会话（集成单测 ① 实测抓到，此处锁定正确语义）。
 	assert.equal(r.mailbox, "pm-sid", "投递地址是会话 id，不是邮箱目录名");
-	assert.equal(r.label, "worker-a", "PM展示名 = 它派出的 tab 的 origin 标签");
+	assert.equal(r.label, "pm-harness", "PM展示名 = 归属项目现任 PM 行的 label");
 });
 
 test("resolveRecipientOnDisk：注册表/邮箱都空 → 未解析但保守回退（不炸）", async () => {

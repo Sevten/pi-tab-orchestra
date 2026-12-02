@@ -1900,7 +1900,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			// 单 1 必修 4：孤儿信封清收（兼容期残留）；只清 kind=delivery，不碰 downlink/报告。
 			try {
 				const known = new Set<string>([sessionId]);
-				for (const t of openRegistry().load()) if (t.originSessionId) known.add(t.originSessionId);
+				// origin-retire 单：已知集合 = registry 各行 sessionId（出身字段退役）。
 				for (const t of openRegistry().load()) if (t.sessionId) known.add(t.sessionId);
 				sweepOrphanDeliveries(s.mailboxDir, known, (mail) => {
 					emitEvent(

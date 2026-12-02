@@ -24,8 +24,12 @@ export interface TabRecord {
 	sessionFile?: string;
 	/** True when the tab was opened by the user (manual), not dispatched. */
 	manual?: boolean;
-	/** Session id of the dispatching origin, for report routing. */
-	originSessionId?: string;
+	/** 派遣形态哨兵（origin-retire 单 2026-12-02）：spawn 派遣路径落 true；取代
+	 *  退役的 originSessionId 作「出生/纪律面」判据（dispatchedForm）。 */
+	dispatched?: boolean;
+	// origin-retire 单（2026-12-02）：originSessionId（派遣出身会话 id）已退役——
+	// 审计追溯降级到事件流（events.jsonl 只追加）；投递路由改归属判据
+	//（resolveDeliveryTarget）。读侧不消费、写侧不落行，历史行残留值忽略。
 	/** 护栏 20：同仓并发时的显式 branch/worktree 隔离声明（可选，向后兼容）。 */
 	branch?: string;
 	/** 持有释放（护栏 20 相位修正 2026-11-08）：回执（return_project）或自退
@@ -54,10 +58,8 @@ export interface TabRecord {
 	 *  本 tab 的邮箱目录。不可由 originSessionId 确定性推导（deps.mailboxDir 可注入），
 	 *  故为行字段；dispatch 在 spawn 后写行时补齐。 */
 	mailbox?: string;
-	/** 派遣 origin 的 cwd（enter 面包屑重建用；env 标记退役后 tab 侧唯一来源）。 */
-	originCwd?: string;
-	/** 派遣 origin 的会话文件路径（可选）。 */
-	originFile?: string;
+	// origin-retire 单（2026-12-02）：originCwd/originFile（派遣 origin 坐标）随
+	// 出身一并退役——面包屑机制保留但不再由行值重建。
 	/** T 序号 tab 标识（TAB-IDENTITY §一，2026-11-30）：全局单调永不重用；绑定
 	 *  sessionId（绑定对象不是窗口）——换窗保号，会话替换行换新号（旧号从行上
 	 *  消失即作废，寻的报「已终止」）。老行无字段 = 惰性待发（首次触碰时分配）。 */

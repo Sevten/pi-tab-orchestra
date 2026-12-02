@@ -2,7 +2,7 @@
  * 派遣登记 × 自动认领 × registry 对账竞态单测（2026-11-20 排查单 A/B/C）。
  *
  * 实证现场：PM tab_spawn clean 派遣 @69 后，registry 行被改写为
- * type=auto-adopted → 报告契约（originSessionId/role/sessionFile）丢失 →
+ * type=auto-adopted → 报告契约（dispatched/role/sessionFile）丢失 →
  * deliver 事件缺失（tab_ack "no delivery recorded"）、tab_close
  * "unknown or gone"。
  *
@@ -31,7 +31,7 @@ const dispatchedRow = (windowId: string): TabRecord => ({
 	project: "/proj/pi-tab-orchestra",
 	sessionFile: "/sessions/2026-11-19T16-46-xx_01a1f4b4.jsonl",
 	sessionId: "01a1f4b4-135c-735c-a905-34779c965117",
-	originSessionId: "01a1f345-876c-70d6-a001-be841442cd86",
+	dispatched: true,
 	role: "worker",
 	createdAt: "2026-11-19T16:46:44.000Z",
 });
@@ -54,7 +54,7 @@ test("排查单 A/C · reconcile 空活窗集只读不写：registry 不再被�
 	const onDisk = JSON.parse(readFileSync(file, "utf8")) as { tabs: TabRecord[] };
 	assert.equal(onDisk.tabs.length, 2, "空活窗集不得落盘清账");
 	const worker = onDisk.tabs.find((t) => t.windowId === "@69")!;
-	assert.equal(worker.originSessionId, "01a1f345-876c-70d6-a001-be841442cd86", "派遣契约字段完好");
+	assert.equal(worker.dispatched, true, "派遣契约字段完好");
 });
 
 test("排查单 B · 认领不覆盖派遣行：set-if-absent 对在册派遣窗返回 false（含修复后）", () => {
@@ -72,7 +72,6 @@ test("排查单 B · 认领不覆盖派遣行：set-if-absent 对在册派遣窗
 	assert.equal(adopted, false, "派遣形态优先于自动认领（绝不降格）");
 	const row = reg.load().find((t) => t.windowId === "@69")!;
 	assert.equal(row.type, undefined, "type 仍为派遣形态（无 auto-adopted 标记）");
-	assert.equal(row.originSessionId, "01a1f345-876c-70d6-a001-be841442cd86");
 });
 
 test("排查单 B · 竞态另一序：认领先写、派遣 upsert 后到 → 覆盖为派遣形态", () => {
@@ -91,7 +90,6 @@ test("排查单 B · 竞态另一序：认领先写、派遣 upsert 后到 → �
 	reg.upsert(dispatchedRow("@69"));
 	const row = reg.load().find((t) => t.windowId === "@69")!;
 	assert.equal(row.type, undefined);
-	assert.equal(row.originSessionId, "01a1f345-876c-70d6-a001-be841442cd86");
 	assert.equal(row.role, "worker");
 });
 

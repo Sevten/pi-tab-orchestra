@@ -289,7 +289,6 @@ export function buildSelfClaimRow(facts: {
 		windowId: facts.windowId,
 		label: sanitizeLabel(facts.windowName ? stripWindowNamePrefixes(facts.windowName) : "pi"),
 		project: facts.cwd,
-		originCwd: facts.cwd,
 		sessionId: facts.sessionId,
 		...(facts.sessionFile ? { sessionFile: facts.sessionFile } : {}),
 		manual: true,

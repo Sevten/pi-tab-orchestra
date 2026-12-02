@@ -104,7 +104,8 @@ test("催办兜底：异常已注入但超阈无处置 → 催办信封（带数
 	try {
 		seedSnapshot(root, "slow-1", { phase: "streaming", lastEventAt: min(45), turnCount: 9 }); // turn-hung（纯异常五信号之一）
 		seedRegistry(root, [
-			{ windowId: "@1", label: "tab-slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", originSessionId: "origin-1" },
+			{ windowId: "@1", label: "tab-slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", dispatched: true },
+			{ windowId: "@pm", label: "demo-pm", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_origin-1.jsonl", role: "pm" },
 		]);
 		const tick = () => {
 			seedOriginIdle(join(root, "sessions"), "origin-1");
@@ -164,7 +165,8 @@ test("催办解除（审计必修 4）：两笔欠账 + 异常注入 40min，ack
 	try {
 		seedSnapshot(root, "slow-1", { phase: "streaming", lastEventAt: min(45), turnCount: 9 });
 		seedRegistry(root, [
-			{ windowId: "@1", label: "tab-slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", originSessionId: "origin-1" },
+			{ windowId: "@1", label: "tab-slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", dispatched: true },
+			{ windowId: "@pm", label: "demo-pm", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_origin-1.jsonl", role: "pm" },
 		]);
 		const d1 = new Date(NOW - 60 * 60000).toISOString();
 		const evDir = join(root, "events", "demo");
@@ -217,7 +219,8 @@ test("runWatchdogTick：快照信号 origin 由 registry 供；不在 registry�
 	try {
 		seedSessionsRoot(root, "tab-1", "origin-9");
 		seedRegistry(root, [
-			{ windowId: "@1", label: "tab-tab-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_tab-1.jsonl", originSessionId: "origin-9" },
+			{ windowId: "@1", label: "tab-tab-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_tab-1.jsonl", dispatched: true },
+			{ windowId: "@pm", label: "demo-pm", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_origin-9.jsonl", role: "pm" },
 		]);
 		seedSnapshot(root, "tab-1", { phase: "streaming", lastEventAt: min(45), turnCount: 9 }); // turn-hung（E2）
 		seedSnapshot(root, "tab-2", { phase: "streaming", lastEventAt: min(45) }); // 不在 registry：自发/残留
@@ -230,7 +233,7 @@ test("runWatchdogTick：快照信号 origin 由 registry 供；不在 registry�
 		);
 		const hung = sigs.filter((x) => x.kind === "turn-hung");
 		assert.equal(hung.length, 1);
-		assert.equal(hung[0].originSessionId, "origin-9", "origin 由 registry 供");
+		assert.equal(hung[0].originSessionId, "origin-9", "origin 地址 = 归属项目现行 PM（registry 现查）");
 		assert.equal(sigs.filter((x) => x.tabLabel === "tab-tab-2").length, 0, "不在 registry 根本不进扫描集");
 		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "sessions"), now: () => NOW });
 		const mail = listMailFor(mailbox, "origin-9");
@@ -265,7 +268,8 @@ test("runWatchdogTick：err-burst 阈值可由 watchdog.json 调高而压制", (
 	const mailbox = tempDir();
 	try {
 		seedRegistry(root, [
-			{ windowId: "@1", label: "tab-tab-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_tab-1.jsonl", originSessionId: "origin-9" },
+			{ windowId: "@1", label: "tab-tab-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_tab-1.jsonl", dispatched: true },
+			{ windowId: "@pm", label: "demo-pm", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_origin-1.jsonl", role: "pm" },
 		]);
 		seedSnapshot(root, "tab-1", { failStreak: 3, lastEventAt: min(1) });
 		writeFileSync(join(root, "watchdog.json"), JSON.stringify({ errBurst: 5 }));
@@ -304,7 +308,8 @@ test("runWatchdogTick：标注回路——annotateEventOnDisk 写回 events 文�
 	try {
 		seedSnapshot(root, "slow-1", { phase: "streaming", lastEventAt: min(45), turnCount: 9 });
 		seedRegistry(root, [
-			{ windowId: "@1", label: "tab-slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", originSessionId: "origin-1" },
+			{ windowId: "@1", label: "tab-slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", dispatched: true },
+			{ windowId: "@pm", label: "demo-pm", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_origin-1.jsonl", role: "pm" },
 		]);
 		mkdirSync(join(root, "events", "demo"), { recursive: true });
 		writeFileSync(join(root, "events", "demo", "events.jsonl"), JSON.stringify({

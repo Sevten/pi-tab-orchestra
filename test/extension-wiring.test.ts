@@ -751,13 +751,16 @@ test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解
 				project: "/tmp/p",
 				sessionFile: `/tmp/wire/2026-11-01T00-00-00Z_${s.tabId}.jsonl`,
 				sessionId: s.tabId,
-				originSessionId: s.originId,
 				createdAt: new Date(now).toISOString(),
 			} as never);
 			// watchdog 侧 registry 读 stateRoot/tabs.json（工具侧走 env 覆盖，两处同证）
 			const wireSessionFile = `/tmp/wire/2026-11-01T00-00-00Z_${s.tabId}.jsonl`;
 			writeFileSync(join(stateRoot, "tabs.json"), JSON.stringify({
-				tabs: [{ windowId: win.windowId, label: "tab-wire", project: "/tmp/p", sessionFile: wireSessionFile, sessionId: s.tabId, originSessionId: s.originId, createdAt: new Date(now).toISOString() }],
+				tabs: [
+					{ windowId: win.windowId, label: "tab-wire", project: "/tmp/p", sessionFile: wireSessionFile, sessionId: s.tabId, dispatched: true, createdAt: new Date(now).toISOString() },
+					// 归属项目现行 PM（origin-retire 单：收件人=归属项目现任 PM）
+					{ windowId: "@pm-wire", label: "wire-pm", project: "/tmp/p", sessionFile: `/tmp/wire/2026-11-01T00-00-00Z_${s.originId}.jsonl`, role: "pm", createdAt: new Date(now).toISOString() },
+				],
 			}));
 			// 事件面：一笔 40 分钟前未销读的提问（催办前置条件：欠账非零）
 			const evDir = join(stateRoot, "events", process.env.PI_PPS_EVENTS_PROJECT ?? "code"); // npm test 设 test-junk

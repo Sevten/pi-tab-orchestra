@@ -89,7 +89,7 @@ test("核心不变量：tab 侧扩展缺失时，origin 台账仍能查到该单
 		// 1) registry（持久 tabs.json）有此单
 		const record = registry.load().find((t) => t.label === label);
 		assert.ok(record, "registry persisted the tab");
-		assert.equal(record?.originSessionId, "origin-9");
+		assert.equal(record?.dispatched, true);
 
 		// 2) tab 会话文件（origin 侧首录）有 enter 面包屑——tab 侧一行未写
 		const file = record!.sessionFile!;

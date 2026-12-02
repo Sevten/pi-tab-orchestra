@@ -10,7 +10,7 @@
  * - selfTabRecord()：单一 resolver——windowId（session_start 探明后缓存于
  *   s.myTmuxWindowId）→ registry 行。无 tmux、
  *   无窗、无行（未派遣/未纳管）= null，各消费点按 null 自定语义。
- * - dispatchedForm()：出生/纪律面——本进程是否以派遣形态出生（行有 originSessionId
+ * - dispatchedForm()：出生/纪律面——本进程是否以派遣形态出生（行有 dispatched 标记
  *   即成立；PM 供给形态**也**受管：预算提醒/违规门/监督门/snapshot/error-watcher）。
  * - roleOf()：角色/现势面——resolveRole 口径（单字段，缺省 worker）。消费：
  *   idle 自杀装表、看板作用域、章程注入、监督门。
@@ -30,9 +30,6 @@ export interface SelfTabIdentity {
 	mailbox?: string;
 	/** 归属项目（origin-retire 单：投递/告警收件人解析的判据来源）。 */
 	project?: string;
-	originSessionId?: string;
-	originCwd?: string;
-	originFile?: string;
 	role?: "pm" | "worker";
 }
 
@@ -43,9 +40,6 @@ export function selfIdentityOf(record: TabRecord): SelfTabIdentity {
 		label: record.label,
 		mailbox: record.mailbox,
 		project: record.project,
-		originSessionId: record.originSessionId,
-		originCwd: record.originCwd,
-		originFile: record.originFile,
 		role: record.role,
 	};
 }
@@ -97,7 +91,9 @@ export function selfTabRecordBySession(
  * null 行（origin/手工窗）= false。registry 不可读按 false（保守：纪律件不装）。
  */
 export function dispatchedForm(self: SelfTabIdentity | null): boolean {
-	return Boolean(self?.originSessionId);
+	// origin-retire 单（2026-12-02）：派遣形态哨兵 = 行 dispatched 标记（出身字段
+	// 退役，PM 供给形态照旧受管）。
+	return Boolean(self?.record.dispatched);
 }
 
 /**
@@ -122,14 +118,12 @@ export function roleOf(self: SelfTabIdentity | null): "pm" | "worker" {
  * env 标记退役后由 registry 行构造，纯适配无读取）。
  */
 export function markerFromIdentity(self: SelfTabIdentity | null): TabMarkerLike | null {
-	if (!self?.originSessionId) return null;
+	// origin-retire 单（2026-12-02）：出身坐标不再来自行值——origin 会话 id 缺省，
+	// marker 仅作派遣形态哨兵（enter 面包屑机制保留，坐标诚实留空）。
+	if (!self?.record.dispatched) return null;
 	return {
 		v: 1,
-		origin: {
-			cwd: self.originCwd ?? "",
-			sessionId: self.originSessionId,
-			...(self.originFile ? { file: self.originFile } : {}),
-		},
+		origin: { cwd: "", sessionId: "" },
 		label: self.label,
 		mailbox: self.mailbox ?? "",
 	};

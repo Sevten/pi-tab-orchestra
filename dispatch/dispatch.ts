@@ -403,10 +403,9 @@ export async function dispatchToTab(
 	// 身份单账本（BACKLOG 3b45982）：派遣身份只写 registry 行（mailbox/originCwd/
 	// originFile 随行），env 派遣标记已退役——tab 侧经 self-tab resolver 读行。
 	// 面包屑机制保留：spawn 前写会话文件的 origin 指针，独立于 env。
-	const dispatchIdentity =
-		!deps.manual && deps.origin.sessionId
-			? { originSessionId: deps.origin.sessionId }
-			: undefined;
+	// origin-retire 单（2026-12-02）：registry 行不再写 originSessionId（出身退役，
+	// 审计追溯降级到事件流）。派遣身份标记保留为非空哨兵（manual 窗不进派遣形态）。
+	const dispatchIdentity = !deps.manual && deps.origin.sessionId ? { dispatched: true } : undefined;
 
 	// B1 unified path: the task book is a downlink message, not a paste — spawn
 	// returns in milliseconds and the origin's turn is never blocked on readiness.
@@ -468,10 +467,9 @@ export async function dispatchToTab(
 		...(!deps.manual && dispatchIdentity
 			? {
 					...dispatchIdentity,
-					// tab 身份单账本：mailbox/origin cwd/file 落行（tab 侧 self-tab resolver 读）。
+					// tab 身份单账本：mailbox 落行（tab 侧 self-tab resolver 读）。
+					// origin-retire 单：originCwd/originFile/originSessionId 不再落行。
 					mailbox: mailboxDir,
-					originCwd: deps.origin.cwd,
-					...(deps.origin.file ? { originFile: deps.origin.file } : {}),
 				}
 			: {}),
 		...(plan.branch?.trim() ? { branch: plan.branch.trim() } : {}),
@@ -524,8 +522,9 @@ export async function dispatchToTab(
 			tabSessionId: prepared.sessionId,
 			tabLabel: prepared.label,
 			tabProject: plan.targetCwd,
-			...(dispatchIdentity?.originSessionId ? {} : {}),
-			originSessionId: dispatchIdentity?.originSessionId ?? deps.origin.sessionId,
+			// 出身退役不改队列/观察坐标语义：这里记的是「谁派的」（派遣方坐标，
+			// 孤儿判定用），非 tab 出身——保留 deps.origin.sessionId。
+			originSessionId: deps.origin.sessionId,
 			downlinkId: dl.id,
 			spawnedAt: new Date().toISOString(),
 		});
@@ -535,7 +534,7 @@ export async function dispatchToTab(
 			tabSessionId: prepared.sessionId,
 			tabLabel: prepared.label,
 			tabProject: plan.targetCwd,
-			originSessionId: dispatchIdentity?.originSessionId ?? deps.origin.sessionId,
+			originSessionId: deps.origin.sessionId,
 			spawnedAt: new Date().toISOString(),
 		});
 	}

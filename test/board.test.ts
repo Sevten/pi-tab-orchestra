@@ -821,7 +821,9 @@ test("S6 双面可见：看板行标异常（信号/errStreak 两路）；异常
 		writeFileSync(join(h.dir, "tabs.json"), JSON.stringify({
 			tabs: [
 				{ windowId: "@pm-harness", label: "pm-harness", project: process.cwd(), sessionId: "sess-live-1", role: "pm" },
-				{ windowId: "@1", label: "api-1", project: "/p", originSessionId: "sess-live-1", sessionFile: join(h.dir, "s", "2026-01-01T00-00-00Z_tab-1.jsonl") },
+				// api-1 归属项目（/p）的现行 PM：origin-retire 单后收件人按归属项目现查
+				{ windowId: "@pm-p", label: "pm-p", project: "/p", sessionFile: join(h.dir, "s", "2026-01-01T00-00-00Z_pm-p.jsonl"), role: "pm" },
+				{ windowId: "@1", label: "api-1", project: "/p", dispatched: true, sessionFile: join(h.dir, "s", "2026-01-01T00-00-00Z_tab-1.jsonl") },
 			],
 		}));
 		await h.handlers.get("session_start")!({}, ctx);
@@ -1476,7 +1478,7 @@ test("审计必修2：真实写路径负向用例——测试环境直接写生�
 		assert.throws(
 			() => writeMail(join(prod, "mailbox"), {
 				kind: "delivery",
-				originSessionId: "o",
+				originSessionId: "s",
 				from: { label: "t", project: "p" },
 				delivery: { kind: "系统通知", text: "x", tabSessionId: "" },
 				at: new Date().toISOString(),
@@ -1766,7 +1768,7 @@ test("P0 唤醒主体限定：被派遣 tab 不启动 idle 推送、不搭便车
 	openRegistry(join(h.dir, "tabs.json")).upsert({
 		windowId: "@w", label: "tab-selfwake", project: process.cwd(), createdAt: "t",
 		sessionFile: `${h.dir}/sess-sess-live-1-${SID_SELFWAKE}.jsonl`,
-		originSessionId: "origin-9",
+		dispatched: true,
 		mailbox: join(h.dir, "mailbox"),
 	});
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = join(h.dir, "tabs.json");
@@ -2017,7 +2019,7 @@ test("input 注入线：窗口关闭后缓存陈旧 → 下一次注入不再把
 		{ label: "pm-harness", project: process.cwd(), windowId: "@pm-harness", sessionId: "sess-live-1", role: "pm" },
 		// project=本会话项目：PM 默认域血缘判据（filterBoardRowsByScope projectKey 归一）——
 		// ledger 行不携带 originSessionId，血缘由项目匹配成立。
-		{ label: "ghost-1", project: process.cwd(), windowId: "@9", sessionId: "s-ghost", originSessionId: "sess-live-1" },
+		{ label: "ghost-1", project: process.cwd(), windowId: "@9", sessionId: "s-ghost" },
 	] }));
 	// 台账行：ghost-1 running（S1 同款造数路径）
 	writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
@@ -2075,7 +2077,7 @@ test("board-scope 推送路径：PM 域会话 pushBoard 注入卡只含本会话
 	// registry：本会话会话 = demo 项目钉定角色 PM（PM 默认域 = demo 血缘）
 	const regFile = join(h.dir, "registry.json");
 	writeFileSync(regFile, JSON.stringify({
-		tabs: [{ label: "pm-demo", project: "/opt/workspace/projects/demo", windowId: "@5", sessionId: "sess-live-1", originSessionId: "grand", role: "pm" }],
+		tabs: [{ label: "pm-demo", project: "/opt/workspace/projects/demo", windowId: "@5", sessionId: "sess-live-1", role: "pm" }],
 	}));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	// tmux 不可用（PATH 摘除）：归属判定降级保守（available=false）→ 行不过
@@ -2127,7 +2129,7 @@ test("自产 delivery 回归：collectRecords 传排除集后本会话行待处�
 	// registry：本会话行 roleExplicit=pm、sessionId 命中（reload 重锚后形态）
 	const regFile = join(h.dir, "registry.json");
 	writeFileSync(regFile, JSON.stringify({
-		tabs: [{ label: "self-pm", project: "/opt/workspace/projects/self-reg", windowId: "@7", sessionId: "sess-self", originSessionId: "origin-x", role: "pm", roleExplicit: "pm" }],
+		tabs: [{ label: "self-pm", project: "/opt/workspace/projects/self-reg", windowId: "@7", sessionId: "sess-self", role: "pm", roleExplicit: "pm" }],
 	}));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
@@ -2165,7 +2167,7 @@ test("自产 delivery 回归：装配出口/呈现面排除贯通（本会话行
 	].join("\n") + "\n");
 	const regFile = join(h.dir, "registry.json");
 	writeFileSync(regFile, JSON.stringify({
-		tabs: [{ label: "self-pm2", project: "/opt/workspace/projects/self-reg2", windowId: "@8", sessionId: "sess-self2", originSessionId: "origin-y", role: "pm", roleExplicit: "pm" }],
+		tabs: [{ label: "self-pm2", project: "/opt/workspace/projects/self-reg2", windowId: "@8", sessionId: "sess-self2", role: "pm", roleExplicit: "pm" }],
 	}));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {

@@ -122,7 +122,8 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				project: t.project,
 				sessionFile: t.sessionFile,
 				manual: Boolean(t.manual),
-				reportContract: Boolean(t.originSessionId),
+				// origin-retire 单：报告契约 = 派遣形态（dispatched 哨兵）。
+				reportContract: Boolean(t.dispatched),
 				source: sourceLabel(t),
 				createdAt: t.createdAt,
 			}));
