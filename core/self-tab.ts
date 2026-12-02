@@ -85,7 +85,7 @@ export function selfTabRecordBySession(
 }
 
 /**
- * 出生/纪律面谓词：本进程以派遣形态出生（registry 行有 originSessionId）。
+ * 出生/纪律面谓词：本进程以派遣形态出生（registry 行有 dispatched 哨兵）。
  * 纯工人与 PM 供给形态都成立——纪律面（预算提醒/违规门/监督门取 dispatched 维度/
  * snapshot dispatched 标记/error-watcher 装配）照常管理。
  * null 行（origin/手工窗）= false。registry 不可读按 false（保守：纪律件不装）。
