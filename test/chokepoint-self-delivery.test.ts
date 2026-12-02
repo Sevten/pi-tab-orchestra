@@ -30,7 +30,7 @@ import {
 	listMailFor,
 	type Mail,
 } from "../delivery/mailbox.ts";
-import { resolveTrueOrigin, selfDeliverSuppressed, deliverOnSettle } from "../delivery/delivery.ts";
+import { resolveDeliveryTarget, selfDeliverSuppressed, deliverOnSettle } from "../delivery/delivery.ts";
 
 const tmpMailbox = () => mkdtempSync(join(tmpdir(), "pps-chokepoint-mail-"));
 
@@ -56,10 +56,21 @@ test("mailWriteSuppressed：同会话回环拦截；他会话放行；无血统�
 	assert.equal(mailWriteSuppressed({ originSessionId: "OTHER", selfSessionId: undefined }), false, "无 host 注入仅拦无指针");
 });
 
-test("resolveTrueOrigin：面包屑唯一权威；身份行不再兜底（PM 行 origin==self 是行值身份）", () => {
-	assert.equal(resolveTrueOrigin({ breadcrumbOrigin: "ORIGIN", identityOrigin: "SELF" }), "ORIGIN");
-	assert.equal(resolveTrueOrigin({ breadcrumbOrigin: null, identityOrigin: "SELF" }), null, "身份行不兜底——漏网根因收口");
-	assert.equal(resolveTrueOrigin({}), null);
+test("resolveDeliveryTarget：归属项目 → 现行 PM；无 PM → null（fail-closed）；非 PM 行不命中", () => {
+	const registry = {
+		tabs: [
+			{ project: "/proj/a", sessionId: "PM-A", role: "pm" as const },
+			{ project: "/proj/a/", sessionId: "W-A1", role: "worker" as const },
+			{ project: "/proj/a", sessionId: "PM-OLD", role: "pm" as const, releasedAt: "t" },
+			{ project: "/proj/b", sessionId: "PM-B", role: "pm" as const },
+		],
+	};
+	assert.equal(resolveDeliveryTarget({ project: "/proj/a" }, registry), "PM-A", "命中现行 PM");
+	assert.equal(resolveDeliveryTarget({ project: "/proj/a/" }, registry), "PM-A", "项目键尾斜杠归一");
+	assert.equal(resolveDeliveryTarget({ project: "/proj/none" }, registry), null, "无 PM 在位 → null");
+	assert.equal(resolveDeliveryTarget({ project: "/proj/a" }, null), null, "registry 失明 → null");
+	assert.equal(resolveDeliveryTarget(null, registry), null, "无归属 → null");
+	assert.equal(resolveDeliveryTarget({ project: "/proj/a" }, { tabs: [{ project: "/proj/a", sessionId: "PM-OLD", role: "pm", releasedAt: "t" }] }), null, "已释放 PM 行不命中");
 });
 
 test("writeMailChecked：自产/无血统零邮件；他会话照常落箱（端到端）", () => {

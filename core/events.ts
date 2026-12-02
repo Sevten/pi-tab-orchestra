@@ -39,6 +39,9 @@ export const EVENT_TYPES = [
 	// tab-id 单（2026-11-30，TAB-IDENTITY §一）：发号留痕（spawn/adopt/惰性发号 +
 	// counter 缺失起步 A3 留痕）。
 	"tab-id",
+	// origin-retire 单（2026-12-02）：无 PM 在位项目的投递 dead-letter 留痕
+	//（fail-closed 诚实降级可归因——「为什么不投」逐笔可查）。
+	"no-active-pm",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 

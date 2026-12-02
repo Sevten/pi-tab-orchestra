@@ -28,6 +28,8 @@ export interface SelfTabIdentity {
 	/** 行内身份快照（便捷取用；label 兜底由调用方决定）。 */
 	label: string;
 	mailbox?: string;
+	/** 归属项目（origin-retire 单：投递/告警收件人解析的判据来源）。 */
+	project?: string;
 	originSessionId?: string;
 	originCwd?: string;
 	originFile?: string;
@@ -40,6 +42,7 @@ export function selfIdentityOf(record: TabRecord): SelfTabIdentity {
 		record,
 		label: record.label,
 		mailbox: record.mailbox,
+		project: record.project,
 		originSessionId: record.originSessionId,
 		originCwd: record.originCwd,
 		originFile: record.originFile,

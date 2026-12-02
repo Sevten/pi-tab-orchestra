@@ -117,7 +117,7 @@ import {
 	readViolationState,
 	writeViolationState,
 } from "./domain/violation-state.ts";
-import { deliverOnSettle, findOriginSessionFile, resolveTrueOrigin, selfDeliverSuppressed } from "./delivery/delivery.ts";
+import { deliverOnSettle, findOriginSessionFile, resolveDeliveryTarget, selfDeliverSuppressed } from "./delivery/delivery.ts";
 import { homedir } from "node:os";
 import { processDownlinkTx, writePendingMarker, writeConfirmMarker, reconcilePendingMarkers, downlinkAlreadyInjected } from "./delivery/downlink-transaction.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
@@ -346,20 +346,32 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// invalidate，读 sessionManager 会同步抛错 —— 曾把 tab 进程直接打死（agent_settled
 		// → settleDelivery → ReferenceError/stale-ctx uncaught → exit 129）。这里改为：
 		// 读取失败时降级用 registry 身份行（origin 身份）与启动时缓存的会话坐标，投递照常。
-		let originSessionId: string | null = null;
+		// origin-retire 单（2026-12-02）：收件人不再由血统面包屑解析——归属判据：
+		// 本 tab 归属项目 → registry 现行 PM 会话（resolveDeliveryTarget）。无 PM
+		// 在位 → dead-letter（不入账不投递）+ no-active-pm 事件留痕，fail-closed。
 		let sessionFile = "";
 		try {
-			originSessionId = resolveTrueOrigin({
-				breadcrumbOrigin: findLastEnter(ctx.sessionManager.getEntries() as never[])?.from.sessionId ?? null,
-				identityOrigin: self?.originSessionId ?? null,
-			});
 			sessionFile = ctx.sessionManager.getSessionFile() ?? "";
 		} catch {
 			// 陈旧 ctx 降级：身份行不再兜底 origin（PM 供给行 origin==self，兜底会把
 			// 自产投递的 origin 解析成 self 令豁免失效——15:29–15:51 漏网根因）；
 			// null = 无血统指针，交 chokepoint 保守拦零。
-			originSessionId = null;
 			sessionFile = s.mySessionFile;
+		}
+		const selfProject = self?.project ?? projectName(process.cwd());
+		const originSessionId = resolveDeliveryTarget({ project: selfProject }, { tabs: openRegistry().load() });
+		if (!originSessionId) {
+			// 无 PM 在位：dead-letter（不入账不投递），事件留痕 no-active-pm（fail-closed）。
+			emitEvent({
+				type: "no-active-pm",
+				tab: self?.label ?? "",
+				sessionId: s.mySessionId,
+				project: selfProject,
+				by: "tab",
+				summary: "settle delivery dead-lettered: no active PM for owning project",
+			});
+			debugLog("[pi-tab-orchestra delivery]", "settle delivery dead-lettered: no active PM for owning project");
+			return;
 		}
 		// 发射层根治（2026-11-22 自产回执零 deliver 事件单）：投递目标会话 == 发起
 		// 会话自身 → 本会话自己的回合收尾不进投递管线——零邮件、零 deliver 事件、
@@ -1320,14 +1332,14 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// 补录四②：被派遣 tab 装配错误风暴监视器（origin 地址取面包屑/身份行）。
 		s.errorWatcher = null;
 		if (marker) {
-			// origin 地址走血统面包屑真值（resolveTrueOrigin 口径）：PM 供给行
-			// origin==self，身份行兑底会把错误邮件地址定到本会话自身（chokepoint 拦零
-			// 反而正确——但血统真值优先，非 PM 场地身份行仍有效）。
-			const originSessionId = resolveTrueOrigin({
-				breadcrumbOrigin: findLastEnter(ctx.sessionManager.getEntries() as never[])?.from.sessionId ?? null,
-				identityOrigin: marker.origin.sessionId,
-			});
-			if (!originSessionId) return; // 无血统指针：不装（错误邮件无从投）
+			// origin-retire 单（2026-12-02）：错误邮件地址 = 归属判据——本 tab 归属
+			// 项目 → registry 现行 PM 会话（resolveDeliveryTarget）。无 PM 在位不装
+			//（错误邮件无从投，fail-closed）。
+			const originSessionId = resolveDeliveryTarget(
+				{ project: self?.project ?? projectName(process.cwd()) },
+				{ tabs: openRegistry().load() },
+			);
+			if (!originSessionId) return; // 无 PM 在位：不装（错误邮件无从投）
 			s.errorWatcher = new ErrorWatcher({
 				originSessionId,
 				...(marker.mailbox ? { mailboxDir: marker.mailbox } : {}),

@@ -122,19 +122,46 @@ export function selfDeliverSuppressed(i: {
 	return Boolean(i.origin) && i.origin === i.selfSessionId;
 }
 
+/* ------------------------------------------------------------------ */
+/* 归属投递目标解析（origin-retire 单，2026-12-02 用户拍板）            */
+/* ------------------------------------------------------------------ */
+
+/** resolveDeliveryTarget 的 registry 查询面（注入化，纯函数可单测）。 */
+export interface DeliveryRegistryLike {
+	tabs: Array<{
+		project?: string;
+		sessionId?: string;
+		role?: "pm" | "worker";
+		releasedAt?: string;
+	}>;
+}
+
+function projectKeyOf(p: string | undefined): string {
+	return (p ?? "").replace(/\/+$/, "") || "/";
+}
+
 /**
- * origin 身份修正器（chokepoint 同单，2026-11-22 漏网审计）：PM 供给会话的 registry
- * 行 originSessionId 恒为本会话自身会话 id（供给时刻 originate 上下文 == 本会话），是
- * 「行值身份」而非「血统身份」——直接兜底会把自产投递的 origin 解析成 self，令
- * selfDeliverSuppressed 恒 false（2c76dbe 后 15:29–15:51 四条漏网 deliver 的根因）。
- * 面包屑（会话文件内持久 enter 标记）才是血统真值；身份行不再兜底，缺面包屑 =
- * 无血统指针（null，诚实降级不猜）。纯函数。
+ * 归属投递目标解析（origin-retire 单）：tab 活记录不再携带出身，投递收件人
+ * =「tab 归属项目 → 该项目现任 PM 会话」的确定映射（一项目一 PM 硬规则）。
+ *   - 命中：该项目 role=pm 且未释放（releasedAt 缺）的现行行 → 其 sessionId
+ *   - 无 PM 在位：返回 null —— 调用方 dead-letter（不入账不投递）并留痕
+ *     no-active-pm 事件（fail-closed，诚实降级）
+ *   - registry 失明/异常由调用方注入面兜住（本函数不读盘）
+ * PM 换人零迁移成本：归属只记项目，收件人每次投递现查现行 PM。
  */
-export function resolveTrueOrigin(i: {
-	breadcrumbOrigin?: string | null;
-	identityOrigin?: string | null;
-}): string | null {
-	return i.breadcrumbOrigin ?? null;
+export function resolveDeliveryTarget(
+	tabRecord: { project?: string } | null | undefined,
+	registry: DeliveryRegistryLike | null | undefined,
+): string | null {
+	const project = projectKeyOf(tabRecord?.project);
+	if (!registry) return null;
+	const pm = registry.tabs.find(
+		(t) =>
+			t.role === "pm" &&
+			!t.releasedAt &&
+			projectKeyOf(t.project) === project,
+	);
+	return pm?.sessionId ?? null;
 }
 
 /**
