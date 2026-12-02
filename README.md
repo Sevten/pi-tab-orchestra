@@ -189,6 +189,7 @@ node scripts/e2e-route.ts         # real-machine e2e example (isolated tmux sock
 
 Discipline (see the internal design docs for the full record):
 
+- **Commit messages in English** (2026-12-02 user directive): all commits in this repo use English subject lines and bodies; conversation/reports stay in the user's language.
 - Script assertions describe **current product behavior**: product-semantics changes (refactored paths, parsing semantics, field/entry retirement) must update the script assertions in the same commit; guards left broken are "guards that broke themselves".
 - Never change product code to make a script pass; report product defects instead of patching them inside the script's commit.
 - Isolated fixtures are a hard requirement: `mkdtemp` + `PI_TAB_ORCHESTRA_STATE_ROOT`/ledger dirs pointed at tmp; never write the real `~/.pi/agent/pi-tab-orchestra`.
