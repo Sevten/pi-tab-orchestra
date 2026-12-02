@@ -1337,6 +1337,12 @@ function queueLineOf(e: QueueEntry, nowMs: number, tabIdByLabel?: Map<string, st
 	return line + orphanMark + dirtyMark;
 }
 
+/** 队列行尾巴（主路径与空表路径共用；空队列零输出）。 */
+function renderQueueSuffix(nowMs: number, opts?: BoardRenderOpts): string {
+	const lines = renderQueueLines(nowMs, opts?.tabIdByLabel instanceof Map ? opts.tabIdByLabel : undefined);
+	return lines.length ? "\n" + lines.join("\n") : "";
+}
+
 function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 	const nowMs = opts?.nowMs ?? Date.now();
 	const prefiltered0 = opts?.project ? records.filter((r) => r.project === opts.project) : records;
@@ -1394,7 +1400,7 @@ function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 		return (
 			`${header}\n（本会话没有 tab 记录${opts?.project ? `（project 过滤：${opts.project}）` : ""}）` +
 			(ownershipLine ? `\n${ownershipLine}` : "")
-		);
+		) + renderQueueSuffix(nowMs, opts);
 	}
 	// 定宽对齐列（④）：先拼原始列，再按各列最大显示宽度补空格（汉字宽 2）。
 	const identityOf = opts?.identityOf ?? (() => "" as IdentityTag);
