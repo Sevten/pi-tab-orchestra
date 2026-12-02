@@ -5,7 +5,7 @@
  *   ① the target tab received the brief ([handoff from dispatcher] marker
  *      lands in its session file);
  *   ② `/handoff back` produces a receipt in the origin pane whose header
- *      matches the mechanical expectation (tab_history sinceTurn+1).
+ *      matches the mechanical expectation (tab_history sinceStep+1).
  * Run: node scripts/e2e-handoff.ts
  * (Not part of `npm test` — needs tmux + a pi install; the injected brief
  * triggers one model turn in the target tab.)
@@ -131,18 +131,18 @@ async function main() {
 		console.log("receipt shown in origin pane:", receiptSeen);
 
 		const reading = readSessionReading(target.file);
-		const turns = Math.max(0, reading.totalRounds - record.sinceTurn);
+		const turns = Math.max(0, reading.totalSteps - record.sinceStep);
 		const expectedHeader = buildReceiptHeader({
 			label: record.label,
 			project: record.project,
-			sinceTurn: record.sinceTurn,
+			sinceStep: record.sinceStep,
 			at: record.at,
 			turns,
 		});
 		// TUI 会折行+边框字符，比对先归一化（去边框、压空白）
 		const norm = (s: string) => s.replace(/[│┃┌┐└┘─═]/g, "").replace(/\s+/g, " ").trim();
 		const headerSeen = norm(pane).includes(norm(expectedHeader).slice(0, 80));
-		const incremental = renderHistory(reading, { view: "messages", fromTurn: record.sinceTurn + 1, tail: 20 });
+		const incremental = renderHistory(reading, { view: "messages", fromStep: record.sinceStep + 1, tail: 20 });
 		const receiptMatchesHistory = incremental.text.includes("[handoff from dispatcher");
 		console.log("receipt header matches:", headerSeen, "| receipt增量含交接轮:", receiptMatchesHistory);
 		console.log("expected header:", expectedHeader);

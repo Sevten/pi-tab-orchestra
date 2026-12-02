@@ -1,7 +1,7 @@
 /**
  * tab_history entryId 寻址（2026-11-22 拍板单，来源 adaptixc2 PM 会话实例）：
- * 手动 /compact 后轮次自压缩点重排，调用方持旧 fromTurn 得到误导性空区间。
- * entryId 全局唯一、免疫压缩重排——提升为查询入参 + fromTurn 空区间的压缩感知报错。
+ * 手动 /compact 后轮次自压缩点重排，调用方持旧 fromStep 得到误导性空区间。
+ * entryId 全局唯一、免疫压缩重排——提升为查询入参 + fromStep 空区间的压缩感知报错。
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";

@@ -72,7 +72,7 @@ test("信号②相位分工：回合内（非空闲）整体无事件报 turn-hu
 		signals.map((s) => `${s.tabSessionId}:${s.kind}`).sort(),
 		["t1:turn-hung"],
 	);
-	assert.match(signals[0].detail, /第 12 轮/);
+	assert.match(signals[0].detail, /第 12 步/);
 });
 
 test("err-burst 分类（§15 订正）：供应商类命中标注可 tab_remodel；逻辑失败不标", () => {
