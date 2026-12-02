@@ -3,13 +3,15 @@
  * 自愈回路"）。零 LLM、确定性；唯一写路径是投递 mailbox 唤醒邮件（运行器
  * 脚本做，本模块只判定）。
  *
- * **信号面 = 纯异常五信号**（2026-11-11 终稿，与 `version.ts` 的
- * WATCHDOG_SIGNAL_KINDS 同源）：
+ * **信号面 = 纯异常七信号**（退化模式矩阵单 2026-12-02 新增 A6/A7，与
+ * `version.ts` 的 WATCHDOG_SIGNAL_KINDS 同源）：
  *  ④ err-burst        快照 failStreak ≥ N（连续工具失败）
  *  ⑤ provider-error   供应商报错（额度/限流/服务异常）
  *  ⑪ tool-void-burst  同工具连续空壳调用 ≥ N（宣布调用但从未执行）
  *  ⑩ out-stuck        下行投递后未被领取/消费超阈
  *  ② turn-hung        非空闲相位整体无事件超阈（回合结算缺失）
+ *  ⑫ tool-loop        同回合内归一化命令重复 ≥ N ∧ 输出相同 ∧ 零状态变化（A6）
+ *  ⑬ output-repetition 输出长度 >200 ∧ 后缀 50-gram 重复 ≥ N（A7，可 tab_remodel）
  *
  * **已退役、不得复活**（状态提醒类一律移入看板信息层，永不告警）：
  *  - ① 挂起未答提问超时、③ 单命令超长、④ overdue 未回执、
@@ -21,6 +23,8 @@
  * 去重冷却：同 (origin, tab, 信号) 在冷却窗内只报一次（状态文件由调用方
  * 持久化、本模块纯更新）。
  */
+
+import { detectToolLoop, detectOutputRepetition } from "./tool-loop-core.ts";
 
 /* ------------------------------------------------------------------ */
 /* 阈值（env 可配，分钟）                                              */
@@ -45,6 +49,10 @@ export interface WatchdogThresholds {
 	silenceGraceMin: number;
 	/** 预期沉默期上限（分钟，env PI_PPS_WD_SILENCE_MAX_MIN，默认 120）：单次预报最多买这么久的免报，防永久闭嘴。 */
 	silenceMaxMin: number;
+	/** A6 tool-loop：同回合内归一化命令重复阈值（env PI_PPS_WD_TOOL_LOOP_MIN，默认 5；退化模式矩阵单）。 */
+	toolLoopRepeatMin: number;
+	/** A7 output-repetition：后缀 n-gram 重复次数阈（env PI_PPS_WD_OUTPUT_REP_MIN，默认 10）。 */
+	outputRepetitionMin: number;
 }
 
 export function resolveThresholds(env: Record<string, string | undefined> = process.env): WatchdogThresholds {
@@ -61,6 +69,8 @@ export function resolveThresholds(env: Record<string, string | undefined> = proc
 		toolVoidBurstMax: num("PI_PPS_WD_TOOL_VOID_MAX", 3),
 		silenceGraceMin: num("PI_PPS_WD_SILENCE_GRACE_MIN", 10),
 		silenceMaxMin: num("PI_PPS_WD_SILENCE_MAX_MIN", 120),
+		toolLoopRepeatMin: num("PI_PPS_WD_TOOL_LOOP_MIN", 5),
+		outputRepetitionMin: num("PI_PPS_WD_OUTPUT_REP_MIN", 10),
 	};
 }
 
@@ -105,6 +115,10 @@ export interface SnapshotView {
 	lastVoidTool?: string;
 	/** 本 episode 已投错误邮件时间（有则 provider-error 后备跳过，补录四③）。 */
 	errorMailedAt?: string;
+	/** tool-loop 采集环（A6 信号源；旧快照缺失 = 无数据，信号跳过）。 */
+	loopRing?: { tool: string; normalized: string; outputHash: string; stateSig?: string }[];
+	/** A7 采集：最近一条 assistant 输出尾部。 */
+	outputTail?: string;
 	/** 预期沉默期预报（第 3 单）：tab 自报「接下来 N 分钟预计无事件」。origin 派遣声明经 env 在 session_start 写入，tab 中途自报经 ctl expected-silence 命令写入——两路同归快照。 */
 	expectedSilence?: { minutes: number; declaredAt: string };
 }
@@ -121,6 +135,10 @@ export type SignalKind =
 	| "tool-void-burst"
 	| "out-stuck"
 	| "turn-hung"
+	// 退化模式矩阵单（2026-12-02 用户批准立项）：A6 命令重复死循环 / A7 重复字符退化
+	// ——两者均为提示性告警（L2），**不自动中断**（L4 禁用，中断权留给 PM）。
+	| "tool-loop"
+	| "output-repetition"
 	| "watchdog-urge"
 	// spawn-vanished-signal 单（2026-11-28 拍板）：第六信号/附加信号——呈现面是
 	// watchdog 邮件直达 PM，不进看板异常面（E2_KINDS 不收录、evaluateSignals
@@ -364,6 +382,39 @@ export function evaluateSignals(
 				tabProject: snap.project,
 				detail: `${snap.label} (${snap.project}) 已连续 ${apiStreak} 个错误回合（阈值 ${th.errBurst}，起于 ${snap.lastError.at}）；供应商类失败，可 tab_remodel 换模型。错误原文：${snap.lastError.message}`,
 				at: snap.lastError.at,
+			});
+		}
+		// ⑫ A6 tool-loop（退化模式矩阵单）：同回合内归一化命令重复 ≥ N ∧ 输出哈希
+		// 相等且非空 ∧ 期间零状态变化（stateSig 全等非空）。三条件复合——仅①必然伪阳
+		//（合法轮询/重试/批量验证）。提示性告警，**不自动中断**（中断权留给 PM）。
+		const loopRing = snap.loopRing ?? [];
+		const loop = detectToolLoop(
+			loopRing.map((o) => ({ tool: o.tool, summary: o.normalized, outputHash: o.outputHash, ...(o.stateSig ? { stateSig: o.stateSig } : {}) })),
+			{ repeatMin: th.toolLoopRepeatMin },
+		);
+		if (loop.loop) {
+			out.push({
+				kind: "tool-loop",
+				originSessionId: "",
+				tabSessionId: snap.sessionId,
+				tabLabel: snap.label,
+				tabProject: snap.project,
+				detail: `${snap.label} (${snap.project}) 命令重复死循环疑示：${loop.command} 同回合重复 ${loop.repeatCount} 次、输出不变、期间零状态变化（阈值 ${th.toolLoopRepeatMin}；可能是合法轮询/批量验证，请人工判断；处置建议 tab_steer / tab_abort，本信号不自动中断）${coord}`,
+				at: snap.lastEventAt ?? "",
+			});
+		}
+		// ⑬ A7 output-repetition（退化模式矩阵单）：输出长度 >200 且后缀 50-gram
+		// 重复 ≥ N ——典型供应商/token 级退化，告警 + 建议 tab_remodel。
+		const rep = detectOutputRepetition(snap.outputTail ?? "", { repeatMin: th.outputRepetitionMin });
+		if (rep.repetitive) {
+			out.push({
+				kind: "output-repetition",
+				originSessionId: "",
+				tabSessionId: snap.sessionId,
+				tabLabel: snap.label,
+				tabProject: snap.project,
+				detail: `${snap.label} (${snap.project}) 输出重复退化疑示：末段 50-gram 重复 ${rep.repeatCount} 次（阈 ${th.outputRepetitionMin}，输出长度 ${rep.length}）；典型供应商/token 级退化，建议 tab_remodel 换模型${coord}`,
+				at: snap.lastEventAt ?? "",
 			});
 		}
 	}
