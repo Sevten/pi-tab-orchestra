@@ -199,3 +199,41 @@ test("采集面·SnapshotState：环推进/回合清空/outputTail 覆盖写", (
 	st.onAssistantText(DEGENERATE_TAIL);
 	assert.ok((st.render().outputTail ?? "").length <= 400, "outputTail 截尾");
 });
+
+/* ---------------------------- 看板暴露（矩阵 §六第 1 步） ---------------------------- */
+
+import { latestOutputOf, loopRepeatTag } from "../domain/board/board-render.ts";
+import type { LiveStat } from "../domain/board/board-render.ts";
+
+function liveWith(ring: { tool: string; normalized: string; outputHash: string }[], extra: Partial<LiveStat> = {}): LiveStat {
+	return { phase: "running", loopRing: ring, ...extra } as never;
+}
+
+test("看板暴露·loopRepeatTag：重复环标「重复×N，输出不变」；健康环不标", () => {
+	const rep = liveWith([1, 2, 3, 4, 5].map((i) => ({ tool: "bash", normalized: "grep x .", outputHash: "h1" })));
+	assert.equal(loopRepeatTag(rep), "（重复×5，输出不变）");
+	const healthy = liveWith([
+		{ tool: "bash", normalized: "npm test", outputHash: "a" },
+		{ tool: "bash", normalized: "npm test", outputHash: "b" }, // 输出变了：重置
+	]);
+	assert.equal(loopRepeatTag(healthy), "", "输出变化不标");
+	const single = liveWith([{ tool: "bash", normalized: "ls", outputHash: "h" }]);
+	assert.equal(loopRepeatTag(single), "", "单次不标");
+});
+
+test("看板暴露·latestOutputOf：①层工具明细 + 重复计数并列", () => {
+	const live = liveWith([1, 2, 3, 4, 5, 6].map(() => ({ tool: "bash", normalized: "bash: grep x .", outputHash: "h1" })), {
+		currentTool: { tool: "bash", summary: "bash: grep x .", startedAt: min(0) },
+	});
+	const out = latestOutputOf(live, NOW + 30000);
+	assert.match(out, /bash: grep x \./);
+	assert.match(out, /重复×6，输出不变/, "①层（currentTool 在跑）也带重复计数");
+	// ②层（无 currentTool、回合内 lastTools）同样带
+	const live2 = liveWith([1, 2, 3].map(() => ({ tool: "bash", normalized: "bash: grep x .", outputHash: "h1" })), {
+		lastTools: [{ tool: "bash", summary: "bash: grep x .", at: min(1), ok: true }],
+	});
+	assert.match(latestOutputOf(live2, NOW), /重复×3，输出不变/);
+	// ④层（deliver 摘要）不带（环只描述工具调用）
+	const live3 = { phase: "running" } as never as LiveStat;
+	assert.ok(!latestOutputOf(live3, NOW, { summary: "结论", at: min(1) }).includes("重复"));
+});
