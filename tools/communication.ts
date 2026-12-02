@@ -48,7 +48,7 @@ import {
 	downlinkCardText,
 	type DownlinkDetails,
 } from "../questions/questions.ts";
-import { resolveOriginSessionId } from "../delivery/delivery.ts";
+import { resolveDeliveryTarget } from "../delivery/delivery.ts";
 import { findDeadTabIdentity, readAllTabEvents, formatDeadTabMessage, DEAD_TAB_ADVICE } from "../domain/dead-tab-lookup.ts";
 import { resolveTabAddress, type AddressableRow } from "../domain/tab-address.ts";
 import { resolveLiveTargetFromSystem, livenessViewFromSystem } from "../domain/reconcile-core.ts";
@@ -594,14 +594,17 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			}),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
-			const marker = markerFromIdentity(selfTabRecordBySession(s.mySessionId));
-			const originSessionId = resolveOriginSessionId(
-				() => ctx.sessionManager.getEntries() as never[],
-				marker,
+			// origin-retire 单（2026-12-02）：唤醒收件人 = 归属项目现任 PM（resolveDeliveryTarget），
+			// 不再走血统面包屑。无派遣形态/无 PM 在位 → 如实拒绝（fail-closed）。
+			const self = selfTabRecordBySession(s.mySessionId);
+			const marker = markerFromIdentity(self);
+			const originSessionId = resolveDeliveryTarget(
+				{ project: self?.project ?? process.cwd() },
+				{ tabs: openRegistry().load() },
 			);
-			if (!originSessionId) {
+			if (!marker || !originSessionId) {
 				return textResult(
-					"Error: not a dispatched tab (no breadcrumb/env marker) — tab_urgent only works in dispatched tabs; there is no origin to wake. End your turn normally instead.",
+					"Error: not a dispatched tab with an owning PM (no dispatched marker or no active PM for the owning project) — tab_urgent only works in dispatched tabs; there is no PM to wake. End your turn normally instead.",
 				);
 			}
 			if (!s.mySessionId) {
