@@ -4,7 +4,10 @@
  * 会话不受影响；逃生口 PI_PPS_CONVOCTION_GUARD=off。
  */
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, after } from "node:test";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { convocationSpawnError } from "../tools/spawn.ts";
 import { guardEnabled } from "../domain/convocation.ts";
@@ -42,15 +45,23 @@ test("M2 · 大管家（steward 显式化：项目归属判定）对一切已知
 });
 
 test("M2 · 大管家（steward）对一切已知项目目录 spawn 被拒——进程 cwd 即 steward 项目时（chdir 模拟）", () => {
+	// CI 密封（2026-12-02）：fixture 化——不再 chdir 到本机硬编码 /opt/workspace/steward
+	//（CI runner 无此目录，chdir ENOENT 红例）。fixture 目录通过 PI_PPS_STEWARD_HOME env
+	// 缝注入 STEWARD_HOME_PROJECT，判定语义不变（cwd 归属 = STEWARD_HOME 归属）。
+	const fakeSteward = mkdtempSync(join(tmpdir(), "pps-steward-fixture-"));
+	mkdirSync(fakeSteward, { recursive: true });
+	process.env.PI_PPS_STEWARD_HOME = fakeSteward;
 	const tabs = [rec({ project: "/opt/workspace/projects/proj-b" })];
 	const prevCwd = process.cwd();
-	process.chdir("/opt/workspace/steward");
+	process.chdir(fakeSteward);
 	try {
 		const err = convocationSpawnError(tabs, { targetCwd: "/opt/workspace/projects/proj-b", callerSessionId: "me", stewardRef: null });
 		assert.ok(err, "steward 项目归属命中 → spawn 到已知项目目录应被拒（阶段一④显式化）");
 		assert.match(err!, /上交大管家/);
 	} finally {
 		process.chdir(prevCwd);
+		delete process.env.PI_PPS_STEWARD_HOME;
+		rmSync(fakeSteward, { recursive: true, force: true });
 	}
 });
 

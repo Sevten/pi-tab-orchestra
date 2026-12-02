@@ -1,7 +1,13 @@
 {
 	"name": "pi-tab-orchestra",
 	"version": "0.2.0",
-	"description": "Manage multiple pi processes as tmux tabs: manual open/switch/close, agent dispatch with contracts, mailbox report returns",
+	"description": "Orchestrate multiple pi coding-agent processes as tmux tabs: dispatch background tasks, deterministic board, mechanical report-back",
+	"author": "Sevten",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/Sevten/pi-tab-orchestra.git"
+	},
 	"type": "module",
 	"main": "index.ts",
 	"scripts": {

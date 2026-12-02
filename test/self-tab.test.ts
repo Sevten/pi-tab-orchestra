@@ -170,7 +170,22 @@ describe("handlers session_start：idle 自杀装表按角色面（roleOf）判�
 		};
 		const { createState } = await import("../context.ts");
 		const { registerHandlers } = await import("../handlers.ts");
+		// CI 密封（2026-12-02）：createState 内部 makeTmux() 直连真 tmux——认领建行链
+		// 需要 currentWindowId/listWindows 自证本窗。本机在 tmux 内恒绿、CI runner 无
+		// tmux 恒红（no-window-id → 自认领不可达）。fixture 化：createState 换替身后
+		// 注入 s.tmux（窗 id @self-claim + 窗名），认领链走机械事实而非真机环境。
 		const s = createState(api as never);
+		(s as { tmux: unknown }).tmux = {
+			listWindows: async () => [{ windowId: "@self-claim", paneId: "%self", index: 9, name: "self-claim", dead: false, active: false, currentCommand: "pi", currentPath: process.cwd() }],
+			currentWindowId: async () => "@self-claim",
+			renameWindow: async () => ({ ok: false, stderr: "sealed" }),
+			setWindowOption: async () => false,
+			sendText: async () => true,
+			spawnTab: async () => ({ ok: false, message: "sealed" }),
+			focusTab: async () => false,
+			swapTabs: async () => false,
+			killTab: async () => false,
+		};
 		registerHandlers(api as never, s);
 		const ctx = {
 			sessionManager: {
