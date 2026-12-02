@@ -2,10 +2,10 @@
  * self-tab.test.ts — tab 身份单账本收敛回归（BACKLOG 3b45982，2026-11-22 用户拍板）。
  *
  * 锁住：
- * ① 三形态谓词判定（工人/PM 供给/origin）——dispatchedForm 与 seatOf 各归其位；
+ * ① 三形态谓词判定（工人/PM 供给/origin）——dispatchedForm 与 roleOf 各归其位；
  * ② dispatchToTab：身份落行（mailbox/originCwd/originFile）+ env 派遣标记不再写入；
- * ③ handlers session_start：PM 供给席不装 idle 自杀表（行为变化，显式测试锁住）；
- *    工人席照装；origin 席不装。
+ * ③ handlers session_start：PM 供给行不装 idle 自杀表（行为变化，显式测试锁住）；
+ *    工人照装；origin不装。
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -13,7 +13,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { dispatchedForm, seatOf, selfTabRecordBySession, selfTabRecord, markerFromIdentity } from "../core/self-tab.ts";
+import { dispatchedForm, roleOf, selfTabRecordBySession, selfTabRecord, markerFromIdentity } from "../core/self-tab.ts";
 import { openRegistry, type TabRecord } from "../domain/registry.ts";
 
 // 单 1 必修 2：派遣会落 spawn/downlink 事件——状态根必须显式隔离（绝不写生产根）。
@@ -47,34 +47,34 @@ function withRows(rows: TabRecord[], fn: () => void): void {
 }
 
 describe("身份单账本：三形态谓词判定", () => {
-	test("工人派遣行：dispatchedForm=true / seatOf=worker", () => {
-		withRows([row({ originSessionId: "o-1", mailbox: join(TMP, "mb"), seat: "worker" })], () => {
+	test("工人派遣行：dispatchedForm=true / roleOf=worker", () => {
+		withRows([row({ originSessionId: "o-1", mailbox: join(TMP, "mb"), role: "worker" })], () => {
 			const self = selfTabRecordBySession("self");
 			assert.equal(dispatchedForm(self), true, "工人=派遣形态（纪律面受管）");
-			assert.equal(seatOf(self), "worker", "角色面=worker（钉座）");
+			assert.equal(roleOf(self), "worker", "角色面=worker（钉定角色）");
 		});
 	});
-	test("PM 供给行（无任务书供给）：dispatchedForm=true / seatOf=pm——纪律面也受管", () => {
-		withRows([row({ originSessionId: "o-1", mailbox: join(TMP, "mb"), seat: "pm" })], () => {
+	test("PM 供给行（无任务书供给）：dispatchedForm=true / roleOf=pm——纪律面也受管", () => {
+		withRows([row({ originSessionId: "o-1", mailbox: join(TMP, "mb"), role: "pm" })], () => {
 			const self = selfTabRecordBySession("self");
 			assert.equal(dispatchedForm(self), true, "PM 供给=派遣出生（预算/违规门/监督门照管）");
-			assert.equal(seatOf(self), "pm", "角色面=pm");
+			assert.equal(roleOf(self), "pm", "角色面=pm");
 		});
 	});
-	test("席位模型坍缩·阶段一：单字段 seat 现势（resolveSeat 口径）", () => {
-		withRows([row({ originSessionId: "o-1", seat: "pm" })], () => {
-			assert.equal(seatOf(selfTabRecordBySession("self")), "pm");
+	test("角色单字段化：单字段 role 现势（resolveRole 口径）", () => {
+		withRows([row({ originSessionId: "o-1", role: "pm" })], () => {
+			assert.equal(roleOf(selfTabRecordBySession("self")), "pm");
 		});
 		withRows([row({ originSessionId: "o-1" })], () => {
-			assert.equal(seatOf(selfTabRecordBySession("self")), "worker", "无 seat 字段缺省 worker");
+			assert.equal(roleOf(selfTabRecordBySession("self")), "worker", "无 role 字段缺省 worker");
 		});
 	});
-	test("无身份（无行）：dispatchedForm=false / seatOf=worker（无身份≠PM，2026-11-24 拍板）", () => {
+	test("无身份（无行）：dispatchedForm=false / roleOf=worker（无身份≠PM，2026-11-24 拍板）", () => {
 		withRows([], () => {
 			const self = selfTabRecordBySession("self");
 			assert.equal(self, null);
 			assert.equal(dispatchedForm(self), false);
-			assert.equal(seatOf(self), "worker", "null→worker：无身份进程按裸 pi 语义放行（零约束/零章程/零闸）");
+			assert.equal(roleOf(self), "worker", "null→worker：无身份进程按裸 pi 语义放行（零约束/零章程/零闸）");
 		});
 	});
 	test("auto-adopted 行（无 originSessionId）：dispatchedForm=false（出生面不认）", () => {
@@ -144,7 +144,7 @@ describe("dispatchToTab：身份落行 + env 派遣标记退役", () => {
 	});
 });
 
-describe("handlers session_start：idle 自杀装表按角色面（seatOf）判定", () => {
+describe("handlers session_start：idle 自杀装表按角色面（roleOf）判定", () => {
 	const KEY = ["PI_TAB_ORCHESTRA_REGISTRY", "PI_TAB_ORCHESTRA_STATE_ROOT", "PI_TAB_ORCHESTRA_MAILBOX_DIR", "PI_TAB_ORCHESTRA_DOWNLINK", "PI_TAB_ORCHESTRA_TAB"] as const;
 
 	async function startupWith(opts: { sessionId: string; rows: TabRecord[] }) {
@@ -170,7 +170,22 @@ describe("handlers session_start：idle 自杀装表按角色面（seatOf）判�
 		};
 		const { createState } = await import("../context.ts");
 		const { registerHandlers } = await import("../handlers.ts");
+		// CI 密封（2026-12-02）：createState 内部 makeTmux() 直连真 tmux——认领建行链
+		// 需要 currentWindowId/listWindows 自证本窗。本机在 tmux 内恒绿、CI runner 无
+		// tmux 恒红（no-window-id → 自认领不可达）。fixture 化：createState 换替身后
+		// 注入 s.tmux（窗 id @self-claim + 窗名），认领链走机械事实而非真机环境。
 		const s = createState(api as never);
+		(s as { tmux: unknown }).tmux = {
+			listWindows: async () => [{ windowId: "@self-claim", paneId: "%self", index: 9, name: "self-claim", dead: false, active: false, currentCommand: "pi", currentPath: process.cwd() }],
+			currentWindowId: async () => "@self-claim",
+			renameWindow: async () => ({ ok: false, stderr: "sealed" }),
+			setWindowOption: async () => false,
+			sendText: async () => true,
+			spawnTab: async () => ({ ok: false, message: "sealed" }),
+			focusTab: async () => false,
+			swapTabs: async () => false,
+			killTab: async () => false,
+		};
 		registerHandlers(api as never, s);
 		const ctx = {
 			sessionManager: {
@@ -204,62 +219,62 @@ describe("handlers session_start：idle 自杀装表按角色面（seatOf）判�
 		return { s, shutdown };
 	}
 
-	test("PM 供给席（行有 originSessionId + seat=pm）不装 idle 自杀表——本单行为变化锁", async () => {
+	test("PM 供给会话（行有 originSessionId + role=pm）不装 idle 自杀表——本单行为变化锁", async () => {
 		const h = await startupWith({
 			sessionId: "self-pm",
-			rows: [row({ windowId: "@p", label: "pm", sessionFile: join(TMP, "self-pm.jsonl"), originSessionId: "o-1", mailbox: join(TMP, "mb"), seat: "pm" })],
+			rows: [row({ windowId: "@p", label: "pm", sessionFile: join(TMP, "self-pm.jsonl"), originSessionId: "o-1", mailbox: join(TMP, "mb"), role: "pm" })],
 		});
 		try {
-			assert.equal(h.s.idleWatchdog, null, "PM 供给席不装 idle 自杀表（曾因 env 标记照装——第三实例翻车点）");
+			assert.equal(h.s.idleWatchdog, null, "PM 供给行不装 idle 自杀表（曾因 env 标记照装——第三实例翻车点）");
 			assert.equal(h.s.idleTimer, undefined);
 		} finally {
 			await h.shutdown();
 		}
 	});
-	test("工人席（seat=worker）照装 idle 自杀表（既有行为不变）", async () => {
+	test("工人（role=worker）照装 idle 自杀表（既有行为不变）", async () => {
 		const h = await startupWith({
 			sessionId: "self-w",
-			rows: [row({ windowId: "@w", label: "w", sessionFile: join(TMP, "self-w.jsonl"), originSessionId: "o-1", mailbox: join(TMP, "mb"), seat: "worker" })],
+			rows: [row({ windowId: "@w", label: "w", sessionFile: join(TMP, "self-w.jsonl"), originSessionId: "o-1", mailbox: join(TMP, "mb"), role: "worker" })],
 		});
 		try {
-			assert.ok(h.s.idleWatchdog, "工人席照装（5min 默认）");
+			assert.ok(h.s.idleWatchdog, "工人照装（5min 默认）");
 			assert.ok(h.s.idleTimer, "tick 计时器在");
 		} finally {
 			await h.shutdown();
 		}
 	});
-	test("origin 席（无行）：认领建行（identity-backfill ①）→ worker 行 → idle 表照装（不 arm）", async () => {
+	test("origin（无行）：认领建行（identity-backfill ①）→ worker 行 → idle 表照装（不 arm）", async () => {
 		const h = await startupWith({ sessionId: "self-o", rows: [] });
 		try {
 			// 2026-11-24 拍板①：手动/无行窗 session_start 自证建行（manual+worker）；
-			// 工人席默认装 idle 表（arm 只在 return_project，手动窗永不 arm——语义无害）。
+			// 工人默认装 idle 表（arm 只在 return_project，手动窗永不 arm——语义无害）。
 			const selfRow = openRegistry(process.env.PI_TAB_ORCHESTRA_REGISTRY!).load().find((t) => t.sessionId === "self-o");
 			assert.ok(selfRow, "无行窗已认领建行");
 			assert.equal(selfRow!.manual, true);
-			assert.equal(selfRow!.seat, "worker", "手动形态也落 worker（用户拍板）");
+			assert.equal(selfRow!.role, "worker", "手动形态也落 worker（用户拍板）");
 			if (h.s.idleWatchdog) assert.equal(h.s.idleWatchdog.isArmed, false, "装表不 arm");
 		} finally {
 			await h.shutdown();
 		}
 	});
-	test("监督门（supervisionSeatGate）接线：PM 供给席启用预算/watchdog；工人席不启用", async () => {
+	test("监督门（supervisionRoleGate）接线：PM 供给行启用预算/watchdog；工人不启用", async () => {
 		const pm = await startupWith({
 			sessionId: "self-pm2",
-			rows: [row({ windowId: "@p2", label: "pm2", sessionFile: join(TMP, "self-pm2.jsonl"), originSessionId: "o-1", seat: "pm" })],
+			rows: [row({ windowId: "@p2", label: "pm2", sessionFile: join(TMP, "self-pm2.jsonl"), originSessionId: "o-1", role: "pm" })],
 		});
 		try {
-			assert.ok(pm.s.originBudget, "PM 供给席：预算装配（纪律面受管）");
-			assert.ok(pm.s.watchdogHandle, "PM 供给席：watchdog 启动");
+			assert.ok(pm.s.originBudget, "PM 供给会话：预算装配（纪律面受管）");
+			assert.ok(pm.s.watchdogHandle, "PM 供给会话：watchdog 启动");
 		} finally {
 			await pm.shutdown();
 		}
 		const w = await startupWith({
 			sessionId: "self-w2",
-			rows: [row({ windowId: "@w2", label: "w2", sessionFile: join(TMP, "self-w2.jsonl"), originSessionId: "o-1", seat: "worker" })],
+			rows: [row({ windowId: "@w2", label: "w2", sessionFile: join(TMP, "self-w2.jsonl"), originSessionId: "o-1", role: "worker" })],
 		});
 		try {
-			assert.equal(w.s.originBudget, null, "工人席：预算不装配");
-			assert.equal(w.s.watchdogHandle, null, "工人席：watchdog 不启动");
+			assert.equal(w.s.originBudget, null, "工人：预算不装配");
+			assert.equal(w.s.watchdogHandle, null, "工人：watchdog 不启动");
 		} finally {
 			await w.shutdown();
 		}

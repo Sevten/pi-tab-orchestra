@@ -61,23 +61,23 @@ test("renderLedgerBlock: 纯函数——同输入同输出；近期 N 全显 + �
 	assert.ok(!renderLedgerBlock([]).includes("归档"));
 });
 
-test("renderLedgerBlock: activeLabels 过滤——只全列涉及活席的边，陈旧边折叠为一行计数", () => {
+test("renderLedgerBlock: activeLabels 过滤——只全列涉及活窗的边，陈旧边折叠为一行计数", () => {
 	const edges: StewardEdge[] = [
 		{ at: "2026-11-15T10:00:00.000Z", from: "steward", to: "old-a", project: "/proj/a" },
 		{ at: "2026-11-15T10:01:00.000Z", from: "steward", to: "old-b", project: "/proj/b" },
 		{ at: "2026-11-19T10:00:00.000Z", from: "steward", to: "live-1", project: "/proj/live" },
 	];
-	// 活席为空：无活席 → 头行零条 + 折叠计数，不逐条列出陈旧边
+	// 活窗为空：无活窗 → 头行零条 + 折叠计数，不逐条列出陈旧边
 	const none = renderLedgerBlock(edges, { activeLabels: new Set() });
 	assert.ok(none.includes("近期路由边 0 条"), "no live edges header");
 	assert.ok(none.includes("另有历史路由边 3 条"), "stale collapse line");
 	assert.ok(!none.includes("old-a"), "stale edge not listed");
-	// 活席命中（to 端）：只全列该边
+	// 活窗命中（to 端）：只全列该边
 	const live = renderLedgerBlock(edges, { activeLabels: new Set(["live-1"]) });
 	assert.ok(live.includes("live-1"), "live edge listed");
 	assert.ok(!live.includes("old-a"), "stale edges still collapsed");
 	assert.ok(live.includes("另有历史路由边 2 条"), "stale count excludes live");
-	// from 端命中也算涉及活席；不传 activeLabels 维持旧行为
+	// from 端命中也算涉及活窗；不传 activeLabels 维持旧行为
 	assert.ok(renderLedgerBlock(edges, { activeLabels: new Set(["steward"]) }).includes("old-a"));
 	assert.equal(renderLedgerBlock(edges), renderLedgerBlock(edges), "legacy behavior unchanged");
 });
@@ -148,11 +148,11 @@ test("buildStewardRollup: 四计数——⚑=提问未答、待处置=回执+欠
 	assert.equal(r.flag, 1, "⚑ = unacked 提问");
 	assert.equal(r.pending, 3, "待处置 = 2 非提问回执 + 1 欠账");
 	assert.equal(r.unread, 1, "未读 = 非提问且未 read");
-	assert.equal(r.mark, "●", "收到过路由边 = 对话席位");
+	assert.equal(r.mark, "●", "收到过路由边 = 对话角色");
 	assert.equal(r.phase, "活跃");
 });
 
-test("buildStewardRollup: 无路由边只有派遣 → ■ 执行席位；死窗 → 空闲/失活相位", () => {
+test("buildStewardRollup: 无路由边只有派遣 → ■ 执行角色；死窗 → 空闲/失活相位", () => {
 	const { rows } = buildStewardRollup({
 		records: [
 			{ label: "api-1", project: "/api", sessionId: "a1", windowId: "@dead" },

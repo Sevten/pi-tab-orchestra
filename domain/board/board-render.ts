@@ -35,16 +35,16 @@ import { fmtDuration } from "../../core/ui-util.ts";
 import { createHash } from "node:crypto";
 import { debugLog } from "../../core/debug.ts";
 import type { OwnershipSummary } from "../reconcile-core.ts";
-import { ownershipVerdict, type LegacyAliveContext, type WindowIdByLabel, type WindowIndexByLabel } from "../reconcile-core.ts";
+import { ownershipVerdict, type LegacyAliveContext, type WindowIdByLabel } from "../reconcile-core.ts";
 import { selfOwnedWindowCount, type WindowOwnershipModel } from "../window-ownership.ts";
-import { isForeignPmSeatRow, isForeignPmSeatRowByLabels } from "../scope.ts";
-/** 本席行型（沿革：SelfBudgetTag 曾含 bashBudgetTag 预算标记，随 budget-tag-retire 单 2026-11-27 退役——快照记账字段保留，退役的只是呈现面）。 */
+import { isForeignPmRoleRow, isForeignPmRoleRowByLabels } from "../scope.ts";
+/** 本会话行型（沿革：SelfBudgetTag 曾含 bashBudgetTag 预算标记，随 budget-tag-retire 单 2026-11-27 退役——快照记账字段保留，退役的只是呈现面）。 */
 export interface SelfBudgetTag {
 	turns?: number;
 	age?: string;
 	ctx?: string;
 }
-/** 本席单行化判定集（装配出口传入）：命中行即本席行，身份换 selfIdentityTag。 */
+/** 本会话单行化判定集（装配出口传入）：命中行即本会话行，身份换 selfIdentityTag。 */
 export interface SelfRowMerge {
 	selfIds: ReadonlySet<string>;
 	selfIdentityTag?: IdentityTag;
@@ -126,7 +126,7 @@ export interface TabRecord {
 	/** 归属 sessionId（2026-11-16 标签碰撞修复）：快照行携带；看板叠加按 sessionId 精确取投影行。 */
 	sessionId?: string;
 	/** 派遣血缘（@103 回归修复单，2026-11-22）：投影 spawn 事件 originSessionId 回填，
-	 *  board-scope 血缘判据（行 originSessionId === 本席会话 id）的取数面。 */
+	 *  board-scope 血缘判据（行 originSessionId === 本会话会话 id）的取数面。 */
 	originSessionId?: string;
 	/** 项目名（cwd basename）。 */
 	project: string;
@@ -171,8 +171,8 @@ export interface TabRecord {
 	 *  替换时保留 registry 原 label（对账键/寻址仍按 registry 名，呈现用窗名）。 */
 	registryLabel?: string;
 
-	/** 本席行窗 id 回填（board-assembly-regression 单②，2026-11-30）：TMUX_PANE 自证。
-	 *  内存视图字段（presentational，不入盘）；归属判定 windowIdByLabel miss 时兜底。 */
+	/** 本会话行窗 id 回填（board-assembly-regression 单②，2026-11-30）：TMUX_PANE 自证。
+	 *  内存视图字段（presentational，不入盘）；归属判定 windowIdByLabel（存活三件套，非呈现）miss 时兜底。 */
 	windowId?: string;
 
 	/** 在跑统计（快照合并所得，不入盘真源语义——渲染增强字段）。 */
@@ -463,11 +463,11 @@ export function mergeSnapshots(
 			...(s.currentTool ? { currentTool: s.currentTool } : {}),
 		};
 		const rec = byLabel.get(s.label);
-		// 同名新旧席让位（2026-11-23 看板一致性三修④）：台账终态行（旧席退场）按
-		// label 压住同名新席的在跑快照，新管家在板上被渲染成「已退」（真机实证：
-		// llm 项目旧席关闭后重开同名新席，活窗 0）。机械判据：台账行已终态 ∧ 快照
+		// 同名新旧行让位（2026-11-23 看板一致性三修④）：台账终态行（旧行退场）按
+		// label 压住同名新行的在跑快照，新管家在板上被渲染成「已退」（真机实证：
+		// llm 项目旧行关闭后重开同名新行，活窗 0）。机械判据：台账行已终态 ∧ 快照
 		// 带 sessionId ∧ 两者身份不同（或台账行无 sessionId 无法证同）→ 旧终态行
-		// 让位，快照新席行照常入列；旧席退场事实仍在事件日志/投影（tab_history
+		// 让位，快照新行行照常入列；旧行退场事实仍在事件日志/投影（tab_history
 		// 可考），其欠账由投递叠加层（byTab/孤儿行）独立呈现，不随行消失。
 		// 身份相同（同会话重放/同 id 快照）不变：台账相位为准的既有语义不动。
 		const recTerminal = rec?.status === "exited" || rec?.status === "closed" || rec?.status === "dead-inferred";
@@ -516,10 +516,10 @@ export function emptyLedger(now: string): BoardLedger {
 
 /** 合并提取结果进台账（新事件覆盖旧状态）。 */
 export function mergeIntoLedger(ledger: BoardLedger, records: TabRecord[], now: string): BoardLedger {
-	// 同名新旧席让位配套（2026-11-23 三修④）：mergeSnapshots 已把旧终态行剔掉，
+	// 同名新旧行让位配套（2026-11-23 三修④）：mergeSnapshots 已把旧终态行剔掉，
 	// 这里再守一道——写入前若同 label 已有终态旧行且新行身份不同（ sessionId
 	// 不同或旧行无 id），旧行让位（删除）再写入，防止会话轮换后旧退场状态
-	// 经台账回放重新盖住新席。同 id（同会话重放）合并语义不变。
+	// 经台账回放重新盖住新行。同 id（同会话重放）合并语义不变。
 	for (const r of records) {
 		const prev = ledger.tabs[r.label];
 		const prevTerminal = prev?.status === "exited" || prev?.status === "closed" || prev?.status === "dead-inferred";
@@ -707,7 +707,7 @@ export function isWindowZoneRow(r: TabRecord, windowLabels?: Set<string>): boole
 	if (!windowLabels) return true; // 无归属信息/tmux 不可用：保守（行为同旧版）
 	// running 行必须窗口持有才进活窗区；reported 等非终态行仍持窗（消亡者已被标 dead-inferred）
 	// T1561 修复（2026-11-30，方案 A）：查表键 = registryLabel ?? label——标签同源化
-	//（aa10a44）后活窗行 label = tmux 窗名真值，翻译后名不在 windowIdByLabel 键集
+	//（aa10a44）后活窗行 label = tmux 窗名真值，翻译后名不在 windowIdByLabel 键集（归属判定，非呈现）
 	//（registry 简式 label）→ 恒 miss → 全部 running 行掉历史区（活窗 0，命令线实证）。
 	if (r.status === "running") return windowLabels.has((r as { registryLabel?: string }).registryLabel ?? r.label);
 	return true;
@@ -780,7 +780,7 @@ export function boardZones(records: TabRecord[], ownership?: OwnershipSummary): 
 }
 
 /** 全表进/出总计（wake-gate-source-unify 单① 2026-11-29：语义不变，①的头部取数面
- *  收敛在调用方 renderBoard/countsLine——传本域可见行，他席管家行不进 totals）。 */
+ *  收敛在调用方 renderBoard/countsLine——传本域可见行，他会话管家行不进 totals）。 */
 export function totalsCounts(records: TabRecord[]): TabCounts {
 	const t = { inCount: 0, inQuestions: 0, outCount: 0, unread: 0 };
 	for (const r of records) {
@@ -819,12 +819,12 @@ export function isLiveOrDebtRow(r: TabRecord): boolean {
 export function countsLine(records: TabRecord[], opts?: { ownership?: OwnershipSummary; anomalyLabels?: Set<string>; anomalyWindows?: AnomalyWindowContext; homeProject?: string; foreignPmRegistryPath?: string; foreignPmLabelMap?: Map<string, string>; unattended?: boolean }): string {
 	const zones = boardZones(records, opts?.ownership);
 	// 头部取数面收敛（wake-gate-source-unify 单①，2026-11-29 用户拍板「不跟踪他项目 /
-	// 他席行只留可见性」）：他席管家席行的 inCount 不进头部 totals——与瘦身渲染口径
-	// 同源（引用映射优先，回落 isForeignPmSeatRow 同一判据）；本域行计数不变。
+	// 他会话行只留可见性」）：他会话管家行的 inCount 不进头部 totals——与瘦身渲染口径
+	// 同源（引用映射优先，回落 isForeignPmRoleRow 同一判据）；本域行计数不变。
 	const view = [...zones.live, ...zones.debt].filter(
 		(r) => !(opts?.homeProject !== undefined && (opts.foreignPmLabelMap
-			? isForeignPmSeatRowByLabels(r, opts.foreignPmLabelMap, opts.homeProject)
-			: isForeignPmSeatRow(r, { homeProject: opts.homeProject, ...(opts.foreignPmRegistryPath ? { registryPath: opts.foreignPmRegistryPath } : {}) }))),
+			? isForeignPmRoleRowByLabels(r, opts.foreignPmLabelMap, opts.homeProject)
+			: isForeignPmRoleRow(r, { homeProject: opts.homeProject, ...(opts.foreignPmRegistryPath ? { registryPath: opts.foreignPmRegistryPath } : {}) }))),
 	);
 	const live = zones.live.length;
 	const t = totalsCounts(view);
@@ -1030,18 +1030,18 @@ function sourceLabelOf(r: TabRecord): string {
 	const rec = r as TabRecord & {
 		registryType?: "attached" | "auto-adopted";
 		registryManual?: boolean;
-		registrySeat?: "pm" | "worker";
+		registryRole?: "pm" | "worker";
 	};
 	const base =
 		rec.registryType === "auto-adopted" ? "自动"
 		: rec.registryType === "attached" ? "手动-attach"
 		: rec.registryManual ? "手动"
 		: r.dispatched ? "派遣" : "自有";
-	// 席位模型坍缩·阶段一：来源分层（显席/钉席/启席）随启发式一并退役。
+	// 角色单字段化：来源分层（显式角色/钉定角色/初始角色）随启发式一并退役。
 	return base;
 }
 
-/** 席位来源叠注（渲染层相位列后缀；席位修复单③ 三源可辨，判定失败不叠）。 */
+/** 角色来源叠注（渲染层相位列后缀；角色修复单③ 三源可辨，判定失败不叠）。 */
 
 
 /** 固定表头（③④ 2026-11-21 看板合一拍板）：身份→标签→项目（仅异构/steward 视图）→
@@ -1063,11 +1063,11 @@ export function padCol(s: string, w: number): string {
 	return dw >= w ? s : s + " ".repeat(w - dw);
 }
 
-/** 身份文本标签机械取自 registry（③ + 席位标记全覆盖拍板 2026-11-24）；不推断。 */
+/** 身份文本标签机械取自 registry（③ + 角色标记全覆盖拍板 2026-11-24）；不推断。 */
 export type IdentityTag =
-	| "本席=管家"
-	| "本席=工人"
-	| "本席"
+	| "本会话=管家"
+	| "本会话=工人"
+	| "本会话"
 	| "管家"
 	| "工人"
 	| "";
@@ -1079,14 +1079,14 @@ export interface IdentityInput {
 	dispatched?: boolean;
 	registryType?: string;
 	registryManual?: boolean;
-	/** 席位（席位模型坍缩·阶段一：单字段现势字符串）。 */
-	registrySeat?: "pm" | "worker";
+	/** 角色（角色单字段化：单字段现势字符串）。 */
+	registryRole?: "pm" | "worker";
 }
 
 /**
- * 身份标签判定（机械取 registry，纯函数）：判定序 本席 > PM=管家/worker=[工人]
- * （worker 席身份列细分收平，2026-11-25 拍板：副席/认领/派遣工人三态统一 [工人]，
- * 「我派的 vs 环境杂窗」不再区分显示——监督权是席位级；多管家口子留在数据层）。
+ * 身份标签判定（机械取 registry，纯函数）：判定序 本会话 > PM=管家/worker=[工人]
+ * （worker 身份列细分收平，2026-11-25 拍板：副管家/认领/派遣工人三态统一 [工人]，
+ * 「我派的 vs 环境杂窗」不再区分显示——监督权是角色级；多管家口子留在数据层）。
  * selfSessionIds：本进程会话 id 集（含 lastSessionId 别名）。
  */
 export function identityTagOf(
@@ -1094,18 +1094,18 @@ export function identityTagOf(
 	selfSessionIds?: ReadonlySet<string>,
 ): IdentityTag {
 	const self = selfSessionIds?.has(r.sessionId ?? "") || selfSessionIds?.has(r.label);
-	const seat = r.registrySeat;
+	const role = r.registryRole;
 	if (self) {
-		// 席位标记全覆盖（2026-11-24 拍板）：本席行带席位形态——本席钉 pm →
-		// [本席=管家]（2026-11-26 看板取数面归一单⑤：显示面词汇生态正字，pm 字面量
-		// 只留窗名席段与命令参数面）；本席显席 worker → [本席=工人]；无身份/裸窗 →
-		// [本席]（现形态）。
-		if (seat === "pm") return "本席=管家";
-		if (seat === "worker") return "本席=工人";
-		return "本席";
+		// 角色标记全覆盖（2026-11-24 拍板）：本会话行带角色形态——本会话钉 pm →
+		// [本会话=管家]（2026-11-26 看板取数面归一单⑤：显示面词汇生态正字，pm 字面量
+		// 只留窗名角色段与命令参数面）；本会话显式角色 worker → [本会话=工人]；无身份/裸窗 →
+		// [本会话]（现形态）。
+		if (role === "pm") return "本会话=管家";
+		if (role === "worker") return "本会话=工人";
+		return "本会话";
 	}
-	if (seat === "pm") return "管家";
-	if (seat === "worker") return "工人";
+	if (role === "pm") return "管家";
+	if (role === "worker") return "工人";
 	return "";
 }
 
@@ -1115,12 +1115,12 @@ export function identityTagOf(
 /* ------------------------------------------------------------------ */
 
 import { registryPath, openRegistry } from "../registry.ts";
-import { resolveSeat } from "../seat.ts";
+import { resolveRole } from "../role.ts";
 
 /**
- * 身份标签取数（③ 2026-11-21 看板合一）：label → [本席]/[管家]/[工人]，
- * 机械取 registry（席位解析 + 本席会话 id），不推断。
- * worker 席身份列细分收平（2026-11-25 拍板）：worker 恒 [工人]；副席/认领/派遣
+ * 身份标签取数（③ 2026-11-21 看板合一）：label → [本会话]/[管家]/[工人]，
+ * 机械取 registry（角色解析 + 本会话会话 id），不推断。
+ * worker 身份列细分收平（2026-11-25 拍板）：worker 恒 [工人]；副管家/认领/派遣
  * 不再区分显示（deputyLabels 显示面消费已随单退役，originSessionId/type/manual
  * 数据面保留——多管家口子留数据层，不留在显示层）。
  * registry 不可读时退空标签（看板仍可用，只不标身份）。
@@ -1132,30 +1132,30 @@ export function identityTagResolver(selfSessionIds?: ReadonlySet<string>): (labe
 		for (const rec of reg) {
 			let tag: IdentityTag = "";
 			try {
-				// 席位模型坍缩·阶段一：单字段 seat 现势（缺省 worker）。判定序（2026-11-25
-			// 身份链修复单）：seat 先判死——pm 恒「管家」，type=auto-adopted/attached 不得
-			// 覆盖（实测回归：else-if 链曾让认领压过管家）；worker 席身份列细分收平
-			//（2026-11-25 拍板）：副席/认领/派遣工人 统一 [工人]。
-			const seat = resolveSeat(rec);
-			tag = seat === "pm" ? "管家" : "工人";
+				// 角色单字段化：单字段 role 现势（缺省 worker）。判定序（2026-11-25
+			// 身份链修复单）：role 先判死——pm 恒「管家」，type=auto-adopted/attached 不得
+			// 覆盖（实测回归：else-if 链曾让认领压过管家）；worker 身份列细分收平
+			//（2026-11-25 拍板）：副管家/认领/派遣工人 统一 [工人]。
+			const role = resolveRole(rec);
+			tag = role === "pm" ? "管家" : "工人";
 			} catch {
-				/* 席位判定失败不虚标 */
+				/* 角色判定失败不虚标 */
 			}
 			if (tag) tagByLabel.set(rec.label, tag);
 		}
 		if (selfSessionIds) {
-			// 席位标记全覆盖（2026-11-24 拍板；2026-11-25 身份链修复单结构化）：本席行按
-			// registry 行 seat 现势直接判（resolveSeat），不再复用主循环的字符串 tag——
-			// 判定序重排后「管家/工人」字符串链是隐式耦合，直接以席为真值。
+			// 角色标记全覆盖（2026-11-24 拍板；2026-11-25 身份链修复单结构化）：本会话行按
+			// registry 行 role 现势直接判（resolveRole），不再复用主循环的字符串 tag——
+			// 判定序重排后「管家/工人」字符串链是隐式耦合，直接以角色为真值。
 			const bySid = new Map(reg.map((rec) => [rec.sessionId, rec] as const));
 			for (const sid of selfSessionIds) {
 				const selfRec = bySid.get(sid);
-				let selfTag: IdentityTag = "本席";
+				let selfTag: IdentityTag = "本会话";
 				if (selfRec) {
 					try {
-						selfTag = resolveSeat(selfRec) === "pm" ? "本席=管家" : "本席=工人";
+						selfTag = resolveRole(selfRec) === "pm" ? "本会话=管家" : "本会话=工人";
 					} catch {
-						/* 席位判定失败回落纯 [本席] */
+						/* 角色判定失败回落纯 [本会话] */
 					}
 				}
 				tagByLabel.set(sid, selfTag);
@@ -1171,7 +1171,7 @@ export function identityTagResolver(selfSessionIds?: ReadonlySet<string>): (labe
  * 渲染看板（③④⑤ 2026-11-21 看板合一拍板）：统一 [tab 看板]——计数行并集
  * `活窗 N · ⚑ N · 待处置 N · 异常 N · 挂账 N`（steward 视角加 `项目 N`）；
  * 明细 = 定宽对齐列表（身份/标签/项目/相位/轮数/龄/ctx/本行状态），
- * [本席] 固定首行（本行状态恒空）；仅 ⚑/异常/欠账非零项目展开 rollup 行（steward）。
+ * [本会话] 固定首行（本行状态恒空）；仅 ⚑/异常/欠账非零项目展开 rollup 行（steward）。
  * 旧 ●/■ fold 判定与「管家看板」常态注入退役（撤入按需 /steward-board）。
  * opts.detail：--detail 模式附回执三字段与 note 全文；opts.debtOnly = --debt 筛选。
  */
@@ -1206,52 +1206,46 @@ export type BoardRenderOpts = {
 		/** bash 预算闸调整标记（/budget 单 2026-12-01）：override 非空时头部计数行加
 		 *  「预算调整」（不静默；恢复默认/重启后消失）。 */
 		budgetAdjusted?: boolean;
-		/** 本席行退出 label 查询输出（tab-board-debtids 单 ②）：label 过滤命中时置位，
-		 *  本席行不渲染（本席状态在常规看板永远可得）。缺省 = 常规看板照旧。 */
+		/** 本会话行退出 label 查询输出（tab-board-debtids 单 ②）：label 过滤命中时置位，
+		 *  本会话行不渲染（本会话状态在常规看板永远可得）。缺省 = 常规看板照旧。 */
 		labelFiltered?: boolean;
 		/** 异常信号集（watchdog 五信号现扫）；errStreak 窗口前提上下文。 */
 		anomalyLabels?: Set<string>;
 		anomalyWindows?: AnomalyWindowContext;
-		/** 自监控首行数据（本席快照）：undefined = 无首行。identity 由装配出口经
-		 * 本席单行化（2026-11-26 看板取数面归一单③）：selfRow 自监控行概念整体退役——
- * 本席窗在看板只渲染一行（即 registry 行），身份 identityTagOf 判 [本席=管家]。
+		/** 自监控首行数据（本会话快照）：undefined = 无首行。identity 由装配出口经
+		 * 本会话单行化（2026-11-26 看板取数面归一单③）：selfRow 自监控行概念整体退役——
+ * 本会话窗在看板只渲染一行（即 registry 行），身份 identityTagOf 判 [本会话=管家]。
  * bash 预算标记（豁免 N · 拒 N）已随 budget-tag-retire 单 2026-11-27 退役（单回合
  * 生命周期错配 + 行动价值为零 + 写者/读者同监听 input 无顺序约定的竞态面根治）。
- * 渲染层零本席行概念：行数据统一来自 rowsOverride。 */
-	/** 本席单行化判定集（2026-11-26 归一单③）：本席窗即 registry 行——命中行换身份/轮数等，
+ * 渲染层零本会话行概念：行数据统一来自 rowsOverride。 */
+	/** 本会话单行化判定集（2026-11-26 归一单③）：本会话窗即 registry 行——命中行换身份/轮数等，
 	 *  不再单独渲染自监控行。预算标记（bashBudgetTag）已随 budget-tag-retire 退役。 */
 	selfIds?: ReadonlySet<string>;
 	selfIdentityTag?: IdentityTag;
 	selfBudget?: SelfBudgetTag;
 	/** 拍板单③：序号列数据（tab_board 全量视图）；缺省 = 不显示序号列。 */
-		/** 拍板单③：序号列数据（tab_board 全量视图）；缺省 = 不显示序号列。
-		 *  @N 口径（2026-11-24 追加拍板）：label → tmux windowId（如 "@4"）；旧
-		 *  windowIndexByLabel（idx）口径退役。 */
-		windowIdByLabel?: Map<string, string>;
-		/** tab-id 单（2026-11-30）：序号列/标签列主取数源 label → T 号；行无号（惰性
-		 *  待发）如实缺——渲染层回退 @N（windowIdByLabel）或「—」，不猜号。 */
+		/** tab-id 单（2026-11-30；窗 id 退役单 2026-12-01 归一）：序号列唯一取数源
+		 *  label → T 号；行无号（惰性待发）如实缺——渲染显「—」，不猜号。 */
 		tabIdByLabel?: Map<string, string>;
-		/** 退役形参（兼容保留；不再消费）。 */
-		windowIndexByLabel?: Map<string, number>;
-		/** 归属模型（2026-11-24 重构单）：本席归属窗核对（存活核对三态）取数；缺省 = 不判失平。 */
+		/** 归属模型（2026-11-24 重构单）：本会话归属窗核对（存活核对三态）取数；缺省 = 不判失平。 */
 		ownershipModel?: WindowOwnershipModel;
 		/** 历史折叠行数（2026-11-25 双视角归一单）：tab_board full 限量经数据参数传入；
 		 *  缺省 = zones.history.length 现算。消除「同刻 1 vs 2 单」双路径差。 */
 		historyFold?: { shown: number; total: number };
 		/** 派遣上下文回带单④：任务书查找（提醒行用）；缺省 = 提醒行降级形态不展开摘要。 */
 		taskbookLookup?: (id: string) => { id: string; at?: string; summary: string } | undefined;
-		/** 跨项目管家行瘦身（pm-row-minimal 单，2026-11-29）：本席域项目（scope.kind
-		 *  = "pm" 时的 scope.project）+ registry 路径——在场时他席管家席行
-		 *（isForeignPmSeatRow 判定，复用 isPmSeatRow 行身份对账——同 project 的 registry PM
+		/** 跨项目管家行瘦身（pm-row-minimal 单，2026-11-29）：本会话域项目（scope.kind
+		 *  = "pm" 时的 scope.project）+ registry 路径——在场时他会话管家行
+		 *（isForeignPmRoleRow 判定，复用 isPmRoleRow 行身份对账——同 project 的 registry PM
 		 * 记录 + 行 label 等值）渲染为极简单行：
-		 * 只留身份/标签/席标/状态（活着没有），工作列（任务/待处置/最后回复）与
+		 * 只留身份/标签/角色标/状态（活着没有），工作列（任务/待处置/最后回复）与
 		 * wallclock 派生列（轮数/时长/ctx）全去。缺省 = 不瘦身（全列照旧）。 */
 		homeProject?: string;
 		foreignPmRegistryPath?: string;
 		/** 瘦身判据引用形态（wake-gate-source-unify 单⑤，2026-11-29）：调用方一次
-		 *  registry load 产出的 label→project 映射（foreignPmSeatLabelMap）；在场时
+		 *  registry load 产出的 label→project 映射（foreignPmRoleLabelMap）；在场时
 		 *  行级判定消费引用（per-row openRegistry().load() 病灶消灭）。缺省 = 旧路径
-		 *  （isForeignPmSeatRow 自取）。 */
+		 *  （isForeignPmRoleRow 自取）。 */
 		foreignPmLabelMap?: Map<string, string>;
 	};
 
@@ -1264,23 +1258,23 @@ function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 	// --debt 筛选（tab_board --debt 取数）：只看有处置欠账者（§15 保留）。
 	const prefiltered = opts?.debtOnly ? prefiltered0.filter(hasDispositionDebt) : prefiltered0;
 	const zones = boardZones(prefiltered, opts?.ownership);
-	// 头部取数面收敛（wake-gate-source-unify 单①，2026-11-29）：他席管家席行（瘦身行，
-	// isForeignPmSeatRow 同一判据）的 inCount/inQuestions/unread 不进头部 totals——
+	// 头部取数面收敛（wake-gate-source-unify 单①，2026-11-29）：他会话管家行（瘦身行，
+	// isForeignPmRoleRow 同一判据）的 inCount/inQuestions/unread 不进头部 totals——
 	// 「不跟踪他项目，只留可见性」；行仍渲染（活窗区/挂账区照旧）。与 boardChangeKey
 	// 头部段取数面同源（同判据），禁止再出现「头部动、键不动」。
 	const isForeign = (r: TabRecord): boolean =>
 		opts?.homeProject !== undefined &&
-		isForeignPmSeatRow(r, {
+		isForeignPmRoleRow(r, {
 			homeProject: opts.homeProject,
 			...(opts.foreignPmRegistryPath ? { registryPath: opts.foreignPmRegistryPath } : {}),
 		});
-	// 瘦身判据（单⑤）：引用映射在场即消费引用（零读盘），否则回落 isForeignPmSeatRow
+	// 瘦身判据（单⑤）：引用映射在场即消费引用（零读盘），否则回落 isForeignPmRoleRow
 	// 自取路径（旧行为，装配链未接线时兼容）。
 	const slimByLabels = (r: TabRecord): boolean =>
 		opts?.foreignPmLabelMap
-			? isForeignPmSeatRowByLabels(r, opts.foreignPmLabelMap, opts.homeProject)
+			? isForeignPmRoleRowByLabels(r, opts.foreignPmLabelMap, opts.homeProject)
 			: isForeign(r);
-	// 头部取数面收敛（单①）：他席管家席行的 inCount/inQuestions/unread 不进头部 totals
+	// 头部取数面收敛（单①）：他会话管家行的 inCount/inQuestions/unread 不进头部 totals
 	//（「不跟踪他项目，只留可见性」）——**只收敛计数面，行仍渲染**（活窗区/挂账区照旧，
 	// 瘦身形态不变）；与 boardChangeKey 头部段取数面同源（同判据），禁止「头部动、键不动」。
 	const view = [...zones.live, ...zones.debt];
@@ -1302,7 +1296,7 @@ function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 	if (prefiltered.length === 0) {
 		// 格式终稿残留清理①（2026-11-24）：头部行全链路唯一——空表也只头部一行，
 		// 不再追加 countsLine 同文重复；存活核对只在失平/tmux 不可用时输出（全平静默）。
-		//（本席单行化后空表早退不再有 selfRow 例外：本席行即 registry 行，空 registry
+		//（本会话单行化后空表早退不再有 selfRow 例外：本会话行即 registry 行，空 registry
 		// 即真无行，不再为自监控行破例——2026-11-26 取数面归一单③。）
 		const o = opts?.ownership;
 		const ownershipLine = o
@@ -1319,40 +1313,31 @@ function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 	}
 	// 定宽对齐列（④）：先拼原始列，再按各列最大显示宽度补空格（汉字宽 2）。
 	const identityOf = opts?.identityOf ?? (() => "" as IdentityTag);
-	// 本席单行化（2026-11-26 归一单③）：本席判定集与身份由装配出口传入——本席窗
+	// 本会话单行化（2026-11-26 归一单③）：本会话判定集与身份由装配出口传入——本会话窗
 	// 即 registry 行，渲染层只按 selfIds 命中换身份/预算标记，不再渲染第二行。
 	const selfIds_ = opts?.selfIds;
-	// 本席行退出 label 查询输出（tab-board-debtids 单 ②）：判定集在行循环前取出，
+	// 本会话行退出 label 查询输出（tab-board-debtids 单 ②）：判定集在行循环前取出，
 	// 供 labelFiltered 短路（不依赖 opts 自身可选链短路歧义）。
 	const labelFiltered_ = opts?.labelFiltered === true;
 	const selfIdentityTag = opts?.selfIdentityTag;
 	const selfBudget = opts?.selfBudget;
 	// collapse=false（--full/--detail）：全史展开（历史行仍可查，行为不变）；默认 = 活窗+挂账区。
 	const listRows = opts?.collapse === false ? prefiltered : view;
-	// 拍板单③：序号列只在提供了 windowIdByLabel/tabIdByLabel 时出现（tab_board 全量视图）。
-	// tab-id 口径（TAB-IDENTITY 规则 7，2026-11-30）：列值 = T 号（tabIdByLabel 取数）；
-	// 行尚无 T 号（惰性待发）→ 回退 @N（windowIdByLabel）如实呈现（不猜号）。
-	const windowIdByLabel = opts?.windowIdByLabel instanceof Map ? opts.windowIdByLabel : undefined;
+	// 序号列（tab-id 口径，TAB-IDENTITY 规则 7；窗 id 退役单 2026-12-01 归一）：
+	// 列值 = T 号（tabIdByLabel 取数）；行尚无 T 号（惰性待发）→ 如实显「—」（不猜号）。
+	// 序号列在场 = tabIdByLabel 或归属模型在场（tab_board 全量视图）。
 	const tabIdByLabel = opts?.tabIdByLabel instanceof Map ? opts.tabIdByLabel : undefined;
-	// 序号列在场（windowIdByLabel/tabIdByLabel/ownershipModel 在场即出现）；所见即所寻址。
 	const showIndex =
-		opts?.windowIdByLabel !== undefined ||
+		tabIdByLabel !== undefined ||
 		(opts?.ownershipModel?.available === true && opts.ownershipModel.windowIdByLabel.size > 0);
 const indexCol = (label: string): string => {
 		if (!showIndex) return "";
-		// T1561 修复：T 号/窗号键 = registry 原名（翻译后 label 不在映射键集）。
-		const tid = tabIdByLabel?.get(label);
-		if (tid !== undefined) return tid;
-		const wid = modelIndexOf(label);
-		return wid === undefined ? "—" : wid;
+		// T 号键 = registry 原名（翻译后 label 不在映射键集——T1561 修复口径保留）。
+		return tabIdByLabel?.get(label) ?? "—";
 	};
-	// 序号列模型出口（2026-11-25 双视角归一单）：@N 口径——label → tmux windowId
-	// （windowIdByLabel 单一真源）；取不到 → undefined（渲染层显「—」，如实留缺不猜）。
-	const modelIndexOf = (label: string): string | undefined =>
-		opts?.windowIdByLabel?.get(label);
-	// 标签列瘦身（2026-12-01 用户拍板）：只显任务 slug——①寻址段前缀（T 号/@N·）退役
-	//（序号列已承担寻址，「所见即所寻址」由序号列独任）；②proj·seat 段退役（身份列已
-	// 承担席位）；③尾部 (sessionId) 短 id 退役（内部寻址信息不示人）。取数 = 行 label
+	// 标签列瘦身（2026-12-01 用户拍板）：只显任务 slug——寻址段前缀（T 号）退役
+	//（序号列已承担寻址，「所见即所寻址」由序号列独任）；②proj·role 段退役（身份列已
+	// 承担角色）；③尾部 (sessionId) 短 id 退役（内部寻址信息不示人）。取数 = 行 label
 	//（窗名真值）按 · 分隔取尾段；无 · 分隔回退原 label（不硬造）；空 label 回退原值。
 	// tmux 窗名四段形态（formatWindowName）不动——窗名承担 tmux 侧寻址职责，受众不同。
 	const labelSlugOf = (r: TabRecord): string => {
@@ -1373,18 +1358,18 @@ const indexCol = (label: string): string => {
 		lastReply: string;
 	}
 	const rows: RowCols[] = [];
-	// 本席单行化（2026-11-26 取数面归一单③）：selfRow 自监控行整体退役——本席窗
+	// 本会话单行化（2026-11-26 取数面归一单③）：selfRow 自监控行整体退役——本会话窗
 	// 只渲染一行（即其 registry 行），轮数/时长/上下文经 selfBudget 并入该行。
 	// 预算标记退役归因（budget-tag-retire 2026-11-27，防复活）：写者 handlers 记账链
 	// 与读者 board 渲染链同监听 input 事件、执行顺序无约定 → 渲染先跑读到上回合
 	// 遗留计数（脏快照）；标记退役=读者消失=竞态面消灭。所有权边界原则：呈现面读
 	// 跨模块写状态前必须自问「这值在我读到时还成立吗」。
 	for (const r of [...listRows].sort((a, b) => urgencyRank(a) - urgencyRank(b))) {
-		// 本席行退出 label 查询输出（tab-board-debtids 单 ②）：源头剔除（列宽计量前），
-		// label 过滤命中时本席行完全不进表体。
+		// 本会话行退出 label 查询输出（tab-board-debtids 单 ②）：源头剔除（列宽计量前），
+		// label 过滤命中时本会话行完全不进表体。
 		if (labelFiltered_ && selfIds_ != null && selfIds_.has((r as { sessionId?: string }).sessionId ?? r.label)) continue;
 		const isSelf = selfIds_ != null && selfIds_.has((r as { sessionId?: string }).sessionId ?? r.label);
-		// 跨项目管家行瘦身（pm-row-minimal 单）：他席管家席行只留「活着没有」——
+		// 跨项目管家行瘦身（pm-row-minimal 单）：他会话管家行只留「活着没有」——
 		// 状态（含 ⚠异常/投影缺失标记，异常列行为不变——filterAnomalyLabelsByScope
 		 // 已按域过滤指纹，此处呈现面照旧）；工作列与 wallclock 列全去。
 		const slimForeignPm =
@@ -1399,7 +1384,7 @@ const indexCol = (label: string): string => {
 		const phase = `${mechPhaseOf(r)}${r.orphanDeliveryRow ? "（孤儿账）" : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}` +
 			(isAnomalousRow(r, opts) ? " · ⚠异常" : "");
 		rows.push({
-			// T1561 修复：序号列取数键 = registry 原名（翻译后 label 不在 windowIdByLabel/tabIdByLabel 键集）。
+			// T1561 修复：序号列取数键 = registry 原名（翻译后 label 不在 tabIdByLabel 键集）。
 			index: indexCol((r as { registryLabel?: string }).registryLabel ?? r.label),
 			// 身份列去方括号（2026-12-01 用户拍板）：tag 值域本身已含方括号语义的历史
 			// 惯例（测试文案 [工人] 等）——纯显示，无解析依赖；直接用 tag 原值。
@@ -1425,10 +1410,10 @@ const indexCol = (label: string): string => {
 	// 紧急度排序（§15：⚑提问 > 活窗 > 欠账），--full/--detail 同序。
 	// 列宽 = 各列最大显示宽度（表头参与计量）。
 	// 表头列终稿（2026-11-24 拍板严格归一）：序号|身份|标签|状态|对话轮数|运行时长|上下文|备注
-	// 单一列集，无项目列双轨（他项目信息走 --full）；序号列由 windowIdByLabel 在场与否决定。
-	// 标签列形态沿革：序号化三件套②（2026-11-24）`@N·窗名` → tab-id 单（2026-11-30）
+	// 单一列集，无项目列双轨（他项目信息走 --full）；序号列由 tabIdByLabel/归属模型在场与否决定。
+	// 标签列形态沿革：序号化三件套②（2026-11-24 寻址段）→ tab-id 单（2026-11-30）
 	// `T 号·label` + 追加②b 短 session id → **标签列瘦身（2026-12-01 用户拍板）只显任务
-	// slug**（四重冗余清零：tabId· 前缀与序号列重复、proj·seat 段与身份列重复、尾部
+	// slug**（四重冗余清零：tabId· 前缀与序号列重复、proj·role 段与身份列重复、尾部
 	// sessionId 内部寻址信息）；（旧 displayLabel / displayLabelWithSid 包装随本单退役，
 	// 沿革见 git blame。）
 	// 十列终稿（派遣上下文回带单⑤，2026-11-25 拍板）：
@@ -1450,7 +1435,7 @@ const indexCol = (label: string): string => {
 	// 图例行退役（2026-11-24 格式终稿：两行搞定——头部计数+表体；图例语义并入列名）。
 	const lines: string[] = [header, renderCols(headCells)];
 	for (const row of rows) {
-		// 本席行已在源头剔除（列宽计量前）；此处不再二次判。
+		// 本会话行已在源头剔除（列宽计量前）；此处不再二次判。
 		lines.push(renderCols(headCells.map((_, i) => cellOf(row, i))));
 	}
 	// ⚑/异常/欠账非零项目 rollup 行（仅 steward 视角展开；零项项目 rollup 行不出现）。
@@ -1498,8 +1483,8 @@ const indexCol = (label: string): string => {
 	if (opts?.ownership) {
 		const o = opts.ownership;
 		// 存活核对三态（2026-11-24 归属判定重构单，机械一致拍板①）：失平只在
-			// 本席归属窗集合内判定——活窗区行数 vs 本席归属窗数（registry 行窗 + 本席窗），
-		// 他项目窗/无关窗不进本席核对（旧口径数 tmux 全服务器窗 → 0≠6 式永久假失平，已废）。
+			// 本会话归属窗集合内判定——活窗区行数 vs 本会话归属窗数（registry 行窗 + 本会话窗），
+		// 他项目窗/无关窗不进本会话核对（旧口径数 tmux 全服务器窗 → 0≠6 式永久假失平，已废）。
 		if (!o.available) {
 			lines.push(`存活核对不可用（tmux 不可用；活窗计数保守沿用，未做归属判定）`);
 		} else if (ownershipMismatch(opts.ownershipModel, zones)) {
@@ -1525,9 +1510,9 @@ export function renderBoard(records: TabRecord[], opts?: BoardRenderOpts): strin
  * 对话轮数/运行时长/上下文 三个 wallclock 派生列）+ 历史/欠账折叠计数。与渲染面
  * 同源（消费同一 rows/集合），覆盖台账/快照行（投影指纹行集不含 ledger-only 行——
  * 渲染可见而指纹失明的差异即由此补齐）；wallclock 漂移天然不翻转。
- * **瘦身列集（pm-row-minimal 单）**：他席管家席行（isForeignPmSeatRow）的工作列
+ * **瘦身列集（pm-row-minimal 单）**：他会话管家行（isForeignPmRoleRow）的工作列
  * 已不渲染，行键同步只留标签|状态——瘦身行只剩状态列，状态不变则指纹不变
- * （任务/待处置/最后回复对他席管家行不再是变化源，不引入新的漂移面）。
+ * （任务/待处置/最后回复对他会话管家行不再是变化源，不引入新的漂移面）。
  * 呈现面判变（wakeDeliveryForm changeKey）据此比对，投递内容仍用全文。
  * **段集形态（wake-gate-source-unify 单②，2026-11-29 用户拍板「不要只记 hash」）：**
  * `boardChangeSegments` 返回稳定段集（rows/live/debt/hist/debtN/liveN…），
@@ -1579,10 +1564,10 @@ export function boardChangeSegments(
 		list
 			.map((r) => {
 				const phase = `${mechPhaseOf(r)}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}${isAnomalousRow(r) ? " · ⚠异常" : ""}`;
-				// 瘦身列集（pm-row-minimal 单）：他席管家席行只留标签|状态（工作列已不渲染，
+				// 瘦身列集（pm-row-minimal 单）：他会话管家行只留标签|状态（工作列已不渲染，
 				// 同步不进键——状态不变则指纹不变）。
 				let cols: string;
-				if (opts?.homeProject !== undefined && isForeignPmSeatRow(r, { homeProject: opts.homeProject, ...(opts.registryPath ? { registryPath: opts.registryPath } : {}) })) {
+				if (opts?.homeProject !== undefined && isForeignPmRoleRow(r, { homeProject: opts.homeProject, ...(opts.registryPath ? { registryPath: opts.registryPath } : {}) })) {
 					cols = [r.label, phase].join("|");
 				} else {
 					// 判变键不含时长段（相对时间每 tick 变化，会把同状态判成变化）：不传 nowMs
@@ -1593,10 +1578,10 @@ export function boardChangeSegments(
 				return `row:${cols.length > CHANGE_SEG_MAX ? cols.slice(0, CHANGE_SEG_MAX - 1) + "…" : cols}`;
 			})
 			.sort();
-	// 头部计数段（单①：与 renderBoard 头部 totals 取数面同源——他席管家行不进
+	// 头部计数段（单①：与 renderBoard 头部 totals 取数面同源——他会话管家行不进
 	// pending 段；键动 ⇔ 头部动，物理同源）。
 	const visible = [...live, ...debt].filter(
-		(r) => !(opts?.homeProject !== undefined && isForeignPmSeatRow(r, { homeProject: opts.homeProject, ...(opts.registryPath ? { registryPath: opts.registryPath } : {}) })),
+		(r) => !(opts?.homeProject !== undefined && isForeignPmRoleRow(r, { homeProject: opts.homeProject, ...(opts.registryPath ? { registryPath: opts.registryPath } : {}) })),
 	);
 	const pendingTotal = visible.reduce((a, r) => a + countsOf(r).inCount, 0);
 	const counters = [
@@ -1622,9 +1607,9 @@ export function boardChangeSegments(
  * 且无快照活跃/无主/死账/未判定）时调用方静默，不输出此行。
  */
 /**
- * 存活核对三态判定（2026-11-24 归属判定重构单）：失平 = 活窗区行数 ≠ 本席归属窗数。
- * 本席归属窗集合 = registry 行持有的存活窗 + 本席窗（TMUX_PANE 自证）；他项目窗/
- * 无关窗不进集合（机械一致拍板①：核对只在「本席可归属」域内）。模型缺省
+ * 存活核对三态判定（2026-11-24 归属判定重构单）：失平 = 活窗区行数 ≠ 本会话归属窗数。
+ * 本会话归属窗集合 = registry 行持有的存活窗 + 本会话窗（TMUX_PANE 自证）；他项目窗/
+ * 无关窗不进集合（机械一致拍板①：核对只在「本会话可归属」域内）。模型缺省
  *（tab_board 旧路径/单测未供）→ 不判（保守静默，不误报失平）。
  */
 function ownershipMismatch(
@@ -1632,16 +1617,21 @@ function ownershipMismatch(
 	zones: { live: TabRecord[] },
 ): boolean {
 	if (!m?.available) return false;
-	return zones.live.length !== selfOwnedWindowCount(m, zones.live.map((r) => r.label));
+	// 查表键 = registryLabel ?? label（board-same-view 单③，2026-12-01）：活窗区行
+	// label 是窗名真值（T 形态，displayLabelFix 改写），registry 键是原 label——
+	// 按 label 裸查表会 miss，把行窗不认作归属窗 → 本会话环境恒失平常驻噪音
+	//（用户实证第 4 问）。与 T1561/identityOf 同款键族，标签同源化归一。
+	return zones.live.length !==
+		selfOwnedWindowCount(m, zones.live.map((r) => r.registryLabel ?? r.label));
 }
 
-/** 失平核对行（本席归属域口径）：活窗区 vs 本席归属窗，失平才输出。 */
+/** 失平核对行（本会话归属域口径）：活窗区 vs 本会话归属窗，失平才输出。 */
 function selfOwnedMismatchLine(m: WindowOwnershipModel, zones: { live: TabRecord[] }): string {
-	const owned = selfOwnedWindowCount(m, zones.live.map((r) => r.label));
+	const owned = selfOwnedWindowCount(m, zones.live.map((r) => r.registryLabel ?? r.label));
 	const live = zones.live.length;
 	return (
-		`存活核对：活窗区 ${live} ${live === owned ? "=" : "≠"} 本席归属窗 ${owned}` +
-		`（registry 行窗 + 本席窗；他项目窗不在核对域）` +
+		`存活核对：活窗区 ${live} ${live === owned ? "=" : "≠"} 本会话归属窗 ${owned}` +
+		`（registry 行窗 + 本会话窗；他项目窗不在核对域）` +
 		(live > owned ? ` · 多 ${live - owned} 行（窗已关或无归属）` : owned > live ? ` · 少 ${owned - live} 行（窗在而看板无行）` : "")
 	);
 }
@@ -1811,7 +1801,7 @@ export interface LedgerStructuredTab {
 	label: string;
 	project: string;
 	status: string;
-	seat?: "pm" | "worker";
+	role?: "pm" | "worker";
 	pendingQuestions?: number;
 	deliveries: LedgerDelivery[];
 }
@@ -1822,7 +1812,7 @@ export interface LedgerStructuredView {
 	summary: { total: number; running: number; pendingDeliveries: number; pendingQuestions: number };
 	tabs: LedgerStructuredTab[];
 	reconcile?: { lostDeliveries: number; reportedThisRun: number; tabs: string[]; skipped?: string };
-	/** 计数一路化单③（2026-11-29）：哨兵互核缺口面（缺口必报警；一致 = 字段缺席）。 */
+	/** 计数一路化单③（2026-11-29）：哨兵互核缺口面（缺口必报警；一致 = 字段缺失）。 */
 	sentinel?: { gaps: number; byDirection?: [string, number][]; alertedThisRun?: number; skipped?: string };
 }
 
@@ -1866,12 +1856,12 @@ export function structuredLedgerView(
 				const manual = (rec as DeliveryRecord & { manual?: boolean }).manual === true;
 				deliveries.push({ id: rec.id, kind: rec.kind, state: rec.disposition, ...(rec.summary ? { summary: rec.summary } : {}), ...(rec.settledAt ? { settledAt: rec.settledAt } : {}), ...(manual ? { manual: true } : {}) });
 			}
-			const seat = (t as LedgerTab & { registrySeat?: "pm" | "worker" }).registrySeat;
+			const role = (t as LedgerTab & { registryRole?: "pm" | "worker" }).registryRole;
 			return {
 				label: t.label,
 				project: t.project,
 				status: t.status,
-				...(seat ? { seat } : {}),
+				...(role ? { role } : {}),
 				...(t.pendingQuestions ? { pendingQuestions: t.pendingQuestions } : {}),
 				deliveries,
 			};
@@ -1903,7 +1893,7 @@ export const LEDGER_OUTPUT_SCHEMA = {
 					label: { type: "string" as const },
 					project: { type: "string" as const },
 					status: { type: "string" as const },
-					seat: { type: "string" as const, enum: ["pm", "worker"] },
+					role: { type: "string" as const, enum: ["pm", "worker"] },
 					pendingQuestions: { type: "number" as const },
 					deliveries: {
 						type: "array" as const,
@@ -1981,11 +1971,11 @@ export interface LedgerTab {
 	deliveryRecords?: DeliveryRecord[];
 	/** 未处置投递（单 2 可发现性，board.ts 取数并入）：逐条带 id + 机械摘要。 */
 	pendingDeliveries?: { id: string; kind: string; settledAt?: string; summary?: string }[];
-	/** 来源叠注（annotateRegistrySource 并入；structuredLedgerView 的 seat 取数面）。 */
-	registrySeat?: "pm" | "worker";
+	/** 来源叠注（annotateRegistrySource 并入；structuredLedgerView 的 role 取数面）。 */
+	registryRole?: "pm" | "worker";
 	/** 存活反投影·标签同源化：label 为 tmux 窗名真值时保留的 registry 原 label。 */
 	registryLabel?: string;
-	/** 本席行窗 id 回填（board-assembly-regression 单②）：TMUX_PANE 自证，内存视图。 */
+	/** 本会话行窗 id 回填（board-assembly-regression 单②）：TMUX_PANE 自证，内存视图。 */
 	windowId?: string;
 	timeline: TabTimelineEvent[];
 }
@@ -2209,50 +2199,50 @@ export function refreshNeeded(liveCardText: string | undefined, freshText: strin
 }
 
 /* ------------------------------------------------------------------ */
-/* 唤醒席位门禁（补录三十·追加单，2026-11-17 拍板 B）                    */
+/* 唤醒角色门禁（补录三十·追加单，2026-11-17 拍板 B）                    */
 /* ------------------------------------------------------------------ */
 
 /**
- * 唤醒席位门禁（纯函数；idle tick 与 input 搭便车两条注入线同用一判）。
+ * 唤醒角色门禁（纯函数；idle tick 与 input 搭便车两条注入线同用一判）。
  * 沿革：
  *  - 补录三十·追加单（2026-11-17 拍板 B）：原「被派遣 tab 不做 idle 推送」一刀切
- *    改为按 registry 钉座判——原「!dispatched → allow(origin)」是 identity 未区分
+ *    改为按 registry 钉定角色判——原「!dispatched → allow(origin)」是 identity 未区分
  *    「手动窗 vs 派遣方」时代的产物。
- *  - board-seat-visibility（2026-11-27 夜用户拍板）：**看板注入只有 PM 席可见**。
+ *  - board-role-visibility（2026-11-27 夜用户拍板）：**看板注入只有 PM可见**。
  *    手动新增的窗口（无身份进程，= 本扩展看不见的手动 pi）与工人一律禁言；
  *    「工人兼派遣来源」不再放行（2026-11-24「无身份≠PM」null 行语义改 worker 后
  *    本函数 !dispatched 分支未跟上，手动窗因此漏看板——本单收严）。工人的看板
- *    需求由 /tab-board 手动查询保留（人的通道，不受席位门禁），不进注入。
+ *    需求由 /tab-board 手动查询保留（人的通道，不受角色门禁），不进注入。
  * 现行四态：
- *   ① 钉座 seat=pm → 放行（PM 席须能自我唤醒看板；先于手动窗判定——PM 行
+ *   ① 钉定角色 role=pm → 放行（PM须能自我唤醒看板；先于手动窗判定——PM 行
  *      可能无 originSessionId，dispatched=false 但已任命，不能误杀）；
- *   ② dispatched=false（手动窗/无身份进程，无行或行无钉座）→ deny
+ *   ② dispatched=false（手动窗/无身份进程，无行或行无钉定角色）→ deny
  *      （unmanaged-window）；
- *   ③ 钉座 seat=worker → deny（worker-pinned，一律禁言）；
- *   ④ 无 seat 字段老记录/读不到 → 保守 deny（legacy-no-seat）。
+ *   ③ 钉定角色 role=worker → deny（worker-pinned，一律禁言）；
+ *   ④ 无 role 字段老记录/读不到 → 保守 deny（legacy-no-role）。
  *   ④ 否决必须留痕（调用方以返回 reason 落 wake-gate 事件，source 标明注入线）。
  * 注入内容防线不在此函数：推送内容仍只含看板、不携带正文（pushBoard 既有纪律）。
  */
-export interface IdleSeatGateInput {
+export interface IdleRoleGateInput {
 	/** 派遣形态在身（身份单账本：selfTabRecord 命中行；false = 手动窗/无身份进程）。 */
 	dispatched: boolean;
-	/** registry 钉座（readPinnedSeat）；undefined = 老记录/读不到 → 保守禁言。 */
+	/** registry 钉定角色（readPinnedRole）；undefined = 老记录/读不到 → 保守禁言。 */
 	pinned: "pm" | "worker" | undefined;
 }
 
-export function idleSeatGate(i: IdleSeatGateInput): { allow: boolean; reason: string } {
+export function idleRoleGate(i: IdleRoleGateInput): { allow: boolean; reason: string } {
 	// PM 任命先于手动窗判定：PM 行可能无 originSessionId（dispatched=false），
-	// 只看钉座——已任命即放行。
+	// 只看钉定角色——已任命即放行。
 	if (i.pinned === "pm") return { allow: true, reason: "pinned-pm" };
 	// 手动窗（无 registry 行）≠ origin：origin 指派遣方，无行进程不是（2026-11-24
 	// 「无身份≠PM」同款语义；2026-11-27 收严单落实为看板注入禁言）。
 	if (!i.dispatched) return { allow: false, reason: "unmanaged-window" };
 	if (i.pinned === "worker") return { allow: false, reason: "worker-pinned" };
-	return { allow: false, reason: "legacy-no-seat" };
+	return { allow: false, reason: "legacy-no-role" };
 }
 
 /* ------------------------------------------------------------------ */
-/* 会话异常态暂停注入（席位修复单②，2026-11-18 拍板）                    */
+/* 会话异常态暂停注入（角色修复单②，2026-11-18 拍板）                    */
 /* ------------------------------------------------------------------ */
 
 /**
@@ -2292,7 +2282,7 @@ export function errorPauseGate(i: ErrorPauseGateInput): { paused: boolean; reaso
  * 违规降级门（纯函数；与 errorPauseGate 同架构三件套：board idle 短路 +
  * watchdog 唤醒同判 + 拒绝必留痕）。
  *
- * 背景（2026-11-18 上午实证）：PM 席连续 16 次长动作硬扛只读查证，吃满软提醒仍
+ * 背景（2026-11-18 上午实证）：PM连续 16 次长动作硬扛只读查证，吃满软提醒仍
  * 不收敛。软提醒是**回合内**信号、零代价；层 A（启动注入，violation-state.ts）
  * 治「回合间失忆」，本门治「知道但不动」——把升级档之后的 idle 唤醒**降级**：
  * 仍放行唤醒（变化不该被吞），但少给一句「请处置或继续」的继续硬扛许可，改写为
@@ -2395,38 +2385,38 @@ export function wakeDeliveryForm(i: WakeDeliveryDecisionInput): "turn" | "tail" 
 }
 
 /* ------------------------------------------------------------------ */
-/* 监督席门禁（origin 席位件：回合预算 / watchdog，2026-11-17 家族收口单） */
+/* 监督门禁（origin 角色件：回合预算 / watchdog，2026-11-17 家族收口单） */
 /* ------------------------------------------------------------------ */
 
 /**
- * 监督席门禁（纯函数）：判定本进程是否该启用「origin 侧自我监督组件」
+ * 监督门禁（纯函数）：判定本进程是否该启用「origin 侧自我监督组件」
  * （回合预算软提醒、watchdog 常驻扫描）。
  *
  * 背景（「派遣标记一刀切」家族，2026-11-17 用户拍板收口）：这些组件原用
- * `!dispatched`（env 标记时代的一刀切）——派遣 tab 升格为 PM/origin 席后仍被当作
- * 工人禁用，实证后果：①PM 席零预算提醒 ②PM 席名下 ⚑ 滞留 1.5h 无人催办
- * （watchdog 缺位）。拍板口径 = 按**席位**判，与 idleSeatGate 同一套钉座语义：
- *   ① 无派遣标记 → origin 席：启用；
- *   ② 钉座 seat=pm → 启用（PM 收任务书仍是 pm，钉座恒定性见 seatOf）；
- *   ③ 钉座 seat=worker → 不启用（工人受 toolPolicy 约束，预算管的是指挥席；
+ * `!dispatched`（env 标记时代的一刀切）——派遣 tab 升格为 PM/origin后仍被当作
+ * 工人禁用，实证后果：①PM零预算提醒 ②PM名下 ⚑ 滞留 1.5h 无人催办
+ * （watchdog 缺位）。拍板口径 = 按**角色**判，与 idleRoleGate 同一套钉定角色语义：
+ *   ① 无派遣标记 → origin：启用；
+ *   ② 钉定角色 role=pm → 启用（PM 收任务书仍是 pm，钉定角色恒定性见 roleOf）；
+ *   ③ 钉定角色 role=worker → 不启用（工人受 toolPolicy 约束，预算管的是指挥角色；
  *      tab 侧自身异常走 errorWatcher 原路）；
- *   ④ 无 seat 字段老记录/读不到 → 保守回退现行为（不启用），下次被供给写钉座
+ *   ④ 无 role 字段老记录/读不到 → 保守回退现行为（不启用），下次被供给写钉定角色
  *      后自然获得新语义（写点只 set-if-absent，不改历史）。
- * 注意 watchdog 的 `dispatched` 维度（派遣 vs origin）与席位维度是两回事，
+ * 注意 watchdog 的 `dispatched` 维度（派遣 vs origin）与角色维度是两回事，
  * 本函数只回答「要不要起监督件」，不动 dispatched 的任何含义。
  */
-export interface SupervisionSeatGateInput {
-	/** 派遣形态在身（身份单账本：selfTabRecord 命中行；false = origin 席，恒启用）。 */
+export interface SupervisionRoleGateInput {
+	/** 派遣形态在身（身份单账本：selfTabRecord 命中行；false = origin，恒启用）。 */
 	dispatched: boolean;
-	/** registry 钉座（readPinnedSeat）；undefined = 老记录/读不到 → 保守不启用。 */
+	/** registry 钉定角色（readPinnedRole）；undefined = 老记录/读不到 → 保守不启用。 */
 	pinned: "pm" | "worker" | undefined;
 }
 
-export function supervisionSeatGate(i: SupervisionSeatGateInput): { enabled: boolean; reason: string } {
+export function supervisionRoleGate(i: SupervisionRoleGateInput): { enabled: boolean; reason: string } {
 	// 无身份≠PM（2026-11-24 拍板）：dispatched 与无行进程不再同义——无行 = 裸 pi，
 	// 不装监督面（原 origin 分支语义被取代：origin 指派遣方，无行进程不是）。
 	if (!i.dispatched) return { enabled: false, reason: "unmanaged-window" };
 	if (i.pinned === "pm") return { enabled: true, reason: "pinned-pm" };
 	if (i.pinned === "worker") return { enabled: false, reason: "worker-pinned" };
-	return { enabled: false, reason: "legacy-no-seat" };
+	return { enabled: false, reason: "legacy-no-role" };
 }

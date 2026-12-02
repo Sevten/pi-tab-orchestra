@@ -24,7 +24,7 @@ Then just talk to your agent in natural language:
 
 > "Go fix the login bug in /path/to/api and report back when done."
 
-The agent calls `tab_spawn` to dispatch a new tab and keeps doing whatever else you asked. When the tab finishes, its reply appears in front of you as a card automatically (no extra LLM turn is spent); questions are tagged `@N` for you to answer directly with `@N <reply>`. Check `/tab-board` for the global picture any time, and `/tabs` to switch into a tab and take over yourself.
+agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的回复会作为卡片自动出现在你面前（不触发额外的 LLM 回合），问题会带提问编号（`@n`），你直接答 `@n <答复>` 即可送达该 tab（编号与 tmux 窗 id 无关）。随时 `/tab-board` 看全局，`/tabs` 切进 tab 亲自接管。
 
 ## A typical workflow
 
@@ -53,7 +53,7 @@ You (origin session)                     Background tab (independent pi process)
 
 **Supervision & disposition** — a resident watchdog watches only the five pure-anomaly signals (err-burst / provider-error / tool-void-burst / out-stuck / turn-hung); status reminders never alert, they only show up on the board. `tab_ack` is the disposition ledger for deliveries (delivered / owed / follow-up / abandoned); dead letters and GC are handled with a single `--void-stale` / `--gc-*`.
 
-**Everything managed by default** — any pi window running in tmux is automatically claimed into the board and the tool surface (source: "auto", within ~15s, at most 3 windows per beat) — no `/attach` needed. Only windows the user explicitly excludes are off-limits: `/detach <windowId>` (temporary or persistent, process untouched) or `PI_PPS_UNMANAGED_WINDOWS="@1,@5"` (persistent env exclusion). Non-pi windows (bash, vim, etc.) are out of scope.
+**默认全纳管** — 任何 tmux 里跑着的 pi 窗口都被自动认领进看板与工具面（来源标「自动」，约 15s 内，每拍至多 3 窗），无需 `/attach`；用户显式说「不让碰」的窗才例外：`/detach <tab>`（按 T 号或 label；临时/持久，进程不动）或 `PI_PPS_UNMANAGED_WINDOWS` env 持久排除（tmux 窗 id 形态——tmux 协议层自证）。非 pi 窗口（bash/vim 等）不在纳管范围。
 
 **Manual collaboration is a first-class citizen too** — `/tabs` to open/switch/close/exclude windows manually, `/attach` to re-manage a detached window, `/handoff` to switch the foreground with a mechanical handoff brief (an automatic receipt is generated when you come back), and `tab_reopen` to re-open an old session with zero injected messages, just for browsing.
 
@@ -77,11 +77,11 @@ You (origin session)                     Background tab (independent pi process)
 
 ## Prerequisites & caveats
 
-- pi must run inside tmux; otherwise tab features are unavailable (explicit error, no fallback)
-- A session file can be opened by at most one pi process at a time (ownership gatekeeper + fail-closed session locking; duplicate dispatches and double claims are refused)
-- **Use labels/project paths for persistent references; `@N` only for immediate actions on the window you're looking at right now** (decided 2026-11-29): `@N` is a tmux window id, not an index — after a session is replaced by `/resume` or `/new`, stale memories of "what @N was" are untrustworthy. Every windowId entry point verifies the live session inside the window (mechanical probe) and refuses mismatches, returning the true identity (label / project / seat / short session id) in the receipt
-- After upgrading the extension, reload pi / restart `pi-web-sessiond` (long-lived host processes don't refresh their module cache; the new watchdog self-checks versions and stops itself with a notice on mismatch)
-- Dependencies: tmux, and a globally installed pi
+- pi 必须运行在 tmux 内，否则 tab 功能不可用（明确报错，无降级）
+- 一个会话文件同时只能被一个 pi 进程打开（ownership 守门 + session 锁 fail-closed，重复派遣/双 claim 会被拒绝）
+- **tab 寻址 = T 号 / label / 项目路径；tmux 窗 id（`@N`/`%N`）已彻底退役**（2026-12-01 拍板，承接 2026-11-29 拍板与 TAB-IDENTITY 规格）：所有工具的目标参数是 `tab`（T 号、label 精确/唯一前缀、或项目路径）；传窗 id/pane id 明确拒绝且回执带真身份（该窗现行 T 号 + label，fail-closed 迁移自 2026-11-29 绑定核验）。T 号绑定 sessionId 而非窗口：换窗保号、换会话作废；`/resume`、`/new` 换掉会话后旧引用不可信——机械探针核验窗内现行 session，绑定不符拒绝；看板序号列即 T 号，所见即所寻址
+- 升级扩展后需重载 pi / 重启 `pi-web-sessiond`（长宿主进程的模块缓存不自动刷新；新版 watchdog 有版本自保，发现不一致会自停并提示）
+- 依赖：tmux、全局安装的 pi
 
 ## Documentation
 
@@ -91,19 +91,19 @@ Internal design docs (Chinese) live in the private workspace repo; this public r
 
 | Tool / command | One-liner |
 |---|---|
-| `tab_spawn` | dispatch a new tab (clean / adopt / carry; pin model & task boundary) |
-| `route` / `go` | switch with a relay envelope (required) / pure focus switch (zero delivery) — multi-window same-project addressing only accepts the steward seat (seat=pm); non-steward windows are marked "deputy" on the board |
-| `tab_message` | append a task to an existing tab (without interrupting its current turn) |
-| `tab_history` | pull a tab's process / dialogue / branch views (zero cooperation needed) |
-| `tab_steer` / `tab_abort` | interrupt with a correction / cancel the turn (process stays in its window) |
-| `tab_remodel` / `tab_urgent` | swap models in place / urgent wake via closed reason codes |
-| `tab_board` / `/tab-board` | deterministic lifecycle board (same name, same source) |
-| `tab_ack` | delivery disposition ledger (works online and offline) |
-| `tab_note` / `tab_reopen` | free-form notes / re-open an old session with zero injection |
-| `/tabs` / `/detach` / `/attach` | manual open/switch/close / exclude a window (process untouched) / re-manage |
-| `/handoff` / `/handoff back` | foreground switch with a brief / automatic receipt on return |
-| `/switch-here` / `/switch-project` | move in place / open a tab in another project |
-| `watchdog_events` | annotate alerts as real/false-alarm, accumulating threshold-calibration data |
+| `tab_spawn` | 派遣新 tab（clean / adopt / carry，可钉模型与任务边界） |
+| `route` / `go` | 带话切换（接力信封必填）/ 纯切现场（零投递）——同项目多窗只认管家正席（role=pm），非管家窗看板标「·副管家」 |
+| `tab_message` | 给已有 tab 追加任务（不打断当前回合） |
+| `tab_history` | 拉取 tab 的过程/对话/分支视图（零协作前提） |
+| `tab_steer` / `tab_abort` | 打断纠偏 / 中止回合（进程留窗） |
+| `tab_remodel` / `tab_urgent` | 原地换模型 / 封闭理由码紧急直唤 |
+| `tab_board` / `/tab-board` | 确定性生命周期看板（同名同源） |
+| `tab_ack` | 投递处置台账（活窗与离线皆可） |
+| `tab_note` / `tab_reopen` | 自由笔记 / 零注入重开旧会话 |
+| `/tabs` / `/detach` / `/attach` | 手动开关切换 / 排除纳管窗（进程不动）/ 重新纳管 |
+| `/handoff` / `/handoff back` | 带简报切前台 / 回切自动出回执 |
+| `/switch-here` / `/switch-project` | 原地迁项目 / 新项目开 tab |
+| `watchdog_events` | 标注告警真伪，攒阈值校准数据 |
 
 Naming note: `tab_spawn` is the canonical name for dispatching — after the v2 narrowing it only spawns new child tabs and no longer "switches" the current session; the old `switch_project` name survives only as a deprecated schema-compatible alias. `return_project` / `ask_user` are retired: delivery is the extension's mechanical duty — a tab ending its turn IS the delivery.
 
@@ -117,7 +117,18 @@ The commanding seat (origin / PM seat) counts **non-read-only tool calls** per t
 - Legacy config compatibility: `longTools` (blacklist semantics) merges into `exemptTools` as a union — no crash, never becomes "all exempt"; `hardThreshold` / `maxConsecutiveBlocks` are retired and silently ignored.
 - The watchdog's activation follows the same seat criterion (PM seats also run a watchdog; pure worker seats don't — tab-side anomalies go through the errorWatcher path instead).
 
-### Violation governance, two layers
+- **计数口径 = 豁免制**：豁免 `read/grep/find/ls` 与本扩展自有工具（`tab_*`/`tab_ledger`/
+  `list_*`/`route`/`go` 等），**未列出的工具一律计数**（含 bash/edit/write 与任何第三方
+  扩展工具如 web_search/MCP）。
+- **启用口径 = 角色**：origin 与 registry 角色 `role=pm` 启用；纯 worker 不启用
+  （受 toolPolicy 约束）；无钉座老记录保守回退不启用。
+- 配置优先级：env `PI_TAB_ORCHESTRA_ORIGIN_BUDGET`（JSON 整体覆盖）>
+  项目级 `.pi/origin-budget.json` > 内置默认；字段：`enabled` / `softThreshold` /
+  `exemptTools`。**显式关闭**：`{"enabled": false}`（文件或 env）。
+- 老配置兼容：`longTools`（黑名单语义）按并集并入 `exemptTools`，不崩、不会变成全豁免；
+  `hardThreshold` / `maxConsecutiveBlocks` 已退役，静默容忍忽略。
+- watchdog 启用口径同此角色判据（PM 也起 watchdog；纯 worker 不起，tab 侧异常走
+  errorWatcher 原路）。
 
 The soft reminder is a **within-turn** signal (counters reset each turn) — in practice a PM seat kept powering through 16 front-loaded reminders in one turn, partly because of "amnesia between turns". Two layers close that gap:
 
@@ -151,18 +162,18 @@ node scripts/e2e-route.ts         # real-machine e2e example (isolated tmux sock
 
 | Script | What it guards (change the assertions in the same commit if the behavior changes) |
 |---|---|
-| `smoke-17.ts` | envelope structure (required fields / missing-field dash / truncation markers), §6 disposition ledger (record → ack five outcomes → idempotency → open items), §8-4 system notification enqueue |
-| `smoke-align.ts` | COMM-ARCH-V2 alignment: recipient lists, lazy-injection budget folding, dead-letter semantics, `from=user` authorship markers |
-| `smoke-board.ts` | `tab_board` tool path ≡ `/tab-board` command path, line by line (+ non-empty rendering, and a negative control: missing ownership must produce a diff) |
-| `smoke-board-zones.ts` | board three-zone presentation (live / debt / folded history) + liveness-check row semantics |
-| `smoke-counts.ts` | injection surface is zero-rewrite (prefix bytes unchanged, zero `context_edit`), `turn_end` boundary, `countsLine` as the ⚑ source of truth |
-| `smoke-delivery.ts` | `agent_settled` → mechanical delivery full loop (three kinds + unclassified fallback) |
-| `smoke-downlink.ts` | window creation vs. delivery separation, task book injected verbatim, exactly-once pickup, per-session queue isolation, downlink TTL cleanup |
-| `smoke-guard20-coexist.ts` | guard 20 narrowing × seat uniqueness (PM coexisting with a live worker of the same repo is allowed, PM is not relaxed, worker × worker is mutually exclusive) |
-| `smoke-origin-budget.ts` | origin turn budget: on a config-free fixture the 3rd long action emits a soft reminder without blocking; legacy config fields are tolerated and ignored |
-| `smoke-retire.ts` | **retired ≠ removed**: three retired surfaces are still registered in the runtime registry, description = retirement semantics, `execute` has no delivery side effects (zero delivery primitives in-body), `--close` preserved, harvest removed, settle wired |
-| `smoke-seat-pm.ts` | SEAT-SINGLE-PM path A: a live steward seat in the same project refuses a new PM seat; `go` focus switch does zero downlink |
-| `events-smoke.ts` | event log vs. legacy storage on a real machine (`downlink`/`consume` same id, same order) |
+| `smoke-17.ts` | 信封结构化（必需字段/缺字段留 —/截断标记）、§6 处置台账（入账→ack 五档→幂等→open item）、§8-4 系统通知入队 |
+| `smoke-align.ts` | COMM-ARCH-V2 对齐：接收人列表、懒注入预算折叠、死信口径、`from=user` 作者标记 |
+| `smoke-board.ts` | `tab_board` 工具路径 ≡ `/tab-board` 命令路径逐行一致（+ 非空渲染、缺 ownership 必生差异的否定对照） |
+| `smoke-board-zones.ts` | 看板三区呈现（活窗区/挂账区/历史折叠）+ 存活核对行口径 |
+| `smoke-counts.ts` | 注入面零改写（前缀字节不变、零 `context_edit`）、`turn_end` 边界、⚑ 计数真源 `countsLine` |
+| `smoke-delivery.ts` | `agent_settled` → 机械投递全回路（三种 kind + 未分类兜底） |
+| `smoke-downlink.ts` | 建窗与投递分离、任务书原样注入、取件恰好一次、队列按会话隔离、下行 TTL 收尾 |
+| `smoke-guard20-coexist.ts` | 护栏 20 收窄 × 角色唯一（PM 与同仓活工人共存放行、PM 不放松、工人×工人互斥） |
+| `smoke-origin-budget.ts` | origin 回合预算：无配置场地第 3 次长动作出软提醒且不拦截、老配置字段容忍忽略 |
+| `smoke-retire.ts` | **退役≠移除**：三个退役面在**运行时注册表**里仍注册、description 即退役口径、`execute` 无投递副作用（体内零投递原语）、`--close` 保留、harvest 撤除、settle 接 |
+| `smoke-role-pm.ts` | ROLE-SINGLE-PM 路径 A：同项目活管家时拒开新管家、`go` 切焦零下行 |
+| `events-smoke.ts` | 事件日志与旧存储真机对照（`downlink`/`consume` 同 id 同序） |
 
 **Not in `npm run smoke`** (need tmux / a real model, so manual as needed; or classification pending):
 

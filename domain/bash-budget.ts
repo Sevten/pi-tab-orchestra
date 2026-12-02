@@ -2,12 +2,12 @@
  * bash-budget — bash 预算闸门（2026-11-22 用户拍板，方案 A 定稿；2026-11-25 豁免通道重构）。
  *
  * 本单是 origin-budget 软提醒家族的**硬闸门**延伸（discipline-notice 域，
- * 3db3c71 同域）：origin/PM 席每回合 bash 调用预算 3 次，第 4 次起拒绝执行
+ * 3db3c71 同域）：origin/PM每回合 bash 调用预算 3 次，第 4 次起拒绝执行
  * （不跑命令）并返回教育文案；豁免通道 = 常驻极简工具 `bash_budget_exempt`
  * （无副作用，本回合 +2 次额度、每回合 1 次、不叠加；在 session_start 一次
  * 注册，前缀稳定、缓存友好，不做渐进式披露）。尽后硬拒绝。worker tab 不受限
  * （toolPolicy 约束面）。现有纪律卡（事前 discipline-notice）与升级警告对
- * origin 席退役——拒绝文案承载全部教育。回合边界（input 事件）重置计数与豁免状态。
+ * origin退役——拒绝文案承载全部教育。回合边界（input 事件）重置计数与豁免状态。
  * 呈现形态（2026-11-26 文案终稿单，职责分离终态）：工具结果（红，每次必现）=
  * 纯失败事实一句（零出路零教育零工具名）；discipline-notice 卡 = 出路与教育
  * 全部，**状态变化才发**（同状态重试不重发防刷屏），同状态连续拒第 3 次发
@@ -23,7 +23,7 @@
  * 两面共用本域纯函数状态机，单测锁行为。
  *
  * 注：bash 本来就在 origin-budget 豁免制计数集内（不计软提醒），本闸门
- * 独立计数，不与 OriginBudget 交互（软提醒对 origin 席已随本单退役）。
+ * 独立计数，不与 OriginBudget 交互（软提醒对 origin已随本单退役）。
  */
 
 /** 本回合预算状态（进程内；回合边界由调用方经 reset() 驱动）。 */
@@ -174,7 +174,7 @@ export function bashBudgetCardText(key: BashBudgetCardKey, cfg: BashBudgetConfig
 	return `【纪律提醒】预算闸已连续拒绝 3 次仍继续尝试——这违反拒不重试纪律（AGENTS.md 硬约束 0）。\n现在停止工具调用，结束本回合。`;
 }
 
-/** bash_budget_exempt 豁免授予回执（去黑话，可操作信息）。 */
+/** bash_budget_exempt 豁免授予回执（去术语，可操作信息）。 */
 export function bashBudgetExemptGrantedText(cfg: BashBudgetConfig): string {
 	return `已授予豁免：本回合剩余执行 ${cfg.exemptGrant} 次。每回合限一次。`;
 }

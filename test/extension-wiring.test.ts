@@ -323,17 +323,17 @@ test("命名（补录十四）：tab_spawn 为正名，switch_project 为同 han
 	});
 });
 
-test("kind:提问 投递零信封：落 @N 看板 + 状态行，不渲染卡片不注入；旧 question 信封形态已退役（bus-mailbox-retire）", async () => {
+test("kind:提问 投递零信封：落提问编号看板 + 状态行，不渲染卡片不注入；旧 question 信封形态已退役（bus-mailbox-retire）", async () => {
 	await withSteward(async (s) => {
-		// 现役通道：kind:提问 delivery 信封 → 零信封（拉模式），@N 路由登记保留
+		// 现役通道：kind:提问 delivery 信封 → 零信封（拉模式），提问编号路由登记保留
 		await eventDeliver(s, "提问", "A or B?");
 		assert.equal(s.sent.filter((m) => m.customType === MSG_QUESTION).length, 0, "提问零信封");
 		assert.equal(s.userMessages.length, 0, "提问不注入 LLM 上下文");
-		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@N 直回 tab（@1 api-abc）/);
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@编号 直回 tab（@1 api-abc）/);
 	});
 });
 
-test("@N input answers the pending question: handled + ctl steer + receipt, zero LLM (v2: @N is the only way to a tab)", async () => {
+test("@n input answers the pending question: handled + ctl steer + receipt, zero LLM (v2: question number is the only way to a tab)", async () => {
 	await withSteward(async (s) => {
 		await eventDeliver(s, "提问", "A or B?");
 
@@ -341,7 +341,7 @@ test("@N input answers the pending question: handled + ctl steer + receipt, zero
 		assert.equal(await s.input("用 A，理由是运维熟"), undefined);
 		assert.equal(s.steers.length, 0);
 
-		// explicit @N routes to the tab
+		// explicit question number routes to the tab
 		assert.deepEqual(await s.input("@1 用 A，理由是运维熟"), { action: "handled" });
 		assert.equal(s.steers.length, 1);
 		assert.match(s.steers[0], /^\[reply from user /);
@@ -361,7 +361,7 @@ test("@N input answers the pending question: handled + ctl steer + receipt, zero
 	});
 });
 
-test("@me is stripped for the steward; plain input defaults to origin; @N targets explicitly (v2)", async () => {
+test("@me is stripped for the steward; plain input defaults to origin; question number targets explicitly (v2)", async () => {
 	await withSteward(async (s) => {
 		await eventDeliver(s, "提问", "first?");
 		await eventDeliver(s, "提问", "second?", { label: "tts-9f8e", tabSessionId: s.tab2Id });
@@ -371,7 +371,7 @@ test("@me is stripped for the steward; plain input defaults to origin; @N target
 		assert.equal(await s.input("answer for newest"), undefined);
 		// @me keeps the text for the steward, prefix stripped (transform, not handled)
 		assert.deepEqual(await s.input("@me 顺便看下 CI"), { action: "transform", text: "顺便看下 CI" });
-		// @N targets one question explicitly
+		// question number targets one question explicitly
 		assert.deepEqual(await s.input("@2 answer for newest"), { action: "handled" });
 
 		assert.equal(s.steers.length, 0);
@@ -381,14 +381,14 @@ test("@me is stripped for the steward; plain input defaults to origin; @N target
 	});
 });
 
-test("@N alone only switches the default target; unknown @N is a notice, never a passthrough", async () => {
+test("question number alone only switches the default target; unknown number is a notice, never a passthrough", async () => {
 	await withSteward(async (s) => {
 		await eventDeliver(s, "提问", "first?");
 		await eventDeliver(s, "提问", "second?", { label: "tts-9f8e", tabSessionId: s.tab2Id });
 
 		assert.deepEqual(await s.input("@1"), { action: "handled" });
 		assert.equal(s.steers.length, 0, "selecting is not answering");
-		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@N 直回 tab（@1/);
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@编号 直回 tab（@1/);
 		// v2: plain input never routes to a tab; explicit @1 does
 		assert.equal(await s.input("now this goes nowhere"), undefined);
 		assert.deepEqual(await s.input("@1 now this goes to the tab"), { action: "handled" });
@@ -513,10 +513,10 @@ test("看板推送口径 v2：投递正文不进 origin 对话、不唤醒（kin
 	});
 });
 
-test("kind:提问 delivery arms the @N routing; plain input passes through", async () => {
+test("kind:提问 delivery arms the question-number routing; plain input passes through", async () => {
 	await withSteward(async (s) => {
 		await eventDeliver(s, "提问", "staging 还是 prod？");
-		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@N 直回 tab（@1 api-abc）/);
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@编号 直回 tab（@1 api-abc）/);
 
 		assert.equal(await s.input("直接回管家"), undefined);
 		assert.equal(s.steers.length, 0);
@@ -529,7 +529,7 @@ test("kind:提问 delivery arms the @N routing; plain input passes through", asy
 test("P2 拉模式：直接对话后的后续投递也不再注入（对账摘要链路退役）", async () => {
 	await withSteward(async (s) => {
 		await eventDeliver(s, "提问", "A or B?", { tabSessionId: s.tabId });
-		// 直接对话：@N 答复成功送达（tab 控制面真实在听）
+		// 直接对话：提问编号答复成功送达（tab 控制面真实在听）
 		assert.deepEqual(await s.input("@1 用 A"), { action: "handled" });
 		await eventDeliver(s, "结论", "已按 A 执行", { tabSessionId: s.tabId });
 		assert.equal(s.userMessages.length, 0, "v2：投递正文不进对话、不唤醒（看板承载）");
@@ -609,7 +609,7 @@ test("stale ctx 回归：report 投递路径 sendUserMessage 抛 stale → 轮�
 		});
 		// 紧接着的 question 必须照常处理（轮询器未被破坏、去重不误伤）
 		await eventDeliver(s, "提问", "still alive?", { label: `tab-${rand()}`, tabSessionId: s.tabId });
-		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@N 直回 tab/, "poller 必须在 stale 抛错后继续处理后续邮件");
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@编号 直回 tab/, "poller 必须在 stale 抛错后继续处理后续邮件");
 		assert.ok(broke, "前提成立：sendUserMessage 确实抛过 stale");
 	}, (api) => {
 		const real = api.sendUserMessage as (c: string, o?: unknown) => void;
@@ -627,13 +627,13 @@ test("stale ctx 回归：report 投递路径 sendUserMessage 抛 stale → 轮�
 /* 补录十七：结构化信封 / §6 处置台账入账 / §8-4 系统通知入队            */
 /* ------------------------------------------------------------------ */
 
-test("§15 定稿：提问零信封——无卡片零唤起，⚑ 进计数 + watchdog 兜底；@N 路由登记保留", async () => {
+test("§15 定稿：提问零信封——无卡片零唤起，⚑ 进计数 + watchdog 兜底；提问编号路由登记保留", async () => {
 	await withSteward(async (s) => {
 		await eventDeliver(s, "提问", "结构化信封提问");
 		const card = s.sent.find((m) => m.customType === MSG_DELIVERY);
 		assert.ok(!card, "提问不再发任何信封卡片（§15 定稿）");
-		// @N 路由登记保留（答复通道不随信封退役）
-		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@N 直回 tab/);
+		// 提问编号路由登记保留（答复通道不随信封退役）
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@编号 直回 tab/);
 		// deliver 事件已落（看板进计数取数）
 		const { readFileSync, existsSync, readdirSync } = await import("node:fs");
 		const dir = join(process.env.STATE_ROOT_ENV_VAR!, "events");
@@ -665,7 +665,7 @@ test("补录十七（§8-4）：tombstone 走统一队列——delivery 信封�
 	await withSteward(async (s) => {
 		// 先让 tab 留一条挂起问题
 		await eventDeliver(s, "提问", "走前问一句");
-		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@N 直回 tab/);
+		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@编号 直回 tab/);
 		// 新式 tombstone：delivery 信封（sender=system, kind=系统通知）
 		await s.mail({
 			kind: "delivery",
@@ -796,7 +796,7 @@ test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解
 			rmSync(s.mailbox, { recursive: true, force: true });
 			mkdirSync(s.mailbox, { recursive: true });
 			const steer = s.tools.get("tab_steer") as { execute: (...a: never[]) => Promise<unknown> };
-			const res = await steer.execute("1" as never, { windowId: win.windowId, message: "hold on" } as never, undefined as never, undefined as never, {} as never);
+			const res = await steer.execute("1" as never, { tab: "tab-wire", message: "hold on" } as never, undefined as never, undefined as never, {} as never);
 			assert.match(String((res as { content: [{ text: string }] }).content[0].text), /Steered tab-wire/, "工具成功下发");
 			const evText = allEventsText(stateRoot);
 			assert.match(evText, /"type":"intervene".*"action":"steer"/, "真实路径落的 intervene 事件在盘上");
@@ -806,7 +806,7 @@ test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解
 			assert.equal(urgeMails().length, 0, "steer 干预（真实路径）→ 催办解除");
 			// tab_abort 同样落 intervene
 			const abort = s.tools.get("tab_abort") as { execute: (...a: never[]) => Promise<unknown> };
-			await abort.execute("1" as never, { windowId: win.windowId } as never, undefined as never, undefined as never, {} as never);
+			await abort.execute("1" as never, { tab: "tab-wire" } as never, undefined as never, undefined as never, {} as never);
 			assert.match(allEventsText(stateRoot), /"type":"intervene".*"action":"abort"/, "abort 也落 intervene");
 			delete process.env.PI_PPS_URGE_MIN;
 			presentedAnomaly.clear();
@@ -1022,7 +1022,7 @@ test("batch ack：单笔无效不阻断其余笔（逐笔清单成功/失败分�
 		assert.match(bad1.content[0]!.text, /Error: from=<label> is a standalone batch form/);
 		const bad2 = await ack.execute("t4", { deliveryIds: ["m-1", "m-2"], outcomes: ["已交付"] });
 		assert.match(bad2.content[0]!.text, /must match deliveryIds length \(2\)/);
-		const bad3 = await ack.execute("t5", { deliveryIds: ["m-1"], windowId: "%!" });
+		const bad3 = await ack.execute("t5", { deliveryIds: ["m-1"], tab: "%!" });
 		assert.match(bad3.content[0]!.text, /Error: deliveryIds is the batch form/);
 	});
 });
@@ -1064,7 +1064,7 @@ test("台账兜底（红单 P0 回归）：事件缺失时看板仍显示待处�
 
 /* ⚑盲区单：ack kind:提问 → 挂起条目清除（管家转达路径的收口动作） */
 
-test("tab_ack 处置 kind:提问 的投递 → @N 登记簿条目清除、⚑ 状态行消失；处置结论类不误清", async () => {
+test("tab_ack 处置 kind:提问 的投递 → 提问编号登记簿条目清除、⚑ 状态行消失；处置结论类不误清", async () => {
 	await withSteward(async (s) => {
 		// tab A 提问 → ⚑ 挂起
 		await eventDeliver(s, "提问", "staging 还是 prod？", { label: "ask-a", tabSessionId: "ask-a-sess" });
@@ -1078,11 +1078,11 @@ test("tab_ack 处置 kind:提问 的投递 → @N 登记簿条目清除、⚑ �
 		const res = await ack.execute("t-ack-q", { deliveryId: mailId, outcome: "已交付", note: "已下行转达" });
 		assert.match(res.content[0]!.text, /kind:提问.*已交付/);
 		assert.equal(s.statuses.get(STATUS_KEY), undefined, "⚑ 随 ack 清除");
-		// 直答路径不回归：新提问仍正常登记、@N 直答仍清除（tabSessionId 用 harness 真实 ctl 替身）
+		// 直答路径不回归：新提问仍正常登记、@编号 直答仍清除（tabSessionId 用 harness 真实 ctl 替身）
 		await eventDeliver(s, "提问", "再确认一下端口？", { label: "ask-b", tabSessionId: s.tabId });
 		assert.match(s.statuses.get(STATUS_KEY) ?? "", /@2 ask-b/);
 		assert.deepEqual(await s.input("@2 prod"), { action: "handled" });
-		assert.equal(s.statuses.get(STATUS_KEY), undefined, "@N 直答路径照常清除");
+		assert.equal(s.statuses.get(STATUS_KEY), undefined, "@编号 直答路径照常清除");
 	});
 });
 
@@ -1135,7 +1135,7 @@ test("层 A 接线：回合收尾把最终违规计数落盘（agent_settled →
 				sessionId: sid,
 				sessionFile: `/tmp/${sid}.jsonl`,
 				originSessionId: sid,
-				seat: "pm",
+				role: "pm",
 				createdAt: new Date().toISOString(),
 			} as never);
 		};
@@ -1154,7 +1154,7 @@ test("层 A 接线：回合收尾把最终违规计数落盘（agent_settled →
 			lastTurnViolations: number;
 			lastTurnSoftThreshold: number;
 		};
-		assert.equal(st.lastTurnViolations, 3, "记账保持全席：origin 席软提醒退役但层 A 违规落盘照写（计数≠提醒；闸门内 3 次全计）");
+		assert.equal(st.lastTurnViolations, 3, "记账保持全会话：origin软提醒退役但层 A 违规落盘照写（计数≠提醒；闸门内 3 次全计）");
 		assert.equal(st.lastTurnSoftThreshold, 3);
 	}, setupWire as never);
 });

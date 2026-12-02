@@ -18,8 +18,8 @@ import { insideTmux, unmanagedPiWindows } from "../infra/tabs.ts";
 import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { sourceLabel } from "../infra/manage-scope.ts";
 import {openRegistry} from "../domain/registry.ts";
-import { isTabIdRef, resolveTabIdRow, tabTerminatedError } from "../domain/tab-id.ts";
-import {resolveSeat} from "../domain/seat.ts";
+import { resolveTabAddress, type AddressableRow } from "../domain/tab-address.ts";
+import {resolveRole} from "../domain/role.ts";
 import { filterBoardRowsByScope } from "../domain/scope.ts";
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
 import { dispatchedForm, resolveCallerIdentity, selfTabRecordBySession } from "../core/self-tab.ts";
@@ -114,7 +114,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				return textResult("No live tabs.");
 			}
 			const lines = tabs.map((t) => ({
-				// tab-id 单：T 号展示（@N 只保留在 windowId 字段作内部寻址）；老行无号
+				// tab-id 单：T 号展示（tmux 窗 id 只保留在内部字段）；老行无号
 				//（惰性待发）→ tabId 如实缺省（下拍补号）。
 				...(typeof t.tabId === "string" ? { tabId: t.tabId } : {}),
 				windowId: t.windowId,
@@ -142,13 +142,13 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			"Read a managed tab's session history from its append-only session file (pull-only, zero " +
 			"cooperation needed). Works even when tmux/the tab's ctl socket is unreachable (pi-web " +
 			"continuation, non-tmux origin) or the tab already exited: pass label or sessionId and the " +
-			"session file is located read-only on disk; windowId works as before when tmux is up. " +
-			"Identify the tab by ONE of windowId (tmux window id, from tab_board), sessionId " +
+			"session file is located read-only on disk; tab (T-number/label) works as before when tmux is up. " +
+			"Identify the tab by ONE of tab (tab id T-number or label, from tab_board), sessionId " +
 			"(from list_sessions), or label (exact or prefix; exited tabs resolved via the event log). " +
 			"A turn = one user message plus everything until the next user message " +
 			"(the injected kickoff/steer counts as a turn start). Views: 'summary' (last assistant reply — " +
 			"also how you pull an exited tab's final report), " +
-			"'messages' (user/assistant dialogue), 'full' (also tool calls and results), 'tree' (list all " +
+			"'messages' (dialogue text only), 'full' (dialogue + tool calls + results), 'tree' (list all " +
 			"/tree branches with turn counts and last-message snippets), 'raw' (per-entry JSONL view: " +
 			"type/id/timestamp + key fields per line — compaction shows summary/tokensBefore/firstKeptEntryId/details, " +
 			"custom shows customType/data; for compaction/event debugging; assistant lines include declared " +
@@ -161,7 +161,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			"summary/messages/full count turns, raw counts entries). " +
 			"Default branch = active path; branchLeaf selects another branch from the tree view (short unique prefixes OK).",
 		parameters: Type.Object({
-			windowId: Type.Optional(Type.String({ description: "tmux window id of the tab (from tab_board). Requires tmux; for tmux-less origins or exited tabs use label or sessionId." })),
+			tab: Type.Optional(Type.String({ description: "Tab id (T-number) or label of the tab (from tab_board). Live tabs only (needs tmux); exited tabs use label or sessionId." })),
 			label: Type.Optional(Type.String({ description: "Tab label, exact or prefix (from tab_board). Resolves via registry, then the event log — works for exited/closed tabs. A prefix matching several tabs is an explicit error." })),
 			sessionId: Type.Optional(Type.String({ description: "Session id of the tab (from list_sessions or tab_history footer). Locates the session file read-only." })),
 			view: Type.Optional(
@@ -192,19 +192,17 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			const callerSessionId = ctx.sessionManager.getSessionId();
-			// tab-id 单：T 号寻的前置解析（终止报错；@N 别名透传旧路）。label/sessionId
-			// 寻址不受影响（原样走旧路）。
-			if (params.windowId && isTabIdRef(params.windowId)) {
-				const tabs = openRegistry().load();
-				const res = resolveTabIdRow(tabs as never[], params.windowId.trim());
-				if (!res) return textResult(tabTerminatedError(params.windowId.trim()));
-				// 行命中：转为其现行 windowId 继续（活窗性由下方旧路径如实校验——窗已
-				// 不在则旧路径报 unknown or gone，不猜）。
-				params.windowId = res.windowId;
+			// 窗 id 退役单（2026-12-01）：tab 参数统一寻址（T 号/label；窗 id 形态 fail-closed 拒绝）。
+			// 解析命中 → 转其现行 windowId 继续（活窗性由下方旧路径如实校验——窗已不在则
+			// 旧路径报 unknown or gone，不猜）。label/sessionId 寻址不受影响。
+			if (params.tab) {
+				const addr = resolveTabAddress(params.tab, openRegistry().load() as AddressableRow[]);
+				if (!addr.ok) return textResult(addr.error);
+				params.tab = addr.row.windowId;
 			}
 			const lineageDeny = (display: string, reason: string) =>
 				textResult(`Error: ${reason}`);
-			// 血缘门禁（2026-11-20 拍板）：深度内容读取限本席血缘；台账级（tab_board/
+			// 血缘门禁（2026-11-20 拍板）：深度内容读取限本会话血缘；台账级（tab_board/
 			// tab_ledger/list_sessions）不受限。逃生口 PI_PPS_CONVOCATION_GUARD=off。
 			const lineageCheck = (): { display: string; deny?: string } => {
 				try {
@@ -222,22 +220,22 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 						}
 					}
 					const verdict = checkHistoryLineage(
-						{ ...(params.windowId ? { windowId: params.windowId } : {}), ...(params.label ? { label: params.label } : {}), ...(params.sessionId ? { sessionId: params.sessionId } : {}) },
+						{ ...(params.tab ? { windowId: params.tab } : {}), ...(params.label ? { label: params.label } : {}), ...(params.sessionId ? { sessionId: params.sessionId } : {}) },
 						{ callerSessionId, registryRows: rows, events },
 					);
 					if (!verdict.ok) {
-						const display = params.label ?? params.sessionId ?? params.windowId ?? "target";
+						const display = params.label ?? params.sessionId ?? params.tab ?? "target";
 						return { display, deny: verdict.reason };
 					}
 				} catch { /* 门禁读点异常：保守不拦（护栏是教学性反馈，非安全边界） */ }
-				return { display: params.label ?? params.sessionId ?? params.windowId ?? "target" };
+				return { display: params.label ?? params.sessionId ?? params.tab ?? "target" };
 			};
 			const readAndRender = (sessionFile: string, display: string, resolvedSessionId?: string) => {
 				// view=taskbook（派遣上下文回带单③）：不带参 = 列出全部任务书；带 id = 单封全文。
 				if (params.view === "taskbook") {
 					const sid = resolvedSessionId;
 					if (!sid) {
-						return textResult(`Error: view=taskbook needs the tab's sessionId（无 sessionId 无法寻址任务书；用 label/windowId 定位或 list_sessions 取 id）`);
+						return textResult(`Error: view=taskbook needs the tab's sessionId（无 sessionId 无法寻址任务书；用 label/tab 定位或 list_sessions 取 id）`);
 					}
 					const entries = collectTaskbooks(resolveStateRoot(), sid);
 					if (entries.length === 0) {
@@ -298,7 +296,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 					);
 				}
 			};
-			if (params.windowId && insideTmux()) {
+			if (params.tab && insideTmux()) {
 				// 血缘门禁（2026-11-20 拍板）：先判后读，两路径共守
 				const lin = lineageCheck();
 				if (lin.deny) return lineageDeny(lin.display, lin.deny);
@@ -306,10 +304,10 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				const registry = openRegistry();
 				const alive = await s.tmux.listWindows();
 				const tabs = registry.reconcile(alive);
-				const tab = tabs.find((t) => t.windowId === params.windowId);
+				const tab = tabs.find((t) => t.windowId === params.tab);
 				if (!tab) {
 					return textResult(
-						`Error: window ${params.windowId} is not a managed tab (unknown or gone). ` +
+						`Error: window ${params.tab} is not a managed tab (unknown or gone). ` +
 							"tab_history reads managed tabs' session files; unmanaged windows have no session record here.",
 					);
 				}
@@ -337,7 +335,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			const lin = lineageCheck();
 			if (lin.deny) return lineageDeny(lin.display, lin.deny);
 			const resolved = resolveHistoryTarget(
-				{ windowId: params.windowId, label: params.label, sessionId: params.sessionId },
+				{ windowId: params.tab, label: params.label, sessionId: params.sessionId },
 				{ registryTabs: openRegistry().load() },
 			);
 			if ("error" in resolved) {
@@ -346,7 +344,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			}
 			return readAndRender(
 				resolved.sessionFile,
-				resolved.label ?? resolved.sessionId ?? params.windowId ?? resolved.sessionFile,
+				resolved.label ?? resolved.sessionId ?? params.tab ?? resolved.sessionFile,
 				resolved.sessionId,
 			);
 		},
@@ -368,7 +366,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			"detail=true prints each tab's full Outcome/Changes/Open items untruncated (same bounded fold as full) — 待处置明细已降级为纯考古：逐条明细只留计数行，验收清单走 debtIds=true; " +
 			"debt=true filters to tabs with " +
 			"待处置/有欠账/需追问 deliveries (§6 disposition ledger, 补录十七). " +
-			"debtIds=true = 验收工作台（tab-board-debtids 单）：纯清单输出，每行 `deliveryId | kind | 主题行`，可直接喂 tab_ack；不输出行区/历史折叠/回执三字段/任务书指针/本席行。与 label 组合定位目标 tab（也兼容 status/q 过滤），与 kind 组合只列该 kind（如 kind=提问 → 只列待我回答的）。debtIds 隐含 detail=false、full=false（互斥时 debtIds 优先）。机器可解析：每行第一段即 deliveryId。Zero-LLM; never disturbs a tab.",
+			"debtIds=true = 验收工作台（tab-board-debtids 单）：纯清单输出，每行 `deliveryId | kind | 主题行`，可直接喂 tab_ack；不输出行区/历史折叠/回执三字段/任务书指针/本会话行。与 label 组合定位目标 tab（也兼容 status/q 过滤），与 kind 组合只列该 kind（如 kind=提问 → 只列待我回答的）。debtIds 隐含 detail=false、full=false（互斥时 debtIds 优先）。机器可解析：每行第一段即 deliveryId。Zero-LLM; never disturbs a tab.",
 		parameters: Type.Object({
 			full: Type.Optional(Type.Boolean({ description: "Full history: unfold settled historical tabs (bounded: default limit 100, cap 500, newest first). The one history switch." })),
 			all: Type.Optional(Type.Boolean({ description: "(deprecated alias of full — use full=true) Full history: do not collapse settled tabs into a counter line." })),
@@ -377,11 +375,11 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			detail: Type.Optional(Type.Boolean({ description: "Per-tab full report fields (Outcome/Changes/Open items) on continuation lines; 待处置 list shown in full with ⚑ questions pinned first." })),
 			kind: Type.Optional(Type.String({ description: 'With detail=true: filter the 待处置 list by delivery kind (e.g. "结论" | "提问"); shows shown/total and lists the remainder count.' })),
 			debt: Type.Optional(Type.Boolean({ description: "Only tabs with 待处置/有欠账/需追问 deliveries (§6 处置台账)." })),
-			debtIds: Type.Optional(Type.Boolean({ description: "验收工作台纯清单：每行 `deliveryId | kind | 主题行(≤60字)`，首段即 deliveryId 可直接喂 tab_ack。不输出行区/历史折叠/回执三字段/任务书指针/本席行；与 label/status/q/kind 过滤组合。隐含 detail=false、full=false（互斥时 debtIds 优先）。" })),
+			debtIds: Type.Optional(Type.Boolean({ description: "验收工作台纯清单：每行 `deliveryId | kind | 主题行(≤60字)`，首段即 deliveryId 可直接喂 tab_ack。不输出行区/历史折叠/回执三字段/任务书指针/本会话行；与 label/status/q/kind 过滤组合。隐含 detail=false、full=false（互斥时 debtIds 优先）。" })),
 			label: Type.Optional(Type.String({ description: 'Filter by tab label prefix (e.g. "api-" matches api-1a2b3c4d). Empty result says so explicitly.' })),
 			status: Type.Optional(Type.String({ description: 'Filter by board five-state: "在跑" | "已结束" | "待答" | "异常" | "挂账".' })),
 			q: Type.Optional(Type.String({ description: "Fuzzy filter over label/project/outcome/changes/open items/note/last action (case-insensitive substring)." })),
-			scope: Type.Optional(Type.String({ description: '"global" = PM seat opts in to the full cross-project board (default: own project lineage). steward seats are always global; plain tabs unaffected. env PI_PPS_BOARD_SCOPE=global is the persistent equivalent.' })),
+			scope: Type.Optional(Type.String({ description: '"global" = PM role opts in to the full cross-project board (default: own project lineage). steward roles are always global; plain tabs unaffected. env PI_PPS_BOARD_SCOPE=global is the persistent equivalent.' })),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			try {
@@ -479,9 +477,9 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				boardRows = scopeRes.rows;
 				// 验收工作台纯清单（tab-board-debtids 单，2026-11-29 用户拍板）：debtIds=true
 				// 输出 = 每行 `deliveryId | kind | 主题行`，直接喂 tab_ack。不输出行区/
-				// 历史折叠/回执三字段/任务书指针/本席行（本席状态在常规看板永远可得）。
+				// 历史折叠/回执三字段/任务书指针/本会话行（本会话状态在常规看板永远可得）。
 				// detail/full 隐含关闭（互斥时 debtIds 优先）；kind 过滤同口径（提问置顶无意义化
-				// 为顺序过滤）。本席行剔除：label 查询语义 =「看 X 的账」。
+				// 为顺序过滤）。本会话行剔除：label 查询语义 =「看 X 的账」。
 				if (params.debtIds === true) {
 					const rows: { id: string; kind: string; summary?: string }[] = [];
 					for (const r of boardRows) {
@@ -502,7 +500,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 					...(detail ? { detail: true } : {}),
 					...(params.kind ? { detailKind: params.kind } : {}),
 					...(params.debt === true ? { debtOnly: true } : {}),
-					// 本席行退出 label 查询输出（tab-board-debtids 单 ②）：label 过滤命中时置位。
+					// 本会话行退出 label 查询输出（tab-board-debtids 单 ②）：label 过滤命中时置位。
 					...(params.label ? { labelFiltered: true } : {}),
 					...(params.scope === "global" ? { scopeGlobal: true } : {}),
 					rowsOverride: boardRows,

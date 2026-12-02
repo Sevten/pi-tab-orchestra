@@ -3,7 +3,7 @@
  *
  * 身份双账本病根（registry 行=系统侧活账本 vs PI_TAB_ORCHESTRA_TAB env=进程侧
  * 出生快照）漂移三次翻车（11-17 门禁误伤、33e8a86 board-scope、handlers idle 自杀
- * 对 PM 供给席照装）。拍板：registry 行 = 唯一身份对象；env 派遣标记退役
+ * 对 PM 供给行照装）。拍板：registry 行 = 唯一身份对象；env 派遣标记退役
  *（不做兼容层——不留 env 兜底链、不留双读迁移期）。
  *
  * 三个具名谓词分离出生/现势，词汇层消灭「问现势答出生」歧义：
@@ -12,13 +12,13 @@
  *   无窗、无行（未派遣/未纳管）= null，各消费点按 null 自定语义。
  * - dispatchedForm()：出生/纪律面——本进程是否以派遣形态出生（行有 originSessionId
  *   即成立；PM 供给形态**也**受管：预算提醒/违规门/监督门/snapshot/error-watcher）。
- * - seatOf()：角色/现势面——resolveSeat 口径（单字段，缺省 worker）。消费：
+ * - roleOf()：角色/现势面——resolveRole 口径（单字段，缺省 worker）。消费：
  *   idle 自杀装表、看板作用域、章程注入、监督门。
  *
  * 红线：禁止消费点直读 env 派遣标记；身份类消费全走本模块。
  */
 import {openRegistry, registryPath, type TabRecord} from "../domain/registry.ts";
-import {resolveSeat} from "../domain/seat.ts";
+import {resolveRole} from "../domain/role.ts";
 import {selfDeliverSessionIds} from "../domain/projection.ts";
 import { debugLog } from "./debug.ts";
 
@@ -31,7 +31,7 @@ export interface SelfTabIdentity {
 	originSessionId?: string;
 	originCwd?: string;
 	originFile?: string;
-	seat?: "pm" | "worker";
+	role?: "pm" | "worker";
 }
 
 /** 行 → 身份投影（纯；所有字段消费都经它，不在消费点裸摸行）。 */
@@ -43,7 +43,7 @@ export function selfIdentityOf(record: TabRecord): SelfTabIdentity {
 		originSessionId: record.originSessionId,
 		originCwd: record.originCwd,
 		originFile: record.originFile,
-		seat: record.seat,
+		role: record.role,
 	};
 }
 
@@ -70,7 +70,7 @@ export function selfTabRecord(opts?: {
 	}
 }
 
-/** 会话文件 → registry 行（sessionFile 匹配口径同 pinnedSeatOf）。 */
+/** 会话文件 → registry 行（sessionFile 匹配口径同 pinnedRoleOf）。 */
 export function selfTabRecordBySession(
 	sessionId: string | undefined,
 	opts?: { registryFile?: string },
@@ -91,7 +91,7 @@ export function selfTabRecordBySession(
  * 出生/纪律面谓词：本进程以派遣形态出生（registry 行有 originSessionId）。
  * 纯工人与 PM 供给形态都成立——纪律面（预算提醒/违规门/监督门取 dispatched 维度/
  * snapshot dispatched 标记/error-watcher 装配）照常管理。
- * null 行（origin 席/手工窗）= false。registry 不可读按 false（保守：纪律件不装）。
+ * null 行（origin/手工窗）= false。registry 不可读按 false（保守：纪律件不装）。
  */
 export function dispatchedForm(self: SelfTabIdentity | null): boolean {
 	return Boolean(self?.originSessionId);
@@ -99,7 +99,7 @@ export function dispatchedForm(self: SelfTabIdentity | null): boolean {
 
 /**
  * 角色/现势面谓词：本会话的角色三态（origin | pm | worker）。null 行 = 无身份进程。
- * resolveSeat 口径（单字段，缺省 worker）。消费：idle 自杀装表、看板作用域、
+ * resolveRole 口径（单字段，缺省 worker）。消费：idle 自杀装表、看板作用域、
  * 章程注入、监督门。
  *
  * 【无身份≠PM（2026-11-24 用户拍板）】null 行语义从 "origin" 改为 "worker"：
@@ -109,9 +109,9 @@ export function dispatchedForm(self: SelfTabIdentity | null): boolean {
  * 放行：零约束、零监督、零章程；代价 = 不被看板看见、不收投递（本来就是）。
  * fail-closed 的正确位置是认领建行（落行后角色可判），不是把无行猜成 origin。
  */
-export function seatOf(self: SelfTabIdentity | null): "pm" | "worker" {
+export function roleOf(self: SelfTabIdentity | null): "pm" | "worker" {
 	if (!self) return "worker";
-	return resolveSeat(self.record);
+	return resolveRole(self.record);
 }
 
 /**
@@ -165,7 +165,7 @@ export interface CallerIdentity {
 	self: SelfTabIdentity | null;
 	/** 自产回执排除集（self 在场 = 判定 sid 集；不在场 = 空集）。 */
 	selfExclude: ReadonlySet<string>;
-	/** 本席自身会话 id（指纹层豁免/呈现面用；= sid 本身，取别名以明语义）。 */
+	/** 本会话自身会话 id（指纹层豁免/呈现面用；= sid 本身，取别名以明语义）。 */
 	selfOrigin?: string;
 }
 

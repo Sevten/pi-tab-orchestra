@@ -11,7 +11,7 @@
 
 import type { WindowInfo } from "./tabs.ts";
 import type { TabRecord } from "../domain/registry.ts";
-import { stripWindowNamePrefixes } from "../domain/seat-identity-backfill.ts";
+import { stripWindowNamePrefixes } from "../domain/role-identity-backfill.ts";
 
 /** /attach 目标资格判定（纯）。 */
 export type AttachTarget =

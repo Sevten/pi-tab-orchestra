@@ -2,12 +2,12 @@
  * tab-id — T 序号 tab 标识层（TAB-IDENTITY-AND-CURRENCY 规格正本 §一，2026-11-29
  * 用户逐点拍板；2026-11-30 A 单实施）。
  *
- * `@N` 是 tmux window id：标识「窗口这个物理位置」，不标识会话身份。模型记住 @82
+ * tmux window id（如 @82）标识「窗口这个物理位置」，不标识会话身份。模型记住 @82
  * 后该窗可能已关闭、复用、或会话已换成另一个——记忆正确但指向错误目标且无法自我
  * 发现。T 号修正这一点：
  *
  * 规则（规格 §一逐条落地）：
- * 1. 形态 `T37`（前缀防与 @N/%N/裸数字混淆；T = tab）。
+ * 1. 形态 `T37`（前缀防与裸数字/计数混淆；T = tab）。
  * 2. 发号时机：spawn / adopt / 自动认领 / 老记录惰性首次触碰时分配；全局单调
  *    永不重用，关闭不回收。
  * 3. 持久化 `<state-root>/tab-counter.json`（{next}，O_EXCL 写锁）。损坏 →
@@ -16,8 +16,9 @@
  *    换会话旧号作废（行失效即「已终止」）。
  * 5. 寻的：T 号 → registry 查行 → 现查 sessionId 所在活窗；查不到明确报
  *    「T37 已终止」，绝不回退到「同号窗口」。
- * 6. @N 降兼容别名：仍可寻，回执附「建议改用 T37」。
- * 7. 呈现：看板序号列与窗名使用 T 号（`T37·proj·w·label`）；@N 不再示人。
+ * 6. [退役] 窗 id 兼容别名已删除（窗 id 退役单 2026-12-01）——窗 id 形态 fail-closed
+ *    拒绝（domain/tab-address.ts 真身份回执）。
+ * 7. 呈现：看板序号列与窗名使用 T 号（`T37·proj·w·label`）；窗 id 不示人。
  *
  * 老记录惰性发号（规格 §四边界）：counter 缺失时按现有记录最大号 +1 起步且
  * 事件留痕（断言 A3「留痕」）；此后损坏即 fail-closed。
@@ -155,6 +156,7 @@ export function isTabIdRef(ref: string): boolean {
 	return TAB_ID_RE.test(ref.trim());
 }
 
+/** [退役保留] 窗 id 形态判定——窗 id 退役单后无生产消费方，测试引用用。 */
 export function isWindowIdRef(ref: string): boolean {
 	return /^@\d+$/.test(ref.trim());
 }
@@ -200,16 +202,15 @@ export function resolveTabIdRow(rows: TabIdRow[], tabId: string): TabIdResolutio
 }
 
 /**
- * 传入 ref 归一（工具层入口）：T 号原样；@N 别名原样（调用方按别名路径处理）；
- * 其余原样返回（label/sessionId 路径不受影响）。归一只做 trim。
+ * 传入 ref 归一（工具层入口）：归一只做 trim。
  */
 export function normalizeTargetRef(ref: string): string {
 	return ref.trim();
 }
 
 /**
- * @N 别名回执尾注（规则 6）：别名寻的成功时附「建议改用 T37」。
- * 找不到对应 T 号（行尚未惰性发号）→ 空串（不加噪声）。
+ * [退役] 窗 id 别名回执尾注（原规则 6）——别名路径随窗 id 退役单删除；保留导出
+ * 仅因测试引用，无生产消费方。
  */
 export function aliasHintFor(windowId: string, rows: TabIdRow[]): string {
 	const hit = rows.find((r) => r.windowId === windowId && typeof r.tabId === "string");

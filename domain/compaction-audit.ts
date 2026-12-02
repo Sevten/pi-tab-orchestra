@@ -137,7 +137,7 @@ export interface ExitAuditResult {
 	appendix: string;
 }
 
-/** 条目 miss 计数内存态（会话级；无会话 id 用全局键——单进程单席足够）。 */
+/** 条目 miss 计数内存态（会话级；无会话 id 用全局键——单进程单会话足够）。 */
 const missCounts = new Map<string, number>();
 const MISS_STATE_CAP = 500;
 

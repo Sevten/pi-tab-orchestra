@@ -30,7 +30,7 @@ function filePathOfStewardRead(input: unknown): string {
 	return typeof i.file_path === "string" ? i.file_path : typeof i.path === "string" ? i.path : "";
 }
 import { openRegistry } from "./domain/registry.ts";
-import { selfTabRecordBySession, selfTabRecord, dispatchedForm, seatOf, markerFromIdentity, type SelfTabIdentity } from "./core/self-tab.ts";
+import { selfTabRecordBySession, selfTabRecord, dispatchedForm, roleOf, markerFromIdentity, type SelfTabIdentity } from "./core/self-tab.ts";
 import { autoAdoptEnabled } from "./infra/adopt-auto.ts";
 import { startAutoAdopt } from "./infra/adopt-ticker.ts";
 import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, configureMailWrite, startPolling, sweepOrphanDeliveries, deleteMail, type Mail, type PollingHandle } from "./delivery/mailbox.ts";
@@ -64,7 +64,7 @@ import {
 	budgetReminderText,
 	resolveOriginBudget,
 } from "./domain/origin-budget.ts";
-import { supervisionSeatGate } from "./domain/board/board-render.ts";
+import { supervisionRoleGate } from "./domain/board/board-render.ts";
 import {
 	bashBudgetReset,
 	bashBudgetStep,
@@ -94,7 +94,7 @@ import {
 
 import { POLICY_ENV_VAR, type EntryLike } from "./dispatch/dispatch.ts";
 import { loadMergedDeliveryLedger } from "./domain/dispositions.ts";
-import { MegaphoneCounter, callerSeat, convocationToolError, guardEnabled, megaphoneHint, selfProject, sameProject, STEWARD_HOME_PROJECT } from "./domain/convocation.ts";
+import { MegaphoneCounter, callerRole, convocationToolError, guardEnabled, megaphoneHint, selfProject, sameProject, stewardHomeProject } from "./domain/convocation.ts";
 import {
 	SnapshotState,
 	ctlSocketPath,
@@ -115,7 +115,8 @@ import {
 	readViolationState,
 	writeViolationState,
 } from "./domain/violation-state.ts";
-import { deliverOnSettle, resolveTrueOrigin, selfDeliverSuppressed } from "./delivery/delivery.ts";
+import { deliverOnSettle, findOriginSessionFile, resolveTrueOrigin, selfDeliverSuppressed } from "./delivery/delivery.ts";
+import { homedir } from "node:os";
 import { processDownlinkTx, writePendingMarker, writeConfirmMarker, reconcilePendingMarkers, downlinkAlreadyInjected } from "./delivery/downlink-transaction.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
 import { releaseSessionLock } from "./domain/liveness.ts";
@@ -146,8 +147,8 @@ import {
 	takeDownlink,
 } from "./delivery/downlink.ts";
 import { startWatchdog, type WatchdogHandle } from "./watchdog/watchdog.ts";
-import { backfillOwnIdentity, emitBackfillEvent, renameOwnWindowToLabel, selfClaimRow } from "./domain/seat-identity-backfill.ts";
-import { SeatGateVisibilityCounter, resolveSeatGateVisibilityN, SEAT_GATE_VISIBILITY_HINT } from "./domain/seat-gate-visibility.ts";
+import { backfillOwnIdentity, emitBackfillEvent, renameOwnWindowToLabel, selfClaimRow } from "./domain/role-identity-backfill.ts";
+import { RoleGateVisibilityCounter, resolveRoleGateVisibilityN, ROLE_GATE_VISIBILITY_HINT } from "./domain/role-gate-visibility.ts";
 import { reportDownlinkVersionDrift } from "./core/version-alert.ts";
 import { reconcileLedgersFireAndForget } from "./board/reconcile.ts";
 import { piSend, refreshQuestionStatus, type ExtensionState } from "./context.ts";
@@ -173,14 +174,14 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		}
 	};
 
-	/** M1/M3 共用读点：调用者席位身份（席位模型坍缩·阶段一：registry 单字段 seat
-	 *  现势；steward = 本进程项目归属 steward 项目的显式判定，无席不再推断全局）。 */
-	const seatIdentity = (ctx: { sessionManager: { getSessionId(): string | undefined; getEntries(): unknown[] } }) => {
+	/** M1/M3 共用读点：调用者角色（角色单字段化：registry 单字段 role
+	 *  现势；steward = 本进程项目归属 steward 项目的显式判定，无行不再推断全局）。 */
+	const roleIdentity = (ctx: { sessionManager: { getSessionId(): string | undefined; getEntries(): unknown[] } }) => {
 		try {
 			const inReg = s.registry.load(); // 只读在册记录——reconcile([]) 会把整份 registry 清空（2026-11-20 排查单根因，勿改回）
 			const cwd = process.cwd();
-			const stewardHome = sameProject(cwd, STEWARD_HOME_PROJECT) ? cwd : undefined;
-			return callerSeat(inReg, {
+			const stewardHome = sameProject(cwd, stewardHomeProject()) ? cwd : undefined;
+			return callerRole(inReg, {
 				callerSessionId: ctx.sessionManager.getSessionId(),
 				stewardRef: resolveStewardRef(ctx.sessionManager.getEntries() as EntryLike[]),
 				...(stewardHome ? { stewardHome, cwd } : {}),
@@ -190,11 +191,11 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		}
 	};
 	/** M3 传声筒计数器（信息层；本进程态，拍板永不告警、不进 watchdog）。
-	 *  自指豁免：本席归属项目（进程 cwd 归一化）的席位往返不计数——
+	 *  自指豁免：本会话归属项目（进程 cwd 归一化）的角色往返不计数——
 	 *  交付卡片回流不是传声（2026-11-20 排查单 D）。 */
 	const megaphone = new MegaphoneCounter(projectName(process.cwd()));
-	/** ④ seat-gate 连续拒绝可见性计数器（信息层；idle/input/supervision 三线共用）。 */
-	const seatGateVisibility = new SeatGateVisibilityCounter(resolveSeatGateVisibilityN());
+	/** ④ role-gate 连续拒绝可见性计数器（信息层；idle/input/supervision 三线共用）。 */
+	const roleGateVisibility = new RoleGateVisibilityCounter(resolveRoleGateVisibilityN());
 	/** 本回合是否有用户消息穿插（M3 窗口判据；input 置位，turn_end 结算）。 */
 	let userMessageInTurn = false;
 	/** 件三（board-ledger-unify）：上一回合是否真人输入驱动（投递 manual 标记取数）。 */
@@ -205,7 +206,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	void AUTO_FOLLOW_TICK_MS;
 	/** 空闲自退状态栏 key（tab 侧）。 */
 	const IDLE_STATUS_KEY = "tab-idle";
-	/** 回合预算状态栏 key（origin/PM 席；2026-11-17 软提醒用户可见）。 */
+	/** 回合预算状态栏 key（origin/PM；2026-11-17 软提醒用户可见）。 */
 	const BUDGET_STATUS_KEY = "origin-budget";
 	/** 时间维状态栏 key（2026-11-23 拍板）。 */
 	const TIME_STATUS_KEY = "turn-time-budget";
@@ -217,33 +218,33 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	const MSG_VIOLATION_RECALL = MSG_VIOLATION_RECALL_TYPE;
 
 	/**
-	 * 监督席门禁取数（2026-11-17 家族收口单；身份单账本迁移）：dispatchedForm
-	 * （纪律面：行有 originSessionId 即派遣出生，PM 供给也受管）× seatOf（角色面：
-	 * resolveSeat 口径）。
+	 * 监督门禁取数（2026-11-17 家族收口单；身份单账本迁移）：dispatchedForm
+	 * （纪律面：行有 originSessionId 即派遣出生，PM 供给也受管）× roleOf（角色面：
+	 * resolveRole 口径）。
 	 */
 	const supervisionGate = () => {
 		const self = selfTabRecordBySession(s.mySessionId);
-		const g = supervisionSeatGate({
-			// 身份单账本：dispatched 维度 = 本会话有 registry 行（self !== null，无行 = origin 席）；
-			// 钉座维度 = 行内显席/钉座（resolveSeat 口径的读侧投影）。旧行为（env 标记）等价：
+		const g = supervisionRoleGate({
+			// 身份单账本：dispatched 维度 = 本会话有 registry 行（self !== null，无行 = origin）；
+			// 钉定角色维度 = 行内显式角色/钉定角色（resolveRole 口径的读侧投影）。旧行为（env 标记）等价：
 			// 派遣必有行，origin 无行。
 			dispatched: self !== null,
-			pinned: self ? self.seat : undefined,
+			pinned: self ? self.role : undefined,
 		});
-		// ④ seat-gate 连续拒绝可见性（2026-11-20 拍板，信息层）：监督面禁用连续达阈
-		// 时打一行状态栏/debug 提示（legacy-no-seat 是本单①②要根治的场景，但仍兜底）；
+		// ④ role-gate 连续拒绝可见性（2026-11-20 拍板，信息层）：监督面禁用连续达阈
+		// 时打一行状态栏/debug 提示（legacy-no-role 是本单①②要根治的场景，但仍兜底）；
 		// 启用即复位。信息层永不进 watchdog 告警。
 		if (g.enabled) {
-			seatGateVisibility.reset();
+			roleGateVisibility.reset();
 		} else {
-			const v = seatGateVisibility.record();
+			const v = roleGateVisibility.record();
 			if (v.reached) {
 				try {
-					s.lastCtx?.ui?.setStatus?.("seat-gate-visibility", `seat-gate ×${v.streak}：监督面失效（本席无席位身份，考虑 /seat）`);
+					s.lastCtx?.ui?.setStatus?.("role-gate-visibility", `role-gate ×${v.streak}：监督面失效（本会话无角色，考虑 /role）`);
 				} catch {
 					/* 无 UI：降级 debug */
 				}
-				debugLog("[pi-tab-orchestra]", SEAT_GATE_VISIBILITY_HINT);
+				debugLog("[pi-tab-orchestra]", ROLE_GATE_VISIBILITY_HINT);
 			}
 		}
 		return g;
@@ -265,7 +266,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 
 	/**
 	 * 补录五十二层 A：回合收尾把本回合最终违规计数落盘（STATE_ROOT/violation-state.json）。
-	 * 仅指挥席（origin/PM，originBudget 非空）写；工人席不管预算也不写。
+	 * 仅指挥角色（origin/PM，originBudget 非空）写；工人不管预算也不写。
 	 * 写失败只打日志（治理面不得反噬主路径：治理文件掉线 → 下次按零违规）。
 	 */
 	const persistTurnViolations = () => {
@@ -359,7 +360,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			sessionFile = s.mySessionFile;
 		}
 		// 发射层根治（2026-11-22 自产回执零 deliver 事件单）：投递目标会话 == 发起
-		// 会话自身 → 本席自己的回合收尾不进投递管线——零邮件、零 deliver 事件、
+		// 会话自身 → 本会话自己的回合收尾不进投递管线——零邮件、零 deliver 事件、
 		// 零台账、零 deliverCount。自产回执对账面零信息增量（正文本就在本会话
 		// session 文件），此前它推动全局水位计数并自指翻转唤醒指纹（读侧三处排除
 		// 保留为防御纵深，治标；发射层一刀根治）。判定收敛在纯函数
@@ -379,8 +380,13 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			// 派遣上下文回带单②（2026-11-25）：最后认领的 downlink id 机械盖在回执上
 			//（in-reply-to 关联，零 LLM；取数 = 会话文件 confirm 标记/claim 记录的进程内缓存）。
 			...(s.lastClaimedDownlinkId ? { lastClaimedDownlinkId: s.lastClaimedDownlinkId } : {}),
-			// 件三（board-ledger-unify）：真人输入驱动的回合 → 投递 manual，计数面排除。
-			...(lastTurnWasManual ? { manual: true } : {}),
+			// role-rename 单追加节①（2026-12-02）：真人对话回合不出账——回合驱动来源 =
+			// 真人消息（turn_start 时的 input source）→ 零 deliver 事件零台账。
+			...(lastTurnWasManual ? { humanTurn: true } : {}),
+			// role-rename 单追加节②：origin 无活窗不收账——origin 会话文件不在盘 =
+			// 无接收方，投递丢弃（不留死账）。探测器用本机 sessions 根扫盘。
+			originSessionFileExists: (sid: string) =>
+				findOriginSessionFile(sid, join(homedir(), ".pi", "agent", "sessions")) !== null,
 		});
 		if (outcome.delivered && outcome.text) s.lastDeliveredText = outcome.text;
 	};
@@ -390,7 +396,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		q: PendingQuestion,
 		answer: string,
 	): Promise<{ ok: boolean; error?: string }> => {
-		// M3 传声筒计数（补录六十二拍板）：对席投递 = 替用户送话的协作信号，
+		// M3 传声筒计数（补录六十二拍板）：对会话投递 = 替用户送话的协作信号，
 		// 计一次（信息层；回执消化/机械台账动作不计入）。
 		megaphone.noteDelivery(q.tabProject, q.tabLabel);
 		const message = answerForTab(q, answer, projectName(process.cwd()));
@@ -406,7 +412,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	/**
 	 * 补录十三②：settle 投递收信。BOARD-EVENTS-UNIFY §8（§15 定稿收敛）：
 	 * kind 结论/中间叙述/提问 只落事件+看板计数（提问零信封——⚑进计数 +
-	 * watchdog 提问超时兜底；@N 路由登记与状态行保留）；仅系统通知保留一行
+	 * watchdog 提问超时兜底；提问编号路由登记与状态行保留）；仅系统通知保留一行
 	 * 唤起（不带正文，正文看 /tab-board 或 tab_history）。懒注入退役。
 	 * 补录十七：信封结构化（窗口/相位/commit/ctx/序号，缺字段诚实留 —）+
 	 * 投递即入 §6 处置台账（待处置）；kind 系统通知的 tombstone 子类照常
@@ -437,7 +443,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				p.text,
 			);
 		}
-		// kind 提问：入问答看板拿 @n（与旧 question 邮件同一路由编号空间）。
+		// kind 提问：入问答看板拿 @n（提问编号，非 tmux 窗 id）。
 		let q: PendingQuestion | undefined;
 		if (p.kind === "提问") {
 			q = board.add({
@@ -494,7 +500,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		const mode = deliveryRenderMode(d.kind, Boolean(opts.system));
 		if (mode === "silent") {
 			// 拉模式（§15 定稿）：中间叙述/提问只落事件+看板计数（提问走 ⚑ 进计数
-			// + @N 路由登记）；E1 结论仅在本 wake 预算超限时走此懒注入降级路径。
+			// + 提问编号路由登记）；E1 结论仅在本 wake 预算超限时走此懒注入降级路径。
 			if (q) refreshQuestionStatus(s);
 			return;
 		}
@@ -514,12 +520,33 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		);
 	};
 
-	/** 事件游标投影收信（终态读侧入口）：单条 deliver 事件 → 幂等投影 → 事实管线。 */
+	/** 事件游标投影收信（终态读侧入口）：单条 deliver 事件 → 幂等投影 → 事实管线。
+	 *  role-rename 单追加节③（2026-12-02）：机械重投影去重——同 tab 同 summary
+	 *  短时间重复投递不重复入账。deliveryId 是唯一总线 id，但 tab 侧重投影（同一
+	 *  回复因 cursor 重置/全量重拉/多源触发重写）可能产生新 id 同内容的重复投递；
+	 *  指纹 = tab+summary+短时间窗（60s，PI_PPS_DELIVERY_DEDUP_MS 可调），命中
+	 *  → 丢弃（不渲染不计数不提问路由），机械去重不留痕（重投影不是新事实）。 */
+	const DELIVERY_DEDUP_MS = Number(process.env["PI_PPS_DELIVERY_DEDUP_MS"] ?? "60000") || 60000;
+	const recentDeliveryFingerprints = new Map<string, number>();
+	const isReprojectedDuplicate = (p: { tabSessionId: string; summary?: string; settledAt: string }): boolean => {
+		if (!p.summary) return false; // 无 summary 不构成指纹（诚实降级，不误杀）
+		const fp = `${p.tabSessionId}|${p.summary}`;
+		const at = Date.parse(p.settledAt) || 0;
+		const seen = recentDeliveryFingerprints.get(fp);
+		if (seen !== undefined && at - seen < DELIVERY_DEDUP_MS && at >= seen) return true;
+		// 指纹表收口：超过窗口的旧指纹清掉（内存有界）
+		if (recentDeliveryFingerprints.size > 256) {
+			for (const [k, v] of recentDeliveryFingerprints) if (at - v > DELIVERY_DEDUP_MS) recentDeliveryFingerprints.delete(k);
+		}
+		recentDeliveryFingerprints.set(fp, at);
+		return false;
+	};
 	const receiveDeliverEvent = (e: TabEvent) => {
 		const p = projectDeliverEvent(resolveStateRoot(), e);
 		if (!p) return;
 		if (seenDeliveries.has(p.deliveryId)) return;
 		seenDeliveries.add(p.deliveryId);
+		if (isReprojectedDuplicate(p)) return;
 		const sys = e["system"] as SystemNotice | undefined;
 		receiveDeliveryFacts(p, sys ? { system: sys } : {});
 	};
@@ -552,7 +579,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			case "select":
 				board.setDefault(r.target.n);
 				refreshQuestionStatus(s);
-				notifyQuiet(ctx, `默认目标 → @${r.target.n}（${r.target.tabLabel}）；@N <答复> 直回`, "info");
+				notifyQuiet(ctx, `默认目标 → @${r.target.n}（${r.target.tabLabel}）；@编号 <答复> 直回`, "info");
 				return { action: "handled" };
 			case "mine":
 				// 剥前缀后正常起回合（与直接输入同义）；懒注入同样先随行
@@ -672,7 +699,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		command?: string,
 		mark?: "terminate",
 	): void => {
-		// 快照自报（拍板④：看板/状态层最小呈现）：本席行「豁免 N / 拒 N」标记。
+		// 快照自报（拍板④：看板/状态层最小呈现）：本会话行「豁免 N / 拒 N」标记。
 		snap()?.setBashBudget({ allowed: st.allowed, exempt: st.exemptCount, rejects: st.rejects });
 		flushSnapshot();
 		try {
@@ -738,7 +765,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			execute: async () => {
 				// 授予判定单一在此（2026-11-26 文案终稿单）：授予走 execute 正常返回
 				//（isError:false 绿色）——拦截面 block 渲染红色失败的误导形态已退役。
-				if (!s.bashBudget) return { content: [{ type: "text", text: "预算闸门未装配（worker 席或降级环境），豁免不可用。" }], isError: true } as never;
+				if (!s.bashBudget) return { content: [{ type: "text", text: "预算闸门未装配（worker或降级环境），豁免不可用。" }], isError: true } as never;
 				// /budget 覆盖层（2026-12-01）：次数维关闭时豁免无意义——直接放行，不计豁免次数。
 				if (effectiveCountBudget(getBudgetOverride(), s.bashBudgetConfig) === "off") {
 					return { content: [{ type: "text", text: "次数维已关闭（/budget off），无闸可豁免。" }], isError: false } as never;
@@ -838,13 +865,13 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			s.myTmuxWindowId = await tmux.currentWindowId();
 			if (!s.myTmuxWindowId) {
 				// 认领失败显式化（identity-backfill ④）：非 tmux 环境跑 pi，无窗可认领
-				debugLog("[pi-tab-orchestra]", "seat-identity-backfill: skipped (no-window-id; not inside tmux)");
+				debugLog("[pi-tab-orchestra]", "role-identity-backfill: skipped (no-window-id; not inside tmux)");
 			}
 			// ① 残留裸行收编（2026-11-20 拍板）：本窗 registry 行存在但缺 sessionId 时，
 			// 用自身会话事实（会话 id、sessionFile 路径）回写。判据纯机械自证
 			// （目标窗 == 本进程 pane；缺身份才动）；已有 sessionId 的行绝不触碰
-			// （ownership 不变量）；实际回写落 system(seat-identity-backfill) 事件留痕、
-			// 幂等。回填后 seat 门禁（readPinnedSeat 按 sessionId 匹配）立即可解析——
+			// （ownership 不变量）；实际回写落 system(role-identity-backfill) 事件留痕、
+			// 幂等。回填后 role 门禁（readPinnedRole 按 sessionId 匹配）立即可解析——
 			// 本进程 session_start 早于任何门禁装配，监督面当场恢复。
 			let backfillReason: string | undefined;
 			try {
@@ -874,9 +901,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					const note = res.reason === "reanchored"
 						? `session re-anchored (was: stale sessionId, same window + terminated old session verified)`
 						: `bare row ${s.myTmuxWindowId} adopted with own session identity`;
-					debugLog("[pi-tab-orchestra]", `seat-identity-backfill: ${note}`);
+					debugLog("[pi-tab-orchestra]", `role-identity-backfill: ${note}`);
 				} else if (res.reason.startsWith("reanchor-")) {
-					debugLog("[pi-tab-orchestra]", `seat-identity-backfill: re-anchor refused (${res.reason}) for row ${s.myTmuxWindowId}`);
+					debugLog("[pi-tab-orchestra]", `role-identity-backfill: re-anchor refused (${res.reason}) for row ${s.myTmuxWindowId}`);
 				} else if (res.reason === "no-row") {
 					// 认领建行（identity-backfill ①，2026-11-24）：本窗 registry 零落行
 					// （用户手动开的 pi 从来没有建行入口）→ 用自身第一手事实建行
@@ -892,16 +919,16 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 							...(s.mySessionFile ? { sessionFile: s.mySessionFile } : {}),
 							cwd: process.cwd(),
 						});
-						debugLog("[pi-tab-orchestra]", `self-claim: ${claim.reason} row ${s.myTmuxWindowId} (label=${claim.record.label}, seat=${claim.record.seat})`);
+						debugLog("[pi-tab-orchestra]", `self-claim: ${claim.reason} row ${s.myTmuxWindowId} (label=${claim.record.label}, role=${claim.record.role})`);
 					} catch (err2) {
 						debugLog("[pi-tab-orchestra]", `self-claim failed for ${s.myTmuxWindowId}: ${err2 instanceof Error ? err2.message : String(err2)}`);
 					}
 				} else {
 					// 认领失败显式化（identity-backfill ④）：所有静默放弃点留 debugLog
-					debugLog("[pi-tab-orchestra]", `seat-identity-backfill: skipped (${res.reason}) for row ${s.myTmuxWindowId}`);
+					debugLog("[pi-tab-orchestra]", `role-identity-backfill: skipped (${res.reason}) for row ${s.myTmuxWindowId}`);
 				}
 			} catch (err) {
-				debugLog("[pi-tab-orchestra]", `seat-identity-backfill failed: ${err instanceof Error ? err.message : String(err)}`);
+				debugLog("[pi-tab-orchestra]", `role-identity-backfill failed: ${err instanceof Error ? err.message : String(err)}`);
 			}
 			// 重锚安全网（2026-11-23 三修②）：ticker 拍频补试闭包——覆盖「session_start
 			// 时旧会话尚未终结（拒触）而稍后终结」的进程重启场景。闭包内每次重跑
@@ -925,7 +952,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 							},
 						);
 						if (r2.backfilled) {
-							debugLog("[pi-tab-orchestra]", `seat-identity-backfill: ticker retry re-anchored row ${s.myTmuxWindowId}`);
+							debugLog("[pi-tab-orchestra]", `role-identity-backfill: ticker retry re-anchored row ${s.myTmuxWindowId}`);
 							s.prevSessionId = undefined; // 已重锚：旧值线索消费掉
 							return true;
 						}
@@ -935,14 +962,14 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					}
 				});
 			} catch {
-				/* 注入失败：安全网缺席（主修 session_start 路径仍在） */
+				/* 注入失败：安全网缺失（主修 session_start 路径仍在） */
 			}
 			// 存量窗口名收编（拍板单④，2026-11-21）：按 registry 身份机械 rename-window
 			// 到分层规范名（只改本窗、幂等、不碰他窗；失败不抛，显示层不阻断监督）。
 			try {
 				const reg2 = openRegistry();
-				// 窗名 @N 前缀（2026-11-24 追加拍板）：目标名形态 `@N·规范名`，
-				// windowId 取自本窗自证，不猜不硬编。
+				// 窗名寻址段前缀（2026-11-24 拍板；tab-id 单起 T 号）：目标名形态
+				// `T37·规范名`，tmux 窗 id 只在 tmux 协议层，不猜不硬编。
 				const rn = await renameOwnWindowToLabel(
 					{
 						currentName: async () => {
@@ -972,8 +999,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				if (rn.reason === "renamed") debugLog("[pi-tab-orchestra]", `rename-window: ${s.myTmuxWindowId} -> ${rn.name}`);
 				// 追加②(c)（2026-11-29 20:45 拍板）会话切换自检降级：本窗在 registry 有行但
 				// 行 sessionId ≠ 本进程会话（且再锚定判据拒绝——旧会话未终结即行身份不属于
-				// 本进程）→ 本进程不是该行登记的会话，把窗名降级为 `@N·未纳管·<短id>`
-				//（剥掉席标，旧 @N 记忆失效字面可见）。只有显式 spawn/adopt//seat pm
+				// 本进程）→ 本进程不是该行登记的会话，把窗名降级为 `<窗id>·未纳管·<短id>`
+				//（剥掉角色标，旧窗 id 记忆失效字面可见）。只有显式 spawn/adopt//role pm
 				//（即身份回填/认领成功）才重写身份名——上面 rn 通道已覆盖成功面。
 				if (backfillReason?.startsWith("reanchor-") && backfillReason !== "reanchored" && backfillReason !== "reanchor-same-id") {
 					try {
@@ -983,7 +1010,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 							const r2 = await tmux.renameWindow(s.myTmuxWindowId!, demoted);
 							if (r2.ok) {
 								try { await tmux.setWindowOption(s.myTmuxWindowId!, "automatic-rename", "off"); } catch { /* 不阻断 */ }
-								emitEvent({ type: "system", subtype: "seat-identity-backfill", action: "window-demoted", tab: demoted, windowId: s.myTmuxWindowId!, sessionId: s.mySessionId!, reason: backfillReason, by: "session_start" });
+								emitEvent({ type: "system", subtype: "role-identity-backfill", action: "window-demoted", tab: demoted, windowId: s.myTmuxWindowId!, sessionId: s.mySessionId!, reason: backfillReason, by: "session_start" });
 								debugLog("[pi-tab-orchestra]", `window demoted: ${s.myTmuxWindowId} -> ${demoted} (identity drift, reason=${backfillReason})`);
 							}
 						}
@@ -1090,9 +1117,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// 项目级 .pi/origin-budget.json 为场地显式配置，env 整体覆盖；无配置文件时按内置
 		// 默认（softThreshold=3）启用；显式 {"enabled": false}（文件或 env）可关闭。
 		// 场地属性不绑会话：startup/resume/switch 都重读（/resume 后仍生效）。
-		// 启用口径按**席位**（2026-11-17 家族收口单，supervisionSeatGate）：origin 席与
-		// 钉座 pm 席启用（PM 席也要被提醒派遣；实证 PM 席原零提醒）；纯工人席不启用
-		// （受 P6 toolPolicy 约束）；无钉座老记录保守回退不启用。
+		// 启用口径按**角色**（2026-11-17 家族收口单，supervisionRoleGate）：origin与
+		// 钉定角色 pm 角色启用（PM也要被提醒派遣；实证 PM原零提醒）；纯工人不启用
+		// （受 P6 toolPolicy 约束）；无钉定角色老记录保守回退不启用。
 		// 被派遣 tab 是否 dispatched、watchdog 的 dispatched 维度与本门禁互不影响。
 		if (supervisionGate().enabled && selfTabRecordBySession(s.mySessionId)) {
 			let fileRaw: string | undefined;
@@ -1111,20 +1138,20 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		} else {
 			s.originBudget = null;
 		}
-		// bash 预算闸门（2026-11-22 拍板，方案 A）：seatOf 角色面判定——origin/PM 席
-		// 才持有状态（worker tab 不受限，受 toolPolicy 约束面）。软提醒对 origin 席
+		// bash 预算闸门（2026-11-22 拍板，方案 A）：roleOf 角色面判定——origin/PM
+		// 才持有状态（worker tab 不受限，受 toolPolicy 约束面）。软提醒对 origin
 		// 随本单退役（闸门拒绝文案承载全部教育），worker 侧 originBudget 软提醒不动。
-		// worker 席 originBudget 保持装配（纪律面照旧），bashBudget 恒 null。
-		s.bashBudget = seatOf(selfTabRecordBySession(s.mySessionId)) === "worker" ? null : bashBudgetReset();
+		// worker originBudget 保持装配（纪律面照旧），bashBudget 恒 null。
+		s.bashBudget = roleOf(selfTabRecordBySession(s.mySessionId)) === "worker" ? null : bashBudgetReset();
 		registerBashBudgetExemptTool(pi);
 		// 纪律回顾卡启动注入（补录五十二层 A）已于 2026-11-23「纪律回顾卡退役」拍板退役：
 		// bash 预算硬闸（拒绝 + bash_budget_exempt 显式豁免）已是强制反思点，事后软提醒噪声 > 信号。
 		// 分档计数与落盘（violation-state / OriginBudget）保留，将来可复活。
 		// P9 watchdog（▲已决 2026-11-08：扩展常驻形态）：常驻扫描台账+快照，异常信号
-		// 经邮箱管道唤醒。启用口径按**席位**（2026-11-17 家族收口单，supervisionSeatGate）：
-		// origin 席与钉座 pm 席启动——PM 席名下待答/欠账须有人催办（实证 ⚑ 幽灵滞留
-		// 1.5h 无催办）；纯工人席不启动（它是被观察对象，tab 侧自身异常走 errorWatcher
-		// 原路）；无钉座老记录保守回退不启动。watchdog 内部的 dispatched 维度（判定收件
+		// 经邮箱管道唤醒。启用口径按**角色**（2026-11-17 家族收口单，supervisionRoleGate）：
+		// origin与钉定角色 pm 角色启动——PM名下待答/欠账须有人催办（实证 ⚑ 幽灵滞留
+		// 1.5h 无催办）；纯工人不启动（它是被观察对象，tab 侧自身异常走 errorWatcher
+		// 原路）；无钉定角色老记录保守回退不启动。watchdog 内部的 dispatched 维度（判定收件
 		// 人与「派遣 vs origin」）不受本门禁影响（多 origin 共享磁盘冷却状态天然去重）。
 		s.watchdogHandle?.stop();
 		s.watchdogHandle = null;
@@ -1151,15 +1178,15 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			});
 			// 台账对账 GC（补录十七，触发②session_start）：tmux 存活集合对账，
 			// running 行窗口消亡 →「已消亡(推断)」；顺带清过期快照缓存。fire-and-forget。
-			// 席位口径随 watchdog 同门禁（2026-11-17 家族收口单）：对账是 origin/PM 席的
-			// 监督动作；纯工人席不是收账方。
+			// 角色口径随 watchdog 同门禁（2026-11-17 家族收口单）：对账是 origin/PM的
+			// 监督动作；纯工人不是收账方。
 			reconcileLedgersFireAndForget(debugLogger("[pi-tab-orchestra reconcile]"));
 			// §6 处置台账（P3a 退役）：origin 侧周期联动写盘退役——提问超时自动
 			// 需追问在读侧（collectRecords）内存视图机械套用；标红提示由渲染端
 			// 判 isStalePending（不自动处置）。
 		}
 		// 默认全纳管（补录四十七，2026-11-18 用户拍板）：自动认领回路。与 watchdog/
-		// 预算不同，它**不按席位门禁**——「任何开启的 tmux 窗口默认都可管理」是场所级
+		// 预算不同，它**不按角色门禁**——「任何开启的 tmux 窗口默认都可管理」是场所级
 		// 语义：origin、PM、工人进程都跑这一拍（并发安全由 registry 锁内 set-if-absent
 		// 保证：同一窗只有一个赢家写行 + 落 auto-adopt 事件，其余进程读到已在册即跳过）。
 		// 拍频 15s / 单拍至多 3 窗（首升级爆发分拍落账，理由见 infra/adopt-auto.ts）。
@@ -1175,7 +1202,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			});
 		}
 		// 空闲计时自杀（§3.3.3 ④）：只在**工人角色**的 tab 里装表（身份单账本迁移，
-		// 2026-11-22 用户拍板：seatOf 角色面判定——PM 供给席/origin 席不装，行为变化
+		// 2026-11-22 用户拍板：roleOf 角色面判定——PM 供给行/origin不装，行为变化
 		// 显式测试锁住 test/self-tab.test.ts）。场地属性不绑会话，startup/resume 都重读。
 		// 装表 ≠ 启动：return_project 才 arm。
 		s.idleWatchdog?.stop();
@@ -1184,7 +1211,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			s.idleTimer = undefined;
 		}
 		s.idleWatchdog = null;
-		if (seatOf(selfTabRecordBySession(s.mySessionId)) === "worker") {
+		if (roleOf(selfTabRecordBySession(s.mySessionId)) === "worker") {
 			// 无身份进程（null→worker，2026-11-24 拍板）不装 idle 自杀表：自杀语义属于
 			// 编排管束（被派遣的 tab 空转自退释放资源），裸 pi 无人在管，不该自退。
 			const selfRec = selfTabRecordBySession(s.mySessionId);
@@ -1292,7 +1319,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		s.errorWatcher = null;
 		if (marker) {
 			// origin 地址走血统面包屑真值（resolveTrueOrigin 口径）：PM 供给行
-			// origin==self，身份行兑底会把错误邮件地址定到本席自身（chokepoint 拦零
+			// origin==self，身份行兑底会把错误邮件地址定到本会话自身（chokepoint 拦零
 			// 反而正确——但血统真值优先，非 PM 场地身份行仍有效）。
 			const originSessionId = resolveTrueOrigin({
 				breadcrumbOrigin: findLastEnter(ctx.sessionManager.getEntries() as never[])?.from.sessionId ?? null,
@@ -1340,21 +1367,21 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		s.lastCtx?.ui?.setStatus?.(BUDGET_STATUS_KEY, undefined); // 新回合：预算行归零（0 次不占位）
 	});
 	pi.on("tool_call", (event, ctx) => {
-		// M1 席位文件边界护栏（补录六十二拍板，教学性反馈非安全边界）：管家席/
-		// 大管家席对其他 registry 项目目录的 read/write/edit 机械拒绝+引导；
+		// M1 角色文件边界护栏（补录六十二拍板，教学性反馈非安全边界）：管家/
+		// 大管家对其他 registry 项目目录的 read/write/edit 机械拒绝+引导；
 		// bash/powershell 以路径子串挡常见形态（不追求全封）。逃生口
 		// PI_PPS_CONVOCTION_GUARD=off；拦截面=registry 已知项目清单，
 		// ops/services/research 运维域不在册不拦。读点失败（reconcile 无 tmux
-		// 活窗集）时 callerSeat 仍按 registry 席位标记/enter 回溯判定，与 M2 同款。
+		// 活窗集）时 callerRole 仍按 registry 角色标记/enter 回溯判定，与 M2 同款。
 		if (guardEnabled()) {
-			const seat = seatIdentity(ctx);
-			if (seat.kind === "steward" || seat.kind === "pm" || seat.kind === "worker") {
-				const seatProject = seat.kind === "steward" ? selfProject(ctx.cwd) : seat.project;
+			const role = roleIdentity(ctx);
+			if (role.kind === "steward" || role.kind === "pm" || role.kind === "worker") {
+				const roleProject = role.kind === "steward" ? selfProject(ctx.cwd) : role.project;
 				// steward read 配额放行（2026-11-20 拍板收窄）：M1 对 steward 的 read
 				// 豁免拦截，改走跨项目配额（前 N 次放行，STATE_ROOT/steward-read-quota.json
-				// 按 sessionId 持久化；本席项目/清单外不计数；PI_PPS_STEWARD_READ_QUOTA=0
+				// 按 sessionId 持久化；本会话项目/清单外不计数；PI_PPS_STEWARD_READ_QUOTA=0
 				// = 不限制）。达限首拍信息层提示一次（notifyQuiet，非告警），后续拒+引导。
-				if (seat.kind === "steward" && event.toolName === "read") {
+				if (role.kind === "steward" && event.toolName === "read") {
 					const target = filePathOfStewardRead((event as { input?: unknown }).input);
 					if (target) {
 						const sid = ctx.sessionManager.getSessionId() ?? "unknown";
@@ -1363,7 +1390,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						const verdict = stewardReadGate(s.registry.load(), {
 							toolName: "read",
 							targetPath: target,
-							stewardProject: seatProject!,
+							stewardProject: roleProject!,
 							count: cur,
 						});
 						if (!verdict.allowed) return { block: true, reason: verdict.reason };
@@ -1386,9 +1413,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				const err = convocationToolError(s.registry.load(), {
 					toolName: event.toolName,
 					input: (event as { input?: unknown }).input,
-					// steward 席本席项目 = 本进程 cwd（M1：对一切已知项目目录零接触，
+					// steward本会话项目 = 本进程 cwd（M1：对一切已知项目目录零接触，
 					// 自身目录与状态目录除外——状态目录不在 registry 清单，天然不拦）。
-					seatProject,
+					roleProject,
 				});
 				if (err) return { block: true, reason: err };
 			}
@@ -1398,7 +1425,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// 无任何放行条件）；计数/拒绝/时间锁全在这一处。原双通道（覆盖注册 +
 		// 握手标记防双计）已拆——同名解析优先级是未定义实现
 		// 细节，覆盖失效即两道互让空转。豁免通道 = bash_budget_exempt 工具
-		// （session_start 一次注册）。s.bashBudget 仅 origin/PM 席非空，worker
+		// （session_start 一次注册）。s.bashBudget 仅 origin/PM非空，worker
 		// 自然不受限。后台命令（& 立返）不计时间、不受时间锁；次数豁免不解时间锁。
 		// terminate 收尾指令注入器（budget-tag-retire 追加单终稿 2026-11-27；通道取舍
 		// 经 terminate-followup-fix 2026-11-28 内核逐行核对复核）：终止动作触发一条给
@@ -1518,9 +1545,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			}
 		}
 		// bash 预算闸门（2026-11-22 拍板⑤）：软提醒（discipline-notice 事前卡 +
-		// 升级警告）对 origin/PM 席退役——闸门拒绝文案承载全部教育；worker tab
-		// 纪律面不动（originBudget 软提醒仍仅对 worker 席生效）。
-		// 计数与层 A 违规落盘保持全席（软提醒退役 ≠ 计数退役：violation-state
+		// 升级警告）对 origin/PM退役——闸门拒绝文案承载全部教育；worker tab
+		// 纪律面不动（originBudget 软提醒仍仅对 worker生效）。
+		// 计数与层 A 违规落盘保持全会话（软提醒退役 ≠ 计数退役：violation-state
 		// 跨回合存活依赖 endTurn() 快照，闸门只接管提醒/拦截，不接管记账）。
 		if (s.originBudget) {
 			const input = (event as { input?: unknown }).input;
@@ -1529,7 +1556,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				input,
 			});
 			const b = s.originBudget;
-			const remind = s.bashBudget === null; // origin/PM 席只记账不提醒；worker 照旧
+			const remind = s.bashBudget === null; // origin/PM只记账不提醒；worker 照旧
 			if (remind && countedNow && b.count >= b.threshold) {
 				try {
 					pi.sendMessage(
@@ -1578,7 +1605,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		lastTurnWasManual = inTurn;
 		const before = megaphone.snapshot();
 		if (!before.project && !inTurn) return undefined; // 无协作线且本回旦无穿插 → 无从判定
-		// 对席投递已在 deliverAnswer 计数（noteDelivery）；此处只结算回旦维度
+		// 对会话投递已在 deliverAnswer 计数（noteDelivery）；此处只结算回旦维度
 		//（结算维度 = 当前协作线；自指豁免在计数器内部，2026-11-20 排查单 D）。
 		megaphone.onTurnEnd({ userMessageInTurn: inTurn });
 		if (megaphone.shouldHint()) {
@@ -1809,7 +1836,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		getSessionId: () => s.mySessionId || undefined,
 		// 总线统一单（2026-11-26 终态）：deliver 投递改由事件游标驱动——每 tick
 		// 从事件流按游标拉增量（collectDeliverEvents 全量扫后按 lastSeenEventAt
-		// 过滤），投影收信；事件流 append-only，游标即本席消费水位。mail poll
+		// 过滤），投影收信；事件流 append-only，游标即本会话消费水位。mail poll
 		// 保留 watchdog/urgent/tab-error 三个系统通知通道 + downlink 认领（过渡）。
 		onTick(sessionId) {
 			// deliver 事件游标拉取（终态读侧）：全量读后按事件水位增量投影。
@@ -1893,7 +1920,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			// debugLog 留痕丢弃（防静默蒸发）。
 			// P9 watchdog 告警：正文自带 [watchdog] 抬头与 event id，直接注入
 			// （不走 [report from tab] 前缀，避免被台账误认为 tab 回执）。
-			// 异常态暂停（席位修复单②）：本会话上一回合 LLM 失败且用户未再发话 →
+			// 异常态暂停（角色修复单②）：本会话上一回合 LLM 失败且用户未再发话 →
 			// watchdog 唤醒同样短路（事件留痕），错误滚屏不经 watchdog 通道继续灌。
 			if (mail.kind === "watchdog") {
 				const pauseReason = errorPauseRejectReason(s.mySessionId);

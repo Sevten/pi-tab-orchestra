@@ -13,7 +13,7 @@
  * 两者任一出现即正常（OR），皆无 → spawn-vanished。判定依据是文件/事件存在性
  * 这类持久事实，单点结论与多次采样相同。
  *
- * **通知（②拍板）**：watchdog 邮件直达 PM（收件人 = 派遣方 PM 席，归心规则沿用
+ * **通知（②拍板）**：watchdog 邮件直达 PM（收件人 = 派遣方 PM，归心规则沿用
  * 补录四十 resolveRecipientOnDisk），**不进看板异常面**（E2_KINDS 不收录）——
  * 死窗无活窗行，幽灵行/历史区标记违反补录四十一防陈旧假告警设计；邮件面是
  * 唯一干净出口。
@@ -57,7 +57,7 @@ export interface SpawnObservation {
 	tabLabel: string;
 	/** tab 项目路径。 */
 	tabProject: string;
-	/** 派遣方（PM 席）origin 会话 id = 收件人地址候选。 */
+	/** 派遣方（PM）origin 会话 id = 收件人地址候选。 */
 	originSessionId: string;
 	/** 任务书下行 id（downlink 派遣事件 + consume 配对键；无任务书的派遣 = 空）。 */
 	downlinkId?: string;
@@ -203,7 +203,7 @@ export function recordSpawnVanished(
 export function formatSpawnVanishedMailLine(ev: SpawnVanishedEvent, recipient: WatchRecipient | undefined): string {
 	const r = recipient
 		? recipient.resolved
-			? `收件人 ${recipient.label}（PM 席解析命中）`
+			? `收件人 ${recipient.label}（PM解析命中）`
 			: `收件人 收件人未解析（保守回退：按原地址投递，请人工确认归属）`
 		: `收件人 收件人未解析（保守回退：按现行为投递）`;
 	return (

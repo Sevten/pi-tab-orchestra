@@ -2,12 +2,12 @@
  * history-lineage — tab_history 深度内容读取的血缘门禁（2026-11-20 拍板）。
  *
  * 口径：台账级只读（tab_ledger/tab_board/list_sessions）保持放行；深度内容读取
- * （tab_history）限本席血缘。目标 tab 必须：
- * ① registry 行 originSessionId === 本进程 sessionId（本席派出），或
- * ② 行归属本席项目（行 project === 调用者席位项目——本席自家工人/自家项目行），
+ * （tab_history）限本会话血缘。目标 tab 必须：
+ * ① registry 行 originSessionId === 本进程 sessionId（本会话派出），或
+ * ② 行归属本会话项目（行 project === 调用者角色项目——本会话自家工人/自家项目行），
  * ③ 已退行（registry 已清）按事件日志血缘同判：事件中引用该 tab（sessionId/label）
- *    的 project 字段命中本席项目即放行。
- * 非血缘（他项目席位行、无主快照）→ 拒，报错含目标 label、原因与引导
+ *    的 project 字段命中本会话项目即放行。
+ * 非血缘（他项目角色行、无主快照）→ 拒，报错含目标 label、原因与引导
  * （route 召集该项目管家或由 steward 处置）。
  *
  * 逃生口：沿用召集制既有开关 PI_PPS_CONVOCATION_GUARD=off（guardEnabled 同源，
@@ -16,7 +16,7 @@
  * 红线：纯函数、零 LLM、零写路径；registry 格式零变更。
  */
 
-import { sameProject, guardEnabled, STEWARD_HOME_PROJECT } from "./convocation.ts";
+import { sameProject, guardEnabled, stewardHomeProject } from "./convocation.ts";
 
 const lastSeg = (p: string): string => p.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).pop() ?? p;
 
@@ -26,15 +26,15 @@ function projectMatches(a: string, b: string): boolean {
 }
 
 /**
- * steward 席豁免（2026-11-20 用户拍板；与 convocation-action.stewardExempt
- * 同款机械判据，注释互引）：调用者席位归属项目 = /opt/workspace/steward
- * （大管家正席）→ 直接放行（监督他项目会话历史是大管家正权监督面）。
- * 只给 steward 项目归属的席，不给普通窗。豁免不动（拍板保留：监督+治席）；
+ * steward豁免（2026-11-20 用户拍板；与 convocation-action.stewardExempt
+ * 同款机械判据，注释互引）：调用者角色归属项目 = /opt/workspace/steward
+ * （大管家管家）→ 直接放行（监督他项目会话历史是大管家正权监督面）。
+ * 只给 steward 项目归属的行，不给普通窗。豁免不动（拍板保留：监督+治权）；
  * M1 处 steward 豁免已收窄为仅 read 配额（domain/steward-read-quota.ts）。
  */
 function stewardExempt(callerProject: string | undefined): boolean {
 	if (!callerProject) return false;
-	return sameProject(callerProject, STEWARD_HOME_PROJECT);
+	return sameProject(callerProject, stewardHomeProject());
 }
 
 /** registry 行的只读投影（TabRecord 子集，测试可注入）。 */
@@ -70,9 +70,9 @@ export const LINEAGE_GUIDE =
 	"如确需越界读取，可设 PI_PPS_CONVOCATION_GUARD=off 关闭本护栏（教学性反馈，非安全边界）。";
 
 /**
- * 调用者席位项目推导（convocation.sessionHomeProject 同款匹配）：调用会话命中
+ * 调用者角色项目推导（convocation.sessionHomeProject 同款匹配）：调用会话命中
  * registry 行（sessionId 或 sessionFile uuid 段）即其 project。无命中（如 steward
- * 席自身不在册）→ undefined，血缘只认 originSessionId 匹配。
+ * 行自身不在册）→ undefined，血缘只认 originSessionId 匹配。
  */
 export function deriveCallerProject(
 	rows: LineageRegistryRow[],
@@ -109,7 +109,7 @@ function findRow(
 
 /**
  * 事件日志血缘：引用该 tab（sessionId 或精确 label）的事件中，任一携带
- * project 字段命中本席项目 → 放行。已退行（registry 已清）的主判据。
+ * project 字段命中本会话项目 → 放行。已退行（registry 已清）的主判据。
  */
 function eventLineage(
 	events: LineageEvent[],
@@ -144,7 +144,7 @@ export function checkHistoryLineage(
 	// 拼写正名别名一并接受（任务口径 PI_PPS_CONVOCATION_GUARD；仓内历史键 CONVOCTION 同义）
 	const off = (key: string) => (env[key] ?? "").trim().toLowerCase() === "off";
 	if (off("PI_PPS_CONVOCATION_GUARD") || off("PI_PPS_CONVOCTION_GUARD")) return { ok: true };
-	// steward 席豁免：大管家监督他项目会话历史属正权监督面，放行。
+	// steward豁免：大管家监督他项目会话历史属正权监督面，放行。
 	if (stewardExempt(deriveCallerProject(opts.registryRows, opts.callerSessionId))) return { ok: true };
 	const display =
 		target.label ?? target.sessionId ?? (target.windowId ? `window ${target.windowId}` : "target");
@@ -155,12 +155,12 @@ export function checkHistoryLineage(
 	if (row) {
 		if (opts.callerSessionId && row.originSessionId === opts.callerSessionId) return { ok: true };
 		if (row.project && callerProject && sameProject(row.project, callerProject)) return { ok: true };
-		// 行在册但非本席血缘：他项目席位行（含无主/手工行无 originSessionId 且项目异席）
+		// 行在册但非本会话血缘：他项目角色行（含无主/手工行无 originSessionId 且项目异主）
 		return {
 			ok: false,
 			reason:
-				`tab "${display}" 非本席血缘（registry 行 originSessionId 不匹配本会话，` +
-				`行项目 ${row.project || "未知"} 不属本席项目），深度内容读取拒绝。` +
+				`tab "${display}" 非本会话血缘（registry 行 originSessionId 不匹配本会话，` +
+				`行项目 ${row.project || "未知"} 不属本会话项目），深度内容读取拒绝。` +
 				`引导：${LINEAGE_GUIDE}`,
 		};
 	}
@@ -173,7 +173,7 @@ export function checkHistoryLineage(
 	return {
 		ok: false,
 		reason:
-			`tab "${display}" 非本席血缘（无本席派出的 registry 行，事件日志亦无本席项目归属证据；` +
+			`tab "${display}" 非本会话血缘（无本会话派出的 registry 行，事件日志亦无本会话项目归属证据；` +
 			"无主快照/他项目行），深度内容读取拒绝。" +
 			`引导：${LINEAGE_GUIDE}`,
 	};

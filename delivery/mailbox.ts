@@ -196,9 +196,9 @@ function sanitizeId(id: string): string {
  * 发射层 chokepoint——所有上行投递写点（deliverOnSettle / watchdog / error-watcher /
  * urgent，及未来新增）的**唯一**入箱口：writeMailChecked 判自产/无血统投递不入箱。
  *
- * 背景：2c76dbe 把豁免散布在 deliverOnSettle/settleDelivery 分支，PM 席“看板唤醒
+ * 背景：2c76dbe 把豁免散布在 deliverOnSettle/settleDelivery 分支，PM“看板唤醒
  * 起回合”路径的 origin 兜底解析命中 registry 身份行（PM 行 originSessionId ==
- * 本席自身 id），origin==self 判定恒 false → 漏网（15:29–15:51 四条）。拍板：
+ * 本会话自身 id），origin==self 判定恒 false → 漏网（15:29–15:51 四条）。拍板：
  * 判定上收到 mailbox 写点这个全部投递的必经汇聚处——新分支天然继承豁免，
  * 不再逐路径打补丁。配合 resolveTrueOrigin（面包屑真值，身份行不再兜底）
  * 双保险。
@@ -226,7 +226,7 @@ export function resetMailWrite(): void {
 /**
  * chokepoint 判定（纯函数核心）：自产投递 = 收件会话 id 与发信进程会话 id 相同
  * （同会话回环）∨ 收件 origin 无血统指针（originSessionId 缺 = 无从证明不是
- * 自产，保守不入箱——真外席投递必带血统面包屑，见 resolveTrueOrigin）。
+ * 自产，保守不入箱——真外部投递必带血统面包屑，见 resolveTrueOrigin）。
  */
 export function mailWriteSuppressed(i: {
 	originSessionId?: string | null;
@@ -258,7 +258,7 @@ export function writeMailChecked(
 
 /**
  * watchdog 例外（2026-11-22 漏网审计单）：催办/首报邮件由 watchdog 管线**在本
- * origin 进程内**产生并定向到各 tab 的 origin——收件人可以是本进程自身（PM 席
+ * origin 进程内**产生并定向到各 tab 的 origin——收件人可以是本进程自身（PM
  * 是工人 tab 的 origin，S6 催办合法自达），不算自产回环。allowSelf 跳过
  * selfSuppressed 判定（无血统指针拦截保留——watchdog 地址恒有 origin，不受影响）。
  */

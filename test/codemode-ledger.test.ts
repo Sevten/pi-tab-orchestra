@@ -29,12 +29,12 @@ const rec = (over: Partial<TabRecord>): TabRecord =>
 
 test("改名 tab_ledger：旧名 portfolio 不在任何注册面/清单", async () => {
 	const { LEDGER_OUTPUT_SCHEMA, structuredLedgerView } = await import("../domain/board/board-render.ts");
-	const { resolveSeat } = await import("../domain/seat.ts");
+	const { resolveRole } = await import("../domain/role.ts");
 	// 预算豁免清单（origin-budget）不含旧名
 	const { READONLY_TOOL_NAMES } = await import("../domain/origin-budget.ts");
 	assert.ok(!READONLY_TOOL_NAMES.has("portfolio"), "旧名不得残留于豁免清单");
-	// domain/seat / schema 等核心符号存在且新旧无混用
-	assert.ok(typeof resolveSeat === "function");
+	// domain/role / schema 等核心符号存在且新旧无混用
+	assert.ok(typeof resolveRole === "function");
 	assert.equal(LEDGER_OUTPUT_SCHEMA.type, "object");
 	assert.equal(typeof structuredLedgerView, "function");
 });
@@ -51,7 +51,7 @@ test("structuredLedgerView：id/kind/state 必备 + manual/voided 口径", async
 				label: "tab-a",
 				project: "proj",
 				status: "running",
-				registrySeat: "pm" as const,
+				registryRole: "pm" as const,
 				pendingQuestions: 1,
 				pendingDeliveries: [
 					{ id: "d-manual", kind: "结论", summary: "人工投递", manual: true, settledAt: "2026-11-29T01:00:00Z" },
@@ -71,7 +71,7 @@ test("structuredLedgerView：id/kind/state 必备 + manual/voided 口径", async
 	assert.equal(s.summary.pendingDeliveries, 0);
 	assert.equal(s.summary.pendingQuestions, 1);
 	const t = s.tabs[0];
-	assert.equal(t.seat, "pm");
+	assert.equal(t.role, "pm");
 	assert.equal(t.status, "running");
 	const byId = Object.fromEntries(t.deliveries.map((d) => [d.id, d]));
 	assert.deepEqual(Object.keys(byId).sort(), ["d-manual", "d-ok", "d-q"]);

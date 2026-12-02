@@ -188,7 +188,7 @@ async function main() {
 	ok(mails2.some((m) => m.text.includes("继续刚才的话题")), "verbatim delivered to revived session");
 
 	// 8. PM 带话路由回归（上交退役 2026-11-22）：PM（projB 供给，enter 指针在）
-	// route 回 projA 活席——直达信单封，大管家 mailbox 零上交信。
+	// route 回 projA 活窗——直达信单封，大管家 mailbox 零上交信。
 	const provB = await defaultProvision({ mode: "spawn", targetCwd: projB });
 	ok(provB.ok, "second project provisioned");
 	const recB = registry.load().find((r) => r.project === projB)!;

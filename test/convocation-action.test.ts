@@ -1,7 +1,7 @@
 /**
  * convocation-action 单测（2026-11-20 拍板，M5 召集制边界第二层）：
- * 动手面工具（close/seat/abort/steer/message）跨项目行机械拒+召集引导。
- * ①血缘窗放行 ②他项目行拒+引导文案（close/seat/message 各至少一例）
+ * 动手面工具（close/role/abort/steer/message）跨项目行机械拒+召集引导。
+ * ①血缘窗放行 ②他项目行拒+引导文案（close/role/message 各至少一例）
  * ③无主行不拦 ④逃生口关闭全放行。
  */
 import { test } from "node:test";
@@ -16,7 +16,7 @@ import {
 const ME = "aaaa0000-0000-4000-8000-0000000000aa";
 const SELF = "/opt/workspace/projects/pi-tab-orchestra";
 const rows = [
-	// 本席派出的工人（血缘行，originSessionId 匹配）
+	// 本会话派出的工人（血缘行，originSessionId 匹配）
 	{
 		windowId: "@0",
 		label: "tts-worker",
@@ -24,15 +24,15 @@ const rows = [
 		sessionId: "bbbb0000-0000-4000-8000-0000000000bb",
 		originSessionId: ME,
 	},
-	// 他项目管家席（pi-time-context-PM 实证形态）
+	// 他项目管家（pi-time-context-PM 实证形态）
 	{
 		windowId: "@1",
 		label: "pi-time-context-PM",
 		project: "/opt/workspace/projects/pi-time-context",
 		sessionId: "cccc0000-0000-4000-8000-0000000000cc",
-		seat: "pm",
+		role: "pm",
 	},
-	// 本席自家项目的无 originSessionId 行（项目归属放行）
+	// 本会话自家项目的无 originSessionId 行（项目归属放行）
 	{
 		windowId: "@2",
 		label: "home-row",
@@ -43,7 +43,7 @@ const rows = [
 
 const opts = { callerSessionId: ME, callerProject: SELF, registryRows: rows, env: {} };
 
-test("① 血缘窗（本席派出，originSessionId 匹配）五件套全放行", () => {
+test("① 血缘窗（本会话派出，originSessionId 匹配）五件套全放行", () => {
 	for (const tool of HANDS_ON_TOOLS) {
 		assert.equal(
 			checkHandsOnTarget(tool, "@0", opts),
@@ -53,28 +53,28 @@ test("① 血缘窗（本席派出，originSessionId 匹配）五件套全放行
 	}
 });
 
-test("①b 本席自家项目行（无 originSessionId）放行", () => {
+test("①b 本会话自家项目行（无 originSessionId）放行", () => {
 	assert.equal(checkHandsOnTarget("tab_close", "@2", opts), undefined);
 	assert.equal(checkHandsOnTarget("tab_message", "@2", opts), undefined);
 });
 
-test("①c 本席席位行（sessionFile uuid 段匹配）放行", () => {
+test("①c 本会话角色行（sessionFile uuid 段匹配）放行", () => {
 	const meRows = [
 		{
 			windowId: "@me",
-			label: "me-seat",
+			label: "me-role",
 			project: "/opt/workspace/projects/tts",
 			sessionFile: `/x/2026-11-20T00-00-00-000Z_${ME}.jsonl`,
 		},
 	];
 	assert.equal(
-		checkHandsOnTarget("tab_seat", "@me", { ...opts, registryRows: meRows }),
+		checkHandsOnTarget("tab_role", "@me", { ...opts, registryRows: meRows }),
 		undefined,
 	);
 });
 
-test("② 他项目行拒 + 三段引导文案（close/seat/message 各至少一例）", () => {
-	for (const tool of ["tab_close", "tab_seat", "tab_message"]) {
+test("② 他项目行拒 + 三段引导文案（close/role/message 各至少一例）", () => {
+	for (const tool of ["tab_close", "tab_role", "tab_message"]) {
 		const err = checkHandsOnTarget(tool, "@1", opts);
 		assert.ok(err, `${tool} 应拒`);
 		assert.match(err!, /pi-time-context-PM/); // 目标行
@@ -122,7 +122,7 @@ test("④ 逃生口 PI_PPS_CONVOCATION_GUARD=off 全放行（含他项目行）"
 	}
 	// OFF 大小写不敏感
 	assert.equal(
-		checkHandsOnTarget("tab_seat", "@1", { ...opts, env: { PI_PPS_CONVOCATION_GUARD: "OFF" } }),
+		checkHandsOnTarget("tab_role", "@1", { ...opts, env: { PI_PPS_CONVOCATION_GUARD: "OFF" } }),
 		undefined,
 	);
 });

@@ -355,10 +355,22 @@ test("工具接线：tab_revoke query:true → 三态清单回执，且零副作
 		const fakeState = { mailboxDir: join(root, "mailbox"), mySessionId: "origin-x", tmux: { listWindows: async () => [{ windowId: "@7", paneId: "p7", index: 7, name: "worker-q", dead: false, active: false, currentCommand: "pi", currentPath: process.cwd() }] } };
 		(registerCommunicationTools as unknown as (pi: unknown, s: unknown) => void)(api, fakeState);
 		const run = async (params: Record<string, unknown>) => {
-			const res = (await tools.get("tab_revoke")!.execute("t" as never, params as never, undefined as never, undefined as never, {} as never)) as { content?: Array<{ text?: string }> };
-			return (res.content ?? []).map((c) => c.text ?? "").join("\n");
+			// CI 密封（2026-12-02）：工具入口守卫 insideTmux() 读进程级 TMUX env——CI runner
+			// 不在 tmux 内恒拒。用例考的是 tab_revoke 本体逻辑不是 tmux 门槛（门槛另有
+			// 专项）。测试面注入 scoped env（fixture 化本机在册状态），用后逐字段恢复。
+			const savedTmux = process.env.TMUX;
+			const savedPane = process.env.TMUX_PANE;
+			process.env.TMUX = process.env.TMUX ?? "pps-test-fake";
+			process.env.TMUX_PANE = process.env.TMUX_PANE ?? "%7";
+			try {
+				const res = (await tools.get("tab_revoke")!.execute("t" as never, params as never, undefined as never, undefined as never, {} as never)) as { content?: Array<{ text?: string }> };
+				return (res.content ?? []).map((c) => c.text ?? "").join("\n");
+			} finally {
+				if (savedTmux === undefined) delete process.env.TMUX; else process.env.TMUX = savedTmux;
+				if (savedPane === undefined) delete process.env.TMUX_PANE; else process.env.TMUX_PANE = savedPane;
+			}
 		};
-		const out = await run({ windowId: "@7", query: true });
+		const out = await run({ tab: "worker-q", query: true });
 		assert.match(out, /下行三态清单（worker-q/);
 		assert.match(out, /排队中 1 条/);
 		assert.match(out, new RegExp(pendingDl.id));
@@ -370,7 +382,7 @@ test("工具接线：tab_revoke query:true → 三态清单回执，且零副作
 		assert.equal(readdirSync(join(root, "mailbox")).sort().join(","), queueBefore);
 		assert.equal(readFileSync(eventsFile, "utf8"), eventsBefore);
 		// 对照：无 query 的缺省 revoke 仍物理撤回最新未消费
-		const out2 = await run({ windowId: "@7" });
+		const out2 = await run({ tab: "worker-q" });
 		assert.match(out2, /Revoked/);
 		assert.equal(listDownlinksFor(join(root, "mailbox"), sid).length, 0, "缺省 revoke 物理移除");
 	} finally {

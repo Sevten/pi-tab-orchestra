@@ -68,11 +68,11 @@ export interface ExtensionState {
 	policyEnforcer: PolicyEnforcer | null;
 	/** origin 回合预算（§7 Backlog）：反向约束 origin 自身的长动作回合。 */
 	originBudget: OriginBudget | null;
-	/** bash 预算闸门（2026-11-22 拍板，方案 A）：本回合状态（origin/PM 席才持有）；null = worker 不受限。 */
+	/** bash 预算闸门（2026-11-22 拍板，方案 A）：本回合状态（origin/PM才持有）；null = worker 不受限。 */
 	bashBudget: BashBudgetState | null;
 	/** bash 预算闸门配置（测试可注入覆盖）。 */
 	bashBudgetConfig: BashBudgetConfig;
-	/** bash 预算闸门·时间维状态（2026-11-23 拍板补装）：origin/PM 席才持有；null = worker 不受限。 */
+	/** bash 预算闸门·时间维状态（2026-11-23 拍板补装）：origin/PM才持有；null = worker 不受限。 */
 	timeBudget: TimeBudgetState | null;
 	/** 时间维配置（env 可调；测试可注入覆盖）。 */
 	timeBudgetConfig: TimeBudgetConfig;
@@ -200,7 +200,7 @@ export const resolveManagedSocket = (
 			// 「regisry 有没有这一行」与「会话身份是否可寻」（ctl socket 寻址）。
 			error:
 				`Error: window ${windowId} is not a managed tab (unknown, closed, or excluded from management). ` +
-					`Run list_tabs to see what is managed; a newly opened pi window is auto-adopted within ~15 s.`,
+					`A newly opened pi window is auto-adopted within ~15 s; check tab_board for current identities.`,
 		};
 const sessionId = tab.sessionFile ? sessionIdFromSessionFile(tab.sessionFile) : tab.sessionId;
 	if (!sessionId)
@@ -214,16 +214,10 @@ const sessionId = tab.sessionFile ? sessionIdFromSessionFile(tab.sessionFile) : 
 };
 
 /**
- * tab-id 单（TAB-IDENTITY §一，2026-11-30）：T 号/别名统一的寻的前置解析。
- *
- * 规则 5：T 号寻的 = 查 registry 记录 → 现查 sessionId 所在活窗；查不到（已作废/
- * 已关闭）→ 明确报「已终止」，绝不回退「同号窗口」。
- * 规则 6：@N 降兼容别名 —— 仍可寻（内部转走 windowId 旧路），回执附「建议改用 T号」。
- *
- * 返回三态：{ kind: "terminated", error }（T 号查不到，工具直接报错返回）/
- * { kind: "alias", windowId, aliasHint }（@N 别名命中，转 windowId 旧路，回执附建议）/
- * { kind: "identity" }（T 号以外寻址原样走旧路）。行惰性发号未完成（老行无号）
- * 时 @N 别名可寻但无 hint（不加噪声，下拍补号后自然出现）。
+ * [窗 id 退役单 2026-12-01 已退役] 原 tab-id 单 T 号/别名寻的前置解析——工具面已
+ * 全部迁移 domain/tab-address.ts（统一寻址层：T 号/label/项目路径）。本函数保留
+ * 导出仅因测试引用；无生产消费方。规则 5（T 号已终止不回退同号窗）语义由
+ * tab-address 承接；窗 id 兼容别名已随别名路径整体删除。
  */
 export const resolveTargetRef = (
 	ref: string,
@@ -257,7 +251,7 @@ export const assertDownlinkTargetAnchored = (
 	if (!tab)
 		return (
 			`Error: window ${windowId} is not a managed tab (unknown, closed, or excluded from management). ` +
-			`Run list_tabs to see what is managed; a newly opened pi window is auto-adopted within ~15 s.`
+			`A newly opened pi window is auto-adopted within ~15 s; check tab_board for current identities.`
 		);
 	const liveMatch =
 		!tab.releasedAt &&
@@ -306,7 +300,7 @@ export const factCheckTargetSession = (
 	if (!row.live) {
 		return `Error: ${label} (${windowId}) failed the liveness re-projection (${row.reason ?? "no live process"}) — refusing to deliver into a process-less session (silent-accumulation class D eliminated).`;
 	}
-	// 追加②(a) @N fail-closed 身份核验：登记记录 sessionId vs 窗内现行 session
+	// 追加②(a) 目标身份 fail-closed 核验（liveness.checkWindowIdIdentity）：登记记录 sessionId vs 窗内现行 session
 	// （pane_pid → ctl socket 机械探针）不一致即拒绝（错误文案含现行 session 短 id）。
 	if (!probeDisabled()) {
 		const check = checkWindowIdIdentity(windowId, row, liveSessionIdOfWindow(windowId, liveProbeIo()));
@@ -345,7 +339,7 @@ const liveProbeIo = () => ({
 
 /**
  * 追加②(a) 回执真身份行：动作回执必须附带解析出的真身份
- * （label/项目/席/session 短 id），让调用方每次动作都被迫核对。
+ * （label/项目/角色/session 短 id），让调用方每次动作都被迫核对。
  */
 export const identityReceipt = (windowId: string, sessionId: string, label: string): string => {
 	try {
