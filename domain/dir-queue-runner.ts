@@ -1,0 +1,153 @@
+/**
+ * dir-queue-runner — B 单 §2.3：队列出队的机械执行面。
+ *
+ * runQueueDrain：由看板 tick 每拍调用（fire-and-forget）——对每个 lockKey 找队首，
+ * 满足放行条件（持有者空闲 ∧ 干净，或 dirtyOk）→ 真正执行：
+ * - spawn → runDispatch（复用既有派遣管线，含护栏/登记/事件全链）；
+ * - message → writeDownlink（同 tab_message 投递面）；
+ * - steer → callCtl steer（注入到空闲回合）。
+ *
+ * 执行成功 → 出队（物理移除）；执行失败 → 保持队内（下拍重试，blockReason 记原因）。
+ * dirtyOk 放行 / orphan 标记 / 久等标记 → 事件留痕（type:"system", subtype:"dir-queue"）。
+ *
+ * 纪律：零 LLM、零推送（呈现全走看板队列行）；B4——队列行不参与判变键。
+ */
+import { existsSync } from "node:fs";
+import { callCtl } from "../infra/ctl-socket.ts";
+import { ctlSocketPath, sessionIdFromSessionFile, readSnapshotFile } from "./snapshot.ts";
+import { resolveStateRoot } from "./dispositions.ts";
+import { emitEvent } from "../core/events.ts";
+import {
+	readQueue,
+	writeQueue,
+	dequeue,
+	releaseDecision,
+	QUEUE_LONG_WAIT_MS,
+	type QueueEntry,
+} from "./dir-queue.ts";
+import type { GitRunner } from "./evidence.ts";
+import { execGit } from "./evidence.ts";
+import { isWorktreeClean, resolveLockKey } from "./dir-lock.ts";
+
+/** 出队执行依赖（测试注入面）。 */
+export interface QueueDrainDeps {
+	/** 判定某锁键当前持有者：返回 null = 无活持有者（出队立即放行——前序已退场）。 */
+	holderOf: (lockKey: string) => { sessionId: string; windowId: string; label: string; project?: string; cwd: string } | null;
+	/** 持有者是否空闲（true=空闲；false=回合内；null=不可判定）。 */
+	isIdle: (holder: { sessionId: string; windowId: string }) => boolean | null;
+	/** spawn 执行（runDispatch 适配器）。 */
+	dispatch: (entry: QueueEntry) => Promise<{ ok: boolean; message: string }>;
+	/** message 执行（writeDownlink 适配器）。 */
+	sendMessage: (entry: QueueEntry) => Promise<{ ok: boolean; message: string }>;
+	/** steer 执行（callCtl steer 适配器）。 */
+	steer: (entry: QueueEntry) => Promise<{ ok: boolean; message: string }>;
+	git?: GitRunner;
+	realpath?: (p: string) => string;
+	/** 会话文件存在性（orphan 判定）：注入 sessionId → 会话文件路径与存在探测；缺省不判 orphan。 */
+	sessionFileOf?: (sessionId: string) => string | undefined;
+	fileExists?: (p: string) => boolean;
+	now?: () => number;
+}
+
+/** 判定持有者空闲：ctl getState 优先（isIdle 自报），快照兜底。 */
+export async function probeHolderIdle(sessionId: string): Promise<boolean | null> {
+	try {
+		const resp = await callCtl(ctlSocketPath(sessionId), { type: "getState" }, 750);
+		if (resp.success && typeof (resp.data as { isIdle?: unknown } | undefined)?.isIdle === "boolean") {
+			return (resp.data as { isIdle: boolean }).isIdle;
+		}
+	} catch {
+		/* ctl 不可达：快照兜底 */
+	}
+	const snap = readSnapshotFile(resolveStateRoot(), sessionId);
+	if (snap?.lastEventAt) {
+		const age = Date.now() - Date.parse(snap.lastEventAt);
+		// 快照新鲜（15s 内）：phase==="idle" 且 currentTool 不在场 → 空闲
+		if (Number.isFinite(age) && age < 15_000) {
+			return snap.phase === "idle" && !snap.currentTool;
+		}
+	}
+	return null;
+}
+
+/** 队列 drain 单拍（fire-and-forget 由 tick 调用；异常静默不打断 tick）。 */
+export async function runQueueDrain(deps: QueueDrainDeps): Promise<{ dequeued: QueueEntry[]; marked: QueueEntry[] }> {
+	const now = deps.now ?? Date.now;
+	const q = readQueue();
+	if (q.entries.length === 0) return { dequeued: [], marked: [] };
+	const dequeued: QueueEntry[] = [];
+	const markedOrphan: QueueEntry[] = [];
+	// orphan 标记（§2.3：派单方会话已死 → 标 orphan 保留不丢；注入面缺省不判）。
+	if (deps.sessionFileOf) {
+		const fileExists = deps.fileExists ?? existsSync;
+		for (const e of q.entries) {
+			if (e.state === "orphan" || !e.dispatcherSessionId) continue;
+			const f = deps.sessionFileOf(e.dispatcherSessionId);
+			if (f && !fileExists(f)) {
+				e.state = "orphan";
+				e.blockReason = "dispatcher session gone";
+				e.waitingSince = e.waitingSince ?? e.enqueuedAt;
+				markedOrphan.push(e);
+			}
+		}
+	}
+	// 久等标记（>30m：waitingSince 补记，事件一次留痕）
+	for (const e of q.entries) {
+		if (!e.waitingSince && Date.parse(e.enqueuedAt) + QUEUE_LONG_WAIT_MS <= now()) {
+			e.waitingSince = new Date().toISOString();
+		}
+	}
+	// 每个 lockKey 只看队首
+	const lockKeys = [...new Set(q.entries.map((e) => e.lockKey))];
+	for (const lockKey of lockKeys) {
+		const head = q.entries.find((e) => e.lockKey === lockKey);
+		if (!head || head.state === "orphan") continue;
+		let decision: { ok: boolean; reason?: string };
+		const holder = deps.holderOf(lockKey);
+		if (!holder) {
+			decision = { ok: true }; // 前序已退场：立即放行
+		} else {
+			const idle = deps.isIdle(holder);
+			const clean = await isWorktreeClean(deps.git ?? execGit, holder.cwd).catch(() => null);
+			const d = releaseDecision({ idle, clean: clean === null ? null : clean }, head.dirtyOk);
+			decision = d.ok ? { ok: true } : { ok: false, reason: d.reason };
+		}
+		if (!decision.ok) {
+			head.state = "blocked";
+			head.blockReason = decision.reason;
+			continue;
+		}
+		// 放行：执行
+		const executor = head.kind === "spawn" ? deps.dispatch : head.kind === "message" ? deps.sendMessage : deps.steer;
+		let outcome: { ok: boolean; message: string };
+		try {
+			outcome = await executor(head);
+		} catch (err) {
+			outcome = { ok: false, message: err instanceof Error ? err.message : String(err) };
+		}
+		if (outcome.ok) {
+			const removed = dequeue(q, head.id);
+			if (removed) dequeued.push(removed);
+			emitEvent(
+				{
+					type: "system",
+					subtype: "dir-queue",
+					action: "dequeued",
+					tab: head.kind === "spawn" ? String((head.payload as { plan?: { name?: string } }).plan?.name ?? head.id) : (head.payload as { tabRef?: string }).tabRef ?? head.id,
+					...(head.dispatcherSessionId ? { sessionId: head.dispatcherSessionId } : {}),
+					queueId: head.id,
+					queueKind: head.kind,
+					lockKey,
+					by: "agent:dir-queue",
+				},
+				{},
+			);
+		} else {
+			// 执行失败：保持队内，blockReason 记原因（下拍重试）
+			head.state = "blocked";
+			head.blockReason = `执行失败: ${outcome.message.slice(0, 120)}`;
+		}
+	}
+	writeQueue(q);
+	return { dequeued, marked: markedOrphan };
+}
