@@ -159,8 +159,9 @@ const EMPTY_REP: OutputRepetitionResult = { repetitive: false, length: 0, repeat
 /**
  * A7 判据（纯函数）：同一 assistant 输出长度 > minLength 且后缀 n-gram 在全文
  * 出现 ≥ repeatMin（n 默认 50、阈值默认 10、长度默认 >200）。
- * 实现：取全文**末尾** n 个字符为锚 n-gram，非重叠计数其在全文出现次数——
- * 退化输出通常以同一段循环收尾，这是机械上最稳的锚点。
+ * 实现：取全文**末尾** n 个字符为锚 n-gram，全文逐步（含重叠）计数其出现次数——
+ * 退化输出通常以同一段循环收尾，重叠计数对周期性退化最敏感；正常文本的
+ * 50-gram 几乎不可能出现 10 次以上，机械区分度充足。
  */
 export function detectOutputRepetition(
 	output: string,
@@ -176,7 +177,7 @@ export function detectOutputRepetition(
 	let idx = text.indexOf(gram);
 	while (idx >= 0) {
 		count++;
-		idx = text.indexOf(gram, idx + gramSize); // 非重叠
+		idx = text.indexOf(gram, idx + 1); // 含重叠（周期性退化最敏感）
 	}
 	return {
 		repetitive: count >= repeatMin,
