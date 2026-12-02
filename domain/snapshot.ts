@@ -102,6 +102,8 @@ export interface StatusSnapshot {
 	loopRing?: ToolLoopObservation[];
 	/** A7 采集：最近一条 assistant 输出尾部（≤ OUTPUT_TAIL_CHARS）。 */
 	outputTail?: string;
+	/** B 类标记采集（退化模式矩阵单）：回合内文件写入计数/验证证据/完成声明。 */
+	bMarkers?: { fileTouchCounts: Record<string, number>; sawVerification: boolean; doneClaimed: boolean };
 	/** 任务段口径（2026-12-01 拍板）：段起点 = 最近一次 idle→running 相位跃迁
 	 *  （含首次启动）；进程重启 = 新段。startedAt 保留会话启动语义
 	 *  （dropStaleLabelReport 消费者不动），段统计走独立字段。 */
@@ -183,6 +185,12 @@ export class SnapshotState {
 	private pendingTools: string[] = [];
 	/** tool-loop 采集环（退化模式矩阵单）：回合内最近 N 次工具调用观测，onTurnStart 清空。 */
 	private loopRing: ToolLoopObservation[] = [];
+	/** B1 采集：窗口内各文件被写入/edit 次数（路径 → 次数；onTurnStart 清空）。 */
+	private fileTouches: Record<string, number> = {};
+	/** B1 采集：窗口内是否出现过验证证据（test/tsc/checksum 类命令在场）。 */
+	private sawVerification = false;
+	/** B2 采集：最近一次 setDoneClaim(true) 时刻（回合内覆盖写）。 */
+	private doneClaimed = false;
 	private executedTools = new Set<string>();
 	private lastError: { message: string; at: string } | null = null;
 	private errorMailedAt: string | null = null;
@@ -245,6 +253,10 @@ export class SnapshotState {
 		this.turnCount += 1;
 		// tool-loop 采集环按回合清空（判据①「同回合内」的机械口径）。
 		this.loopRing = [];
+		// B1/B2 采集同步按回合清空（看板信息层标记的窗口 = 回合内）。
+		this.fileTouches = {};
+		this.sawVerification = false;
+		this.doneClaimed = false;
 		// 异常防护：闸拒绝登记与 tool_execution_end 同回合配对消费；跨回合残留
 		// 一律清零，防登记泄漏吞掉后续回合的真实失败计数。
 		if (this.pendingGateRejects !== 0) this.pendingGateRejects = 0;
@@ -302,6 +314,25 @@ export class SnapshotState {
 	onAssistantText(text: string): void {
 		if (typeof text !== "string") return;
 		this.outputTail = text.length > OUTPUT_TAIL_CHARS ? text.slice(-OUTPUT_TAIL_CHARS) : text;
+		this.dirty = true;
+	}
+
+	/** B1 采集：文件写入/edit 落账（toolName = write/edit 且摘要含路径时由 handlers 调）。 */
+	noteFileTouch(path: string): void {
+		if (!path) return;
+		this.fileTouches[path] = (this.fileTouches[path] ?? 0) + 1;
+		this.dirty = true;
+	}
+
+	/** B2 采集：验证证据落账（test/tsc/check 类命令在场即记）。 */
+	noteVerification(): void {
+		this.sawVerification = true;
+		this.dirty = true;
+	}
+
+	/** B2 采集：完成声明（assistant 文本含机械完成标记时由 handlers 调）。 */
+	setDoneClaim(): void {
+		this.doneClaimed = true;
 		this.dirty = true;
 	}
 
@@ -475,6 +506,11 @@ export class SnapshotState {
 			...(this.bashBudget ? { bashBudget: { ...this.bashBudget } } : {}),
 			...(this.loopRing.length ? { loopRing: [...this.loopRing] } : {}),
 			...(this.outputTail ? { outputTail: this.outputTail } : {}),
+			bMarkers: {
+				fileTouchCounts: { ...this.fileTouches },
+				sawVerification: this.sawVerification,
+				doneClaimed: this.doneClaimed,
+			},
 			usage: {
 				turns: this.usageTurns,
 				inputTokens: this.usageTokens.input,

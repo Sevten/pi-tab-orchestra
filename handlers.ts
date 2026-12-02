@@ -1654,7 +1654,19 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		snap()?.onToolStart(event.toolName, summarizeToolArgs(event.toolName, event.args));
 		// tool-loop 采集（退化模式矩阵单）：命令摘要入环（输出指纹在 end 侧补齐；
 		// stateSig 由 gitStateSignature 机械取证——零状态变化判据③的原料）。
-		snap()?.pushLoopObservation(event.toolName, summarizeToolArgs(event.toolName, event.args), "", gitStateSignature());
+		const tsum = summarizeToolArgs(event.toolName, event.args);
+		snap()?.pushLoopObservation(event.toolName, tsum, "", gitStateSignature());
+		// B1/B2 采集（退化模式矩阵单，看板信息层）：
+		// - write/edit 工具 → 文件写入落账（路径取 input.file_path/path）；
+		// - test/tsc/checksum 类命令在场 → 验证证据落账。
+		const targs = (event as { args?: unknown }).args as Record<string, unknown> | undefined;
+		if (event.toolName === "write" || event.toolName === "edit") {
+			const p = targs?.file_path ?? targs?.path;
+			if (typeof p === "string") snap()?.noteFileTouch(p);
+		}
+		if (event.toolName === "bash" && typeof targs?.command === "string" && /\b(npm (run )?test|npx tsc|vitest|jest|node --test|pytest|go test|cargo test)\b/.test(targs.command)) {
+			snap()?.noteVerification();
+		}
 		scheduleSnapshot();
 		// 时间维记账起点：前台命令开始计时（闸门只查入口，绝不掐在跑的命令）。
 		if (s.bashBudget && s.timeBudget && event.toolName === "bash") {
@@ -1695,7 +1707,12 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			const text = m.content
 				.map((b) => (b as { type?: unknown; text?: unknown })?.type === "text" ? String((b as { text?: unknown }).text ?? "") : "")
 				.join("");
-			if (text) s.snapState.onAssistantText(text);
+			if (text) {
+				s.snapState.onAssistantText(text);
+				// B2 采集（退化模式矩阵单）：assistant 文本含机械完成声明短语（声称完成，
+				// 与后续 commit/验证证据配对判「过早收口」；纯启发式采集，判定在渲染层）。
+				if (/已完成|已实现|完成情况|已通过.*验证|所有测试.*通过/.test(text)) s.snapState.setDoneClaim();
+			}
 		}
 		// 补录四①②：模型调用错误自报快照（lastError/apiFailStreak）+ 源头即时带话
 		// （ErrorWatcher 达阈值即投 mailbox，携带错误原文；每 episode 仅一封）。

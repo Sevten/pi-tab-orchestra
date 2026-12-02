@@ -217,6 +217,8 @@ export interface LiveStat {
 	lastTools?: { tool: string; summary: string; at: string; ok: boolean }[];
 	/** tool-loop 采集环（退化模式矩阵单：最新输出列重复计数数据源）。 */
 	loopRing?: { tool: string; normalized: string; outputHash: string; stateSig?: string }[];
+	/** B 类标记采集（退化模式矩阵单）：回合内文件写入计数/验证证据/完成声明。 */
+	bMarkers?: { fileTouchCounts: Record<string, number>; sawVerification: boolean; doneClaimed: boolean };
 	ctxPercent?: number | null;
 	lastAction?: string;
 	model?: string;
@@ -441,7 +443,7 @@ function userText(content: unknown): string {
  */
 export function mergeSnapshots(
 	records: TabRecord[],
-	snapshots: { label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string; turns?: number; startedAt?: string; segmentStartAt?: string; segmentTurns?: number; segmentEndAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string; errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean; lastTools?: { tool: string; summary: string; at: string; ok: boolean }[]; currentTool?: { tool: string; summary: string; startedAt: string }; loopRing?: { tool: string; normalized: string; outputHash: string; stateSig?: string }[] }[],
+	snapshots: { label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string; turns?: number; startedAt?: string; segmentStartAt?: string; segmentTurns?: number; segmentEndAt?: string; ctxPercent?: number | null; lastAction?: string; model?: string; errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean; lastTools?: { tool: string; summary: string; at: string; ok: boolean }[]; currentTool?: { tool: string; summary: string; startedAt: string }; loopRing?: { tool: string; normalized: string; outputHash: string; stateSig?: string }[]; bMarkers?: { fileTouchCounts: Record<string, number>; sawVerification: boolean; doneClaimed: boolean } }[],
 	opts?: { now?: number; freshCutoffMs?: number },
 ): TabRecord[] {
 	const out = records.map((r) => ({ ...r }));
@@ -464,6 +466,7 @@ export function mergeSnapshots(
 			...(s.lastError ? { lastError: s.lastError } : {}),
 			...(s.currentTool ? { currentTool: s.currentTool } : {}),
 			...(s.loopRing?.length ? { loopRing: s.loopRing } : {}),
+			...(s.bMarkers ? { bMarkers: s.bMarkers } : {}),
 		};
 		const rec = byLabel.get(s.label);
 		// 同名新旧行让位（2026-11-23 看板一致性三修④）：台账终态行（旧行退场）按
@@ -599,6 +602,36 @@ export function mechPhaseOf(r: TabRecord): MechPhase {
 	// 已回执： settle 后停在提示符（默认空闲）；快照显示仍活跃才按回合内
 	if (r.status === "reported") return r.live?.phase && r.live.phase !== "idle" ? "回合内" : "空闲";
 	return r.live?.phase === "idle" ? "空闲" : "回合内";
+}
+
+/**
+ * B 类标记（退化模式矩阵单，2026-12-02）：看板信息层（L1，永不告警）。
+ * 判据所需事实全部来自快照自报采集（bMarkers）+ live 段数据；不可得保守不标。
+ *  - B1 原地打转：同文件反复改 ≥3 ∧ 无验证证据变化（回合内未见过验证命令）
+ *    ∧ 无新 commit（stateSig 用 git 取证——全等 ⇒ 无新 commit）∧ 段内窗 ≥20min；
+ *  - B2 过早收口：回合内声称完成 ∧ 无验证证据（快照采集）——commit 维度由
+ *    stateSig 判（stateSig 不可得则不标）；
+ *  - B3 长时间零产出：段龄 ≥30min ∧ 段内无文件改动 ∧ 无新 commit（stateSig）。
+ * 呈现形态：状态列缀「· 疑似原地打转」/「· 完成声明无证据」/「· 零产出」。
+ */
+export function bMarkerTags(
+	live: LiveStat | undefined,
+	nowMs: number,
+): string {
+	if (!live?.bMarkers) return "";
+	const m = live.bMarkers;
+	const segStart = Date.parse(live.segmentStartAt ?? "");
+	const windowMin = Number.isFinite(segStart) ? (nowMs - segStart) / 60000 : 0;
+	const maxTouches = Math.max(0, ...Object.values(m.fileTouchCounts ?? {}));
+	const tags: string[] = [];
+	// B1（窗 ≥20min ∧ 同文件改 ≥3 ∧ 无验证证据 ∧ 段内推进中）——commit 维度
+	// 不可得（bMarkers 不含），以「回合内零验证证据 ∧ 无验证」近似，保守方向：宁漏报。
+	if (windowMin >= 20 && maxTouches >= 3 && !m.sawVerification && live.phase !== "idle") tags.push("疑似原地打转");
+	// B2（声称完成 ∧ 无验证证据）
+	if (m.doneClaimed && !m.sawVerification) tags.push("完成声明无证据");
+	// B3（段龄 ≥30min ∧ 段内零文件改动）——commit 维度同样保守不判
+	if (windowMin >= 30 && maxTouches === 0 && Object.keys(m.fileTouchCounts ?? {}).length === 0 && live.phase !== "idle") tags.push("零产出");
+	return tags.length ? ` · ${tags.join(" · ")}` : "";
 }
 
 /**
@@ -1409,6 +1442,7 @@ const indexCol = (label: string): string => {
 		// 状态列纯机械相位（2026-12-01 追加②/③拍板）：工具明细移出状态列入最新输出
 		// 列（latestOutputOf）；孤儿账/投影缺失/异常标注保留（机械标注非工具明细）。
 		const phase = `${mechPhaseOf(r)}${r.orphanDeliveryRow ? "（孤儿账）" : ""}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}` +
+			bMarkerTags(r.live, nowMs) +
 			(isAnomalousRow(r, opts) ? " · ⚠异常" : "");
 		rows.push({
 			// T1561 修复：序号列取数键 = registry 原名（翻译后 label 不在 tabIdByLabel 键集）。

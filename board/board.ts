@@ -376,6 +376,8 @@ export function currentSnapshots(): {
 	currentTool?: { tool: string; summary: string; startedAt: string };
 	/** tool-loop 采集环（退化模式矩阵单：最新输出列重复计数数据源）。 */
 	loopRing?: { tool: string; normalized: string; outputHash: string; stateSig?: string }[];
+	/** B 类标记采集（退化模式矩阵单：信息层标记数据源）。 */
+	bMarkers?: { fileTouchCounts: Record<string, number>; sawVerification: boolean; doneClaimed: boolean };
 }[] {
 	const out: {
 		label: string; sessionId?: string; project: string; phase: string; lastEventAt?: string;
@@ -384,6 +386,7 @@ export function currentSnapshots(): {
 		errStreak?: number; lastError?: { message: string; at: string }; dispatched?: boolean;
 		currentTool?: { tool: string; summary: string; startedAt: string };
 		loopRing?: { tool: string; normalized: string; outputHash: string; stateSig?: string }[];
+		bMarkers?: { fileTouchCounts: Record<string, number>; sawVerification: boolean; doneClaimed: boolean };
 	}[] = [];
 	// 现取 env（STATE_ROOT 常量模块首载冻结：测试/换根场地会读到错误目录）
 	const root = process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT;
@@ -414,6 +417,7 @@ export function currentSnapshots(): {
 				...(s.dispatched ? { dispatched: true } : {}),
 				...(s.currentTool ? { currentTool: { ...s.currentTool } } : {}),
 				...(s.loopRing?.length ? { loopRing: s.loopRing } : {}),
+				...(s.bMarkers ? { bMarkers: s.bMarkers } : {}),
 			});
 		}
 	} catch {
