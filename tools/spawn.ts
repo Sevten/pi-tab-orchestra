@@ -34,6 +34,7 @@ import { anchorWakeBaseline } from "../board/board.ts";
 import { readFileSync } from "node:fs";
 import {type TabRecord} from "../domain/registry.ts";
 import {callerIsProjectPm, pmRolesToDemote, resolveRole, roleSetPatch, workerSpawnBlockers, tabRef} from "../domain/role.ts";
+import {declaredRepoRejection} from "../domain/repo-identity.ts";
 import { boundaryGuide, callerRole, guardEnabled, isForeignProject, sameHome, sameProject, stewardHomeProject } from "../domain/convocation.ts";
 import { resolveStewardRef, type EntryLike } from "../core/breadcrumbs.ts";
 import { emitEvent } from "../core/events.ts";
@@ -513,6 +514,13 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			// 显式建管家单（2026-11-18）：role:"pm" 只能走「无任务书 clean 供给」通路——
 			const roleErr = roleSpawnError(params.role, concreteMode, params.briefing);
 			if (roleErr) return textResult(roleErr);
+
+			// dir-lock 甲方案①（BACKLOG §96，2026-12-03 拍板）：任务书显式声明了目标仓
+			// （「目标仓: X」行）→ 声明仓必须与 spawn path 解析仓根同仓（sameRepo），
+			// 不一致/不可解析 fail-closed 拒绝；无声明 → 放行（「必须声明」由
+			// CHARTER-PM 派单纪律②把守，机械面只拦「声明了但不对」）。
+			const declErr = declaredRepoRejection(params.briefing ?? params.kickoff, params.path);
+			if (declErr) return textResult(declErr);
 
 			// 工人派遣硬拦截（补录五十四，2026-11-18 用户拍板）：带任务书（briefing/
 			// kickoff）的工人派遣，目标项目存在任何活窗 → 直接拒绝，指路 route/
