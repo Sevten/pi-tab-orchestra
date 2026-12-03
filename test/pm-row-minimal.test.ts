@@ -79,7 +79,7 @@ test("两链一致性含瘦身形态样本：注入线 ≡ 装配线（他会话
 		const asmLine = h.assembly.split("\n").find((l: string) => l.includes("far-pm")) ?? "";
 		assert.ok(asmLine, "装配线：他会话管家行放行在场");
 		assert.match(asmLine, /(^|\| )管家( +\||$)/, "装配线：角色标在场");
-		assert.ok(!/\d+轮/.test(asmLine), "装配线：瘦身行无轮数列");
+		assert.ok(!/\d+步/.test(asmLine), "装配线：瘦身行无步数列");
 		// 注入线同参复现（同 assembleRenderInputs + 同 renderBoard ⇒ 逐字节一致）：
 		// homeProject 同参注入线自取——pushBoard 侧与装配体同判（scope.kind==pm）。
 		const { renderBoard: rb } = await import("../domain/board/board-render.ts");
@@ -159,7 +159,7 @@ test("他会话管家行瘦身渲染：身份/标签/角色标/状态在场，�
 		assert.ok(line, "他会话管家行在场");
 		assert.match(line, /(^|\| )管家( \||$)/, "角色标在场");
 		assert.match(line, /T9/, "序号列在场（所见即所寻址，T 号口径）");
-		assert.ok(!line.includes("41轮"), "对话轮数去除");
+		assert.ok(!line.includes("41步"), "步数列去除");
 		assert.ok(!line.includes("重构 c2 模块"), "任务列去除");
 		assert.ok(!line.includes("半开着的门已封"), "最后回复去除");
 		assert.ok(!/待处置/.test(line.replace(/表头|待处置 \d+/, "")), "本行无待处置值");
@@ -200,7 +200,7 @@ test("本域管家行（自会话）不受影响：全列照旧", () => {
 			},
 		);
 		const line = text.split("\n").find((l) => l.includes("self-pm")) ?? "";
-		assert.match(line, /7轮/, "本会话轮数保留");
+		assert.match(line, /7步/, "本会话步数保留");
 		// 任务列退役（2026-12-01 追加③修订拍板）——本会话行同样无任务列。
 		assert.ok(!line.includes("本域任务"), "本会话任务列退役（九列终稿）");
 		assert.match(line, /本域结论/, "本会话最新输出保留");

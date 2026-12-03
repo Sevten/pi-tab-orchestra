@@ -43,9 +43,9 @@ You (origin session)                     Background tab (independent pi process)
 
 **Dispatch & automatic report-back** — `tab_spawn` supports three modes: clean (new task) / adopt (resume an old session) / carry (a fork carrying full context). Delivery is zero-LLM, passes the tab's reply through verbatim, and lazily injects it into the origin's context. Task books can pin a `model` and a `toolPolicy` (readonly / allowlist / denyRules — a machine-enforced task boundary).
 
-**Deterministic board** — `tab_board` / `/tab-board`: one line per tab (phase, turns, run age, context watermark) plus a counter line (`pending N / unread M / ⚑ / anomalies`) at a glance. `--full` unfolds history; `label/status/q/debt` combine as filters; `debtIds=true` prints a pure acceptance checklist (`deliveryId | kind | subject`, feedable straight into `tab_ack`); `detail=true` is a pure archaeology view. Zero LLM. When filtering by label, the board's own seat line is omitted.
+**Deterministic board** — `tab_board` / `/tab-board`: one line per tab (phase, steps, run age, context watermark) plus a counter line (`pending N / unread M / ⚑ / anomalies`) at a glance. `--full` unfolds history; `label/status/q/debt` combine as filters; `debtIds=true` prints a pure acceptance checklist (`deliveryId | kind | subject`, feedable straight into `tab_ack`); `detail=true` is a pure archaeology view. Zero LLM. When filtering by label, the board's own seat line is omitted.
 
-**Process observation** — `tab_history` reads a tab's session file directly (append-only; zero cooperation needed; never disturbs a running tab): dialogue / process / branch views, `q` content search, incremental `fromTurn` cursors.
+**Process observation** — `tab_history` reads a tab's session file directly (append-only; zero cooperation needed; never disturbs a running tab): dialogue / process / branch views, item-level `q` content search, step coordinates (`fromStep`/`toStep` — step = assistant message ordinal; turns are labels only) with incremental `fromStep` cursors and hard output caps (PI_PPS_HISTORY_MAX_BYTES/ENTRIES).
 
 **Process intervention** — `tab_steer` (interrupt with a correction) / `tab_message` (append a task to an idle tab via a durable downlink queue) / `tab_abort` (cancel the turn, keep the window) / `tab_remodel` (swap models in place when a provider misbehaves, without losing the tab's memory) / `tab_close` (two grades of close, reason required and audited).
 
@@ -94,7 +94,7 @@ Internal design docs (Chinese) live in the private workspace repo; this public r
 | `tab_spawn` | 派遣新 tab（clean / adopt / carry，可钉模型与任务边界） |
 | `route` / `go` | 带话切换（接力信封必填）/ 纯切现场（零投递）——同项目多窗只认管家正席（role=pm），非管家窗看板标「·副管家」 |
 | `tab_message` | 给已有 tab 追加任务（不打断当前回合） |
-| `tab_history` | 拉取 tab 的过程/对话/分支视图（零协作前提） |
+| `tab_history` | 拉取 tab 的过程/对话/分支视图（零协作前提）；步坐标 fromStep/toStep（step = assistant message 序号），回合只作标签；q 条目化；总量上限 PI_PPS_HISTORY_MAX_BYTES/ENTRIES |
 | `tab_steer` / `tab_abort` | 打断纠偏 / 中止回合（进程留窗） |
 | `tab_remodel` / `tab_urgent` | 原地换模型 / 封闭理由码紧急直唤 |
 | `tab_board` / `/tab-board` | 确定性生命周期看板（同名同源） |

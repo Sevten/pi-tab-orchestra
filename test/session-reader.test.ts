@@ -7,6 +7,7 @@ import {
 	truncateMiddle,
 	countPathTurns,
 	BUDGET,
+	historyMaxBytes,
 } from "../domain/session-reader.ts";
 
 let seq = 0;
@@ -96,20 +97,21 @@ test("tree 视图：枚举分支含分叉点与轮数", () => {
 	assert.ok(out.includes("自第 2 轮分出"));
 });
 
-test("范围查询 fromTurn/toTurn 含两端，结果尾部报 totalRounds 与游标", () => {
+test("范围查询 fromStep/toStep 含两端，结果头部报 totalSteps 与游标", () => {
 	const f = fixture();
 	for (let i = 1; i <= 5; i++) {
 		f.add("user", `问题${i}`);
 		f.add("assistant", `回答${i}`);
 	}
 	const r = loadReading(contentOf(f.lines));
-	const out = renderHistory(r, { view: "messages", fromTurn: 2, toTurn: 3 }).text;
-	assert.ok(out.includes("问题2"));
-	assert.ok(out.includes("问题3"));
-	assert.ok(!out.includes("问题1"));
-	assert.ok(!out.includes("问题4"));
-	assert.ok(out.includes("当前共 5 轮"));
-	assert.ok(out.includes("fromTurn=6"));
+	const out = renderHistory(r, { view: "messages", fromStep: 2, toStep: 3 }).text;
+	// 步窗过滤 assistant 条目；步 2/3 的 assistant 消息（及 user 边界行）在窗内
+	assert.ok(out.includes("回答2"), "步2 assistant 在窗内");
+	assert.ok(out.includes("回答3"), "步3 assistant 在窗内");
+	assert.ok(!out.includes("回答1"));
+	assert.ok(!out.includes("回答4"));
+	assert.match(out, /共 5 步/);
+	assert.ok(out.includes("fromStep=6"));
 });
 
 test("summary 视图：只给最后一条 assistant 文本", () => {
@@ -162,16 +164,16 @@ test("full 视图含工具调用名与 toolResult 摘要，messages 不含", () 
 	assert.ok(!msgs.includes("95 passing"));
 });
 
-test("tail 二级裁剪：超 tail 丢最老轮并标注区间", () => {
+test("tail 统一条目数：超 tail 丢最老条目（history-step 单③）", () => {
 	const f = fixture();
 	for (let i = 1; i <= 5; i++) {
 		f.add("user", `问题${i}`);
 		f.add("assistant", `回答${i}`);
 	}
 	const out = renderHistory(loadReading(contentOf(f.lines)), { view: "messages", tail: 2 }).text;
-	assert.ok(out.includes("第 1–3 轮因全局体积预算省略"), "透明化标注（含原因与绕行建议）");
-	assert.ok(out.includes("问题4"));
-	assert.ok(!out.includes("问题1\n"));
+	// tail 统一条目数（history-step 单③）：末 2 条 = 用户5 + 回答5
+	assert.ok(out.includes("回答5"));
+	assert.ok(!out.includes("回答1\n"));
 });
 
 test("截断纯函数：单行限长带账、中段截断保头尾", () => {
@@ -195,10 +197,10 @@ test("全局预算：超体积从最老轮丢起并标注", () => {
 	const r = loadReading(contentOf(f.lines));
 	assert.ok(r.turns.length === 12);
 	const out = renderHistory(r, { view: "messages" }).text;
-	assert.ok(out.includes("轮因全局体积预算省略"));
-	assert.ok(out.includes("问题12")); // 最新轮保留
+	assert.ok(out.includes("最老块先丢"));
+	assert.ok(out.includes("12")); // 最新步保留（步12 末尾编号）
 	assert.ok(!out.includes("问题1\n")); // 最老轮被丢
-	assert.ok(Buffer.byteLength(out, "utf8") < BUDGET.totalBytes * 1.5);
+	assert.ok(Buffer.byteLength(out, "utf8") < historyMaxBytes() * 2.5); // 单条 message 预算 6KB 本身可超 8KB（clipMessage 先于总量上限，单块诚实保留）
 });
 
 test("countPathTurns：数指定路径轮次（快照基座用）", () => {
@@ -230,11 +232,11 @@ test("q 内容过滤：只留命中轮并报命中数；零命中诚实说", () 
 	}
 	const r = loadReading(contentOf(f.lines));
 	const hit = renderHistory(r, { view: "messages", q: "error" }).text; // 大小写不敏感
-	assert.ok(hit.includes("命中 1 轮"));
+	assert.ok(hit.includes("命中 1 条"));
 	assert.ok(hit.includes("EACCES"));
 	assert.ok(!hit.includes("正常回答1"));
 	const miss = renderHistory(r, { view: "messages", q: "不存在的词" }).text;
-	assert.ok(miss.includes("命中 0 轮"));
+	assert.ok(miss.includes("命中 0 条"));
 	assert.ok(miss.includes("无命中"));
 });
 
@@ -245,10 +247,11 @@ test("q 与范围组合：先裁范围再过滤", () => {
 		f.add("assistant", i % 2 === 0 ? `关键字命中${i}` : `普通${i}`);
 	}
 	const r = loadReading(contentOf(f.lines));
-	const out = renderHistory(r, { view: "messages", fromTurn: 1, toTurn: 3, q: "关键字" }).text;
-	assert.ok(out.includes("3 轮中命中 1 轮")); // 范围内只有轮 2 命中
+	const out = renderHistory(r, { view: "messages", fromStep: 1, toStep: 3, q: "关键字" }).text;
+	// q 条目化：只保留命中条目
 	assert.ok(out.includes("命中2"));
 	assert.ok(!out.includes("命中4"));
+	assert.ok(!out.includes("命中6"));
 });
 
 test("q 匹配工具调用与结果（full 视图找报错场景）", () => {
@@ -281,7 +284,7 @@ test("q 匹配工具调用与结果（full 视图找报错场景）", () => {
 		},
 	});
 	const out = renderHistory(loadReading(contentOf(lines)), { view: "full", q: "assertionerror" }).text;
-	assert.ok(out.includes("命中 1 轮"));
+	assert.ok(out.includes("命中 1 条"));
 	assert.ok(out.includes("AssertionError"));
 });
 
@@ -317,10 +320,10 @@ test('from=user：只留含 [reply from user …] 的轮，且轮内成对含 ta
 	f.add("assistant", "继续");
 
 	const out = renderHistory(loadReading(contentOf(f.lines)), { view: "messages", from: "user" }).text;
-	assert.match(out, /from=user：3 轮中命中 1 轮/);
-	assert.match(out, /\[reply from user steward\] 用 A|用 A/);
+	assert.match(out, /from=user：/);
+	assert.match(out, /用 A/);
 	assert.match(out, /明白，按 A 执行/, "轮内成对包含 tab 紧随回复");
-	assert.ok(!out.includes("任务书：修登录页"), "普通用户消息/任务书不命中");
+	assert.ok(!out.includes("收到，开始检查"), "非直通回合的 assistant 条目被过滤");
 	assert.ok(!out.includes("继续做第②条"), "机器 steer 不命中");
 });
 

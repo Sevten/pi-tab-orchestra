@@ -51,7 +51,7 @@ test("单B#1 时区渲染：全视图时间戳本地时区化（fmtLocalTime 形
 	// raw 视图行用本地时间而非原 ISO
 	const raw = renderHistory(loadReading(buildSession()), { view: "raw" }).text;
 	assert.ok(!raw.includes("2026-11-23T02:00"), "raw 行不再暴露原 ISO");
-	assert.match(raw, /\[\#e2\] t1 \d{2}:\d{2}:\d{2}[+-]\d/);
+	assert.match(raw, /\[\#e2\] \[T1·S1\] \d{2}:\d{2}:\d{2}[+-]\d/);
 });
 
 test("单B#2 raw 视图 assistant 摘要补 toolCall（名+timeout）——僵死 vs 长调用根治", () => {
@@ -105,7 +105,7 @@ test("单B#6 footer 头部化：总轮数+增量游标出现在结果头（第�
 	const lines = out.split("\n");
 	const idx = lines.findIndex((l) => l.includes("增量游标"));
 	assert.ok(idx >= 0 && idx <= 2, `游标行在头部（第 ${idx + 1} 行）`);
-	assert.match(lines[idx], /当前共 1 轮.*下次 fromTurn=2/);
+	assert.match(lines[idx], /当前共 2 步 · 1 回合.*下次 fromStep=3/);
 });
 
 test("单B#7 体积省略透明化：省略标注附原因（预算上限）与绕行建议（raw/entryId）", () => {
@@ -117,10 +117,15 @@ test("单B#7 体积省略透明化：省略标注附原因（预算上限）与�
 		add({ type: "message", message: { role: "assistant", content: [{ type: "text", text: `回答${i}` }] } });
 	}
 	const content = lines.map((l) => JSON.stringify(l)).join("\n");
-	const out = renderHistory(loadReading(content), { view: "messages", tail: 2 }).text;
-	assert.match(out, /第 1–3 轮因全局体积预算省略/);
-	assert.match(out, /上限.*最老轮先丢/);
-	assert.match(out, /view="raw" \+ entryId 直达/);
+	// 12 回合大块文本压总量上限 → 丢最老块 + 分页游标注记
+	for (let i = 6; i <= 12; i++) {
+		add({ type: "message", message: { role: "user", content: [{ type: "text", text: `问题${i}` }] } });
+		add({ type: "message", message: { role: "assistant", content: [{ type: "text", text: `${("块".repeat(200) + "\n").repeat(60)}${i}` }] } });
+	}
+	const content2 = lines.map((l) => JSON.stringify(l)).join("\n");
+	const out = renderHistory(loadReading(content2), { view: "messages" }).text;
+	assert.match(out, /最老块先丢/);
+	assert.match(out, /fromStep\/toStep 分页/);
 });
 
 test("单B#8 toolResult 截断保护：超限截断 + entryId 拉取提示", () => {
@@ -137,8 +142,8 @@ test("单B#8 toolResult 截断保护：超限截断 + entryId 拉取提示", () 
 	assert.match(full, /entryId="e3"/);
 });
 
-test("单B#9 q 命中数大时主动建议收窄（q AND fromTurn）", () => {
-	// 40 轮全部含同一词且未给 fromTurn → 命中注记附收窄建议
+test("单B#9 q 命中数大时主动建议收窄（q AND fromStep）", () => {
+	// 40 回合全部含同一词且未给 fromStep → 命中注记附收窄建议
 	let seq = 0;
 	const lines: unknown[] = [{ type: "session", version: 3, id: "s1", timestamp: "t0", cwd: "/tmp" }];
 	const add = (o: Record<string, unknown>) => { seq++; lines.push({ id: `e${seq}`, parentId: seq === 1 ? null : `e${seq - 1}`, timestamp: `t${seq}`, ...o }); };
@@ -148,9 +153,9 @@ test("单B#9 q 命中数大时主动建议收窄（q AND fromTurn）", () => {
 	}
 	const content = lines.map((l) => JSON.stringify(l)).join("\n");
 	const out = renderHistory(loadReading(content), { view: "messages", q: "部署" }).text;
-	assert.match(out, /命中偏多，建议加 fromTurn 收窄/);
-	// 给了 fromTurn 就不再唠叨
-	const out2 = renderHistory(loadReading(content), { view: "messages", q: "部署", fromTurn: 3 }).text;
+	assert.match(out, /命中偏多，建议加 fromStep 收窄/);
+	// 给了 fromStep 就不再唠叨
+	const out2 = renderHistory(loadReading(content), { view: "messages", q: "部署", fromStep: 3 }).text;
 	assert.ok(!out2.includes("命中偏多"));
 });
 
@@ -181,7 +186,7 @@ test("单B#11 tail 语义按视图：raw=条目数（域渲染已分口径）；
 	// raw: tail=2 保留末 2 条 entry
 	const raw = renderHistory(loadReading(buildSession()), { view: "raw", tail: 2 }).text;
 	assert.ok(raw.includes("显示 2 条"));
-	// messages: tail 语义=轮数（尾部 1 轮 = user+assistant 两条消息）
+	// messages: tail 统一条目数（history-step 单③：尾部 1 条 = 末条消息）
 	let seq = 0;
 	const lines: unknown[] = [{ type: "session", version: 3, id: "s1", timestamp: "t0", cwd: "/tmp" }];
 	const add = (o: Record<string, unknown>) => { seq++; lines.push({ id: `e${seq}`, parentId: seq === 1 ? null : `e${seq - 1}`, timestamp: `t${seq}`, ...o }); };
@@ -191,11 +196,11 @@ test("单B#11 tail 语义按视图：raw=条目数（域渲染已分口径）；
 	}
 	const content = lines.map((l) => JSON.stringify(l)).join("\n");
 	const msgs = renderHistory(loadReading(content), { view: "messages", tail: 1 }).text;
-	assert.ok(msgs.includes("问题3") && msgs.includes("回答3"));
-	assert.ok(!msgs.includes("问题2"));
+	assert.ok(msgs.includes("回答3"));
+	assert.ok(!msgs.includes("回答2"));
 	// 描述面：工具 schema 的 tail 描述写明双口径
 	const src = readFileSync(new URL("../tools/board.ts", import.meta.url), "utf8");
-	assert.match(src, /summary\/messages\/full count turns, raw counts entries/);
+	assert.match(src, /counted in ENTRIES uniformly across all views/);
 });
 
 test("单B#12 liveness 元信号：末条 entry 时间 + 文件仍在增长提示", () => {

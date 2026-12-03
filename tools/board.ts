@@ -147,7 +147,9 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			"Identify the tab by ONE of tab (tab id T-number or label, from tab_board), sessionId " +
 			"(from list_sessions), or label (exact or prefix; exited tabs resolved via the event log). " +
 			"A turn = one user message plus everything until the next user message " +
-			"(the injected kickoff/steer counts as a turn start). Views: 'summary' (last assistant reply — " +
+			"(the injected kickoff/steer counts as a turn start) — turns are LABELS only ([T<turn>·S<step>] " +
+			"tags); the query coordinate is the STEP = ordinal of an assistant message entry on the branch " +
+			"(toolResults belong to the assistant message carrying their toolCall). Views: 'summary' (last assistant reply — " +
 			"also how you pull an exited tab's final report), " +
 			"'messages' (dialogue text only), 'full' (dialogue + tool calls + results), 'tree' (list all " +
 			"/tree branches with turn counts and last-message snippets), 'raw' (per-entry JSONL view: " +
@@ -155,11 +157,12 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			"custom shows customType/data; for compaction/event debugging; assistant lines include declared " +
 			"toolCall names + timeout so long calls are distinguishable from hangs). All timestamps are " +
 			"rendered in the local timezone (HH:MM:SS+H). Content search: pass 'q' with " +
-			"summary/messages/full/raw to keep only turns (raw: entries) mentioning it (e.g. q='Error' to locate a failure). " +
-			"Range via fromTurn/toTurn (inclusive, 1-based, machine coordinates from the result header — " +
-			"the header always reports totalRounds and the incremental cursor: next fromTurn + branchLeaf; " +
-			"copy those, don't guess numbers). tail keeps the newest N of the selection (default 20; " +
-			"summary/messages/full count turns, raw counts entries). " +
+			"summary/messages/full/raw to keep only matching ENTRIES (item-level, never whole turns; e.g. q='Error' to locate a failure). " +
+			"Range via fromStep/toStep (inclusive, 1-based, machine coordinates from the result header — " +
+			"the header always reports total steps and the incremental cursor: next fromStep + branchLeaf; " +
+			"copy those, don't guess numbers). Output is hard-capped (PI_PPS_HISTORY_MAX_BYTES 8KB / PI_PPS_HISTORY_MAX_ENTRIES 200, env-tunable); " +
+			"on overflow the oldest blocks are dropped with a truncation note + fromStep pagination cursor. " +
+			"tail keeps the newest N of the selection, counted in ENTRIES uniformly across all views (default 20; summary/tree default unbounded). " +
 			"Default branch = active path; branchLeaf selects another branch from the tree view (short unique prefixes OK).",
 		parameters: Type.Object({
 			tab: Type.Optional(Type.String({ description: "Tab id (T-number) or label of the tab (from tab_board). Live tabs only (needs tmux); exited tabs use label or sessionId." })),
@@ -171,9 +174,10 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			taskbookId: Type.Optional(
 				Type.String({ description: 'With view="taskbook": specific downlink id (exact or unique prefix). Omit = list all task books.' }),
 			),
-			fromTurn: Type.Optional(Type.Number({ description: "First turn to include (inclusive, 1-based)." })),
-			toTurn: Type.Optional(Type.Number({ description: "Last turn to include (inclusive)." })),
-			tail: Type.Optional(Type.Number({ description: "Keep only the newest N of the selection (default 20). Semantics by view: summary/messages/full = number of TURNS; raw = number of ENTRIES." })),
+			fromStep: Type.Optional(Type.Number({ description: "First step to include (inclusive, 1-based). Step = ordinal of an assistant message entry on the branch; toolResults belong to their assistant message's step." })),
+			toStep: Type.Optional(Type.Number({ description: "Last step to include (inclusive)." })),
+			rawCustom: Type.Optional(Type.Boolean({ description: 'raw view only: show custom/custom_message entries (extension-internal records). Default hidden; they never occupy step numbers.' })),
+			tail: Type.Optional(Type.Number({ description: "Keep only the newest N of the selection (default 20), counted in ENTRIES uniformly across all views (summary/tree default unbounded)." })),
 			branchLeaf: Type.Optional(
 				Type.String({ description: "Entry id of a branch leaf (from tree view) to replay that branch. Prefix tolerance: first 8+ chars suffice — uniquely-matched leaf ids are auto-completed." }),
 			),
@@ -182,12 +186,12 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			),
 			q: Type.Optional(
 				Type.String({
-					description: "Content filter for summary/messages/full/raw: keep only turns (raw: entries) mentioning this text (case-insensitive).",
+					description: "Content filter for summary/messages/full/raw: keep only matching ENTRIES (item-level, never whole turns; case-insensitive).",
 				}),
 			),
 			from: Type.Optional(
 				Type.String({
-					description: 'Author filter for messages/full: "user" keeps only turns containing a direct user reply (messages prefixed "[reply from user …]"), paired with the tab reply that follows.',
+					description: 'Author filter for messages/full: "user" keeps only entries belonging to turns containing a direct user reply (messages prefixed "[reply from user …]"), with the tab reply entries that follow. Output lines carry step tags.',
 				}),
 			),
 		}),
@@ -271,8 +275,9 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 					const tail = params.tail ?? (view === "summary" || view === "tree" ? undefined : 20);
 					const out = renderHistory(reading, {
 						view,
-						...(params.fromTurn != null ? { fromTurn: params.fromTurn } : {}),
-						...(params.toTurn != null ? { toTurn: params.toTurn } : {}),
+						...(params.fromStep != null ? { fromStep: params.fromStep } : {}),
+						...(params.toStep != null ? { toStep: params.toStep } : {}),
+						...(params.rawCustom === true && view === "raw" ? { rawCustom: true } : {}),
 						...(params.entryId ? { entryId: params.entryId } : {}),
 						...(tail != null ? { tail } : {}),
 						...(params.q ? { q: params.q } : {}),
@@ -356,7 +361,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 		label: "Tab lifecycle board (read-only)",
 			description:
 			"Read-only view of the deterministic tab lifecycle board — the same single source and renderer as /tab-board and the live board card. " +
-			"Each line = one tab: label (project) · phase (running/reported/exited/closed) · turns · age · ctx%, plus " +
+			"Each line = one tab: label (project) · phase (running/reported/exited/closed) · steps (col 步数; snapshot turns = pi turn_start agent-loop steps) · age · ctx%, plus " +
 			"report outcome, changes and open items where present, and counts written in plain Chinese: 待处置 N (deliveries the tab handed " +
 			"back that you have not yet accepted; ⚑ = pending questions among them), 未读 N (you have not looked), ⚠异常 (needs checking). " +
 			"A header legend explains the markers. 出 N (origin→tab unforeseen downlinks) appears only with full=true. " +

@@ -911,8 +911,9 @@ function liveCols(live: LiveStat | undefined, nowMs: number): { turns: string; a
 		if (Number.isFinite(started)) age = nowMs - started; // 旧快照回退（进程龄，兼容窗）
 	}
 	return {
-		turns: typeof live.segmentTurns === "number" ? `${live.segmentTurns}轮`
-			: typeof live.turns === "number" ? `${live.turns}轮` : "—",
+		// history-step 单：快照 turns（pi turn_start = agent loop 步）列改显「步」
+		turns: typeof live.segmentTurns === "number" ? `${live.segmentTurns}步`
+			: typeof live.turns === "number" ? `${live.turns}步` : "—",
 		age: age !== null && Number.isFinite(age) ? fmtDuration(age) : "—",
 		ctx: typeof live.ctxPercent === "number" ? `${Math.round(live.ctxPercent * 100)}%` : "—",
 		model: live.model ?? "—",
@@ -1484,7 +1485,7 @@ const indexCol = (label: string): string => {
 			label: labelSlugOf(r),
 			// bash 预算标记已退役（budget-tag-retire 2026-11-27）：相位不再旁缀「豁免 N · 拒 N」。
 			phase,
-			turns: slimForeignPm ? "" : isSelf && selfBudget?.turns !== undefined ? `${selfBudget.turns}轮` : lc!.turns,
+			turns: slimForeignPm ? "" : isSelf && selfBudget?.turns !== undefined ? `${selfBudget.turns}步` : lc!.turns,
 			age: slimForeignPm ? "" : isSelf && selfBudget?.age !== undefined ? selfBudget.age : lc!.age,
 			ctx: slimForeignPm ? "" : isSelf && selfBudget?.ctx !== undefined ? selfBudget.ctx : lc!.ctx,
 			// 任务列退役（2026-12-01 追加③修订拍板）：标签列 slug 已承担「是什么任务」
@@ -1502,19 +1503,11 @@ const indexCol = (label: string): string => {
 	// 紧急度排序（§15：⚑提问 > 活窗 > 欠账），--full/--detail 同序。
 	// 列宽 = 各列最大显示宽度（表头参与计量）。
 	// 表头列终稿（2026-11-24 拍板严格归一）：序号|身份|标签|状态|对话轮数|运行时长|上下文|备注
-	// 单一列集，无项目列双轨（他项目信息走 --full）；序号列由 tabIdByLabel/归属模型在场与否决定。
-	// 标签列形态沿革：序号化三件套②（2026-11-24 寻址段）→ tab-id 单（2026-11-30）
-	// `T 号·label` + 追加②b 短 session id → **标签列瘦身（2026-12-01 用户拍板）只显任务
-	// slug**（四重冗余清零：tabId· 前缀与序号列重复、proj·role 段与身份列重复、尾部
-	// sessionId 内部寻址信息）；（旧 displayLabel / displayLabelWithSid 包装随本单退役，
-	// 沿革见 git blame。）
-	// 十列终稿（派遣上下文回带单⑤，2026-11-25 拍板）：
-	// 序号|身份|标签|状态|对话轮数|运行时长|上下文|任务|待处置|最后回复——备注概念整体退役。
-	// （旧 displayLabel / displayLabelWithSid 包装随标签列瘦身单 2026-12-01 退役：标签列
-	// 全形态在行推进时一次成型。）
+	// history-step 单（2026-12-03）：「对话轮数」列改「步数」——口径 = 快照 turns（pi
+	// turn_start = agent loop 步），与 tab_history 的 step 坐标同源。
 	// 九列终稿（2026-12-01 追加③修订拍板）：任务列退役（标签列 slug 承担「是什么」）
 	// + 「最后回复」改名「最新输出」（三层降级取数）；十列沿革见 git blame 派遣上下文回带单⑤。
-	const headCells = [showIndex ? "序号" : "", "身份", "标签", "状态", "对话轮数", "运行时长", "上下文", "待处置", "最新输出"].filter(Boolean);
+	const headCells = [showIndex ? "序号" : "", "身份", "标签", "状态", "步数", "运行时长", "上下文", "待处置", "最新输出"].filter(Boolean);
 	const cellOf = (row: RowCols, i: number): string => {
 		// 标签列呈现层翻译（标签列瘦身单 2026-12-01）：行推进时已由 labelSlugOf 完成
 		// 「只显任务 slug」——此处直取不重复包裹。
@@ -1601,7 +1594,7 @@ export function renderBoard(records: TabRecord[], opts?: BoardRenderOpts): strin
 /**
  * 看板判变键（假唤醒修复单 B，2026-11-28；pm-row-minimal 单 2026-11-29 瘦身列集
  * 同步）：渲染行集的**稳定列**序列——身份|标签|状态|任务|待处置|最后回复（剥离
- * 对话轮数/运行时长/上下文 三个 wallclock 派生列）+ 历史/欠账折叠计数。与渲染面
+ * 步数（旧称对话轮数）/运行时长/上下文 三个 wallclock 派生列）+ 历史/欠账折叠计数。与渲染面
  * 同源（消费同一 rows/集合），覆盖台账/快照行（投影指纹行集不含 ledger-only 行——
  * 渲染可见而指纹失明的差异即由此补齐）；wallclock 漂移天然不翻转。
  * **瘦身列集（pm-row-minimal 单）**：他会话管家行（isForeignPmRoleRow）的工作列
@@ -2131,7 +2124,7 @@ export function ledgerView(
 			label: rec.tab,
 			at: rec.settledAt,
 			kind: "delivered",
-			text: `投递 ${rec.id} · kind:${rec.kind}${rec.turn != null ? ` · 第 ${rec.turn} 轮` : ""}`,
+			text: `投递 ${rec.id} · kind:${rec.kind}${rec.turn != null ? ` · 第 ${rec.turn} 轮（tab_history 回合标签，非步号）` : ""}`,
 		});
 		for (const h of rec.history) {
 			if (h.to === "待处置" && h.from === "待处置") continue; // 入账事件不重复

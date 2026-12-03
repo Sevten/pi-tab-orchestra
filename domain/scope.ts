@@ -214,7 +214,7 @@ export function prepareBoard<
  * 跨项目管家行瘦身判据（pm-row-minimal 单，2026-11-29）：本域管家行（@0 自会话）
  * 之外、经 filterBoardRowsByScope 放行的他会话管家行，渲染为极简单行——只保留
  * 「活着没有」（身份/标签/角色标/状态），工作列（任务/待处置/最后回复/轮数/时长/
- * ctx/⚑/未读）全去：他会话的待处置/最后回复/对话轮数是他会话工作现场信息，对本会话
+ * ctx/⚑/未读）全去：他会话的待处置/最后回复/步数是他会话工作现场信息，对本会话
  * 只有噪音价值；跨项目协作走 route/回执邮件，不走看板行。
  * 判据直接复用 isPmRoleRow（foreign-pm-row-identity 单：行身份对账——同 project
  * 的 registry PM 记录 + 行 label 等值，board-ledger-unify 单二同源），不重复实现；本域行（projectKey === 归属项目）恒 false（全列照旧）。

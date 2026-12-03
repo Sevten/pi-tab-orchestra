@@ -134,14 +134,14 @@ export function buildHandoffBrief(facts: {
 export function buildReceiptHeader(record: {
 	label: string;
 	project: string;
-	sinceTurn: number;
+	sinceStep: number;
 	at: string;
 	turns: number;
 }): string {
-	return `[handoff receipt] ${record.label} (${record.project}) — handed over at ${record.at} (sinceTurn ${record.sinceTurn}); ${record.turns} turn(s) since then:`;
+	return `[handoff receipt] ${record.label} (${record.project}) — handed over at ${record.at} (sinceStep ${record.sinceStep}); ${record.turns} step(s) since then:`;
 }
 
-export const TAB_HANDOFF_DESCRIPTION = `Switch the foreground to a managed background tab with a handoff brief: mechanically build the brief from ledger state (tab goal/status, last reply) plus your userNotes (recent user preferences/constraints relevant to this task — minimal, only what the tab lacks), inject it into the tab over its ctl socket with a [handoff from dispatcher] marker, record the sinceTurn checkpoint, then swap tmux window slots so the user faces the tab. Afterwards the user is driving that tab directly. When they come back, /handoff back (or /handoff with no argument) in the origin mechanically generates a receipt from the tab's history since the checkpoint.`;
+export const TAB_HANDOFF_DESCRIPTION = `Switch the foreground to a managed background tab with a handoff brief: mechanically build the brief from ledger state (tab goal/status, last reply) plus your userNotes (recent user preferences/constraints relevant to this task — minimal, only what the tab lacks), inject it into the tab over its ctl socket with a [handoff from dispatcher] marker, record the sinceStep checkpoint, then swap tmux window slots so the user faces the tab. Afterwards the user is driving that tab directly. When they come back, /handoff back (or /handoff with no argument) in the origin mechanically generates a receipt from the tab's history since the checkpoint.`;
 
 /* ------------------------------------------------------------------ */
 /* Tool registration copy (English, final per DESIGN-v2.md §5)        */

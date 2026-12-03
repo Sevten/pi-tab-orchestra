@@ -2,7 +2,7 @@
  * handoff — Phase 8 前台切换与交接的纯逻辑（DESIGN-final §7 Phase 8，§2.6）。
  *
  * /handoff = 交接简报注入（ctl steer 通道，[handoff from dispatcher] 标注）
- * + swap 槽位切换；切回时回执 = 读 tab_history 自交接点（sinceTurn）增量
+ * + swap 槽位切换；切回时回执 = 读 tab_history 自交接点（sinceStep）增量
  * 压缩，机械生成、不依赖 tab 自述。
  *
  * 本模块只做纯逻辑与小落盘（handoff 记录，每 origin 单条）；tmux/ctl/UI
@@ -103,8 +103,8 @@ export interface HandoffRecord {
 	windowId: string;
 	label: string;
 	project: string;
-	/** 交接时 tab 会话活动路径轮数；回执从 sinceTurn+1 起读。 */
-	sinceTurn: number;
+	/** 交接时 tab 会话活动路径步数（history-step 单：assistant message 条目数）；回执从 sinceStep+1 起读。 */
+	sinceStep: number;
 	/** 交接时间（ISO）。 */
 	at: string;
 	/** 是否已出回执（出完即弃；历史不入账，合并时间线是 T2 课题）。 */
@@ -121,7 +121,7 @@ export function readHandoff(root: string, originSessionId: string): HandoffRecor
 		if (!existsSync(p)) return null;
 		const parsed = JSON.parse(readFileSync(p, "utf8")) as HandoffRecord;
 		// 向后兼容护栏：缺关键字段视为无记录
-		if (typeof parsed.windowId !== "string" || typeof parsed.sinceTurn !== "number") return null;
+		if (typeof parsed.windowId !== "string" || typeof parsed.sinceStep !== "number") return null;
 		return parsed;
 	} catch {
 		return null;

@@ -9,7 +9,7 @@
  *  ⑤ provider-error   供应商报错（额度/限流/服务异常）
  *  ⑪ tool-void-burst  同工具连续空壳调用 ≥ N（宣布调用但从未执行）
  *  ⑩ out-stuck        下行投递后未被领取/消费超阈
- *  ② turn-hung        非空闲相位整体无事件超阈（回合结算缺失）
+ *  ② turn-hung        非空闲相位整体无事件超阈（回合结算缺失；本信号沿用历史名 turn，turn=pi turn_start=一次模型请求+工具执行=agent loop 步——与 tab_history 的 step 坐标同源，见 history-step 单 2026-12-03）
  *  ⑫ tool-loop        同回合内归一化命令重复 ≥ N ∧ 输出相同 ∧ 零状态变化（A6）
  *  ⑬ output-repetition 输出长度 >200 ∧ 后缀 50-gram 重复 ≥ N（A7，可 tab_remodel）
  *
@@ -295,10 +295,10 @@ export function evaluateSignals(
 ): WatchSignal[] {
 	const out: WatchSignal[] = [];
 
-	// ② + ⑥ + ⑪（快照信号；只报机械事实，带轮次坐标）
+	// ② + ⑥ + ⑪（快照信号；只报机械事实，带坐标——turn=agent loop 步，history-step 单口径）
 	for (const snap of snapshots) {
 		if (!snap.dispatched) continue;
-		const turn = typeof snap.turns === "number" ? `第 ${snap.turns} 轮` : "";
+		const turn = typeof snap.turns === "number" ? `第 ${snap.turns} 步` : "";
 		const coord = turn ? `（${turn}）` : "";
 		const silentAge = ageMin(snap.lastEventAt, now);
 		// ② 回合内整体挂死：非空闲相位整体无事件（回合结算缺失专项维度）。
