@@ -2580,7 +2580,10 @@ test("注入线 ≡ 装配线逐字节（parity 核心）：同刻同参渲染�
 			renderBoard: (r: unknown[], o: unknown) => string;
 		}).renderBoard;
 		const { records } = collectRecords(h.entries, "sess-parity", own);
-		const injected = renderBoard2(records, mod.assembleRenderInputs("sess-parity", own, Date.now(), {}).inputs);
+		// 注入线同参：无人值守标志与装配线同源（持久化单 2026-12-03：标志经 tick 传参
+		// 进 renderInputs，注入线复现时取同一模块态）。
+		const { isUnattended } = await import("../domain/unattended.ts") as unknown as { isUnattended: () => boolean };
+		const injected = renderBoard2(records, mod.assembleRenderInputs("sess-parity", own, Date.now(), { ...(isUnattended() ? { unattended: true } : {}) }).inputs);
 		// 归一化时间戳后逐行一致（nowMs 差 ≤ 数秒，年龄/时刻列同一函数同一时刻差可容忍）
 		const normL = (t: string) => t.split("\n").map((l) => l.replace(/@ .*/, "@ NOW").replace(/\d+m\b/g, "Nm"));
 		assert.deepEqual(normL(injected), normL(assembly), "注入线 ≡ 装配线逐行一致（同参同一渲染函数的机械结果）");

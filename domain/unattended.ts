@@ -191,10 +191,15 @@ export function unattendedSource(): string {
 
 /** 测试复位：内存回默认 off + 删状态文件（root 由调用方注入隔离）。 */
 export function resetUnattendedForTest(root = resolveStateRoot()): void {
-	unattended = false;
-	lastBy = "default";
-	lastMtime = undefined;
+	resetUnattendedMemoryForTest();
 	try {
 		unlinkSync(unattendedFilePath(root));
 	} catch { /* 不存在即目标态 */ }
+}
+
+/** 测试复位·仅内存（模拟新进程拿同一份盘）：内存回默认 off，文件保留。 */
+export function resetUnattendedMemoryForTest(): void {
+	unattended = false;
+	lastBy = "default";
+	lastMtime = undefined;
 }

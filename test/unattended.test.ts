@@ -22,15 +22,18 @@ import { makeLiveHarness, cleanupLive, liveCtx, sleepMs } from "./helpers/live-h
 
 /* ---- 纯函数：env 初值解析 ---- */
 
-describe("unattended env 初值", () => {
-	test("PI_PPS_UNATTENDED=1 → on；缺失/其他值 → off（fail-safe）", () => {
+describe("unattended env 初值（持久化单 2026-12-03：env = 无文件时首次缺省）", () => {
+	test("无文件时 env=1 → on（落盘 by=env-init）；缺失/其他值 → off；非 1 一律 off", () => {
 		resetUnattendedForTest();
 		initUnattendedFromEnv({});
 		assert.equal(isUnattended(), false, "缺省 off");
+		resetUnattendedForTest();
 		initUnattendedFromEnv({ [UNATTENDED_ENV_VAR]: "1" });
-		assert.equal(isUnattended(), true, "env=1 → on");
+		assert.equal(isUnattended(), true, "env=1 → on（无文件）");
+		resetUnattendedForTest();
 		initUnattendedFromEnv({ [UNATTENDED_ENV_VAR]: "0" });
 		assert.equal(isUnattended(), false, "非 1 一律 off");
+		resetUnattendedForTest();
 		initUnattendedFromEnv({ [UNATTENDED_ENV_VAR]: "on" });
 		assert.equal(isUnattended(), false, "on 字面值不算（只认 1）");
 	});
@@ -90,7 +93,8 @@ describe("unattended tick 准入", () => {
 			assert.equal(h.sent.length, before, "off：有变化零注入");
 		} finally {
 			delete process.env[UNATTENDED_ENV_VAR];
-			setUnattended(false);
+			setUnattended(false, "test", h.dir);
+			resetUnattendedForTest(h.dir);
 			cleanupLive(h);
 		}
 	});
@@ -107,7 +111,8 @@ describe("unattended tick 准入", () => {
 			assert.equal((h.sent[h.sent.length - 1] as unknown as { content: string }).content.includes("[tab 看板]"), true, "注入内容是看板");
 		} finally {
 			delete process.env[UNATTENDED_ENV_VAR];
-			setUnattended(false);
+			setUnattended(false, "test", h.dir);
+			resetUnattendedForTest(h.dir);
 			cleanupLive(h);
 		}
 	});
@@ -119,14 +124,16 @@ describe("unattended tick 准入", () => {
 			appendDeliver(h, "d3"); // off 期间积压变化
 			await sleepMs(500);
 			assert.equal(h.sent.length, 0, "off 期间积压不注入");
-			// 切 on（生产 = /unattended on；此处直设模块态，env 同步防 session_start 回摆）
+			// 切 on（生产 = /unattended on；此处直设模块态；root 注入本 harness 盘，
+			// 不写真实状态根——持久化单 2026-12-03 后 setUnattended 会落盘）
 			process.env[UNATTENDED_ENV_VAR] = "1";
-			setUnattended(true);
+			setUnattended(true, "user:/unattended", h.dir);
 			await waitUntil(() => h.sent.length >= 1);
 			assert.equal((h.sent[h.sent.length - 1] as unknown as { content: string }).content.includes("[tab 看板]"), true, "on 后下一合格 tick 带出积压");
 		} finally {
 			delete process.env[UNATTENDED_ENV_VAR];
-			setUnattended(false);
+			setUnattended(false, "test", h.dir);
+			resetUnattendedForTest(h.dir);
 			cleanupLive(h);
 		}
 	});
@@ -146,13 +153,17 @@ describe("unattended 头部标记", () => {
 
 /* ---- C5：重启（新会话）回 off / env 初值 ---- */
 
-describe("unattended 生命周期", () => {
-	test("C5 不持久化：initUnattendedFromEnv 无 env → off（重启回默认）", () => {
-		setUnattended(true);
+describe("unattended 生命周期（持久化单改版：盘为真值源）", () => {
+	test("C5 重启回盘上值：文件 on 时 init 不静默回 off；无文件无 env → off fail-safe", () => {
+		const root = mkdtempSync(join(tmpdir(), "pps-unat-c5-"));
+		setUnattended(true, "user:/unattended", root);
 		assert.equal(isUnattended(), true, "运行时可 on");
 		delete process.env[UNATTENDED_ENV_VAR];
-		initUnattendedFromEnv();
-		assert.equal(isUnattended(), false, "重启（session_start 调 initUnattendedFromEnv）回 off");
+		initUnattendedFromEnv({}, root);
+		assert.equal(isUnattended(), true, "重启（session_start init）读盘仍 on——静默重置已消灭");
+		resetUnattendedForTest(root); // 删盘
+		initUnattendedFromEnv({}, root);
+		assert.equal(isUnattended(), false, "无文件无 env → off（fail-safe）");
 	});
 });
 

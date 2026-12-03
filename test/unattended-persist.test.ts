@@ -15,6 +15,7 @@ import {
 	isUnattended,
 	setUnattended,
 	resetUnattendedForTest,
+	resetUnattendedMemoryForTest,
 	readUnattendedState,
 	unattendedFilePath,
 	refreshUnattendedFromDisk,
@@ -48,14 +49,14 @@ describe("unattended-persist 回归锁", () => {
 	test("R1: 设 on → 盘文件 true → 新实例 init 读盘为 on（重启/版本漂移不静默重置）", () => {
 		const root = freshRoot();
 		try {
-			resetUnattendedForTest(root);
+			resetUnattendedMemoryForTest();
 			delete process.env[UNATTENDED_ENV_VAR];
 			setUnattended(true, "user:/unattended", root);
 			const disk = readUnattendedState(root);
 			assert.ok(disk, "盘文件存在");
 			assert.equal(disk.unattended, true, "盘文件 true");
-			// 模拟新进程：内存回零后 init
-			resetUnattendedForTest(root);
+			// 模拟新进程：仅内存回零（盘保留）后 init
+			resetUnattendedMemoryForTest();
 			initUnattendedFromEnv({}, root);
 			assert.equal(isUnattended(), true, "新实例读盘为 on");
 		} finally {

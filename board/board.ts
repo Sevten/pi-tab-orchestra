@@ -948,7 +948,7 @@ export function assembleRenderInputs(
 	sessionId: string,
 	ownership: OwnershipSummary | undefined,
 	nowMs: number,
-	opts?: { anomalyLabels?: Set<string>; projectionDegraded?: string; countingUnavailable?: string; homeProject?: string; foreignPmRegistryPath?: string },
+	opts?: { anomalyLabels?: Set<string>; projectionDegraded?: string; countingUnavailable?: string; homeProject?: string; foreignPmRegistryPath?: string; unattended?: boolean },
 ): RenderInputsBundle {
 	// 本会话判定集（归一单③同款）：selfIds + registry 现势行 + 本会话快照。
 	const selfIds = new Set([sessionId, ...(lastSessionId && lastSessionId !== sessionId ? [lastSessionId] : [])]);
@@ -1017,8 +1017,10 @@ export function assembleRenderInputs(
 		// 计数不可用（ledger-single-source-counting 单·件五）：fail-closed 告警行随参数集下发。
 		...(opts?.countingUnavailable ? { countingUnavailable: opts.countingUnavailable } : {}),
 		identityOf,
-		// 无人值守标记（C 单，2026-11-30）：on 时头部计数行加「无人值守」，off 不显（省字符）。
-		...(isUnattended() ? { unattended: true } : {}),
+		// 无人值守标记（C 单，2026-11-30；持久化单 2026-12-03 改取数口）：不再在此现读
+		// isUnattended()（同帧两次调用确定性破口）；改由唯一调用方 BoardState.tick 把
+		// 盘上标志并入 opts 传入（同帧一次取数，进 memo 键）。
+		...(opts?.unattended ? { unattended: true } : {}),
 		// 护栏临时放开标记（/guard-off 单 2026-11-30）：放开窗未过期时头部加「护栏放开」
 		//（放开期间可见，不静默；到期自然消失）。取数 = guardWindowActive 现读现判。
 		...(guardWindowActive() ? { guardOff: true } : {}),
@@ -1236,6 +1238,9 @@ class BoardState {
 			...(collected.projectionDegraded ? { projectionDegraded: collected.projectionDegraded } : {}),
 			...(collected.countingUnavailable ? { countingUnavailable: collected.countingUnavailable } : {}),
 			...(prepared.scope.kind === "pm" ? { homeProject: prepared.scope.project } : {}),
+			// 无人值守持久化单（2026-12-03）：盘上标志进入 renderInputs = memo 键的一部分——
+			// 跨进程/重启的 on↔off 变化不再被同 tickMs memo 帧吞掉（头部标记即时反映）。
+			...(isUnattended() ? { unattended: true } : {}),
 		});
 		// 本会话单行化行源保证：registry 本会话行不在现行集时并入一行（归一单③）。
 		const { selfIds, selfRegRow, snap } = bundle;
