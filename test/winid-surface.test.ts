@@ -101,6 +101,9 @@ describe("winid-surface 结构闸门：白名单外不得把 windowId 插值进�
 			"context.ts": 6,
 			"domain/tab-id.ts": 1,
 			"commands.ts": 10,
+			"handlers.ts": 9,
+			"domain/role-identity-backfill.ts": 2,
+			"tools/board.ts": 0,
 		};
 		for (const [rel, expected] of Object.entries(known)) {
 			const lines = readFileSync(join(ROOT, rel), "utf8").split("\n");
