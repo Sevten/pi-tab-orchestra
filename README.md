@@ -79,7 +79,7 @@ You (origin session)                     Background tab (independent pi process)
 
 - pi 必须运行在 tmux 内，否则 tab 功能不可用（明确报错，无降级）
 - 一个会话文件同时只能被一个 pi 进程打开（ownership 守门 + session 锁 fail-closed，重复派遣/双 claim 会被拒绝）
-- **tab 寻址 = T 号 / label / 项目路径；tmux 窗 id（`@N`/`%N`）已彻底退役**（2026-12-01 拍板，承接 2026-11-29 拍板与 TAB-IDENTITY 规格）：所有工具的目标参数是 `tab`（T 号、label 精确/唯一前缀、或项目路径）；传窗 id/pane id 明确拒绝且回执带真身份（该窗现行 T 号 + label，fail-closed 迁移自 2026-11-29 绑定核验）。T 号绑定 sessionId 而非窗口：换窗保号、换会话作废；`/resume`、`/new` 换掉会话后旧引用不可信——机械探针核验窗内现行 session，绑定不符拒绝；看板序号列即 T 号，所见即所寻址
+- **tab 寻址 = T 号 / label / 项目路径；tmux 窗 id（`@N`/`%N`）已彻底退役**（2026-12-01 拍板，承接 2026-11-29 拍板与 TAB-IDENTITY 规格）：所有工具的目标参数是 `tab`（T 号、label 精确/唯一前缀、或项目路径）；传窗 id/pane id 明确拒绝且回执带真身份（该窗现行 T 号 + label，fail-closed 迁移自 2026-11-29 绑定核验）。T 号绑定 sessionId 而非窗口：换窗保号、换会话作废；`/resume`、`/new` 换掉会话后旧引用不可信——机械探针核验窗内现行 session，绑定不符拒绝；看板序号列即 T 号，所见即所寻址。输出面同步收敛（winid-residue 单 2026-12-04）：回执/清单/注入文案（kickoff 告警、信封头、投递卡）一律以 「label (T12)」 形态示身份，窗 id 不再出现在任何输出面——结构闸门 test/winid-surface.test.ts 锁死（白名单外不得插值 windowId）；输入寻址面不变（/attach|/detach 仍接受窗 id 形态）
 - 升级扩展后需重载 pi / 重启 `pi-web-sessiond`（长宿主进程的模块缓存不自动刷新；新版 watchdog 有版本自保，发现不一致会自停并提示）
 - 依赖：tmux、全局安装的 pi
 
