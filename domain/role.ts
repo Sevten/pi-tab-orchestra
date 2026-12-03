@@ -143,9 +143,21 @@ export function normalizeRoleAction(a: string): RoleAction {
 	return ROLE_ACTION_ALIASES[a] ?? (a as RoleAction);
 }
 
-/** /role 传统：窗口 id 可省略 @ 前缀。 */
-export function normalizeRoleWindowId(raw: string): string {
+/**
+ * /role 传统：窗口 id 可省略 @ 前缀。（winid-residue 单 2026-12-04 更名：语义是
+ * 「命令入参窗引用归一」，与角色无关。）
+ */
+export function normalizeWindowRef(raw: string): string {
 	return raw.startsWith("@") ? raw : `@${raw}`;
+}
+
+/**
+ * 回执/清单行身份段（winid-residue 单 2026-12-04，tab-id 规则 7 同口径）：
+ * C/D 类文案用 —— 有 T 号 → `label (T12)`；无号 → 只写 label（窗 id 不示人）。
+ */
+export function tabRef(row: { label?: string; tabId?: string }): string {
+	const id = typeof row.tabId === "string" && /^T\d+$/.test(row.tabId) ? row.tabId : null;
+	return id ? `${row.label ?? "?"} (${id})` : `${row.label ?? "unknown tab"}`;
 }
 
 export type RoleOpLevel = "info" | "warning" | "error";
@@ -224,21 +236,25 @@ export async function setTabRole(
 ): Promise<RoleChangeOutcome> {
 	// 阶段一③：clear 退役为 worker 别名（对外文案按 worker 呈现）。
 	const action = normalizeRoleAction(actionRaw as string);
-	const windowId = normalizeRoleWindowId(windowIdRaw);
+	const windowId = normalizeWindowRef(windowIdRaw);
 	let tabs = deps.listTabs();
 	let record = tabs.find((t) => t.windowId === windowId);
 	if (!record) {
+		// A 类回显（winid-residue 单）：用户传了窗 id → 原样回显保留诊断价值，
+		// 追加该窗现身份（tab id/label）助其转向 tab id/label 寻址。
+		const row = tabs.find((t) => t.windowId === windowId) ?? undefined;
 		return {
 			ok: false,
 			level: "error",
-			message: `Error: window ${windowId} is not a managed tab — see /role (no argument) or tab_board for the list.`,
+			message: `Error: window ${windowId} is not a managed tab — see /role (no argument) or tab_board for the list.` +
+				(row ? ` The tab currently there: ${tabRef(row)}; address by tab id or label.` : ""),
 		};
 	}
 	if (deps.excluded(windowId)) {
 		return {
 			ok: false,
 			level: "error",
-			message: `Error: window ${windowId} is excluded from management (/detach) — re-adopt with /attach ${windowId} before setting its role.`,
+			message: `Error: window ${windowId} is excluded from management (/detach) — re-adopt it first (see /tabs for the current identity), then set its role.`,
 		};
 	}
 	if (!isRoleAction(actionRaw as string)) {
@@ -312,7 +328,7 @@ export async function setTabRole(
 					level: "error",
 					message:
 						`Error: project ${record.project} already has a live PM-role tab: ` +
-						others.map((t) => `${t.label} (${t.windowId})`).join(", ") +
+						others.map((t) => tabRef(t)).join(", ") +
 						`. One project holds one PM role — re-run with --force to take over (the old PM role is demoted to worker in the same action).`,
 				};
 			}
@@ -322,7 +338,7 @@ export async function setTabRole(
 					return {
 						ok: false,
 						level: "error",
-						message: `Error: could not demote existing PM role "${old.label}" (${old.windowId}) — it vanished between listing and patching; retry.`,
+						message: `Error: could not demote existing PM role ${tabRef(old)} — it vanished between listing and patching; retry.`,
 					};
 				}
 				emitEvent({
@@ -337,7 +353,7 @@ export async function setTabRole(
 					to: { role: "worker" },
 					by: `${by} --force takeover`,
 				});
-				demotedNotes.push(`force takeover: old PM role "${old.label}" (${old.windowId}) demoted to worker.`);
+				demotedNotes.push(`force takeover: old PM role ${tabRef(old)} demoted to worker.`);
 			}
 		}
 	}
@@ -369,7 +385,7 @@ export async function setTabRole(
 		ok: true,
 		level: notes.length > 0 ? "warning" : "info",
 		message:
-			`role set to ${action} for ${record.label} (${windowId}): ${before} → ${after}. History: system(role-set) events, last-write-wins.` +
+			`role set to ${action} for ${tabRef(record)}: ${before} → ${after}. History: system(role-set) events, last-write-wins.` +
 			(notes.length > 0 ? `\n${notes.join("\n")}` : "") +
 			(selfBackfillNote ? `\n${selfBackfillNote}` : ""),
 	};
