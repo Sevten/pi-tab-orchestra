@@ -36,7 +36,7 @@ import {
 } from "./infra/handoff.ts";
 import { projectName, type DispatchPlan } from "./dispatch/dispatch.ts";
 import { resolveRole } from "./domain/role.ts";
-import { isUnattended, setUnattended } from "./domain/unattended.ts";
+import { isUnattended, setUnattended, unattendedSource } from "./domain/unattended.ts";
 import {
 	budgetSetText,
 	budgetStatusText,
@@ -714,26 +714,24 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 		},
 	});
 
-	// 无人值守（C 单，2026-11-30 拍板，规格 §五）：运行时切换 idle 注入准入。
-	// per 进程/会话，不持久化——重启回 env 初值（缺省 off，fail-safe）。
+	// 无人值守（C 单，2026-11-30 拍板；持久化单 2026-12-03）：运行时切换 idle 注入准入。
+	// 状态落盘 state-root/unattended.json（跨进程+重启保留）；setUnattended 落盘留痕一体。
 	pi.registerCommand("unattended", {
 		description:
-			"Toggle unattended idle wake (idle board injection): /unattended on|off; no argument shows current state. Not persisted — resets to off on restart",
+			"Toggle unattended idle wake (idle board injection): /unattended on|off; no argument shows current state. Persisted across processes and restarts",
 		handler: async (args, ctx) => {
 			const raw = (args ?? "").trim().toLowerCase();
 			if (raw === "") {
-				notifyQuiet(ctx, `unattended: ${isUnattended() ? "on" : "off"}（idle 唤醒${isUnattended() ? "开启：沉默 ≥ 阈且有变化时注入" : "关闭：永不注入"}）`, "info");
+				const src = unattendedSource();
+				notifyQuiet(ctx, `unattended: ${isUnattended() ? "on" : "off"}（来源 ${src}；idle 唤醒${isUnattended() ? "开启：沉默 ≥ 阈且有变化时注入" : "关闭：永不注入"}）`, "info");
 				return;
 			}
 			if (raw !== "on" && raw !== "off") {
 				notifyQuiet(ctx, `usage: /unattended [on|off] — got "${raw}"`, "error");
 				return;
 			}
-			setUnattended(raw === "on");
-			try {
-				emitEvent({ type: "system", subtype: "unattended-set", by: "user:/unattended", note: raw });
-			} catch { /* 留痕失败不影响切换 */ }
-			notifyQuiet(ctx, `unattended: ${raw === "on" ? "on — 沉默 ≥ 阈且有变化时注入（首个合格 tick 带出积压变化）" : "off — 永不注入"}`, "info");
+			setUnattended(raw === "on"); // 落盘 + system(unattended-set) 留痕（domain 内一体）
+			notifyQuiet(ctx, `unattended: ${raw === "on" ? "on — 沉默 ≥ 阈且有变化时注入（首个合格 tick 带出积压变化；已落盘跨进程/重启保留）" : "off — 永不注入（已落盘）"}`, "info");
 		},
 	});
 

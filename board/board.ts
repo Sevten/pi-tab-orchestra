@@ -149,7 +149,7 @@ import { gcOrphanSnapshots, maybeAutoGcSnapshots, type GcSnapshotsResult } from 
 import { gcBlobs, type BlobGcResult } from "../infra/gc-blobs.ts";
 import { voidStaleDeliveries, type VoidStaleResult } from "../infra/void-stale.ts";
 // 无人值守（C 单，2026-11-30 拍板，规格 §五）：idle 注入准入判据取数口。
-import { initUnattendedFromEnv, isUnattended, setUnattended } from "../domain/unattended.ts";
+import { initUnattendedFromEnv, isUnattended, refreshUnattendedFromDisk, setUnattended } from "../domain/unattended.ts";
 import { guardWindowActive } from "../domain/guard-off.ts";
 import { getBudgetOverride } from "../domain/bash-budget.ts";
 initUnattendedFromEnv(); // 模块装载即定初值：PI_PPS_UNATTENDED=1 → on，否则 off（session_start 会再校准）
@@ -948,7 +948,7 @@ export function assembleRenderInputs(
 	sessionId: string,
 	ownership: OwnershipSummary | undefined,
 	nowMs: number,
-	opts?: { anomalyLabels?: Set<string>; projectionDegraded?: string; countingUnavailable?: string; homeProject?: string; foreignPmRegistryPath?: string },
+	opts?: { anomalyLabels?: Set<string>; projectionDegraded?: string; countingUnavailable?: string; homeProject?: string; foreignPmRegistryPath?: string; unattended?: boolean },
 ): RenderInputsBundle {
 	// 本会话判定集（归一单③同款）：selfIds + registry 现势行 + 本会话快照。
 	const selfIds = new Set([sessionId, ...(lastSessionId && lastSessionId !== sessionId ? [lastSessionId] : [])]);
@@ -1017,8 +1017,10 @@ export function assembleRenderInputs(
 		// 计数不可用（ledger-single-source-counting 单·件五）：fail-closed 告警行随参数集下发。
 		...(opts?.countingUnavailable ? { countingUnavailable: opts.countingUnavailable } : {}),
 		identityOf,
-		// 无人值守标记（C 单，2026-11-30）：on 时头部计数行加「无人值守」，off 不显（省字符）。
-		...(isUnattended() ? { unattended: true } : {}),
+		// 无人值守标记（C 单，2026-11-30；持久化单 2026-12-03 改取数口）：不再在此现读
+		// isUnattended()（同帧两次调用确定性破口）；改由唯一调用方 BoardState.tick 把
+		// 盘上标志并入 opts 传入（同帧一次取数，进 memo 键）。
+		...(opts?.unattended ? { unattended: true } : {}),
 		// 护栏临时放开标记（/guard-off 单 2026-11-30）：放开窗未过期时头部加「护栏放开」
 		//（放开期间可见，不静默；到期自然消失）。取数 = guardWindowActive 现读现判。
 		...(guardWindowActive() ? { guardOff: true } : {}),
@@ -1236,6 +1238,9 @@ class BoardState {
 			...(collected.projectionDegraded ? { projectionDegraded: collected.projectionDegraded } : {}),
 			...(collected.countingUnavailable ? { countingUnavailable: collected.countingUnavailable } : {}),
 			...(prepared.scope.kind === "pm" ? { homeProject: prepared.scope.project } : {}),
+			// 无人值守持久化单（2026-12-03）：盘上标志进入 renderInputs = memo 键的一部分——
+			// 跨进程/重启的 on↔off 变化不再被同 tickMs memo 帧吞掉（头部标记即时反映）。
+			...(isUnattended() ? { unattended: true } : {}),
 		});
 		// 本会话单行化行源保证：registry 本会话行不在现行集时并入一行（归一单③）。
 		const { selfIds, selfRegRow, snap } = bundle;
@@ -2263,6 +2268,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 		void runQueuedDrain().catch((e) => logGateDebug(`dir-queue drain failed: ${e instanceof Error ? e.message : String(e)}`));
 		// 归属上下文 TTL 刷新（单 13）：到期才真刷新，成本一次时间比较
 		maybeRefreshOwnership();
+		// 无人值守持久化单（2026-12-03）：tick 低频重读落盘标志（mtime 变才重载内存
+		// 缓存，成本一次 stat）——其他进程 /unattended 写盘后本进程 ≤1 tick 可见。
+		refreshUnattendedFromDisk();
 		// 重锚安全网（2026-11-23 三修②）：本窗行 sessionId 与当前会话 id 不一致
 		// 时补试一次 backfillOwnIdentity——覆盖进程重启场景（旧会话已终结：
 		// 不存在/mtime<birthtime/静默>15min 任一，经 reanchor-probe 机械判定）。
@@ -2328,7 +2336,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		prevOwnSessionId = lastSessionId && lastSessionId !== ctx.sessionManager.getSessionId() ? lastSessionId : undefined;
 		lastSessionId = ctx.sessionManager.getSessionId();
 		ownSessionId = lastSessionId;
-		initUnattendedFromEnv(); // 无人值守：随会话生灭，重启（新会话）回 env 初值（缺省 off，fail-safe）
+		initUnattendedFromEnv(); // 无人值守持久化单（2026-12-03）：盘为真值源——文件存在读盘（重启/版本漂移不再静默回 off），无文件 env=1 落盘缺省 on
 		lastActivityMs = Date.now();
 		lastUserInputAt = undefined; // 新会话基线：异常态暂停状态不跨会话携带
 		unified.resetFlag();
