@@ -285,10 +285,17 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 	const dir = mkdtempSync(join(tmpdir(), "pps-board-"));
 	const emptyPath = mkdtempSync(join(tmpdir(), "pps-board-nopath-"));
 	const realPath = process.env.PATH;
+	let oldStateRoot: string | undefined;
+	let oldRegistry: string | undefined;
 	process.env.PATH = emptyPath; // 归属现势化（2026-11-19 缺口单）后 session_compact 也刷新：
 	// 断言「tmux 不可用 → 页脚保守标注」须确定性无 tmux（否则真机 tmux 可用时刷新成功、标注消失）
 	try {
 		// 隔离场地：台账目录与 TTL 走环境变量；快照目录为空目录则无 running 占位
+		// CI 密封补（2026-12-03）：历史单（api-9）断言需隔离真实 registry——真机
+		// tabs.json 混入会使 --full 行集漂移（实测：真机活窗冲掉历史折叠行）。
+		// registry 覆盖键 = PI_TAB_ORCHESTRA_REGISTRY（registryPath override），
+		// STATE_ROOT 只管 events/ctl，不进 registryPath（domain/registry.ts:83）
+		process.env.PI_TAB_ORCHESTRA_REGISTRY = join(dir, "tabs.json");
 		delete process.env.PI_TAB_ORCHESTRA_TAB; // P1 1.5：PM 过滤按派遣标记，origin 用例一律无标记
 		process.env.PI_TAB_ORCHESTRA_BOARD_DIR = dir;
 		process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS = String(7 * 24 * 3600 * 1000);
@@ -358,8 +365,8 @@ test("board.ts: session_compact 注入 + /board 命令 + 台账落盘（接线�
 		assert.equal(native, undefined);
 	} finally {
 		process.env.PATH = realPath;
+		if (oldRegistry === undefined) delete process.env.PI_TAB_ORCHESTRA_REGISTRY; else process.env.PI_TAB_ORCHESTRA_REGISTRY = oldRegistry;
 		delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
-		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 		delete process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS;
 		rmSync(dir, { recursive: true, force: true });
 		rmSync(emptyPath, { recursive: true, force: true });
