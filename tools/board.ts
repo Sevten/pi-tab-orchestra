@@ -129,7 +129,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				createdAt: t.createdAt,
 			}));
 			const unmanagedNote = unmanaged.length
-				? `\n(+${unmanaged.length} excluded pi window(s) (user /detach or PI_PPS_UNMANAGED_WINDOWS): ${unmanaged.map((w) => `${w.name} (/attach ${w.windowId})`).join(", ")} — not managed, not on the board; /attach <windowId> re-adopts one (input side accepts the window id))`
+				? `\n(+${unmanaged.length} excluded pi window(s) (user /detach or PI_PPS_UNMANAGED_WINDOWS): ${unmanaged.map((w) => w.name).join(", ")} — not managed, not on the board; /attach <windowId> re-adopts one (input side accepts the window id; see tmux window list for ids))`
 				: "";
 			return textResult(
 				(lines.length ? JSON.stringify(lines, null, 2) : "No managed tabs.") + unmanagedNote,

@@ -553,8 +553,10 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 			// winid-residue 单（2026-12-04）：新窗落账行查 T 号（tabRef）；无号只写 label。
 			const aliveNow = await tmux.listWindows();
 			const reopenRow = registry.load().find((t) => t.windowId === spawn.windowId);
+			const idxByWid = new Map(aliveNow.map((w) => [w.windowId, w.index] as const));
+			const spawnWid = spawn.windowId;
 			return textResult(
-				`Reopened ${reopenRow ? tabRef(reopenRow) : label} in window ${windowDisplayForm(spawn.windowId, aliveNow, new Map(aliveNow.map((w) => [w.windowId, w.index] as const)))} (${params.path}) with zero messages — ` +
+				`Reopened ${reopenRow ? tabRef(reopenRow) : label} in window ${windowDisplayForm(spawnWid, aliveNow, idxByWid)} (${params.path}) with zero messages — ` +
 					`the agent waits at the initial prompt for the user. ` +
 					(managed ? "Registered as manual-managed (visible in /tabs, no report contract)." : "Not registered (PI_PPS_REOPEN_MANAGED=0).") +
 					(nameBackfilled ? " Session name backfilled to the tab label." : ""),
