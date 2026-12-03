@@ -24,7 +24,7 @@ Then just talk to your agent in natural language:
 
 > "Go fix the login bug in /path/to/api and report back when done."
 
-agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的回复会作为卡片自动出现在你面前（不触发额外的 LLM 回合），问题会带提问编号（`@n`），你直接答 `@n <答复>` 即可送达该 tab（编号与 tmux 窗 id 无关）。随时 `/tab-board` 看全局，`/tabs` 切进 tab 亲自接管。
+agent 调 `tab_spawn` 派遣新 tab，本会话继续干别的；tab 修完的回复会作为卡片自动出现在你面前（不触发额外的 LLM 回合），问题会带提问编号（`@n`），你直接答 `@n <答复>` 即可送达该 tab（编号与 tmux 窗 id 无关）。随时 `/tab-board` 看全局，`/tabs` 切进 tab 亲自接管。夜里想让空闲注入自动唤醒？`/unattended on`（状态落盘 state root，跨进程+重启保留；`PI_PPS_UNATTENDED=1` 只作为首次缺省）。
 
 ## A typical workflow
 
