@@ -56,7 +56,7 @@ import {
 	cancelGuardOffWindow,
 } from "./domain/guard-off.ts";
 import { type TabRecord } from "./domain/registry.ts";
-import { setTabRole, translateWindowIdsInMessage, isRoleAction } from "./domain/role.ts";
+import { setTabRole, translateWindowIdsInMessage, isRoleAction, tabRef } from "./domain/role.ts";
 import { type OwnIdentityFacts } from "./domain/role-identity-backfill.ts";
 import { buildHandoffBrief } from "./dispatch/templates.ts";
 import { makeHandoffHelpers } from "./tools/lifecycle.ts";
@@ -184,10 +184,10 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 					ctx,
 					[
 						auto.length
-							? `Auto-adopted windows (默认纳管，来源=自动): ${auto.map((t) => `${t.windowId} ${t.label} (${t.project})`).join(";  ")}`
+							? `Auto-adopted windows (默认纳管，来源=自动): ${auto.map((t) => `${tabRef(t)} (${t.project})`).join(";  ")}`
 							: "No auto-adopted windows right now.",
 						cfg.excluded.size
-							? `Excluded (不纳管): ${[...cfg.excluded].join(", ")} — /attach <windowId> re-adopts one.`
+							? `Excluded (不纳管): ${[...cfg.excluded].join(", ")} — /attach <windowId> re-adopts one (window id form, input side only).`
 							: "Excluded: none.",
 					].join("\n"),
 					"info",
@@ -214,8 +214,8 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			});
 			notifyQuiet(
 				ctx,
-				`detached ${plan.record.label} (${windowId}) — out of the board and the tools, process untouched. ` +
-					`It stays excluded across restarts (${unmanagedFile()}); /attach ${windowId} re-adopts it.`,
+				`detached ${tabRef(plan.record)} — out of the board and the tools, process untouched. ` +
+					`It stays excluded across restarts (${unmanagedFile()}); /attach ${windowId} re-adopts it (input side accepts the window id).`,
 				"info",
 			);
 		},
@@ -243,13 +243,13 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			};
 			const roleLine = (t: TabRecord) => {
 				// 角色单字段化：单字段 role 现势（无来源分层）。
-				return `${t.windowId} ${t.label} (${t.project}) — role=${resolveRole(t)}`;
+				return `${tabRef(t)} (${t.project}) — role=${resolveRole(t)}`;
 			};
 			const raw = (args ?? "").trim();
 			if (!raw) {
 				// 审计形态：全列角色（阶段一：单字段现势，无来源分层）
 				const lines = tabs.length ? tabs.map(roleLine).join("\n") : "No managed tabs right now.";
-				notifyQuiet(ctx, `Roles (单字段：pm = 项目管家，缺省 worker)：\n${lines}\n/role <windowId> pm|worker`, "info");
+				notifyQuiet(ctx, `Roles (单字段：pm = 项目管家，缺省 worker)：\n${lines}\n/role [tab|label|windowId] pm|worker`, "info");
 				return;
 			}
 			const force = /(?:^|\s)--force(?:\s|$)/.test(raw);
@@ -275,7 +275,7 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			// /detach 排除窗不可用（不在纳管面 = 无角色可改）
 			const cfg = loadUnmanagedConfig();
 			if (cfg.excluded.has(windowId)) {
-				notifyQuiet(ctx, `Error: window ${windowId} is excluded from management (/detach) — re-adopt with /attach ${windowId} before setting its role.`, "error");
+				notifyQuiet(ctx, `Error: window ${windowId} is excluded from management (/detach) — re-adopt with /attach ${windowId} before setting its role (input side accepts the window id).`, "error");
 				return;
 			}
 			if (!action) {
@@ -328,10 +328,11 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 					loadUnmanagedConfig().excluded,
 				);
 				const self = selfId ? alive.find((w) => w.windowId === selfId) : undefined;
+				const selfRow = selfId ? tabs.find((t) => t.windowId === selfId) : undefined;
 				const lines = [
-					...(self ? [`${self.windowId}  ${self.name}  ${self.currentPath}  (this window)`] : []),
-					...tabs.map((t) => `${t.windowId}  ${t.label}  ${t.project}  (${sourceLabel(t)})`),
-					...unmanaged.map((w) => `${w.windowId}  ${w.name}  ${w.currentPath}  (excluded)`),
+					...(selfRow ? [`${tabRef(selfRow)}  ${self!.currentPath}  (this window)`] : self ? [`${self.name}  ${self.currentPath}  (this window; not registered)`] : []),
+					...tabs.map((t) => `${tabRef(t)}  ${t.project}  (${sourceLabel(t)})`),
+					...unmanaged.map((w) => `${w.name}  ${w.currentPath}  (excluded; window id ${w.windowId})`),
 				];
 				notifyQuiet(ctx, lines.length ? lines.join("\n") : "No live tabs.", "info");
 				return;
@@ -425,7 +426,7 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 					});
 					notifyQuiet(
 						ctx,
-						`detached ${tab.label} — out of the board and the tools, process untouched; /attach ${tab.windowId} re-adopts it.`,
+						`detached ${tabRef(tab)} — out of the board and the tools, process untouched; /attach ${tab.windowId} re-adopts it (input side accepts the window id).`,
 						"info",
 					);
 				} else if (a.startsWith("close")) {
@@ -517,14 +518,14 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			const attachable = unmanagedPiWindows(alive, tabs.map((t) => t.windowId), selfId, cfg.excluded);
 			const raw = (args ?? "").trim();
 			if (!raw) {
-				const managed = tabs.map((t) => `${t.windowId} ${t.label} (${sourceLabel(t)})`);
+				const managed = tabs.map((t) => `${tabRef(t)} (${sourceLabel(t)})`);
 				notifyQuiet(
 					ctx,
 					[
 						managed.length ? `Managed (已纳管，无需 attach): ${managed.join(";  ")}` : "No managed windows.",
 						attachable.length
 							? `Candidates (excluded or not yet adopted): ${attachable
-									.map((w) => `${w.windowId} ${w.name} (${w.currentPath})`)
+									.map((w) => `${w.name} (${w.currentPath}; /attach ${w.windowId})`)
 									.join(";  ")} — run /attach <windowId>`
 							: autoAdoptEnabled()
 								? `No candidates: every pi window is already managed (new ones are auto-adopted within ~${Math.round(ADOPT_TICK_MS / 1000)} s).`
@@ -543,7 +544,7 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			if (decision.kind === "already-managed") {
 				notifyQuiet(
 					ctx,
-					`${decision.record.label} (${windowId}) is already managed (来源=${sourceLabel(decision.record)}); no /attach needed. ` +
+					`${tabRef(decision.record)} is already managed (来源=${sourceLabel(decision.record)}); no /attach needed. ` +
 						`To release it, use /detach ${windowId} (auto-adopted rows only) or tab_close / /tabs.`,
 					"info",
 				);
@@ -627,7 +628,7 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			});
 			notifyQuiet(
 				ctx,
-				`${adopted ? "re-adopted" : "adopted"} ${record.label} (${windowId}, session ${sessionId.slice(0, 8)}) — ` +
+				`${adopted ? "re-adopted" : "adopted"} ${tabRef(record)} (session ${sessionId.slice(0, 8)}) — ` +
 					`full tool surface: tab_message/tab_steer/tab_abort/tab_history/tab_close and the board. ` +
 					`/detach ${windowId} releases it again.`,
 				"info",

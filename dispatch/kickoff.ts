@@ -148,6 +148,9 @@ export function cleanStaleKickMails(dir: string, ttlMs: number, now = Date.now()
 export interface WatcherDeps {
 	windowId: string;
 	label: string;
+	/** 该窗当前 registry 行的 T 号（winid-residue 单 2026-12-04：告警文案身份段；
+	 *  缺号/未传 → 只写 label，窗 id 不示人）。 */
+	tabId?: string;
 	nonce: string;
 	mailboxDir: string;
 	message: string;
@@ -190,11 +193,16 @@ export async function watchKickoff(deps: WatcherDeps): Promise<void> {
 		}
 	};
 
+	// winid-residue 单（2026-12-04）：告警身份段 = T 号（无号只写 label）——这批文案
+	// 会进 origin 模型上下文（followUp 注入），模型据此学寻址；窗 id 不再进入文案。
+	const who = typeof deps.tabId === "string" && /^T\d+$/.test(deps.tabId)
+		? `${deps.label} (${deps.tabId})`
+		: deps.label;
 	const died = () => {
 		// 窗口已死：取件凭证永远无人认领，立即清掉（不再等 TTL 老化）。
 		deps.discard();
 		return deps.notify(
-			`[kickoff] tab ${deps.label} (${deps.windowId}) died before taking its kickoff; the task never started.`,
+			`[kickoff] tab ${who} died before taking its kickoff; the task never started.`,
 		);
 	};
 
@@ -217,18 +225,18 @@ export async function watchKickoff(deps: WatcherDeps): Promise<void> {
 			deps.discard();
 			recordFallback(
 				"kickoff-fallback",
-				`tab ${deps.label} (${deps.windowId}) did not self-pick its kickoff (likely old/missing extension on the tab side) — briefing pasted as fallback`,
+				`tab ${who} did not self-pick its kickoff (likely old/missing extension on the tab side) — briefing pasted as fallback`,
 			);
 			deps.notify(
-				`[kickoff] tab ${deps.label} (${deps.windowId}) did not self-pick its kickoff (old extension?) — the briefing was pasted as a fallback; it is working now.`,
+				`[kickoff] tab ${who} did not self-pick its kickoff (old extension?) — the briefing was pasted as a fallback; it is working now.`,
 			);
 		} else {
 			recordFallback(
 				"kickoff-fallback-failed",
-				`tab ${deps.label} (${deps.windowId}) did not self-pick and the fallback paste failed — manual attention required`,
+				`tab ${who} did not self-pick and the fallback paste failed — manual attention required`,
 			);
 			deps.notify(
-				`[kickoff] tab ${deps.label} (${deps.windowId}) did not self-pick and the fallback paste failed — open it via /tabs and type the task manually.`,
+				`[kickoff] tab ${who} did not self-pick and the fallback paste failed — open it via /tabs and type the task manually.`,
 			);
 		}
 		return;
@@ -236,12 +244,12 @@ export async function watchKickoff(deps: WatcherDeps): Promise<void> {
 
 	if (screen === "blocked") {
 		deps.notify(
-			`[kickoff] tab ${deps.label} (${deps.windowId}) appears stuck on a dialog (trust prompt?) — clear it via /tabs; if the task never starts, re-dispatch or type it manually.`,
+			`[kickoff] tab ${who} appears stuck on a dialog (trust prompt?) — clear it via /tabs; if the task never starts, re-dispatch or type it manually.`,
 		);
 		return;
 	}
 
 	deps.notify(
-		`[kickoff] tab ${deps.label} (${deps.windowId}) has not become ready ${Math.round(timeout / 1000)}s after dispatch — take a look via /tabs; re-dispatch if it never starts.`,
+		`[kickoff] tab ${who} has not become ready ${Math.round(timeout / 1000)}s after dispatch — take a look via /tabs; re-dispatch if it never starts.`,
 	);
 }

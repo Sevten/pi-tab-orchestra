@@ -33,7 +33,7 @@ import { readProjection, releasedLabels, inheritGoal } from "../domain/projectio
 import { anchorWakeBaseline } from "../board/board.ts";
 import { readFileSync } from "node:fs";
 import {type TabRecord} from "../domain/registry.ts";
-import {callerIsProjectPm, pmRolesToDemote, resolveRole, roleSetPatch, workerSpawnBlockers} from "../domain/role.ts";
+import {callerIsProjectPm, pmRolesToDemote, resolveRole, roleSetPatch, workerSpawnBlockers, tabRef} from "../domain/role.ts";
 import { boundaryGuide, callerRole, guardEnabled, isForeignProject, sameHome, sameProject, stewardHomeProject } from "../domain/convocation.ts";
 import { resolveStewardRef, type EntryLike } from "../core/breadcrumbs.ts";
 import { emitEvent } from "../core/events.ts";
@@ -197,7 +197,7 @@ export async function demoteExistingPmRoles(
 		const before = resolveRole(t);
 		const next = s.registry.patch(t.windowId, roleSetPatch("worker"));
 		if (!next) {
-			return { demoted: [], error: `Error: could not demote existing PM role "${t.label}" (${t.windowId}) — it vanished between listing and patching; retry.` };
+			return { demoted: [], error: `Error: could not demote existing PM role ${tabRef(t)} — it vanished between listing and patching; retry.` };
 		}
 		emitEvent({
 			type: "system",
@@ -261,8 +261,11 @@ export async function runDispatch(
 					info,
 				),
 			onKickoff: (info) => {
+				// winid-residue 单：告警文案身份段补 T 号（行已落账即有号；读不到只写 label）。
+				const kickRow = s.registry.load().find((t) => t.windowId === info.windowId);
 				void watchKickoff({
 					...info,
+					...(kickRow?.tabId ? { tabId: kickRow.tabId } : {}),
 					pending: () => downlinkPending(info.mailboxDir, info.nonce),
 					discard: () => discardDownlink(info.mailboxDir, info.nonce),
 					windowAlive: () => tmux.windowAlive(info.windowId),
@@ -690,7 +693,7 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			const roleNote = outcome.ok && roleParam === "pm"
 				? `\nPM role created (role="pm") for ${plan.targetCwd}` +
 					(demoted.length
-						? `; previous PM role(s) demoted to worker in the same action: ${demoted.map((d) => `"${d.label}" (${d.windowId}, was ${d.from})`).join(", ")}`
+						? `; previous PM role(s) demoted to worker in the same action: ${demoted.map((d) => tabRef(d) + (d.from ? `, was ${d.from}` : "")).join(", ")}`
 						: "") +
 					"."
 				: "";
