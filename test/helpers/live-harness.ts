@@ -130,6 +130,13 @@ export function makeLiveHarness(): LiveHarness {
 }
 
 export function cleanupLive(h: LiveHarness): void {
+	// flaky-seal（2026-12-03）：无人值守标志是模块级单例 + 落盘状态——harness 盘
+	//（h.dir 即 STATE_ROOT）被 rmSync 前必须把内存标志复位，否则并发文件下其他
+	// 装配类测试（board.test.ts sanity 等）经 tick/tick 级重读或 renderInputs 透传
+	// 读到「无人值守」残留，a/b 自比文本漂移（实测 flaky：1506 连跑约半数轮换失败）。
+	// import 面最小化：动态 import 拿内存复位函数（不落盘）。
+	import("../../domain/unattended.ts").then(({ resetUnattendedMemoryForTest }) => resetUnattendedMemoryForTest());
+
 	delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 	delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
 	delete process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS;

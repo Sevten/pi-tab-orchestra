@@ -2251,6 +2251,11 @@ test("装配出口确定性 sanity：同状态同输入 assembleBoardWithTmux �
 	}));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
+		// flaky-seal（2026-12-03）：本用例断言「同状态同输入 → 同输出」。模块级单例
+		//（无人值守内存标志）是装配体外状态——并发文件改它会让 a/b 自比漂移
+		//（实测 + '· 无人值守' 行偶发）。本用例语义不含无人值守：显式锁定 off。
+		const { resetUnattendedMemoryForTest } = await import("../domain/unattended.ts");
+		resetUnattendedMemoryForTest();
 		const { assembleBoardWithTmux } = await import("../board/board.ts");
 		const a = await assembleBoardWithTmux([], "sess-c");
 		const b = await assembleBoardWithTmux([], "sess-c");
