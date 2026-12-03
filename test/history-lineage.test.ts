@@ -8,15 +8,20 @@ import assert from "node:assert/strict";
 import { checkHistoryLineage, LINEAGE_GUIDE } from "../domain/history-lineage.ts";
 
 const ME = "aaaa0000-0000-4000-8000-0000000000aa";
+const ME_ROW = {
+	windowId: "@me",
+	label: "me-role",
+	project: "/opt/workspace/projects/pi-tab-orchestra",
+	sessionFile: `/x/x_${ME}.jsonl`,
+};
 const rows = [
-	// 本会话派出的工人（血缘行）
+	// 本会话归属项目的工人（origin-retire 单：判据=项目归属，出身字段退役）
 	{
 		windowId: "@0",
 		label: "tts-worker",
-		project: "/opt/workspace/projects/tts",
+		project: "/opt/workspace/projects/pi-tab-orchestra/",
 		sessionId: "bbbb0000-0000-4000-8000-0000000000bb",
 		sessionFile: "/x/2026-11-20T00-00-00-000Z_bbbb0000-0000-4000-8000-0000000000bb.jsonl",
-		originSessionId: ME,
 	},
 	// 他项目管家（pi-time-context-PM 类）
 	{
@@ -26,7 +31,7 @@ const rows = [
 		sessionId: "cccc0000-0000-4000-8000-0000000000cc",
 		role: "pm",
 	},
-	// 本会话自家项目的无 originSessionId 行（自家工人，项目归属放行）
+	// 本会话自家项目的行（自家工人，项目归属放行）
 	{
 		windowId: "@2",
 		label: "home-row",
@@ -35,10 +40,10 @@ const rows = [
 	},
 ];
 
-test("① 血缘行（originSessionId 匹配）放行", () => {
+test("① 本域行（项目归属匹配）放行", () => {
 	const v = checkHistoryLineage(
 		{ label: "tts-worker" },
-		{ callerSessionId: ME, registryRows: rows, env: {} },
+		{ callerSessionId: ME, registryRows: [...rows, ME_ROW], env: {} },
 	);
 	assert.deepEqual(v, { ok: true });
 });
@@ -46,20 +51,17 @@ test("① 血缘行（originSessionId 匹配）放行", () => {
 test("①b sessionFile uuid 段匹配（windowId 寻址）放行", () => {
 	const v = checkHistoryLineage(
 		{ windowId: "@0" },
-		{ callerSessionId: ME, registryRows: rows, env: {} },
+		{ callerSessionId: ME, registryRows: [...rows, ME_ROW], env: {} },
 	);
 	assert.deepEqual(v, { ok: true });
 });
 
-test("①c 本会话项目行（无 originSessionId 的自家工人）放行", () => {
+test("①c 本会话项目行（自家工人）放行", () => {
 	const v = checkHistoryLineage(
 		{ label: "home-row" },
 		{
 			callerSessionId: ME,
-			registryRows: [
-				...rows,
-				{ windowId: "@me", label: "me-role", project: "/opt/workspace/projects/pi-tab-orchestra", sessionFile: `/x/x_${ME}.jsonl` },
-			],
+			registryRows: [...rows, ME_ROW],
 			env: {},
 		},
 	);
@@ -74,7 +76,7 @@ test("② 他项目行（pi-time-context-PM）拒 + 引导文案", () => {
 	assert.equal(v.ok, false);
 	if (!v.ok) {
 		assert.match(v.reason, /pi-time-context-PM/);
-		assert.match(v.reason, /非本会话血缘/);
+		assert.match(v.reason, /非本域/);
 		assert.match(v.reason, /route 召集该项目管家/);
 		assert.ok(v.reason.includes(LINEAGE_GUIDE.slice(0, 20)));
 	}
@@ -132,7 +134,7 @@ test("④ 逃生口 PI_PPS_CONVOCATION_GUARD=off 全放行（含他项目行）"
 	assert.deepEqual(v2, { ok: true });
 });
 
-test("⑤ 无 callerSessionId（探测不到）时血缘行仍按 originSessionId 守门", () => {
+test("⑤ 无 callerSessionId（探测不到）时无身份守门（归属无从成立）", () => {
 	const v = checkHistoryLineage(
 		{ label: "tts-worker" },
 		{ registryRows: rows, env: {} },

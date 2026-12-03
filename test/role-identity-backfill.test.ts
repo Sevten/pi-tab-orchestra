@@ -237,7 +237,7 @@ describe("② 钉定角色写点回填（backfillForRoleWrite）", () => {
 
 
 describe("① 认领建行（无行窗自建行）", () => {
-	test("buildSelfClaimRow：字段完整（manual+worker+sessionId+originCwd）", () => {
+	test("buildSelfClaimRow：字段完整（manual+worker+sessionId）", () => {
 		const rec = buildSelfClaimRow({
 			windowId: "@4",
 			windowName: "pi",
@@ -249,7 +249,6 @@ describe("① 认领建行（无行窗自建行）", () => {
 		assert.equal(rec.windowId, "@4");
 		assert.equal(rec.label, "pi");
 		assert.equal(rec.project, "/opt/workspace/projects/demo");
-		assert.equal(rec.originCwd, "/opt/workspace/projects/demo");
 		assert.equal(rec.manual, true);
 		assert.equal(rec.type, "auto-adopted");
 		assert.equal(rec.role, "worker", "手动形态也落 worker（用户拍板）");
@@ -294,7 +293,7 @@ describe("① 认领建行（无行窗自建行）", () => {
 		}
 	});
 
-	test("残行兜底（②）：字段残缺行（status/originCwd 缺失）也能产出四段窗名", () => {
+	test("残行兜底（②）：字段残缺行（status 缺失）也能产出四段窗名", () => {
 		// recalcWindowName 只依赖 project/role/label/tabId——残缺身份字段不阻塞
 		const stub = { windowId: "@4", tabId: "T4", label: "demo", project: "/p/demo" } as never;
 		// 无 role 字段（判不了角色）→ w 段兜底，照产出

@@ -42,7 +42,6 @@ export interface ScopeRegistryRow {
 	project: string;
 	/** 本窗会话 id（attached/auto-adopted 记录有；sessionHomeProject 归属匹配用）。 */
 	sessionId?: string;
-	originSessionId?: string;
 	role?: "pm" | "worker";
 	sessionFile?: string;
 	releasedAt?: string;
@@ -302,8 +301,8 @@ export function filterWakeRowsByScope<
 	const scope = opts.scope;
 	if (!scope || scope.kind !== "pm") return base;
 	const home = projectKey(scope.project);
+	// origin-retire 单（2026-12-02）：PM 域判据唯一化 = project 归属（出身支退役）。
 	return base.filter((t) => {
-		if (opts.ownSessionId && t.originSessionId === opts.ownSessionId) return true; // 本会话派出
 		const p = opts.projectByLabel?.get(t.tab);
 		return p ? projectKey(p) === home : false;
 	});
@@ -311,8 +310,8 @@ export function filterWakeRowsByScope<
 
 /**
  * 取数域过滤（纯函数）：只改取数域，不动行结构与渲染列。
- * PM 默认域 = 本会话血缘：行 project === 归属项目（basename 归一；@103 回归修复）∨ 行
- * originSessionId === 本会话会话 id（history-lineage ①②判据的取数侧投影）。
+ * PM 默认域 = 行 project === 归属项目（basename 归一；@103 回归修复）。origin-retire
+ * 单（2026-12-02）：出身支退役，归属是唯一判据。
  */
 export function filterBoardRowsByScope<
 	R extends {
@@ -339,10 +338,10 @@ export function filterBoardRowsByScope<
 	// 行项目匹配（@103 回归修复）：basename 归一后比较——行 project 是 basename
 	//（快照/事件侧口径），归属项目是绝对路径，精确等价恒 false 曾致活窗 0。
 	// 跨项目管家行可见（2026-11-22）：他项目管家行放行单行（工人行仍滤除）。
+	// origin-retire 单（2026-12-02）：归属唯一判据 = project 匹配（出身支退役）。
 	const filtered = rows.filter(
 		(r) =>
 			(r.project ? projectKey(r.project) === projectKey(home) : false) ||
-			(opts.callerSessionId ? r.originSessionId === opts.callerSessionId : false) ||
 			(r.role === "pm" || isPmRoleRow(r, opts.registryPath)),
 	);
 	return { rows: filtered, scope, narrowed: true };
@@ -351,7 +350,7 @@ export function filterBoardRowsByScope<
 /**
  * 唤醒域严格化（2026-11-23 拍板重申，纯函数）：
  * a) PM 域异常信号集按域过滤——他项目来源的异常信号（anom:tabLabel）不得进指纹；
- *    判据同 filterWakeRowsByScope：信号 tab 项目 ∈ 本域血缘，registry 失明
+ *    判据同 filterWakeRowsByScope：信号 tab 项目 ∈ 本域归属，registry 失明
  *    （pByLabel undefined）→ 保守保留（不因治理面失明漏真异常）。
  * b) PM 域行键剔除提问贡献——提问投递（⚑ 来自他项目 PM 的提问）不走看板唤醒，
  *    他项目 ⚑ 1↔2 摆动不得翻转指纹；steward/none/global 维持原口径不变。
@@ -377,11 +376,9 @@ export function wakeRowKey(
 		phase: string;
 		deliverCount: number;
 		unacked?: Iterable<{ kind: string; manual?: boolean }> | Map<string, { kind: string; manual?: boolean }>;
-		/** ⑤ 血缘判据（可选注入）：行项目（basename 归一比较）与行角色。 */
+		/** ⑤ 归属判据（可选注入）：行项目（basename 归一比较）与行角色。 */
 		project?: string;
 		role?: "pm" | "worker";
-		/** ⑤ 血缘判据（可选注入）：行契约 origin（本会话派出即本域）。 */
-		originSessionId?: string;
 	},
 	scope?: BoardScope,
 	opts?: { homeProject?: string; callerSessionId?: string },
@@ -389,15 +386,14 @@ export function wakeRowKey(
 	if (scope?.kind === "pm") {
 		// ⑤ 他项目管家行不唤醒（2026-11-26 唤醒触发面收紧单）：跨项目管家行可见
 		//（2026-11-22 拍板）但可见≠可打扰——他项目 PM行的相位/欠账变化不进指纹。
-		// 判据复用血缘口径（filterBoardRowsByScope 同款 projectKey 归一）：行 project
-		// ∈ 本域 ∨ 行 originSessionId = 本会话会话 id（本会话 role:"pm" 建管家的产出）。
+		// 判据复用归属口径（filterBoardRowsByScope 同款 projectKey 归一）：行 project
+		// ∈ 本域（origin-retire 单：出身支退役，归属唯一判据）。
 		// 行照渲染（渲染面不动），只剔指纹贡献；血缘信息缺失（无 project 无 origin）
 		// 保守不剔除（不因治理面失明漏真变化）。
 		const home = opts?.homeProject;
-		const bloodKnown = (t.project && home) || (t.originSessionId && opts?.callerSessionId);
-		const inHomeBlood =
-			(home && t.project && projectKey(t.project) === projectKey(home)) ||
-			(opts?.callerSessionId && t.originSessionId === opts.callerSessionId);
+		// origin-retire 单（2026-12-02）：归属唯一判据 = project 匹配（出身支退役）。
+		const bloodKnown = Boolean(t.project && home);
+		const inHomeBlood = Boolean(home && t.project && projectKey(t.project) === projectKey(home));
 		if (t.role === "pm" && bloodKnown && !inHomeBlood) return "";
 		// PM 域行键完全剥离提问维度：d{非提问未处置数}——提问投递与 ⚑ ack 摆动
 		// （1↔2）都不翻转指纹（提问是 route/投递通道的事，不走看板唤醒）；

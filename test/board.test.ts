@@ -506,6 +506,18 @@ interface LiveHarness {
 	entries: unknown[];
 }
 
+
+/** 派遣快照种子（origin-retire 单）：契约在身唯一判据 = 快照 dispatched 自报。
+ *  出身字段退役后，待处置计数（契约门 contractOpen）靠它开闸。 */
+function seedDispatchedSnapshot(root: string, sessionId: string, label: string, over: Record<string, unknown> = {}): void {
+	mkdirSync(join(root, "ctl"), { recursive: true });
+	writeFileSync(join(root, "ctl", `${sessionId}.status.json`), JSON.stringify({
+		v: 1, sessionId, label, project: process.cwd(), dispatched: true, phase: "idle",
+		failStreak: 0, lastEventAt: new Date().toISOString(), usage: { contextLevel: 0.1 }, lastTools: [],
+		...over,
+	}));
+}
+
 function makeLiveHarness(): LiveHarness {
 	const dir = mkdtempSync(join(tmpdir(), "pps-board-live-"));
 	const sent: { customType: string; content: string; details?: unknown }[] = [];
@@ -572,9 +584,9 @@ test("件三：人工投递（manual 标记）不计待处置——计数面排�
 	// 事件流含 manual 投递样本（真机形态：tab 侧在用户亲手键盘输入驱动的回合收尾，
 	// deliverOnSettle 盖 manual:true）——逐字节断言的事件流样本。
 	writeFileSync(join(evDir, "events.jsonl"), [
-		evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1" }),
-		evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1", deliveryId: "dm1", kind: "结论", summary: "对话驱动的回复", manual: true }),
-		evLine({ id: "e3", type: "deliver", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1", deliveryId: "dn1", kind: "结论", summary: "任务交付结论" }),
+		evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2", project: process.cwd() }),
+		evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "dm1", kind: "结论", summary: "对话驱动的回复", manual: true }),
+		evLine({ id: "e3", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "dn1", kind: "结论", summary: "任务交付结论" }),
 	].join("\n") + "\n");
 	try {
 		const mod = await import("../board/board.ts") as unknown as {
@@ -585,8 +597,9 @@ test("件三：人工投递（manual 标记）不计待处置——计数面排�
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
-			tabs: { "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+			tabs: { "web-2": { label: "web-2", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}));
+		seedDispatchedSnapshot(h.dir, "s-web2", "web-2");
 		await h.handlers.get("session_start")!({}, ctx);
 		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
 		const content = (h.sent[0] as unknown as { content: string }).content;
@@ -604,10 +617,10 @@ test("S1 搭便车：每次 input 始终附一份看板；无正文、无事件�
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-ev", ...e });
 	writeFileSync(join(evDir, "events.jsonl"), [
-		evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1" }),
+		evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2", project: process.cwd() }),
 		// deliver 事件带 originSessionId（假唤醒修复单 C 事件面新字段）：本会话派出的契约血缘，
 		// 与 spawn 行值同源——旧事件无此字段时 fold 回退 spawn 行值，测试面显式带出覆盖新写入口径。
-		evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1", deliveryId: "d1", kind: "结论", summary: "验收清单已落地" }),
+		evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", kind: "结论", summary: "验收清单已落地" }),
 	].join("\n") + "\n");
 	try {
 		const mod = await import("../board/board.ts");
@@ -615,8 +628,9 @@ test("S1 搭便车：每次 input 始终附一份看板；无正文、无事件�
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
-			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString() }, "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+			tabs: { "run-1": { label: "run-1", project: process.cwd(), status: "running", lastAt: new Date().toISOString() }, "web-2": { label: "web-2", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}));
+		seedDispatchedSnapshot(h.dir, "s-web2", "web-2");
 		await h.handlers.get("session_start")!({}, ctx);
 		// S1：第一次 input 也附看板（不是「有变化才附」）
 		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
@@ -636,7 +650,7 @@ test("S1 搭便车：每次 input 始终附一份看板；无正文、无事件�
 		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
 		assert.equal(h.sent.length, 2, "无变化也重投：搭便车不判变（用户在场即见现势看板）");
 		// 新交付 → 看板字段变化（进 2 + 新摘要），正文仍不出现
-		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "deliver", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1", deliveryId: "d2", kind: "结论", summary: "第二件事完成" }) + "\n");
+		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d2", kind: "结论", summary: "第二件事完成" }) + "\n");
 		// 账面三态（拍板⑥）：契约在身（originSessionId=本会话）才入待处置；已注入 spawn 事件补契约标记
 		await h.handlers.get("input")!({ type: "input", text: "hi3", source: "interactive" }, ctx);
 		assert.equal(h.sent.length, 3, "变化 → 照发且基线推进");
@@ -653,15 +667,16 @@ test("S3：中间叙述/系统通知不注入正文、不起唤醒；只体现�
 	const evDir = join(h.dir, "events", "test-narr");
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-narr", ...e });
-	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1" }) + "\n");
+	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2", project: process.cwd() }) + "\n");
 	try {
 		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
-			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString() }, "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+			tabs: { "run-1": { label: "run-1", project: process.cwd(), status: "running", lastAt: new Date().toISOString() }, "web-2": { label: "web-2", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}));
+		seedDispatchedSnapshot(h.dir, "s-web2", "web-2");
 		await h.handlers.get("session_start")!({}, ctx);
 		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
 		assert.equal(h.sent.length, 1, "基线：input 附看板");
@@ -689,15 +704,16 @@ test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板
 	const evDir = join(h.dir, "events", "test-idle");
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-idle", ...e });
-	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1" }) + "\n");
+	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2", project: process.cwd() }) + "\n");
 	try {
 		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
-			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString() }, "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+			tabs: { "run-1": { label: "run-1", project: process.cwd(), status: "running", lastAt: new Date().toISOString() }, "web-2": { label: "web-2", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}));
+		seedDispatchedSnapshot(h.dir, "s-web2", "web-2");
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget(); // 模块级小时窗预算：测试间共享；session_start 之后再清零（残留 ticker 可能抢先消耗）
 		// 首个 tick 只锚定基线（不把「从未推送」当变化）——确定性等待锚定落痕
@@ -724,7 +740,7 @@ test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板
 		// 「还在干活」不算变化：轮次/龄/ctx 漂移不唤醒
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
-			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString(), live: { turns: 99, startedAt: new Date(Date.now() - 3600_000).toISOString(), ctxPercent: 0.55 } }, "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString(), live: { turns: 99, startedAt: new Date(Date.now() - 3600_000).toISOString(), ctxPercent: 0.55 } }, "web-2": { label: "web-2", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}));
 		await sleepMs(300);
 		assert.equal(h.sent.length, 1, "轮次/运行龄/ctx 变化不算实质变化（不唤醒）");
@@ -756,9 +772,10 @@ test("S8 预算兜底：唤醒超限 → 不唤醒不注入、基线不动；预
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
-			tabs: { "web-3": { label: "web-3", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+			tabs: { "web-3": { label: "web-3", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}));
-		writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-3", sessionId: "s-web3", originSessionId: "sess-live-1" }) + "\n");
+		seedDispatchedSnapshot(h.dir, "s-web3", "web-3");
+		writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-3", sessionId: "s-web3", project: process.cwd() }) + "\n");
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget();
 		resetWakeGate(); // 清留痕节流窗：上一用例的 anchored/no-change 留痕（60s 节流）不吞本用例首 tick 的锚定留痕
@@ -821,7 +838,9 @@ test("S6 双面可见：看板行标异常（信号/errStreak 两路）；异常
 		writeFileSync(join(h.dir, "tabs.json"), JSON.stringify({
 			tabs: [
 				{ windowId: "@pm-harness", label: "pm-harness", project: process.cwd(), sessionId: "sess-live-1", role: "pm" },
-				{ windowId: "@1", label: "api-1", project: "/p", originSessionId: "sess-live-1", sessionFile: join(h.dir, "s", "2026-01-01T00-00-00Z_tab-1.jsonl") },
+				// api-1 归属项目（/p）的现行 PM：origin-retire 单后收件人按归属项目现查
+				{ windowId: "@pm-p", label: "pm-p", project: "/p", sessionFile: join(h.dir, "s", "2026-01-01T00-00-00Z_pm-p.jsonl"), role: "pm" },
+				{ windowId: "@1", label: "api-1", project: "/p", dispatched: true, sessionFile: join(h.dir, "s", "2026-01-01T00-00-00Z_tab-1.jsonl") },
 			],
 		}));
 		await h.handlers.get("session_start")!({}, ctx);
@@ -1476,7 +1495,7 @@ test("审计必修2：真实写路径负向用例——测试环境直接写生�
 		assert.throws(
 			() => writeMail(join(prod, "mailbox"), {
 				kind: "delivery",
-				originSessionId: "o",
+				originSessionId: "s",
 				from: { label: "t", project: "p" },
 				delivery: { kind: "系统通知", text: "x", tabSessionId: "" },
 				at: new Date().toISOString(),
@@ -1547,7 +1566,7 @@ test("计数一路化 A：改台账即变计数——台账记录驱动计数（
 		mkdirSync(evDir, { recursive: true });
 		const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-lss", ...e }) + "\n";
 		writeFileSync(join(evDir, "events.jsonl"), [
-			evLine({ id: "e1", type: "spawn", tab: "wk-1", sessionId: "s-1", originSessionId: "sess-lss" }),
+			evLine({ id: "e1", type: "spawn", tab: "wk-1", sessionId: "s-1", project: process.cwd() }),
 			evLine({ id: "d1", type: "deliver", tab: "wk-1", sessionId: "s-1", deliveryId: "ev1", kind: "结论" }),
 			evLine({ id: "d2", type: "deliver", tab: "wk-1", sessionId: "s-1", deliveryId: "ev2", kind: "结论" }),
 		].join(""));
@@ -1557,6 +1576,7 @@ test("计数一路化 A：改台账即变计数——台账记录驱动计数（
 		} as Record<string, unknown> };
 		writeFileSync(join(dir, "delivery-ledger", "sess-lss.json"), JSON.stringify(ledgerAt));
 		fs.writeFileSync(join(dir, "sess-lss.json"), JSON.stringify({ v: 1, updatedAt: new Date().toISOString(), tabs: { "wk-1": { label: "wk-1", project: "p", status: "reported", lastAt: new Date().toISOString() } } }));
+		seedDispatchedSnapshot(dir, "s-1", "wk-1");
 		const { collectRecords } = await import("../board/board.ts");
 		const r = collectRecords([], "sess-lss");
 		const rec = r.records.find((x) => x.label === "wk-1");
@@ -1587,7 +1607,7 @@ test("计数一路化 C：台账不可读 → countingUnavailable fail-closed，
 	process.env.PI_TAB_ORCHESTRA_BOARD_DIR = dir;
 	try {
 		mkdirSync(join(dir, "events", "test-lssc"), { recursive: true });
-		writeFileSync(join(dir, "events", "test-lssc", "events.jsonl"), JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-lssc", id: "e1", type: "spawn", tab: "wk-1", sessionId: "s-1", originSessionId: "sess-c" }) + "\n");
+		writeFileSync(join(dir, "events", "test-lssc", "events.jsonl"), JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-lssc", id: "e1", type: "spawn", tab: "wk-1", sessionId: "s-1" }) + "\n");
 		mkdirSync(join(dir, "delivery-ledger"), { recursive: true });
 		// 目录在而文件不可读（严格读 fail-closed 面）：写坏 JSON
 		writeFileSync(join(dir, "delivery-ledger", "other-session.json"), "{broken json");
@@ -1627,7 +1647,7 @@ test("P2 唤醒门禁：ack/销读只推基线不唤醒；新 deliver 才唤醒�
 	writeFileSync(
 		join(evDir, "events.jsonl"),
 		[
-			evLine({ id: "e1", type: "spawn", tab: "web-p2", sessionId: "s-p2", originSessionId: "sess-live-1" }),
+			evLine({ id: "e1", type: "spawn", tab: "web-p2", sessionId: "s-p2", project: process.cwd() }),
 			evLine({ id: "e2", type: "deliver", tab: "web-p2", sessionId: "s-p2", deliveryId: "d1", kind: "结论", summary: "验收已落地" }),
 		].join("\n") + "\n",
 	);
@@ -1640,9 +1660,10 @@ test("P2 唤醒门禁：ack/销读只推基线不唤醒；新 deliver 才唤醒�
 			JSON.stringify({
 				v: 1,
 				updatedAt: new Date().toISOString(),
-				tabs: { "web-p2": { label: "web-p2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+				tabs: { "web-p2": { label: "web-p2", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 			}),
 		);
+		seedDispatchedSnapshot(h.dir, "s-p2", "web-p2");
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget();
 		resetWakeGate(); // 进程级判变状态：与上一个用例隔离
@@ -1673,7 +1694,7 @@ test("P2 唤醒门禁：ack/销读只推基线不唤醒；新 deliver 才唤醒�
 				tabs: {
 					"web-p2": {
 						label: "web-p2",
-						project: "b",
+						project: process.cwd(),
 						status: "reported",
 						lastAt: new Date().toISOString(),
 						live: { turns: 42, startedAt: new Date(Date.now() - 3600_000).toISOString(), ctxPercent: 0.4 },
@@ -1712,15 +1733,16 @@ test("wake-gate 留痕：锚定/无变化分支落结构化事件，同 reason �
 	const evDir = join(h.dir, "events", "test-wg");
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-wg", ...e });
-	writeFileSync(join(evDir, "events.jsonl"), [evLine({ id: "e1", type: "spawn", tab: "web-wg", sessionId: "s-wg", originSessionId: "sess-live-1" }), evLine({ id: "e2", type: "deliver", tab: "web-wg", sessionId: "s-wg", deliveryId: "d1", kind: "结论", summary: "留痕用例种子交付" })].join("\n") + "\n");
+	writeFileSync(join(evDir, "events.jsonl"), [evLine({ id: "e1", type: "spawn", tab: "web-wg", sessionId: "s-wg", project: process.cwd() }), evLine({ id: "e2", type: "deliver", tab: "web-wg", sessionId: "s-wg", deliveryId: "d1", kind: "结论", summary: "留痕用例种子交付" })].join("\n") + "\n");
 	try {
 		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
-			tabs: { "web-wg": { label: "web-wg", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+			tabs: { "web-wg": { label: "web-wg", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}));
+		seedDispatchedSnapshot(h.dir, "s-wg", "web-wg");
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget();
 		resetWakeGate();
@@ -1766,7 +1788,7 @@ test("P0 唤醒主体限定：被派遣 tab 不启动 idle 推送、不搭便车
 	openRegistry(join(h.dir, "tabs.json")).upsert({
 		windowId: "@w", label: "tab-selfwake", project: process.cwd(), createdAt: "t",
 		sessionFile: `${h.dir}/sess-sess-live-1-${SID_SELFWAKE}.jsonl`,
-		originSessionId: "origin-9",
+		dispatched: true,
 		mailbox: join(h.dir, "mailbox"),
 	});
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = join(h.dir, "tabs.json");
@@ -1784,7 +1806,7 @@ test("P0 唤醒主体限定：被派遣 tab 不启动 idle 推送、不搭便车
 			JSON.stringify({
 				v: 1,
 				updatedAt: new Date().toISOString(),
-				tabs: { "tab-selfwake": { label: "tab-selfwake", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+				tabs: { "tab-selfwake": { label: "tab-selfwake", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 			}),
 		);
 		await h.handlers.get("session_start")!({}, ctx);
@@ -1820,8 +1842,8 @@ test("P0 通用防线：本会话自己产生的 deliver 不改唤醒判定（�
 	writeFileSync(
 		join(evDir, "events.jsonl"),
 		[
-			evLine({ id: "e1", type: "spawn", tab: "self-tab", sessionId: "sess-live-1", originSessionId: "sess-live-1" }),
-			evLine({ id: "e2", type: "spawn", tab: "other-tab", sessionId: "s-other", originSessionId: "sess-live-1" }),
+			evLine({ id: "e1", type: "spawn", tab: "self-tab", sessionId: "sess-live-1", project: process.cwd() }),
+			evLine({ id: "e2", type: "spawn", tab: "other-tab", sessionId: "s-other", project: process.cwd() }),
 		].join("\n") + "\n",
 	);
 	try {
@@ -1834,11 +1856,12 @@ test("P0 通用防线：本会话自己产生的 deliver 不改唤醒判定（�
 				v: 1,
 				updatedAt: new Date().toISOString(),
 				tabs: {
-					"self-tab": { label: "self-tab", project: "b", status: "reported", lastAt: new Date().toISOString() },
-					"other-tab": { label: "other-tab", project: "c", status: "reported", lastAt: new Date().toISOString() },
+					"self-tab": { label: "self-tab", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() },
+					"other-tab": { label: "other-tab", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() },
 				},
 			}),
 		);
+		seedDispatchedSnapshot(h.dir, "s-other", "other-tab");
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget();
 		resetWakeGate();
@@ -1869,7 +1892,7 @@ test("单源化：跨进程 deliver 落账（相位不变）→ 下一个合格 
 	const evDir = join(h.dir, "events", "test-ss");
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-ss", ...e });
-	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "run-ss", sessionId: "s-ss", originSessionId: "sess-live-1" }) + "\n");
+	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "run-ss", sessionId: "s-ss", project: process.cwd() }) + "\n");
 	// 空 PATH：execFile tmux ENOENT → ownership 不可用保守跳过（隔离宿主 tmux 差异，
 	// 快照行不因无主标注退出默认视图——本用例只验判变，不验归属）
 	const emptyPath = mkdtempSync(join(tmpdir(), "pps-empty-path-"));
@@ -1882,8 +1905,9 @@ test("单源化：跨进程 deliver 落账（相位不变）→ 下一个合格 
 		// run-ss：running 行（无生命周期终态）——deliver 落账不改相位，只动 deliverCount
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
-			tabs: { "run-ss": { label: "run-ss", project: "a", status: "running", lastAt: new Date().toISOString() } },
+			tabs: { "run-ss": { label: "run-ss", project: process.cwd(), status: "running", lastAt: new Date().toISOString() } },
 		}));
+		seedDispatchedSnapshot(h.dir, "s-ss", "run-ss");
 		await h.handlers.get("session_start")!({}, ctx);
 	resetWakeBudget();
 	resetWakeGate();
@@ -1927,7 +1951,7 @@ test("send-error：唤醒发送抛错 → wake-gate 留痕、基线不动；下�
 	const evDir = join(h.dir, "events", "test-send-err");
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-send-err", ...e });
-	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-se", sessionId: "s-se", originSessionId: "sess-live-1" }) + "\n");
+	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-se", sessionId: "s-se", project: process.cwd() }) + "\n");
 	let failOnce = true;
 	const realSend = (h as { fakePi?: { sendUserMessage: (c: string, o?: unknown) => void } }).fakePi!.sendUserMessage;
 	(h as { fakePi?: { sendUserMessage: (c: string, o?: unknown) => void } }).fakePi!.sendUserMessage = (content, options) => {
@@ -1943,8 +1967,9 @@ test("send-error：唤醒发送抛错 → wake-gate 留痕、基线不动；下�
 		const ctx = liveCtx(h, []);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
-			tabs: { "web-se": { label: "web-se", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+			tabs: { "web-se": { label: "web-se", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}));
+		seedDispatchedSnapshot(h.dir, "s-se", "web-se");
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget();
 		resetWakeGate();
@@ -2017,7 +2042,7 @@ test("input 注入线：窗口关闭后缓存陈旧 → 下一次注入不再把
 		{ label: "pm-harness", project: process.cwd(), windowId: "@pm-harness", sessionId: "sess-live-1", role: "pm" },
 		// project=本会话项目：PM 默认域血缘判据（filterBoardRowsByScope projectKey 归一）——
 		// ledger 行不携带 originSessionId，血缘由项目匹配成立。
-		{ label: "ghost-1", project: process.cwd(), windowId: "@9", sessionId: "s-ghost", originSessionId: "sess-live-1" },
+		{ label: "ghost-1", project: process.cwd(), windowId: "@9", sessionId: "s-ghost" },
 	] }));
 	// 台账行：ghost-1 running（S1 同款造数路径）
 	writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
@@ -2067,15 +2092,15 @@ test("board-scope 推送路径：PM 域会话 pushBoard 注入卡只含本会话
 	function handWriteEvents(): void {
 		mkdirSync(evDir, { recursive: true });
 		writeFileSync(join(evDir, "events.jsonl"), [
-			evLine({ id: "e1", type: "spawn", tab: "web-mine", project: "/opt/workspace/projects/demo", sessionId: "s-mine", originSessionId: "sess-live-1" }),
-			evLine({ id: "e2", type: "spawn", tab: "web-foreign", project: "/opt/workspace/projects/other", sessionId: "s-fgn", originSessionId: "other-origin" }),
+			evLine({ id: "e1", type: "spawn", tab: "web-mine", project: "/opt/workspace/projects/demo", sessionId: "s-mine" }),
+			evLine({ id: "e2", type: "spawn", tab: "web-foreign", project: "/opt/workspace/projects/other", sessionId: "s-fgn" }),
 			evLine({ id: "e3", type: "deliver", tab: "web-mine", project: "/opt/workspace/projects/demo", sessionId: "s-mine", deliveryId: "d1", kind: "结论", summary: "本会话血继行待处置" }),
 		].join("\n") + "\n");
 	}
 	// registry：本会话会话 = demo 项目钉定角色 PM（PM 默认域 = demo 血缘）
 	const regFile = join(h.dir, "registry.json");
 	writeFileSync(regFile, JSON.stringify({
-		tabs: [{ label: "pm-demo", project: "/opt/workspace/projects/demo", windowId: "@5", sessionId: "sess-live-1", originSessionId: "grand", role: "pm" }],
+		tabs: [{ label: "pm-demo", project: "/opt/workspace/projects/demo", windowId: "@5", sessionId: "sess-live-1", role: "pm" }],
 	}));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	// tmux 不可用（PATH 摘除）：归属判定降级保守（available=false）→ 行不过
@@ -2127,7 +2152,7 @@ test("自产 delivery 回归：collectRecords 传排除集后本会话行待处�
 	// registry：本会话行 roleExplicit=pm、sessionId 命中（reload 重锚后形态）
 	const regFile = join(h.dir, "registry.json");
 	writeFileSync(regFile, JSON.stringify({
-		tabs: [{ label: "self-pm", project: "/opt/workspace/projects/self-reg", windowId: "@7", sessionId: "sess-self", originSessionId: "origin-x", role: "pm", roleExplicit: "pm" }],
+		tabs: [{ label: "self-pm", project: "/opt/workspace/projects/self-reg", windowId: "@7", sessionId: "sess-self", role: "pm", roleExplicit: "pm" }],
 	}));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
@@ -2165,7 +2190,7 @@ test("自产 delivery 回归：装配出口/呈现面排除贯通（本会话行
 	].join("\n") + "\n");
 	const regFile = join(h.dir, "registry.json");
 	writeFileSync(regFile, JSON.stringify({
-		tabs: [{ label: "self-pm2", project: "/opt/workspace/projects/self-reg2", windowId: "@8", sessionId: "sess-self2", originSessionId: "origin-y", role: "pm", roleExplicit: "pm" }],
+		tabs: [{ label: "self-pm2", project: "/opt/workspace/projects/self-reg2", windowId: "@8", sessionId: "sess-self2", role: "pm", roleExplicit: "pm" }],
 	}));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {

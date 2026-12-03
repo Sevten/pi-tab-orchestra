@@ -106,7 +106,8 @@ test("版本不一致 → 拒绝发告警 + 回调通知（自退由 startWatchd
 		// 造一个「本该告警」的场景：turn-hung（非空闲相位 45min 无事件）
 		seedSnapshot(root, "slow-1", { phase: "streaming", lastEventAt: min(45) });
 		seedRegistry(root, [
-			{ windowId: "@1", label: "tab-slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", originSessionId: "origin-1" },
+			{ windowId: "@1", label: "tab-slow-1", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-1.jsonl", dispatched: true },
+			{ windowId: "@pm", label: "demo-pm", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_origin-1.jsonl", role: "pm" },
 		]);
 		seedOriginIdle(join(root, "sessions"), "origin-1");
 		const logs: string[] = [];
@@ -137,7 +138,8 @@ test("P1 同 SHA 仅磁盘 dirty（另一 tab 正在改代码）→ 不自停、
 	try {
 		seedSnapshot(root, "slow-2", { phase: "streaming", lastEventAt: min(45) });
 		seedRegistry(root, [
-			{ windowId: "@1", label: "tab-slow-2", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-2.jsonl", originSessionId: "origin-1" },
+			{ windowId: "@1", label: "tab-slow-2", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-2.jsonl", dispatched: true },
+			{ windowId: "@pm", label: "demo-pm", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_origin-1.jsonl", role: "pm" },
 		]);
 		seedOriginIdle(join(root, "sessions"), "origin-1");
 		const drifts: { loaded: string; onDisk: string }[] = [];
@@ -164,7 +166,8 @@ test("版本一致 → 照常告警；信封带版本、tick 行带版本戳与�
 	try {
 		seedSnapshot(root, "slow-2", { phase: "streaming", lastEventAt: min(45) });
 		seedRegistry(root, [
-			{ windowId: "@1", label: "tab-slow-2", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-2.jsonl", originSessionId: "origin-1" },
+			{ windowId: "@1", label: "tab-slow-2", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_slow-2.jsonl", dispatched: true },
+			{ windowId: "@pm", label: "demo-pm", project: "/demo", sessionFile: "/s/2026-11-07T00-00-00Z_origin-1.jsonl", role: "pm" },
 		]);
 		seedOriginIdle(join(root, "sessions"), "origin-1");
 		const logs: string[] = [];

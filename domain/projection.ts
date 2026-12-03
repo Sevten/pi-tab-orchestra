@@ -63,6 +63,9 @@ export interface ProjectionTab {
 	goal?: string;
 	/** 契约标记（拍板⑥）：派遣流 spawn 的 originSessionId=派遣归属会话 id；在身 ⇒ open 契约。 */
 	originSessionId?: string;
+	/** 归属项目（origin-retire 单）：spawn/deliver 事件的 project 字段 fold（首个非空）——
+	 *  唤醒指纹/归属判定的第二来源（registry 反查缺行时的兜底）。 */
+	project?: string;
 	/** P3b 承诺清单：首个生命周期事件时间（spawn/adopt/reopen at；「已等时长」取数）。 */
 	startedAt?: string;
 	deliverCount: number;
@@ -369,6 +372,8 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 			}
 			case "deliver": {
 				t.deliverCount++;
+				// origin-retire 单：事件面归属 project fold（首个非空）
+				if (!t.project && typeof e.project === "string" && e.project) t.project = e.project;
 				// 契约血缘标记（假唤醒修复单 C，2026-11-28）：deliver 事件 originSessionId
 				// = 派遣归属会话 id（tab 侧 writeDeliverEvent 写入血统 origin；旧事件无此
 				// 字段则行 origin 与交付面契约判定同源回退 spawn 行值）。fold 取首个非空。
@@ -466,6 +471,8 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 			case "reopen":
 				// P3b 承诺清单：goal（取首个非空，不可原地改写）+ startedAt（已等时长取数）
 				if (!t.startedAt) t.startedAt = e.at;
+				// origin-retire 单：事件面归属 project fold（首个非空）
+				if (!t.project && typeof e.project === "string" && e.project) t.project = e.project;
 				if (!t.goal && typeof e["goal"] === "string" && (e["goal"] as string).trim()) t.goal = (e["goal"] as string).trim();
 				// 契约标记（2026-11-21 看板合一拍板⑥）：spawn 事件的 originSessionId =
 				// 派遣契约的事件面真源（fold 取首个非空，不可原地改写）。

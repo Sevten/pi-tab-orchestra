@@ -76,10 +76,10 @@ const markerEnv = (mailbox: string, sessionId = "o-1"): SelfTabIdentity => {
 		project: "/steward",
 		sessionFile: undefined,
 		createdAt: "t",
-		originSessionId: sessionId,
+		dispatched: true,
 		mailbox,
 	};
-	return { record, label: record.label, mailbox, originSessionId: sessionId, originCwd: "/steward" };
+	return { record, label: record.label, mailbox };
 };
 
 /** 真 listDownlinksFor（走文件系统，锁文件名契约不漂移）。 */
@@ -161,7 +161,7 @@ describe("注入行为（session_start / session_compact 同一判定）", () =>
 			registryUpsert({
 				windowId: "@t", label: sessionId, project: TMP, createdAt: "t",
 				sessionFile: join(TMP, `${sessionId}.jsonl`),
-				originSessionId: "o-1", mailbox,
+				dispatched: true, mailbox,
 			});
 		}
 		const pi = {
@@ -182,7 +182,7 @@ describe("注入行为（session_start / session_compact 同一判定）", () =>
 		openRegistry(join(TMP, "tabs-inject.json")).upsert({
 			windowId: "@t", label: "pm-1", project: TMP, createdAt: "t",
 			sessionFile: join(TMP, "pm-1.jsonl"),
-			originSessionId: "o-1", mailbox: pmMailbox,
+			dispatched: true, mailbox: pmMailbox,
 		});
 		const { sent, pi } = fakePi("pm-1");
 		registerPmCharter(pi, {} as never);

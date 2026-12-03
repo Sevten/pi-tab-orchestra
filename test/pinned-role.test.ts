@@ -30,10 +30,10 @@ function deposit(sessionId: string, id: string, task: boolean): void {
 const identityRow = (over: Partial<TabRecord> = {}): SelfTabIdentity => {
 	const record: TabRecord = {
 		windowId: "@1", label: "t-1", project: "/steward", createdAt: "t",
-		originSessionId: "o-1", mailbox, ...over,
+		dispatched: true, mailbox, ...over,
 	};
 	return {
-		record, label: record.label, mailbox, originSessionId: "o-1",
+		record, label: record.label, mailbox,
 		...(record.role ? { role: record.role } : {}),
 	};
 };

@@ -50,7 +50,8 @@ export function sourceLabel(record: TabRecord): string {
 		case "manual":
 			return "手动";
 		default:
-			return record.originSessionId ? "派遣" : "自有";
+			// origin-retire 单：派遣形态判据 = dispatched 哨兵。
+			return record.dispatched ? "派遣" : "自有";
 	}
 }
 

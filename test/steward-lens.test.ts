@@ -249,7 +249,7 @@ test("isStewardLens: 无派遣身份且无 enter 指针 = 大管家镜头；派�
 	const { openRegistry } = await import("../domain/registry.ts");
 	openRegistry(regFile).upsert({
 		windowId: "@1", label: "L", project: "/p", createdAt: "t",
-		sessionFile: "/f-dispatched-s1.jsonl", originSessionId: "o-1",
+		sessionFile: "/f-dispatched-s1.jsonl", dispatched: true,
 	});
 	const saved = process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;

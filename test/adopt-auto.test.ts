@@ -153,7 +153,7 @@ test("buildAutoAdoptRecord: 标 type=auto-adopted，来源可辨（与派遣/手
 	assert.equal(sourceLabel(rec), "自动");
 	assert.equal(sourceLabel({ ...rec, type: undefined, manual: true }), "手动");
 	assert.equal(sourceLabel({ ...rec, type: "attached" }), "手动/attach");
-	assert.equal(sourceLabel({ ...rec, type: undefined, originSessionId: "s" }), "派遣");
+	assert.equal(sourceLabel({ ...rec, type: undefined, dispatched: true }), "派遣");
 	assert.equal(sourceLabel({ ...rec, type: undefined }), "自有");
 });
 
@@ -243,7 +243,7 @@ test("adoptAuto: 已在 registry 的派遣行不被覆盖（自动认领绝不�
 		windowId: "@1",
 		label: "dispatched-tab",
 		project: "/p/x",
-		originSessionId: "origin-sid",
+		dispatched: true,
 		role: "worker",
 		createdAt: "2026-11-17T00:00:00.000Z",
 	};
@@ -253,7 +253,7 @@ test("adoptAuto: 已在 registry 的派遣行不被覆盖（自动认领绝不�
 		assert.deepEqual(res.adopted.map((r) => r.windowId), ["@2"], "@1 已在册 → 不重认领");
 		const row = h.registry.load().find((r) => r.windowId === "@1")!;
 		assert.equal(row.type, undefined, "既有行的类型不变");
-		assert.equal(row.originSessionId, "origin-sid");
+		assert.equal(row.dispatched, true);
 		assert.equal(row.role, "worker");
 	} finally {
 		rmSync(h.dir, { recursive: true, force: true });
@@ -378,7 +378,7 @@ test("detachPlan: 自动认领行可 detach（不杀进程）；派遣/手动/at
 	assert.equal(plan.ok && plan.killProcess, false);
 	assert.equal(plan.ok && plan.addToUnmanaged, true);
 
-	const dispatched: TabRecord = { windowId: "@2", label: "w", project: "/p", originSessionId: "o", createdAt: "now" };
+	const dispatched: TabRecord = { windowId: "@2", label: "w", project: "/p", dispatched: true, createdAt: "now" };
 	const d = detachPlan([dispatched], "@2");
 	assert.ok(!d.ok);
 	assert.match(!d.ok && d.error, /only excludes auto-adopted/);

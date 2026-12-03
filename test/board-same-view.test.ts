@@ -73,14 +73,24 @@ test("board-same-view ②：进程级事件链 input→turn_end→idle tick 注�
 	const evDir = join(h.dir, "events", "test-ev");
 	mkdirSync(evDir, { recursive: true });
 	const evLine = (e: Record<string, unknown>): string => JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-ev", ...e });
-	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1" }) + "\n");
+	writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2", project: process.cwd() }) + "\n");
+	mkdirSync(join(h.dir, "ctl"), { recursive: true });
+	// 快照形状 = writeSnapshotFile（tab 侧 SnapshotState.render）真实形态：
+	// dispatched 哨兵自报（origin-retire 单：契约在身唯一判据）；usage.contextLevel
+	// 是 0-1 比率（currentSnapshots ctxPercent 取数）。
+	writeFileSync(join(h.dir, "ctl", "s-web2.status.json"), JSON.stringify({
+		v: 1, sessionId: "s-web2", label: "web-2", project: process.cwd(), dispatched: true, phase: "idle",
+		failStreak: 0, lastEventAt: new Date().toISOString(),
+		usage: { contextLevel: 0.1 },
+		lastTools: [],
+	}));
 	try {
 		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 		const ctx = liveCtx(h);
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
-			tabs: { "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+			tabs: { "web-2": { label: "web-2", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}));
 		await h.handlers.get("session_start")!({}, ctx);
 		// S1 搭便车：input 必注入
@@ -90,7 +100,7 @@ test("board-same-view ②：进程级事件链 input→turn_end→idle tick 注�
 		//（设计内静默，非中断——2026-12-01 误报定性：回合内不注入是设计，不是 bug）。
 		await h.handlers.get("turn_end")!({}, ctx);
 		// 模拟空闲期已过 + 世界有变化（新 deliver 落事件流）：idle tick 必注入（链不中断）
-		appendEvent(evDir, evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1", deliveryId: "d2", kind: "结论", summary: "链路回归锁交付" }));
+		appendEvent(evDir, evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", project: process.cwd(), deliveryId: "d2", kind: "结论", summary: "链路回归锁交付" }));
 		await h.handlers.get("input")!({ type: "input", text: "wake", source: "interactive" }, ctx);
 		assert.equal(h.sent.length, 2, "后续 input 链仍注入——基线未丢、线未中断");
 		const second = h.sent[1] as unknown as { content: string };

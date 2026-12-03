@@ -16,13 +16,12 @@ import {
 const ME = "aaaa0000-0000-4000-8000-0000000000aa";
 const SELF = "/opt/workspace/projects/pi-tab-orchestra";
 const rows = [
-	// 本会话派出的工人（血缘行，originSessionId 匹配）
+	// 本会话归属项目的工人（origin-retire 单：判据=项目归属，出身字段退役）
 	{
 		windowId: "@0",
 		label: "tts-worker",
-		project: "/opt/workspace/projects/tts",
+		project: SELF + "/",
 		sessionId: "bbbb0000-0000-4000-8000-0000000000bb",
-		originSessionId: ME,
 	},
 	// 他项目管家（pi-time-context-PM 实证形态）
 	{
@@ -32,7 +31,7 @@ const rows = [
 		sessionId: "cccc0000-0000-4000-8000-0000000000cc",
 		role: "pm",
 	},
-	// 本会话自家项目的无 originSessionId 行（项目归属放行）
+	// 本会话自家项目的行（项目归属放行）
 	{
 		windowId: "@2",
 		label: "home-row",
@@ -43,7 +42,7 @@ const rows = [
 
 const opts = { callerSessionId: ME, callerProject: SELF, registryRows: rows, env: {} };
 
-test("① 血缘窗（本会话派出，originSessionId 匹配）五件套全放行", () => {
+test("① 本域窗（归属项目匹配）五件套全放行", () => {
 	for (const tool of HANDS_ON_TOOLS) {
 		assert.equal(
 			checkHandsOnTarget(tool, "@0", opts),
@@ -53,7 +52,7 @@ test("① 血缘窗（本会话派出，originSessionId 匹配）五件套全放
 	}
 });
 
-test("①b 本会话自家项目行（无 originSessionId）放行", () => {
+test("①b 本会话自家项目行放行", () => {
 	assert.equal(checkHandsOnTarget("tab_close", "@2", opts), undefined);
 	assert.equal(checkHandsOnTarget("tab_message", "@2", opts), undefined);
 });
@@ -127,11 +126,10 @@ test("④ 逃生口 PI_PPS_CONVOCATION_GUARD=off 全放行（含他项目行）"
 	);
 });
 
-test("辅助：callerOwnsRow 三支匹配口径", () => {
-	assert.ok(callerOwnsRow({ windowId: "@x", originSessionId: ME }, ME));
+test("辅助：callerOwnsRow 两支匹配口径（出身支退役）", () => {
 	assert.ok(callerOwnsRow({ windowId: "@x", sessionId: ME }, ME));
 	assert.ok(callerOwnsRow({ windowId: "@x", sessionFile: `/x/x_${ME}.jsonl` }, ME));
-	assert.equal(callerOwnsRow({ windowId: "@x", originSessionId: "other" }, ME), false);
+	assert.equal(callerOwnsRow({ windowId: "@x" }, ME), false);
 	assert.equal(callerOwnsRow({ windowId: "@x" }, undefined), false);
 });
 

@@ -92,13 +92,13 @@ describe("idle 线接线：空唤醒不再起回合（源会话实证形态回�
 			writeFileSync(
 				join(evDir, "events.jsonl"),
 				[
-					ev({ id: "e1", type: "spawn", tab: "web-wdf", sessionId: "s-wdf", originSessionId: "sess-live-1" }),
+					ev({ id: "e1", type: "spawn", tab: "web-wdf", sessionId: "s-wdf", project: process.cwd() }),
 					ev({ id: "e2", type: "deliver", tab: "web-wdf", sessionId: "s-wdf", deliveryId: "d1", kind: "结论", summary: "首笔交付" }),
 				].join("\n") + "\n",
 			);
 			writeFileSync(
 				join(h.dir, "sess-live-1.json"),
-				JSON.stringify({ v: 1, updatedAt: new Date().toISOString(), tabs: { "web-wdf": { label: "web-wdf", project: "b", status: "reported", lastAt: new Date().toISOString() } } }),
+				JSON.stringify({ v: 1, updatedAt: new Date().toISOString(), tabs: { "web-wdf": { label: "web-wdf", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } } }),
 			);
 			await h.handlers.get("session_start")!({}, ctx);
 			resetWakeBudget();
@@ -150,13 +150,13 @@ describe("idle 线接线：空唤醒不再起回合（源会话实证形态回�
 			writeFileSync(
 				join(evDir, "events.jsonl"),
 				[
-					ev({ id: "e1", type: "spawn", tab: "web-wdf2", sessionId: "s-wdf2", originSessionId: "sess-live-1" }),
+					ev({ id: "e1", type: "spawn", tab: "web-wdf2", sessionId: "s-wdf2", project: process.cwd() }),
 					ev({ id: "e2", type: "deliver", tab: "web-wdf2", sessionId: "s-wdf2", deliveryId: "d1", kind: "结论", summary: "首笔交付" }),
 				].join("\n") + "\n",
 			);
 			writeFileSync(
 				join(h.dir, "sess-live-1.json"),
-				JSON.stringify({ v: 1, updatedAt: new Date().toISOString(), tabs: { "web-wdf2": { label: "web-wdf2", project: "b", status: "reported", lastAt: new Date().toISOString() } } }),
+				JSON.stringify({ v: 1, updatedAt: new Date().toISOString(), tabs: { "web-wdf2": { label: "web-wdf2", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } } }),
 			);
 			await h.handlers.get("session_start")!({}, ctx);
 			resetWakeBudget();

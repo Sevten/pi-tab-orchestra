@@ -29,11 +29,14 @@ function seedAll(
 		tabLabel: string;
 		/** 该 tab 的派遣 origin（信号侧自带）。 */
 		origin: string;
-		/** registry 里该 tab 行记录的 originSessionId（ownership 真源；可故意与 origin 不同）。 */
+		/** registry 里该 tab 行记录的 originSessionId（旧语义；origin-retire 后作
+		 *  收件人候选兜底=信号侧 origin）。 */
 		registryOrigin?: string;
+		/** 归属项目现任 PM 行（origin-retire 单：收件人=归属项目现任 PM）。 */
+		pmSessionId?: string;
 	},
 ): void {
-	const { tabSessionId, tabLabel, origin, registryOrigin } = opts;
+	const { tabSessionId, tabLabel, origin, registryOrigin, pmSessionId } = opts;
 	// 快照：turn-hung 信号（phase 非 idle + 45min 无事件）
 	mkdirSync(join(root, "ctl"), { recursive: true });
 	writeFileSync(
@@ -60,15 +63,25 @@ function seedAll(
 					// 会话文件名须为 <时间戳>_<sessionId>.jsonl：sessionIdFromSessionFile 靠下划线切分，
 					// 非时间戳形态的文件名会把整个 basename 当 sessionId（夹具踩过）。
 					sessionFile: `/s/2026-11-18T00-00-00Z_${tabSessionId}.jsonl`,
-					originSessionId: registryOrigin ?? origin,
+					dispatched: true,
 				},
+				// 归属项目现行 PM 行（origin-retire 单：告警收件人 = 归属项目现任 PM）
+				...(pmSessionId
+					? [{
+							windowId: "@pm",
+							label: `${pmSessionId}-pm`,
+							project: "/demo",
+							sessionFile: `/s/2026-11-18T00-00-00Z_${pmSessionId}.jsonl`,
+							role: "pm" as const,
+						}]
+					: []),
 			],
 		}),
 	);
 	// origin 会话文件（mtime 陈旧 → 空闲判据）
 	const sr = join(root, "sessions", "2026-11-18");
 	mkdirSync(sr, { recursive: true });
-	for (const sid of [origin, registryOrigin ?? origin]) {
+	for (const sid of [origin, registryOrigin ?? origin, ...(pmSessionId ? [pmSessionId] : [])]) {
 		const f = join(sr, `2026-11-18T00-00-00Z_${sid}.jsonl`);
 		writeFileSync(f, "");
 		utimesSync(f, new Date(NOW - 3600 * 1000), new Date(NOW - 3600 * 1000));
@@ -99,8 +112,8 @@ test("① 解析命中 → 异常首报投递到 PM邮箱（不是 tab 的 origi
 	const root = tempDir();
 	const mailbox = tempDir();
 	try {
-		// tab 的 origin 是 origin-1；但 registry 记录其 originSessionId = pm-1（PM）
-		seedAll(root, { tabSessionId: "t-1", tabLabel: "tab-t-1", origin: "origin-1", registryOrigin: "pm-1" });
+		// origin-retire 单：收件人 = 归属项目现任 PM（pm-1 行）；信号侧 origin-1 仅作兜底
+		seedAll(root, { tabSessionId: "t-1", tabLabel: "tab-t-1", origin: "origin-1", pmSessionId: "pm-1" });
 		// 两个地址都在活 origin 集合里？liveOrigins 只看 registry 的 originSessionId → 只有 pm-1。
 		// 故信号侧 origin-1 实际拿不到投递；这正是归心的效果。
 		seedMailboxAddress(mailbox, "pm-1");
@@ -120,7 +133,7 @@ test("② 催办与首报同一收件人（同一异常不拆到两个角色）"
 	const root = tempDir();
 	const mailbox = tempDir();
 	try {
-		seedAll(root, { tabSessionId: "t-2", tabLabel: "tab-t-2", origin: "pm-2", registryOrigin: "pm-2" });
+		seedAll(root, { tabSessionId: "t-2", tabLabel: "tab-t-2", origin: "pm-2", pmSessionId: "pm-2" });
 		seedMailboxAddress(mailbox, "pm-2");
 		tickAt(root, mailbox); // 首报
 		presentedAnomaly.set("anom:turn-hung:tab-t-2", min(40)); // 看板已注入 40 分钟前
@@ -156,17 +169,16 @@ test("② 催办与首报同一收件人（同一异常不拆到两个角色）"
 	}
 });
 
-test("③ 解析不到（无邮箱地址表）→ 保守回退现行为，正文如实标注「收件人未解析」", async () => {
+test("③ 解析不到（无归属 PM、无邮箱地址表）→ 不投递（fail-closed，不越过活集门槛）", async () => {
 	const root = tempDir();
 	const mailbox = tempDir();
 	try {
-		seedAll(root, { tabSessionId: "t-3", tabLabel: "tab-t-3", origin: "origin-3", registryOrigin: "origin-3" });
-		// 不给邮箱地址表 → resolveAlertRecipient 解析不到
+		// 无 PM 行（无归属管家）+ 信号侧 origin-3 兜底；无邮箱地址表 → 未解析
+		seedAll(root, { tabSessionId: "t-3", tabLabel: "tab-t-3", origin: "origin-3" });
 		tickAt(root, mailbox);
-		const mails = got(mailbox, "origin-3", "[watchdog·异常]");
-		assert.equal(mails.length, 1, "回退现行为：照旧投给 origin 本址");
-		assert.match(mails[0].delivery?.text ?? "", /收件人未解析/, "如实标注");
-		assert.ok(!(mails[0].delivery?.text ?? "").match(/收件人 \?/), "不是 `?` 占位");
+		// origin-retire 单：未解析且 origin 不在活归属集（活 tab/现行 PM）→ 不投递
+		//（绝不投给已死会话；`收件人未解析` 占位语义由单测与文案面锁定）
+		assert.equal(got(mailbox, "origin-3", "[watchdog·异常]").length, 0, "未解析不越门槛");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 		rmSync(mailbox, { recursive: true, force: true });
@@ -177,13 +189,14 @@ test("④ PM已退出（不在活 origin 集合）→ 不投递（不越过「�
 	const root = tempDir();
 	const mailbox = tempDir();
 	try {
-		// registry 只记录 origin-4（活）；信号侧 origin 指向 dead-origin（不在 liveOrigins）
-		seedAll(root, { tabSessionId: "t-4", tabLabel: "tab-t-4", origin: "dead-origin", registryOrigin: "origin-4" });
+		// 无 PM 行；信号侧 origin 指向 dead-origin（不在 liveOrigins）→ 兜底候选解析失败
+		seedAll(root, { tabSessionId: "t-4", tabLabel: "tab-t-4", origin: "dead-origin" });
 		seedMailboxAddress(mailbox, "origin-4");
 		seedMailboxAddress(mailbox, "dead-origin");
 		tickAt(root, mailbox);
-		// registry 真源 = origin-4，故解析命中的是 origin-4（活）→ 投递
-		assert.equal(got(mailbox, "origin-4", "[watchdog·异常]").length, 1, "按 registry 真源定向，活窗收到");
+		// 解析不到（无归属 PM、死 origin 兜底不在活集）→ 不投递（不越过「绝不投给已死会话」）
+		assert.equal(got(mailbox, "origin-4", "[watchdog·异常]").length, 0, "死会话收不到（liveOrigins 门槛）");
+		assert.equal(got(mailbox, "dead-origin", "[watchdog·异常]").length, 0, "死会话收不到");
 		assert.equal(got(mailbox, "dead-origin", "[watchdog·异常]").length, 0, "死会话收不到");
 	} finally {
 		rmSync(root, { recursive: true, force: true });

@@ -41,6 +41,7 @@ import {
 	resolveAlertRecipient,
 	recipientLine,
 	type WatchRecipient,
+	RECIPIENT_UNRESOLVED,
 	type DebtLedgerView,
 	type LedgerTabView,
 	type OutStuckView,
@@ -282,8 +283,10 @@ export interface RegistryTabView {
 	label: string;
 	project?: string;
 	sessionFile?: string;
-	/** 派遣身份（origin 地址）；手动开窗无。 */
-	originSessionId?: string;
+	/** 派遣形态哨兵（origin-retire 单 2026-12-02）：手动开窗无。 */
+	dispatched?: boolean;
+	/** 角色标记（收件人解析用：role=pm 行即归属项目现任管家）。 */
+	role?: "pm" | "worker";
 	/** 已回执/自退 → 不再计“在写/在跑”。 */
 	releasedAt?: string;
 }
@@ -355,15 +358,27 @@ function scanDeliveryRecordsInner(root: string): DebtLedgerView[] {
 	return out;
 }
 
-/** 派遣中（存活 ∧ 未交付）的 tab：sessionId → 完整记录。 */
-export function liveDispatchedTabs(registry: RegistryTabView[]): Map<string, RegistryTabView & { sessionId: string; originSessionId: string }> {
-	const out = new Map<string, RegistryTabView & { sessionId: string; originSessionId: string }>();
+/**
+ * 派遣中（存活 ∧ 未交付）的 tab：sessionId → 完整记录（origin-retire 单
+ * 2026-12-02）：派遣判据 = dispatched 哨兵；告警收件地址不再来自行值出身——
+ * 由 filterToDispatched / resolveRecipientOnDisk 按归属项目现查现行 PM。
+ */
+export function liveDispatchedTabs(registry: RegistryTabView[]): Map<string, RegistryTabView & { sessionId: string }> {
+	const out = new Map<string, RegistryTabView & { sessionId: string }>();
 	for (const t of registry) {
-		if (!t.sessionFile || !t.originSessionId || t.releasedAt) continue; // 手动/已交付：不在监控集
+		if (!t.sessionFile || !t.dispatched || t.releasedAt) continue; // 手动/已交付：不在监控集
 		const sessionId = sessionIdFromSessionFile(t.sessionFile);
-		out.set(sessionId, { ...t, sessionId, originSessionId: t.originSessionId });
+		out.set(sessionId, { ...t, sessionId });
 	}
 	return out;
+}
+
+/** 归属项目 → 该项目现行 PM 会话 id（未释放 role=pm 行；一项目一 PM 硬规则）。
+ *  无 PM 在位返回 null（调用方 dead-letter / 如实标注，fail-closed）。 */
+export function currentPmSessionId(tabs: RegistryTabView[], project: string | undefined): string | null {
+	const key = (p: string | undefined) => (p ?? "").replace(/\/+$/, "") || "/";
+	const pm = tabs.find((t) => t.role === "pm" && !t.releasedAt && key(t.project) === key(project) && Boolean(t.sessionFile));
+	return pm?.sessionFile ? sessionIdFromSessionFile(pm.sessionFile) : null;
 }
 
 /**
@@ -386,8 +401,12 @@ export function filterToDispatched(
 } {
 	const live = liveDispatchedTabs(registry);
 	const liveLabels = new Set([...live.values()].map((t) => t.label));
+	// origin-retire 单：origin 地址 = 归属项目现行 PM（每次扫描现查，PM 换人零迁移）。
 	const origins = new Map<string, string>();
-	for (const [sessionId, t] of live) origins.set(sessionId, t.originSessionId);
+	for (const t of live.values()) {
+		const pm = currentPmSessionId(registry, t.project);
+		if (pm) origins.set(t.sessionId, pm);
+	}
 	return {
 		ledgers: ledgers.map((l) => ({
 			...l,
@@ -506,10 +525,11 @@ export function scanStuckDownlinks(dir: string, root: string): OutStuckView[] {
 	const reg = new Map<string, { origin?: string; label?: string; project?: string }>();
 	// label → registry 行（补录四十六：收方会话不在 registry 时，用 label 反查项目）
 	const regByLabel = new Map<string, { origin?: string; label?: string; project?: string }>();
-	for (const t of scanRegistryTabs(root)) {
+	const scan = scanRegistryTabs(root);
+	for (const t of scan) {
 		if (!t.sessionFile) continue;
 		const sid = sessionIdFromSessionFile(t.sessionFile);
-		const row = { origin: t.originSessionId, label: t.label, project: t.project };
+		const row = { origin: currentPmSessionId(scan, t.project) ?? "", label: t.label, project: t.project };
 		reg.set(sid, row);
 		regByLabel.set(t.label, row);
 	}
@@ -656,6 +676,13 @@ export function inspectDownlinkVersion(
  *  ③ PM展示名表：会话 id → 「它派出的 tab 的 origin 标签」（看板无角色列时的展示名来源）。
  * 读盘失败一律当「表空」——解析不到就如实标注，回退现行为，不虚报也不猜地址。
  */
+/**
+ * PM 收件人解析（补录四十；origin-retire 单 2026-12-02 重写判据）：告警收件人 =
+ * **该 tab 归属项目的现任 PM**（registry role=pm 未释放行 → 其会话 id）——
+ * 不再消费行值出身（originSessionId 已退役）。候选顺序：归属 PM 现查 →
+ * 信号自带 origin 兜底（out-stuck 信封 sender = 派遣方坐标，事件面事实）。
+ * 解析不到如实标注 resolved:false，不猜地址（fail-closed）。
+ */
 export function resolveRecipientOnDisk(
 	tabSessionId: string | undefined,
 	signalOriginSessionId: string,
@@ -664,23 +691,39 @@ export function resolveRecipientOnDisk(
 ): WatchRecipient {
 	const tabs: Record<string, { originSessionId?: string; label?: string }> = {};
 	const roleLabels: Record<string, string> = {};
+	let owningPm: string | null = null;
 	try {
-		for (const t of scanRegistryTabs(root)) {
+		const scan = scanRegistryTabs(root);
+		// tab 会话 id → 行（label/项目）；归属 PM 现查
+		const bySid = new Map<string, RegistryTabView>();
+		for (const t of scan) {
 			const sid = t.sessionFile ? sessionIdFromSessionFile(t.sessionFile) : "";
 			if (!sid) continue;
-			tabs[sid] = { ...(t.originSessionId ? { originSessionId: t.originSessionId } : {}), label: t.label };
-			if (t.originSessionId && !roleLabels[t.originSessionId]) roleLabels[t.originSessionId] = t.label;
+			bySid.set(sid, t);
+			tabs[sid] = { label: t.label };
+			roleLabels[sid] = t.label;
 		}
+		const own = tabSessionId ? bySid.get(tabSessionId) : undefined;
+		if (own) owningPm = currentPmSessionId(scan, own.project);
 	} catch {
 		/* 注册表不可读：空表（解析不到 → 如实标注） */
 	}
-	return resolveAlertRecipient({
-		tabSessionId,
-		signalOriginSessionId,
-		tabs,
-		mailboxes: scanMailboxAddresses(mailboxDir),
-		roleLabels,
-	});
+	// 候选顺序：归属项目现行 PM（ownership 真源）优先，信号自带 origin 兜底。
+	const candidates = [owningPm, signalOriginSessionId].filter(
+		(v): v is string => typeof v === "string" && v.length > 0,
+	);
+	for (const sid of candidates) {
+		const box = scanMailboxAddresses(mailboxDir)[sid];
+		if (!box) continue;
+		return { label: roleLabels[sid] ?? `会话 ${sid.slice(0, 8)}`, mailbox: box, originSessionId: sid, resolved: true };
+	}
+	const fallbackBox = candidates.length > 0 ? candidates[0] : signalOriginSessionId;
+	return {
+		label: RECIPIENT_UNRESOLVED,
+		mailbox: fallbackBox,
+		originSessionId: signalOriginSessionId,
+		resolved: false,
+	};
 }
 
 const wdDir = (root: string) => join(root, "watchdog");
@@ -951,10 +994,19 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	if (urged.length === 0 && anomalies.length === 0) return;
 	// 单 1 必修 5：收件人只能来自「活的派遣 tab 的 origin」——绝不从历史
 	// delivery-ledger 反推收件人（那会把信寄给已经没了的会话）。
+	// origin-retire 单：收件人只能来自「活的归属 PM」——现行 PM 会话 id 集 + 活 tab
+	// 会话 id 集；绝不从历史 delivery-ledger 反推收件人（那会把信寄给已经没了的会话）。
 	const liveOrigins = new Set<string>();
 	try {
-		for (const t of liveDispatchedTabs(scanRegistryTabs(deps.stateRoot)).values()) {
-			if (t.originSessionId) liveOrigins.add(t.originSessionId);
+		const scan = scanRegistryTabs(deps.stateRoot);
+		const projects = new Set<string>();
+		for (const t of liveDispatchedTabs(scan).values()) {
+			liveOrigins.add(t.sessionId);
+			if (t.project) projects.add(t.project);
+		}
+		for (const p of projects) {
+			const pm = currentPmSessionId(scan, p);
+			if (pm) liveOrigins.add(pm);
 		}
 	} catch {
 		/* 注册表不可读：不寄（保守，不瞎投） */

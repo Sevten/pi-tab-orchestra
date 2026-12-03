@@ -28,7 +28,7 @@ const seedEvents = (h: ReturnType<typeof makeLiveHarness>): ((e: Record<string, 
 		JSON.stringify({ v: 1, at: new Date().toISOString(), project: "test-ev", ...e });
 	writeFileSync(
 		join(evDir, "events.jsonl"),
-		[evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1" })].join("\n") + "\n",
+		[evLine({ id: "e1", type: "spawn", tab: "web-2", sessionId: "s-web2", project: process.cwd() })].join("\n") + "\n",
 	);
 	return evLine;
 };
@@ -42,9 +42,15 @@ const startSession = async (h: ReturnType<typeof makeLiveHarness>) => {
 		JSON.stringify({
 			v: 1,
 			updatedAt: new Date().toISOString(),
-			tabs: { "web-2": { label: "web-2", project: "b", status: "reported", lastAt: new Date().toISOString() } },
+			tabs: { "web-2": { label: "web-2", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}),
 	);
+	// origin-retire 单：契约在身唯一判据 = 快照 dispatched 自报——待处置计数开闸。
+	mkdirSync(join(h.dir, "ctl"), { recursive: true });
+	writeFileSync(join(h.dir, "ctl", "s-web2.status.json"), JSON.stringify({
+		v: 1, sessionId: "s-web2", label: "web-2", project: process.cwd(), dispatched: true,
+		phase: "idle", failStreak: 0, lastEventAt: new Date().toISOString(), usage: { contextLevel: 0.1 }, lastTools: [],
+	}));
 	await h.handlers.get("session_start")!({}, ctx);
 	return ctx;
 };
@@ -75,7 +81,7 @@ test("搭便车回归锁②：变化时照发且基线推进（变化不丢语�
 		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
 		appendFileSync(
 			join(h.dir, "events", "test-ev", "events.jsonl"),
-			evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", originSessionId: "sess-live-1", deliveryId: "d1", kind: "结论", summary: "第二件事完成" }) + "\n",
+			evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", kind: "结论", summary: "第二件事完成" }) + "\n",
 		);
 		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
 		assert.equal(h.sent.length, 2, "变化 → 照发");

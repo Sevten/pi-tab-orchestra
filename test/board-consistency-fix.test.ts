@@ -143,10 +143,10 @@ describe("#5 唤醒指纹作用域（可见 ≠ 可打扰，2026-11-23 三修⑤
 		const out = filterWakeRowsByScope(rows, { scope: pmScope, ownSessionId: "pm-1", projectByLabel: new Map([["other-w", "/opt/workspace/projects/other"]]) });
 		assert.deepEqual(out, [], "他项目行不进指纹");
 	});
-	test("f-正例) 本会话派出行（originSessionId 命中）相位翻转 → 进指纹（唤醒）", () => {
-		const rows = [row("my-w", { sessionId: "w-1", originSessionId: "pm-1" })];
-		const out = filterWakeRowsByScope(rows, { scope: pmScope, ownSessionId: "pm-1", projectByLabel: new Map() });
-		assert.equal(out.length, 1, "血缘行进指纹");
+	test("f-正例) 本域行（project 反查命中归属项目）相位翻转 → 进指纹（唤醒）", () => {
+		const rows = [row("my-w", { sessionId: "w-1" })];
+		const out = filterWakeRowsByScope(rows, { scope: pmScope, ownSessionId: "pm-1", projectByLabel: new Map([["my-w", "/opt/workspace/projects/demo"]]) });
+		assert.equal(out.length, 1, "归属行进指纹（origin-retire 单：出身支退役）");
 	});
 	test("f-正例2) 同项目行（project 反查命中归属项目）进指纹", () => {
 		const rows = [row("demo-w", { sessionId: "w-2" })];

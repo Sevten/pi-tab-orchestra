@@ -117,6 +117,15 @@ function pinPmRole(h: Harness): void {
 	}));
 }
 
+/** 派遣快照种子（origin-retire 单）：契约在身唯一判据 = 快照 dispatched 自报。 */
+function seedDispatched(h: Harness, sessionId: string, label: string): void {
+	mkdirSync(join(h.dir, "ctl"), { recursive: true });
+	writeFileSync(join(h.dir, "ctl", `${sessionId}.status.json`), JSON.stringify({
+		v: 1, sessionId, label, project: process.cwd(), dispatched: true,
+		phase: "idle", failStreak: 0, lastEventAt: new Date().toISOString(), usage: { contextLevel: 0.1 }, lastTools: [],
+	}));
+}
+
 const evLine = (project: string, e: Record<string, unknown>): string =>
 	JSON.stringify({ v: 1, at: new Date().toISOString(), project, ...e }) + "\n";
 
@@ -232,6 +241,8 @@ describe("A + ③ 端到端：基线重锚与自 ack 不唤醒（19:00 形态回
 	test("A：tree-switch 重置后首个 idle tick 重锚不投（anchored:reanchor）", async () => {
 		const h = makeHarness();
 		pinPmRole(h);
+		seedDispatched(h, "s-a", "wk-a");
+		seedDispatched(h, "s-e", "wk-e");
 		process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 		try {
 			const mod = await import("../board/board.ts");
@@ -243,7 +254,7 @@ describe("A + ③ 端到端：基线重锚与自 ack 不唤醒（19:00 形态回
 			resetWakeBudget();
 			// 工人 + 交付先落盘并锚定基线（含待处置 1）
 			mkdirSync(join(h.dir, "events", "abc-a"), { recursive: true });
-			appendFileSync(join(h.dir, "events", "abc-a", "events.jsonl"), evLine("abc-a", { id: "e1", type: "spawn", tab: "wk-a", sessionId: "s-a", originSessionId: "sess-abc" }));
+			appendFileSync(join(h.dir, "events", "abc-a", "events.jsonl"), evLine("abc-a", { id: "e1", type: "spawn", tab: "wk-a", sessionId: "s-a", project: process.cwd() }));
 			appendFileSync(join(h.dir, "events", "abc-a", "events.jsonl"), evLine("abc-a", { id: "e2", type: "deliver", tab: "wk-a", sessionId: "s-a", deliveryId: "d1", kind: "结论", summary: "活干完了" }));
 			await waitAnchored(h);
 			await sleepMs(300);
@@ -269,6 +280,8 @@ describe("A + ③ 端到端：基线重锚与自 ack 不唤醒（19:00 形态回
 	test("③ 端到端（19:00 形态）：PM 自 ack → 延迟 tick → 不起回合；他会话交付照常唤醒", async () => {
 		const h = makeHarness();
 		pinPmRole(h);
+		seedDispatched(h, "s-a", "wk-a");
+		seedDispatched(h, "s-e", "wk-e");
 		process.env.PI_PPS_IDLE_PUSH_MIN = "0.001";
 		try {
 			const mod = await import("../board/board.ts");
@@ -280,8 +293,8 @@ describe("A + ③ 端到端：基线重锚与自 ack 不唤醒（19:00 形态回
 			resetWakeBudget();
 			// 场地：工人 + 一笔待处置结论，锚定基线（d1 态）
 			mkdirSync(join(h.dir, "events", "abc-e2e"), { recursive: true });
-			appendFileSync(join(h.dir, "events", "abc-e2e", "events.jsonl"), evLine("abc-e2e", { id: "e1", type: "spawn", tab: "wk-e", sessionId: "s-e", originSessionId: "sess-abc" }));
-			appendFileSync(join(h.dir, "events", "abc-e2e", "events.jsonl"), evLine("abc-e2e", { id: "e2", type: "deliver", tab: "wk-e", sessionId: "s-e", originSessionId: "sess-abc", deliveryId: "d1", kind: "结论", summary: "验收清单" }));
+			appendFileSync(join(h.dir, "events", "abc-e2e", "events.jsonl"), evLine("abc-e2e", { id: "e1", type: "spawn", tab: "wk-e", sessionId: "s-e", project: process.cwd() }));
+			appendFileSync(join(h.dir, "events", "abc-e2e", "events.jsonl"), evLine("abc-e2e", { id: "e2", type: "deliver", tab: "wk-e", sessionId: "s-e", deliveryId: "d1", kind: "结论", summary: "验收清单" }));
 			await waitAnchored(h);
 			await sleepMs(300);
 			const sentAfterAnchor = h.sent.length;
@@ -289,12 +302,12 @@ describe("A + ③ 端到端：基线重锚与自 ack 不唤醒（19:00 形态回
 			// = ack 事件带本会话 originSessionId + 出口锚定（anchorWakeBaseline 与事件写盘
 			// 同点——账面读法无关后，「我清了自己的账」的指纹稳定由锚点③承担；
 			// 旧「无 anchor 延迟 tick」时序在单一读点世界=账面真变化，照唤醒）。
-			appendFileSync(join(h.dir, "events", "abc-e2e", "events.jsonl"), evLine("abc-e2e", { id: "e3", type: "ack", tab: "wk-e", sessionId: "s-e", originSessionId: "sess-abc", deliveryId: "d1", disposition: "已交付" }));
+			appendFileSync(join(h.dir, "events", "abc-e2e", "events.jsonl"), evLine("abc-e2e", { id: "e3", type: "ack", tab: "wk-e", sessionId: "s-e", deliveryId: "d1", disposition: "已交付" }));
 			(mod as { anchorWakeBaseline(): void }).anchorWakeBaseline();
 			await sleepMs(600);
 			assert.equal(h.sent.length, sentAfterAnchor, "19:00 形态：PM 自 ack + 出口锚定 → idle tick 不起回合（作者免报全链路）");
 			// 他会话交付照常唤醒（既有语义保住）
-			appendFileSync(join(h.dir, "events", "abc-e2e", "events.jsonl"), evLine("abc-e2e", { id: "e4", type: "deliver", tab: "wk-e", sessionId: "s-e", originSessionId: "sess-abc", deliveryId: "d2", kind: "结论", summary: "新事态发生" }));
+			appendFileSync(join(h.dir, "events", "abc-e2e", "events.jsonl"), evLine("abc-e2e", { id: "e4", type: "deliver", tab: "wk-e", sessionId: "s-e", deliveryId: "d2", kind: "结论", summary: "新事态发生" }));
 			await waitUntil(() => h.sent.length > sentAfterAnchor, 6000);
 			assert.ok(h.sent.length > sentAfterAnchor, "他会话交付照常唤醒（真变化不吞）");
 		} finally {
