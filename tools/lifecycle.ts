@@ -457,13 +457,10 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 			// 锚点③（2026-11-26 唤醒触发面收紧单）：关窗成功 = 管家自操作——行集/相位
 			// 变化即刻入基线（作者免报）。close 事件已在上文 emit，投影现读已含本动作。
 			anchorWakeBaseline();
-			// 呈现层翻译（三件套②；窗 id 退役单收敛）：裸窗 id → 「T号·窗名」人机形态。
+			// winid-residue 单（2026-12-04）：身份段直接 tabRef（T 号/label），不再依赖
+			// 事后翻译层——源串不含窗 id。
 			return textResult(
-				translateWindowIdsInMessage(
-					`Closed ${label} (${tab!.windowId}) via ${closedBy}; reason: "${reason}"${dirtyNote}${unfinishedNote}${ackReminder}`,
-					alive,
-					new Map(alive.map((w) => [w.windowId, w.index] as const)),
-				),
+				`Closed ${tabRef(tab as { label?: string; tabId?: string })} via ${closedBy}; reason: "${reason}"${dirtyNote}${unfinishedNote}${ackReminder}`,
 			);
 		},
 	});
@@ -553,10 +550,11 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 				...(reopenGoal ? { goal: reopenGoal } : {}),
 				by: "origin",
 			});
-			// 呈现层翻译（三件套②；窗 id 退役单收敛）：裸窗 id → 「T号·窗名」人机形态。
+			// winid-residue 单（2026-12-04）：新窗落账行查 T 号（tabRef）；无号只写 label。
 			const aliveNow = await tmux.listWindows();
+			const reopenRow = registry.load().find((t) => t.windowId === spawn.windowId);
 			return textResult(
-				`Reopened ${label} in window ${windowDisplayForm(spawn.windowId, aliveNow, new Map(aliveNow.map((w) => [w.windowId, w.index] as const)))} (${params.path}) with zero messages — ` +
+				`Reopened ${reopenRow ? tabRef(reopenRow) : label} in window ${windowDisplayForm(spawn.windowId, aliveNow, new Map(aliveNow.map((w) => [w.windowId, w.index] as const)))} (${params.path}) with zero messages — ` +
 					`the agent waits at the initial prompt for the user. ` +
 					(managed ? "Registered as manual-managed (visible in /tabs, no report contract)." : "Not registered (PI_PPS_REOPEN_MANAGED=0).") +
 					(nameBackfilled ? " Session name backfilled to the tab label." : ""),
