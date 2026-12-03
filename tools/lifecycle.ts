@@ -49,7 +49,7 @@ import { makeSpawnVersionDeps, startSpawnVersionCheck } from "../core/spawn-vers
 import { readMergedLedger } from "../board/board.ts";
 import { openRegistry } from "../domain/registry.ts";
 import { execGit, parseStatus } from "../domain/evidence.ts";
-import { translateWindowIdsInMessage, windowDisplayForm } from "../domain/role.ts";
+import { translateWindowIdsInMessage, windowDisplayForm, tabRef } from "../domain/role.ts";
 import { resolveTabAddress, type AddressableRow } from "../domain/tab-address.ts";
 import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
 import {
@@ -162,7 +162,7 @@ export function makeHandoffHelpers(s: ExtensionState) {
 		if (!tab?.sessionFile)
 			return {
 					ok: false,
-					error: `tab ${record.label} (${record.windowId}) is no longer a managed tab — its window is gone or unmanaged; read the project's session history directly if needed`,
+					error: `tab ${tab ? tabRef(tab) : record.label} is no longer a managed tab — its window is gone or unmanaged; read the project's session history directly if needed`,
 				};
 		let reading;
 		try {
@@ -388,7 +388,7 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 				closedBy = quit.closedBy;
 			} else {
 				const killed = await tmux.killTab(tab!.windowId);
-				if (!killed) return textResult(`Error: failed to kill window ${tab!.windowId} (${label}).`);
+				if (!killed) return textResult(`Error: failed to kill ${tabRef(tab as { label?: string; tabId?: string })} (kill-window failed).`);
 				closedBy = "kill-window";
 			}
 			// 两种 closedBy 都同步清场（机械对账拍板 A，2026-11-24）：快照删除与关闭

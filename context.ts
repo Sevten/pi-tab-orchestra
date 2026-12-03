@@ -347,7 +347,8 @@ export const identityReceipt = (windowId: string, sessionId: string, label: stri
 		const liveSid = liveSessionIdOfWindow(windowId, liveProbeIo()) ?? sessionId;
 		return identityReceiptLine(windowId, row, liveSid);
 	} catch {
-		return `身份 ${windowId}·${label}（${sessionId.slice(0, 8)}）`;
+		// winid-residue 单：fallback 身份行无 registry 行可查 → 无 T 号可取，只写 label。
+		return `身份 ${label}（${sessionId.slice(0, 8)}）`;
 	}
 };
 

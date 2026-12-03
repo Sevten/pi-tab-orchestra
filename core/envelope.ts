@@ -80,7 +80,7 @@ function optPct(v: number | null | undefined): string {
 /**
  * 结构化信封头（3 行块）：
  *   [投递 <id> · <label> (<project>) · kind:<k> · to=[...]]
- *   窗口 <windowId> · 会话 <sessionId> · 相位 <phase> · 结算 <settledAt>（龄 <age>）
+ *   会话 <sessionId> · 相位 <phase> · 结算 <settledAt>（龄 <age>）（winid-residue 单：窗 id 段移除）
  *   轮 <turn> · commit <commit> · ctx <p> · 第 <seq> 封 · 模型 <model> · 最近指令 <lastOriginAt>
  * 正文完整时无第四行；截断时必附「全文 N 行，本次呈现 M 行」。
  */
@@ -88,7 +88,9 @@ export function formatEnvelopeHeader(e: DeliveryEnvelopeFields, nowMs = Date.now
 	const to = e.to?.length ? ` · to=[${e.to.join(",")}]` : "";
 	const age = e.ageText ?? envelopeAge(e.settledAt, nowMs);
 	const head = `[投递 ${e.id} · ${e.label} (${e.project}) · kind:${e.kind ?? "结论"}${to}]`;
-	const l2 = `窗口 ${opt(e.windowId)} · 会话 ${opt(e.sessionId)} · 相位 ${opt(e.phase)} · 结算 ${opt(e.settledAt)}（龄 ${age}）`;
+	// winid-residue 单（2026-12-04）：信封头进入收方模型上下文——窗 id 段整体移除
+	//（会话 id 已锚定身份；窗 id 不再示人）。
+	const l2 = `会话 ${opt(e.sessionId)} · 相位 ${opt(e.phase)} · 结算 ${opt(e.settledAt)}（龄 ${age}）`;
 	const l3 =
 		`轮 ${opt(e.turn)} · commit ${opt(e.commit)} · ctx ${optPct(e.ctxPercent)} · 第 ${opt(e.seq)} 封 · ` +
 		`模型 ${opt(e.model)} · 最近指令 ${opt(e.lastOriginAt)}`;

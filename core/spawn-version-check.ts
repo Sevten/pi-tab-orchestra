@@ -219,7 +219,8 @@ export async function checkSpawnedTabVersion(
 ): Promise<void> {
 	const delays = deps.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
 	const log = deps.log ?? (() => {});
-	const tag = info.label ? `${info.label} (${info.windowId})` : info.windowId;
+	// winid-residue 单：tag = label（窗 id 只进内部 debugLog 主键，不进通知文案）。
+	const tag = info.label ?? info.windowId;
 	const loaded = deps.loaded ?? LOADED_CODE_VERSION;
 	try {
 		if (!(await deps.alive(info.windowId))) {

@@ -75,7 +75,8 @@ export function registerRenderers(pi: ExtensionAPI, _s: ExtensionState): void {
 		const raw = typeof message.content === "string" ? message.content : "";
 		const head = theme.fg(
 			"success",
-			`→ tab ${d?.tabLabel ?? "?"}${d?.tabProject ? ` (${d.tabProject})` : ""} · ${d?.task ? "任务书" : "下行消息"}${d?.windowId ? ` · ${d.windowId}` : ""}`,
+			// winid-residue 单：渲染头不带窗 id（T 号不在 details 里，会话 id 锚定身份）。
+			`→ tab ${d?.tabLabel ?? "?"}${d?.tabProject ? ` (${d.tabProject})` : ""} · ${d?.task ? "任务书" : "下行消息"}`,
 		);
 		const hint = theme.fg("dim", "↳ 用户可见回显；原文未入管家上下文");
 		const box = new Box(outputPad, 1, (t: string) => theme.bg("customMessageBg", t));
