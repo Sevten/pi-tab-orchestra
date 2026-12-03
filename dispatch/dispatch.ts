@@ -32,7 +32,7 @@ import { projectHolder, pmRoleHolder, pmWorkerCoexistAllowed } from "../core/gua
 /** P6: policy 走独立 env（所有派遣都受限，契约已统一为 return） */
 export const POLICY_ENV_VAR = "PI_TAB_ORCHESTRA_POLICY";
 import type { TabRegistry, TabRecord } from "../domain/registry.ts";
-import {pinRole} from "../domain/role.ts";
+import {pinRole, tabRef} from "../domain/role.ts";
 import { recalcWindowName } from "../domain/role-identity-backfill.ts";
 import { MAILBOX_DIR } from "../core/tab-env.ts";
 import { buildDownlinkEnv, DOWNLINK_ENV_VAR, writeDownlink } from "../core/tab-env.ts";
@@ -320,9 +320,11 @@ export async function dispatchToTab(
 	// Single-writer rule: a session file may be held by one live tab only.
 	const holder = deps.tabs.find((t) => t.sessionFile === prepared.file);
 	if (holder) {
+		// winid-residue 单：回执身份段 = T 号（无号回退 label），窗 id 不示人。
+		const holderRef = tabRef(holder as { label?: string; tabId?: string });
 		return {
 			ok: false,
-			message: `session ${prepared.file} is already open in tab "${holder.label}" (${holder.windowId}); focus it with /tabs instead of opening a second writer`,
+			message: `session ${prepared.file} is already open in tab "${holderRef}"; focus it with /tabs instead of opening a second writer`,
 		};
 	}
 
@@ -350,11 +352,13 @@ export async function dispatchToTab(
 	// 隔离写权，不隔离「谁是管家」，此拒不允许 branch 覆盖；手动开窗不拦。
 	if (!deps.manual && roleOfPlan(plan) === "pm") {
 		const pmHolder = (deps.pmRoleOf ?? pmRoleHolder)(deps.tabs, plan.targetCwd);
+		// winid-residue 单：回执身份段 = T 号（无号回退 label），窗 id 不示人。
+		const pmHolderRef = pmHolder ? tabRef(pmHolder as { label?: string; tabId?: string }) : "?";
 		if (pmHolder) {
 			return {
 				ok: false,
 				message:
-					`project ${plan.targetCwd} already has a live project-manager role: tab "${pmHolder.label}" (${pmHolder.windowId}). ` +
+					`project ${plan.targetCwd} already has a live project-manager role: tab "${pmHolderRef}". ` +
 					"One project holds one PM role; route to it (or focus it with /tabs) instead of spawning a second steward. " +
 					"Worker dispatches (with a task book) are not blocked by this guard.",
 			};
@@ -366,6 +370,8 @@ export async function dispatchToTab(
 	// 本人在场的选择，不拦。
 	if (!deps.manual) {
 		const repoHolder = (deps.holderOf ?? projectHolder)(deps.tabs, plan.targetCwd);
+		// winid-residue 单：回执身份段 = T 号（无号回退 label），窗 id 不示人。
+		const repoHolderRef = repoHolder ? tabRef(repoHolder as { label?: string; tabId?: string }) : "?";
 		// 护栏 20 收窄（2026-11-17 拍板，软层先行）：供给目标为 PM 角色时，同仓活
 		// 工人窗放行——PM 不写码，无写写冲突；同仓不变式变为「至多 1 个 PM + N 个
 		// 工人」。持有者无 role 标记按现行为拒；工人×工人维持互斥（branch 声明路径
@@ -378,7 +384,7 @@ export async function dispatchToTab(
 			return {
 				ok: false,
 				message:
-					`repo ${plan.targetCwd} is already held by live tab "${repoHolder.label}" (${repoHolder.windowId}); ` +
+					`repo ${plan.targetCwd} is already held by live tab "${repoHolderRef}"; ` +
 					"two tabs writing the same repo is a real corruption risk. Dispatch a branch/worktree path instead, " +
 					'or re-dispatch with branch: "<branch-or-worktree declaration>" to state the isolation explicitly (it is recorded in the registry).',
 			};
@@ -490,6 +496,14 @@ export async function dispatchToTab(
 	} catch {
 		/* 窗名是显示层：失败留待 reconcile 补刷 */
 	}
+	// winid-residue 单（2026-12-04）：回执身份段取 T 号（行落账即发号；取不到只写
+	// label，绝不写窗 id——窗 id 退役单输出面收敛）。
+	const spawnRow = (() => { try { return deps.registry.load().find((t) => t.windowId === spawn.windowId); } catch { return undefined; } })();
+	const spawnRef = spawnRow
+		? (typeof spawnRow.tabId === "string" && /^T\d+$/.test(spawnRow.tabId)
+			? `${spawnRow.label} (${spawnRow.tabId})`
+			: spawnRow.label)
+		: prepared.label;
 
 	// Deposit the task book as a downlink message (the tab claims it at
 	// session_start, or its poll loop picks it up) and hand the watching job to
@@ -553,8 +567,8 @@ export async function dispatchToTab(
 		sessionId: prepared.sessionId,
 		message:
 			(message
-				? `tab "${prepared.label}" (${spawn.windowId}) dispatched in ${plan.targetCwd}; the task book was mailed as a downlink and will be self-picked once the tab's pi is ready (a watcher reports if it is not picked up or the window dies)`
-				: `tab "${prepared.label}" (${spawn.windowId}) opened in ${plan.targetCwd}`) +
+				? `tab "${spawnRef}" dispatched in ${plan.targetCwd}; the task book was mailed as a downlink and will be self-picked once the tab's pi is ready (a watcher reports if it is not picked up or the window dies)`
+				: `tab "${spawnRef}" opened in ${plan.targetCwd}`) +
 			(plan.branch?.trim() ? `; concurrent-repo declaration recorded: ${plan.branch.trim()}` : "") +
 			(plan.model ? `; model pinned: ${plan.model}` : ""),
 		windowId: spawn.windowId,

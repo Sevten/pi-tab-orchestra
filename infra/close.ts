@@ -12,9 +12,13 @@
  * 领地，走 /tabs）。审计：reason 必填，close 事件（谁/为何/何时）写台账。
  */
 
+import { tabRef } from "../domain/role.ts";
+
 export interface CloseTabLike {
 	windowId: string;
 	label: string;
+	/** T 号（winid-residue 单：报错文案身份段；缺号只写 label）。 */
+	tabId?: string;
 	sessionFile?: string;
 	manual?: boolean;
 	/** P10 /attach 纳管记录：只授权 steer/abort，不授权处置。
@@ -80,7 +84,7 @@ export function decideClose(input: CloseDecisionInput): CloseDecision {
 	if (tab.windowId === input.foregroundWindowId || tab.windowId === input.ownWindowId) {
 		return {
 			ok: false,
-			error: `refusing to close ${tab.label} (${tab.windowId}): it is the foreground window the user is interacting with (or this session's own window). Ask the user to switch away first.`,
+			error: `refusing to close ${tabRef(tab)}: it is the foreground window the user is interacting with (or this session's own window). Ask the user to switch away first.`,
 		};
 	}
 	if (tab.type === "attached") {

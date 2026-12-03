@@ -129,7 +129,8 @@ export function deliveryCardText(d: DeliveryDetails): string {
 	})();
 	const lines = [
 		head,
-		`窗口 ${o(d.windowId)} · 会话 ${o(d.tabSessionId)} · 相位 ${o(d.phase)} · 结算 ${o(d.at)}（龄 ${age}）`,
+		// winid-residue 单：投递卡窗 id 段移除（会话 id 锚定身份）。
+		`会话 ${o(d.tabSessionId)} · 相位 ${o(d.phase)} · 结算 ${o(d.at)}（龄 ${age}）`,
 		`轮 ${o(d.turn)} · commit ${o(d.commit)} · ctx ${typeof d.ctxPercent === "number" ? `${Math.round(d.ctxPercent * 100)}%` : dash} · 第 ${o(d.seq)} 封 · 模型 ${o(d.model)}`,
 	];
 	if (typeof d.totalLines === "number" && typeof d.shownLines === "number" && d.shownLines < d.totalLines) {

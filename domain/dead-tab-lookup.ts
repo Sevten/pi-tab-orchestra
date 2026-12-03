@@ -69,7 +69,7 @@ export function formatDeadTabMessage(hit: DeadTabIdentity): string {
 
 /**
  * 邮箱下行信封身份源：读 mailbox 下全部 dl-*.json，找 targetSessionId 前缀含
- * windowId 数字串（如 "@107" → "-107-"）且 sender 真实在场的信封；信封 sender
+ * windowId 数字串（如 "@N" → "-N-"）且 sender 真实在场的信封；信封 sender
  * label/project 是 spawn 时 origin 写入的真实值（历史事实）。定位不到 → null。
  * 注意：id 段只是机械前缀匹配（下行 id 内嵌的目标窗数字段），不是语义推断；
  * 多封命中取 at 最新。

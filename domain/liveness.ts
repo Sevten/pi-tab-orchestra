@@ -27,11 +27,14 @@
 import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { WindowInfo } from "../core/tab-env.ts";
+import { tabRef } from "./role.ts";
 
 /** registry 行的存活反投影所需最小投影（TabRecord 兼容）。 */
 export interface LivenessRegistryRow {
 	windowId: string;
 	label: string;
+	/** T 号（winid-residue 单 2026-12-04：错误/回执文案身份段取号；缺号只写 label）。 */
+	tabId?: string;
 	sessionFile?: string;
 	sessionId?: string;
 	releasedAt?: string;
@@ -337,7 +340,7 @@ export function checkWindowIdIdentity(
 		return {
 			ok: false,
 			error:
-				`Error: window ${windowId} (${row.label}) has no live pi session detectable (process gone or not a pi-tab-orchestra tab) — 已更换/未纳管. ` +
+				`Error: window ${windowId} (${tabRef(row)}) has no live pi session detectable (process gone or not a pi-tab-orchestra tab) — 已更换/未纳管. ` +
 				`Refusing to act on a stale binding; use tab_board for current identities.`,
 		};
 	}
@@ -372,8 +375,9 @@ export function identityReceiptLine(
 	liveSessionId: string | undefined,
 ): string {
 	const short = liveSessionId ? liveSessionId.slice(0, 8) : "?";
-	if (!row) return `身份 ${windowId}·未纳管·${short}`;
-	return `身份 ${windowId}·${row.label}（${row.project ? row.project.split("/").pop() : "?"}·${row.role === "pm" ? "pm" : "w"}·${short}）`;
+	// winid-residue 单（2026-12-04）：身份行 = T 号口径（行无号只写 label，窗 id 不示人）。
+	if (!row) return `身份 未纳管·${short}`;
+	return `身份 ${tabRef(row)}（${row.project ? row.project.split("/").pop() : "?"}·${row.role === "pm" ? "pm" : "w"}·${short}）`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -414,7 +418,7 @@ export function resolveLiveTargetByLabel(
 			error:
 				`Error: label "${raw}" matches ${candidates.length} registry row(s) but none is backed by a live process ` +
 				`(tmux window ∩ process alive re-projection). Refusing to deliver into a process-less session ` +
-				`(silent-accumulation class D eliminated): ${candidates.map((c) => `${c.label} (${c.windowId}, ${c.reason ?? "dead"})`).join("; ")}.`,
+				`(silent-accumulation class D eliminated): ${candidates.map((c) => `${tabRef(c)}, ${c.reason ?? "dead"}`).join("; ")}.`,
 		};
 	}
 	if (live.length > 1) {
@@ -422,7 +426,7 @@ export function resolveLiveTargetByLabel(
 			ok: false,
 			error:
 				`Error: label "${raw}" matches ${live.length} live rows — ambiguous: ` +
-				live.map((c) => `${c.label} (${c.windowId})`).join(", ") +
+				live.map((c) => tabRef(c)).join(", ") +
 				`. Use the exact label or windowId.`,
 		};
 	}

@@ -7,12 +7,12 @@
  *   派遣形态在身（tabMarkerPresent=dispatchedForm）→ tab（普通 tab，红线：看板不变）；
  *   steward不再由「无行记录 + 无 enter 面包屑」推断（启发式已删）——调用方
  *   按项目归属显式传入 isStewardHome；其余 → none（不过滤，维持现状）。
- * - 取数域：PM 默认域 = 本会话血缘（行 project === 归属项目（basename 归一，@103 回归
+ * - 取数域：PM 默认域 = 本会话血缘（行 project === 归属项目（basename 归一，见 docs/DESIGN-final 对应拍板
  *   修复）∨ 行 originSessionId === 本会话会话 id，history-lineage 同款两条血缘判据
  *   的看板取数侧投影）；steward/none = 全量；
  *   tab = 不过滤（既有 dispatch project 过滤在下游不变）。
  * - 显式开关：tab_board 参数 scope="global" 或 env PI_PPS_BOARD_SCOPE=global——PM 显式
- *   看全量（steward默认全局，豁免不泛滥口径同 @80 单）。
+ *   看全量（steward默认全局，豁免不泛滥口径见 docs/DESIGN-final 对应拍板）。
  * - 全局水位一行：PM 视图末行跨项目聚合计数（只计数不含他项目行明细），board-core
  *   （全局水位行已退役——2026-11-24 拍板；收窄域不再附带他项目计数行）。
  *
@@ -118,7 +118,7 @@ export interface ScopeFilterResult<R> {
  * （显示面 displayLabelFix 已把行 label 翻译为 registry 现势名，同源成立；
  * identity 列不参与）。任一环节对不上：行 project/label 缺失、registry
  * 失明、无 PM 记录、label 不等 → fail-closed 不放行，无任何兜底链（用户已否）。
- * 旧口径「项目有 PM即整项目放行」丢行身份，致同项目工人行（@13/@77）泄漏
+ * 旧口径「项目有 PM即整项目放行」丢行身份，致同项目工人行（历史实证，见 docs/DESIGN-final 对应拍板）泄漏
  * 上看板——本判据修复。纯函数（path 可注入测试）。
  */
 export function isPmRoleRow(
@@ -310,7 +310,7 @@ export function filterWakeRowsByScope<
 
 /**
  * 取数域过滤（纯函数）：只改取数域，不动行结构与渲染列。
- * PM 默认域 = 行 project === 归属项目（basename 归一；@103 回归修复）。origin-retire
+ * PM 默认域 = 行 project === 归属项目（basename 归一；回归修复见 docs/DESIGN-final 对应拍板）。origin-retire
  * 单（2026-12-02）：出身支退役，归属是唯一判据。
  */
 export function filterBoardRowsByScope<
@@ -335,7 +335,7 @@ export function filterBoardRowsByScope<
 		return { rows, scope, narrowed: false };
 	}
 	const home = scope.project;
-	// 行项目匹配（@103 回归修复）：basename 归一后比较——行 project 是 basename
+	// 行项目匹配（回归修复，见 docs/DESIGN-final 对应拍板）：basename 归一后比较——行 project 是 basename
 	//（快照/事件侧口径），归属项目是绝对路径，精确等价恒 false 曾致活窗 0。
 	// 跨项目管家行可见（2026-11-22）：他项目管家行放行单行（工人行仍滤除）。
 	// origin-retire 单（2026-12-02）：归属唯一判据 = project 匹配（出身支退役）。

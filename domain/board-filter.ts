@@ -2,7 +2,7 @@
  * board-filter — tab_board 筛选参数的纯函数（补录二十二②）。
  *
  * label=<前缀匹配>、status=<看板五态>、q=<要点模糊>；多过滤条件 AND。
- * 不改渲染核心（board-core/projection 归 @114），只做行级过滤：
+ * 不改渲染核心（board-core/projection 归属见 docs/DESIGN-final 对应拍板），只做行级过滤：
  * 命中多行照常渲染，零命中由调用方给一句明示。默认无参 = 现状不过滤。
  */
 

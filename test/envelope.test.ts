@@ -8,7 +8,7 @@ import { formatEnvelopeHeader, truncationMarker, envelopeAge } from "../core/env
 
 const SETTLED = "2026-11-09T11:00:00.000Z";
 
-test("必需字段齐备：id/窗口/会话/相位/结算+龄 全部入头", () => {
+test("必需字段齐备：id/会话/相位/结算+龄 全部入头（窗 id 段已退役不示人）", () => {
 	const nowMs = Date.parse(SETTLED) + 5 * 60 * 1000;
 	const head = formatEnvelopeHeader(
 		{
@@ -28,7 +28,8 @@ test("必需字段齐备：id/窗口/会话/相位/结算+龄 全部入头", () 
 	);
 	const lines = head.split("\n");
 	assert.match(lines[0], /^\[投递 m-1 · api-abc \(api\) · kind:结论 · to=\[用户面,origin\(lazy\)\]\]$/);
-	assert.match(lines[1], /窗口 @3 · 会话 sess-tab · 相位 已停 · 结算 2026-11-09T11:00:00\.000Z（龄 /);
+	assert.match(lines[1], /会话 sess-tab · 相位 已停 · 结算 2026-11-09T11:00:00\.000Z（龄 /);
+	assert.ok(!lines[1].includes("@3"), "窗 id 不示人（winid-residue 单）");
 	assert.match(lines[1], /龄 5m）/);
 });
 
@@ -36,7 +37,7 @@ test("缺字段诚实留 —，不伪造", () => {
 	const head = formatEnvelopeHeader(
 		{ id: "m-2", sessionId: "s", label: "l", project: "p", settledAt: SETTLED, totalLines: 1 },
 	);
-	assert.match(head, /窗口 — · 会话 s · 相位 — ·/);
+	assert.match(head, /会话 s · 相位 — ·/);
 	assert.match(head, /轮 — · commit — · ctx — · 第 — 封 · 模型 — · 最近指令 —/);
 	assert.ok(!head.includes("undefined") && !head.includes("null"));
 });

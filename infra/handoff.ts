@@ -11,6 +11,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { tabRef } from "../domain/role.ts";
 
 /* ------------------------------------------------------------------ */
 /* 目标解析（歧义 → 候选列表；windowId 显式兜底）                      */
@@ -61,14 +62,15 @@ export function resolveHandoffTarget(tabs: HandoffCandidate[], query: string): R
 	}
 	return {
 		ok: false,
-		error: `no tab matches "${raw}" (use a label, project name, or windowId)`,
+		error: `no tab matches "${raw}" (use a tab id, label, or project name)`,
 		candidates: tabs,
 	};
 }
 
 /** 候选渲染（UI select / 错误提示共用）。 */
 export function candidateLines(tabs: HandoffCandidate[]): string[] {
-	return tabs.map((t) => `${t.windowId}  ${t.label}  ${t.project}${t.manual ? "  (manual)" : ""}`);
+	// winid-residue 单（2026-12-04）：候选行首列 = T 号/label（窗 id 不示人；寻址走 label/项目名）。
+	return tabs.map((t) => `${tabRef(t)}  ${t.project}${t.manual ? "  (manual)" : ""}`);
 }
 
 /* ------------------------------------------------------------------ */

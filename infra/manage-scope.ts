@@ -24,6 +24,7 @@ import type { WindowInfo } from "./tabs.ts";
 import { ADOPT_TICK_MS } from "./adopt-auto.ts";
 import type { TabRecord } from "../domain/registry.ts";
 import { explainAdoptSkip, type AdoptSkipReason } from "./adopt-auto.ts";
+import { tabRef } from "../domain/role.ts";
 
 export type ManageScope =
 	| { kind: "managed"; record: TabRecord; source: "dispatched" | "manual" | "attached" | "auto-adopted" }
@@ -153,7 +154,7 @@ export function detachPlan(records: TabRecord[], windowId: string): DetachPlan {
 		return {
 			ok: false,
 			error:
-				`${rec.label} (${windowId}) is ${sourceLabel(rec)}-managed — /detach only excludes auto-adopted windows. ` +
+				`${tabRef(rec)} is ${sourceLabel(rec)}-managed — /detach only excludes auto-adopted windows. ` +
 				`Use tab_close / /tabs to dispose of it, or leave it be.`,
 		};
 	}

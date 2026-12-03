@@ -189,17 +189,17 @@ test("三缺陷② 活窗在但角色不合格：runRoute 如实报错含引导�
 	}
 });
 
-test("三缺陷③ 同 label 两窗：歧义报错列 project + windowId，引导直达", () => {
+test("三缺陷③ 同 label 两窗：歧义报错列 project + tab id，引导直达", () => {
 	const live = new Set(["@0", "@79"]);
 	const records = [
-		rec({ windowId: "@0", label: "pi", project: "/opt/workspace/steward" }),
-		rec({ windowId: "@79", label: "pi", project: "/proj/x" }),
+		rec({ windowId: "@0", label: "pi", project: "/opt/workspace/steward", tabId: "T1" }),
+		rec({ windowId: "@79", label: "pi", project: "/proj/x", tabId: "T79" }),
 	];
 	const r = resolveRouteTarget(records, "pi", live);
 	assert.equal(r.ok, false);
 	assert.match(r.error, /ambiguous label pi/);
-	assert.match(r.error, /@0, \/opt\/workspace\/steward/);
-	assert.match(r.error, /@79, \/proj\/x/);
+	assert.match(r.error, /T1.*\/opt\/workspace\/steward/s);
+	assert.match(r.error, /T79.*\/proj\/x/s);
 	assert.match(r.error, /route by tab id/);
 });
 

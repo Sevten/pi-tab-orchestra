@@ -22,7 +22,7 @@ process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
 import {openRegistry, type TabRecord} from "../domain/registry.ts";
 import {resolveRole, roleSetPatch} from "../domain/role.ts";
 import { resolveRouteTarget, routeRoleEligible, routeRoleRejectError } from "../tools/route.ts";
-import { setTabRole, isRoleAction, normalizeRoleWindowId, ROLE_ACTIONS, type RoleOpDeps } from "../domain/role.ts";
+import { setTabRole, isRoleAction, normalizeWindowRef, ROLE_ACTIONS, type RoleOpDeps } from "../domain/role.ts";
 import { isPmRoleRow } from "../domain/scope.ts";
 
 const rec = (over: Partial<TabRecord> = {}): TabRecord => ({
@@ -87,7 +87,7 @@ describe("阶段一②：一项目一管家（setTabRole 硬拒 + --force 接管
 		const out = await setTabRole(deps, "@1", "pm", "agent:tab_role", { force: true });
 		assert.ok(out.ok);
 		assert.equal(out.level, "warning");
-		assert.match(out.message, /force takeover: old PM role "b" \(@2\) demoted to worker/);
+		assert.match(out.message, /force takeover: old PM role b demoted to worker/);
 		assert.ok(deps.patched.some((p) => p.role === "worker"), "旧行降 worker patch 在案");
 	});
 	test("--force 接管留痕：system(role-set) 事件含 --force takeover 署名", async () => {
@@ -218,9 +218,9 @@ describe("阶段一⑤：看板身份/过滤域与 registry 行现势一致（is
 });
 
 describe("/role 命令周边（口径更新）", () => {
-	test("normalizeRoleWindowId：@ 前缀可省略（/role 传统）", () => {
-		assert.equal(normalizeRoleWindowId("@3"), "@3");
-		assert.equal(normalizeRoleWindowId("3"), "@3");
+	test("normalizeWindowRef：@ 前缀可省略（/role 传统）", () => {
+		assert.equal(normalizeWindowRef("@3"), "@3");
+		assert.equal(normalizeWindowRef("3"), "@3");
 	});
 	test("system(role-set) 事件留痕", async () => {
 		const KEY = "PI_TAB_ORCHESTRA_STATE_ROOT";

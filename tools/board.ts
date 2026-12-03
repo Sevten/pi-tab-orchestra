@@ -17,6 +17,7 @@ import { LIST_TABS_DESCRIPTION } from "../dispatch/templates.ts";
 import { insideTmux, unmanagedPiWindows } from "../infra/tabs.ts";
 import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { sourceLabel } from "../infra/manage-scope.ts";
+import { tabRef } from "../domain/role.ts";
 import {openRegistry} from "../domain/registry.ts";
 import { resolveTabAddress, type AddressableRow } from "../domain/tab-address.ts";
 import {resolveRole} from "../domain/role.ts";
@@ -128,7 +129,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				createdAt: t.createdAt,
 			}));
 			const unmanagedNote = unmanaged.length
-				? `\n(+${unmanaged.length} excluded pi window(s) (user /detach or PI_PPS_UNMANAGED_WINDOWS): ${unmanaged.map((w) => `${w.windowId} ${w.name}`).join(", ")} — not managed, not on the board; /attach <windowId> re-adopts one)`
+				? `\n(+${unmanaged.length} excluded pi window(s) (user /detach or PI_PPS_UNMANAGED_WINDOWS): ${unmanaged.map((w) => w.name).join(", ")} — not managed, not on the board; /attach <windowId> re-adopts one (input side accepts the window id; see tmux window list for ids))`
 				: "";
 			return textResult(
 				(lines.length ? JSON.stringify(lines, null, 2) : "No managed tabs.") + unmanagedNote,
@@ -328,7 +329,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 						if (!("error" in byId)) return readAndRender(byId.sessionFile, tab.label ?? tab.windowId, tab.sessionId);
 					}
 					return textResult(
-						`Error: tab ${tab.label ?? tab.windowId} has no session file recorded` +
+						`Error: tab ${tabRef(tab)} has no session file recorded` +
 							(sourceLabel(tab) === "自动"
 								? " (auto-adopted while its session could not be identified — honest degradation, no session was guessed)."
 								: "."),
@@ -442,7 +443,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				const ownership = await (await import("../board/board.ts")).refreshOwnershipContext();
 				const annotated = annotateSnapshotRunning(records, snapOrigin, ownership);
 				// 补录二十二②：行级筛选（label 前缀 / 五态 / q 模糊），AND 组合；
-				// 零命中一句明示。默认无参 = 现状不过滤。渲染核心不动（@114 域）。
+				// 零命中一句明示。默认无参 = 现状不过滤。渲染核心不动（归属见 docs/DESIGN-final 对应拍板）。
 				const f = { label: params.label, status: params.status, q: params.q };
 				const filterErr = validateBoardFilter(f);
 				if (filterErr) return textResult(`Error: ${filterErr}`);

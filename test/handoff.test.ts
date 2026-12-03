@@ -56,7 +56,9 @@ test("resolveHandoffTarget：歧义 → 候选列表；无命中 → 错误", ()
 
 test("candidateLines：manual 标注", () => {
 	const lines = candidateLines([mk({ manual: true })]);
-	assert.match(lines[0], /@1  web-1a2b3c4d  web  \(manual\)/);
+	// winid-residue 单：候选行 = T 号/label + project（窗 id 不示人）。
+	assert.match(lines[0], /web-1a2b3c4d  web  \(manual\)/);
+	assert.ok(!lines[0].includes("@1"));
 });
 
 test("buildHandoffBrief：机械骨架 + userNotes 分节；缺项自降级", () => {

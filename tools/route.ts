@@ -39,7 +39,7 @@ import { resolveStewardRef } from "../core/breadcrumbs.ts";
 export { resolveStewardRef };
 import type { ExtensionState, RegistryApi, TmuxApi } from "../context.ts";
 import type { TabRecord } from "../domain/registry.ts";
-import {resolveRole, roleSetPatch} from "../domain/role.ts";
+import {resolveRole, roleSetPatch, tabRef} from "../domain/role.ts";
 import { pmRoleHolder } from "../core/guards.ts";
 import { demoteExistingPmRoles } from "./spawn.ts";
 
@@ -170,11 +170,13 @@ export function resolveRouteTarget(
 	if (/^T\d+$/.test(t)) {
 		const byTab = alive.filter((r) => r.tabId === t && !r.releasedAt);
 		if (byTab.length === 1) return { ok: true, record: byTab[0]! };
+		// winid-residue 单：候选清单 = T 号/label 形态（窗 id 不示人）。
+		const liveRefList = alive.map((r) => tabRef(r as { label?: string; tabId?: string })).join(", ") || "(none)";
 		return {
 			ok: false,
 			error:
-				`no live window ${t} (window id not in the live set — the tab is gone, dead, or never registered). ` +
-				`Live windows: ${aliveWindowIds.size > 0 ? [...aliveWindowIds].join(", ") : "(none)"}.`,
+				`no live tab ${t} (tab id not in the live set — the tab is gone, dead, or never registered). ` +
+				`Live tabs: ${liveRefList}.`,
 		};
 	}
 
@@ -219,7 +221,7 @@ export function resolveRouteTarget(
 			error:
 				`ambiguous label ${t}: ` +
 				byLabelExact
-					.map((r) => `"${r.label}" (${r.windowId}, ${r.project})`)
+					.map((r) => `"${r.label}" (${tabRef(r)}, ${r.project})`)
 					.join(", ") +
 				" — route by tab id or the full project path instead.",
 		};
@@ -255,7 +257,7 @@ export function routeRoleEligible(record: Pick<TabRecord, "role">): boolean {
 /** 单记录捷径不合格时的 ambiguous 风格报错（角色修复单①：列候选 + 两条例外出路）。 */
 export function routeRoleRejectError(record: Pick<TabRecord, "role" | "project" | "label" | "windowId">): string {
 	return (
-		`ambiguous target: the only live tab for ${record.project} is "${record.label}" (${record.windowId}), ` +
+		`ambiguous target: the only live tab for ${record.project} is "${tabRef(record as { label?: string; tabId?: string })}", ` +
 		`which is a worker role (role=${resolveRole(record)}) — workers are never steward targets. ` +
 		"Pass the tab id/label of a PM-role tab explicitly, or set its role with /role first."
 	);
@@ -274,7 +276,7 @@ export function routePmRoleRequiredError(
 	project: string,
 ): string {
 	const live = records.filter((r) => r.project.replace(/[\\/]+$/, "") === project.replace(/[\\/]+$/, ""));
-	const listed = live.map((r) => `"${r.label}" (${r.windowId})`).join(", ");
+	const listed = live.map((r) => tabRef(r as { label?: string; tabId?: string })).join(", ");
 	return (
 		`Error: no PM role is live for ${project} — route by project path targets the project manager role only. ` +
 		`Live tab(s): ${listed || "(none)"}. Fix it either way: ` +
@@ -461,7 +463,7 @@ export async function runRoute(
 	let provisioned: ProvisionPlan["mode"] | undefined;
 	let demoted: { label: string; windowId: string; from: string }[] = [];
 	// 方案甲·角色目标校验（2026-11-24 拍板）：多活窗消歧后任意活窗均放行曾致误投
-	// 工人（adaptixc2 @137 实例）。口径：
+	// 工人（adaptixc2 误投实例，见 docs/DESIGN-final 对应拍板）。口径：
 	// - 项目路径寻址：只接受 PM——单 worker 记录（既有 routeRoleEligible 捷径）
 	//   与多活窗含 PM（pmRoleHolder 同尺）均按 PM 判；无 PM → 报错引导
 	//   （role:"pm" 建管家 / 直寻逃生门），绝不落供给（供给被 guard 20 拦）；
@@ -474,7 +476,7 @@ export async function runRoute(
 	if (!resolved.ok && !rolePm) {
 		const cands = liveCandidatesForTarget(records, normTarget, aliveWindowIds);
 		if (cands.length > 0) {
-			const listed = cands.map((c) => `"${c.label}" (${c.windowId}, ${c.project})`).join(", ");
+			const listed = cands.map((c) => `"${c.label}" (${tabRef(c)}, ${c.project})`).join(", ");
 			// 方案甲：路径寻址（非直寻）命中非 PM → PM 专用引导（role:"pm" 建管家 /
 			// 直寻逃生门）；label 寻址是用户显式指定，维持既有 ambiguous/引导口径。
 			const guidance = isDirectAddressing
@@ -687,7 +689,7 @@ export async function runRoute(
 		`Route chain recorded: 源 ${sourceLabel} / 经 ${sourceLabel} / 达 ${target.label}${targetSessionId ? ` (${targetSessionId})` : ""} — "back to the previous one" resolves mechanically from breadcrumbs.`,
 		focused
 			? "Focus switched directly to the target window (single hop)."
-			: `Focus switch FAILED (select-window ${target.windowId})${hasMessage ? "; the message is queued — focus manually (/tabs)." : "; focus manually (/tabs)."}`,
+			: `Focus switch FAILED${hasMessage ? "; the message is queued — focus manually (/tabs)." : "; focus manually (/tabs)."}`,
 	];
 	if (hasMessage) {
 		lines.push(
@@ -703,7 +705,7 @@ export async function runRoute(
 		lines.push(
 			`Fresh PM role created (role="pm") for ${target.project}` +
 				(demoted.length
-					? `; previous PM role(s) demoted to worker in the same action: ${demoted.map((d) => `"${d.label}" (${d.windowId}, was ${d.from})`).join(", ")}`
+					? `; previous PM role(s) demoted to worker in the same action: ${demoted.map((d) => tabRef(d as { label?: string; tabId?: string }) + (d.from ? `, was ${d.from}` : "")).join(", ")}`
 					: "") +
 				".",
 		);

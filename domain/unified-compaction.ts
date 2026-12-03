@@ -216,7 +216,7 @@ export function createUnifiedCompaction(deps: UnifiedCompactionDeps) {
 					// 真压缩：结果（原生摘要+审计附录）经压缩事件落盘。compact 的异步失败
 					//（如「Already compacted / Nothing to compact / session too small」）
 					// 不会同步抛，必须经 onError 接住，否则用户只见"已发起"却无压缩
-					//（fire-and-forget 静默吞错，@95 诊断 2026-11-08）。
+					//（fire-and-forget 静默吞错，诊断 2026-11-08 见 docs/DESIGN-final 对应拍板）。
 					ctx.compact({
 						onError: (error: Error) => {
 							unifiedNextCompactAt = 0; // 失败：撤销拦截标志，不劫持原生压缩
