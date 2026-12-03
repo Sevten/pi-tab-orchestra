@@ -15,7 +15,7 @@
  * 基线冻结与「变化不丢」语义由四锚点机制独立承担（本模块只管准入布尔位，不碰判变基线）：
  * off 期间锚点不触发即基线不动；切 on 后第一个合格 tick 按四锚点口径比对带出积压变化。
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveStateRoot } from "./dispositions.ts";
 import { emitEvent } from "../core/events.ts";
@@ -195,6 +195,6 @@ export function resetUnattendedForTest(root = resolveStateRoot()): void {
 	lastBy = "default";
 	lastMtime = undefined;
 	try {
-		import("node:fs").then((fs) => fs.unlinkSync(unattendedFilePath(root)));
+		unlinkSync(unattendedFilePath(root));
 	} catch { /* 不存在即目标态 */ }
 }
