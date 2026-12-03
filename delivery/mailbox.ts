@@ -328,7 +328,7 @@ export function deleteMail(dir: string, id: string): void {
  *  邮箱是全体 pi 进程共享的，而每个进程的「已知集合」只含自己的会话——
  *  真机实证：verify tab 的投递（origin 仍活着且正在 3s 轮询）落地 10 秒内
  *  被另一个进程的清收拍作废（unknown-origin）→ origin 永远收不到 deliver
- *  事件（@69 失账的另一半）。邮件文件名带落地毫秒时间戳，据此机械判定。 */
+ *  事件（失账另一半，见 docs/DESIGN-final 对应拍板）。邮件文件名带落地毫秒时间戳，据此机械判定。 */
 export const SWEEP_GRACE_MS = 30_000;
 
 /**

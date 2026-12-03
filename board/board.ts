@@ -483,7 +483,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	// 本会话行窗 id 回填（board-assembly-regression 单②）：spawn 前本会话行可能在
 	// ownership 刷新之前渲染（refreshOwnershipContext fire-and-forget 未落地），
 	// windowIdByLabel 无本行 → 归属判定 verdict=fresh，行进历史区而非活窗区——
-	// spawn 后首拍看板新工人行缺失（@106 实证）。本会话窗 id 由 TMUX_PANE 自证：
+	// spawn 后首拍看板新工人行缺失（实证，见 docs/DESIGN-final 对应拍板）。本会话窗 id 由 TMUX_PANE 自证：
 	// 取数层回填行 windowId + ownership.windowIdByLabel 补本行映射，归属判定
 	// verdict 即 window（活窗区），与 registry 现势对齐（不猜不硬编：TMUX_PANE
 	// 缺失/registry 无本窗行/快照集合无此行 = 不动）。
@@ -1443,7 +1443,7 @@ let lastStructureKey = "";
  * 唤醒主体限定（§5.0 P0，2026-11-11 实证）：**空闲唤醒只属于 origin。**被派遣 tab
  * （PI_TAB_ORCHESTRA_TAB 在身）是「被观察对象」，不启动 idle 推送、不做搭便车——
  * 否则它每次交活产生的 deliver 进它自己的看板，判变→自我唤醒→再交活，10 分钟一次
- * 无限回路（@130 现场实证：待处置 1→7 全是自己被自己叫醒产生的回复）。tab 侧保留
+ * 无限回路（现场实证：待处置 1→7 全是自己被自己叫醒产生的回复）。tab 侧保留
  * /tab-board 手动查询。
  */
 let dispatchedTab = false; // 仅统计/兼容保留：唤醒权已改按角色判定（idleRoleGate）
@@ -1910,7 +1910,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			})
 			.filter((k) => k !== "")
 			.sort();
-		// board-scope（@97 单）→ 2026-11-23 三修⑤修订：水位行**不入指纹**。收窄域内
+		// board-scope（单见 docs/DESIGN-final）→ 2026-11-23 三修⑤修订：水位行**不入指纹**。收窄域内
 		// 他项目行变化只在水位行计数体现，而水位行入指纹会把「可见不可打扰」又变成
 		// 「被唤醒」——语义冲突。水位行已整体退役（2026-11-24），该冲突随之消解（lastPushedBoardText
 		// 已含），指纹只认域内血缘行。

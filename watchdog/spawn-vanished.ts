@@ -1,6 +1,6 @@
 /**
  * spawn-vanished — 第六信号：worker 出生即失踪检测（spawn-vanished-signal 单，
- * 2026-11-28 用户拍板，源于 @53·watchdog-attribution 实证：worker spawn 后在
+ * 2026-11-28 用户拍板，源于 watchdog-attribution 排查实证（见 docs/DESIGN-final 对应拍板）：worker spawn 后在
  * 扩展 session_start 完成前秒死——快照未建、任务书未消费 → 五信号全无数据源，
  * 异常体系结构性不可见）。
  *

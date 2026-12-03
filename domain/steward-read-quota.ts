@@ -1,7 +1,7 @@
 /**
  * steward-read-quota — steward跨项目 read 配额（2026-11-20 用户拍板）。
  *
- * 背景：@80 给 steward 加 M1 豁免后用户复核拍板 M1 豁免过宽（steward 可直接改
+ * 背景：早先给 steward 加 M1 豁免后（见 docs/DESIGN-final 对应拍板）用户复核拍板 M1 豁免过宽（steward 可直接改
  * 他项目文件 = 绕过管家实施），收窄为：M1 处 steward 的 write/edit/bash/powershell
  * 恢复拦截（与其他会话一致）；`read` 走**配额放行**——保留轻量查看他项目回答用户的
  * 能力，超配额后拒 + 引导（route 召集该项目管家或由管家代查）。

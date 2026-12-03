@@ -443,7 +443,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				const ownership = await (await import("../board/board.ts")).refreshOwnershipContext();
 				const annotated = annotateSnapshotRunning(records, snapOrigin, ownership);
 				// 补录二十二②：行级筛选（label 前缀 / 五态 / q 模糊），AND 组合；
-				// 零命中一句明示。默认无参 = 现状不过滤。渲染核心不动（@114 域）。
+				// 零命中一句明示。默认无参 = 现状不过滤。渲染核心不动（归属见 docs/DESIGN-final 对应拍板）。
 				const f = { label: params.label, status: params.status, q: params.q };
 				const filterErr = validateBoardFilter(f);
 				if (filterErr) return textResult(`Error: ${filterErr}`);

@@ -144,7 +144,7 @@ export interface TabMarkerLike {
 /**
  * caller 身份单一 resolver（board-ledger-unify 单①）：注入链（pushBoard）与
  * 工具链（tab_board）此前各自拼 sid/self/selfExclude——两链取数前置参数集
- * 曾分叉（@71 根因），归一边界含「取数前置参数」。本函数是两链共用的唯一
+ * 曾分叉（根因见 docs/DESIGN-final 对应拍板），归一边界含「取数前置参数」。本函数是两链共用的唯一
  * 身份装配出口：
  * - sid 统一为 `lastSessionId ?? ctx.getSessionId()`（注入链既有 /new 安全网
  *   口径；工具链以 ctx 为真值传入，调用方注入 lastSessionId 后两链同序）；

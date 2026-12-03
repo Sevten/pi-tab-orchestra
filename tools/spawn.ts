@@ -487,8 +487,8 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			// M2 召集制越界拒绝（补录六十二拍板 + convocation-spawn-firsttouch
 			// 2026-11-28 改写）：PM/worker向 sameHome 之外的任何目录 spawn 被拒
 			// +引导（建管家走 route role:"pm" 用户通道；派工 route 召集管家或上交
-			// 大管家）——不再以 registry 在册为条件，无主项目首触即拦（@37 实证
-			// 修复）。route 自动供给建管家走 runRoute 的 supply 通路不经过此处，
+			// 大管家）——不再以 registry 在册为条件，无主项目首触即拦（实证修复
+			// 见 docs/DESIGN-final 对应拍板）。route 自动供给建管家走 runRoute 的 supply 通路不经过此处，
 			// 不受影响；非角色普通会话行为不变。
 			const convoTabs = s.registry.reconcile(await s.tmux.listWindows());
 			const convoErr = convocationSpawnError(convoTabs, {

@@ -463,7 +463,7 @@ export async function runRoute(
 	let provisioned: ProvisionPlan["mode"] | undefined;
 	let demoted: { label: string; windowId: string; from: string }[] = [];
 	// 方案甲·角色目标校验（2026-11-24 拍板）：多活窗消歧后任意活窗均放行曾致误投
-	// 工人（adaptixc2 @137 实例）。口径：
+	// 工人（adaptixc2 误投实例，见 docs/DESIGN-final 对应拍板）。口径：
 	// - 项目路径寻址：只接受 PM——单 worker 记录（既有 routeRoleEligible 捷径）
 	//   与多活窗含 PM（pmRoleHolder 同尺）均按 PM 判；无 PM → 报错引导
 	//   （role:"pm" 建管家 / 直寻逃生门），绝不落供给（供给被 guard 20 拦）；

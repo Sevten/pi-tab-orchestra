@@ -125,7 +125,7 @@ export interface TabRecord {
 	label: string;
 	/** 归属 sessionId（2026-11-16 标签碰撞修复）：快照行携带；看板叠加按 sessionId 精确取投影行。 */
 	sessionId?: string;
-	/** 派遣血缘（@103 回归修复单，2026-11-22）：投影 spawn 事件 originSessionId 回填，
+	/** 派遣血缘（回归修复单，2026-11-22；见 docs/DESIGN-final 对应拍板）：投影 spawn 事件 originSessionId 回填，
 	 *  board-scope 血缘判据（行 originSessionId === 本会话会话 id）的取数面。 */
 	originSessionId?: string;
 	/** 项目名（cwd basename）。 */
@@ -1604,7 +1604,7 @@ export function renderBoard(records: TabRecord[], opts?: BoardRenderOpts): strin
  * **段集形态（wake-gate-source-unify 单②，2026-11-29 用户拍板「不要只记 hash」）：**
  * `boardChangeSegments` 返回稳定段集（rows/live/debt/hist/debtN/liveN…），
  * `boardChangeKey` = 同一次计算的 hash——判定用 hash、留痕用 `diffChangeSegments`
- * 的段级 diff 原文（`+pending:19→21`、`-@11|空闲`）；diff 必须由判定用的同一份段集
+ * 的段级 diff 原文（`+pending:19→21`、`-<行键>|空闲`）；diff 必须由判定用的同一份段集
  * 算出（双真值源禁止）。字段名稳定，段值可截断。
  */
 export interface BoardChangeSegments {

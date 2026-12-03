@@ -179,7 +179,7 @@ export function callerRole(
  * 目标是否越界（M2 PM/worker 判定，convocation-spawn-firsttouch 2026-11-28 改写）：
  * 拦截 = 目标不与本会话项目同家（sameHome 之外一律 foreign，不再以 registry
  * 在册为条件——原 knownProjects 清单口径下无主项目首触天然不拦，与补录
- * 六十二「删除无管家项目回退跨项目 tab_spawn」拍板相抵触，@37 实证漏拦）。
+ * 六十二「删除无管家项目回退跨项目 tab_spawn」拍板相抵触，实证漏拦见 docs/DESIGN-final 对应拍板）。
  * 无角色项目身份（steward/none）→ false（steward 另有 stewardBlockedTarget
  * 全拦，none 非角色行为不变）。knownProjects 快路径保留作文案增强用。
  */
