@@ -22,6 +22,7 @@
  */
 import { emitEvent } from "../core/events.ts";
 import { type TabRecord, openRegistry } from "./registry.ts";
+import { sameRepo } from "./repo-identity.ts";
 import { backfillForRoleWrite, emitBackfillEvent, type OwnIdentityFacts } from "./role-identity-backfill.ts";
 import { rolePmIdempotentCheck } from "./liveness.ts";
 
@@ -406,11 +407,10 @@ export function workerSpawnBlockers(
 	project: string,
 	callerSessionId?: string,
 ): TabRecord[] {
-	const key = project.replace(/\/+$/, "") || "/";
 	return tabs.filter(
 		(t) =>
 			!t.releasedAt &&
-			(t.project.replace(/\/+$/, "") || "/") === key &&
+			sameRepo(t.project, project) &&
 			!(
 				callerSessionId &&
 				(t.sessionId === callerSessionId ||
@@ -431,11 +431,10 @@ export function callerIsProjectPm(
 	callerSessionId: string | undefined,
 ): boolean {
 	if (!callerSessionId) return false;
-	const key = project.replace(/\/+$/, "") || "/";
 	return tabs.some(
 		(t) =>
 			!t.releasedAt &&
-			(t.project.replace(/\/+$/, "") || "/") === key &&
+			sameRepo(t.project, project) &&
 			(t.sessionId === callerSessionId ||
 				(t.sessionFile?.includes(callerSessionId) ?? false)) &&
 			t.role === "pm",

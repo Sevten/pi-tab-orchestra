@@ -24,6 +24,7 @@ import {type TabRecord} from "./registry.ts";
 import {resolveRole} from "./role.ts";
 import {guardWindowActive} from "./guard-off.ts";
 import {emitEvent} from "../core/events.ts";
+import {sameRepo} from "./repo-identity.ts";
 import {STATE_ROOT, STATE_ROOT_ENV_VAR} from "./snapshot.ts";
 void resolveRole;
 
@@ -193,6 +194,9 @@ export function isForeignProject(
 	// 2026-11-30 拍板收窄：projects 域外（/tmp、$HOME、ops/services/research 等）
 	// 一律不拦——PM 查证自家 /tmp worktree 属合法回路。
 	if (!inProjectsDomain(t)) return false;
+	// path-identity-unify（2026-12-04）：本仓 worktree/枢纽根/code/（sameRepo 归一）
+	// 同仓互认，不再因 spawn 路径形态（枢纽根⇄code/⇄worktree）互判 foreign。
+	if (sameRepo(t, role.project)) return false;
 	if (sameHome(t, role.project)) return false; // 同家（含子目录）放行，其余一律 foreign
 	// 域内且非同家：仅该项目在册（存在管家）才拦；无主项目首触不拦（拍板）。
 	return knownProjects(tabs).includes(projectsDomainKey(t)!);
@@ -280,7 +284,7 @@ export function stewardBlockedTarget(
 	targetPath: string,
 ): boolean {
 	const t = strip(targetPath);
-	if (sameHome(t, roleProject)) return false; // 同家（含子目录）放行（缺陷①）
+	if (sameRepo(t, roleProject)) return false; // 同仓（含子目录/worktree，path-identity-unify）放行
 	return knownProjects(tabs).includes(t);
 }
 
