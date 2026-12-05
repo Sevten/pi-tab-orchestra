@@ -383,6 +383,45 @@ export function syncDeliveryToLedger(rec: {
 	withDeliveryLedgerLock(origin, write);
 }
 
+/**
+ * dead-letter 入账（delivery-routing-fix 单②，2026-12-06）：无 PM 在位的投递
+ * dead-letter 不再双盲——台账落一条可见记录（disposition 默认「待处置」，
+ * note 标注 dead-letter 成因），PM 侧 tab_ledger/tab_board 可见、可显式处置。
+ * 归属会话 = "unknown"：无 PM 在位时投递没有合法 origin，不能谎称归属；
+ * 台账统一落 unknown 桶（合并读天然扫到）。幂等：同 id 已在则跳过。
+ * 写失败由调用方 debugLog（不阻断主流程，fail-open 与 syncDeliveryToLedger 同口径）。
+ */
+export function recordDeadLetterToLedger(i: {
+	id: string;
+	tab: string;
+	sessionId: string;
+	kind?: string;
+	summary?: string;
+	note?: string;
+	at: string;
+}): void {
+	const origin = "unknown"; // 无 PM 在位：无合法归属会话，台账统一落 unknown 桶
+	const write = (): void => {
+		const ledger = loadDeliveryLedger(origin);
+		if (ledger.deliveries[i.id]) return; // 幂等
+		const rec = recordDelivery(
+			ledger,
+			{
+				id: i.id,
+				tab: i.tab,
+				sessionId: i.sessionId,
+				kind: i.kind ?? "结论",
+				...(i.summary ? { summary: i.summary } : {}),
+				settledAt: i.at,
+			},
+			i.at,
+		);
+		if (i.note) rec.note = i.note;
+		saveDeliveryLedger(origin, ledger);
+	};
+	withDeliveryLedgerLock(origin, write);
+}
+
 /* ------------------------------------------------------------------ */
 /* 懒注入预算折叠（COMM-ARCH-V2 §8-2 建议值 + §7 机械折叠）             */
 /* ------------------------------------------------------------------ */
