@@ -24,6 +24,7 @@ import { projectKey } from "./project-key.ts";
 import { isTestEnv } from "../core/test-guard.ts";
 import { statSync } from "node:fs";
 import { relation, type Caller, type Relation, type RelationFacts, type RowTarget } from "./relation.ts";
+import { productionFacts } from "./relation-facts.ts";
 import { sameRepo } from "./repo-identity.ts";
 import { gate } from "./gates.ts";
 
@@ -453,7 +454,7 @@ export function filterWakeRowsByScope<
 			project: scope.project,
 			role: "pm",
 		},
-		facts: {},
+		facts: productionFacts(), // OWN_WORKER 以投递台账为源（fail-closed 缺省）
 	};
 	return base.filter((t) => {
 		// 行 project 反查链（registry 反查缺行时投影行自带 project 兑底，board.ts 同款）。
@@ -504,7 +505,7 @@ export function filterBoardRowsByScope<
 			project: home,
 			role: "pm",
 		},
-		facts: {},
+		facts: productionFacts(), // OWN_WORKER 以投递台账为源（fail-closed 缺省）
 	};
 	const filtered = rows.filter((r) => {
 		const rowAs = r as { sessionId?: string; project?: string; role?: string; sessionId0?: string };

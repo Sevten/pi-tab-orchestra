@@ -26,6 +26,7 @@
 import { sameProject, guardEnabled, sessionHomeProject, selfProject, stewardHomeProject } from "./convocation.ts";
 import { relation } from "./relation.ts";
 import { gate } from "./gates.ts";
+import { productionFacts } from "./relation-facts.ts";
 
 /** registry 行的只读投影（TabRecord 子集，测试可注入）。 */
 export interface ActionRegistryRow {
@@ -139,7 +140,7 @@ export function checkHandsOnTarget(
 	const rel = relation(
 		{ sessionId: opts.callerSessionId, ...(opts.callerProject ? { project: opts.callerProject } : {}) },
 		{ kind: "row", ...(row.sessionId ? { sessionId: row.sessionId } : {}), ...(row.project ? { project: row.project } : {}) },
-		{},
+		productionFacts(), // OWN_WORKER 以投递台账为源（fail-closed：台账无记录不给）
 		env,
 	);
 	if (g.allow.includes(rel)) return undefined;
