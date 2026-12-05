@@ -21,6 +21,7 @@ import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileS
 import { join } from "node:path";
 import { readEvents, resolveEventsRoot, type TabEvent } from "../core/events.ts";
 import { projectKey } from "./project-key.ts";
+import { identityKeyOf } from "./identity-key.ts";
 export type { TabEvent };
 
 /* ------------------------------------------------------------------ */
@@ -126,11 +127,20 @@ export function tabLevelReadNeeded(
 export function projectionRowFor(
 	proj: Projection | undefined,
 	ref: { label: string; sessionId?: string | null },
+	/** identity-key-unify 单（2026-12-05）：sessionId → registry 现势 label 映射。
+	 *  在场且行 sessionId 命中时，行 tab 显示名归一为 registry 现势名（症状①：
+	 *  同 sessionId 旧窗名与新 label 双名分行——行键已同，显示名归一后 join 同名）。
+	 *  缺省 = 不改写（纯函数，行为同旧版）。 */
+	labelBySession?: ReadonlyMap<string, string>,
 ): ProjectionTab | undefined {
 	if (!proj) return undefined;
 	if (ref.sessionId) {
 		const t = proj.tabs.get(ref.sessionId);
-		if (t) return t;
+		if (t) {
+			const latest = labelBySession?.get(ref.sessionId);
+			if (latest && t.tab !== latest) t.tab = latest;
+			return t;
+		}
 	}
 	let best: ProjectionTab | undefined;
 	for (const t of proj.tabs.values()) {
@@ -221,6 +231,62 @@ export interface FoldOptions {
 	selfOrigin?: string;
 }
 
+/**
+ * identity-key-unify 单（2026-12-05）：fold 行构造与归并辅助（自 ensure 抽出，
+ * 供同身份双名归并复用）。createTabRow 建空行；mergeTabRow 把 legacy 行全字段
+ * 并入主键行后从 tabs 删除（dropKey = legacy 行原键；undefined = 调用方自删）。
+ */
+function createTabRow(
+	tabs: Map<string, ProjectionTab>,
+	key: string,
+	e: TabEvent,
+): ProjectionTab {
+	const t: ProjectionTab = {
+		tab: e.tab ?? "_",
+		...(e.sessionId ? { sessionId: e.sessionId } : {}),
+		phase: "running",
+		unacked: new Map(),
+		readDeliveryIds: new Set(),
+		lastDisposition: new Map(),
+		lastDispositionAt: new Map(),
+		voidedIds: new Set(),
+		deliverCount: 0,
+		ackCount: 0,
+		downlinkCount: 0,
+		consumeCount: 0,
+		outstandingDownlink: 0,
+	};
+	tabs.set(key, t);
+	return t;
+}
+
+function mergeTabRow(
+	t: ProjectionTab,
+	legacy: ProjectionTab,
+	tabs: Map<string, ProjectionTab>,
+	dropKey: string | undefined,
+): void {
+	for (const [id, u] of legacy.unacked) if (!t.unacked.has(id)) t.unacked.set(id, u);
+	for (const id of legacy.readDeliveryIds) t.readDeliveryIds.add(id);
+	for (const [id, d] of legacy.lastDisposition) if (!t.lastDisposition.has(id)) t.lastDisposition.set(id, d);
+	for (const [id, at] of legacy.lastDispositionAt) if (!t.lastDispositionAt.has(id)) t.lastDispositionAt.set(id, at);
+	for (const id of legacy.voidedIds) t.voidedIds.add(id);
+	t.deliverCount += legacy.deliverCount;
+	t.ackCount += legacy.ackCount;
+	t.downlinkCount += legacy.downlinkCount;
+	t.consumeCount += legacy.consumeCount;
+	t.outstandingDownlink += legacy.outstandingDownlink;
+	if (legacy.phase !== "running") {
+		t.phase = legacy.phase;
+		if (legacy.lastExitAt) t.lastExitAt = legacy.lastExitAt;
+	}
+	if (legacy.lastReadAt && (!t.lastReadAt || legacy.lastReadAt > t.lastReadAt)) t.lastReadAt = legacy.lastReadAt;
+	if (legacy.startedAt && (!t.startedAt || legacy.startedAt < t.startedAt)) t.startedAt = legacy.startedAt;
+	if (legacy.goal && !t.goal) t.goal = legacy.goal;
+	if (legacy.lastInterventionAt && (!t.lastInterventionAt || legacy.lastInterventionAt > t.lastInterventionAt)) t.lastInterventionAt = legacy.lastInterventionAt;
+	if (dropKey !== undefined && tabs.get(dropKey) === legacy) tabs.delete(dropKey);
+}
+
 export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Projection {
 	const now = opts.now ?? Date.now();
 	// 自伤豁免归属判据（假唤醒修复单 C）：局部量，fold 循环内逐事件判定。
@@ -229,7 +295,9 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 	const staleMs = opts.receiptStaleMs ?? RECEIPT_STALE_MS_DEFAULT;
 	// 2026-11-16 标签碰撞修复：行键从 label 改为 sessionId（缺失退回 label 兼容旧事件）。
 	// 同 label 两代 tab（回落标签碰撞实测）此前折进同一行，旧窗 Outcome/串到新单。
-	const keyOf = (e: TabEvent) => e.sessionId ?? e.tab ?? "_";
+	// identity-key-unify 单（2026-12-05）：键归一正本 = identityKeyOf（sessionId → tab
+	// → label 三层回落），fold 不再手写三层链；语义逐字不变，单一出处防漂移。
+	const keyOf = (e: TabEvent) => identityKeyOf({ sessionId: e.sessionId, tab: e.tab });
 	const tabs = new Map<string, ProjectionTab>();
 	// 出 N 口径（2026-11-11 修正）：sessionId → 行键（由生命周期事件建立；downlink/consume
 	// 事件的 sessionId 是收方 tab、tab 字段是发方 label，不得据此建映射）。
@@ -237,60 +305,51 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 	// downlinkId → 行键：consume 按 id 配对销账（数量差口径的缺陷即在此——consume 事件
 	// 可能落在另一项目日志，数量差永远失配）。
 	const pendingDown = new Map<string, string>();
+	// identity-key-unify 单：sessionId → 该会话事件出现过的 tab 名集（同身份双名
+	// 归并判据；旧名行无 sessionId 时凭名集归并进主键行）。
+	const namesBySession = new Map<string, Set<string>>();
 	const ensure = (e: TabEvent): ProjectionTab => {
-		// 行归属：sessionId 优先；无 sessionId 的事件（旧格式/离线 ack/system）附着到
-		// 同 label 唯一现存行，避免同一 tab 被拆成两行（sessionId 行 + label 行）。
+		// identity-key-unify 单（2026-12-05）：行归属 = identityKey（sessionId 主键）。
+		// 无 sessionId 事件（旧格式/离线 ack/system）：附着到同 tab 名唯一现存行，
+		// 否则同 tab 名唯一 sessionId 行（symptom ①：old-name events attach to the
+		// sessionId row of the same identity instead of opening a second name row）。
 		let k = keyOf(e);
 		if (!e.sessionId && e.tab) {
 			const matches = [...tabs.values()].filter((t) => t.tab === e.tab);
 			if (matches.length === 1) k = matches[0].sessionId ?? matches[0].tab;
 		}
 		let t = tabs.get(k);
-		if (!t) {
-			t = {
-				tab: e.tab ?? "_",
-				...(e.sessionId ? { sessionId: e.sessionId } : {}),
-				phase: "running",
-				unacked: new Map(),
-				readDeliveryIds: new Set(),
-				lastDisposition: new Map(),
-				lastDispositionAt: new Map(),
-				voidedIds: new Set(),
-				deliverCount: 0,
-				ackCount: 0,
-				downlinkCount: 0,
-				consumeCount: 0,
-				outstandingDownlink: 0,
-			};
-			tabs.set(k, t);
-		}
+		if (!t) t = createTabRow(tabs, k, e);
 		if (e.sessionId) {
 			t.sessionId = e.sessionId;
-			// 旧格式无 sessionId 行同 label 相遇：并入 sessionId 行后删除（重放确定性：
-			// 旧事件 at 在前，但需序无关）。
-			if (e.tab && e.tab !== k) {
-				const legacy = tabs.get(e.tab);
-				if (legacy && legacy !== t && !legacy.sessionId) {
-					for (const [id, u] of legacy.unacked) if (!t.unacked.has(id)) t.unacked.set(id, u);
-					for (const id of legacy.readDeliveryIds) t.readDeliveryIds.add(id);
-					for (const [id, d] of legacy.lastDisposition) if (!t.lastDisposition.has(id)) t.lastDisposition.set(id, d);
-					for (const [id, at] of legacy.lastDispositionAt) if (!t.lastDispositionAt.has(id)) t.lastDispositionAt.set(id, at);
-					for (const id of legacy.voidedIds) t.voidedIds.add(id);
-					t.deliverCount += legacy.deliverCount;
-					t.ackCount += legacy.ackCount;
-					t.downlinkCount += legacy.downlinkCount;
-					t.consumeCount += legacy.consumeCount;
-					t.outstandingDownlink += legacy.outstandingDownlink;
-					if (legacy.phase !== "running") {
-						t.phase = legacy.phase;
-						if (legacy.lastExitAt) t.lastExitAt = legacy.lastExitAt;
-					}
-					if (legacy.lastReadAt && (!t.lastReadAt || legacy.lastReadAt > t.lastReadAt)) t.lastReadAt = legacy.lastReadAt;
-					if (legacy.startedAt && (!t.startedAt || legacy.startedAt < t.startedAt)) t.startedAt = legacy.startedAt;
-					if (legacy.goal && !t.goal) t.goal = legacy.goal;
-					if (legacy.lastInterventionAt && (!t.lastInterventionAt || legacy.lastInterventionAt > t.lastInterventionAt)) t.lastInterventionAt = legacy.lastInterventionAt;
-					tabs.delete(e.tab);
+			// identity-key-unify 单：同身份双名归并（重放确定性：序无关）——本行 sessionId
+			// 在身时，把（a）其他 sessionId 相同的行（同身份跨 tab 名双行）、（b）tab 名
+			// ∈ 本会话曾用名集（namesBySession）的无主行，全部并入主键行后删除。
+			const names = namesBySession.get(e.sessionId) ?? new Set<string>();
+			if (e.tab) names.add(e.tab);
+			const merges: ProjectionTab[] = [];
+			const dropKeys: (string | undefined)[] = [];
+			for (const [key, other] of tabs) {
+				if (key === k || other === t) continue;
+				const sameSid = other.sessionId === e.sessionId;
+				const namelessAlias = !other.sessionId && other.tab !== undefined && names.has(other.tab);
+				if (sameSid || namelessAlias) {
+					merges.push(other);
+					dropKeys.push(key);
 				}
+			}
+			merges.forEach((legacy, i) => mergeTabRow(t, legacy, tabs, dropKeys[i]));
+		}
+		// identity-key-unify 单：本事件 tab 名记入其身份名集——有 sid 直记；无 sid
+		// 事件先记到 tab 键下（sessionRow 确立后由 sid 事件的归并段收敛）。
+		if (e.tab) {
+			const names = namesBySession.get(e.sessionId ?? e.tab) ?? new Set<string>();
+			if (!e.sessionId) {
+				// 无 sid：不臆断归属，只记 tab 自键（不污染他会话名集）。
+				namesBySession.set(e.tab, names);
+			} else {
+				names.add(e.tab);
+				namesBySession.set(e.sessionId, names);
 			}
 		}
 		return t;

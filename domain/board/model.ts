@@ -103,6 +103,9 @@ export interface BoardModelInput {
 	homeProject?: string;
 	foreignPmRegistryPath?: string;
 	foreignPmLabelMap?: Map<string, string>;
+	/** identity-key-unify 单（2026-12-05）：瘦身主键映射 sessionId→project。
+	 *  行有 sessionId 时主键对账；labelMap 保留为无 sid 考古行回落。 */
+	foreignPmSessionMap?: Map<string, string>;
 }
 
 export interface BoardModel {
@@ -129,7 +132,7 @@ export function buildBoardModel(input: BoardModelInput): BoardModel {
 		input.homeProject !== undefined &&
 		(input.foreignPmLabelMap
 			? // 引用形态判据与 board-render.ts renderBoard 内 slimByLabels 逐字同源
-				isForeignByLabels(r, input.foreignPmLabelMap, input.homeProject)
+				isForeignByLabels(r, input.foreignPmLabelMap, input.homeProject, input.foreignPmSessionMap)
 			: false);
 	const headerFace = view.filter((r) => !isForeign(r));
 	const changeSegs = boardChangeSegments(input.records, input.ownership, {
@@ -149,11 +152,12 @@ export function buildBoardModel(input: BoardModelInput): BoardModel {
 /** isForeignPmRoleRowByLabels 直引（model 层不复制判据；import 见下）。 */
 import { isForeignPmRoleRowByLabels } from "../scope.ts";
 function isForeignByLabels(
-	r: { project?: string; label?: string; registryLabel?: string },
+	r: { project?: string; label?: string; registryLabel?: string; sessionId?: string | null },
 	labelMap: Map<string, string>,
 	homeProject: string,
+	sessionMap?: Map<string, string>,
 ): boolean {
-	return isForeignPmRoleRowByLabels(r, labelMap, homeProject);
+	return isForeignPmRoleRowByLabels(r, labelMap, homeProject, sessionMap);
 }
 
 /* ------------------------------------------------------------------ */
@@ -195,6 +199,7 @@ export function renderBoardText(model: BoardModel, view: BoardView = {}): string
 		...(i.homeProject !== undefined ? { homeProject: i.homeProject } : {}),
 		...(i.foreignPmRegistryPath ? { foreignPmRegistryPath: i.foreignPmRegistryPath } : {}),
 		...(i.foreignPmLabelMap ? { foreignPmLabelMap: i.foreignPmLabelMap } : {}),
+		...(i.foreignPmSessionMap ? { foreignPmSessionMap: i.foreignPmSessionMap } : {}),
 		...(view.historyFold ? { historyFold: view.historyFold } : {}),
 	});
 }

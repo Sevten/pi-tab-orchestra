@@ -22,12 +22,15 @@ import { join } from "node:path";
 import { loadMergedDeliveryLedgerStrict, type DeliveryRecord } from "../domain/dispositions.ts";
 import { emitEvent, fixedStateRoot, readEvents } from "../core/events.ts";
 import { readProjection } from "../domain/projection.ts";
+import { identityKeyOf } from "../domain/identity-key.ts"; // identity-key-unify 单：身份归一键唯一出处
 import { assertNotProductionStateRoot } from "../core/test-guard.ts";
 
 /** 一条“账有、事件没有”的投递。 */
 export interface LostDelivery {
 	id: string;
 	tab: string;
+	/** identity-key-unify 单：聚合键主键（无则回落 tab 字符串）。 */
+	sessionId?: string;
 	kind: string;
 	settledAt: string;
 }
@@ -37,7 +40,7 @@ export interface LostDelivery {
  * 已作废（voided）记录不算缺失：它们本就不产生 deliver 事件（死信/无效来路）。
  */
 export function missingDeliveryEvents(
-	records: Iterable<Pick<DeliveryRecord, "id" | "tab" | "kind" | "settledAt"> & { voided?: unknown }>,
+	records: Iterable<Pick<DeliveryRecord, "id" | "tab" | "kind" | "settledAt"> & { voided?: unknown; sessionId?: string }>,
 	eventIds: Iterable<string>,
 ): LostDelivery[] {
 	const seen = new Set<string>();
@@ -47,7 +50,7 @@ export function missingDeliveryEvents(
 		if (!r?.id) continue;
 		if (r.voided) continue;
 		if (seen.has(r.id)) continue;
-		out.push({ id: r.id, tab: r.tab ?? "?", kind: r.kind ?? "?", settledAt: r.settledAt ?? "" });
+		out.push({ id: r.id, tab: r.tab ?? "?", kind: r.kind ?? "?", settledAt: r.settledAt ?? "", ...(r.sessionId ? { sessionId: r.sessionId } : {}) });
 	}
 	out.sort((a, b) => (a.settledAt < b.settledAt ? -1 : a.settledAt > b.settledAt ? 1 : 0));
 	return out;
@@ -153,7 +156,16 @@ export function reconcileDeliveryEvents(opts: { stateRoot?: string; now?: string
 export function deliveryReconcileLine(r: DeliveryReconcileResult): string | undefined {
 	if (r.skipped) return `账目核对不可用：${r.skipped}`;
 	if (r.missing.length === 0) return undefined;
-	const tabs = [...new Set(r.missing.map((m) => m.tab))].join(", ");
+	// identity-key-unify 单（2026-12-05）：聚合键 = identityKey（sessionId 主键，tab
+	// 字符串回落）——同 sessionId 双名不再渲染两个 tab 名，按身份一行计数；身份键
+	// 为 sessionId 时附首个 tab 名（显示别名，人读可辨）。
+	const byKey = new Map<string, string>();
+	for (const m of r.missing) {
+		const key = identityKeyOf({ sessionId: m.sessionId, tab: m.tab });
+		if (!byKey.has(key) && m.tab) byKey.set(key, m.tab);
+		else byKey.set(key, byKey.get(key) ?? key);
+	}
+	const tabs = [...byKey.values()].join(", ");
 	return `账目核对：${r.missing.length} 条投递缺事件（${tabs}）${r.reported > 0 ? ` · 本轮补报 ${r.reported} 条 reconcile 事件` : " · 已报过（同 id 不重复报）"}`;
 }
 
