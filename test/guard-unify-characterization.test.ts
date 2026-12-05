@@ -72,16 +72,16 @@ describe("特征化 · board-visible", () => {
 		assert.deepEqual(res.rows.map((r) => r.label), ["me-pm"]);
 	});
 
-	test("OWN_PROJECT（同项目/同仓嵌套）工人行可见（basename 归一）", () => {
+	test("OWN_PROJECT（同项目/同仓嵌套）工人行可见——步骤③后 code/ 行不再误杀（bug 修复面）", () => {
 		const res = filterBoardRowsByScope(
 			[
 				{ label: "own-worker", project: "pi-tab-orchestra" }, // basename 行（快照/事件口径）
 				{ label: "own-worker-abs", project: HUB + "/" }, // 绝对路径行
-				{ label: "own-code", project: CODE }, // code/ 子目录行——现状 basename 归一只比对末段「code」，此处是现行 bug（枢纽根 PM 看 code/ 工人被误杀），**不锁**
+				{ label: "own-code", project: CODE }, // code/ 子目录行——sameRepo 归一后可见（本单步骤③修复实证）
 			],
 			{ scope: pmScope, callerSessionId: ME, registryPath: "/nonexistent-registry" },
 		);
-		assert.deepEqual(res.rows.map((r) => r.label).sort(), ["own-worker", "own-worker-abs"], "code/ 子目录行现状被误杀（本 bug 不锁，步骤③接管）");
+		assert.deepEqual(res.rows.map((r) => r.label).sort(), ["own-code", "own-worker", "own-worker-abs"], "枢纽根 PM 看板可见自家 code/ 工人（任务书验收第①面）");
 	});
 
 	test("他项目管家行可见（isPmRoleRow 行身份对账）", () => {
@@ -99,7 +99,7 @@ describe("特征化 · board-visible", () => {
 		}
 	});
 
-	test("他项目工人行滤除（label 撞其 PM 的 auto-adopted 行现状误放——本 bug 不锁）", () => {
+	test("他项目工人行滤除——含 label 撞其 PM 的 auto-adopted 行（步骤③修复实证面）", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pps-ga-bv2-"));
 		const reg = join(dir, "tabs.json");
 		// registry：他项目 PM label=pi（撞名源），工人行 label=pi（auto-adopted 无 sessionId）
@@ -108,12 +108,12 @@ describe("特征化 · board-visible", () => {
 			row({ windowId: "@4", label: "pi", project: OTHER, sessionId: FOREIGN_W_SID }),
 		] }));
 		try {
-			// 无 sessionId 行 + label 与他项目 PM 记录撞名 → 现状误放（isPmRoleRow label 回落支）——不锁
+			// 无 sessionId 行 + label 与他项目 PM 记录撞名 → 步骤③后不得判 PM（无 sessionId 行不得判 PM）→ 滤除
 			const leaked = filterBoardRowsByScope([{ label: "pi", project: OTHER }], { scope: pmScope, callerSessionId: ME, registryPath: reg });
-			assert.equal(leaked.rows.length, 1, "现状：label 撞名无 sessionId 行误放（bug 不锁）");
+			assert.deepEqual(leaked.rows, [], "label 撞名无 sessionId 行不再误放（任务书验收第②面）");
 			// 两侧 sessionId 齐备 → 主键比对，工人行滤除
 			const filtered = filterBoardRowsByScope([{ label: "pi", project: OTHER, sessionId: FOREIGN_W_SID }], { scope: pmScope, callerSessionId: ME, registryPath: reg });
-			assert.deepEqual(filtered.rows, [], "有 sessionId 的他项目工人行滤除（已修面照锁）");
+			assert.deepEqual(filtered.rows, [], "有 sessionId 的他项目工人行滤除");
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -128,11 +128,12 @@ describe("特征化 · board-visible", () => {
 		assert.equal(filterBoardRowsByScope(rows, { scope: pmScope, globalRequested: true }).narrowed, false);
 	});
 
-	test("无 sessionId 行按 projectKey 判归属；同域行可见（含 role=pm 字段行直放）", () => {
+	test("无 sessionId 行按 sameRepo 判 OWN_PROJECT（同域行可见）；他项目 role=pm 行带 sessionId 才经行规则直放", () => {
 		const res = filterBoardRowsByScope(
 			[
-				{ label: "no-sid", project: "pi-tab-orchestra" }, // basename 归一命中本域
-				{ label: "role-field", project: OTHER, role: "pm" }, // 行自带 role=pm → 直放（现状判据 r.role === "pm"）
+				{ label: "no-sid", project: "pi-tab-orchestra" }, // basename 归一命中本域（sameRepo 接线归一）
+				{ label: "role-field", project: OTHER, role: "pm", sessionId: "foreign-pm-sess" }, // 他项目行自带 role=pm + sessionId → 行规则直放（现状判据 r.role === "pm"）
+				{ label: "role-field-nosid", project: OTHER, role: "pm" }, // 无 sessionId 行不得判 PM（步骤③ fail-closed）
 			],
 			{ scope: pmScope, callerSessionId: ME, registryPath: "/nonexistent-registry" },
 		);
@@ -162,9 +163,13 @@ describe("特征化 · wake-worthy", () => {
 		];
 		const kept = filterWakeRowsByScope(rows as never[], { scope: pmScope, ownSessionId: ME, projectByLabel: pByLabel });
 		assert.deepEqual(kept.map((t) => (t as { tab: string }).tab).sort(), ["own-worker"], "SELF 剔除 + 他项目行不进指纹（可见≠可打扰）");
-		// basename 反查形态（pByLabel 反查缺项）：code/ 不在反查表 → 保守剔除（现行失明口径）
+		// 反查 slug（code）命中调用者仓内真实目录 → 仓归一判定命中本域（步骤③修复面：
+		// 旧 projectKey basename 判定对嵌套目录 slug 恒 miss 误杀，现由 sameRepo 接管）。
 		const kept2 = filterWakeRowsByScope([{ tab: "own-code" } as never], { scope: pmScope, ownSessionId: ME, projectByLabel: pByLabel });
-		assert.deepEqual(kept2, [], "反查缺项 = 不判归属 = 保守剔除");
+		assert.deepEqual(kept2.map((t) => (t as { tab: string }).tab), ["own-code"], "反查 slug 命中调用者仓段 → 本域（旧误杀修复实证）");
+		// 行 project 随行携带（origin-retire 后投影行形态）：无反查也按仓判定
+		const kept3 = filterWakeRowsByScope([{ tab: "own-code", project: "code" } as never], { scope: pmScope, ownSessionId: ME });
+		assert.deepEqual(kept3.map((t) => (t as { tab: string }).tab), ["own-code"], "行 project 随行携带 → 仓归一判定命中本域");
 	});
 
 	test("反查失明（projectByLabel 缺）→ 保守不唤醒（行剔除）", () => {

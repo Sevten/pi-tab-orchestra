@@ -18,10 +18,108 @@
  *
  * 红线：纯函数、零 LLM、零写路径；不判唤醒、不碰 watchdog；registry 格式零变更。
  */
-import { sessionHomeProject } from "./convocation.ts";
+import { sessionHomeProject, STEWARD_HOME_PROJECT } from "./convocation.ts";
 import { openRegistry, registryPath } from "./registry.ts";
 import { projectKey } from "./project-key.ts";
 import { isTestEnv } from "../core/test-guard.ts";
+import { statSync } from "node:fs";
+import { relation, type Caller, type Relation, type RelationFacts, type RowTarget } from "./relation.ts";
+import { sameRepo } from "./repo-identity.ts";
+import { gate } from "./gates.ts";
+
+/**
+ * guard-unify 腿 A 步骤③：看板两门切表——判定改走 relation() 唯一判据源，
+ * `projectKey` 自此退出判定（保留为显示/路由 slug）。门行 = domain/gates.ts
+ * `board-visible` / `wake-worthy`；关系计算由本模块的单一接线（关系接线器）
+ * 供给：isSteward（PM 行绑 STEWARD_HOME 同仓）+ sameRepo（嵌套归一，枢纽根⇄
+ * code/⇄worktree）——病灶表第 7 轮的「projectKey basename 当身份键」在此消灭。
+ *
+ * 行属性规则（plusRowRule = isPmRow）保持挂载 isPmRoleRow（sessionId 主键，
+ * identity-key-unify 单）：管家人人可见是行的属性，不揉进关系判定的 ||。
+ * 无 sessionId 行不得判 PM（isPmRoleRow label 回落支随行 sessionId 齐备后
+ * 不可达；考古视图如需 label 回落留在考古模块，不进关系层）。
+ */
+
+/** 关系接线器（guard-unify 单）：caller + facts 一次性构造，看板两门共用。 */
+export interface RelationWiring {
+	caller: Caller;
+	facts: RelationFacts;
+	/** steward 家项目（env 缝测试注入；缺省常量）。 */
+	stewardHome?: string;
+}
+
+/** 行型目标的统一关系入口（看板行 + wake 行共用；projectKey 退出判定）。 */
+export function rowRelation(w: RelationWiring, target0: RowTarget, env: Record<string, string | undefined> = process.env): Relation {
+	const caller: Caller = w.caller.isSteward === undefined && w.caller.role === "pm" && w.caller.project
+		? { ...w.caller, isSteward: callerIsSteward(w, env) }
+		: w.caller;
+	// 行 project 为 basename slug（快照/事件侧写入口径）时归一到 projects 域绝对路径
+	//（@103 回归口径的接替形态：basename 是显示 slug，归一发生在接线层，判定层只见
+	// 绝对路径——projectKey 不再参与判定）。
+		// emitEvent 层 projectSlug 归一（basename 末段）——code/ 子目录 spawn 事件 slug 是
+		// 「code」而非项目 slug；接线归一按「projects 域内 slug 或仓尾段」两形态归一。
+		// 判定：slug 命中 projects 域首段 → 域内绝对路径；否则归一为 caller 所在仓的
+		// 嵌套形态（sameRepo 目录前缀归一兜底）。为不猜：slug 不在本域仓时原样。
+		const target: RowTarget = {
+			kind: "row",
+			...(target0.sessionId ? { sessionId: target0.sessionId } : {}),
+			...(target0.project ? { project: normalizeRowProject(target0.project, caller.project) } : {}),
+		};
+	return relation(caller, target, w.facts, env);
+}
+
+/** 行 project 归一（接线层）：① 已是路径形态原样；② projects 域内 slug → 域内
+ *  绝对路径（@103 口径：快照/事件侧行 project 是项目 slug）；③ 仓尾段 slug（事件
+ *  projectSlug 归一产物，且仅当 slug 命中调用者仓的某一段目录名，如 code/）→
+ *  调用者仓下同段路径形态（sameRepo 目录前缀归一判定）；其余（他项目 slug）原样
+ *  交判定层（不猜： slug 不是调用者仓段也不是 projects 域首段 → FOREIGN）。 */
+function normalizeRowProject(p: string, callerProject?: string): string {
+	const t = p.replace(/[\\/]+$/, "");
+	if (t.includes("/")) return p; // 已是路径形态
+	// projects 域内项目 slug
+	const domainForm = `/opt/workspace/projects/${t}`;
+	if (callerProject && sameRepoSafe(domainForm, callerProject)) return domainForm;
+	// 仓尾段 slug（嵌套目录形态）：仅当 slug 命中调用者仓内真实目录（domainForm 不在
+	// projects 域首段语义 = 它不是独立项目 slug；slug 与调用者仓某段同名才挂仓下）。
+	if (callerProject) {
+		const under = `${callerProject.replace(/[\\/]+$/, "")}/${t}`;
+		if (sameRepoSafe(under, callerProject) && pathSegmentExists(under)) return under;
+	}
+	return domainForm;
+}
+
+/** 目录存在性（同步 stat；不存在 = 不是仓内段，不挂）。 */
+function pathSegmentExists(dir: string): boolean {
+	try {
+		return statSync(dir).isDirectory();
+	} catch {
+		return false;
+	}
+}
+
+/** steward 判定（PM 行 + STEWARD_HOME 同仓；绑行不绑项目）。 */
+function callerIsSteward(w: RelationWiring, env: Record<string, string | undefined>): boolean {
+	if (w.caller.role !== "pm" || !w.caller.project) return false;
+	return sameRepoSafe(w.caller.project, w.stewardHome ?? stewardHome(env));
+}
+
+function stewardHome(env: Record<string, string | undefined>): string {
+	return env["PI_PPS_STEWARD_HOME"] || STEWARD_HOME_PROJECT;
+}
+
+/** 同仓判定（sameRepo 原语直引：嵌套布局归一唯一出处）。行 project 为 basename
+ *  slug（快照/事件侧写入口径）时先归一到 projects 域绝对路径再判仓（@103 回归
+ *  口径的接替形态：basename 是显示 slug，归一发生在接线层而非判定层）。 */
+function sameRepoSafe(a: string, b: string): boolean {
+	if (sameRepo(a, b)) return true;
+	// basename slug 归一支：/opt/workspace/projects/<slug> 形态等价（域内单段）。
+	return sameRepo(projectKey(a) === b ? joinProjectSlug(b) : a, projectKey(b) === a ? joinProjectSlug(a) : b);
+}
+
+/** projects 域 slug → 域内绝对路径（basename 行归一用；仅限 projects 域 slug 形态）。 */
+function joinProjectSlug(slug: string): string {
+	return `${"/opt/workspace/projects"}/${slug.replace(/[\\/]+$/, "")}`;
+}
 
 const strip = (p: string): string => p.replace(/[\\/]+$/, "") || "/";
 
@@ -329,7 +427,7 @@ export function isForeignPmRoleRowByLabels(
  * 反查不到 = 不判血缘（保守不唤醒）。
  */
 export function filterWakeRowsByScope<
-	T extends { tab: string; sessionId?: string; originSessionId?: string },
+	T extends { tab: string; sessionId?: string; project?: string; role?: string; originSessionId?: string },
 >(
 	rows: T[],
 	opts: {
@@ -343,11 +441,25 @@ export function filterWakeRowsByScope<
 	const base = opts.ownSessionId ? rows.filter((t) => t.sessionId !== opts.ownSessionId) : rows;
 	const scope = opts.scope;
 	if (!scope || scope.kind !== "pm") return base;
-	const home = projectKey(scope.project);
-	// origin-retire 单（2026-12-02）：PM 域判据唯一化 = project 归属（出身支退役）。
+	// guard-unify 腿 A 步骤③（切表）：判定改查门表 wake-worthy——关系经 rowRelation
+	//（sameRepo 嵌套归一 + isSteward PM 行锚）；projectKey/projectByLabel 反查自此退出
+	// 判定，行 project 随行携带（投影行 origin-retire 后已带 project 字段）。allow 列表
+	// 无 SELF（可见≠可打扰：本会话自身行不进指纹，既有口径由上方 self 剔除承担）。
+	const g = gate("wake-worthy");
+	if (!g) throw new Error("gate table missing wake-worthy"); // 结构闸门保证可达
+	const wiring: RelationWiring = {
+		caller: {
+			...(opts.ownSessionId ? { sessionId: opts.ownSessionId } : {}),
+			project: scope.project,
+			role: "pm",
+		},
+		facts: {},
+	};
 	return base.filter((t) => {
-		const p = opts.projectByLabel?.get(t.tab);
-		return p ? projectKey(p) === home : false;
+		// 行 project 反查链（registry 反查缺行时投影行自带 project 兑底，board.ts 同款）。
+		const p = opts.projectByLabel?.get(t.tab) ?? t.project;
+		const rel = rowRelation(wiring, { kind: "row", ...(t.sessionId ? { sessionId: t.sessionId } : {}), ...(p ? { project: p } : {}) });
+		return g.allow.includes(rel);
 	});
 }
 
@@ -378,15 +490,35 @@ export function filterBoardRowsByScope<
 		return { rows, scope, narrowed: false };
 	}
 	const home = scope.project;
-	// 行项目匹配（回归修复，见 docs/DESIGN-final 对应拍板）：basename 归一后比较——行 project 是 basename
-	//（快照/事件侧口径），归属项目是绝对路径，精确等价恒 false 曾致活窗 0。
-	// 跨项目管家行可见（2026-11-22）：他项目管家行放行单行（工人行仍滤除）。
-	// origin-retire 单（2026-12-02）：归属唯一判据 = project 匹配（出身支退役）。
-	const filtered = rows.filter(
-		(r) =>
-			(r.project ? projectKey(r.project) === projectKey(home) : false) ||
-			(r.role === "pm" || isPmRoleRow(r, opts.registryPath)),
-	);
+	// guard-unify 腿 A 步骤③（切表）：判定改查门表 board-visible——关系经 rowRelation
+	//（sameRepo 嵌套归一 + isSteward PM 行锚），projectKey 自此退出判定（保留为显示
+	// slug）。plusRowRule（管家人人可见 = 行属性）挂载 isPmRoleRow（sessionId 主键）。
+	// 两处已修实证的对称面：① 枢纽根 PM ↔ code/ 工人行（sameRepo 归一，原 projectKey
+	// basename 误杀）；② 他项目工人行（label 撞其 PM）不再误放——无 sessionId 行不得
+	// 判 PM（isPmRoleRow label 回落支对活窗行不可达，同基线锁定口径一致 fail-closed）。
+	const g = gate("board-visible");
+	if (!g) throw new Error("gate table missing board-visible"); // 结构闸门（gates-closed）保证可达
+	const wiring: RelationWiring = {
+		caller: {
+			...(opts.callerSessionId ? { sessionId: opts.callerSessionId } : {}),
+			project: home,
+			role: "pm",
+		},
+		facts: {},
+	};
+	const filtered = rows.filter((r) => {
+		const rowAs = r as { sessionId?: string; project?: string; role?: string; sessionId0?: string };
+		const rel = rowRelation(wiring, { kind: "row", ...(rowAs.sessionId ? { sessionId: rowAs.sessionId } : {}), ...(rowAs.project ? { project: rowAs.project } : {}) });
+		if (g.allow.includes(rel)) return true;
+		// 行属性规则：管家人人可见（行型属性，非调用者关系）——isPmRoleRow sessionId 主键。
+		// 无 sessionId 行不得判 PM（identity-key-unify / 本单步骤③：isPmRoleRow 的 label
+		// 回落支对活窗看板不可达——他项目工人行 label 撞名不因回落误放，fail-closed）。
+		const rr = r as { sessionId?: string | null; role?: string };
+		const sid = typeof rr.sessionId === "string" ? rr.sessionId.trim() : "";
+		if (!sid) return false;
+		if (rr.role === "pm") return true; // 行自带 role=pm（registry 现势字段随行 + sessionId 在场）
+		return isPmRoleRow(r as never, opts.registryPath);
+	});
 	return { rows: filtered, scope, narrowed: true };
 }
 

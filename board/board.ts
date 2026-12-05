@@ -905,6 +905,10 @@ export function annotateRegistrySource<R extends { label: string; windowId?: str
 		const extra: Record<string, unknown> = {};
 		if (hit.type === "auto-adopted" || hit.type === "attached") extra.registryType = hit.type;
 		if (hit.manual) extra.registryManual = true;
+		// guard-unify 腿 A 步骤③：行 sessionId 回填（活窗行身份对齐）——本会话行经
+		// rowRelation 判关系需行携带 sessionId；无 sid 行不得判 PM（isPmRoleRow label
+		// 回落支随此回填对活窗行不可达）。
+		if (sid && !((r as { sessionId?: string | null }).sessionId)) extra.sessionId = sid;
 		// identity-key-unify 单（甲方案·不猜）：role 字段缺失的 registry 记录
 		// （auto-adopted 裸行）不进 registryRole——身份列显「—」，不缺省猜「工人」
 		//（resolveRole 缺省 worker 是命令面口径，看板显示面不同默认）。
