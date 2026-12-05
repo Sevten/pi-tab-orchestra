@@ -852,14 +852,14 @@ export function isLiveOrDebtRow(r: TabRecord): boolean {
  * （2026-11-11 口径修正：造数/兜底行曾把出 N 拖成全史累加）。周期推送废除——
  * 只在计数变化且 origin 被真实消息唤醒时随页脚呈现。
  */
-export function countsLine(records: TabRecord[], opts?: { ownership?: OwnershipSummary; anomalyLabels?: Set<string>; anomalyWindows?: AnomalyWindowContext; homeProject?: string; foreignPmRegistryPath?: string; foreignPmLabelMap?: Map<string, string>; unattended?: boolean }): string {
+export function countsLine(records: TabRecord[], opts?: { ownership?: OwnershipSummary; anomalyLabels?: Set<string>; anomalyWindows?: AnomalyWindowContext; homeProject?: string; foreignPmRegistryPath?: string; foreignPmLabelMap?: Map<string, string>; foreignPmSessionMap?: Map<string, string>; unattended?: boolean }): string {
 	const zones = boardZones(records, opts?.ownership);
 	// 头部取数面收敛（wake-gate-source-unify 单①，2026-11-29 用户拍板「不跟踪他项目 /
 	// 他会话行只留可见性」）：他会话管家行的 inCount 不进头部 totals——与瘦身渲染口径
 	// 同源（引用映射优先，回落 isForeignPmRoleRow 同一判据）；本域行计数不变。
 	const view = [...zones.live, ...zones.debt].filter(
 		(r) => !(opts?.homeProject !== undefined && (opts.foreignPmLabelMap
-			? isForeignPmRoleRowByLabels(r, opts.foreignPmLabelMap, opts.homeProject)
+			? isForeignPmRoleRowByLabels(r, opts.foreignPmLabelMap, opts.homeProject, opts.foreignPmSessionMap)
 			: isForeignPmRoleRow(r, { homeProject: opts.homeProject, ...(opts.foreignPmRegistryPath ? { registryPath: opts.foreignPmRegistryPath } : {}) }))),
 	);
 	const live = zones.live.length;
@@ -1308,6 +1308,8 @@ export type BoardRenderOpts = {
 		 *  行级判定消费引用（per-row openRegistry().load() 病灶消灭）。缺省 = 旧路径
 		 *  （isForeignPmRoleRow 自取）。 */
 		foreignPmLabelMap?: Map<string, string>;
+		/** identity-key-unify 单（2026-12-05）：瘦身主键映射 sessionId→project。 */
+		foreignPmSessionMap?: Map<string, string>;
 	};
 
 /** 渲染核心（S1 结构重构单）：renderBoard 函数体原样搬移——旧签名 renderBoard 与
@@ -1364,7 +1366,7 @@ function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 	// 自取路径（旧行为，装配链未接线时兼容）。
 	const slimByLabels = (r: TabRecord): boolean =>
 		opts?.foreignPmLabelMap
-			? isForeignPmRoleRowByLabels(r, opts.foreignPmLabelMap, opts.homeProject)
+			? isForeignPmRoleRowByLabels(r, opts.foreignPmLabelMap, opts.homeProject, opts.foreignPmSessionMap)
 			: isForeign(r);
 	// 头部取数面收敛（单①）：他会话管家行的 inCount/inQuestions/unread 不进头部 totals
 	//（「不跟踪他项目，只留可见性」）——**只收敛计数面，行仍渲染**（活窗区/挂账区照旧，

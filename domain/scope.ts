@@ -122,7 +122,14 @@ export interface ScopeFilterResult<R> {
  * 上看板——本判据修复。纯函数（path 可注入测试）。
  */
 export function isPmRoleRow(
-	r: { project?: string; label?: string; registryLabel?: string },
+	r: {
+		project?: string;
+		label?: string;
+		registryLabel?: string;
+		/** identity-key-unify 单（2026-12-05）：行 sessionId（取数层随行携带；
+		 *  快照/台账记录原生带）。在场 = 身份对账主键。 */
+		sessionId?: string | null;
+	},
 	path?: string,
 ): boolean {
 	const rp = r.project;
@@ -143,7 +150,14 @@ export function isPmRoleRow(
 		const sameProject = rows.filter((t) => t.project && projectKey(t.project) === projectKey(rp));
 		const pmRec = sameProject.find((t) => t.role === "pm");
 		if (!pmRec) return false; // 该项目无 PM记录：fail-closed
-		// 行身份对账：本行必须就是那条 PM记录（label 等值）
+		// identity-key-unify 单（2026-12-05）：主键 = sessionId 相等——sessionId 是身份
+		// 唯一主键，label 是从属属性（auto-adopted 行 label 与 registry 记录漂移时
+		// label 等值判据误判）。两侧 sessionId 齐备 → 主键比对（不等即 fail-closed，
+		// 绝不回落——身份冲突不猜）；任一侧缺 sessionId（考古行/裸 registry 记录）→
+		// 回落 label 等值（旧口径，兼容行保留）。
+		const sid = typeof r.sessionId === "string" ? r.sessionId.trim() : "";
+		const pmSid = typeof pmRec.sessionId === "string" ? pmRec.sessionId.trim() : "";
+		if (sid && pmSid) return pmSid === sid;
 		return pmRec.label === lb;
 	} catch {
 		return false;
@@ -235,28 +249,48 @@ export function isForeignPmRoleRow(
  * 病灶物理消灭：N 行渲染 = N 次全量读盘）。映射语义与 isPmRoleRow 行身份对账
  * 逐字同源：key = PM 记录 label，value = 该记录 project——isForeignPmRoleRowByLabels
  * 据此复算完全相同的判定（label 等值 + 同项目 projectKey 对账 + 本域排除）。
- * registry 不可读/测试无注入 → undefined = 不瘦身（保守渲染全列，fail-closed 同向）。
+ * identity-key-unify 单（2026-12-05）：另产 sessionMap（sessionId→project）——
+ * 行有 sessionId 时消费 sessionMap 主键对账（label 从属）；labelMap 保留为无 sid
+ * 考古行回落。registry 不可读/测试无注入 → undefined = 不瘦身（保守渲染全列，fail-closed 同向）。
  * 纯函数（path 可注入测试）。
  */
-export function foreignPmRoleLabelMap(opts: {
+export interface ForeignPmRoleMaps {
+	/** 旧引用形态：label → project（无 sessionId 行的回落对账键）。 */
+	labelMap: Map<string, string>;
+	/** 主键形态：sessionId → project（sessionId 是身份唯一主键）。 */
+	sessionMap: Map<string, string>;
+}
+
+export function foreignPmRoleMaps(opts: {
 	homeProject?: string;
 	registryPath?: string;
-}): Map<string, string> | undefined {
+}): ForeignPmRoleMaps | undefined {
 	if (opts.homeProject === undefined) return undefined; // 非 PM 域：不瘦身
 	const effPath = opts.registryPath ?? (process.env["PI_TAB_ORCHESTRA_REGISTRY"] || (isTestEnv() ? undefined : registryPath()));
 	if (!effPath) return undefined;
 	try {
 		const rows = openRegistry(effPath).load().filter((t) => !t.releasedAt);
-		const out = new Map<string, string>();
+		const labelMap = new Map<string, string>();
+		const sessionMap = new Map<string, string>();
 		for (const t of rows) {
 			if (t.role !== "pm" || !t.label || !t.project) continue;
 			if (opts.homeProject && projectKey(t.project) === projectKey(opts.homeProject)) continue; // 本域 PM 记录不瘦身
-			out.set(t.label, t.project);
+			labelMap.set(t.label, t.project);
+			const sid = typeof t.sessionId === "string" ? t.sessionId.trim() : "";
+			if (sid) sessionMap.set(sid, t.project);
 		}
-		return out;
+		return { labelMap, sessionMap };
 	} catch {
 		return undefined; // registry 失明：fail-closed 不瘦身
 	}
+}
+
+/** 兼容面：旧 label→project 单映射消费点（内部直引 foreignPmRoleMaps）。 */
+export function foreignPmRoleLabelMap(opts: {
+	homeProject?: string;
+	registryPath?: string;
+}): Map<string, string> | undefined {
+	return foreignPmRoleMaps(opts)?.labelMap;
 }
 
 /**
@@ -265,15 +299,24 @@ export function foreignPmRoleLabelMap(opts: {
  * 映射缺省（非 PM 域/registry 失明）= false 不瘦身。
  */
 export function isForeignPmRoleRowByLabels(
-	r: { project?: string; label?: string; registryLabel?: string },
+	r: { project?: string; label?: string; registryLabel?: string; sessionId?: string | null },
 	labelMap: Map<string, string> | undefined,
 	homeProject?: string,
+	sessionMap?: Map<string, string>,
 ): boolean {
 	if (!labelMap || !r.project || !r.label) return false;
-	// 对账键同 isPmRoleRow：registryLabel 优先（标签同源化漂移修复），缺省行 label。
+	if (homeProject !== undefined && projectKey(r.project) === projectKey(homeProject)) return false;
+	// identity-key-unify 单（2026-12-05）：主键 = sessionId → project 对账；无 sid
+	// 考古行回落 label 对账（registryLabel 优先，标签同源化漂移修复）。
+	const sid = typeof r.sessionId === "string" ? r.sessionId.trim() : "";
+	if (sid && sessionMap && sessionMap.size > 0) {
+		const recProject = sessionMap.get(sid);
+		// 无同 sessionId 的他会话 PM 记录 → 回落 label 对账（PM 记录可能缺 sessionId，
+		// 与 isPmRoleRow 的两侧齐备才主键比对同口径；不因主键缺席而误排除）。
+		if (recProject) return projectKey(r.project) === projectKey(recProject);
+	}
 	const recProject = labelMap.get(r.registryLabel ?? r.label);
 	if (!recProject) return false; // 无同 label 的他会话 PM 记录：fail-closed
-	if (homeProject !== undefined && projectKey(r.project) === projectKey(homeProject)) return false;
 	return projectKey(r.project) === projectKey(recProject);
 }
 

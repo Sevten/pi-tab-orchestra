@@ -99,7 +99,7 @@ import { projectKey } from "../domain/project-key.ts";
  * 纯函数可单测。
  */
 export function foreignPmRoleLabelMapByRows(
-	rows: Array<{ label: string; project?: string; releasedAt?: string; role?: "pm" | "worker" }>,
+	rows: Array<{ label: string; project?: string; releasedAt?: string; role?: "pm" | "worker"; sessionId?: string | null }>,
 	homeProject: string,
 ): Map<string, string> {
 	const out = new Map<string, string>();
@@ -111,6 +111,26 @@ export function foreignPmRoleLabelMapByRows(
 	return out;
 }
 
+/**
+ * 瘦身主键映射派生（identity-key-unify 单，2026-12-05）：同 foreignPmRoleLabelMapByRows
+ * 语义，主键 = sessionId（身份唯一主键；label 是从属属性）。行有 sessionId 时消费
+ * 本映射对账，无 sid 行回落 labelMap。
+ * 纯函数可单测。
+ */
+export function foreignPmSessionMapByRows(
+	rows: Array<{ project?: string; releasedAt?: string; role?: "pm" | "worker"; sessionId?: string | null }>,
+	homeProject: string,
+): Map<string, string> {
+	const out = new Map<string, string>();
+	for (const t of rows) {
+		if (t.role !== "pm" || !t.project) continue;
+		if (projectKey(t.project) === projectKey(homeProject)) continue;
+		const sid = typeof t.sessionId === "string" ? t.sessionId.trim() : "";
+		if (sid) out.set(sid, t.project);
+	}
+	return out;
+}
+
 /** hash 留痕兜底（导入环安全：changeKeyHash 失败降级为空）。 */
 function changeKeyHashSafe(segs: BoardChangeSegments): string {
 	try {
@@ -118,6 +138,21 @@ function changeKeyHashSafe(segs: BoardChangeSegments): string {
 	} catch {
 		return "";
 	}
+}
+
+/**
+ * identity-key-unify 单（2026-12-05）：无 sessionId 看板行的台账记录回落查找——
+ * 行 identityKey 未命中（该行无 sessionId）时，按行 label 在 bucket.labels 别名
+ * 集里找唯一匹配的 bucket（考古行兼容；多义不猜 = undefined）。
+ */
+function byTabFallback(
+	byIdentity: Map<string, { records: DeliveryRecord[]; labels: Set<string> }>,
+	label: string,
+): DeliveryRecord[] | undefined {
+	if (!label) return undefined;
+	const hits: DeliveryRecord[][] = [];
+	for (const b of byIdentity.values()) if (b.labels.has(label)) hits.push(b.records);
+	return hits.length === 1 ? hits[0] : undefined;
 }
 
 /** 尾斜杠归一（board-scope projectKey 同款前段；指纹反查用最小实现）。 */
@@ -139,6 +174,7 @@ import type { TabCounts, IdentityTag } from "../domain/board/board-render.ts"; /
 import { identityTagResolver, identityTagOf, type SelfBudgetTag } from "../domain/board/board-render.ts";
 import { applyEventOverlay } from "../domain/dispositions.ts";
 import { reconcileDeliveryEvents, reconcileLedgerSentinel } from "../delivery/delivery-reconcile.ts"; // 单 1 必修 3 + 计数一路化单③哨兵
+import { identityKeyOf } from "../domain/identity-key.ts"; // identity-key-unify 单：身份归一键唯一出处
 
 /** 终态台账相位集（事件叠加可覆盖的目标；orphan-snapshot 是渲染层视图不劫）。 */
 const TERMINAL_TAB_STATUS: ReadonlySet<string> = new Set(["exited", "closed", "dead-inferred"]);
@@ -606,19 +642,28 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	}
 	try {
 		if (!dl) throw new Error(projectionDegraded ?? "delivery ledger unreadable");
-		const byTab = new Map<string, DeliveryRecord[]>();
+		// identity-key-unify 单（2026-12-05）：台账记录聚合键从 tab 字符串改为 identityKey
+		//（sessionId 优先）。同 sessionId 双名（老 tab 字符串 deliver + 新 label 记录）
+		// 此前分行（症状①）；旧 tab 名只保留为显示别名（labels 集合，考古不丢）。
+		const byIdentity = new Map<string, { records: DeliveryRecord[]; labels: Set<string> }>();
 		for (const rec of Object.values(dl.deliveries)) {
-			const list = byTab.get(rec.tab) ?? [];
-			list.push(rec);
-			byTab.set(rec.tab, list);
+			const key = identityKeyOf({ sessionId: rec.sessionId, tab: rec.tab });
+			const bucket = byIdentity.get(key) ?? { records: [], labels: new Set<string>() };
+			bucket.records.push(rec);
+			if (rec.tab) bucket.labels.add(rec.tab);
+			byIdentity.set(key, bucket);
 			// 机械摘要（2026-11-11 未读层）：emit 时生成，投影回填到处置台账记录
-			//（tab_ledger / board --detail 逐条呈现；零 LLM）
-			const u = proj?.tabs.get(rec.tab)?.unacked.get(rec.id);
+			//（tab_ledger / board --detail 逐条呈现；零 LLM）——行键已 sessionId 化，
+			// 按行 sessionId 取投影行（不再按 tab 字符串）。
+			const u = (proj && rec.sessionId ? proj.tabs.get(rec.sessionId) : undefined)?.unacked.get(rec.id);
 			if (u?.summary && !rec.summary) rec.summary = u.summary;
 		}
 		const ledgerClaimedIds = new Set<string>();
 		for (const r of merged) {
-			const list = byTab.get(r.label);
+			// 行聚合键 = identityKey（sessionId 主键；无 sid 行回落 label——旧口径）。
+			const ikey = identityKeyOf({ sessionId: r.sessionId, tab: r.label, label: r.label });
+			const bucket = byIdentity.get(ikey);
+			const list = bucket?.records ?? (bucket ? undefined : byTabFallback(byIdentity, r.label));
 			if (list) r.deliveries = tabDispositions(list, now.getTime());
 			// 2026-11-16 标签碰撞：叠加前先剔上一代同 label 残留回执（提取层按 label 折叠，
 			// 同 label 旧窗的 Outcome/Changes 会残留在新单行上）。2026-11-17 起新格式回执头
@@ -739,16 +784,28 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		// 降级为**渲染分类**：合成孤儿行只做呈现（状态列缀「孤儿账」），计数与在行同
 		// 一路、同一谓词（台账单源 → 一笔账只从一处数一次）。旧「投影 ∪ 台账孤儿并集」
 		// 取数路随 unionPendingDeliveries 一并退役；台账孤儿账仍可见可 ack（死账不吞）。
-		const rowLabels = new Set(annotated.records.map((r) => r.label));
-		for (const [label, list] of byTab) {
-			if (rowLabels.has(label)) continue;
-			const pt = projectionRowFor(proj, { label });
+		// Orphan rendering classification (ledger-single-source-counting 件四): orphan
+		// ledger records with no board row become a presentation-only synthetic row.
+		// identity-key-unify 单（2026-12-05）：孤儿判定键 = identityKey（sessionId
+		// 主键）——同 sessionId 双名（老 tab 字符串 + 新 label）不再成第二个孤儿行
+		//（症状③：re-anchor 后旧 tab 名事件渲染无主「已退」行）；旧名留在 bucket.labels
+		// 考古，孤儿行 label 取 latest（最新记录名 = registry 现势名同源）。
+		const rowKeys = new Set(annotated.records.map((r) => identityKeyOf({ sessionId: r.sessionId, tab: r.label, label: r.label })));
+		for (const [ikey, bucket] of byIdentity) {
+			if (rowKeys.has(ikey)) continue;
+			const list = bucket.records;
+			const displayLabel = [...bucket.labels].sort((a, b) => {
+			// Latest label wins: compare by the newest record's settledAt carrying that label.
+			const ts = (l: string) => Math.max(...bucket.records.filter((d) => d.tab === l).map((d) => Date.parse(d.settledAt) || 0));
+			return ts(b) - ts(a);
+		})[0] ?? ikey;
+			const pt = projectionRowFor(proj, { label: displayLabel });
 			const orphanLedgerPending = list.filter((d) => !d.voided && d.disposition === "待处置");
 			for (const d of orphanLedgerPending) ledgerClaimedIds.add(d.id);
 			const { locatable, unlocatable } = splitLocatablePending(
 				orphanLedgerPending.map((d) => ({ ...d, sessionId: d.sessionId ?? null })),
 			);
-			for (const d of unlocatable) unlocatableDeliveries.push({ id: d.id, tab: label, kind: d.kind });
+			for (const d of unlocatable) unlocatableDeliveries.push({ id: d.id, tab: displayLabel, kind: d.kind });
 			// 孤儿行：契约可发现性优先——死账必须可见可 ack，不受零入账约束
 			//（行本身即「退出契约未收」的挂账形态）。计数走同一谓词单点判定。
 			const counted = countPendingDeliveries(locatable);
@@ -769,8 +826,8 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 					: !pt?.lastReadAt || (u.settledAt ?? "") > (pt.lastReadAt ?? ""),
 			).length;
 			annotated.records.push({
-				label,
-				project: projectForTab(label) ?? "?",
+				label: displayLabel,
+				project: projectForTab(displayLabel) ?? "?",
 				status: (pt && TERMINAL_PHASES.has(pt.phase) ? pt.phase : "exited") as TabStatus,
 				lastAt: latest?.settledAt ?? now.toISOString(),
 				...(latest?.summary ? { summary: latest.summary } : {}),
@@ -821,29 +878,42 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 /**
  * 来源列叠（补录四十七，默认全纳管）：把 registry 的 `type`/`manual` 并到台账行，
  * 供 renderBoard 的「来源」列如实区分 自动（auto-adopted）/ 手动-attach / 手动 /
- * 派遣 / 自有。按 windowId 优先匹配、再按 label 兜底（老行无 windowId）。零 LLM。
+ * 派遣 / 自有。identity-key-unify 单（2026-12-05）：匹配键 = identityKey（行
+ * sessionId 优先，主键对账；无 sid 行回落 windowId/label 旧链）——症状②：
+ * auto-adopted 行 label 漂移时按 label 匹配不上，role/来源叠注丢失。零 LLM。
  */
-export function annotateRegistrySource<R extends { label: string; windowId?: string }>(records: R[]): R[] {
-	let reg: { windowId: string; label: string; type?: string; manual?: boolean; role?: "pm" | "worker"; sessionFile?: string }[];
+export function annotateRegistrySource<R extends { label: string; windowId?: string; sessionId?: string | null }>(records: R[]): R[] {
+	let reg: { windowId: string; label: string; type?: string; manual?: boolean; role?: "pm" | "worker"; sessionFile?: string; sessionId?: string }[];
 	try {
 		reg = openRegistry(registryPath()).load();
 	} catch {
 		return records;
 	}
 	if (reg.length === 0) return records;
+	const bySession = new Map(
+		reg
+			.filter((t) => typeof t.sessionId === "string" && t.sessionId.trim() !== "")
+			.map((t) => [t.sessionId!.trim(), t]),
+	);
 	const byWindow = new Map(reg.map((t) => [t.windowId, t]));
 	const byLabel = new Map(reg.map((t) => [t.label, t]));
 	return records.map((r) => {
-		const hit = (r.windowId ? byWindow.get(r.windowId) : undefined) ?? byLabel.get(r.label);
+		const sid = typeof (r as { sessionId?: string | null }).sessionId === "string" ? ((r as { sessionId?: string | null }).sessionId as string).trim() : "";
+		// Primary = sessionId (identity key); fallback = windowId, then label (legacy).
+		const hit = (sid ? bySession.get(sid) : undefined) ?? (r.windowId ? byWindow.get(r.windowId) : undefined) ?? byLabel.get(r.label);
 		if (!hit) return r;
 		const extra: Record<string, unknown> = {};
 		if (hit.type === "auto-adopted" || hit.type === "attached") extra.registryType = hit.type;
 		if (hit.manual) extra.registryManual = true;
-		// 角色（角色单字段化）：单字段 role 现势，看板行同步显示。
-		try {
-			extra.registryRole = resolveRole(hit);
-		} catch {
-			/* 角色判定失败不虚标（观察面自身静默降级） */
+		// identity-key-unify 单（甲方案·不猜）：role 字段缺失的 registry 记录
+		// （auto-adopted 裸行）不进 registryRole——身份列显「—」，不缺省猜「工人」
+		//（resolveRole 缺省 worker 是命令面口径，看板显示面不同默认）。
+		if (hit.role === "pm" || hit.role === "worker") {
+			try {
+				extra.registryRole = resolveRole(hit);
+			} catch {
+				/* 角色判定失败不虚标（观察面自身静默降级） */
+			}
 		}
 		return Object.keys(extra).length ? { ...r, ...extra } : r;
 	});
@@ -1040,6 +1110,8 @@ export function assembleRenderInputs(
 		//（regRowLive），瘦身映射直接从该份现势派生（纯派生零额外读盘），渲染层
 		// per-row openRegistry().load() 病灶消灭。
 		...(opts?.homeProject !== undefined ? { foreignPmLabelMap: foreignPmRoleLabelMapByRows(regRowLive, opts.homeProject) } : {}),
+		// identity-key-unify 单：瘦身主键映射（sessionId→project）同源派生。
+		...(opts?.homeProject !== undefined ? { foreignPmSessionMap: foreignPmSessionMapByRows(regRowLive, opts.homeProject) } : {}),
 		...(opts?.foreignPmRegistryPath ? { foreignPmRegistryPath: opts.foreignPmRegistryPath } : {}),
 	};
 	return { inputs, selfIds, selfRegRow, snap };
