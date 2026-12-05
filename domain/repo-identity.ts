@@ -22,8 +22,23 @@
  * 签名缓存（仓身份进程内静态，防 bash 热路径反复 exec）。
  */
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
+import { dirname } from "node:path";
 import type { GitRunner } from "./evidence.ts";
+
+/**
+ * 文件型目标归一（sig-file-fix 单，2026-12-06）：路径存在且是文件 → 取 dirname。
+ * 仓身份是目录概念；read/write/edit 的 path 是文件，直接对文件跑 git 必失败，
+ * 回落 dir 签名用的是文件本身 → 嵌套前缀判定恒 false → M1 误拦。不存在 → 原样
+ * （回落逻辑照旧不猜）。
+ */
+function fileToDir(p: string): string {
+	try {
+		return statSync(p).isFile() ? dirname(p) : p;
+	} catch {
+		return p;
+	}
+}
 
 export const stripPath = (p: string): string => p.replace(/[\\/]+$/, "") || "/";
 
@@ -105,7 +120,7 @@ const defaultSigCache = new Map<string, string[]>();
 
 /** 同步解析目录身份签名（git → 回退目录规范化）。 */
 export function repoSignature(dir: string, deps?: SameRepoDeps): string[] {
-	const d = stripPath(dir);
+	const d = stripPath(fileToDir(dir));
 	if (!d || d === "/") return ["dir:/"];
 	if (!deps?.git) {
 		const hit = defaultSigCache.get(d);
@@ -128,7 +143,7 @@ export function repoSignature(dir: string, deps?: SameRepoDeps): string[] {
 
 /** 异步解析目录身份签名（注入 GitRunner，同 parse 口径；无缓存）。 */
 export async function repoSignatureAsync(dir: string, deps: SameRepoAsyncDeps): Promise<string[]> {
-	const d = stripPath(dir);
+	const d = stripPath(fileToDir(dir));
 	if (!d || d === "/") return ["dir:/"];
 	const realpath = deps.realpath ?? defaultRealpath;
 	try {
