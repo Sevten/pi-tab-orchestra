@@ -18,7 +18,7 @@
  *
  * 红线：纯函数、零 LLM、零写路径；不判唤醒、不碰 watchdog；registry 格式零变更。
  */
-import { sessionHomeProject, STEWARD_HOME_PROJECT } from "./convocation.ts";
+import { sessionHomeRow, STEWARD_HOME_PROJECT } from "./convocation.ts";
 import { openRegistry, registryPath } from "./registry.ts";
 import { projectKey } from "./project-key.ts";
 import { isTestEnv } from "../core/test-guard.ts";
@@ -138,11 +138,15 @@ function stewardHome(env: Record<string, string | undefined>): string {
  *  口径的接替形态：basename 是显示 slug，归一发生在接线层而非判定层）。 */
 function sameRepoSafe(a: string, b: string): boolean {
 	if (sameRepo(a, b)) return true;
-	// basename slug 归一支：/opt/workspace/projects/<slug> 形态等价（域内单段）。
-	return sameRepo(projectKey(a) === b ? joinProjectSlug(b) : a, projectKey(b) === a ? joinProjectSlug(a) : b);
+	// slug 归一支（结构形态判据，非相等比较）：一侧是无 "/" 的 projects 域 slug 时
+	// 归一为域内绝对路径再判仓——guard-unify 腿 B：原 `projectKey(a) === b` 的
+	// basename 相等比较删除，slug 的识别只看形态。
+	const na = a.includes("/") ? a : joinProjectSlug(a);
+	const nb = b.includes("/") ? b : joinProjectSlug(b);
+	return sameRepo(na, nb);
 }
 
-/** projects 域 slug → 域内绝对路径（basename 行归一用；仅限 projects 域 slug 形态）。 */
+/** projects 域 slug → 域内绝对路径（slug 行归一用；仅限 projects 域 slug 形态）。 */
 function joinProjectSlug(slug: string): string {
 	return `${"/opt/workspace/projects"}/${slug.replace(/[\\/]+$/, "")}`;
 }
@@ -201,10 +205,10 @@ export interface ResolveBoardScopeInput {
  * ④ 其余 → none（不过滤，维持现状）。
  */
 export function resolveBoardScope(input: ResolveBoardScopeInput): BoardScope {
-	const home = sessionHomeProject(input.registryRows as never, input.callerSessionId);
-	const rec = home
-		? input.registryRows.find((r) => !r.releasedAt && projectKey(r.project) === projectKey(home))
-		: undefined;
+	// 调用者自己的 registry 行（sessionHomeRow 单一出处；guard-unify 腿 B：不再按
+	// projectKey 在同项目行里另找一条——那会把同 basename 的他行当成自己的角色）。
+	const rec = sessionHomeRow(input.registryRows as never, input.callerSessionId);
+	const home = rec ? strip(rec.project) : undefined;
 	if (rec?.role === "pm") return { kind: "pm", project: home! };
 	if (input.tabMarkerPresent) {
 		return { kind: "worker", ...(input.cwd ? { project: strip(input.cwd) } : {}) };
@@ -233,56 +237,38 @@ export interface ScopeFilterResult<R> {
 }
 
 /**
- * 跨项目管家行可见（角色单字段化⑤，2026-11-25；board-ledger-unify 单二
- * 2026-11-29 重写；foreign-pm-row-identity 单 2026-11-29 行身份对账重写）：
- * 域收窄（PM 默认域）时，他项目**管家**行放行单行；工人行一律滤除。
- * 判据 = **行身份对账**（foreign-pm-row-identity 单）：先在同 project 的
- * registry 现势记录里找 role=pm 那条（单一 project 键，projectKey 归一比较），
- * 再断言**本行就是该记录**——行 label 与 registry 记录 label 逐字符等值
- * （显示面 displayLabelFix 已把行 label 翻译为 registry 现势名，同源成立；
- * identity 列不参与）。任一环节对不上：行 project/label 缺失、registry
- * 失明、无 PM 记录、label 不等 → fail-closed 不放行，无任何兜底链（用户已否）。
- * 旧口径「项目有 PM即整项目放行」丢行身份，致同项目工人行（历史实证，见 docs/DESIGN-final 对应拍板）泄漏
- * 上看板——本判据修复。纯函数（path 可注入测试）。
+ * 管家行身份对账（board-visible 的行属性规则 plusRowRule = isPmRow；foreign-pm-row-
+ * identity 单 → identity-key-unify 单 → guard-unify 腿 B）：行 sessionId 等于 registry
+ * 现势某条 role=pm 记录的 sessionId → 该行是管家行。主键唯一，无任何回落链
+ * （label 回落分支已删：活窗看板对无 sessionId 行不得判 PM）。纯函数（path 可注入测试）。
  */
 export function isPmRoleRow(
 	r: {
 		project?: string;
 		label?: string;
 		registryLabel?: string;
-		/** identity-key-unify 单（2026-12-05）：行 sessionId（取数层随行携带；
+		/** identity-key-unify 单（2026-11-05）：行 sessionId（取数层随行携带；
 		 *  快照/台账记录原生带）。在场 = 身份对账主键。 */
 		sessionId?: string | null;
 	},
 	path?: string,
 ): boolean {
-	const rp = r.project;
-	// 行身份对账（foreign-pm-row-identity 单）：对账键优先行携带的 registryLabel
-	//（board-assembly-regression 单 2026-11-30：标签同源化 aa10a44 后活窗行 label
-	// 直取 tmux window_name 真值——老窗四段旧形态 vs registry 简式 label 漂移，
-	// label 等值判据静默 miss；registryLabel 由取数层在 rename 翻译时随行携带），
-	// 缺省回落行 label（旧口径，不改既有行为）。
-	const lb = r.registryLabel ?? r.label;
-	if (!rp || !lb) return false;
+	// guard-unify 腿 B（§4 删除清单）：label 回落分支删除——sessionId 是身份唯一主键，
+	// label 是从属属性；无 sessionId 的行**不得判 PM**（auto-adopted 未认到会话的行
+	// 只按 sameRepo 判 OWN_PROJECT，fail-closed）。行属性规则不再看行 project（projectKey
+	// 退出判定）：主键直接对账 registry 现势 PM 记录。
+	const sid = typeof r.sessionId === "string" ? r.sessionId.trim() : "";
+	if (!sid) return false;
 	// 测试环境隔离（test-guard 同口径）：不触生产 registry——测试未显式注入时
 	// 读生产台账会造出环境依赖的假放行/假拒绝（本单实测：board-scope 纯注入用例
 	// 撞真机在册 adaptixc2 PM 行）。测试注入 path / 设 env 才读。
 	const effPath = path ?? (process.env["PI_TAB_ORCHESTRA_REGISTRY"] || (isTestEnv() ? undefined : registryPath()));
 	if (!effPath) return false;
 	try {
-		const rows = openRegistry(effPath).load().filter((t) => !t.releasedAt);
-		const sameProject = rows.filter((t) => t.project && projectKey(t.project) === projectKey(rp));
-		const pmRec = sameProject.find((t) => t.role === "pm");
-		if (!pmRec) return false; // 该项目无 PM记录：fail-closed
-		// identity-key-unify 单（2026-12-05）：主键 = sessionId 相等——sessionId 是身份
-		// 唯一主键，label 是从属属性（auto-adopted 行 label 与 registry 记录漂移时
-		// label 等值判据误判）。两侧 sessionId 齐备 → 主键比对（不等即 fail-closed，
-		// 绝不回落——身份冲突不猜）；任一侧缺 sessionId（考古行/裸 registry 记录）→
-		// 回落 label 等值（旧口径，兼容行保留）。
-		const sid = typeof r.sessionId === "string" ? r.sessionId.trim() : "";
-		const pmSid = typeof pmRec.sessionId === "string" ? pmRec.sessionId.trim() : "";
-		if (sid && pmSid) return pmSid === sid;
-		return pmRec.label === lb;
+		const pmRec = openRegistry(effPath)
+			.load()
+			.find((t) => !t.releasedAt && t.role === "pm" && typeof t.sessionId === "string" && t.sessionId.trim() === sid);
+		return Boolean(pmRec); // 主键不等即 fail-closed，绝不回落
 	} catch {
 		return false;
 	}
@@ -354,15 +340,16 @@ export function prepareBoard<
  * 「活着没有」（身份/标签/角色标/状态），工作列（任务/待处置/最后回复/轮数/时长/
  * ctx/⚑/未读）全去：他会话的待处置/最后回复/步数是他会话工作现场信息，对本会话
  * 只有噪音价值；跨项目协作走 route/回执邮件，不走看板行。
- * 判据直接复用 isPmRoleRow（foreign-pm-row-identity 单：行身份对账——同 project
- * 的 registry PM 记录 + 行 label 等值，board-ledger-unify 单二同源），不重复实现；本域行（projectKey === 归属项目）恒 false（全列照旧）。
+ * 判据直接复用 isPmRoleRow（sessionId 主键行身份对账），不重复实现；本域行
+ *（sameRepo 归属项目，含枢纽根⇄code/）恒 false（全列照旧）。
  */
 export function isForeignPmRoleRow(
 	r: { project?: string; label?: string },
 	opts: { homeProject?: string; registryPath?: string },
 ): boolean {
 	if (!r.project) return false;
-	if (opts.homeProject && projectKey(r.project) === projectKey(opts.homeProject)) return false;
+	// 本域排除走 sameRepo 归一（枢纽根⇄code/ 同仓即本域；projectKey 退出判定）。
+	if (opts.homeProject && sameRepoSafe(normalizeRowProject(r.project, opts.homeProject), opts.homeProject)) return false;
 	return isPmRoleRow(r, opts.registryPath);
 }
 
@@ -378,70 +365,52 @@ export function isForeignPmRoleRow(
  * 考古行回落。registry 不可读/测试无注入 → undefined = 不瘦身（保守渲染全列，fail-closed 同向）。
  * 纯函数（path 可注入测试）。
  */
-export interface ForeignPmRoleMaps {
-	/** 旧引用形态：label → project（无 sessionId 行的回落对账键）。 */
-	labelMap: Map<string, string>;
-	/** 主键形态：sessionId → project（sessionId 是身份唯一主键）。 */
-	sessionMap: Map<string, string>;
-}
-
-export function foreignPmRoleMaps(opts: {
+/**
+ * 他会话管家瘦身映射（唯一形态，guard-unify 腿 B：label→project 映射删除——label
+ * 不是身份）：sessionId → project（sessionId 是身份唯一主键）。本域 PM 记录
+ *（sameRepo 归属）不进映射。registry 不可读/测试无注入 → undefined = 不瘦身
+ *（保守渲染全列，fail-closed 同向）。纯函数（path 可注入测试）。
+ */
+export function foreignPmSessionMap(opts: {
 	homeProject?: string;
 	registryPath?: string;
-}): ForeignPmRoleMaps | undefined {
+}): Map<string, string> | undefined {
 	if (opts.homeProject === undefined) return undefined; // 非 PM 域：不瘦身
 	const effPath = opts.registryPath ?? (process.env["PI_TAB_ORCHESTRA_REGISTRY"] || (isTestEnv() ? undefined : registryPath()));
 	if (!effPath) return undefined;
 	try {
 		const rows = openRegistry(effPath).load().filter((t) => !t.releasedAt);
-		const labelMap = new Map<string, string>();
 		const sessionMap = new Map<string, string>();
 		for (const t of rows) {
-			if (t.role !== "pm" || !t.label || !t.project) continue;
-			if (opts.homeProject && projectKey(t.project) === projectKey(opts.homeProject)) continue; // 本域 PM 记录不瘦身
-			labelMap.set(t.label, t.project);
+			if (t.role !== "pm" || !t.project) continue;
+			if (sameRepo(t.project, opts.homeProject)) continue; // 本域 PM 记录不瘦身（sameRepo 归一）
 			const sid = typeof t.sessionId === "string" ? t.sessionId.trim() : "";
 			if (sid) sessionMap.set(sid, t.project);
 		}
-		return { labelMap, sessionMap };
+		return sessionMap;
 	} catch {
 		return undefined; // registry 失明：fail-closed 不瘦身
 	}
 }
 
-/** 兼容面：旧 label→project 单映射消费点（内部直引 foreignPmRoleMaps）。 */
-export function foreignPmRoleLabelMap(opts: {
-	homeProject?: string;
-	registryPath?: string;
-}): Map<string, string> | undefined {
-	return foreignPmRoleMaps(opts)?.labelMap;
-}
-
 /**
- * 行级瘦身判定（引用形态）：消费 foreignPmRoleLabelMap 的产物，判定与
- * isForeignPmRoleRow 逐字同源（label 等值 + 同项目对账 + 本域排除）；
- * 映射缺省（非 PM 域/registry 失明）= false 不瘦身。
+ * 行级瘦身判定（引用形态）：消费 foreignPmSessionMap 的产物——sessionId 主键命中
+ * 他会话 PM 记录（sessionMap）即瘦身；本域行（sameRepo 归属）不瘦身；
+ * 映射缺省（非 PM 域/registry 失明/无 sid 行）= false 不瘦身（保守全列）。
  */
 export function isForeignPmRoleRowByLabels(
-	r: { project?: string; label?: string; registryLabel?: string; sessionId?: string | null },
-	labelMap: Map<string, string> | undefined,
+	r: { project?: string; label?: string; sessionId?: string | null },
+	sessionMap: Map<string, string> | undefined,
 	homeProject?: string,
-	sessionMap?: Map<string, string>,
 ): boolean {
-	if (!labelMap || !r.project || !r.label) return false;
-	if (homeProject !== undefined && projectKey(r.project) === projectKey(homeProject)) return false;
-	// identity-key-unify 单（2026-12-05）：主键 = sessionId → project 对账；无 sid
-	// 考古行回落 label 对账（registryLabel 优先，标签同源化漂移修复）。
+	// 纯显示层瘦身判据（极简单行 vs 全列），不是放行判定：可见性由 board-visible
+	// 行决定。身份对账主键 = sessionId（sessionMap）；无 sid 的行不瘦身（保守渲染
+	// 全列，与 fail-closed 同向）——label 回落分支已删（guard-unify 腿 B）。
+	if (!sessionMap || sessionMap.size === 0 || !r.project || !r.label) return false;
 	const sid = typeof r.sessionId === "string" ? r.sessionId.trim() : "";
-	if (sid && sessionMap && sessionMap.size > 0) {
-		const recProject = sessionMap.get(sid);
-		// 无同 sessionId 的他会话 PM 记录 → 回落 label 对账（PM 记录可能缺 sessionId，
-		// 与 isPmRoleRow 的两侧齐备才主键比对同口径；不因主键缺席而误排除）。
-		if (recProject) return projectKey(r.project) === projectKey(recProject);
-	}
-	const recProject = labelMap.get(r.registryLabel ?? r.label);
-	if (!recProject) return false; // 无同 label 的他会话 PM 记录：fail-closed
-	return projectKey(r.project) === projectKey(recProject);
+	if (!sid || !sessionMap.has(sid)) return false;
+	if (homeProject !== undefined && sameRepo(r.project, homeProject)) return false;
+	return true;
 }
 
 /**
@@ -566,11 +535,12 @@ export function filterAnomalyLabelsByScope(
 	pByLabel: Map<string, string> | undefined,
 ): Set<string> {
 	if (!pByLabel) return new Set(labels); // registry 失明：保守不过滤
-	const home = projectKey(scope.project);
+	// 归属判据 = sameRepo 归一（guard-unify 腿 B：projectKey 退出判定）。
+	const home = scope.project;
 	const out = new Set<string>();
 	for (const lb of labels) {
 		const p = pByLabel.get(lb);
-		if (p && projectKey(p) === home) out.add(lb);
+		if (p && sameRepoSafe(p, home)) out.add(lb);
 	}
 	return out;
 }
@@ -581,7 +551,7 @@ export function wakeRowKey(
 		phase: string;
 		deliverCount: number;
 		unacked?: Iterable<{ kind: string; manual?: boolean }> | Map<string, { kind: string; manual?: boolean }>;
-		/** ⑤ 归属判据（可选注入）：行项目（basename 归一比较）与行角色。 */
+		/** ⑤ 归属判据（可选注入）：行项目与行角色。 */
 		project?: string;
 		role?: "pm" | "worker";
 	},
@@ -591,14 +561,14 @@ export function wakeRowKey(
 	if (scope?.kind === "pm") {
 		// ⑤ 他项目管家行不唤醒（2026-11-26 唤醒触发面收紧单）：跨项目管家行可见
 		//（2026-11-22 拍板）但可见≠可打扰——他项目 PM行的相位/欠账变化不进指纹。
-		// 判据复用归属口径（filterBoardRowsByScope 同款 projectKey 归一）：行 project
-		// ∈ 本域（origin-retire 单：出身支退役，归属唯一判据）。
+		// 判据复用归属口径（filterBoardRowsByScope 同款 sameRepo 归一；guard-unify
+		// 腿 B：projectKey 退出判定）：行 project ∈ 本域（origin-retire 单：出身支退役）。
 		// 行照渲染（渲染面不动），只剔指纹贡献；血缘信息缺失（无 project 无 origin）
 		// 保守不剔除（不因治理面失明漏真变化）。
 		const home = opts?.homeProject;
 		// origin-retire 单（2026-12-02）：归属唯一判据 = project 匹配（出身支退役）。
 		const bloodKnown = Boolean(t.project && home);
-		const inHomeBlood = Boolean(home && t.project && projectKey(t.project) === projectKey(home));
+		const inHomeBlood = Boolean(home && t.project && sameRepoSafe(normalizeRowProject(t.project, home), home));
 		if (t.role === "pm" && bloodKnown && !inHomeBlood) return "";
 		// PM 域行键完全剥离提问维度：d{非提问未处置数}——提问投递与 ⚑ ack 摆动
 		// （1↔2）都不翻转指纹（提问是 route/投递通道的事，不走看板唤醒）；

@@ -24,27 +24,13 @@ import {type TabRecord} from "./registry.ts";
 import {resolveRole} from "./role.ts";
 import {guardWindowActive} from "./guard-off.ts";
 import {emitEvent} from "../core/events.ts";
+import {allows, gate, pathTarget} from "./gates.ts";
+import {isStewardHomeProject, relation} from "./relation.ts";
 import {sameRepo} from "./repo-identity.ts";
 import {STATE_ROOT, STATE_ROOT_ENV_VAR} from "./snapshot.ts";
 void resolveRole;
 
 const strip = (p: string): string => p.replace(/[\\/]+$/, "") || "/";
-
-/** 路径等价（尾斜杠无关）。 */
-export function sameProject(a: string, b: string): boolean {
-	return strip(a) === strip(b);
-}
-
-/**
- * 同家判定（2026-11-20 缺陷①拍板）：目标与归属项目共享路径前缀（一方向另一方
- * 的直接子路径）→ 同一项目家，不算外国。root 会话 spawn code 子目录、code 会话
- * spawn root 均放行；真他项目仍拦。sameProject（精确等价）语义保留不动。
- */
-export function sameHome(a: string, b: string): boolean {
-	const x = strip(a);
-	const y = strip(b);
-	return x === y || x.startsWith(y + "/") || y.startsWith(x + "/");
-}
 
 /** 护栏开关三层判定（2026-11-30 `/guard-off` 单）：env off（永久）> 运行时临时
  *  放开窗（guard-off.json 未过期）> 缺省开。签名兼容（M1/M2 消费点零改动）。 */
@@ -111,6 +97,21 @@ export function stewardHomeProject(env: Record<string, string | undefined> = pro
 /** 兼容面：既有消费点仍按常量形态引用（值 = 缺省正本路径）。 */
 export const STEWARD_HOME_PROJECT = STEWARD_HOME_PROJECT_DEFAULT;
 
+/** 调用者所在会话的 registry 活窗行（sessionId / sessionFile uuid 段匹配，
+ *  callerIsProjectPm 同款匹配）——调用者身份推导的单一出处（guard-unify §3.1）。 */
+export function sessionHomeRow(
+	tabs: TabRecord[],
+	callerSessionId: string | undefined,
+): TabRecord | undefined {
+	if (!callerSessionId) return undefined;
+	return tabs.find(
+		(t) =>
+			!t.releasedAt &&
+			(t.sessionId === callerSessionId ||
+				(t.sessionFile?.includes(callerSessionId) ?? false)),
+	);
+}
+
 /**
  * 调用者角色的归属项目（角色判定口径的落点）：调用会话命中本项目活窗记录
  * （sessionId 或 sessionFile uuid 段匹配，callerIsProjectPm 同款匹配）即视为
@@ -121,13 +122,7 @@ export function sessionHomeProject(
 	tabs: TabRecord[],
 	callerSessionId: string | undefined,
 ): string | undefined {
-	if (!callerSessionId) return undefined;
-	const hit = tabs.find(
-		(t) =>
-			!t.releasedAt &&
-			(t.sessionId === callerSessionId ||
-				(t.sessionFile?.includes(callerSessionId) ?? false)),
-	);
+	const hit = sessionHomeRow(tabs, callerSessionId);
 	return hit ? strip(hit.project) : undefined;
 }
 
@@ -162,44 +157,63 @@ export function callerRole(
 		env?: Record<string, string | undefined>;
 	},
 ): CallerRole {
-	const home = sessionHomeProject(tabs, opts.callerSessionId);
-	if (home) {
-		const rec = tabs.find(
-			(t) => !t.releasedAt && strip(t.project) === home,
-		);
-		return { kind: rec && rec.role === "pm" ? "pm" : "worker", project: home };
-	}
+	const rec = sessionHomeRow(tabs, opts.callerSessionId);
+	if (rec) return { kind: rec.role === "pm" ? "pm" : "worker", project: strip(rec.project) };
 	// 大管家显式化（阶段一④）：steward 身份由项目归属机械推出——调用方按
 	// STEWARD_HOME_PROJECT 归属判定后走 steward 通道；无行记录 + 无 enter
-	// 面包屑不再推断全局 steward（旧启发式已删）。
-	if (opts.stewardHome && sameProject(opts.stewardHome, selfProject(opts.cwd ?? ""))) return { kind: "steward", project: opts.stewardHome };
+	// 面包屑不再推断全局 steward（旧启发式已删）。steward 家判定唯一出处 =
+	// relation.isStewardHomeProject（guard-unify 腿 B：五处内联比较收口）。
+	if (opts.stewardHome && isStewardHomeProject(opts.cwd)) return { kind: "steward", project: opts.stewardHome };
 	return { kind: "none" };
 }
 
 /**
- * 目标是否越界（M2 PM/worker 判定，convocation-spawn-firsttouch 2026-11-28 改写）：
- * 拦截 = 目标不与本会话项目同家（sameHome 之外一律 foreign，不再以 registry
- * 在册为条件——原 knownProjects 清单口径下无主项目首触天然不拦，与补录
- * 六十二「删除无管家项目回退跨项目 tab_spawn」拍板相抵触，实证漏拦见 docs/DESIGN-final 对应拍板）。
- * 无角色项目身份（steward/none）→ false（steward 另有 stewardBlockedTarget
- * 全拦，none 非角色行为不变）。knownProjects 快路径保留作文案增强用。
+ * 路径型目标的门控查询（guard-unify 腿 B 切表：spawn-target / bash-text 两行共用）。
+ * 关系经 relation()（OWN_PROJECT 由 sameRepo 嵌套归一：枢纽根⇄code/⇄worktree）→
+ * 查 domain/gates.ts 对应行的 allow。本函数只答「关系是否放行」；判定域
+ * （域外/无主不拦的 2026-11-30 收窄拍板）由各消费点把关，不揉进关系判定。
+ *
+ * isSteward:false —— M1/M2 消费点屏蔽 steward 支：steward 豁免已于 2026-11-20
+ * 收窄为**仅 read 配额**（handlers → steward-read-quota.ts），write/edit/bash 与
+ * spawn 对 steward 与普通会话同拦（设计正本 §7：不得借收一之机扩 steward 权）。
+ */
+function pathTargetDenied(
+	callerProject: string,
+	targetPath: string,
+	gateName: "spawn-target" | "bash-text",
+	env: Record<string, string | undefined>,
+): boolean {
+	const g = gate(gateName);
+	if (!g) throw new Error(`gate table missing ${gateName}`); // 结构闸门保证可达
+	return !allows(g, relation({ project: callerProject, isSteward: false }, pathTarget(strip(targetPath)), {}, env));
+}
+
+/**
+ * 判定域（spawn/bash 面，2026-11-30 拍板收窄，非关系判定）：目标须落在 projects
+ * 域内且该项目在册（存在管家）才是护栏对象——/tmp、$HOME、ops/services/research
+ * 等域外目录与无主项目首触一律不拦（PM 查证自家 /tmp worktree 属合法回路）。
+ */
+function pathInJudgmentDomain(tabs: TabRecord[], targetPath: string): boolean {
+	if (!inProjectsDomain(targetPath)) return false;
+	return knownProjects(tabs).includes(projectsDomainKey(targetPath)!);
+}
+
+/**
+ * 目标是否越界（M2 PM/worker 判定；guard-unify 腿 B 切表 = 门表 spawn-target 行）：
+ * 拦截 = 目标与调用者项目关系不在行 allow 内（OWN_PROJECT 之外一律 foreign，
+ * sameRepo 归一含枢纽根⇄code/⇄worktree）且落在判定域（域内在册）。无角色项目
+ * 身份（none）→ false；steward 与 pm/worker 同走本判定（steward 无 spawn 豁免）。
  */
 export function isForeignProject(
 	tabs: TabRecord[],
 	role: CallerRole,
 	targetPath: string,
+	env: Record<string, string | undefined> = process.env,
 ): boolean {
-	if (!role.project) return false; // 大管家 steward另行全拦（M1 用 steward 参数）
+	if (!role.project) return false; // 无角色身份不拦
 	const t = strip(targetPath);
-	// 2026-11-30 拍板收窄：projects 域外（/tmp、$HOME、ops/services/research 等）
-	// 一律不拦——PM 查证自家 /tmp worktree 属合法回路。
-	if (!inProjectsDomain(t)) return false;
-	// path-identity-unify（2026-12-04）：本仓 worktree/枢纽根/code/（sameRepo 归一）
-	// 同仓互认，不再因 spawn 路径形态（枢纽根⇄code/⇄worktree）互判 foreign。
-	if (sameRepo(t, role.project)) return false;
-	if (sameHome(t, role.project)) return false; // 同家（含子目录）放行，其余一律 foreign
-	// 域内且非同家：仅该项目在册（存在管家）才拦；无主项目首触不拦（拍板）。
-	return knownProjects(tabs).includes(projectsDomainKey(t)!);
+	if (!pathInJudgmentDomain(tabs, t)) return false;
+	return pathTargetDenied(role.project, t, "spawn-target", env);
 }
 
 /**
@@ -216,7 +230,8 @@ export function inProjectsDomain(p: string): boolean {
 	return t === PROJECTS_ROOT || t.startsWith(PROJECTS_ROOT + "/");
 }
 
-/** projects 域内路径的归属 projectKey（根下第一段；域外返回 undefined）。 */
+/** projects 域内路径的归属目录（根下第一段；域外返回 undefined）。只作在册
+ *  查找的路由键，不参与身份判定（身份判定唯一出处 = relation.ts）。 */
 export function projectsDomainKey(p: string): string | undefined {
 	if (!inProjectsDomain(p)) return undefined;
 	const rel = strip(p).slice(PROJECTS_ROOT.length + 1);
@@ -251,41 +266,28 @@ export function extractTargetPaths(cmd: string): string[] {
 }
 
 /**
- * bash 命令目标归属判定（2026-11-30 拍板收窄版，替代「整条命令含项目路径
- * 子串」口径）：提取实际目标路径 → 域外（/tmp、$HOME、projects 之外）放行 →
- * 域内按 projectKey 归属：本会话项目（含子目录/worktree 登记匹配由 sameHome +
- * 域外放行覆盖）放行；在册他项目拦；不在册（无管家）不拦。
+ * bash 命令目标归属判定（guard-unify 腿 B 切表 = 门表 bash-text 行；文本型目标
+ * 逐个投影为路径目标查表）：提取实际目标路径 → 判定域外放行 → 域内按关系：
+ * 本仓（sameRepo 归一，含子目录/worktree）放行；在册他项目拦。
  * 无目标路径可提取（纯管道/读 stdin 等）→ 维持现行为（子串保守拦）。
  */
 export function commandTargetBlocked(
 	tabs: TabRecord[],
 	roleProject: string,
 	cmd: string,
+	env: Record<string, string | undefined> = process.env,
 ): string | undefined {
 	const targets = extractTargetPaths(cmd);
 	if (targets.length === 0) {
-		const hit = knownProjects(tabs).find((k) => !sameHome(k, roleProject) && cmd.includes(k));
+		const hit = knownProjects(tabs).find((k) => !sameRepo(k, roleProject) && cmd.includes(k));
 		return hit ? `Error: ${boundaryGuide(cmd)}（命令含项目路径子串）` : undefined;
 	}
 	for (const t of targets) {
-		if (!inProjectsDomain(t)) continue; // /tmp、$HOME 及 projects 域外一切不拦
-		if (sameHome(t, roleProject)) continue; // 本会话项目（含子目录）放行
-		const key = projectsDomainKey(t)!;
-		if (!knownProjects(tabs).includes(key)) continue; // 无管家项目不拦（拍板）
+		if (!pathInJudgmentDomain(tabs, t)) continue; // /tmp、$HOME 及 projects 域外/无主一切不拦
+		if (!pathTargetDenied(roleProject, t, "bash-text", env)) continue; // 本仓（含子目录）放行
 		return `Error: ${boundaryGuide(t)}`;
 	}
 	return undefined;
-}
-
-/** M1 大管家拦截：对一切 registry 已知项目目录零接触（自身目录除外）。 */
-export function stewardBlockedTarget(
-	tabs: TabRecord[],
-	roleProject: string,
-	targetPath: string,
-): boolean {
-	const t = strip(targetPath);
-	if (sameRepo(t, roleProject)) return false; // 同仓（含子目录/worktree，path-identity-unify）放行
-	return knownProjects(tabs).includes(t);
 }
 
 /** M1/M2 统一引导文案（拍板原文 + 教学性定位）。 */
@@ -322,9 +324,11 @@ function commandOfInput(input: unknown): string {
 }
 
 /**
- * M1 工具调用判定（纯函数，可单测）：
- * - read/write/edit：目标文件落在其他已知项目目录 → 拒+引导（改道召集对应管家）；
- * - bash/powershell：命令含其他已知项目路径子串 → 拒（常见形态子串挡，不追求全封）。
+ * M1 工具调用判定（纯函数，可单测；guard-unify 腿 B 切表 = 门表 spawn-target /
+ * bash-text 两行，路径型目标统一经 relation() 查 allow）：
+ * - read/write/edit：目标文件与调用者项目关系不在 spawn-target 行 allow 内，且落在
+ *   某已知项目目录之下 → 拒+引导（改道召集对应管家）；
+ * - bash/powershell：commandTargetBlocked（bash-text 行）。
  * 拦截面 = registry 已知项目清单；ops/services/research 不在册不拦。
  * 返回 undefined = 放行。
  */
@@ -340,28 +344,26 @@ export function convocationToolError(
 ): string | undefined {
 	if (!guardEnabled(opts.env)) return undefined;
 	if (!opts.roleProject) return undefined; // 无角色（被派遣 tab 等）→ 不拦
-	// steward豁免（2026-11-20 用户拍板，**收窄版**；与 convocation-action.stewardExempt /
-	// history-lineage.stewardExempt 口径一致，注释互引）：本会话归属项目 =
-	// /opt/workspace/steward → 只对 **read** 豁免本纯函数拦截（read 改走
-	// domain/steward-read-quota.ts 的跨项目配额放行，由 handlers 接线，本函数
-	// 不计数）；write/edit/bash/powershell 恢复与其他会话一致拦截——原豁免过宽
-	// （steward 可直接改他项目文件 = 绕过管家实施）。判据机械（roleProject
-	// 字符串比对，含末段 slug 等价）。
-	const targetP = opts.roleProject.replace(/[\\/]+$/, "");
-	if (sameProject(targetP, STEWARD_HOME_PROJECT) && opts.toolName === "read") return undefined;
+	const env = opts.env ?? process.env;
+	const targetP = strip(opts.roleProject);
+	// steward read 收窄豁免（2026-11-20 用户拍板；设计正本 §7：STEWARD_SCOPE 落表
+	// 不得扩 steward 权）：本会话归属项目 = steward 家 → 只对 **read** 豁免本纯函数
+	// 拦截（read 改走 domain/steward-read-quota.ts 的跨项目配额放行，由 handlers
+	// 接线，本函数不计数）；write/edit/bash 恢复与其他会话一致拦截。steward 家
+	// 判定唯一出处 = relation.isStewardHomeProject（路径常量当身份的比较收口）。
+	if (opts.toolName === "read" && isStewardHomeProject(targetP, env)) return undefined;
 	if (M1_FILE_TOOLS.has(opts.toolName)) {
 		const p = filePathOf(opts.input);
 		if (!p) return undefined;
-		// 命中判据：路径前缀属于某已知项目目录（非本会话同家）。
-		const hit = knownProjects(tabs).find(
-			(k) => !sameHome(k, targetP) && (p === k || p.startsWith(k + "/")),
-		);
+		if (!pathTargetDenied(targetP, p, "spawn-target", env)) return undefined; // 本仓放行
+		// 判定域：路径落在某已知项目目录之下（不在册不拦）。
+		const hit = knownProjects(tabs).find((k) => p === k || p.startsWith(k + "/"));
 		return hit ? `Error: ${boundaryGuide(p)}` : undefined;
 	}
 	if (M1_COMMAND_TOOLS.has(opts.toolName)) {
 		const cmd = commandOfInput(opts.input);
 		if (!cmd) return undefined;
-		return commandTargetBlocked(tabs, targetP, cmd);
+		return commandTargetBlocked(tabs, targetP, cmd, env);
 	}
 	return undefined;
 }
@@ -373,10 +375,13 @@ export function convocationToolError(
 export const MEGAPHONE_ROUND_THRESHOLD = 3;
 
 /**
- * M3 自指豁免判定口径（2026-11-20 排查单 D）：对面角色归属项目 == 本会话归属
- * 项目（本进程 cwd 的归一化项目名）时不计数——与自动认领「本会话不自认领」同款
- * 自指豁免。理由：PM与自己项目的工人 tab 往返是召集制的常规回路（交付卡片
- * 回流/回执消化），不是「替用户跨项目传声」；真机首例触发即为该误报。
+ * M3 自指豁免判定口径（2026-11-20 排查单 D；guard-unify §9 对齐项复核）：对面临时
+ * 协作线归属项目 == 本会话归属项目（本进程 cwd 的归一化项目名）时不计数。设计正本
+ * §9 曾疑其与关系层重复——复核结论：**不是**。M3 计数器比较的是「协作线两端的项目
+ * 名」（信息层节流启发式，两侧都是 registry 派生 name，无Caller/Target 身份模型），
+ * 不是治理门对「调用者↔目标」的关系判定；且计数器有意**不做** sameRepo 嵌套归一
+ * （M3 只认 cwd 项目名精确等值，嵌套子目录协作线仍计——保守不豁免）。保持独立，
+ * 不并入 relation.ts（2026-12-06 腿 B 落地时复核）。
  */
 export function isSelfProject(target: string | undefined, ownProject: string | undefined): boolean {
 	if (!target || !ownProject) return false;

@@ -27,8 +27,10 @@ export interface AddressableRow {
 }
 
 /** 寻址失败文案：窗 id 显式拒绝 + 真身份回执（fail-closed 迁移的核心回执）。 */
+/** 寻址失败文案：窗 id 显式拒绝 + 真身份回执（fail-closed 迁移的核心回执）。
+ *  guard-unify 腿 B 补漏：不再把窗 id 拼进句尾——首段回显调用者传入的退役形态
+ *  `ref`（A 类诊断回显），真身份段给 T 号 + label，窗 id 不作真身份出现。 */
 export function windowIdRetiredError(ref: string, row: AddressableRow | undefined): string {
-	const n = ref.replace(/^[@%]/, "");
 	const identity = row?.tabId
 		? `its current identity is ${row.tabId} (label: ${row.label ?? "?"})`
 		: row?.label
@@ -36,8 +38,8 @@ export function windowIdRetiredError(ref: string, row: AddressableRow | undefine
 			: "no managed tab currently lives there";
 	return (
 		`Error: window id '${ref}' is retired — tab addressing is by tab id (T-number), label, or project path. ` +
-		`${identity}. Re-check tab_board and re-address by tab id or label; the old window id is not bound to any identity.`
-	).replace("the old window id", `@${n}`);
+		`${identity}. Re-check tab_board and re-address by tab id or label; the passed window id is not bound to any identity.`
+	);
 }
 
 /** 寻址结果：ok = 命中行；error = 拒绝文案（fail-closed）。 */

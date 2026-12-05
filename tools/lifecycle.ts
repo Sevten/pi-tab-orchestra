@@ -51,7 +51,7 @@ import { openRegistry } from "../domain/registry.ts";
 import { execGit, parseStatus } from "../domain/evidence.ts";
 import { translateWindowIdsInMessage, windowDisplayForm, tabRef } from "../domain/role.ts";
 import { resolveTabAddress, type AddressableRow } from "../domain/tab-address.ts";
-import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
+import { checkHandsOnTarget, deriveActionCaller } from "../domain/convocation-action.ts";
 import {
 	piSend,
 	refreshQuestionStatus,
@@ -323,8 +323,7 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导；血缘窗/
 			// 本会话项目行/无主行放行。逃生口 PI_PPS_CONVOCATION_GUARD=off。
 			const closeDeny = checkHandsOnTarget("tab_close", closeWindowId, {
-				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
-				callerProject: deriveActionCallerProject(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
+				caller: deriveActionCaller(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
 				registryRows: tabs,
 			});
 			if (closeDeny) return textResult(closeDeny);

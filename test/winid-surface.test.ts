@@ -35,11 +35,6 @@ const WHITELIST_FILES = new Set([
 	"infra/manage-scope.ts",
 	"infra/adopt-ticker.ts", // 内部 debugLog（PI_PPS_DEBUG 门控，默认静默）
 	"infra/tabs.ts", // tmux 层原始协议回执（"spawned @N"；调用方不示人）
-	"domain/history-resolve.ts", // A 回显（target.windowId 入参）
-	"domain/history-lineage.ts", // A 回显（display fallback）
-	"domain/dead-tab-lookup.ts", // A 回显（closed-tab 首行）+ 结构化字段在后续行
-	"domain/convocation-action.ts", // A fallback（label ?? windowId）
-	"domain/liveness.ts", // A 回显（no-registry-row / no-live-session 两条）
 	"domain/role.ts", // A 回显（setTabRole 三条：not-managed/excluded/vanished）
 	"context.ts", // A 回显（resolveManagedSocket / assertDownlinkTargetAnchored /
 	// factCheckTargetSession）+ label??windowId fallback
@@ -92,18 +87,16 @@ describe("winid-surface 结构闸门：白名单外不得把 windowId 插值进�
 			"infra/manage-scope.ts": 12,
 			"infra/adopt-ticker.ts": 2,
 			"infra/tabs.ts": 2,
-			"domain/history-resolve.ts": 2,
-			"domain/history-lineage.ts": 1,
-			"domain/dead-tab-lookup.ts": 2,
-			"domain/convocation-action.ts": 1,
-			"domain/liveness.ts": 2,
-			"domain/role.ts": 3,
-			"context.ts": 6,
-			"domain/tab-id.ts": 1,
-			"commands.ts": 10,
-			"handlers.ts": 9,
-			"domain/role-identity-backfill.ts": 2,
-			"tools/board.ts": 0,
+		// guard-unify 腿 B 补漏（拒绝文案窗 id 残留）：history-resolve / history-lineage /
+		// dead-tab-lookup / convocation-action / liveness / context 六文件插值已清零——
+		// 拒绝文案真身份 = T 号 + label，窗 id 不进文案（枚举表变更见 audit 文档变更行）。
+		"domain/role.ts": 3,
+		"context.ts": 0,
+		"domain/tab-id.ts": 1,
+		"commands.ts": 10,
+		"handlers.ts": 9,
+		"domain/role-identity-backfill.ts": 2,
+		"tools/board.ts": 0,
 		};
 		for (const [rel, expected] of Object.entries(known)) {
 			const lines = readFileSync(join(ROOT, rel), "utf8").split("\n");

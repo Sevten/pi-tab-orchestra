@@ -21,7 +21,7 @@ import {
 } from "../dispatch/templates.ts";
 import { insideTmux } from "../infra/tabs.ts";
 import { openRegistry } from "../domain/registry.ts";
-import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
+import { checkHandsOnTarget, deriveActionCaller } from "../domain/convocation-action.ts";
 import { URGENT_REASONS, sendUrgentWake } from "../delivery/urgent.ts";
 import { callCtl } from "../infra/ctl-socket.ts";
 import { anchorWakeBaseline } from "../board/board.ts";
@@ -162,8 +162,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			const tabWindowId = addr.row.windowId;
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
 			const m5Deny = checkHandsOnTarget("tab_steer", tabWindowId, {
-				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
-				callerProject: deriveActionCallerProject(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
+				caller: deriveActionCaller(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
 				registryRows: tabs,
 			});
 			if (m5Deny) return textResult(m5Deny);
@@ -308,8 +307,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			const tabWindowId = addr.row.windowId;
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
 			const m5Deny = checkHandsOnTarget("tab_message", tabWindowId, {
-				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
-				callerProject: deriveActionCallerProject(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
+				caller: deriveActionCaller(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
 				registryRows: tabs,
 			});
 			if (m5Deny) return textResult(m5Deny);
@@ -456,8 +454,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			const tabWindowId = addr.row.windowId;
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
 			const m5Deny = checkHandsOnTarget("tab_revoke", tabWindowId, {
-				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
-				callerProject: deriveActionCallerProject(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
+				caller: deriveActionCaller(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
 				registryRows: tabs,
 			});
 			if (m5Deny) return textResult(m5Deny);
@@ -547,8 +544,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			const tabWindowId = addr.row.windowId;
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
 			const m5Deny = checkHandsOnTarget("tab_abort", tabWindowId, {
-				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
-				callerProject: deriveActionCallerProject(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
+				caller: deriveActionCaller(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
 				registryRows: tabs,
 			});
 			if (m5Deny) return textResult(m5Deny);

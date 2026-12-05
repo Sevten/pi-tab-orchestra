@@ -852,14 +852,14 @@ export function isLiveOrDebtRow(r: TabRecord): boolean {
  * （2026-11-11 口径修正：造数/兜底行曾把出 N 拖成全史累加）。周期推送废除——
  * 只在计数变化且 origin 被真实消息唤醒时随页脚呈现。
  */
-export function countsLine(records: TabRecord[], opts?: { ownership?: OwnershipSummary; anomalyLabels?: Set<string>; anomalyWindows?: AnomalyWindowContext; homeProject?: string; foreignPmRegistryPath?: string; foreignPmLabelMap?: Map<string, string>; foreignPmSessionMap?: Map<string, string>; unattended?: boolean }): string {
+export function countsLine(records: TabRecord[], opts?: { ownership?: OwnershipSummary; anomalyLabels?: Set<string>; anomalyWindows?: AnomalyWindowContext; homeProject?: string; foreignPmRegistryPath?: string; foreignPmSessionMap?: Map<string, string>; unattended?: boolean }): string {
 	const zones = boardZones(records, opts?.ownership);
 	// 头部取数面收敛（wake-gate-source-unify 单①，2026-11-29 用户拍板「不跟踪他项目 /
 	// 他会话行只留可见性」）：他会话管家行的 inCount 不进头部 totals——与瘦身渲染口径
 	// 同源（引用映射优先，回落 isForeignPmRoleRow 同一判据）；本域行计数不变。
 	const view = [...zones.live, ...zones.debt].filter(
-		(r) => !(opts?.homeProject !== undefined && (opts.foreignPmLabelMap
-			? isForeignPmRoleRowByLabels(r, opts.foreignPmLabelMap, opts.homeProject, opts.foreignPmSessionMap)
+		(r) => !(opts?.homeProject !== undefined && (opts.foreignPmSessionMap
+			? isForeignPmRoleRowByLabels(r, opts.foreignPmSessionMap, opts.homeProject)
 			: isForeignPmRoleRow(r, { homeProject: opts.homeProject, ...(opts.foreignPmRegistryPath ? { registryPath: opts.foreignPmRegistryPath } : {}) }))),
 	);
 	const live = zones.live.length;
@@ -1297,18 +1297,16 @@ export type BoardRenderOpts = {
 		taskbookLookup?: (id: string) => { id: string; at?: string; summary: string } | undefined;
 		/** 跨项目管家行瘦身（pm-row-minimal 单，2026-11-29）：本会话域项目（scope.kind
 		 *  = "pm" 时的 scope.project）+ registry 路径——在场时他会话管家行
-		 *（isForeignPmRoleRow 判定，复用 isPmRoleRow 行身份对账——同 project 的 registry PM
-		 * 记录 + 行 label 等值）渲染为极简单行：
+		 *（isForeignPmRoleRow 判定，复用 isPmRoleRow 行身份对账——行 sessionId 命中
+		 * registry 现势 PM 记录）渲染为极简单行：
 		 * 只留身份/标签/角色标/状态（活着没有），工作列（任务/待处置/最后回复）与
 		 * wallclock 派生列（轮数/时长/ctx）全去。缺省 = 不瘦身（全列照旧）。 */
 		homeProject?: string;
 		foreignPmRegistryPath?: string;
-		/** 瘦身判据引用形态（wake-gate-source-unify 单⑤，2026-11-29）：调用方一次
-		 *  registry load 产出的 label→project 映射（foreignPmRoleLabelMap）；在场时
-		 *  行级判定消费引用（per-row openRegistry().load() 病灶消灭）。缺省 = 旧路径
-		 *  （isForeignPmRoleRow 自取）。 */
-		foreignPmLabelMap?: Map<string, string>;
-		/** identity-key-unify 单（2026-12-05）：瘦身主键映射 sessionId→project。 */
+		/** 瘦身判据引用形态（wake-gate-source-unify 单⑤ → guard-unify 腿 B 收口）：
+		 *  调用方一次 registry load 产出的 sessionId→project 映射；在场时行级判定消费
+		 *  引用（per-row openRegistry().load() 病灶消灭）。缺省 = isForeignPmRoleRow
+		 *  自取。label→project 映射已删（label 不是身份）。 */
 		foreignPmSessionMap?: Map<string, string>;
 	};
 
@@ -1364,15 +1362,15 @@ function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 		});
 	// 瘦身判据（单⑤）：引用映射在场即消费引用（零读盘），否则回落 isForeignPmRoleRow
 	// 自取路径（旧行为，装配链未接线时兼容）。
-	const slimByLabels = (r: TabRecord): boolean =>
-		opts?.foreignPmLabelMap
-			? isForeignPmRoleRowByLabels(r, opts.foreignPmLabelMap, opts.homeProject, opts.foreignPmSessionMap)
+	const slimBySession = (r: TabRecord): boolean =>
+		opts?.foreignPmSessionMap
+			? isForeignPmRoleRowByLabels(r, opts.foreignPmSessionMap, opts.homeProject)
 			: isForeign(r);
 	// 头部取数面收敛（单①）：他会话管家行的 inCount/inQuestions/unread 不进头部 totals
 	//（「不跟踪他项目，只留可见性」）——**只收敛计数面，行仍渲染**（活窗区/挂账区照旧，
 	// 瘦身形态不变）；与 boardChangeKey 头部段取数面同源（同判据），禁止「头部动、键不动」。
 	const view = [...zones.live, ...zones.debt];
-	const headerFace = view.filter((r) => !slimByLabels(r));
+	const headerFace = view.filter((r) => !slimBySession(r));
 	const live = zones.live.length;
 	const t = totalsCounts(headerFace);
 	const anomalous = headerFace.filter((r) => isAnomalousRow(r, opts)).length;
@@ -1467,7 +1465,7 @@ const indexCol = (label: string): string => {
 		// 状态（含 ⚠异常/投影缺失标记，异常列行为不变——filterAnomalyLabelsByScope
 		 // 已按域过滤指纹，此处呈现面照旧）；工作列与 wallclock 列全去。
 		const slimForeignPm =
-			opts?.homeProject !== undefined && slimByLabels(r);
+			opts?.homeProject !== undefined && slimBySession(r);
 		const lc = slimForeignPm ? null : liveCols(r.live, nowMs);
 		const tag = isSelf ? selfIdentityTag! : identityOf((r as { registryLabel?: string }).registryLabel ?? r.label);
 		// 孤儿降级渲染分类（ledger-single-source-counting 单·件四/五，2026-11-29）：

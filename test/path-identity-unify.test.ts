@@ -21,7 +21,7 @@ import {
 	repoSignature,
 } from "../domain/repo-identity.ts";
 import { workerSpawnBlockers, callerIsProjectPm } from "../domain/role.ts";
-import { commandTargetBlocked, convocationToolError, isForeignProject, stewardBlockedTarget } from "../domain/convocation.ts";
+import { commandTargetBlocked, convocationToolError, isForeignProject } from "../domain/convocation.ts";
 import { resolveLockKey } from "../domain/dir-lock.ts";
 import { findSameKeyHolder } from "../domain/dir-queue-wiring.ts";
 import type { TabRecord } from "../domain/registry.ts";

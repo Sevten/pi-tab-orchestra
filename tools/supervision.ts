@@ -45,7 +45,7 @@ import { openRegistry } from "../domain/registry.ts";
 import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { readFileSync } from "node:fs";
 import { setTabRole, translateWindowIdsInMessage, isRoleAction, ROLE_ACTIONS, type RoleAction } from "../domain/role.ts";
-import { checkHandsOnTarget, deriveActionCallerProject } from "../domain/convocation-action.ts";
+import { checkHandsOnTarget, deriveActionCaller } from "../domain/convocation-action.ts";
 import { resolveTabAddress, type AddressableRow } from "../domain/tab-address.ts";
 import { type OwnIdentityFacts } from "../domain/role-identity-backfill.ts";
 
@@ -492,8 +492,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				targetWindowId = selfId;
 			}
 			const m5Deny = checkHandsOnTarget("tab_role", targetWindowId, {
-				callerSessionId: ctx?.sessionManager?.getSessionId?.(),
-				callerProject: deriveActionCallerProject(roleTabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
+				caller: deriveActionCaller(roleTabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
 				registryRows: roleTabs,
 			});
 			if (m5Deny) return textResult(m5Deny);

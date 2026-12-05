@@ -314,7 +314,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				const tab = tabs.find((t) => t.windowId === params.tab);
 				if (!tab) {
 					return textResult(
-						`Error: window ${params.tab} is not a managed tab (unknown or gone). ` +
+						`Error: target is not a managed tab (unknown or gone). ` +
 							"tab_history reads managed tabs' session files; unmanaged windows have no session record here.",
 					);
 				}

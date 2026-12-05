@@ -40,7 +40,7 @@ const rows = [
 	},
 ];
 
-const opts = { callerSessionId: ME, callerProject: SELF, registryRows: rows, env: {} };
+const opts = { caller: { sessionId: ME, project: SELF }, registryRows: rows, env: {} };
 
 test("① 本域窗（归属项目匹配）五件套全放行", () => {
 	for (const tool of HANDS_ON_TOOLS) {
@@ -90,6 +90,7 @@ test("② 他项目行拒 + 三段引导文案（close/role/message 各至少一
 test("②b 调用者身份不可知（无 callerSessionId）不拦——M1 同款口径", () => {
 	assert.equal(
 		checkHandsOnTarget("tab_close", "@1", {
+			caller: {},
 			registryRows: rows,
 			env: {},
 		}),

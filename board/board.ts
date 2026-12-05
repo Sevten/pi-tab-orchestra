@@ -90,32 +90,12 @@ import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepar
 // 一次 snapshot + buildBoardModel + 同 tickMs memo（I1 同 tick 同快照机械保证）。
 import { buildBoardModel, boardModelToLedgerView, type BoardModel, type BoardView, type BoardModelInput } from "../domain/board/model.ts";
 import { diffChangeSegments, changeKeyHash, type BoardChangeSegments } from "../domain/board/board-render.ts";
-import { projectKey } from "../domain/project-key.ts";
+import { sameRepo } from "../domain/repo-identity.ts";
 
 /**
- * 瘦身映射派生（wake-gate-source-unify 单⑤，2026-11-29）：从已读入的 registry
- * 现势行纯派生 label→project 映射——语义与 foreignPmRoleLabelMap（domain/scope.ts）
- * 同源（role===pm、非本域、released 剔除），只是数据源由调用方注入，不再单独读盘。
- * 纯函数可单测。
- */
-export function foreignPmRoleLabelMapByRows(
-	rows: Array<{ label: string; project?: string; releasedAt?: string; role?: "pm" | "worker"; sessionId?: string | null }>,
-	homeProject: string,
-): Map<string, string> {
-	const out = new Map<string, string>();
-	for (const t of rows) {
-		if (t.role !== "pm" || !t.label || !t.project) continue;
-		if (projectKey(t.project) === projectKey(homeProject)) continue; // 本域 PM 记录不瘦身
-		out.set(t.label, t.project);
-	}
-	return out;
-}
-
-/**
- * 瘦身主键映射派生（identity-key-unify 单，2026-12-05）：同 foreignPmRoleLabelMapByRows
- * 语义，主键 = sessionId（身份唯一主键；label 是从属属性）。行有 sessionId 时消费
- * 本映射对账，无 sid 行回落 labelMap。
- * 纯函数可单测。
+ * 瘦身主键映射派生（identity-key-unify 单，2026-12-05；guard-unify 腿 B 收口为
+ * 唯一形态）：主键 = sessionId（身份唯一主键；label 是从属属性，label→project
+ * 映射已删）。无 sid 行不瘦身（保守全列）。纯函数可单测。
  */
 export function foreignPmSessionMapByRows(
 	rows: Array<{ project?: string; releasedAt?: string; role?: "pm" | "worker"; sessionId?: string | null }>,
@@ -124,7 +104,7 @@ export function foreignPmSessionMapByRows(
 	const out = new Map<string, string>();
 	for (const t of rows) {
 		if (t.role !== "pm" || !t.project) continue;
-		if (projectKey(t.project) === projectKey(homeProject)) continue;
+		if (sameRepo(t.project, homeProject)) continue; // 本域 PM 记录不瘦身（sameRepo 归一）
 		const sid = typeof t.sessionId === "string" ? t.sessionId.trim() : "";
 		if (sid) out.set(sid, t.project);
 	}
@@ -1130,7 +1110,6 @@ export function assembleRenderInputs(
 		// 单⑤（wake-gate-source-unify）：瘦身判据改引用形态——本函数已读 registry
 		//（regRowLive），瘦身映射直接从该份现势派生（纯派生零额外读盘），渲染层
 		// per-row openRegistry().load() 病灶消灭。
-		...(opts?.homeProject !== undefined ? { foreignPmLabelMap: foreignPmRoleLabelMapByRows(regRowLive, opts.homeProject) } : {}),
 		// identity-key-unify 单：瘦身主键映射（sessionId→project）同源派生。
 		...(opts?.homeProject !== undefined ? { foreignPmSessionMap: foreignPmSessionMapByRows(regRowLive, opts.homeProject) } : {}),
 		...(opts?.foreignPmRegistryPath ? { foreignPmRegistryPath: opts.foreignPmRegistryPath } : {}),

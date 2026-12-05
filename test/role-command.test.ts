@@ -189,26 +189,26 @@ describe("阶段一④：route 落点判定走单字段（配套）", () => {
 	});
 });
 
-describe("阶段一⑤：看板身份/过滤域与 registry 行现势一致（isPmRoleRow 按 windowId 查现势）", () => {
-	test("行 windowId 命中 registry role=pm → 放行；改角色后判定随现势翻转（不再读行内残留字段）", () => {
+describe("阶段一⑤：看板身份/过滤域与 registry 行现势一致（isPmRoleRow 按 sessionId 主键查现势；guard-unify 腿 B：label 回落已删）", () => {
+	test("行 sessionId 命中 registry role=pm → 放行；改角色后判定随现势翻转（不再读行内残留字段）", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pps-rolecmd-scope-"));
 		const prev = process.env.PI_TAB_ORCHESTRA_REGISTRY;
 		const regFile = join(dir, "tabs.json");
 		process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 		try {
 			const reg = openRegistry(regFile);
-			reg.upsert(rec({ windowId: "@5", label: "p5", project: "/other", role: "pm" }));
-			// board-ledger-unify 单二 + foreign-pm-row-identity 单：project 键对账
-			// + 行身份对账（行 label = registry PM 记录 label）
-			assert.equal(isPmRoleRow({ project: "/other", label: "p5" }), true, "project 对上账 + 行 label = PM 记录 label → 放行");
-			assert.equal(isPmRoleRow({ project: "/other", label: "p5-worker" }), false, "同项目工人行（label ≠ PM 记录 label）不放行");
-			assert.equal(isPmRoleRow({ project: "/other" }), false, "行 label 缺失 → fail-closed");
+			reg.upsert(rec({ windowId: "@5", label: "p5", project: "/other", role: "pm", sessionId: "sid-p5" }));
+			// identity-key-unify / guard-unify 腿 B：行身份对账主键 = sessionId
+			assert.equal(isPmRoleRow({ project: "/other", label: "p5", sessionId: "sid-p5" }), true, "sessionId 命中 PM 记录 → 放行");
+			assert.equal(isPmRoleRow({ project: "/other", label: "p5" }), false, "行无 sessionId → fail-closed（label 回落已删）");
+			assert.equal(isPmRoleRow({ project: "/other", sessionId: "sid-other" }), false, "sessionId 对不上 → 不放行");
+			assert.equal(isPmRoleRow({ project: "/other" }), false, "行无 sessionId → fail-closed");
 			// 现势改 worker → 同一行不再放行
 			reg.patch("@5", roleSetPatch("worker"));
-			assert.equal(isPmRoleRow({ project: "/other" }), false, "增删随渲染 tick 对齐（现势判定）");
-			// 无 project / 对不上账 → 保守不放行（fail-closed，无兕底）
+			assert.equal(isPmRoleRow({ project: "/other", sessionId: "sid-p5" }), false, "增删随渲染 tick 对齐（现势判定）");
+			// 无 project / 对不上账 → 保守不放行（fail-closed，无兜底）
 			assert.equal(isPmRoleRow({}), false);
-			assert.equal(isPmRoleRow({ project: "/nowhere" }), false);
+			assert.equal(isPmRoleRow({ project: "/nowhere", sessionId: "sid-zzz" }), false);
 		} finally {
 			if (prev === undefined) delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 			else process.env.PI_TAB_ORCHESTRA_REGISTRY = prev;

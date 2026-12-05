@@ -112,6 +112,7 @@ function pmRow(over: Record<string, unknown>): TabRecord {
 	return {
 		label: "a-pm",
 		project: "adaptixc2",
+		sessionId: "far-sid", // guard-unify 腿 B：行身份对账主键 = sessionId（label 回落分支已删）
 		status: "running",
 		lastAt: "2026-11-29T10:00:00.000Z",
 		...over,
@@ -120,7 +121,7 @@ function pmRow(over: Record<string, unknown>): TabRecord {
 
 test("域收窄放行他会话管家行（foreign-pm-row-identity 单回归：行身份对账）", () => {
 	const reg = withRegistry([
-		{ windowId: "@9", label: "a-pm", project: "adaptixc2", role: "pm", createdAt: "t" },
+		{ windowId: "@9", label: "a-pm", project: "adaptixc2", role: "pm", createdAt: "t", sessionId: "far-sid" },
 	]);
 	try {
 		// guard-unify 腿 A 步骤③：活窗行携带 sessionId（identity-key-unify 单）；无 sid 行为考古形态，fail-closed 不判 PM。
@@ -137,7 +138,7 @@ test("域收窄放行他会话管家行（foreign-pm-row-identity 单回归：�
 
 test("他会话管家行瘦身渲染：身份/标签/角色标/状态在场，工作列与 wallclock 列全空（有轮数形态无工作列值）", () => {
 	const reg = withRegistry([
-		{ windowId: "@9", label: "a-pm", project: "adaptixc2", role: "pm", createdAt: "t" },
+		{ windowId: "@9", label: "a-pm", project: "adaptixc2", role: "pm", createdAt: "t", sessionId: "far-sid" },
 	]);
 	try {
 		const text = renderBoard(
@@ -215,7 +216,7 @@ test("本域管家行（自会话）不受影响：全列照旧", () => {
 
 test("唤醒指纹联动：他会话管家行工作列变化不翻转呈现面判变键（瘦身列集=标签|状态）；状态变化照常翻转", () => {
 	const reg = withRegistry([
-		{ windowId: "@9", label: "a-pm", project: "adaptixc2", role: "pm", createdAt: "t" },
+		{ windowId: "@9", label: "a-pm", project: "adaptixc2", role: "pm", createdAt: "t", sessionId: "far-sid" },
 	]);
 	try {
 		const base = pmRow({ live: { phase: "idle" } });

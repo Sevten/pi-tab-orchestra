@@ -23,7 +23,7 @@ import { isPmRoleRow, resolveBoardScope, filterBoardRowsByScope } from "../domai
 import { deliveryReconcileLine } from "../delivery/delivery-reconcile.ts";
 import { foldProjection } from "../domain/projection.ts";
 import { openRegistry } from "../domain/registry.ts";
-import { annotateRegistrySource, foreignPmRoleLabelMapByRows, foreignPmSessionMapByRows } from "../board/board.ts";
+import { annotateRegistrySource, foreignPmSessionMapByRows } from "../board/board.ts";
 import { isForeignPmRoleRowByLabels } from "../domain/scope.ts";
 
 const SID = "01a1fd45-cb7f-77ff-9dfc-559d97736690";
@@ -77,11 +77,11 @@ test("回归锁② auto-adopted 行 role=None + sessionId 命中 PM 记录 → i
 			true,
 			"sessionId 主键对账命中（label 等值判据已降为回落）",
 		);
-		// 行无 sessionId（考古行）→ 回落 label 等值（旧口径保留）。
+		// 行无 sessionId → 不得判 PM（guard-unify 腿 B：label 回落分支删除，fail-closed）。
 		assert.equal(
 			isPmRoleRow({ project: "proj-a", label: "registry-name" }, regPath),
-			true,
-			"无 sid 考古行回落 label 等值",
+			false,
+			"无 sid 行不判 PM（label 回落已删）",
 		);
 		assert.equal(
 			isPmRoleRow({ project: "proj-a", label: "registry-name", sessionId: "other-sid" }, regPath),
@@ -178,12 +178,10 @@ test("回归锁④ auto-adopted /role pm 后同 project 工人行在其看板可
 		"同 project 工人行在 PM 域可见（projectKey basename 归一）",
 	);
 	// ④ 补充：手动 /role pm 后的管家行在「他项目管家瘦身」判据下不因 label/role 缺失误判。
-	const labelMap = foreignPmRoleLabelMapByRows(registryRows as never, HOME);
 	const sessionMap = foreignPmSessionMapByRows(registryRows as never, HOME);
-	assert.equal(labelMap.size, 0, "本域 PM 记录不进他会话瘦身映射");
-	assert.equal(sessionMap.size, 0, "本域 PM 记录不进 sessionId 瘦身映射");
+	assert.equal(sessionMap.size, 0, "本域 PM 记录不进 sessionId 瘦身映射（label 映射已删，guard-unify 腿 B）");
 	assert.equal(
-		isForeignPmRoleRowByLabels({ project: "adaptixc2", label: "adaptixc2-adhoc", sessionId: SID }, labelMap, HOME, sessionMap),
+		isForeignPmRoleRowByLabels({ project: "adaptixc2", label: "adaptixc2-adhoc", sessionId: SID }, sessionMap, HOME),
 		false,
 		"本域行不瘦身",
 	);
