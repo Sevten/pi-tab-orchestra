@@ -326,12 +326,15 @@ describe("特征化 · hands-on", () => {
 		assert.equal(checkHandsOnTarget("tab_message", "@me", { ...opts, registryRows: meRows as never }), undefined, "本会话角色行");
 	});
 
-	test("OWN_PROJECT：本会话项目行放行（sameProject 全等）；**code/ 嵌套行现状被拒（bug 不锁）**", () => {
+	test("OWN_PROJECT：本会话项目行放行（sameProject 全等）；**code/ 嵌套行步骤④后放行（bug 修复实证）**", () => {
 		const hubRow = [{ windowId: "@2h", label: "own-hub-w", project: HUB, sessionId: WORKER_SID }];
 		assert.equal(checkHandsOnTarget("tab_close", "@2h", { ...opts, registryRows: hubRow as never }), undefined, "枢纽根同路径行放行");
-		// code/ 子目录行：sameProject 全等 ∥ basename 等值，未接 sameRepo → 现状拒（本单步骤④修，不锁）
+		// code/ 子目录行：sameRepo 嵌套归一后放行（任务书验收：枢纽根 PM 对 code/ 工人
+		// tab_message / tab_steer / tab_close 通道恢复——M5 三拦自家工人病根修复）。
 		const codeRow = [{ windowId: "@2c", label: "own-code-w", project: CODE, sessionId: WORKER_SID }];
-		assert.ok(checkHandsOnTarget("tab_message", "@2c", { ...opts, registryRows: codeRow as never }), "现状：code/ 行 hands-on 被拒（bug 不锁，步骤④接管）");
+		for (const tool of ["tab_message", "tab_steer", "tab_close"] as const) {
+			assert.equal(checkHandsOnTarget(tool, "@2c", { ...opts, registryRows: codeRow as never }), undefined, `${tool} code/ 工人放行（修复实证）`);
+		}
 	});
 
 	test("FOREIGN（他项目行）拒 + 三段引导文案", () => {
