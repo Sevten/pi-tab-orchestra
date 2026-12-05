@@ -2310,7 +2310,7 @@ test("身份列断言（本会话单行化）：本会话 registry 行走 identi
 test("预算标记退役（budget-tag-retire 2026-11-27）：本会话快照 bashBudget 非零 → 行仍在但不再旁缀豁免/拒（竞态面消灭：写者记账线/读者渲染线同监听 input 无顺序约定）", async () => {
 	const h = makeLiveHarness();
 	const regFile = join(h.dir, "registry.json");
-	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "budget-pm", project: process.cwd(), windowId: "@6", sessionId: "sess-budget", role: "pm" }] }));
+	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "budget-pm", project: process.cwd(), windowId: "@60", sessionId: "sess-budget", role: "pm" }] }));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
 		const mod = await import("../board/board.ts") as unknown as {
