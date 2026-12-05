@@ -1,0 +1,106 @@
+/**
+ * relation — 治理护栏关系层唯一判据源（guard-unify 腿 A，2026-12-05）。
+ *
+ * 原则（设计正本 docs/DESIGN-GUARD-UNIFY.md §3.2）：
+ * **所有身份/归属相等比较只发生在本模块**（+ repo-identity.ts 自身；由
+ * test/relation-only.test.ts 机器保证）。每道门是 domain/gates.ts 表里的一行，
+ * 声明自己允许哪些关系；表可被测试穷举（test/gates-closed.test.ts）。
+ *
+ * 关系判定顺序固定（每条顺序注释说明为何在前）：
+ *   1. SELF         — 行型目标且 sessionId 与调用者相同：本人行，先于一切
+ *                     （同一会话的行不是「别人」，PROJECT 等判定都不适用）；
+ *   2. STEWARD_SCOPE— 调用者是 steward PM 行：监督面覆盖一切目标（先于
+ *                     OWN_*，steward 对任何项目行都有监督关系）；
+ *   3. OWN_WORKER   — 投递台账里有「调用者 → 目标行」的派遣记录：本会话派出的
+ *                     工人（先于 OWN_PROJECT：跨项目派遣时项目等值不成立，
+ *                     台账血缘是唯一判据）；
+ *   4. OWN_PROJECT  — sameRepo（仓身份归一，含枢纽根⇄code/⇄worktree）：同仓
+ *                     即本域（先于 FOREIGN 兜底）；
+ *   5. FOREIGN      — 其余。
+ *
+ * 红线：纯函数、零写路径；isSteward 绑 PM 行不绑项目（steward 项目内的
+ * worker 不继承全域动手权）；registry 格式零变更。
+ */
+import { sameRepo } from "./repo-identity.ts";
+import { STEWARD_HOME_PROJECT_DEFAULT, stewardHomeProject } from "./convocation.ts";
+
+/** 调用者身份（registry 源，identity-key-unify 后 sessionId 唯一主键）。 */
+export interface Caller {
+	/** 本进程会话 id（唯一身份主键）。 */
+	sessionId?: string;
+	/** 调用者归属项目（registry 命中行优先，回退 cwd；strip 归一）。 */
+	project?: string;
+	/** 单字段角色现势（缺省 worker）。 */
+	role?: "pm" | "worker";
+	/** steward PM 行锚（role==="pm" && sameRepo(project, STEWARD_HOME)）。
+	 *  undefined = 调用方未推导（不猜；按非 steward 处理）。 */
+	isSteward?: boolean;
+}
+
+/** 路径型目标（spawn/route/go 的 path，bash 命令里的路径 token）。 */
+export interface PathTarget {
+	kind: "path";
+	project: string;
+}
+
+/** 行型目标（registry 行）。 */
+export interface RowTarget {
+	kind: "row";
+	/** tabId（显示/寻址从属属性，不参与判定）。 */
+	tabId?: string;
+	/** 行会话 id（身份主键；无 = 考古行，按 project 判）。 */
+	sessionId?: string;
+	/** 行归属项目。 */
+	project?: string;
+}
+
+export type Target = PathTarget | RowTarget;
+
+/** 五种关系（判定顺序即枚举顺序）。 */
+export type Relation = "SELF" | "STEWARD_SCOPE" | "OWN_WORKER" | "OWN_PROJECT" | "FOREIGN";
+
+export const RELATIONS: readonly Relation[] = ["SELF", "STEWARD_SCOPE", "OWN_WORKER", "OWN_PROJECT", "FOREIGN"];
+
+/**
+ * 事实缝（纯函数不读盘）：派遣记录查询。
+ * 缺省实现 = 台账无记录（fail-closed：不给 OWN_WORKER，回落 OWN_PROJECT/FOREIGN）。
+ * 生产接线（腿 A 步骤⑤）注入投递台账源。
+ */
+export interface RelationFacts {
+	/** 投递台账里是否存在「callerSessionId → 目标行」的派遣记录。 */
+	dispatchedBy?(callerSessionId: string, target: RowTarget): boolean;
+}
+
+/**
+ * steward 判定（唯一出处）：绑 PM 行不绑项目。
+ * isSteward = role==="pm" && sameRepo(caller.project, stewardHomeProject())。
+ */
+export function isStewardCaller(caller: Caller, env: Record<string, string | undefined> = process.env): boolean {
+	if (caller.role !== "pm" || !caller.project) return false;
+	return sameRepo(caller.project, stewardHomeProject(env) || STEWARD_HOME_PROJECT_DEFAULT);
+}
+
+/**
+ * 关系判定（唯一判据源）。判定顺序见文件头注释（顺序固定，不得重排）。
+ * 无 sessionId 调用者（身份不可知）→ 除 steward 外一律 FOREIGN（fail-closed）。
+ */
+export function relation(caller: Caller, target: Target, facts: RelationFacts = {}, env: Record<string, string | undefined> = process.env): Relation {
+	// ① SELF：行型且 sessionId 与调用者相同——本人行不是「别人」，先于一切。
+	if (target.kind === "row" && caller.sessionId && target.sessionId && target.sessionId === caller.sessionId) {
+		return "SELF";
+	}
+	// ② STEWARD_SCOPE：steward PM 行锚——监督面覆盖一切目标，先于 OWN_*。
+	const steward = caller.isSteward ?? isStewardCaller(caller, env);
+	if (steward) return "STEWARD_SCOPE";
+	// ③ OWN_WORKER：投递台账派遣记录——跨项目派遣时项目等值不成立，
+	//    台账血缘是唯一判据；无记录 fail-closed 回落后续判定。
+	if (target.kind === "row" && caller.sessionId && facts.dispatchedBy?.(caller.sessionId, target)) {
+		return "OWN_WORKER";
+	}
+	// ④ OWN_PROJECT：sameRepo 仓身份归一（含枢纽根⇄code/⇄worktree）——嵌套布局只在这里修。
+	if (caller.project && target.project && sameRepo(caller.project, target.project)) {
+		return "OWN_PROJECT";
+	}
+	// ⑤ FOREIGN：其余（含调用者身份不可知的行型目标）。
+	return "FOREIGN";
+}
