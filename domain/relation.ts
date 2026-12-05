@@ -21,8 +21,8 @@
  * 红线：纯函数、零写路径；isSteward 绑 PM 行不绑项目（steward 项目内的
  * worker 不继承全域动手权）；registry 格式零变更。
  */
-import { sameRepo } from "./repo-identity.ts";
 import { STEWARD_HOME_PROJECT_DEFAULT, stewardHomeProject } from "./convocation.ts";
+import { sameRepo } from "./repo-identity.ts";
 
 /** 调用者身份（registry 源，identity-key-unify 后 sessionId 唯一主键）。 */
 export interface Caller {
@@ -72,12 +72,23 @@ export interface RelationFacts {
 }
 
 /**
+ * steward 家项目判定（唯一出处；腿 B 收口 callerRole 的 steward 支 / M1 read 收窄豁免 / 
+ * spawn.ts 与 handlers.ts 的内联 steward-home 推导——五处「路径常量当身份」的比较收此一处）。
+ * 字面等价（尾斜杠归一）：不扩到 steward 家的子目录（§7 不扩 steward 权）。
+ */
+export function isStewardHomeProject(project: string | undefined, env: Record<string, string | undefined> = process.env): boolean {
+	if (!project) return false;
+	const strip = (p: string): string => p.replace(/[\\/]+$/, "") || "/";
+	return strip(project) === strip(stewardHomeProject(env) || STEWARD_HOME_PROJECT_DEFAULT);
+}
+
+/**
  * steward 判定（唯一出处）：绑 PM 行不绑项目。
- * isSteward = role==="pm" && sameRepo(caller.project, stewardHomeProject())。
+ * isSteward = role==="pm" && isStewardHomeProject(caller.project)。
  */
 export function isStewardCaller(caller: Caller, env: Record<string, string | undefined> = process.env): boolean {
 	if (caller.role !== "pm" || !caller.project) return false;
-	return sameRepo(caller.project, stewardHomeProject(env) || STEWARD_HOME_PROJECT_DEFAULT);
+	return isStewardHomeProject(caller.project, env);
 }
 
 /**

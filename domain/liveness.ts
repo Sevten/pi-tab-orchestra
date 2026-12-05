@@ -332,7 +332,7 @@ export function checkWindowIdIdentity(
 		return {
 			ok: false,
 			error:
-				`Error: window ${windowId} has no registry row — 未纳管（no managed identity）. ` +
+				`Error: target has no registry row — 未纳管（no managed identity）. ` +
 				`Addressing by window id is retired and not stable across /resume / /new; use tab id or label (re-check tab_board).`,
 		};
 	}
@@ -340,7 +340,7 @@ export function checkWindowIdIdentity(
 		return {
 			ok: false,
 			error:
-				`Error: window ${windowId} (${tabRef(row)}) has no live pi session detectable (process gone or not a pi-tab-orchestra tab) — 已更换/未纳管. ` +
+				`Error: tab ${tabRef(row)} has no live pi session detectable (process gone or not a pi-tab-orchestra tab) — 已更换/未纳管. ` +
 				`Refusing to act on a stale binding; use tab_board for current identities.`,
 		};
 	}

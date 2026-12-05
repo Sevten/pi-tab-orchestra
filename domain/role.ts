@@ -23,6 +23,9 @@
 import { emitEvent } from "../core/events.ts";
 import { type TabRecord, openRegistry } from "./registry.ts";
 import { sameRepo } from "./repo-identity.ts";
+import { sessionHomeRow } from "./convocation.ts";
+import { allows, gate, pathTarget } from "./gates.ts";
+import { relation, type Caller } from "./relation.ts";
 import { backfillForRoleWrite, emitBackfillEvent, type OwnIdentityFacts } from "./role-identity-backfill.ts";
 import { rolePmIdempotentCheck } from "./liveness.ts";
 
@@ -420,23 +423,26 @@ export function workerSpawnBlockers(
 }
 
 /**
- * 调用者本人即该项目活管家（补录五十四豁免，2026-11-19 用户拍板，纯函数）：
- * 调用会话（按 sessionId / sessionFile 内含 uuid 段匹配，同 pinnedRoleOf 口径）
- * 对应目标项目的未 released 活窗，且 role 判为 pm → 管家本人派工人放行
- * （章程第一条职责；否则 PM一旦落地即无法派人，自指死锁）。
+ * 调用者本人即该项目活管家（补录五十四豁免，2026-11-19 用户拍板，纯函数；
+ * guard-unify 腿 B 切表 = 门表 spawn-role 行）：管家本人派工人放行（章程第一条
+ * 职责；否则 PM 一旦落地即无法派人，自指死锁）。
+ * 判据 = 调用者活窗行（sessionHomeRow 单一出处）的 role==="pm"（行 when 条件）
+ * ∧ 关系 ∈ 行 allow（OWN_PROJECT，sameRepo 归一）。行查询显式置 isSteward:false：
+ * steward 无派遣豁免（现状特征化：判据一直只是「调用者 PM 行 ∧ 目标同仓」，
+ * STEWARD_SCOPE 不得使 steward PM 跨项目派遣——设计正本 §7 不扩 steward 权）。
  */
 export function callerIsProjectPm(
 	tabs: TabRecord[],
 	project: string,
 	callerSessionId: string | undefined,
+	env: Record<string, string | undefined> = process.env,
 ): boolean {
 	if (!callerSessionId) return false;
-	return tabs.some(
-		(t) =>
-			!t.releasedAt &&
-			sameRepo(t.project, project) &&
-			(t.sessionId === callerSessionId ||
-				(t.sessionFile?.includes(callerSessionId) ?? false)) &&
-			t.role === "pm",
-	);
+	const row = sessionHomeRow(tabs, callerSessionId);
+	if (!row || resolveRole(row) !== "pm") return false;
+	const g = gate("spawn-role");
+	if (!g) throw new Error("gate table missing spawn-role"); // 结构闸门保证可达
+	const caller: Caller = { sessionId: callerSessionId, project: row.project, role: "pm", isSteward: false };
+	if (g.when && !g.when(caller)) return false;
+	return allows(g, relation(caller, pathTarget(project), {}, env));
 }

@@ -170,7 +170,8 @@ test("B①b steward bash 含他项目路径：M1 收窄后照拦（2026-11-20 �
 
 test("B② steward tab_history 他项目行放行（history-lineage）", () => {
 	// steward自身命中 registry 行（project = /opt/workspace/steward）→ 豁免放行。
-	const stewardRows = [{ windowId: "@self", label: "steward", project: STEWARD, sessionId: ME }];
+	// guard-unify 腿 B：STEWARD_SCOPE 绑 PM 行（relation.isStewardCaller：role==="pm" ∧ steward 家）—— steward 行携带 registry 单字段 role=pm。
+	const stewardRows = [{ windowId: "@self", label: "steward", project: STEWARD, sessionId: ME, role: "pm" }];
 	const verdict = checkHistoryLineage(
 		{ windowId: "@1" },
 		{ callerSessionId: ME, registryRows: [...stewardRows, ...otherRows], env: {} },
@@ -180,11 +181,11 @@ test("B② steward tab_history 他项目行放行（history-lineage）", () => {
 
 test("B③ steward tab_close 他项目窗放行（M5）", () => {
 	assert.equal(
-		checkHandsOnTarget("tab_close", "@1", { callerSessionId: ME, callerProject: STEWARD, registryRows: otherRows, env: {} }),
+		checkHandsOnTarget("tab_close", "@1", { caller: { sessionId: ME, project: STEWARD, role: "pm" }, registryRows: otherRows, env: {} }),
 		undefined,
 	);
 	assert.equal(
-		checkHandsOnTarget("tab_message", "@1", { callerSessionId: ME, callerProject: STEWARD, registryRows: otherRows, env: {} }),
+		checkHandsOnTarget("tab_message", "@1", { caller: { sessionId: ME, project: STEWARD, role: "pm" }, registryRows: otherRows, env: {} }),
 		undefined,
 	);
 });
@@ -202,7 +203,7 @@ test("B④ 普通 PM同样操作仍拒（豁免不泛滥）", () => {
 	);
 	// M5 仍拒
 	assert.ok(
-		checkHandsOnTarget("tab_close", "@1", { callerSessionId: ME, callerProject: pmProject, registryRows: otherRows, env: {} }),
+		checkHandsOnTarget("tab_close", "@1", { caller: { sessionId: ME, project: pmProject, role: "pm" }, registryRows: otherRows, env: {} }),
 	);
 	// history-lineage 仍拒
 	const verdict = checkHistoryLineage(

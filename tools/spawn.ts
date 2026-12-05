@@ -35,7 +35,8 @@ import { readFileSync } from "node:fs";
 import {type TabRecord} from "../domain/registry.ts";
 import {callerIsProjectPm, pmRolesToDemote, resolveRole, roleSetPatch, workerSpawnBlockers, tabRef} from "../domain/role.ts";
 import {declaredRepoRejection} from "../domain/repo-identity.ts";
-import { boundaryGuide, callerRole, guardEnabled, isForeignProject, sameHome, sameProject, stewardHomeProject } from "../domain/convocation.ts";
+import { boundaryGuide, callerRole, guardEnabled, isForeignProject } from "../domain/convocation.ts";
+import { isStewardHomeProject } from "../domain/relation.ts";
 import { resolveStewardRef, type EntryLike } from "../core/breadcrumbs.ts";
 import { emitEvent } from "../core/events.ts";
 import { downlinkPending, discardDownlink } from "../delivery/downlink.ts";
@@ -73,26 +74,22 @@ export function convocationSpawnError(
 	opts: { targetCwd: string; callerSessionId?: string; stewardRef: unknown; env?: Record<string, string | undefined> },
 ): string | undefined {
 	if (!guardEnabled(opts.env)) return undefined;
-	// 大管家显式化（角色单字段化④）：steward = 本进程项目归属 steward 项目。
+	// 大管家显式化（角色单字段化④）：steward = 本进程项目归属 steward 项目
+	// （steward 家判定唯一出处 relation.isStewardHomeProject）。
 	const cwd = process.cwd();
-	const stewardHome = sameProject(cwd, stewardHomeProject()) ? cwd : undefined;
+	const stewardHome = isStewardHomeProject(cwd) ? cwd : undefined;
 	const role = callerRole(tabs, {
 		callerSessionId: opts.callerSessionId,
 		stewardRef: opts.stewardRef,
 		...(stewardHome ? { stewardHome, cwd } : {}),
 		env: opts.env,
 	});
-	if (role.kind === "steward") {
-		// 大管家：对一切 registry 已知项目目录 spawn 被拒（自身项目零接触由
-		// known 清单同款归一判定；route/go 路由层供给不在本判定路径）。
-		const t = opts.targetCwd.replace(/[\\/]+$/, "") || "/";
-		const known = (tabs as { project: string }[]).map((p) => p.project.replace(/[\\/]+$/, "") || "/");
-		// 缺险①：steward自家项目（含子目录）零接触豁免；其他已知项目仍拦。
-		const knownForeign = known.filter((k) => !sameHome(k, process.cwd()));
-		return knownForeign.includes(t) ? `Error: ${boundaryGuide(opts.targetCwd)}` : undefined;
-	}
-	if (role.kind === "pm" || role.kind === "worker") {
-		return isForeignProject(tabs, role, opts.targetCwd)
+	// guard-unify 腿 B（切表 = 门表 spawn-target 行）：steward / pm / worker 同走
+	// isForeignProject（关系 ∉ allow 且落在判定域即拒）——steward 无 spawn 豁免，
+	// 自家目录（sameRepo 归一）放行，其余在册他项目拦；原 stewardBlockedTarget
+	// 独立判定已删（不留双路径）。
+	if (role.kind === "steward" || role.kind === "pm" || role.kind === "worker") {
+		return isForeignProject(tabs, role, opts.targetCwd, opts.env)
 			? `Error: ${boundaryGuide(opts.targetCwd)}`
 			: undefined;
 	}

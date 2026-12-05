@@ -22,7 +22,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { assertNotProductionStateRoot } from "../core/test-guard.ts";
-import { STEWARD_HOME_PROJECT, sameProject, guardEnabled } from "./convocation.ts";
+import { STEWARD_HOME_PROJECT, guardEnabled } from "./convocation.ts";
 
 /** 默认配额（拍板：前 3 次放行）。 */
 export const STEWARD_READ_QUOTA_DEFAULT = 3;
@@ -165,4 +165,4 @@ export function stewardReadGate(
 }
 
 /** STEWARD_HOME 再导出（供接线处单一导入面；本模块不新增判据）。 */
-export { STEWARD_HOME_PROJECT, sameProject };
+export { STEWARD_HOME_PROJECT };

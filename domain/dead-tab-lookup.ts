@@ -27,6 +27,8 @@ import type { TabRecord } from "./registry.ts";
 export interface DeadTabIdentity {
 	windowId: string;
 	label?: string;
+	/** registry 行 T 号（呈现用；窗 id 不进文案）。 */
+	tabId?: string;
 	sessionId?: string;
 	project?: string;
 	/** registry 行释放时间（存活但已交付的行也有；关闭判定以事件为准）。 */
@@ -50,9 +52,11 @@ export const DEAD_TAB_ADVICE =
 
 /** 结构化报错文案（结构化字段逐条在场 + 三选一建议）。 */
 export function formatDeadTabMessage(hit: DeadTabIdentity): string {
-	const who = hit.label ?? hit.sessionId ?? `window ${hit.windowId}`;
+	// 拒绝文案真身份 = label（+ T 号）/ sessionId；窗 id不进文案（窗 id退役单 / guard-unify 腿 B 补漏）。
+	const who = hit.label ?? hit.sessionId ?? "unknown tab";
+	const ref = hit.tabId && /^T\d+$/.test(hit.tabId) ? `${who} (${hit.tabId})` : who;
 	const lines = [
-		`Error: window ${hit.windowId} is not a managed tab — the tab is CLOSED (not running). Structured lookup follows; nothing was delivered.`,
+		`Error: tab "${ref}" is not a managed tab — the tab is CLOSED (not running). Structured lookup follows; nothing was delivered.`,
 		`- target session: label=${hit.label ?? "(unknown)"} sessionId=${hit.sessionId ?? "(unknown)"}`,
 		hit.project ? `- project: ${hit.project}` : null,
 		hit.closedAt
@@ -159,6 +163,7 @@ export function findDeadTabIdentity(
 		windowId,
 		...(label ? { label } : {}),
 		...(sessionId ? { sessionId } : {}),
+		...(row?.tabId ? { tabId: row.tabId } : {}),
 		...(row?.project ? { project: row.project } : {}),
 		...(row?.releasedAt ? { releasedAt: row.releasedAt } : {}),
 		...(terminal

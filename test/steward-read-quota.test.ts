@@ -96,8 +96,7 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 	// M5 动手面：steward 对他项目行放行（豁免保留）
 	assert.equal(
 		checkHandsOnTarget("tab_close", "@1", {
-			callerSessionId: "s-steward",
-			callerProject: STEWARD,
+			caller: { sessionId: "s-steward", project: STEWARD, role: "pm" },
 			registryRows: [{ windowId: "@1", project: "/opt/workspace/projects/proj-c", label: "x" }],
 		}),
 		undefined,
@@ -105,8 +104,7 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 	// 普通 PM M5 照拦
 	assert.ok(
 		checkHandsOnTarget("tab_close", "@1", {
-			callerSessionId: "s-pm",
-			callerProject: "/proj/b",
+			caller: { sessionId: "s-pm", project: "/proj/b", role: "pm" },
 			registryRows: [{ windowId: "@1", project: "/opt/workspace/projects/proj-c", label: "x" }],
 		}),
 	);
@@ -118,7 +116,7 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 			{
 				callerSessionId: "s-steward",
 				registryRows: [
-					{ windowId: "@0", project: STEWARD, label: "steward", sessionId: "s-steward" },
+					{ windowId: "@0", project: STEWARD, label: "steward", sessionId: "s-steward", role: "pm" }, // STEWARD_SCOPE 绑 PM 行（guard-unify 腿 B）
 					{ windowId: "@2", project: "/opt/workspace/projects/proj-c", label: "x" },
 				],
 			},

@@ -47,6 +47,7 @@ function foreignPmRow(over: Partial<TabRecord>): TabRecord {
 	return {
 		label: "a-pm",
 		project: "adaptixc2",
+		sessionId: "far-sid", // guard-unify 腿 B：瘦身判据主键 = sessionId（label→project 映射已删）
 		status: "running",
 		lastAt: "2026-11-29T10:00:00.000Z",
 		...over,
@@ -63,10 +64,10 @@ function homeWorkerRow(over: Partial<TabRecord>): TabRecord {
 	} as unknown as TabRecord;
 }
 
-const foreignLabelMap = (inCount: number): Map<string, string> => new Map([["a-pm", "adaptixc2"]]);
+const foreignSessionMap = (): Map<string, string> => new Map([["far-sid", "adaptixc2"]]);
 const renderOpts = (inCount: number) => ({
 	homeProject: HOME,
-	foreignPmLabelMap: foreignLabelMap(inCount),
+	foreignPmSessionMap: foreignSessionMap(),
 	identityOf: () => "管家" as const,
 });
 
@@ -91,7 +92,7 @@ describe("① 他会话管家行 inCount 不进头部 totals、不触发唤醒",
 
 	test("countsLine 同口径：他会话行计数不进头部", () => {
 		const high = foreignPmRow({ counts: { inCount: 5, inQuestions: 2, outCount: 0, unread: 3 }, live: { phase: "idle" } });
-		const line = countsLine([high], { homeProject: HOME, foreignPmLabelMap: new Map([["a-pm", "adaptixc2"]]) });
+		const line = countsLine([high], { homeProject: HOME, foreignPmSessionMap: new Map([["far-sid", "adaptixc2"]]) });
 		assert.match(line, /待处置 0/);
 	});
 });
@@ -189,7 +190,7 @@ describe("⑤ 计数与判变键同源 + ⑥ 同刻连续 N≥3 渲染恒定", (
 		const reg = mkdtempSync(join(tmpdir(), "wgsu-reg-")) + "/tabs.json";
 		writeFileSync(reg, JSON.stringify({
 			tabs: [
-				{ windowId: "@9", label: "a-pm", project: "adaptixc2", role: "pm", createdAt: "t" },
+				{ windowId: "@9", label: "a-pm", project: "adaptixc2", role: "pm", createdAt: "t", sessionId: "far-sid" },
 			],
 		}));
 		try {
@@ -208,14 +209,14 @@ describe("⑤ 计数与判变键同源 + ⑥ 同刻连续 N≥3 渲染恒定", (
 				// 两链交替：渲染与键同参消费（board-inject-parity 单一参数集下两者逐字节同源）
 				const segs = boardChangeSegments(rows, undefined, opts);
 				keys.push(changeKeyHash(segs));
-				texts.push(renderBoard(rows, { homeProject: HOME, foreignPmLabelMap: new Map([["a-pm", "adaptixc2"]]) }).split("\n")[0]);
+				texts.push(renderBoard(rows, { homeProject: HOME, foreignPmSessionMap: new Map([["far-sid", "adaptixc2"]]) }).split("\n")[0]);
 			}
 			assert.equal(new Set(keys).size, 1, "同刻连续 N=6 次渲染判变键恒定（用户判据直接映射）");
 			assert.equal(new Set(texts).size, 1, "头部逐字节恒定");
 			// registry 无关写入（mtime/bump）不造成翻转：键不读 registry 之外的状态
 			writeFileSync(reg, JSON.stringify({
 				tabs: [
-					{ windowId: "@9", label: "a-pm", project: "adaptixc2", role: "pm", createdAt: "t2" },
+					{ windowId: "@9", label: "a-pm", project: "adaptixc2", role: "pm", createdAt: "t2", sessionId: "far-sid" },
 				],
 			}));
 			const after = changeKeyHash(boardChangeSegments(rows, undefined, { homeProject: HOME, registryPath: reg }));
@@ -302,11 +303,12 @@ describe("引用形态瘦身判据（单⑤）", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
-	test("isForeignPmRoleRowByLabels 与 isForeignPmRoleRow 判定同源", () => {
-		const map = new Map([["a-pm", "adaptixc2"]]);
-		assert.equal(isForeignPmRoleRowByLabels({ label: "a-pm", project: "adaptixc2" }, map, HOME), true);
-		assert.equal(isForeignPmRoleRowByLabels({ label: "a-pm", project: HOME }, map, HOME), false, "本域行不瘦身");
-		assert.equal(isForeignPmRoleRowByLabels({ label: "ghost", project: "x" }, map, HOME), false, "无记录 fail-closed");
-		assert.equal(isForeignPmRoleRowByLabels({ label: "a-pm", project: "adaptixc2" }, undefined, HOME), false, "映射缺省不瘦身");
+	test("isForeignPmRoleRowByLabels 与 isForeignPmRoleRow 判定同源（sessionId 主键；label 回落已删）", () => {
+		const sm = new Map([["far-sid", "adaptixc2"]]);
+		assert.equal(isForeignPmRoleRowByLabels({ label: "a-pm", project: "adaptixc2", sessionId: "far-sid" }, sm, HOME), true);
+		assert.equal(isForeignPmRoleRowByLabels({ label: "a-pm", project: HOME, sessionId: "far-sid" }, sm, HOME), false, "本域行不瘦身");
+		assert.equal(isForeignPmRoleRowByLabels({ label: "ghost", project: "x", sessionId: "ghost-sid" }, sm, HOME), false, "无记录 fail-closed");
+		assert.equal(isForeignPmRoleRowByLabels({ label: "a-pm", project: "adaptixc2", sessionId: "far-sid" }, undefined, HOME), false, "映射缺省不瘦身");
+		assert.equal(isForeignPmRoleRowByLabels({ label: "a-pm", project: "adaptixc2" }, sm, HOME), false, "无 sessionId 行不瘦身（label 不是身份，guard-unify 腿 B）");
 	});
 });

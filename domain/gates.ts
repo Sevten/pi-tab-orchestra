@@ -44,10 +44,25 @@ export interface Gate {
 export type PlusRowRuleKey = typeof IS_PM_ROW_KEY;
 
 /**
- * 七道门声明（现状判据 → 目标 allow 逐门对照见设计正本 §3.3 表）。
- * 腿 A 落地顺序：board-visible / wake-worthy / hands-on 先切表（步骤③④）；
- * spawn-target / bash-text / spawn-role / history-read 腿 B 切表——此处先按
- * 现状判据登记（allow = 现状特征化锁定的等价集），切表即消费点改查本表。
+ * 七道门声明——**七门全部查本表**（guard-unify 腿 A：board-visible / wake-worthy /
+ * hands-on；腿 B：spawn-target / bash-text / spawn-role / history-read）。
+ * 各门消费点（头注引用行名，不复述逻辑）：
+ *   board-visible / wake-worthy  domain/scope.ts（filterBoardRowsByScope / filterWakeRowsByScope）
+ *   spawn-target                 domain/convocation.ts isForeignProject / convocationToolError
+ *                                （M1 文件面 read/write/edit + M2 tab_spawn/route/go；tools/spawn.ts
+ *                                convocationSpawnError）、tools/route.ts
+ *   bash-text                    domain/convocation.ts commandTargetBlocked
+ *   hands-on                     domain/convocation-action.ts checkHandsOnTarget
+ *   spawn-role                   domain/role.ts callerIsProjectPm
+ *   history-read                 domain/history-lineage.ts checkHistoryLineage
+ *
+ * 消费点的两条声明式约定（差异写在表里/表注，不写进谓词）：
+ *   ① M1/M2（spawn-target / bash-text）与 spawn-role 以 isSteward:false 查询关系——
+ *      STEWARD_SCOPE 对这三门不生效：steward 豁免 11-20 已收窄为仅 read 配额
+ *      （steward-read-quota.ts，不经本表）、steward 无 spawn/派遣豁免（现状特征化；
+ *      设计正本 §7 不扩 steward 权）。allow 列 STEWARD_SCOPE 仅为表的完备表态。
+ *   ② 判定域（2026-11-30 收窄拍板，非关系判定）由消费点把关：路径型目标只在
+ *      projects 域内且在册（有管家）时才受护栏约束；域外 / 无主项目首触不拦。
  */
 export const GATES = [
 	{
@@ -67,7 +82,8 @@ export const GATES = [
 	},
 	{
 		name: "spawn-target",
-		tools: ["tab_spawn", "route", "go"],
+		// M1 文件面（read/write/edit）与 M2（tab_spawn/route/go）同为路径型目标，共用本行。
+		tools: ["tab_spawn", "route", "go", "read", "write", "edit"],
 		target: "path",
 		allow: ["OWN_PROJECT", "STEWARD_SCOPE"],
 		deny: "convocationToolError / boundaryGuide（M1/M2 三段引导）",
@@ -89,6 +105,9 @@ export const GATES = [
 	{
 		name: "spawn-role",
 		tools: ["tab_spawn"],
+		// callerIsProjectPm（补录五十四豁免）：调用者 registry 行 role=pm（when）∧ 目标与
+		// 调用者行同仓（OWN_PROJECT）。steward PM 行无派遣豁免——查询置 isSteward:false
+		//（见表注①；STEWARD_SCOPE 不在 allow：不得使 steward PM 跨项目派遣）。
 		target: "path",
 		allow: ["OWN_PROJECT"],
 		when: (c: Caller) => c.role === "pm",
@@ -97,10 +116,12 @@ export const GATES = [
 	{
 		name: "history-read",
 		tools: ["tab_history", "tab_ledger"],
+		// 读域 allow 以特征化现状为准（设计正本 §7 不预设）：SELF 行 / OWN_PROJECT 行 /
+		// STEWARD_SCOPE（steward PM 行）放行；已退行走事件血缘——事件 project（slug）
+		// 归一为行 project 后同一关系判定；他项目行、无主快照拒。OWN_WORKER 不在
+		// allow（跨项目派遣的工人历史读仍拒——现状如此，读域窄于动手面）。
+		// 台账级（tab_ledger/tab_board/list_sessions）不经本门，保持放行。
 		target: "row",
-		// 现状特征化（test/guard-unify-characterization.test.ts 锁定）：SELF 行 /
-		// OWN_PROJECT 行 / 事件血缘（project slug 命中）放行；他项目行、无主快照拒。
-		// 事件血缘支腿 B 切表时改由 facts 判定表达，本行 allow 按现状等价集登记。
 		allow: ["SELF", "OWN_PROJECT", "STEWARD_SCOPE"],
 		deny: "LINEAGE_GUIDE（tab_history 血缘引导）",
 	},

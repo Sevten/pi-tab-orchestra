@@ -187,6 +187,11 @@ export const refreshQuestionStatus = (s: ExtensionState): void => {
 
 /** 管理闸门（工具层）：受管 tab + 会话可寻（sessionFile 派生，或 P10
  *  attached 记录直接记 sessionId）才放行 steer/abort —— “看免费，管凭身份” */
+/** 拒绝文案真身份（窗 id退役单）：T 号 + label；无号只 label。 */
+function tabRefOf(label: string | undefined, row: { tabId?: string } | undefined): string {
+	return row?.tabId && /^T\d+$/.test(row.tabId) ? `${label ?? "?"} (${row.tabId})` : (label ?? "unknown tab");
+}
+
 export const resolveManagedSocket = (
 	tabs: { windowId: string; label?: string; sessionFile?: string; sessionId?: string }[],
 	windowId: string,
@@ -198,19 +203,21 @@ export const resolveManagedSocket = (
 			// 自动认领。真正的纳管范围判定（excluded / pending-adopt / not-pi / self）在
 			// tools 侧 manage-scope（`resolveManageScope` + `scopeRefusal`），这里只管
 			// 「regisry 有没有这一行」与「会话身份是否可寻」（ctl socket 寻址）。
+			// 寻址层已把 T 号/label 翻译成内部窗 id；窗 id不进文案（真身份回执由
+			// tab-address 层给出，这里只报「无行」事实）。
 			error:
-				`Error: window ${windowId} is not a managed tab (unknown, closed, or excluded from management). ` +
+				`Error: target is not a managed tab (unknown, closed, or excluded from management). ` +
 					`A newly opened pi window is auto-adopted within ~15 s; check tab_board for current identities.`,
 		};
 const sessionId = tab.sessionFile ? sessionIdFromSessionFile(tab.sessionFile) : tab.sessionId;
 	if (!sessionId)
 		return {
 			error:
-				`Error: tab ${tab.label ?? windowId} has no session identity recorded (auto-adopted window whose live ` +
+				`Error: tab ${tab.label ?? "unknown tab"} has no session identity recorded (auto-adopted window whose live ` +
 					`session could not be identified — honest degradation, never guessed). tab_history by sessionId works ` +
 					`if the session is known; close/notes still work.`,
 		};
-	return { sessionId, label: tab.label ?? windowId } as const;
+	return { sessionId, label: tab.label ?? sessionId } as const;
 };
 
 /**
@@ -250,7 +257,9 @@ export const assertDownlinkTargetAnchored = (
 	const tab = tabs.find((t) => t.windowId === windowId);
 	if (!tab)
 		return (
-			`Error: window ${windowId} is not a managed tab (unknown, closed, or excluded from management). ` +
+			// 寻址层已把 T 号/label 翻译成内部窗 id；窗 id 不进文案（窗 id退役单 /
+			// guard-unify 腿 B 补漏：拒绝文案真身份 = T 号 + label，tab-address 层给）。
+			`Error: target is not a managed tab (unknown, closed, or excluded from management). ` +
 			`A newly opened pi window is auto-adopted within ~15 s; check tab_board for current identities.`
 		);
 	const liveMatch =
@@ -262,7 +271,7 @@ export const assertDownlinkTargetAnchored = (
 		const known = tab.sessionId ?? (tab.sessionFile ? sessionIdFromSessionFile(tab.sessionFile) : null);
 		return (
 			`Error: refusing to queue downlink — resolved targetSessionId '${targetSessionId}' does not anchor to ` +
-			`the registry identity of tab ${tab.label ?? windowId}` +
+			`the registry identity of tab ${tab.label ?? "unknown tab"}` +
 			(known ? ` (its live session id is '${known}')` : " (its live session id is not recorded)") +
 			(!tab.releasedAt ? "." : " and the row is released.") +
 			" This looks like a stale/ghost address; retry with the tab's windowId (from tab_board) so the target " +
@@ -296,9 +305,10 @@ export const factCheckTargetSession = (
 	const factsSaw = view.liveFacts.some((f) => f.windowId === windowId);
 	if (callerSaw && !factsSaw) return null;
 	const row = view.rows.find((r) => r.windowId === windowId);
-	if (!row) return `Error: window ${windowId} is not in the liveness re-projection (registry row invalidated by facts) — refusing to deliver into a process-less session.`;
+	if (!row) return `Error: target is not in the liveness re-projection (registry row invalidated by facts) — refusing to deliver into a process-less session.`;
 	if (!row.live) {
-		return `Error: ${label} (${windowId}) failed the liveness re-projection (${row.reason ?? "no live process"}) — refusing to deliver into a process-less session (silent-accumulation class D eliminated).`;
+		// 拒绝文案真身份 = label（T 号在场则并列）；窗 id 不进文案（窗 id退役单）。
+		return `Error: ${tabRefOf(label, row)} failed the liveness re-projection (${row.reason ?? "no live process"}) — refusing to deliver into a process-less session (silent-accumulation class D eliminated).`;
 	}
 	// 追加②(a) 目标身份 fail-closed 核验（liveness.checkWindowIdIdentity）：登记记录 sessionId vs 窗内现行 session
 	// （pane_pid → ctl socket 机械探针）不一致即拒绝（错误文案含现行 session 短 id）。

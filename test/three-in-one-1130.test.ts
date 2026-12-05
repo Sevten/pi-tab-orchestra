@@ -262,25 +262,26 @@ test("③ 域收窄时他项目管家行放行（foreign-pm-row-identity 单：�
 	}
 });
 
-test("③ isPmRoleRow（foreign-pm-row-identity 单）：行身份对账——project 对账 + registry 现势 role=pm + 行 label = PM 记录 label = true；同项目工人行/无 label/对不上账 = false（fail-closed 无兕底）", () => {
-	const dir = mkdtempSync(join(tmpdir(), "pps-1130-row-"));
-	const prev = process.env.PI_TAB_ORCHESTRA_REGISTRY;
-	process.env.PI_TAB_ORCHESTRA_REGISTRY = join(dir, "tabs.json");
-	try {
-		const reg = openRegistry(join(dir, "tabs.json"));
-		reg.upsert({ windowId: "@1", label: "a", project: "/p", role: "pm", createdAt: "t" } as never);
-		reg.upsert({ windowId: "@2", label: "b", project: "/p", role: "worker", createdAt: "t" } as never);
-		// 真实行源形状：无 windowId、只有 project+label
-		assert.equal(isPmRoleRow({ project: "/p", label: "a" }), true);
-		assert.equal(isPmRoleRow({ project: "p", label: "a" }), true, "basename 归一同键（projectKey 同源）");
-		assert.equal(isPmRoleRow({ project: "/p", label: "b" }), false, "同项目工人行（label 对不上 PM 记录）→ 不放行");
-		assert.equal(isPmRoleRow({ project: "/p" }), false, "行 label 缺失 → fail-closed");
-		assert.equal(isPmRoleRow({}), false, "无 project → fail-closed");
-		assert.equal(isPmRoleRow({ project: "/elsewhere", label: "a" }), false, "对不上账 → fail-closed（无兕底）");
-	} finally {
-		if (prev === undefined) delete process.env.PI_TAB_ORCHESTRA_REGISTRY; else process.env.PI_TAB_ORCHESTRA_REGISTRY = prev;
-		rmSync(dir, { recursive: true, force: true });
-	}
+test("③ isPmRoleRow（foreign-pm-row-identity 单 → guard-unify 腿 B）：行身份对账 = 行 sessionId 命中 registry 现势 role=pm 记录；无 sid / 工人行 / 对不上账 = false（fail-closed 无兜底）", () => {
+const dir = mkdtempSync(join(tmpdir(), "pps-1130-row-"));
+const prev = process.env.PI_TAB_ORCHESTRA_REGISTRY;
+process.env.PI_TAB_ORCHESTRA_REGISTRY = join(dir, "tabs.json");
+try {
+	const reg = openRegistry(join(dir, "tabs.json"));
+	reg.upsert({ windowId: "@1", label: "a", project: "/p", role: "pm", createdAt: "t", sessionId: "sid-a" } as never);
+	reg.upsert({ windowId: "@2", label: "b", project: "/p", role: "worker", createdAt: "t", sessionId: "sid-b" } as never);
+	// 真实行源形状：无 windowId、只有 project+label（+sessionId 主键）
+	assert.equal(isPmRoleRow({ project: "/p", label: "a", sessionId: "sid-a" }), true);
+	assert.equal(isPmRoleRow({ project: "p", label: "whatever", sessionId: "sid-a" }), true, "行 project/label 形态不参与判定（主键唯一）");
+	assert.equal(isPmRoleRow({ project: "/p", label: "a", sessionId: "sid-b" }), false, "同项目工人行 → 不放行");
+	assert.equal(isPmRoleRow({ project: "/p", label: "a" }), false, "行无 sessionId → fail-closed（label 回落已删）");
+	assert.equal(isPmRoleRow({ project: "/p" }), false, "行 label 缺失 → fail-closed");
+	assert.equal(isPmRoleRow({}), false, "无 project → fail-closed");
+	assert.equal(isPmRoleRow({ project: "/elsewhere", label: "a", sessionId: "sid-zzz" }), false, "对不上账 → fail-closed（无兜底）");
+} finally {
+	if (prev === undefined) delete process.env.PI_TAB_ORCHESTRA_REGISTRY; else process.env.PI_TAB_ORCHESTRA_REGISTRY = prev;
+	rmSync(dir, { recursive: true, force: true });
+}
 });
 
 test("③ 非 PM 域（steward/none/global）不受影响：管家行放行逻辑只在收窄域生效", () => {

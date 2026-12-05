@@ -143,14 +143,14 @@ test("E① 标签同源化（registryLabel≠label）后他会话管家行仍瘦
 	try {
 		const { openRegistry } = await import("../domain/registry.ts");
 		const { isForeignPmRoleRowByLabels } = await import("../domain/scope.ts");
-		openRegistry(reg).upsert({ windowId: "@11", label: "far-pm", project: "/tmp/other-proj", createdAt: "t", role: "pm" } as never);
-		// 活窗行 label 已被 tmux 窗名真值替换（registryLabel 保留原 label）
-		const row = { label: "@11·oth·pm·far-pm", registryLabel: "far-pm", project: "other-proj", status: "running" } as unknown as TabRecord;
-		const map = new Map([["far-pm", "/tmp/other-proj"]]);
-		assert.equal(isForeignPmRoleRowByLabels(row, map, "/tmp/fake-home"), true, "registryLabel 对账命中（label 漂移不 miss）");
+		openRegistry(reg).upsert({ windowId: "@11", label: "far-pm", project: "/tmp/other-proj", createdAt: "t", role: "pm", sessionId: "far-pm-sess" } as never);
+		// 活窗行 label 已被 tmux 窗名真值替换；guard-unify 腿 B：瘦身判据主键 = sessionId（label 漂移不 miss）
+		const row = { label: "@11·oth·pm·far-pm", registryLabel: "far-pm", project: "/tmp/other-proj", sessionId: "far-pm-sess", status: "running" } as unknown as TabRecord;
+		const map = new Map([["far-pm-sess", "/tmp/other-proj"]]);
+		assert.equal(isForeignPmRoleRowByLabels(row, map, "/tmp/fake-home"), true, "sessionId 主键对账命中（label 漂移不 miss）");
 		const rendered = renderBoard([row], {
 			now: new Date().toISOString(), nowMs: Date.now(),
-			homeProject: "/tmp/fake-home", foreignPmLabelMap: map,
+			homeProject: "/tmp/fake-home", foreignPmSessionMap: map,
 		});
 		const line = rendered.split("\n").find((l) => l.includes("far-pm")) ?? "";
 		assert.ok(line, "他会话管家行在场");

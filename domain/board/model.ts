@@ -23,6 +23,7 @@ import {
 } from "./board-render.ts";
 import { changeKeyHash } from "./board-render.ts";
 import type { WindowOwnershipModel } from "../window-ownership.ts";
+import { isForeignPmRoleRowByLabels } from "../scope.ts";
 import type { OwnershipSummary } from "../reconcile-core.ts";
 
 /* ------------------------------------------------------------------ */
@@ -102,9 +103,8 @@ export interface BoardModelInput {
 	taskbookLookup?: (id: string) => { id: string; at?: string; summary: string } | undefined;
 	homeProject?: string;
 	foreignPmRegistryPath?: string;
-	foreignPmLabelMap?: Map<string, string>;
-	/** identity-key-unify 单（2026-12-05）：瘦身主键映射 sessionId→project。
-	 *  行有 sessionId 时主键对账；labelMap 保留为无 sid 考古行回落。 */
+	/** 他会话管家瘦身映射 sessionId→project（唯一形态；在场 = 启用瘦身判据）。
+	 *  guard-unify 腿 B：label→project 映射删除（label 不是身份）。 */
 	foreignPmSessionMap?: Map<string, string>;
 }
 
@@ -130,10 +130,8 @@ export function buildBoardModel(input: BoardModelInput): BoardModel {
 	const view = [...zones.live, ...zones.debt];
 	const isForeign = (r: TabRecord): boolean =>
 		input.homeProject !== undefined &&
-		(input.foreignPmLabelMap
-			? // 引用形态判据与 board-render.ts renderBoard 内 slimByLabels 逐字同源
-				isForeignByLabels(r, input.foreignPmLabelMap, input.homeProject, input.foreignPmSessionMap)
-			: false);
+		// 引用形态判据与 board-render.ts renderBoard 内 slimBySession 逐字同源
+		isForeignPmRoleRowByLabels(r, input.foreignPmSessionMap, input.homeProject);
 	const headerFace = view.filter((r) => !isForeign(r));
 	const changeSegs = boardChangeSegments(input.records, input.ownership, {
 		...(input.homeProject !== undefined ? { homeProject: input.homeProject } : {}),
@@ -149,16 +147,7 @@ export function buildBoardModel(input: BoardModelInput): BoardModel {
 	};
 }
 
-/** isForeignPmRoleRowByLabels 直引（model 层不复制判据；import 见下）。 */
-import { isForeignPmRoleRowByLabels } from "../scope.ts";
-function isForeignByLabels(
-	r: { project?: string; label?: string; registryLabel?: string; sessionId?: string | null },
-	labelMap: Map<string, string>,
-	homeProject: string,
-	sessionMap?: Map<string, string>,
-): boolean {
-	return isForeignPmRoleRowByLabels(r, labelMap, homeProject, sessionMap);
-}
+/** isForeignPmRoleRowByLabels 直引（model 层不复制判据）。 */
 
 /* ------------------------------------------------------------------ */
 /* 呈现层：renderBoardText（唯一渲染函数，入参只有 (model, view)）        */
@@ -198,7 +187,6 @@ export function renderBoardText(model: BoardModel, view: BoardView = {}): string
 		...(i.taskbookLookup ? { taskbookLookup: i.taskbookLookup } : {}),
 		...(i.homeProject !== undefined ? { homeProject: i.homeProject } : {}),
 		...(i.foreignPmRegistryPath ? { foreignPmRegistryPath: i.foreignPmRegistryPath } : {}),
-		...(i.foreignPmLabelMap ? { foreignPmLabelMap: i.foreignPmLabelMap } : {}),
 		...(i.foreignPmSessionMap ? { foreignPmSessionMap: i.foreignPmSessionMap } : {}),
 		...(view.historyFold ? { historyFold: view.historyFold } : {}),
 	});

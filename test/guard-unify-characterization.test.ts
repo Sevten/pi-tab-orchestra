@@ -237,7 +237,7 @@ describe("特征化 · spawn-target", () => {
 		assert.equal(isForeignProject(tabs, role, "/opt/workspace/projects/brand-new"), false, "域内无主放行");
 	});
 
-	test("steward（无角色项目 + cwd 归属 steward 家）spawn 已知项目 → stewardBlockedTarget 全拦（自身目录除外）", async () => {
+	test("steward（无角色项目 + cwd 归属 steward 家）spawn 已知项目 → 拒；自身目录放行（腿 B：stewardBlockedTarget 独立判定已删，同走门表 spawn-target 行）", async () => {
 		const fakeSteward = mkdtempSync(join(tmpdir(), "pps-ga-steward-"));
 		const prev = process.env.PI_PPS_STEWARD_HOME;
 		process.env.PI_PPS_STEWARD_HOME = fakeSteward;
@@ -247,10 +247,8 @@ describe("特征化 · spawn-target", () => {
 			const tabs = [row({ project: OTHER })];
 			const err = convocationSpawnError(tabs, { targetCwd: OTHER, callerSessionId: "me", stewardRef: null });
 			assert.ok(err, "steward spawn 已知项目拒");
-			// steward 自家目录零接触豁免
-			const { stewardBlockedTarget } = await import("../domain/convocation.ts");
-			assert.equal(stewardBlockedTarget(tabs, fakeSteward, fakeSteward), false);
-			assert.equal(stewardBlockedTarget(tabs, fakeSteward, OTHER), true);
+			// steward 自家目录零接触豁免（fakeSteward 在 /tmp，域外放行；自家子目录同）
+			assert.equal(convocationSpawnError(tabs, { targetCwd: fakeSteward, callerSessionId: "me", stewardRef: null }), undefined, "steward 自家目录放行");
 		} finally {
 			process.chdir(prevCwd);
 			if (prev === undefined) delete process.env.PI_PPS_STEWARD_HOME;
@@ -316,7 +314,7 @@ describe("特征化 · bash-text", () => {
 /* ==================================================================== */
 
 describe("特征化 · hands-on", () => {
-	const opts = { callerSessionId: ME, callerProject: HUB, registryRows: liveRows, env: {} };
+	const opts = { caller: { sessionId: ME, project: HUB }, registryRows: liveRows, env: {} };
 
 	test("五件套家族常量口径", () => {
 		assert.deepEqual([...HANDS_ON_TOOLS].sort(), ["tab_abort", "tab_close", "tab_message", "tab_role", "tab_steer"]);
@@ -350,17 +348,17 @@ describe("特征化 · hands-on", () => {
 		}
 	});
 
-	test("steward 豁免（callerProject = steward 家）放行；普通 PM 仍拒", () => {
+	test("steward 豁免（callerProject = steward 家 + role=pm 行：STEWARD_SCOPE 绑 PM 行）放行；普通 PM 仍拒", () => {
 		const stewardRows = [{ windowId: "@3s", label: "foreign-pm", project: OTHER, sessionId: FOREIGN_PM_SID }];
-		assert.equal(checkHandsOnTarget("tab_close", "@3s", { callerSessionId: ME, callerProject: "/opt/workspace/steward", registryRows: stewardRows as never, env: {} }), undefined, "steward 放行");
-		assert.ok(checkHandsOnTarget("tab_close", "@3s", { callerSessionId: ME, callerProject: "/opt/workspace/projects/pi-time-context", registryRows: stewardRows as never, env: {} }), "他项目 PM 仍拒（callerProject ≠ 行项目，非 steward）");
+		assert.equal(checkHandsOnTarget("tab_close", "@3s", { caller: { sessionId: ME, project: "/opt/workspace/steward", role: "pm" }, registryRows: stewardRows as never, env: {} }), undefined, "steward 放行");
+		assert.ok(checkHandsOnTarget("tab_close", "@3s", { caller: { sessionId: ME, project: "/opt/workspace/projects/pi-time-context", role: "pm" }, registryRows: stewardRows as never, env: {} }), "他项目 PM 仍拒（callerProject ≠ 行项目，非 steward）");
 		// callerProject 与行 project 同项目（basename 等值支）——现行放行支照锁
-		assert.equal(checkHandsOnTarget("tab_close", "@3s", { callerSessionId: ME, callerProject: OTHER + "/", registryRows: stewardRows as never, env: {} }), undefined, "sameProject 全等（尾斜杠归一）放行");
+		assert.equal(checkHandsOnTarget("tab_close", "@3s", { caller: { sessionId: ME, project: OTHER + "/" }, registryRows: stewardRows as never, env: {} }), undefined, "sameProject 全等（尾斜杠归一）放行");
 	});
 
 	test("无主行不拦；调用者身份不可知不拦；非家族工具不拦；逃生口 off 放行", () => {
 		assert.equal(checkHandsOnTarget("tab_close", "@99", opts), undefined);
-		assert.equal(checkHandsOnTarget("tab_close", "@3", { registryRows: liveRows, env: {} }), undefined);
+		assert.equal(checkHandsOnTarget("tab_close", "@3", { caller: {}, registryRows: liveRows, env: {} }), undefined);
 		assert.equal(checkHandsOnTarget("tab_history", "@3", opts), undefined, "读域不在家族");
 		for (const key of ["PI_PPS_CONVOCATION_GUARD", "PI_PPS_CONVOCTION_GUARD"]) {
 			assert.equal(checkHandsOnTarget("tab_close", "@3", { ...opts, env: { [key]: "off" } }), undefined, `${key}=off`);
@@ -475,7 +473,7 @@ describe("特征化 · history-read", () => {
 	});
 
 	test("steward 豁免放行；普通 PM 他项目仍拒；逃生口 off 全放行；无 caller 身份拒", () => {
-		const stewardRows = [{ windowId: "@me", label: "steward", project: "/opt/workspace/steward", sessionId: ME }];
+		const stewardRows = [{ windowId: "@me", label: "steward", project: "/opt/workspace/steward", sessionId: ME, role: "pm" }]; // STEWARD_SCOPE 绑 PM 行（腿 B）
 		assert.deepEqual(checkHistoryLineage({ windowId: "@3" }, { callerSessionId: ME, registryRows: [...stewardRows as never, ...liveRows], env: {} }), { ok: true }, "steward 放行");
 		assert.equal(checkHistoryLineage({ label: "foreign-pm" }, { callerSessionId: ME, registryRows: liveRows, env: { PI_PPS_CONVOCATION_GUARD: "off" } }).ok, true, "off 放行");
 		assert.equal(checkHistoryLineage({ label: "tts-worker" }, { registryRows: liveRows, env: {} }).ok, false, "无调用者身份拒");
