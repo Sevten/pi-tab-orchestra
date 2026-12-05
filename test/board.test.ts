@@ -3,6 +3,7 @@ import { test, after } from "node:test";
 import * as fs from "node:fs";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { TAB_ENV_VAR } from "../core/tab-env.ts";
 import { openRegistry } from "../domain/registry.ts";
@@ -563,6 +564,8 @@ function makeLiveHarness(): LiveHarness {
 		windowId: "@pm-harness", label: "pm-harness", project: process.cwd(), createdAt: "t",
 		sessionId: "sess-live-1", role: "pm",
 	});
+	// fixture 窗 id 守卫（guard-unify-A 测试隔离单·件二）：harness 自身注册行撞真机窗即早警 fail。
+	assertNoFixtureWindowCollision(["@pm-harness"]);
 	return harness;
 }
 
@@ -573,6 +576,22 @@ function cleanupLive(h: LiveHarness): void {
 	delete process.env.PI_PPS_BOARD_TICK_MS;
 	delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	rmSync(h.dir, { recursive: true, force: true });
+}
+
+/** fixture 窗 id 守卫（guard-unify-A 测试隔离单·件二）：fixture windowId 与真机 tmux
+ *  共用窗 id 空间（tmux 只有一个），撞窗时真机数据灌进测试装配（PM 验收 3 败根因）。
+ *  fixture 窗 id 统一走真机不可能的 @9xx 段；本守卫 = 早警断言——tmux 可用时真机
+ *  清单若含 fixture 窗 id 即 fail，提示换号。tmux 不可用（CI/PATH 摘除）时静默跳过。 */
+function assertNoFixtureWindowCollision(ids: string[]): void {
+	let stdout = "";
+	try {
+		stdout = execFileSync("tmux", ["list-windows", "-a", "-F", "#{window_id}"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+	} catch {
+		return; // tmux 不可用：无碰撞可能
+	}
+	const real = new Set(stdout.split("\n").map((l) => l.trim()).filter(Boolean));
+	const hit = ids.filter((id) => real.has(id));
+	assert.ok(hit.length === 0, `fixture windowId 与真机 tmux 窗撞号：${hit.join(",")}——请改用 @9xx 段（guard-unify-A 测试隔离单）`);
 }
 
 function liveCtx(h: LiveHarness, compactCalls: number[]): unknown {
@@ -2533,6 +2552,50 @@ test("注入线 ≡ 装配线（board-inject-parity 核心断言）：同刻同�
 function handlersSet(h: { handlers: Map<string, (e: unknown, c: unknown) => Promise<unknown> | unknown> }, ev: string, fn: (e: unknown, c: unknown) => Promise<unknown> | unknown): void {
 	h.handlers.set(ev, fn);
 }
+
+/* guard-unify-A 测试隔离单·件一负向自检：测试环境 + 可用 PATH 上只放假 tmux 计数器
+ * 时装配零 tmux 调用、渲染不含真机窗名。真机窗名哨兵取真实 tmux 现行窗名（拍板单
+ * 实证 @7 撞号窗）：若密封失效，displayLabelFix/windowNameFix 经 cachedLivenessView
+ * 会把真机窗名灌进渲染，断言即红。 */
+test("测试隔离（guard-unify-A·件一）：测试环境 + 假 tmux 计数器 → 装配不抛、零 tmux 调用、渲染不含真机窗名", async () => {
+	const h = makeLiveHarness();
+	const regFile = join(h.dir, "registry.json");
+	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "isolation-pm", project: process.cwd(), windowId: "@990", sessionId: "sess-iso", role: "pm" }] }));
+	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
+	const realPath = process.env.PATH;
+	// 真机窗名哨兵：tmux 可用时取现行窗名之一；不可用（CI）退化为只验零调用。
+	let sentinel = "";
+	try {
+		const { execSync } = await import("node:child_process");
+		sentinel = String(execSync("tmux list-windows -a -F '#{window_name}'", { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })).split("\n").filter(Boolean)[0] ?? "";
+	} catch { /* CI 无 tmux */ }
+	// 假 tmux 计数器：任何 tmux 调用都会写计数文件（证明零调用的机械证据）。
+	const binDir = join(h.dir, "fakebin");
+	mkdirSync(binDir, { recursive: true });
+	const callLog = join(h.dir, "tmux-calls.log");
+	writeFileSync(join(binDir, "tmux"), `#!/bin/sh\necho "$*" >> "${callLog}"\nexit 127\n`);
+	chmodSync(join(binDir, "tmux"), 0o755);
+	process.env.PATH = binDir;
+	try {
+		const mod = await import("../board/board.ts") as unknown as {
+			assembleBoardWithTmux: (e: unknown[], s: string, o?: Record<string, unknown>) => Promise<{ text: string }>;
+			assembleRenderInputs: (s: string, o: unknown, n: number, x?: Record<string, unknown>) => { inputs: Record<string, unknown> };
+		};
+		// 装配（无注入，ownership 显式不可用）：不抛 + 渲染不含真机窗名哨兵。
+		const { text } = await mod.assembleBoardWithTmux([], "sess-iso", { ownershipOverride: { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false } });
+		assert.match(text, /isolation-pm/, "本会话行正常渲染（装配不抛）");
+		if (sentinel) {
+			assert.ok(!text.includes(sentinel), `真机窗名「${sentinel}」灌进测试渲染（liveness 密封失效）`);
+		}
+		const b = mod.assembleRenderInputs("sess-iso", { available: false, windowIdByLabel: new Map(), aliveWindowIds: new Set() }, Date.now(), {});
+		assert.ok(b.inputs, "assembleRenderInputs 不抛");
+		assert.ok(!existsSync(callLog), `装配零 tmux 调用（实际调用：${existsSync(callLog) ? readFileSync(callLog, "utf8") : "无"}）`);
+	} finally {
+		process.env.PATH = realPath;
+		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
+		cleanupLive(h);
+	}
+});
 
 test("注入线 ≡ 装配线逐字节（parity 核心）：同刻同参渲染一致，预算标记/身份/序号列两线同现", async () => {
 	// 出口唯一性已锁 renderBoard 调用形态（两处、第二参必为整个 renderInputs）；

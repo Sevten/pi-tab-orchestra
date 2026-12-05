@@ -334,7 +334,7 @@ test("工具接线：tab_revoke query:true → 三态清单回执，且零副作
 		const { openRegistry } = await import("../domain/registry.ts");
 		const { appendEvent } = await import("../core/events.ts");
 		openRegistry().upsert({
-			windowId: "@7", label: "worker-q", project: process.cwd(),
+			windowId: "@930", label: "worker-q", project: process.cwd(),
 			sessionFile: "/x/2026-11-27T00-00-00Z_01a1ffff-aaaa-4bbb-8ccc-ddddeeeeff01.jsonl",
 			sessionId: "01a1ffff-aaaa-4bbb-8ccc-ddddeeeeff01", createdAt: new Date().toISOString(),
 		});
@@ -352,7 +352,7 @@ test("工具接线：tab_revoke query:true → 三态清单回执，且零副作
 		const tools = new Map<string, { execute: (...a: never[]) => Promise<unknown> }>();
 		const { registerCommunicationTools } = await import("../tools/communication.ts");
 		const api = { registerTool(t: { name: string; execute: (...a: never[]) => Promise<unknown> }) { tools.set(t.name, t); } };
-		const fakeState = { mailboxDir: join(root, "mailbox"), mySessionId: "origin-x", tmux: { listWindows: async () => [{ windowId: "@7", paneId: "p7", index: 7, name: "worker-q", dead: false, active: false, currentCommand: "pi", currentPath: process.cwd() }] } };
+		const fakeState = { mailboxDir: join(root, "mailbox"), mySessionId: "origin-x", tmux: { listWindows: async () => [{ windowId: "@930", paneId: "p930", index: 7, name: "worker-q", dead: false, active: false, currentCommand: "pi", currentPath: process.cwd() }] } };
 		(registerCommunicationTools as unknown as (pi: unknown, s: unknown) => void)(api, fakeState);
 		const run = async (params: Record<string, unknown>) => {
 			// CI 密封（2026-12-02）：工具入口守卫 insideTmux() 读进程级 TMUX env——CI runner
@@ -361,7 +361,7 @@ test("工具接线：tab_revoke query:true → 三态清单回执，且零副作
 			const savedTmux = process.env.TMUX;
 			const savedPane = process.env.TMUX_PANE;
 			process.env.TMUX = process.env.TMUX ?? "pps-test-fake";
-			process.env.TMUX_PANE = process.env.TMUX_PANE ?? "%7";
+			process.env.TMUX_PANE = process.env.TMUX_PANE ?? "%930";
 			try {
 				const res = (await tools.get("tab_revoke")!.execute("t" as never, params as never, undefined as never, undefined as never, {} as never)) as { content?: Array<{ text?: string }> };
 				return (res.content ?? []).map((c) => c.text ?? "").join("\n");
