@@ -24,6 +24,9 @@
  */
 
 import { sameProject, guardEnabled, sessionHomeProject, selfProject, stewardHomeProject } from "./convocation.ts";
+import { relation } from "./relation.ts";
+import { gate } from "./gates.ts";
+import { productionFacts } from "./relation-facts.ts";
 
 /** registry 行的只读投影（TabRecord 子集，测试可注入）。 */
 export interface ActionRegistryRow {
@@ -120,16 +123,28 @@ export function checkHandsOnTarget(
 	const off = (key: string) => (env[key] ?? "").trim().toLowerCase() === "off";
 	if (off("PI_PPS_CONVOCATION_GUARD") || off("PI_PPS_CONVOCTION_GUARD")) return undefined;
 	// steward豁免（本文件头 stewardExempt 注释）：大管家正权监督面放行。
+	// guard-unify 腿 A 步骤④（切表）：本域判定改查门表 hands-on——关系经 relation()
+	//（SELF → STEWARD_SCOPE → OWN_WORKER → OWN_PROJECT → FOREIGN，sameRepo 嵌套归一）。
+	// 修复实证：枢纽根 PM 对 code/ 工人的 tab_message / tab_steer / tab_close 通道恢复
+	//（原 sameProject 全等 ∥ basename 等值对嵌套布局恒断，M5 三次拦自家工人的病根）。
+	// 拒绝文案 handsOnBoundaryGuide 不变（三段式文案不改，只换判据源）。
 	if (stewardExempt(opts.callerProject)) return undefined;
 
 	const row = opts.registryRows.find((r) => r.windowId === windowId);
 	if (!row || !opts.callerSessionId) return undefined; // 无主行不拦；调用者身份不可知不拦（M1 同款）
-	if (callerOwnsRow(row, opts.callerSessionId)) return undefined; // 本会话血缘（派出/角色行）
-	if (row.project && opts.callerProject) {
-		const a = row.project.replace(/[\\/]+$/, "");
-		const b = opts.callerProject.replace(/[\\/]+$/, "");
-		if (sameProject(a, b) || a.split("/").pop() === b.split("/").pop()) return undefined; // 本会话项目归属
-	}
+	// SELF 判据（origin-retire 后口径）：sessionId 相等 ∨ sessionFile uuid 段命中
+	//（callerOwnsRow 原判据；relation() 的 SELF 只比 sessionId，文件段匹配在此补齐）。
+	if (callerOwnsRow(row, opts.callerSessionId)) return undefined;
+	const g = gate("hands-on");
+	if (!g) throw new Error("gate table missing hands-on"); // 结构闸门保证可达
+	const rel = relation(
+		{ sessionId: opts.callerSessionId, ...(opts.callerProject ? { project: opts.callerProject } : {}) },
+		{ kind: "row", ...(row.sessionId ? { sessionId: row.sessionId } : {}), ...(row.project ? { project: row.project } : {}) },
+		productionFacts(), // OWN_WORKER 以投递台账为源（fail-closed：台账无记录不给）
+		env,
+	);
+	if (g.allow.includes(rel)) return undefined;
+	// 台账派遣血缘（OWN_WORKER）：本单步骤⑤接入 facts 后生效（fail-closed 缺省 = 台账无记录不给）。
 	return `Error: ${handsOnBoundaryGuide(row.label ?? windowId, row.project)}`;
 }
 

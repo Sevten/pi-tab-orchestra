@@ -238,16 +238,18 @@ test("③ 域收窄时他项目管家行放行（foreign-pm-row-identity 单：�
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = join(dir, "tabs.json");
 	try {
 		const reg = openRegistry(join(dir, "tabs.json"));
-		reg.upsert({ windowId: "@b1", label: "b-pm", project: "adaptixc2", role: "pm", createdAt: "t" } as never);
+		reg.upsert({ windowId: "@b1", label: "b-pm", project: "adaptixc2", sessionId: "b-pm-sess", role: "pm", createdAt: "t" } as never);
 		// 工人项目（无 pm 记录）：对账命中但 role=worker → 不放行
 		reg.upsert({ windowId: "@b2", label: "b-worker", project: "epsilon", role: "worker", createdAt: "t" } as never);
 		// 同项目工人行（@13/@77 形态：项目有 PM但行非 PM）——回归回归单核心泄漏
 		reg.upsert({ windowId: "@b3", label: "b-worker2", project: "adaptixc2", role: "worker", createdAt: "t" } as never);
 		const rows = [
 			row({ label: "mine", project: "/opt/workspace/projects/demo", originSessionId: "P" }),
-			row({ label: "b-pm", project: "adaptixc2" }), // 真实行源形状：无 windowId，只有 project/label
+			// guard-unify 腿 A 步骤③：活窗行携带 sessionId（isPmRoleRow sessionId 主键对账）；
+			// 无 sid 行 fail-closed 不判 PM（b-worker2 无 sid 撞名形态不再误放——旧 label 回落支退役）。
+			row({ label: "b-pm", project: "adaptixc2", sessionId: "b-pm-sess" }), // 真实活窗行形状：sessionId 主键对账
 			row({ label: "b-worker", project: "epsilon" }), // 对得上账但 role=worker
-			row({ label: "b-worker2", project: "adaptixc2" }), // 项目有 PM但本行是工人行 → 滤除
+			row({ label: "b-worker2", project: "adaptixc2", sessionId: "b-w2-sess" }), // 项目有 PM但本行是工人行 → 滤除
 			row({ label: "untracked", project: "nowhere-else" }), // 对不上账 → fail-closed
 		];
 		const res = filterBoardRowsByScope(rows, { scope: { kind: "pm", project: "/opt/workspace/projects/demo" }, callerSessionId: "P" });

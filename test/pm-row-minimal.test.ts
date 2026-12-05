@@ -45,8 +45,10 @@ test("两链一致性含瘦身形态样本：注入线 ≡ 装配线（他会话
 		openRegistry(join(dir, "tabs.json")).upsert({
 			windowId: "@0", label: "home-pm", project: process.cwd(), createdAt: "t", sessionId: "sess-slim", role: "pm",
 		} as never);
-		// 他会话管家 + 他会话工人行（工人行应被域滤除，不出现在看板）
-		openRegistry(join(dir, "tabs.json")).upsert({ windowId: "@9", label: "far-pm", project: "adaptixc2", createdAt: "t", role: "pm" } as never);
+		// 他会话管家 + 他会话工人行（工人行应被域滤除，不出现在看板）。
+		// guard-unify 腿 A 步骤③：registry PM 记录带 sessionId（行属性规则 isPmRoleRow
+		// sessionId 主键对账；无 sid 行 fail-closed 不判 PM）。
+		openRegistry(join(dir, "tabs.json")).upsert({ windowId: "@9", label: "far-pm", project: "adaptixc2", createdAt: "t", sessionId: "far-sid", role: "pm" } as never);
 		// 快照行源（collectRecords 的行集来自台账/快照，事件投影只叠加相位）：far-pm 快照 = 真实行源形状。
 		const { writeSnapshotFile } = await import("../domain/snapshot.ts");
 		writeSnapshotFile(dir, {
@@ -121,8 +123,9 @@ test("域收窄放行他会话管家行（foreign-pm-row-identity 单回归：�
 		{ windowId: "@9", label: "a-pm", project: "adaptixc2", role: "pm", createdAt: "t" },
 	]);
 	try {
+		// guard-unify 腿 A 步骤③：活窗行携带 sessionId（identity-key-unify 单）；无 sid 行为考古形态，fail-closed 不判 PM。
 		const res = filterBoardRowsByScope(
-			[pmRow({})],
+			[pmRow({ sessionId: "far-sid" })],
 			{ scope: { kind: "pm", project: HOME }, callerSessionId: "P", registryPath: reg },
 		);
 		assert.equal(res.narrowed, true);

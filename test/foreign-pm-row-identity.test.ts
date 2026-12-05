@@ -62,11 +62,12 @@ test("①他项目工人行被过滤（@13/@77 形态：项目有 PM但行非 PM
 test("②他项目管家行放行且走瘦身渲染（@11 形态）", () => {
 	const prev = process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	const reg = withRegistry([
-		{ windowId: "@11", label: "pi", project: "/opt/workspace/projects/adaptixc2", role: "pm", createdAt: "t" },
+		{ windowId: "@11", label: "pi", project: "/opt/workspace/projects/adaptixc2", sessionId: "foreign-pm-sess", role: "pm", createdAt: "t" },
 	]);
 	try {
+		// guard-unify 腿 A 步骤③：活窗行携带 sessionId（无 sid 行 fail-closed 不判 PM）。
 		const foreignPm = row({
-			label: "pi", project: "/opt/workspace/projects/adaptixc2",
+			label: "pi", project: "/opt/workspace/projects/adaptixc2", sessionId: "foreign-pm-sess",
 			status: "running", lastAt: "2026-11-29T10:00:00.000Z",
 			live: { startedAt: "2026-11-29T10:00:00.000Z" },
 		});
@@ -145,13 +146,14 @@ test("④registry 失明（无记录/无 PM 记录/label 对不上）→ fail-cl
 test("⑤两链对同一行集判定一致（prepareBoard 注入面 vs filterBoardRowsByScope tab_board 面）", () => {
 	const prev = process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	const reg = withRegistry([
-		{ windowId: "@11", label: "pi", project: "/opt/workspace/projects/adaptixc2", role: "pm", createdAt: "t" },
-		{ windowId: "@13", label: "av-loader-real", project: "/opt/workspace/projects/adaptixc2", role: "worker", createdAt: "t" },
+		{ windowId: "@11", label: "pi", project: "/opt/workspace/projects/adaptixc2", sessionId: "foreign-pm-sess", role: "pm", createdAt: "t" },
+		{ windowId: "@13", label: "av-loader-real", project: "/opt/workspace/projects/adaptixc2", sessionId: "foreign-w-sess", role: "worker", createdAt: "t" },
 	]);
 	try {
+		// guard-unify 腿 A 步骤③：活窗行携带 sessionId（PM 行主键对账；工人行 fail-closed）。
 		const rows = [
-			row({ label: "pi", project: "/opt/workspace/projects/adaptixc2" }),
-			row({ label: "av-loader-real", project: "/opt/workspace/projects/adaptixc2" }),
+			row({ label: "pi", project: "/opt/workspace/projects/adaptixc2", sessionId: "foreign-pm-sess" }),
+			row({ label: "av-loader-real", project: "/opt/workspace/projects/adaptixc2", sessionId: "foreign-w-sess" }),
 		];
 		const viaFilter = filterBoardRowsByScope(rows, { scope: PM_SCOPE, callerSessionId: "P", registryPath: reg });
 		const viaPrepare = prepareBoard(rows, {
