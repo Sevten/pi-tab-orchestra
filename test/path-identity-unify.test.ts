@@ -213,3 +213,41 @@ function execGitReal(args: string[], cwd: string): Promise<{ code: number; stdou
 		return Promise.resolve(null);
 	}
 }
+
+/* ---- 文件型目标归一（sig-file-fix 单，2026-12-06）-------------------- */
+
+test("sameRepo · 文件型目标：文件 path 归一到其目录（read/write/edit 消费点受益）", () => {
+	const hub = initRepo();
+	const code = join(hub, "code");
+	mkdirSync(join(code, "domain"), { recursive: true });
+	const f = join(code, "domain", "x.ts");
+	writeFileSync(f, "x");
+	assert.equal(sameRepo(code, f), true, "code/ 目录 vs 文件 path 同仓");
+	assert.equal(sameRepo(hub, f), true, "枢纽根 vs 文件 path 同仓");
+	assert.equal(sameRepo(f, hub), true, "方向无关");
+	// hub 内不存在的文件：文件不存在 → 原样走回落，hub 签名照常命中
+	assert.equal(sameRepo(hub, join(hub, "docs", "不存在.md")), true, "hub 内不存在文件仍同仓");
+	rmSync(hub, { recursive: true, force: true });
+});
+
+test("sameRepo · 文件型目标不跨仓：他仓文件不冒充本仓", () => {
+	const a = initRepo();
+	const b = initRepo();
+	mkdirSync(join(b, "code"), { recursive: true });
+	writeFileSync(join(b, "code", "x.ts"), "x");
+	assert.equal(sameRepo(a, join(b, "code", "x.ts")), false, "他仓文件不同仓");
+	rmSync(a, { recursive: true, force: true });
+	rmSync(b, { recursive: true, force: true });
+});
+
+test("sameRepo · worktree 内文件 vs 主仓：文件归一后签名交集归一", () => {
+	const main = initRepo();
+	execSync(
+		`git -C ${JSON.stringify(main)} worktree add -q -b wt-file-test ${JSON.stringify(join(tmp, "wt2"))}`,
+	);
+	const wf = join(tmp, "wt2", "f.txt");
+	writeFileSync(wf, "x");
+	assert.equal(sameRepo(main, wf), true, "worktree 内文件 ⇄ 主仓同仓");
+	rmSync(main, { recursive: true, force: true });
+	rmSync(join(tmp, "wt2"), { recursive: true, force: true });
+});
