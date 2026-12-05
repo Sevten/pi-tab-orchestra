@@ -1988,6 +1988,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 			scope,
 			ownSessionId,
 			...(mergedProjectByLabel.size ? { projectByLabel: mergedProjectByLabel } : {}),
+			// slug 撞名回归修复单：行身份回填——行归属由 registry 真路径决定，
+			// basename slug 撞调用者仓目录名不再把他项目工人误锚进本域指纹。
+			...(registryPath() ? { registryPath: registryPath() } : {}),
 		})
 			.map((t) => {
 				// ⑤ 他项目管家行血缘判据（2026-11-26 收紧单）：行 project/role 来自投影行

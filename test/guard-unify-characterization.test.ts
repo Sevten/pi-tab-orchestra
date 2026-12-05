@@ -163,13 +163,15 @@ describe("特征化 · wake-worthy", () => {
 		];
 		const kept = filterWakeRowsByScope(rows as never[], { scope: pmScope, ownSessionId: ME, projectByLabel: pByLabel });
 		assert.deepEqual(kept.map((t) => (t as { tab: string }).tab).sort(), ["own-worker"], "SELF 剔除 + 他项目行不进指纹（可见≠可打扰）");
-		// 反查 slug（code）命中调用者仓内真实目录 → 仓归一判定命中本域（步骤③修复面：
-		// 旧 projectKey basename 判定对嵌套目录 slug 恒 miss 误杀，现由 sameRepo 接管）。
+		// slug-collision 回归修复单（2026-12-05）：仓段撞名推断已删——basename slug
+		// 恰与调用者仓内某目录同名（如 "code"）不再构成归属证据；无 registry 回填
+		// 时 fail-closed 剔除（不猜）。本域行身份由 registry 真路径回填决定（场景⑦
+		// 与 board-visibility-scenes 回归锁接管正向面）。
 		const kept2 = filterWakeRowsByScope([{ tab: "own-code" } as never], { scope: pmScope, ownSessionId: ME, projectByLabel: pByLabel });
-		assert.deepEqual(kept2.map((t) => (t as { tab: string }).tab), ["own-code"], "反查 slug 命中调用者仓段 → 本域（旧误杀修复实证）");
-		// 行 project 随行携带（origin-retire 后投影行形态）：无反查也按仓判定
+		assert.deepEqual(kept2.map((t) => (t as { tab: string }).tab), [], "slug 撞目录名不构成归属证据：无回填 fail-closed 剔除（slug-collision 修复单）");
+		// 行 project 随行携带 slug 同理：撞目录名不再误锚（旧行为已删）
 		const kept3 = filterWakeRowsByScope([{ tab: "own-code", project: "code" } as never], { scope: pmScope, ownSessionId: ME });
-		assert.deepEqual(kept3.map((t) => (t as { tab: string }).tab), ["own-code"], "行 project 随行携带 → 仓归一判定命中本域");
+		assert.deepEqual(kept3.map((t) => (t as { tab: string }).tab), [], "行 project 为撞名 slug：无回填 fail-closed 剔除（slug-collision 修复单）");
 	});
 
 	test("反查失明（projectByLabel 缺）→ 保守不唤醒（行剔除）", () => {

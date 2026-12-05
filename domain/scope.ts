@@ -47,6 +47,32 @@ export interface RelationWiring {
 	facts: RelationFacts;
 	/** steward 家项目（env 缝测试注入；缺省常量）。 */
 	stewardHome?: string;
+	/** 行身份回填（slug 撞名回归修复单，2026-12-05）：sessionId → registry 行真
+	 *  project 路径。注入 = 行 project 以 registry 真路径为准（basename slug 撞
+	 *  调用者仓目录名的巧合不再决定归属）；缺省 = 回落 normalizeRowProject。 */
+	registryProjectBySession?: (sessionId: string) => string | undefined;
+}
+
+/** 生产接线器工厂：注入 registry 会话回填（sessionId → 行真 project），行归属由
+ *  registry 真路径决定，slug 撞目录名不再误锚。registryPath 可注入（测试隔离）。
+ *  失明（无 path/env/读失败）= undefined 回落 normalizeRowProject，不猜。 */
+export function makeRelationWiring(caller: Caller, facts: RelationFacts, injectedRegistryPath?: string, env: Record<string, string | undefined> = process.env): RelationWiring {
+	return {
+		caller,
+		facts,
+		registryProjectBySession: (sessionId: string): string | undefined => {
+			const effPath = injectedRegistryPath ?? (env["PI_TAB_ORCHESTRA_REGISTRY"] || (isTestEnv() ? undefined : registryPath()));
+			if (!effPath) return undefined;
+			const sid = sessionId.trim();
+			if (!sid) return undefined;
+			try {
+				const hit = openRegistry(effPath).load().find((t) => !t.releasedAt && typeof t.sessionId === "string" && t.sessionId.trim() === sid);
+				return hit && typeof hit.project === "string" && hit.project ? hit.project : undefined;
+			} catch {
+				return undefined; // registry 失明：不猜，回落 slug 归一
+			}
+		},
+	};
 }
 
 /** 行型目标的统一关系入口（看板行 + wake 行共用；projectKey 退出判定）。 */
@@ -54,38 +80,37 @@ export function rowRelation(w: RelationWiring, target0: RowTarget, env: Record<s
 	const caller: Caller = w.caller.isSteward === undefined && w.caller.role === "pm" && w.caller.project
 		? { ...w.caller, isSteward: callerIsSteward(w, env) }
 		: w.caller;
-	// 行 project 为 basename slug（快照/事件侧写入口径）时归一到 projects 域绝对路径
-	//（@103 回归口径的接替形态：basename 是显示 slug，归一发生在接线层，判定层只见
-	// 绝对路径——projectKey 不再参与判定）。
+	// 行 project 归一（接线层）：① registry 会话回填（sessionId 主键 → 行真路径，
+	// slug 撞名回归修复单：归属由 registry 真路径决定，不由 basename slug 推断）；
+	// ② 无回填时 slug 归一（@103 口径的接替形态：basename 是显示 slug，归一发生
+	// 在接线层，判定层只见绝对路径——projectKey 不再参与判定）。
 		// emitEvent 层 projectSlug 归一（basename 末段）——code/ 子目录 spawn 事件 slug 是
-		// 「code」而非项目 slug；接线归一按「projects 域内 slug 或仓尾段」两形态归一。
-		// 判定：slug 命中 projects 域首段 → 域内绝对路径；否则归一为 caller 所在仓的
-		// 嵌套形态（sameRepo 目录前缀归一兜底）。为不猜：slug 不在本域仓时原样。
+		// 「code」而非项目 slug；接线归一按「projects 域内 slug」形态归一（仓段撞名
+		// 推断已删：他项目 code/ 子目录工人 slug 与本仓目录撞名曾被误锚为本域）。
+		const backfill = target0.sessionId ? w.registryProjectBySession?.(target0.sessionId) : undefined;
+		const resolved = typeof backfill === "string" && backfill ? backfill : undefined;
 		const target: RowTarget = {
 			kind: "row",
 			...(target0.sessionId ? { sessionId: target0.sessionId } : {}),
-			...(target0.project ? { project: normalizeRowProject(target0.project, caller.project) } : {}),
+			...(target0.project ? { project: resolved ?? normalizeRowProject(target0.project, caller.project) } : {}),
 		};
 	return relation(caller, target, w.facts, env);
 }
 
 /** 行 project 归一（接线层）：① 已是路径形态原样；② projects 域内 slug → 域内
- *  绝对路径（@103 口径：快照/事件侧行 project 是项目 slug）；③ 仓尾段 slug（事件
- *  projectSlug 归一产物，且仅当 slug 命中调用者仓的某一段目录名，如 code/）→
- *  调用者仓下同段路径形态（sameRepo 目录前缀归一判定）；其余（他项目 slug）原样
- *  交判定层（不猜： slug 不是调用者仓段也不是 projects 域首段 → FOREIGN）。 */
+ *  绝对路径（@103 口径：快照/事件侧行 project 是项目 slug；目录不存在时跳过
+ *  git 判仓——slug 撞名回归修复单：不存在的 domainForm 不喂 git，fatal 源头
+ *  在此消）。仓尾段撞名推断已删（结构性修复）：slug 恰与调用者仓内某目录同名
+ *  不构成归属证据（他项目 code/ 子目录工人的 basename 同为 "code"，曾被误锚
+ *  进调用者域）；非 projects 域首段 slug 原样返回 domainForm，交判定层
+ *  fail-closed 判 FOREIGN。 */
 function normalizeRowProject(p: string, callerProject?: string): string {
 	const t = p.replace(/[\\/]+$/, "");
 	if (t.includes("/")) return p; // 已是路径形态
-	// projects 域内项目 slug
+	// projects 域内项目 slug（域内路径真实存在才喂 git 判仓；不存在 = 不是域内
+	// 项目 slug，跳过 git 直接返回——判定层目录签名兜底判 FOREIGN，零 exec）。
 	const domainForm = `/opt/workspace/projects/${t}`;
-	if (callerProject && sameRepoSafe(domainForm, callerProject)) return domainForm;
-	// 仓尾段 slug（嵌套目录形态）：仅当 slug 命中调用者仓内真实目录（domainForm 不在
-	// projects 域首段语义 = 它不是独立项目 slug；slug 与调用者仓某段同名才挂仓下）。
-	if (callerProject) {
-		const under = `${callerProject.replace(/[\\/]+$/, "")}/${t}`;
-		if (sameRepoSafe(under, callerProject) && pathSegmentExists(under)) return under;
-	}
+	if (callerProject && pathSegmentExists(domainForm) && sameRepoSafe(domainForm, callerProject)) return domainForm;
 	return domainForm;
 }
 
@@ -436,6 +461,8 @@ export function filterWakeRowsByScope<
 		ownSessionId?: string;
 		/** label → 项目路径（registry 反查由调用方注入，纯函数不读盘）。 */
 		projectByLabel?: Map<string, string>;
+		/** registry 路径（测试注入；行身份回填 slug-collision 修复单）。 */
+		registryPath?: string;
 	},
 ): T[] {
 	// 本会话行剔除是全城口径（P0 通用防线：自产 deliver 不算「有事发生」，不随域变）。
@@ -448,14 +475,15 @@ export function filterWakeRowsByScope<
 	// 无 SELF（可见≠可打扰：本会话自身行不进指纹，既有口径由上方 self 剔除承担）。
 	const g = gate("wake-worthy");
 	if (!g) throw new Error("gate table missing wake-worthy"); // 结构闸门保证可达
-	const wiring: RelationWiring = {
-		caller: {
+	const wiring = makeRelationWiring(
+		{
 			...(opts.ownSessionId ? { sessionId: opts.ownSessionId } : {}),
 			project: scope.project,
 			role: "pm",
 		},
-		facts: productionFacts(), // OWN_WORKER 以投递台账为源（fail-closed 缺省）
-	};
+		productionFacts(), // OWN_WORKER 以投递台账为源（fail-closed 缺省）
+		opts.registryPath,
+	);
 	return base.filter((t) => {
 		// 行 project 反查链（registry 反查缺行时投影行自带 project 兑底，board.ts 同款）。
 		const p = opts.projectByLabel?.get(t.tab) ?? t.project;
@@ -499,14 +527,15 @@ export function filterBoardRowsByScope<
 	// 判 PM（isPmRoleRow label 回落支对活窗行不可达，同基线锁定口径一致 fail-closed）。
 	const g = gate("board-visible");
 	if (!g) throw new Error("gate table missing board-visible"); // 结构闸门（gates-closed）保证可达
-	const wiring: RelationWiring = {
-		caller: {
+	const wiring = makeRelationWiring(
+		{
 			...(opts.callerSessionId ? { sessionId: opts.callerSessionId } : {}),
 			project: home,
 			role: "pm",
 		},
-		facts: productionFacts(), // OWN_WORKER 以投递台账为源（fail-closed 缺省）
-	};
+		productionFacts(), // OWN_WORKER 以投递台账为源（fail-closed 缺省）
+		opts.registryPath,
+	);
 	const filtered = rows.filter((r) => {
 		const rowAs = r as { sessionId?: string; project?: string; role?: string; sessionId0?: string };
 		const rel = rowRelation(wiring, { kind: "row", ...(rowAs.sessionId ? { sessionId: rowAs.sessionId } : {}), ...(rowAs.project ? { project: rowAs.project } : {}) });

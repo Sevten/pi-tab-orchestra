@@ -53,6 +53,10 @@ function defaultGit(args: string[], cwd: string): string | null {
 			timeout: 5000,
 			maxBuffer: 1 << 20,
 			encoding: "utf8",
+			// slug 撞名回归修复单（2026-12-05）：stderr 吃掉——同步 exec 缺省把子进程
+			// stderr 直通父进程，git 对不存在目录的 `fatal: cannot change to …` 曾经
+			// stderr 直漏到 /tab-board 下方（现象 2 实证）。对齐 core/version.ts 既有做法。
+			stdio: ["ignore", "pipe", "ignore"],
 		});
 	} catch {
 		return null;
