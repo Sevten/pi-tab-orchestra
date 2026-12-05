@@ -375,10 +375,13 @@ export function convocationToolError(
 export const MEGAPHONE_ROUND_THRESHOLD = 3;
 
 /**
- * M3 自指豁免判定口径（2026-11-20 排查单 D）：对面角色归属项目 == 本会话归属
- * 项目（本进程 cwd 的归一化项目名）时不计数——与自动认领「本会话不自认领」同款
- * 自指豁免。理由：PM与自己项目的工人 tab 往返是召集制的常规回路（交付卡片
- * 回流/回执消化），不是「替用户跨项目传声」；真机首例触发即为该误报。
+ * M3 自指豁免判定口径（2026-11-20 排查单 D；guard-unify §9 对齐项复核）：对面临时
+ * 协作线归属项目 == 本会话归属项目（本进程 cwd 的归一化项目名）时不计数。设计正本
+ * §9 曾疑其与关系层重复——复核结论：**不是**。M3 计数器比较的是「协作线两端的项目
+ * 名」（信息层节流启发式，两侧都是 registry 派生 name，无Caller/Target 身份模型），
+ * 不是治理门对「调用者↔目标」的关系判定；且计数器有意**不做** sameRepo 嵌套归一
+ * （M3 只认 cwd 项目名精确等值，嵌套子目录协作线仍计——保守不豁免）。保持独立，
+ * 不并入 relation.ts（2026-12-06 腿 B 落地时复核）。
  */
 export function isSelfProject(target: string | undefined, ownProject: string | undefined): boolean {
 	if (!target || !ownProject) return false;
