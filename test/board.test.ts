@@ -847,7 +847,7 @@ test("S6 双面可见：看板行标异常（信号/errStreak 两路）；异常
 				{ windowId: "@pm-harness", label: "pm-harness", project: process.cwd(), sessionId: "sess-live-1", role: "pm" },
 				// api-1 归属项目（/p）的现行 PM：origin-retire 单后收件人按归属项目现查
 				{ windowId: "@pm-p", label: "pm-p", project: "/p", sessionFile: join(h.dir, "s", "2026-01-01T00-00-00Z_pm-p.jsonl"), role: "pm" },
-				{ windowId: "@1", label: "api-1", project: "/p", dispatched: true, sessionFile: join(h.dir, "s", "2026-01-01T00-00-00Z_tab-1.jsonl") },
+				{ windowId: "@901", label: "api-1", project: "/p", dispatched: true, sessionFile: join(h.dir, "s", "2026-01-01T00-00-00Z_tab-1.jsonl") },
 			],
 		}));
 		await h.handlers.get("session_start")!({}, ctx);
@@ -2037,7 +2037,7 @@ test("input 注入线：窗口关闭后缓存陈旧 → 下一次注入不再把
 	const binDir = join(h.dir, "fakebin");
 	mkdirSync(binDir, { recursive: true });
 	const listFile = join(h.dir, "fake-list.txt");
-	const fakeLine = "@9\t%9\t3\tghost-1\t0\t1\tzsh\t/tmp";
+	const fakeLine = "@910\t%910\t3\tghost-1\t0\t1\tzsh\t/tmp";
 	writeFileSync(listFile, fakeLine + "\n");
 	writeFileSync(join(binDir, "tmux"), `#!/bin/sh\nif [ "$1" = "list-windows" ]; then cat "${listFile}"; exit 0; fi\nexit 0\n`);
 	chmodSync(join(binDir, "tmux"), 0o755);
@@ -2049,7 +2049,7 @@ test("input 注入线：窗口关闭后缓存陈旧 → 下一次注入不再把
 		{ label: "pm-harness", project: process.cwd(), windowId: "@pm-harness", sessionId: "sess-live-1", role: "pm" },
 		// project=本会话项目：PM 默认域血缘判据（filterBoardRowsByScope projectKey 归一）——
 		// ledger 行不携带 originSessionId，血缘由项目匹配成立。
-		{ label: "ghost-1", project: process.cwd(), windowId: "@9", sessionId: "s-ghost" },
+		{ label: "ghost-1", project: process.cwd(), windowId: "@910", sessionId: "s-ghost" },
 	] }));
 	// 台账行：ghost-1 running（S1 同款造数路径）
 	writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
@@ -2107,7 +2107,7 @@ test("board-scope 推送路径：PM 域会话 pushBoard 注入卡只含本会话
 	// registry：本会话会话 = demo 项目钉定角色 PM（PM 默认域 = demo 血缘）
 	const regFile = join(h.dir, "registry.json");
 	writeFileSync(regFile, JSON.stringify({
-		tabs: [{ label: "pm-demo", project: "/opt/workspace/projects/demo", windowId: "@5", sessionId: "sess-live-1", role: "pm" }],
+		tabs: [{ label: "pm-demo", project: "/opt/workspace/projects/demo", windowId: "@905", sessionId: "sess-live-1", role: "pm" }],
 	}));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	// tmux 不可用（PATH 摘除）：归属判定降级保守（available=false）→ 行不过
@@ -2159,7 +2159,7 @@ test("自产 delivery 回归：collectRecords 传排除集后本会话行待处�
 	// registry：本会话行 roleExplicit=pm、sessionId 命中（reload 重锚后形态）
 	const regFile = join(h.dir, "registry.json");
 	writeFileSync(regFile, JSON.stringify({
-		tabs: [{ label: "self-pm", project: "/opt/workspace/projects/self-reg", windowId: "@7", sessionId: "sess-self", role: "pm", roleExplicit: "pm" }],
+		tabs: [{ label: "self-pm", project: "/opt/workspace/projects/self-reg", windowId: "@907", sessionId: "sess-self", role: "pm", roleExplicit: "pm" }],
 	}));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
@@ -2197,7 +2197,7 @@ test("自产 delivery 回归：装配出口/呈现面排除贯通（本会话行
 	].join("\n") + "\n");
 	const regFile = join(h.dir, "registry.json");
 	writeFileSync(regFile, JSON.stringify({
-		tabs: [{ label: "self-pm2", project: "/opt/workspace/projects/self-reg2", windowId: "@8", sessionId: "sess-self2", role: "pm", roleExplicit: "pm" }],
+		tabs: [{ label: "self-pm2", project: "/opt/workspace/projects/self-reg2", windowId: "@908", sessionId: "sess-self2", role: "pm", roleExplicit: "pm" }],
 	}));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
@@ -2246,7 +2246,7 @@ test("装配出口确定性 sanity：同状态同输入 assembleBoardWithTmux �
 	const regFile = join(h.dir, "registry.json");
 	writeFileSync(regFile, JSON.stringify({
 		tabs: [
-			{ label: "sanity-pm", project: process.cwd(), windowId: "@1", sessionId: "sess-c", role: "pm" },
+			{ label: "sanity-pm", project: process.cwd(), windowId: "@901", sessionId: "sess-c", role: "pm" },
 		],
 	}));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
@@ -2270,7 +2270,7 @@ test("身份列断言（本会话单行化）：本会话 registry 行走 identi
 	const mk = async (role: string | undefined, label: string): Promise<{ text: string; line?: string }> => {
 		const h = makeLiveHarness();
 		const regFile2 = join(h.dir, `reg-${label}.json`);
-		writeFileSync(regFile2, JSON.stringify({ tabs: [{ label, project: process.cwd(), windowId: "@9", sessionId: "sess-self-x", ...(role ? { role } : {}) }] }));
+		writeFileSync(regFile2, JSON.stringify({ tabs: [{ label, project: process.cwd(), windowId: "@910", sessionId: "sess-self-x", ...(role ? { role } : {}) }] }));
 		process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile2;
 		try {
 			const mod = await import("../board/board.ts") as unknown as {
@@ -2350,7 +2350,7 @@ test("改名即时反映：registry 行 label 变更 → 本会话行显示面�
 	const h = makeLiveHarness();
 	const regFile = join(h.dir, "registry.json");
 	writeFileSync(regFile, JSON.stringify({
-		tabs: [{ label: "pi-tab-orchestra", project: process.cwd(), windowId: "@3", sessionId: "sess-r", role: "pm" }],
+		tabs: [{ label: "pi-tab-orchestra", project: process.cwd(), windowId: "@903", sessionId: "sess-r", role: "pm" }],
 	}));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	// 快照自报旧名（fallback 面）：写入带旧 label 的快照文件，验证 registry 现势优先于快照自报
@@ -2386,7 +2386,7 @@ test("改名即时反映：registry 行 label 变更 → 本会话行显示面�
 test("历史折叠行数：tab_board full 限量经 historyFold 数据参数进装配体（同刻 1 vs 2 单差异消灭）", async () => {
 	const h = makeLiveHarness();
 	const regFile = join(h.dir, "registry.json");
-	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "fold-pm", project: process.cwd(), windowId: "@4", sessionId: "sess-f", role: "pm" }] }));
+	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "fold-pm", project: process.cwd(), windowId: "@904", sessionId: "sess-f", role: "pm" }] }));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
 		const { assembleBoardWithTmux } = await import("../board/board.ts");
@@ -2451,7 +2451,7 @@ test("出口唯一性（renderInputs 结构归一）：renderBoard 直接调用�
 test("渲染参数集出口：assembleRenderInputs 导出且返回 inputs/selfIds/selfRegRow/snap（本会话行源保证所需件）", async () => {
 	const h = makeLiveHarness();
 	const regFile = join(h.dir, "registry.json");
-	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "inputs-pm", project: process.cwd(), windowId: "@8", sessionId: "sess-ri", role: "pm" }] }));
+	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "inputs-pm", project: process.cwd(), windowId: "@908", sessionId: "sess-ri", role: "pm" }] }));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
 		const { writeSnapshotFile } = await import("../domain/snapshot.ts");
@@ -2495,7 +2495,7 @@ test("渲染参数集出口：assembleRenderInputs 导出且返回 inputs/selfId
 test("注入线 ≡ 装配线（board-inject-parity 核心断言）：同刻同参渲染逐字节一致，身份/序号列两线同现；预算标记两线同不呈现（budget-tag-retire）", async () => {
 	const h = makeLiveHarness();
 	const regFile = join(h.dir, "registry.json");
-	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "parity-pm", project: process.cwd(), windowId: "@7", sessionId: "sess-parity", role: "pm" }] }));
+	writeFileSync(regFile, JSON.stringify({ tabs: [{ label: "parity-pm", project: process.cwd(), windowId: "@907", sessionId: "sess-parity", role: "pm" }] }));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	try {
 		const mod = await import("../board/board.ts") as unknown as {
@@ -2542,8 +2542,8 @@ test("注入线 ≡ 装配线逐字节（parity 核心）：同刻同参渲染�
 	const regFile = join(h.dir, "registry.json");
 	writeFileSync(regFile, JSON.stringify({
 		tabs: [
-			{ label: "parity-pm", project: process.cwd(), windowId: "@7", sessionId: "sess-parity", role: "pm" },
-			{ label: "parity-w", project: process.cwd(), windowId: "@6", sessionId: "s-w", role: "worker" },
+			{ label: "parity-pm", project: process.cwd(), windowId: "@907", sessionId: "sess-parity", role: "pm" },
+			{ label: "parity-w", project: process.cwd(), windowId: "@906", sessionId: "s-w", role: "worker" },
 		],
 	}));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;

@@ -180,6 +180,7 @@ import { identityKeyOf } from "../domain/identity-key.ts"; // identity-key-unify
 const TERMINAL_TAB_STATUS: ReadonlySet<string> = new Set(["exited", "closed", "dead-inferred"]);
 import { annotateSnapshotRunning, livenessViewFromListWindowsOutput, type OwnershipContext, type OwnershipSummary } from "../domain/reconcile-core.ts";
 import type { LivenessView } from "../domain/liveness.ts";
+import { isTestEnv } from "../core/test-guard.ts";
 import { reconcileLedgersFireAndForget, pruneLegacyLedgers, type PruneLegacyResult } from "./reconcile.ts";
 import { gcOrphanSnapshots, maybeAutoGcSnapshots, type GcSnapshotsResult } from "../infra/gc-snapshots.ts";
 import { gcBlobs, type BlobGcResult } from "../infra/gc-blobs.ts";
@@ -297,19 +298,31 @@ let lastOwnershipModel: WindowOwnershipModel | undefined;
 /** 存活反投影视图缓存（同上：undefined = tmux 不可用/未刷新；与归属上下文同拍刷新）。 */
 let livenessCtxCache: LivenessView | undefined;
 
+/** 测试注入在位标记（guard-unify-A 测试隔离单 2026-12-05）：true = 测试显式注入过视图。 */
+let livenessInjectedForTest = false;
+
 /** 测试/诊断面：归属模型单一真源出口（渲染核对三态/序号列取数消费）。 */
 export function cachedOwnershipModel(): WindowOwnershipModel | undefined {
 	return lastOwnershipModel;
 }
 
-/** 存活反投影视图出口（装配体/工具链取数；undefined = tmux 不可用/未刷新）。 */
+/**
+ * 存活反投影视图出口（装配体/工具链取数；undefined = tmux 不可用/未刷新）。
+ * 测试密封（guard-unify-A 测试隔离单 2026-12-05）：测试环境（isTestEnv 口径）下
+ * 真机 liveness 视图不得流入渲染/判定——parity fixture 的 windowId 与真机 tmux
+ * 共用窗 id 空间，displayLabelFix/windowNameFix 按 windowId 反查会把真机窗名灌进
+ * 测试装配（PM 验收 3 败根因）。密封面 = 本出口（三条消费线全走这里，单点收口）；
+ * 显式注入（setLivenessViewForTest / tick livenessOverride）例外。生产环境零变化。
+ */
 export function cachedLivenessView(): LivenessView | undefined {
+	if (isTestEnv() && !livenessInjectedForTest) return undefined;
 	return livenessCtxCache;
 }
 
-/** 测试面：注入存活反投影视图桩（undefined 恢复真实缓存）。 */
+/** 测试面：注入存活反投影视图桩（undefined 恢复真实缓存并解除注入密封）。 */
 export function setLivenessViewForTest(v: LivenessView | undefined): void {
 	livenessCtxCache = v;
+	livenessInjectedForTest = v !== undefined;
 }
 
 /** 测试/诊断面：归属上下文最近一次刷新时刻（0 = 从未刷新）。 */
@@ -962,6 +975,10 @@ export interface BoardAssembleOptions extends BoardEntryOptions {
 	labelFiltered?: boolean;
 	/** 外部已取的归属上下文（薄包装「WithTmux」传入；缺省 = 用现势缓存）。 */
 	ownershipOverride?: OwnershipContext;
+	/** 存活反投影视图显式注入（guard-unify-A 测试隔离单 2026-12-05）：与 ownershipOverride
+	 *  同形态——需要窗名/存活数据的测试经此注入固定视图，取数线 liveness seam 透传
+	 *  collectRecords（cachedLivenessView 出口在测试环境已密封，不读真机 tmux）。 */
+	livenessOverride?: LivenessView;
 }
 
 /**
@@ -1135,6 +1152,7 @@ async function assembleBoard(
 ): Promise<{ text: string; records: TabRecord[]; ownership?: OwnershipSummary }> {
 	const t = await boardState.tick(entries, sessionId, {
 		...(opts?.ownershipOverride ? { ownershipOverride: opts.ownershipOverride } : {}),
+		...(opts?.livenessOverride ? { livenessOverride: opts.livenessOverride } : {}),
 		...(opts?.excludeDeliverSessionIds ? { excludeDeliverSessionIds: opts.excludeDeliverSessionIds } : {}),
 		...(opts?.rowsOverride ? { rowsOverride: opts.rowsOverride } : {}),
 		...(opts?.snapshotRowsOverride ? { snapshotRowsOverride: opts.snapshotRowsOverride } : {}),
@@ -1227,6 +1245,8 @@ class BoardState {
 			snapshotRowsOverride?: TabRecord[];
 			/** 测试 seam / 上游已刷新（归一单②）：显式注入归属上下文，跳过现刷。 */
 			ownershipOverride?: OwnershipContext;
+			/** 测试 seam（guard-unify-A 测试隔离单）：显式注入存活反投影视图，随取数面下发。 */
+			livenessOverride?: LivenessView;
 			// 强制重算（测试 seam；TTL/ memo 均跳过）
 			force?: boolean;
 		},
@@ -1269,6 +1289,7 @@ class BoardState {
 			excludeDeliverSessionIds: opts?.excludeDeliverSessionIds ?? caller.selfExclude,
 			...(caller.selfOrigin ? { selfOrigin: caller.selfOrigin } : {}),
 			selfProject: process.cwd(),
+			...(opts?.livenessOverride ? { liveness: opts.livenessOverride } : {}),
 		});
 		const prepared = prepareBoard(collected.records, {
 			tabMarkerPresent: dispatchedForm(caller.self),
@@ -1292,7 +1313,7 @@ class BoardState {
 				return [];
 			}
 		})();
-		const livenessNow = cachedLivenessView();
+		const livenessNow = opts?.livenessOverride ?? cachedLivenessView();
 		const displayLabelFix = (r: { label: string; sessionId?: string; windowId?: string }): string => {
 			const live = regRowsNow.filter((t) => !t.releasedAt);
 			const hit =
