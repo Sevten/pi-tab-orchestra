@@ -193,16 +193,12 @@ test("F① spawn 后首拍（ownership 未刷新）本会话行 windowId 回填 
 		} as never);
 		// 模拟竞态：ownership available 但 windowIdByLabel 未含新行（刷新尚未落地）；
 		// liveness 在手（新窗已落 tmux 清单——真机 spawn 后首拍事实）。
-		(mod as { setLivenessViewForTest(v: unknown): void }).setLivenessViewForTest({
-			available: true,
-			liveFacts: [{ windowId: "@106", name: "T121", paneId: "%106", evidence: "tmux-window" }],
-			windowNameByWindowId: new Map([["@106", "T121"]]),
-			factByWindowId: new Map(),
-			rows: [],
-			invalidatedLabels: [],
-		});
 		const own = { windowIdByLabel: new Map([["pto-pm", "@0"]]), tabIdByLabel: new Map(), aliveWindowIds: new Set(["@0"]), available: true };
-		const { records, ownership: summary } = (mod as { collectRecords: (e: unknown[], s: string, o?: unknown, x?: unknown) => { records: TabRecord[]; ownership?: { windowLabels: string[] } } }).collectRecords([], "sess-home", own, {});
+		const { FakeAdapter, withAdapterAsync } = await import("../infra/tmux-adapter.ts");
+		const fake = new FakeAdapter([{ tabId: "@106", name: "T121", alive: true }]);
+		const { records, ownership: summary } = await withAdapterAsync(fake, async () =>
+			(mod as { collectRecords: (e: unknown[], s: string, o?: unknown, x?: unknown) => { records: TabRecord[]; ownership?: { windowLabels: string[] } } }).collectRecords([], "sess-home", own, {}),
+		);
 		const row = records.find((r) => r.label === "T121");
 		assert.ok(row, "新工人行在场");
 		assert.ok(summary?.windowLabels?.includes("T121"), "新工人行进活窗区（首 tick 必现）");

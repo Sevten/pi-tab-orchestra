@@ -79,7 +79,7 @@ import { scanAnomalySignals } from "../watchdog/watchdog.ts";
 import { readEvents, emitEvent, projectForTab } from "../core/events.ts";
 import { resolveThresholds } from "../domain/watchdog-core.ts";
 import { parseListWindows, LIST_FORMAT, insideTmux } from "../infra/tabs.ts";
-import { listWindowsViaAdapter } from "../infra/tmux-adapter.ts";
+import { adapter, adapterInjected, listWindowsViaAdapter } from "../infra/tmux-adapter.ts";
 import { dispatchedForm, resolveCallerIdentity, selfTabRecordBySession } from "../core/self-tab.ts";
 import { selfDeliverSessionIds } from "../domain/projection.ts";
 import { readPinnedRole } from "./pm-charter.ts";
@@ -293,9 +293,12 @@ export function cachedOwnershipModel(): WindowOwnershipModel | undefined {
  * 真机 liveness 视图不得流入渲染/判定——parity fixture 的 windowId 与真机 tmux
  * 共用窗 id 空间，displayLabelFix/windowNameFix 按 windowId 反查会把真机窗名灌进
  * 测试装配（PM 验收 3 败根因）。密封面 = 本出口（三条消费线全走这里，单点收口）；
- * 显式注入（setLivenessViewForTest / tick livenessOverride）例外。生产环境零变化。
+ * 显式注入（setLivenessViewForTest）例外。生产环境零变化。
  */
 export function cachedLivenessView(): LivenessView | undefined {
+	// withAdapter() injection takes precedence (the adapter scope IS the seam —
+	// tmux-adapter-2 leg 2 part B retired livenessOverride in its favor).
+	if (adapterInjected()) return adapter().alive();
 	if (isTestEnv() && !livenessInjectedForTest) return undefined;
 	return livenessCtxCache;
 }
@@ -532,7 +535,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 					// 存活补判：registry 行的窗口 ∈ tmux 事实存活集（liveness 在手 =
 					// 本拍 tmux 清单；spawn 竞态窗口内新行刚落 tmux，窗必在清单——
 					// 不在 = 窗已消亡，交给 liveness 反投影清账，不虚判存活）。
-					const liv = opts?.liveness ?? cachedLivenessView();
+					const liv = cachedLivenessView();
 					if (liv?.windowNameByWindowId?.has(t.windowId)) {
 						ownership.aliveWindowIds.add(t.windowId);
 					}
@@ -553,7 +556,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	// ② 活窗行 label 改取 tmux window_name 真值（标签同源化拍板①：一处命名两处
 	//    呈现，看板标签与 tmux 窗名逐字符一致；registry label 失真时仍显示窗名真值）。
 	// tmux 不可用 / 视图未供 → 保守跳过（行为同旧版，不据空事实清账）。
-	const liveness = opts?.liveness ?? cachedLivenessView();
+	const liveness = cachedLivenessView();
 	let windowNameByLabel = new Map<string, string>();
 	if (liveness?.available) {
 		const invalidated = new Set(liveness.invalidatedLabels);
@@ -956,10 +959,7 @@ export interface BoardAssembleOptions extends BoardEntryOptions {
 	labelFiltered?: boolean;
 	/** 外部已取的归属上下文（薄包装「WithTmux」传入；缺省 = 用现势缓存）。 */
 	ownershipOverride?: OwnershipContext;
-	/** 存活反投影视图显式注入（guard-unify-A 测试隔离单 2026-12-05）：与 ownershipOverride
-	 *  同形态——需要窗名/存活数据的测试经此注入固定视图，取数线 liveness seam 透传
-	 *  collectRecords（cachedLivenessView 出口在测试环境已密封，不读真机 tmux）。 */
-	livenessOverride?: LivenessView;
+	// Tests needing window names/alive data inject a FakeAdapter via withAdapter().
 }
 
 /**
@@ -1132,7 +1132,6 @@ async function assembleBoard(
 ): Promise<{ text: string; records: TabRecord[]; ownership?: OwnershipSummary }> {
 	const t = await boardState.tick(entries, sessionId, {
 		...(opts?.ownershipOverride ? { ownershipOverride: opts.ownershipOverride } : {}),
-		...(opts?.livenessOverride ? { livenessOverride: opts.livenessOverride } : {}),
 		...(opts?.excludeDeliverSessionIds ? { excludeDeliverSessionIds: opts.excludeDeliverSessionIds } : {}),
 		...(opts?.rowsOverride ? { rowsOverride: opts.rowsOverride } : {}),
 		...(opts?.snapshotRowsOverride ? { snapshotRowsOverride: opts.snapshotRowsOverride } : {}),
@@ -1225,8 +1224,6 @@ class BoardState {
 			snapshotRowsOverride?: TabRecord[];
 			/** 测试 seam / 上游已刷新（归一单②）：显式注入归属上下文，跳过现刷。 */
 			ownershipOverride?: OwnershipContext;
-			/** 测试 seam（guard-unify-A 测试隔离单）：显式注入存活反投影视图，随取数面下发。 */
-			livenessOverride?: LivenessView;
 			// 强制重算（测试 seam；TTL/ memo 均跳过）
 			force?: boolean;
 		},
@@ -1269,7 +1266,6 @@ class BoardState {
 			excludeDeliverSessionIds: opts?.excludeDeliverSessionIds ?? caller.selfExclude,
 			...(caller.selfOrigin ? { selfOrigin: caller.selfOrigin } : {}),
 			selfProject: process.cwd(),
-			...(opts?.livenessOverride ? { liveness: opts.livenessOverride } : {}),
 		});
 		const prepared = prepareBoard(collected.records, {
 			tabMarkerPresent: dispatchedForm(caller.self),
@@ -1293,7 +1289,7 @@ class BoardState {
 				return [];
 			}
 		})();
-		const livenessNow = opts?.livenessOverride ?? cachedLivenessView();
+		const livenessNow = cachedLivenessView();
 		const displayLabelFix = (r: { label: string; sessionId?: string; windowId?: string }): string => {
 			const live = regRowsNow.filter((t) => !t.releasedAt);
 			const hit =

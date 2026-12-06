@@ -533,6 +533,13 @@ export function adapter(): TmuxAdapter {
 	return realSingleton;
 }
 
+/** True while a withAdapter()/withAdapterAsync() scope is active — lets
+ *  consumer-side seals (board cachedLivenessView test seal) distinguish an
+ *  injected adapter from the default. */
+export function adapterInjected(): boolean {
+	return currentOverride !== undefined;
+}
+
 /** Explicit injection (tests/diagnostics). Restores when the scope ends — sync
  *  form awaits fn if it returns a promise, so the override survives the whole
  *  async scope. */
