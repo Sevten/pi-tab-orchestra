@@ -16,6 +16,7 @@ import { isTabIdRef, resolveTabIdRow, tabTerminatedError } from "./tab-id.ts";
 
 /** 工具行投影（registry reconcile 产物兼容子集）。 */
 export interface AddressableRow {
+	/** @internal — physical key; consumers never join on it (adapter-only) */
 	windowId: string;
 	label?: string;
 	project?: string;

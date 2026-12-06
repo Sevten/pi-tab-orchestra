@@ -177,11 +177,12 @@ export interface RoleOpDeps {
 	/** 纳管面权威 TabRecord 列表（调用方先对 tmux 活窗做 registry.reconcile）。 */
 	listTabs(): TabRecord[];
 	/** registry.patch（写角色单字段）。 */
-	patch(windowId: string, patch: Partial<TabRecord>): TabRecord | undefined;
+	/** registry.patch (physical key; internal seam) */
+	patch(tmuxWindowId: string, patch: Partial<TabRecord>): TabRecord | undefined;
 	/** 本进程所在 tmux 窗口 id（自改护栏比对用）。 */
 	currentWindowId(): Promise<string | undefined>;
 	/** 该窗是否在 /detach 排除清单内。 */
-	excluded(windowId: string): boolean;
+	excluded(tmuxWindowId: string): boolean;
 	/** ② 钉定角色写点身份回填（2026-11-20 拍板）：本进程会话事实（可选——注入方
 	 *  无自证能力时省略，行为同旧版）。 */
 	ownIdentity?: OwnIdentityFacts;
@@ -193,12 +194,13 @@ export interface RoleOpDeps {
  * 实现细节，不再示人）。内部 id 保留在 details/事件层；呈现层一律经此函数。
  */
 export function windowDisplayForm(
-	windowId: string,
+	/** physical tmux key (internal; callers resolved it upstream) */
+	tmuxWindowId: string,
 	rows: { windowId: string; label?: string; tabId?: string }[],
 	_indexByWindowId?: Map<string, number>,
 ): string {
-	const row = rows.find((r) => r.windowId === windowId);
-	if (!row?.label) return row?.tabId ?? windowId;
+	const row = rows.find((r) => r.windowId === tmuxWindowId);
+	if (!row?.label) return row?.tabId ?? tmuxWindowId;
 	return typeof row.tabId === "string" && /^T\d+$/.test(row.tabId)
 		? `${row.tabId}·${row.label}`
 		: row.label;
