@@ -50,14 +50,52 @@ test("FOREIGN by declaration even when paths share a basename segment", () => {
 	assert.equal(relation(caller(join(B, "code")), { kind: "row", project: join(A, "code") }), "FOREIGN");
 });
 
-test("unresolved either side -> not OWN_PROJECT (fail-closed, no fallback)", () => {
-	// A/notes is not a member -> FOREIGN
-	assert.equal(relation(caller(A), { kind: "row", project: join(A, "notes") }), "FOREIGN");
+// ---- DESIGN §7 field-scenario re-test (leg 3 item 3): the four testable
+// scenarios, all on declared fixtures (no real paths). Relation is the
+// single attribution judge, so each scenario is a relation() answer.
+
+test("scenario 1: code/ worker reads hub docs — OWN_PROJECT (worker in code/, target in hub root)", () => {
+	// Worker row anchored at the member dir; target = a hub-root file path.
+	assert.equal(relation(caller(join(A, "code")), { kind: "path", project: join(A, "AGENTS.md") }), "OWN_PROJECT");
+	assert.equal(relation(caller(join(A, "code")), { kind: "path", project: A }), "OWN_PROJECT");
+});
+
+test("scenario 2: hub PM hands-on a code/ worker's row — OWN_PROJECT", () => {
+	assert.equal(relation(caller(A), { kind: "row", project: join(A, "code") }), "OWN_PROJECT");
+});
+
+test("scenario 3: another project's code/ worker — invisible, no wake (FOREIGN both directions)", () => {
+	// Hub A PM vs hub B's member row: FOREIGN (not visible, must not wake).
+	assert.equal(relation(caller(A), { kind: "row", project: join(B, "code") }), "FOREIGN");
+	// Symmetric: hub B's worker vs hub A rows.
+	assert.equal(relation(caller(join(B, "code")), { kind: "row", project: join(A, "code") }), "FOREIGN");
+	// Even the hub roots do not see each other's members.
+	assert.equal(relation(caller(B), { kind: "row", project: join(A, "code") }), "FOREIGN");
+});
+
+test("scenario 4: worktree worker belongs to its own project — OWN_PROJECT to hub", () => {
+	// Simulated worktree under a declared worktrees/* member.
+	mkdirSync(join(A, "worktrees", "wt-x"), { recursive: true });
+	writeFileSync(join(A, "AGENTS.md"), "---\npi-project:\n  members:\n    - code/\n    - worktrees/*\n---\n\n# hub\n");
+	assert.equal(projectOf(join(A, "worktrees", "wt-x")), A);
+	assert.equal(relation(caller(join(A, "worktrees", "wt-x")), { kind: "row", project: A }), "OWN_PROJECT");
+	assert.equal(relation(caller(A), { kind: "row", project: join(A, "worktrees", "wt-x") }), "OWN_PROJECT");
+	rmSync(join(A, "worktrees"), { recursive: true, force: true });
+	// Restore the original two-member declaration for later tests.
+	writeFileSync(join(A, "AGENTS.md"), "---\npi-project:\n  members:\n    - code/\n---\n\n# hub\n");
+});
+
+test("declarative-guard leg A: unresolved either side -> UNDECLARED (pass, never FOREIGN)", () => {
+	// A/notes is inside the hub but not a member -> UNDECLARED (pass; the hub
+	// root declares only code/, so projectOf cannot resolve the target).
+	assert.equal(relation(caller(A), { kind: "row", project: join(A, "notes") }), "UNDECLARED");
 	// caller project itself unresolvable (no declaration anywhere above)
 	const orphan = mkdtempSync(join(tmpdir(), "manifest-rel-orphan-"));
 	rmSync(orphan, { recursive: true, force: true });
 	mkdirSync(orphan, { recursive: true });
-	assert.equal(relation(caller(orphan), { kind: "row", project: orphan }), "FOREIGN");
-	// missing target project -> FOREIGN
-	assert.equal(relation(caller(A), { kind: "row" }), "FOREIGN");
+	assert.equal(relation(caller(orphan), { kind: "row", project: orphan }), "UNDECLARED");
+	// missing target project -> UNDECLARED
+	assert.equal(relation(caller(A), { kind: "row" }), "UNDECLARED");
+	// Negative lock: none of these may ever answer FOREIGN (single rule).
+	assert.notEqual(relation(caller(A), { kind: "row", project: join(A, "notes") }), "FOREIGN");
 });

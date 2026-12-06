@@ -11,7 +11,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, utimesSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { readFileSync, utimesSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { projectOf, parseManifest, memberMatches, declaredHubs } from "../domain/project-manifest.ts";
@@ -122,6 +122,95 @@ test("negative: no/bad front-matter -> undefined (fail-closed)", () => {
 	assert.equal(parseManifest(root), undefined);
 	assert.equal(projectOf(root), undefined);
 	rmSync(root, { recursive: true, force: true });
+});
+
+/**
+ * Gate 2 closure over the REAL projects root (taskbook leg 3 item 1):
+ * every declared hub under PROJECTS_ROOT x five path shapes must answer
+ * via projectOf, and undeclared hubs must answer undefined. PROJECTS_ROOT
+ * is injected via env so no other project's path is hardcoded here.
+ */
+const PROJECTS_ROOT = process.env.PROJECTS_ROOT ?? "/opt/workspace/projects";
+
+interface HubProbe {
+	hub: string;
+	declared: boolean;
+	results: Record<string, string | undefined>;
+}
+
+function probeHub(hub: string): HubProbe {
+	const declared = parseManifest(hub) !== undefined;
+	// Find a real existing file inside a member dir (code/) for the member-file
+	// shape — projectOf is fail-closed on nonexistent paths, so the probe must
+	// use an actual file. Fall back to the hub's own AGENTS.md (hub root file).
+	let memberFile: string | undefined;
+	try {
+		memberFile = readdirSync(join(hub, "code"), { withFileTypes: true })
+			.find((e) => e.isFile())?.name;
+		if (memberFile) memberFile = join(hub, "code", memberFile);
+	} catch {
+		/* no code/ dir */
+	}
+	memberFile ??= join(hub, "AGENTS.md");
+	const shapes: Record<string, string> = {
+		hubRoot: hub,
+		memberDir: join(hub, "code"),
+		memberFile,
+		nonMemberSibling: join(hub, "notes"),
+		nonexistent: join(hub, "no-such-dir", "x.ts"),
+	};
+	const results: Record<string, string | undefined> = {};
+	for (const [shape, p] of Object.entries(shapes)) {
+		results[shape] = projectOf(p);
+	}
+	return { hub, declared, results };
+}
+
+test("gate 2: real projects root — declared hubs x path shapes, undeclared hubs fail-closed", () => {
+	const all = declaredHubs(PROJECTS_ROOT);
+	const report: string[] = [];
+	// Readdir the root to also cover UNDECLARED hubs (declaredHubs only
+	// returns declared ones — the negative half of the closure).
+	let allHubs: string[] = [];
+	try {
+		allHubs = readdirSync(PROJECTS_ROOT, { withFileTypes: true })
+			.filter((e) => e.isDirectory())
+			.map((e) => join(PROJECTS_ROOT, e.name));
+	} catch (e) {
+		assert.fail(`PROJECTS_ROOT unreadable (${PROJECTS_ROOT}): ${e}`);
+	}
+	assert.ok(allHubs.length > 0, "projects root must contain hubs");
+	assert.ok(all.length >= 1, "at least one declared hub expected (pi-tab-orchestra)");
+	// Every declared hub returned by declaredHubs must indeed declare.
+	for (const hub of all) {
+		assert.ok(parseManifest(hub) !== undefined, `declaredHubs returned a non-declared hub: ${hub}`);
+	}
+	for (const hub of allHubs) {
+		const probe = probeHub(hub);
+		report.push(`${probe.hub}: declared=${probe.declared} ` +
+			Object.entries(probe.results).map(([k, v]) => `${k}=${v ?? "undefined"}`).join(" "));
+		if (probe.declared) {
+			// Declared hub: hub root answers itself; a member dir/file answers
+			// the hub; a non-member sibling answers undefined (fail-closed);
+			// nonexistent answers undefined.
+			assert.equal(probe.results.hubRoot, hub, `${hub}: hub root -> itself`);
+			assert.equal(probe.results.nonMemberSibling, undefined, `${hub}: non-member sibling -> undefined`);
+			assert.equal(probe.results.nonexistent, undefined, `${hub}: nonexistent -> undefined`);
+			// memberDir/memberFile are only asserted when the probe path exists
+			// (hubs without a code/ dir keep their own shape; the generic rule
+			// for existing member dirs is exercised by the fixture tests above).
+			if (existsSync(join(hub, "code"))) {
+				assert.equal(probe.results.memberDir, hub, `${hub}: member dir -> hub`);
+			}
+			assert.equal(probe.results.memberFile, hub, `${hub}: member file -> hub`);
+		} else {
+			// Undeclared hub: fail-closed everywhere, including its own root.
+			assert.equal(probe.results.hubRoot, undefined, `${hub}: undeclared hub root -> undefined`);
+			assert.equal(probe.results.nonMemberSibling, undefined, `${hub}: undeclared non-member -> undefined`);
+			assert.equal(probe.results.nonexistent, undefined, `${hub}: undeclared nonexistent -> undefined`);
+		}
+	}
+	console.log("gate-2 real-projects traversal report:\n" + report.join("\n"));
 });
 
 test("cache: mtime invalidation picks up declaration changes", () => {

@@ -1,5 +1,12 @@
 /**
- * repo-identity — 路径与身份判定嵌套归一原语（path-identity-unify 单，2026-12-04）。
+ * repo-identity — path & identity nesting-unification primitives
+ * (path-identity-unify taskbook, 2026-12-04).
+ *
+ * SCOPE (narrowed, project-manifest leg 3): this module answers REPO identity
+ * only — "same git repo" (dir-lock's worktree ⇄ main-repo unification). It is
+ * NOT for project ownership: which project a path belongs to is decided by
+ * the hub declaration (domain/project-manifest.ts projectOf). Call sites of
+ * sameRepo are a closed set (dir-lock + the two gate-1-whitelisted fallbacks).
  *
  * 病根（三实证收敛，任务书 docs/TASKBOOK-path-identity-unify.md）：全仓路径判定
  * 做字面值/前缀相等，无「枢纽根 ⇄ code/ 子目录 ⇄ worktree」嵌套归一——
@@ -7,7 +14,7 @@
  * ② bash 护栏把本仓 worktree 判「目标属其他项目」（20 连拦）；
  * ③ dir-lock 字面值绕锁（§96 甲方案）。
  *
- * 归一语义（sameRepo）：
+ * 归一语义（sameRepo，repo identity only）：
  *  1. 先解析仓身份：git rev-parse（--git-common-dir + --show-toplevel 一次取回）；
  *     解析失败（非 git / git 不可用 / 路径不存在）回退目录级规范化（realpath，
  *     失败再退 strip 尾斜杠）。
@@ -161,9 +168,12 @@ function nestedPrefix(a: string, b: string): boolean {
 }
 
 /**
- * 同仓判定（归一原语）：签名交集（真同仓，含 worktree⇄主仓）∨ 目录级嵌套前缀
- * （枢纽根⇄code/ 子目录）。解析失败回退目录规范化——判定域语义由消费点把守，
- * 本函数只回答「这两条路径是否属同一（治理意义上的）仓」。
+ * sameRepo — repo identity ONLY. Answers "do these two paths live in the
+ * same git repo (dir-lock worktree ⇄ main-repo unification)". It is NOT
+ * for project ownership: attribution/ownership judgment goes through
+ * projectOf (domain/project-manifest.ts, declared identity). Call sites
+ * are a closed set enforced by the gate-1 test: dir-lock (declaredRepoRejection)
+ * plus the sanctioned undeclared-hub fallbacks in delivery/watchdog.
  */
 export function sameRepo(a: string, b: string, deps?: SameRepoDeps): boolean {
 	const sa = repoSignature(a, deps);
@@ -174,7 +184,7 @@ export function sameRepo(a: string, b: string, deps?: SameRepoDeps): boolean {
 	return dirsA.some((x) => dirsB.some((y) => nestedPrefix(x, y)));
 }
 
-/** 异步版 sameRepo（dir-lock 排队面用；注入 GitRunner）。 */
+/** 异步版 sameRepo（dir-lock 排队面用；注入 GitRunner；repo identity only, not project ownership）。 */
 export async function sameRepoAsync(a: string, b: string, deps: SameRepoAsyncDeps): Promise<boolean> {
 	const [sa, sb] = await Promise.all([repoSignatureAsync(a, deps), repoSignatureAsync(b, deps)]);
 	if (sa.some((x) => sb.includes(x))) return true;

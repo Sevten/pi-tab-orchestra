@@ -74,17 +74,28 @@ test("M1 · ops/services/research 清单外不拦", () => {
 	}
 });
 
-test("M1 · 大管家：一切已知项目目录零接触（自身目录除外）", () => {
-	const stewardCwd = selfProject("/steward");
-	assert.ok(
-		convocationToolError(tabs, { toolName: "edit", input: { file_path: B.root + "/code" }, roleProject: stewardCwd }),
-		"steward 对已知项目目录应拦",
-	);
-	assert.equal(
-		convocationToolError(tabs, { toolName: "read", input: { file_path: "/steward/CHARTER-PM.md" }, roleProject: stewardCwd }),
-		undefined,
-		"自身目录放行",
-	);
+test("M1 · 大管家：声明枢纽目录零接触（自身目录除外；declarative-guard 腿 A）", () => {
+	// Steward home is UNDECLARED on this machine (/steward has no hub manifest)
+	// -> relation(caller=steward, target=declared hub B) answers UNDECLARED = pass
+	// by the single rule; steward gate on declared targets now needs a declared
+	// steward-home fixture (env seam) to test the STEWARD_SCOPE branch.
+	const fakeSteward = makeHubFixture("manifest-m1-steward-");
+	try {
+		process.env.PI_PPS_STEWARD_HOME = fakeSteward.root;
+		const stewardCwd = selfProject(fakeSteward.root);
+		assert.ok(
+			convocationToolError(tabs, { toolName: "edit", input: { file_path: B.root + "/code" }, roleProject: stewardCwd }),
+			"steward 对声明枢纽目录应拦（STEWARD_SCOPE 仅 read 豁免）",
+		);
+		assert.equal(
+			convocationToolError(tabs, { toolName: "read", input: { file_path: fakeSteward.root + "/CHARTER-PM.md" }, roleProject: stewardCwd }),
+			undefined,
+			"自身目录放行",
+		);
+	} finally {
+		delete process.env.PI_PPS_STEWARD_HOME;
+		fakeSteward.cleanup();
+	}
 });
 
 test("M1 · 无角色（被派遣 tab）不拦——护栏由任务书 toolPolicy 管", () => {
@@ -151,21 +162,22 @@ test("收窄 · $HOME 与 cd $HOME 放行", () => {
 	);
 });
 
-test("收窄 · projects 域内在册他项目仍拦（原防线不弱化）", () => {
+test("收窄 · 他声明枢纽仍拦（原防线不弱化；declarative-guard 腿 A 改判）", () => {
 	const err = convocationToolError(projTabs, {
 		toolName: "bash",
 		input: { command: `cat ${D.root}/AGENTS.md` },
 		roleProject: targetProj,
 	});
 	assert.ok(err);
-	assert.match(err!, /判定域：projects 域内在册项目/);
+	assert.match(err!, /目标属其他声明项目/);
+	assert.match(err!, /目标无声明不拦/);
 	// read 直接路径同样仍拦
 	assert.ok(
 		convocationToolError(projTabs, { toolName: "read", input: { file_path: D.root }, roleProject: targetProj }),
 	);
 });
 
-test("收窄 · projects 域内无主（不在册）项目首触不拦", () => {
+test("收窄 · 无声明项目首触不拦（UNDECLARED 放行）", () => {
 	assert.equal(
 		convocationToolError(projTabs, { toolName: "bash", input: { command: "ls /opt/workspace/projects/brand-new" }, roleProject: targetProj }),
 		undefined,
@@ -174,7 +186,7 @@ test("收窄 · projects 域内无主（不在册）项目首触不拦", () => {
 
 test("收窄 · 本会话项目自身路径（含子目录）放行", () => {
 	assert.equal(
-		convocationToolError(projTabs, { toolName: "bash", input: { command: "git -C /opt/workspace/projects/pi-tab-orchestra/code log" }, roleProject: targetProj }),
+		convocationToolError(projTabs, { toolName: "bash", input: { command: `git -C ${B.root}/code log` }, roleProject: targetProj }),
 		undefined,
 	);
 });
@@ -186,7 +198,7 @@ test("收窄 · 无目标路径可提取（纯管道）维持保守子串拦", (
 	);
 });
 
-test("收窄 · isForeignProject（M2）同样收窄：/tmp 放行、域内在册他项目仍拦", () => {
+test("收窄 · isForeignProject（M2）单规则：/tmp 放行、他声明枢纽仍拦", () => {
 	assert.equal(
 		isForeignProject(projTabs, { kind: "pm", project: targetProj }, "/tmp/wt-restructure"),
 		false,

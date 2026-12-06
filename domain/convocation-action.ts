@@ -12,7 +12,8 @@
  *
  * 边界（拍板明确不做）：
  * - 无主快照/挂账行不拦（无窗可动，台账销账是本会话正事）——本门禁只对
- *   registry 在册行判定，windowId 寻址不到行时直接放行交由原寻址报错；
+ *   registry-listed rows only; unresolvable windowId passes through to the
+ *   original addressing error;
  * - tmux 直杀拦不住——定位 = 教学性反馈，非安全边界（M1 头注同款口径，
  *   引导文案与注释保持一致）；
  * - 纯机械判据，不做信封语义猜测。
@@ -119,6 +120,8 @@ export function checkHandsOnTarget(
 	if (callerOwnsRow(row, opts.caller.sessionId)) return undefined;
 	const g = gate("hands-on");
 	if (!g) throw new Error("gate table missing hands-on"); // 结构闸门保证可达
+	// declarative-guard leg A §2.2: workers are never gated by hands-on.
+	if (g.when && !g.when(opts.caller)) return undefined;
 	const rel = relation(opts.caller, rowTarget(row), productionFacts(), env); // OWN_WORKER 以投递台账为源（fail-closed）
 	if (g.allow.includes(rel)) return undefined;
 	return `Error: ${handsOnBoundaryGuide(row.label ?? "unknown tab", row.project)}`;

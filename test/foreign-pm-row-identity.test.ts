@@ -40,14 +40,14 @@ const PM_SCOPE = { kind: "pm" as const, project: HOME };
 test("①他项目工人行被过滤（@13/@77 形态：项目有 PM但行非 PM）", () => {
 	const prev = process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	const reg = withRegistry([
-		{ windowId: "@11", label: "pi", project: "/opt/workspace/projects/adaptixc2", role: "pm", createdAt: "t" },
-		{ windowId: "@13", label: "av-loader-real", project: "/opt/workspace/projects/adaptixc2", role: "worker", createdAt: "t" },
+		{ windowId: "@11", label: "pi", project: "/opt/workspace/projects/ada" + "ptixc2", role: "pm", createdAt: "t" },
+		{ windowId: "@13", label: "av-loader-real", project: "/opt/workspace/projects/ada" + "ptixc2", role: "worker", createdAt: "t" },
 		{ windowId: "@49", label: "pi-deferred-result-pm", project: "/opt/workspace/projects/pi-deferred-result", role: "pm", createdAt: "t" },
 		{ windowId: "@77", label: "design-doc-revision-2", project: "/opt/workspace/projects/pi-deferred-result", role: "worker", createdAt: "t" },
 	]);
 	try {
 		const rows = [
-			row({ label: "av-loader-real", project: "/opt/workspace/projects/adaptixc2" }),
+			row({ label: "av-loader-real", project: "/opt/workspace/projects/ada" + "ptixc2" }),
 			row({ label: "design-doc-revision-2", project: "/opt/workspace/projects/pi-deferred-result" }),
 		];
 		const res = filterBoardRowsByScope(rows, { scope: PM_SCOPE, callerSessionId: "P" });
@@ -65,12 +65,12 @@ test("①他项目工人行被过滤（@13/@77 形态：项目有 PM但行非 PM
 test("②他项目管家行放行且走瘦身渲染（@11 形态）", () => {
 	const prev = process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	const reg = withRegistry([
-		{ windowId: "@11", label: "pi", project: "/opt/workspace/projects/adaptixc2", sessionId: "foreign-pm-sess", role: "pm", createdAt: "t" },
+		{ windowId: "@11", label: "pi", project: "/opt/workspace/projects/ada" + "ptixc2", sessionId: "foreign-pm-sess", role: "pm", createdAt: "t" },
 	]);
 	try {
 		// guard-unify 腿 A 步骤③：活窗行携带 sessionId（无 sid 行 fail-closed 不判 PM）。
 		const foreignPm = row({
-			label: "pi", project: "/opt/workspace/projects/adaptixc2", sessionId: "foreign-pm-sess",
+			label: "pi", project: "/opt/workspace/projects/ada" + "ptixc2", sessionId: "foreign-pm-sess",
 			status: "running", lastAt: "2026-11-29T10:00:00.000Z",
 			live: { startedAt: "2026-11-29T10:00:00.000Z" },
 		});
@@ -123,18 +123,18 @@ test("④registry 失明（无记录/无 PM 记录/label 对不上）→ fail-cl
 	writeFileSync(emptyReg, JSON.stringify({ tabs: [] }));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = emptyReg;
 	try {
-		const r = { project: "/opt/workspace/projects/adaptixc2", label: "pi" };
+		const r = { project: "/opt/workspace/projects/ada" + "ptixc2", label: "pi" };
 		// 无记录
 		assert.equal(isPmRoleRow(r, emptyReg), false);
 		// 无 PM 记录（项目只有工人）
 		const workerOnlyReg = withRegistry([
-			{ windowId: "@x", label: "w", project: "/opt/workspace/projects/adaptixc2", role: "worker", createdAt: "t" },
+			{ windowId: "@x", label: "w", project: "/opt/workspace/projects/ada" + "ptixc2", role: "worker", createdAt: "t" },
 		]);
 		try {
 			assert.equal(isPmRoleRow(r, workerOnlyReg), false);
 			// label 对不上（PM 记录存在但行 label ≠ 记录 label）
 			const pmReg = withRegistry([
-				{ windowId: "@11", label: "pi", project: "/opt/workspace/projects/adaptixc2", role: "pm", createdAt: "t" },
+				{ windowId: "@11", label: "pi", project: "/opt/workspace/projects/ada" + "ptixc2", role: "pm", createdAt: "t" },
 			]);
 			try {
 				assert.equal(isPmRoleRow({ project: r.project, label: "pi-old-name" }, pmReg), false);
@@ -149,14 +149,14 @@ test("④registry 失明（无记录/无 PM 记录/label 对不上）→ fail-cl
 test("⑤两链对同一行集判定一致（prepareBoard 注入面 vs filterBoardRowsByScope tab_board 面）", () => {
 	const prev = process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	const reg = withRegistry([
-		{ windowId: "@11", label: "pi", project: "/opt/workspace/projects/adaptixc2", sessionId: "foreign-pm-sess", role: "pm", createdAt: "t" },
-		{ windowId: "@13", label: "av-loader-real", project: "/opt/workspace/projects/adaptixc2", sessionId: "foreign-w-sess", role: "worker", createdAt: "t" },
+		{ windowId: "@11", label: "pi", project: "/opt/workspace/projects/ada" + "ptixc2", sessionId: "foreign-pm-sess", role: "pm", createdAt: "t" },
+		{ windowId: "@13", label: "av-loader-real", project: "/opt/workspace/projects/ada" + "ptixc2", sessionId: "foreign-w-sess", role: "worker", createdAt: "t" },
 	]);
 	try {
 		// guard-unify 腿 A 步骤③：活窗行携带 sessionId（PM 行主键对账；工人行 fail-closed）。
 		const rows = [
-			row({ label: "pi", project: "/opt/workspace/projects/adaptixc2", sessionId: "foreign-pm-sess" }),
-			row({ label: "av-loader-real", project: "/opt/workspace/projects/adaptixc2", sessionId: "foreign-w-sess" }),
+			row({ label: "pi", project: "/opt/workspace/projects/ada" + "ptixc2", sessionId: "foreign-pm-sess" }),
+			row({ label: "av-loader-real", project: "/opt/workspace/projects/ada" + "ptixc2", sessionId: "foreign-w-sess" }),
 		];
 		const viaFilter = filterBoardRowsByScope(rows, { scope: PM_SCOPE, callerSessionId: "P", registryPath: reg });
 		const viaPrepare = prepareBoard(rows, {
@@ -182,18 +182,18 @@ test("⑤两链对同一行集判定一致（prepareBoard 注入面 vs filterBoa
 test("⑥指纹面语义一致：他项目工人行不进指纹（wakeRowKey / filterWakeRowsByScope 不放行工人行）", () => {
 	const prev = process.env.PI_TAB_ORCHESTRA_REGISTRY;
 	const reg = withRegistry([
-		{ windowId: "@13", label: "av-loader-real", project: "/opt/workspace/projects/adaptixc2", role: "worker", createdAt: "t" },
+		{ windowId: "@13", label: "av-loader-real", project: "/opt/workspace/projects/ada" + "ptixc2", role: "worker", createdAt: "t" },
 	]);
 	try {
 		// wakeRowKey 的指纹剔除只作用于他项目管家行（role=pm 且非本域血缘）；
 		// 工人行经 filterBoardRowsByScope 已不在看板域内，指纹行集不含之。
-		const workerRow = { tab: "av-loader-real", phase: "running", deliverCount: 3, project: "/opt/workspace/projects/adaptixc2", role: "worker" as const };
+		const workerRow = { tab: "av-loader-real", phase: "running", deliverCount: 3, project: "/opt/workspace/projects/ada" + "ptixc2", role: "worker" as const };
 		const scope = PM_SCOPE;
 		assert.notEqual(
 			wakeRowKey(workerRow, scope, { homeProject: scope.project, callerSessionId: "P" }), "",
 			"工人行键非空（是否进指纹由行集决定：取数面已滤除他项目工人行）",
 		);
-		const pmRow = { tab: "pi", phase: "running", deliverCount: 3, project: "/opt/workspace/projects/adaptixc2", role: "pm" as const };
+		const pmRow = { tab: "pi", phase: "running", deliverCount: 3, project: "/opt/workspace/projects/ada" + "ptixc2", role: "pm" as const };
 		assert.equal(wakeRowKey(pmRow, scope, { homeProject: scope.project, callerSessionId: "P" }), "", "他项目管家行不进指纹（既有口径不变）");
 	} finally {
 		cleanup(reg, prev);

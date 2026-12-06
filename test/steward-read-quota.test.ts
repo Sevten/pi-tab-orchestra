@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -37,7 +37,12 @@ const rec = (over: Partial<TabRecord>): TabRecord => ({
 const BQ = makeHubFixture("manifest-srq-b-");
 const CQ = makeHubFixture("manifest-srq-c-");
 const tabs = [rec({ project: BQ.root }), rec({ project: CQ.root })];
-const STEWARD = "/opt/workspace/steward";
+// declarative-guard leg A: steward home must be a DECLARED hub for the
+// write/edit/bash blocking regression (undeclared -> UNDECLARED pass).
+const STEWARD_HOME = mkdtempSync(join(tmpdir(), "manifest-srq-steward-"));
+mkdirSync(join(STEWARD_HOME, "code"), { recursive: true });
+writeFileSync(join(STEWARD_HOME, "AGENTS.md"), "---\npi-project:\n  members:\n    - code/\n---\n\n# steward fixture\n");
+const STEWARD = STEWARD_HOME;
 
 test("① steward read 他项目 ×3 放行、第 4 次拒", () => {
 	let count = 0;
@@ -102,6 +107,7 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 		checkHandsOnTarget("tab_close", "@1", {
 			caller: { sessionId: "s-steward", project: STEWARD, role: "pm" },
 			registryRows: [{ windowId: "@1", project: CQ.root, label: "x" }],
+			env: { PI_PPS_STEWARD_HOME: STEWARD },
 		}),
 		undefined,
 	);
@@ -121,8 +127,9 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 				callerSessionId: "s-steward",
 				registryRows: [
 					{ windowId: "@0", project: STEWARD, label: "steward", sessionId: "s-steward", role: "pm" }, // STEWARD_SCOPE 绑 PM 行（guard-unify 腿 B）
-					{ windowId: "@2", project: "/opt/workspace/projects/proj-c", label: "x" },
+					{ windowId: "@2", project: CQ.root, label: "x" },
 				],
+				env: { PI_PPS_STEWARD_HOME: STEWARD },
 			},
 		),
 		{ ok: true },
@@ -130,7 +137,7 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 	// 无豁免的普通调用者要拦（回归：豁免只给 steward 归属项目）
 	const denied = checkHistoryLineage(
 		{ label: "x" },
-		{ callerSessionId: "s-other", registryRows: [{ windowId: "@2", project: "/opt/workspace/projects/proj-c", label: "x" }] },
+		{ callerSessionId: "s-other", registryRows: [{ windowId: "@2", project: CQ.root, label: "x" }], env: { PI_PPS_STEWARD_HOME: STEWARD } },
 	);
 	assert.notDeepEqual(denied, { ok: true });
 });

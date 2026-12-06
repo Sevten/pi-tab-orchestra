@@ -10,12 +10,16 @@
  *     resolveDeliveryTarget / currentPmSessionId, both tagged with the
  *     gate-1-whitelist comment.
  *
+ * declarative-guard leg A (2026-12-07): the commandTargetBlocked conservative
+ * sweep in domain/convocation.ts now filters by DECLARED identity equality
+ * (projectOf) instead of sameRepo — its whitelist entry is removed.
+ *
  * Negative self-check: injecting a violation into the scanned set must turn
  * the scan red (asserted directly against the scan function, no disk writes).
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -71,6 +75,59 @@ test("gate 1: delivery/watchdog sameRepo fallback occurs exactly once per file (
 		// The fallback must carry the explicit whitelist tag.
 		assert.match(src, /gate-1 whitelist/i, `${rel}: fallback must be tagged as the gate-1 whitelist`);
 	}
+});
+
+/**
+ * Whole-repo sameRepo call-site closed set (leg 3 item 2). Repo identity is
+ * dir-lock's concern; project attribution must not consult sameRepo. The
+ * sanctioned set = the dir-lock entry (declaredRepoRejection in
+ * domain/repo-identity.ts) + the two gate-1-whitelisted undeclared-hub
+ * fallbacks (delivery.ts, watchdog.ts). Anything else calling sameRepo(
+ * turns this scan red. Comments stripped first, sameRepoSafe/sameRepoAsync
+ * are not call forms of sameRepo (word boundary + preceding dot check).
+ */
+const SAME_REPO_CLOSED_SET: Record<string, number> = {
+	// dir-lock entry point: declaredRepoRejection checks the declared repo
+	// against the spawn path; sameRepoAsync is the async dir-lock form (one
+	// internal call each — the actual live counts are asserted below).
+	"domain/repo-identity.ts": 2,
+	// Undeclared-hub fallbacks (each tagged with the gate-1 whitelist comment):
+	"delivery/delivery.ts": 1,
+	"watchdog/watchdog.ts": 1,
+	"domain/role.ts": 1, // workerSpawnBlockers: undeclared rows (guard-20 coexistence)
+};
+
+test("gate 1: whole-repo sameRepo( call sites = closed set (dir-lock + two whitelisted fallbacks)", () => {
+	const violations: string[] = [];
+	const files = readdirSync(ROOT, { withFileTypes: true, recursive: true })
+		.filter((e) => e.isFile() && e.name.endsWith(".ts") && e.parentPath.includes("test/") === false)
+		.map((e) => e.parentPath);
+	for (const dir of new Set(files)) {
+		for (const name of readdirSync(dir).filter((n) => n.endsWith(".ts"))) {
+			const rel = join(dir, name).slice(ROOT.length);
+			if (rel.startsWith("test/")) continue;
+			const src = stripComments(readFileSync(join(dir, name), "utf8"));
+			const n = countMatches(src, SAME_REPO_CALL);
+			const allowed = SAME_REPO_CLOSED_SET[rel] ?? 0;
+			if (n > allowed) violations.push(`${rel}: sameRepo( x${n} > allowed ${allowed}`);
+		}
+	}
+	// Also assert the whitelisted files actually still call it (closed set is
+	// bidirectional: a call site removed from the whitelist must update the table).
+	for (const [rel, expected] of Object.entries(SAME_REPO_CLOSED_SET)) {
+		const src = stripComments(readFileSync(join(ROOT, rel), "utf8"));
+		const n = countMatches(src, SAME_REPO_CALL);
+		assert.equal(n, expected, `${rel}: closed-set entry stale — expected ${expected}, got ${n}`);
+	}
+	assert.deepEqual(violations, [], `sameRepo call sites outside the closed set:\n${violations.join("\n")}`);
+});
+
+test("gate 1 closed-set negative self-check: a new sameRepo( outside the set is caught", () => {
+	// Simulate a rogue call site: the scan counts stripped-comment occurrences.
+	const rogue = "const x = sameRepo(a, b); // attribution via repo identity";
+	assert.equal(countMatches(rogue, SAME_REPO_CALL), 1);
+	// And the closed-set table lookup treats an unknown file as zero-allowed.
+	assert.equal(SAME_REPO_CLOSED_SET["some/rogue.ts"] ?? 0, 0);
 });
 
 test("gate 1 negative self-check: injecting a sameRepo( into a scanned file turns the scan red", () => {

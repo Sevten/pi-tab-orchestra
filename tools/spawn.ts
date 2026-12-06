@@ -66,8 +66,6 @@ const MAX_TABS = Number(process.env.PI_PPS_TAB_LIMIT ?? "32") || 32;
  * 向**非自身项目目录** spawn 被拒，报错附引导文案。纯函数（可单测）：
  * - route 自动供给建管家路径不受影响（route 走 runRoute 的 supply 通路，不经过
  *   本判定；且供给是路由层行为不是角色 spawn）；
- * - 角色判定口径同文件头；knownProjects 仅作文案增强（不再作 foreignness 判据，
- *   见 isForeignProject 注释）。
  * - 非角色普通会话（callerRole 判 none）spawn 行为不变；
  * - 本项目内派 worker 不拦（角色的职责）；worker在本会话项目内同样不拦。
  */
@@ -86,11 +84,12 @@ export function convocationSpawnError(
 		...(stewardHome ? { stewardHome, cwd } : {}),
 		env: opts.env,
 	});
-	// guard-unify 腿 B（切表 = 门表 spawn-target 行）：steward / pm / worker 同走
-	// isForeignProject（关系 ∉ allow 且落在判定域即拒）——steward 无 spawn 豁免，
-	// 自家目录（sameRepo 归一）放行，其余在册他项目拦；原 stewardBlockedTarget
-	// 独立判定已删（不留双路径）。
-	if (role.kind === "steward" || role.kind === "pm" || role.kind === "worker") {
+	// guard-unify leg B (gate-table spawn-target row) + declarative-guard leg A
+	// (single rule + §2.2 role dimension): steward / pm walk isForeignProject
+	// (FOREIGN blocks, UNDECLARED passes); worker is not gated by this door
+	// (§2.2: worker boundary = dir-lock + cwd); no steward spawn exemption.
+	// The old stewardBlockedTarget standalone judgment stays deleted.
+	if (role.kind === "steward" || role.kind === "pm") {
 		return isForeignProject(tabs, role, opts.targetCwd, opts.env)
 			? `Error: ${boundaryGuide(opts.targetCwd)}`
 			: undefined;
@@ -488,12 +487,12 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			const concreteMode = resolveMode(params.mode as SwitchMode | undefined, Boolean(params.sessionId));
 			const roleParam = (params.role ?? "").toLowerCase();
 
-			// M2 召集制越界拒绝（补录六十二拍板 + convocation-spawn-firsttouch
-			// 2026-11-28 改写）：PM/worker向 sameHome 之外的任何目录 spawn 被拒
-			// +引导（建管家走 route role:"pm" 用户通道；派工 route 召集管家或上交
-			// 大管家）——不再以 registry 在册为条件，无主项目首触即拦（实证修复
-			// 见 docs/DESIGN-final 对应拍板）。route 自动供给建管家走 runRoute 的 supply 通路不经过此处，
-			// 不受影响；非角色普通会话行为不变。
+			// M2 out-of-bounds spawn rejection (declarative-guard leg A single
+			// rule): PM spawning into a different declared hub is rejected with
+			// guidance (PM creation via route role:"pm"; dispatch via route or
+			// steward); undeclared targets pass (UNDECLARED); worker not gated
+			// (§2.2). route auto-provision uses the runRoute supply path, not
+			// this judgment; non-role sessions unchanged.
 			const convoTabs = s.registry.reconcile(await s.tmux.listWindows());
 			const convoErr = convocationSpawnError(convoTabs, {
 				targetCwd: params.path,
