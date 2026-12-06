@@ -2,8 +2,8 @@
  * pending — pending-work derivation from the session file (pull-mode leg B).
  *
  * A worker's report is pulled, never pushed. Pending = the worker's LAST turn
- * whose reply kind marker is 结论 or 提问 AND that turn has not been acked.
- * Narration (中间叙述) never enters pending. Ack marks are bound to a turn id
+ * whose reply kind marker is conclusion or question AND that turn has not been acked.
+ * Narration never enters pending. Ack marks are bound to a turn id
  * (the assistant reply entry id) and stored as ack events; the delivery
  * ledger is not consulted.
  */
