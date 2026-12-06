@@ -91,6 +91,7 @@ import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepar
 // 看板结构重构单（board-restructure S2，2026-11-30）：三消费线收敛 State.tick——
 // 一次 snapshot + buildBoardModel + 同 tickMs memo（I1 同 tick 同快照机械保证）。
 import { buildBoardModel, boardModelToLedgerView, type BoardModel, type BoardView, type BoardModelInput } from "../domain/board/model.ts";
+import { judgeBoardInject, type BoardBaseline } from "../domain/board/inject-judge.ts";
 import { diffChangeSegments, changeKeyHash, type BoardChangeSegments } from "../domain/board/board-render.ts";
 import { sameRepo } from "../domain/repo-identity.ts";
 
@@ -1374,10 +1375,15 @@ class BoardState {
 	 * 禁止「锚定另取一份账面」。pushBoard/tab_board 渲染成功即调本方法。
 	 * degraded 不锚定语义保留：countingUnavailable（台账不可读）时基线不动。
 	 */
-	anchorBaseline(model: BoardModel, opts?: { fingerprint?: string }): void {
-		if (model.input.countingUnavailable) return; // degraded 不锚定（fail-open 只影响指纹层，台账终态权威序由 overlay 兑底）
-		lastPushedSegs = model.changeSegs;
-		lastPushedChangeKey = changeKeyHash(model.changeSegs);
+	anchorBaseline(model: BoardModel, text: string, opts?: { fingerprint?: string }): void {
+		if (model.input.countingUnavailable) return; // degraded: no anchor (fail-open only affects the fingerprint layer; ledger terminal-state authority is covered by overlay)
+		// Unique baseline advance point: the caller passes the exact text it just rendered/delivered.
+		lastBoardBaseline = {
+			text,
+			changeKey: changeKeyHash(model.changeSegs),
+			segs: model.changeSegs,
+			at: new Date().toISOString(),
+		};
 		if (opts?.fingerprint !== undefined) lastWakeFp = opts.fingerprint;
 	}
 
@@ -1497,23 +1503,17 @@ let lastSessionId: string | undefined;
 /** 最近一次推送时的 label→五态映射（门铃行带名：变化单名取差集，P3b）。 */
 let lastStates: Map<string, TabCounts> | undefined;
 /**
- * 呈现面判变基线（补录五十一）：本会话上次**静默投递**（唤醒/免检尾巴）的看板行原文。
- * undefined = 本会话尚未投递过（首次判定按「有变化」放行一次，只投不发回合）。
- * 只在 idle 线推进（搭便车线每条真人消息都重投，不构成「新信息」）。
- * 假唤醒修复单 B（2026-11-28）：职责拆分——**判变改用行键序列（lastPushedChangeKey，
- * 与 wake 指纹同源）**，本字段只保留投递内容语义（同文本去重兜底 / 搭便车去重）；
- * wallclock/轮数/ctx 漂移不再把呈现面判变打翻。
+ * The single presentation baseline (inject-judge leg 1, BoardBaseline per design
+ * §3.2). Replaces the former lastPushedBoardText/lastPushedChangeKey/lastPushedSegs
+ * triple. Advanced at the unique point: after a successful send. Invalidated
+ * (undefined) at session_start / tree-switch / reanchor; session_compact keeps
+ * the baseline but sets the postCompact flag. S2 (idle) still reads this object
+ * until leg 2 rewires it.
  */
-let lastPushedBoardText: string | undefined;
-/** 呈现面判变基线·行键序列版（假唤醒修复单 B）：与 lastPushedBoardText 同点推进。
- *  undefined = 本会话尚未投递过（首见按 changeKey 比对同样判「变」）。 */
-let lastPushedChangeKey: string | undefined;
-/**
- * 段集基线（wake-gate-source-unify 单②）：与 lastPushedChangeKey 同点推进/复位——
- * 判定用 hash，留痕 diff 用本基线与现算段集 diff（同一份段集，双真值源禁止）。
- */
-let lastPushedSegs: BoardChangeSegments | undefined;
-/** 本回合内是否已投过免检尾巴（同一回合不重复塞看板；input 事件=新回合即复位）。 */
+let lastBoardBaseline: BoardBaseline | undefined;
+/** First user message after compaction: previous card no longer in context. */
+let postCompactPending = false;
+/** Same-turn window (S1 caller state; reset on each user input event). */
 let tailSentThisTurn = false;
 /**
  * 入向修订号（已退役）：旧双轨判变的轨道之一（2026-11-12 单 10 P0 拆除）。
@@ -1882,9 +1882,8 @@ export function resetWakeGate(): void {
 	lastWakeFp = undefined;
 	resetWakeAnchorsForTest(); // 锚点②③桥接引用一并复位：测试间互不泄漏
 	lastUserInputAt = undefined; // 测试间互不污染（角色修复单②）
-	lastPushedBoardText = undefined; // 呈现面基线（补录五十一）
-	lastPushedChangeKey = undefined; // 行键基线（测试复位同族）
-	lastPushedSegs = undefined; // 段集基线（单②）
+	lastBoardBaseline = undefined; // presentation baseline (inject-judge leg 1)
+	postCompactPending = false; // compaction flag resets with the baseline
 	tailSentThisTurn = false;
 	wakeGateTraceLast.clear(); // 留痕节流窗一并复位：测试间互不吞事件
 	gateSuppressLast.clear(); // 拦截侧 10min 节流窗复位（wake-gate-log-fix 单②）
@@ -2060,7 +2059,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 	const pushBoard = async (ctx: { getSessionId(): string; getEntries(): unknown[] }, source: "input" | "idle", evidence?: string[]): Promise<void> => {
 		// 放行侧落痕基线采样（wake-gate-log-fix 单①）：进入即拍 prevSegs 快照——
 		// 本函数多处推进/复位基线，尾部落痕必须用推送前的那一份，禁止读后态。
-		const prevSegsAtEntry = lastPushedSegs;
+	const prevSegsAtEntry = lastBoardBaseline?.segs;
 		// board-restructure S2 c6（2026-11-30）：注入线切 State.tick（消费线②）——
 		// 与装配体/tab_board 同帧取数（I1），判变取 model.changeSegs（I2）。
 		const caller = resolveCallerIdentity(ctx.getSessionId(), ...(lastSessionId ? [{ lastSessionId }] : []));
@@ -2155,10 +2154,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 			// 行集合与 renderBoard 同源（boardZones 两区），故「行非空」⇔ 看板不是空白行。
 			// blank 判定与渲染同源（I2）：model.zones 本帧产物（旧 boardZones 独立现算退役）。
 			const blank = t.model.zones.live.length + t.model.zones.debt.length === 0;
-			form = wakeDeliveryForm({ boardText: blank ? "" : line, lastPushed: lastPushedBoardText, tailSentThisTurn, changeKey, lastPushedChangeKey });
+			form = wakeDeliveryForm({ boardText: blank ? "" : line, lastPushed: lastBoardBaseline?.text, tailSentThisTurn, changeKey, lastPushedChangeKey: lastBoardBaseline?.changeKey });
 			if (form !== "turn") {
 				// 指纹变了但呈现面没变：免检尾巴 / 彻底静默，两条都留痕（可归因，带段级 diff）
-				logWakeGate(form === "tail" ? "no-change:tail" : "no-change:pushed", fp, "idle", { prev: lastPushedSegs ?? changeSegs, next: changeSegs });
+				logWakeGate(form === "tail" ? "no-change:tail" : "no-change:pushed", fp, "idle", { prev: lastBoardBaseline?.segs ?? changeSegs, next: changeSegs });
 			}
 		}
 		if (form === "silent") {
@@ -2192,9 +2191,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 						{ triggerTurn: false },
 					);
 					tailSentThisTurn = true;
-					lastPushedBoardText = line;
-					lastPushedChangeKey = changeKey; // 行键基线同点推进（假唤醒修复单 B）
-					lastPushedSegs = changeSegs; // 段集基线同点推进（单②：diff 与判定同源）
+					lastBoardBaseline = { text: line, changeKey, segs: changeSegs, at: now }; // baseline advances at the unique send-success point (leg 1)
 				} else {
 					if (!allowWakeTurn()) {
 						// 单 1 必修 6：唤醒被预算抑制也要留痕（到了、有变化、但没醒——可归因）
@@ -2214,35 +2211,41 @@ export default function boardExtension(pi: ExtensionAPI) {
 						`${line}\n${tailText}`,
 						{ deliverAs: "followUp" },
 					);
-					lastPushedBoardText = line;
-					lastPushedChangeKey = changeKey; // 行键基线同点推进（假唤醒修复单 B）
-					lastPushedSegs = changeSegs; // 段集基线同点推进（单②）
+					lastBoardBaseline = { text: line, changeKey, segs: changeSegs, at: now }; // baseline advances at the unique send-success point (leg 1)
 				}
 			} else {
-				const baseContent = evidence?.length ? `${line}\n${evidence.join("\n")}` : line;
-				// 搭便车设计语义（本文件:1423 基线声明处注释）：搭便车线**每条真人消息
-				// 都重投**现势看板——用户在场就该看到当前看板，不构成「新信息」，不走
-				// 呈现面判变门（changeKey===基线 → silent 的门只属于 idle 线形态判定）。
-				// S2 回归（2026-11-30 用户实证「搭便车再没发生过」）根因即 input 分支
-				// 误消费 wakeDeliveryForm 的 silent 判：idle 线推进过基线后，此后每条
-				// 用户消息都被「无变化」吞掉。回归锁 hitchhike-regression.test.ts
-				// 锁死本语义（基线在身 + 无变化 → 必重投）。
-				// evidence 直推（watchdog 告警等免检通道）同口径照发。仅保留同回合免检
-				// 尾巴窗口语义：本回合已投过则静默（tailSentThisTurn，防同回合重复塞卡）。
-				if (!evidence?.length && tailSentThisTurn) {
-					logWakeGate("no-change:pushed", fp, "input", { prev: lastPushedSegs ?? changeSegs, next: changeSegs });
+				// S1 hitchhike line (inject-judge leg 1, design §3.3): the input branch
+				// calls judgeBoardInject — the 72eab76 "re-push every real message"
+				// block is physically deleted. Delivery form stays a non-turn tail
+				// (triggerTurn:false); the baseline advances only after a successful
+				// send, at the unique advance point below.
+				const verdict = judgeBoardInject({
+					rendered: line,
+					last: lastBoardBaseline,
+					flags: {
+						sameTurnPushed: tailSentThisTurn,
+						postCompact: postCompactPending,
+						evidence: Boolean(evidence?.length),
+					},
+				});
+				// Trace: verdict:<reason> + segment diff on changed (merged into the
+				// existing logWakeGate channel; no new log route).
+				if (!verdict.inject) {
+					logWakeGate(`verdict:${verdict.reason}`, fp, "input", { prev: lastBoardBaseline?.segs ?? changeSegs, next: changeSegs });
 					lastStates = countsStateOf(records, { ownership });
 					return;
 				}
-				const content = baseContent;
+				const content = evidence?.length ? `${line}\n${evidence.join("\n")}` : line;
 				(activePi ?? pi).sendMessage(
 					{ customType: MSG_COUNTS, content, display: true, details: { at: now, source } },
 					{ triggerTurn: false },
 				);
+				// Baseline advance is the unique point, AFTER a successful send; the
+				// post-compact flag is consumed by this injection.
+				lastBoardBaseline = { text: line, changeKey, segs: changeSegs, at: now };
+				postCompactPending = false;
 				tailSentThisTurn = true;
-				lastPushedBoardText = line;
-				lastPushedChangeKey = changeKey; // 行键基线同点推进（假唤醒修复单 B）
-				lastPushedSegs = changeSegs; // 段集基线同点推进（单②）
+				logWakeGate(`verdict:${verdict.reason}:pushed`, fp, "input", { prev: lastBoardBaseline.segs, next: changeSegs });
 			}
 		} catch (e) {
 			/* stale：放弃（下个 tick/消息重判），留痕可归因；基线不动（变化不丢） */
@@ -2329,7 +2332,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			// diff 段集：与判定同源（lastPushedSegs 基线 vs 现算，取数同 pushBoard）。
 			// 基线缺失（锚定前）或现算失败：无段集，仅落 reason+suppressed。
 			let segs: { prev: BoardChangeSegments; next: BoardChangeSegments } | undefined;
-			if (ctx && lastPushedSegs) {
+			if (ctx && lastBoardBaseline) {
 				try {
 					// S2 c8：拦截侧 diff 段集也走 State.tick 同帧 model.changeSegs（I2——
 					// 旧独立 boardChangeSegments(records) 现算退役）。
@@ -2338,7 +2341,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 						...(caller.selfExclude?.size ? { excludeDeliverSessionIds: caller.selfExclude } : {}),
 						...(caller.selfOrigin ? { selfOrigin: caller.selfOrigin } : {}),
 					});
-					segs = { prev: lastPushedSegs, next: frame.model.changeSegs };
+					segs = { prev: lastBoardBaseline.segs, next: frame.model.changeSegs };
 				} catch { /* 现算失败：无 diff 可附 */ }
 			}
 			logWakeGate(reason, undefined, source, segs, suppressed > 0 ? `suppressed=${suppressed}` : undefined);
@@ -2365,9 +2368,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 拒触原因由 handlers 侧留痕。
 		if (reanchorRetry && ownSessionId && ownSessionId !== (ownWindowId ? reanchorRowSid() : undefined)) {
 			if (reanchorRetry()) {
-				lastPushedBoardText = undefined; // 行集变了：呈现面基线重锚，防旧指纹误判
-				lastPushedChangeKey = undefined; // 行键基线同点复位（假唤醒修复单 B）
-				lastPushedSegs = undefined; // 段集基线同点复位（单②）
+				lastBoardBaseline = undefined; // row set changed: presentation baseline re-anchored, stale fingerprint must not misjudge
+				postCompactPending = false;
 				needsReanchor = true; // 指纹基线同步重锚（假唤醒修复单 A）
 			}
 		}
@@ -2430,9 +2432,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 		lastStates = undefined;
 		lastStructureKey = "";
 		lastWakeFp = undefined; // 新会话基线：既有入向事件不回溯唤醒（首个合格 tick 锚定）
-		lastPushedBoardText = undefined; // 呈现面基线：新会话首次判定不接上一会话的旧行
-		lastPushedChangeKey = undefined; // 呈现面行键基线同点复位（假唤醒修复单 B）
-		lastPushedSegs = undefined; // 段集基线同点复位（单②）
+		lastBoardBaseline = undefined; // new session baseline: do not inherit the previous session's rows
+		postCompactPending = false;
 		tailSentThisTurn = false;
 		// 本窗 windowId（2026-11-23 三修②安全网）：ticker 重锚补试定位本窗行用；
 		// TMUX_PANE 直接可解（currentWindowId 同款判定），取不到 = 非 tmux = 无安全网。
@@ -2483,7 +2484,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 				// 同时天然闭合 session_start 竞态：首注入必在刷新完成后。同步刷失败时
 				// refreshOwnershipContext 内部落 available=false（保守不误判），行为同旧版。
 				await refreshOwnershipContext();
-				await pushBoard({ getSessionId: () => ctx.sessionManager.getSessionId(), getEntries: () => ctx.sessionManager.getEntries() }, "input");
+				// evidence passthrough (inject-judge leg 1): the input event may carry
+				// watchdog evidence lines; they route through the judge's exempt flag.
+				const evLines = (event as { evidence?: string[] }).evidence;
+				await pushBoard({ getSessionId: () => ctx.sessionManager.getSessionId(), getEntries: () => ctx.sessionManager.getEntries() }, "input", evLines);
 				roleGateVisibility.reset();
 				try { (ctx as unknown as { ui?: { setStatus?: (k: string, v?: string) => void } }).ui?.setStatus?.("role-gate-visibility", undefined); } catch { /* 无 UI */ }
 			} else {
@@ -2516,9 +2520,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 	 // newLeafId===oldLeafId（同节点，内核已有短路但防御式判等）不动作。
 	pi.on("session_tree", (event) => {
 		if (event.newLeafId === event.oldLeafId) return;
-		lastPushedBoardText = undefined;
-		lastPushedChangeKey = undefined; // 呈现面行键基线同点复位（假唤醒修复单 B）
-		lastPushedSegs = undefined; // 段集基线同点复位（单②）
+		lastBoardBaseline = undefined; // tree switch: baseline reset — first message after switching re-injects
+		postCompactPending = false;
 		tailSentThisTurn = false;
 		// A（假唤醒修复单，2026-11-28）：切树后同步重锚唤醒指纹基线——原样只清呈现面
 		// 基线，若后续 tick 全走 no-change 早退，基线停在 undefined，下一次指纹翻转
@@ -2535,6 +2538,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 	// 归属仍需会话 id 现势）。
 	pi.on("session_compact", (_event, ctx) => {
 		lastSessionId = ctx.sessionManager.getSessionId();
+		// inject-judge leg 1 (design §3.2 invalidation point): after compaction the
+		// previously delivered card is no longer in context — keep the baseline but
+		// set the post-compact flag so the next user message re-injects once.
+		postCompactPending = true;
 	});
 
 	/* unified 压缩管线（2026-11-13 重构单 A 拆至 unified-compaction.ts）：事件/命令在原位置经 unified.registerUnified(pi) 接线 */

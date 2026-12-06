@@ -132,7 +132,7 @@ describe("idle 线接线：空唤醒不再起回合（源会话实证形态回�
 		}
 	});
 
-	test("搭便车设计语义（fix/hitchhike-regression 单 2026-11-30）：idle 投递后无变化 → 用户 input 仍重投现势看板；变化后照发（原「呈现面去重」门已拆——它吞掉了 S2 后所有搭便车）", async () => {
+	test("搭便车新语义（inject-judge 腿 1，2026-12-06）：idle 投递后无变化 → 用户 input 不再重投；变化后照发（72eab76「每条重投」病灶已除）", async () => {
 		const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 		const { resetWakeGate } = await import("../board/board.ts");
 		const h = makeLiveHarness();
@@ -172,12 +172,12 @@ describe("idle 线接线：空唤醒不再起回合（源会话实证形态回�
 			const idleTurnCount = h.sent.filter((s) => s.customType === "user-message").length;
 			assert.equal(idleTurnCount, 1);
 
-			// ② idle 注入后无变化 → 用户 input（搭便车线）→ 仍重投现势看板（设计语义：
-			// 搭便车每条真人消息都重投，不判变——原「同文本不重投」断言是 S2 回归形态）
+			// ② idle 注入后无变化 → 用户 input（搭便车线）→ 不重投（inject-judge 新语义：
+			// 无变化判变不投；原「仍重投」断言锁的是 72eab76 病灶，已删除）
 			const cardsBefore = h.sent.filter((s) => s.customType === "tab-counts").length;
 			await h.handlers.get("input")!({ source: "interactive" }, ctx);
 			const cardsAfter = h.sent.filter((s) => s.customType === "tab-counts").length;
-			assert.equal(cardsAfter, cardsBefore + 1, "基线在身 + 无变化 → 搭便车仍重投（不判变）");
+			assert.equal(cardsAfter, cardsBefore, "基线在身 + 无变化 → 搭便车不投（新语义）");
 
 			// ③ 变化后 input → 照发（变化不丢）
 			const beforeChange3 = h.sent.length;
@@ -188,8 +188,8 @@ describe("idle 线接线：空唤醒不再起回合（源会话实证形态回�
 			const before2 = h.sent.length;
 			await h.handlers.get("input")!({ source: "interactive" }, ctx);
 			assert.ok(
-				h.sent.slice(before2).some((s) => s.customType === "tab-counts"),
-				"基线推进后同文本再 input 仍重投（搭便车永不因无变化跳过）",
+				h.sent.slice(before2).every((s) => s.customType !== "tab-counts"),
+				"基线已推进到现势态 → 同文本再 input 不重投（无变化判变不投）",
 			);
 		} finally {
 			restorePath();

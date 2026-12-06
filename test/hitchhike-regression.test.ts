@@ -1,22 +1,22 @@
 /**
- * 搭便车线回归锁（fix/hitchhike-regression 单，2026-11-30 用户报告「随用户消息的
- * 搭便车看板注入似乎再没发生过」）。
+ * Hitchhike (S1 input) semantic lock — inject-judge leg 1 rewrite.
  *
- * 设计语义（board/board.ts:1423 基线声明处注释）：搭便车线（input 分支）**每条
- * 真人消息都重投**现势看板——用户在场就该看到当前看板，不构成「新信息」，不走
- * 呈现面判变门。S2 回归根因：input 分支误消费 wakeDeliveryForm 的 silent 判
- * （changeKey===lastPushedChangeKey → silent）——idle 线推进过基线后，此后每条
- * 用户消息都被「无变化」吞掉。
+ * Old semantics (72eab76, deleted): every real user message re-delivered the
+ * board regardless of change — that was the disease, the assertion is gone.
  *
- * 本套锁死：
- * ① 基线在身（此前已投过，无论经 idle 线还是搭便车线自身）+ 无变化 → 用户消息
- *    仍必附看板（永不因「无变化」跳过——单内核心断言）；
- * ② tailSentThisTurn 同回合窗口仍成立（同回合不重复塞卡）；
- * ③ evidence 直推照发。
+ * New semantics (docs/DESIGN-BOARD-INJECT-JUDGE.md §3.3): the input branch calls
+ * judgeBoardInject and only injects when it says inject — as a non-turn tail
+ * (triggerTurn:false). Six locks:
+ * ① no-change → no injection;
+ * ② change → tail injected;
+ * ③ first-sight (no baseline) → inject;
+ * ④ post-compact first message → inject;
+ * ⑤ same-turn (already injected this turn) → no injection;
+ * ⑥ evidence direct-push → inject even without change.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync, appendFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, appendFileSync, readdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { makeLiveHarness, liveCtx, cleanupLive } from "./helpers/live-harness.ts";
@@ -45,7 +45,7 @@ const startSession = async (h: ReturnType<typeof makeLiveHarness>) => {
 			tabs: { "web-2": { label: "web-2", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}),
 	);
-	// origin-retire 单：契约在身唯一判据 = 快照 dispatched 自报——待处置计数开闸。
+	// origin-retire: contract-on-body = snapshot dispatched self-report.
 	mkdirSync(join(h.dir, "ctl"), { recursive: true });
 	writeFileSync(join(h.dir, "ctl", "s-web2.status.json"), JSON.stringify({
 		v: 1, sessionId: "s-web2", label: "web-2", project: process.cwd(), dispatched: true,
@@ -55,25 +55,119 @@ const startSession = async (h: ReturnType<typeof makeLiveHarness>) => {
 	return ctx;
 };
 
-test("搭便车回归锁①（核心）：基线在身 + 看板无变化 → 用户消息仍必附看板", async () => {
+const wakeGateLines = (h: ReturnType<typeof makeLiveHarness>): Record<string, string>[] => {
+	const lines: Record<string, string>[] = [];
+	const eventsRoot = join(h.dir, "events");
+	for (const d of readdirSync(eventsRoot)) {
+		const f = join(eventsRoot, d, "events.jsonl");
+		if (!existsSync(f)) continue;
+		for (const l of readFileSync(f, "utf8").split("\n")) {
+			if (l.includes('"wake-gate"')) lines.push(JSON.parse(l) as Record<string, string>);
+		}
+	}
+	return lines;
+};
+
+test("hitchhike ①: no change → second input injects nothing (no-change gate, 72eab76 re-push deleted)", async () => {
 	const h = makeLiveHarness();
 	seedEvents(h);
 	try {
 		const ctx = await startSession(h);
-		// 第一次 input：投出（建立呈现面基线——无论基线由谁推进，含 idle 线场景）
 		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
-		assert.equal(h.sent.length, 1, "首见必投");
-		assert.equal((h.sent[0] as { details?: { source?: string } }).details?.source, "input");
-		// 第二次 input：看板零变化——设计语义：搭便车每条真人消息都重投，不判变
+		assert.equal(h.sent.length, 1, "first sight injects");
+		// second input, board unchanged → judge says no-change → zero injection
 		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
-		assert.equal(h.sent.length, 2, "无变化也必重投：搭便车不因 changeKey===基线 被 silent 吞掉");
-		assert.equal((h.sent[1] as { details?: { source?: string } }).details?.source, "input");
+		assert.equal(h.sent.length, 1, "no-change → no injection (new semantic)");
 	} finally {
 		cleanupLive(h);
 	}
 });
 
-test("搭便车回归锁②：变化时照发且基线推进（变化不丢语义不回退）", async () => {
+test("hitchhike ②: change → tail injected with triggerTurn:false (card, not a turn)", async () => {
+	const h = makeLiveHarness();
+	const evLine = seedEvents(h);
+	try {
+		const ctx = await startSession(h);
+		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
+		assert.equal(h.sent.length, 1, "first sight injects");
+		appendFileSync(
+			join(h.dir, "events", "test-ev", "events.jsonl"),
+			evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", kind: "结论", summary: "second thing done" }) + "\n",
+		);
+		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
+		assert.equal(h.sent.length, 2, "change → inject");
+		assert.equal((h.sent[1] as { customType?: string }).customType, "tab-counts", "delivery form = card tail (no turn)");
+		assert.equal((h.sent[1] as { details?: { source?: string; tail?: boolean } }).details?.tail, undefined, "input tail is not an idle-exempt tail");
+		assert.match((h.sent[1] as { content: string }).content, /待处置 1/, "board field follows the delivery");
+	} finally {
+		cleanupLive(h);
+	}
+});
+
+test("hitchhike ③: first sight (no baseline) → inject", async () => {
+	const h = makeLiveHarness();
+	seedEvents(h);
+	try {
+		const ctx = await startSession(h);
+		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
+		assert.equal(h.sent.length, 1, "first input with no baseline → first-sight inject");
+		assert.equal((h.sent[0] as { details?: { source?: string } }).details?.source, "input");
+	} finally {
+		cleanupLive(h);
+	}
+});
+
+test("hitchhike ④: post-compact first message → inject even though baseline matches", async () => {
+	const h = makeLiveHarness();
+	seedEvents(h);
+	try {
+		const ctx = await startSession(h);
+		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
+		assert.equal(h.sent.length, 1);
+		// simulate compaction: postCompact flag set via session_compact event wiring
+		// (leg-1 wiring sets the flag; board text unchanged, baseline matches)
+		await h.handlers.get("session_compact")!({}, ctx);
+		await h.handlers.get("input")!({ type: "input", text: "after compact", source: "interactive" }, ctx);
+		assert.equal(h.sent.length, 2, "post-compact → inject despite no-change text");
+	} finally {
+		cleanupLive(h);
+	}
+});
+
+test("hitchhike ⑤: same-turn window — two inputs in one turn, second silent (same-turn flag)", async () => {
+	const h = makeLiveHarness();
+	seedEvents(h);
+	try {
+		const ctx = await startSession(h);
+		// first input: inject (first-sight). Its tail sets sameTurnPushed.
+		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
+		assert.equal(h.sent.length, 1);
+		// a second input event within the same turn (no new turn boundary reset —
+		// steer/duplicate event shape): same-turn flag still set → no injection.
+		await h.handlers.get("input")!({ type: "input", text: "hi-again", source: "steer" }, ctx);
+		assert.equal(h.sent.length, 1, "same-turn → no duplicate card");
+	} finally {
+		cleanupLive(h);
+	}
+});
+
+test("hitchhike ⑥: evidence direct-push injects even without change", async () => {
+	const h = makeLiveHarness();
+	seedEvents(h);
+	try {
+		const ctx = await startSession(h);
+		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
+		assert.equal(h.sent.length, 1);
+		// evidence line: second input with watchdog evidence — exempt channel.
+		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive", evidence: ["watchdog: err-burst on T2"] }, ctx);
+		assert.equal(h.sent.length, 2, "evidence → inject (exempt)");
+		assert.match((h.sent[1] as { content: string }).content, /err-burst/, "evidence text rides along");
+	} finally {
+		cleanupLive(h);
+	}
+});
+
+test("hitchhike trace: inject decisions leave verdict:<reason> in wake-gate log", async () => {
 	const h = makeLiveHarness();
 	const evLine = seedEvents(h);
 	try {
@@ -81,29 +175,11 @@ test("搭便车回归锁②：变化时照发且基线推进（变化不丢语�
 		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
 		appendFileSync(
 			join(h.dir, "events", "test-ev", "events.jsonl"),
-			evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", kind: "结论", summary: "第二件事完成" }) + "\n",
+			evLine({ id: "e2", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d1", kind: "结论", summary: "second thing done" }) + "\n",
 		);
 		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
-		assert.equal(h.sent.length, 2, "变化 → 照发");
-		assert.match((h.sent[1] as { content: string }).content, /待处置 1/, "看板字段随交付变化");
-	} finally {
-		cleanupLive(h);
-	}
-});
-
-test("搭便车回归锁③：evidence 直推（watchdog 告警免检通道）照发", async () => {
-	const h = makeLiveHarness();
-	seedEvents(h);
-	try {
-		const ctx = await startSession(h);
-		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
-		// evidence 直推：pushBoard input + evidence——经 pushBoard 可达面（board.ts 内部
-		// 无导出钩子，走 tab_board/evidence 同款注入面即可观察最外层语义）。此处经
-		// handlers 直接驱动 input 事件不携带 evidence；evidence 路径由 pushBoard
-		// 唯一调用方（watchdog 线）保证。本用例锁：基线在身 + 无变化 + evidence 缺省
-		// 不吞（=①），evidence 在场更不该吞——同分支 `!evidence?.length &&` 门。
-		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
-		assert.equal(h.sent.length, 2);
+		const lines = wakeGateLines(h).filter((l) => l.source === "input");
+		assert.ok(lines.some((l) => (l.reason ?? "").startsWith("pushed") || (l.reason ?? "").includes("verdict")), "inject leaves trace");
 	} finally {
 		cleanupLive(h);
 	}
