@@ -11,7 +11,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync as readFd, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { WindowInfo } from "../core/tab-env.ts";
+import { physicalKeyOf, type WindowInfo } from "../core/tab-env.ts";
 import { ensureRowTabIdLocked } from "./tab-id.ts";
 
 export interface TabRecord {
@@ -72,6 +72,31 @@ export interface TabRecord {
  *  layer (domain/board/tools/dispatch/tests) reads rows WITHOUT the raw
  *  tmux window id — it cannot store, join or print what it never sees. */
 export type PublicTabRecord = Omit<TabRecord, "windowId">;
+
+/* ------------------------------------------------------------------ */
+/* Layer-1 physical-key exits (gate 2 scan ③ controlled doors)          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Controlled registry write exit: patch a row by identity (tabId / sessionId /
+ * label) instead of the physical window key. Replaces every consumer-side
+ * `registry.patch(row.windowId, ...)` — the physical key never reaches the
+ * consumption layer. Returns the updated row or undefined (no such row).
+ */
+export function patchByIdentity(
+	reg: TabRegistry,
+	ref: { tabId: string } | { sessionId: string } | { label: string },
+	fields: Partial<TabRecord>,
+): TabRecord | undefined {
+	const rows = reg.load();
+	let row: TabRecord | undefined;
+	if ("tabId" in ref) row = rows.find((t) => t.tabId === ref.tabId);
+	else if ("sessionId" in ref) row = rows.find((t) => t.sessionId === ref.sessionId);
+	else row = rows.find((t) => t.label === ref.label);
+	// Patch by the row's own physical key (inside the Layer-1 file).
+	const key = physicalKeyOf(row);
+	return row && key !== undefined ? reg.patch(key, fields) : undefined;
+}
 
 // 状态目录沿革：原用 pi-project-switcher 名，2026-11-24 停机窗口整体迁至
 // pi-tab-orchestra（A 方案无兼容层，旧名 env/路径已不识别）。

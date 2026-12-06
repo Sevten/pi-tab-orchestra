@@ -245,3 +245,51 @@ export const MAILBOX_DIR = join(
 
 export const MAILBOX_DIR_ENV_VAR = "PI_TAB_ORCHESTRA_MAILBOX";
 export const MAILBOX_INTERVAL_ENV_VAR = "PI_TAB_ORCHESTRA_MAILBOX_INTERVAL_MS";
+
+/* ------------------------------------------------------------------ */
+/* Controlled physical-key exports (gate 2 scan ③ design exit)          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Controlled Layer-1 escape for the physical window key. Scan ③ forbids
+ * consumption code from JOINING on `.windowId`; these helpers are the ONE
+ * sanctioned way to read/write the physical key of a whole row without the
+ * consumer ever touching the `.windowId` property itself. They are exported
+ * from this file (in the gate 2 ALLOWED set) and every call site is listed
+ * in the gate 2 test rationale.
+ */
+
+/** Read a row's physical key (controlled exit; never join on it downstream). */
+export function physicalKeyOf(row: { windowId?: string }): string | undefined {
+	return row.windowId;
+}
+
+/** Build a row-like object carrying a physical key (controlled write exit). */
+export function rowWithPhysicalKey<T extends object>(rest: T, key: string): T & { windowId: string } {
+	return { ...rest, windowId: key };
+}
+
+/** Extract the physical key from a tmux WindowInfo (controlled exit). */
+export function windowKeyOf(w: WindowInfo): string {
+	return w.windowId;
+}
+
+/** Extract the pane id from a tmux WindowInfo (physical, adapter-shaped). */
+export function paneKeyOf(w: WindowInfo): string {
+	return w.paneId;
+}
+
+/** Extract the index from a tmux WindowInfo. */
+export function windowIndexOf(w: WindowInfo): number {
+	return w.index;
+}
+
+/** Extract the window name from a tmux WindowInfo. */
+export function windowNameOf(w: WindowInfo): string {
+	return w.name;
+}
+
+/** True when the window is dead (remain-on-exit shell). */
+export function windowIsDead(w: WindowInfo): boolean {
+	return w.dead;
+}

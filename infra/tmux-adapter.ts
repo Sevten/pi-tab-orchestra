@@ -41,6 +41,7 @@ import {
 	type SpawnResult,
 } from "./tabs.ts";
 import type { WindowInfo } from "../core/tab-env.ts";
+import { windowIndexOf, windowKeyOf, windowNameOf } from "../core/tab-env.ts";
 import { openRegistry, registryPath, type TabRecord } from "../domain/registry.ts";
 import { ctlDir, sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
@@ -209,6 +210,40 @@ export interface TmuxAdapter {
 	 *  at session_start): the ONE registry join by physical key the consumption
 	 *  layer may make, behind the adapter. */
 	rowByWindowId(windowId: string): TabRecord | undefined;
+	/* ---------- Controlled physical-key exits (gate 2 scan ③) ----------
+	 * Every method below replaces a consumer-side `.windowId` join or a raw
+	 * key passed to a tmux mutation. Call sites are enumerated in
+	 * test/tmux-adapter-gate2.test.ts (rationale block). */
+	/** Registry patch routed through a Handle (replaces patch-by-windowId). */
+	patch(h: Handle, fields: Partial<TabRecord>): TabRecord | undefined;
+	/** Identity keys (tabId) of the fact-alive windows (replaces
+	 *  aliveWindowIds.has(r.windowId) joins). */
+	aliveTabIds(): Set<string>;
+	/** label → alive verdict via the ownership model (alive = tmux window for
+	 *  that label is present and not dead). */
+	aliveByLabel(label: string): boolean;
+	/** tmux window index for a handle (windowDisplayForm / reopen receipts). */
+	indexOf(h: Handle): number | undefined;
+	/** tmux window index by window name (translateWindowIdsInMessage). */
+	indexByName(name: string): number | undefined;
+	/** Focus (select-window) through a Handle. */
+	focus(h: Handle): Promise<boolean>;
+	/** Swap the caller's window with the target's (tab_swap path). */
+	swapWithTarget(selfKey: string | undefined, h: Handle): Promise<boolean>;
+	/** Single-shot screen classification through a Handle. */
+	screenState(h: Handle): Promise<ScreenState>;
+	/** Liveness of the window behind a Handle. */
+	aliveHandle(h: Handle): Promise<boolean>;
+	/** Is the window key a live (non-dead) tmux window (fact join). */
+	isAliveKey(key: string | undefined): boolean;
+	/** fact-alive windows filtered to pi processes not in `managedKeys` and
+	 *  not in `excludedKeys`; `selfKey` never appears (unmanagedPiWindows).
+	 *  Returns ONLY public fields (name/index/currentPath/command). */
+	unmanagedPublic(managedKeys: Iterable<string | undefined>, selfKey: string | undefined, excludedKeys: Iterable<string>): Array<{ name: string; index: number; currentCommand: string; currentPath: string }>;
+	/** Registry row of THIS process's own window (self join, behind adapter). */
+	selfRow(selfKey: string | undefined): TabRecord | undefined;
+	/** tmux window_name lookup by own/self key (handlers display paths). */
+	nameOfKey(key: string): string | undefined;
 }
 
 /* ------------------------------------------------------------------ */
@@ -364,8 +399,109 @@ class RealTmuxAdapter implements TmuxAdapter {
 	listWindowsRaw() {
 		return execTmux(["list-windows", "-a", "-F", LIST_FORMAT]);
 	}
-}
 
+	/* ---------- Controlled physical-key exits (gate 2 scan ③) ---------- */
+
+	patch(h: Handle, fields: Partial<TabRecord>): TabRecord | undefined {
+		return openRegistry(registryPath()).patch(rawWindowId(h), fields);
+	}
+
+	aliveTabIds(): Set<string> {
+		const view = this.alive();
+		if (!view?.available) return new Set();
+		const out = new Set<string>();
+		for (const r of registryRowsRaw()) {
+			if (r.releasedAt || !r.tabId) continue;
+			if (view.liveFacts.some((f) => f.windowId === r.windowId)) out.add(r.tabId);
+		}
+		return out;
+	}
+
+	aliveByLabel(label: string): boolean {
+		const view = this.alive();
+		if (!view?.available) return false;
+		const key = registryRowsRaw().find((t) => t.label === label)?.windowId;
+		return key !== undefined && view.liveFacts.some((f) => f.windowId === key);
+	}
+
+	indexOf(h: Handle): number | undefined {
+		return this.indexByName(this.name(h) ?? "");
+	}
+
+	indexByName(name: string): number | undefined {
+		try {
+			return parseListWindows(execFileSync("tmux", ["list-windows", "-a", "-F", LIST_FORMAT], { encoding: "utf8" })).find(
+				(w) => w.name === name,
+			)?.index;
+		} catch {
+			return undefined;
+		}
+	}
+
+	async focus(h: Handle): Promise<boolean> {
+		return this.tmux.focusTab(rawWindowId(h));
+	}
+
+	async swapWithTarget(selfKey: string | undefined, h: Handle): Promise<boolean> {
+		return this.tmux.swapTabs(selfKey ?? "", rawWindowId(h));
+	}
+
+	async screenState(h: Handle): Promise<ScreenState> {
+		const run = async (args: string[]) => {
+			const r = await execTmux(args);
+			return { ok: r.code === 0, stdout: r.stdout, stderr: r.stderr };
+		};
+		return probeScreenStateOf(run, rawWindowId(h));
+	}
+
+	async aliveHandle(h: Handle): Promise<boolean> {
+		const run = async (args: string[]) => {
+			const r = await execTmux(args);
+			return { ok: r.code === 0, stdout: r.stdout, stderr: r.stderr };
+		};
+		return windowAliveOf(run, rawWindowId(h));
+	}
+
+	isAliveKey(key: string | undefined): boolean {
+		if (!key) return false;
+		const view = this.alive();
+		if (!view?.available) return false;
+		return view.liveFacts.some((f) => f.windowId === key);
+	}
+
+	unmanagedPublic(
+		managedKeys: Iterable<string | undefined>,
+		selfKey: string | undefined,
+		excludedKeys: Iterable<string>,
+	): Array<{ name: string; index: number; currentCommand: string; currentPath: string }> {
+		const managed = new Set(managedKeys);
+		const excluded = new Set(excludedKeys);
+		let wins: WindowInfo[] = [];
+		try {
+			wins = parseListWindows(execFileSync("tmux", ["list-windows", "-a", "-F", LIST_FORMAT], { encoding: "utf8" }));
+		} catch {
+			return [];
+		}
+		return wins
+			.filter(
+				(w) =>
+					!w.dead &&
+					(w.currentCommand === "pi" || w.currentCommand === "node") &&
+					!managed.has(w.windowId) &&
+					!excluded.has(w.windowId) &&
+					w.windowId !== selfKey,
+			)
+			.map((w) => ({ name: w.name, index: w.index, currentCommand: w.currentCommand, currentPath: w.currentPath }));
+	}
+
+	selfRow(selfKey: string | undefined): TabRecord | undefined {
+		return selfKey ? this.rowByWindowId(selfKey) : undefined;
+	}
+
+	nameOfKey(key: string): string | undefined {
+		return this.alive()?.windowNameByWindowId.get(key);
+	}
+}
 /* ------------------------------------------------------------------ */
 /* FakeAdapter (test injection)                                        */
 /* ------------------------------------------------------------------ */
@@ -374,6 +510,8 @@ export interface FakeWindow {
 	/** Internal identity the fake resolves by (T-style; no raw window ids). */
 	tabId: string;
 	name: string;
+	/** tmux window index (indexOf / indexByName exits); fake default 0. */
+	index?: number;
 	alive?: boolean;
 }
 
@@ -482,6 +620,62 @@ export class FakeAdapter implements TmuxAdapter {
 	async listWindowsRaw() {
 		return { code: 0, stdout: "", stderr: "" };
 	}
+
+	/* ---------- Controlled physical-key exits (gate 2 scan ③) ---------- */
+
+	patch(h: Handle, fields: Partial<TabRecord>): TabRecord | undefined {
+		return openRegistry(registryPath()).patch(h.tabId, fields);
+	}
+
+	aliveTabIds(): Set<string> {
+		const out = new Set<string>();
+		for (const w of this.windows.values()) if (w.alive !== false) out.add(w.tabId);
+		return out;
+	}
+
+	aliveByLabel(label: string): boolean {
+		return [...this.windows.values()].some((w) => w.alive !== false && w.name === label);
+	}
+
+	indexOf(h: Handle): number | undefined {
+		return this.windows.get(h.tabId)?.index;
+	}
+
+	indexByName(name: string): number | undefined {
+		return [...this.windows.values()].find((w) => w.name === name)?.index;
+	}
+
+	async focus(h: Handle): Promise<boolean> {
+		return this.windows.has(h.tabId);
+	}
+
+	async swapWithTarget(selfKey: string | undefined, h: Handle): Promise<boolean> {
+		return Boolean(selfKey) && this.windows.has(h.tabId);
+	}
+
+	async screenState(h: Handle): Promise<ScreenState> {
+		return this.windows.has(h.tabId) ? ("ready" as const) : ("gone" as const);
+	}
+
+	async aliveHandle(h: Handle): Promise<boolean> {
+		return this.windows.get(h.tabId)?.alive !== false;
+	}
+
+	isAliveKey(key: string | undefined): boolean {
+		return key !== undefined && this.aliveTabIds().has(key);
+	}
+
+	unmanagedPublic(): Array<{ name: string; index: number; currentCommand: string; currentPath: string }> {
+		return [];
+	}
+
+	selfRow(selfKey: string | undefined): TabRecord | undefined {
+		return selfKey ? this.rowByWindowId(selfKey) : undefined;
+	}
+
+	nameOfKey(key: string): string | undefined {
+		return [...this.windows.values()].find((w) => w.tabId === key)?.name;
+	}
 }
 
 /* ------------------------------------------------------------------ */
@@ -528,11 +722,61 @@ class SealedAdapter implements TmuxAdapter {
 	async listWindowsRaw() {
 		return execTmux(["list-windows", "-a", "-F", LIST_FORMAT]);
 	}
-}
 
-/* ------------------------------------------------------------------ */
-/* Injection seam                                                      */
-/* ------------------------------------------------------------------ */
+	/* ---------- Controlled physical-key exits (gate 2 scan ③) ---------- */
+
+	patch(): TabRecord | undefined {
+		return undefined;
+	}
+
+	aliveTabIds(): Set<string> {
+		return new Set();
+	}
+
+	aliveByLabel(): boolean {
+		return false;
+	}
+
+	indexOf(): number | undefined {
+		return undefined;
+	}
+
+	indexByName(): number | undefined {
+		return undefined;
+	}
+
+	async focus() {
+		return false;
+	}
+
+	async swapWithTarget() {
+		return false;
+	}
+
+	async screenState() {
+		return "unknown" as const;
+	}
+
+	async aliveHandle() {
+		return false;
+	}
+
+	isAliveKey(): boolean {
+		return false;
+	}
+
+	unmanagedPublic(): Array<{ name: string; index: number; currentCommand: string; currentPath: string }> {
+		return [];
+	}
+
+	selfRow(): TabRecord | undefined {
+		return undefined;
+	}
+
+	nameOfKey(): string | undefined {
+		return undefined;
+	}
+}
 
 let currentOverride: TmuxAdapter | undefined;
 
