@@ -201,7 +201,7 @@ export function resolveTabIdRow(rows: TabIdRow[], tabId: string): TabIdResolutio
 	if (!hit) return null;
 	const wid: string = hit.windowId ?? "";
 	if (!wid) return null;
-	return { row: hit, tmuxWindowId: wid, label: hit.label };
+	return { row: hit, tmuxWindowId: wid, label: hit.label ?? "" };
 }
 
 /**
