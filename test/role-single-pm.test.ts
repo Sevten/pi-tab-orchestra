@@ -145,10 +145,13 @@ const rec = (over: Partial<TabRecord> = {}): TabRecord => ({
 	project: "/proj/a",
 	createdAt: "t",
 	...over,
+	// tabId derived from the window token so alive identity sets can reuse the
+	// same tokens (gate 2 scan 3 fixtures); explicit tabId overrides still win.
+	tabId: over.tabId ?? `T${(over.windowId ?? "@1").slice(1)}`,
 });
 
 test("① resolveRouteTarget：多窗同项目只认管家（role=pm）；无管家仍歧义报错", () => {
-	const live = new Set(["@1", "@2", "@3"]);
+	const live = new Set(["T1", "T2", "T3"]);
 	const records = [
 		rec(),
 		rec({ windowId: "@2", label: "proj-a-def456" }),
@@ -314,7 +317,7 @@ test("worker收平：同项目管家在场 → 其余行身份列 [工人]（不
 /* 角色修复单①（2026-11-18）：route 单记录捷径补 role 校验 ------------------ */
 
 test("① 修复单：单记录捷径是 worker → 拒绝且报 ambiguous 风格错误（不误投工人）", () => {
-	const live = new Set(["@1"]);
+	const live = new Set(["T1"]);
 	// default-manage-all 误投事故形态：项目下唯一活记录是 worker
 	const r = resolveRouteTarget([rec({ role: "worker" })], "/proj/a", live);
 	assert.equal(r.ok, false);
@@ -328,7 +331,7 @@ test("① 修复单：单记录捷径是 worker → 拒绝且报 ambiguous 风�
 });
 
 test("① 修复单（阶段一口径）：单记录捷径 role=pm 放行；无 role 缺省 worker → 拒", () => {
-	const live = new Set(["@1"]);
+	const live = new Set(["T1"]);
 	assert.ok(resolveRouteTarget([rec({ role: "pm" })], "/proj/a", live).ok);
 	// 无 role 字段（缺省 worker）→ 拒（启发式「干净判 pm」已退役）
 	const r = resolveRouteTarget([rec({})], "/proj/a", live);

@@ -38,7 +38,7 @@ import {
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
 export { resolveStewardRef };
 import type { ExtensionState, RegistryApi, TmuxApi } from "../context.ts";
-import type { TabRecord } from "../domain/registry.ts";
+import { rowByPhysicalKey, type TabRecord } from "../domain/registry.ts";
 import {resolveRole, roleSetPatch, tabRef} from "../domain/role.ts";
 import { pmRoleHolder } from "../core/guards.ts";
 import { demoteExistingPmRoles } from "./spawn.ts";
@@ -134,8 +134,10 @@ export function liveCandidatesForTarget(
 	aliveWindowIds: ReadonlySet<string>,
 ): TabRecord[] {
 	const t = stripSlashes(target);
+	// Alive join by row identity (tabId, gate 2 scan 3): the caller's alive set
+	// holds identity keys extracted behind the adapter.
 	return records.filter(
-		(r) => aliveWindowIds.has(r.windowId) && (stripSlashes(r.project) === t || r.label === t || (t.length > 0 && r.label.startsWith(t))),
+		(r) => aliveWindowIds.has(r.tabId ?? "") && (stripSlashes(r.project) === t || r.label === t || (t.length > 0 && r.label.startsWith(t))),
 	);
 }
 
@@ -152,13 +154,14 @@ export function resolveRouteTarget(
 	opts?: { readSessionText?: (file: string) => string },
 ): { ok: true; record: TabRecord } | { ok: false; error: string } {
 	const t = stripSlashes(target);
-	const alive = records.filter((r) => aliveWindowIds.has(r.windowId));
+	// Alive filter by row identity (tabId, gate 2 scan 3).
+	const alive = records.filter((r) => aliveWindowIds.has(r.tabId ?? ""));
 	const known = [...new Set(records.map((r) => r.project))];
 
 	// 窗 id 退役单（2026-12-01）：窗/pane id 直达寻址退役——fail-closed 拒绝（真身份回执）。
 	// T 号寻址补位（tab-id 规则 5：查 registry 行 → 现查活窗）。
 	if (/^[@%]\d+$/.test(t)) {
-		const row = records.find((r) => r.windowId === t);
+		const row = rowByPhysicalKey(records, t);
 		return {
 			ok: false,
 			error:
@@ -345,11 +348,11 @@ export async function planAutoProvision(
 		project = stripSlashes(target);
 		// 路径寻址同样考虑该项目死记录（角色合格者可复活，历史连续口径同 label 寻址）。
 		deadFile = records.find(
-			(r) => !aliveWindowIds.has(r.windowId) && stripSlashes(r.project) === project,
+			(r) => !aliveWindowIds.has(r.tabId ?? "") && stripSlashes(r.project) === project,
 		)?.sessionFile;
 	} else {
 		// label 只能复活已知失活会话：唯一死记录精确/前缀匹配；否则不猜
-		const dead = records.filter((r) => !aliveWindowIds.has(r.windowId));
+		const dead = records.filter((r) => !aliveWindowIds.has(r.tabId ?? ""));
 		const exact = dead.filter((r) => r.label === target);
 		const prefix = dead.filter((r) => r.label.startsWith(target) && target.length > 0);
 		const hit = exact.length === 1 ? exact : prefix.length === 1 ? prefix : [];
@@ -453,7 +456,12 @@ export async function runRoute(
 	// 目标解析（机械，不猜）：存活集来自单次 list-windows（不信 registry 滞后态）
 	const records = deps.registry.load();
 	const windows = await deps.tmux.listWindows();
-	const aliveWindowIds = new Set(windows.filter((w) => !w.dead).map((w) => w.windowId));
+	// Alive identity set (tabId) built behind the physical filter — the raw key
+	// never escapes this expression (gate 2 scan 3).
+	const aliveKeys = new Set(windows.filter((w) => !w.dead).map((w) => w.windowId));
+	const aliveWindowIds = new Set(
+		records.filter((r) => aliveKeys.has(r.windowId)).map((r) => r.tabId ?? ""),
+	);
 	// pane id 预翻译退役（窗 id 退役单 2026-12-01）：pane id 不再翻译，交给 resolveRouteTarget
 	// fail-closed 拒绝。T 号不在预翻译（解析层现查）。
 	const normTarget = plan.target.trim();
