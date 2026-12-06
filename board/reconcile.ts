@@ -14,7 +14,8 @@
 import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { registryPath, openRegistry } from "../domain/registry.ts";
-import { execTmux, parseListWindows, LIST_FORMAT } from "../infra/tabs.ts";
+import { parseListWindows, LIST_FORMAT } from "../infra/tabs.ts";
+import { listWindowsViaAdapter, renameViaAdapter } from "../infra/tmux-adapter.ts";
 import { buildOwnershipModel } from "../domain/window-ownership.ts";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "../domain/snapshot.ts";
 import { emitEvent } from "../core/events.ts"; // BOARD-EVENTS-UNIFY P1：事件日志双写
@@ -91,7 +92,7 @@ export async function reconcileLedgers(opts?: {
 	// aliveWindowIds 时仅当 opts.windows 显式注入才补刷（避免测试碰真实 tmux）。
 	let winsForRefresh: import("../core/tab-env.ts").WindowInfo[] | undefined = opts?.windows;
 	if (!aliveWindowIds) {
-		const r = await execTmux(["list-windows", "-a", "-F", LIST_FORMAT]);
+		const r = await listWindowsViaAdapter();
 		if (r.code !== 0) {
 			return { marked: [], prunedSnapshots: [], skipped: "tmux list-windows failed" };
 		}
@@ -140,8 +141,8 @@ export async function reconcileLedgers(opts?: {
 			const deps: WindowRenameDeps = {
 				rename: async (windowId, name) => {
 					if (opts?.renameWindow) return opts.renameWindow(windowId, name);
-					const rr = await execTmux(["rename-window", "-t", windowId, name]);
-					return rr.code === 0;
+					const rr = await renameViaAdapter(windowId, name);
+					return rr.ok;
 				},
 			};
 			const rep = await applyWindowNameRefresh(deps, plan);
@@ -296,7 +297,7 @@ export async function pruneLegacyLedgers(opts?: {
 	let aliveWindowIds = opts?.aliveWindowIds;
 	let legacy: LegacyAliveContext | undefined = opts?.legacy;
 	if (!aliveWindowIds) {
-		const r = await execTmux(["list-windows", "-a", "-F", LIST_FORMAT]);
+		const r = await listWindowsViaAdapter();
 		if (r.code !== 0) {
 			return { planned: [], skipped: [], written: false, skippedRound: "tmux list-windows failed" };
 		}

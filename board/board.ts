@@ -78,7 +78,8 @@ import { MAILBOX_DIR } from "../delivery/mailbox.ts";
 import { scanAnomalySignals } from "../watchdog/watchdog.ts";
 import { readEvents, emitEvent, projectForTab } from "../core/events.ts";
 import { resolveThresholds } from "../domain/watchdog-core.ts";
-import { execTmux, parseListWindows, LIST_FORMAT, insideTmux } from "../infra/tabs.ts";
+import { parseListWindows, LIST_FORMAT, insideTmux } from "../infra/tabs.ts";
+import { listWindowsViaAdapter } from "../infra/tmux-adapter.ts";
 import { dispatchedForm, resolveCallerIdentity, selfTabRecordBySession } from "../core/self-tab.ts";
 import { selfDeliverSessionIds } from "../domain/projection.ts";
 import { readPinnedRole } from "./pm-charter.ts";
@@ -232,7 +233,7 @@ function anomalyWindowContext(): AnomalyWindowContext | undefined {
  */
 export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 	try {
-		const r = await execTmux(["list-windows", "-a", "-F", LIST_FORMAT]);
+		const r = await listWindowsViaAdapter();
 		if (r.code !== 0) {
 			logGateDebug(`ownership refresh failed: tmux exit ${r.code}`);
 			ownershipCtxCache = { windowIdByLabel: new Map(), tabIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
