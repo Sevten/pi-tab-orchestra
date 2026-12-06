@@ -21,7 +21,7 @@
  *     （人侧 "user:/role"，agent 侧 "agent:tab_role"）。
  */
 import { emitEvent } from "../core/events.ts";
-import { physicalKeyOf, rowByPhysicalKey, type TabRecord, openRegistry } from "./registry.ts";
+import { physicalKeyOf, rowByPhysicalKey, type RegistryRowPhysicalKey, type TabRecord, openRegistry } from "./registry.ts";
 import { sameRepo } from "./repo-identity.ts";
 import { sessionHomeRow } from "./convocation.ts";
 import { allows, gate, pathTarget } from "./gates.ts";
@@ -200,7 +200,7 @@ export function windowDisplayForm(
 	/** physical tmux key (internal; callers resolved it upstream) */
 	tmuxWindowId: string,
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- physical-row projection (read-only)
-	rows: { /** @internal — physical key */ windowId: string; label?: string; tabId?: string }[],
+	rows: { windowId: RegistryRowPhysicalKey; label?: string; tabId?: string }[],
 	_indexByWindowId?: Map<string, number>,
 ): string {
 	const row = rowByPhysicalKey(rows, tmuxWindowId);
@@ -217,7 +217,7 @@ export function windowDisplayForm(
  */
 export function translateWindowIdsInMessage(
 	message: string,
-	rows: { /** @internal — physical key */ windowId: string; label?: string; tabId?: string }[],
+	rows: { windowId: RegistryRowPhysicalKey; label?: string; tabId?: string }[],
 	_indexByWindowId?: Map<string, number>,
 ): string {
 	let out = message;

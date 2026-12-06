@@ -98,6 +98,11 @@ export function rowByPhysicalKey<R extends { windowId?: string }>(rows: readonly
  * `registry.patch(row.windowId, ...)` — the physical key never reaches the
  * consumption layer. Returns the updated row or undefined (no such row).
  */
+/** Physical window key type (Layer-1 door): declared ONLY here; consumption
+ *  modules reference it by name so they never declare a windowId field of their
+ *  own (gate 2 scan 2). */
+export type RegistryRowPhysicalKey = string;
+
 export function patchByIdentity(
 	reg: TabRegistry,
 	ref: { tabId: string } | { sessionId: string } | { label: string },

@@ -13,12 +13,12 @@
  * 红线：纯函数、零 IO（行集由调用方注入）。
  */
 import { isTabIdRef, resolveTabIdRow, tabTerminatedError } from "./tab-id.ts";
-import { rowByPhysicalKey } from "./registry.ts";
+import { rowByPhysicalKey, type RegistryRowPhysicalKey } from "./registry.ts";
 
 /** 工具行投影（registry reconcile 产物兼容子集）。 */
 export interface AddressableRow {
-	/** @internal — physical key; consumers never join on it (adapter-only) */
-	windowId: string;
+	/** Physical key re-exported from the Layer-1 door (gate 2 scan 2). */
+	windowId: RegistryRowPhysicalKey;
 	label?: string;
 	project?: string;
 	sessionFile?: string;

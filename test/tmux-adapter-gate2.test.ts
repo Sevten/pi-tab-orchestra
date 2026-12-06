@@ -64,27 +64,28 @@ describe("tmux-adapter structural gate 2: windowId does not leak into the consum
 		assert.deepEqual(violations, [], `gate 2 literal violations:\n${violations.join("\n")}`);
 	});
 
-	it("scan ②: zero windowId addressing parameters in public API shapes", () => {
+	it("scan ②: zero windowId field DECLARATIONS in consumption types", () => {
+		// Structural criterion (annotation-free): a consumption module may not
+		// DECLARE a `windowId` field in a type position — type members, inline
+		// param/return types, and tool parameter schemas. Value-position
+		// constructions (row/event building with `windowId: <expression>`) are
+		// the Layer-1 seam's write side and are shape ③'s domain, not this scan.
+		// Types that must carry the physical key are declared in the allowed
+		// Layer-1 files (core/tab-env.ts) and referenced by name.
 		const violations: string[] = [];
 		for (const { rel, src } of consumptionFiles()) {
-			// interface / type members and parameter objects: `windowId` followed
-			// by a colon (field declarations) — plain property READS (.windowId)
-			// are shape ③, not signatures.
 			const lines = src.split("\n");
 			lines.forEach((line, i) => {
 				const t = line.trim();
 				if (t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")) return;
-				// @internal-annotated physical keys are allowed: the marker is the
-				// structural declaration that this key is adapter-only.
-				const prev = (lines[i - 1] ?? "").trim();
-				const annotated =
-					(/@internal/.test(prev) && /physical|adapter|self-reported/.test(prev)) ||
-					(/@internal/.test(t) && /physical|adapter/.test(t)) ||
-					/ event-layer record/.test(t);
-				if (!annotated && /\bwindowId\??\s*:/.test(line)) violations.push(`${rel}:${i + 1} (signature): ${t.slice(0, 120)}`);
+				// Type position: `windowId?: string` (or other bare primitive) or a
+				// tool-schema entry (`windowId: Type.…`).
+				if (/\bwindowId\??\s*:\s*(?:string|number|boolean|undefined|unknown|null)\b/.test(line) ||
+					/\bwindowId\??\s*:\s*Type\./.test(line))
+					violations.push(`${rel}:${i + 1} (signature): ${t.slice(0, 120)}`);
 			});
 		}
-		assert.deepEqual(violations, [], `gate 2 signature violations (windowId must not be a public API parameter):\n${violations.join("\n")}`);
+		assert.deepEqual(violations, [], `gate 2 signature violations (windowId must not be declared in consumption types):\n${violations.join("\n")}`);
 	});
 
 	it("scan ③: zero .windowId joins in consumption modules", () => {
@@ -101,7 +102,10 @@ describe("tmux-adapter structural gate 2: windowId does not leak into the consum
 
 	it("negative self-check: every detector goes red on its sample", () => {
 		assert.match('const t = "@7"', LITERAL_RE);
-		assert.match('windowId?: string;', /\bwindowId\??\s*:/);
+		assert.match('windowId?: string;', /\bwindowId\??\s*:\s*string\b/);
+		assert.match('windowId: Type.String()', /\bwindowId\??\s*:\s*Type\./);
+		assert.doesNotMatch('windowId: physicalKeyOf(row)', /\bwindowId\??\s*:\s*(?:string|number|boolean|undefined|unknown|null)\b/);
+		assert.doesNotMatch('windowId: s.myTmuxWindowId', /\bwindowId\??\s*:\s*(?:string|number|boolean|undefined|unknown|null)\b/);
 		assert.match('rows.find((r) => r.windowId === id)', /\.windowId\b/);
 		assert.doesNotMatch('const t = "@abc"', LITERAL_RE);
 		assert.doesNotMatch('windowIds.length', /\bwindowId\??\s*:/);

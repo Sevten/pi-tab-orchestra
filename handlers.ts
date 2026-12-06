@@ -29,7 +29,8 @@ function filePathOfStewardRead(input: unknown): string {
 	const i = input as { file_path?: unknown; path?: unknown };
 	return typeof i.file_path === "string" ? i.file_path : typeof i.path === "string" ? i.path : "";
 }
-import { openRegistry } from "./domain/registry.ts";
+import { openRegistry, physicalKeyOf } from "./domain/registry.ts";
+import { windowKeyOf, windowNameOf } from "./core/tab-env.ts";
 import { selfTabRecordBySession, selfTabRecord, dispatchedForm, roleOf, markerFromIdentity, type SelfTabIdentity } from "./core/self-tab.ts";
 import { autoAdoptEnabled } from "./infra/adopt-auto.ts";
 import { startAutoAdopt } from "./infra/adopt-ticker.ts";
@@ -943,7 +944,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					// 行已存在（竞态）不覆盖。
 					try {
 						const regC = openRegistry();
-						const myWin = await tmux.listWindows().then((wins) => wins.find((w) => w.windowId === s.myTmuxWindowId)).catch(() => undefined);
+						// Own-window lookup by the probed self key via the controlled
+						// exit (gate 2 scan 3).
+						const myWin = await tmux.listWindows().then((wins) => wins.find((w) => windowKeyOf(w) === s.myTmuxWindowId)).catch(() => undefined);
 						const claim = selfClaimRow(regC, {
 							tmuxWindowId: s.myTmuxWindowId!,
 							...(myWin?.name ? { windowName: myWin.name } : {}),
@@ -1006,7 +1009,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					{
 						currentName: async () => {
 							const wins = await tmux.listWindows();
-							return wins.find((w) => w.windowId === s.myTmuxWindowId)?.name;
+							// Own-window name by self key via the controlled exit (gate 2 scan 3).
+							return wins.map((w) => (windowKeyOf(w) === s.myTmuxWindowId ? windowNameOf(w) : undefined)).find((n) => n !== undefined);
 						},
 						rename: async (name) => {
 							const r = await tmux.renameWindow(s.myTmuxWindowId!, name);
@@ -1037,7 +1041,10 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				if (backfillReason?.startsWith("reanchor-") && backfillReason !== "reanchored" && backfillReason !== "reanchor-same-id") {
 					try {
 						const demoted = `${s.myTmuxWindowId}·未纳管·${(s.mySessionId ?? "").slice(0, 8)}`;
-						const cur = await tmux.listWindows().then((ws) => ws.find((w) => w.windowId === s.myTmuxWindowId)?.name).catch(() => undefined);
+						const cur = await tmux
+							.listWindows()
+							.then((ws) => ws.map((w) => (windowKeyOf(w) === s.myTmuxWindowId ? windowNameOf(w) : undefined)).find((n) => n !== undefined))
+							.catch(() => undefined);
 						if (cur !== demoted) {
 							const r2 = await tmux.renameWindow(s.myTmuxWindowId!, demoted);
 							if (r2.ok) {
@@ -1230,7 +1237,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				currentWindowId: () => tmux.currentWindowId(),
 				adoptIfAbsent: (record) => openRegistry().adoptIfAbsent(record),
 				patch: (windowId, fields) => openRegistry().patch(windowId, fields),
-				registryWindows: () => openRegistry().load().map((t) => t.windowId),
+				// Physical-key projection via the Layer-1 controlled exit (gate 2 scan 3).
+				registryWindows: () => openRegistry().load().map((t) => physicalKeyOf(t) ?? ""),
 			});
 		}
 		// 空闲计时自杀（§3.3.3 ④）：只在**工人角色**的 tab 里装表（身份单账本迁移，

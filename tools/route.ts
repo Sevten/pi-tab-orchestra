@@ -38,7 +38,7 @@ import {
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
 export { resolveStewardRef };
 import type { ExtensionState, RegistryApi, TmuxApi } from "../context.ts";
-import { physicalKeyOf, rowByPhysicalKey, type TabRecord } from "../domain/registry.ts";
+import { physicalKeyOf, rowByPhysicalKey, type RegistryRowPhysicalKey, type TabRecord } from "../domain/registry.ts";
 import { windowIsDead, windowKeyOf } from "../core/tab-env.ts";
 import {resolveRole, roleSetPatch, tabRef} from "../domain/role.ts";
 import { pmRoleHolder } from "../core/guards.ts";
@@ -50,8 +50,8 @@ export interface RouteEndpoint {
 	project: string;
 	sessionId?: string;
 	file?: string;
-	/** @internal — physical key (adapter-only joins) */
-	windowId?: string;
+	/** Layer-1 door type (gate 2 scan 2). */
+	windowId?: RegistryRowPhysicalKey;
 }
 
 /** 自动供给计划（P1 1.3，DESIGN-STEWARDS §9）：spawn = 全新项目管家；adopt = 复活失活会话。 */
@@ -65,8 +65,8 @@ export interface ProvisionPlan {
 export interface ProvisionOutcome {
 	ok: boolean;
 	message: string;
-	/** @internal — physical key (adapter-only joins) */
-	windowId?: string;
+	/** Layer-1 door type (gate 2 scan 2). */
+	windowId?: RegistryRowPhysicalKey;
 	label?: string;
 	sessionId?: string;
 	sessionFile?: string;
@@ -94,7 +94,7 @@ export interface RouteDeps {
 	 *  （向后兼容旧测试/调用方）；生产接线 depsFor 必注入。 */
 	/** Single-row physical-key read (adapter-side join behind this seam). */
 	registryRowOf?: (tmuxWindowId: string) =>
-		| { /** @internal — physical key */ windowId: string; label?: string; sessionId?: string; sessionFile?: string; releasedAt?: string }
+		| { windowId: RegistryRowPhysicalKey; label?: string; sessionId?: string; sessionFile?: string; releasedAt?: string }
 		| undefined;
 	/** 本会话条目读取（route 回发弹确认，2026-11-22：resolveRouteBack 取回切指针。
 	 *  缺省未注入时跳过确认门（向后兼容旧测试）；生产接线 depsFor 必注入。 */
@@ -473,7 +473,7 @@ export async function runRoute(
 	let resolved: ReturnType<typeof resolveRouteTarget> = resolved0;
 	let target: RouteEndpoint | undefined;
 	let provisioned: ProvisionPlan["mode"] | undefined;
-	let demoted: { label: string; /** @internal - physical key (adapter-only) */ windowId: string; from: string }[] = [];
+	let demoted: { label: string; windowId: RegistryRowPhysicalKey; from: string }[] = [];
 	// 方案甲·角色目标校验（2026-11-24 拍板）：多活窗消歧后任意活窗均放行曾致误投
 	// 工人（adaptixc2 误投实例，见 docs/DESIGN-final 对应拍板）。口径：
 	// - 项目路径寻址：只接受 PM——单 worker 记录（既有 routeRoleEligible 捷径）

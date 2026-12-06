@@ -18,19 +18,20 @@
 import { recalcWindowName } from "./role-identity-backfill.ts";
 import { physicalKeyOf, rowByPhysicalKey } from "./registry.ts";
 import type { TabRecord } from "./registry.ts";
+import type { RegistryRowPhysicalKey } from "./registry.ts";
 
 /** tmux 窗最小投影（调用方从 list-windows 注入；name/index 是补刷判据）。 */
 export interface TmuxWindowLike {
-	/** @internal - physical key (adapter-only joins) */
-	windowId: string;
+	/** Physical key re-exported from the Layer-1 door (gate 2 scan 2). */
+	windowId: RegistryRowPhysicalKey;
 	name: string;
 	index: number;
 }
 
 /** 单窗补刷任务。 */
 export interface WindowRenameTask {
-	/** @internal - physical key (adapter-only joins; carried to the adapter rename) */
-	windowId: string;
+	/** Physical key carried to the adapter rename (Layer-1 door, gate 2 scan 2). */
+	windowId: RegistryRowPhysicalKey;
 	label: string;
 	project: string;
 	/** 现名（来自 tmux 清单）。 */

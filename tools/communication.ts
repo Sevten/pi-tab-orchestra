@@ -20,7 +20,7 @@ import {
 	RETURN_PROJECT_DESCRIPTION,
 } from "../dispatch/templates.ts";
 import { insideTmux } from "../infra/tabs.ts";
-import { openRegistry, physicalKeyOf, rowByPhysicalKey } from "../domain/registry.ts";
+import { openRegistry, physicalKeyOf, rowByPhysicalKey, type RegistryRowPhysicalKey } from "../domain/registry.ts";
 import { windowIndexOf, windowKeyOf } from "../core/tab-env.ts";
 import { checkHandsOnTarget, deriveActionCaller } from "../domain/convocation-action.ts";
 import { URGENT_REASONS, sendUrgentWake } from "../delivery/urgent.ts";
@@ -102,7 +102,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 	 */
 	const deadTabError = (
 		tmuxWindowId: string,
-		tabs: { windowId: string; label?: string; sessionFile?: string; sessionId?: string }[],
+		tabs: { windowId: RegistryRowPhysicalKey; label?: string; sessionFile?: string; sessionId?: string }[],
 	): string | null => {
 		// 先看 reconcile 后的活行集——行在但无 socket 身份是另一条报错路径，不混入。
 		// Row presence via the Layer-1 controlled join exit (gate 2 scan 3).

@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { registryPath, openRegistry } from "../domain/registry.ts";
 import { parseListWindows, LIST_FORMAT } from "../infra/tabs.ts";
 import { listWindowsViaAdapter, renameViaAdapter } from "../infra/tmux-adapter.ts";
-import { physicalKeyOf, rowByPhysicalKey } from "../domain/registry.ts";
+import { physicalKeyOf, rowByPhysicalKey, type RegistryRowPhysicalKey } from "../domain/registry.ts";
 import { windowKeyOf } from "../core/tab-env.ts";
 import { buildOwnershipModel } from "../domain/window-ownership.ts";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "../domain/snapshot.ts";
@@ -65,7 +65,7 @@ export interface ReconcileResult {
 	skipped?: string;
 	/** 裸窗名补刷（2026-11-24 序号化三件套①）：实际 rename 成功数；失败明细。 */
 	renamedWindows?: number;
-	renameFailedWindows?: { /** @internal - physical key (adapter-only) */ windowId: string; name: string }[];
+	renameFailedWindows?: { windowId: RegistryRowPhysicalKey; name: string }[];
 }
 
 /**
@@ -139,7 +139,7 @@ export async function reconcileLedgers(opts?: {
 	// 输出（winsForRefresh）；测试注入 aliveWindowIds 时仅当 opts.windows 显式注入
 	// 才补刷（避免测试碰真实 tmux）。
 	let renamedWindows: number | undefined;
-	let renameFailedWindows: { /** @internal - physical key (adapter-only) */ windowId: string; name: string }[] | undefined;
+	let renameFailedWindows: { windowId: RegistryRowPhysicalKey; name: string }[] | undefined;
 	try {
 		const wins = winsForRefresh;
 		if (wins && wins.length > 0 && reg.length > 0) {

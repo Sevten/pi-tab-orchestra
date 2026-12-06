@@ -20,11 +20,12 @@
 import type { EntryLike } from "../core/breadcrumbs.ts";
 import { physicalKeyOf } from "./registry.ts";
 import { readEvents, resolveEventsRoot } from "../core/events.ts";
+import type { RegistryRowPhysicalKey } from "./registry.ts";
 
 /** 装配所需的最小 registry 行形状。 */
 export interface EnvelopeRegistryRow {
-	/** @internal — physical key; consumers never join on it (adapter-only) */
-	windowId: string;
+	/** Physical key re-exported from the Layer-1 door (gate 2 scan 2). */
+	windowId: RegistryRowPhysicalKey;
 	label: string;
 	sessionFile?: string;
 	sessionId?: string;

@@ -172,9 +172,9 @@ export interface TabRecord {
 	registryLabel?: string;
 
 	/** Self-window physical key backfill (board-assembly-regression ②, TMUX_PANE
-	 *  self-evidenced). In-memory presentational field only, never persisted. */
-	/** @internal — physical key (adapter-only joins) */
-	windowId?: string;
+	 *  self-evidenced). In-memory presentational field only, never persisted.
+	 *  Layer-1 door type (gate 2 scan 2). */
+	windowId?: RegistryRowPhysicalKey;
 
 	/** 在跑统计（快照合并所得，不入盘真源语义——渲染增强字段）。 */
 	live?: LiveStat;
@@ -1315,6 +1315,7 @@ export type BoardRenderOpts = {
  *  新 model 层 renderBoardText 委托同一核心，逐字符等价由结构保证（fuzz 套件锁死）。
  */
 import { readQueue, formatQueueEntry, type QueueEntry } from "../dir-queue.ts";
+import type { RegistryRowPhysicalKey } from "../registry.ts";
 
 /**
  * 队列行（B 单 §2.4）：读盘（queue.json）纯呈现——不进 records、不进 countsKey、
@@ -2064,9 +2065,8 @@ export interface LedgerTab {
 	/** 存活反投影·标签同源化：label 为 tmux 窗名真值时保留的 registry 原 label。 */
 	registryLabel?: string;
 	/** Self-window physical key backfill (board-assembly-regression ②): TMUX_PANE
-	 *  self-evidenced, in-memory view field. */
-	/** @internal — physical key (adapter-only joins) */
-	windowId?: string;
+	 *  self-evidenced, in-memory view field. Layer-1 door type (gate 2 scan 2). */
+	windowId?: RegistryRowPhysicalKey;
 	timeline: TabTimelineEvent[];
 }
 

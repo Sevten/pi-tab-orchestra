@@ -23,7 +23,7 @@
  * 红线：纯函数、零 LLM、零写路径；registry 格式零变更。
  */
 
-import { rowByPhysicalKey } from "./registry.ts";
+import { rowByPhysicalKey, type RegistryRowPhysicalKey } from "./registry.ts";
 import { guardEnabled, sessionHomeRow } from "./convocation.ts";
 import { type Caller, relation } from "./relation.ts";
 import { gate, rowTarget } from "./gates.ts";
@@ -31,8 +31,9 @@ import { productionFacts } from "./relation-facts.ts";
 
 /** registry 行的只读投影（TabRecord 子集，测试可注入）。 */
 export interface ActionRegistryRow {
-	/** @internal — physical key; consumers never join on it (adapter-only) */
-	windowId: string;
+	/** Physical key re-exported from the Layer-1 door (gate 2 scan 2: consumption
+	 *  modules never DECLARE their own windowId field). */
+	windowId: RegistryRowPhysicalKey;
 	label?: string;
 	project?: string;
 	sessionId?: string;

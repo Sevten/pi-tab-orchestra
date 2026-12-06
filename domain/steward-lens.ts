@@ -17,6 +17,7 @@
 import { readEvents, type TabEvent } from "../core/events.ts";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import type { RegistryRowPhysicalKey } from "./registry.ts";
 
 /** 大管家镜头行数封顶（设计 §10.1 ≤20 行；参数化后置，先取常量）。 */
 export const STEWARD_LENS_MAX_LINES = 20;
@@ -143,7 +144,7 @@ export interface ProjTabLite {
 export interface RollupInput {
 	/** Live registry rows (liveness filtered by the caller; row window ids are
 	 *  physical keys this module never stores). */
-	records: { label: string; project: string; sessionId?: string; windowId?: string }[];
+	records: { label: string; project: string; sessionId?: string; windowId?: RegistryRowPhysicalKey }[];
 	/** Alive row identities (gate 2 scan 3): physical keys are never compared
 	 *  here — the caller passes the alive labels (or tabIds) extracted behind
 	 *  the adapter/ownership layer. */

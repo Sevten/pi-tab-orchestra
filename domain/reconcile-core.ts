@@ -17,7 +17,7 @@ import { livenessViewFromListWindowsOutput as adapterViewFromOutput, livenessVie
 import { buildLivenessView, resolveLiveTargetByLabel, type LivenessView, type LiveTargetResolution } from "./liveness.ts";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR } from "./snapshot.ts";
 import { resolveStateRoot } from "./dispositions.ts";
-import { openRegistry, registryPath, type TabRecord as RegRecord } from "./registry.ts";
+import { openRegistry, registryPath, type RegistryRowPhysicalKey, type TabRecord as RegRecord } from "./registry.ts";
 
 /* ---------------------------------------------------------------- */
 /* 存活反投影（ownership-facts-reprojection 单，2026-11-29 拍板①）     */
@@ -39,7 +39,7 @@ export function livenessViewFromListWindowsOutput(output: string, root = resolve
 }
 
 /** registry 行读入（存活反投影最小投影；registry 读写唯一入口 openRegistry 的只读面）。 */
-function readRegistryRowsForLiveness(): Array<{ /** @internal — physical key (adapter-only) */ windowId: string; label: string; sessionFile?: string; sessionId?: string; releasedAt?: string }> {
+function readRegistryRowsForLiveness(): Array<{ /** Layer-1 door type (gate 2 scan 2) */ windowId: RegistryRowPhysicalKey; label: string; sessionFile?: string; sessionId?: string; releasedAt?: string }> {
 	try {
 		return openRegistry(registryPath()).load() as RegRecord[];
 	} catch {

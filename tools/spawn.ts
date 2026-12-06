@@ -21,6 +21,8 @@ import {
 import { checkTargetPath } from "../core/guards.ts";
 import { listSessions, resolveAdoptTarget } from "../infra/discovery.ts";
 import { insideTmux } from "../infra/tabs.ts";
+import { physicalKeyOf, rowByPhysicalKey, type RegistryRowPhysicalKey } from "../domain/registry.ts";
+import { windowIsDead, windowKeyOf } from "../core/tab-env.ts";
 import { effectiveModel, execListModel, MODEL_ENV_VAR, validateModelSpec } from "../core/model.ts";
 import { validatePolicy, type ToolPolicy } from "../core/policy.ts";
 import {
@@ -167,8 +169,8 @@ export function workerSpawnGuardError(i: WorkerSpawnGuardInput): string {
 /** Demotion result row. */
 export interface DemotedRole {
 	label: string;
-	/** @internal — physical key (adapter-only joins) */
-	windowId: string;
+	/** Layer-1 door type (gate 2 scan 2). */
+	windowId: RegistryRowPhysicalKey;
 	/** Prior role verdict, "pm(explicit)" style. */
 	from: string;
 }
@@ -188,13 +190,14 @@ export async function demoteExistingPmRoles(
 	targetCwd: string,
 ): Promise<{ demoted: DemotedRole[]; error?: undefined } | { demoted: []; error: string }> {
 	const alive = await s.tmux.listWindows();
-	const aliveIds = new Set(alive.filter((w) => !w.dead).map((w) => w.windowId));
-	const tabs = s.registry.reconcile(alive).filter((t) => aliveIds.has(t.windowId));
+	// Alive filter by physical key via the Layer-1 controlled exits (gate 2 scan 3).
+	const aliveIds = new Set(alive.filter((w) => !windowIsDead(w)).map((w) => windowKeyOf(w)));
+	const tabs = s.registry.reconcile(alive).filter((t) => aliveIds.has(physicalKeyOf(t) ?? ""));
 	const targets = pmRolesToDemote(tabs, targetCwd, undefined);
 	const demoted: DemotedRole[] = [];
 	for (const t of targets) {
 		const before = resolveRole(t);
-		const next = s.registry.patch(t.windowId, roleSetPatch("worker"));
+		const next = s.registry.patch(physicalKeyOf(t) ?? "", roleSetPatch("worker"));
 		if (!next) {
 			return { demoted: [], error: `Error: could not demote existing PM role ${tabRef(t)} — it vanished between listing and patching; retry.` };
 		}
@@ -204,13 +207,13 @@ export async function demoteExistingPmRoles(
 			tab: t.label,
 			project: t.project,
 			...(t.sessionId ? { sessionId: t.sessionId } : {}),
-			/** @internal - physical key (adapter-only) */ windowId: t.windowId,
+			windowId: physicalKeyOf(t),
 			action: "worker",
 			from: { role: before },
 			to: { role: resolveRole(next) },
 			by: "agent:tab_spawn role=pm",
 		});
-		demoted.push({ label: t.label, /** @internal - physical key (adapter-only) */ windowId: t.windowId, from: before });
+		demoted.push({ label: t.label, windowId: physicalKeyOf(t) ?? "", from: before });
 	}
 	return { demoted };
 }
@@ -221,7 +224,7 @@ export async function runDispatch(
 	plan: DispatchPlan,
 	origin: { cwd: string; sessionId: string; file?: string },
 	opts?: { manual?: boolean },
-): Promise<{ ok: boolean; message: string; /** @internal - physical key (adapter-only joins) */ windowId?: string; label?: string; sessionId?: string }> {
+): Promise<{ ok: boolean; message: string; /** Layer-1 door type (gate 2 scan 2) */ windowId?: RegistryRowPhysicalKey; label?: string; sessionId?: string }> {
 	const { pi, tmux, registry } = s;
 	if (!insideTmux()) return { ok: false, message: tmuxUnavailableMessage() };
 	const alive = await tmux.listWindows();
@@ -261,15 +264,17 @@ export async function runDispatch(
 				),
 			onKickoff: (info) => {
 				// winid-residue 单：告警文案身份段补 T 号（行已落账即有号；读不到只写 label）。
-				const kickRow = s.registry.load().find((t) => t.windowId === info.windowId);
+				// Kick row lookup by the spawn's physical key via the Layer-1 controlled
+				// join exit (gate 2 scan 3).
+				const kickRow = rowByPhysicalKey(s.registry.load(), physicalKeyOf(info));
 				void watchKickoff({
 					...info,
 					...(kickRow?.tabId ? { tabId: kickRow.tabId } : {}),
 					pending: () => downlinkPending(info.mailboxDir, info.nonce),
 					discard: () => discardDownlink(info.mailboxDir, info.nonce),
-					windowAlive: () => tmux.windowAlive(info.windowId),
-					probeScreen: () => tmux.probeScreenState(info.windowId),
-					paste: (text) => tmux.sendText(info.windowId, text),
+					windowAlive: () => tmux.windowAlive(physicalKeyOf(info) ?? ""),
+					probeScreen: () => tmux.probeScreenState(physicalKeyOf(info) ?? ""),
+					paste: (text) => tmux.sendText(physicalKeyOf(info) ?? "", text),
 					notify: (text) => piSend(() => pi.sendUserMessage(text, { deliverAs: "followUp" })),
 				});
 			},
@@ -595,7 +600,7 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			// 显式建管家降为工人（同一动作内）：同项目已有活管家（role=pm）→
 			// 先降 role:"worker"（system role-set 事件留痕）再派遣，ROLE-SINGLE-PM
 			// 不变量不破。降为工人失败如实报错（不留两会话）。
-			let demoted: { label: string; /** @internal - physical key (adapter-only) */ windowId: string; from: string }[] = [];
+			let demoted: { label: string; windowId: RegistryRowPhysicalKey; from: string }[] = [];
 			if (roleParam === "pm") {
 				const r = await demoteExistingPmRoles(s, plan.targetCwd);
 				if (r.error) return textResult(r.error);
@@ -673,15 +678,15 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			});
 
 			// 显式建管家写点：供给成功后写 role:"pm"（单字段，last-write-wins）+ 事件留痕。
-			if (outcome.ok && roleParam === "pm" && outcome.windowId) {
-				const patched = s.registry.patch(outcome.windowId, roleSetPatch("pm"));
+			if (outcome.ok && roleParam === "pm" && physicalKeyOf(outcome)) {
+				const patched = s.registry.patch(physicalKeyOf(outcome) ?? "", roleSetPatch("pm"));
 				emitEvent({
 					type: "system",
 					subtype: "role-set",
 					tab: outcome.label ?? plan.targetCwd,
 					project: plan.targetCwd,
 					...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
-					/** @internal - physical key (adapter-only) */ windowId: outcome.windowId,
+					windowId: physicalKeyOf(outcome),
 					action: "pm",
 					from: { role: "worker" },
 					to: { role: patched ? resolveRole(patched) : "pm" },

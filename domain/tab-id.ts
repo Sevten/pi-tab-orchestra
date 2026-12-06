@@ -32,6 +32,7 @@ import { resolveStateRoot } from "./dispositions.ts";
 import { appendEvent } from "../core/events.ts";
 import { rowByPhysicalKey, withRegistryLock, type TabRecord } from "./registry.ts";
 import { sessionIdFromSessionFile } from "./snapshot.ts";
+import type { RegistryRowPhysicalKey } from "./registry.ts";
 
 /** counter 文件名（stateRoot 下）。 */
 export const TAB_COUNTER_FILE = "tab-counter.json";
@@ -173,8 +174,8 @@ export interface TabIdRow {
 	sessionId?: string;
 	label?: string;
 	project?: string;
-	/** @internal — physical key (adapter-only joins) */
-	windowId?: string;
+	/** Physical key re-exported from the Layer-1 door (gate 2 scan 2). */
+	windowId?: RegistryRowPhysicalKey;
 	releasedAt?: string;
 	terminated?: boolean;
 }

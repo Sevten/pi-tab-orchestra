@@ -44,6 +44,7 @@ import { resolveCtlByPane, type CtlCandidate, type PaneMatch } from "../infra/ta
 import { computeCodeVersion, LOADED_CODE_VERSION, versionsDiffer } from "./version.ts";
 import { ctlDir, ctlSocketPath } from "../domain/snapshot.ts";
 import { eventPhysicalKeyOf, windowKeyOf } from "../core/tab-env.ts";
+import type { RegistryRowPhysicalKey } from "../domain/registry.ts";
 
 /**
  * 生产用发现器：枚举 ctl/ 下全部 `*.sock`（与 `/attach` 认窗同一套枚举口径，
@@ -289,7 +290,7 @@ export function spawnVersionLogger(tag: string): (msg: string) => void {
  */
 export function makeSpawnVersionDeps(opts: {
 	tmux: {
-		listWindows(): Promise<{ windowId: string; paneId?: string }[]>;
+		listWindows(): Promise<{ windowId: RegistryRowPhysicalKey; paneId?: string }[]>;
 	};
 	root: string;
 	notify?: (msg: string) => void;

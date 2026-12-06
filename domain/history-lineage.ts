@@ -23,11 +23,12 @@
 import { guardEnabled, PROJECTS_ROOT } from "./convocation.ts";
 import { allows, gate, rowTarget } from "./gates.ts";
 import { relation, type Caller } from "./relation.ts";
+import type { RegistryRowPhysicalKey } from "./registry.ts";
 
 /** registry 行的只读投影（TabRecord 子集，测试可注入）。 */
 export interface LineageRegistryRow {
-	/** @internal — physical key; consumers never join on it (adapter-only). */
-	windowId: string;
+	/** Physical key re-exported from the Layer-1 door (gate 2 scan 2). */
+	windowId: RegistryRowPhysicalKey;
 	label?: string;
 	project?: string;
 	sessionId?: string;

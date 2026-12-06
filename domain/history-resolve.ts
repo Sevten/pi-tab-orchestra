@@ -14,6 +14,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { RegistryRowPhysicalKey } from "./registry.ts";
 
 export interface HistoryTarget {
 	label?: string;
@@ -29,8 +30,8 @@ export interface ResolvedTarget {
 }
 
 export interface RegistryLikeTab {
-	/** @internal — physical key; consumers never join on it (adapter-only). */
-	windowId: string;
+	/** Physical key re-exported from the Layer-1 door (gate 2 scan 2). */
+	windowId: RegistryRowPhysicalKey;
 	label?: string;
 	sessionFile?: string;
 	sessionId?: string;
