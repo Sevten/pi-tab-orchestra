@@ -375,17 +375,19 @@ export function liveDispatchedTabs(registry: RegistryTabView[]): Map<string, Reg
 	return out;
 }
 
-/** 归属项目 → 该项目现行 PM 会话 id（未释放 role=pm 行；一项目一 PM 硬规则）。
- *  无 PM 在位返回 null（调用方 dead-letter / 如实标注，fail-closed）。
- *  归属判定经 sameRepo（watchdog-recipient-fix 单 2026-12-06，与
- *  delivery-routing-fix 同病根第二消费点）：工人行 project=basename（如
- *  `…/hub/code` 的 worktree/basename 形态）与 PM 行全路径（枢纽根）裸比较
- *  永不相等 → PM 收不到任何告警。归一语义：git 签名交集（真同仓，含
- *  worktree⇄主仓）∨ 目录级嵌套前缀（枢纽根⇄code/）。同仓多 PM 行取首个
- *  命中（registry 行序即稳定序；与 resolveDeliveryTarget 口径一致）。
- *  deps：sameRepo 注入面（测试免真跑 git；缺省真跑 + 进程级缓存）。
- *  fail-closed 保持：无 PM / 无归属仍 null；收件人只来自活集合，
- *  不从历史 ledger 反推。 */
+/**
+ * 归属项目 -> 该项目现行 PM 会话 id（未释放 role=pm 行；一项目一 PM 硬规则）。
+ * Attribution via sameRepo (watchdog-recipient-fix, 2026-12-06; same root
+ * cause as delivery-routing-fix, second consumer point): worker rows carry
+ * basename/worktree project paths while PM rows carry the full hub path, so
+ * bare string comparison never matched -> PM got no alerts at all. Same-repo
+ * semantics: git signature intersection (true same-repo, worktree<->main) or
+ * directory-level nested prefix (hub<->code/). Multiple same-repo PM rows:
+ * first hit in registry order (mirrors resolveDeliveryTarget). deps =
+ * sameRepo injection surface (tests skip real git; default runs + caches).
+ * Fail-closed kept: no PM / no attribution still null; recipients only from
+ * the live set, never inferred from historical ledgers.
+ */
 export function currentPmSessionId(tabs: RegistryTabView[], project: string | undefined, deps?: SameRepoDeps): string | null {
 	if (!project) return null;
 	const pm = tabs.find((t) => t.role === "pm" && !t.releasedAt && Boolean(t.project) && Boolean(t.sessionFile) && sameRepo(t.project!, project, deps));
