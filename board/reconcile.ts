@@ -63,7 +63,7 @@ export interface ReconcileResult {
 	skipped?: string;
 	/** 裸窗名补刷（2026-11-24 序号化三件套①）：实际 rename 成功数；失败明细。 */
 	renamedWindows?: number;
-	renameFailedWindows?: { windowId: string; name: string }[];
+	renameFailedWindows?: { /** @internal - physical key (adapter-only) */ windowId: string; name: string }[];
 }
 
 /**
@@ -79,7 +79,8 @@ export async function reconcileLedgers(opts?: {
 	/** 测试注入：tmux 全窗清单（裸窗名补刷用；含 name/index）。缺省 = tmux 现扫。 */
 	windows?: import("../core/tab-env.ts").WindowInfo[];
 	/** 测试注入：rename 执行器（裸窗名补刷）。缺省 = tmux rename-window。 */
-	renameWindow?: (windowId: string, name: string) => Promise<boolean> | boolean;
+	/** tmux rename-window executor (physical key; the ONE write path is the adapter). */
+	renameWindow?: (tmuxWindowId: string, name: string) => Promise<boolean> | boolean;
 	log?: (msg: string) => void;
 }): Promise<ReconcileResult> {
 	const log = opts?.log ?? (() => {});
@@ -133,15 +134,15 @@ export async function reconcileLedgers(opts?: {
 	// 输出（winsForRefresh）；测试注入 aliveWindowIds 时仅当 opts.windows 显式注入
 	// 才补刷（避免测试碰真实 tmux）。
 	let renamedWindows: number | undefined;
-	let renameFailedWindows: { windowId: string; name: string }[] | undefined;
+	let renameFailedWindows: { /** @internal - physical key (adapter-only) */ windowId: string; name: string }[] | undefined;
 	try {
 		const wins = winsForRefresh;
 		if (wins && wins.length > 0 && reg.length > 0) {
 			const plan = computeWindowNameRefreshPlan(reg, wins);
 			const deps: WindowRenameDeps = {
-				rename: async (windowId, name) => {
-					if (opts?.renameWindow) return opts.renameWindow(windowId, name);
-					const rr = await renameViaAdapter(windowId, name);
+				rename: async (tmuxWindowId, name) => {
+					if (opts?.renameWindow) return opts.renameWindow(tmuxWindowId, name);
+					const rr = await renameViaAdapter(tmuxWindowId, name);
 					return rr.ok;
 				},
 			};
