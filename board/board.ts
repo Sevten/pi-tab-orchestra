@@ -31,6 +31,7 @@ import { buildOwnershipModel, type WindowOwnershipModel } from "../domain/window
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -72,7 +73,7 @@ import {
 	type TabRecord,
 	type TabStatus,
 } from "../domain/board/board-render.ts";
-import { STATE_ROOT, STATE_ROOT_ENV_VAR, listSnapshotSessionIds, readSnapshotFile } from "../domain/snapshot.ts";
+import { STATE_ROOT, STATE_ROOT_ENV_VAR, listSnapshotSessionIds, readSnapshotFile, sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import { fmtDuration } from "../core/ui-util.ts";
 import { MAILBOX_DIR } from "../delivery/mailbox.ts";
 import { scanAnomalySignals } from "../watchdog/watchdog.ts";
@@ -156,8 +157,9 @@ import { resolveStateRoot } from "../domain/dispositions.ts";
 import type { TabCounts, IdentityTag } from "../domain/board/board-render.ts"; // §15 门铃行带名差集（进/出计数）
 import { identityTagResolver, identityTagOf, type SelfBudgetTag } from "../domain/board/board-render.ts";
 import { applyEventOverlay } from "../domain/dispositions.ts";
-import { reconcileDeliveryEvents, reconcileLedgerSentinel } from "../delivery/delivery-reconcile.ts"; // 单 1 必修 3 + 计数一路化单③哨兵
 import { identityKeyOf } from "../domain/identity-key.ts"; // identity-key-unify 单：身份归一键唯一出处
+import { derivePending, type PendingTurn } from "../domain/pending.ts";
+import { findOriginSessionFile } from "../delivery/delivery.ts";
 
 /** 终态台账相位集（事件叠加可覆盖的目标；orphan-snapshot 是渲染层视图不劫）。 */
 const TERMINAL_TAB_STATUS: ReadonlySet<string> = new Set(["exited", "closed", "dead-inferred"]);
@@ -668,6 +670,57 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			if (u?.summary && !rec.summary) rec.summary = u.summary;
 		}
 		const ledgerClaimedIds = new Set<string>();
+		// Pull-mode leg B: pending is derived from session files + ack marks.
+		const sessionsRoot = join(homedir(), ".pi", "agent", "sessions");
+		const regRows = (() => {
+			try {
+				return openRegistry(registryPath()).load();
+			} catch {
+				return [];
+			}
+		})();
+		const fileBySid = new Map<string, string>();
+		const dispatchedSids = new Set<string>();
+		for (const row of regRows) {
+			const sid = row.sessionId ?? (row.sessionFile ? sessionIdFromSessionFile(row.sessionFile) : undefined);
+			if (!sid) continue;
+			if (row.sessionFile) fileBySid.set(sid, row.sessionFile);
+			if (row.dispatched) dispatchedSids.add(sid);
+		}
+		const ackedBySid = new Map<string, Set<string>>();
+		for (const t of proj?.tabs.values() ?? []) {
+			if (t.sessionId && t.ackedTurns.size > 0) ackedBySid.set(t.sessionId, t.ackedTurns);
+		}
+		const fileCache = new Map<string, string | null>();
+		const sessionFileForRow = (r: { sessionId?: string }): string | null => {
+			const sid = r.sessionId;
+			if (!sid) return null;
+			if (fileCache.has(sid)) return fileCache.get(sid) ?? null;
+			let file = fileBySid.get(sid);
+			if (!file) {
+				try {
+					file = findOriginSessionFile(sid, sessionsRoot) ?? undefined;
+				} catch {
+					file = undefined;
+				}
+			}
+			const out = file ?? null;
+			fileCache.set(sid, out);
+			return out;
+		};
+		const pendingCache = new Map<string, PendingTurn | null>();
+		const pendingForRow = (r: { sessionId?: string }): PendingTurn | null => {
+			const sid = r.sessionId;
+			if (!sid) return null;
+			if (pendingCache.has(sid)) return pendingCache.get(sid) ?? null;
+			const file = sessionFileForRow(r);
+			const p = file ? derivePending({ sessionId: sid, sessionFile: file }, ackedBySid.get(sid)) : null;
+			pendingCache.set(sid, p);
+			return p;
+		};
+		for (const r of merged) {
+			if (!r.dispatched && r.sessionId && dispatchedSids.has(r.sessionId)) r.dispatched = true;
+		}
 		for (const r of merged) {
 			// 行聚合键 = identityKey（sessionId 主键；无 sid 行回落 label——旧口径）。
 			const ikey = identityKeyOf({ sessionId: r.sessionId, tab: r.label, label: r.label });
@@ -688,6 +741,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 				}
 			}
 			const pt = pt0;
+			if (pt?.tabId) r.tabId = pt.tabId;
 			if (pt) {
 				// 机械摘要（v2 · S3）：最新一笔投递的首行摘要进看板行（正文不推送）
 				if (pt.unacked.size > 0) {
@@ -717,140 +771,49 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 				if (pt.goal) r.goal = pt.goal;
 				if (pt.startedAt) r.startedAt = pt.startedAt;
 			}
-			// 待处置层按 kind 分流（2026-11-11 拍板）：kind:结论 → 进 N（逐条 ack 消）；
-			// kind:提问 → ⚑ pendingQuestions（不进 N）；中间叙述/系统通知 → 仅进未读。
-			const inQ = pt ? unansweredQuestions(pt) : 0;
-			// 计数一路化（ledger-single-source-counting 单·件四，2026-11-29 用户拍板）：
-			// 台账是唯一计数源——取数面 = applyEventOverlay 后的台账待处置记录（voided/
-			// 已处置已被覆盖剔除；manual 由 countPendingDeliveries 单点过滤）。投影退役出
-			// 计数职责（unacked 只供指纹/回放/互核/未读销读）；去重由台账 deliveries 对象
-			// 键结构保证（unionPendingDeliveries 已删）。台账记录有孤儿（tab 行已不在）与
-			// 在行两态：在行记录进本行计数，孤儿记录由下方孤儿分类段合成行（渲染分类）。
-			const ledgerPending = (list ?? []).filter((d) => !d.voided && d.disposition === "待处置");
-			for (const d of ledgerPending) ledgerClaimedIds.add(d.id);
-			// 单 6：可定位性分流（台账记录看自身 sessionId）。
-			const { locatable, unlocatable } = splitLocatablePending(
-				ledgerPending.map((d) => ({ ...d, sessionId: d.sessionId ?? null })),
-			);
-			for (const d of unlocatable) unlocatableDeliveries.push({ id: d.id, tab: r.label, kind: d.kind });
-			// 唯一可见性谓词计数点（manual/terminal 单点判定）；
-			// 契约门（contractOpen）只作用 inCount（对话型 tab 零入账，拍板⑥保留）。
-			const counted = countPendingDeliveries(locatable);
-			// 账面三态归位（2026-11-21 看板合一拍板⑥）：**对话型投递零入账**——
-			// 待处置 N 只计 open 派遣契约在身的结论投递。契约在身 = 快照
-			// dispatched 标记（tab 侧自报）。origin-retire 单（2026-12-02）：出身
-			// 事件面回填退役，契约判定归属唯一（快照 dispatched）。非派遣
-			//（手动/对话型）tab 的回合收尾只更新看板摘要槽，不入契约账。
+			// Pull-mode leg B: pending = last turn kind in {conclusion, question} and
+			// not acked, sourced from the session file. Rows with no session file at
+			// all (legacy synthetic fixtures / orphaned ledgers) keep the historical
+			// ledger view so no work is silently swallowed.
+			const pending = pendingForRow(r);
+			const sessionFile = sessionFileForRow(r);
 			const contractOpen = Boolean(r.dispatched);
-			const inCount = contractOpen ? counted.inCount : 0;
-			const inQuestions = Math.max(inQ, counted.inQuestions);
-			// 未读层（2026-11-11 拍板）：M = 未销读实质事件数——未读投递（按 id 精确销读）
-			// + 未查看异常（presentedAnomaly 晚于 lastReadAt）+ 退场未读（终态且无 tab 级查看）。
-			const readIds = pt?.readDeliveryIds ?? new Set<string>();
-			// 计数一路化（件四）：台账单源取数——逐 id read 精确销为主；台账记录早于
-			// 投影行建行（台账独有形态残留：记录 sessionId 与行配对但 read 事件从未
-			// 落过）时按 tab 级查看时点销（settledAt 晚于 lastReadAt 才算未读，幽灵
-			// 未读口径同单 6）。close 即已读：readDeliveryIds 含全量 unacked + lastReadAt
-			// 已推到 close 时点，两路同时归零。
-			const ledgerOnlyIds = new Set(
-				ledgerPending.filter((d) => !proj?.tabs.get(d.sessionId ?? "")?.unacked.has(d.id)).map((d) => d.id),
-			);
-			const unreadDeliveries = locatable.filter((u) =>
-				u.manual === true ? false // 件三：manual 不进未读（单点语义同步）
-					: ledgerOnlyIds.has(u.id)
-					? !pt?.lastReadAt || (u.settledAt ?? "") > (pt.lastReadAt ?? "")
-					: !readIds.has(u.id),
-			).length;
-			// 退场未读（审计必修 3）：终态事件晚于最近一次 tab 级查看才算未读——原判据
-			// 掺 readIds（投递精确销读集）且无时点比较，tab 级 read 也清不掉。
-			// 单 6：退场未读也必须「可定位」——没有 sessionId 的终态行既拉不到内容也销不掉，
-			// 计成未读只会变成永远消不掉的幽灵账（且会触发唤醒）。
-			const exitUnread =
-				pt &&
-				Boolean(pt.sessionId) &&
-				TERMINAL_PHASES.has(pt.phase) &&
-				(!pt.lastReadAt || (pt.lastExitAt ? pt.lastReadAt < pt.lastExitAt : false))
-					? 1
-					: 0;
-			const unread = unreadDeliveries + exitUnread + (anomalyUnread.get(r.label) ?? 0);
-			// 出 N：投影配对口径（downlink/consume 按 downlinkId 配对，按收方 sessionId
-			// 归属行；2026-11-11 修正数量差口径，见 BOARD-EVENTS-UNIFY §5）。
 			const outCount = pt ? pt.outstandingDownlink : 0;
+			let inCount = contractOpen && pending?.kind === "结论" ? 1 : 0;
+			let inQuestions = pending?.kind === "提问" ? 1 : 0;
+			let unread = 0;
+			let legacyRows: { id: string; kind: string; settledAt?: string; summary?: string }[] | undefined;
+			if (!sessionFile) {
+				const ledgerPending = (list ?? []).filter((d) => !d.voided && d.disposition === "待处置");
+				for (const d of ledgerPending) ledgerClaimedIds.add(d.id);
+				const { locatable, unlocatable } = splitLocatablePending(
+					ledgerPending.map((d) => ({ ...d, sessionId: d.sessionId ?? null })),
+				);
+				for (const d of unlocatable) unlocatableDeliveries.push({ id: d.id, tab: r.label, kind: d.kind });
+				const counted = countPendingDeliveries(locatable);
+				inCount = contractOpen ? counted.inCount : 0;
+				inQuestions = Math.max(pt ? unansweredQuestions(pt) : 0, counted.inQuestions);
+				unread = 0; // unread concept removed (pull-mode leg B)
+				legacyRows = [...locatable]
+					.sort((a, b) => ((a.settledAt ?? "") < (b.settledAt ?? "") ? -1 : 1))
+					.slice(0, 10)
+					.map((d) => ({
+						id: d.id,
+						kind: d.kind,
+						...(d.settledAt ? { settledAt: d.settledAt } : {}),
+						...((("summary" in d ? d.summary : undefined) ?? "") ? { summary: ("summary" in d ? d.summary : undefined) as string } : {}),
+					}));
+			}
 			r.counts = { inCount, inQuestions, outCount, unread };
-			// 单 2 可发现性：未处置投递逐条带 id（--detail 呈现，tab_close 提醒复用）
-			const pend = [...locatable].sort((a, b) => ((a.settledAt ?? "") < (b.settledAt ?? "") ? -1 : 1));
-			if (pend.length > 0) {
-				r.pendingDeliveries = pend.slice(0, 10).map((d) => ({
-					id: d.id,
-					kind: d.kind,
-					...(d.settledAt ? { settledAt: d.settledAt } : {}),
-					...((("summary" in d ? d.summary : undefined) ?? "") ? { summary: ("summary" in d ? d.summary : undefined) as string } : {}),
-				}));
+			delete r.pendingDeliveries;
+			if (pending) {
+				r.pendingDeliveries = [{ id: pending.turnId, kind: pending.kind, summary: pending.summary }];
+				r.summary = pending.summary;
+			} else if (legacyRows && legacyRows.length > 0) {
+				r.pendingDeliveries = legacyRows;
 			}
 		}
-		// 孤儿降级渲染分类（ledger-single-source-counting 单·件四，2026-11-29 用户拍板）：
-		// 孤儿不再是第三条取数路——台账（唯一计数源）里「label 无看板行」的待处置记录
-		// 降级为**渲染分类**：合成孤儿行只做呈现（状态列缀「孤儿账」），计数与在行同
-		// 一路、同一谓词（台账单源 → 一笔账只从一处数一次）。旧「投影 ∪ 台账孤儿并集」
-		// 取数路随 unionPendingDeliveries 一并退役；台账孤儿账仍可见可 ack（死账不吞）。
-		// Orphan rendering classification (ledger-single-source-counting 件四): orphan
-		// ledger records with no board row become a presentation-only synthetic row.
-		// identity-key-unify 单（2026-12-05）：孤儿判定键 = identityKey（sessionId
-		// 主键）——同 sessionId 双名（老 tab 字符串 + 新 label）不再成第二个孤儿行
-		//（症状③：re-anchor 后旧 tab 名事件渲染无主「已退」行）；旧名留在 bucket.labels
-		// 考古，孤儿行 label 取 latest（最新记录名 = registry 现势名同源）。
-		const rowKeys = new Set(annotated.records.map((r) => identityKeyOf({ sessionId: r.sessionId, tab: r.label, label: r.label })));
-		for (const [ikey, bucket] of byIdentity) {
-			if (rowKeys.has(ikey)) continue;
-			const list = bucket.records;
-			const displayLabel = [...bucket.labels].sort((a, b) => {
-			// Latest label wins: compare by the newest record's settledAt carrying that label.
-			const ts = (l: string) => Math.max(...bucket.records.filter((d) => d.tab === l).map((d) => Date.parse(d.settledAt) || 0));
-			return ts(b) - ts(a);
-		})[0] ?? ikey;
-			const pt = projectionRowFor(proj, { label: displayLabel });
-			const orphanLedgerPending = list.filter((d) => !d.voided && d.disposition === "待处置");
-			for (const d of orphanLedgerPending) ledgerClaimedIds.add(d.id);
-			const { locatable, unlocatable } = splitLocatablePending(
-				orphanLedgerPending.map((d) => ({ ...d, sessionId: d.sessionId ?? null })),
-			);
-			for (const d of unlocatable) unlocatableDeliveries.push({ id: d.id, tab: displayLabel, kind: d.kind });
-			// 孤儿行：契约可发现性优先——死账必须可见可 ack，不受零入账约束
-			//（行本身即「退出契约未收」的挂账形态）。计数走同一谓词单点判定。
-			const counted = countPendingDeliveries(locatable);
-			const inCount = counted.inCount;
-			const inQuestions = counted.inQuestions;
-			if (inCount === 0 && inQuestions === 0) continue;
-			const sorted = [...locatable].sort((a, b) => ((a.settledAt ?? "") < (b.settledAt ?? "") ? -1 : 1));
-			const latest = sorted[sorted.length - 1];
-			// 孤儿账销读（幽灵未读口径同前）：台账记录与事件同 id 同刻——投影 unacked
-			// 在身的记录走逐 id read 精确销（readDeliveryIds；close 即已读同覆盖）；
-			// 投影无此 id（旧写侧残留形态，从未有逐 id read 可落）才按 tab 级查看
-			// 时点销（settledAt 晚于 lastReadAt 才算未读）。
-			const readIdsOrphan = pt?.readDeliveryIds ?? new Set<string>();
-			const orphanProjIds = pt ? new Set(pt.unacked.keys()) : new Set<string>();
-			const unread = locatable.filter((u) =>
-				u.manual === true ? false
-					: orphanProjIds.has(u.id) ? !readIdsOrphan.has(u.id)
-					: !pt?.lastReadAt || (u.settledAt ?? "") > (pt.lastReadAt ?? ""),
-			).length;
-			annotated.records.push({
-				label: displayLabel,
-				project: projectForTab(displayLabel) ?? "?",
-				status: (pt && TERMINAL_PHASES.has(pt.phase) ? pt.phase : "exited") as TabStatus,
-				lastAt: latest?.settledAt ?? now.toISOString(),
-				...(latest?.summary ? { summary: latest.summary } : {}),
-				orphanDeliveryRow: true,
-				pendingDeliveries: sorted.slice(0, 10).map((d) => ({
-					id: d.id,
-					kind: d.kind,
-					...(d.settledAt ? { settledAt: d.settledAt } : {}),
-					...(d.summary ? { summary: d.summary } : {}),
-				})),
-				counts: { inCount, inQuestions, outCount: 0, unread },
-			});
-		}
-	} catch (e) {
+		} catch (e) {
 		// fail-closed（件四）：台账不可读 = 计数不可用，不静默当空账（吞账面已随
 		// 单消灭——旧「处置列整列 —」回退正是静默清零形态）。投影不可用不影响
 		// 计数（台账单源），只标 projectionDegraded。
@@ -2824,66 +2787,13 @@ export default function boardExtension(pi: ExtensionAPI) {
 					const known = records.map((r) => r.label).join(", ") || "(none)";
 					return textResult(`No tab matches "${filter}". Known labels: ${known}`);
 				}
-				// 未读层销读（2026-11-11 拍板）：tab_ledger 定点查询 = origin 实际查看过
-				// 该 tab → 该 tab 全部未读投递销读（机械，零 LLM）
-				if (filter) {
-					const proj = readProjection();
-					if (!proj.degraded) {
-						for (const r of selected) {
-							const t = projectionRowFor(proj, { label: r.label, sessionId: r.sessionId });
-							if (!t) continue;
-							// tab 级 read（2026-11-11 复审附带）：经 tab_ledger 定点查看同样要销
-							// 异常未读/退场未读（非投递类），与「拉取实际返回即销」同口径。
-							try {
-								emitEvent({ type: "read", tab: r.label, ...(t.sessionId ? { sessionId: t.sessionId } : {}), ...(r.project ? { project: r.project } : {}), by: "origin" }, {});
-							} catch {
-								/* 销读失败不致命 */
-							}
-							for (const u of t.unacked.values()) {
-								if (!t.readDeliveryIds.has(u.id)) {
-									try {
-										emitEvent({ type: "read", tab: r.label, ...(t.sessionId ? { sessionId: t.sessionId } : {}), ...(r.project ? { project: r.project } : {}), deliveryId: u.id, by: "origin" }, {});
-									} catch {
-										/* 销读失败不致命 */
-									}
-								}
-							}
-						}
-					}
-				}
-				// 计数一路化单③（2026-11-29）：哨兵（投影↔台账互核）随 tab_ledger 路径接线
-				// ——缺口必报警（reconcile 事件 + watchdog 反馈记录），一致零留痕；互核未
-				// 做完（skipped）如实随结构化结果回报，不静默。
-				const sentinel = reconcileLedgerSentinel({ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT });
-				const sentinelDetail = sentinel.gaps.length > 0 || sentinel.skipped
-					? {
-							gaps: sentinel.gaps.length,
-							...(sentinel.gaps.length > 0
-								? { byDirection: Object.entries(sentinel.gaps.reduce((m: Record<string, number>, g) => { m[g.direction] = (m[g.direction] ?? 0) + 1; return m; }, {})) }
-								: {}),
-							...(sentinel.alerted > 0 ? { alertedThisRun: sentinel.alerted } : {}),
-							...(sentinel.skipped ? { skipped: sentinel.skipped } : {}),
-						}
-					: undefined;
-				// 单 1 必修 3：账实对账（缺失投递 = 事件里没有、账本里有）随结构化结果回报
-				const rec = reconcileDeliveryEvents({ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT });
-				const recDetail = rec.missing.length > 0 || rec.skipped
-					? {
-								lostDeliveries: rec.missing.length,
-								reportedThisRun: rec.reported,
-								tabs: [...new Set(rec.missing.map((m) => m.tab))],
-								...(rec.skipped ? { skipped: rec.skipped } : {}),
-							}
-						: undefined;
-				const structured = structuredLedgerView(view, recDetail ? { reconcile: recDetail } : undefined);
-				if (sentinelDetail) structured.sentinel = sentinelDetail;
 				// 补录三十一：考古指引随回报（历史真源不在本工具，全量考古走事件日志/定点回放）
 				const guide =
 					"考古指引：历史真源 = events.jsonl + 处置台账文件；全量考古 grep 事件日志，定点回放用 tab_history（label/sessionId）。";
 				return {
 					content: [{ type: "text" as const, text: JSON.stringify(view, null, 2) + "\n" + guide }],
 					details: undefined,
-					structuredContent: structured,
+					structuredContent: structuredLedgerView(view),
 				};
 			} catch (err) {
 				return textResult(`Error building tab_ledger: ${err instanceof Error ? err.message : String(err)}`);

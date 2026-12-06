@@ -116,7 +116,6 @@ function projTab(over: Partial<ProjTabLite> = {}): ProjTabLite {
 	return {
 		phase: "running",
 		unacked: new Map(),
-		readDeliveryIds: new Set(),
 		...over,
 	};
 }
@@ -132,7 +131,6 @@ test("buildStewardRollup: 四计数——⚑=提问未答、待处置=回执+欠
 					["d1", { kind: "结论" }],
 					["d2", { kind: "结论" }],
 				]),
-				readDeliveryIds: new Set(["d2"]),
 			}),
 		],
 	]);
@@ -147,7 +145,7 @@ test("buildStewardRollup: 四计数——⚑=提问未答、待处置=回执+欠
 	const r = rows[0];
 	assert.equal(r.flag, 1, "⚑ = unacked 提问");
 	assert.equal(r.pending, 3, "待处置 = 2 非提问回执 + 1 欠账");
-	assert.equal(r.unread, 1, "未读 = 非提问且未 read");
+	assert.equal(r.unread, 0, "unread concept removed (pull-mode leg B)");
 	assert.equal(r.mark, "●", "收到过路由边 = 对话角色");
 	assert.equal(r.phase, "活跃");
 });

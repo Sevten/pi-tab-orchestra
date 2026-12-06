@@ -55,9 +55,9 @@ test("mechPhaseOf：机械三元组——回合内/空闲/已退；已回执默�
 	assert.equal(mechPhaseOf(rec({ label: "r6", status: "orphan-snapshot" })), "已退");
 });
 
-test("countsCol / countsKey / countsLine：待处置 N（⚑提问）· 未读 M 呈现，出 N 仅 --full", () => {
+test("countsCol / countsKey / countsLine：待处置 N（⚑提问）呈现，出 N 仅 --full", () => {
 	// 2026-11-21 看板合一：本行状态 = ⚑ N · 待处置 N（未读 M 修饰）；出 N 仅 --full
-	assert.equal(countsCol(rec({ label: "a", counts: { inCount: 2, inQuestions: 1, outCount: 1, unread: 2 } })), "⚑ 1 · 待处置 2（未读 2）");
+	assert.equal(countsCol(rec({ label: "a", counts: { inCount: 2, inQuestions: 1, outCount: 1, unread: 2 } })), "⚑ 1 · 待处置 2");
 	assert.equal(countsCol(rec({ label: "a", counts: { inCount: 2, inQuestions: 1, outCount: 1, unread: 0 } }), { full: true }), "⚑ 1 · 待处置 2 · 出 1");
 	assert.equal(countsCol(rec({ label: "a", counts: { inCount: 3, inQuestions: 0, outCount: 0, unread: 0 } })), "待处置 3");
 	assert.equal(countsCol(rec({ label: "a" })), "—");

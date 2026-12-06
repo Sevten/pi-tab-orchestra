@@ -3,7 +3,6 @@
  *
  * - list_tabs：活窗清单（含 unmanaged 手动窗提示）；
  * - tab_history：tab 会话史只读回放（tmux 路径 + 文件回退路径），
- *   拉取即销读（emitReadEvents，未读层机械消费）；
  * - tab_board：确定性生命周期看板（与 /tab-board、活卡同一取数管线）。
  */
 
@@ -33,10 +32,8 @@ import { readEvents, resolveEventsRoot, UNKNOWN_PROJECT_SLUG, DEGRADED_DIR_NAME 
 import { collectRecords, currentSnapshots, assembleBoardWithTmux, anchorWakeBaseline, lastCallerSid, boardTickForTool } from "../board/board.ts";
 import { annotateSnapshotRunning } from "../domain/reconcile-core.ts";
 import { applyBoardFilter, validateBoardFilter, zeroHitNote } from "../domain/board-filter.ts";
-import { loadMergedDeliveryLedger, applyEventOverlay, resolveStateRoot } from "../domain/dispositions.ts";
-import { emitEvent, projectForTab, readEmitFailures } from "../core/events.ts";
-import { deliveryReconcileLine, reconcileDeliveryEvents, reconcileLedgerSentinel } from "../delivery/delivery-reconcile.ts";
-import { readProjection, projectionRowFor, tabLevelReadNeeded, selfDeliverSessionIds } from "../domain/projection.ts";
+import { resolveStateRoot } from "../domain/dispositions.ts";
+import { readEmitFailures } from "../core/events.ts";
 import { collectTaskbooks, renderTaskbookList, renderTaskbookFull, matchTaskbookId, taskbookReminderLine, fallbackTaskbookFromSession, latestDeliverInfo } from "../domain/taskbook.ts";
 import { presentedAnomaly, resolveRecentWindowMs, resolveFullLimit, boundHistoryRows, detailPendingDeliveries, BOARD_FULL_LIMIT_DEFAULT, BOARD_FULL_LIMIT_CAP } from "../domain/board/board-render.ts";
 import type { AnomalyWindowContext } from "../domain/board/board-render.ts";
@@ -44,59 +41,6 @@ import { reconcileLedgersFireAndForget } from "../board/reconcile.ts";
 import { tmuxUnavailableMessage, type ExtensionState } from "../context.ts";
 
 export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
-	// 销读（未读层）：拉取工具实际返回了投递内容才发 read 事件——summary 只销
-	// 最新一条、full/messages 全销；tab_ledger --detail 同 tab 级全销。零 LLM。
-	const emitReadEvents = (label: string, view: "summary" | "full"): void => {
-		try {
-			const proj = readProjection();
-			if (proj.degraded) return;
-			const t = projectionRowFor(proj, { label });
-			if (!t) return;
-			const sid = t.sessionId;
-			const unread = [...t.unacked.values()].filter((u) => !(t.readDeliveryIds?.has(u.id)));
-			// tab 级查看标记（审计必修 3 + 复审：无变化不写）：只有确实有「非投递类未读」
-			// 需要销（异常未读/退场未读）或存在未读投递时才发；无 deliveryId 的 read 推进
-			// lastReadAt，清异常/退场未读。已全部看过 → 零写入（不刷无意义事件）。
-			// 无未读内容 → 零写入（复审附带：不刷无意义 read 事件）
-			const presentedAtByLabel = new Map<string, string>();
-			for (const fp of presentedAnomaly.keys()) {
-				const labelOf = fp.slice(fp.lastIndexOf(":") + 1);
-				const at = presentedAnomaly.get(fp);
-				if (at) presentedAtByLabel.set(labelOf, at);
-			}
-			const projSlug = projectForTab(label);
-			// 单 6：台账独有待处置（事件侧缺失的旧写侧产物）不在投影 unacked 里，但看板按
-			// 「宁可多显」把它们算成未读。它们只能靠 **tab 级** read 销——判据 = 该记录
-			// settledAt 晚于最近一次 tab 级查看。否则又是一条拉取也销不掉的幽灵未读。
-			let ledgerOnlyUnreadAt: string | undefined;
-			try {
-				const led = loadMergedDeliveryLedger(s.mySessionId || "unknown", resolveStateRoot());
-				applyEventOverlay(led, proj);
-				for (const r of Object.values(led.deliveries)) {
-					if (r.tab !== label || r.voided || r.disposition !== "待处置") continue;
-					if (t.unacked.has(r.id)) continue; // 投影已覆盖：走逐 id 精确销读
-					if (!ledgerOnlyUnreadAt || r.settledAt > ledgerOnlyUnreadAt) ledgerOnlyUnreadAt = r.settledAt;
-				}
-			} catch {
-				/* 台账不可读：只走投影判据 */
-			}
-			const ledgerOnlyUnread = Boolean(
-				ledgerOnlyUnreadAt && (!t.lastReadAt || ledgerOnlyUnreadAt > t.lastReadAt),
-			);
-			if (tabLevelReadNeeded(t, presentedAtByLabel) || ledgerOnlyUnread) {
-				emitEvent({ type: "read", tab: label, ...(sid ? { sessionId: sid } : {}), ...(projSlug ? { project: projSlug } : {}), by: "origin" }, {});
-			}
-			if (unread.length === 0) return;
-			const sorted = [...unread].sort((a, b) => (a.settledAt < b.settledAt ? -1 : 1));
-			const ids = view === "summary" ? [sorted[sorted.length - 1]!.id] : sorted.map((u) => u.id);
-			for (const id of ids) {
-				emitEvent({ type: "read", tab: label, ...(sid ? { sessionId: sid } : {}), ...(projSlug ? { project: projSlug } : {}), deliveryId: id, by: "origin" }, {});
-			}
-		} catch {
-			/* 销读失败不致命：未读保持，下次拉取再销 */
-		}
-	};
-
 	pi.registerTool({
 		name: "list_tabs",
 		label: "List background tabs",
@@ -291,9 +235,6 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 						...(params.q ? { q: params.q } : {}),
 						...(params.from === "user" ? { from: "user" as const } : {}),
 					});
-					// 未读层销读：summary 拉取只销最新一条，full/messages 全销（机械，零 LLM）
-					// 未读层销读：summary 拉取只销最新一条，full/messages 全销（机械，零 LLM）
-				emitReadEvents(display, view === "summary" ? "summary" : "full");
 				// ④回执头提醒行（派遣上下文回带单）：summary 取回执正文时机械前置。
 				if (view === "summary" && resolvedSessionId) {
 					const info = latestDeliverInfo(resolveStateRoot(), resolvedSessionId);
@@ -528,18 +469,6 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				//（board.ts 命令区，走 notifyQuiet 只进 TUI 画面）明确不锚定——用户查看不替
 				// 管家销唤醒义务（人机各看各的，互不污染）。
 				anchorWakeBaseline();
-				// 单 1 必修 3：账实对账（账本有投递、事件里没有）——缺口计数直接随
-				// 看板回报，不漏在日志里；无缺口不刷行。
-				const reconcile = reconcileDeliveryEvents({ stateRoot: resolveStateRoot() });
-				const reconcileLine = deliveryReconcileLine(reconcile);
-				// 计数一路化单③：哨兵（投影↔台账互核）必留——缺口必报警（reconcile 事件
-				// + watchdog 反馈记录），一致零留痕；互核未做完（skipped）如实呈现。
-				const sentinel = reconcileLedgerSentinel({ stateRoot: resolveStateRoot() });
-				const sentinelLine = sentinel.gaps.length > 0
-					? `台账↔投影哨兵：${sentinel.gaps.length} 笔缺口（${[...new Set(sentinel.gaps.map((g) => g.direction))].join("/")}；本轮报警 ${sentinel.alerted}）——已落 reconcile 事件+watchdog 反馈记录`
-					: sentinel.skipped
-						? `台账↔投影哨兵未完成：${sentinel.skipped}`
-						: undefined;
 				const emitFails = readEmitFailures(resolveStateRoot(), 3).filter((x) => x.eventType === "deliver" || x.eventType === "system");
 				const failLine = emitFails.length > 0
 					? `事件写入失败（最近 ${emitFails.length} 条）：${emitFails[emitFails.length - 1]!.at.slice(11, 16)} ${emitFails[emitFails.length - 1]!.eventType}→${emitFails[emitFails.length - 1]!.targetSlug} · ${emitFails[emitFails.length - 1]!.reason}`
@@ -553,7 +482,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 						: undefined;
 				// 历史限量注记（数据面）：装配体负责折叠行呈现，此处只保留工具回执的注记行。
 				const boundNote = historyFold ? `历史限量：限显 ${historyFold.shown}/${historyFold.total} 单（--full 展开受 limit 约束）；全量考古 grep events.jsonl，定点回放用 tab_history` : undefined;
-				const tail = [boundNote, reconcileLine, sentinelLine, failLine, unlocLine].filter(Boolean).join("\n");
+				const tail = [boundNote, failLine, unlocLine].filter(Boolean).join("\n");
 				return textResult(tail ? `${text}\n${tail}` : text);
 			} catch (err) {
 				return textResult(`Error building tab board: ${err instanceof Error ? err.message : String(err)}`);

@@ -138,7 +138,6 @@ export interface ProjTabLite {
 	sessionId?: string;
 	phase: "running" | "exited" | "closed" | "dead-inferred";
 	unacked: Map<string, { kind?: string }>;
-	readDeliveryIds: Set<string>;
 }
 
 export interface RollupInput {
@@ -205,7 +204,6 @@ export function buildStewardRollup(input: RollupInput): { rows: StewardRollupRow
 				if (kind === "提问") row.flag++;
 				else {
 					row.pending++;
-					if (!t.readDeliveryIds.has(id)) row.unread++;
 				}
 			}
 			const debt = input.debts.filter((d) => d.tab === r.label).length;

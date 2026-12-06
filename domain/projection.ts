@@ -46,14 +46,16 @@ export interface ProjectionTab {
 	phase: "running" | "exited" | "closed" | "dead-inferred";
 	/** 未 ack 的 deliver，按 deliveryId 记（ack 蕴含 consume）。summary = 机械摘要（正文首非空行≤40字，emit 时生成）。 */
 	unacked: Map<string, { id: string; kind: string; settledAt: string; summary?: string; manual?: boolean }>;
-	/** 未读层（2026-11-11 拍板）：origin 拉取实际返回过的投递 id（read 事件逐条销读）。 */
-	readDeliveryIds: Set<string>;
 	/** 最近一次 tab 级查看时刻（无 deliveryId 的 read 事件，销异常/退场类未读）。 */
 	lastReadAt?: string;
 	/** 最近一次终态（exit/close/tombstone/reconcile 终态）时刻：退场未读按「退场晚于查看」判定。 */
 	lastExitAt?: string;
 	/** 最近一次人工干预（steer/abort）时刻：watchdog 催办解除判据之一。 */
 	lastInterventionAt?: string;
+	/** Acked turn ids (pull-mode leg B): ack marks bound to sessionFile turn ids. */
+	ackedTurns: Set<string>;
+	/** T-number from tab-id assign events (exited rows keep their number). */
+	tabId?: string;
 	/** 最近一次 ack 的处置档位（per deliveryId 取最新）。 */
 	lastDisposition: Map<string, string>;
 	/** 处置档位落档时刻（per deliveryId 取最新 ack 事件时间；催办解除判据用）。 */
@@ -95,27 +97,6 @@ export const TERMINAL_PHASES: ReadonlySet<string> = new Set(["exited", "closed",
  */
 export function selfDeliverSessionIds(sessionId: string | undefined): Set<string> {
 	return new Set(sessionId ? [sessionId] : []);
-}
-
-/**
- * 拉取即销读的写入判据（2026-11-11 复审附带）：只有当确实有「未读内容要销」时才
- * 发 tab 级 read —— 未读投递 / 退场未读（退场晚于上次查看）/ 异常未读（异常首次
- * 呈现晚于上次查看）。全都没有时零写入（避免每次 tab_history 都刷一条无意义事件）。
- */
-export function tabLevelReadNeeded(
-	t: Pick<ProjectionTab, "tab" | "phase" | "unacked" | "readDeliveryIds" | "lastReadAt" | "lastExitAt">,
-	presentedAtByLabel?: ReadonlyMap<string, string>,
-): boolean {
-	const hasUnreadDelivery = [...t.unacked.values()].some((u) => !t.readDeliveryIds.has(u.id));
-	if (hasUnreadDelivery) return true;
-	const readAt = t.lastReadAt ? Date.parse(t.lastReadAt) : NaN;
-	const hasExitUnread = TERMINAL_PHASES.has(t.phase) && t.lastExitAt !== undefined && (!Number.isFinite(readAt) || Date.parse(t.lastExitAt) > readAt);
-	if (hasExitUnread) return true;
-	if (presentedAtByLabel) {
-		const at = presentedAtByLabel.get(t.tab);
-		if (at && (!Number.isFinite(readAt) || Date.parse(at) > readAt)) return true;
-	}
-	return false;
 }
 
 /**
@@ -246,7 +227,7 @@ function createTabRow(
 		...(e.sessionId ? { sessionId: e.sessionId } : {}),
 		phase: "running",
 		unacked: new Map(),
-		readDeliveryIds: new Set(),
+		ackedTurns: new Set(),
 		lastDisposition: new Map(),
 		lastDispositionAt: new Map(),
 		voidedIds: new Set(),
@@ -267,7 +248,7 @@ function mergeTabRow(
 	dropKey: string | undefined,
 ): void {
 	for (const [id, u] of legacy.unacked) if (!t.unacked.has(id)) t.unacked.set(id, u);
-	for (const id of legacy.readDeliveryIds) t.readDeliveryIds.add(id);
+	for (const id of legacy.ackedTurns) t.ackedTurns.add(id);
 	for (const [id, d] of legacy.lastDisposition) if (!t.lastDisposition.has(id)) t.lastDisposition.set(id, d);
 	for (const [id, at] of legacy.lastDispositionAt) if (!t.lastDispositionAt.has(id)) t.lastDispositionAt.set(id, at);
 	for (const id of legacy.voidedIds) t.voidedIds.add(id);
@@ -283,6 +264,7 @@ function mergeTabRow(
 	if (legacy.lastReadAt && (!t.lastReadAt || legacy.lastReadAt > t.lastReadAt)) t.lastReadAt = legacy.lastReadAt;
 	if (legacy.startedAt && (!t.startedAt || legacy.startedAt < t.startedAt)) t.startedAt = legacy.startedAt;
 	if (legacy.goal && !t.goal) t.goal = legacy.goal;
+	if (legacy.tabId && !t.tabId) t.tabId = legacy.tabId;
 	if (legacy.lastInterventionAt && (!t.lastInterventionAt || legacy.lastInterventionAt > t.lastInterventionAt)) t.lastInterventionAt = legacy.lastInterventionAt;
 	if (dropKey !== undefined && tabs.get(dropKey) === legacy) tabs.delete(dropKey);
 }
@@ -373,7 +355,7 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 					...(e.sessionId ? { sessionId: e.sessionId } : {}),
 					phase: "running",
 					unacked: new Map(),
-					readDeliveryIds: new Set(),
+					ackedTurns: new Set(),
 					lastDisposition: new Map(),
 					lastDispositionAt: new Map(),
 					voidedIds: new Set(),
@@ -424,7 +406,6 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 				// tab 的未读永远消不掉（不可拉取销读的幽灵账）。只动未读层：unacked
 				// 不清（待处置 N 保留）、明细仍可查（事件与台账记录都在）；tab 自退
 				// (exit) 与 dead-inferred 不在此列——origin 可能不在场，退场未读保留。
-				for (const id of t.unacked.keys()) t.readDeliveryIds.add(id);
 				const closePrevRead = t.lastReadAt;
 				if (!closePrevRead || e.at > closePrevRead) t.lastReadAt = e.at;
 				break;
@@ -454,16 +435,12 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 				});
 				break;
 			}
-			case "read": {
-				// 未读层销读（2026-11-11 拍板）：拉取工具实际返回了该投递内容才发；
-				// 带 deliveryId = 精确销读（summary 只销最新/full 全销由工具决定），
-				// 不带 = tab 级查看标记（销异常/退场类未读）。
-				t.readDeliveryIds.add((e["deliveryId"] as string) ?? "");
-				const prev = t.lastReadAt;
-				if (!prev || e.at > prev) t.lastReadAt = e.at;
+			case "tab-id":
+				if (typeof e["tabId"] === "string" && e["tabId"]) t.tabId = e["tabId"];
 				break;
-			}
 			case "ack": {
+				// Pull-mode leg B: ack marks are bound to turn ids (session file).
+				if (typeof e["turnId"] === "string" && e["turnId"]) t.ackedTurns.add(e["turnId"]);
 				// ack 蕴含 consume：一条 ack 即该投递的终态（board-ledger-single-read 单
 				// 2026-11-30：账面态 lastDisposition/unacked 读法无关，本会话 ack 照 fold；
 				// ackCount 计数豁免见下方 bySelf 块）。
@@ -674,7 +651,8 @@ interface SnapshotTabJson {
 	phase: ProjectionTab["phase"];
 	originSessionId?: string;
 	unacked: [string, { id: string; kind: string; settledAt: string; summary?: string }][];
-	readIds?: string[];
+	ackedTurns?: string[];
+	tabId?: string;
 	lastReadAt?: string;
 	lastDisposition: [string, string][];
 	lastDispositionAt?: [string, string][];
@@ -694,7 +672,7 @@ interface SnapshotTabJson {
 /** 快照结构世代（2026-11-11 单 5 增）：投影字段集变化必须 +1。
  *  背景：旧版进程写的 v2 快照没有 readIds/lastReadAt/lastExitAt，stamps 命中后
  *  被当作权威 → 退场未读恒 1（幽灵未读，不可销、不可定位、还触发唤醒）。 */
-const SNAPSHOT_GEN = 3; // v3：fold 行键 label→sessionId（2026-11-16 标签碰撞修复，旧快照作废全量重放）
+const SNAPSHOT_GEN = 4; // v4: ackedTurns added (pull-mode leg B); older snapshots rebuild
 
 interface SnapshotFileJson {
 	v: 2;
@@ -719,7 +697,8 @@ function projectionToSnapshot(proj: Projection, stamps: Record<string, [number, 
 			...(t.sessionId ? { sessionId: t.sessionId } : {}),
 			phase: t.phase,
 			unacked: [...t.unacked.entries()],
-			readIds: [...t.readDeliveryIds],
+			ackedTurns: [...t.ackedTurns],
+			...(t.tabId ? { tabId: t.tabId } : {}),
 			...(t.lastReadAt ? { lastReadAt: t.lastReadAt } : {}),
 			lastDisposition: [...t.lastDisposition.entries()],
 			lastDispositionAt: [...t.lastDispositionAt.entries()],
@@ -749,7 +728,8 @@ function snapshotToProjection(s: SnapshotFileJson): Projection {
 				...(t.sessionId ? { sessionId: t.sessionId } : {}),
 				phase: t.phase,
 				unacked: new Map(t.unacked),
-				readDeliveryIds: new Set((t as { readIds?: string[] }).readIds ?? []),
+				ackedTurns: new Set((t as { ackedTurns?: string[] }).ackedTurns ?? []),
+				...((t as { tabId?: string }).tabId ? { tabId: (t as { tabId?: string }).tabId } : {}),
 				...((t as { lastReadAt?: string }).lastReadAt ? { lastReadAt: (t as { lastReadAt?: string }).lastReadAt } : {}),
 				lastDisposition: new Map(t.lastDisposition),
 				lastDispositionAt: new Map(t.lastDispositionAt ?? []),
@@ -837,7 +817,6 @@ export function readProjection(stateRoot?: string, opts: FoldOptions = {}): Proj
 			if (opts.excludeDeliverSessionIds?.size) {
 				for (const t of cached.tabs.values()) {
 					if (t.sessionId && opts.excludeDeliverSessionIds.has(t.sessionId)) {
-						for (const id of t.unacked.keys()) t.readDeliveryIds.add(id);
 						t.unacked.clear();
 					}
 				}
