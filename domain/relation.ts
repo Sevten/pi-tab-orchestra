@@ -14,15 +14,16 @@
  *   3. OWN_WORKER   — 投递台账里有「调用者 → 目标行」的派遣记录：本会话派出的
  *                     工人（先于 OWN_PROJECT：跨项目派遣时项目等值不成立，
  *                     台账血缘是唯一判据）；
- *   4. OWN_PROJECT  — sameRepo（仓身份归一，含枢纽根⇄code/⇄worktree）：同仓
- *                     即本域（先于 FOREIGN 兜底）；
+ *   4. OWN_PROJECT  — projectOf 身份相等（声明解析，枢纽根⇄code/⇄worktree 同一
+ *                     枢纽声明域）：同一声明项目且两侧解析结果非 undefined；
+ *                     无声明回落不在此步（fail-closed，FOREIGN）
  *   5. FOREIGN      — 其余。
  *
  * 红线：纯函数、零写路径；isSteward 绑 PM 行不绑项目（steward 项目内的
  * worker 不继承全域动手权）；registry 格式零变更。
  */
 import { STEWARD_HOME_PROJECT_DEFAULT, stewardHomeProject } from "./convocation.ts";
-import { sameRepo } from "./repo-identity.ts";
+import { projectOf } from "./project-manifest.ts";
 
 /** 调用者身份（registry 源，identity-key-unify 后 sessionId 唯一主键）。 */
 export interface Caller {
@@ -32,7 +33,7 @@ export interface Caller {
 	project?: string;
 	/** 单字段角色现势（缺省 worker）。 */
 	role?: "pm" | "worker";
-	/** steward PM 行锚（role==="pm" && sameRepo(project, STEWARD_HOME)）。
+	/** steward PM 行锚（role==="pm" && isStewardHomeProject(project)）。
 	 *  undefined = 调用方未推导（不猜；按非 steward 处理）。 */
 	isSteward?: boolean;
 }
@@ -108,8 +109,11 @@ export function relation(caller: Caller, target: Target, facts: RelationFacts = 
 	if (target.kind === "row" && caller.sessionId && facts.dispatchedBy?.(caller.sessionId, target)) {
 		return "OWN_WORKER";
 	}
-	// ④ OWN_PROJECT：sameRepo 仓身份归一（含枢纽根⇄code/⇄worktree）——嵌套布局只在这里修。
-	if (caller.project && target.project && sameRepo(caller.project, target.project)) {
+	// ④ OWN_PROJECT：projectOf 声明解析身份相等（枢纽根⇄code/⇄worktree 同一声明域）。
+	// Fail-closed: either side unresolved (no declaration, FOREIGN) -> not OWN_PROJECT.
+	const callerProject = caller.project ? projectOf(caller.project) : undefined;
+	const targetProject = target.project ? projectOf(target.project) : undefined;
+	if (callerProject !== undefined && callerProject === targetProject) {
 		return "OWN_PROJECT";
 	}
 	// ⑤ FOREIGN：其余（含调用者身份不可知的行型目标）。

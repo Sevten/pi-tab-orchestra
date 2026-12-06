@@ -18,6 +18,10 @@ import { foldProjection } from "../domain/projection.ts";
 import { BREADCRUMB_ROUTE, type RouteMarker } from "../core/breadcrumbs.ts";
 import { runRoute, routeBackConfirmNeeded, emptyEnvelopeError } from "../tools/route.ts";
 import { filterBoardRowsByScope, isPmRoleRow } from "../domain/scope.ts";
+import { makeHubFixture } from "./helpers/manifest-hub.ts";
+
+// Declared hub fixture (manifest leg 2): row identity resolves via projectOf.
+const HUB_1130 = makeHubFixture("manifest-1130-").root;
 import { openRegistry } from "../domain/registry.ts";
 import type { TabRecord } from "../domain/registry.ts";
 
@@ -244,7 +248,7 @@ test("③ 域收窄时他项目管家行放行（foreign-pm-row-identity 单：�
 		// 同项目工人行（@13/@77 形态：项目有 PM但行非 PM）——回归回归单核心泄漏
 		reg.upsert({ windowId: "@b3", label: "b-worker2", project: "adaptixc2", role: "worker", createdAt: "t" } as never);
 		const rows = [
-			row({ label: "mine", project: "/opt/workspace/projects/demo", originSessionId: "P" }),
+			row({ label: "mine", project: HUB_1130, originSessionId: "P" }),
 			// guard-unify 腿 A 步骤③：活窗行携带 sessionId（isPmRoleRow sessionId 主键对账）；
 			// 无 sid 行 fail-closed 不判 PM（b-worker2 无 sid 撞名形态不再误放——旧 label 回落支退役）。
 			row({ label: "b-pm", project: "adaptixc2", sessionId: "b-pm-sess" }), // 真实活窗行形状：sessionId 主键对账
@@ -252,7 +256,7 @@ test("③ 域收窄时他项目管家行放行（foreign-pm-row-identity 单：�
 			row({ label: "b-worker2", project: "adaptixc2", sessionId: "b-w2-sess" }), // 项目有 PM但本行是工人行 → 滤除
 			row({ label: "untracked", project: "nowhere-else" }), // 对不上账 → fail-closed
 		];
-		const res = filterBoardRowsByScope(rows, { scope: { kind: "pm", project: "/opt/workspace/projects/demo" }, callerSessionId: "P" });
+		const res = filterBoardRowsByScope(rows, { scope: { kind: "pm", project: HUB_1130 }, callerSessionId: "P" });
 		assert.equal(res.narrowed, true);
 		const labels = res.rows.map((r: { label: string }) => r.label);
 		assert.deepEqual(labels, ["mine", "b-pm"], "跨项目管家（行身份对账）放行；工人（含 PM项目工人行）/对不上账滤除");

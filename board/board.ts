@@ -93,7 +93,7 @@ import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepar
 import { buildBoardModel, boardModelToLedgerView, type BoardModel, type BoardView, type BoardModelInput } from "../domain/board/model.ts";
 import { judgeBoardInject, type BoardBaseline } from "../domain/board/inject-judge.ts";
 import { diffChangeSegments, changeKeyHash, type BoardChangeSegments } from "../domain/board/board-render.ts";
-import { sameRepo } from "../domain/repo-identity.ts";
+import { sameRepoSafe } from "../domain/scope.ts";
 
 /**
  * 瘦身主键映射派生（identity-key-unify 单，2026-12-05；guard-unify 腿 B 收口为
@@ -107,7 +107,7 @@ export function foreignPmSessionMapByRows(
 	const out = new Map<string, string>();
 	for (const t of rows) {
 		if (t.role !== "pm" || !t.project) continue;
-		if (sameRepo(t.project, homeProject)) continue; // 本域 PM 记录不瘦身（sameRepo 归一）
+		if (sameRepoSafe(t.project, homeProject)) continue; // 本域 PM 记录不瘦身（声明归属归一）
 		const sid = typeof t.sessionId === "string" ? t.sessionId.trim() : "";
 		if (sid) out.set(sid, t.project);
 	}

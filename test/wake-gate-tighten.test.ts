@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { TAB_ENV_VAR } from "../core/tab-env.ts";
 import { wakeRowKey } from "../domain/scope.ts";
 import type { BoardScope } from "../domain/scope.ts";
+import { makeHubFixture } from "./helpers/manifest-hub.ts";
 
 const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
@@ -294,28 +295,31 @@ describe("唤醒触发面收紧：四锚点", () => {
 });
 
 describe("⑤ 他项目 PM 行可见不唤醒（wakeRowKey 纯函数面）", () => {
-	const pmScope: BoardScope = { kind: "pm", project: "/opt/workspace/projects/home" };
+	// Declared hub fixture (manifest leg 2): row identity resolves via projectOf;
+// undeclared fake paths would be FOREIGN by design (own PM row would be culled).
+const HOME_WT = makeHubFixture("manifest-wt-").root;
+const pmScope: BoardScope = { kind: "pm", project: HOME_WT };
 
 	test("他项目管家行（role=pm ∧ project 异域 ∧ origin 异主）剔出指纹，行渲染面不动", () => {
 		const otherPm = { tab: "other-pm", phase: "running", deliverCount: 3, project: "other", role: "pm" as const, originSessionId: "sess-other" };
-		const k1 = wakeRowKey(otherPm, pmScope, { homeProject: "/opt/workspace/projects/home", callerSessionId: "sess-wt" });
+		const k1 = wakeRowKey(otherPm, pmScope, { homeProject: HOME_WT, callerSessionId: "sess-wt" });
 		assert.equal(k1, "", "他项目 PM 行不进指纹（空键）");
 		// 相位翻转前后指纹贡献不变（不翻转整体指纹）
-		const k2 = wakeRowKey({ ...otherPm, phase: "exited" }, pmScope, { homeProject: "/opt/workspace/projects/home", callerSessionId: "sess-wt" });
+		const k2 = wakeRowKey({ ...otherPm, phase: "exited" }, pmScope, { homeProject: HOME_WT, callerSessionId: "sess-wt" });
 		assert.equal(k2, "", "相位翻转仍剔出");
 	});
 
 	test("本域管家行不剔除（origin-retire 单：归属唯一判据，出身支退役）", () => {
-		const ownPm = { tab: "home-pm", phase: "running", deliverCount: 1, project: "home", role: "pm" as const };
-		const k = wakeRowKey(ownPm, pmScope, { homeProject: "/opt/workspace/projects/home/", callerSessionId: "sess-wt" });
+		const ownPm = { tab: "home-pm", phase: "running", deliverCount: 1, project: HOME_WT, role: "pm" as const };
+		const k = wakeRowKey(ownPm, pmScope, { homeProject: HOME_WT + "/", callerSessionId: "sess-wt" });
 		assert.match(k, /home-pm\|running\|/, "本域 PM 行进指纹（projectKey 归一）");
 	});
 
 	test("血缘信息缺失保守不剔除；非 PM 域口径不变", () => {
 		const blind = { tab: "ghost-pm", phase: "running", deliverCount: 2, role: "pm" as const };
-		assert.match(wakeRowKey(blind, pmScope, { homeProject: "/opt/workspace/projects/home", callerSessionId: "sess-wt" }), /ghost-pm/, "无 project 无 origin：保守不剔（不因治理面失明漏真变化）");
+		assert.match(wakeRowKey(blind, pmScope, { homeProject: HOME_WT, callerSessionId: "sess-wt" }), /ghost-pm/, "无 project 无 origin：保守不剔（不因治理面失明漏真变化）");
 		const workerRow = { tab: "w", phase: "running", deliverCount: 1, project: "other", role: "worker" as const, originSessionId: "x" };
-		assert.match(wakeRowKey(workerRow, pmScope, { homeProject: "/opt/workspace/projects/home", callerSessionId: "sess-wt" }), /w\|/, "worker 行不适用剔除（域过滤在 filterWakeRowsByScope）");
+		assert.match(wakeRowKey(workerRow, pmScope, { homeProject: HOME_WT, callerSessionId: "sess-wt" }), /w\|/, "worker 行不适用剔除（域过滤在 filterWakeRowsByScope）");
 		// 非 PM 域：role=pm 他项目行也进指纹（steward/none/global 全量口径不变）
 		const k = wakeRowKey({ tab: "op", phase: "running", deliverCount: 5, project: "other", role: "pm" as const }, { kind: "steward" });
 		assert.match(k, /op\|running\|d5/, "steward 域口径不变");

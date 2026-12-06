@@ -23,6 +23,7 @@
 import { guardEnabled, PROJECTS_ROOT } from "./convocation.ts";
 import { allows, gate, rowTarget } from "./gates.ts";
 import { relation, type Caller } from "./relation.ts";
+import { projectOf } from "./project-manifest.ts";
 import type { RegistryRowPhysicalKey } from "./registry.ts";
 
 /** registry 行的只读投影（TabRecord 子集，测试可注入）。 */
@@ -110,8 +111,16 @@ function findRow(
  * slug（emitEvent 层 projectSlug 归一），归一为域内绝对路径后交 relation() 判仓；
  * 已是路径形态原样。
  */
+/**
+ * 事件行 project 归一（接线层，非身份比较）：事件 project 先经声明解析——
+ * manifest 腿 2：projectOf 命中即用解析结果（枢纽根）；无声明 slug 回落
+ * projects 域绝对路径形态（老枢纽域内 slug 兼容），已是路径形态原样。
+ */
 function eventProjectToPath(project: string): string {
-	return project.includes("/") ? project : `${PROJECTS_ROOT}/${project.replace(/[\\/]+$/, "")}`;
+	if (project.includes("/")) return project;
+	const declared = projectOf(project);
+	if (declared !== undefined) return declared;
+	return `${PROJECTS_ROOT}/${project.replace(/[\\/]+$/, "")}`;
 }
 
 /**

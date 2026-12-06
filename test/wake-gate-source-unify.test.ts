@@ -22,6 +22,7 @@ process.env.PI_TAB_ORCHESTRA_STATE_ROOT = process.env.PI_TAB_ORCHESTRA_STATE_ROO
 process.env.PI_PPS_UNATTENDED = "1"; // C 单：tick 注入准入改无人值守标志（本文件依赖 tick 注入现实行为）
 
 import assert from "node:assert/strict";
+import { makeHubFixture } from "./helpers/manifest-hub.ts";
 import { test, describe } from "node:test";
 import { existsSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,7 +42,8 @@ import { isForeignPmRoleRowByLabels } from "../domain/scope.ts";
 import { applyEventOverlay, emptyDeliveryLedger } from "../domain/dispositions.ts";
 import { foldProjection } from "../domain/projection.ts";
 
-const HOME = "/opt/workspace/projects/demo";
+// Declared hub fixture (manifest leg 2): identity resolves via declaration.
+const HOME = makeHubFixture("manifest-wgsu-home-").root;
 
 function foreignPmRow(over: Partial<TabRecord>): TabRecord {
 	return {
@@ -304,11 +306,14 @@ describe("引用形态瘦身判据（单⑤）", () => {
 		}
 	});
 	test("isForeignPmRoleRowByLabels 与 isForeignPmRoleRow 判定同源（sessionId 主键；label 回落已删）", () => {
-		const sm = new Map([["far-sid", "adaptixc2"]]);
-		assert.equal(isForeignPmRoleRowByLabels({ label: "a-pm", project: "adaptixc2", sessionId: "far-sid" }, sm, HOME), true);
+		// Declared hub fixture (manifest leg 2): same-project exclusion resolves
+		// via projectOf; undeclared fake paths would be FOREIGN by design.
+		const OTHERF = makeHubFixture("manifest-wgsu-").root;
+		const sm = new Map([["far-sid", OTHERF]]);
+		assert.equal(isForeignPmRoleRowByLabels({ label: "a-pm", project: OTHERF, sessionId: "far-sid" }, sm, HOME), true);
 		assert.equal(isForeignPmRoleRowByLabels({ label: "a-pm", project: HOME, sessionId: "far-sid" }, sm, HOME), false, "本域行不瘦身");
 		assert.equal(isForeignPmRoleRowByLabels({ label: "ghost", project: "x", sessionId: "ghost-sid" }, sm, HOME), false, "无记录 fail-closed");
-		assert.equal(isForeignPmRoleRowByLabels({ label: "a-pm", project: "adaptixc2", sessionId: "far-sid" }, undefined, HOME), false, "映射缺省不瘦身");
-		assert.equal(isForeignPmRoleRowByLabels({ label: "a-pm", project: "adaptixc2" }, sm, HOME), false, "无 sessionId 行不瘦身（label 不是身份，guard-unify 腿 B）");
+		assert.equal(isForeignPmRoleRowByLabels({ label: "a-pm", project: OTHERF, sessionId: "far-sid" }, undefined, HOME), false, "映射缺省不瘦身");
+		assert.equal(isForeignPmRoleRowByLabels({ label: "a-pm", project: OTHERF }, sm, HOME), false, "无 sessionId 行不瘦身（label 不是身份，guard-unify 腿 B）");
 	});
 });

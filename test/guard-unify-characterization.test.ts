@@ -28,15 +28,27 @@ import { checkHandsOnTarget, HANDS_ON_TOOLS } from "../domain/convocation-action
 import { checkHistoryLineage } from "../domain/history-lineage.ts";
 import { callerIsProjectPm, workerSpawnBlockers } from "../domain/role.ts";
 import { workerSpawnGuardError } from "../tools/spawn.ts";
+import { makeHubFixture } from "./helpers/manifest-hub.ts";
 import type { TabRecord } from "../domain/registry.ts";
 
 /* ------------------------------------------------------------------ */
 /* fixtures：一个调用者（枢纽根 PM）+ 各关系的目标行                     */
 /* ------------------------------------------------------------------ */
 
-const HUB = "/opt/workspace/projects/pi-tab-orchestra"; // 调用者项目（枢纽根）
-const CODE = HUB + "/code"; // 同仓嵌套（枢纽根 ⇄ code/）
-const OTHER = "/opt/workspace/projects/adaptixc2"; // 真他项目
+// Declared hub fixtures (manifest leg 2): identity resolves via declaration;
+// undeclared fake paths (adaptixc2 etc.) would be FOREIGN by design. The real
+// pi-tab-orchestra hub is declared, but tests must not depend on this machine's
+// layout - fixtures are self-contained.
+const HF = makeHubFixture("manifest-gu-hub-");
+const OF = makeHubFixture("manifest-gu-other-");
+const HUB = HF.root; // 调用者项目（枢纽根，带声明）
+const CODE = HUB + "/code"; // 同声明成员（枢纽根 ⇄ code/）
+const OTHER = OF.root; // 真他项目（带声明的独立枢纽）
+// Bash/read targets must exist on disk (projectOf resolves existing paths only,
+// fail-closed): pre-create the fixture files the M1/bash scenarios reference.
+writeFileSync(join(OTHER, "code", "x"), "y");
+writeFileSync(join(OTHER, "AGENTS.md"), "---\npi-project:\n  members:\n    - code/\n---\n\n# other hub\n");
+writeFileSync(join(CODE, "x.ts"), "y");
 
 const ME = "aaaa0000-0000-4000-8000-0000000000aa";
 const WORKER_SID = "bbbb0000-0000-4000-8000-0000000000bb";
@@ -75,13 +87,14 @@ describe("特征化 · board-visible", () => {
 	test("OWN_PROJECT（同项目/同仓嵌套）工人行可见——步骤③后 code/ 行不再误杀（bug 修复面）", () => {
 		const res = filterBoardRowsByScope(
 			[
-				{ label: "own-worker", project: "pi-tab-orchestra" }, // basename 行（快照/事件口径）
+				// manifest 腿 2：无声明 basename 行解析不出 → FOREIGN 滤除（不猜）。
+				{ label: "own-worker", project: "pi-tab-orchestra" },
 				{ label: "own-worker-abs", project: HUB + "/" }, // 绝对路径行
-				{ label: "own-code", project: CODE }, // code/ 子目录行——sameRepo 归一后可见（本单步骤③修复实证）
+				{ label: "own-code", project: CODE }, // code/ 成员行——声明解析后可见
 			],
 			{ scope: pmScope, callerSessionId: ME, registryPath: "/nonexistent-registry" },
 		);
-		assert.deepEqual(res.rows.map((r) => r.label).sort(), ["own-code", "own-worker", "own-worker-abs"], "枢纽根 PM 看板可见自家 code/ 工人（任务书验收第①面）");
+		assert.deepEqual(res.rows.map((r) => r.label).sort(), ["own-code", "own-worker-abs"], "枢纽根 PM 看板可见自家 code/ 工人；无声明 basename 行 fail-closed 滤除（manifest 腿 2）");
 	});
 
 	test("他项目管家行可见（isPmRoleRow 行身份对账）", () => {
@@ -131,7 +144,7 @@ describe("特征化 · board-visible", () => {
 	test("无 sessionId 行按 sameRepo 判 OWN_PROJECT（同域行可见）；他项目 role=pm 行带 sessionId 才经行规则直放", () => {
 		const res = filterBoardRowsByScope(
 			[
-				{ label: "no-sid", project: "pi-tab-orchestra" }, // basename 归一命中本域（sameRepo 接线归一）
+				{ label: "no-sid", project: HUB }, // 无 sessionId 行按声明归属命中本域
 				{ label: "role-field", project: OTHER, role: "pm", sessionId: "foreign-pm-sess" }, // 他项目行自带 role=pm + sessionId → 行规则直放（现状判据 r.role === "pm"）
 				{ label: "role-field-nosid", project: OTHER, role: "pm" }, // 无 sessionId 行不得判 PM（步骤③ fail-closed）
 			],
@@ -148,7 +161,7 @@ describe("特征化 · board-visible", () => {
 describe("特征化 · wake-worthy", () => {
 	const pmScope: BoardScope = { kind: "pm", project: HUB };
 	const pByLabel = new Map<string, string>([
-		["own-worker", "pi-tab-orchestra"],
+		["own-worker", HUB],
 		["own-code", "code"], // basename 反查
 		["foreign-pm", OTHER],
 		["foreign-w", OTHER],
@@ -213,7 +226,7 @@ describe("特征化 · spawn-target", () => {
 		const role = { kind: "pm" as const, project: HUB };
 		assert.equal(isForeignProject(tabs, role, HUB), false);
 		assert.equal(isForeignProject(tabs, role, CODE), false, "sameRepo 嵌套归一（path-identity-unify）");
-		assert.equal(isForeignProject(tabs, role, HUB + "/docs"), false, "同家子目录");
+		assert.equal(isForeignProject(tabs, role, HUB + "/docs"), false, "枢纽根本身（ancestor-self 规则，docs 为枢纽根下文件域）");
 	});
 
 	test("PM 对 FOREIGN（在册他项目）spawn 拒 + 三段引导文案", () => {
@@ -284,7 +297,7 @@ describe("特征化 · bash-text", () => {
 	});
 
 	test("在册他项目目标拦 + 文案；域外放行；无主项目放行", () => {
-		assert.ok(commandTargetBlocked(tabs, CODE, `cat ${OTHER}/config.yaml`), "他项目拦");
+		assert.ok(commandTargetBlocked(tabs, CODE, `cat ${OTHER}/AGENTS.md`), "他项目拦");
 		for (const p of ["/tmp/wt-x", "/opt/workspace/ops", "/home/x"]) {
 			assert.equal(commandTargetBlocked(tabs, CODE, `ls ${p}`), undefined, `${p} 域外放行`);
 		}
@@ -297,15 +310,15 @@ describe("特征化 · bash-text", () => {
 	});
 
 	test("M1 文件面（read/write/edit）同域判据；steward read 收窄豁免；bash 不豁免", () => {
-		assert.ok(convocationToolError(tabs, { toolName: "read", input: { file_path: OTHER + "/x.ts" }, roleProject: CODE }), "他项目文件拦");
+		assert.ok(convocationToolError(tabs, { toolName: "read", input: { file_path: OTHER + "/code" }, roleProject: CODE }), "他项目文件拦");
 		assert.equal(convocationToolError(tabs, { toolName: "read", input: { file_path: CODE + "/x.ts" }, roleProject: CODE }), undefined, "本家放行");
 		// steward：read 豁免 / bash 照拦（2026-11-20 收窄现状）
-		assert.equal(convocationToolError(tabs, { toolName: "read", input: { file_path: OTHER + "/x.ts" }, roleProject: "/opt/workspace/steward" }), undefined, "steward read 豁免");
-		assert.ok(convocationToolError(tabs, { toolName: "bash", input: { command: `cat ${OTHER}/x` }, roleProject: "/opt/workspace/steward" }), "steward bash 照拦");
+		assert.equal(convocationToolError(tabs, { toolName: "read", input: { file_path: OTHER + "/code" }, roleProject: "/opt/workspace/steward" }), undefined, "steward read 豁免");
+		assert.ok(convocationToolError(tabs, { toolName: "bash", input: { command: `cat ${OTHER}/code/x` }, roleProject: "/opt/workspace/steward" }), "steward bash 照拦");
 	});
 
 	test("逃生口两键 off 全放行（guardEnabled + 双键显式）", () => {
-		assert.ok(commandTargetBlocked(tabs, CODE, `cat ${OTHER}/x`), "缺省 on 拦截（判据基线）");
+		assert.ok(commandTargetBlocked(tabs, CODE, `cat ${OTHER}/code/x`), "缺省 on 拦截（判据基线）");
 	});
 });
 
@@ -433,7 +446,8 @@ describe("特征化 · history-read", () => {
 			{ windowId: "@2", label: "own-worker", project: HUB + "/", sessionId: WORKER_SID },
 		] as never;
 		assert.deepEqual(checkHistoryLineage({ label: "own-worker" }, { callerSessionId: ME, registryRows: hubRows, env: {} }), { ok: true }, "全等路径行放行");
-		// lastSeg 等值支现状仅对 basename 形态行命中（行 project 与调用者项目同 basename）
+		// manifest 腿 2：basename slug 行无声明解析不出 → FOREIGN 拒（fail-closed，
+		// 不再靠 basename 巧合命中本域）。本域行可见性由声明解析/血缘承担。
 		const v = checkHistoryLineage(
 			{ label: "basename-row" },
 			{
@@ -445,7 +459,7 @@ describe("特征化 · history-read", () => {
 				env: {},
 			},
 		);
-		assert.deepEqual(v, { ok: true }, "lastSeg 等值现状命中（两侧同 basename slug）");
+		assert.equal(v.ok, false, "无声明 basename 行 fail-closed 拒（manifest 腿 2 改判）");
 	});
 
 	test("FOREIGN 行拒 + 引导文案；无主快照拒；已退行事件血缘同判", () => {
@@ -461,12 +475,12 @@ describe("特征化 · history-read", () => {
 		// 已退行：事件 project 命中本会话项目 slug → 放行；他项目 → 拒
 		const meRows = [{ windowId: "@me", label: "me", project: HUB, sessionFile: `/x/x_${ME}.jsonl` }];
 		assert.deepEqual(
-			checkHistoryLineage({ label: "exited-tab" }, { callerSessionId: ME, registryRows: meRows as never, events: [{ tab: "exited-tab", project: "pi-tab-orchestra" }] as never, env: {} }),
+			checkHistoryLineage({ label: "exited-tab" }, { callerSessionId: ME, registryRows: meRows as never, events: [{ tab: "exited-tab", project: HUB }] as never, env: {} }),
 			{ ok: true },
-			"事件血缘 slug 放行",
+			"事件血缘 project 放行（声明解析命中本域）",
 		);
 		assert.equal(
-			checkHistoryLineage({ label: "exited-f" }, { callerSessionId: ME, registryRows: meRows as never, events: [{ tab: "exited-f", project: "adaptixc2" }] as never, env: {} }).ok,
+			checkHistoryLineage({ label: "exited-f" }, { callerSessionId: ME, registryRows: meRows as never, events: [{ tab: "exited-f", project: OTHER }] as never, env: {} }).ok,
 			false,
 			"事件血缘他项目拒",
 		);

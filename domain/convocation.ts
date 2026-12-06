@@ -26,6 +26,7 @@ import {guardWindowActive} from "./guard-off.ts";
 import {emitEvent} from "../core/events.ts";
 import {allows, gate, pathTarget} from "./gates.ts";
 import {isStewardHomeProject, relation} from "./relation.ts";
+import { projectOf } from "./project-manifest.ts";
 import {sameRepo} from "./repo-identity.ts";
 import {STATE_ROOT, STATE_ROOT_ENV_VAR} from "./snapshot.ts";
 void resolveRole;
@@ -198,6 +199,19 @@ function pathInJudgmentDomain(tabs: TabRecord[], targetPath: string): boolean {
 	return knownProjects(tabs).includes(projectsDomainKey(targetPath)!);
 }
 
+/** Judgment domain for M1 file tools and declared spawn targets (manifest leg
+ *  2): the target must be DECLARED as a member of a known project (projectOf
+ *  hits a known project root). Undeclared paths anywhere (including /tmp hubs)
+ *  are outside the guard's domain - no path-prefix inference. */
+function fileTargetInJudgmentDomain(tabs: TabRecord[], targetPath: string): boolean {
+	const identity = projectOf(targetPath);
+	if (identity === undefined) return false;
+	return knownProjects(tabs).some((k) => {
+		const kid = projectOf(k);
+		return kid !== undefined && kid === identity;
+	});
+}
+
 /**
  * 目标是否越界（M2 PM/worker 判定；guard-unify 腿 B 切表 = 门表 spawn-target 行）：
  * 拦截 = 目标与调用者项目关系不在行 allow 内（OWN_PROJECT 之外一律 foreign，
@@ -212,7 +226,10 @@ export function isForeignProject(
 ): boolean {
 	if (!role.project) return false; // 无角色身份不拦
 	const t = strip(targetPath);
-	if (!pathInJudgmentDomain(tabs, t)) return false;
+	// Judgment domain (manifest leg 2): the target must resolve via declaration
+	// to a known project root. pathInJudgmentDomain (projects-domain prefix +
+	// registry listing) stays as the outer domain gate for spawn targets.
+	if (!pathInJudgmentDomain(tabs, t) && !fileTargetInJudgmentDomain(tabs, t)) return false;
 	return pathTargetDenied(role.project, t, "spawn-target", env);
 }
 
@@ -279,12 +296,15 @@ export function commandTargetBlocked(
 ): string | undefined {
 	const targets = extractTargetPaths(cmd);
 	if (targets.length === 0) {
+		// Conservative substring sweep: only declared, registered foreign projects.
 		const hit = knownProjects(tabs).find((k) => !sameRepo(k, roleProject) && cmd.includes(k));
 		return hit ? `Error: ${boundaryGuide(cmd)}（命令含项目路径子串）` : undefined;
 	}
 	for (const t of targets) {
-		if (!pathInJudgmentDomain(tabs, t)) continue; // /tmp、$HOME 及 projects 域外/无主一切不拦
-		if (!pathTargetDenied(roleProject, t, "bash-text", env)) continue; // 本仓（含子目录）放行
+		// Judgment domain (manifest leg 2): declared member of a known project
+		// (projectOf equality); /tmp, $HOME and undeclared paths never block.
+		if (!pathInJudgmentDomain(tabs, t) && !fileTargetInJudgmentDomain(tabs, t)) continue;
+		if (!pathTargetDenied(roleProject, t, "bash-text", env)) continue; // 本仓（声明域内）放行
 		return `Error: ${boundaryGuide(t)}`;
 	}
 	return undefined;
@@ -356,8 +376,9 @@ export function convocationToolError(
 		const p = filePathOf(opts.input);
 		if (!p) return undefined;
 		if (!pathTargetDenied(targetP, p, "spawn-target", env)) return undefined; // 本仓放行
-		// 判定域：路径落在某已知项目目录之下（不在册不拦）。
-		const hit = knownProjects(tabs).find((k) => p === k || p.startsWith(k + "/"));
+		// 判定域（manifest 腿 2）：目标经声明解析命中某在册项目（projectOf 相等）；
+		// 无声明路径（含 /tmp 临时枢纽）不在拦截域——零路径前缀推断。
+		const hit = fileTargetInJudgmentDomain(tabs, p);
 		return hit ? `Error: ${boundaryGuide(p)}` : undefined;
 	}
 	if (M1_COMMAND_TOOLS.has(opts.toolName)) {

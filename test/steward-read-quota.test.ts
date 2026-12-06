@@ -23,41 +23,45 @@ import {
 } from "../domain/steward-read-quota.ts";
 import { checkHandsOnTarget } from "../domain/convocation-action.ts";
 import { checkHistoryLineage } from "../domain/history-lineage.ts";
+import { makeHubFixture } from "./helpers/manifest-hub.ts";
 import type { TabRecord } from "../domain/registry.ts";
 
 const rec = (over: Partial<TabRecord>): TabRecord => ({
 	windowId: "@1",
 	label: "t",
-	project: "/proj/b",
+	project: BQ.root,
 	createdAt: "t",
 	...over,
 });
-const tabs = [rec({ project: "/proj/b" }), rec({ project: "/opt/workspace/projects/proj-c" })];
+// Declared hub fixtures (manifest leg 2): identity resolves via declaration.
+const BQ = makeHubFixture("manifest-srq-b-");
+const CQ = makeHubFixture("manifest-srq-c-");
+const tabs = [rec({ project: BQ.root }), rec({ project: CQ.root })];
 const STEWARD = "/opt/workspace/steward";
 
 test("① steward read 他项目 ×3 放行、第 4 次拒", () => {
 	let count = 0;
 	for (let i = 1; i <= 3; i++) {
-		const v = stewardReadGate(tabs, { toolName: "read", targetPath: "/opt/workspace/projects/proj-c/x.ts", stewardProject: STEWARD, count });
+		const v = stewardReadGate(tabs, { toolName: "read", targetPath: CQ.root + "/code/x.ts", stewardProject: STEWARD, count });
 		assert.equal(v.allowed, true, `第 ${i} 次应放行`);
 		if (!v.allowed) return;
 		assert.equal(v.foreign, true);
 		count = v.count;
 	}
 	assert.equal(count, 3);
-	const v4 = stewardReadGate(tabs, { toolName: "read", targetPath: "/opt/workspace/projects/proj-c/x.ts", stewardProject: STEWARD, count });
+	const v4 = stewardReadGate(tabs, { toolName: "read", targetPath: CQ.root + "/code/x.ts", stewardProject: STEWARD, count });
 	assert.equal(v4.allowed, false);
 	if (!v4.allowed) assert.match(v4.reason, /配额已耗尽/);
 	// M1 纯函数口径：steward read 放行（配额在接线层管），write/edit/bash 照拦
 	assert.equal(
-		convocationToolError(tabs, { toolName: "read", input: { file_path: "/opt/workspace/projects/proj-c/x" }, roleProject: STEWARD }),
+		convocationToolError(tabs, { toolName: "read", input: { file_path: CQ.root + "/code/x" }, roleProject: STEWARD }),
 		undefined,
 	);
 });
 
 test("② env 覆盖：=2 提前达限；=0 不限制（不计数）；非法回退默认", () => {
 	const g = (count: number, env?: Record<string, string | undefined>) =>
-		stewardReadGate(tabs, { toolName: "read", targetPath: "/opt/workspace/projects/proj-c/x", stewardProject: STEWARD, count, env });
+		stewardReadGate(tabs, { toolName: "read", targetPath: CQ.root + "/code/x", stewardProject: STEWARD, count, env });
 	assert.equal(g(2, { PI_PPS_STEWARD_READ_QUOTA: "2" }).allowed, false);
 	assert.equal(g(1, { PI_PPS_STEWARD_READ_QUOTA: "2" }).allowed, true);
 	// 0 = 不限制：任意次数放行且计数不增长
@@ -72,10 +76,10 @@ test("② env 覆盖：=2 提前达限；=0 不限制（不计数）；非法回
 
 test("③ steward write/edit/bash/powershell 他项目照拦（M1 收窄回归）", () => {
 	for (const [tool, input] of [
-		["write", { file_path: "/opt/workspace/projects/proj-c/x.ts" }],
-		["edit", { file_path: "/opt/workspace/projects/proj-c/x.ts" }],
-		["bash", { command: "cat /opt/workspace/projects/proj-c/package.json" }],
-		["powershell", { command: "Get-Content /opt/workspace/projects/proj-c/package.json" }],
+		["write", { file_path: CQ.root + "/code" }],
+		["edit", { file_path: CQ.root + "/code" }],
+		["bash", { command: `cat ${CQ.root}/AGENTS.md` }],
+		["powershell", { command: `Get-Content ${CQ.root}/AGENTS.md` }],
 	] as const) {
 		assert.ok(
 			convocationToolError(tabs, { toolName: tool, input, roleProject: STEWARD }),
@@ -97,15 +101,15 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 	assert.equal(
 		checkHandsOnTarget("tab_close", "@1", {
 			caller: { sessionId: "s-steward", project: STEWARD, role: "pm" },
-			registryRows: [{ windowId: "@1", project: "/opt/workspace/projects/proj-c", label: "x" }],
+			registryRows: [{ windowId: "@1", project: CQ.root, label: "x" }],
 		}),
 		undefined,
 	);
 	// 普通 PM M5 照拦
 	assert.ok(
 		checkHandsOnTarget("tab_close", "@1", {
-			caller: { sessionId: "s-pm", project: "/proj/b", role: "pm" },
-			registryRows: [{ windowId: "@1", project: "/opt/workspace/projects/proj-c", label: "x" }],
+			caller: { sessionId: "s-pm", project: BQ.root, role: "pm" },
+			registryRows: [{ windowId: "@1", project: CQ.root, label: "x" }],
 		}),
 	);
 	// history 血缘门禁：steward 豁免保留（他项目行放行）——steward 角色行先行
@@ -133,7 +137,7 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 
 test("⑥ 普通 PM read 他项目不受配额影响、照旧拦", () => {
 	assert.ok(
-		convocationToolError(tabs, { toolName: "read", input: { file_path: "/opt/workspace/projects/proj-c/x" }, roleProject: "/proj/b" }),
+		convocationToolError(tabs, { toolName: "read", input: { file_path: CQ.root + "/code" }, roleProject: BQ.root }),
 		"PM跨项目 read 照拦",
 	);
 });

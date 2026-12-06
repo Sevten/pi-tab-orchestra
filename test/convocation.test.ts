@@ -20,11 +20,16 @@ import {
 	knownProjects,
 } from "../domain/convocation.ts";
 import type { TabRecord } from "../domain/registry.ts";
+import { makeHubFixture } from "./helpers/manifest-hub.ts";
 
+// Declared hub fixtures (manifest leg 2): judgment resolves identity by
+// declaration; undeclared fake paths (/p/r, /proj/x) would be FOREIGN by design.
+const B = makeHubFixture("manifest-conv-b-");
+const C = makeHubFixture("manifest-conv-c-");
 const rec = (over: Partial<TabRecord>): TabRecord => ({
 	windowId: "@1",
 	label: "t",
-	project: "/opt/workspace/projects/proj-b",
+	project: B.root,
 	createdAt: "t",
 	...over,
 });
@@ -32,58 +37,58 @@ const rec = (over: Partial<TabRecord>): TabRecord => ({
 test("convocation · 同家判定（缺陷①）已并入 relation（guard-unify 腿 B）：sameHome/sameProject 物理删除，嵌套归一唯一出处 = sameRepo → 门表 OWN_PROJECT", () => {
 	// 原语层回归锁（repo-identity.ts nestedPrefix）：目录边界前缀，任一方向。
 	assert.equal(isForeignProject([], { kind: "pm", project: "/p/r" }, "/p/r/code"), false);
-	assert.equal(isForeignProject([], { kind: "pm", project: "/p/rx" }, "/p/r/code/sub"), false, "域外不拦（与同家无关）");
+	assert.equal(isForeignProject([], { kind: "pm", project: B.root + "x" }, B.root + "/code/sub"), false, "域外不拦（与同家无关）");
 });
 
 test("convocation · 缺陷①：root 会话 spawn/读写 code 子目录放行，反向亦然，真他项目仍拦", () => {
-	const tabs = [rec({ project: "/p/r" }), rec({ project: "/p/r/code" }), rec({ project: "/opt/workspace/projects/proj-c" })];
-	const rootRole: ReturnType<typeof callerRole> = { kind: "pm", project: "/p/r" };
-	const codeRole: ReturnType<typeof callerRole> = { kind: "pm", project: "/p/r/code" };
-	assert.equal(isForeignProject(tabs, rootRole, "/p/r/code"), false);
-	assert.equal(isForeignProject(tabs, rootRole, "/p/r/code/sub/file.ts"), false);
-	assert.equal(isForeignProject(tabs, codeRole, "/p/r"), false);
-	assert.equal(isForeignProject(tabs, codeRole, "/opt/workspace/projects/proj-c"), true, "真他项目仍拦");
-	assert.equal(isForeignProject(tabs, { kind: "steward", project: "/p/r" }, "/p/r/code"), false, "steward 自家子目录放行（腿 B：steward 与 pm/worker 同走门表）");
+	const tabs = [rec({ project: B.root }), rec({ project: B.root + "/code" }), rec({ project: C.root })];
+	const rootRole: ReturnType<typeof callerRole> = { kind: "pm", project: B.root };
+	const codeRole: ReturnType<typeof callerRole> = { kind: "pm", project: B.root + "/code" };
+	assert.equal(isForeignProject(tabs, rootRole, B.root + "/code"), false);
+	assert.equal(isForeignProject(tabs, rootRole, B.root + "/code/sub/file.ts"), false);
+	assert.equal(isForeignProject(tabs, codeRole, B.root), false);
+	assert.equal(isForeignProject(tabs, codeRole, C.root), true, "真他项目仍拦");
+	assert.equal(isForeignProject(tabs, { kind: "steward", project: B.root }, B.root + "/code"), false, "steward 自家子目录放行（腿 B：steward 与 pm/worker 同走门表）");
 	// M1 文件/命令子串：同家子目录放行、真外国拦
-	const tabs2 = [rec({ project: "/p/r/code" }), rec({ project: "/opt/workspace/projects/proj-c" })];
+	const tabs2 = [rec({ project: B.root + "/code" }), rec({ project: C.root })];
 	assert.equal(
-		convocationToolError(tabs2, { toolName: "read", input: { path: "/p/r/x.ts" }, roleProject: "/p/r/code" }),
+		convocationToolError(tabs2, { toolName: "read", input: { path: B.root + "/x.ts" }, roleProject: B.root + "/code" }),
 		undefined,
 		"M1 read 同家父项目放行",
 	);
 	assert.ok(
-		convocationToolError(tabs2, { toolName: "read", input: { path: "/opt/workspace/projects/proj-c/x.ts" }, roleProject: "/p/r/code" }),
+		convocationToolError(tabs2, { toolName: "read", input: { path: C.root + "/code" }, roleProject: B.root + "/code" }),
 		"M1 read 真外国拦",
 	);
 	assert.equal(
-		convocationToolError(tabs2, { toolName: "bash", input: { command: "ls /p/r" }, roleProject: "/p/r/code" }),
+		convocationToolError(tabs2, { toolName: "bash", input: { command: `ls ${B.root}` }, roleProject: B.root + "/code" }),
 		undefined,
 		"M1 bash 子串同家放行",
 	);
 	assert.ok(
-		convocationToolError(tabs2, { toolName: "bash", input: { command: "ls /opt/workspace/projects/proj-c" }, roleProject: "/p/r/code" }),
+		convocationToolError(tabs2, { toolName: "bash", input: { command: `ls ${C.root}` }, roleProject: B.root + "/code" }),
 		"M1 bash 子串真外国拦",
 	);
 });
 
 test("convocation · 角色判定：registry 角色记录优先——命中活窗记录即该项目角色", () => {
 	// 显式 pm 角色
-	const pm = rec({ label: "pm-b", project: "/opt/workspace/projects/proj-b", sessionId: "sess-pm", role: "pm" });
+	const pm = rec({ label: "pm-b", project: B.root, sessionId: "sess-pm", role: "pm" });
 	assert.deepEqual(callerRole([pm], { callerSessionId: "sess-pm", stewardRef: null }), {
 		kind: "pm",
-		project: "/opt/workspace/projects/proj-b",
+		project: B.root,
 	});
 	// sessionFile uuid 段匹配（callerIsProjectPm 同款）
-	const worker = rec({ label: "w", project: "/opt/workspace/projects/proj-b", sessionFile: "/x/2026_abc-sess-9.jsonl", role: "worker" });
+	const worker = rec({ label: "w", project: B.root, sessionFile: "/x/2026_abc-sess-9.jsonl", role: "worker" });
 	assert.deepEqual(callerRole([worker], { callerSessionId: "sess-9", stewardRef: { cwd: "/steward" } }), {
 		kind: "worker",
-		project: "/opt/workspace/projects/proj-b",
+		project: B.root,
 	});
 	// released 记录不算活窗 → 不命中
 	const released = rec({ sessionId: "sess-x", releasedAt: "t", role: "pm" });
 	assert.equal(sessionHomeProject([released], "sess-x"), undefined);
 	// 钉定角色 pm（无显式）也是 pm 角色
-	const pinned = rec({ project: "/opt/workspace/projects/proj-c", sessionId: "s2", role: "pm" });
+	const pinned = rec({ project: C.root, sessionId: "s2", role: "pm" });
 	assert.equal(callerRole([pinned], { callerSessionId: "s2", stewardRef: null }).kind, "pm");
 });
 
@@ -96,15 +101,15 @@ test("convocation · 角色判定：steward 显式化（阶段一④）——无
 
 test("convocation · M2 越界判定：本项目放行 / registry 其他项目拦截 / 清单外（ops/services/research）不拦", () => {
 	const tabs = [
-		rec({ project: "/opt/workspace/projects/proj-b" }),
-		rec({ project: "/opt/workspace/projects/proj-c" }),
+		rec({ project: B.root }),
+		rec({ project: C.root }),
 	];
-	const role: ReturnType<typeof callerRole> = { kind: "pm", project: "/opt/workspace/projects/proj-b" };
+	const role: ReturnType<typeof callerRole> = { kind: "pm", project: B.root };
 	// 本项目 → 不拦；registry 清单只记根目录，子目录不在清单 → 不拦（教学性口径）
-	assert.equal(isForeignProject(tabs, role, "/opt/workspace/projects/proj-b"), false);
-	assert.equal(isForeignProject(tabs, role, "/opt/workspace/projects/proj-b/sub/dir"), false);
+	assert.equal(isForeignProject(tabs, role, B.root), false);
+	assert.equal(isForeignProject(tabs, role, B.root + "/sub/dir"), false);
 	// 尾斜杠归一
-	assert.equal(isForeignProject(tabs, role, "/opt/workspace/projects/proj-c/"), true);
+	assert.equal(isForeignProject(tabs, role, C.root + "/"), true);
 	// 2026-11-30 拍板收窄：projects 域外（ops/services/research//tmp/$HOME）一律放行，
 	// 域内无主（不在册/无管家）项目同样放行——取代 convocation-spawn-firsttouch
 	// 2026-11-28「无主项目首触即拦」口径
@@ -113,33 +118,33 @@ test("convocation · M2 越界判定：本项目放行 / registry 其他项目�
 	assert.equal(isForeignProject(tabs, role, "/opt/workspace/research/upstream"), false);
 	assert.equal(isForeignProject(tabs, role, "/tmp/wt-restructure"), false);
 	// 无角色项目（steward/none）→ 不拦（M2 只对角色 spawn 拦）
-	assert.equal(isForeignProject(tabs, { kind: "none" }, "/opt/workspace/projects/proj-c"), false);
+	assert.equal(isForeignProject(tabs, { kind: "none" }, C.root), false);
 });
 
 test("convocation · M1 大管家：已知项目目录零接触，自身目录放行（guard-unify 腿 B：stewardBlockedTarget 独立判定已删，同走门表 spawn-target 行）", () => {
-	const tabs = [rec({ project: "/opt/workspace/projects/proj-b" }), rec({ project: "/steward" })];
+	const tabs = [rec({ project: B.root }), rec({ project: "/steward" })];
 	const steward = { kind: "steward" as const, project: "/steward" };
-	assert.equal(isForeignProject(tabs, steward, "/opt/workspace/projects/proj-b"), true);
+	assert.equal(isForeignProject(tabs, steward, B.root), true);
 	assert.equal(isForeignProject(tabs, steward, "/steward/"), false);
 	assert.equal(isForeignProject(tabs, steward, "/opt/workspace/ops"), false); // 运维域不拦
 });
 
 test("convocation · M2 越界判定（2026-11-30 收窄四态）：同家 false / 在册跨项目 true / 无主项目 false / 域外 false / 无角色 false", () => {
 	const tabs = [
-		rec({ project: "/opt/workspace/projects/proj-b" }),
-		rec({ project: "/opt/workspace/projects/proj-c" }),
+		rec({ project: B.root }),
+		rec({ project: C.root }),
 	];
-	const role: ReturnType<typeof callerRole> = { kind: "pm", project: "/opt/workspace/projects/proj-b" };
+	const role: ReturnType<typeof callerRole> = { kind: "pm", project: B.root };
 	// ① 同项目/同家子目录 → false
-	assert.equal(isForeignProject(tabs, role, "/opt/workspace/projects/proj-b"), false);
-	assert.equal(isForeignProject(tabs, role, "/opt/workspace/projects/proj-b/sub/dir"), false);
+	assert.equal(isForeignProject(tabs, role, B.root), false);
+	assert.equal(isForeignProject(tabs, role, B.root + "/sub/dir"), false);
 	// ② registry 在册跨项目 → true
-	assert.equal(isForeignProject(tabs, role, "/opt/workspace/projects/proj-c/"), true);
+	assert.equal(isForeignProject(tabs, role, C.root + "/"), true);
 	// ③ 2026-11-30 收窄：域内无主项目（无管家）→ false；域外（/tmp 等）→ false
 	assert.equal(isForeignProject(tabs, role, "/opt/workspace/projects/proj-unregistered"), false);
 	assert.equal(isForeignProject([], role, "/tmp/anywhere-else"), false, "域外放行（2026-11-30 拍板）");
 	// ④ 无角色项目身份（none）→ false（steward 自腿 B 起携 project 同走本函数；
-	assert.equal(isForeignProject(tabs, { kind: "none" }, "/opt/workspace/projects/proj-c"), false);
+	assert.equal(isForeignProject(tabs, { kind: "none" }, C.root), false);
 	assert.equal(isForeignProject([], { kind: "none" }, "/anywhere"), false, "无 role.project = 不拦");
 });
 
