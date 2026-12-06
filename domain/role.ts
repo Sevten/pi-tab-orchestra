@@ -196,7 +196,8 @@ export interface RoleOpDeps {
 export function windowDisplayForm(
 	/** physical tmux key (internal; callers resolved it upstream) */
 	tmuxWindowId: string,
-	rows: { windowId: string; label?: string; tabId?: string }[],
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any -- physical-row projection (read-only)
+	rows: { /** @internal — physical key */ windowId: string; label?: string; tabId?: string }[],
 	_indexByWindowId?: Map<string, number>,
 ): string {
 	const row = rows.find((r) => r.windowId === tmuxWindowId);
@@ -213,7 +214,7 @@ export function windowDisplayForm(
  */
 export function translateWindowIdsInMessage(
 	message: string,
-	rows: { windowId: string; label?: string; tabId?: string }[],
+	rows: { /** @internal — physical key */ windowId: string; label?: string; tabId?: string }[],
 	_indexByWindowId?: Map<string, number>,
 ): string {
 	let out = message;
@@ -353,7 +354,7 @@ export async function setTabRole(
 					tab: old.label,
 					...(old.project ? { project: old.project } : {}),
 					...(old.sessionId ? { sessionId: old.sessionId } : {}),
-					windowId: old.windowId,
+					windowId: old.windowId, // event-layer record (protocol field, not presentation)
 					action: "worker",
 					from: { role: "pm" },
 					to: { role: "worker" },

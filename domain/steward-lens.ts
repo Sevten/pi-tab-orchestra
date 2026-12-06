@@ -141,8 +141,8 @@ export interface ProjTabLite {
 }
 
 export interface RollupInput {
-	/** registry 活记录（windowId 判活由调用方过滤后传入）。 */
-	records: { label: string; project: string; sessionId?: string; windowId?: string }[];
+	/** registry 活记录（判活由调用方过滤后传入；行窗 id 是物理键，本模块不存储）。 */
+	records: { label: string; project: string; sessionId?: string; /** @internal — physical key */ windowId?: string }[];
 	aliveWindowIds: ReadonlySet<string>;
 	/** 投影 tabs（key=sessionId ?? label，2026-11-16 标签碰撞修复后行键为 sessionId）。 */
 	tabs: Map<string, ProjTabLite>;
