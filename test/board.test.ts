@@ -637,7 +637,7 @@ test("件三：人工投递（manual 标记）不计待处置——计数面排�
 	}
 });
 
-test("S1 搭便车：每次 input 始终附一份看板；无正文、无事件归因；看板字段随交付变化", async () => {
+test("S1 搭便车：首见附看板；无变化不重投（inject-judge 新语义）；看板字段随交付变化", async () => {
 	const h = makeLiveHarness();
 	const evDir = join(h.dir, "events", "test-ev");
 	mkdirSync(evDir, { recursive: true });
@@ -658,9 +658,9 @@ test("S1 搭便车：每次 input 始终附一份看板；无正文、无事件�
 		}));
 		seedDispatchedSnapshot(h.dir, "s-web2", "web-2");
 		await h.handlers.get("session_start")!({}, ctx);
-		// S1：第一次 input 也附看板（不是「有变化才附」）
+		// S1：第一次 input 附看板（首见，基线缺失 → first-sight）
 		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
-		assert.equal(h.sent.length, 1, "S1：每次回复都附看板");
+		assert.equal(h.sent.length, 1, "S1：首见附看板");
 		assert.equal(h.sent[0]!.customType, "tab-counts");
 		const first = h.sent[0] as unknown as { content: string; details?: { source?: string } };
 		assert.equal(first.details?.source, "input");
@@ -670,17 +670,16 @@ test("S1 搭便车：每次 input 始终附一份看板；无正文、无事件�
 		assert.match(first.content, /\|\s*web-2\s*\|/, "表格形态（2026-11-24 三视图归一）");
 		assert.match(first.content, /待处置 1/, "看板字段：待处置 N");
 		assert.doesNotMatch(first.content, /\[E1\]|正式回复（/, "无事件归因正文（v2：内容物只有看板）");
-		// 第二次 input：搭便车设计语义（board.ts:1423）——每条真人消息都重投现势
-		// 看板，不走呈现面判变门（fix/hitchhike-regression 单 2026-11-30：原「无变化
-		// 不重投」断言是 S2 回归形态，已被拆——原门把基线在身后的所有搭便车吞掉）。
+		// 第二次 input：inject-judge 新语义（2026-12-06 拍板，取代 72eab76 的
+		// 「每条真人消息都重投」）——无变化不投，搭便车走 judgeBoardInject 判变门。
 		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
-		assert.equal(h.sent.length, 2, "无变化也重投：搭便车不判变（用户在场即见现势看板）");
+		assert.equal(h.sent.length, 1, "无变化不投：搭便车判变（inject-judge 腿 1 新语义）");
 		// 新交付 → 看板字段变化（进 2 + 新摘要），正文仍不出现
 		appendFileSync(join(evDir, "events.jsonl"), evLine({ id: "e3", type: "deliver", tab: "web-2", sessionId: "s-web2", deliveryId: "d2", kind: "结论", summary: "第二件事完成" }) + "\n");
 		// 账面三态（拍板⑥）：契约在身（originSessionId=本会话）才入待处置；已注入 spawn 事件补契约标记
 		await h.handlers.get("input")!({ type: "input", text: "hi3", source: "interactive" }, ctx);
-		assert.equal(h.sent.length, 3, "变化 → 照发且基线推进");
-		const third = h.sent[2] as unknown as { content: string };
+		assert.equal(h.sent.length, 2, "变化 → 照发且基线推进");
+		const third = h.sent[1] as unknown as { content: string };
 		assert.match(third.content, /待处置 2/, "待处置 N 随交付增加");
 		assert.match(third.content, /第二件事完成/, "机械摘要进看板（S3）");
 	} finally {
