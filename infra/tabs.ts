@@ -7,7 +7,6 @@
  * labels are display-only and may be renamed by the user.
  */
 
-import { execFile } from "node:child_process";
 import { sanitizeLabel } from "../core/ui-util.ts";
 export { type WindowInfo } from "../core/tab-env.ts";
 import { type WindowInfo } from "../core/tab-env.ts";
@@ -16,118 +15,11 @@ export function insideTmux(env: Record<string, string | undefined> = process.env
 	return Boolean(env.TMUX);
 }
 
-/* ------------------------------------------------------------------ */
-/* Executor                                                            */
-/* ------------------------------------------------------------------ */
-
-export interface TmuxRunner {
-	(args: string[]): Promise<{ code: number; stdout: string; stderr: string }>;
-}
-
-/** Default runner: run tmux CLI. Errors are returned, not thrown (code != 0). */
-export const execTmux: TmuxRunner = (args) =>
-	new Promise((resolve) => {
-		execFile(
-			"tmux",
-			args,
-			{ timeout: 10_000, maxBuffer: 4 * 1024 * 1024 },
-			(err, stdout, stderr) => {
-				if (err && typeof err.code !== "number") {
-					// Spawn failure (ENOENT etc.): report as code 127-style failure.
-					resolve({ code: 127, stdout: String(stdout ?? ""), stderr: String(err.message) });
-					return;
-				}
-				resolve({
-					code: err ? Number(err.code ?? 1) : 0,
-					stdout: String(stdout ?? ""),
-					stderr: String(stderr ?? ""),
-				});
-			},
-		);
-	});
-
-/** 测试密封护栏（T7930 merge-hang 排查）：NODE_ENV=test 下拦 tmux **改动面**——
- *  session_start 收编链会 rename-window/set-option 到真实活窗（实测两次改掉本会话
- *  窗名），spawn/kill/swap/send-keys 同为真实副作用。只读查询（display-message /
- *  list-windows）放行：认领/身份链的 windowId 现查语义保真，且无副作用。
- *  PI_PPS_TEST_TMUX=1 显式解除密封（写面单测需真窗时）。 */
-const TMUX_MUTATION_SUBCOMMANDS = new Set(["rename-window", "set-option", "new-window", "kill-window", "swap-window", "select-window", "send-keys", "kill-pane", "split-window", "detach", "kill-session"]);
-function sealedRun(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-	if (process.env["NODE_ENV"] === "test" && process.env["PI_PPS_TEST_TMUX"] !== "1"
-		&& args.length > 0 && TMUX_MUTATION_SUBCOMMANDS.has(args[0])) {
-		return Promise.resolve({ code: 127, stdout: "", stderr: `tmux mutation sealed in tests (NODE_ENV=test; set PI_PPS_TEST_TMUX=1 to override): ${args[0]}` });
-	}
-	return execTmux(args);
-}
-
-export function makeTmux(runner: TmuxRunner = sealedRun) {
-	async function run(args: string[]): Promise<{ ok: boolean; stdout: string; stderr: string }> {
-		const r = await runner(args);
-		return { ok: r.code === 0, stdout: r.stdout, stderr: r.stderr };
-	}
-
-	return {
-		listWindows(): Promise<WindowInfo[]> {
-			return listWindows(run);
-		},
-		currentWindowId(): Promise<string | undefined> {
-			return currentWindowId(run);
-		},
-		spawnTab(opts: SpawnOptions): Promise<SpawnResult> {
-			return spawnTab(run, opts);
-		},
-		focusTab(windowId: string): Promise<boolean> {
-			return run(["select-window", "-t", windowId]).then((r) => r.ok);
-		},
-		swapTabs(current: string, target: string): Promise<boolean> {
-			return run(["swap-window", "-s", current, "-t", target]).then((r) => r.ok);
-		},
-		killTab(windowId: string): Promise<boolean> {
-			return run(["kill-window", "-t", windowId]).then((r) => r.ok);
-		},
-		/** 存量窗口名收编（拍板单④）：按 registry label 机械改名。 */
-		renameWindow(windowId: string, name: string): Promise<{ ok: boolean; stderr: string }> {
-			return run(["rename-window", "-t", windowId, name]).then((r) => ({ ok: r.ok, stderr: r.stderr }));
-		},
-		/** 窗口选项写（2026-11-24 拍板 7：rename 后关 automatic-rename 防tmux 覆盖窗名）。 */
-		setWindowOption(windowId: string, option: string, value: string): Promise<boolean> {
-			return run(["set-option", "-w", "-t", windowId, option, value]).then((r) => r.ok);
-		},
-		/** 单键（如 Escape：清空 composer / 中断排队输入）。 */
-		sendKeys(windowId: string, key: string): Promise<boolean> {
-			return run(["send-keys", "-t", windowId, key]).then((r) => r.ok);
-		},
-		readPane(windowId: string): Promise<string> {
-			return run(["capture-pane", "-p", "-t", windowId]).then((r) => r.stdout);
-		},
-		/** Paste multiline text (bracketed paste keeps newlines literal in the
-		 *  TUI composer) and then submit with Enter. */
-		async sendText(windowId: string, text: string, submit = true): Promise<boolean> {
-			// set-buffer takes the text as an argv entry (no shell), so newlines
-			// and quotes are safe. paste-buffer feeds the pane as a bracketed
-			// paste: the TUI keeps newlines literal instead of submitting.
-			const set = await run(["set-buffer", "--", text]);
-			if (!set.ok) return false;
-			const paste = await run(["paste-buffer", "-t", windowId]);
-			if (!paste.ok) return false;
-			if (!submit) return true;
-			const enter = await run(["send-keys", "-t", windowId, "Enter"]);
-			return enter.ok;
-		},
-		waitForPiReady(windowId: string, timeoutMs = 60_000): Promise<ReadyOutcome> {
-			return waitForPiReady(run, windowId, timeoutMs);
-		},
-		windowAlive(windowId: string): Promise<boolean> {
-			return windowAlive(run, windowId);
-		},
-		/** Single-shot screen classification for kickoff fallback decisions. */
-		probeScreenState(windowId: string): Promise<ScreenState> {
-			return probeScreenState(run, windowId);
-		},
-	};
-}
-
 export type ScreenState = "ready" | "blocked" | "unknown" | "gone";
+
+// Executor core moved to infra/tmux-adapter.ts (leg 2 part A): the runner
+// types remain importable from here for pure-function call sites only.
+export type { TmuxRunner, Tmux } from "./tmux-adapter.ts";
 
 /** One-shot window check: does the tmux window still exist and live? */
 export async function windowAlive(
@@ -159,7 +51,6 @@ export async function probeScreenState(
 	return BLOCKER_MARKERS.some((m) => text.includes(m)) ? "blocked" : "ready";
 }
 
-export type Tmux = ReturnType<typeof makeTmux>;
 
 /* ------------------------------------------------------------------ */
 /* list-windows                                                        */
@@ -300,21 +191,6 @@ export function buildNewWindowArgs(opts: SpawnOptions): string[] {
 		"#{window_id}\t#{pane_id}",
 		buildWindowCommand(opts),
 	];
-}
-
-async function spawnTab(
-	run: (args: string[]) => Promise<{ ok: boolean; stdout: string; stderr: string }>,
-	opts: SpawnOptions,
-): Promise<SpawnResult> {
-	const r = await run(buildNewWindowArgs(opts));
-	if (!r.ok) {
-		return { ok: false, message: `tmux new-window failed: ${r.stderr.trim() || r.stdout.trim()}` };
-	}
-	const [windowId, paneId] = r.stdout.trim().split("\t");
-	if (!windowId) {
-		return { ok: false, message: "tmux new-window returned no window id" };
-	}
-	return { ok: true, windowId, paneId, message: `spawned ${windowId}` };
 }
 
 /* ------------------------------------------------------------------ */

@@ -11,7 +11,7 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readdirSync, statSync } from "node:fs";
-import { makeTmux } from "./infra/tabs.ts";
+import { makeTmux, type Tmux } from "./infra/tmux-adapter.ts";
 import { openRegistry } from "./domain/registry.ts";
 
 import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, type PollingHandle } from "./delivery/mailbox.ts";
@@ -30,8 +30,8 @@ import { checkWindowIdIdentity, identityReceiptLine } from "./domain/liveness.ts
 import { resolveStateRoot } from "./domain/dispositions.ts";
 import { isTabIdRef, resolveTabIdRow, tabTerminatedError } from "./domain/tab-id.ts";
 
-/** tmux 门面（makeTmux 产物）的形状。 */
-export type TmuxApi = ReturnType<typeof makeTmux>;
+/** tmux 门面（adapter 侧 makeTmux 产物）的形状。 */
+export type TmuxApi = Tmux;
 /** 所有权注册表（openRegistry 产物）的形状。 */
 export type RegistryApi = ReturnType<typeof openRegistry>;
 

@@ -34,7 +34,8 @@ const WHITELIST_FILES = new Set([
 	"infra/attach.ts",
 	"infra/manage-scope.ts",
 	"infra/adopt-ticker.ts", // 内部 debugLog（PI_PPS_DEBUG 门控，默认静默）
-	"infra/tabs.ts", // tmux 层原始协议回执（"spawned @N"；调用方不示人）
+	"infra/tmux-adapter.ts", // tmux 层原始协议回执（"spawned @N"；调用方不示人）——腿 2 A 后执行器内核+协议回执同文件
+	"infra/tabs.ts", // 纯函数层残留 1：window disappeared reason（waitForPiReady 纯函数）
 	"domain/role.ts", // A 回显（setTabRole 三条：not-managed/excluded/vanished）
 	"context.ts", // A 回显（resolveManagedSocket / assertDownlinkTargetAnchored /
 	// factCheckTargetSession）+ label??windowId fallback
@@ -86,7 +87,8 @@ describe("winid-surface 结构闸门：白名单外不得把 windowId 插值进�
 			"infra/attach.ts": 5,
 			"infra/manage-scope.ts": 12,
 			"infra/adopt-ticker.ts": 2,
-			"infra/tabs.ts": 2,
+			"infra/tmux-adapter.ts": 1,
+			"infra/tabs.ts": 1,
 		// guard-unify 腿 B 补漏（拒绝文案窗 id 残留）：history-resolve / history-lineage /
 		// dead-tab-lookup / convocation-action / liveness / context 六文件插值已清零——
 		// 拒绝文案真身份 = T 号 + label，窗 id 不进文案（枚举表变更见 audit 文档变更行）。
