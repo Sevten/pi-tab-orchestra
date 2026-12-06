@@ -474,7 +474,7 @@ describe("特征化 · history-read", () => {
 
 	test("steward 豁免放行；普通 PM 他项目仍拒；逃生口 off 全放行；无 caller 身份拒", () => {
 		const stewardRows = [{ windowId: "@me", label: "steward", project: "/opt/workspace/steward", sessionId: ME, role: "pm" }]; // STEWARD_SCOPE 绑 PM 行（腿 B）
-		assert.deepEqual(checkHistoryLineage({ label: "steward" }, { callerSessionId: ME, registryRows: [...stewardRows as never, ...liveRows], env: {} }), { ok: true }, "steward 放行");
+		assert.deepEqual(checkHistoryLineage({ label: "steward" }, { callerSessionId: ME, registryRows: [...stewardRows as never, ...liveRows], env: {} }), { ok: true }, "steward allowed");
 		assert.equal(checkHistoryLineage({ label: "foreign-pm" }, { callerSessionId: ME, registryRows: liveRows, env: { PI_PPS_CONVOCATION_GUARD: "off" } }).ok, true, "off 放行");
 		assert.equal(checkHistoryLineage({ label: "tts-worker" }, { registryRows: liveRows, env: {} }).ok, false, "无调用者身份拒");
 	});
