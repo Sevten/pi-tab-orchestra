@@ -59,7 +59,7 @@ export function buildStewardLensText(
 	const allRows = registry
 		.load()
 		.filter((r) => !r.releasedAt)
-		.map((r) => ({ label: r.label, project: r.project, sessionId: r.sessionId, windowId: r.windowId }));
+		.map((r) => ({ label: r.label, project: r.project, sessionId: r.sessionId, /** @internal - physical key (adapter-only) */ windowId: r.windowId }));
 	const prepared = prepareBoard(allRows as never, {
 		tabMarkerPresent: dispatchedForm(selfTabRecordBySession(undefined)),
 		stewardRef: resolveStewardRef(entries as EntryLike[]),

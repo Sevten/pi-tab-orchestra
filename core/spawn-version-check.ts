@@ -194,7 +194,7 @@ async function probeAll(
 			probes.push({
 				sessionId: s.sessionId,
 				live: true,
-				...(typeof d.windowId === "string" ? { windowId: d.windowId } : {}),
+				...(typeof d.windowId === "string" ? { /** @internal - physical key (self-reported probe fact) */ windowId: d.windowId } : {}),
 				...(typeof d.paneId === "string" ? { paneId: d.paneId } : {}),
 				...(typeof d.version === "string" ? { version: d.version } : {}),
 			});
@@ -286,7 +286,7 @@ export function spawnVersionLogger(tag: string): (msg: string) => void {
  */
 export function makeSpawnVersionDeps(opts: {
 	tmux: {
-		listWindows(): Promise<{ windowId: string; paneId?: string }[]>;
+		listWindows(): Promise<{ /** @internal - physical key */ windowId: string; paneId?: string }[]>;
 	};
 	root: string;
 	notify?: (msg: string) => void;

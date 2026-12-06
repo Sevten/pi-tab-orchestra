@@ -880,7 +880,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
  * auto-adopted 行 label 漂移时按 label 匹配不上，role/来源叠注丢失。零 LLM。
  */
 export function annotateRegistrySource<R extends { label: string; /** @internal - physical key (adapter-only) */ windowId?: string; sessionId?: string | null }>(records: R[]): R[] {
-	let reg: { windowId: string; label: string; type?: string; manual?: boolean; role?: "pm" | "worker"; sessionFile?: string; sessionId?: string }[];
+	let reg: { /** @internal - physical key (adapter-only) */ windowId: string; label: string; type?: string; manual?: boolean; role?: "pm" | "worker"; sessionFile?: string; sessionId?: string }[];
 	try {
 		reg = openRegistry(registryPath()).load();
 	} catch {
