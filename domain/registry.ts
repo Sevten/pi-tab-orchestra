@@ -15,6 +15,8 @@ import type { WindowInfo } from "../core/tab-env.ts";
 import { ensureRowTabIdLocked } from "./tab-id.ts";
 
 export interface TabRecord {
+	/** @internal — physical tmux key; ONLY infra/tmux-adapter.ts may join on
+	 *  it (DESIGN-TMUX-ADAPTER §3.2). Consumption layers see PublicTabRecord. */
 	windowId: string;
 	/** Display label at spawn time (user may have renamed the window since). */
 	label: string;
@@ -65,6 +67,11 @@ export interface TabRecord {
 	 *  消失即作废，寻的报「已终止」）。老行无字段 = 惰性待发（首次触碰时分配）。 */
 	tabId?: string;
 }
+
+/** Public registry projection (DESIGN-TMUX-ADAPTER §3.2): the consumption
+ *  layer (domain/board/tools/dispatch/tests) reads rows WITHOUT the raw
+ *  tmux window id — it cannot store, join or print what it never sees. */
+export type PublicTabRecord = Omit<TabRecord, "windowId">;
 
 // 状态目录沿革：原用 pi-project-switcher 名，2026-11-24 停机窗口整体迁至
 // pi-tab-orchestra（A 方案无兼容层，旧名 env/路径已不识别）。

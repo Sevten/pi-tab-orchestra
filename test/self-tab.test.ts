@@ -84,8 +84,14 @@ describe("身份单账本：三形态谓词判定", () => {
 			assert.equal(dispatchedForm(self), false, "非派遣出生：纪律面按 origin 处理");
 		});
 	});
-	test("selfTabRecord：windowId 命中行 / 缺 windowId=null / 无行=null", () => {
-		withRows([row({ windowId: "@9", dispatched: true })], () => {
+	test("selfTabRecord：windowId 命中行 / 缺 windowId=null / 无行=null（经 adapter 注入，leg 2 C）", async () => {
+		const { FakeAdapter, withAdapterAsync } = await import("../infra/tmux-adapter.ts");
+		const rec = row({ windowId: "@9", dispatched: true });
+		const fake = new FakeAdapter();
+		// selfTabRecord 的窗 id 物理键 join 已收口 adapter.rowByWindowId：注入面同步。
+		(fake as unknown as { rowByWindowId(w: string): unknown }).rowByWindowId = (w: string) =>
+			w === "@9" ? rec : undefined;
+		await withAdapterAsync(fake, async () => {
 			assert.equal(selfTabRecord({ windowId: "@9" })?.record.dispatched, true);
 			assert.equal(selfTabRecord({}), null, "无 tmux/未探明 windowId = 非 tab 场地");
 			assert.equal(selfTabRecord({ windowId: "@nope" }), null);

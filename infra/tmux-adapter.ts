@@ -205,6 +205,10 @@ export interface TmuxAdapter {
 	/** list-windows raw executor shape for board ownership refresh (same exit
 	 *  code semantics as execTmux: code != 0 = unavailable). */
 	listWindowsRaw(): Promise<{ code: number; stdout: string; stderr: string }>;
+	/** Self-window identification join (the process's own tmux window probed
+	 *  at session_start): the ONE registry join by physical key the consumption
+	 *  layer may make, behind the adapter. */
+	rowByWindowId(windowId: string): TabRecord | undefined;
 }
 
 /* ------------------------------------------------------------------ */
@@ -302,6 +306,10 @@ export function liveSessionIdOfWindow(windowId: string): string | undefined {
 class RealTmuxAdapter implements TmuxAdapter {
 	private tmux = makeTmux();
 
+	rowByWindowId(windowId: string): TabRecord | undefined {
+		return registryRowsRaw().find((t) => t.windowId === windowId);
+	}
+
 	resolve(ref: { tabId: string } | { sessionId: string } | { label: string }): Handle | undefined {
 		const rows = registryRowsRaw();
 		let row: TabRecord | undefined;
@@ -379,6 +387,10 @@ export interface FakeCallLog {
 export class FakeAdapter implements TmuxAdapter {
 	private windows: Map<string, FakeWindow>;
 	log: FakeCallLog = { sendKeys: [], kill: [], rename: [], sendText: [] };
+
+	rowByWindowId(windowId: string): TabRecord | undefined {
+		return registryRowsRaw().find((t) => t.windowId === windowId);
+	}
 
 	constructor(windows: FakeWindow[] = []) {
 		this.windows = new Map(windows.map((w) => [w.tabId, w]));
@@ -483,6 +495,9 @@ export class FakeAdapter implements TmuxAdapter {
  * names/alive state inject a FakeAdapter via withAdapter().
  */
 class SealedAdapter implements TmuxAdapter {
+	rowByWindowId(): TabRecord | undefined {
+		return undefined;
+	}
 	resolve(): Handle | undefined {
 		return undefined;
 	}
