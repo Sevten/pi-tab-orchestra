@@ -22,6 +22,7 @@ import { debugLog } from "../core/debug.ts";
 import { loadDeliveryLedger, recordDelivery, saveDeliveryLedger, withDeliveryLedgerLock } from "../domain/dispositions.ts";
 import { readSessionReading, clipMessage } from "../domain/session-reader.ts";
 import { sameRepo, type SameRepoDeps } from "../domain/repo-identity.ts";
+import { projectOf } from "../domain/project-manifest.ts";
 import { collectEvidence, execGit, type GitRunner } from "../domain/evidence.ts";
 import { findLastEnter, type EntryLike } from "../core/breadcrumbs.ts";
 import type { TabMarker } from "../dispatch/dispatch.ts";
@@ -138,17 +139,20 @@ export interface DeliveryRegistryLike {
 }
 
 /**
- * 归属投递目标解析（origin-retire 单；delivery-routing-fix 单 2026-12-06 寻址归一）：
- * tab 活记录不再携带出身，投递收件人 =「tab 归属项目 → 该项目现任 PM 会话」的
- * 确定映射（一项目一 PM 硬规则）。
- *   - 命中：与工人归属同仓（sameRepo：枢纽根⇄code/ 嵌套归一 + worktree 归一）
- *     且 role=pm 且未释放（releasedAt 缺）的现行行 → 其 sessionId
- *     （delivery-routing-fix 病灶修复：原裸字符串比较 basename 归属 vs 全路径
+ * 归属投递目标解析（origin-retire 单；delivery-routing-fix 单 2026-12-06 寻址归一；
+ * manifest 腿 2 收编）：tab 活记录不再携带出身，投递收件人 =「tab 归属项目 → 该
+ * 项目现任 PM 会话」的确定映射（一项目一 PM 硬规则）。
+ *   - 主判据：声明解析身份相等——projectOf(工人) 与 projectOf(PM 行) 同一枢纽且
+ *     非 undefined（declaredHubMatch；枢纽根⇄code/⇄worktree 同一声明域）
+ *   - 回落（闸门 1 白名单，任务书⑤）：任一侧无声明（老枢纽不迁）→ sameRepo
+ *     （枢纽根⇄code/ 嵌套归一 + worktree 归一），行为与 manifest 落地前等价。
+ *     This is the ONLY sanctioned sameRepo attribution use outside dir-lock;
+ *     gate-1 scan lists it explicitly.
+ *   - （delivery-routing-fix 病灶修复：原裸字符串比较 basename 归属 vs 全路径
  *     PM 行永不相等 → 12-02 后 code/ 工人投递 100% dead-letter 静默丢失）
- *   - 同仓多 PM 行：视为同一项目的多窗，取遍历序首个命中（可接受）；跨仓
- *     sameRepo 不可能命中（签名交集/嵌套前缀都不成立），无需担心误投他项目
- *   - 无 PM 在位：返回 null —— 调用方 dead-letter（入账留痕 + ⚠ 事件，
- *     delivery-routing-fix 单②）并留痕 no-active-pm 事件（fail-closed，诚实降级）
+ *   - 多 PM 行命中：视为同一项目的多窗，取遍历序首个命中（可接受）
+ *   - 无 PM 在位：返回 null —— 调用方 dead-letter（入账留痕 + ⚠ 事件）并留痕
+ *     no-active-pm 事件（fail-closed，诚实降级）
  *   - registry 失明/异常由调用方注入面兜住（本函数不读盘）
  * PM 换人零迁移成本：归属只记项目，收件人每次投递现查现行 PM。
  * deps：sameRepo 注入面（git runner / realpath 可替，测试免真跑 git；缺省 =
@@ -160,12 +164,16 @@ export function resolveDeliveryTarget(
 	deps?: SameRepoDeps,
 ): string | null {
 	if (!registry || !tabRecord?.project) return null;
+	const workerId = projectOf(tabRecord.project!);
 	const pm = registry.tabs.find(
-		(t) =>
-			t.role === "pm" &&
-			!t.releasedAt &&
-			Boolean(t.project) &&
-			sameRepo(tabRecord.project!, t.project!, deps),
+		(t) => {
+			if (t.role !== "pm" || t.releasedAt || !t.project) return false;
+			// Primary: declared identity equality (both sides resolved).
+			if (workerId !== undefined && projectOf(t.project) === workerId) return true;
+			// Fallback (gate-1 whitelist, taskbook item 5): undeclared hub rows -
+			// sameRepo keeps today's routing for hubs without a declaration.
+			return workerId === undefined && sameRepo(tabRecord.project!, t.project, deps);
+		},
 	);
 	return pm?.sessionId ?? null;
 }
