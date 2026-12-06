@@ -54,10 +54,11 @@ export function selfIdentityOf(record: TabRecord): SelfTabIdentity {
  * patch/adopt 变更天然生效，不需要失效机制）。
  */
 export function selfTabRecord(opts?: {
-	windowId?: string;
+	/** physical tmux key of THIS process's window (probed at session_start) */
+	tmuxWindowId?: string;
 	registryFile?: string;
 }): SelfTabIdentity | null {
-	const windowId = opts?.windowId;
+	const windowId = opts?.tmuxWindowId;
 	if (!windowId) return null;
 	try {
 		// Physical join behind the adapter (leg 2 part C): the consumption layer

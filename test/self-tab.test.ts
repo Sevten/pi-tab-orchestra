@@ -92,9 +92,9 @@ describe("身份单账本：三形态谓词判定", () => {
 		(fake as unknown as { rowByWindowId(w: string): unknown }).rowByWindowId = (w: string) =>
 			w === "@9" ? rec : undefined;
 		await withAdapterAsync(fake, async () => {
-			assert.equal(selfTabRecord({ windowId: "@9" })?.record.dispatched, true);
-			assert.equal(selfTabRecord({}), null, "无 tmux/未探明 windowId = 非 tab 场地");
-			assert.equal(selfTabRecord({ windowId: "@nope" }), null);
+			assert.equal(selfTabRecord({ tmuxWindowId: "@9" })?.record.dispatched, true);
+			assert.equal(selfTabRecord({}), null, "无 tmux/未探明 physical key = 非 tab 场地");
+			assert.equal(selfTabRecord({ tmuxWindowId: "@nope" }), null);
 		});
 	});
 	test("markerFromIdentity：行 → 面包屑入参（mailbox 齐全；出身坐标退役留空）", () => {

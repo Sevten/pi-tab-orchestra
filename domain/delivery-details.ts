@@ -22,6 +22,7 @@ import { readEvents, resolveEventsRoot } from "../core/events.ts";
 
 /** 装配所需的最小 registry 行形状。 */
 export interface EnvelopeRegistryRow {
+	/** @internal — physical key; consumers never join on it (adapter-only) */
 	windowId: string;
 	label: string;
 	sessionFile?: string;

@@ -30,6 +30,7 @@ import { productionFacts } from "./relation-facts.ts";
 
 /** registry 行的只读投影（TabRecord 子集，测试可注入）。 */
 export interface ActionRegistryRow {
+	/** @internal — physical key; consumers never join on it (adapter-only) */
 	windowId: string;
 	label?: string;
 	project?: string;

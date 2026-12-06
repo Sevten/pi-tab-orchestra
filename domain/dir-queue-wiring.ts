@@ -32,6 +32,7 @@ import { emitEvent } from "../core/events.ts";
 
 /** 被检 tab 的最小行面（registry reconcile 产物兼容子集）。 */
 export interface LockableTab {
+	/** @internal — physical key; consumers never join on it (adapter-only) */
 	windowId: string;
 	label?: string;
 	sessionId?: string;

@@ -501,8 +501,14 @@ export async function runRoute(
 		// resolveRouteTarget 的 routeRoleEligible 捷径已报错，不会到这。
 		if (!isDirectAddressing && !rolePm && resolved.ok) {
 			const holder = pmRoleHolder(records, resolved.record.project);
-			if (holder && holder.windowId !== resolved.record.windowId) {
-				const re = resolveRouteTarget(records, holder.windowId, aliveWindowIds);
+			// identity compare (physical windowId never joins here): T-number first,
+			// then sessionId, then label — the registry identity keys.
+			const sameRow = (a: typeof holder, b: TabRecord): boolean =>
+				(a?.tabId !== undefined && b.tabId !== undefined && a.tabId === b.tabId) ||
+				(a?.sessionId !== undefined && b.sessionId !== undefined && a.sessionId === b.sessionId) ||
+				a?.label === b?.label;
+			if (holder && !sameRow(holder, resolved.record)) {
+				const re = resolveRouteTarget(records, holder.tabId ?? holder.sessionId ?? holder.label ?? "", aliveWindowIds);
 				if (re.ok) {
 					resolved = re; // 用 PM 行重算 target（下方分支照常执行）
 					record = resolved.record;
