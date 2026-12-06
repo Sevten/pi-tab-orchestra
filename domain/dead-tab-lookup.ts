@@ -25,7 +25,8 @@ import type { TabRecord } from "./registry.ts";
 
 /** 死 tab 身份定位结果（两源可空，至少 label 或 sessionId 其一在才算命中）。 */
 export interface DeadTabIdentity {
-	windowId: string;
+	/** physical tmux key (internal; never shown as identity) */
+	tmuxWindowId: string;
 	label?: string;
 	/** registry 行 T 号（呈现用；窗 id 不进文案）。 */
 	tabId?: string;
@@ -78,8 +79,8 @@ export function formatDeadTabMessage(hit: DeadTabIdentity): string {
  * 注意：id 段只是机械前缀匹配（下行 id 内嵌的目标窗数字段），不是语义推断；
  * 多封命中取 at 最新。
  */
-function readDownlinkByIdentity(mailboxDir: string, windowId: string): DeadTabIdentity | null {
-	const num = windowId.replace(/^@/, "");
+function readDownlinkByIdentity(mailboxDir: string, tmuxWindowId: string): DeadTabIdentity | null {
+	const num = tmuxWindowId.replace(/^@/, "");
 	if (!/^\d+$/.test(num)) return null;
 	let best: { at: string; hit: DeadTabIdentity } | null = null;
 	try {
@@ -92,7 +93,7 @@ function readDownlinkByIdentity(mailboxDir: string, windowId: string): DeadTabId
 				};
 				if (!env?.targetSessionId || !env.sender?.label) continue;
 				const hit: DeadTabIdentity = {
-					windowId,
+					tmuxWindowId,
 					label: env.sender.label,
 					sessionId: env.targetSessionId,
 					...(env.sender.project ? { project: env.sender.project } : {}),
@@ -117,20 +118,21 @@ function readDownlinkByIdentity(mailboxDir: string, windowId: string): DeadTabId
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // 事件按 sessionId（行内派生或事件流 windowId 命中）或精确 label 匹配
 export function findDeadTabIdentity(
-	windowId: string,
+	/** physical tmux key (internal; resolved upstream) */
+	tmuxWindowId: string,
 	registryRows: TabRecord[],
 	events: TabEvent[],
 ): DeadTabIdentity | null {
-	const row = registryRows.find((r) => r.windowId === windowId);
+	const row = registryRows.find((r) => r.windowId === tmuxWindowId);
 	const label = row?.label;
 	const sessionId = row?.sessionId ?? (row?.sessionFile ? sessionIdFromSessionFile(row.sessionFile) : undefined);
 	if (!label && !sessionId) {
 		// 第三条身份源：事件流按 windowId 直接命中（历史事件曾带 windowId 的记录）。
-		const byWindow = events.find((e) => typeof e.windowId === "string" && e.windowId === windowId);
+		const byWindow = events.find((e) => typeof e.windowId === "string" && e.windowId === tmuxWindowId);
 		if (byWindow) {
 			const widTerminalType = byWindow.type === "close" || byWindow.type === "exit" ? byWindow.type : null;
 			const hit: DeadTabIdentity = {
-				windowId,
+				tmuxWindowId,
 				...(byWindow.tab ? { label: byWindow.tab } : {}),
 				...(byWindow.sessionId ? { sessionId: byWindow.sessionId } : {}),
 				...(typeof byWindow.project === "string" ? { project: byWindow.project } : {}),
@@ -149,7 +151,7 @@ export function findDeadTabIdentity(
 		// 历史，不虚构）。找不到即真未知窗口 → null（裸报错兜底）。
 		const envMailbox = parseDownlinkEnv(process.env[DOWNLINK_ENV_VAR])?.mailbox;
 		const mailboxDir = envMailbox ?? MAILBOX_DIR;
-		const dl = readDownlinkByIdentity(mailboxDir, windowId);
+		const dl = readDownlinkByIdentity(mailboxDir, tmuxWindowId);
 		return dl;
 	}
 	// 该会话/label 最新的终态事件（close 优先于 exit：close 是 origin 处置真值；
@@ -160,7 +162,7 @@ export function findDeadTabIdentity(
 		.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
 		.pop();
 	return {
-		windowId,
+		tmuxWindowId,
 		...(label ? { label } : {}),
 		...(sessionId ? { sessionId } : {}),
 		...(row?.tabId ? { tabId: row.tabId } : {}),

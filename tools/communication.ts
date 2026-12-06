@@ -99,12 +99,12 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 	 * 日志 close/exit，能定位目标会话身份则返回结构化建议（三选一）替代裸报错；
 	 * 定位不到（真未知窗口）返回 null，调用方沿用原报错。只读，不复活不寄存。
 	 */
-	const deadTabError = (windowId: string, tabs: { windowId: string; label?: string; sessionFile?: string; sessionId?: string }[]): string | null => {
+	const deadTabError = (tmuxWindowId: string, tabs: { windowId: string; label?: string; sessionFile?: string; sessionId?: string }[]): string | null => {
 		// 先看 reconcile 后的活行集——行在但无 socket 身份是另一条报错路径，不混入。
-		if (tabs.some((t) => t.windowId === windowId)) return null;
+		if (tabs.some((t) => t.windowId === tmuxWindowId)) return null;
 		try {
 			const all = openRegistry().load();
-			const hit = findDeadTabIdentity(windowId, all, readAllTabEvents(resolveStateRoot()));
+			const hit = findDeadTabIdentity(tmuxWindowId, all, readAllTabEvents(resolveStateRoot()));
 			return hit ? formatDeadTabMessage(hit) : null;
 		} catch {
 			return null; // 身份查证失败：裸报错兜底，不虚构
