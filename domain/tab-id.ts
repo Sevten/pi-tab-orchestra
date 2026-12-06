@@ -198,8 +198,9 @@ export function resolveTabIdRow(rows: TabIdRow[], tabId: string): TabIdResolutio
 	const hit = rows.find(
 		(r) => r.tabId === tabId && r.terminated !== true && !r.releasedAt,
 	);
-	const wid = hit?.windowId;
-	if (!hit || !wid) return null;
+	if (!hit) return null;
+	const wid: string = hit.windowId ?? "";
+	if (!wid) return null;
 	return { row: hit, tmuxWindowId: wid, label: hit.label };
 }
 
