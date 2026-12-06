@@ -38,7 +38,8 @@ import {
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
 export { resolveStewardRef };
 import type { ExtensionState, RegistryApi, TmuxApi } from "../context.ts";
-import { rowByPhysicalKey, type TabRecord } from "../domain/registry.ts";
+import { physicalKeyOf, rowByPhysicalKey, type TabRecord } from "../domain/registry.ts";
+import { windowIsDead, windowKeyOf } from "../core/tab-env.ts";
 import {resolveRole, roleSetPatch, tabRef} from "../domain/role.ts";
 import { pmRoleHolder } from "../core/guards.ts";
 import { demoteExistingPmRoles } from "./spawn.ts";
@@ -458,9 +459,9 @@ export async function runRoute(
 	const windows = await deps.tmux.listWindows();
 	// Alive identity set (tabId) built behind the physical filter — the raw key
 	// never escapes this expression (gate 2 scan 3).
-	const aliveKeys = new Set(windows.filter((w) => !w.dead).map((w) => w.windowId));
+	const aliveKeys = new Set(windows.filter((w) => !windowIsDead(w)).map((w) => windowKeyOf(w)));
 	const aliveWindowIds = new Set(
-		records.filter((r) => aliveKeys.has(r.windowId)).map((r) => r.tabId ?? ""),
+		records.filter((r) => aliveKeys.has(physicalKeyOf(r) ?? "")).map((r) => r.tabId ?? ""),
 	);
 	// pane id 预翻译退役（窗 id 退役单 2026-12-01）：pane id 不再翻译，交给 resolveRouteTarget
 	// fail-closed 拒绝。T 号不在预翻译（解析层现查）。
@@ -504,7 +505,9 @@ export async function runRoute(
 	}
 	if (resolved.ok) {
 		let record = resolved.record;
-		if (deps.self.windowId && record.windowId === deps.self.windowId) {
+		// Self-window identity compare via the Layer-1 controlled exit (gate 2 scan 3).
+		const selfKey = physicalKeyOf(deps.self);
+		if (selfKey && physicalKeyOf(record) === selfKey) {
 			return { ok: false, message: "Error: target is the current window — the user is already talking to this session." };
 		}
 	// 方案甲①：路径寻址且项目多活窗含 PM → 自动选 PM（pmRoleHolder 与
@@ -571,7 +574,7 @@ export async function runRoute(
 		const provision = deps.provision;
 		if (!provision) return { ok: false, message: "Error: auto-provision unavailable in this context." };
 		const prov = await provision(provisioned1.plan);
-		if (!prov.ok || !prov.windowId) {
+		if (!prov.ok || !physicalKeyOf(prov)) {
 			return { ok: false, message: `Error: auto-provision failed (${provisioned1.plan.mode} ${provisioned1.plan.targetCwd}) — ${prov.message}` };
 		}
 		provisioned = provisioned1.plan.mode;
@@ -581,19 +584,19 @@ export async function runRoute(
 			project: roleProject,
 			...(prov.sessionId ? { sessionId: prov.sessionId } : {}),
 			...(prov.sessionFile ? { file: prov.sessionFile } : {}),
-			/** @internal - physical key (adapter-only) */ windowId: prov.windowId,
+			windowId: physicalKeyOf(prov),
 		};
 		// fresh-role 显式建管家写点（tab_spawn role:"pm" 同款）：供给成功后写
 		// role:"pm"（last-write-wins）+ 事件留痕。
 		if (rolePm) {
-			const patched = deps.registry.patch(target.windowId!, roleSetPatch("pm"));
+			const patched = deps.registry.patch(physicalKeyOf(target) ?? "", roleSetPatch("pm"));
 			emitEvent({
 				type: "system",
 				subtype: "role-set",
 				tab: target.label,
 				project: roleProject,
 				...(prov.sessionId ? { sessionId: prov.sessionId } : {}),
-				/** @internal - physical key (adapter-only) */ windowId: prov.windowId,
+				windowId: physicalKeyOf(prov),
 				action: "pm",
 				from: { role: "pm", source: "pinned" },
 				to: patched ? resolveRole(patched) : { role: "pm", source: "explicit" },
@@ -622,8 +625,8 @@ export async function runRoute(
 	// 假成功。纯切现场（go 形态）无落信，不在此扩口径（送达另一层——活窗但无
 	// ctl——按现状保留）。
 	if (hasMessage && deps.registryRowOf) {
-		const row = deps.registryRowOf(target.windowId!);
-		const anchorError = assertDownlinkTargetAnchored(row ? [row] : [], target.windowId!, targetSessionId);
+		const row = deps.registryRowOf(physicalKeyOf(target) ?? "");
+		const anchorError = assertDownlinkTargetAnchored(row ? [row] : [], physicalKeyOf(target) ?? "", targetSessionId);
 		if (anchorError)
 			return {
 				ok: false,
@@ -696,7 +699,7 @@ export async function runRoute(
 	}, { text: hasMessage ? plan.message! : "" });
 
 	// 焦点直达：单次 select-window，不经过任何第三方窗口
-	const focused = await deps.tmux.focusTab(target.windowId!);
+	const focused = await deps.tmux.focusTab(physicalKeyOf(target) ?? "");
 
 	const lines = [
 		`Routed to ${target.label} (${target.project})${provisioned ? ` — session auto-provisioned (${provisioned === "adopt" ? "adopted latest session, memory preserved" : "fresh spawn, no task book"})` : ""}.`,
@@ -799,13 +802,13 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 			project: depsCtx.cwd,
 			sessionId: depsCtx.sessionManager.getSessionId(),
 			file: depsCtx.sessionManager.getSessionFile(),
-			/** @internal - physical key (adapter-only) */ windowId: s.myTmuxWindowId,
+			windowId: s.myTmuxWindowId,
 		},
 		appendRouteEntry: (type, data) => pi.appendEntry(type, data),
 		// A 项（2026-11-20）：发件真身校验的 registry 行读点（单行即时读，非
 		// 派遣时的 records 快照——建管家路径供给后的行必须现读）。
 		registryRowOf: (tmuxWindowId: string) =>
-			s.registry.load().find((r) => r.windowId === tmuxWindowId),
+			rowByPhysicalKey(s.registry.load(), tmuxWindowId),
 		// 回发弹确认读点（2026-11-22 d953bcc 条目②）：本会话条目 → resolveRouteBack。
 		routeBackEntries: () => depsCtx.sessionManager.getEntries(),
 		// P1 1.3 默认供给：复用 runDispatch（tab_spawn 机制，不改语义）。
@@ -825,8 +828,8 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 					file: depsCtx.sessionManager.getSessionFile(),
 				},
 			);
-			if (!res.ok || !res.windowId) return { ok: false, message: res.message };
-			const rec = s.registry.load().find((r) => r.windowId === res.windowId);
+			if (!res.ok || !physicalKeyOf(res)) return { ok: false, message: res.message };
+			const rec = rowByPhysicalKey(s.registry.load(), physicalKeyOf(res));
 			const ident = rec?.sessionId
 				? { sessionId: rec.sessionId }
 				: rec?.sessionFile

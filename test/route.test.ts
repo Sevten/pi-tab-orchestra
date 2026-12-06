@@ -92,9 +92,9 @@ function rec(over: Partial<TabRecord> = {}): TabRecord {
 	//（旧启发式对干净会话判 pm 的等价显式形态）；worker 场景由调用处覆盖。
 	return {
 		windowId: "@1",
-		// tabId derived from the window token so alive identity sets can use the same token (gate 2 scan 3 fixtures)
-		tabId: `T${("@1" in over ? over.windowId! : "@1").slice(1)}`,
 		...over,
+		// tabId derived from the window token so alive identity sets can reuse the
+		// same tokens (gate 2 scan 3 fixtures); explicit tabId overrides still win.
 		tabId: over.tabId ?? `T${(over.windowId ?? "@1").slice(1)}`,
 		label: "proj-a-abc123",
 		project: "/proj/a",
