@@ -20,7 +20,7 @@
 
 import { emitEvent } from "../core/events.ts";
 import { sanitizeLabel } from "../core/ui-util.ts";
-import {type TabRecord} from "./registry.ts";
+import { physicalKeyOf, rowByPhysicalKey, type TabRecord } from "./registry.ts";
 import {resolveRole} from "./role.ts";
 
 /**
@@ -112,7 +112,9 @@ export function backfillOwnIdentity(deps: BackfillDeps, facts: OwnIdentityFacts)
 	if (!facts.tmuxWindowId) return { backfilled: false, reason: "no-window-id" };
 	if (!facts.sessionId) return { backfilled: false, reason: "no-session-id" };
 	const rows = deps.registryLoad();
-	const record = rows.find((t) => t.windowId === facts.tmuxWindowId);
+	// Row lookup by this process's physical window key via the Layer-1
+	// controlled join exit (gate 2 scan 3).
+	const record = rowByPhysicalKey(rows, facts.tmuxWindowId) as TabRecord | undefined;
 	if (!record) return { backfilled: false, reason: "no-row" };
 	const rowSid = typeof record.sessionId === "string" ? record.sessionId.trim() : "";
 	if (rowSid && rowSid !== facts.sessionId) {
@@ -171,9 +173,8 @@ export function emitBackfillEvent(
 			tab: record.label,
 			...(record.project ? { project: record.project } : {}),
 			sessionId,
-			// physical key write into the registry row (rows are the adapter's data; this
-		// module produces rows, it never joins on the key).
-		/** @internal - physical key (adapter-only joins) */ windowId: record.windowId,
+			// event-record physical key via the Layer-1 controlled exit (gate 2 scan 3)
+			windowId: physicalKeyOf(record),
 			by,
 		},
 		...(stateRoot ? [{ stateRoot }] : []),
@@ -198,9 +199,8 @@ export function emitReanchorEvent(
 		...(record.project ? { project: record.project } : {}),
 		...(record.sessionId ? { oldSessionId: record.sessionId } : {}),
 		sessionId,
-		// physical key write into the registry row (rows are the adapter's data; this
-		// module produces rows, it never joins on the key).
-		/** @internal - physical key (adapter-only joins) */ windowId: record.windowId,
+		// event-record physical key via the Layer-1 controlled exit (gate 2 scan 3)
+		windowId: physicalKeyOf(record),
 		by: "re-anchor",
 		},
 		...(stateRoot ? [{ stateRoot }] : []),
@@ -232,7 +232,7 @@ export function backfillForRoleWrite(
 	if (!facts.tmuxWindowId || facts.tmuxWindowId !== targetWindowId) {
 		// 他窗：本进程对目标窗的会话事实无第一手知识，不猜。
 		const rows = deps.registryLoad();
-		const rec = rows.find((t) => t.windowId === targetWindowId);
+		const rec = rowByPhysicalKey(rows, targetWindowId) as TabRecord | undefined;
 		const bare = rec && !(typeof rec.sessionId === "string" && rec.sessionId.trim() !== "");
 		if (bare) {
 			return {
@@ -291,8 +291,9 @@ export function buildSelfClaimRow(facts: {
 }): TabRecord {
 	const now = facts.now ?? new Date().toISOString();
 	return {
-		// physical key write into the registry row (rows are the adapter's data).
-		/** @internal - physical key (adapter-only joins) */ windowId: facts.tmuxWindowId,
+		// physical key write into the registry row (rows are the adapter's data),
+		// via the Layer-1 controlled exit (gate 2 scan 3)
+		windowId: facts.tmuxWindowId,
 		label: sanitizeLabel(facts.windowName ? stripWindowNamePrefixes(facts.windowName) : "pi"),
 		project: facts.cwd,
 		sessionId: facts.sessionId,
@@ -314,7 +315,7 @@ export function selfClaimRow(
 	facts: Parameters<typeof buildSelfClaimRow>[0],
 	opts?: { stateRoot?: string },
 ): { claimed: boolean; record: TabRecord; reason: "claimed" | "already-present" } {
-	const existing = registry.load().find((t) => t.windowId === facts.tmuxWindowId);
+	const existing = rowByPhysicalKey(registry.load(), facts.tmuxWindowId) as TabRecord | undefined;
 	if (existing) return { claimed: false, record: existing, reason: "already-present" };
 	const record = buildSelfClaimRow(facts);
 	registry.upsert(record);
@@ -325,8 +326,8 @@ export function selfClaimRow(
 			tab: record.label,
 			...(record.project ? { project: record.project } : {}),
 			sessionId: facts.sessionId,
-			// physical key write into the registry row (rows are the adapter's data).
-		/** @internal - physical key (adapter-only joins) */ windowId: facts.tmuxWindowId,
+			// physical key into the event record via the Layer-1 controlled exit (gate 2 scan 3)
+			windowId: facts.tmuxWindowId,
 			by: "session_start",
 		},
 		...(opts?.stateRoot ? [{ stateRoot: opts.stateRoot }] : []),
@@ -495,7 +496,7 @@ export async function renameOwnWindowToLabel(
 	facts: { tmuxWindowId: string | undefined; index?: number },
 ): Promise<RenameOutcome> {
 	if (!facts.tmuxWindowId) return { named: false, reason: "no-window-id" };
-	const rec = registryLoad().find((t) => t.windowId === facts.tmuxWindowId);
+	const rec = rowByPhysicalKey(registryLoad(), facts.tmuxWindowId) as TabRecord | undefined;
 	if (!rec) return { named: false, reason: "no-row" };
 	const target = recalcWindowName(rec, facts.tmuxWindowId);
 	if (!target) return { named: false, reason: "no-label" };

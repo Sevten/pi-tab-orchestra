@@ -54,7 +54,7 @@ const rec = (over: Partial<TabRecord>): TabRecord => ({
 
 test("② pmRolesToDemote（阶段一）：role=pm 管家入选；缺省/worker、已 released、他项目、排除窗不入", () => {
 	const tabs = [
-		rec({ windowId: "@1", label: "pinned-pm", role: "pm" }),
+		rec({ windowId: "@1", tabId: "T1", label: "pinned-pm", role: "pm" }),
 		rec({ windowId: "@3", label: "no-field" }), // 无字段缺省 worker，不降
 		rec({ windowId: "@4", label: "released", role: "pm", releasedAt: "x" }),
 		rec({ windowId: "@5", label: "other-project", role: "pm", project: "/proj/c" }),
@@ -62,7 +62,8 @@ test("② pmRolesToDemote（阶段一）：role=pm 管家入选；缺省/worker�
 	const hits = pmRolesToDemote(tabs, "/proj/b/", undefined);
 	assert.deepEqual(hits.map((h) => h.windowId), ["@1"]);
 	// 排除窗（新建管家本身）
-	assert.deepEqual(pmRolesToDemote(tabs, "/proj/b", "@1").map((h) => h.windowId), []);
+	// Exclude by row identity (tabId) — gate 2 scan 3: physical key joins retired.
+	assert.deepEqual(pmRolesToDemote(tabs, "/proj/b", "T1").map((h) => h.windowId), []);
 });
 
 /* ③ 守门认显式角色 ---------------------------------------------------------- */

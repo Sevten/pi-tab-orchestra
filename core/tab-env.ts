@@ -259,14 +259,15 @@ export const MAILBOX_INTERVAL_ENV_VAR = "PI_TAB_ORCHESTRA_MAILBOX_INTERVAL_MS";
  * in the gate 2 test rationale.
  */
 
-/** Read a row's physical key (controlled exit; never join on it downstream). */
-export function physicalKeyOf(row: { windowId?: string }): string | undefined {
-	return row.windowId;
-}
-
 /** Build a row-like object carrying a physical key (controlled write exit). */
 export function rowWithPhysicalKey<T extends object>(rest: T, key: string): T & { windowId: string } {
 	return { ...rest, windowId: key };
+}
+
+/** Read an event record's physical window key (controlled exit; event layer
+ *  carries the key as a protocol field, consumers must not join on it raw). */
+export function eventPhysicalKeyOf(e: { windowId?: unknown } | Record<string, unknown>): string | undefined {
+	return typeof (e as { windowId?: unknown }).windowId === "string" ? (e as { windowId?: string }).windowId : undefined;
 }
 
 /** Extract the physical key from a tmux WindowInfo (controlled exit). */

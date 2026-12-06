@@ -18,6 +18,7 @@
  */
 
 import type { EntryLike } from "../core/breadcrumbs.ts";
+import { physicalKeyOf } from "./registry.ts";
 import { readEvents, resolveEventsRoot } from "../core/events.ts";
 
 /** 装配所需的最小 registry 行形状。 */
@@ -112,9 +113,11 @@ export function assembleEnvelopeFacts(
 			(Boolean(i.sessionIdOf) && Boolean(t.sessionFile) && i.sessionIdOf!(t.sessionFile!) === i.tabSessionId),
 	);
 	const byLabel = deps.registryRows.find((t) => t.label === i.tabLabel);
+	// Physical key extraction via the Layer-1 controlled exit (gate 2 scan 3).
+	const physKey = (bySession && physicalKeyOf(bySession)) ?? (byLabel && physicalKeyOf(byLabel));
 	const snap = deps.readSnapshot(i.tabSessionId);
 	const facts: EnvelopeFacts = {
-		...(bySession?.windowId ? { tmuxWindowId: bySession.windowId } : byLabel?.windowId ? { tmuxWindowId: byLabel.windowId } : {}),
+		...(physKey ? { tmuxWindowId: physKey } : {}),
 		...(snap?.phase ? { phase: snap.phase } : {}),
 		...(snap?.model ? { model: snap.model } : {}),
 		...(typeof snap?.turnCount === "number" && Number.isFinite(snap.turnCount) ? { turn: snap.turnCount } : {}),

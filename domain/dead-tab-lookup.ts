@@ -20,8 +20,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { readEvents, resolveEventsRoot, UNKNOWN_PROJECT_SLUG, DEGRADED_DIR_NAME, type TabEvent } from "../core/events.ts";
 import { sessionIdFromSessionFile, STATE_ROOT } from "./snapshot.ts";
-import { DOWNLINK_ENV_VAR, MAILBOX_DIR, parseDownlinkEnv } from "../core/tab-env.ts";
-import type { TabRecord } from "./registry.ts";
+import { DOWNLINK_ENV_VAR, eventPhysicalKeyOf, MAILBOX_DIR, parseDownlinkEnv } from "../core/tab-env.ts";
+import { rowByPhysicalKey, type TabRecord } from "./registry.ts";
 
 /** 死 tab 身份定位结果（两源可空，至少 label 或 sessionId 其一在才算命中）。 */
 export interface DeadTabIdentity {
@@ -123,12 +123,15 @@ export function findDeadTabIdentity(
 	registryRows: TabRecord[],
 	events: TabEvent[],
 ): DeadTabIdentity | null {
-	const row = registryRows.find((r) => r.windowId === tmuxWindowId);
+	// Row lookup by the physical key via the Layer-1 controlled join exit (gate 2 scan 3).
+	const row = rowByPhysicalKey(registryRows, tmuxWindowId) as TabRecord | undefined;
 	const label = row?.label;
 	const sessionId = row?.sessionId ?? (row?.sessionFile ? sessionIdFromSessionFile(row.sessionFile) : undefined);
 	if (!label && !sessionId) {
 		// 第三条身份源：事件流按 windowId 直接命中（历史事件曾带 windowId 的记录）。
-		const byWindow = events.find((e) => typeof e.windowId === "string" && e.windowId === tmuxWindowId);
+		// Event-layer physical key via the controlled exit (gate 2 scan 3):
+		// events are protocol records, the key read goes through the Layer-1 door.
+		const byWindow = events.find((e) => eventPhysicalKeyOf(e) === tmuxWindowId);
 		if (byWindow) {
 			const widTerminalType = byWindow.type === "close" || byWindow.type === "exit" ? byWindow.type : null;
 			const hit: DeadTabIdentity = {

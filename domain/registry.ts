@@ -11,7 +11,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync as readFd, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { physicalKeyOf, type WindowInfo } from "../core/tab-env.ts";
+import type { WindowInfo } from "../core/tab-env.ts";
 import { ensureRowTabIdLocked } from "./tab-id.ts";
 
 export interface TabRecord {
@@ -72,6 +72,21 @@ export interface TabRecord {
  *  layer (domain/board/tools/dispatch/tests) reads rows WITHOUT the raw
  *  tmux window id — it cannot store, join or print what it never sees. */
 export type PublicTabRecord = Omit<TabRecord, "windowId">;
+
+/** Read a row's physical key (controlled exit; never join on it downstream). */
+export function physicalKeyOf(row: { windowId?: string }): string | undefined {
+	return row.windowId;
+}
+
+/**
+ * Controlled Layer-1 join exit: find a row by its physical window key. This is
+ * the ONLY sanctioned way for consumption code to resolve a physical key to a
+ * row (the key itself was resolved by tab-address/adapter upstream); the raw
+ * `.windowId` property access stays inside this Layer-1 file.
+ */
+export function rowByPhysicalKey<R extends { windowId?: string }>(rows: readonly R[], key: string | undefined): R | undefined {
+	return key === undefined ? undefined : rows.find((r) => r.windowId === key);
+}
 
 /* ------------------------------------------------------------------ */
 /* Layer-1 physical-key exits (gate 2 scan ③ controlled doors)          */

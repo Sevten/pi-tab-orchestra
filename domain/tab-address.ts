@@ -13,6 +13,7 @@
  * 红线：纯函数、零 IO（行集由调用方注入）。
  */
 import { isTabIdRef, resolveTabIdRow, tabTerminatedError } from "./tab-id.ts";
+import { rowByPhysicalKey } from "./registry.ts";
 
 /** 工具行投影（registry reconcile 产物兼容子集）。 */
 export interface AddressableRow {
@@ -65,15 +66,14 @@ export function resolveTabAddress(ref: string, rows: AddressableRow[]): TabAddre
 	// ① 窗 id/pane id/裸数字：退役形态，fail-closed 拒绝（带真身份）。
 	if (/^[@%]\d+$/.test(t) || /^\d+$/.test(t)) {
 		const wid = /^[@%]/.test(t) ? (t.startsWith("%") ? undefined : t) : undefined;
-		const row = wid ? rows.find((r) => r.windowId === wid) : undefined;
+		const row = wid ? (rowByPhysicalKey(rows, wid) as AddressableRow | undefined) : undefined;
 		return { ok: false, error: windowIdRetiredError(wid ?? `@${t}`, row) };
 	}
 	// ② T 号
 	if (isTabIdRef(t)) {
 		const res = resolveTabIdRow(rows as never[], t);
 		if (!res) return { ok: false, error: tabTerminatedError(t) };
-		const row = rows.find((r) => r.windowId === res.tmuxWindowId);
-		if (!row) return { ok: false, error: tabTerminatedError(t) };
+		const row = res.row as AddressableRow;
 		return { ok: true, row, display: row.tabId ?? row.label ?? t };
 	}
 	// ③④ label 精确 / 前缀

@@ -143,7 +143,10 @@ export interface ProjTabLite {
 export interface RollupInput {
 	/** Live registry rows (liveness filtered by the caller; row window ids are
 	 *  physical keys this module never stores). */
-	records: { label: string; project: string; sessionId?: string; /** @internal — physical key */ windowId?: string }[];
+	records: { label: string; project: string; sessionId?: string; windowId?: string }[];
+	/** Alive row identities (gate 2 scan 3): physical keys are never compared
+	 *  here — the caller passes the alive labels (or tabIds) extracted behind
+	 *  the adapter/ownership layer. */
 	aliveWindowIds: ReadonlySet<string>;
 	/** 投影 tabs（key=sessionId ?? label，2026-11-16 标签碰撞修复后行键为 sessionId）。 */
 	tabs: Map<string, ProjTabLite>;
@@ -188,9 +191,9 @@ export function buildStewardRollup(input: RollupInput): { rows: StewardRollupRow
 			byProject.set(key, row);
 		}
 		row.tabs++;
-		// physical-key liveness check against the caller-supplied alive set (no
-		// registry join here; the set was produced by the ownership refresh).
-		const alive = input.aliveWindowIds.has((r as { /** @internal - physical key */ windowId?: string }).windowId ?? "");
+		// Liveness by row identity (label) against the caller-supplied alive set
+		// (gate 2 scan 3: no physical-key reads here).
+		const alive = input.aliveWindowIds.has(r.label);
 		if (alive) row.phase = "活跃";
 		else if (row.phase === "失活") row.phase = "空闲";
 		if (ghosts.includes(r.label)) row.ghost = true;

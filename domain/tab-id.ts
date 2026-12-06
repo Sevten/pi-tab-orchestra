@@ -30,7 +30,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, s
 import { join } from "node:path";
 import { resolveStateRoot } from "./dispositions.ts";
 import { appendEvent } from "../core/events.ts";
-import { withRegistryLock, type TabRecord } from "./registry.ts";
+import { rowByPhysicalKey, withRegistryLock, type TabRecord } from "./registry.ts";
 import { sessionIdFromSessionFile } from "./snapshot.ts";
 
 /** counter 文件名（stateRoot 下）。 */
@@ -182,8 +182,6 @@ export interface TabIdRow {
 export interface TabIdResolution {
 	/** 命中行（T 号在场且未作废）。 */
 	row: TabIdRow;
-	/** Row's current physical key (= tmux windowId; consumed inside the adapter). */
-	tmuxWindowId: string;
 	/** 行 label（回执呈现用）。 */
 	label: string;
 }
@@ -199,9 +197,7 @@ export function resolveTabIdRow(rows: TabIdRow[], tabId: string): TabIdResolutio
 		(r) => r.tabId === tabId && r.terminated !== true && !r.releasedAt,
 	);
 	if (!hit) return null;
-	const wid: string = hit.windowId ?? "";
-	if (!wid) return null;
-	return { row: hit, tmuxWindowId: wid, label: hit.label ?? "" };
+	return { row: hit, label: hit.label ?? "" };
 }
 
 /**
@@ -216,7 +212,7 @@ export function normalizeTargetRef(ref: string): string {
  * 仅因测试引用，无生产消费方。
  */
 export function aliasHintFor(tmuxWindowId: string, rows: TabIdRow[]): string {
-	const hit = rows.find((r) => r.windowId === tmuxWindowId && typeof r.tabId === "string");
+	const hit = rowByPhysicalKey(rows, tmuxWindowId);
 	return hit?.tabId ? `\nNote: '${tmuxWindowId}' is a compatibility alias — prefer its tab id ${hit.tabId} (stable across window changes).` : "";
 }
 

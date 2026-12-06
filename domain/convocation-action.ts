@@ -23,6 +23,7 @@
  * 红线：纯函数、零 LLM、零写路径；registry 格式零变更。
  */
 
+import { rowByPhysicalKey } from "./registry.ts";
 import { guardEnabled, sessionHomeRow } from "./convocation.ts";
 import { type Caller, relation } from "./relation.ts";
 import { gate, rowTarget } from "./gates.ts";
@@ -109,7 +110,8 @@ export function checkHandsOnTarget(
 	const off = (key: string) => (env[key] ?? "").trim().toLowerCase() === "off";
 	if (off("PI_PPS_CONVOCATION_GUARD") || off("PI_PPS_CONVOCTION_GUARD")) return undefined;
 
-	const row = opts.registryRows.find((r) => r.windowId === tmuxWindowId);
+	// Row lookup by the physical key via the Layer-1 controlled join exit (gate 2 scan 3).
+	const row = rowByPhysicalKey(opts.registryRows, tmuxWindowId) as ActionRegistryRow | undefined;
 	if (!row || !opts.caller.sessionId) return undefined; // 无主行不拦；调用者身份不可知不拦（M1 同款）
 	// SELF 判据（origin-retire 后口径）：sessionId 相等 ∨ sessionFile uuid 段命中
 	//（relation() 的 SELF 只比 sessionId，文件段匹配在此补齐）。

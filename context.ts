@@ -12,7 +12,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readdirSync, statSync } from "node:fs";
 import { makeTmux, type Tmux } from "./infra/tmux-adapter.ts";
-import { openRegistry } from "./domain/registry.ts";
+import { openRegistry, physicalKeyOf, rowByPhysicalKey } from "./domain/registry.ts";
 
 import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, type PollingHandle } from "./delivery/mailbox.ts";
 import { DOWNLINK_ENV_VAR, parseDownlinkEnv } from "./delivery/downlink.ts";
@@ -234,9 +234,11 @@ export const resolveTargetRef = (
 	if (!isTabIdRef(r)) return { kind: "identity" };
 	const res = resolveTabIdRow(tabs as never[], r);
 	if (!res) return { kind: "terminated", error: tabTerminatedError(r) };
-	// 命中行：行 windowId 必须还在 tmux 活窗枚举里（现查 sessionId 所在活窗——
-	// 活窗枚举即现查真值；不在 = 行已陈旧，报终止不猜）。
-	if (!tabs.some((t) => t.windowId === res.tmuxWindowId)) {
+	// 命中行：行物理键必须还在 tmux 活窗枚举里（现查 sessionId 所在活窗——
+	// 活窗枚举即现查真值；不在 = 行已陈旧，报终止不猜）。物理键读取走 Layer-1
+	// 受控出口（gate 2 scan ③）。
+	const hit = rowByPhysicalKey(tabs as never[], physicalKeyOf(res.row as never));
+	if (!hit) {
 		return { kind: "terminated", error: tabTerminatedError(r) };
 	}
 	return { kind: "identity" };

@@ -27,7 +27,7 @@ import {
 	tabTerminatedError,
 	aliasHintFor,
 } from "../domain/tab-id.ts";
-import { openRegistry } from "../domain/registry.ts";
+import { openRegistry, physicalKeyOf } from "../domain/registry.ts";
 import { appendEvent, readEvents } from "../core/events.ts";
 import { formatWindowName, stripWindowNamePrefixes } from "../domain/role-identity-backfill.ts";
 import { windowDisplayForm, translateWindowIdsInMessage } from "../domain/role.ts";
@@ -165,11 +165,11 @@ describe("tab-id 解析与断言", () => {
 		const rows = [row({ windowId: "@9", tabId: "T4", label: "moved" })];
 		const res = resolveTabIdRow(rows as never[], "T4");
 		assert.ok(res);
-		assert.equal(res!.tmuxWindowId, "@9");
+		assert.equal(physicalKeyOf(res!.row as never), "@9");
 		assert.equal(res!.label, "moved");
 		// 同一 T 号换窗（行 windowId 更新）仍命中
 		const moved = [row({ windowId: "@12", tabId: "T4", label: "moved" })];
-		assert.equal(resolveTabIdRow(moved as never[], "T4")!.tmuxWindowId, "@12");
+		assert.equal(physicalKeyOf(resolveTabIdRow(moved as never[], "T4")!.row as never), "@12");
 	});
 
 	test("A2 会话替换（tabId 清位）→ 查不到 → 已终止文案，不回退同号窗口", () => {

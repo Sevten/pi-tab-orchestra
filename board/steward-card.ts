@@ -59,7 +59,7 @@ export function buildStewardLensText(
 	const allRows = registry
 		.load()
 		.filter((r) => !r.releasedAt)
-		.map((r) => ({ label: r.label, project: r.project, sessionId: r.sessionId, /** @internal - physical key (adapter-only) */ windowId: r.windowId }));
+		.map((r) => ({ label: r.label, project: r.project, sessionId: r.sessionId }));
 	const prepared = prepareBoard(allRows as never, {
 		tabMarkerPresent: dispatchedForm(selfTabRecordBySession(undefined)),
 		stewardRef: resolveStewardRef(entries as EntryLike[]),
@@ -86,7 +86,7 @@ export function buildStewardLensText(
 	}
 	const rollup = buildStewardRollup({
 		records,
-		aliveWindowIds: new Set(records.map((r) => r.windowId)),
+		aliveWindowIds: new Set(records.map((r) => r.label)),
 		tabs: proj.tabs as never,
 		debts: proj.debts as never,
 		edges,

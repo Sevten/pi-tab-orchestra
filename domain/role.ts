@@ -21,7 +21,7 @@
  *     （人侧 "user:/role"，agent 侧 "agent:tab_role"）。
  */
 import { emitEvent } from "../core/events.ts";
-import { type TabRecord, openRegistry } from "./registry.ts";
+import { physicalKeyOf, rowByPhysicalKey, type TabRecord, openRegistry } from "./registry.ts";
 import { sameRepo } from "./repo-identity.ts";
 import { sessionHomeRow } from "./convocation.ts";
 import { allows, gate, pathTarget } from "./gates.ts";
@@ -108,9 +108,10 @@ export function deputyLabels(tabs: TabRecord[]): Set<string> {
 	}
 	const out = new Set<string>();
 	for (const list of byProject.values()) {
-		const pmIds = new Set(list.filter((t) => t.role === "pm").map((t) => t.windowId));
+		// Identity join by tabId (gate 2 scan 3): window identity == row identity.
+		const pmIds = new Set(list.filter((t) => t.role === "pm").map((t) => t.tabId));
 		if (pmIds.size === 0) continue;
-		for (const t of list) if (!pmIds.has(t.windowId)) out.add(t.label);
+		for (const t of list) if (!pmIds.has(t.tabId)) out.add(t.label);
 	}
 	return out;
 }
@@ -123,11 +124,13 @@ export function deputyLabels(tabs: TabRecord[]): Set<string> {
 export function pmRolesToDemote(
 	tabs: TabRecord[],
 	project: string,
-	excludeWindowId: string | undefined,
+	excludeTabId: string | undefined,
 ): TabRecord[] {
 	const key = project.replace(/\/+$/, "") || "/";
+	// Exclude by row identity (tabId, gate 2 scan 3) — the physical key named the
+	// same row; identity exclusion is tabId equality.
 	return tabs
-		.filter((t) => !t.releasedAt && t.windowId !== excludeWindowId)
+		.filter((t) => !t.releasedAt && t.tabId !== excludeTabId)
 		.filter((t) => (t.project.replace(/\/+$/, "") || "/") === key)
 		.filter((t) => t.role === "pm");
 }
@@ -200,7 +203,7 @@ export function windowDisplayForm(
 	rows: { /** @internal — physical key */ windowId: string; label?: string; tabId?: string }[],
 	_indexByWindowId?: Map<string, number>,
 ): string {
-	const row = rows.find((r) => r.windowId === tmuxWindowId);
+	const row = rowByPhysicalKey(rows, tmuxWindowId);
 	if (!row?.label) return row?.tabId ?? tmuxWindowId;
 	return typeof row.tabId === "string" && /^T\d+$/.test(row.tabId)
 		? `${row.tabId}·${row.label}`
@@ -224,7 +227,8 @@ export function translateWindowIdsInMessage(
 		const addressing = typeof r.tabId === "string" && /^T\d+$/.test(r.tabId) ? r.tabId : null;
 		if (!addressing) continue;
 		const display = `${addressing}·${r.label}`;
-		const esc = r.windowId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		const key = physicalKeyOf(r);
+		const esc = (key ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 		out = out.replace(new RegExp(`(?<![\\w@%])${esc}(?![\\d·])`, "g"), display);
 	}
 	return out;
@@ -245,11 +249,13 @@ export async function setTabRole(
 	const action = normalizeRoleAction(actionRaw as string);
 	const windowId = normalizeWindowRef(windowIdRaw);
 	let tabs = deps.listTabs();
-	let record = tabs.find((t) => t.windowId === windowId);
+	// Physical key resolved by the caller upstream; row lookup via the Layer-1
+	// controlled join exit (gate 2 scan 3).
+	let record = rowByPhysicalKey(tabs, windowId) as TabRecord | undefined;
 	if (!record) {
 		// A 类回显（winid-residue 单）：用户传了窗 id → 原样回显保留诊断价值，
 		// 追加该窗现身份（tab id/label）助其转向 tab id/label 寻址。
-		const row = tabs.find((t) => t.windowId === windowId) ?? undefined;
+		const row = rowByPhysicalKey(tabs, windowId) as TabRecord | undefined;
 		return {
 			ok: false,
 			level: "error",
@@ -294,7 +300,7 @@ export async function setTabRole(
 		if (bf.backfilled) selfBackfillNote = bf.message;
 		// 回填成功后重读目标行：后续 role-set 事件的 sessionId 留痕与“同项目 pm
 		// 共存”判定都以补齐身份后的记录为准。
-		const refreshed = deps.listTabs().find((t) => t.windowId === windowId);
+		const refreshed = rowByPhysicalKey(deps.listTabs(), windowId) as TabRecord | undefined;
 		if (refreshed) {
 			record = refreshed;
 			tabs = deps.listTabs();
@@ -340,7 +346,7 @@ export async function setTabRole(
 				};
 			}
 			for (const old of others) {
-				const patched = deps.patch(old.windowId, roleSetPatch("worker"));
+				const patched = deps.patch(physicalKeyOf(old) ?? "", roleSetPatch("worker"));
 				if (!patched) {
 					return {
 						ok: false,
@@ -354,7 +360,7 @@ export async function setTabRole(
 					tab: old.label,
 					...(old.project ? { project: old.project } : {}),
 					...(old.sessionId ? { sessionId: old.sessionId } : {}),
-					windowId: old.windowId, // event-layer record (protocol field, not presentation)
+					...physicalKeyOf(old) ? { windowId: physicalKeyOf(old) } : {}, // event-layer record (protocol field, not presentation)
 					action: "worker",
 					from: { role: "pm" },
 					to: { role: "worker" },
