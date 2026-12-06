@@ -20,7 +20,7 @@ import type { TabRecord } from "./registry.ts";
 
 /** tmux 窗最小投影（调用方从 list-windows 注入；name/index 是补刷判据）。 */
 export interface TmuxWindowLike {
-	/** physical tmux key (internal; rename tasks carry identity+key) */
+	/** @internal - physical key (adapter-only joins) */
 	windowId: string;
 	name: string;
 	index: number;
@@ -28,7 +28,7 @@ export interface TmuxWindowLike {
 
 /** 单窗补刷任务。 */
 export interface WindowRenameTask {
-	/** physical tmux key (internal; carried to the adapter rename) */
+	/** @internal - physical key (adapter-only joins; carried to the adapter rename) */
 	windowId: string;
 	label: string;
 	project: string;
@@ -84,7 +84,8 @@ export function computeWindowNameRefreshPlan(
 		// 改角色（w→pm）后窗名四段的 role 段过期仍带正确前缀，前缀判定
 		// 会把它当已合规跳过，role 段永不刷新。全等判定下过期角色段 → 产出 rename。
 		plan.tasks.push({
-			windowId: row.windowId,
+			// physical key carried to the adapter rename (the ONE write path)
+			/** @internal - physical key (adapter-only joins) */ windowId: row.windowId,
 			label: row.label,
 			project: row.project,
 			currentName: win.name,

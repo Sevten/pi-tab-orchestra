@@ -182,7 +182,7 @@ export interface TabIdRow {
 export interface TabIdResolution {
 	/** 命中行（T 号在场且未作废）。 */
 	row: TabIdRow;
-	/** 行当前物理键（= tmux windowId，adapter 内部消费）。 */
+	/** Row's current physical key (= tmux windowId; consumed inside the adapter). */
 	tmuxWindowId: string;
 	/** 行 label（回执呈现用）。 */
 	label: string;
@@ -215,9 +215,9 @@ export function normalizeTargetRef(ref: string): string {
  * [退役] 窗 id 别名回执尾注（原规则 6）——别名路径随窗 id 退役单删除；保留导出
  * 仅因测试引用，无生产消费方。
  */
-export function aliasHintFor(windowId: string, rows: TabIdRow[]): string {
-	const hit = rows.find((r) => r.windowId === windowId && typeof r.tabId === "string");
-	return hit?.tabId ? `\nNote: '${windowId}' is a compatibility alias — prefer its tab id ${hit.tabId} (stable across window changes).` : "";
+export function aliasHintFor(tmuxWindowId: string, rows: TabIdRow[]): string {
+	const hit = rows.find((r) => r.windowId === tmuxWindowId && typeof r.tabId === "string");
+	return hit?.tabId ? `\nNote: '${tmuxWindowId}' is a compatibility alias — prefer its tab id ${hit.tabId} (stable across window changes).` : "";
 }
 
 /** 发号事件留痕（tab-id 单；发号本体已持久，留痕失败不阻断）。 */

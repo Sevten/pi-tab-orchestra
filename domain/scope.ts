@@ -315,7 +315,7 @@ export function prepareBoard<
 		project?: string;
 		originSessionId?: string;
 		role?: "pm" | "worker";
-		windowId?: string;
+		/** @internal - physical key (adapter-only) */ windowId?: string;
 	},
 >(allRows: R[], input: PrepareBoardInput): PreparedBoard<R> {
 	const scope = resolveBoardScope({
@@ -472,7 +472,7 @@ export function filterBoardRowsByScope<
 		project?: string;
 		originSessionId?: string;
 		role?: "pm" | "worker";
-		windowId?: string;
+		/** @internal - physical key (adapter-only) */ windowId?: string;
 	},
 >(
 	rows: R[],

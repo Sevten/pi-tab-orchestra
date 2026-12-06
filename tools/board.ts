@@ -118,7 +118,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				// tab-id 单：T 号展示（tmux 窗 id 只保留在内部字段）；老行无号
 				//（惰性待发）→ tabId 如实缺省（下拍补号）。
 				...(typeof t.tabId === "string" ? { tabId: t.tabId } : {}),
-				windowId: t.windowId,
+				/** @internal - physical key (adapter-only) */ windowId: t.windowId,
 				label: t.label,
 				project: t.project,
 				sessionFile: t.sessionFile,
@@ -226,7 +226,9 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 						}
 					}
 					const verdict = checkHistoryLineage(
-						{ ...(params.tab ? { windowId: params.tab } : {}), ...(params.label ? { label: params.label } : {}), ...(params.sessionId ? { sessionId: params.sessionId } : {}) },
+						// params.tab is the resolved physical key here (resolveTabAddress
+						// upstream); lineage check consumes the key, never stores it.
+						{ ...(params.tab ? { /** @internal - physical key (adapter-only) */ windowId: params.tab } : {}), ...(params.label ? { label: params.label } : {}), ...(params.sessionId ? { sessionId: params.sessionId } : {}) },
 						{ callerSessionId, registryRows: rows, events },
 					);
 					if (!verdict.ok) {

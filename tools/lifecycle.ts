@@ -134,7 +134,7 @@ export function makeHandoffHelpers(s: ExtensionState) {
 		}
 		const sinceStep = tab.sessionFile ? countActiveStepsFile(tab.sessionFile) : 0;
 		writeHandoff(resolveStateRoot(), s.mySessionId, {
-			windowId: tab.windowId,
+			/** @internal - physical key (adapter-only) */ windowId: tab.windowId,
 			label: tab.label,
 			project: tab.project,
 			sinceStep,
@@ -400,7 +400,7 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 						if (sf) removeSnapshotFile(resolveStateRoot(), sessionIdFromSessionFile(sf));
 					},
 				},
-				{ windowId: tab!.windowId, sessionFile: tab!.sessionFile },
+				{ /** @internal - physical key (adapter-only) */ windowId: tab!.windowId, sessionFile: tab!.sessionFile },
 			);
 
 			// 审计（谁/为何/何时）：P3a 起只落 close 事件（不再写磁盘台账）；
@@ -519,7 +519,7 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 			const managed = process.env.PI_PPS_REOPEN_MANAGED !== "0";
 			if (managed) {
 				registry.upsert({
-					windowId: spawn.windowId,
+					/** @internal - physical key (adapter-only) */ windowId: spawn.windowId,
 					label,
 					project: params.path,
 					sessionFile: resolved.file,

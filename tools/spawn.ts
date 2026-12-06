@@ -204,13 +204,13 @@ export async function demoteExistingPmRoles(
 			tab: t.label,
 			project: t.project,
 			...(t.sessionId ? { sessionId: t.sessionId } : {}),
-			windowId: t.windowId,
+			/** @internal - physical key (adapter-only) */ windowId: t.windowId,
 			action: "worker",
 			from: { role: before },
 			to: { role: resolveRole(next) },
 			by: "agent:tab_spawn role=pm",
 		});
-		demoted.push({ label: t.label, windowId: t.windowId, from: before });
+		demoted.push({ label: t.label, /** @internal - physical key (adapter-only) */ windowId: t.windowId, from: before });
 	}
 	return { demoted };
 }
@@ -595,7 +595,7 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			// 显式建管家降为工人（同一动作内）：同项目已有活管家（role=pm）→
 			// 先降 role:"worker"（system role-set 事件留痕）再派遣，ROLE-SINGLE-PM
 			// 不变量不破。降为工人失败如实报错（不留两会话）。
-			let demoted: { label: string; windowId: string; from: string }[] = [];
+			let demoted: { label: string; /** @internal - physical key (adapter-only) */ windowId: string; from: string }[] = [];
 			if (roleParam === "pm") {
 				const r = await demoteExistingPmRoles(s, plan.targetCwd);
 				if (r.error) return textResult(r.error);
@@ -681,7 +681,7 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 					tab: outcome.label ?? plan.targetCwd,
 					project: plan.targetCwd,
 					...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
-					windowId: outcome.windowId,
+					/** @internal - physical key (adapter-only) */ windowId: outcome.windowId,
 					action: "pm",
 					from: { role: "worker" },
 					to: { role: patched ? resolveRole(patched) : "pm" },

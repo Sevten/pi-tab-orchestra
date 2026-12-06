@@ -415,7 +415,7 @@ function endpointOf(r: TabRecord): RouteEndpoint {
 		project: r.project,
 		...(r.sessionId ? { sessionId: r.sessionId } : {}),
 		...(r.sessionFile ? { file: r.sessionFile } : {}),
-		windowId: r.windowId,
+		/** @internal - physical key (adapter-only) */ windowId: r.windowId,
 	};
 }
 
@@ -464,7 +464,7 @@ export async function runRoute(
 	let resolved: ReturnType<typeof resolveRouteTarget> = resolved0;
 	let target: RouteEndpoint | undefined;
 	let provisioned: ProvisionPlan["mode"] | undefined;
-	let demoted: { label: string; windowId: string; from: string }[] = [];
+	let demoted: { label: string; /** @internal - physical key (adapter-only) */ windowId: string; from: string }[] = [];
 	// 方案甲·角色目标校验（2026-11-24 拍板）：多活窗消歧后任意活窗均放行曾致误投
 	// 工人（adaptixc2 误投实例，见 docs/DESIGN-final 对应拍板）。口径：
 	// - 项目路径寻址：只接受 PM——单 worker 记录（既有 routeRoleEligible 捷径）
@@ -573,7 +573,7 @@ export async function runRoute(
 			project: roleProject,
 			...(prov.sessionId ? { sessionId: prov.sessionId } : {}),
 			...(prov.sessionFile ? { file: prov.sessionFile } : {}),
-			windowId: prov.windowId,
+			/** @internal - physical key (adapter-only) */ windowId: prov.windowId,
 		};
 		// fresh-role 显式建管家写点（tab_spawn role:"pm" 同款）：供给成功后写
 		// role:"pm"（last-write-wins）+ 事件留痕。
@@ -585,7 +585,7 @@ export async function runRoute(
 				tab: target.label,
 				project: roleProject,
 				...(prov.sessionId ? { sessionId: prov.sessionId } : {}),
-				windowId: prov.windowId,
+				/** @internal - physical key (adapter-only) */ windowId: prov.windowId,
 				action: "pm",
 				from: { role: "pm", source: "pinned" },
 				to: patched ? resolveRole(patched) : { role: "pm", source: "explicit" },
@@ -791,7 +791,7 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 			project: depsCtx.cwd,
 			sessionId: depsCtx.sessionManager.getSessionId(),
 			file: depsCtx.sessionManager.getSessionFile(),
-			windowId: s.myTmuxWindowId,
+			/** @internal - physical key (adapter-only) */ windowId: s.myTmuxWindowId,
 		},
 		appendRouteEntry: (type, data) => pi.appendEntry(type, data),
 		// A 项（2026-11-20）：发件真身校验的 registry 行读点（单行即时读，非
@@ -827,7 +827,7 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 			return {
 				ok: true,
 				message: res.message,
-				windowId: res.windowId,
+				/** @internal - physical key (adapter-only) */ windowId: res.windowId,
 				...(rec?.label ? { label: rec.label } : {}),
 				...ident,
 			};

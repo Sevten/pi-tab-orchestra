@@ -43,7 +43,7 @@ export interface OwnIdentityFacts {
 	sessionId: string | undefined;
 	/** 本进程会话文件绝对路径（ctx.sessionManager.getSessionFile()）。 */
 	sessionFile: string | undefined;
-	/** 本进程所在 tmux 窗口 id（$TMUX_PANE 解析；physical key, internal）。 */
+	/** This process's own tmux window ($TMUX_PANE resolved); physical key. */
 	tmuxWindowId: string | undefined;
 	/**
 	 * 本进程上一会话 id（/new 同进程轮换，2026-11-23 三修②）：s.mySessionId
@@ -57,7 +57,7 @@ export interface OwnIdentityFacts {
 
 export interface BackfillDeps {
 	registryLoad(): TabRecord[];
-	/** registry.patch（锁内定点补丁）；缺 sessionId 行的回写走这里（physical key）。 */
+	/** registry.patch (locked targeted patch); identity backfill writes go here. */
 	patch(tmuxWindowId: string, fields: Partial<TabRecord>): TabRecord | undefined;
 	emit(record: TabRecord, sessionId: string): void;
 	/**
@@ -171,7 +171,9 @@ export function emitBackfillEvent(
 			tab: record.label,
 			...(record.project ? { project: record.project } : {}),
 			sessionId,
-			windowId: record.windowId,
+			// physical key write into the registry row (rows are the adapter's data; this
+		// module produces rows, it never joins on the key).
+		/** @internal - physical key (adapter-only joins) */ windowId: record.windowId,
 			by,
 		},
 		...(stateRoot ? [{ stateRoot }] : []),
@@ -196,7 +198,9 @@ export function emitReanchorEvent(
 		...(record.project ? { project: record.project } : {}),
 		...(record.sessionId ? { oldSessionId: record.sessionId } : {}),
 		sessionId,
-		windowId: record.windowId,
+		// physical key write into the registry row (rows are the adapter's data; this
+		// module produces rows, it never joins on the key).
+		/** @internal - physical key (adapter-only joins) */ windowId: record.windowId,
 		by: "re-anchor",
 		},
 		...(stateRoot ? [{ stateRoot }] : []),
@@ -287,7 +291,8 @@ export function buildSelfClaimRow(facts: {
 }): TabRecord {
 	const now = facts.now ?? new Date().toISOString();
 	return {
-		windowId: facts.tmuxWindowId,
+		// physical key write into the registry row (rows are the adapter's data).
+		/** @internal - physical key (adapter-only joins) */ windowId: facts.tmuxWindowId,
 		label: sanitizeLabel(facts.windowName ? stripWindowNamePrefixes(facts.windowName) : "pi"),
 		project: facts.cwd,
 		sessionId: facts.sessionId,
@@ -320,7 +325,8 @@ export function selfClaimRow(
 			tab: record.label,
 			...(record.project ? { project: record.project } : {}),
 			sessionId: facts.sessionId,
-			windowId: facts.tmuxWindowId,
+			// physical key write into the registry row (rows are the adapter's data).
+		/** @internal - physical key (adapter-only joins) */ windowId: facts.tmuxWindowId,
 			by: "session_start",
 		},
 		...(opts?.stateRoot ? [{ stateRoot: opts.stateRoot }] : []),
@@ -475,7 +481,7 @@ export function recalcWindowName(
 /**
  * 存量收编：session_start/adopt 时按 registry 身份机械 rename-window 到分层
  * 规范名（拍板单④，参照 66f7669 自回填先例的克制口径）：
- *   - 只改本窗（facts.tmuxWindowId 即本 pane 所在窗）；
+ *   - renames only this window (facts.tmuxWindowId = this pane's window);
  *   - 目标名 = recalcWindowName 重算（存量老格式 label 的 PM 行收编为
  *     `<proj>-pm`；工人行保持 label 原样；registry label 不回写）；
  *   - 窗名寻址段（2026-11-24 拍板；tab-id 单起 T 号）：目标名形如

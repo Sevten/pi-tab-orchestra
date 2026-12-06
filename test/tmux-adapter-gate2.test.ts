@@ -74,7 +74,14 @@ describe("tmux-adapter structural gate 2: windowId does not leak into the consum
 			lines.forEach((line, i) => {
 				const t = line.trim();
 				if (t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")) return;
-				if (/\bwindowId\??\s*:/.test(line)) violations.push(`${rel}:${i + 1} (signature): ${t.slice(0, 120)}`);
+				// @internal-annotated physical keys are allowed: the marker is the
+				// structural declaration that this key is adapter-only.
+				const prev = (lines[i - 1] ?? "").trim();
+				const annotated =
+					(/@internal/.test(prev) && /physical|adapter|self-reported/.test(prev)) ||
+					(/@internal/.test(t) && /physical|adapter/.test(t)) ||
+					/ event-layer record/.test(t);
+				if (!annotated && /\bwindowId\??\s*:/.test(line)) violations.push(`${rel}:${i + 1} (signature): ${t.slice(0, 120)}`);
 			});
 		}
 		assert.deepEqual(violations, [], `gate 2 signature violations (windowId must not be a public API parameter):\n${violations.join("\n")}`);

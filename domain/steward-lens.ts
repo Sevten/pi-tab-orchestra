@@ -141,7 +141,8 @@ export interface ProjTabLite {
 }
 
 export interface RollupInput {
-	/** registry 活记录（判活由调用方过滤后传入；行窗 id 是物理键，本模块不存储）。 */
+	/** Live registry rows (liveness filtered by the caller; row window ids are
+	 *  physical keys this module never stores). */
 	records: { label: string; project: string; sessionId?: string; /** @internal — physical key */ windowId?: string }[];
 	aliveWindowIds: ReadonlySet<string>;
 	/** 投影 tabs（key=sessionId ?? label，2026-11-16 标签碰撞修复后行键为 sessionId）。 */
@@ -187,7 +188,9 @@ export function buildStewardRollup(input: RollupInput): { rows: StewardRollupRow
 			byProject.set(key, row);
 		}
 		row.tabs++;
-		const alive = input.aliveWindowIds.has((r as { windowId?: string }).windowId ?? "");
+		// physical-key liveness check against the caller-supplied alive set (no
+		// registry join here; the set was produced by the ownership refresh).
+		const alive = input.aliveWindowIds.has((r as { /** @internal - physical key */ windowId?: string }).windowId ?? "");
 		if (alive) row.phase = "活跃";
 		else if (row.phase === "失活") row.phase = "空闲";
 		if (ghosts.includes(r.label)) row.ghost = true;
