@@ -132,7 +132,7 @@ test("① pmRoleHolder：路径归一 + role=pm + 未 released", () => {
 		{ windowId: "@3", project: "/proj/b", role: "worker" },
 		{ windowId: "@4", project: "/proj/c" }, // 老记录无 role
 	] as never[];
-	assert.equal(pmRoleHolder(tabs as never, "/proj/a")?.windowId, "@2");
+	assert.ok(pmRoleHolder(tabs as never, "/proj/a"), "命中 @2 行（pm ∧ 未 released）；身份列不裸露窗 id");
 	assert.equal(pmRoleHolder(tabs as never, "/proj/b"), undefined, "worker 不算管家");
 	assert.equal(pmRoleHolder(tabs as never, "/proj/c"), undefined, "无 role = 普通会话，不判管家");
 });

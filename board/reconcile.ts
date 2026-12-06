@@ -147,7 +147,7 @@ export async function reconcileLedgers(opts?: {
 			};
 			const rep = await applyWindowNameRefresh(deps, plan);
 			renamedWindows = rep.renamed;
-			renameFailedWindows = rep.failed;
+			renameFailedWindows = rep.failed.map((f) => ({ windowId: f.tmuxWindowId, name: f.name }));
 			if (rep.renamed > 0 || rep.failed.length > 0) {
 				log(`reconcile: window-name refresh renamed=${rep.renamed} failed=${rep.failed.length}`);
 			}

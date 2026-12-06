@@ -39,10 +39,10 @@ const row = (over: Partial<TabRecord> = {}): TabRecord => ({
 /* ① 裸窗名补刷（T 号口径；无行窗不再直刷——窗 id 退役单 2026-12-01） ---- */
 
 test("① 前缀判定：hasIndexPrefix 识别 `T号·名` 形态（旧窗 id 前缀形态不再算合规）", () => {
-	assert.ok(hasIndexPrefix("T3·a-pm", "@3"));
-	assert.ok(!hasIndexPrefix("@3·a-pm", "@3"), "旧窗 id 前缀形态不算合规（窗 id 退役单）");
-	assert.ok(!hasIndexPrefix("pi", "@3"), "裸窗名不合规");
-	assert.ok(!hasIndexPrefix("a-pm", "@3"), "无前缀不合规");
+	assert.ok(hasIndexPrefix("T3·a-pm", 3));
+	assert.ok(!hasIndexPrefix("@3·a-pm", 3), "旧窗 id 前缀形态不算合规（窗 id 退役单）");
+	assert.ok(!hasIndexPrefix("pi", 3), "裸窗名不合规");
+	assert.ok(!hasIndexPrefix("a-pm", 3), "无前缀不合规");
 });
 
 test("① 规划：裸窗名/漂移 → rename 任务；已合规 → 无动作；无行窗不动（窗 id 退役单：不直刷）", () => {
@@ -87,7 +87,7 @@ test("① 执行：逐窗 rename 成功计数；失败不抛继续下一窗；�
 	);
 	assert.equal(rep.renamed, 1);
 	assert.equal(rep.failed.length, 1);
-	assert.deepEqual(rep.failed[0], { windowId: "@2", name: "a·w·fix-login" });
+	assert.deepEqual(rep.failed[0], { tmuxWindowId: "@2", name: "a·w·fix-login" });
 	assert.deepEqual(renamed, ["@1=a·pm·a", "@2=a·w·fix-login"], `renamed=${renamed}`);
 	// ^ 若 plan 任务集不同（@2 已合规），下面断言随实际任务走
 	assert.equal(rep.cap, (plan.tasks.length + plan.skipped.length) * RENAME_CAP_MULTIPLIER);
@@ -121,7 +121,7 @@ test("① 执行：逐窗 rename 成功计数；失败不抛继续下一窗；�
 	);
 	assert.equal(rep.renamed, 1);
 	assert.equal(rep.failed.length, 1);
-	assert.deepEqual(rep.failed[0], { windowId: "@2", name: "a·w·fix-login" });
+	assert.deepEqual(rep.failed[0], { tmuxWindowId: "@2", name: "a·w·fix-login" });
 	assert.deepEqual(renamed, ["@1=a·pm·a", "@2=a·w·fix-login"], `renamed=${renamed}`);
 	// ^ 若 plan 任务集不同（@2 已合规），下面断言随实际任务走
 	assert.equal(rep.cap, (plan.tasks.length + plan.skipped.length) * RENAME_CAP_MULTIPLIER);
@@ -147,7 +147,7 @@ test("① 红线：rename 上限 = registry 行数 ×2（超量规划被截断�
 		currentName: "pi",
 		targetName: `@${i}·l${i}`,
 	}));
-	const plan = { tasks, skipped: [{ windowId: "@x", label: "x", reason: "r" }] };
+	const plan = { tasks, skipped: [{ tmuxWindowId: "@x", label: "x", reason: "r" }] };
 	let calls = 0;
 	const rep = await applyWindowNameRefresh(
 		{ rename: () => {

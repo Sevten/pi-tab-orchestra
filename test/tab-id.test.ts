@@ -215,7 +215,7 @@ describe("tab-id 呈现层", () => {
 		assert.equal(noT, "a·w·fix", "无 T 号 → 无寻址段前缀（窗 id 退役单 2026-12-01）");
 		assert.equal(stripWindowNamePrefixes("T7·a·w·fix"), "fix");
 		assert.equal(stripWindowNamePrefixes("@2·a·w·fix"), "fix", "旧窗 id 前缀形态仍可剥（存量收编）");
-		assert.ok(hasIndexPrefix("T7·a·w·fix", "@7"), "T 形态算合规前缀");
+		assert.ok(hasIndexPrefix("T7·a·w·fix", 7), "T 形态算合规前缀");
 	});
 
 	test("回执呈现：windowDisplayForm/translate 用 T 号；无号行只显 label/不替换", () => {

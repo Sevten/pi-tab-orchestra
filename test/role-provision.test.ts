@@ -71,7 +71,7 @@ test("③ pmRoleHolder（阶段一）：单字段 role（pm=管家；worker/缺�
 	const tabs = [rec({ windowId: "@1", label: "demoted", role: "worker" })];
 	assert.equal(pmRoleHolder(tabs, "/proj/b"), undefined);
 	const tabs2 = [rec({ windowId: "@2", label: "explicit-pm", role: "pm" })];
-	assert.equal(pmRoleHolder(tabs2, "/proj/b")?.windowId, "@2");
+	assert.equal(pmRoleHolder(tabs2, "/proj/b")?.label, "explicit-pm");
 	// 老记录无 role 字段：向后兼容（缺省 worker，非管家）
 	const tabs3 = [rec({ windowId: "@3", label: "old-no-field" })];
 	assert.equal(pmRoleHolder(tabs3, "/proj/b"), undefined);
