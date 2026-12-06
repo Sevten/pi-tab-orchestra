@@ -444,8 +444,8 @@ export function formatWindowName(
 export interface RenameDeps {
 	/** 本窗现名（tmux rename-window 前提事实；取不到 = 无从对比，不猜）。 */
 	currentName(): string | undefined | Promise<string | undefined>;
-	/** tmux rename-window 执行器（返回是否成功）。expected = 读到的现名，
-	 *  交 adapter 读-比-写门复核（竞态时拒写）。 */
+	/** tmux rename-window executor (returns success). expected = the current
+	 *  name read before deciding; re-verified by the adapter compare gate. */
 	rename(name: string, expected?: string): Promise<boolean> | boolean;
 }
 

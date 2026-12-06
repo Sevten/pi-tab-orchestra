@@ -80,8 +80,8 @@ export async function reconcileLedgers(opts?: {
 	legacy?: LegacyAliveContext;
 	/** 测试注入：tmux 全窗清单（裸窗名补刷用；含 name/index）。缺省 = tmux 现扫。 */
 	windows?: import("../core/tab-env.ts").WindowInfo[];
-	/** 测试注入：rename 执行器（裸窗名补刷）。expected = 规划时现名（读-比-写）。
-	 *  缺省 = adapter 读-比-写 rename。 */
+	/** Test-injected rename executor (bare-name refresh). expected = the
+	 *  plan-time current name (read-compare-write). Default = adapter R-C-W. */
 	/** tmux rename-window executor (physical key; the ONE write path is the adapter). */
 	renameWindow?: (tmuxWindowId: string, name: string, expected?: string) => Promise<boolean> | boolean;
 	log?: (msg: string) => void;
