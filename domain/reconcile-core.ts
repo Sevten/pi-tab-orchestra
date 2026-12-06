@@ -39,7 +39,7 @@ export function livenessViewFromListWindowsOutput(output: string, root = resolve
 }
 
 /** registry 行读入（存活反投影最小投影；registry 读写唯一入口 openRegistry 的只读面）。 */
-function readRegistryRowsForLiveness(): Array<{ windowId: string; label: string; sessionFile?: string; sessionId?: string; releasedAt?: string }> {
+function readRegistryRowsForLiveness(): Array<{ /** @internal — physical key (adapter-only) */ windowId: string; label: string; sessionFile?: string; sessionId?: string; releasedAt?: string }> {
 	try {
 		return openRegistry(registryPath()).load() as RegRecord[];
 	} catch {
