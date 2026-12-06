@@ -165,6 +165,7 @@ export const BOARD_SCOPE_ENV_VAR = "PI_PPS_BOARD_SCOPE";
 
 /** registry 行的只读投影（角色判定所需子集；TabRecord 兼容）。 */
 export interface ScopeRegistryRow {
+	/** @internal — physical key; consumers never join on it (adapter-only) */
 	windowId: string;
 	label: string;
 	project: string;
