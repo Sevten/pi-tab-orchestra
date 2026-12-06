@@ -444,8 +444,9 @@ export function formatWindowName(
 export interface RenameDeps {
 	/** 本窗现名（tmux rename-window 前提事实；取不到 = 无从对比，不猜）。 */
 	currentName(): string | undefined | Promise<string | undefined>;
-	/** tmux rename-window 执行器（返回是否成功）。 */
-	rename(name: string): Promise<boolean> | boolean;
+	/** tmux rename-window 执行器（返回是否成功）。expected = 读到的现名，
+	 *  交 adapter 读-比-写门复核（竞态时拒写）。 */
+	rename(name: string, expected?: string): Promise<boolean> | boolean;
 }
 
 export interface RenameOutcome {
@@ -501,6 +502,9 @@ export async function renameOwnWindowToLabel(
 	const target = recalcWindowName(rec, facts.tmuxWindowId);
 	if (!target) return { named: false, reason: "no-label" };
 	if ((await deps.currentName() ?? "").trim() === target) return { named: false, reason: "already-conformant", name: target };
-	const ok = await deps.rename(target);
+	// Read-compare-write (design §7): pass the name this decision was based on
+	// so the adapter re-verifies it right before the write.
+	const expected = ((await deps.currentName()) ?? "").trim() || undefined;
+	const ok = await deps.rename(target, expected);
 	return ok ? { named: true, reason: "renamed", name: target } : { named: false, reason: "rename-failed" };
 }

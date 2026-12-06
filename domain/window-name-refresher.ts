@@ -100,8 +100,10 @@ export function computeWindowNameRefreshPlan(
 }
 
 export interface WindowRenameDeps {
-	/** tmux rename-window executor (physical key; the ONE write path is the adapter) */
-	rename(tmuxWindowId: string, name: string): Promise<boolean> | boolean;
+	/** tmux rename-window executor (physical key; the ONE write path is the
+	 *  adapter). expected = the current name this task was planned against
+	 *  (read-compare-write, design §7 — the adapter re-verifies pre-write). */
+	rename(tmuxWindowId: string, name: string, expected?: string): Promise<boolean> | boolean;
 }
 
 export interface WindowRenameReport {
@@ -128,7 +130,7 @@ export async function applyWindowNameRefresh(
 	for (const t of plan.tasks) {
 		if (report.renamed + report.failed.length >= cap) break;
 		try {
-			const ok = await deps.rename(physicalKeyOf(t) ?? "", t.targetName);
+			const ok = await deps.rename(physicalKeyOf(t) ?? "", t.targetName, t.currentName);
 			if (ok) report.renamed++;
 			else report.failed.push({ tmuxWindowId: physicalKeyOf(t) ?? "", name: t.targetName });
 		} catch {

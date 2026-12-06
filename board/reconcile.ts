@@ -80,9 +80,10 @@ export async function reconcileLedgers(opts?: {
 	legacy?: LegacyAliveContext;
 	/** 测试注入：tmux 全窗清单（裸窗名补刷用；含 name/index）。缺省 = tmux 现扫。 */
 	windows?: import("../core/tab-env.ts").WindowInfo[];
-	/** 测试注入：rename 执行器（裸窗名补刷）。缺省 = tmux rename-window。 */
+	/** 测试注入：rename 执行器（裸窗名补刷）。expected = 规划时现名（读-比-写）。
+	 *  缺省 = adapter 读-比-写 rename。 */
 	/** tmux rename-window executor (physical key; the ONE write path is the adapter). */
-	renameWindow?: (tmuxWindowId: string, name: string) => Promise<boolean> | boolean;
+	renameWindow?: (tmuxWindowId: string, name: string, expected?: string) => Promise<boolean> | boolean;
 	log?: (msg: string) => void;
 }): Promise<ReconcileResult> {
 	const log = opts?.log ?? (() => {});
@@ -145,9 +146,9 @@ export async function reconcileLedgers(opts?: {
 		if (wins && wins.length > 0 && reg.length > 0) {
 			const plan = computeWindowNameRefreshPlan(reg, wins);
 			const deps: WindowRenameDeps = {
-				rename: async (tmuxWindowId, name) => {
-					if (opts?.renameWindow) return opts.renameWindow(tmuxWindowId, name);
-					const rr = await renameViaAdapter(tmuxWindowId, name);
+				rename: async (tmuxWindowId, name, expected) => {
+					if (opts?.renameWindow) return opts.renameWindow(tmuxWindowId, name, expected);
+					const rr = await renameViaAdapter(tmuxWindowId, name, expected);
 					return rr.ok;
 				},
 			};

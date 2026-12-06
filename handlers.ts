@@ -1012,8 +1012,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 							// Own-window name by self key via the controlled exit (gate 2 scan 3).
 							return wins.map((w) => (windowKeyOf(w) === s.myTmuxWindowId ? windowNameOf(w) : undefined)).find((n) => n !== undefined);
 						},
-						rename: async (name) => {
-							const r = await tmux.renameWindow(s.myTmuxWindowId!, name);
+						rename: async (name, expected) => {
+							const r = await tmux.renameWindow(s.myTmuxWindowId!, name, expected);
 							if (r.ok) {
 								// automatic-rename 关闭（2026-11-24 拍板 7 窗名彻底修）：tmux 全局
 								// automatic-rename on 默认会在 pane 命令变化时用 current_command
@@ -1046,7 +1046,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 							.then((ws) => ws.map((w) => (windowKeyOf(w) === s.myTmuxWindowId ? windowNameOf(w) : undefined)).find((n) => n !== undefined))
 							.catch(() => undefined);
 						if (cur !== demoted) {
-							const r2 = await tmux.renameWindow(s.myTmuxWindowId!, demoted);
+							const r2 = await tmux.renameWindow(s.myTmuxWindowId!, demoted, cur);
 							if (r2.ok) {
 								try { await tmux.setWindowOption(s.myTmuxWindowId!, "automatic-rename", "off"); } catch { /* 不阻断 */ }
 								emitEvent({ type: "system", subtype: "role-identity-backfill", action: "window-demoted", tab: demoted, tmuxWindowId: s.myTmuxWindowId!, sessionId: s.mySessionId!, reason: backfillReason, by: "session_start" });
