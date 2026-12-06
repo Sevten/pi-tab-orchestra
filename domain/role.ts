@@ -23,6 +23,7 @@
 import { emitEvent } from "../core/events.ts";
 import { physicalKeyOf, rowByPhysicalKey, type RegistryRowPhysicalKey, type TabRecord, openRegistry } from "./registry.ts";
 import { sameRepo } from "./repo-identity.ts";
+import { projectOf } from "./project-manifest.ts";
 import { sessionHomeRow } from "./convocation.ts";
 import { allows, gate, pathTarget } from "./gates.ts";
 import { relation, type Caller } from "./relation.ts";
@@ -419,15 +420,22 @@ export function workerSpawnBlockers(
 	project: string,
 	callerSessionId?: string,
 ): TabRecord[] {
+	// manifest leg 2: primary = declared identity equality; undeclared rows
+	// fall back to sameRepo (gate-1 whitelist, taskbook item 5 shape - guard-20
+	// coexistence is a repo-level concern, old hubs keep today's behavior).
+	const targetId = projectOf(project);
 	return tabs.filter(
-		(t) =>
-			!t.releasedAt &&
-			sameRepo(t.project, project) &&
-			!(
-				callerSessionId &&
-				(t.sessionId === callerSessionId ||
-					(t.sessionFile?.includes(callerSessionId) ?? false))
-			),
+		(t) => {
+			if (t.releasedAt) return false;
+			const inScope = targetId !== undefined && t.project !== undefined && projectOf(t.project) === targetId
+				|| targetId === undefined && sameRepo(t.project, project);
+			return inScope &&
+				!(
+					callerSessionId &&
+					(t.sessionId === callerSessionId ||
+						(t.sessionFile?.includes(callerSessionId) ?? false))
+				);
+		},
 	);
 }
 
