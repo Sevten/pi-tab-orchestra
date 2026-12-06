@@ -304,7 +304,7 @@ export function commandTargetBlocked(
 		// Judgment domain (manifest leg 2): declared member of a known project
 		// (projectOf equality); /tmp, $HOME and undeclared paths never block.
 		if (!pathInJudgmentDomain(tabs, t) && !fileTargetInJudgmentDomain(tabs, t)) continue;
-		if (!pathTargetDenied(roleProject, t, "bash-text", env)) continue; // 本仓（声明域内）放行
+		if (!pathTargetDenied(roleProject, t, "bash-text", env)) continue; // own declared domain lets it pass
 		return `Error: ${boundaryGuide(t)}`;
 	}
 	return undefined;
@@ -376,8 +376,9 @@ export function convocationToolError(
 		const p = filePathOf(opts.input);
 		if (!p) return undefined;
 		if (!pathTargetDenied(targetP, p, "spawn-target", env)) return undefined; // 本仓放行
-		// 判定域（manifest 腿 2）：目标经声明解析命中某在册项目（projectOf 相等）；
-		// 无声明路径（含 /tmp 临时枢纽）不在拦截域——零路径前缀推断。
+		// manifest leg 2 judgment domain: target resolves via declaration to a
+		// registered project (projectOf equality); undeclared paths (incl. /tmp
+		// temp hubs) are outside the guard domain - zero path-prefix inference.
 		const hit = fileTargetInJudgmentDomain(tabs, p);
 		return hit ? `Error: ${boundaryGuide(p)}` : undefined;
 	}
