@@ -23,10 +23,12 @@
 import { guardEnabled, PROJECTS_ROOT } from "./convocation.ts";
 import { allows, gate, rowTarget } from "./gates.ts";
 import { relation, type Caller } from "./relation.ts";
+import type { RegistryRowPhysicalKey } from "./registry.ts";
 
 /** registry 行的只读投影（TabRecord 子集，测试可注入）。 */
 export interface LineageRegistryRow {
-	windowId: string;
+	/** Physical key re-exported from the Layer-1 door (gate 2 scan 2). */
+	windowId: RegistryRowPhysicalKey;
 	label?: string;
 	project?: string;
 	sessionId?: string;
@@ -44,9 +46,9 @@ export interface LineageEvent {
 	project?: string;
 }
 
-/** 目标（寻址产物或调用参数）。 */
+/** Target (addressing product or call argument). tmux window ids are retired
+ *  as addressing: the consumption layer speaks tabId / label / sessionId only. */
 export interface LineageTarget {
-	windowId?: string;
 	label?: string;
 	sessionId?: string;
 }
@@ -90,10 +92,6 @@ function findRow(
 	rows: LineageRegistryRow[],
 	target: LineageTarget,
 ): LineageRegistryRow | undefined {
-	if (target.windowId) {
-		const hit = rows.find((r) => r.windowId === target.windowId);
-		if (hit) return hit;
-	}
 	if (target.sessionId) {
 		const hit = rows.find(
 			(r) => r.sessionId === target.sessionId || r.sessionFile?.endsWith(`_${target.sessionId}.jsonl`),

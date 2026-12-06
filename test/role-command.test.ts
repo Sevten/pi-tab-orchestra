@@ -31,6 +31,9 @@ const rec = (over: Partial<TabRecord> = {}): TabRecord => ({
 	project: "/proj/a",
 	createdAt: "t",
 	...over,
+	// tabId derived from the window token so alive identity sets can reuse the
+	// same tokens (gate 2 scan 3 fixtures); explicit tabId overrides still win.
+	tabId: over.tabId ?? `T${(over.windowId ?? "@1").slice(1)}`,
 });
 
 describe("阶段一①：role 单字段，缺省 worker（resolveRole 统一尺）", () => {
@@ -87,7 +90,7 @@ describe("阶段一②：一项目一管家（setTabRole 硬拒 + --force 接管
 		const out = await setTabRole(deps, "@1", "pm", "agent:tab_role", { force: true });
 		assert.ok(out.ok);
 		assert.equal(out.level, "warning");
-		assert.match(out.message, /force takeover: old PM role b demoted to worker/);
+		assert.match(out.message, /force takeover: old PM role b \(T2\) demoted to worker/);
 		assert.ok(deps.patched.some((p) => p.role === "worker"), "旧行降 worker patch 在案");
 	});
 	test("--force 接管留痕：system(role-set) 事件含 --force takeover 署名", async () => {
@@ -165,7 +168,7 @@ describe("阶段一③：clear 退役为 worker 别名", () => {
 
 describe("阶段一④：route 落点判定走单字段（配套）", () => {
 	test("worker 钉定角色 /role pm 修复后可路由；反向降 worker 后 route 拒", () => {
-		const live = new Set(["@1"]);
+		const live = new Set(["T1"]);
 		const before = resolveRouteTarget([rec({ role: "worker" })], "/proj/a", live);
 		assert.equal(before.ok, false);
 		const fixed = rec({ ...roleSetPatch("pm") });

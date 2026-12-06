@@ -728,7 +728,7 @@ test("补录十七（§8-4）：watchdog 通知走统一队列——delivery 信
  * watchdog 催办解除（此前全仓无生产者，该判据恒假）。
  */
 test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解除", { skip: process.env.TMUX ? false : "需要 tmux（真实工具路径含 makeTmux 校验）" }, async () => {
-	const { makeTmux } = await import("../infra/tabs.ts");
+	const { makeTmux } = await import("../infra/tmux-adapter.ts");
 	const { openRegistry } = await import("../domain/registry.ts");
 	const { readProjection } = await import("../domain/projection.ts");
 	const wins = await makeTmux().listWindows();

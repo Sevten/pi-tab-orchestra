@@ -24,8 +24,8 @@ export interface DeliveryEnvelopeFields {
 	label: string;
 	/** tab 项目名。 */
 	project: string;
-	/** tmux 窗口 id（有用字段缺省时渲染 —）。 */
-	windowId?: string;
+	/** physical tmux key (internal; renderer shows the tab identity, not this) */
+	tmuxWindowId?: string;
 	/** 机械相位（在跑/已停/已退/已关闭）。 */
 	phase?: string;
 	/** 结算时间（ISO，必需）。 */

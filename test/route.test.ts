@@ -92,6 +92,10 @@ function rec(over: Partial<TabRecord> = {}): TabRecord {
 	//（旧启发式对干净会话判 pm 的等价显式形态）；worker 场景由调用处覆盖。
 	return {
 		windowId: "@1",
+		...over,
+		// tabId derived from the window token so alive identity sets can reuse the
+		// same tokens (gate 2 scan 3 fixtures); explicit tabId overrides still win.
+		tabId: over.tabId ?? `T${(over.windowId ?? "@1").slice(1)}`,
 		label: "proj-a-abc123",
 		project: "/proj/a",
 		role: "pm",
@@ -101,7 +105,7 @@ function rec(over: Partial<TabRecord> = {}): TabRecord {
 }
 
 test("resolveRouteTarget: 项目路径精确 > label 精确 > label 唯一前缀", () => {
-	const live = new Set(["@1", "@2"]);
+	const live = new Set(["T1", "T2"]);
 	const records = [rec(), rec({ windowId: "@2", label: "proj-b-def456", project: "/proj/b" })];
 	assert.equal(resolveRouteTarget(records, "/proj/a/", live).ok, true, "trailing slash normalized");
 	assert.equal(resolveRouteTarget(records, "proj-b-def456", live).ok, true);
@@ -111,7 +115,7 @@ test("resolveRouteTarget: 项目路径精确 > label 精确 > label 唯一前缀
 });
 
 test("resolveRouteTarget: 0 命中报错并列已知项目（解析器不供给，供给在 runRoute 层）", () => {
-	const r = resolveRouteTarget([rec()], "/proj/zzz", new Set(["@1"]));
+	const r = resolveRouteTarget([rec()], "/proj/zzz", new Set(["T1"]));
 	assert.equal(r.ok, false);
 	assert.ok(!r.ok && /known projects/.test(r.error) && r.error.includes("/proj/a"));
 });
@@ -122,7 +126,7 @@ test("resolveRouteTarget: 死窗记录不算命中", () => {
 });
 
 test("resolveRouteTarget: 多 tab 同项目 → 歧义报错列出候选 label", () => {
-	const live = new Set(["@1", "@2"]);
+	const live = new Set(["T1", "T2"]);
 	const r = resolveRouteTarget([rec(), rec({ windowId: "@2", label: "proj-b-other" })], "/proj/a", live);
 	assert.equal(r.ok, false);
 	assert.ok(!r.ok && r.error.includes("proj-a-abc123"));
@@ -133,7 +137,7 @@ test("resolveRouteTarget: 多 tab 同项目 → 歧义报错列出候选 label",
 /* 三缺陷单（2026-11-21 真机实证）-------------------------------------- */
 
 test("三缺陷①（窗 id 退役单 2026-12-01）：T 号直达绕过角色过滤；窗 id 形态 fail-closed 拒绝带真身份", () => {
-	const live = new Set(["@0", "@79"]);
+	const live = new Set(["T2", "T9"]);
 	const records = [
 		rec({ windowId: "@0", label: "pi", project: "/opt/workspace/steward", tabId: "T2" }),
 		rec({ windowId: "@79", label: "pi", project: "/proj/x", role: "worker", sessionId: "x-1", sessionFile: "/s/x.jsonl", tabId: "T9" }),
@@ -190,7 +194,7 @@ test("三缺陷② 活窗在但角色不合格：runRoute 如实报错含引导�
 });
 
 test("三缺陷③ 同 label 两窗：歧义报错列 project + tab id，引导直达", () => {
-	const live = new Set(["@0", "@79"]);
+	const live = new Set(["T1", "T79"]);
 	const records = [
 		rec({ windowId: "@0", label: "pi", project: "/opt/workspace/steward", tabId: "T1" }),
 		rec({ windowId: "@79", label: "pi", project: "/proj/x", tabId: "T79" }),

@@ -24,7 +24,8 @@ import { basename, join } from "node:path";
 import { writeWatchdogMail, listMailFor } from "../delivery/mailbox.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import type { DownlinkEnvelope } from "../delivery/downlink.ts";
-import { execTmux, parseListWindows, LIST_FORMAT } from "../infra/tabs.ts";
+import { parseListWindows, LIST_FORMAT } from "../infra/tabs.ts";
+import { adapter } from "../infra/tmux-adapter.ts";
 import {
 	annotateEventsByIds,
 	annotatePendingByKind,
@@ -1138,7 +1139,7 @@ export function startWatchdog(opts: {
 		legacy?: LegacyAliveContext;
 	}> => {
 		try {
-			const r = await execTmux(["list-windows", "-a", "-F", LIST_FORMAT]);
+			const r = await adapter().listWindowsRaw();
 			if (r.code !== 0) return {};
 			// 归属模型单一装配器（2026-11-24 重构单）：存活三件套一次装配，不再手拼。
 			const m = buildOwnershipModel({ windows: parseListWindows(r.stdout), registryRows: scanRegistryTabs(stateRoot), freshLabels: snapshotFreshLabels(stateRoot) });

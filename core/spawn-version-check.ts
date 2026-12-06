@@ -43,6 +43,8 @@ import { callCtl, type CtlResponse } from "../infra/ctl-socket.ts";
 import { resolveCtlByPane, type CtlCandidate, type PaneMatch } from "../infra/tabs.ts";
 import { computeCodeVersion, LOADED_CODE_VERSION, versionsDiffer } from "./version.ts";
 import { ctlDir, ctlSocketPath } from "../domain/snapshot.ts";
+import { eventPhysicalKeyOf, windowKeyOf } from "../core/tab-env.ts";
+import type { RegistryRowPhysicalKey } from "../domain/registry.ts";
 
 /**
  * 生产用发现器：枚举 ctl/ 下全部 `*.sock`（与 `/attach` 认窗同一套枚举口径，
@@ -136,14 +138,14 @@ export interface Discovery {
  */
 export async function probeSpawnedTab(
 	deps: SpawnVersionDeps,
-	info: { windowId: string },
+	info: { /** physical tmux key (adapter-resolved); internal to this probe */ tmuxWindowId: string },
 ): Promise<{ match: PaneMatch; discovery: Discovery }> {
 	const delays = deps.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
 	let match: PaneMatch = { kind: "no-candidates" };
 	let discovery: Discovery = { candidates: [], probes: [], raw: [] };
 	for (let i = 0; i <= delays.length; i++) {
-		if (!(await deps.alive(info.windowId))) return { match: { kind: "no-candidates" }, discovery };
-		const paneId = await deps.paneOf(info.windowId);
+		if (!(await deps.alive(info.tmuxWindowId))) return { match: { kind: "no-candidates" }, discovery };
+		const paneId = await deps.paneOf(info.tmuxWindowId);
 		const sockets = await deps.discover();
 		discovery = deps.probe ? await deps.probe(sockets) : await probeAll(deps, sockets);
 		match = resolveCtlByPane(discovery.candidates, paneId, discovery.probes);
@@ -161,9 +163,9 @@ export interface SpawnVersionDeps {
 	/** 探一轮（默认 = 逐个 `callCtl getState`；单测可注入，归属判定仍在产品代码里）。 */
 	probe?(sockets: { sessionId: string; socketPath: string }[]): Promise<Discovery>;
 	/** 新窗的 paneId（不认识 pane 归属时传 undefined → 保守跳过）。 */
-	paneOf(windowId: string): Promise<string | undefined>;
+	paneOf(tmuxWindowId: string): Promise<string | undefined>;
 	/** 窗口是否还在（消失了就别再报了）。 */
-	alive(windowId: string): Promise<boolean>;
+	alive(tmuxWindowId: string): Promise<boolean>;
 	notify?: (msg: string) => void;
 	log?: (msg: string) => void;
 	probeTimeoutMs?: number;
@@ -194,7 +196,9 @@ async function probeAll(
 			probes.push({
 				sessionId: s.sessionId,
 				live: true,
-				...(typeof d.windowId === "string" ? { windowId: d.windowId } : {}),
+				// Self-reported physical key into the candidate record via the
+				// controlled exit (gate 2 scan 3).
+				...(eventPhysicalKeyOf(d) ? { windowId: eventPhysicalKeyOf(d) } : {}),
 				...(typeof d.paneId === "string" ? { paneId: d.paneId } : {}),
 				...(typeof d.version === "string" ? { version: d.version } : {}),
 			});
@@ -215,19 +219,19 @@ function sleep(ms: number): Promise<void> {
  */
 export async function checkSpawnedTabVersion(
 	deps: SpawnVersionDeps,
-	info: { windowId: string; label?: string },
+	info: { /** physical tmux key (adapter-resolved) */ tmuxWindowId: string; label?: string },
 ): Promise<void> {
 	const delays = deps.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
 	const log = deps.log ?? (() => {});
 	// winid-residue 单：tag = label（窗 id 只进内部 debugLog 主键，不进通知文案）。
-	const tag = info.label ?? info.windowId;
+	const tag = info.label ?? info.tmuxWindowId;
 	const loaded = deps.loaded ?? LOADED_CODE_VERSION;
 	try {
-		if (!(await deps.alive(info.windowId))) {
+		if (!(await deps.alive(info.tmuxWindowId))) {
 			log(`spawn-version ${tag}: 窗口已消失，跳过`);
 			return;
 		}
-		const { match } = await probeSpawnedTab(deps, info);
+		const { match } = await probeSpawnedTab(deps, { tmuxWindowId: info.tmuxWindowId });
 		if (match.kind !== "probe") {
 			log(
 				`spawn-version ${tag}: ${
@@ -245,11 +249,11 @@ export async function checkSpawnedTabVersion(
 			log(`spawn-version ${tag}: ${verdict.detail}`);
 			return;
 		}
-		if (seenWarned.has(info.windowId)) {
+		if (seenWarned.has(info.tmuxWindowId)) {
 			log(`spawn-version ${tag}: ${verdict.detail}（本窗已告警过，不重复）`);
 			return;
 		}
-		seenWarned.add(info.windowId);
+		seenWarned.add(info.tmuxWindowId);
 		log(`spawn-version ${tag}: ${verdict.detail}`);
 		deps.notify?.(`[spawn] tab ${tag}：${verdict.detail}`);
 	} catch (err) {
@@ -264,7 +268,7 @@ export async function checkSpawnedTabVersion(
  */
 export function startSpawnVersionCheck(
 	deps: SpawnVersionDeps,
-	info: { windowId: string; label?: string },
+	info: { tmuxWindowId: string; label?: string },
 ): void {
 	setImmediate(() => {
 		void checkSpawnedTabVersion(deps, info).catch((err: unknown) => {
@@ -286,7 +290,7 @@ export function spawnVersionLogger(tag: string): (msg: string) => void {
  */
 export function makeSpawnVersionDeps(opts: {
 	tmux: {
-		listWindows(): Promise<{ windowId: string; paneId?: string }[]>;
+		listWindows(): Promise<{ windowId: RegistryRowPhysicalKey; paneId?: string }[]>;
 	};
 	root: string;
 	notify?: (msg: string) => void;
@@ -299,10 +303,11 @@ export function makeSpawnVersionDeps(opts: {
 	return {
 		discover: async () => discoverCtlSockets(opts.root),
 		paneOf: async (windowId) => {
-			const win = (await opts.tmux.listWindows()).find((w) => w.windowId === windowId);
+			// Physical key match via the controlled exit (gate 2 scan 3).
+			const win = (await opts.tmux.listWindows()).find((w) => windowKeyOf(w) === windowId);
 			return win?.paneId;
 		},
-		alive: async (windowId) => (await opts.tmux.listWindows()).some((w) => w.windowId === windowId),
+		alive: async (windowId) => (await opts.tmux.listWindows()).some((w) => windowKeyOf(w) === windowId),
 		...(opts.notify ? { notify: opts.notify } : {}),
 		log: opts.log ?? spawnVersionLogger("[pi-tab-orchestra spawn-version]"),
 		...(opts.loaded ? { loaded: opts.loaded } : {}),

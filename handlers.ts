@@ -29,7 +29,8 @@ function filePathOfStewardRead(input: unknown): string {
 	const i = input as { file_path?: unknown; path?: unknown };
 	return typeof i.file_path === "string" ? i.file_path : typeof i.path === "string" ? i.path : "";
 }
-import { openRegistry } from "./domain/registry.ts";
+import { openRegistry, physicalKeyOf } from "./domain/registry.ts";
+import { windowKeyOf, windowNameOf } from "./core/tab-env.ts";
 import { selfTabRecordBySession, selfTabRecord, dispatchedForm, roleOf, markerFromIdentity, type SelfTabIdentity } from "./core/self-tab.ts";
 import { autoAdoptEnabled } from "./infra/adopt-auto.ts";
 import { startAutoAdopt } from "./infra/adopt-ticker.ts";
@@ -512,7 +513,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			tabProject: p.tabProject,
 			at: p.settledAt,
 			...(p.turn != null ? { turn: p.turn } : envelopeFacts.turn != null ? { turn: envelopeFacts.turn } : {}),
-			...(envelopeFacts.windowId ? { windowId: envelopeFacts.windowId } : {}),
+			...(envelopeFacts.tmuxWindowId ? { tmuxWindowId: envelopeFacts.tmuxWindowId } : {}),
 			...(envelopeFacts.phase ? { phase: envelopeFacts.phase } : snapRow?.phase ? { phase: snapRow.phase } : {}),
 			...(envelopeFacts.ctxPercent != null
 				? { ctxPercent: envelopeFacts.ctxPercent }
@@ -925,7 +926,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						// 进程内同窗轮换铁证（2026-11-23 三修②）：旧 id 在身且命中行旧值即
 						// 直接重锚，不经 fs 探针（/new 后老文件 mtime 几秒前，判据③结构性不满足）。
 						...(s.prevSessionId ? { prevSessionId: s.prevSessionId } : {}),
-						windowId: s.myTmuxWindowId,
+						tmuxWindowId: s.myTmuxWindowId,
 					},
 				);
 				backfillReason = res.reason;
@@ -943,9 +944,11 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					// 行已存在（竞态）不覆盖。
 					try {
 						const regC = openRegistry();
-						const myWin = await tmux.listWindows().then((wins) => wins.find((w) => w.windowId === s.myTmuxWindowId)).catch(() => undefined);
+						// Own-window lookup by the probed self key via the controlled
+						// exit (gate 2 scan 3).
+						const myWin = await tmux.listWindows().then((wins) => wins.find((w) => windowKeyOf(w) === s.myTmuxWindowId)).catch(() => undefined);
 						const claim = selfClaimRow(regC, {
-							windowId: s.myTmuxWindowId!,
+							tmuxWindowId: s.myTmuxWindowId!,
 							...(myWin?.name ? { windowName: myWin.name } : {}),
 							sessionId: s.mySessionId!,
 							...(s.mySessionFile ? { sessionFile: s.mySessionFile } : {}),
@@ -980,7 +983,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 							{
 								sessionId: s.mySessionId || undefined,
 								sessionFile: s.mySessionFile || undefined,
-								windowId: s.myTmuxWindowId,
+								tmuxWindowId: s.myTmuxWindowId,
 							},
 						);
 						if (r2.backfilled) {
@@ -1006,7 +1009,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					{
 						currentName: async () => {
 							const wins = await tmux.listWindows();
-							return wins.find((w) => w.windowId === s.myTmuxWindowId)?.name;
+							// Own-window name by self key via the controlled exit (gate 2 scan 3).
+							return wins.map((w) => (windowKeyOf(w) === s.myTmuxWindowId ? windowNameOf(w) : undefined)).find((n) => n !== undefined);
 						},
 						rename: async (name) => {
 							const r = await tmux.renameWindow(s.myTmuxWindowId!, name);
@@ -1026,7 +1030,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						},
 						},
 					() => reg2.load(),
-					{ windowId: s.myTmuxWindowId },
+					{ tmuxWindowId: s.myTmuxWindowId },
 				);
 				if (rn.reason === "renamed") debugLog("[pi-tab-orchestra]", `rename-window: ${s.myTmuxWindowId} -> ${rn.name}`);
 				// 追加②(c)（2026-11-29 20:45 拍板）会话切换自检降级：本窗在 registry 有行但
@@ -1037,12 +1041,15 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				if (backfillReason?.startsWith("reanchor-") && backfillReason !== "reanchored" && backfillReason !== "reanchor-same-id") {
 					try {
 						const demoted = `${s.myTmuxWindowId}·未纳管·${(s.mySessionId ?? "").slice(0, 8)}`;
-						const cur = await tmux.listWindows().then((ws) => ws.find((w) => w.windowId === s.myTmuxWindowId)?.name).catch(() => undefined);
+						const cur = await tmux
+							.listWindows()
+							.then((ws) => ws.map((w) => (windowKeyOf(w) === s.myTmuxWindowId ? windowNameOf(w) : undefined)).find((n) => n !== undefined))
+							.catch(() => undefined);
 						if (cur !== demoted) {
 							const r2 = await tmux.renameWindow(s.myTmuxWindowId!, demoted);
 							if (r2.ok) {
 								try { await tmux.setWindowOption(s.myTmuxWindowId!, "automatic-rename", "off"); } catch { /* 不阻断 */ }
-								emitEvent({ type: "system", subtype: "role-identity-backfill", action: "window-demoted", tab: demoted, windowId: s.myTmuxWindowId!, sessionId: s.mySessionId!, reason: backfillReason, by: "session_start" });
+								emitEvent({ type: "system", subtype: "role-identity-backfill", action: "window-demoted", tab: demoted, tmuxWindowId: s.myTmuxWindowId!, sessionId: s.mySessionId!, reason: backfillReason, by: "session_start" });
 								debugLog("[pi-tab-orchestra]", `window demoted: ${s.myTmuxWindowId} -> ${demoted} (identity drift, reason=${backfillReason})`);
 							}
 						}
@@ -1062,7 +1069,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					// 遥控压缩门禁辅助：pi 会话在跑流式回合（比 phase 更实时）
 					isStreaming: !ctx.isIdle(),
 					// P10 /attach 认窗判据：本会话自报所在窗口（旧版无此字段）
-					...(s.myTmuxWindowId ? { windowId: s.myTmuxWindowId } : {}),
+					...(s.myTmuxWindowId ? { tmuxWindowId: s.myTmuxWindowId } : {}),
 					// 补录五十 spawn 侧归属判据（比 windowId 更精确）：paneId 由 tmux 分配、
 					// 窗口生命周期内唯一，派遣方据此把「本窗的 ctl 应答」与其他候选区分开
 					// （同一窗里换会话/共存多 socket 时 windowId 会撞，paneId 不会）。
@@ -1230,7 +1237,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				currentWindowId: () => tmux.currentWindowId(),
 				adoptIfAbsent: (record) => openRegistry().adoptIfAbsent(record),
 				patch: (windowId, fields) => openRegistry().patch(windowId, fields),
-				registryWindows: () => openRegistry().load().map((t) => t.windowId),
+				// Physical-key projection via the Layer-1 controlled exit (gate 2 scan 3).
+				registryWindows: () => openRegistry().load().map((t) => physicalKeyOf(t) ?? ""),
 			});
 		}
 		// 空闲计时自杀（§3.3.3 ④）：只在**工人角色**的 tab 里装表（身份单账本迁移，

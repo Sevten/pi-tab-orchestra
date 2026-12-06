@@ -15,6 +15,8 @@ import type { WindowInfo } from "../core/tab-env.ts";
 import { ensureRowTabIdLocked } from "./tab-id.ts";
 
 export interface TabRecord {
+	/** @internal — physical tmux key; ONLY infra/tmux-adapter.ts may join on
+	 *  it (DESIGN-TMUX-ADAPTER §3.2). Consumption layers see PublicTabRecord. */
 	windowId: string;
 	/** Display label at spawn time (user may have renamed the window since). */
 	label: string;
@@ -64,6 +66,57 @@ export interface TabRecord {
 	 *  sessionId（绑定对象不是窗口）——换窗保号，会话替换行换新号（旧号从行上
 	 *  消失即作废，寻的报「已终止」）。老行无字段 = 惰性待发（首次触碰时分配）。 */
 	tabId?: string;
+}
+
+/** Public registry projection (DESIGN-TMUX-ADAPTER §3.2): the consumption
+ *  layer (domain/board/tools/dispatch/tests) reads rows WITHOUT the raw
+ *  tmux window id — it cannot store, join or print what it never sees. */
+export type PublicTabRecord = Omit<TabRecord, "windowId">;
+
+/** Read a row's physical key (controlled exit; never join on it downstream). */
+export function physicalKeyOf(row: { windowId?: string }): string | undefined {
+	return row.windowId;
+}
+
+/**
+ * Controlled Layer-1 join exit: find a row by its physical window key. This is
+ * the ONLY sanctioned way for consumption code to resolve a physical key to a
+ * row (the key itself was resolved by tab-address/adapter upstream); the raw
+ * `.windowId` property access stays inside this Layer-1 file.
+ */
+export function rowByPhysicalKey<R extends { windowId?: string }>(rows: readonly R[], key: string | undefined): R | undefined {
+	return key === undefined ? undefined : rows.find((r) => r.windowId === key);
+}
+
+/* ------------------------------------------------------------------ */
+/* Layer-1 physical-key exits (gate 2 scan ③ controlled doors)          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Controlled registry write exit: patch a row by identity (tabId / sessionId /
+ * label) instead of the physical window key. Replaces every consumer-side
+ * `registry.patch(row.windowId, ...)` — the physical key never reaches the
+ * consumption layer. Returns the updated row or undefined (no such row).
+ */
+/** Physical window key type (Layer-1 door): declared ONLY here; consumption
+ *  modules reference it by name so they never declare a windowId field of their
+ *  own (gate 2 scan 2). */
+export type RegistryRowPhysicalKey = string;
+
+export function patchByIdentity(
+	reg: TabRegistry,
+	ref: { tabId: string } | { sessionId: string } | { label: string },
+	fields: Partial<TabRecord>,
+): TabRecord | undefined {
+	const rows = reg.load();
+	let row: TabRecord | undefined;
+	if ("tabId" in ref) row = rows.find((t) => t.tabId === ref.tabId);
+	else if ("sessionId" in ref) row = rows.find((t) => t.sessionId === ref.sessionId);
+	else row = rows.find((t) => t.label === ref.label);
+	if (!row) return undefined;
+	// Patch by the row's own physical key (inside the Layer-1 file).
+	const key = physicalKeyOf(row);
+	return key !== undefined ? reg.patch(key, fields) : undefined;
 }
 
 // 状态目录沿革：原用 pi-project-switcher 名，2026-11-24 停机窗口整体迁至

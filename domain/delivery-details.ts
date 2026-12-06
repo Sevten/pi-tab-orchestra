@@ -18,11 +18,14 @@
  */
 
 import type { EntryLike } from "../core/breadcrumbs.ts";
+import { physicalKeyOf } from "./registry.ts";
 import { readEvents, resolveEventsRoot } from "../core/events.ts";
+import type { RegistryRowPhysicalKey } from "./registry.ts";
 
 /** 装配所需的最小 registry 行形状。 */
 export interface EnvelopeRegistryRow {
-	windowId: string;
+	/** Physical key re-exported from the Layer-1 door (gate 2 scan 2). */
+	windowId: RegistryRowPhysicalKey;
 	label: string;
 	sessionFile?: string;
 	sessionId?: string;
@@ -38,7 +41,8 @@ export interface EnvelopeSnapshot {
 
 /** 装配结果（全部可选：缺 = 事实不可得，渲染端留 —）。 */
 export interface EnvelopeFacts {
-	windowId?: string;
+	/** physical tmux key (internal; renderer never shows it as identity) */
+	tmuxWindowId?: string;
 	/** 机械相位；收方已退（投影 exit/close 在案且无快照）时为「已退」。 */
 	phase?: string;
 	model?: string;
@@ -110,9 +114,11 @@ export function assembleEnvelopeFacts(
 			(Boolean(i.sessionIdOf) && Boolean(t.sessionFile) && i.sessionIdOf!(t.sessionFile!) === i.tabSessionId),
 	);
 	const byLabel = deps.registryRows.find((t) => t.label === i.tabLabel);
+	// Physical key extraction via the Layer-1 controlled exit (gate 2 scan 3).
+	const physKey = (bySession && physicalKeyOf(bySession)) ?? (byLabel && physicalKeyOf(byLabel));
 	const snap = deps.readSnapshot(i.tabSessionId);
 	const facts: EnvelopeFacts = {
-		...(bySession?.windowId ? { windowId: bySession.windowId } : byLabel?.windowId ? { windowId: byLabel.windowId } : {}),
+		...(physKey ? { tmuxWindowId: physKey } : {}),
 		...(snap?.phase ? { phase: snap.phase } : {}),
 		...(snap?.model ? { model: snap.model } : {}),
 		...(typeof snap?.turnCount === "number" && Number.isFinite(snap.turnCount) ? { turn: snap.turnCount } : {}),

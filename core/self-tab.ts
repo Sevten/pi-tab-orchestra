@@ -17,6 +17,7 @@
  *
  * 红线：禁止消费点直读 env 派遣标记；身份类消费全走本模块。
  */
+import { adapter } from "../infra/tmux-adapter.ts";
 import {openRegistry, registryPath, type TabRecord} from "../domain/registry.ts";
 import {resolveRole} from "../domain/role.ts";
 import {selfDeliverSessionIds} from "../domain/projection.ts";
@@ -53,13 +54,16 @@ export function selfIdentityOf(record: TabRecord): SelfTabIdentity {
  * patch/adopt 变更天然生效，不需要失效机制）。
  */
 export function selfTabRecord(opts?: {
-	windowId?: string;
+	/** physical tmux key of THIS process's window (probed at session_start) */
+	tmuxWindowId?: string;
 	registryFile?: string;
 }): SelfTabIdentity | null {
-	const windowId = opts?.windowId;
+	const windowId = opts?.tmuxWindowId;
 	if (!windowId) return null;
 	try {
-		const rec = openRegistry(opts?.registryFile ?? registryPath()).load().find((t) => t.windowId === windowId);
+		// Physical join behind the adapter (leg 2 part C): the consumption layer
+		// never joins the raw registry on windowId directly.
+		const rec = adapter().rowByWindowId(windowId);
 		return rec ? selfIdentityOf(rec) : null;
 	} catch (err) {
 		debugLog("[pi-tab-orchestra self-tab]", `registry read failed: ${err instanceof Error ? err.message : String(err)}`);

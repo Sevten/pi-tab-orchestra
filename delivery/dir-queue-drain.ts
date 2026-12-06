@@ -46,7 +46,7 @@ export function makeQueueDrainDeps(dispatch: QueueDrainDeps["dispatch"]): QueueD
 			if (!holder?.sessionId || !holder.label) return null;
 			return {
 				sessionId: holder.sessionId,
-				windowId: holder.windowId,
+				tmuxWindowId: holder.windowId,
 				label: holder.label,
 				project: holder.project,
 				cwd: holder.project ?? "",

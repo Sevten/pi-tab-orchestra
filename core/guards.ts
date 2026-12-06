@@ -67,7 +67,11 @@ export function checkTargetPath(input: PathCheckInput): PathCheckResult {
 /* ------------------------------------------------------------------ */
 
 export interface HolderLike {
-	windowId: string;
+	/** physical tmux key (internal; not consumed by the guards) */
+	tmuxWindowId?: string;
+	/** registry identity keys (consumption-layer comparisons use these). */
+	tabId?: string;
+	sessionId?: string;
 	label?: string;
 	project?: string;
 	/** 已回执/自退的 tab 不再计持有（存活 ∧ running 相位，2026-11-08）。 */

@@ -11,8 +11,8 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readdirSync, statSync } from "node:fs";
-import { makeTmux } from "./infra/tabs.ts";
-import { openRegistry } from "./domain/registry.ts";
+import { makeTmux, type Tmux } from "./infra/tmux-adapter.ts";
+import { openRegistry, physicalKeyOf, rowByPhysicalKey } from "./domain/registry.ts";
 
 import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, type PollingHandle } from "./delivery/mailbox.ts";
 import { DOWNLINK_ENV_VAR, parseDownlinkEnv } from "./delivery/downlink.ts";
@@ -30,8 +30,8 @@ import { checkWindowIdIdentity, identityReceiptLine } from "./domain/liveness.ts
 import { resolveStateRoot } from "./domain/dispositions.ts";
 import { isTabIdRef, resolveTabIdRow, tabTerminatedError } from "./domain/tab-id.ts";
 
-/** tmux 门面（makeTmux 产物）的形状。 */
-export type TmuxApi = ReturnType<typeof makeTmux>;
+/** tmux facade shape (the makeTmux product built on the adapter). */
+export type TmuxApi = Tmux;
 /** 所有权注册表（openRegistry 产物）的形状。 */
 export type RegistryApi = ReturnType<typeof openRegistry>;
 
@@ -193,9 +193,10 @@ function tabRefOf(label: string | undefined, row: { tabId?: string } | undefined
 
 export const resolveManagedSocket = (
 	tabs: { windowId: string; label?: string; sessionFile?: string; sessionId?: string }[],
-	windowId: string,
+	/** physical tmux key (adapter/tab-address resolved upstream; internal) */
+	tmuxWindowId: string,
 ) => {
-	const tab = tabs.find((t) => t.windowId === windowId);
+	const tab = tabs.find((t) => t.windowId === tmuxWindowId);
 	if (!tab)
 		return {
 			// 补录四十七（默认全纳管）：旧话术「需用户先 /attach 授权」已废——新 pi 窗由扩展
@@ -233,9 +234,11 @@ export const resolveTargetRef = (
 	if (!isTabIdRef(r)) return { kind: "identity" };
 	const res = resolveTabIdRow(tabs as never[], r);
 	if (!res) return { kind: "terminated", error: tabTerminatedError(r) };
-	// 命中行：行 windowId 必须还在 tmux 活窗枚举里（现查 sessionId 所在活窗——
-	// 活窗枚举即现查真值；不在 = 行已陈旧，报终止不猜）。
-	if (!tabs.some((t) => t.windowId === res.windowId)) {
+	// The hit row's physical key must still be present in the tmux live-window
+	// enumeration (current-session truth; absent = stale row, report terminated,
+	// never guess). Physical key read goes through the Layer-1 controlled exit.
+	const hit = rowByPhysicalKey(tabs as never[], physicalKeyOf(res.row as never));
+	if (!hit) {
 		return { kind: "terminated", error: tabTerminatedError(r) };
 	}
 	return { kind: "identity" };
@@ -289,7 +292,8 @@ export const assertDownlinkTargetAnchored = (
  * 消灭 D 类静默堆积）。
  */
 export const factCheckTargetSession = (
-	windowId: string,
+	/** physical tmux key (adapter/tab-address resolved upstream; internal) */
+	tmuxWindowId: string,
 	sessionId: string,
 	label: string,
 	callerAliveWindowIds?: ReadonlySet<string>,
@@ -300,10 +304,10 @@ export const factCheckTargetSession = (
 	// 场地不匹配护栏（测试假 tmux/泄漏事实）：目标窗在调用方自己的 tmux 活窗枚举里
 	// 却不在系统事实集 → 两份枚举不同源（假 tmux 注入/环境差异），事实不可信 →
 	// 保守跳过（不据跨源事实拒绝）。真机两份枚举同源，不受影响。
-	const callerSaw = callerAliveWindowIds?.has(windowId) ?? false;
-	const factsSaw = view.liveFacts.some((f) => f.windowId === windowId);
+	const callerSaw = callerAliveWindowIds?.has(tmuxWindowId) ?? false;
+	const factsSaw = view.liveFacts.some((f) => f.windowId === tmuxWindowId);
 	if (callerSaw && !factsSaw) return null;
-	const row = view.rows.find((r) => r.windowId === windowId);
+	const row = view.rows.find((r) => r.windowId === tmuxWindowId);
 	if (!row) return `Error: target is not in the liveness re-projection (registry row invalidated by facts) — refusing to deliver into a process-less session.`;
 	if (!row.live) {
 		// 拒绝文案真身份 = label（T 号在场则并列）；窗 id 不进文案（窗 id退役单）。
@@ -312,7 +316,7 @@ export const factCheckTargetSession = (
 	// 追加②(a) 目标身份 fail-closed 核验（liveness.checkWindowIdIdentity）：登记记录 sessionId vs 窗内现行 session
 	// （pane_pid → ctl socket 机械探针）不一致即拒绝（错误文案含现行 session 短 id）。
 	if (!probeDisabled()) {
-		const check = checkWindowIdIdentity(windowId, row, liveSessionIdOfWindowSealed(windowId));
+		const check = checkWindowIdIdentity(tmuxWindowId, row, liveSessionIdOfWindowSealed(tmuxWindowId));
 		if (!check.ok) return check.error;
 	}
 	return null;

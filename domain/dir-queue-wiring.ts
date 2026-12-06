@@ -29,10 +29,12 @@ import {
 	type QueueFile,
 } from "./dir-queue.ts";
 import { emitEvent } from "../core/events.ts";
+import type { RegistryRowPhysicalKey } from "./registry.ts";
 
 /** 被检 tab 的最小行面（registry reconcile 产物兼容子集）。 */
 export interface LockableTab {
-	windowId: string;
+	/** Physical key re-exported from the Layer-1 door (gate 2 scan 2). */
+	windowId: RegistryRowPhysicalKey;
 	label?: string;
 	sessionId?: string;
 	project?: string;

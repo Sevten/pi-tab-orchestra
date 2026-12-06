@@ -234,7 +234,7 @@ test("guards.projectHolder: 路径归一后机械判定（零 LLM）", async () 
 		{ windowId: "@1", label: "a-1", project: "/proj/a/" },
 		{ windowId: "@2", label: "b-2", project: "/proj/b" },
 	];
-	assert.equal(projectHolder(tabs, "/proj/a")?.windowId, "@1"); // 尾斜杠归一
+	assert.equal(projectHolder(tabs, "/proj/a")?.label, "a-1"); // trailing-slash normalization
 	assert.equal(projectHolder(tabs, "/proj/b/")?.label, "b-2");
 	assert.equal(projectHolder(tabs, "/proj/c"), undefined);
 	assert.equal(projectHolder([], "/proj/a"), undefined);

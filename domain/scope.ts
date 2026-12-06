@@ -27,6 +27,7 @@ import { relation, type Caller, type Relation, type RelationFacts, type RowTarge
 import { productionFacts } from "./relation-facts.ts";
 import { sameRepo } from "./repo-identity.ts";
 import { gate } from "./gates.ts";
+import type { RegistryRowPhysicalKey } from "./registry.ts";
 
 /**
  * guard-unify 腿 A 步骤③：看板两门切表——判定改走 relation() 唯一判据源，
@@ -165,7 +166,8 @@ export const BOARD_SCOPE_ENV_VAR = "PI_PPS_BOARD_SCOPE";
 
 /** registry 行的只读投影（角色判定所需子集；TabRecord 兼容）。 */
 export interface ScopeRegistryRow {
-	windowId: string;
+	/** Physical key re-exported from the Layer-1 door (gate 2 scan 2). */
+	windowId: RegistryRowPhysicalKey;
 	label: string;
 	project: string;
 	/** 本窗会话 id（attached/auto-adopted 记录有；sessionHomeProject 归属匹配用）。 */
@@ -314,7 +316,7 @@ export function prepareBoard<
 		project?: string;
 		originSessionId?: string;
 		role?: "pm" | "worker";
-		windowId?: string;
+		/** @internal - physical key (adapter-only) */ windowId?: string;
 	},
 >(allRows: R[], input: PrepareBoardInput): PreparedBoard<R> {
 	const scope = resolveBoardScope({
@@ -471,7 +473,7 @@ export function filterBoardRowsByScope<
 		project?: string;
 		originSessionId?: string;
 		role?: "pm" | "worker";
-		windowId?: string;
+		/** @internal - physical key (adapter-only) */ windowId?: string;
 	},
 >(
 	rows: R[],

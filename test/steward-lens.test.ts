@@ -137,8 +137,8 @@ test("buildStewardRollup: 四计数——⚑=提问未答、待处置=回执+欠
 		],
 	]);
 	const { rows } = buildStewardRollup({
-		records: [{ label: "pps-1", project: "/pps", sessionId: "s1", windowId: "@1" }],
-		aliveWindowIds: new Set(["@1"]),
+		records: [{ label: "pps-1", project: "/pps", sessionId: "s1" }],
+		aliveWindowIds: new Set(["pps-1"]),
 		tabs,
 		debts: [{ tab: "pps-1" }],
 		edges: [{ at: "t", from: "S", to: "pps-1", project: "/pps" }],

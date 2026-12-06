@@ -12,6 +12,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { textResult } from "../core/ui-util.ts";
 import { insideTmux } from "../infra/tabs.ts";
+import { physicalKeyOf, rowByPhysicalKey } from "../domain/registry.ts";
+import { windowIndexOf, windowKeyOf } from "../core/tab-env.ts";
 import { ctlSocketPath, sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import type { SignalKind } from "../domain/watchdog-core.ts";
 import {
@@ -57,7 +59,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			const windowId = await s.tmux.currentWindowId();
 			return windowId
 				? {
-						windowId,
+						tmuxWindowId: windowId,
 						sessionId: s.mySessionId || undefined,
 						sessionFile: s.mySessionFile || undefined,
 					}
@@ -185,7 +187,9 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				if (!addr.ok) return textResult(addr.error);
 				if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
 				const tabs = s.registry.reconcile(await s.tmux.listWindows());
-				const tab = tabs.find((t) => t.windowId === addr.row.windowId);
+				// Row lookup by the resolved row's physical key via the Layer-1
+				// controlled join exit (gate 2 scan 3).
+				const tab = rowByPhysicalKey(tabs, physicalKeyOf(addr.row));
 				if (!tab) return textResult(`Error: tab ${addr.display} is not a managed tab (unknown or gone).`);
 				liveLabel = tab.label;
 				liveProject = tab.project;
@@ -483,7 +487,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			if (params.tab) {
 				const addr = resolveTabAddress(params.tab, roleTabs as AddressableRow[]);
 				if (!addr.ok) return textResult(addr.error);
-				targetWindowId = addr.row.windowId;
+				targetWindowId = physicalKeyOf(addr.row) ?? "";
 			} else {
 				const selfId = await s.tmux.currentWindowId();
 				if (!selfId) {
@@ -517,7 +521,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				"agent:tab_role",
 			);
 			// 呈现层翻译（三件套②；窗 id 退役单收敛）：回执里的裸窗 id → 「T号·窗名」人机形态。
-			const idxByWid = new Map(alive.map((w) => [w.windowId, w.index] as const));
+			const idxByWid = new Map(alive.map((w) => [windowKeyOf(w), windowIndexOf(w)] as const));
 			return textResult(translateWindowIdsInMessage(outcome.message, alive, idxByWid));
 		},
 	});

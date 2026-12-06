@@ -21,7 +21,8 @@ import { existsSync, mkdirSync, appendFileSync, readFileSync, readdirSync, renam
 import { join } from "node:path";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "../domain/snapshot.ts";
 import { registryPath, openRegistry } from "../domain/registry.ts";
-import { execTmux, parseListWindows, LIST_FORMAT } from "./tabs.ts";
+import { parseListWindows, LIST_FORMAT } from "./tabs.ts";
+import { adapter } from "./tmux-adapter.ts";
 import { buildOwnershipModel } from "../domain/window-ownership.ts";
 import {
 	freshLabelsFromSnapshots,
@@ -141,7 +142,7 @@ export async function gcOrphanSnapshots(opts?: {
 	let aliveWindowIds = opts?.aliveWindowIds;
 	let legacy = opts?.legacy;
 	if (!aliveWindowIds) {
-		const r = await execTmux(["list-windows", "-a", "-F", LIST_FORMAT]);
+		const r = await adapter().listWindowsRaw();
 		if (r.code !== 0) {
 			return { candidates: [], skipped: [], written: false, skippedRound: "tmux list-windows failed" };
 		}

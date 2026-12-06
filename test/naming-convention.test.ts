@@ -147,22 +147,22 @@ test("renameOwnWindowToLabel: 行 label → rename；已合规范幂等；无行
 			return true;
 		},
 	};
-	const r1 = await renameOwnWindowToLabel(deps, regRows(rows), { windowId: "@1" });
+	const r1 = await renameOwnWindowToLabel(deps, regRows(rows), { tmuxWindowId: "@1" });
 	assert.deepEqual(r1, { named: true, reason: "renamed", name: "b·w·b-pm" }, "无号行：无寻址段前缀形态（窗 id 退役单）");
 	assert.equal(renamed, "b·w·b-pm");
 
 	const r2 = await renameOwnWindowToLabel(
 		{ currentName: async () => "b·w·b-pm", rename: () => { throw new Error("must not rename"); } },
 		regRows(rows),
-		{ windowId: "@1" },
+		{ tmuxWindowId: "@1" },
 	);
 	assert.equal(r2.reason, "already-conformant", "幂等：窗名已合规范无动作");
 
-	const r3 = await renameOwnWindowToLabel(deps, regRows(rows), { windowId: "@99" });
+	const r3 = await renameOwnWindowToLabel(deps, regRows(rows), { tmuxWindowId: "@99" });
 	assert.equal(r3.reason, "no-row");
-	const r4 = await renameOwnWindowToLabel(deps, regRows(rows), { windowId: "@2" });
+	const r4 = await renameOwnWindowToLabel(deps, regRows(rows), { tmuxWindowId: "@2" });
 	assert.equal(r4.reason, "no-label");
-	const r5 = await renameOwnWindowToLabel(deps, regRows(rows), { windowId: undefined });
+	const r5 = await renameOwnWindowToLabel(deps, regRows(rows), { tmuxWindowId: undefined });
 	assert.equal(r5.reason, "no-window-id");
 });
 
@@ -171,7 +171,7 @@ test("renameOwnWindowToLabel: rename 失败如实报告不抛", async () => {
 	const r = await renameOwnWindowToLabel(
 		{ currentName: async () => "old", rename: () => false },
 		regRows(rows),
-		{ windowId: "@1" },
+		{ tmuxWindowId: "@1" },
 	);
 	assert.equal(r.reason, "rename-failed");
 });
@@ -182,7 +182,7 @@ test("renameOwnWindowToLabel: rename 失败如实报告不抛", async () => {
 const WORKER_TEXT = '---- Dispatch contract:';
 
 async function renameWithDeps(rows: TabRecord[], deps: Record<string, unknown>) {
-	return renameOwnWindowToLabel(deps as never, regRows(rows), { windowId: "@1" });
+	return renameOwnWindowToLabel(deps as never, regRows(rows), { tmuxWindowId: "@1" });
 }
 
 function nameDeps(cur: string, renamed: string[]) {
@@ -298,7 +298,7 @@ test("renameOwnWindowToLabel：无号行目标名无前缀；窗名=旧规范名
 	assert.equal(r.reason, "renamed");
 	assert.deepEqual(renamed, ["pto·pm·pi-tab-orchestra"]);
 	const deps = { ...nameDeps("pi-tab-orchestra-pm", renamed) };
-	const r2 = await renameOwnWindowToLabel(deps as never, regRows([pmRow({ role: "pm", project: "/opt/workspace/projects/pi-tab-orchestra" })]), { windowId: "@1" });
+	const r2 = await renameOwnWindowToLabel(deps as never, regRows([pmRow({ role: "pm", project: "/opt/workspace/projects/pi-tab-orchestra" })]), { tmuxWindowId: "@1" });
 	assert.deepEqual(r2, { named: true, reason: "renamed", name: "pto·pm·pi-tab-orchestra" });
 	assert.deepEqual(renamed, ["pto·pm·pi-tab-orchestra", "pto·pm·pi-tab-orchestra"]);
 	// 幂等：窗名已等于带序号目标名 → 无动作
@@ -306,12 +306,12 @@ test("renameOwnWindowToLabel：无号行目标名无前缀；窗名=旧规范名
 	const r3 = await renameOwnWindowToLabel(
 		nameDeps("pto·pm·pi-tab-orchestra", renamed3) as never,
 		regRows([pmRow({ role: "pm", project: "/opt/workspace/projects/pi-tab-orchestra" })]),
-		{ windowId: "@1" },
+		{ tmuxWindowId: "@1" },
 	);
 	assert.equal(r3.reason, "already-conformant");
 	assert.deepEqual(renamed3, []);
 	// label 不被回写（序号只进窗名，registry 不动）
 	const row = pmRow({ role: "pm" });
-	await renameOwnWindowToLabel(nameDeps("x", []) as never, regRows([row]), { windowId: "@1", index: 3 });
+	await renameOwnWindowToLabel(nameDeps("x", []) as never, regRows([row]), { tmuxWindowId: "@1", index: 3 });
 	assert.equal(row.label, "pi-tab-orchestra-pm", "registry label 原样");
 });

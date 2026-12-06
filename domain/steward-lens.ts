@@ -17,6 +17,7 @@
 import { readEvents, type TabEvent } from "../core/events.ts";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import type { RegistryRowPhysicalKey } from "./registry.ts";
 
 /** 大管家镜头行数封顶（设计 §10.1 ≤20 行；参数化后置，先取常量）。 */
 export const STEWARD_LENS_MAX_LINES = 20;
@@ -141,8 +142,12 @@ export interface ProjTabLite {
 }
 
 export interface RollupInput {
-	/** registry 活记录（windowId 判活由调用方过滤后传入）。 */
-	records: { label: string; project: string; sessionId?: string; windowId?: string }[];
+	/** Live registry rows (liveness filtered by the caller; row window ids are
+	 *  physical keys this module never stores). */
+	records: { label: string; project: string; sessionId?: string; windowId?: RegistryRowPhysicalKey }[];
+	/** Alive row identities (gate 2 scan 3): physical keys are never compared
+	 *  here — the caller passes the alive labels (or tabIds) extracted behind
+	 *  the adapter/ownership layer. */
 	aliveWindowIds: ReadonlySet<string>;
 	/** 投影 tabs（key=sessionId ?? label，2026-11-16 标签碰撞修复后行键为 sessionId）。 */
 	tabs: Map<string, ProjTabLite>;
@@ -187,7 +192,9 @@ export function buildStewardRollup(input: RollupInput): { rows: StewardRollupRow
 			byProject.set(key, row);
 		}
 		row.tabs++;
-		const alive = input.aliveWindowIds.has((r as { windowId?: string }).windowId ?? "");
+		// Liveness by row identity (label) against the caller-supplied alive set
+		// (gate 2 scan 3: no physical-key reads here).
+		const alive = input.aliveWindowIds.has(r.label);
 		if (alive) row.phase = "活跃";
 		else if (row.phase === "失活") row.phase = "空闲";
 		if (ghosts.includes(r.label)) row.ghost = true;

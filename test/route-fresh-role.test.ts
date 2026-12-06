@@ -29,6 +29,9 @@ const rec = (over: Partial<TabRecord> = {}): TabRecord => ({
 	project: "/proj/a",
 	createdAt: "t",
 	...over,
+	// tabId derived from the window token so alive identity sets can reuse the
+	// same tokens (gate 2 scan 3 fixtures); explicit tabId overrides still win.
+	tabId: over.tabId ?? `T${(over.windowId ?? "@1").slice(1)}`,
 });
 
 /** 带 reconcile/patch 的 fake registry（fresh-role 通路需要写点）。 */

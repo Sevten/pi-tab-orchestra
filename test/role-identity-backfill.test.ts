@@ -54,7 +54,7 @@ function memDeps(tabs: TabRecord[]) {
 describe("① 残留裸行收编（backfillOwnIdentity）", () => {
 	test("本窗裸行 → 回填 sessionId/sessionFile + 事件留痕", () => {
 		const { store, emitted, deps } = memDeps([rec()]);
-		const res = backfillOwnIdentity(deps, { sessionId: "sess-1", sessionFile: "/s/sess-1.jsonl", windowId: "@1" });
+		const res = backfillOwnIdentity(deps, { sessionId: "sess-1", sessionFile: "/s/sess-1.jsonl", tmuxWindowId: "@1" });
 		assert.equal(res.backfilled, true);
 		assert.equal(res.reason, "backfilled");
 		assert.equal(store[0]!.sessionId, "sess-1");
@@ -64,7 +64,7 @@ describe("① 残留裸行收编（backfillOwnIdentity）", () => {
 	});
 	test("已有 sessionId 的行不轻碰（不同会话 → 再锚定判据；无可比段拒触，ownership 结果不变）", () => {
 		const { store, emitted, deps } = memDeps([rec({ sessionId: "other-sess", sessionFile: "/s/other.jsonl" })]);
-		const res = backfillOwnIdentity(deps, { sessionId: "sess-1", sessionFile: "/s/sess-1.jsonl", windowId: "@1" });
+		const res = backfillOwnIdentity(deps, { sessionId: "sess-1", sessionFile: "/s/sess-1.jsonl", tmuxWindowId: "@1" });
 		// 同窗会话轮换才可再锚定；本例行 sessionFile 无编码项目目录段可比对
 		// （旧测试形态的裸路径）→ 拒触不猜（缺陷②收窄口径：拒而非覆盖）。
 		assert.equal(res.backfilled, false);
@@ -75,18 +75,18 @@ describe("① 残留裸行收编（backfillOwnIdentity）", () => {
 	});
 	test("幂等：回填后再次执行 = already-identified", () => {
 		const { store, deps } = memDeps([rec()]);
-		const facts = { sessionId: "sess-1", sessionFile: "/s/sess-1.jsonl", windowId: "@1" };
+		const facts = { sessionId: "sess-1", sessionFile: "/s/sess-1.jsonl", tmuxWindowId: "@1" };
 		assert.equal(backfillOwnIdentity(deps, facts).backfilled, true);
 		assert.equal(backfillOwnIdentity(deps, facts).reason, "already-identified");
 		assert.equal(store[0]!.sessionId, "sess-1");
 	});
 	test("无窗 id / 无会话 id / 行不存在 → 各自如实报告不动作", () => {
 		const a = memDeps([rec()]);
-		assert.deepEqual(backfillOwnIdentity(a.deps, { sessionId: "s", sessionFile: undefined, windowId: undefined }), { backfilled: false, reason: "no-window-id" });
+		assert.deepEqual(backfillOwnIdentity(a.deps, { sessionId: "s", sessionFile: undefined, tmuxWindowId: undefined }), { backfilled: false, reason: "no-window-id" });
 		const b = memDeps([rec()]);
-		assert.deepEqual(backfillOwnIdentity(b.deps, { sessionId: undefined, sessionFile: undefined, windowId: "@1" }), { backfilled: false, reason: "no-session-id" });
+		assert.deepEqual(backfillOwnIdentity(b.deps, { sessionId: undefined, sessionFile: undefined, tmuxWindowId: "@1" }), { backfilled: false, reason: "no-session-id" });
 		const c = memDeps([rec({ windowId: "@9" })]);
-		assert.deepEqual(backfillOwnIdentity(c.deps, { sessionId: "s", sessionFile: undefined, windowId: "@1" }), { backfilled: false, reason: "no-row" });
+		assert.deepEqual(backfillOwnIdentity(c.deps, { sessionId: "s", sessionFile: undefined, tmuxWindowId: "@1" }), { backfilled: false, reason: "no-row" });
 	});
 	test("emitBackfillEvent 落 system(role-identity-backfill) 事件", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pps-backfill-events-"));
@@ -111,7 +111,7 @@ describe("②' 同窗会话轮换再锚定（缺陷②，2026-11-20 拍板）", 
 	const ownFacts = {
 		sessionId: "new-sess",
 		sessionFile: `/home/agent/.pi/agent/sessions/${DIR}/2026-11-20T10-00-00Z_new-sess.jsonl`,
-		windowId: "@0",
+		tmuxWindowId: "@0",
 	};
 	const terminatedProbe = () => (_old: string, _own: string) => true;
 
@@ -157,7 +157,7 @@ describe("②' 同窗会话轮换再锚定（缺陷②，2026-11-20 拍板）", 
 		const same = memDeps([rec({ windowId: "@0", sessionId: "new-sess", sessionFile: ownFacts.sessionFile })]);
 		assert.equal(backfillOwnIdentity(same.deps, ownFacts).reason, "already-identified");
 		const bare = memDeps([rec({ windowId: "@0" })]);
-		const r = backfillOwnIdentity(bare.deps, { sessionId: "s1", sessionFile: undefined, windowId: "@0" });
+		const r = backfillOwnIdentity(bare.deps, { sessionId: "s1", sessionFile: undefined, tmuxWindowId: "@0" });
 		assert.equal(r.reason, "backfilled", "首填路径不变");
 	});
 	test("sessionDirSegment 编码段提取", () => {
@@ -190,21 +190,21 @@ describe("②' 同窗会话轮换再锚定（缺陷②，2026-11-20 拍板）", 
 describe("② 钉定角色写点回填（backfillForRoleWrite）", () => {
 	test("目标窗 == 本 pane 且缺身份 → 回填成功", () => {
 		const { store, deps } = memDeps([rec()]);
-		const res = backfillForRoleWrite(deps, { sessionId: "sess-2", sessionFile: "/s/2.jsonl", windowId: "@1" }, "@1", "user:/role");
+		const res = backfillForRoleWrite(deps, { sessionId: "sess-2", sessionFile: "/s/2.jsonl", tmuxWindowId: "@1" }, "@1", "user:/role");
 		assert.equal(res.backfilled, true);
 		assert.match(res.message, /回填/);
 		assert.equal(store[0]!.sessionId, "sess-2");
 	});
 	test("他窗缺身份 → 如实报「无法锚定」不猜", () => {
 		const { store, deps } = memDeps([rec({ windowId: "@7", label: "w7" })]);
-		const res = backfillForRoleWrite(deps, { sessionId: "sess-2", sessionFile: undefined, windowId: "@1" }, "@7", "user:/role");
+		const res = backfillForRoleWrite(deps, { sessionId: "sess-2", sessionFile: undefined, tmuxWindowId: "@1" }, "@7", "user:/role");
 		assert.equal(res.backfilled, false);
 		assert.match(res.message, /无法锚定/);
 		assert.equal(store[0]!.sessionId, undefined, "他窗身份不被本进程伪造");
 	});
 	test("他窗已有身份 → 静默放行（空消息）", () => {
 		const { deps } = memDeps([rec({ windowId: "@7", sessionId: "x" })]);
-		const res = backfillForRoleWrite(deps, { sessionId: "sess-2", sessionFile: undefined, windowId: "@1" }, "@7", "user:/role");
+		const res = backfillForRoleWrite(deps, { sessionId: "sess-2", sessionFile: undefined, tmuxWindowId: "@1" }, "@7", "user:/role");
 		assert.equal(res.backfilled, false);
 		assert.equal(res.message, "");
 	});
@@ -218,7 +218,7 @@ describe("② 钉定角色写点回填（backfillForRoleWrite）", () => {
 				patch: (id: string, fields: Partial<TabRecord>) => reg.patch(id, fields),
 				currentWindowId: async () => "@3",
 				excluded: () => false,
-				ownIdentity: { sessionId: "sess-pm", sessionFile: "/s/pm.jsonl", windowId: "@3" },
+				ownIdentity: { sessionId: "sess-pm", sessionFile: "/s/pm.jsonl", tmuxWindowId: "@3" },
 			};
 			const out = await setTabRole(deps, "@3", "pm", "agent:tab_role");
 			assert.equal(out.ok, true, "③ 升格路径经回填后放行");
@@ -239,7 +239,7 @@ describe("② 钉定角色写点回填（backfillForRoleWrite）", () => {
 describe("① 认领建行（无行窗自建行）", () => {
 	test("buildSelfClaimRow：字段完整（manual+worker+sessionId）", () => {
 		const rec = buildSelfClaimRow({
-			windowId: "@4",
+			tmuxWindowId: "@4",
 			windowName: "pi",
 			sessionId: "sess-x",
 			sessionFile: "/s/sess-x.jsonl",
@@ -262,7 +262,7 @@ describe("① 认领建行（无行窗自建行）", () => {
 			process.env.PI_TAB_ORCHESTRA_STATE_ROOT = dir;
 			const reg = openRegistry(join(dir, "tabs.json"));
 			const r1 = selfClaimRow(reg, {
-				windowId: "@6",
+				tmuxWindowId: "@6",
 				windowName: "pi",
 				sessionId: "sess-1",
 				cwd: "/p/demo",
@@ -272,7 +272,7 @@ describe("① 认领建行（无行窗自建行）", () => {
 			assert.equal(r1.reason, "claimed");
 			assert.equal(reg.load().find((t) => t.windowId === "@6")!.sessionId, "sess-1");
 			// 幂等：已行不覆盖（保留原 sessionId）
-			const r2 = selfClaimRow(reg, { windowId: "@6", sessionId: "other", cwd: "/p/demo" });
+			const r2 = selfClaimRow(reg, { tmuxWindowId: "@6", sessionId: "other", cwd: "/p/demo" });
 			assert.equal(r2.claimed, false);
 			assert.equal(r2.reason, "already-present");
 			assert.equal(reg.load().find((t) => t.windowId === "@6")!.sessionId, "sess-1");
@@ -295,7 +295,7 @@ describe("① 认领建行（无行窗自建行）", () => {
 
 	test("残行兜底（②）：字段残缺行（status 缺失）也能产出四段窗名", () => {
 		// recalcWindowName 只依赖 project/role/label/tabId——残缺身份字段不阻塞
-		const stub = { windowId: "@4", tabId: "T4", label: "demo", project: "/p/demo" } as never;
+		const stub = { tmuxWindowId: "@4", tabId: "T4", label: "demo", project: "/p/demo" } as never;
 		// 无 role 字段（判不了角色）→ w 段兜底，照产出
 		assert.ok(recalcWindowName(stub, "@4").startsWith("T4·"), "残行照产出四段名（T 号寻址段）");
 	});

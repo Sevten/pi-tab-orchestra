@@ -173,7 +173,7 @@ test("B② steward tab_history 他项目行放行（history-lineage）", () => {
 	// guard-unify 腿 B：STEWARD_SCOPE 绑 PM 行（relation.isStewardCaller：role==="pm" ∧ steward 家）—— steward 行携带 registry 单字段 role=pm。
 	const stewardRows = [{ windowId: "@self", label: "steward", project: STEWARD, sessionId: ME, role: "pm" }];
 	const verdict = checkHistoryLineage(
-		{ windowId: "@1" },
+		{ label: "steward" },
 		{ callerSessionId: ME, registryRows: [...stewardRows, ...otherRows], env: {} },
 	);
 	assert.ok(verdict.ok, JSON.stringify(verdict));
@@ -207,7 +207,7 @@ test("B④ 普通 PM同样操作仍拒（豁免不泛滥）", () => {
 	);
 	// history-lineage 仍拒
 	const verdict = checkHistoryLineage(
-		{ windowId: "@1" },
+		{ label: "x" },
 		{
 			callerSessionId: ME,
 			registryRows: [{ windowId: "@self", label: "pm", project: pmProject, sessionId: ME }, ...otherRows],

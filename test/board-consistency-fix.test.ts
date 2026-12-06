@@ -47,7 +47,7 @@ describe("#2 再锚定（2026-11-23 三修②）", () => {
 			{ windowId: "@0", label: "pps-pm", project: "/p", role: "pm", sessionId: "old-sess", sessionFile: `/s/${DIR}/2026_old-sess.jsonl`, createdAt: "t" },
 		]);
 		// 探针缺失（reanchor-no-probe）也必须成功——铁证是进程内旧 id，不靠 fs。
-		const res = backfillOwnIdentity(deps, { sessionId: "new-sess", sessionFile: `/s/${DIR}/2026_new-sess.jsonl`, windowId: "@0", prevSessionId: "old-sess" });
+		const res = backfillOwnIdentity(deps, { sessionId: "new-sess", sessionFile: `/s/${DIR}/2026_new-sess.jsonl`, tmuxWindowId: "@0", prevSessionId: "old-sess" });
 		assert.equal(res.backfilled, true, "进程内轮换铁证直接重锚");
 		assert.equal(res.reason, "reanchored");
 		assert.equal(store[0]!.sessionId, "new-sess");
@@ -57,7 +57,7 @@ describe("#2 再锚定（2026-11-23 三修②）", () => {
 		const { store, deps } = memDeps([
 			{ windowId: "@0", label: "w", project: "/p", sessionId: "other-sess", sessionFile: `/s/${DIR}/old.jsonl`, createdAt: "t" },
 		]);
-		const res = backfillOwnIdentity(deps, { sessionId: "new-sess", sessionFile: `/s/${DIR}/new.jsonl`, windowId: "@0", prevSessionId: "unrelated" });
+		const res = backfillOwnIdentity(deps, { sessionId: "new-sess", sessionFile: `/s/${DIR}/new.jsonl`, tmuxWindowId: "@0", prevSessionId: "unrelated" });
 		assert.equal(res.backfilled, false, "非本轮换：回 fs 判据（无探针 → 拒触）");
 		assert.equal(res.reason, "reanchor-no-probe");
 		assert.equal(store[0]!.sessionId, "other-sess");
@@ -82,7 +82,7 @@ describe("#2 再锚定（2026-11-23 三修②）", () => {
 			const terminated = oldSessionTerminated(oldFile, newFile);
 			assert.equal(terminated, true, "老文件静默 >15min 判终结");
 			const deps = { ...deps2, oldSessionTerminated: () => terminated };
-			const res = backfillOwnIdentity(deps as BackfillDeps, { sessionId: "new-sess", sessionFile: newFile, windowId: "@0" });
+			const res = backfillOwnIdentity(deps as BackfillDeps, { sessionId: "new-sess", sessionFile: newFile, tmuxWindowId: "@0" });
 			assert.equal(res.backfilled, true, "res=" + JSON.stringify(res));
 		} finally {
 			rmSync(dir, { recursive: true, force: true });

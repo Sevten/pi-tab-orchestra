@@ -16,18 +16,22 @@
  * 由调用方注入；红线上限 = registry 行数 ×2。
  */
 import { recalcWindowName } from "./role-identity-backfill.ts";
+import { physicalKeyOf, rowByPhysicalKey } from "./registry.ts";
 import type { TabRecord } from "./registry.ts";
+import type { RegistryRowPhysicalKey } from "./registry.ts";
 
 /** tmux 窗最小投影（调用方从 list-windows 注入；name/index 是补刷判据）。 */
 export interface TmuxWindowLike {
-	windowId: string;
+	/** Physical key re-exported from the Layer-1 door (gate 2 scan 2). */
+	windowId: RegistryRowPhysicalKey;
 	name: string;
 	index: number;
 }
 
 /** 单窗补刷任务。 */
 export interface WindowRenameTask {
-	windowId: string;
+	/** Physical key carried to the adapter rename (Layer-1 door, gate 2 scan 2). */
+	windowId: RegistryRowPhysicalKey;
 	label: string;
 	project: string;
 	/** 现名（来自 tmux 清单）。 */
@@ -41,15 +45,15 @@ export interface WindowRenameTask {
 export interface WindowRenamePlan {
 	tasks: WindowRenameTask[];
 	/** 判不了角色/无 label 等跳过明细（如实留缺不猜）。 */
-	skipped: { windowId: string; label: string; reason: string }[];
+	skipped: { tmuxWindowId: string; label: string; reason: string }[];
 }
 
 /** 上限（红线）：一轮补刷 rename 次数封顶 = registry 行数 ×2。 */
 export const RENAME_CAP_MULTIPLIER = 2;
 
 /** 寻址段前缀形态判定：窗名已带 T 号前缀（`T37·` tab-id 形态）。 */
-export function hasIndexPrefix(name: string, windowId: string): boolean {
-	void windowId;
+export function hasIndexPrefix(name: string, index: number): boolean {
+	void index;
 	return /^T\d+·/.test(name);
 }
 
@@ -64,25 +68,28 @@ export function computeWindowNameRefreshPlan(
 	windows: TmuxWindowLike[],
 ): WindowRenamePlan {
 	const plan: WindowRenamePlan = { tasks: [], skipped: [] };
-	const rowByWindow = new Map(regRows.map((r) => [r.windowId, r]));
 	for (const win of windows) {
-		const row = rowByWindow.get(win.windowId);
+		// Row lookup by the window's physical key via the Layer-1 controlled join
+		// exit (gate 2 scan 3) — the key never leaves this expression unnamed.
+		const row = rowByPhysicalKey(regRows, physicalKeyOf(win));
 		if (!row) {
 			// 无行窗：不猜 label 不猜号（窗 id 退役单 2026-12-01：窗名不再拼 tmux 窗 id）。
 			// 无行窗的窗名是用户/其他扩展领地，扩展不改名。
 			continue;
 		}
-		const target = recalcWindowName(row, win.windowId);
+		const target = recalcWindowName(row, physicalKeyOf(win) ?? "");
 		if (!target) {
-			plan.skipped.push({ windowId: row.windowId, label: row.label, reason: "recalcWindowName 无目标名（无 label 且判不了角色），不动" });
+			plan.skipped.push({ tmuxWindowId: physicalKeyOf(row) ?? "", label: row.label, reason: "recalcWindowName has no target name (no label and role undecidable); leaving it alone" });
 			continue;
 		}
-		if (win.name === target) continue; // 幂等（窗名角色段不随改角色刷新修复，2026-11-25）：有行窗
+		if (win.name === target) continue; // idempotent (role segment not refreshed on role change, 2026-11-25): managed window
 		// 判据从「前缀匹配」收紧为「现名 === 重算目标名全等」——前缀判定过宽，
 		// 改角色（w→pm）后窗名四段的 role 段过期仍带正确前缀，前缀判定
 		// 会把它当已合规跳过，role 段永不刷新。全等判定下过期角色段 → 产出 rename。
 		plan.tasks.push({
-			windowId: row.windowId,
+			// physical key carried to the adapter rename (the ONE write path),
+			// extracted via the Layer-1 controlled exit (gate 2 scan 3)
+			windowId: physicalKeyOf(row) ?? "",
 			label: row.label,
 			project: row.project,
 			currentName: win.name,
@@ -93,15 +100,15 @@ export function computeWindowNameRefreshPlan(
 }
 
 export interface WindowRenameDeps {
-	/** tmux rename-window 执行器（返回是否成功）。 */
-	rename(windowId: string, name: string): Promise<boolean> | boolean;
+	/** tmux rename-window executor (physical key; the ONE write path is the adapter) */
+	rename(tmuxWindowId: string, name: string): Promise<boolean> | boolean;
 }
 
 export interface WindowRenameReport {
 	/** 实际执行且成功的 rename 数。 */
 	renamed: number;
 	/** 尝试但失败的窗（显示层失败如实报告，不抛）。 */
-	failed: { windowId: string; name: string }[];
+	failed: { tmuxWindowId: string; name: string }[];
 	/** 本轮执行上限（registry 行数 ×2）。 */
 	cap: number;
 	/** 规划任务总数（= cap 截断前）。 */
@@ -121,11 +128,11 @@ export async function applyWindowNameRefresh(
 	for (const t of plan.tasks) {
 		if (report.renamed + report.failed.length >= cap) break;
 		try {
-			const ok = await deps.rename(t.windowId, t.targetName);
+			const ok = await deps.rename(physicalKeyOf(t) ?? "", t.targetName);
 			if (ok) report.renamed++;
-			else report.failed.push({ windowId: t.windowId, name: t.targetName });
+			else report.failed.push({ tmuxWindowId: physicalKeyOf(t) ?? "", name: t.targetName });
 		} catch {
-			report.failed.push({ windowId: t.windowId, name: t.targetName });
+			report.failed.push({ tmuxWindowId: physicalKeyOf(t) ?? "", name: t.targetName });
 		}
 	}
 	return report;

@@ -20,7 +20,7 @@
 
 import { emitEvent } from "../core/events.ts";
 import { sanitizeLabel } from "../core/ui-util.ts";
-import {type TabRecord} from "./registry.ts";
+import { physicalKeyOf, rowByPhysicalKey, type TabRecord } from "./registry.ts";
 import {resolveRole} from "./role.ts";
 
 /**
@@ -43,8 +43,8 @@ export interface OwnIdentityFacts {
 	sessionId: string | undefined;
 	/** 本进程会话文件绝对路径（ctx.sessionManager.getSessionFile()）。 */
 	sessionFile: string | undefined;
-	/** 本进程所在 tmux 窗口 id（$TMUX_PANE 解析）。 */
-	windowId: string | undefined;
+	/** This process's own tmux window ($TMUX_PANE resolved); physical key. */
+	tmuxWindowId: string | undefined;
 	/**
 	 * 本进程上一会话 id（/new 同进程轮换，2026-11-23 三修②）：s.mySessionId
 	 * 旧值在身 ∧ 行 sessionId === 旧值 → 同窗同进程轮换铁证，直接重锚（不经
@@ -57,8 +57,8 @@ export interface OwnIdentityFacts {
 
 export interface BackfillDeps {
 	registryLoad(): TabRecord[];
-	/** registry.patch（锁内定点补丁）；缺 sessionId 行的回写走这里。 */
-	patch(windowId: string, fields: Partial<TabRecord>): TabRecord | undefined;
+	/** registry.patch (locked targeted patch); identity backfill writes go here. */
+	patch(tmuxWindowId: string, fields: Partial<TabRecord>): TabRecord | undefined;
 	emit(record: TabRecord, sessionId: string): void;
 	/**
 	 * 再锚定判据③：旧 sessionFile 是否已终结（不存在于磁盘；或 mtime 早于
@@ -109,10 +109,12 @@ export function sessionDirSegment(sessionFile: string | undefined): string | und
  * 自证齐备时，合法再锚定（更新 sessionId/sessionFile，事件留痕 action=re-anchor）。
  */
 export function backfillOwnIdentity(deps: BackfillDeps, facts: OwnIdentityFacts): BackfillOutcome {
-	if (!facts.windowId) return { backfilled: false, reason: "no-window-id" };
+	if (!facts.tmuxWindowId) return { backfilled: false, reason: "no-window-id" };
 	if (!facts.sessionId) return { backfilled: false, reason: "no-session-id" };
 	const rows = deps.registryLoad();
-	const record = rows.find((t) => t.windowId === facts.windowId);
+	// Row lookup by this process's physical window key via the Layer-1
+	// controlled join exit (gate 2 scan 3).
+	const record = rowByPhysicalKey(rows, facts.tmuxWindowId) as TabRecord | undefined;
 	if (!record) return { backfilled: false, reason: "no-row" };
 	const rowSid = typeof record.sessionId === "string" ? record.sessionId.trim() : "";
 	if (rowSid && rowSid !== facts.sessionId) {
@@ -135,7 +137,7 @@ export function backfillOwnIdentity(deps: BackfillDeps, facts: OwnIdentityFacts)
 		// tab-id 单（规格规则 4）：换会话 → 旧 T 号作废（旧号从 registry 行上消失，
 		// 寻的自然报「已终止」，绝不回退同号窗口）；新会话登记时发新号（patch 写
 		// 路径带锁，无号行惰性补发）。tabId 显式清位 → patch 惰性发号给新号。
-		const next = deps.patch(facts.windowId, {
+		const next = deps.patch(facts.tmuxWindowId, {
 			sessionId: facts.sessionId,
 			sessionFile: facts.sessionFile,
 			...(record.tabId ? { tabId: undefined } : {}),
@@ -148,7 +150,7 @@ export function backfillOwnIdentity(deps: BackfillDeps, facts: OwnIdentityFacts)
 		// 同 id：幂等无动作。
 		return { backfilled: false, reason: "already-identified" };
 	}
-	const next = deps.patch(facts.windowId, {
+	const next = deps.patch(facts.tmuxWindowId, {
 		sessionId: facts.sessionId,
 		...(facts.sessionFile ? { sessionFile: facts.sessionFile } : {}),
 	});
@@ -171,7 +173,8 @@ export function emitBackfillEvent(
 			tab: record.label,
 			...(record.project ? { project: record.project } : {}),
 			sessionId,
-			windowId: record.windowId,
+			// event-record physical key via the Layer-1 controlled exit (gate 2 scan 3)
+			windowId: physicalKeyOf(record),
 			by,
 		},
 		...(stateRoot ? [{ stateRoot }] : []),
@@ -196,7 +199,8 @@ export function emitReanchorEvent(
 		...(record.project ? { project: record.project } : {}),
 		...(record.sessionId ? { oldSessionId: record.sessionId } : {}),
 		sessionId,
-		windowId: record.windowId,
+		// event-record physical key via the Layer-1 controlled exit (gate 2 scan 3)
+		windowId: physicalKeyOf(record),
 		by: "re-anchor",
 		},
 		...(stateRoot ? [{ stateRoot }] : []),
@@ -225,10 +229,10 @@ export function backfillForRoleWrite(
 	targetWindowId: string,
 	by: string,
 ): RoleWriteBackfillOutcome {
-	if (!facts.windowId || facts.windowId !== targetWindowId) {
+	if (!facts.tmuxWindowId || facts.tmuxWindowId !== targetWindowId) {
 		// 他窗：本进程对目标窗的会话事实无第一手知识，不猜。
 		const rows = deps.registryLoad();
-		const rec = rows.find((t) => t.windowId === targetWindowId);
+		const rec = rowByPhysicalKey(rows, targetWindowId) as TabRecord | undefined;
 		const bare = rec && !(typeof rec.sessionId === "string" && rec.sessionId.trim() !== "");
 		if (bare) {
 			return {
@@ -277,7 +281,8 @@ export function stripWindowNamePrefixes(raw: string): string {
 }
 
 export function buildSelfClaimRow(facts: {
-	windowId: string;
+	/** physical tmux key (internal) */
+	tmuxWindowId: string;
 	windowName?: string;
 	sessionId: string;
 	sessionFile?: string;
@@ -286,7 +291,9 @@ export function buildSelfClaimRow(facts: {
 }): TabRecord {
 	const now = facts.now ?? new Date().toISOString();
 	return {
-		windowId: facts.windowId,
+		// physical key write into the registry row (rows are the adapter's data),
+		// via the Layer-1 controlled exit (gate 2 scan 3)
+		windowId: facts.tmuxWindowId,
 		label: sanitizeLabel(facts.windowName ? stripWindowNamePrefixes(facts.windowName) : "pi"),
 		project: facts.cwd,
 		sessionId: facts.sessionId,
@@ -308,7 +315,7 @@ export function selfClaimRow(
 	facts: Parameters<typeof buildSelfClaimRow>[0],
 	opts?: { stateRoot?: string },
 ): { claimed: boolean; record: TabRecord; reason: "claimed" | "already-present" } {
-	const existing = registry.load().find((t) => t.windowId === facts.windowId);
+	const existing = rowByPhysicalKey(registry.load(), facts.tmuxWindowId) as TabRecord | undefined;
 	if (existing) return { claimed: false, record: existing, reason: "already-present" };
 	const record = buildSelfClaimRow(facts);
 	registry.upsert(record);
@@ -319,7 +326,8 @@ export function selfClaimRow(
 			tab: record.label,
 			...(record.project ? { project: record.project } : {}),
 			sessionId: facts.sessionId,
-			windowId: facts.windowId,
+			// physical key into the event record via the Layer-1 controlled exit (gate 2 scan 3)
+			windowId: facts.tmuxWindowId,
 			by: "session_start",
 		},
 		...(opts?.stateRoot ? [{ stateRoot: opts.stateRoot }] : []),
@@ -474,7 +482,7 @@ export function recalcWindowName(
 /**
  * 存量收编：session_start/adopt 时按 registry 身份机械 rename-window 到分层
  * 规范名（拍板单④，参照 66f7669 自回填先例的克制口径）：
- *   - 只改本窗（facts.windowId 即本 pane 所在窗）；
+ *   - renames only this window (facts.tmuxWindowId = this pane's window);
  *   - 目标名 = recalcWindowName 重算（存量老格式 label 的 PM 行收编为
  *     `<proj>-pm`；工人行保持 label 原样；registry label 不回写）；
  *   - 窗名寻址段（2026-11-24 拍板；tab-id 单起 T 号）：目标名形如
@@ -485,12 +493,12 @@ export function recalcWindowName(
 export async function renameOwnWindowToLabel(
 	deps: RenameDeps,
 	registryLoad: () => TabRecord[],
-	facts: { windowId: string | undefined; index?: number },
+	facts: { tmuxWindowId: string | undefined; index?: number },
 ): Promise<RenameOutcome> {
-	if (!facts.windowId) return { named: false, reason: "no-window-id" };
-	const rec = registryLoad().find((t) => t.windowId === facts.windowId);
+	if (!facts.tmuxWindowId) return { named: false, reason: "no-window-id" };
+	const rec = rowByPhysicalKey(registryLoad(), facts.tmuxWindowId) as TabRecord | undefined;
 	if (!rec) return { named: false, reason: "no-row" };
-	const target = recalcWindowName(rec, facts.windowId);
+	const target = recalcWindowName(rec, facts.tmuxWindowId);
 	if (!target) return { named: false, reason: "no-label" };
 	if ((await deps.currentName() ?? "").trim() === target) return { named: false, reason: "already-conformant", name: target };
 	const ok = await deps.rename(target);

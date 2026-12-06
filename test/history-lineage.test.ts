@@ -48,9 +48,9 @@ test("① 本域行（项目归属匹配）放行", () => {
 	assert.deepEqual(v, { ok: true });
 });
 
-test("①b sessionFile uuid 段匹配（windowId 寻址）放行", () => {
+test("1b sessionFile uuid-segment match (sessionId addressing; window-id addressing retired) allowed", () => {
 	const v = checkHistoryLineage(
-		{ windowId: "@0" },
+		{ sessionId: ME },
 		{ callerSessionId: ME, registryRows: [...rows, ME_ROW], env: {} },
 	);
 	assert.deepEqual(v, { ok: true });

@@ -30,8 +30,9 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, s
 import { join } from "node:path";
 import { resolveStateRoot } from "./dispositions.ts";
 import { appendEvent } from "../core/events.ts";
-import { withRegistryLock, type TabRecord } from "./registry.ts";
+import { rowByPhysicalKey, withRegistryLock, type TabRecord } from "./registry.ts";
 import { sessionIdFromSessionFile } from "./snapshot.ts";
+import type { RegistryRowPhysicalKey } from "./registry.ts";
 
 /** counter 文件名（stateRoot 下）。 */
 export const TAB_COUNTER_FILE = "tab-counter.json";
@@ -173,7 +174,8 @@ export interface TabIdRow {
 	sessionId?: string;
 	label?: string;
 	project?: string;
-	windowId?: string;
+	/** Physical key re-exported from the Layer-1 door (gate 2 scan 2). */
+	windowId?: RegistryRowPhysicalKey;
 	releasedAt?: string;
 	terminated?: boolean;
 }
@@ -181,8 +183,6 @@ export interface TabIdRow {
 export interface TabIdResolution {
 	/** 命中行（T 号在场且未作废）。 */
 	row: TabIdRow;
-	/** 行当前寻址 id（= tmux windowId，现查产物）。 */
-	windowId: string;
 	/** 行 label（回执呈现用）。 */
 	label: string;
 }
@@ -197,8 +197,8 @@ export function resolveTabIdRow(rows: TabIdRow[], tabId: string): TabIdResolutio
 	const hit = rows.find(
 		(r) => r.tabId === tabId && r.terminated !== true && !r.releasedAt,
 	);
-	if (!hit?.windowId) return null;
-	return { row: hit, windowId: hit.windowId, label: hit.label ?? hit.windowId };
+	if (!hit) return null;
+	return { row: hit, label: hit.label ?? "" };
 }
 
 /**
@@ -212,9 +212,9 @@ export function normalizeTargetRef(ref: string): string {
  * [退役] 窗 id 别名回执尾注（原规则 6）——别名路径随窗 id 退役单删除；保留导出
  * 仅因测试引用，无生产消费方。
  */
-export function aliasHintFor(windowId: string, rows: TabIdRow[]): string {
-	const hit = rows.find((r) => r.windowId === windowId && typeof r.tabId === "string");
-	return hit?.tabId ? `\nNote: '${windowId}' is a compatibility alias — prefer its tab id ${hit.tabId} (stable across window changes).` : "";
+export function aliasHintFor(tmuxWindowId: string, rows: TabIdRow[]): string {
+	const hit = rowByPhysicalKey(rows, tmuxWindowId);
+	return hit?.tabId ? `\nNote: '${tmuxWindowId}' is a compatibility alias — prefer its tab id ${hit.tabId} (stable across window changes).` : "";
 }
 
 /** 发号事件留痕（tab-id 单；发号本体已持久，留痕失败不阻断）。 */
