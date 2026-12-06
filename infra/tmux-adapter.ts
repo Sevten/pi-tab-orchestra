@@ -79,10 +79,11 @@ export const execTmux: TmuxRunner = (args) =>
 	});
 
 /** Test seal guard (T7930 merge-hang investigation): under NODE_ENV=test block
- *  session_start 收编链会 rename-window/set-option 到真实活窗（实测两次改掉本会话
- *  tmux MUTATIONS — rename (carries the window name), spawn/kill/swap/send-keys
- *  list-windows）放行：认领/身份链的 windowId 现查语义保真，且无副作用。
- *  PI_PPS_TEST_TMUX=1 显式解除密封（写面单测需真窗时）。 */
+ *  tmux MUTATIONS — the session_start adoption chain renames real windows (it
+ *  changed this session's own window name twice in practice). Read-only queries
+ *  (display-message / list-windows) pass through: the adoption/identity chain's
+ *  current-query semantics stay intact, side-effect free.
+ *  PI_PPS_TEST_TMUX=1 lifts the seal explicitly (for real-window write tests). */
 const TMUX_MUTATION_SUBCOMMANDS = new Set(["rename-window", "set-option", "new-window", "kill-window", "swap-window", "select-window", "send-keys", "kill-pane", "split-window", "detach", "kill-session"]);
 /** Test seal seam: exported name-only (tabs.ts re-exports as `sealedRun` for
  *  legacy test imports); the mutation gate itself stays internal. */
