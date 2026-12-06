@@ -145,7 +145,7 @@ test("resolveCtlByPane：paneId 归属机械判定，不猜", () => {
 test("① 目标与本进程一致 → 零通知", async () => {
 	resetSpawnVersionCheckOnce();
 	const h = harness({ paneId: "%1", candidates: [{ sessionId: "s", live: true, paneId: "%1", version: NEW }] });
-	await checkSpawnedTabVersion(h.deps, { windowId: "@1", label: "w1" });
+	await checkSpawnedTabVersion(h.deps, { tmuxWindowId: "@1", label: "w1" });
 	assert.deepEqual(h.notified, []);
 	assert.ok(h.logs.some((l) => /一致/.test(l)), h.logs.join("|"));
 });
@@ -153,16 +153,16 @@ test("① 目标与本进程一致 → 零通知", async () => {
 test("② 目标跑旧代码 → 告警一次且两侧版本号都在", async () => {
 	resetSpawnVersionCheckOnce();
 	const h = harness({ paneId: "%1", candidates: [{ sessionId: "s", live: true, paneId: "%1", version: OLD }] });
-	await checkSpawnedTabVersion(h.deps, { windowId: "@1", label: "w2" });
+	await checkSpawnedTabVersion(h.deps, { tmuxWindowId: "@1", label: "w2" });
 	assert.equal(h.notified.length, 1);
 	assert.match(h.notified[0]!, new RegExp(OLD));
 	assert.match(h.notified[0]!, new RegExp(NEW));
 	assert.match(h.notified[0]!, /旧代码/);
 	// ④ 同一窗再跑一次（同一 spawn 内的重复校验）→ 不重复告警
-	await checkSpawnedTabVersion(h.deps, { windowId: "@1", label: "w2" });
+	await checkSpawnedTabVersion(h.deps, { tmuxWindowId: "@1", label: "w2" });
 	assert.equal(h.notified.length, 1);
 	// 另一个窗仍然可以各自报一次
-	await checkSpawnedTabVersion(h.deps, { windowId: "@2", label: "w2b" });
+	await checkSpawnedTabVersion(h.deps, { tmuxWindowId: "@2", label: "w2b" });
 	assert.equal(h.notified.length, 2);
 });
 
@@ -178,7 +178,7 @@ test("③ unknown / 无候选 / 归属不明 / 探测抛错 → 都不告警、�
 	];
 	for (const [i, c] of cases.entries()) {
 		const h = harness(c);
-		await checkSpawnedTabVersion(h.deps, { windowId: `@x${i}`, label: `w3-${i}` });
+		await checkSpawnedTabVersion(h.deps, { tmuxWindowId: `@x${i}`, label: `w3-${i}` });
 		assert.deepEqual(h.notified, [], `case ${i} 不该告警`);
 	}
 });
@@ -196,7 +196,7 @@ test("③ ctl 端口不存在（socket 拨不通）→ 不告警、不抛", asyn
 			loaded: NEW,
 			onDisk: () => NEW,
 		},
-		{ windowId: "@1", label: "gone" },
+		{ tmuxWindowId: "@1", label: "gone" },
 	);
 	assert.deepEqual(notified, []);
 });
@@ -217,7 +217,7 @@ test("⑥ 主路径不被阻塞：startSpawnVersionCheck 立即返回；onDisk/d
 			loaded: NEW,
 			onDisk: () => NEW,
 		},
-		{ windowId: "@1", label: "w6" },
+		{ tmuxWindowId: "@1", label: "w6" },
 	);
 	// 同步返回（内部只 setImmediate）——毫秒级
 	assert.ok(Date.now() - started < 50, "startSpawnVersionCheck 不得同步阻塞");

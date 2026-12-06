@@ -535,7 +535,7 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 					root: resolveStateRoot(),
 					notify: (msg) => notifyQuiet(s.lastCtx ?? s, msg, "warning"),
 				}),
-				{ windowId: spawn.windowId, label },
+				{ tmuxWindowId: spawn.windowId, label },
 			);
 			// 事件日志双写（P1）：reopen（复用既有会话）
 			// P3b 承诺清单：goal 从原会话继承（读事件日志最新非空；失败留空回退 tab 名）。
