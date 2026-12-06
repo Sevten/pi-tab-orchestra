@@ -16,6 +16,8 @@ import { join } from "node:path";
 import { registryPath, openRegistry } from "../domain/registry.ts";
 import { parseListWindows, LIST_FORMAT } from "../infra/tabs.ts";
 import { listWindowsViaAdapter, renameViaAdapter } from "../infra/tmux-adapter.ts";
+import { physicalKeyOf, rowByPhysicalKey } from "../domain/registry.ts";
+import { windowKeyOf } from "../core/tab-env.ts";
 import { buildOwnershipModel } from "../domain/window-ownership.ts";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "../domain/snapshot.ts";
 import { emitEvent } from "../core/events.ts"; // BOARD-EVENTS-UNIFY P1：事件日志双写
@@ -116,8 +118,10 @@ export async function reconcileLedgers(opts?: {
 		for (const t of reg) {
 			if (t.releasedAt) continue;
 			if (typeof t.tabId === "string" && /^T\d+$/.test(t.tabId)) continue;
-			if (!winsForRefresh?.some((w) => w.windowId === t.windowId)) continue;
-			openRegistry(opts?.registryFile ?? registryPath()).patch(t.windowId, {});
+			// Row-in-facts check and patch routing via Layer-1 controlled exits
+			// (gate 2 scan 3).
+			if (!winsForRefresh?.some((w) => windowKeyOf(w) === physicalKeyOf(t))) continue;
+			openRegistry(opts?.registryFile ?? registryPath()).patch(physicalKeyOf(t) ?? "", {});
 		}
 		// patch 可能产生了新号 → 重读（本轮补刷目标名/序号列映射取新值）
 		reg.length = 0;
@@ -125,7 +129,8 @@ export async function reconcileLedgers(opts?: {
 	} catch (err) {
 		log(`reconcile: tabId lazy issuance failed (显示层不阻断): ${err instanceof Error ? err.message : String(err)}`);
 	}
-	const windowIdByLabel: WindowIdByLabel = new Map(reg.map((t) => [t.label, t.windowId]));
+	// label → physical key via the Layer-1 controlled exit (gate 2 scan 3).
+	const windowIdByLabel: WindowIdByLabel = new Map(reg.map((t) => [t.label, physicalKeyOf(t) ?? ""]));
 
 	const marked: string[] = [];
 	// 裸窗名补刷（2026-11-24 序号化三件套①）：registry 有行窗的窗名缺 `N·` 序号
@@ -148,7 +153,7 @@ export async function reconcileLedgers(opts?: {
 			};
 			const rep = await applyWindowNameRefresh(deps, plan);
 			renamedWindows = rep.renamed;
-			renameFailedWindows = rep.failed.map((f) => ({ /** @internal - physical key (adapter-only) */ windowId: f.tmuxWindowId, name: f.name }));
+			renameFailedWindows = rep.failed.map((f) => ({ windowId: f.tmuxWindowId, name: f.name }));
 			if (rep.renamed > 0 || rep.failed.length > 0) {
 				log(`reconcile: window-name refresh renamed=${rep.renamed} failed=${rep.failed.length}`);
 			}
@@ -309,7 +314,8 @@ export async function pruneLegacyLedgers(opts?: {
 	}
 	// ② label→windowId 映射：registry
 	const reg = openRegistry(opts?.registryFile ?? registryPath()).load();
-	const windowIdByLabel: WindowIdByLabel = new Map(reg.map((t) => [t.label, t.windowId]));
+	// label → physical key via the Layer-1 controlled exit (gate 2 scan 3).
+	const windowIdByLabel: WindowIdByLabel = new Map(reg.map((t) => [t.label, physicalKeyOf(t) ?? ""]));
 
 	const result: PruneLegacyResult = { planned: [], skipped: [], written: false };
 	const dir = opts?.boardDir ?? boardDir();

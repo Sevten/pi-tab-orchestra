@@ -271,7 +271,7 @@ export function eventPhysicalKeyOf(e: { windowId?: unknown } | Record<string, un
 }
 
 /** Extract the physical key from a tmux WindowInfo (controlled exit). */
-export function windowKeyOf(w: WindowInfo): string {
+export function windowKeyOf(w: { windowId: string }): string {
 	return w.windowId;
 }
 

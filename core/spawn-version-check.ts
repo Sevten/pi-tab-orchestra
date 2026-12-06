@@ -43,6 +43,7 @@ import { callCtl, type CtlResponse } from "../infra/ctl-socket.ts";
 import { resolveCtlByPane, type CtlCandidate, type PaneMatch } from "../infra/tabs.ts";
 import { computeCodeVersion, LOADED_CODE_VERSION, versionsDiffer } from "./version.ts";
 import { ctlDir, ctlSocketPath } from "../domain/snapshot.ts";
+import { eventPhysicalKeyOf, windowKeyOf } from "../core/tab-env.ts";
 
 /**
  * 生产用发现器：枚举 ctl/ 下全部 `*.sock`（与 `/attach` 认窗同一套枚举口径，
@@ -194,7 +195,9 @@ async function probeAll(
 			probes.push({
 				sessionId: s.sessionId,
 				live: true,
-				...(typeof d.windowId === "string" ? { /** @internal - physical key (self-reported probe fact) */ windowId: d.windowId } : {}),
+				// Self-reported physical key into the candidate record via the
+				// controlled exit (gate 2 scan 3).
+				...(eventPhysicalKeyOf(d) ? { windowId: eventPhysicalKeyOf(d) } : {}),
 				...(typeof d.paneId === "string" ? { paneId: d.paneId } : {}),
 				...(typeof d.version === "string" ? { version: d.version } : {}),
 			});
@@ -286,7 +289,7 @@ export function spawnVersionLogger(tag: string): (msg: string) => void {
  */
 export function makeSpawnVersionDeps(opts: {
 	tmux: {
-		listWindows(): Promise<{ /** @internal - physical key */ windowId: string; paneId?: string }[]>;
+		listWindows(): Promise<{ windowId: string; paneId?: string }[]>;
 	};
 	root: string;
 	notify?: (msg: string) => void;
@@ -299,10 +302,11 @@ export function makeSpawnVersionDeps(opts: {
 	return {
 		discover: async () => discoverCtlSockets(opts.root),
 		paneOf: async (windowId) => {
-			const win = (await opts.tmux.listWindows()).find((w) => w.windowId === windowId);
+			// Physical key match via the controlled exit (gate 2 scan 3).
+			const win = (await opts.tmux.listWindows()).find((w) => windowKeyOf(w) === windowId);
 			return win?.paneId;
 		},
-		alive: async (windowId) => (await opts.tmux.listWindows()).some((w) => w.windowId === windowId),
+		alive: async (windowId) => (await opts.tmux.listWindows()).some((w) => windowKeyOf(w) === windowId),
 		...(opts.notify ? { notify: opts.notify } : {}),
 		log: opts.log ?? spawnVersionLogger("[pi-tab-orchestra spawn-version]"),
 		...(opts.loaded ? { loaded: opts.loaded } : {}),

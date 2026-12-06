@@ -14,7 +14,9 @@ import { Type } from "typebox";
 import { debugLogger } from "../core/debug.ts";
 import { textResult } from "../core/ui-util.ts";
 import { LIST_TABS_DESCRIPTION } from "../dispatch/templates.ts";
-import { insideTmux, unmanagedPiWindows } from "../infra/tabs.ts";
+import { insideTmux } from "../infra/tabs.ts";
+import { adapter } from "../infra/tmux-adapter.ts";
+import { physicalKeyOf, rowByPhysicalKey } from "../domain/registry.ts";
 import { loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { sourceLabel } from "../infra/manage-scope.ts";
 import { tabRef } from "../domain/role.ts";
@@ -110,7 +112,9 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			const selfId = await s.tmux.currentWindowId();
 			// 默认全纳管（补录四十七）：pi 窗口自动进 registry（来源「自动」），
 			// 只剩用户显式排除的窗留在 unmanaged 区（旧只读形态，/attach 可重新纳管）。
-			const unmanaged = unmanagedPiWindows(alive, tabs.map((t) => t.windowId), selfId, cfg.excluded);
+			// Unmanaged-window scan via the adapter controlled exit (gate 2 scan 3):
+			// the physical filtering (managed/self/excluded keys) lives behind the adapter.
+			const unmanaged = adapter().unmanagedPublic(tabs.map((t) => physicalKeyOf(t)), selfId, cfg.excluded);
 			if (tabs.length === 0 && unmanaged.length === 0) {
 				return textResult("No live tabs.");
 			}
@@ -118,7 +122,6 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				// tab-id 单：T 号展示（tmux 窗 id 只保留在内部字段）；老行无号
 				//（惰性待发）→ tabId 如实缺省（下拍补号）。
 				...(typeof t.tabId === "string" ? { tabId: t.tabId } : {}),
-				/** @internal - physical key (adapter-only) */ windowId: t.windowId,
 				label: t.label,
 				project: t.project,
 				sessionFile: t.sessionFile,
@@ -204,7 +207,9 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			if (params.tab) {
 				const addr = resolveTabAddress(params.tab, openRegistry().load() as AddressableRow[]);
 				if (!addr.ok) return textResult(addr.error);
-				params.tab = addr.row.windowId;
+				// Carry the resolved row by its identity (tabId) — the physical key
+				// never transfers through the params surface (gate 2 scan 3).
+				params.tab = addr.row.tabId ?? addr.row.label ?? params.tab;
 			}
 			const lineageDeny = (display: string, reason: string) =>
 				textResult(`Error: ${reason}`);
@@ -313,7 +318,9 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				const registry = openRegistry();
 				const alive = await s.tmux.listWindows();
 				const tabs = registry.reconcile(alive);
-				const tab = tabs.find((t) => t.windowId === params.tab);
+				// Row lookup by identity (tabId; label fallback) — no physical-key join
+				// (gate 2 scan 3). tabId is assigned at load(); every managed row has one.
+				const tab = tabs.find((t) => t.tabId === params.tab) ?? tabs.find((t) => t.label === params.tab);
 				if (!tab) {
 					return textResult(
 						`Error: target is not a managed tab (unknown or gone). ` +
@@ -328,7 +335,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 							{ sessionId: tab.sessionId },
 							{ registryTabs: openRegistry().load() },
 						);
-						if (!("error" in byId)) return readAndRender(byId.sessionFile, tab.label ?? tab.windowId, tab.sessionId);
+						if (!("error" in byId)) return readAndRender(byId.sessionFile, tab.label ?? params.tab, tab.sessionId);
 					}
 					return textResult(
 						`Error: tab ${tabRef(tab)} has no session file recorded` +
@@ -337,7 +344,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 								: "."),
 					);
 				}
-				return readAndRender(tab.sessionFile, tab.label ?? tab.windowId, tab.sessionId);
+				return readAndRender(tab.sessionFile, tab.label ?? params.tab, tab.sessionId);
 			}
 			// 补录二十二①③：文件回退路径——tmux 不可达，或按 label/sessionId 定位
 			// （含已自退/已回执 tab：registry 已被 reconcile 清掉时走事件日志）。只读，不写目标会话。

@@ -80,6 +80,7 @@ import { readEvents, emitEvent, projectForTab } from "../core/events.ts";
 import { resolveThresholds } from "../domain/watchdog-core.ts";
 import { parseListWindows, LIST_FORMAT, insideTmux } from "../infra/tabs.ts";
 import { adapter, adapterInjected, listWindowsViaAdapter } from "../infra/tmux-adapter.ts";
+import { physicalKeyOf, rowByPhysicalKey } from "../domain/registry.ts";
 import { dispatchedForm, resolveCallerIdentity, selfTabRecordBySession } from "../core/self-tab.ts";
 import { selfDeliverSessionIds } from "../domain/projection.ts";
 import { readPinnedRole } from "./pm-charter.ts";
@@ -530,14 +531,16 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		try {
 			for (const t of openRegistry(registryPath()).load()) {
 				if (t.releasedAt) continue;
-				if (!ownership.windowIdByLabel.has(t.label) && t.windowId) {
-					ownership.windowIdByLabel.set(t.label, t.windowId);
+				// Physical key reads go through the Layer-1 controlled exit (gate 2 scan 3).
+				const key = physicalKeyOf(t);
+				if (!ownership.windowIdByLabel.has(t.label) && key) {
+					ownership.windowIdByLabel.set(t.label, key);
 					// 存活补判：registry 行的窗口 ∈ tmux 事实存活集（liveness 在手 =
 					// 本拍 tmux 清单；spawn 竞态窗口内新行刚落 tmux，窗必在清单——
 					// 不在 = 窗已消亡，交给 liveness 反投影清账，不虚判存活）。
 					const liv = cachedLivenessView();
-					if (liv?.windowNameByWindowId?.has(t.windowId)) {
-						ownership.aliveWindowIds.add(t.windowId);
+					if (liv?.windowNameByWindowId?.has(key)) {
+						ownership.aliveWindowIds.add(key);
 					}
 				}
 			}
@@ -569,12 +572,16 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		}
 		for (const [wid, name] of liveness.windowNameByWindowId) windowNameByLabel.set(wid, name);
 	}
-	const windowNameFix = (r: { label: string; /** @internal - physical key (adapter-only) */ windowId?: string }): string => {
+	// windowNameFix by row identity: the annotated rows carry their registry
+	// label (they came from registry/ledger joins by label) — the liveness view
+	// is re-projected label → name below, no physical key read (gate 2 scan 3).
+	const windowNameByRowLabel = new Map<string, string>();
+	if (liveness?.available) {
+		for (const row of liveness.rows) windowNameByRowLabel.set(row.label, liveness.windowNameByWindowId.get(physicalKeyOf(row) ?? "") ?? row.label);
+	}
+	const windowNameFix = (r: { label: string; windowId?: string }): string => {
 		if (!liveness?.available) return r.label;
-		const wid = r.windowId;
-		if (!wid) return r.label;
-		const name = windowNameByLabel.get(wid);
-		return name ?? r.label;
+		return windowNameByRowLabel.get(r.label) ?? r.label;
 	};
 	// 来源判定（补录十一）回写台账：快照 dispatched=true 的，入盘后即使 tab
 	// 已结束（无快照），看板仍能以「派遣」呈现（可催可纠的语义不随相位消失）。
@@ -879,7 +886,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
  * sessionId 优先，主键对账；无 sid 行回落 windowId/label 旧链）——症状②：
  * auto-adopted 行 label 漂移时按 label 匹配不上，role/来源叠注丢失。零 LLM。
  */
-export function annotateRegistrySource<R extends { label: string; /** @internal - physical key (adapter-only) */ windowId?: string; sessionId?: string | null }>(records: R[]): R[] {
+export function annotateRegistrySource<R extends { label: string; windowId?: string; sessionId?: string | null }>(records: R[]): R[] {
 	let reg: { /** @internal - physical key (adapter-only) */ windowId: string; label: string; type?: string; manual?: boolean; role?: "pm" | "worker"; sessionFile?: string; sessionId?: string }[];
 	try {
 		reg = openRegistry(registryPath()).load();
@@ -892,12 +899,15 @@ export function annotateRegistrySource<R extends { label: string; /** @internal 
 			.filter((t) => typeof t.sessionId === "string" && t.sessionId.trim() !== "")
 			.map((t) => [t.sessionId!.trim(), t]),
 	);
-	const byWindow = new Map(reg.map((t) => [t.windowId, t]));
 	const byLabel = new Map(reg.map((t) => [t.label, t]));
 	return records.map((r) => {
 		const sid = typeof (r as { sessionId?: string | null }).sessionId === "string" ? ((r as { sessionId?: string | null }).sessionId as string).trim() : "";
-		// Primary = sessionId (identity key); fallback = windowId, then label (legacy).
-		const hit = (sid ? bySession.get(sid) : undefined) ?? (r.windowId ? byWindow.get(r.windowId) : undefined) ?? byLabel.get(r.label);
+		// Primary = sessionId (identity key); fallback = physical key via the
+		// Layer-1 controlled join exit (gate 2 scan 3), then label (legacy).
+		const hit =
+			(sid ? bySession.get(sid) : undefined) ??
+			rowByPhysicalKey(reg, physicalKeyOf(r)) ??
+			byLabel.get(r.label);
 		if (!hit) return r;
 		const extra: Record<string, unknown> = {};
 		if (hit.type === "auto-adopted" || hit.type === "attached") extra.registryType = hit.type;
@@ -1282,7 +1292,7 @@ class BoardState {
 			...(opts?.scopeGlobal || scopeGlobalRequested(process.env) ? { globalRequested: true } : {}),
 		});
 		// 行集（装配内默认 = 作用域收窄结果；tab_board 数据面 rowsOverride 只替行源）。
-		const regRowsNow: Array<{ label: string; sessionId?: string; /** @internal - physical key (adapter-only) */ windowId: string; project?: string; releasedAt?: string; role?: "pm" | "worker" }> = (() => {
+		const regRowsNow: Array<{ label: string; sessionId?: string; windowId: string; project?: string; releasedAt?: string; role?: "pm" | "worker" }> = (() => {
 			try {
 				return openRegistry(registryPath()).load() as never;
 			} catch {
@@ -1290,14 +1300,14 @@ class BoardState {
 			}
 		})();
 		const livenessNow = cachedLivenessView();
-		const displayLabelFix = (r: { label: string; sessionId?: string; /** @internal - physical key (adapter-only) */ windowId?: string }): string => {
+		const displayLabelFix = (r: { label: string; sessionId?: string; windowId?: string }): string => {
 			const live = regRowsNow.filter((t) => !t.releasedAt);
 			const hit =
 				(r.sessionId ? live.find((t) => t.sessionId === r.sessionId) : undefined) ??
-				(r.windowId ? live.find((t) => t.windowId === r.windowId) : undefined) ??
+				rowByPhysicalKey(live, physicalKeyOf(r)) ??
 				live.find((t) => t.label === r.label);
 			if (hit && livenessNow?.available) {
-				const name = livenessNow.windowNameByWindowId.get(hit.windowId);
+				const name = livenessNow.windowNameByWindowId.get(physicalKeyOf(hit) ?? "");
 				if (name) return name;
 			}
 			return hit?.label ?? r.label;
@@ -1545,7 +1555,7 @@ export function setReanchorRetry(fn: (() => boolean) | undefined): void {
 function reanchorRowSid(): string | undefined {
 	if (!ownWindowId) return undefined;
 	try {
-		return openRegistry(registryPath()).load().find((t) => t.windowId === ownWindowId)?.sessionId;
+		return rowByPhysicalKey(openRegistry(registryPath()).load(), ownWindowId)?.sessionId;
 	} catch {
 		return undefined;
 	}
