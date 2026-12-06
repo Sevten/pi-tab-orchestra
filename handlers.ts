@@ -925,7 +925,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						// 进程内同窗轮换铁证（2026-11-23 三修②）：旧 id 在身且命中行旧值即
 						// 直接重锚，不经 fs 探针（/new 后老文件 mtime 几秒前，判据③结构性不满足）。
 						...(s.prevSessionId ? { prevSessionId: s.prevSessionId } : {}),
-						windowId: s.myTmuxWindowId,
+						tmuxWindowId: s.myTmuxWindowId,
 					},
 				);
 				backfillReason = res.reason;
@@ -945,7 +945,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						const regC = openRegistry();
 						const myWin = await tmux.listWindows().then((wins) => wins.find((w) => w.windowId === s.myTmuxWindowId)).catch(() => undefined);
 						const claim = selfClaimRow(regC, {
-							windowId: s.myTmuxWindowId!,
+							tmuxWindowId: s.myTmuxWindowId!,
 							...(myWin?.name ? { windowName: myWin.name } : {}),
 							sessionId: s.mySessionId!,
 							...(s.mySessionFile ? { sessionFile: s.mySessionFile } : {}),
@@ -980,7 +980,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 							{
 								sessionId: s.mySessionId || undefined,
 								sessionFile: s.mySessionFile || undefined,
-								windowId: s.myTmuxWindowId,
+								tmuxWindowId: s.myTmuxWindowId,
 							},
 						);
 						if (r2.backfilled) {
@@ -1026,7 +1026,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						},
 						},
 					() => reg2.load(),
-					{ windowId: s.myTmuxWindowId },
+					{ tmuxWindowId: s.myTmuxWindowId },
 				);
 				if (rn.reason === "renamed") debugLog("[pi-tab-orchestra]", `rename-window: ${s.myTmuxWindowId} -> ${rn.name}`);
 				// 追加②(c)（2026-11-29 20:45 拍板）会话切换自检降级：本窗在 registry 有行但
@@ -1042,7 +1042,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 							const r2 = await tmux.renameWindow(s.myTmuxWindowId!, demoted);
 							if (r2.ok) {
 								try { await tmux.setWindowOption(s.myTmuxWindowId!, "automatic-rename", "off"); } catch { /* 不阻断 */ }
-								emitEvent({ type: "system", subtype: "role-identity-backfill", action: "window-demoted", tab: demoted, windowId: s.myTmuxWindowId!, sessionId: s.mySessionId!, reason: backfillReason, by: "session_start" });
+								emitEvent({ type: "system", subtype: "role-identity-backfill", action: "window-demoted", tab: demoted, tmuxWindowId: s.myTmuxWindowId!, sessionId: s.mySessionId!, reason: backfillReason, by: "session_start" });
 								debugLog("[pi-tab-orchestra]", `window demoted: ${s.myTmuxWindowId} -> ${demoted} (identity drift, reason=${backfillReason})`);
 							}
 						}
@@ -1062,7 +1062,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					// 遥控压缩门禁辅助：pi 会话在跑流式回合（比 phase 更实时）
 					isStreaming: !ctx.isIdle(),
 					// P10 /attach 认窗判据：本会话自报所在窗口（旧版无此字段）
-					...(s.myTmuxWindowId ? { windowId: s.myTmuxWindowId } : {}),
+					...(s.myTmuxWindowId ? { tmuxWindowId: s.myTmuxWindowId } : {}),
 					// 补录五十 spawn 侧归属判据（比 windowId 更精确）：paneId 由 tmux 分配、
 					// 窗口生命周期内唯一，派遣方据此把「本窗的 ctl 应答」与其他候选区分开
 					// （同一窗里换会话/共存多 socket 时 windowId 会撞，paneId 不会）。

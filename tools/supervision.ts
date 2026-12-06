@@ -57,7 +57,7 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			const windowId = await s.tmux.currentWindowId();
 			return windowId
 				? {
-						windowId,
+						tmuxWindowId: windowId,
 						sessionId: s.mySessionId || undefined,
 						sessionFile: s.mySessionFile || undefined,
 					}

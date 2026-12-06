@@ -77,7 +77,7 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			const windowId = await tmux.currentWindowId();
 			return windowId
 				? {
-						windowId,
+						tmuxWindowId: windowId,
 						sessionId: s.mySessionId || undefined,
 						sessionFile: s.mySessionFile || undefined,
 					}
