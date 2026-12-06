@@ -108,8 +108,9 @@ function findRow(
 
 /**
  * 事件行 project 归一（接线层，非身份比较）：事件 project 先经声明解析——
- * declarative-guard 腿 A：projectOf 命中即用解析结果（枢纽根）；无声明 →
- * undefined（UNDECLARED 放行，不再回落 projects 域路径拼装）。已是路径形态原样。
+ * declarative-guard leg A: declaration parsing only; undeclared -> undefined
+ * (UNDECLARED pass; no projects-root path assembly fallback). Path-shaped
+ * values pass through unchanged.
  */
 function eventProjectToPath(project: string): string | undefined {
 	if (project.includes("/")) return project;
@@ -142,7 +143,8 @@ function eventLineage(
 /**
  * 血缘判定（tab_history 门禁 = 门表 history-read 行）。逃生口
  * PI_PPS_CONVOCATION_GUARD=off 全放行。判定顺序：registry 行 → 事件日志血缘。
- * 调用者身份不可知（无 registry 行）→ relation 返回 UNDECLARED/FOREIGN → 拒（fail-closed）。
+ * Unknown caller identity (no registry row) -> relation answers
+ * UNDECLARED/FOREIGN -> deny (fail-closed).
  */
 export function checkHistoryLineage(
 	target: LineageTarget,

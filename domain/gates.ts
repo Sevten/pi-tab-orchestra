@@ -61,9 +61,10 @@ export type PlusRowRuleKey = typeof IS_PM_ROW_KEY;
  *      STEWARD_SCOPE 对这三门不生效：steward 豁免 11-20 已收窄为仅 read 配额
  *      （steward-read-quota.ts，不经本表）、steward 无 spawn/派遣豁免（现状特征化；
  *      设计正本 §7 不扩 steward 权）。allow 列 STEWARD_SCOPE 仅为表的完备表态。
- *   ② 判定域（declarative-guard 腿 A 单规则取代 2026-11-30 收窄拍板）：任一侧无声明
- *      → UNDECLARED 放行（/tmp、$HOME、域外目录、无声明枢纽天然放行）；拦截只发生
- *      在「双方均声明且不同枢纽」。
+ *   ② judgment domain (declarative-guard leg A single rule supersedes the
+ *      2026-11-30 narrowing): either side undeclared -> UNDECLARED pass
+ *      (/tmp, $HOME, outside roots, undeclared hubs); blocking happens only
+ *      between two DIFFERENT declared hubs.
  */
 export const GATES = [
 	{

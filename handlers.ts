@@ -1457,7 +1457,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					// 自身目录与状态目录除外——状态目录不在 registry 清单，天然不拦）。
 					roleProject,
 					// declarative-guard leg A §2.2: role feeds the gate-table when
-					// (worker is never gated by bash-text / spawn-target).
+					// (a worker is never gated by bash-text / spawn-target).
 					role: role.kind === "worker" ? "worker" : "pm",
 				});
 				if (err) return { block: true, reason: err };

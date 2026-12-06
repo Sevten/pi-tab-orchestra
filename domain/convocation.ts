@@ -8,8 +8,9 @@
  *   目录（isStewardLens 同款「无 enter + 无派遣标记 = origin」口径）判大管家。
  *   不裸信 env/启发式单一信号，与 ROLE-SINGLE-PM 优先级链一致。
  * - 拦截面（M1/M2）：M1 = registry 已知项目清单 ∩ 非本会话自身项目；M2（PM/worker）
- *   判据 = 声明单规则（declarative-guard 腿 A）：任一侧无声明 → UNDECLARED 放行
- *   （运维域 /tmp/$HOME/ops/services/research 等路径无枢纽声明，天然不拦）。
+ *   Rule = declarative single rule (declarative-guard leg A): either side
+ *   undeclared answers UNDECLARED (pass); ops/services/research etc. carry no
+ *   hub declaration and naturally pass.
  * - 逃生口（沿用仓内 PI_PPS_* 惯例）：PI_PPS_CONVOCTION_GUARD=off 关 M1/M2
  *   护栏（拼写修正别名一并接受）。护栏定位=教学性反馈，非安全边界，逃生口
  *   是拍板设计的一部分。
@@ -158,9 +159,9 @@ export function callerRole(
 
 /**
  * 路径型目标的门控查询（guard-unify 腿 B 切表：spawn-target / bash-text 两行共用）。
- * 关系经 relation()（声明单规则）→ 查 domain/gates.ts 对应行的 allow。
- * 本函数只答「关系是否放行」；消费点不再做域收窄——声明单规则自身完成
- * 「无声明不拦」（declarative-guard 腿 A）。
+ * relation() (declarative single rule) -> the matching allow row in
+ * domain/gates.ts. This answers "does the relation pass" only; consumers no
+ * longer narrow the domain - the single rule itself makes undeclared pass.
  *
  * isSteward:false —— M1/M2 消费点屏蔽 steward 支：steward 豁免已于 2026-11-20
  * 收窄为**仅 read 配额**（handlers → steward-read-quota.ts），write/edit/bash 与
@@ -183,11 +184,11 @@ function pathTargetDenied(
 }
 
 /**
- * 目标是否越界（M2 PM/worker 判定；门表 spawn-target 行；declarative-guard 腿 A
- * 声明单规则）：拦截 = 目标声明枢纽 ≠ 调用者声明枢纽（relation() FOREIGN）。
- * 任一侧无声明 → UNDECLARED 放行（/tmp、$HOME、域外目录、无声明他项目天然放行，
- * 不需要域内/在册概念）。无角色项目身份（none）→ false；steward 与 pm/worker
- * 同走本判定（steward 无 spawn 豁免）。
+ * Out-of-bounds target (M2 PM/steward judgment; gate-table spawn-target row;
+ * declarative single rule): blocked = target hub != caller hub via relation()
+ * FOREIGN. Either side undeclared -> UNDECLARED pass (/tmp, $HOME, outside
+ * roots, undeclared hubs need no special case). No role identity (none) ->
+ * false; steward and pm walk the same judgment (no steward spawn exemption).
  */
 export function isForeignProject(
 	tabs: TabRecord[],
@@ -228,9 +229,10 @@ export function extractTargetPaths(cmd: string): string[] {
 
 /**
  * bash 命令目标归属判定（guard-unify 腿 B 切表 = 门表 bash-text 行；文本型目标
- * 逐个投影为路径目标查表；declarative-guard 腿 A 声明单规则）：提取实际目标路径 →
- * 本声明枢纽（含 code/、worktree/ 成员）放行；无声明路径放行；他声明枢纽拦。
- * 无目标路径可提取（纯管道/读 stdin 等）→ 维持现行为（子串保守拦）。
+ * text targets projected onto path targets; declarative single rule):
+ * extract target paths -> own declared hub (code/, worktree/ members) passes;
+ * undeclared paths pass; a different declared hub blocks.
+ * No extractable path (pure pipes/stdin) -> conservative substring sweep.
  */
 export function commandTargetBlocked(
 	tabs: TabRecord[],
@@ -300,10 +302,10 @@ function commandOfInput(input: unknown): string {
 
 /**
  * M1 工具调用判定（纯函数，可单测；guard-unify 腿 B 切表 = 门表 spawn-target /
- * bash-text 两行，路径型目标统一经 relation() 查 allow；declarative-guard 腿 A
- * 声明单规则：任一侧无声明 = UNDECLARED 放行，无需域内/在册概念）：
- * - read/write/edit：目标文件与调用者项目关系不在 spawn-target 行 allow 内
- *   → 拒+引导（改道召集对应管家）；
+ * bash-text rows, path targets uniformly via relation() allow; declarative
+ * single rule: either side undeclared = UNDECLARED pass):
+ * - read/write/edit: relation outside the spawn-target allow list
+ *   -> reject + guide (route the owning PM);
  * - bash/powershell：commandTargetBlocked（bash-text 行）。
  * 返回 undefined = 放行。
  */
@@ -314,7 +316,7 @@ export function convocationToolError(
 		input: unknown;
 		/** 本会话归属项目（归一化）；无角色 → 不拦。steward传本进程 cwd。 */
 		roleProject?: string;
-		/** 调用者角色（declarative-guard 腿 A §2.2：worker 不受 bash-text 门）。 */
+		/** Caller role (declarative-guard leg A §2.2: worker bypasses bash-text). */
 		role?: "pm" | "worker";
 		env?: Record<string, string | undefined>;
 	},
