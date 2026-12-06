@@ -62,10 +62,15 @@ test("characterize: sameRepo cross-check on today's correct scenarios", () => {
 	assert.equal(projectOf(HUB), projectOf(inside));
 });
 
-test("characterize: events domain slug status quo (basename)", () => {
-	// Current events-domain key = basename of the project path. This is the
-	// flaw leg 2 fixes (every project's code/ shares the "code" domain).
+test("characterize: events domain slug (manifest leg 2: projectOf hub slug)", () => {
+	// manifest leg 2 (events.ts:680 lesion fix): the events-domain key resolves
+	// via declaration first - a code/ worker under a DECLARED hub lands in the
+	// hub's domain (pi-tab-orchestra), no longer sharing the "code" domain with
+	// every other project. Undeclared paths fall back to basename (old hubs).
 	assert.equal(projectSlug("/opt/workspace/projects/pi-tab-orchestra"), "pi-tab-orchestra");
-	assert.equal(projectSlug("/opt/workspace/projects/pi-tab-orchestra/code"), "code");
+	// lesion reverse-lock: declared hub's code/ worker -> hub domain, NOT "code"
+	assert.equal(projectSlug("/opt/workspace/projects/pi-tab-orchestra/code"), "pi-tab-orchestra");
 	assert.equal(projectSlug("/opt/workspace/projects/tts/projects/tts-live"), "tts-live");
+	// undeclared -> basename fallback (behavior equals today, old hubs not migrated)
+	assert.equal(projectSlug("/some/undeclared/hub/code"), "code");
 });

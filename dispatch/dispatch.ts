@@ -24,6 +24,7 @@ import {
 } from "../core/breadcrumbs.ts";
 export type { EntryLike };
 import { type Tmux } from "../infra/tabs.ts";
+import { projectOf } from "../domain/project-manifest.ts";
 import { irreversibleSection } from "./templates.ts";
 import { policyClause, type ToolPolicy } from "../core/policy.ts";
 import { sanitizeLabel } from "../core/ui-util.ts";
@@ -468,7 +469,12 @@ export async function dispatchToTab(
 	deps.registry.upsert({
 		windowId: spawn.windowId,
 		label: prepared.label,
-		project: plan.targetCwd,
+		// manifest leg 2 (§4.3): project = DECLARED identity (hub root via
+		// projectOf), cwd = the process's actual directory (display only, never
+		// used in attribution). Undeclared hubs fall back to basename(projectName)
+		// - old hubs are NOT migrated, behavior equals today.
+		project: projectOf(plan.targetCwd) ?? projectName(plan.targetCwd),
+		cwd: plan.targetCwd,
 		sessionFile: prepared.file,
 		...(deps.manual ? { manual: true } : {}),
 		...(!deps.manual && dispatchIdentity

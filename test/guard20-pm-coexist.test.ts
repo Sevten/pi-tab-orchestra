@@ -89,7 +89,7 @@ test("① 同仓活工人在场 → PM 供给放行（无 branch 也过）", asy
 	// 新供给落 registry，role=pm，与工人共存
 	const recs = registry.load();
 	assert.equal(recs.find((r) => r.windowId === "@9")?.role, "pm");
-	assert.equal(recs.filter((r) => r.project === "/proj/b").length, 2, "PM 与工人应同时在场（看板可同显）");
+	assert.equal(recs.filter((r) => r.project === "/proj/b" || r.project === "b").length, 2, "PM 与工人应同时在场（看板可同显；供给行 project = 声明解析 ?? basename 回落）");
 });
 
 test("② 同仓活 PM 在场 → 再供给被拒（角色唯一不放松；护栏 20 收窄不越过它）", async () => {

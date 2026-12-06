@@ -30,6 +30,7 @@ import { unmanagedPiWindows } from "./tabs.ts";
 import { sanitizeLabel } from "../core/ui-util.ts";
 import type { TabRecord } from "../domain/registry.ts";
 import { stripWindowNamePrefixes } from "../domain/role-identity-backfill.ts";
+import { projectOf } from "../domain/project-manifest.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
 import { UNMANAGED_FILE_NAME } from "./manage-scope.ts";
 
@@ -143,10 +144,15 @@ export function autoAdoptEnabled(env: Record<string, string | undefined> = proce
 export function buildAutoAdoptRecord(window: WindowInfo, now: string): TabRecord {
 	const proj = window.currentPath ? window.currentPath.replace(/\/+$/, "").split("/").filter(Boolean).pop() : undefined;
 	const label = proj ? `${sanitizeLabel(proj)}-adhoc` : sanitizeLabel(stripWindowNamePrefixes(window.name || window.windowId));
+	// manifest leg 2 (§4.3): project = declared identity (projectOf), falling
+	// back to basename for undeclared hubs (old hubs not migrated); cwd = the
+	// window's actual directory, display-only.
+	const cwd = window.currentPath || "";
 	return {
 		windowId: window.windowId,
 		label,
-		project: window.currentPath || "",
+		project: projectOf(cwd) ?? (cwd.replace(/\/+$/, "").split("/").filter(Boolean).pop() || cwd),
+		...(cwd ? { cwd } : {}),
 		type: "auto-adopted",
 		createdAt: now,
 	};

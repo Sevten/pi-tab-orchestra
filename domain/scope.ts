@@ -52,13 +52,13 @@ export interface RelationWiring {
 	stewardHome?: string;
 	/** 行身份回填（slug 撞名回归修复单，2026-12-05）：sessionId → registry 行真
 	 *  project 路径。注入 = 行 project 以 registry 真路径为准（basename slug 撞
-	 *  调用者仓目录名的巧合不再决定归属）；缺省 = 回落 normalizeRowProject。 */
+	 *  调用者仓目录名的巧合不再决定归属）；缺省 = 回落声明解析（rowIdentity）。 */
 	registryProjectBySession?: (sessionId: string) => string | undefined;
 }
 
 /** 生产接线器工厂：注入 registry 会话回填（sessionId → 行真 project），行归属由
  *  registry 真路径决定，slug 撞目录名不再误锚。registryPath 可注入（测试隔离）。
- *  失明（无 path/env/读失败）= undefined 回落 normalizeRowProject，不猜。 */
+ *  失明（无 path/env/读失败）= undefined 回落声明解析（rowIdentity），不猜。 */
 export function makeRelationWiring(caller: Caller, facts: RelationFacts, injectedRegistryPath?: string, env: Record<string, string | undefined> = process.env): RelationWiring {
 	return {
 		caller,

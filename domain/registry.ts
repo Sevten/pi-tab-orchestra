@@ -66,6 +66,10 @@ export interface TabRecord {
 	 *  sessionId（绑定对象不是窗口）——换窗保号，会话替换行换新号（旧号从行上
 	 *  消失即作废，寻的报「已终止」）。老行无字段 = 惰性待发（首次触碰时分配）。 */
 	tabId?: string;
+	/** 进程实际工作目录（manifest 腿 2 §4.3）：身份与 cwd 分离——project 是声明
+	 *  解析出的归属项目（枢纽根），cwd 只作显示与 bash 默认目录，不参与任何归属
+	 *  判定。老行无字段：显示层回落 project；判定层只读 project。 */
+	cwd?: string;
 }
 
 /** Public registry projection (DESIGN-TMUX-ADAPTER §3.2): the consumption

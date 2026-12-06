@@ -72,10 +72,13 @@ test("matchWindowProbe: only live probes with a matching self-reported windowId 
 test("buildAttachedRecord: type=attached, no dispatched marker (control only, no ownership change)", () => {
 	const now = "2026-11-08T04:00:00.000Z";
 	const r = buildAttachedRecord(win(), "sess-uuid", "/home/x/.pi/agent/sessions/--d--/t_sess-uuid.jsonl", now);
+	// manifest leg 2 (§4.3): project = declared identity ?? basename fallback
+	// (fixture path is undeclared on any machine -> basename "demo"); cwd recorded.
 	assert.deepEqual(r, {
 		windowId: "@5",
 		label: "my-window",
-		project: "/opt/workspace/projects/demo",
+		project: "demo",
+		cwd: "/opt/workspace/projects/demo",
 		sessionId: "sess-uuid",
 		sessionFile: "/home/x/.pi/agent/sessions/--d--/t_sess-uuid.jsonl",
 		type: "attached",

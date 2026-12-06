@@ -149,7 +149,8 @@ test("buildAutoAdoptRecord: 标 type=auto-adopted，来源可辨（与派遣/手
 	const rec = buildAutoAdoptRecord(win({ windowId: "@5", name: "demo", currentPath: "/p/demo" }), "2026-11-18T00:00:00.000Z");
 	assert.equal(rec.type, "auto-adopted");
 	assert.equal(rec.label, "demo-adhoc", "拍板单①：自动认领 label 分层规范 <proj>-adhoc");
-	assert.equal(rec.project, "/p/demo");
+	assert.equal(rec.project, "demo", "manifest 腿 2：project = 声明解析 ?? basename 回落（fixture 无声明）；cwd 另记");
+	assert.equal(rec.cwd, "/p/demo");
 	assert.equal(sourceLabel(rec), "自动");
 	assert.equal(sourceLabel({ ...rec, type: undefined, manual: true }), "手动");
 	assert.equal(sourceLabel({ ...rec, type: "attached" }), "手动/attach");

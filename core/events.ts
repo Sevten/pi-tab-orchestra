@@ -18,6 +18,7 @@ import {
 import { join } from "node:path";
 import { assertNotProductionStateRoot, isTestEnv } from "./test-guard.ts";
 import { sanitizeLabel } from "./ui-util.ts";
+import { projectOf } from "../domain/project-manifest.ts";
 import { debugLog } from "./debug.ts";
 
 export const EVENT_TYPES = [
@@ -91,9 +92,15 @@ export function fixedStateRoot(): string {
 	return process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] || join(process.env["HOME"] || "~", ".pi/agent/pi-tab-orchestra");
 }
 
-/** 项目标识 → 事件 slug：路径取末段（已是裸名字则原样），统一清洗。 */
+/**
+ * 项目标识 → 事件 slug（manifest 腿 2，events.ts:680 病灶收口）：项目路径先经
+ * 声明解析——projectOf 命中取枢纽根尾段（code/ 工人事件落枢纽域名，不再共用
+ * 「code」）；无声明回落现状 basename（老枢纽不迁，行为等价）。裸 slug 原样清洗。
+ */
 export function projectSlug(project: string): string {
-	const trimmed = project.replace(/[\\/]+$/, "");
+	const declared = projectOf(project);
+	const basis = declared ?? project;
+	const trimmed = basis.replace(/[\\/]+$/, "");
 	const last = trimmed.split(/[\\/]/).filter(Boolean).pop() ?? trimmed;
 	return sanitizeLabel(last);
 }
