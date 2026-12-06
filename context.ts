@@ -236,7 +236,7 @@ export const resolveTargetRef = (
 	if (!res) return { kind: "terminated", error: tabTerminatedError(r) };
 	// 命中行：行 windowId 必须还在 tmux 活窗枚举里（现查 sessionId 所在活窗——
 	// 活窗枚举即现查真值；不在 = 行已陈旧，报终止不猜）。
-	if (!tabs.some((t) => t.windowId === res.windowId)) {
+	if (!tabs.some((t) => t.windowId === res.tmuxWindowId)) {
 		return { kind: "terminated", error: tabTerminatedError(r) };
 	}
 	return { kind: "identity" };

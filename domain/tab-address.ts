@@ -71,7 +71,7 @@ export function resolveTabAddress(ref: string, rows: AddressableRow[]): TabAddre
 	if (isTabIdRef(t)) {
 		const res = resolveTabIdRow(rows as never[], t);
 		if (!res) return { ok: false, error: tabTerminatedError(t) };
-		const row = rows.find((r) => r.windowId === res.windowId);
+		const row = rows.find((r) => r.windowId === res.tmuxWindowId);
 		if (!row) return { ok: false, error: tabTerminatedError(t) };
 		return { ok: true, row, display: row.tabId ?? row.label ?? t };
 	}

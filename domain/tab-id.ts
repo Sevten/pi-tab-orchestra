@@ -173,6 +173,7 @@ export interface TabIdRow {
 	sessionId?: string;
 	label?: string;
 	project?: string;
+	/** @internal — physical key (adapter-only joins) */
 	windowId?: string;
 	releasedAt?: string;
 	terminated?: boolean;
@@ -181,8 +182,8 @@ export interface TabIdRow {
 export interface TabIdResolution {
 	/** 命中行（T 号在场且未作废）。 */
 	row: TabIdRow;
-	/** 行当前寻址 id（= tmux windowId，现查产物）。 */
-	windowId: string;
+	/** 行当前物理键（= tmux windowId，adapter 内部消费）。 */
+	tmuxWindowId: string;
 	/** 行 label（回执呈现用）。 */
 	label: string;
 }
@@ -197,8 +198,9 @@ export function resolveTabIdRow(rows: TabIdRow[], tabId: string): TabIdResolutio
 	const hit = rows.find(
 		(r) => r.tabId === tabId && r.terminated !== true && !r.releasedAt,
 	);
-	if (!hit?.windowId) return null;
-	return { row: hit, windowId: hit.windowId, label: hit.label ?? hit.windowId };
+	const wid = hit?.windowId;
+	if (!hit || !wid) return null;
+	return { row: hit, tmuxWindowId: wid, label: hit.label };
 }
 
 /**
