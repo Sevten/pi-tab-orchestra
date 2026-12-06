@@ -118,7 +118,7 @@ import {
 	readViolationState,
 	writeViolationState,
 } from "./domain/violation-state.ts";
-import { deliverOnSettle, findOriginSessionFile, resolveDeliveryTarget, selfDeliverSuppressed } from "./delivery/delivery.ts";
+import { deliverOnSettle, findOriginSessionFile, recordDeadLetterToLedger, resolveDeliveryTarget, selfDeliverSuppressed } from "./delivery/delivery.ts";
 import { homedir } from "node:os";
 import { processDownlinkTx, writePendingMarker, writeConfirmMarker, reconcilePendingMarkers, downlinkAlreadyInjected } from "./delivery/downlink-transaction.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
@@ -131,7 +131,7 @@ import {
 	resolveIdleConfig,
 	tombstoneEventText,
 } from "./infra/idle-exit.ts";
-import { emitEvent, readEvents, resolveEventsRoot, type TabEvent } from "./core/events.ts";
+import { emitEvent, readEvents, resolveEventsRoot, shortBusId, type TabEvent } from "./core/events.ts";
 import { projectDeliverEvent, collectDeliverEvents, type DeliverProjection } from "./domain/deliver-projection.ts";
 import type { SystemNotice } from "./delivery/mailbox.ts";
 import { selfCheckExtension } from "./core/self-check.ts";
@@ -362,7 +362,24 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		const selfProject = self?.project ?? projectName(process.cwd());
 		const originSessionId = resolveDeliveryTarget({ project: selfProject }, { tabs: openRegistry().load() });
 		if (!originSessionId) {
-			// 无 PM 在位：dead-letter（不入账不投递），事件留痕 no-active-pm（fail-closed）。
+			// 无 PM 在位：dead-letter —— ② 入账留痕（delivery-routing-fix 单②：台账
+			// 落 unknown 桶一条记录，tab_ledger/tab_board 可见可处置，不再双盲）
+			// + ③ 看板 ⚠ 事件（no-active-pm，看板信息层/台账层，不进 watchdog 五信号）
+			// + debugLog。fail-closed：不投递、不猜。
+			const at = new Date().toISOString();
+			try {
+				recordDeadLetterToLedger({
+					id: `dl-${shortBusId()}`,
+					tab: self?.label ?? "tab",
+					sessionId: s.mySessionId,
+					kind: "结论",
+					summary: "dead-letter: no active PM for owning project",
+					note: "dead-letter：归属项目无现行 PM 在位，投递未投出（delivery-routing-fix 单② 入账留痕）",
+					at,
+				});
+			} catch (err) {
+				debugLog("[pi-tab-orchestra delivery]", `dead-letter ledger sync failed (fail-open): ${err instanceof Error ? err.message : String(err)}`);
+			}
 			emitEvent({
 				type: "no-active-pm",
 				tab: self?.label ?? "",
