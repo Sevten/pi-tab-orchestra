@@ -10,6 +10,10 @@
  *     resolveDeliveryTarget / currentPmSessionId, both tagged with the
  *     gate-1-whitelist comment.
  *
+ * declarative-guard leg A (2026-12-07): the commandTargetBlocked conservative
+ * sweep in domain/convocation.ts now filters by DECLARED identity equality
+ * (projectOf) instead of sameRepo — its whitelist entry is removed.
+ *
  * Negative self-check: injecting a violation into the scanned set must turn
  * the scan red (asserted directly against the scan function, no disk writes).
  */
@@ -91,7 +95,6 @@ const SAME_REPO_CLOSED_SET: Record<string, number> = {
 	"delivery/delivery.ts": 1,
 	"watchdog/watchdog.ts": 1,
 	"domain/role.ts": 1, // workerSpawnBlockers: undeclared rows (guard-20 coexistence)
-	"domain/convocation.ts": 1, // commandTargetBlocked: conservative foreign sweep
 };
 
 test("gate 1: whole-repo sameRepo( call sites = closed set (dir-lock + two whitelisted fallbacks)", () => {

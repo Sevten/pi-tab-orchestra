@@ -91,7 +91,8 @@ test("③ 无主快照（registry 无行、事件无归属）拒", () => {
 	if (!v.ok) assert.match(v.reason, /无主快照|无本会话派出的 registry 行/);
 });
 
-test("③b 无主快照但事件血缘（本项目 slug 事件引用该 label）放行", () => {
+test("③b 无主快照但事件血缘（本域声明枢纽引用该 label）放行；declarative-guard 腿 A：无声明 slug → UNDECLARED 不再拒", () => {
+	// Declared-hub event project (path form) -> OWN_PROJECT lineage pass.
 	const v = checkHistoryLineage(
 		{ label: "exited-tab" },
 		{
@@ -99,11 +100,30 @@ test("③b 无主快照但事件血缘（本项目 slug 事件引用该 label）
 			registryRows: [
 				{ windowId: "@me", label: "me-role", project: "/opt/workspace/projects/pi-tab-orchestra", sessionFile: `/x/x_${ME}.jsonl` },
 			],
-			events: [{ type: "spawn", tab: "exited-tab", project: "pi-tab-orchestra" }],
+			events: [{ type: "spawn", tab: "exited-tab", project: "/opt/workspace/projects/pi-tab-orchestra" }],
 			env: {},
 		},
 	);
 	assert.deepEqual(v, { ok: true });
+	// Un-declared slug event project: projectOf resolves nothing -> UNDECLARED
+	// (declarative-guard leg A negative lock: never FOREIGN). The gate allow
+	// list has no UNDECLARED, so the row is skipped in the lineage sweep but
+	// must NOT be blocked by a path-prefix guess - deny remains the fail-closed
+	// "no lineage evidence" wording, not a foreign-hub verdict.
+	const v2 = checkHistoryLineage(
+		{ label: "exited-undec" },
+		{
+			callerSessionId: ME,
+			registryRows: [
+				{ windowId: "@me", label: "me-role", project: "/opt/workspace/projects/pi-tab-orchestra", sessionFile: `/x/x_${ME}.jsonl` },
+			],
+			events: [{ type: "spawn", tab: "exited-undec", project: "brand-new-hub" }],
+			env: {},
+		},
+	);
+	assert.equal(v2.ok, false);
+	if (!v2.ok) assert.match(v2.reason, /无主快照|无本会话派出的 registry 行/);
+	assert.doesNotMatch(v2.ok ? "" : v2.reason, /非本域（行项目/);
 });
 
 test("③c 已退行事件属他项目 → 拒", () => {

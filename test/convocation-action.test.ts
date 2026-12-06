@@ -12,9 +12,15 @@ import {
 	handsOnBoundaryGuide,
 	HANDS_ON_TOOLS,
 } from "../domain/convocation-action.ts";
+import { makeHubFixture } from "./helpers/manifest-hub.ts";
 
 const ME = "aaaa0000-0000-4000-8000-0000000000aa";
 const SELF = "/opt/workspace/projects/pi-tab-orchestra";
+// declarative-guard leg A: hands-on blocks only declared-other-hub rows.
+// The real pi-time-context hub is undeclared on this machine -> UNDECLARED pass.
+// Use a declared sibling-hub fixture for the foreign-row scenarios.
+const OF = makeHubFixture("manifest-m5-foreign-");
+const FOREIGN = OF.root;
 const rows = [
 	// 本会话归属项目的工人（origin-retire 单：判据=项目归属，出身字段退役）
 	{
@@ -23,11 +29,11 @@ const rows = [
 		project: SELF + "/",
 		sessionId: "bbbb0000-0000-4000-8000-0000000000bb",
 	},
-	// 他项目管家（pi-time-context-PM 实证形态）
+	// 他项目管家（pi-time-context-PM 实证形态；声明枢纽 fixture 替代无声明真路径）
 	{
 		windowId: "@1",
 		label: "pi-time-context-PM",
-		project: "/opt/workspace/projects/pi-time-context",
+		project: FOREIGN,
 		sessionId: "cccc0000-0000-4000-8000-0000000000cc",
 		role: "pm",
 	},

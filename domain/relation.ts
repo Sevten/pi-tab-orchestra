@@ -14,10 +14,11 @@
  *   3. OWN_WORKER   — 投递台账里有「调用者 → 目标行」的派遣记录：本会话派出的
  *                     工人（先于 OWN_PROJECT：跨项目派遣时项目等值不成立，
  *                     台账血缘是唯一判据）；
- *   4. OWN_PROJECT  — projectOf 身份相等（声明解析，枢纽根⇄code/⇄worktree 同一
- *                     枢纽声明域）：同一声明项目且两侧解析结果非 undefined；
- *                     无声明回落不在此步（fail-closed，FOREIGN）
- *   5. FOREIGN      — 其余。
+ *   4. OWN_PROJECT  — projectOf 声明解析身份相等（两侧均解析成功且同一枢纽声明域，
+ *                     声明枢纽根⇄code/⇄worktree 同一枢纽声明域）；
+ *   5. UNDECLARED   — 任一侧无声明（projectOf 解析不出）：声明是锁不是身份证，
+ *                     无声明 = 关系不存在 = 放行（不是 FOREIGN，永不参与拦截）；
+ *   6. FOREIGN      — 两侧均有声明且不同枢纽（唯一可拦截的关系）。
  *
  * 红线：纯函数、零写路径；isSteward 绑 PM 行不绑项目（steward 项目内的
  * worker 不继承全域动手权）；registry 格式零变更。
@@ -57,10 +58,23 @@ export interface RowTarget {
 
 export type Target = PathTarget | RowTarget;
 
-/** 五种关系（判定顺序即枚举顺序）。 */
-export type Relation = "SELF" | "STEWARD_SCOPE" | "OWN_WORKER" | "OWN_PROJECT" | "FOREIGN";
+/** 六种关系（判定顺序即枚举顺序）。 */
+export type Relation =
+	| "SELF"
+	| "STEWARD_SCOPE"
+	| "OWN_WORKER"
+	| "OWN_PROJECT"
+	| "UNDECLARED"
+	| "FOREIGN";
 
-export const RELATIONS: readonly Relation[] = ["SELF", "STEWARD_SCOPE", "OWN_WORKER", "OWN_PROJECT", "FOREIGN"];
+export const RELATIONS: readonly Relation[] = [
+	"SELF",
+	"STEWARD_SCOPE",
+	"OWN_WORKER",
+	"OWN_PROJECT",
+	"UNDECLARED",
+	"FOREIGN",
+];
 
 /**
  * 事实缝（纯函数不读盘）：派遣记录查询。
@@ -93,8 +107,9 @@ export function isStewardCaller(caller: Caller, env: Record<string, string | und
 }
 
 /**
- * 关系判定（唯一判据源）。判定顺序见文件头注释（顺序固定，不得重排）。
- * 无 sessionId 调用者（身份不可知）→ 除 steward 外一律 FOREIGN（fail-closed）。
+ * 关系判定（唯一判据源；declarative-guard 腿 A 单规则，DESIGN-DECLARATIVE-GUARD-PULL-MODE §2.1）：
+ * blocked(T, C) ⇔ T ∈ members(H_T) ∧ H_T ≠ H_C；任一侧无声明（projectOf undefined）
+ * → UNDECLARED（关系不存在 = 放行，不是 FOREIGN，永不拦截）。
  */
 export function relation(caller: Caller, target: Target, facts: RelationFacts = {}, env: Record<string, string | undefined> = process.env): Relation {
 	// ① SELF：行型且 sessionId 与调用者相同——本人行不是「别人」，先于一切。
@@ -109,13 +124,11 @@ export function relation(caller: Caller, target: Target, facts: RelationFacts = 
 	if (target.kind === "row" && caller.sessionId && facts.dispatchedBy?.(caller.sessionId, target)) {
 		return "OWN_WORKER";
 	}
-	// ④ OWN_PROJECT：projectOf 声明解析身份相等（枢纽根⇄code/⇄worktree 同一声明域）。
-	// Fail-closed: either side unresolved (no declaration, FOREIGN) -> not OWN_PROJECT.
+	// ④⑤⑥ 声明单规则（declarative-guard 腿 A，§2.1）：两侧均解析成功且同一枢纽声明域 →
+	// OWN_PROJECT；任一侧无声明 → UNDECLARED（关系不存在 = 放行，永不拦截；声明是锁
+	// 不是身份证）；两侧均声明且不同枢纽 → FOREIGN（唯一可拦截关系）。
 	const callerProject = caller.project ? projectOf(caller.project) : undefined;
 	const targetProject = target.project ? projectOf(target.project) : undefined;
-	if (callerProject !== undefined && callerProject === targetProject) {
-		return "OWN_PROJECT";
-	}
-	// ⑤ FOREIGN：其余（含调用者身份不可知的行型目标）。
-	return "FOREIGN";
+	if (callerProject === undefined || targetProject === undefined) return "UNDECLARED";
+	return callerProject === targetProject ? "OWN_PROJECT" : "FOREIGN";
 }

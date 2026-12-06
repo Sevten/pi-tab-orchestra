@@ -8,11 +8,8 @@
  *   目录（isStewardLens 同款「无 enter + 无派遣标记 = origin」口径）判大管家。
  *   不裸信 env/启发式单一信号，与 ROLE-SINGLE-PM 优先级链一致。
  * - 拦截面（M1/M2）：M1 = registry 已知项目清单 ∩ 非本会话自身项目；M2（PM/worker）
- *   = sameHome 之外一律拦（2026-11-28 改写，无主项目首触即拦，knownProjects
- *   仅作文案增强快路径）。ops/services/
- *   research 等机器运维域不在 registry 清单里，M1 天然不拦（M2 spawn 侧运维域
- *   目标同样拒——spawn 进运维域建管家不在 PM 派工语义内）。清单来源统一
- *   knownProjects()，测试可注入。
+ *   判据 = 声明单规则（declarative-guard 腿 A）：任一侧无声明 → UNDECLARED 放行
+ *   （运维域 /tmp/$HOME/ops/services/research 等路径无枢纽声明，天然不拦）。
  * - 逃生口（沿用仓内 PI_PPS_* 惯例）：PI_PPS_CONVOCTION_GUARD=off 关 M1/M2
  *   护栏（拼写修正别名一并接受）。护栏定位=教学性反馈，非安全边界，逃生口
  *   是拍板设计的一部分。
@@ -21,13 +18,13 @@
  */
 
 import {type TabRecord} from "./registry.ts";
+import type { Caller } from "./relation.ts";
 import {resolveRole} from "./role.ts";
 import {guardWindowActive} from "./guard-off.ts";
 import {emitEvent} from "../core/events.ts";
 import {allows, gate, pathTarget} from "./gates.ts";
 import {isStewardHomeProject, relation} from "./relation.ts";
 import { projectOf } from "./project-manifest.ts";
-import {sameRepo} from "./repo-identity.ts";
 import {STATE_ROOT, STATE_ROOT_ENV_VAR} from "./snapshot.ts";
 void resolveRole;
 
@@ -64,15 +61,6 @@ function traceGuardOffSkip(): void {
 	} catch {
 		/* 观察面自身静默降级 */
 	}
-}
-
-/**
- * registry 已知项目清单（去重 + 尾斜杠归一）。拦截面口径：只认 registry 在册
- * 项目（活窗 reconcile 后仍保留的记录也含，本读点不做存活过滤——历史在册项目
- * 同属「已知项目」）；ops/services/research 机器运维域不在册，天然不拦。
- */
-export function knownProjects(tabs: TabRecord[]): string[] {
-	return [...new Set(tabs.map((t) => strip(t.project)))];
 }
 
 /** 本进程自身项目目录（steward口径；归一化）。 */
@@ -170,9 +158,9 @@ export function callerRole(
 
 /**
  * 路径型目标的门控查询（guard-unify 腿 B 切表：spawn-target / bash-text 两行共用）。
- * 关系经 relation()（OWN_PROJECT 由 sameRepo 嵌套归一：枢纽根⇄code/⇄worktree）→
- * 查 domain/gates.ts 对应行的 allow。本函数只答「关系是否放行」；判定域
- * （域外/无主不拦的 2026-11-30 收窄拍板）由各消费点把关，不揉进关系判定。
+ * 关系经 relation()（声明单规则）→ 查 domain/gates.ts 对应行的 allow。
+ * 本函数只答「关系是否放行」；消费点不再做域收窄——声明单规则自身完成
+ * 「无声明不拦」（declarative-guard 腿 A）。
  *
  * isSteward:false —— M1/M2 消费点屏蔽 steward 支：steward 豁免已于 2026-11-20
  * 收窄为**仅 read 配额**（handlers → steward-read-quota.ts），write/edit/bash 与
@@ -183,40 +171,23 @@ function pathTargetDenied(
 	targetPath: string,
 	gateName: "spawn-target" | "bash-text",
 	env: Record<string, string | undefined>,
+	/** Caller role (declarative-guard leg A §2.2: worker bypasses these doors). */
+	callerRole?: "pm" | "worker",
 ): boolean {
 	const g = gate(gateName);
 	if (!g) throw new Error(`gate table missing ${gateName}`); // 结构闸门保证可达
-	return !allows(g, relation({ project: callerProject, isSteward: false }, pathTarget(strip(targetPath)), {}, env));
+	const caller: Caller = { project: callerProject, isSteward: false, ...(callerRole ? { role: callerRole } : {}) };
+	// Role dimension from the gate table (§2.2): workers are not gated here.
+	if (g.when && !g.when(caller)) return false;
+	return !allows(g, relation(caller, pathTarget(strip(targetPath)), {}, env));
 }
 
 /**
- * 判定域（spawn/bash 面，2026-11-30 拍板收窄，非关系判定）：目标须落在 projects
- * 域内且该项目在册（存在管家）才是护栏对象——/tmp、$HOME、ops/services/research
- * 等域外目录与无主项目首触一律不拦（PM 查证自家 /tmp worktree 属合法回路）。
- */
-function pathInJudgmentDomain(tabs: TabRecord[], targetPath: string): boolean {
-	if (!inProjectsDomain(targetPath)) return false;
-	return knownProjects(tabs).includes(projectsDomainKey(targetPath)!);
-}
-
-/** Judgment domain for M1 file tools and declared spawn targets (manifest leg
- *  2): the target must be DECLARED as a member of a known project (projectOf
- *  hits a known project root). Undeclared paths anywhere (including /tmp hubs)
- *  are outside the guard's domain - no path-prefix inference. */
-function fileTargetInJudgmentDomain(tabs: TabRecord[], targetPath: string): boolean {
-	const identity = projectOf(targetPath);
-	if (identity === undefined) return false;
-	return knownProjects(tabs).some((k) => {
-		const kid = projectOf(k);
-		return kid !== undefined && kid === identity;
-	});
-}
-
-/**
- * 目标是否越界（M2 PM/worker 判定；guard-unify 腿 B 切表 = 门表 spawn-target 行）：
- * 拦截 = 目标与调用者项目关系不在行 allow 内（OWN_PROJECT 之外一律 foreign，
- * sameRepo 归一含枢纽根⇄code/⇄worktree）且落在判定域（域内在册）。无角色项目
- * 身份（none）→ false；steward 与 pm/worker 同走本判定（steward 无 spawn 豁免）。
+ * 目标是否越界（M2 PM/worker 判定；门表 spawn-target 行；declarative-guard 腿 A
+ * 声明单规则）：拦截 = 目标声明枢纽 ≠ 调用者声明枢纽（relation() FOREIGN）。
+ * 任一侧无声明 → UNDECLARED 放行（/tmp、$HOME、域外目录、无声明他项目天然放行，
+ * 不需要域内/在册概念）。无角色项目身份（none）→ false；steward 与 pm/worker
+ * 同走本判定（steward 无 spawn 豁免）。
  */
 export function isForeignProject(
 	tabs: TabRecord[],
@@ -225,34 +196,7 @@ export function isForeignProject(
 	env: Record<string, string | undefined> = process.env,
 ): boolean {
 	if (!role.project) return false; // 无角色身份不拦
-	const t = strip(targetPath);
-	// Judgment domain (manifest leg 2): the target must resolve via declaration
-	// to a known project root. pathInJudgmentDomain (projects-domain prefix +
-	// registry listing) stays as the outer domain gate for spawn targets.
-	if (!pathInJudgmentDomain(tabs, t) && !fileTargetInJudgmentDomain(tabs, t)) return false;
-	return pathTargetDenied(role.project, t, "spawn-target", env);
-}
-
-/**
- * projects 域根（2026-11-30 拍板「召集制护栏误伤面收窄」）：护栏只拦真正的
- * 项目文件接触——目标落在 projects 域且该项目在册（存在管家）才拦；
- * /tmp、$HOME 及 projects 域外一切目录不拦（PM 查证自家 worktree 落在
- * /tmp 被子串误拦 4 连拒的收口）。
- */
-export const PROJECTS_ROOT = "/opt/workspace/projects";
-
-/** 目标路径是否落在 projects 域之下（含根本身）。 */
-export function inProjectsDomain(p: string): boolean {
-	const t = strip(p);
-	return t === PROJECTS_ROOT || t.startsWith(PROJECTS_ROOT + "/");
-}
-
-/** projects 域内路径的归属目录（根下第一段；域外返回 undefined）。只作在册
- *  查找的路由键，不参与身份判定（身份判定唯一出处 = relation.ts）。 */
-export function projectsDomainKey(p: string): string | undefined {
-	if (!inProjectsDomain(p)) return undefined;
-	const rel = strip(p).slice(PROJECTS_ROOT.length + 1);
-	return PROJECTS_ROOT + "/" + (rel.split("/")[0] ?? "");
+	return pathTargetDenied(role.project, strip(targetPath), "spawn-target", env, role.kind === "worker" ? "worker" : "pm");
 }
 
 /**
@@ -284,8 +228,8 @@ export function extractTargetPaths(cmd: string): string[] {
 
 /**
  * bash 命令目标归属判定（guard-unify 腿 B 切表 = 门表 bash-text 行；文本型目标
- * 逐个投影为路径目标查表）：提取实际目标路径 → 判定域外放行 → 域内按关系：
- * 本仓（sameRepo 归一，含子目录/worktree）放行；在册他项目拦。
+ * 逐个投影为路径目标查表；declarative-guard 腿 A 声明单规则）：提取实际目标路径 →
+ * 本声明枢纽（含 code/、worktree/ 成员）放行；无声明路径放行；他声明枢纽拦。
  * 无目标路径可提取（纯管道/读 stdin 等）→ 维持现行为（子串保守拦）。
  */
 export function commandTargetBlocked(
@@ -293,20 +237,29 @@ export function commandTargetBlocked(
 	roleProject: string,
 	cmd: string,
 	env: Record<string, string | undefined> = process.env,
+	/** Caller role (declarative-guard leg A §2.2: worker command text is never gated). */
+	callerRole?: "pm" | "worker",
 ): string | undefined {
 	const targets = extractTargetPaths(cmd);
 	if (targets.length === 0) {
-		// Conservative substring sweep: only declared, registered foreign projects.
-		// gate-1 whitelist: undeclared-hub sameRepo fallback (repo identity keeps
-		// today's behavior for hubs without a declaration).
-		const hit = knownProjects(tabs).find((k) => !sameRepo(k, roleProject) && cmd.includes(k));
+		// No extractable path: conservative substring sweep, but only against
+		// DECLARED foreign hubs (declarative-guard single rule - an undeclared
+		// path is UNDECLARED = pass, never blocked).
+		const hit = tabs
+			.map((t) => strip(t.project))
+			.find((k) => {
+				if (!cmd.includes(k) || k === strip(roleProject)) return false;
+				const kh = projectOf(k);
+				const ch = projectOf(roleProject);
+				return kh !== undefined && ch !== undefined && kh !== ch;
+			});
+		if (callerRole === "worker") return undefined; // §2.2: worker command text never gated
 		return hit ? `Error: ${boundaryGuide(cmd)}（命令含项目路径子串）` : undefined;
 	}
 	for (const t of targets) {
-		// Judgment domain (manifest leg 2): declared member of a known project
-		// (projectOf equality); /tmp, $HOME and undeclared paths never block.
-		if (!pathInJudgmentDomain(tabs, t) && !fileTargetInJudgmentDomain(tabs, t)) continue;
-		if (!pathTargetDenied(roleProject, t, "bash-text", env)) continue; // own declared domain lets it pass
+		// Declarative single rule: relation() answers UNDECLARED (pass) for any
+		// undeclared target (/tmp, $HOME, undeclared hubs) - no domain gate.
+		if (!pathTargetDenied(roleProject, t, "bash-text", env, callerRole)) continue; // own declared domain / undeclared passes / worker bypass
 		return `Error: ${boundaryGuide(t)}`;
 	}
 	return undefined;
@@ -315,7 +268,7 @@ export function commandTargetBlocked(
 /** M1/M2 统一引导文案（拍板原文 + 教学性定位）。 */
 export function boundaryGuide(target: string): string {
 	return (
-		`目标属其他项目（判定域：projects 域内在册项目；/tmp、$HOME 及 projects 域外目录不拦）：` +
+		`目标属其他声明项目（声明枢纽不同且双方均声明；目标无声明不拦）：` +
 		`先 route 召集该项目管家（带三段信封）；` +
 		`无管家项目/不可分割跨项目整体 → 上交大管家，由其在自己目录派 worker；` +
 		`需在该项目建管家（无主项目首触）→ 只走 route role:"pm"（用户名义建管家通道）。` +
@@ -347,11 +300,11 @@ function commandOfInput(input: unknown): string {
 
 /**
  * M1 工具调用判定（纯函数，可单测；guard-unify 腿 B 切表 = 门表 spawn-target /
- * bash-text 两行，路径型目标统一经 relation() 查 allow）：
- * - read/write/edit：目标文件与调用者项目关系不在 spawn-target 行 allow 内，且落在
- *   某已知项目目录之下 → 拒+引导（改道召集对应管家）；
+ * bash-text 两行，路径型目标统一经 relation() 查 allow；declarative-guard 腿 A
+ * 声明单规则：任一侧无声明 = UNDECLARED 放行，无需域内/在册概念）：
+ * - read/write/edit：目标文件与调用者项目关系不在 spawn-target 行 allow 内
+ *   → 拒+引导（改道召集对应管家）；
  * - bash/powershell：commandTargetBlocked（bash-text 行）。
- * 拦截面 = registry 已知项目清单；ops/services/research 不在册不拦。
  * 返回 undefined = 放行。
  */
 export function convocationToolError(
@@ -361,6 +314,8 @@ export function convocationToolError(
 		input: unknown;
 		/** 本会话归属项目（归一化）；无角色 → 不拦。steward传本进程 cwd。 */
 		roleProject?: string;
+		/** 调用者角色（declarative-guard 腿 A §2.2：worker 不受 bash-text 门）。 */
+		role?: "pm" | "worker";
 		env?: Record<string, string | undefined>;
 	},
 ): string | undefined {
@@ -377,17 +332,15 @@ export function convocationToolError(
 	if (M1_FILE_TOOLS.has(opts.toolName)) {
 		const p = filePathOf(opts.input);
 		if (!p) return undefined;
-		if (!pathTargetDenied(targetP, p, "spawn-target", env)) return undefined; // 本仓放行
-		// manifest leg 2 judgment domain: target resolves via declaration to a
-		// registered project (projectOf equality); undeclared paths (incl. /tmp
-		// temp hubs) are outside the guard domain - zero path-prefix inference.
-		const hit = fileTargetInJudgmentDomain(tabs, p);
-		return hit ? `Error: ${boundaryGuide(p)}` : undefined;
+		// Declarative single rule: undeclared target (incl. /tmp temp hubs) is
+		// UNDECLARED = pass; declared other-hub target blocks. §2.2: role from
+		// the gate table (worker bypass via when).
+		return pathTargetDenied(targetP, p, "spawn-target", env, opts.role) ? `Error: ${boundaryGuide(p)}` : undefined;
 	}
 	if (M1_COMMAND_TOOLS.has(opts.toolName)) {
 		const cmd = commandOfInput(opts.input);
 		if (!cmd) return undefined;
-		return commandTargetBlocked(tabs, targetP, cmd, env);
+		return commandTargetBlocked(tabs, targetP, cmd, env, opts.role);
 	}
 	return undefined;
 }

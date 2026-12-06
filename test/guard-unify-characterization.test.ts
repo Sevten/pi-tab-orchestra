@@ -17,12 +17,12 @@
  */
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { filterBoardRowsByScope, filterWakeRowsByScope, wakeRowKey, filterAnomalyLabelsByScope, type BoardScope } from "../domain/scope.ts";
-import { isForeignProject, commandTargetBlocked, convocationToolError, selfProject, knownProjects, PROJECTS_ROOT, inProjectsDomain } from "../domain/convocation.ts";
+import { isForeignProject, commandTargetBlocked, convocationToolError, selfProject } from "../domain/convocation.ts";
 import { convocationSpawnError } from "../tools/spawn.ts";
 import { checkHandsOnTarget, HANDS_ON_TOOLS } from "../domain/convocation-action.ts";
 import { checkHistoryLineage } from "../domain/history-lineage.ts";
@@ -229,14 +229,14 @@ describe("特征化 · spawn-target", () => {
 		assert.equal(isForeignProject(tabs, role, HUB + "/docs"), false, "枢纽根本身（ancestor-self 规则，docs 为枢纽根下文件域）");
 	});
 
-	test("PM 对 FOREIGN（在册他项目）spawn 拒 + 三段引导文案", () => {
+	test("PM 对 FOREIGN（他声明枢纽）spawn 拒 + 三段引导文案", () => {
 		const tabs = [row({ windowId: "@3", label: "foreign-pm", project: OTHER, sessionId: FOREIGN_PM_SID, role: "pm" })];
 		const role = { kind: "pm" as const, project: HUB };
 		assert.equal(isForeignProject(tabs, role, OTHER), true);
 		// 文案经 convocationSpawnError（接线层）
 		const err = convocationSpawnError(liveRows, { targetCwd: OTHER, callerSessionId: ME, stewardRef: { cwd: "/x" } });
 		assert.ok(err);
-		assert.match(err!, /目标属其他项目/);
+		assert.match(err!, /目标属其他声明项目/);
 		assert.match(err!, /route 召集该项目管家/);
 		assert.match(err!, /PI_PPS_CONVOCATION_GUARD=off|PI_PPS_CONVOCTION_GUARD=off|教学性反馈/);
 	});
@@ -252,6 +252,8 @@ describe("特征化 · spawn-target", () => {
 
 	test("steward（无角色项目 + cwd 归属 steward 家）spawn 已知项目 → 拒；自身目录放行（腿 B：stewardBlockedTarget 独立判定已删，同走门表 spawn-target 行）", async () => {
 		const fakeSteward = mkdtempSync(join(tmpdir(), "pps-ga-steward-"));
+		mkdirSync(join(fakeSteward, "code"), { recursive: true });
+		writeFileSync(join(fakeSteward, "AGENTS.md"), "---\npi-project:\n  members:\n    - code/\n---\n\n# steward fixture\n");
 		const prev = process.env.PI_PPS_STEWARD_HOME;
 		process.env.PI_PPS_STEWARD_HOME = fakeSteward;
 		const prevCwd = process.cwd();
@@ -276,12 +278,6 @@ describe("特征化 · spawn-target", () => {
 		assert.equal(convocationSpawnError(tabs, { targetCwd: OTHER, callerSessionId: "w", stewardRef: { cwd: "/s" } }), undefined, "被派遣形态不拦");
 	});
 
-	test("辅助口径：projects 域判据（PROJECTS_ROOT / inProjectsDomain / knownProjects）", () => {
-		assert.equal(PROJECTS_ROOT, "/opt/workspace/projects");
-		assert.equal(inProjectsDomain("/opt/workspace/projects/a"), true);
-		assert.equal(inProjectsDomain("/tmp"), false);
-		assert.deepEqual(knownProjects([row({ project: OTHER + "/" })]), [OTHER]);
-	});
 });
 
 /* ==================================================================== */
@@ -296,7 +292,7 @@ describe("特征化 · bash-text", () => {
 		assert.equal(commandTargetBlocked(tabs, CODE, `cat ${CODE}/README.md`), undefined, "本家子目录");
 	});
 
-	test("在册他项目目标拦 + 文案；域外放行；无主项目放行", () => {
+	test("他声明枢纽目标拦 + 文案；无声明路径放行", () => {
 		assert.ok(commandTargetBlocked(tabs, CODE, `cat ${OTHER}/AGENTS.md`), "他项目拦");
 		for (const p of ["/tmp/wt-x", "/opt/workspace/ops", "/home/x"]) {
 			assert.equal(commandTargetBlocked(tabs, CODE, `ls ${p}`), undefined, `${p} 域外放行`);
@@ -312,9 +308,21 @@ describe("特征化 · bash-text", () => {
 	test("M1 文件面（read/write/edit）同域判据；steward read 收窄豁免；bash 不豁免", () => {
 		assert.ok(convocationToolError(tabs, { toolName: "read", input: { file_path: OTHER + "/code" }, roleProject: CODE }), "他项目文件拦");
 		assert.equal(convocationToolError(tabs, { toolName: "read", input: { file_path: CODE + "/x.ts" }, roleProject: CODE }), undefined, "本家放行");
-		// steward：read 豁免 / bash 照拦（2026-11-20 收窄现状）
-		assert.equal(convocationToolError(tabs, { toolName: "read", input: { file_path: OTHER + "/code" }, roleProject: "/opt/workspace/steward" }), undefined, "steward read 豁免");
-		assert.ok(convocationToolError(tabs, { toolName: "bash", input: { command: `cat ${OTHER}/code/x` }, roleProject: "/opt/workspace/steward" }), "steward bash 照拦");
+		// steward：read 豁免 / bash 照拦（2026-11-20 收窄现状；declarative-guard 腿 A：
+	// steward 家须为声明枢纽 fixture，否则 UNDECLARED 放行）
+		const stewardHome = mkdtempSync(join(tmpdir(), "manifest-gu-steward-"));
+		mkdirSync(join(stewardHome, "code"), { recursive: true });
+		writeFileSync(join(stewardHome, "AGENTS.md"), "---\npi-project:\n  members:\n    - code/\n---\n\n# steward fixture\n");
+		const prevStewardHome = process.env.PI_PPS_STEWARD_HOME;
+		process.env.PI_PPS_STEWARD_HOME = stewardHome;
+		try {
+			assert.equal(convocationToolError(tabs, { toolName: "read", input: { file_path: OTHER + "/code" }, roleProject: stewardHome }), undefined, "steward read 豁免");
+			assert.ok(convocationToolError(tabs, { toolName: "bash", input: { command: `cat ${OTHER}/code/x` }, roleProject: stewardHome }), "steward bash 照拦");
+		} finally {
+			if (prevStewardHome === undefined) delete process.env.PI_PPS_STEWARD_HOME;
+			else process.env.PI_PPS_STEWARD_HOME = prevStewardHome;
+			rmSync(stewardHome, { recursive: true, force: true });
+		}
 	});
 
 	test("逃生口两键 off 全放行（guardEnabled + 双键显式）", () => {
@@ -363,8 +371,23 @@ describe("特征化 · hands-on", () => {
 
 	test("steward 豁免（callerProject = steward 家 + role=pm 行：STEWARD_SCOPE 绑 PM 行）放行；普通 PM 仍拒", () => {
 		const stewardRows = [{ windowId: "@3s", label: "foreign-pm", project: OTHER, sessionId: FOREIGN_PM_SID }];
-		assert.equal(checkHandsOnTarget("tab_close", "@3s", { caller: { sessionId: ME, project: "/opt/workspace/steward", role: "pm" }, registryRows: stewardRows as never, env: {} }), undefined, "steward 放行");
-		assert.ok(checkHandsOnTarget("tab_close", "@3s", { caller: { sessionId: ME, project: "/opt/workspace/projects/pi-time-context", role: "pm" }, registryRows: stewardRows as never, env: {} }), "他项目 PM 仍拒（callerProject ≠ 行项目，非 steward）");
+		// declarative-guard 腿 A：steward 家须为声明枢纽（否则 UNDECLARED 放行）。
+		const stewardHome = mkdtempSync(join(tmpdir(), "manifest-gu-hands-"));
+		mkdirSync(join(stewardHome, "code"), { recursive: true });
+		writeFileSync(join(stewardHome, "AGENTS.md"), "---\npi-project:\n  members:\n    - code/\n---\n\n# steward fixture\n");
+		const prevStewardHome = process.env.PI_PPS_STEWARD_HOME;
+		process.env.PI_PPS_STEWARD_HOME = stewardHome;
+		const stewardEnv = { PI_PPS_STEWARD_HOME: stewardHome };
+		try {
+			assert.equal(checkHandsOnTarget("tab_close", "@3s", { caller: { sessionId: ME, project: stewardHome, role: "pm" }, registryRows: stewardRows as never, env: stewardEnv }), undefined, "steward 放行");
+			// caller on its own declared hub (HUB) - same hub as the row would be
+			// OWN_PROJECT (pass); use HUB (different declared hub from OTHER).
+			assert.ok(checkHandsOnTarget("tab_close", "@3s", { caller: { sessionId: ME, project: HUB, role: "pm" }, registryRows: stewardRows as never, env: stewardEnv }), "他声明枢纽 PM 仍拒（callerProject ≠ 行项目，非 steward）");
+		} finally {
+			if (prevStewardHome === undefined) delete process.env.PI_PPS_STEWARD_HOME;
+			else process.env.PI_PPS_STEWARD_HOME = prevStewardHome;
+			rmSync(stewardHome, { recursive: true, force: true });
+		}
 		// callerProject 与行 project 同项目（basename 等值支）——现行放行支照锁
 		assert.equal(checkHandsOnTarget("tab_close", "@3s", { caller: { sessionId: ME, project: OTHER + "/" }, registryRows: stewardRows as never, env: {} }), undefined, "sameProject 全等（尾斜杠归一）放行");
 	});

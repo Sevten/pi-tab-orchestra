@@ -1456,6 +1456,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					// steward本会话项目 = 本进程 cwd（M1：对一切已知项目目录零接触，
 					// 自身目录与状态目录除外——状态目录不在 registry 清单，天然不拦）。
 					roleProject,
+					// declarative-guard leg A §2.2: role feeds the gate-table when
+					// (worker is never gated by bash-text / spawn-target).
+					role: role.kind === "worker" ? "worker" : "pm",
 				});
 				if (err) return { block: true, reason: err };
 			}

@@ -61,8 +61,9 @@ export type PlusRowRuleKey = typeof IS_PM_ROW_KEY;
  *      STEWARD_SCOPE 对这三门不生效：steward 豁免 11-20 已收窄为仅 read 配额
  *      （steward-read-quota.ts，不经本表）、steward 无 spawn/派遣豁免（现状特征化；
  *      设计正本 §7 不扩 steward 权）。allow 列 STEWARD_SCOPE 仅为表的完备表态。
- *   ② 判定域（2026-11-30 收窄拍板，非关系判定）由消费点把关：路径型目标只在
- *      projects 域内且在册（有管家）时才受护栏约束；域外 / 无主项目首触不拦。
+ *   ② 判定域（declarative-guard 腿 A 单规则取代 2026-11-30 收窄拍板）：任一侧无声明
+ *      → UNDECLARED 放行（/tmp、$HOME、域外目录、无声明枢纽天然放行）；拦截只发生
+ *      在「双方均声明且不同枢纽」。
  */
 export const GATES = [
 	{
@@ -83,23 +84,30 @@ export const GATES = [
 	{
 		name: "spawn-target",
 		// M1 文件面（read/write/edit）与 M2（tab_spawn/route/go）同为路径型目标，共用本行。
+		// declarative-guard leg A (§2.2): workers are never gated by this door -
+		// the worker boundary is dir-lock + cwd (task book), not the guard.
 		tools: ["tab_spawn", "route", "go", "read", "write", "edit"],
 		target: "path",
-		allow: ["OWN_PROJECT", "STEWARD_SCOPE"],
+		allow: ["OWN_PROJECT", "UNDECLARED", "STEWARD_SCOPE"],
+		when: (c: Caller) => c.role !== "worker",
 		deny: "convocationToolError / boundaryGuide（M1/M2 三段引导）",
 	},
 	{
 		name: "bash-text",
+		// declarative-guard leg A (§2.2): worker command text is never gated.
 		tools: ["bash"],
 		target: "text",
-		allow: ["OWN_PROJECT", "STEWARD_SCOPE"],
+		allow: ["OWN_PROJECT", "UNDECLARED", "STEWARD_SCOPE"],
+		when: (c: Caller) => c.role !== "worker",
 		deny: "commandTargetBlocked / boundaryGuide（M1 bash 三段引导）",
 	},
 	{
 		name: "hands-on",
+		// declarative-guard leg A (§2.2): workers are never gated by hands-on.
 		tools: ["tab_close", "tab_role", "tab_abort", "tab_steer", "tab_message"],
 		target: "row",
-		allow: ["SELF", "OWN_WORKER", "OWN_PROJECT", "STEWARD_SCOPE"],
+		allow: ["SELF", "OWN_WORKER", "OWN_PROJECT", "UNDECLARED", "STEWARD_SCOPE"],
+		when: (c: Caller) => c.role !== "worker",
 		deny: "handsOnBoundaryGuide（M5 三段引导）",
 	},
 	{

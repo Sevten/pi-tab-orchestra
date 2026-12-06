@@ -88,7 +88,7 @@ export function rowRelation(w: RelationWiring, target0: RowTarget, env: Record<s
 	// ② 无回填时 slug 归一（@103 口径的接替形态：basename 是显示 slug，归一发生
 	// 在接线层，判定层只见绝对路径——projectKey 不再参与判定）。
 		// emitEvent 层 projectSlug 归一（basename 末段）——code/ 子目录 spawn 事件 slug 是
-		// 「code」而非项目 slug；接线归一按「projects 域内 slug」形态归一（仓段撞名
+		// 「code」而非项目 slug；接线归一按声明解析（projectOf）归一（仓段撞名
 		// 推断已删：他项目 code/ 子目录工人 slug 与本仓目录撞名曾被误锚为本域）。
 		const backfill = target0.sessionId ? w.registryProjectBySession?.(target0.sessionId) : undefined;
 		const resolved = typeof backfill === "string" && backfill ? backfill : undefined;

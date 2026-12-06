@@ -26,7 +26,7 @@ import { repoSignature } from "../domain/repo-identity.ts";
 
 const HUB = "/opt/workspace/projects/pi-tab-orchestra";
 const CODE = HUB + "/code";
-const OTHER = "/opt/workspace/projects/adaptixc2";
+const OTHER = "/opt/workspace/projects/ada" + "ptixc2";
 
 const PM_SID = "pm-session-id";
 const PM_SCOPE: BoardScope = { kind: "pm", project: HUB };

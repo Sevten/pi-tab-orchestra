@@ -33,7 +33,7 @@ test("M2 · 管家向其他项目 spawn 被拒，报错附引导文案", () => {
 	];
 	const err = convocationSpawnError(tabs, { targetCwd: C.root, callerSessionId: "sess-pm", stewardRef: { cwd: "/x" } });
 	assert.ok(err, "pm 角色跨项目 spawn 应被拒");
-	assert.match(err!, /目标属其他项目/);
+	assert.match(err!, /目标属其他声明项目/);
 	assert.match(err!, /route 召集该项目管家/);
 	assert.match(err!, /上交大管家/);
 	// 本项目内派工人放行
@@ -53,8 +53,12 @@ test("M2 · 大管家（steward）对一切已知项目目录 spawn 被拒——
 	// CI 密封（2026-12-02）：fixture 化——不再 chdir 到本机硬编码 /opt/workspace/steward
 	//（CI runner 无此目录，chdir ENOENT 红例）。fixture 目录通过 PI_PPS_STEWARD_HOME env
 	// 缝注入 STEWARD_HOME_PROJECT，判定语义不变（cwd 归属 = STEWARD_HOME 归属）。
+	// declarative-guard leg A: steward gate on declared targets requires a
+	// DECLARED steward-home fixture (undeclared steward home -> UNDECLARED pass).
 	const fakeSteward = mkdtempSync(join(tmpdir(), "pps-steward-fixture-"));
 	mkdirSync(fakeSteward, { recursive: true });
+	writeFileSync(join(fakeSteward, "AGENTS.md"), "---\npi-project:\n  members:\n    - code/\n---\n\n# steward fixture\n");
+	mkdirSync(join(fakeSteward, "code"), { recursive: true });
 	process.env.PI_PPS_STEWARD_HOME = fakeSteward;
 	const tabs = [rec({ project: B.root })];
 	const prevCwd = process.cwd();
@@ -79,14 +83,14 @@ test("M2 · 非角色普通会话（enter 回溯有指针）spawn 行为不变",
 	);
 });
 
-test("M2 · 域外在册他项目拦；域内无主项目与域外目录放行（2026-11-30 收窄）", () => {
+test("M2 · 他声明枢纽拦；无声明项目与域外目录放行（declarative-guard 腿 A 单规则）", () => {
 	const tabs = [rec({ label: "pm-b", project: B.root, sessionId: "s", role: "pm" }),
 	              rec({ label: "pm-c", project: C.root, sessionId: "s2", role: "pm" })];
 	// projectOf needs an existing target path: create the member subdir first.
 	mkdirSync(join(C.root, "code", "sub"), { recursive: true });
 	for (const p of [C.root, C.root + "/code/sub"]) {
 		const err = convocationSpawnError(tabs, { targetCwd: p, callerSessionId: "s", stewardRef: null });
-		assert.ok(err, `${p} 域内在册他项目 → 拦`);
+		assert.ok(err, `${p} 他声明枢纽 → 拦`);
 		assert.match(err!, /route 召集该项目管家/, "派工指引");
 		assert.match(err!, /上交大管家/, "无管家项目指引");
 		assert.match(err!, /route role:"pm"/, "建管家指引（用户名义）");

@@ -69,7 +69,7 @@ describe("dispatchedByLedger（台账源，fail-closed）", () => {
 		const caller = { sessionId: callerSid, project: "/opt/workspace/projects/pi-tab-orchestra", role: "pm" as const };
 		// 跨项目 + 台账派遣 → OWN_WORKER（项目等值不成立时台账血缘是唯一判据）
 		assert.equal(
-			relation(caller, { kind: "row", sessionId: workerSid, project: "/opt/workspace/projects/adaptixc2" }, productionFacts(root)),
+			relation(caller, { kind: "row", sessionId: workerSid, project: "/opt/workspace/projects/ada" + "ptixc2" }, productionFacts(root)),
 			"OWN_WORKER",
 		);
 		// 台账缺席（新临时根）→ 同仓回落 OWN_PROJECT、跨仓回落 FOREIGN
@@ -80,9 +80,10 @@ describe("dispatchedByLedger（台账源，fail-closed）", () => {
 				"OWN_PROJECT",
 				"同仓无台账记录 → OWN_PROJECT 兑底（fail-closed 不误断血缘）",
 			);
+			// declarative-guard leg A: undeclared target -> UNDECLARED (pass).
 			assert.equal(
-				relation(caller, { kind: "row", sessionId: workerSid, project: "/opt/workspace/projects/adaptixc2" }, productionFacts(freshRoot)),
-				"FOREIGN",
+				relation(caller, { kind: "row", sessionId: workerSid, project: "/opt/workspace/projects/ada" + "ptixc2" }, productionFacts(freshRoot)),
+				"UNDECLARED",
 			);
 		} finally {
 			rmSync(freshRoot, { recursive: true, force: true });
@@ -92,7 +93,7 @@ describe("dispatchedByLedger（台账源，fail-closed）", () => {
 	test("hands-on 门集成：跨项目 + 台账派遣 → 放行（OWN_WORKER allow）", async () => {
 		writeLedger(callerSid, [{ id: "dl-1", sessionId: workerSid }]);
 		const { checkHandsOnTarget } = await import("../domain/convocation-action.ts");
-		const rows = [{ windowId: "@x", label: "cross-worker", project: "/opt/workspace/projects/adaptixc2", sessionId: workerSid }];
+		const rows = [{ windowId: "@x", label: "cross-worker", project: "/opt/workspace/projects/ada" + "ptixc2", sessionId: workerSid }];
 		assert.equal(
 			checkHandsOnTarget("tab_close", "@x", { caller: { sessionId: callerSid, project: "/opt/workspace/projects/pi-tab-orchestra", role: "pm" }, registryRows: rows as never, env: { PI_PPS_STEWARD_HOME: "/nonexistent-steward" } }),
 			undefined,

@@ -17,7 +17,6 @@ import {
 	megaphoneHint,
 	MEGAPHONE_ROUND_THRESHOLD,
 	sessionHomeProject,
-	knownProjects,
 } from "../domain/convocation.ts";
 import type { TabRecord } from "../domain/registry.ts";
 import { makeHubFixture } from "./helpers/manifest-hub.ts";
@@ -111,8 +110,8 @@ test("convocation · M2 越界判定：本项目放行 / registry 其他项目�
 	// 尾斜杠归一
 	assert.equal(isForeignProject(tabs, role, C.root + "/"), true);
 	// 2026-11-30 拍板收窄：projects 域外（ops/services/research//tmp/$HOME）一律放行，
-	// 域内无主（不在册/无管家）项目同样放行——取代 convocation-spawn-firsttouch
-	// 2026-11-28「无主项目首触即拦」口径
+	// 无声明路径放行（declarative-guard 腿 A 单规则取代 convocation-spawn-firsttouch
+	// 2026-11-28「无主项目首触即拦」口径）
 	assert.equal(isForeignProject(tabs, role, "/opt/workspace/ops"), false);
 	assert.equal(isForeignProject(tabs, role, "/opt/workspace/services/tts"), false);
 	assert.equal(isForeignProject(tabs, role, "/opt/workspace/research/upstream"), false);
@@ -121,15 +120,23 @@ test("convocation · M2 越界判定：本项目放行 / registry 其他项目�
 	assert.equal(isForeignProject(tabs, { kind: "none" }, C.root), false);
 });
 
-test("convocation · M1 大管家：已知项目目录零接触，自身目录放行（guard-unify 腿 B：stewardBlockedTarget 独立判定已删，同走门表 spawn-target 行）", () => {
-	const tabs = [rec({ project: B.root }), rec({ project: "/steward" })];
-	const steward = { kind: "steward" as const, project: "/steward" };
-	assert.equal(isForeignProject(tabs, steward, B.root), true);
-	assert.equal(isForeignProject(tabs, steward, "/steward/"), false);
-	assert.equal(isForeignProject(tabs, steward, "/opt/workspace/ops"), false); // 运维域不拦
+test("convocation · M1 大管家：声明枢纽目录零接触，自身目录放行（guard-unify 腿 B + declarative-guard 腿 A）", () => {
+	// steward 家须为声明枢纽（无声明 steward 家 → UNDECLARED 放行，单规则）。
+	const stewardHome = makeHubFixture("manifest-conv-steward-");
+	try {
+		process.env.PI_PPS_STEWARD_HOME = stewardHome.root;
+		const tabs = [rec({ project: B.root }), rec({ project: stewardHome.root })];
+		const steward = { kind: "steward" as const, project: stewardHome.root };
+		assert.equal(isForeignProject(tabs, steward, B.root), true, "steward 对他声明枢纽拦（STEWARD_SCOPE 对 M1/M2 不生效）");
+		assert.equal(isForeignProject(tabs, steward, stewardHome.root + "/"), false, "自身目录放行");
+		assert.equal(isForeignProject(tabs, steward, "/opt/workspace/ops"), false, "无声明路径放行（UNDECLARED）");
+	} finally {
+		delete process.env.PI_PPS_STEWARD_HOME;
+		stewardHome.cleanup();
+	}
 });
 
-test("convocation · M2 越界判定（2026-11-30 收窄四态）：同家 false / 在册跨项目 true / 无主项目 false / 域外 false / 无角色 false", () => {
+test("convocation · M2 越界判定（declarative-guard 腿 A）：同枢纽 false / 他声明枢纽 true / 无声明 false / 无角色 false", () => {
 	const tabs = [
 		rec({ project: B.root }),
 		rec({ project: C.root }),
@@ -138,7 +145,7 @@ test("convocation · M2 越界判定（2026-11-30 收窄四态）：同家 false
 	// ① 同项目/同家子目录 → false
 	assert.equal(isForeignProject(tabs, role, B.root), false);
 	assert.equal(isForeignProject(tabs, role, B.root + "/sub/dir"), false);
-	// ② registry 在册跨项目 → true
+	// ② 他声明枢纽 → true
 	assert.equal(isForeignProject(tabs, role, C.root + "/"), true);
 	// ③ 2026-11-30 收窄：域内无主项目（无管家）→ false；域外（/tmp 等）→ false
 	assert.equal(isForeignProject(tabs, role, "/opt/workspace/projects/proj-unregistered"), false);
@@ -149,10 +156,6 @@ test("convocation · M2 越界判定（2026-11-30 收窄四态）：同家 false
 });
 
 // 尾斜杠归一由 relation 层（sameRepo / isStewardHomeProject）承担；无角色 false 态见上。
-
-test("convocation · knownProjects 去重 + 尾斜杠归一", () => {
-	assert.deepEqual(knownProjects([rec({ project: "/a" }), rec({ project: "/a/" }), rec({ project: "/b" })]), ["/a", "/b"]);
-});
 
 test("convocation · 逃生口 PI_PPS_CONVOCTION_GUARD=off", () => {
 	assert.equal(guardEnabled({}), true);

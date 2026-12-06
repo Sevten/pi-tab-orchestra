@@ -28,7 +28,9 @@ process.env.PI_PPS_TEST = "1";
 const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-route-anchor-state-"));
 process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
 
-const STEWARD = "/opt/workspace/steward";
+// declarative-guard leg A: steward home must be a DECLARED hub for the
+// write/edit/bash blocking regression (undeclared -> UNDECLARED pass).
+const STEWARD = makeHubFixture("manifest-rase-steward-").root;
 // Declared hub fixtures (manifest leg 2)
 const OFX = makeHubFixture("manifest-rae-o-");
 const OTHER = OFX.root;
@@ -158,7 +160,7 @@ test("B① steward read 他项目文件放行（M1）", () => {
 		toolName: "read",
 		input: { path: join(OTHER, "code", "a.ts") },
 		roleProject: STEWARD,
-		env: {},
+		env: { PI_PPS_STEWARD_HOME: STEWARD },
 	});
 	assert.equal(err, undefined);
 });
@@ -168,7 +170,7 @@ test("B①b steward bash 含他项目路径：M1 收窄后照拦（2026-11-20 �
 		toolName: "bash",
 		input: { command: `tail -20 ${OTHER}/code/a.ts` },
 		roleProject: STEWARD,
-		env: {},
+		env: { PI_PPS_STEWARD_HOME: STEWARD },
 	});
 	assert.ok(err, "steward 跨项目 bash 应恢复拦截");
 });
@@ -186,11 +188,11 @@ test("B② steward tab_history 他项目行放行（history-lineage）", () => {
 
 test("B③ steward tab_close 他项目窗放行（M5）", () => {
 	assert.equal(
-		checkHandsOnTarget("tab_close", "@1", { caller: { sessionId: ME, project: STEWARD, role: "pm" }, registryRows: otherRows, env: {} }),
+		checkHandsOnTarget("tab_close", "@1", { caller: { sessionId: ME, project: STEWARD, role: "pm" }, registryRows: otherRows, env: { PI_PPS_STEWARD_HOME: STEWARD } }),
 		undefined,
 	);
 	assert.equal(
-		checkHandsOnTarget("tab_message", "@1", { caller: { sessionId: ME, project: STEWARD, role: "pm" }, registryRows: otherRows, env: {} }),
+		checkHandsOnTarget("tab_message", "@1", { caller: { sessionId: ME, project: STEWARD, role: "pm" }, registryRows: otherRows, env: { PI_PPS_STEWARD_HOME: STEWARD } }),
 		undefined,
 	);
 });

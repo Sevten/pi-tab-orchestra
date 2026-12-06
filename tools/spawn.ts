@@ -86,11 +86,11 @@ export function convocationSpawnError(
 		...(stewardHome ? { stewardHome, cwd } : {}),
 		env: opts.env,
 	});
-	// guard-unify 腿 B（切表 = 门表 spawn-target 行）：steward / pm / worker 同走
-	// isForeignProject（关系 ∉ allow 且落在判定域即拒）——steward 无 spawn 豁免，
-	// 自家目录（sameRepo 归一）放行，其余在册他项目拦；原 stewardBlockedTarget
-	// 独立判定已删（不留双路径）。
-	if (role.kind === "steward" || role.kind === "pm" || role.kind === "worker") {
+	// guard-unify 腿 B（切表 = 门表 spawn-target 行）+ declarative-guard 腿 A
+	//（声明单规则 + §2.2 角色维度）：steward / pm 同走 isForeignProject（FOREIGN 拦，
+	// UNDECLARED 放）；worker 不受本门（§2.2：工人边界 = dir-lock + cwd）；steward
+	// 无 spawn 豁免。原 stewardBlockedTarget 独立判定已删（不留双路径）。
+	if (role.kind === "steward" || role.kind === "pm") {
 		return isForeignProject(tabs, role, opts.targetCwd, opts.env)
 			? `Error: ${boundaryGuide(opts.targetCwd)}`
 			: undefined;
@@ -488,12 +488,11 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			const concreteMode = resolveMode(params.mode as SwitchMode | undefined, Boolean(params.sessionId));
 			const roleParam = (params.role ?? "").toLowerCase();
 
-			// M2 召集制越界拒绝（补录六十二拍板 + convocation-spawn-firsttouch
-			// 2026-11-28 改写）：PM/worker向 sameHome 之外的任何目录 spawn 被拒
-			// +引导（建管家走 route role:"pm" 用户通道；派工 route 召集管家或上交
-			// 大管家）——不再以 registry 在册为条件，无主项目首触即拦（实证修复
-			// 见 docs/DESIGN-final 对应拍板）。route 自动供给建管家走 runRoute 的 supply 通路不经过此处，
-			// 不受影响；非角色普通会话行为不变。
+			// M2 召集制越界拒绝（补录六十二拍板；declarative-guard 腿 A 声明单规则）：
+			// PM 向他声明枢纽 spawn 被拒 +引导（建管家走 route role:"pm" 用户通道；
+			// 派工 route 召集管家或上交大管家）；无声明目标放行（UNDECLARED），
+			// worker 不受本门（§2.2）。route 自动供给建管家走 runRoute 的 supply
+			// 通路不经过此处，不受影响；非角色普通会话行为不变。
 			const convoTabs = s.registry.reconcile(await s.tmux.listWindows());
 			const convoErr = convocationSpawnError(convoTabs, {
 				targetCwd: params.path,

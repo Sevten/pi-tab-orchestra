@@ -20,7 +20,7 @@
  * （旧 sameProject / basename 等值 / stewardExempt 已删，唯一判据源 relation.ts）。
  */
 
-import { guardEnabled, PROJECTS_ROOT } from "./convocation.ts";
+import { guardEnabled } from "./convocation.ts";
 import { allows, gate, rowTarget } from "./gates.ts";
 import { relation, type Caller } from "./relation.ts";
 import { projectOf } from "./project-manifest.ts";
@@ -107,20 +107,13 @@ function findRow(
 }
 
 /**
- * 事件行 project 归一（接线层，非身份比较）：事件日志的 project 是 projects 域内
- * slug（emitEvent 层 projectSlug 归一），归一为域内绝对路径后交 relation() 判仓；
- * 已是路径形态原样。
- */
-/**
  * 事件行 project 归一（接线层，非身份比较）：事件 project 先经声明解析——
- * manifest 腿 2：projectOf 命中即用解析结果（枢纽根）；无声明 slug 回落
- * projects 域绝对路径形态（老枢纽域内 slug 兼容），已是路径形态原样。
+ * declarative-guard 腿 A：projectOf 命中即用解析结果（枢纽根）；无声明 →
+ * undefined（UNDECLARED 放行，不再回落 projects 域路径拼装）。已是路径形态原样。
  */
-function eventProjectToPath(project: string): string {
+function eventProjectToPath(project: string): string | undefined {
 	if (project.includes("/")) return project;
-	const declared = projectOf(project);
-	if (declared !== undefined) return declared;
-	return `${PROJECTS_ROOT}/${project.replace(/[\\/]+$/, "")}`;
+	return projectOf(project);
 }
 
 /**
@@ -140,14 +133,16 @@ function eventLineage(
 			? e.sessionId === target.sessionId
 			: Boolean(e.tab && target.label && e.tab === target.label);
 		if (!refMatch || !e.project) return false;
-		return allows(g, relation(caller, rowTarget({ sessionId: target.sessionId, project: eventProjectToPath(e.project) })));
+		const project = eventProjectToPath(e.project);
+		if (project === undefined) return false; // undeclared -> UNDECLARED pass (skip, not block)
+		return allows(g, relation(caller, rowTarget({ sessionId: target.sessionId, project })));
 	});
 }
 
 /**
  * 血缘判定（tab_history 门禁 = 门表 history-read 行）。逃生口
  * PI_PPS_CONVOCATION_GUARD=off 全放行。判定顺序：registry 行 → 事件日志血缘。
- * 调用者身份不可知（无 registry 行）→ 关系 FOREIGN → 拒（fail-closed）。
+ * 调用者身份不可知（无 registry 行）→ relation 返回 UNDECLARED/FOREIGN → 拒（fail-closed）。
  */
 export function checkHistoryLineage(
 	target: LineageTarget,

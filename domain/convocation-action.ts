@@ -119,6 +119,8 @@ export function checkHandsOnTarget(
 	if (callerOwnsRow(row, opts.caller.sessionId)) return undefined;
 	const g = gate("hands-on");
 	if (!g) throw new Error("gate table missing hands-on"); // 结构闸门保证可达
+	// declarative-guard leg A §2.2: workers are never gated by hands-on.
+	if (g.when && !g.when(opts.caller)) return undefined;
 	const rel = relation(opts.caller, rowTarget(row), productionFacts(), env); // OWN_WORKER 以投递台账为源（fail-closed）
 	if (g.allow.includes(rel)) return undefined;
 	return `Error: ${handsOnBoundaryGuide(row.label ?? "unknown tab", row.project)}`;
