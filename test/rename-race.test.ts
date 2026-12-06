@@ -54,7 +54,6 @@ describe("rename race (design §7 read-compare-write)", () => {
 		assert.match(all, /"targetName":"A-name"/, "event carries the refused target name");
 		// window NOT renamed by the refused write
 		assert.equal(fake.name(fake.resolve({ tabId: "T9" })!), "Y", "concurrent rename to Y stands; refused write did not touch it");
-			assert.notEqual(fake.windows.get("T9")?.name, "A-name", "refused write never wrote");
 	});
 
 	it("matching expectation writes normally (happy path)", async () => {
@@ -62,7 +61,7 @@ describe("rename race (design §7 read-compare-write)", () => {
 		await withAdapterAsync(fake, async () => {
 			const r = await fake.rename(fake.resolve({ tabId: "T8" })!, "new", "old");
 			assert.deepEqual(r, { ok: true, stderr: "" });
-			assert.equal(fake.windows.get("T8")?.name, "new");
+			assert.equal(fake.name(fake.resolve({ tabId: "T8" })!), "new");
 			assert.deepEqual(fake.log.rename, [{ tabId: "T8", name: "new" }], "exactly one write, no refusal");
 		});
 	});

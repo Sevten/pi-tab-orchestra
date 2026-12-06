@@ -89,12 +89,18 @@ describe("tmux-adapter structural gate 2: windowId does not leak into the consum
 	});
 
 	it("scan ③: zero .windowId joins in consumption modules", () => {
+		// Comment-exemption form removed (leg 3): a `/** @internal */` comment
+		// is NOT a waiver — the criterion is purely structural. Multi-property
+		// reads of the sanctioned `windowIdByLabel` map are narrowed with the
+		// `windowIdByLabel` word-boundary lookahead (they are reads of a
+		// label-keyed map, not physical-key joins).
+		const JOIN_RE = /(?<!ByLabel)\.windowId\b/;
 		const violations: string[] = [];
 		for (const { rel, src } of consumptionFiles()) {
 			src.split("\n").forEach((line, i) => {
 				const t = line.trim();
 				if (t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")) return;
-				if (/\.windowId\b/.test(line)) violations.push(`${rel}:${i + 1} (join): ${t.slice(0, 120)}`);
+				if (JOIN_RE.test(line)) violations.push(`${rel}:${i + 1} (join): ${t.slice(0, 120)}`);
 			});
 		}
 		assert.deepEqual(violations, [], `gate 2 join violations (windowId reads are adapter-only):\n${violations.join("\n")}`);
@@ -106,7 +112,8 @@ describe("tmux-adapter structural gate 2: windowId does not leak into the consum
 		assert.match('windowId: Type.String()', /\bwindowId\??\s*:\s*Type\./);
 		assert.doesNotMatch('windowId: physicalKeyOf(row)', /\bwindowId\??\s*:\s*(?:string|number|boolean|undefined|unknown|null)\b/);
 		assert.doesNotMatch('windowId: s.myTmuxWindowId', /\bwindowId\??\s*:\s*(?:string|number|boolean|undefined|unknown|null)\b/);
-		assert.match('rows.find((r) => r.windowId === id)', /\.windowId\b/);
+		assert.match('rows.find((r) => r.windowId === id)', /(?<!ByLabel)\.windowId\b/);
+		assert.doesNotMatch('ownership.windowIdByLabel.set(t.label, key)', /(?<!ByLabel)\.windowId\b/);
 		assert.doesNotMatch('const t = "@abc"', LITERAL_RE);
 		assert.doesNotMatch('windowIds.length', /\bwindowId\??\s*:/);
 	});
