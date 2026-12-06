@@ -30,7 +30,7 @@ import { checkWindowIdIdentity, identityReceiptLine } from "./domain/liveness.ts
 import { resolveStateRoot } from "./domain/dispositions.ts";
 import { isTabIdRef, resolveTabIdRow, tabTerminatedError } from "./domain/tab-id.ts";
 
-/** tmux 门面（adapter 侧 makeTmux 产物）的形状。 */
+/** tmux facade shape (the makeTmux product built on the adapter). */
 export type TmuxApi = Tmux;
 /** 所有权注册表（openRegistry 产物）的形状。 */
 export type RegistryApi = ReturnType<typeof openRegistry>;
@@ -234,9 +234,9 @@ export const resolveTargetRef = (
 	if (!isTabIdRef(r)) return { kind: "identity" };
 	const res = resolveTabIdRow(tabs as never[], r);
 	if (!res) return { kind: "terminated", error: tabTerminatedError(r) };
-	// 命中行：行物理键必须还在 tmux 活窗枚举里（现查 sessionId 所在活窗——
-	// 活窗枚举即现查真值；不在 = 行已陈旧，报终止不猜）。物理键读取走 Layer-1
-	// 受控出口（gate 2 scan ③）。
+	// The hit row's physical key must still be present in the tmux live-window
+	// enumeration (current-session truth; absent = stale row, report terminated,
+	// never guess). Physical key read goes through the Layer-1 controlled exit.
 	const hit = rowByPhysicalKey(tabs as never[], physicalKeyOf(res.row as never));
 	if (!hit) {
 		return { kind: "terminated", error: tabTerminatedError(r) };

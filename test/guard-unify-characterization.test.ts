@@ -421,7 +421,7 @@ describe("特征化 · spawn-role", () => {
 describe("特征化 · history-read", () => {
 	const opts = { callerSessionId: ME, registryRows: liveRows, env: {} };
 
-	test("SELF 行（label / sessionId 命中）放行（tmux-adapter-2 腿 2 C：窗 id 寻址退役）", () => {
+	test("SELF row (label / sessionId hit) allowed (tmux-adapter-2 leg 2 C: window-id addressing retired)", () => {
 		assert.deepEqual(checkHistoryLineage({ label: "me-pm" }, opts), { ok: true });
 		assert.deepEqual(checkHistoryLineage({ sessionId: ME }, opts), { ok: true });
 	});

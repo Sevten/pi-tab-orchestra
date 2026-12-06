@@ -38,7 +38,7 @@ const deps = () => ({
 
 test("watchdog 通知信封：按收方 sessionId 精确配对，字段全填充（不再全「—」）", () => {
 	const f = assembleEnvelopeFacts({ tabSessionId: "sess-tab1", tabLabel: "watchdog", sessionIdOf: (file) => /_(.+)\.jsonl$/.exec(file)?.[1] }, deps());
-	assert.equal(f.tmuxWindowId, "@3", "windowId 按 sessionId 配对（label=watchdog 不再误配/落空）");
+	assert.equal(f.tmuxWindowId, "@3", "windowId matched by sessionId (label=watchdog no longer mismatches/misses)");
 	assert.equal(f.phase, "idle");
 	assert.equal(f.model, "pi/gem");
 	assert.equal(f.turn, 12);
@@ -47,9 +47,9 @@ test("watchdog 通知信封：按收方 sessionId 精确配对，字段全填充
 
 test("sessionIdOf 缺失时 registry 退 label 兜底 + sessionId 直配", () => {
 	const f = assembleEnvelopeFacts({ tabSessionId: "sess-tab1", tabLabel: "api-1a2b" }, deps());
-	assert.equal(f.tmuxWindowId, "@3", "sessionId 字段直配命中");
+	assert.equal(f.tmuxWindowId, "@3", "direct sessionId field match");
 	const g = assembleEnvelopeFacts({ tabSessionId: "sess-none", tabLabel: "api-1a2b" }, deps());
-	assert.equal(g.tmuxWindowId, "@3", "sessionId 配不上退 label 兜底");
+	assert.equal(g.tmuxWindowId, "@3", "sessionId miss falls back to label");
 });
 
 test("已退 tab：残留快照相位照取；快照也无但投影判退 → 相位如实标「已退」", () => {

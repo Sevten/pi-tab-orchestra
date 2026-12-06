@@ -40,9 +40,9 @@ const row = (over: Partial<TabRecord> = {}): TabRecord => ({
 
 test("① 前缀判定：hasIndexPrefix 识别 `T号·名` 形态（旧窗 id 前缀形态不再算合规）", () => {
 	assert.ok(hasIndexPrefix("T3·a-pm", 3));
-	assert.ok(!hasIndexPrefix("@3·a-pm", 3), "旧窗 id 前缀形态不算合规（窗 id 退役单）");
-	assert.ok(!hasIndexPrefix("pi", 3), "裸窗名不合规");
-	assert.ok(!hasIndexPrefix("a-pm", 3), "无前缀不合规");
+	assert.ok(!hasIndexPrefix("@3·a-pm", 3), "legacy window-id prefix form is not conformant (window-id retirement)");
+	assert.ok(!hasIndexPrefix("pi", 3), "bare window name is not conformant");
+	assert.ok(!hasIndexPrefix("a-pm", 3), "no prefix is not conformant");
 });
 
 test("① 规划：裸窗名/漂移 → rename 任务；已合规 → 无动作；无行窗不动（窗 id 退役单：不直刷）", () => {

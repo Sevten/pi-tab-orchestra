@@ -78,9 +78,9 @@ export const execTmux: TmuxRunner = (args) =>
 		);
 	});
 
-/** 测试密封护栏（T7930 merge-hang 排查）：NODE_ENV=test 下拦 tmux **改动面**——
+/** Test seal guard (T7930 merge-hang investigation): under NODE_ENV=test block
  *  session_start 收编链会 rename-window/set-option 到真实活窗（实测两次改掉本会话
- *  窗名），spawn/kill/swap/send-keys 同为真实副作用。只读查询（display-message /
+ *  tmux MUTATIONS — rename (carries the window name), spawn/kill/swap/send-keys
  *  list-windows）放行：认领/身份链的 windowId 现查语义保真，且无副作用。
  *  PI_PPS_TEST_TMUX=1 显式解除密封（写面单测需真窗时）。 */
 const TMUX_MUTATION_SUBCOMMANDS = new Set(["rename-window", "set-option", "new-window", "kill-window", "swap-window", "select-window", "send-keys", "kill-pane", "split-window", "detach", "kill-session"]);
@@ -123,15 +123,15 @@ export function makeTmux(runner: TmuxRunner = sealedRun) {
 		killTab(windowId: string): Promise<boolean> {
 			return run(["kill-window", "-t", windowId]).then((r) => r.ok);
 		},
-		/** 存量窗口名收编（拍板单④）：按 registry label 机械改名。 */
+		/** Existing-window adoption (decision 4): mechanically rename by registry label. */
 		renameWindow(windowId: string, name: string): Promise<{ ok: boolean; stderr: string }> {
 			return run(["rename-window", "-t", windowId, name]).then((r) => ({ ok: r.ok, stderr: r.stderr }));
 		},
-		/** 窗口选项写（2026-11-24 拍板 7：rename 后关 automatic-rename 防tmux 覆盖窗名）。 */
+		/** Window option write (2026-11-24 decision 7): after rename disable automatic-rename so tmux does not overwrite the window name. */
 		setWindowOption(windowId: string, option: string, value: string): Promise<boolean> {
 			return run(["set-option", "-w", "-t", windowId, option, value]).then((r) => r.ok);
 		},
-		/** 单键（如 Escape：清空 composer / 中断排队输入）。 */
+		/** Single key (e.g. Escape: clear composer / interrupt queued input). */
 		sendKeys(windowId: string, key: string): Promise<boolean> {
 			return run(["send-keys", "-t", windowId, key]).then((r) => r.ok);
 		},

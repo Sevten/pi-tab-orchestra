@@ -46,8 +46,8 @@ export interface LineageEvent {
 	project?: string;
 }
 
-/** 目标（寻址产物或调用参数）。tmux 窗 id 不寻址（退役单）：消费面只说
- *  T 号 / label / sessionId。 */
+/** Target (addressing product or call argument). tmux window ids are retired
+ *  as addressing: the consumption layer speaks tabId / label / sessionId only. */
 export interface LineageTarget {
 	label?: string;
 	sessionId?: string;

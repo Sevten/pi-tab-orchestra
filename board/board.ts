@@ -293,8 +293,9 @@ export function cachedOwnershipModel(): WindowOwnershipModel | undefined {
  * 测试密封（guard-unify-A 测试隔离单 2026-12-05）：测试环境（isTestEnv 口径）下
  * 真机 liveness 视图不得流入渲染/判定——parity fixture 的 windowId 与真机 tmux
  * 共用窗 id 空间，displayLabelFix/windowNameFix 按 windowId 反查会把真机窗名灌进
- * 测试装配（PM 验收 3 败根因）。密封面 = 本出口（三条消费线全走这里，单点收口）；
- * 显式注入（setLivenessViewForTest）例外。生产环境零变化。
+ * test assembly (PM acceptance triple-fail root cause). Seal surface = this exit
+ * (all three consumer lines route through here, single-point closure).
+ * Explicit test-injection exception (setLivenessViewForTest). Production unchanged.
  */
 export function cachedLivenessView(): LivenessView | undefined {
 	// withAdapter() injection takes precedence (the adapter scope IS the seam —

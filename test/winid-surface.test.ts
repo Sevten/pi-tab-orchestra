@@ -34,8 +34,8 @@ const WHITELIST_FILES = new Set([
 	"infra/attach.ts",
 	"infra/manage-scope.ts",
 	"infra/adopt-ticker.ts", // 内部 debugLog（PI_PPS_DEBUG 门控，默认静默）
-	"infra/tmux-adapter.ts", // tmux 层原始协议回执（"spawned @N"；调用方不示人）——腿 2 A 后执行器内核+协议回执同文件
-	"infra/tabs.ts", // 纯函数层残留 1：window disappeared reason（waitForPiReady 纯函数）
+	"infra/tmux-adapter.ts", // raw tmux protocol receipt ("spawned @N"; never shown to callers) — after leg 2 A the executor core and protocol receipt share this file
+	"infra/tabs.ts", // pure-function residue: window disappeared reason (waitForPiReady)
 	"domain/role.ts", // A 回显（setTabRole 三条：not-managed/excluded/vanished）
 	"context.ts", // A 回显（resolveManagedSocket / assertDownlinkTargetAnchored /
 	// factCheckTargetSession）+ label??windowId fallback
