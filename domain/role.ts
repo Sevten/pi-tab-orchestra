@@ -428,6 +428,7 @@ export function workerSpawnBlockers(
 		(t) => {
 			if (t.releasedAt) return false;
 			const inScope = targetId !== undefined && t.project !== undefined && projectOf(t.project) === targetId
+				// gate-1 whitelist: undeclared-hub sameRepo fallback.
 				|| targetId === undefined && sameRepo(t.project, project);
 			return inScope &&
 				!(

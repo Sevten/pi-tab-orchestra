@@ -297,6 +297,8 @@ export function commandTargetBlocked(
 	const targets = extractTargetPaths(cmd);
 	if (targets.length === 0) {
 		// Conservative substring sweep: only declared, registered foreign projects.
+		// gate-1 whitelist: undeclared-hub sameRepo fallback (repo identity keeps
+		// today's behavior for hubs without a declaration).
 		const hit = knownProjects(tabs).find((k) => !sameRepo(k, roleProject) && cmd.includes(k));
 		return hit ? `Error: ${boundaryGuide(cmd)}（命令含项目路径子串）` : undefined;
 	}
