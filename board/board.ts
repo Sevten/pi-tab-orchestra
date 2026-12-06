@@ -31,7 +31,7 @@ import { buildOwnershipModel, type WindowOwnershipModel } from "../domain/window
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	BOARD_RECENT_ENV_VAR,
@@ -76,7 +76,7 @@ import { STATE_ROOT, STATE_ROOT_ENV_VAR, listSnapshotSessionIds, readSnapshotFil
 import { fmtDuration } from "../core/ui-util.ts";
 import { MAILBOX_DIR } from "../delivery/mailbox.ts";
 import { scanAnomalySignals } from "../watchdog/watchdog.ts";
-import { readEvents, emitEvent, projectForTab } from "../core/events.ts";
+import { readEvents, emitEvent, projectForTab, projectSlug } from "../core/events.ts";
 import { resolveThresholds } from "../domain/watchdog-core.ts";
 import { parseListWindows, LIST_FORMAT, insideTmux } from "../infra/tabs.ts";
 import { adapter, adapterInjected, listWindowsViaAdapter } from "../infra/tmux-adapter.ts";
@@ -434,7 +434,10 @@ export function currentSnapshots(): {
 			out.push({
 				label: s.label,
 				sessionId: s.sessionId,
-				project: basename(s.project || "") || s.project,
+				// manifest leg 2 (board slug): display the declared hub name - a code/
+				// worker row shows pi-tab-orchestra, not code. Undeclared falls back to
+				// basename (current behavior).
+				project: projectSlug(s.project || "") || s.project,
 				phase: s.phase,
 				lastEventAt: s.lastEventAt,
 				turns: s.turnCount,
