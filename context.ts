@@ -12,7 +12,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readdirSync, statSync } from "node:fs";
 import { makeTmux } from "./infra/tabs.ts";
-import { execFileSync } from "node:child_process";
 import { openRegistry } from "./domain/registry.ts";
 
 import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, MAILBOX_INTERVAL_ENV_VAR, type PollingHandle } from "./delivery/mailbox.ts";
@@ -26,8 +25,8 @@ import { DEFAULT_BASH_BUDGET, DEFAULT_TIME_BUDGET, type BashBudgetState, type Ba
 import type { WatchdogHandle } from "./watchdog/watchdog.ts";
 import type { IdleWatchdog } from "./infra/idle-exit.ts";
 import { sessionIdFromSessionFile } from "./domain/snapshot.ts";
-import { livenessViewFromSystem } from "./domain/reconcile-core.ts";
-import { checkWindowIdIdentity, liveSessionIdOfWindow, identityReceiptLine } from "./domain/liveness.ts";
+import { livenessViewFromSystem, liveSessionIdOfWindow } from "./infra/tmux-adapter.ts";
+import { checkWindowIdIdentity, identityReceiptLine } from "./domain/liveness.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
 import { isTabIdRef, resolveTabIdRow, tabTerminatedError } from "./domain/tab-id.ts";
 
@@ -313,7 +312,7 @@ export const factCheckTargetSession = (
 	// 追加②(a) 目标身份 fail-closed 核验（liveness.checkWindowIdIdentity）：登记记录 sessionId vs 窗内现行 session
 	// （pane_pid → ctl socket 机械探针）不一致即拒绝（错误文案含现行 session 短 id）。
 	if (!probeDisabled()) {
-		const check = checkWindowIdIdentity(windowId, row, liveSessionIdOfWindow(windowId, liveProbeIo()));
+		const check = checkWindowIdIdentity(windowId, row, liveSessionIdOfWindowSealed(windowId));
 		if (!check.ok) return check.error;
 	}
 	return null;
@@ -323,29 +322,11 @@ export const factCheckTargetSession = (
  *  核验退化为既有 factCheck 逻辑（生产不设此 env，fail-closed 不打折）。 */
 const probeDisabled = (): boolean => process.env["PI_PPS_LIVENESS_PROBE_OFF"] === "1";
 
-/** 现行会话探针 IO（机械真值：pane_pid → pi 进程 → ctl socket 文件名）。 */
-const liveProbeIo = () => ({
-	panePid(windowId: string): number | undefined {
-		if (probeDisabled()) return undefined;
-		try {
-			const out = execFileSync("tmux", ["display-message", "-p", "-t", windowId, "#{pane_pid}"], { encoding: "utf8" });
-			const n = Number(out.trim());
-			return Number.isFinite(n) && n > 0 ? n : undefined;
-		} catch {
-			return undefined;
-		}
-	},
-	ctlSocketSessionOf(pid: number): string | undefined {
-		if (probeDisabled()) return undefined;
-		try {
-			const out = execFileSync("lsof", ["-w", "-p", String(pid)], { encoding: "utf8" });
-			const m = out.match(/ctl\/([0-9a-f-]{10,})\.sock/);
-			return m ? m[1] : undefined;
-		} catch {
-			return undefined;
-		}
-	},
-});
+/** 现行会话探针（机械真值：pane_pid → pi 进程 → ctl socket 文件名）——
+ *  物理探针已收口 infra/tmux-adapter.ts（tmux-adapter 腿 1）；本处只保留
+ *  测试隔离阀（probeDisabled 显式 env，生产 fail-closed 不打折）。 */
+const liveSessionIdOfWindowSealed = (windowId: string): string | undefined =>
+	probeDisabled() ? undefined : liveSessionIdOfWindow(windowId);
 
 /**
  * 追加②(a) 回执真身份行：动作回执必须附带解析出的真身份
@@ -354,7 +335,7 @@ const liveProbeIo = () => ({
 export const identityReceipt = (windowId: string, sessionId: string, label: string): string => {
 	try {
 		const row = openRegistry().load().find((t) => t.windowId === windowId);
-		const liveSid = liveSessionIdOfWindow(windowId, liveProbeIo()) ?? sessionId;
+		const liveSid = liveSessionIdOfWindowSealed(windowId) ?? sessionId;
 		return identityReceiptLine(windowId, row, liveSid);
 	} catch {
 		// winid-residue 单：fallback 身份行无 registry 行可查 → 无 T 号可取，只写 label。
