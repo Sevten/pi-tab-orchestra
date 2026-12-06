@@ -766,7 +766,7 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			}
 			const st = setGuardOffWindow(parsed.min);
 			const hhmm = new Date(st.until).toLocaleTimeString("zh-CN", { hour12: false });
-			notifyQuiet(ctx, `护栏已临时放开至 ${hhmm}（${Math.round(parsed.min)} 分钟）——projects 域内拦截暂停；到期自动恢复，/guard-off cancel 立即恢复`, "info");
+			notifyQuiet(ctx, `护栏已临时放开至 ${hhmm}（${Math.round(parsed.min)} 分钟）——护栏拦截暂停；到期自动恢复，/guard-off cancel 立即恢复`, "info");
 		},
 	});
 

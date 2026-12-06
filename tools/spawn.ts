@@ -66,8 +66,6 @@ const MAX_TABS = Number(process.env.PI_PPS_TAB_LIMIT ?? "32") || 32;
  * 向**非自身项目目录** spawn 被拒，报错附引导文案。纯函数（可单测）：
  * - route 自动供给建管家路径不受影响（route 走 runRoute 的 supply 通路，不经过
  *   本判定；且供给是路由层行为不是角色 spawn）；
- * - 角色判定口径同文件头；knownProjects 仅作文案增强（不再作 foreignness 判据，
- *   见 isForeignProject 注释）。
  * - 非角色普通会话（callerRole 判 none）spawn 行为不变；
  * - 本项目内派 worker 不拦（角色的职责）；worker在本会话项目内同样不拦。
  */
