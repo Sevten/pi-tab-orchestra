@@ -107,7 +107,7 @@ export function foreignPmSessionMapByRows(
 	const out = new Map<string, string>();
 	for (const t of rows) {
 		if (t.role !== "pm" || !t.project) continue;
-		if (sameRepoSafe(t.project, homeProject)) continue; // 本域 PM 记录不瘦身（声明归属归一）
+		if (sameRepoSafe(t.project, homeProject)) continue; // own-project PM rows never slim (declared identity)
 		const sid = typeof t.sessionId === "string" ? t.sessionId.trim() : "";
 		if (sid) out.set(sid, t.project);
 	}
