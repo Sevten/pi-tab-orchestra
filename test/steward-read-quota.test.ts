@@ -112,7 +112,7 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 	// （deriveCallerProject 需命中本会话行才能判出 steward 归属）。
 	assert.deepEqual(
 		checkHistoryLineage(
-			{ windowId: "@2", label: "x" },
+			{ label: "x" },
 			{
 				callerSessionId: "s-steward",
 				registryRows: [
@@ -125,7 +125,7 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 	);
 	// 无豁免的普通调用者要拦（回归：豁免只给 steward 归属项目）
 	const denied = checkHistoryLineage(
-		{ windowId: "@2", label: "x" },
+		{ label: "x" },
 		{ callerSessionId: "s-other", registryRows: [{ windowId: "@2", project: "/opt/workspace/projects/proj-c", label: "x" }] },
 	);
 	assert.notDeepEqual(denied, { ok: true });

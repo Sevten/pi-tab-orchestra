@@ -118,10 +118,9 @@ test("labelsFromEventsRoots：坏行跳过、取每 label 最新；windowId 无�
 	const map = labelsFromEventsRoots([st.eventsRoot]);
 	assert.equal(map.get("t1")?.sessionId, "s-new");
 	assert.equal(allEventsRoots(st.root).length, 1);
-	// windowId：registry 无记录 → 显式报错（提示改用 label/sessionId）
-	const r = resolveHistoryTarget({ windowId: "@42" }, { registryTabs: [], sessionsRoot: st.sessionsRoot });
+	// 窗 id 寻址退役（tmux-adapter-2 腿 2 C）：HistoryTarget 不再收窗 id，label/sessionId 兜底
+	const r = resolveHistoryTarget({ label: "@42" }, { registryTabs: [], sessionsRoot: st.sessionsRoot });
 	assert.ok("error" in r);
-	assert.match(r.error, /not in the registry/);
 });
 
 test("无任何标识符 → 显式报错；坏事件行不产生假 label", () => {

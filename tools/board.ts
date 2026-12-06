@@ -342,7 +342,7 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 			const lin = lineageCheck();
 			if (lin.deny) return lineageDeny(lin.display, lin.deny);
 			const resolved = resolveHistoryTarget(
-				{ windowId: params.tab, label: params.label, sessionId: params.sessionId },
+				{ label: params.label, sessionId: params.sessionId },
 				{ registryTabs: openRegistry().load() },
 			);
 			if ("error" in resolved) {

@@ -16,7 +16,6 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 export interface HistoryTarget {
-	windowId?: string;
 	label?: string;
 	sessionId?: string;
 }
@@ -30,6 +29,7 @@ export interface ResolvedTarget {
 }
 
 export interface RegistryLikeTab {
+	/** @internal — physical key; consumers never join on it (adapter-only). */
 	windowId: string;
 	label?: string;
 	sessionFile?: string;
@@ -153,29 +153,6 @@ export function resolveHistoryTarget(
 ): ResolveResult {
 	const sessionsRoot = opts.sessionsRoot ?? defaultSessionsRoot();
 	const registry = opts.registryTabs ?? [];
-
-	if (target.windowId) {
-		const hit = registry.find((t) => t.windowId === target.windowId);
-		if (hit?.sessionFile) {
-			return {
-				sessionFile: hit.sessionFile,
-				...(hit.label ? { label: hit.label } : {}),
-				...(hit.sessionId ? { sessionId: hit.sessionId } : {}),
-				via: "registry-window",
-			};
-		}
-		if (hit) {
-			// 拒绝文案真身份 = label（+ T 号）；窗 id 不进文案（窗 id 退役单 / guard-unify 腿 B 补漏）。
-			const who = hit.tabId && /^T\d+$/.test(hit.tabId) ? `${hit.label ?? "?"} (${hit.tabId})` : (hit.label ?? "?");
-			return { error: `tab "${who}" has no session file recorded.` };
-		}
-		return {
-			error:
-				"target is not in the registry (window ids are retired and not bound to any identity). " +
-				"Live tabs: address by tab id (T-number) or label from tab_board, with tmux available; " +
-				"exited tabs: resolve by label or sessionId instead.",
-		};
-	}
 
 	if (target.sessionId) {
 		const reg = registry.find((t) => t.sessionId === target.sessionId || t.sessionFile?.endsWith(`_${target.sessionId}.jsonl`));

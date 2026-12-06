@@ -26,6 +26,7 @@ import { relation, type Caller } from "./relation.ts";
 
 /** registry 行的只读投影（TabRecord 子集，测试可注入）。 */
 export interface LineageRegistryRow {
+	/** @internal — physical key; consumers never join on it (adapter-only). */
 	windowId: string;
 	label?: string;
 	project?: string;
@@ -44,9 +45,9 @@ export interface LineageEvent {
 	project?: string;
 }
 
-/** 目标（寻址产物或调用参数）。 */
+/** 目标（寻址产物或调用参数）。tmux 窗 id 不寻址（退役单）：消费面只说
+ *  T 号 / label / sessionId。 */
 export interface LineageTarget {
-	windowId?: string;
 	label?: string;
 	sessionId?: string;
 }
@@ -90,10 +91,6 @@ function findRow(
 	rows: LineageRegistryRow[],
 	target: LineageTarget,
 ): LineageRegistryRow | undefined {
-	if (target.windowId) {
-		const hit = rows.find((r) => r.windowId === target.windowId);
-		if (hit) return hit;
-	}
 	if (target.sessionId) {
 		const hit = rows.find(
 			(r) => r.sessionId === target.sessionId || r.sessionFile?.endsWith(`_${target.sessionId}.jsonl`),
