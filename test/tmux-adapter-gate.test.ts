@@ -32,6 +32,11 @@ const CALL_RE = /(execFile(?:Sync)?|spawn(?:Sync)?)\(\s*["'](tmux|lsof)["']/;
 const FORWARD_RE = /\b(execTmux|sealedRun)\b|makeTmux[^"']*["']\.\/tabs\.ts["']|makeTmux[^"']*["']\.\.\/infra\/tabs\.ts["']/;
 const ADAPTER_INTERNAL_SYMBOLS = new Set(["execTmux", "makeTmux", "sealedRun"]);
 
+/** Shape ③ (design §7): rename-window argv construction outside the adapter.
+ *  Matches a quoted "rename-window" token followed by a comma (an argv element,
+ *  not a bare string literal / prose mention). */
+const RENAME_CONSTRUCTION_RE = /["']rename-window["']\s*,/;
+
 function* walkTs(dir: string): Generator<string> {
 	for (const name of readdirSync(dir)) {
 		if (name === "node_modules" || name === "worktrees" || name === ".git" || name === "scripts") continue;
@@ -77,6 +82,35 @@ describe("tmux-adapter structural gate 1: single-file executor closure", () => {
 		assert.match('execFile("lsof", ["-w", "-p", pid])', CALL_RE);
 		assert.doesNotMatch('execFileSync("git", ["status"])', CALL_RE);
 		assert.doesNotMatch('execFileSync("tmuxfoo")', CALL_RE);
+	});
+
+	it("scan: rename-window command construction is adapter-only (design §7)", () => {
+		// Command-construction literal scan (design §7: the ONE write path for
+		// tmux window names is adapter.rename()). The executable face is covered
+		// by scan ① above; this scan additionally forbids building a
+		// `rename-window` argv outside the adapter — including "benign"
+		// function-forwarding shapes (wrapping the argv and handing it to another
+		// runner) that a plain executable scan would miss.
+		const violations: string[] = [];
+		for (const p of walkTs(ROOT)) {
+			const rel = p.slice(ROOT.length);
+			if (ALLOWED_FILES.has(rel)) continue;
+			const lines = readFileSync(p, "utf8").split("\n");
+			lines.forEach((line, i) => {
+				const t = line.trim();
+				if (t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")) return;
+				if (RENAME_CONSTRUCTION_RE.test(line)) violations.push(`${rel}:${i + 1} (rename-window construction): ${t}`);
+			});
+		}
+		assert.deepEqual(violations, [], `rename-window command construction must live in ${[...ALLOWED_FILES].join(", ")} only:\n${violations.join("\n")}`);
+	});
+
+	it("negative self-check ③: rename-window construction shape goes red", () => {
+		assert.match('run(["rename-window", "-t", id, name])', RENAME_CONSTRUCTION_RE);
+		assert.match(String.raw`["rename-window", "-t"]`, RENAME_CONSTRUCTION_RE);
+		// documentation mentions are not constructions
+		assert.doesNotMatch('const x = tmux.renameWindow(id, n);', RENAME_CONSTRUCTION_RE);
+		assert.doesNotMatch('const label = "rename-window";', RENAME_CONSTRUCTION_RE);
 	});
 
 	it("negative self-check ②: forwarding shape goes red", () => {
