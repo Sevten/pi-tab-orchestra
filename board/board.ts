@@ -297,7 +297,7 @@ export function cachedOwnershipModel(): WindowOwnershipModel | undefined {
  */
 export function cachedLivenessView(): LivenessView | undefined {
 	// withAdapter() injection takes precedence (the adapter scope IS the seam —
-	// tmux-adapter-2 leg 2 part B retired livenessOverride in its favor).
+	// leg 2 part B retired the old override parameter in its favor).
 	if (adapterInjected()) return adapter().alive();
 	if (isTestEnv() && !livenessInjectedForTest) return undefined;
 	return livenessCtxCache;
