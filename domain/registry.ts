@@ -93,9 +93,10 @@ export function patchByIdentity(
 	if ("tabId" in ref) row = rows.find((t) => t.tabId === ref.tabId);
 	else if ("sessionId" in ref) row = rows.find((t) => t.sessionId === ref.sessionId);
 	else row = rows.find((t) => t.label === ref.label);
+	if (!row) return undefined;
 	// Patch by the row's own physical key (inside the Layer-1 file).
 	const key = physicalKeyOf(row);
-	return row && key !== undefined ? reg.patch(key, fields) : undefined;
+	return key !== undefined ? reg.patch(key, fields) : undefined;
 }
 
 // 状态目录沿革：原用 pi-project-switcher 名，2026-11-24 停机窗口整体迁至
