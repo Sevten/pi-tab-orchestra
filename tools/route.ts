@@ -49,6 +49,7 @@ export interface RouteEndpoint {
 	project: string;
 	sessionId?: string;
 	file?: string;
+	/** @internal — physical key (adapter-only joins) */
 	windowId?: string;
 }
 
@@ -63,6 +64,7 @@ export interface ProvisionPlan {
 export interface ProvisionOutcome {
 	ok: boolean;
 	message: string;
+	/** @internal — physical key (adapter-only joins) */
 	windowId?: string;
 	label?: string;
 	sessionId?: string;
@@ -89,8 +91,9 @@ export interface RouteDeps {
 	/** 发件真身校验的 registry 单行读点（A 项 2026-11-20）：按 windowId 现读
 	 *  一行（建管家供给后的行必须现读，非派遣时快照）。缺省未注入时跳过校验
 	 *  （向后兼容旧测试/调用方）；生产接线 depsFor 必注入。 */
-	registryRowOf?: (windowId: string) =>
-		| { windowId: string; label?: string; sessionId?: string; sessionFile?: string; releasedAt?: string }
+	/** Single-row physical-key read (adapter-side join behind this seam). */
+	registryRowOf?: (tmuxWindowId: string) =>
+		| { /** @internal — physical key */ windowId: string; label?: string; sessionId?: string; sessionFile?: string; releasedAt?: string }
 		| undefined;
 	/** 本会话条目读取（route 回发弹确认，2026-11-22：resolveRouteBack 取回切指针。
 	 *  缺省未注入时跳过确认门（向后兼容旧测试）；生产接线 depsFor 必注入。 */
@@ -793,8 +796,8 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 		appendRouteEntry: (type, data) => pi.appendEntry(type, data),
 		// A 项（2026-11-20）：发件真身校验的 registry 行读点（单行即时读，非
 		// 派遣时的 records 快照——建管家路径供给后的行必须现读）。
-		registryRowOf: (windowId: string) =>
-			s.registry.load().find((r) => r.windowId === windowId),
+		registryRowOf: (tmuxWindowId: string) =>
+			s.registry.load().find((r) => r.windowId === tmuxWindowId),
 		// 回发弹确认读点（2026-11-22 d953bcc 条目②）：本会话条目 → resolveRouteBack。
 		routeBackEntries: () => depsCtx.sessionManager.getEntries(),
 		// P1 1.3 默认供给：复用 runDispatch（tab_spawn 机制，不改语义）。

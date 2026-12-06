@@ -167,6 +167,7 @@ export function workerSpawnGuardError(i: WorkerSpawnGuardInput): string {
 /** Demotion result row. */
 export interface DemotedRole {
 	label: string;
+	/** @internal — physical key (adapter-only joins) */
 	windowId: string;
 	/** Prior role verdict, "pm(explicit)" style. */
 	from: string;
@@ -220,7 +221,7 @@ export async function runDispatch(
 	plan: DispatchPlan,
 	origin: { cwd: string; sessionId: string; file?: string },
 	opts?: { manual?: boolean },
-): Promise<{ ok: boolean; message: string; windowId?: string; label?: string; sessionId?: string }> {
+): Promise<{ ok: boolean; message: string; /** @internal - physical key (adapter-only joins) */ windowId?: string; label?: string; sessionId?: string }> {
 	const { pi, tmux, registry } = s;
 	if (!insideTmux()) return { ok: false, message: tmuxUnavailableMessage() };
 	const alive = await tmux.listWindows();
