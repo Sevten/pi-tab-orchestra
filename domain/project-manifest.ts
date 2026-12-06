@@ -82,7 +82,7 @@ export function parseManifest(dir: string): ProjectManifest | undefined {
 export function memberMatches(pattern: string, rel: string): boolean {
 	const p = pattern.replace(/[\\/]+$/, "");
 	const r = rel.replace(/[\\/]+$/, "");
-	if (p === "") return true; // `code/`-style empty-after-strip means "everything under"
+	if (p === "" || r === "") return true; // ancestor-self rule: hub root itself always matches
 	if (p === r) return true; // the member dir itself
 	if (p.endsWith("/*")) {
 		// `dir/*`: matches dir/x, dir/x/y, ... (anything under dir, one+ levels)
@@ -132,7 +132,7 @@ export function projectOf(path: string): string | undefined {
 	// Trailing slashes stripped; empty -> undefined.
 	let p = path.replace(/[\\/]+$/, "");
 	if (p === "") return undefined;
-	if (isDirectory(p) === false && existsSync(p)) {
+	if (existsSync(p) && !isDirectory(p)) {
 		// File target -> its directory (same rule for every path shape).
 		p = dirname(p);
 	}
