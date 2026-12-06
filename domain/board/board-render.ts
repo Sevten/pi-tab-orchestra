@@ -171,8 +171,9 @@ export interface TabRecord {
 	 *  替换时保留 registry 原 label（对账键/寻址仍按 registry 名，呈现用窗名）。 */
 	registryLabel?: string;
 
-	/** 本会话行窗 id 回填（board-assembly-regression 单②，2026-11-30）：TMUX_PANE 自证。
-	 *  内存视图字段（presentational，不入盘）；归属判定 windowIdByLabel（存活三件套，非呈现）miss 时兜底。 */
+	/** 本会话行物理键回填（board-assembly-regression 单②，2026-11-30）：TMUX_PANE 自证。
+	 *  内存视图字段（presentational，不入盘）；窗 id 只在 adapter 房间里有名字。 */
+	/** @internal — physical key (adapter-only joins) */
 	windowId?: string;
 
 	/** 在跑统计（快照合并所得，不入盘真源语义——渲染增强字段）。 */
@@ -2062,7 +2063,8 @@ export interface LedgerTab {
 	registryRole?: "pm" | "worker";
 	/** 存活反投影·标签同源化：label 为 tmux 窗名真值时保留的 registry 原 label。 */
 	registryLabel?: string;
-	/** 本会话行窗 id 回填（board-assembly-regression 单②）：TMUX_PANE 自证，内存视图。 */
+	/** 本会话行物理键回填（board-assembly-regression 单②）：TMUX_PANE 自证，内存视图。 */
+	/** @internal — physical key (adapter-only joins) */
 	windowId?: string;
 	timeline: TabTimelineEvent[];
 }
