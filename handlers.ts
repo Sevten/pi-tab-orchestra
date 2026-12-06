@@ -512,7 +512,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			tabProject: p.tabProject,
 			at: p.settledAt,
 			...(p.turn != null ? { turn: p.turn } : envelopeFacts.turn != null ? { turn: envelopeFacts.turn } : {}),
-			...(envelopeFacts.windowId ? { windowId: envelopeFacts.windowId } : {}),
+			...(envelopeFacts.tmuxWindowId ? { tmuxWindowId: envelopeFacts.tmuxWindowId } : {}),
 			...(envelopeFacts.phase ? { phase: envelopeFacts.phase } : snapRow?.phase ? { phase: snapRow.phase } : {}),
 			...(envelopeFacts.ctxPercent != null
 				? { ctxPercent: envelopeFacts.ctxPercent }

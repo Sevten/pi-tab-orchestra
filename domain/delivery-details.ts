@@ -38,7 +38,8 @@ export interface EnvelopeSnapshot {
 
 /** 装配结果（全部可选：缺 = 事实不可得，渲染端留 —）。 */
 export interface EnvelopeFacts {
-	windowId?: string;
+	/** physical tmux key (internal; renderer never shows it as identity) */
+	tmuxWindowId?: string;
 	/** 机械相位；收方已退（投影 exit/close 在案且无快照）时为「已退」。 */
 	phase?: string;
 	model?: string;
@@ -112,7 +113,7 @@ export function assembleEnvelopeFacts(
 	const byLabel = deps.registryRows.find((t) => t.label === i.tabLabel);
 	const snap = deps.readSnapshot(i.tabSessionId);
 	const facts: EnvelopeFacts = {
-		...(bySession?.windowId ? { windowId: bySession.windowId } : byLabel?.windowId ? { windowId: byLabel.windowId } : {}),
+		...(bySession?.windowId ? { tmuxWindowId: bySession.windowId } : byLabel?.windowId ? { tmuxWindowId: byLabel.windowId } : {}),
 		...(snap?.phase ? { phase: snap.phase } : {}),
 		...(snap?.model ? { model: snap.model } : {}),
 		...(typeof snap?.turnCount === "number" && Number.isFinite(snap.turnCount) ? { turn: snap.turnCount } : {}),

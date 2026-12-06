@@ -201,7 +201,7 @@ test("B1/B2·drain：前序空闲且干净 → 出队执行 spawn；脏 → 保�
 	const dispatched: string[] = [];
 	let cleanNow = true;
 	const deps: QueueDrainDeps = {
-		holderOf: async () => ({ sessionId: "s1", windowId: "@1", label: "main", project: "/repo", cwd: "/repo" }),
+		holderOf: async () => ({ sessionId: "s1", tmuxWindowId: "@1", label: "main", project: "/repo", cwd: "/repo" }),
 		isIdle: () => true,
 		dispatch: async (e) => { dispatched.push(e.id); return { ok: true, message: "ok" }; },
 		sendMessage: async () => ({ ok: true, message: "" }),
@@ -235,7 +235,7 @@ test("B2/B5·drain：持有者回合内 → blocked；无持有者（已退场�
 	let idle: boolean | null = false;
 	let holderGone = false;
 	const deps: QueueDrainDeps = {
-		holderOf: async () => (holderGone ? null : { sessionId: "s1", windowId: "@1", label: "main", project: "/repo", cwd: "/repo" }),
+		holderOf: async () => (holderGone ? null : { sessionId: "s1", tmuxWindowId: "@1", label: "main", project: "/repo", cwd: "/repo" }),
 		isIdle: () => idle,
 		dispatch: async () => ({ ok: true, message: "ok" }),
 		sendMessage: async () => ({ ok: true, message: "" }),
@@ -264,7 +264,7 @@ test("B 覆盖·drain：FIFO per lockKey——队首未放行不跳位", async (
 		],
 	});
 	const deps: QueueDrainDeps = {
-		holderOf: async () => ({ sessionId: "s1", windowId: "@1", label: "main", project: "/repo", cwd: "/repo" }),
+		holderOf: async () => ({ sessionId: "s1", tmuxWindowId: "@1", label: "main", project: "/repo", cwd: "/repo" }),
 		isIdle: () => false, // 回合内：都不放
 		dispatch: async () => ({ ok: true, message: "" }),
 		sendMessage: async () => ({ ok: true, message: "" }),
@@ -314,7 +314,7 @@ test("B 覆盖·久等标记：>30m → waitingSince 留痕（看板行消费）
 	const old = new Date(Date.now() - QUEUE_LONG_WAIT_MS - 60000).toISOString();
 	writeQueue({ next: 2, entries: [{ id: "P1", lockKey: "/repo", kind: "spawn", payload: { kind: "spawn", plan: {}, origin: { cwd: "/o", sessionId: "o1" } }, dispatcherSessionId: "o1", enqueuedAt: old, state: "waiting" }] });
 	const deps: QueueDrainDeps = {
-		holderOf: async () => ({ sessionId: "s1", windowId: "@1", label: "main", project: "/repo", cwd: "/repo" }),
+		holderOf: async () => ({ sessionId: "s1", tmuxWindowId: "@1", label: "main", project: "/repo", cwd: "/repo" }),
 		isIdle: () => false,
 		dispatch: async () => ({ ok: true, message: "" }),
 		sendMessage: async () => ({ ok: true, message: "" }),
