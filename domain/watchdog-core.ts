@@ -146,7 +146,10 @@ export type SignalKind =
 	| "spawn-vanished"
 	// ledger-single-source-counting 单（2026-11-29）：投影↔台账互核哨兵缺口——呈现面
 	// 复用 watchdog 反馈记录形态（可标注 real/false-alarm），不进看板异常面。
-	| "ledger-gap";
+	// Same shape as spawn-vanished-signal / ledger-gap: presentation reuses the
+	// watchdog feedback-record form, NOT part of the board anomaly face
+	// (excluded from E2_KINDS).
+	| "dropped-origin";
 
 export interface WatchSignal {
 	kind: SignalKind;

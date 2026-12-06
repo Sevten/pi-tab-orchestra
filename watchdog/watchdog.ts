@@ -54,6 +54,7 @@ import {
 } from "../domain/watchdog-core.ts";
 import { resolveIdlePushMin, resolveUrgeMin, presentedAnomaly } from "../domain/board/board-render.ts"; // 空闲阈/催办阈/已呈现异常指纹（同进程单源）
 import { readProjection, projectionRowFor, TERMINAL_PHASES } from "../domain/projection.ts"; // P3a：事件投影叠加
+import { sameRepo, type SameRepoDeps } from "../domain/repo-identity.ts";
 import { DELIVERY_LEDGER_VERSION, type DeliveryLedger } from "../domain/dispositions.ts";
 import {
 	isTabAliveByLabel,
@@ -374,11 +375,22 @@ export function liveDispatchedTabs(registry: RegistryTabView[]): Map<string, Reg
 	return out;
 }
 
-/** 归属项目 → 该项目现行 PM 会话 id（未释放 role=pm 行；一项目一 PM 硬规则）。
- *  无 PM 在位返回 null（调用方 dead-letter / 如实标注，fail-closed）。 */
-export function currentPmSessionId(tabs: RegistryTabView[], project: string | undefined): string | null {
-	const key = (p: string | undefined) => (p ?? "").replace(/\/+$/, "") || "/";
-	const pm = tabs.find((t) => t.role === "pm" && !t.releasedAt && key(t.project) === key(project) && Boolean(t.sessionFile));
+/**
+ * 归属项目 -> 该项目现行 PM 会话 id（未释放 role=pm 行；一项目一 PM 硬规则）。
+ * Attribution via sameRepo (watchdog-recipient-fix, 2026-12-06; same root
+ * cause as delivery-routing-fix, second consumer point): worker rows carry
+ * basename/worktree project paths while PM rows carry the full hub path, so
+ * bare string comparison never matched -> PM got no alerts at all. Same-repo
+ * semantics: git signature intersection (true same-repo, worktree<->main) or
+ * directory-level nested prefix (hub<->code/). Multiple same-repo PM rows:
+ * first hit in registry order (mirrors resolveDeliveryTarget). deps =
+ * sameRepo injection surface (tests skip real git; default runs + caches).
+ * Fail-closed kept: no PM / no attribution still null; recipients only from
+ * the live set, never inferred from historical ledgers.
+ */
+export function currentPmSessionId(tabs: RegistryTabView[], project: string | undefined, deps?: SameRepoDeps): string | null {
+	if (!project) return null;
+	const pm = tabs.find((t) => t.role === "pm" && !t.releasedAt && Boolean(t.project) && Boolean(t.sessionFile) && sameRepo(t.project!, project, deps));
 	return pm?.sessionFile ? sessionIdFromSessionFile(pm.sessionFile) : null;
 }
 
@@ -1027,9 +1039,44 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	const keptUrged = urged.filter(
 		(u) => (u.recipient?.resolved && liveOrigins.has(u.recipient.originSessionId)) || liveOrigins.has(u.originSessionId),
 	);
-	const dropped = anomalies.length - keptAnomalies.length + (urged.length - keptUrged.length);
-	if (dropped > 0) log(`dropped ${dropped} line(s): origin not among live dispatched tabs`);
-	if (keptAnomalies.length === 0 && keptUrged.length === 0) return;
+	const droppedAnoms = anomalies.filter((a) => !keptAnomalies.includes(a));
+	const droppedUrged = urged.filter((u) => !keptUrged.includes(u));
+	const dropped = droppedAnoms.length + droppedUrged.length;
+	// Dropped-origin trail (watchdog-recipient-fix 2026-12-06, deliverable 2):
+	// lines dropped because their origin is not among live dispatched tabs / live
+	// PMs were previously only debug-logged — double-blind (detection visible on
+	// the board via scanAnomalySignals, notification silently lost). Each dropped
+	// line now leaves a `dropped-origin` watchdog event in events.jsonl (visible
+	// in the tab_board anomaly/feedback layer, annotatable real/false-alarm).
+	// NOT in E2_KINDS: no board anomaly counting, no urging, calibration data
+	// (five-signal sample) untouched.
+	const droppedSignals: WatchSignal[] = [];
+	if (dropped > 0) {
+		log(`dropped ${dropped} line(s): origin not among live dispatched tabs`);
+		for (const a of droppedAnoms) {
+			droppedSignals.push({
+				kind: "dropped-origin",
+				originSessionId: a.originSessionId,
+				tabSessionId: a.signal.tabSessionId,
+				tabLabel: a.signal.tabLabel,
+				tabProject: a.signal.tabProject,
+				detail: `dropped: origin ${a.originSessionId} not among live dispatched tabs / live PMs (original kind ${a.signal.kind}; 1 of ${dropped} dropped this tick)`,
+				at: new Date(now).toISOString(),
+			});
+		}
+		for (const u of droppedUrged) {
+			droppedSignals.push({
+				kind: "dropped-origin",
+				originSessionId: u.originSessionId,
+				tabSessionId: "",
+				tabLabel: "watchdog",
+				tabProject: "?",
+				detail: `dropped urge: origin ${u.originSessionId} not among live dispatched tabs / live PMs (1 of ${dropped} dropped this tick)`,
+				at: new Date(now).toISOString(),
+			});
+		}
+	}
+	if (keptAnomalies.length === 0 && keptUrged.length === 0 && droppedSignals.length === 0) return;
 	anomalies.length = 0;
 	anomalies.push(...keptAnomalies);
 	urged.length = 0;
@@ -1048,7 +1095,7 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 		detail: u.line,
 		at: new Date(now).toISOString(),
 	}));
-	const { events, created } = appendEvents(loadEvents(deps.stateRoot), [...reportSignals, ...fakeSignals], (i) => `wd-${stamp}-${i}`);
+	const { events, created } = appendEvents(loadEvents(deps.stateRoot), [...reportSignals, ...fakeSignals, ...droppedSignals], (i) => `wd-${stamp}-${i}`);
 	const idOf = new Map(created.map((e, i) => [i, e.id]));
 	const byOrigin = new Map<string, { lines: string[]; kinds: Set<"anomaly" | "urge"> }>();
 	const push = (origin: string, line: string, kind: "anomaly" | "urge") => {
