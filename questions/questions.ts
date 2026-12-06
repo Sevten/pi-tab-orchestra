@@ -145,8 +145,8 @@ export interface DownlinkDetails {
 	tabLabel: string;
 	/** 目标 tab 项目（可选，来自 registry）。 */
 	tabProject?: string;
-	/** 目标窗口 id（可选）。 */
-	windowId?: string;
+	/** Physical tmux key of the target (internal; not user-facing identity). */
+	tmuxWindowId?: string;
 	/** 消息正文。 */
 	text: string;
 	/** true = 任务书（tab_spawn 的下行任务），false/缺省 = 追加任务。 */

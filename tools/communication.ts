@@ -229,7 +229,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				...(tabs.find((t) => t.windowId === tabWindowId)?.project
 					? { tabProject: tabs.find((t) => t.windowId === tabWindowId)!.project }
 					: {}),
-				windowId: tabWindowId,
+				tmuxWindowId: tabWindowId,
 				text: params.message,
 				at: new Date().toISOString(),
 			};
@@ -381,7 +381,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 					...(tabs.find((t) => t.windowId === tabWindowId)?.project
 						? { tabProject: tabs.find((t) => t.windowId === tabWindowId)!.project }
 						: {}),
-					windowId: tabWindowId,
+					tmuxWindowId: tabWindowId,
 					text: params.message,
 					...(params.task ? { task: true } : {}),
 					at: new Date().toISOString(),
