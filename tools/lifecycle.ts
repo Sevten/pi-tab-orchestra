@@ -25,6 +25,8 @@ import {
 } from "../dispatch/templates.ts";
 import { listSessions, resolveAdoptTarget } from "../infra/discovery.ts";
 import { insideTmux } from "../infra/tabs.ts";
+import { physicalKeyOf, rowByPhysicalKey } from "../domain/registry.ts";
+import { windowIndexOf, windowKeyOf } from "../core/tab-env.ts";
 import { callCtl } from "../infra/ctl-socket.ts";
 import {
 	ctlSocketPath,
@@ -113,7 +115,9 @@ export function makeHandoffHelpers(s: ExtensionState) {
 		if (!s.mySessionId) return { ok: false, error: "session id not captured yet (session not started)" };
 		const resolved = resolveManagedSocket(
 			(await openRegistry().reconcile(await tmux.listWindows())),
-			tab.windowId,
+			// This process's own target row: physical key via the Layer-1 controlled
+			// exit (gate 2 scan 3).
+			physicalKeyOf(tab) ?? "",
 		);
 		if ("error" in resolved) return { ok: false, error: resolved.error ?? "tab not resolvable" };
 		const facts = handoffFactsFor(tab);
@@ -134,7 +138,7 @@ export function makeHandoffHelpers(s: ExtensionState) {
 		}
 		const sinceStep = tab.sessionFile ? countActiveStepsFile(tab.sessionFile) : 0;
 		writeHandoff(resolveStateRoot(), s.mySessionId, {
-			/** @internal - physical key (adapter-only) */ windowId: tab.windowId,
+			windowId: physicalKeyOf(tab) ?? "",
 			label: tab.label,
 			project: tab.project,
 			sinceStep,
@@ -142,7 +146,8 @@ export function makeHandoffHelpers(s: ExtensionState) {
 		});
 		const selfId = await tmux.currentWindowId();
 		if (!selfId) return { ok: false, error: "cannot find the current window for swap (brief was delivered)" };
-		const swapped = await tmux.swapTabs(selfId, tab.windowId);
+		// swap by physical key via the Layer-1 controlled exit (gate 2 scan 3)
+		const swapped = await tmux.swapTabs(selfId, physicalKeyOf(tab) ?? "");
 		return {
 			ok: true,
 			message: swapped
@@ -158,7 +163,11 @@ export function makeHandoffHelpers(s: ExtensionState) {
 		const record = readHandoff(resolveStateRoot(), s.mySessionId);
 		if (!record) return { ok: false, error: "no open handoff record in this session" };
 		if (record.receiptAt) return { ok: false, error: "the last handoff already has its receipt" };
-		const tab = tabs.find((t) => t.windowId === record.windowId);
+		// Receipt row lookup by the recorded physical key via the Layer-1
+		// controlled join exit (gate 2 scan 3).
+		// Receipt row lookup by the recorded physical key via the Layer-1
+		// controlled join exit (gate 2 scan 3).
+		const tab = rowByPhysicalKey(tabs, physicalKeyOf(record)) as ManagedTab | undefined;
 		if (!tab?.sessionFile)
 			return {
 					ok: false,
@@ -201,10 +210,10 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 			// 窗 id 退役单（2026-12-01）：统一寻址层（T 号/label/项目路径；窗 id fail-closed 拒绝）。
 			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
 			if (!addr.ok) return textResult(addr.error);
-			const tabWindowId = addr.row.windowId;
+			const tabWindowId = physicalKeyOf(addr.row) ?? "";
 			const resolved = resolveManagedSocket(tabs, tabWindowId);
 			if ("error" in resolved) return textResult(String(resolved.error));
-			const factErr = factCheckTargetSession(tabWindowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
+			const factErr = factCheckTargetSession(tabWindowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => physicalKeyOf(t) ?? "")));
 			if (factErr) return textResult(factErr);
 			try {
 				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "remodel", model: params.model });
@@ -231,10 +240,10 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 			// 窗 id 退役单（2026-12-01）：统一寻址层。
 			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
 			if (!addr.ok) return textResult(addr.error);
-			const tabWindowId = addr.row.windowId;
+			const tabWindowId = physicalKeyOf(addr.row) ?? "";
 			const resolved = resolveManagedSocket(tabs, tabWindowId);
 			if ("error" in resolved) return textResult(String(resolved.error));
-			const factErr = factCheckTargetSession(tabWindowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
+			const factErr = factCheckTargetSession(tabWindowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => physicalKeyOf(t) ?? "")));
 			if (factErr) return textResult(factErr);
 			try {
 				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "compact" });
@@ -285,7 +294,7 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 			// 窗 id 退役单（2026-12-01）：统一寻址层。
 			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
 			if (!addr.ok) return textResult(addr.error);
-			const tab = tabs.find((t) => t.windowId === addr.row.windowId);
+			const tab = rowByPhysicalKey(tabs, physicalKeyOf(addr.row)) as ManagedTab | undefined;
 			if (!tab) return textResult(`Error: tab ${addr.display} is not a managed tab (unknown or gone).`);
 			const outcome = await performHandoff(tab, params.userNotes);
 			return outcome.ok ? textResult(outcome.message) : textResult(`Error: ${outcome.error}`);
@@ -319,7 +328,7 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 			// 窗 id 退役单（2026-12-01）：统一寻址层（关窗也走统一寻址）。
 			const closeAddr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
 			if (!closeAddr.ok) return textResult(closeAddr.error);
-			const closeWindowId = closeAddr.row.windowId;
+			const closeWindowId = physicalKeyOf(closeAddr.row) ?? "";
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导；血缘窗/
 			// 本会话项目行/无主行放行。逃生口 PI_PPS_CONVOCATION_GUARD=off。
 			const closeDeny = checkHandsOnTarget("tab_close", closeWindowId, {
@@ -327,7 +336,7 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 				registryRows: tabs,
 			});
 			if (closeDeny) return textResult(closeDeny);
-			const tab = tabs.find((t) => t.windowId === closeWindowId);
+			const tab = rowByPhysicalKey(tabs, closeWindowId) as ManagedTab | undefined;
 			// 台账相位（reported/exited/closed = 已交付）
 			const ledger = s.mySessionId ? readMergedLedger(s.mySessionId) : null;
 			const ledgerStatusRaw = ledger?.tabs[tab?.label ?? ""]?.status;
@@ -382,11 +391,11 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 			let closedBy: "graceful-quit" | "kill-window";
 			if (decision.mode === "graceful") {
 				// 机械退出：Esc 清场 → /quit → 不死即 kill 兜底（退出指令绝不进模型回合）
-				const quit = await quitTabMechanically(tmux, tab!.windowId);
+				const quit = await quitTabMechanically(tmux, physicalKeyOf(tab!) ?? "");
 				if (!quit.ok) return textResult(`Error: failed to close ${label} (both /quit and kill-window failed).`);
 				closedBy = quit.closedBy;
 			} else {
-				const killed = await tmux.killTab(tab!.windowId);
+				const killed = await tmux.killTab(physicalKeyOf(tab!) ?? "");
 				if (!killed) return textResult(`Error: failed to kill ${tabRef(tab as { label?: string; tabId?: string })} (kill-window failed).`);
 				closedBy = "kill-window";
 			}
@@ -400,7 +409,7 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 						if (sf) removeSnapshotFile(resolveStateRoot(), sessionIdFromSessionFile(sf));
 					},
 				},
-				{ /** @internal - physical key (adapter-only) */ windowId: tab!.windowId, sessionFile: tab!.sessionFile },
+				{ windowId: physicalKeyOf(tab!) ?? "", sessionFile: tab!.sessionFile },
 			);
 
 			// 审计（谁/为何/何时）：P3a 起只落 close 事件（不再写磁盘台账）；
@@ -514,12 +523,14 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 				label,
 				piArgs: buildReopenPiArgs(resolved.file),
 			});
-			if (!spawn.ok || !spawn.windowId) return textResult(`Error: ${spawn.message}`);
+			if (!spawn.ok || !physicalKeyOf(spawn)) return textResult(`Error: ${spawn.message}`);
 			// 默认纳管（manual 语义：可见可监督，无 origin/回执契约）；env 可关。
 			const managed = process.env.PI_PPS_REOPEN_MANAGED !== "0";
 			if (managed) {
 				registry.upsert({
-					/** @internal - physical key (adapter-only) */ windowId: spawn.windowId,
+					// row construction carries the physical key via the Layer-1
+					// controlled exit (gate 2 scan 3)
+					windowId: physicalKeyOf(spawn) ?? "",
 					label,
 					project: params.path,
 					sessionFile: resolved.file,
@@ -535,7 +546,7 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 					root: resolveStateRoot(),
 					notify: (msg) => notifyQuiet(s.lastCtx ?? s, msg, "warning"),
 				}),
-				{ tmuxWindowId: spawn.windowId, label },
+				{ tmuxWindowId: physicalKeyOf(spawn) ?? "", label },
 			);
 			// 事件日志双写（P1）：reopen（复用既有会话）
 			// P3b 承诺清单：goal 从原会话继承（读事件日志最新非空；失败留空回退 tab 名）。
@@ -551,9 +562,11 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 			});
 			// winid-residue 单（2026-12-04）：新窗落账行查 T 号（tabRef）；无号只写 label。
 			const aliveNow = await tmux.listWindows();
-			const reopenRow = registry.load().find((t) => t.windowId === spawn.windowId);
-			const idxByWid = new Map(aliveNow.map((w) => [w.windowId, w.index] as const));
-			const spawnWid = spawn.windowId;
+			// Reopen row lookup by the spawn's physical key via the Layer-1
+			// controlled join exit (gate 2 scan 3).
+			const reopenRow = rowByPhysicalKey(registry.load(), physicalKeyOf(spawn));
+			const idxByWid = new Map(aliveNow.map((w) => [windowKeyOf(w), windowIndexOf(w)] as const));
+			const spawnWid = physicalKeyOf(spawn) ?? "";
 			return textResult(
 				`Reopened ${reopenRow ? tabRef(reopenRow) : label} in window ${windowDisplayForm(spawnWid, aliveNow, idxByWid)} (${params.path}) with zero messages — ` +
 					`the agent waits at the initial prompt for the user. ` +

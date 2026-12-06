@@ -20,7 +20,8 @@ import {
 	RETURN_PROJECT_DESCRIPTION,
 } from "../dispatch/templates.ts";
 import { insideTmux } from "../infra/tabs.ts";
-import { openRegistry } from "../domain/registry.ts";
+import { openRegistry, physicalKeyOf, rowByPhysicalKey } from "../domain/registry.ts";
+import { windowIndexOf, windowKeyOf } from "../core/tab-env.ts";
 import { checkHandsOnTarget, deriveActionCaller } from "../domain/convocation-action.ts";
 import { URGENT_REASONS, sendUrgentWake } from "../delivery/urgent.ts";
 import { callCtl } from "../infra/ctl-socket.ts";
@@ -101,10 +102,11 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 	 */
 	const deadTabError = (
 		tmuxWindowId: string,
-		tabs: { /** @internal - physical key (adapter-only) */ windowId: string; label?: string; sessionFile?: string; sessionId?: string }[],
+		tabs: { windowId: string; label?: string; sessionFile?: string; sessionId?: string }[],
 	): string | null => {
 		// 先看 reconcile 后的活行集——行在但无 socket 身份是另一条报错路径，不混入。
-		if (tabs.some((t) => t.windowId === tmuxWindowId)) return null;
+		// Row presence via the Layer-1 controlled join exit (gate 2 scan 3).
+		if (rowByPhysicalKey(tabs, tmuxWindowId)) return null;
 		try {
 			const all = openRegistry().load();
 			const hit = findDeadTabIdentity(tmuxWindowId, all, readAllTabEvents(resolveStateRoot()));
@@ -162,7 +164,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				return textResult(addr.error);
 			}
 			const tabs = registry.reconcile(await s.tmux.listWindows());
-			const tabWindowId = addr.row.windowId;
+			const tabWindowId = physicalKeyOf(addr.row) ?? "";
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
 			const m5Deny = checkHandsOnTarget("tab_steer", tabWindowId, {
 				caller: deriveActionCaller(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
@@ -175,7 +177,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				if (dead) return textResult(dead);
 				return textResult(String(resolved.error));
 			}
-			const factErr = factCheckTargetSession(tabWindowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
+			const factErr = factCheckTargetSession(tabWindowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => physicalKeyOf(t) ?? "")));
 			if (factErr) return textResult(factErr);
 			// B 单 §2.5 steer 排队语义：目标回合内 → 立即注入（真纠偏，不改现状）；
 			// 目标空闲 → 排队（无在发生的事可纠，本质是派活）；目标空闲但同键有另一
@@ -185,8 +187,8 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			})();
 			const sameKeyBusy = await (async () => {
 				try {
-					const lk = await resolveLockKey(execGit, tabs.find((t) => t.windowId === tabWindowId)?.project ?? process.cwd());
-					const others = tabs.filter((t) => t.windowId !== tabWindowId);
+					const lk = await resolveLockKey(execGit, (rowByPhysicalKey(tabs, tabWindowId) as typeof tabs[number] | undefined)?.project ?? process.cwd());
+					const others = tabs.filter((t) => (physicalKeyOf(t) ?? "") !== tabWindowId);
 					const holder = await findSameKeyHolder(lk, others);
 					if (!holder?.sessionId) return null;
 					const idle = await probeHolderIdle(holder.sessionId);
@@ -195,7 +197,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			})();
 			const mustQueueSteer = steerVerdict.state !== "queued" || sameKeyBusy !== null;
 			if (mustQueueSteer) {
-				const targetProject = tabs.find((t) => t.windowId === tabWindowId)?.project;
+				const targetProject = (rowByPhysicalKey(tabs, tabWindowId) as typeof tabs[number] | undefined)?.project;
 				if (targetProject) {
 					try {
 						const lk = await resolveLockKey(execGit, targetProject);
@@ -229,8 +231,8 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			// §8-9：origin→tab 消息也渲染给用户（原文只进 details，上下文留信封头）。
 			const echo: DownlinkDetails = {
 				tabLabel: resolved.label,
-				...(tabs.find((t) => t.windowId === tabWindowId)?.project
-					? { tabProject: tabs.find((t) => t.windowId === tabWindowId)!.project }
+				...((rowByPhysicalKey(tabs, tabWindowId) as typeof tabs[number] | undefined)?.project
+					? { tabProject: (rowByPhysicalKey(tabs, tabWindowId) as typeof tabs[number] | undefined)!.project }
 					: {}),
 				tmuxWindowId: tabWindowId,
 				text: params.message,
@@ -250,7 +252,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				translateWindowIdsInMessage(
 					steerReceiptText(resolved.label, verdict),
 					tabs,
-					new Map((await s.tmux.listWindows()).map((w) => [w.windowId, w.index] as const)),
+					new Map((await s.tmux.listWindows()).map((w) => [windowKeyOf(w), windowIndexOf(w)] as const)),
 				),
 			);
 		} catch (err) {
@@ -307,7 +309,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				return textResult(addr.error);
 			}
 			const tabs = registry.reconcile(await s.tmux.listWindows());
-			const tabWindowId = addr.row.windowId;
+			const tabWindowId = physicalKeyOf(addr.row) ?? "";
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
 			const m5Deny = checkHandsOnTarget("tab_message", tabWindowId, {
 				caller: deriveActionCaller(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
@@ -320,7 +322,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				if (dead) return textResult(dead);
 				return textResult(String(resolved.error));
 			}
-			const factErr = factCheckTargetSession(tabWindowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
+			const factErr = factCheckTargetSession(tabWindowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => physicalKeyOf(t) ?? "")));
 			if (factErr) return textResult(factErr);
 			// 发件寻址真身校验（2026-11-20 最小修复单）：解析产物必须锚定 registry 真身，
 			// 否则拒发不落邮箱（幽灵地址邮件永不可取且无任何可见信号）。
@@ -338,10 +340,10 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			{
 				let queuedText: string | null = null;
 				try {
-					const targetProject = tabs.find((t) => t.windowId === tabWindowId)?.project;
+					const targetProject = (rowByPhysicalKey(tabs, tabWindowId) as typeof tabs[number] | undefined)?.project;
 					if (targetProject) {
 						const lk = await resolveLockKey(execGit, targetProject);
-						const others = tabs.filter((t) => t.windowId !== tabWindowId);
+						const others = tabs.filter((t) => (physicalKeyOf(t) ?? "") !== tabWindowId);
 						const holder = await findSameKeyHolder(lk, others);
 						if (holder?.sessionId) {
 							const idle = await probeHolderIdle(holder.sessionId);
@@ -381,8 +383,8 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				// §8-9：同一条消息也回显给用户。
 				const echo: DownlinkDetails = {
 					tabLabel: resolved.label,
-					...(tabs.find((t) => t.windowId === tabWindowId)?.project
-						? { tabProject: tabs.find((t) => t.windowId === tabWindowId)!.project }
+					...((rowByPhysicalKey(tabs, tabWindowId) as typeof tabs[number] | undefined)?.project
+						? { tabProject: (rowByPhysicalKey(tabs, tabWindowId) as typeof tabs[number] | undefined)!.project }
 						: {}),
 					tmuxWindowId: tabWindowId,
 					text: params.message,
@@ -454,7 +456,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			// 窗 id 退役单（2026-12-01）：统一寻址层（同 steer/message）。
 			const addr = resolveTabAddress(params.tab, openRegistry().load() as AddressableRow[]);
 			if (!addr.ok) return textResult(addr.error);
-			const tabWindowId = addr.row.windowId;
+			const tabWindowId = physicalKeyOf(addr.row) ?? "";
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
 			const m5Deny = checkHandsOnTarget("tab_revoke", tabWindowId, {
 				caller: deriveActionCaller(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
@@ -467,7 +469,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				if (dead) return textResult(dead);
 				return textResult(String(resolved.error));
 			}
-			const factErr = factCheckTargetSession(tabWindowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
+			const factErr = factCheckTargetSession(tabWindowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => physicalKeyOf(t) ?? "")));
 			if (factErr) return textResult(factErr);
 			try {
 				const allEvents = readAllTabEvents(resolveStateRoot());
@@ -544,7 +546,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			// 窗 id 退役单（2026-12-01）：统一寻址层（同 steer/message）。
 			const addr = resolveTabAddress(params.tab, openRegistry().load() as AddressableRow[]);
 			if (!addr.ok) return textResult(addr.error);
-			const tabWindowId = addr.row.windowId;
+			const tabWindowId = physicalKeyOf(addr.row) ?? "";
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
 			const m5Deny = checkHandsOnTarget("tab_abort", tabWindowId, {
 				caller: deriveActionCaller(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
@@ -557,7 +559,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				if (dead) return textResult(dead);
 				return textResult(String(resolved.error));
 			}
-			const factErr = factCheckTargetSession(tabWindowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => t.windowId)));
+			const factErr = factCheckTargetSession(tabWindowId, resolved.sessionId, resolved.label, new Set(tabs.map((t) => physicalKeyOf(t) ?? "")));
 			if (factErr) return textResult(factErr);
 			try {
 				const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "abort" });
