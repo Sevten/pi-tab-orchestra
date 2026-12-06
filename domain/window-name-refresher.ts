@@ -78,10 +78,10 @@ export function computeWindowNameRefreshPlan(
 		}
 		const target = recalcWindowName(row, physicalKeyOf(win) ?? "");
 		if (!target) {
-			plan.skipped.push({ tmuxWindowId: physicalKeyOf(row) ?? "", label: row.label, reason: "recalcWindowName 无目标名（无 label 且判不了角色），不动" });
+			plan.skipped.push({ tmuxWindowId: physicalKeyOf(row) ?? "", label: row.label, reason: "recalcWindowName has no target name (no label and role undecidable); leaving it alone" });
 			continue;
 		}
-		if (win.name === target) continue; // 幂等（窗名角色段不随改角色刷新修复，2026-11-25）：有行窗
+		if (win.name === target) continue; // idempotent (role segment not refreshed on role change, 2026-11-25): managed window
 		// 判据从「前缀匹配」收紧为「现名 === 重算目标名全等」——前缀判定过宽，
 		// 改角色（w→pm）后窗名四段的 role 段过期仍带正确前缀，前缀判定
 		// 会把它当已合规跳过，role 段永不刷新。全等判定下过期角色段 → 产出 rename。
