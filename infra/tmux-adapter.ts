@@ -47,6 +47,7 @@ import { ctlDir, sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
 import { buildLivenessView } from "../domain/liveness.ts";
 import type { LivenessView, LiveFact } from "../domain/liveness.ts";
+import { emitEvent } from "../core/events.ts";
 
 /* ------------------------------------------------------------------ */
 /* Executor                                                            */
@@ -124,8 +125,17 @@ export function makeTmux(runner: TmuxRunner = sealedRun) {
 		killTab(windowId: string): Promise<boolean> {
 			return run(["kill-window", "-t", windowId]).then((r) => r.ok);
 		},
-		/** Existing-window adoption (decision 4): mechanically rename by registry label. */
-		renameWindow(windowId: string, name: string): Promise<{ ok: boolean; stderr: string }> {
+		/** Existing-window adoption (decision 4). Read-compare-write (design §7):
+		 *  when expectedCurrent is given, the current name is read first and a
+		 *  mismatch refuses the write (rename race; no tmux call is made). */
+		async renameWindow(windowId: string, name: string, expectedCurrent?: string): Promise<{ ok: boolean; stderr: string; rejected?: boolean; current?: string }> {
+			if (expectedCurrent !== undefined) {
+				const r = await run(["list-windows", "-a", "-F", LIST_FORMAT]);
+				const current = r.ok
+					? parseListWindows(r.stdout).map((w) => (windowKeyOf(w) === windowId ? windowNameOf(w) : undefined)).find((n) => n !== undefined)
+					: undefined;
+				if (current !== expectedCurrent) return { ok: false, rejected: true, current, stderr: "rename-race: window name changed concurrently" };
+			}
 			return run(["rename-window", "-t", windowId, name]).then((r) => ({ ok: r.ok, stderr: r.stderr }));
 		},
 		/** Window option write (2026-11-24 decision 7): after rename disable automatic-rename so tmux does not overwrite the window name. */
@@ -175,6 +185,18 @@ export function makeTmux(runner: TmuxRunner = sealedRun) {
 const HandleBrand = Symbol("tmux-adapter.handle");
 export type Handle = { readonly [HandleBrand]: true; readonly tabId: string };
 
+/** Result of adapter.rename() (design §7 read-compare-write): structured,
+ *  never throws. `rejected: true` = a concurrent rename changed the window
+ *  name between the adapter's read and the caller's declared expectation —
+ *  the write is refused (the caller's target name was computed against a
+ *  stale fact). A `rename-race` event is emitted with from/expected/by. */
+export interface RenameOutcome {
+	ok: boolean;
+	rejected?: boolean;
+	current?: string;
+	stderr?: string;
+}
+
 /** Wrap a raw window id into a Handle. Only callable inside this module. */
 function toHandle(tabId: string): Handle {
 	return { [HandleBrand]: true, tabId } as Handle;
@@ -197,7 +219,7 @@ export interface TmuxAdapter {
 	alive(): LivenessView | undefined;
 	/** Current tmux window_name for a handle (displayLabelFix data source). */
 	name(h: Handle): string | undefined;
-	rename(h: Handle, name: string): Promise<{ ok: boolean; stderr: string }>;
+	rename(h: Handle, name: string, expectedCurrent?: string): Promise<RenameOutcome>;
 	/** Paste channel (bracketed paste + Enter); escapes live here, one place. */
 	sendText(h: Handle, text: string, submit?: boolean): Promise<boolean>;
 	/** Single key (Escape etc.). */
@@ -298,6 +320,37 @@ export function livenessViewFromListWindowsOutput(output: string, root = resolve
 	}
 }
 
+/* ------------------------------------------------------------------ */
+/* Read-compare-write rename (design §7)                               */
+/* ------------------------------------------------------------------ */
+
+/** Shared read-compare-write implementation behind TmuxAdapter.rename():
+ *  read the current name from the adapter's own view, refuse the write on a
+	*  mismatch with the caller's declared expectation (rename race), emit a
+	*  `rename-race` event for the audit trail. */
+async function renameReadCompareWrite(
+	self: { name(h: Handle): string | undefined; renameWrite(h: Handle, name: string): Promise<RenameOutcome> },
+	h: Handle,
+	name: string,
+	expectedCurrent: string | undefined,
+): Promise<RenameOutcome> {
+	const current = self.name(h);
+	if (expectedCurrent !== undefined && current !== expectedCurrent) {
+		emitEvent({
+			type: "system",
+			subtype: "rename-race",
+			tab: current ?? h.tabId,
+			from: current ?? "",
+			expected: expectedCurrent,
+			targetName: name,
+			by: "adapter.rename",
+			action: "rejected",
+		});
+		return { ok: false, rejected: true, current, stderr: "rename-race: window name changed concurrently" };
+	}
+	return self.renameWrite(h, name);
+}
+
 /** tmux list-windows system probe (moved from reconcile-core.livenessViewFromSystem). */
 export function livenessViewFromSystem(root = resolveStateRoot()): LivenessView | undefined {
 	try {
@@ -373,8 +426,18 @@ class RealTmuxAdapter implements TmuxAdapter {
 		return this.alive()?.windowNameByWindowId.get(rawWindowId(h));
 	}
 
-	rename(h: Handle, name: string) {
-		return this.tmux.renameWindow(rawWindowId(h), name);
+	/** Read-compare-write rename (design §7): read the current window name,
+	 *  compare it against the caller's declared expectation (when given), and
+	 *  only write when they match. Mismatch = structured refusal (not a throw)
+	 *  + `rename-race` event (from/expected/by). */
+	rename(h: Handle, name: string, expectedCurrent?: string): Promise<RenameOutcome> {
+		return renameReadCompareWrite(this, h, name, expectedCurrent);
+	}
+
+	/** Raw write behind the compare gate (adapter-internal; the ONLY
+	 *  rename-window call in production code). */
+	renameWrite(h: Handle, name: string): Promise<RenameOutcome> {
+		return this.tmux.renameWindow(rawWindowId(h), name).then((r) => ({ ok: r.ok, stderr: r.stderr }));
 	}
 
 	sendText(h: Handle, text: string, submit = true) {
@@ -584,7 +647,12 @@ export class FakeAdapter implements TmuxAdapter {
 		return this.windows.get(h.tabId)?.name;
 	}
 
-	async rename(h: Handle, name: string) {
+	rename(h: Handle, name: string, expectedCurrent?: string): Promise<RenameOutcome> {
+		return renameReadCompareWrite(this, h, name, expectedCurrent);
+	}
+
+	/** Raw write behind the compare gate (FakeAdapter: mutate the map). */
+	async renameWrite(h: Handle, name: string): Promise<RenameOutcome> {
 		const w = this.windows.get(h.tabId);
 		if (!w) return { ok: false, stderr: "no such fake window" };
 		this.log.rename.push({ tabId: h.tabId, name });
@@ -844,9 +912,10 @@ export function listWindowsViaAdapter(): Promise<{ code: number; stdout: string;
 	return adapter().listWindowsRaw();
 }
 
-/** rename-window via the current adapter. */
-export function renameViaAdapter(windowId: string, name: string): Promise<{ ok: boolean; stderr: string }> {
-	return adapter().rename(toHandle(windowId), name);
+/** rename-window via the current adapter (read-compare-write; callers must
+ *  declare the current name they based their decision on — design §7). */
+export function renameViaAdapter(windowId: string, name: string, expectedCurrent?: string): Promise<RenameOutcome> {
+	return adapter().rename(toHandle(windowId), name, expectedCurrent);
 }
 
 // Local spawn plumbing (moved with the executor core; pure builders stay in

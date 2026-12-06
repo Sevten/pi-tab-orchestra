@@ -419,7 +419,9 @@ function endpointOf(r: TabRecord): RouteEndpoint {
 		project: r.project,
 		...(r.sessionId ? { sessionId: r.sessionId } : {}),
 		...(r.sessionFile ? { file: r.sessionFile } : {}),
-		/** @internal - physical key (adapter-only) */ windowId: r.windowId,
+		// Physical key via the Layer-1 controlled exit (gate 2 scan 3) — no raw
+		// .windowId property read in the consumption layer.
+		windowId: physicalKeyOf(r),
 	};
 }
 
@@ -838,7 +840,10 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 			return {
 				ok: true,
 				message: res.message,
-				/** @internal - physical key (adapter-only) */ windowId: res.windowId,
+				// Physical key via the Layer-1 controlled exit (gate 2 scan 3): the
+				// spawn result's key is read through physicalKeyOf, never by
+				// property access on the dispatch result.
+				windowId: physicalKeyOf(res),
 				...(rec?.label ? { label: rec.label } : {}),
 				...ident,
 			};

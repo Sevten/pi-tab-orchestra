@@ -73,7 +73,7 @@ describe("tmux-adapter 测试默认密封面（行为零变化锁）", () => {
 		assert.equal(h, undefined, "无 registry 行 → undefined");
 		const rename = await a.rename({ [Symbol.for("x")]: true, tabId: "@1" } as never, "n");
 		assert.equal(rename.ok, false, "密封面写拒");
-		assert.match(rename.stderr, /sealed|inject/, "密封文案指向注入面");
+		assert.match(rename.stderr ?? "", /sealed|inject/, "sealed-face write refusal");
 		assert.equal(await a.kill({ tabId: "@1" } as never), false, "密封面 kill 拒");
 		const raw = await a.listWindowsRaw();
 		// 读透传：真机 tmux 可用 → code 0（本会话在 tmux 内）；不可用（CI）→ 127。两侧都不是密封假拒。

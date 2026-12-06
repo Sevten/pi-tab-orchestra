@@ -493,9 +493,11 @@ export async function dispatchToTab(
 	try {
 		const row = deps.registry.load().find((t) => t.windowId === spawn.windowId);
 		const target = row ? recalcWindowName(row, spawn.windowId) : undefined;
-		if (target) await deps.tmux.renameWindow?.(spawn.windowId, target);
+		// Expected current name = the row's label (spawn created the window named
+		// after it); a concurrent rename refuses the write (design §7).
+		if (target && row?.label) await deps.tmux.renameWindow?.(spawn.windowId, target, row.label);
 	} catch {
-		/* 窗名是显示层：失败留待 reconcile 补刷 */
+		/* window names are display layer: leave it to the reconcile refresh */
 	}
 	// winid-residue 单（2026-12-04）：回执身份段取 T 号（行落账即发号；取不到只写
 	// label，绝不写窗 id——窗 id 退役单输出面收敛）。
