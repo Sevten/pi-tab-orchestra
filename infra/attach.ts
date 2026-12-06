@@ -11,6 +11,7 @@
 
 import type { WindowInfo } from "./tabs.ts";
 import type { TabRecord } from "../domain/registry.ts";
+import { projectOf } from "../domain/project-manifest.ts";
 import { stripWindowNamePrefixes } from "../domain/role-identity-backfill.ts";
 
 /** /attach 目标资格判定（纯）。 */
@@ -69,10 +70,13 @@ export function buildAttachedRecord(
 	sessionFile: string | undefined,
 	now: string,
 ): TabRecord {
+	// manifest leg 2 (§4.3): project = declared identity, cwd = actual dir.
+	const cwd = window.currentPath || "";
 	return {
 		windowId: window.windowId,
 		label: stripWindowNamePrefixes(window.name || window.windowId),
-		project: window.currentPath || "",
+		project: projectOf(cwd) ?? (cwd.replace(/\/+$/, "").split("/").filter(Boolean).pop() || cwd),
+		...(cwd ? { cwd } : {}),
 		// sessionId 必记（socket 路径派生）；sessionFile 尽力（供 tab_history）
 		sessionId,
 		...(sessionFile ? { sessionFile } : {}),

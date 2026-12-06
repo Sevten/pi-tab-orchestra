@@ -19,11 +19,13 @@
  * 红线：纯函数、零 LLM、零写路径；不判唤醒、不碰 watchdog；registry 格式零变更。
  */
 import { sessionHomeRow, STEWARD_HOME_PROJECT } from "./convocation.ts";
+import { isStewardHomeProject } from "./relation.ts";
 import { openRegistry, registryPath } from "./registry.ts";
 import { projectKey } from "./project-key.ts";
 import { isTestEnv } from "../core/test-guard.ts";
 import { statSync } from "node:fs";
 import { relation, type Caller, type Relation, type RelationFacts, type RowTarget } from "./relation.ts";
+import { projectOf } from "./project-manifest.ts";
 import { productionFacts } from "./relation-facts.ts";
 import { sameRepo } from "./repo-identity.ts";
 import { gate } from "./gates.ts";
@@ -50,13 +52,13 @@ export interface RelationWiring {
 	stewardHome?: string;
 	/** 行身份回填（slug 撞名回归修复单，2026-12-05）：sessionId → registry 行真
 	 *  project 路径。注入 = 行 project 以 registry 真路径为准（basename slug 撞
-	 *  调用者仓目录名的巧合不再决定归属）；缺省 = 回落 normalizeRowProject。 */
+	 *  调用者仓目录名的巧合不再决定归属）；缺省 = 回落声明解析（rowIdentity）。 */
 	registryProjectBySession?: (sessionId: string) => string | undefined;
 }
 
 /** 生产接线器工厂：注入 registry 会话回填（sessionId → 行真 project），行归属由
  *  registry 真路径决定，slug 撞目录名不再误锚。registryPath 可注入（测试隔离）。
- *  失明（无 path/env/读失败）= undefined 回落 normalizeRowProject，不猜。 */
+ *  失明（无 path/env/读失败）= undefined 回落声明解析（rowIdentity），不猜。 */
 export function makeRelationWiring(caller: Caller, facts: RelationFacts, injectedRegistryPath?: string, env: Record<string, string | undefined> = process.env): RelationWiring {
 	return {
 		caller,
@@ -90,66 +92,48 @@ export function rowRelation(w: RelationWiring, target0: RowTarget, env: Record<s
 		// 推断已删：他项目 code/ 子目录工人 slug 与本仓目录撞名曾被误锚为本域）。
 		const backfill = target0.sessionId ? w.registryProjectBySession?.(target0.sessionId) : undefined;
 		const resolved = typeof backfill === "string" && backfill ? backfill : undefined;
+		const identity = resolved ?? (target0.project ? rowIdentity(target0.project) : undefined);
 		const target: RowTarget = {
 			kind: "row",
 			...(target0.sessionId ? { sessionId: target0.sessionId } : {}),
-			...(target0.project ? { project: resolved ?? normalizeRowProject(target0.project, caller.project) } : {}),
+			...(identity !== undefined ? { project: identity } : {}),
 		};
 	return relation(caller, target, w.facts, env);
 }
 
-/** 行 project 归一（接线层）：① 已是路径形态原样；② projects 域内 slug → 域内
- *  绝对路径（@103 口径：快照/事件侧行 project 是项目 slug；目录不存在时跳过
- *  git 判仓——slug 撞名回归修复单：不存在的 domainForm 不喂 git，fatal 源头
- *  在此消）。仓尾段撞名推断已删（结构性修复）：slug 恰与调用者仓内某目录同名
- *  不构成归属证据（他项目 code/ 子目录工人的 basename 同为 "code"，曾被误锚
- *  进调用者域）；非 projects 域首段 slug 原样返回 domainForm，交判定层
- *  fail-closed 判 FOREIGN。 */
-function normalizeRowProject(p: string, callerProject?: string): string {
-	const t = p.replace(/[\\/]+$/, "");
-	if (t.includes("/")) return p; // 已是路径形态
-	// projects 域内项目 slug（域内路径真实存在才喂 git 判仓；不存在 = 不是域内
-	// 项目 slug，跳过 git 直接返回——判定层目录签名兜底判 FOREIGN，零 exec）。
-	const domainForm = `/opt/workspace/projects/${t}`;
-	if (callerProject && pathSegmentExists(domainForm) && sameRepoSafe(domainForm, callerProject)) return domainForm;
-	return domainForm;
+/** Row identity resolution (wiring layer, not identity comparison): resolve
+ *  the row project via projectOf declaration parsing to the hub root.
+ *  Undeclared / unresolvable -> undefined (judgment layer fail-closed, no
+ *  guessing). Old rows in slug/basename form that resolve nowhere are FOREIGN
+ *  (no backfill, no basename anchoring - the slug-collision lesion stays dead).
+ */
+function rowIdentity(p: string): string | undefined {
+	return projectOf(p);
 }
 
-/** 目录存在性（同步 stat；不存在 = 不是仓内段，不挂）。 */
-function pathSegmentExists(dir: string): boolean {
-	try {
-		return statSync(dir).isDirectory();
-	} catch {
-		return false;
-	}
-}
-
-/** steward 判定（PM 行 + STEWARD_HOME 同仓；绑行不绑项目）。 */
+/** steward judgment (PM row + steward home project membership; row-bound,
+ *  not project-bound). Declaration-based via isStewardHomeProject (string
+ *  equality with the steward home constant - the steward seat is a fixed
+ *  path constant by charter, not a declaration-resolved identity).
+ */
 function callerIsSteward(w: RelationWiring, env: Record<string, string | undefined>): boolean {
 	if (w.caller.role !== "pm" || !w.caller.project) return false;
-	return sameRepoSafe(w.caller.project, w.stewardHome ?? stewardHome(env));
+	return isStewardHomeProject(w.caller.project, env);
 }
 
 function stewardHome(env: Record<string, string | undefined>): string {
 	return env["PI_PPS_STEWARD_HOME"] || STEWARD_HOME_PROJECT;
 }
 
-/** 同仓判定（sameRepo 原语直引：嵌套布局归一唯一出处）。行 project 为 basename
- *  slug（快照/事件侧写入口径）时先归一到 projects 域绝对路径再判仓（@103 回归
- *  口径的接替形态：basename 是显示 slug，归一发生在接线层而非判定层）。 */
-function sameRepoSafe(a: string, b: string): boolean {
-	if (sameRepo(a, b)) return true;
-	// slug 归一支（结构形态判据，非相等比较）：一侧是无 "/" 的 projects 域 slug 时
-	// 归一为域内绝对路径再判仓——guard-unify 腿 B：原 `projectKey(a) === b` 的
-	// basename 相等比较删除，slug 的识别只看形态。
-	const na = a.includes("/") ? a : joinProjectSlug(a);
-	const nb = b.includes("/") ? b : joinProjectSlug(b);
-	return sameRepo(na, nb);
-}
-
-/** projects 域 slug → 域内绝对路径（slug 行归一用；仅限 projects 域 slug 形态）。 */
-function joinProjectSlug(slug: string): string {
-	return `${"/opt/workspace/projects"}/${slug.replace(/[\\/]+$/, "")}`;
+/** Same-project judgment (wiring layer): declared identity equality via
+ *  projectOf. Either side unresolved -> false (fail-closed, no fallback).
+ *  Legacy sameRepo stays ONLY in dir-lock (repo identity) and the delivery /
+ *  watchdog fallbacks (taskbook item 5 whitelist).
+ */
+export function sameRepoSafe(a: string, b: string): boolean {
+	const ia = rowIdentity(a);
+	const ib = rowIdentity(b);
+	return ia !== undefined && ia === ib;
 }
 
 const strip = (p: string): string => p.replace(/[\\/]+$/, "") || "/";
@@ -351,7 +335,8 @@ export function isForeignPmRoleRow(
 ): boolean {
 	if (!r.project) return false;
 	// 本域排除走 sameRepo 归一（枢纽根⇄code/ 同仓即本域；projectKey 退出判定）。
-	if (opts.homeProject && sameRepoSafe(normalizeRowProject(r.project, opts.homeProject), opts.homeProject)) return false;
+	const rowProj = rowIdentity(r.project);
+	if (opts.homeProject && rowProj !== undefined && rowIdentity(opts.homeProject) === rowProj) return false;
 	return isPmRoleRow(r, opts.registryPath);
 }
 
@@ -385,7 +370,7 @@ export function foreignPmSessionMap(opts: {
 		const sessionMap = new Map<string, string>();
 		for (const t of rows) {
 			if (t.role !== "pm" || !t.project) continue;
-			if (sameRepo(t.project, opts.homeProject)) continue; // 本域 PM 记录不瘦身（sameRepo 归一）
+			if (sameRepoSafe(t.project, opts.homeProject)) continue; // own-project PM rows never slim (declared identity)
 			const sid = typeof t.sessionId === "string" ? t.sessionId.trim() : "";
 			if (sid) sessionMap.set(sid, t.project);
 		}
@@ -411,7 +396,7 @@ export function isForeignPmRoleRowByLabels(
 	if (!sessionMap || sessionMap.size === 0 || !r.project || !r.label) return false;
 	const sid = typeof r.sessionId === "string" ? r.sessionId.trim() : "";
 	if (!sid || !sessionMap.has(sid)) return false;
-	if (homeProject !== undefined && sameRepo(r.project, homeProject)) return false;
+	if (homeProject !== undefined && sameRepoSafe(r.project, homeProject)) return false;
 	return true;
 }
 
@@ -570,7 +555,9 @@ export function wakeRowKey(
 		const home = opts?.homeProject;
 		// origin-retire 单（2026-12-02）：归属唯一判据 = project 匹配（出身支退役）。
 		const bloodKnown = Boolean(t.project && home);
-		const inHomeBlood = Boolean(home && t.project && sameRepoSafe(normalizeRowProject(t.project, home), home));
+		const homeId = home ? rowIdentity(home) : undefined;
+		const rowId = t.project ? rowIdentity(t.project) : undefined;
+		const inHomeBlood = homeId !== undefined && rowId !== undefined && rowId === homeId;
 		if (t.role === "pm" && bloodKnown && !inHomeBlood) return "";
 		// PM 域行键完全剥离提问维度：d{非提问未处置数}——提问投递与 ⚑ ack 摆动
 		// （1↔2）都不翻转指纹（提问是 route/投递通道的事，不走看板唤醒）；

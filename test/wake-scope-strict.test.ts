@@ -13,13 +13,16 @@ import {
 	wakeRowKey,
 	type BoardScope,
 } from "../domain/scope.ts";
+import { makeHubFixture } from "./helpers/manifest-hub.ts";
 
-const pmScope: BoardScope = { kind: "pm", project: "/proj/home" };
+const HUBF = makeHubFixture("manifest-wake-");
+const HOME_PROJ = HUBF.root;
+const pmScope: BoardScope = { kind: "pm", project: HOME_PROJ };
 const labelMap = new Map<string, string>([
-	["home-w1", "/proj/home"],
+	["home-w1", HOME_PROJ],
 	["other-w2", "/proj/other"],
 	["other-pm", "/proj/other"],
-	["home-pm", "/proj/home"],
+	["home-pm", HOME_PROJ],
 ]);
 
 const row = (over: Partial<{ tab: string; phase: string; deliverCount: number; sessionId: string; unacked: [string, { kind: string; settledAt: string }][] }>) => ({

@@ -13,8 +13,11 @@ import { join } from "node:path";
 
 import { filterBoardRowsByScope, isForeignPmRoleRow, isPmRoleRow, prepareBoard, wakeRowKey } from "../domain/scope.ts";
 import { renderBoard } from "../domain/board/board-render.ts";
+import { makeHubFixture } from "./helpers/manifest-hub.ts";
 
-const HOME = "/opt/workspace/projects/demo";
+// Declared hub fixture (manifest leg 2): row identity resolves via projectOf;
+// undeclared fake paths would be FOREIGN by design.
+const HOME = makeHubFixture("manifest-fpri-").root;
 
 function withRegistry(tabs: Array<Record<string, unknown>>): string {
 	const dir = mkdtempSync(join(tmpdir(), "pps-fpri-"));

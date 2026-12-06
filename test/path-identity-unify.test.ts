@@ -43,6 +43,9 @@ afterEach(() => {
 function initRepo(dir?: string): string {
 	const root = dir ?? mkdtempSync(join(tmpdir(), "repo-"));
 	execSync(`git init -q ${JSON.stringify(root)} && git -C ${JSON.stringify(root)} commit -q --allow-empty -m init`);
+	// manifest leg 2: declare members so projectOf resolves hub/code/worktrees
+	// (judgment layer is declaration-only; undeclared hubs are FOREIGN).
+	writeFileSync(join(root, "AGENTS.md"), "---\npi-project:\n  members:\n    - code/\n    - worktrees/*\n---\n\n# test repo\n");
 	return root;
 }
 
@@ -152,7 +155,7 @@ test("回归锁② · 工人持 code/、bash 目标为枢纽根下 worktree → 
 	// 真他项目仍拦（M1 文件面不经 projects 域门，直接命中判据）
 	const other = initRepo();
 	assert.ok(
-		convocationToolError([rec({ project: other })], { toolName: "read", input: { file_path: `${other}/x` }, roleProject: code }),
+		convocationToolError([rec({ project: other })], { toolName: "read", input: { file_path: other }, roleProject: code }),
 		"他仓文件拦",
 	);
 	rmSync(hub, { recursive: true, force: true });

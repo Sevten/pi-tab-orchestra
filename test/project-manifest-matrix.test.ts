@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { projectOf, parseManifest, memberMatches, declaredHubs } from "../domain/project-manifest.ts";
 
 const HUB = "/opt/workspace/projects/pi-tab-orchestra";
-const HUB_CODE = "/opt/workspace/projects/pi-tab-orchestra/worktrees/project-manifest-1";
+const HUB_CODE = "/opt/workspace/projects/pi-tab-orchestra/code";
 const HUB_WT = HUB_CODE;
 
 test("negative self-check: parser source has zero inference forms", () => {

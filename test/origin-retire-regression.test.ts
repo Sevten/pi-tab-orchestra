@@ -16,6 +16,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { resolveDeliveryTarget } from "../delivery/delivery.ts";
+import { makeHubFixture } from "./helpers/manifest-hub.ts";
+
+// Declared hub fixture (manifest leg 2)
+const HOME = makeHubFixture("manifest-orr-").root;
 import { checkHistoryLineage } from "../domain/history-lineage.ts";
 
 /* ---------------- ① T8010：tab 换归属后投递给新项目现任 PM ---------------- */
@@ -86,17 +90,17 @@ describe("事故③回归锁：tab_history 门禁归属唯一判据", () => {
 	const ME = "aaaa0000-0000-4000-8000-0000000000aa";
 	test("现任管家（本项目 PM 行）读本项目工人行 → 放行（即使工人行从未属于本会话血缘）", () => {
 		const rows = [
-			{ windowId: "@me", label: "me-pm", project: "/opt/workspace/projects/demo", sessionFile: `/x/x_${ME}.jsonl`, role: "pm" },
+			{ windowId: "@me", label: "me-pm", project: HOME, sessionFile: `/x/x_${ME}.jsonl`, role: "pm" },
 			// 工人行无 originSessionId（origin-retire 后形态），且sessionId 与管家无关
-			{ windowId: "@0", label: "worker", project: "/opt/workspace/projects/demo/", sessionId: "bbbb0000-0000-4000-8000-0000000000bb" },
+			{ windowId: "@0", label: "worker", project: HOME + "/", sessionId: "bbbb0000-0000-4000-8000-0000000000bb" },
 		];
 		const v = checkHistoryLineage({ label: "worker" }, { callerSessionId: ME, registryRows: rows, env: {} });
 		assert.deepEqual(v, { ok: true }, "归属匹配放行——出身判据退役后正主不再被拒");
 	});
 	test("他项目行仍拒（门禁语义保留）", () => {
 		const rows = [
-			{ windowId: "@me", label: "me-pm", project: "/opt/workspace/projects/demo", sessionFile: `/x/x_${ME}.jsonl`, role: "pm" },
-			{ windowId: "@1", label: "foreign", project: "/opt/workspace/projects/other", sessionId: "cccc0000-0000-4000-8000-0000000000cc" },
+			{ windowId: "@me", label: "me-pm", project: HOME, sessionFile: `/x/x_${ME}.jsonl`, role: "pm" },
+			{ windowId: "@1", label: "foreign", project: makeHubFixture("manifest-orr-o-").root, sessionId: "cccc0000-0000-4000-8000-0000000000cc" },
 		];
 		const v = checkHistoryLineage({ label: "foreign" }, { callerSessionId: ME, registryRows: rows, env: {} });
 		assert.equal(v.ok, false);

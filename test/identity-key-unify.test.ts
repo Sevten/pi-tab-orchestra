@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { identityKeyOf } from "../domain/identity-key.ts";
+import { makeHubFixture } from "./helpers/manifest-hub.ts";
 import { isPmRoleRow, resolveBoardScope, filterBoardRowsByScope } from "../domain/scope.ts";
 import { deliveryReconcileLine } from "../delivery/delivery-reconcile.ts";
 import { foldProjection } from "../domain/projection.ts";
@@ -156,13 +157,15 @@ test("回归锁③ re-anchor 后旧 tab 名事件不渲染为无主「已退」�
 	}
 });
 
-test("回归锁④ auto-adopted /role pm 后同 project 工人行在其看板可见（PM 域收窄不误滤）", () => {
-	const HOME = "/opt/workspace/projects/adaptixc2";
+test("回归锁④ auto-adopted /role pm 后同 project 工人行在其看板可见（manifest 腿 2 改判：行 identity 由声明解析承担，worker 行改用真路径）", () => {
+	// Declared hub fixture (manifest leg 2): identity = declaration; undeclared
+	// fake paths resolve nowhere -> FOREIGN by design.
+	const HOME = makeHubFixture("manifest-ik4-").root;
 	const registryRows = [
 		// T8043 形态：auto-adopted 行经手动 /role pm（sessionHomeProject 按 sessionId 命中）。
 		{ windowId: "@1", label: "adaptixc2-adhoc", project: HOME, sessionId: SID, role: "pm", type: "auto-adopted" },
-		// T8045 形态：同 project 工人行（快照侧 project = basename）。
-		{ windowId: "@2", label: "av-loader-real", project: "adaptixc2", sessionId: "01a23f68-worker", role: "worker" },
+		// T8045 形态：同 project 工人行——worker 行携带真路径（老 basename slug 无声明 = FOREIGN）。
+		{ windowId: "@2", label: "av-loader-real", project: HOME, sessionId: "01a23f68-worker", role: "worker" },
 	];
 	const scope = resolveBoardScope({
 		tabMarkerPresent: false,
@@ -181,7 +184,7 @@ test("回归锁④ auto-adopted /role pm 后同 project 工人行在其看板可
 	const sessionMap = foreignPmSessionMapByRows(registryRows as never, HOME);
 	assert.equal(sessionMap.size, 0, "本域 PM 记录不进 sessionId 瘦身映射（label 映射已删，guard-unify 腿 B）");
 	assert.equal(
-		isForeignPmRoleRowByLabels({ project: "adaptixc2", label: "adaptixc2-adhoc", sessionId: SID }, sessionMap, HOME),
+		isForeignPmRoleRowByLabels({ project: HOME, label: "adaptixc2-adhoc", sessionId: SID }, sessionMap, HOME),
 		false,
 		"本域行不瘦身",
 	);

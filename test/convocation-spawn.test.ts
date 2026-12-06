@@ -5,42 +5,47 @@
  */
 import assert from "node:assert/strict";
 import { test, after } from "node:test";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { convocationSpawnError } from "../tools/spawn.ts";
 import { guardEnabled } from "../domain/convocation.ts";
 import type { TabRecord } from "../domain/registry.ts";
+import { makeHubFixture } from "./helpers/manifest-hub.ts";
 
+// Declared hub fixtures (manifest leg 2): judgment resolves identity by
+// declaration; undeclared fake paths would be FOREIGN by design.
+const B = makeHubFixture("manifest-m2-b-");
+const C = makeHubFixture("manifest-m2-c-");
 const rec = (over: Partial<TabRecord>): TabRecord => ({
 	windowId: "@1",
 	label: "t",
-	project: "/opt/workspace/projects/proj-b",
+	project: B.root,
 	createdAt: "t",
 	...over,
 });
 
 test("M2 · 管家向其他项目 spawn 被拒，报错附引导文案", () => {
 	const tabs = [
-		rec({ label: "pm-b", project: "/opt/workspace/projects/proj-b", sessionId: "sess-pm", role: "pm" }),
-		rec({ label: "pm-c", project: "/opt/workspace/projects/proj-c" }),
+		rec({ label: "pm-b", project: B.root, sessionId: "sess-pm", role: "pm" }),
+		rec({ label: "pm-c", project: C.root }),
 	];
-	const err = convocationSpawnError(tabs, { targetCwd: "/opt/workspace/projects/proj-c", callerSessionId: "sess-pm", stewardRef: { cwd: "/x" } });
+	const err = convocationSpawnError(tabs, { targetCwd: C.root, callerSessionId: "sess-pm", stewardRef: { cwd: "/x" } });
 	assert.ok(err, "pm 角色跨项目 spawn 应被拒");
 	assert.match(err!, /目标属其他项目/);
 	assert.match(err!, /route 召集该项目管家/);
 	assert.match(err!, /上交大管家/);
 	// 本项目内派工人放行
 	assert.equal(
-		convocationSpawnError(tabs, { targetCwd: "/opt/workspace/projects/proj-b", callerSessionId: "sess-pm", stewardRef: { cwd: "/x" } }),
+		convocationSpawnError(tabs, { targetCwd: B.root, callerSessionId: "sess-pm", stewardRef: { cwd: "/x" } }),
 		undefined,
 	);
 });
 
 test("M2 · 大管家（steward 显式化：项目归属判定）对一切已知项目目录 spawn 被拒", () => {
-	const tabs = [rec({ project: "/opt/workspace/projects/proj-b" })];
-	const err = convocationSpawnError(tabs, { targetCwd: "/opt/workspace/projects/proj-b", callerSessionId: "me", stewardRef: null });
+	const tabs = [rec({ project: B.root })];
+	const err = convocationSpawnError(tabs, { targetCwd: B.root, callerSessionId: "me", stewardRef: null });
 	assert.equal(err, undefined, "cwd 非 steward 项目 → 不再推断 steward（阶段一④）");
 });
 
@@ -51,11 +56,11 @@ test("M2 · 大管家（steward）对一切已知项目目录 spawn 被拒——
 	const fakeSteward = mkdtempSync(join(tmpdir(), "pps-steward-fixture-"));
 	mkdirSync(fakeSteward, { recursive: true });
 	process.env.PI_PPS_STEWARD_HOME = fakeSteward;
-	const tabs = [rec({ project: "/opt/workspace/projects/proj-b" })];
+	const tabs = [rec({ project: B.root })];
 	const prevCwd = process.cwd();
 	process.chdir(fakeSteward);
 	try {
-		const err = convocationSpawnError(tabs, { targetCwd: "/opt/workspace/projects/proj-b", callerSessionId: "me", stewardRef: null });
+		const err = convocationSpawnError(tabs, { targetCwd: B.root, callerSessionId: "me", stewardRef: null });
 		assert.ok(err, "steward 项目归属命中 → spawn 到已知项目目录应被拒（阶段一④显式化）");
 		assert.match(err!, /上交大管家/);
 	} finally {
@@ -66,18 +71,20 @@ test("M2 · 大管家（steward）对一切已知项目目录 spawn 被拒——
 });
 
 test("M2 · 非角色普通会话（enter 回溯有指针）spawn 行为不变", () => {
-	const tabs = [rec({ project: "/opt/workspace/projects/proj-c" })];
+	const tabs = [rec({ project: C.root })];
 	assert.equal(
-		convocationSpawnError(tabs, { targetCwd: "/opt/workspace/projects/proj-c", callerSessionId: "worker-x", stewardRef: { cwd: "/s" } }),
+		convocationSpawnError(tabs, { targetCwd: C.root, callerSessionId: "worker-x", stewardRef: { cwd: "/s" } }),
 		undefined,
 		"被派遣 tab/普通会话不受 M2 拦截",
 	);
 });
 
 test("M2 · 域外在册他项目拦；域内无主项目与域外目录放行（2026-11-30 收窄）", () => {
-	const tabs = [rec({ label: "pm-b", project: "/opt/workspace/projects/proj-b", sessionId: "s", role: "pm" }),
-	              rec({ label: "pm-c", project: "/opt/workspace/projects/proj-c", sessionId: "s2", role: "pm" })];
-	for (const p of ["/opt/workspace/projects/proj-c", "/opt/workspace/projects/proj-c/sub"]) {
+	const tabs = [rec({ label: "pm-b", project: B.root, sessionId: "s", role: "pm" }),
+	              rec({ label: "pm-c", project: C.root, sessionId: "s2", role: "pm" })];
+	// projectOf needs an existing target path: create the member subdir first.
+	mkdirSync(join(C.root, "code", "sub"), { recursive: true });
+	for (const p of [C.root, C.root + "/code/sub"]) {
 		const err = convocationSpawnError(tabs, { targetCwd: p, callerSessionId: "s", stewardRef: null });
 		assert.ok(err, `${p} 域内在册他项目 → 拦`);
 		assert.match(err!, /route 召集该项目管家/, "派工指引");
@@ -98,7 +105,7 @@ test("M2 · 域外在册他项目拦；域内无主项目与域外目录放行�
 });
 /* 已被 2026-11-30 拍板取代的旧首触口径（无主项目首触即拦）测试收存于此注释：
 test("M2 · 清单外/无主项目首触即拦（convocation-spawn-firsttouch 2026-11-28 改写，已被收窄取代）", () => {
-	const tabs = [rec({ label: "pm-b", project: "/opt/workspace/projects/proj-b", sessionId: "s", role: "pm" })];
+	const tabs = [rec({ label: "pm-b", project: B.root, sessionId: "s", role: "pm" })];
 	for (const p of ["/opt/workspace/projects/proj-unregistered", "/opt/workspace/projects/proj-unregistered/sub"]) {
 		const err = convocationSpawnError(tabs, { targetCwd: p, callerSessionId: "s", stewardRef: null });
 		assert.ok(err, `${p} sameHome 外 → 首 touch 即拦`);
@@ -123,8 +130,8 @@ test("M2 · route 供给通路不受影响（结构性：runRoute 无 convocatio
 });
 
 test("M2 · 逃生口：PI_PPS_CONVOCTION_GUARD=off 全放行", () => {
-	const tabs = [rec({ project: "/opt/workspace/projects/proj-b", sessionId: "s", role: "pm" }), rec({ project: "/opt/workspace/projects/proj-c" })];
-	const opts = { targetCwd: "/opt/workspace/projects/proj-c", callerSessionId: "s", stewardRef: null };
+	const tabs = [rec({ project: B.root, sessionId: "s", role: "pm" }), rec({ project: C.root })];
+	const opts = { targetCwd: C.root, callerSessionId: "s", stewardRef: null };
 	assert.ok(convocationSpawnError(tabs, { ...opts, env: { PI_PPS_CONVOCTION_GUARD: "on" } }));
 	assert.equal(
 		convocationSpawnError(tabs, { ...opts, env: { PI_PPS_CONVOCTION_GUARD: "off" } }),
@@ -137,8 +144,8 @@ test("M2 · 逃生口：PI_PPS_CONVOCTION_GUARD=off 全放行", () => {
 
 test("M2 · 尾斜杠归一不漏判", () => {
 	const tabs = [
-		rec({ project: "/opt/workspace/projects/proj-b/", sessionId: "s", role: "pm" }),
-		rec({ project: "/opt/workspace/projects/proj-c/" }),
+		rec({ project: B.root + "/", sessionId: "s", role: "pm" }),
+		rec({ project: C.root + "/" }),
 	];
-	assert.ok(convocationSpawnError(tabs, { targetCwd: "/opt/workspace/projects/proj-c", callerSessionId: "s", stewardRef: null }));
+	assert.ok(convocationSpawnError(tabs, { targetCwd: C.root, callerSessionId: "s", stewardRef: null }));
 });

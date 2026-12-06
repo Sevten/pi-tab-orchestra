@@ -89,15 +89,20 @@ describe("#2 再锚定（2026-11-23 三修②）", () => {
 		}
 	});
 	test("e2) 行锚新 id 后 callerIsProjectPm 命中（PM 门禁恢复）", () => {
+		// Declared hub fixture (manifest leg 2): callerIsProjectPm resolves the
+		// target via projectOf; undeclared /proj/x would be FOREIGN by design.
+		const HUBF = makeHubFixture("manifest-e2-");
 		const rows: TabRecord[] = [
-			{ windowId: "@0", label: "pps-pm", project: "/proj/x", role: "pm", sessionId: "new-sess", sessionFile: `/s/${DIR}/new.jsonl`, createdAt: "t" },
+			{ windowId: "@0", label: "pps-pm", project: HUBF.root, role: "pm", sessionId: "new-sess", sessionFile: `/s/${DIR}/new.jsonl`, createdAt: "t" },
 		];
-		assert.equal(callerIsProjectPm(rows, "/proj/x", "new-sess"), true, "新 id 锚定后门禁命中");
-		assert.equal(callerIsProjectPm(rows, "/proj/x", "old-sess"), false, "旧 id 不命中（行已重锚）");
+		assert.equal(callerIsProjectPm(rows, HUBF.root, "new-sess"), true, "新 id 锚定后门禁命中");
+		assert.equal(callerIsProjectPm(rows, HUBF.root, "old-sess"), false, "旧 id 不命中（行已重锚）");
+		HUBF.cleanup();
 	});
 });
 
 import { oldSessionTerminated } from "../domain/reanchor-probe.ts";
+import { makeHubFixture } from "./helpers/manifest-hub.ts";
 
 /* ---------------- #4 同名新旧行让位 ---------------- */
 
@@ -136,7 +141,10 @@ describe("#4 同名新旧行让位（2026-11-23 三修④）", () => {
 /* ---------------- #5 唤醒指纹作用域 ---------------- */
 
 describe("#5 唤醒指纹作用域（可见 ≠ 可打扰，2026-11-23 三修⑤）", () => {
-	const pmScope = { kind: "pm" as const, project: "/opt/workspace/projects/demo" };
+	// Declared hub fixture (manifest leg 2): identity = declaration; the old
+	// fake path /opt/workspace/projects/demo resolves nowhere -> FOREIGN.
+	const HUBF = makeHubFixture("manifest-wake-f5-");
+	const pmScope = { kind: "pm" as const, project: HUBF.root };
 	const row = (tab: string, over: Record<string, unknown> = {}) => ({ tab, phase: "running", deliverCount: 0, ...over });
 	test("f) PM 默认域：他项目 worker 行相位翻转 → 指纹行集不含它（不唤醒）", () => {
 		const rows = [row("other-w", { sessionId: "s-other" })];
@@ -145,12 +153,12 @@ describe("#5 唤醒指纹作用域（可见 ≠ 可打扰，2026-11-23 三修⑤
 	});
 	test("f-正例) 本域行（project 反查命中归属项目）相位翻转 → 进指纹（唤醒）", () => {
 		const rows = [row("my-w", { sessionId: "w-1" })];
-		const out = filterWakeRowsByScope(rows, { scope: pmScope, ownSessionId: "pm-1", projectByLabel: new Map([["my-w", "/opt/workspace/projects/demo"]]) });
+		const out = filterWakeRowsByScope(rows, { scope: pmScope, ownSessionId: "pm-1", projectByLabel: new Map([["my-w", HUBF.root]]) });
 		assert.equal(out.length, 1, "归属行进指纹（origin-retire 单：出身支退役）");
 	});
 	test("f-正例2) 同项目行（project 反查命中归属项目）进指纹", () => {
 		const rows = [row("demo-w", { sessionId: "w-2" })];
-		const out = filterWakeRowsByScope(rows, { scope: pmScope, ownSessionId: "pm-1", projectByLabel: new Map([["demo-w", "/opt/workspace/projects/demo/"]]) });
+		const out = filterWakeRowsByScope(rows, { scope: pmScope, ownSessionId: "pm-1", projectByLabel: new Map([["demo-w", HUBF.root + "/"]]) });
 		assert.equal(out.length, 1, "归属项目行进指纹（尾斜杠归一）");
 	});
 	test("f-回归) 本会话自身行全域剔除（P0 防线不随域变）", () => {

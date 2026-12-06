@@ -31,7 +31,7 @@ import { buildOwnershipModel, type WindowOwnershipModel } from "../domain/window
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	BOARD_RECENT_ENV_VAR,
@@ -76,7 +76,7 @@ import { STATE_ROOT, STATE_ROOT_ENV_VAR, listSnapshotSessionIds, readSnapshotFil
 import { fmtDuration } from "../core/ui-util.ts";
 import { MAILBOX_DIR } from "../delivery/mailbox.ts";
 import { scanAnomalySignals } from "../watchdog/watchdog.ts";
-import { readEvents, emitEvent, projectForTab } from "../core/events.ts";
+import { readEvents, emitEvent, projectForTab, projectSlug } from "../core/events.ts";
 import { resolveThresholds } from "../domain/watchdog-core.ts";
 import { parseListWindows, LIST_FORMAT, insideTmux } from "../infra/tabs.ts";
 import { adapter, adapterInjected, listWindowsViaAdapter } from "../infra/tmux-adapter.ts";
@@ -93,7 +93,7 @@ import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepar
 import { buildBoardModel, boardModelToLedgerView, type BoardModel, type BoardView, type BoardModelInput } from "../domain/board/model.ts";
 import { judgeBoardInject, type BoardBaseline } from "../domain/board/inject-judge.ts";
 import { diffChangeSegments, changeKeyHash, type BoardChangeSegments } from "../domain/board/board-render.ts";
-import { sameRepo } from "../domain/repo-identity.ts";
+import { sameRepoSafe } from "../domain/scope.ts";
 
 /**
  * 瘦身主键映射派生（identity-key-unify 单，2026-12-05；guard-unify 腿 B 收口为
@@ -107,7 +107,7 @@ export function foreignPmSessionMapByRows(
 	const out = new Map<string, string>();
 	for (const t of rows) {
 		if (t.role !== "pm" || !t.project) continue;
-		if (sameRepo(t.project, homeProject)) continue; // 本域 PM 记录不瘦身（sameRepo 归一）
+		if (sameRepoSafe(t.project, homeProject)) continue; // own-project PM rows never slim (declared identity)
 		const sid = typeof t.sessionId === "string" ? t.sessionId.trim() : "";
 		if (sid) out.set(sid, t.project);
 	}
@@ -434,7 +434,10 @@ export function currentSnapshots(): {
 			out.push({
 				label: s.label,
 				sessionId: s.sessionId,
-				project: basename(s.project || "") || s.project,
+				// manifest leg 2 (board slug): display the declared hub name - a code/
+				// worker row shows pi-tab-orchestra, not code. Undeclared falls back to
+				// basename (current behavior).
+				project: projectSlug(s.project || "") || s.project,
 				phase: s.phase,
 				lastEventAt: s.lastEventAt,
 				turns: s.turnCount,

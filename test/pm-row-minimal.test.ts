@@ -16,6 +16,7 @@ import { filterBoardRowsByScope } from "../domain/scope.ts";
 import { renderBoard, type TabRecord } from "../domain/board/board-render.ts";
 import { buildBoardModel, modelChangeKey } from "../domain/board/model.ts";
 import { identityTagResolver } from "../domain/board/board-render.ts";
+import { makeHubFixture } from "./helpers/manifest-hub.ts";
 import { openRegistry } from "../domain/registry.ts";
 
 process.env.PI_PPS_TEST = "1";
@@ -106,7 +107,9 @@ function withRegistry(tabs: Record<string, unknown>[]): string {
 	return f;
 }
 
-const HOME = "/opt/workspace/projects/demo";
+// Declared hub fixture (manifest leg 2): identity resolves via declaration;
+// undeclared fake paths would be FOREIGN by design (self rows would slim out).
+const HOME = makeHubFixture("manifest-pmr-").root;
 
 function pmRow(over: Record<string, unknown>): TabRecord {
 	return {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { makeHubFixture } from "./helpers/manifest-hub.ts";
 import { test, after } from "node:test";
 import * as fs from "node:fs";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -2106,6 +2107,9 @@ test("input 注入线：窗口关闭后缓存陈旧 → 下一次注入不再把
 /* ---- board-scope 推送路径接线（@97 单验收漏洞补修） ---- */
 
 test("board-scope 推送路径：PM 域会话 pushBoard 注入卡只含本会话血缘行 + 全局水位行（他项目行不展开）", async () => {
+	// Declared hub fixture (manifest leg 2): identity resolves via declaration.
+	const HF = makeHubFixture("manifest-bp-");
+	const OTHERF = makeHubFixture("manifest-bp-o-");
 	const h = makeLiveHarness();
 	const evDir = join(h.dir, "events", "scope-push");
 	mkdirSync(evDir, { recursive: true });
@@ -2117,15 +2121,15 @@ test("board-scope 推送路径：PM 域会话 pushBoard 注入卡只含本会话
 	function handWriteEvents(): void {
 		mkdirSync(evDir, { recursive: true });
 		writeFileSync(join(evDir, "events.jsonl"), [
-			evLine({ id: "e1", type: "spawn", tab: "web-mine", project: "/opt/workspace/projects/demo", sessionId: "s-mine" }),
-			evLine({ id: "e2", type: "spawn", tab: "web-foreign", project: "/opt/workspace/projects/other", sessionId: "s-fgn" }),
-			evLine({ id: "e3", type: "deliver", tab: "web-mine", project: "/opt/workspace/projects/demo", sessionId: "s-mine", deliveryId: "d1", kind: "结论", summary: "本会话血继行待处置" }),
+			evLine({ id: "e1", type: "spawn", tab: "web-mine", project: HF.root, sessionId: "s-mine" }),
+			evLine({ id: "e2", type: "spawn", tab: "web-foreign", project: OTHERF.root, sessionId: "s-fgn" }),
+			evLine({ id: "e3", type: "deliver", tab: "web-mine", project: HF.root, sessionId: "s-mine", deliveryId: "d1", kind: "结论", summary: "本会话血继行待处置" }),
 		].join("\n") + "\n");
 	}
 	// registry：本会话会话 = demo 项目钉定角色 PM（PM 默认域 = demo 血缘）
 	const regFile = join(h.dir, "registry.json");
 	writeFileSync(regFile, JSON.stringify({
-		tabs: [{ label: "pm-demo", project: "/opt/workspace/projects/demo", windowId: "@905", sessionId: "sess-live-1", role: "pm" }],
+		tabs: [{ label: "pm-demo", project: HF.root, windowId: "@905", sessionId: "sess-live-1", role: "pm" }],
 	}));
 	process.env.PI_TAB_ORCHESTRA_REGISTRY = regFile;
 	// tmux 不可用（PATH 摘除）：归属判定降级保守（available=false）→ 行不过
@@ -2141,7 +2145,7 @@ test("board-scope 推送路径：PM 域会话 pushBoard 注入卡只含本会话
 		};
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
-			tabs: { "web-mine": { label: "web-mine", project: "/opt/workspace/projects/demo", status: "running", lastAt: new Date().toISOString() }, "web-foreign": { label: "web-foreign", project: "/opt/workspace/projects/other", status: "running", lastAt: new Date().toISOString() } },
+			tabs: { "web-mine": { label: "web-mine", project: HF.root, status: "running", lastAt: new Date().toISOString() }, "web-foreign": { label: "web-foreign", project: OTHERF.root, status: "running", lastAt: new Date().toISOString() } },
 		}));
 		await h.handlers.get("session_start")!({}, ctx);
 		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);

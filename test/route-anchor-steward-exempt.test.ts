@@ -10,9 +10,10 @@
  *   ③ steward tab_close 他项目窗放行（M5）；
  *   ④ 普通 PM同样操作仍拒（豁免不泛滥）。
  */
+import { makeHubFixture } from "./helpers/manifest-hub.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readdirSync } from "node:fs";
+import { mkdtempSync, rmSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -28,7 +29,11 @@ const STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-route-anchor-state-"));
 process.env.PI_TAB_ORCHESTRA_STATE_ROOT = STATE_ROOT;
 
 const STEWARD = "/opt/workspace/steward";
-const OTHER = "/opt/workspace/projects/tts";
+// Declared hub fixtures (manifest leg 2)
+const OFX = makeHubFixture("manifest-rae-o-");
+const OTHER = OFX.root;
+writeFileSync(join(OTHER, "code", "a.ts"), "x");
+writeFileSync(join(OTHER, "AGENTS.md"), "---\npi-project:\n  members:\n    - code/\n---\n\n# other hub\n");
 const ME = "eeee0000-0000-4000-8000-0000000000ee";
 const GHOST = "ffff0000-0000-4000-8000-0000000000ff";
 
@@ -191,7 +196,7 @@ test("B③ steward tab_close 他项目窗放行（M5）", () => {
 });
 
 test("B④ 普通 PM同样操作仍拒（豁免不泛滥）", () => {
-	const pmProject = "/opt/workspace/projects/pi-time-context";
+	const pmProject = makeHubFixture("manifest-rae-pm-").root;
 	// M1 仍拒
 	assert.ok(
 		convocationToolError(otherRows as never, {
@@ -230,5 +235,5 @@ test("B⑤ steward 豁免不跨过逃生口语义：guard 关闭时旧行为不�
 });
 
 function pmNonSteward(): string {
-	return "/opt/workspace/projects/pi-time-context";
+	return makeHubFixture("manifest-rae-pm2-").root;
 }

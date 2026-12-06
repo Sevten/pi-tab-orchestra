@@ -54,6 +54,7 @@ import {
 } from "../domain/watchdog-core.ts";
 import { resolveIdlePushMin, resolveUrgeMin, presentedAnomaly } from "../domain/board/board-render.ts"; // 空闲阈/催办阈/已呈现异常指纹（同进程单源）
 import { readProjection, projectionRowFor, TERMINAL_PHASES } from "../domain/projection.ts"; // P3a：事件投影叠加
+import { projectOf } from "../domain/project-manifest.ts";
 import { sameRepo, type SameRepoDeps } from "../domain/repo-identity.ts";
 import { DELIVERY_LEDGER_VERSION, type DeliveryLedger } from "../domain/dispositions.ts";
 import {
@@ -385,12 +386,22 @@ export function liveDispatchedTabs(registry: RegistryTabView[]): Map<string, Reg
  * directory-level nested prefix (hub<->code/). Multiple same-repo PM rows:
  * first hit in registry order (mirrors resolveDeliveryTarget). deps =
  * sameRepo injection surface (tests skip real git; default runs + caches).
+ * manifest leg 2: primary judgment = declared identity equality (projectOf);
+ * undeclared rows fall back to sameRepo - this is the gate-1 whitelist
+ * fallback (taskbook item 5), old hubs keep today's alert routing.
  * Fail-closed kept: no PM / no attribution still null; recipients only from
  * the live set, never inferred from historical ledgers.
  */
 export function currentPmSessionId(tabs: RegistryTabView[], project: string | undefined, deps?: SameRepoDeps): string | null {
 	if (!project) return null;
-	const pm = tabs.find((t) => t.role === "pm" && !t.releasedAt && Boolean(t.project) && Boolean(t.sessionFile) && sameRepo(t.project!, project, deps));
+	const workerId = projectOf(project);
+	const pm = tabs.find((t) => {
+		if (t.role !== "pm" || t.releasedAt || !t.project || !t.sessionFile) return false;
+		// Primary: declared identity equality (both sides resolved).
+		if (workerId !== undefined && projectOf(t.project) === workerId) return true;
+		// Fallback (gate-1 whitelist, taskbook item 5): undeclared hub rows.
+		return workerId === undefined && sameRepo(t.project, project, deps);
+	});
 	return pm?.sessionFile ? sessionIdFromSessionFile(pm.sessionFile) : null;
 }
 
