@@ -21,8 +21,6 @@ import { writeDeliverEvent, fixedStateRoot, shortBusId } from "../core/events.ts
 import { debugLog } from "../core/debug.ts";
 import { loadDeliveryLedger, recordDelivery, saveDeliveryLedger, withDeliveryLedgerLock } from "../domain/dispositions.ts";
 import { readSessionReading, clipMessage } from "../domain/session-reader.ts";
-import { sameRepo, type SameRepoDeps } from "../domain/repo-identity.ts";
-import { projectOf } from "../domain/project-manifest.ts";
 import { collectEvidence, execGit, type GitRunner } from "../domain/evidence.ts";
 import { findLastEnter, type EntryLike } from "../core/breadcrumbs.ts";
 import type { TabMarker } from "../dispatch/dispatch.ts";
@@ -124,60 +122,6 @@ export function selfDeliverSuppressed(i: {
 	return Boolean(i.origin) && i.origin === i.selfSessionId;
 }
 
-/* ------------------------------------------------------------------ */
-/* 归属投递目标解析（origin-retire 单，2026-12-02 用户拍板）            */
-/* ------------------------------------------------------------------ */
-
-/** resolveDeliveryTarget 的 registry 查询面（注入化，纯函数可单测）。 */
-export interface DeliveryRegistryLike {
-	tabs: Array<{
-		project?: string;
-		sessionId?: string;
-		role?: "pm" | "worker";
-		releasedAt?: string;
-	}>;
-}
-
-/**
- * 归属投递目标解析（origin-retire 单；delivery-routing-fix 单 2026-12-06 寻址归一；
- * manifest 腿 2 收编）：tab 活记录不再携带出身，投递收件人 =「tab 归属项目 → 该
- * 项目现任 PM 会话」的确定映射（一项目一 PM 硬规则）。
- *   - 主判据：声明解析身份相等——projectOf(工人) 与 projectOf(PM 行) 同一枢纽且
- *     非 undefined（declaredHubMatch；枢纽根⇄code/⇄worktree 同一声明域）
- *   - 回落（闸门 1 白名单，任务书⑤）：任一侧无声明（老枢纽不迁）→ sameRepo
- *     （枢纽根⇄code/ 嵌套归一 + worktree 归一），行为与 manifest 落地前等价。
- *     This is the ONLY sanctioned sameRepo attribution use outside dir-lock;
- *     gate-1 scan lists it explicitly.
- *   - （delivery-routing-fix 病灶修复：原裸字符串比较 basename 归属 vs 全路径
- *     PM 行永不相等 → 12-02 后 code/ 工人投递 100% dead-letter 静默丢失）
- *   - 多 PM 行命中：视为同一项目的多窗，取遍历序首个命中（可接受）
- *   - 无 PM 在位：返回 null —— 调用方 dead-letter（入账留痕 + ⚠ 事件）并留痕
- *     no-active-pm 事件（fail-closed，诚实降级）
- *   - registry 失明/异常由调用方注入面兜住（本函数不读盘）
- * PM 换人零迁移成本：归属只记项目，收件人每次投递现查现行 PM。
- * deps：sameRepo 注入面（git runner / realpath 可替，测试免真跑 git；缺省 =
- * 真跑 + 进程级签名缓存）。
- */
-export function resolveDeliveryTarget(
-	tabRecord: { project?: string } | null | undefined,
-	registry: DeliveryRegistryLike | null | undefined,
-	deps?: SameRepoDeps,
-): string | null {
-	if (!registry || !tabRecord?.project) return null;
-	const workerId = projectOf(tabRecord.project!);
-	const pm = registry.tabs.find(
-		(t) => {
-			if (t.role !== "pm" || t.releasedAt || !t.project) return false;
-			// Primary: declared identity equality (both sides resolved).
-			if (workerId !== undefined && projectOf(t.project) === workerId) return true;
-			// Fallback (gate-1 whitelist, taskbook item 5): undeclared hub rows -
-			// sameRepo keeps today's routing for hubs without a declaration.
-			return workerId === undefined && sameRepo(tabRecord.project!, t.project, deps);
-		},
-	);
-	return pm?.sessionId ?? null;
-}
-
 /**
  * origin 会话文件在盘定位（role-rename 单追加节②，纯 fs 探测可注入）：扫 sessions
  * 根下 `<ts>_<sessionId>.jsonl`。找不到 = origin 会话不在本机/已终结 → 投递无接收方。
@@ -220,6 +164,8 @@ export interface SettleDeliveryDeps {
 	skipSameAs?: string | undefined;
 	/** 本 tab 最后认领的 downlink id（②in-reply-to 机械关联）：有则盖在 deliver 事件上。 */
 	lastClaimedDownlinkId?: string | undefined;
+	/** Current session role (pull-mode leg B): workers have no sending permission. */
+	role?: "pm" | "worker";
 	/** role-rename 单追加节①（2026-12-02 用户拍板）：本回合由真人消息驱动（非任务书/
 	 *  下行/steer）→ 该回合最终回复**不落 deliver 事件、不进台账**（对话不是交付，
 	 *  连投递面都不进——与件三「manual 不进计数」相比收紧一层：零事件零账）。
@@ -250,6 +196,11 @@ export interface SettleDeliveryOutcome {
  * 结论+未分类）→ 附 git 证据 → 投 mailbox。零 LLM，无网络等待（本地文件）。
  */
 export async function deliverOnSettle(deps: SettleDeliveryDeps): Promise<SettleDeliveryOutcome> {
+	// Pull-mode leg B: worker send permission is removed server-side. The report
+	// lives in the session file; the manager pulls it.
+	if (deps.role === "worker") {
+		return { ok: false, message: "worker has no sending permission: reports live in the session file and are pulled by the manager" };
+	}
 	if (!deps.originSessionId) {
 		return { ok: false, message: "no dispatch breadcrumb/env marker: settle delivery only works in a dispatched tab" };
 	}

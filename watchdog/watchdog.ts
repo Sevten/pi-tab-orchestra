@@ -54,8 +54,8 @@ import {
 } from "../domain/watchdog-core.ts";
 import { resolveIdlePushMin, resolveUrgeMin, presentedAnomaly } from "../domain/board/board-render.ts"; // 空闲阈/催办阈/已呈现异常指纹（同进程单源）
 import { readProjection, projectionRowFor, TERMINAL_PHASES } from "../domain/projection.ts"; // P3a：事件投影叠加
-import { projectOf } from "../domain/project-manifest.ts";
-import { sameRepo, type SameRepoDeps } from "../domain/repo-identity.ts";
+import type { SameRepoDeps } from "../domain/repo-identity.ts";
+import { pmSessionIdForProject, reportTargetOf } from "../domain/report-target.ts";
 import { DELIVERY_LEDGER_VERSION, type DeliveryLedger } from "../domain/dispositions.ts";
 import {
 	isTabAliveByLabel,
@@ -292,6 +292,8 @@ export interface RegistryTabView {
 	role?: "pm" | "worker";
 	/** 已回执/自退 → 不再计“在写/在跑”。 */
 	releasedAt?: string;
+	/** Dispatch-time report recipient (pull-mode leg B). */
+	reportTarget?: string;
 }
 
 export function scanRegistryTabs(root: string): RegistryTabView[] {
@@ -384,7 +386,7 @@ export function liveDispatchedTabs(registry: RegistryTabView[]): Map<string, Reg
  * bare string comparison never matched -> PM got no alerts at all. Same-repo
  * semantics: git signature intersection (true same-repo, worktree<->main) or
  * directory-level nested prefix (hub<->code/). Multiple same-repo PM rows:
- * first hit in registry order (mirrors resolveDeliveryTarget). deps =
+ * first hit in registry order (mirrors report-target). deps =
  * sameRepo injection surface (tests skip real git; default runs + caches).
  * manifest leg 2: primary judgment = declared identity equality (projectOf);
  * undeclared rows fall back to sameRepo - this is the gate-1 whitelist
@@ -393,16 +395,13 @@ export function liveDispatchedTabs(registry: RegistryTabView[]): Map<string, Reg
  * the live set, never inferred from historical ledgers.
  */
 export function currentPmSessionId(tabs: RegistryTabView[], project: string | undefined, deps?: SameRepoDeps): string | null {
-	if (!project) return null;
-	const workerId = projectOf(project);
-	const pm = tabs.find((t) => {
-		if (t.role !== "pm" || t.releasedAt || !t.project || !t.sessionFile) return false;
-		// Primary: declared identity equality (both sides resolved).
-		if (workerId !== undefined && projectOf(t.project) === workerId) return true;
-		// Fallback (gate-1 whitelist, taskbook item 5): undeclared hub rows.
-		return workerId === undefined && sameRepo(t.project, project, deps);
-	});
-	return pm?.sessionFile ? sessionIdFromSessionFile(pm.sessionFile) : null;
+	const rows = tabs.map((t) => ({
+		project: t.project,
+		sessionId: t.sessionFile ? sessionIdFromSessionFile(t.sessionFile) : undefined,
+		role: t.role,
+		releasedAt: t.releasedAt,
+	}));
+	return pmSessionIdForProject(rows, project, deps);
 }
 
 /**
@@ -428,8 +427,8 @@ export function filterToDispatched(
 	// origin-retire 单：origin 地址 = 归属项目现行 PM（每次扫描现查，PM 换人零迁移）。
 	const origins = new Map<string, string>();
 	for (const t of live.values()) {
-		const pm = currentPmSessionId(registry, t.project);
-		if (pm) origins.set(t.sessionId, pm);
+		const target = t.reportTarget ?? currentPmSessionId(registry, t.project);
+		if (target) origins.set(t.sessionId, target);
 	}
 	return {
 		ledgers: ledgers.map((l) => ({
@@ -728,7 +727,10 @@ export function resolveRecipientOnDisk(
 			roleLabels[sid] = t.label;
 		}
 		const own = tabSessionId ? bySid.get(tabSessionId) : undefined;
-		if (own) owningPm = currentPmSessionId(scan, own.project);
+		if (own) {
+			const rows = scan.map((t) => ({ ...t, sessionId: t.sessionFile ? sessionIdFromSessionFile(t.sessionFile) : undefined }));
+			owningPm = reportTargetOf({ ...own, sessionId: tabSessionId }, rows);
+		}
 	} catch {
 		/* 注册表不可读：空表（解析不到 → 如实标注） */
 	}
@@ -1026,6 +1028,7 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 		const projects = new Set<string>();
 		for (const t of liveDispatchedTabs(scan).values()) {
 			liveOrigins.add(t.sessionId);
+			if (t.reportTarget) liveOrigins.add(t.reportTarget);
 			if (t.project) projects.add(t.project);
 		}
 		for (const p of projects) {

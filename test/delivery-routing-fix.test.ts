@@ -1,6 +1,6 @@
 /**
  * delivery-routing-fix 回归锁（docs/TASKBOOK-delivery-routing-fix.md §3）：
- * 病灶（T8098 查证锁定）：resolveDeliveryTarget 的 PM 匹配是 basename 归属
+ * 病灶（T8098 查证锁定）：report-target PM 匹配是 basename 归属
  * （projectName(cwd)="code"）vs registry 全路径裸字符串比较，永不相等 →
  * 12-02 后所有 code/ 工人投递 dead-letter 且不入账不投递，报告静默丢失。
  *
@@ -16,7 +16,8 @@ import { mkdtempSync, rmSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { resolveDeliveryTarget, recordDeadLetterToLedger } from "../delivery/delivery.ts";
+import { recordDeadLetterToLedger } from "../delivery/delivery.ts";
+import { pmSessionIdForProject } from "../domain/report-target.ts";
 import { loadMergedDeliveryLedger, deliveryLedgerDir } from "../domain/dispositions.ts";
 import { sameRepo, type SameRepoDeps } from "../domain/repo-identity.ts";
 import { readEvents } from "../core/events.ts";
@@ -50,7 +51,7 @@ describe("锁 1：code/ 工人 → 枢纽 PM 命中（病灶反向锁）", () =>
 
 	test("registry 全路径 PM 行 × code/ 全路径归属 → sameRepo 归一命中", () => {
 		assert.equal(
-			resolveDeliveryTarget({ project: `${HUB}/code` }, registry, deps()),
+			pmSessionIdForProject(registry.tabs, `${HUB}/code`, deps()),
 			"pm-1",
 			"code/ 全路径归属命中枢纽 PM（签名交集 + 嵌套前缀双通道）",
 		);
@@ -60,7 +61,7 @@ describe("锁 1：code/ 工人 → 枢纽 PM 命中（病灶反向锁）", () =>
 		// git 对两路径都返回 null（不可解析）→ fallbackSignature 目录规范化 → 嵌套前缀命中
 		const d = fakeDeps({});
 		const r2 = { tabs: [{ project: "/hub", sessionId: "pm-1", role: "pm" as const }] };
-		assert.equal(resolveDeliveryTarget({ project: "/hub/code" }, r2, d), "pm-1");
+		assert.equal(pmSessionIdForProject(r2.tabs, "/hub/code", d), "pm-1");
 	});
 
 	test("尾斜杠与 released PM 行语义保持（既有口径不回归）", () => {
@@ -70,7 +71,7 @@ describe("锁 1：code/ 工人 → 枢纽 PM 命中（病灶反向锁）", () =>
 				{ project: "/hub", sessionId: "pm-new", role: "pm" as const },
 			],
 		};
-		assert.equal(resolveDeliveryTarget({ project: "/hub/code" }, r2, deps()), "pm-new", "released 行不命中，现行 PM 命中");
+		assert.equal(pmSessionIdForProject(r2.tabs, "/hub/code", deps()), "pm-new", "released 行不命中，现行 PM 命中");
 	});
 
 	test("同仓多 PM 行 → 首个命中（任务书注释口径：同仓多窗可接受）", () => {
@@ -80,7 +81,7 @@ describe("锁 1：code/ 工人 → 枢纽 PM 命中（病灶反向锁）", () =>
 				{ project: "/hub/code", sessionId: "pm-second", role: "pm" as const },
 			],
 		};
-		assert.equal(resolveDeliveryTarget({ project: "/hub/code" }, r3, deps()), "pm-first");
+		assert.equal(pmSessionIdForProject(r3.tabs, "/hub/code", deps()), "pm-first");
 	});
 });
 
@@ -92,17 +93,17 @@ describe("锁 2：他项目 code/ → 不命中（fail-closed 保持）", () => 
 			[HUB]: ["/git/pi-tab-orchestra.git", HUB],
 		};
 		assert.equal(
-			resolveDeliveryTarget({ project: `${FOREIGN}/code` }, registry, fakeDeps(sigs)),
+			pmSessionIdForProject(registry.tabs, `${FOREIGN}/code`, fakeDeps(sigs)),
 			null,
 			"跨仓签名无交集 + 无嵌套前缀 → 不命中",
 		);
 	});
 
 	test("无 PM 行 / registry 失明 / 无归属 → null（既有 fail-closed 不回归）", () => {
-		assert.equal(resolveDeliveryTarget({ project: "/x" }, { tabs: [] }, fakeDeps({})), null);
-		assert.equal(resolveDeliveryTarget({ project: "/x" }, null), null);
-		assert.equal(resolveDeliveryTarget(null, { tabs: [{ project: "/x", sessionId: "pm", role: "pm" as const }] }), null);
-		assert.equal(resolveDeliveryTarget({ project: undefined }, { tabs: [{ project: "/x", sessionId: "pm", role: "pm" as const }] }), null);
+		assert.equal(pmSessionIdForProject([], "/x", fakeDeps({})), null);
+		assert.equal(pmSessionIdForProject([], "/x"), null);
+		assert.equal(pmSessionIdForProject([{ project: "/x", sessionId: "pm", role: "pm" as const }], undefined), null);
+		assert.equal(pmSessionIdForProject([{ project: "/x", sessionId: "pm", role: "pm" as const }], undefined), null);
 	});
 });
 

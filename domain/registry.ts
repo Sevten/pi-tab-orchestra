@@ -31,7 +31,7 @@ export interface TabRecord {
 	dispatched?: boolean;
 	// origin-retire 单（2026-12-02）：originSessionId（派遣出身会话 id）已退役——
 	// 审计追溯降级到事件流（events.jsonl 只追加）；投递路由改归属判据
-	//（resolveDeliveryTarget）。读侧不消费、写侧不落行，历史行残留值忽略。
+	// (report-target). Read side does not consume it; old residual values are ignored.
 	/** 护栏 20：同仓并发时的显式 branch/worktree 隔离声明（可选，向后兼容）。 */
 	branch?: string;
 	/** 持有释放（护栏 20 相位修正 2026-11-08）：回执（return_project）或自退
@@ -56,6 +56,10 @@ export interface TabRecord {
 	 *  旧字段 seat 搬成 role 并写本标记后，迁移代码可删（删除条件：全部窗 reload
 	 *  后任一进程读盘即完成迁移；此标记存在 = 迁移已发生）。 */
 	rolesMigratedAt?: string;
+	/** Report recipient (pull-mode leg B): dispatcher session id recorded at
+	 *  dispatch time and inherited down the dispatch chain. Absent = fall back
+	 *  to the project's current PM row (auto-adopted external sessions). */
+	reportTarget?: string;
 	/** tab 身份单账本（BACKLOG 3b45982，2026-11-22 用户拍板「不做兼容层」）：
 	 *  本 tab 的邮箱目录。不可由 originSessionId 确定性推导（deps.mailboxDir 可注入），
 	 *  故为行字段；dispatch 在 spawn 后写行时补齐。 */
