@@ -95,7 +95,7 @@ test("matrix: new hubs enter automatically (declaredHubs traversal)", () => {
 	// hub A answers, hub B answers, plain hub = only itself (no members).
 	assert.equal(projectOf(join(hubA, "code", "x.ts")), hubA);
 	assert.equal(projectOf(join(hubB, "lib", "x.ts")), hubB);
-	// no-declaration hub: fail-closed -> undefined (taskbook: 坏/无声明 = undefined)
+	// no-declaration hub: fail-closed -> undefined (bad/missing declaration never guesses)
 	assert.equal(projectOf(plain), undefined);
 	assert.equal(projectOf(join(plain, "sub")), undefined);
 	// foreign: hub A's code under hub B's eye resolves to hub A, never B.
