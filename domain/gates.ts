@@ -5,11 +5,10 @@
  * 引用行名，不复述逻辑；ARCHITECTURE「护栏」节 = 此表。每道门的 allow 列表是
  * 该门的合法差异（读域可与动手面不同），不是谓词泄漏——差异必须显式写在表里。
  *
- * 字段：
- *   name        门名（消费点/测试/文档统一引用）。
- *   tools       门拦截面上的工具/入口名。
- *   target      目标形态：row = registry 行；path = 路径；any。
- *   allow       放行的关系列表（表闭合测试遍历 Relation × GATES 断言）。
+ * fields:
+ *   name        gate name (referenced by consumers/tests/docs).
+ *   tools       tools/entry points the gate intercepts.
+ *   target      target shape: row = registry row; path = path; any.
  *   plusRowRule 行属性规则显式挂载点（与调用者无关的行资格）——禁止揉进
  *               关系判定的 ||（RC2 拉锯的结构性终结）。
  *   when        关系之外的角色前提（表里唯一允许的附加条件）。
@@ -44,9 +43,9 @@ export interface Gate {
 export type PlusRowRuleKey = typeof IS_PM_ROW_KEY;
 
 /**
- * 六道门声明——**六门全部查本表**（guard-unify 腿 A：board-visible / wake-worthy /
- * hands-on；腿 B：spawn-target / spawn-role / history-read；guard leg C：bash-text 删、
- * file-write 新增）。
+ * Six gates declared - **all six query this table** (guard-unify leg A:
+ * board-visible / wake-worthy / hands-on; leg B: spawn-target / spawn-role /
+ * history-read; guard leg C: bash-text deleted, file-write added).
  * 各门消费点（头注引用行名，不复述逻辑）：
  *   board-visible / wake-worthy  domain/scope.ts（filterBoardRowsByScope / filterWakeRowsByScope）
  *   spawn-target                 domain/convocation.ts isForeignProject / convocationToolError
@@ -59,7 +58,7 @@ export type PlusRowRuleKey = typeof IS_PM_ROW_KEY;
  *   history-read                 domain/history-lineage.ts checkHistoryLineage
  *
  * 消费点的两条声明式约定（差异写在表里/表注，不写进谓词）：
- *   ① M2（spawn-target）与 spawn-role 以 isSteward:false 查询关系——
+ *   ① M2 (spawn-target) and spawn-role query the relation with isSteward:false -
  *      STEWARD_SCOPE 对这三门不生效：steward 豁免 11-20 已收窄为仅 read 配额
  *      （steward-read-quota.ts，不经本表）、steward 无 spawn/派遣豁免（现状特征化；
  *      设计正本 §7 不扩 steward 权）。allow 列 STEWARD_SCOPE 仅为表的完备表态。
@@ -96,7 +95,7 @@ export const GATES = [
 		target: "path",
 		allow: ["OWN_PROJECT", "UNDECLARED", "STEWARD_SCOPE"],
 		when: (c: Caller) => c.role !== "worker",
-		deny: "convocationToolError / boundaryGuide（M2 三段引导）",
+		deny: "convocationToolError / boundaryGuide (M2 three-part guidance)",
 	},
 	{
 		name: "file-write",
@@ -109,7 +108,7 @@ export const GATES = [
 		target: "path",
 		allow: ["OWN_PROJECT", "UNDECLARED", "STEWARD_SCOPE"],
 		when: (c: Caller) => c.role !== "worker",
-		deny: "convocationToolError / boundaryGuide（file-write 三段引导）",
+		deny: "convocationToolError / boundaryGuide (file-write three-part guidance)",
 	},
 	{
 		name: "hands-on",

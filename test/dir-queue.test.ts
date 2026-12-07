@@ -311,7 +311,7 @@ test("B 覆盖·drain：orphan 判定——派单方会话文件死 → 标 orph
 	assert.equal(e.state, "orphan");
 });
 
-test("guard leg C · 队列孤儿清理：目标 tab 已关的 message 条目下拍丢弃（带事件留痕；spawn 不受影响；缺注入面不丢）", async () => {
+test("guard leg C stale-queue cleanup: message entry with a closed target tab is dropped next tick (event logged; spawn unaffected; no injection = no drop)", async () => {
 	writeQueue({
 		next: 4,
 		entries: [
@@ -320,8 +320,9 @@ test("guard leg C · 队列孤儿清理：目标 tab 已关的 message 条目下
 			{ id: "P3", lockKey: "/repo3", kind: "spawn", payload: { kind: "spawn", plan: {}, origin: { cwd: "/o", sessionId: "o1" } }, dispatcherSessionId: "o1", enqueuedAt: new Date().toISOString(), state: "waiting" },
 		],
 	});
-	// T9 已死、T10 活；注入面在 → 死目标条目出队丢弃。持有者回合内（blocked）
-	// 使 P2/P3 保持队内，只验证丢弃面本身。
+	// T9 dead, T10 alive; injection present -> the dead-target entry is
+	// dequeued/dropped. Holder busy (blocked) keeps P2/P3 in the queue so
+	// only the drop face is exercised.
 	const deps: QueueDrainDeps = {
 		holderOf: async () => ({ sessionId: "s1", tmuxWindowId: "@1", label: "main", project: "/repo", cwd: "/repo" }),
 		isIdle: () => false,
@@ -332,20 +333,20 @@ test("guard leg C · 队列孤儿清理：目标 tab 已关的 message 条目下
 		git: async () => ({ code: 0, stdout: "" }),
 	};
 	const r = await runQueueDrain(deps);
-	assert.deepEqual(r.dropped.map((e) => e.id), ["P1"], "死目标 message 条目被丢弃");
+	assert.deepEqual(r.dropped.map((e) => e.id), ["P1"], "dead-target message entry dropped");
 	const left = readQueue().entries.map((e) => e.id);
-	assert.deepEqual(left, ["P2", "P3"], "活目标条目与 spawn 条目保留");
-	// 事件留痕可查（emitEvent 落 events/<slug>/events.jsonl，slug 取 env project）
+	assert.deepEqual(left, ["P2", "P3"], "live-target and spawn entries kept");
+	// event log auditable (emitEvent writes events/<slug>/events.jsonl, slug = env project)
 	const evs = readEvents(join(tmp, "events", "b-queue-test"));
 	const drop = evs.find((e) => e.type === "system" && (e as { subtype?: string }).subtype === "dir-queue" && (e as { action?: string }).action === "dropped-stale");
-	assert.ok(drop, "dropped-stale 事件留痕");
+	assert.ok(drop, "dropped-stale event logged");
 	assert.equal((drop as { queueId?: string }).queueId, "P1");
 
-	// 注入面缺省（生产未接线/旧进程）→ 不丢（safe default 不变）
+	// injection absent (unwired prod / old process) -> no drop (safe default unchanged)
 	writeQueue({ next: 4, entries: [{ id: "P4", lockKey: "/repo", kind: "message", payload: { kind: "message", tabRef: "T9", text: "c" }, enqueuedAt: new Date().toISOString(), state: "waiting" }] });
 	const r2 = await runQueueDrain({ holderOf: async () => ({ sessionId: "s1", tmuxWindowId: "@1", label: "main", project: "/repo", cwd: "/repo" }), isIdle: () => false, dispatch: async () => ({ ok: true, message: "" }), sendMessage: async () => ({ ok: true, message: "" }), steer: async () => ({ ok: true, message: "" }), git: async () => ({ code: 0, stdout: "" }) });
 	assert.equal(r2.dropped.length, 0);
-	assert.equal(readQueue().entries.length, 1, "无注入面 = 不丢");
+	assert.equal(readQueue().entries.length, 1, "no injection face = no drop");
 });
 
 test("B 覆盖·久等标记：>30m → waitingSince 留痕（看板行消费）", async () => {

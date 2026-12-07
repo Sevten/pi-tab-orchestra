@@ -99,7 +99,7 @@ export function makeQueueDrainDeps(dispatch: QueueDrainDeps["dispatch"]): QueueD
 	};
 }
 
-/** drain 汇总（生产面只报计数）。 */
+/** Production drain tick (errors swallowed - tick face never throws). */
 export async function drainQueues(dispatch: QueueDrainDeps["dispatch"]): Promise<{ dequeued: number; marked: number; dropped: number }> {
 	try {
 		const res = await runQueueDrain(makeQueueDrainDeps(dispatch));

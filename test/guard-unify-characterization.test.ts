@@ -8,7 +8,7 @@
  *                                                  由步骤③新回归锁接管（taskbook 步骤①口径）。
  *   wake-worthy（filterWakeRowsByScope+wakeRowKey）
  *   spawn-target（isForeignProject + convocationSpawnError steward 面）
- *   bash-text deleted（guard leg C 2026-12-07：三例病灶回归锁接管）；file-write 新增
+ *   bash-text deleted (guard leg C 2026-12-07: three-incident locks take over); file-write added
  *   hands-on（checkHandsOnTarget）
  *   spawn-role（callerIsProjectPm + workerSpawnBlockers/workerSpawnGuardError）
  *   history-read（checkHistoryLineage）
@@ -285,40 +285,40 @@ describe("特征化 · spawn-target", () => {
 /* the three incidents and foreign-path command text all pass now.      */
 /* ==================================================================== */
 
-describe("guard leg C · bash-text deleted（三例病灶回归锁）", () => {
+describe("guard leg C · bash-text deleted (three-incident lesion locks)", () => {
 	const tabs = [row({ project: OTHER })];
 
-	test("bash 命令文本含他声明枢纽路径不再拦（PM 探针/文档路径自由）", () => {
-		assert.equal(convocationToolError(tabs, { toolName: "bash", input: { command: `cat ${OTHER}/AGENTS.md` }, roleProject: CODE }), undefined, "命令文本含他项目路径不拦");
-		assert.equal(convocationToolError(tabs, { toolName: "bash", input: { command: "cat x | grep " + OTHER } }), undefined, "纯管道含他项目路径子串不拦");
+	test("bash command text containing foreign declared-hub paths no longer blocks (PM probes/doc paths are free)", () => {
+		assert.equal(convocationToolError(tabs, { toolName: "bash", input: { command: `cat ${OTHER}/AGENTS.md` }, roleProject: CODE }), undefined, "command text with foreign project path passes");
+		assert.equal(convocationToolError(tabs, { toolName: "bash", input: { command: "cat x | grep " + OTHER } }), undefined, "pure pipe with foreign path substring passes");
 		assert.equal(convocationToolError(tabs, { toolName: "bash", input: { command: `git -C ${OTHER} log` }, roleProject: CODE }), undefined);
 	});
 
-	test("三例实证病灶逐例回归：探针参数 / 反引号示例 / 裸相对路径 token", () => {
+	test("three incidents, one regression each: probe arg / backtick example / bare relative token", () => {
 		// Incident 1: probe parameter carrying a foreign hub path (T8120).
-		assert.equal(convocationToolError(tabs, { toolName: "bash", input: { command: `node probe.ts --target ${OTHER}/code` }, roleProject: CODE }), undefined, "探针参数不拦");
+		assert.equal(convocationToolError(tabs, { toolName: "bash", input: { command: `node probe.ts --target ${OTHER}/code` }, roleProject: CODE }), undefined, "probe arg passes");
 		// Incident 2: backtick example inside a doc command (cd into member dir).
-		assert.equal(convocationToolError(tabs, { toolName: "bash", input: { command: "echo \"run `cd code` in the member dir\"" }, roleProject: CODE }), undefined, "反引号示例不拦");
+		assert.equal(convocationToolError(tabs, { toolName: "bash", input: { command: "echo \"run `cd code` in the member dir\"" }, roleProject: CODE }), undefined, "backtick example passes");
 		// Incident 3: bare relative path token (unattributable, was misjudged).
-		assert.equal(convocationToolError(tabs, { toolName: "bash", input: { command: "ls code/.." }, roleProject: CODE }), undefined, "裸相对路径不拦");
+		assert.equal(convocationToolError(tabs, { toolName: "bash", input: { command: "ls code/.." }, roleProject: CODE }), undefined, "bare relative path passes");
 	});
 
-	test("file-write 门：他声明枢纽写拦 + route 引导；undeclared/自家/worker 放", () => {
-		assert.ok(convocationToolError(tabs, { toolName: "write", input: { file_path: OTHER + "/code/x" }, roleProject: CODE }), "他枢纽写拦");
-		assert.ok(convocationToolError(tabs, { toolName: "edit", input: { file_path: OTHER + "/AGENTS.md" }, roleProject: CODE }), "他枢纽 edit 拦");
+	test("file-write gate: foreign-hub write blocks + route guidance; undeclared/own/worker pass", () => {
+		assert.ok(convocationToolError(tabs, { toolName: "write", input: { file_path: OTHER + "/code/x" }, roleProject: CODE }), "foreign-hub write blocks");
+		assert.ok(convocationToolError(tabs, { toolName: "edit", input: { file_path: OTHER + "/AGENTS.md" }, roleProject: CODE }), "foreign-hub edit blocks");
 		const err = convocationToolError(tabs, { toolName: "write", input: { file_path: OTHER + "/code/x" }, roleProject: CODE });
 		assert.match(err!, /route 召集该项目管家/);
-		assert.equal(convocationToolError(tabs, { toolName: "write", input: { file_path: "/tmp/notes.md" }, roleProject: CODE }), undefined, "undeclared 放");
-		assert.equal(convocationToolError(tabs, { toolName: "write", input: { file_path: CODE + "/x.ts" }, roleProject: CODE }), undefined, "自家放");
-		assert.equal(convocationToolError(tabs, { toolName: "edit", input: { file_path: OTHER + "/code/x" }, roleProject: CODE, role: "worker" }), undefined, "worker 放");
+		assert.equal(convocationToolError(tabs, { toolName: "write", input: { file_path: "/tmp/notes.md" }, roleProject: CODE }), undefined, "undeclared passes");
+		assert.equal(convocationToolError(tabs, { toolName: "write", input: { file_path: CODE + "/x.ts" }, roleProject: CODE }), undefined, "own hub passes");
+		assert.equal(convocationToolError(tabs, { toolName: "edit", input: { file_path: OTHER + "/code/x" }, roleProject: CODE, role: "worker" }), undefined, "worker passes");
 	});
 
-	test("read 不拦但 warn（readWarnForeign 判据；worker 不 warn）", () => {
-		assert.equal(convocationToolError(tabs, { toolName: "read", input: { file_path: OTHER + "/code/x" }, roleProject: CODE }), undefined, "read 永不拦");
-		assert.equal(readWarnForeign(CODE, OTHER + "/code/x", {}, "pm"), true, "跨枢纽 read warn 判据");
-		assert.equal(readWarnForeign(CODE, CODE + "/x.ts", {}, "pm"), false, "自家 read 不 warn");
-		assert.equal(readWarnForeign(CODE, "/tmp/nowhere", {}, "pm"), false, "undeclared read 不 warn");
-		assert.equal(readWarnForeign(CODE, OTHER + "/code/x", {}, "worker"), false, "worker 不 warn");
+	test("read never blocks but warns (readWarnForeign predicate; worker does not warn)", () => {
+		assert.equal(convocationToolError(tabs, { toolName: "read", input: { file_path: OTHER + "/code/x" }, roleProject: CODE }), undefined, "read never blocks");
+		assert.equal(readWarnForeign(CODE, OTHER + "/code/x", {}, "pm"), true, "cross-hub read warn predicate");
+		assert.equal(readWarnForeign(CODE, CODE + "/x.ts", {}, "pm"), false, "own-hub read does not warn");
+		assert.equal(readWarnForeign(CODE, "/tmp/nowhere", {}, "pm"), false, "undeclared read does not warn");
+		assert.equal(readWarnForeign(CODE, OTHER + "/code/x", {}, "worker"), false, "worker does not warn");
 	});
 });
 

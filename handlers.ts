@@ -1403,7 +1403,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				// = 不限制）。达限首拍信息层提示一次（notifyQuiet，非告警），后续拒+引导。
 				// guard leg C (2026-12-07): read is never blocked by the guard - the
 				// steward quota is the only remaining read friction (steward home only).
-				// 跨声明枢纽 read 落 guard-warn 事件（教学性留痕，不阻断，见下方 warn 面）。
+				// A read whose target resolves inside another DECLARED hub emits a
+				// guard-warn event (teaching signal, auditability only; never
+				// blocks/alerts) - see the warn face further below.
 				if (role.kind === "steward" && event.toolName === "read") {
 					const target = filePathOfStewardRead((event as { input?: unknown }).input);
 					if (target) {
@@ -1432,10 +1434,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						return undefined;
 					}
 				}
-				// guard leg C (2026-12-07): read warn face — a read whose target
+				// guard leg C: read warn face — a read whose target
 				// resolves inside another DECLARED hub emits a guard-warn event
-				// (auditability only; never blocks, never alerts). Workers do not
-				// warn (worker boundary stays dir-lock + cwd).
+				// (teaching signal, auditability only; never blocks/alerts).
 				if (event.toolName === "read") {
 					const warnTarget = filePathOfStewardRead((event as { input?: unknown }).input);
 					if (warnTarget && roleProject && readWarnForeign(roleProject, warnTarget, process.env, role.kind === "worker" ? "worker" : "pm")) {

@@ -158,14 +158,17 @@ export function callerRole(
 }
 
 /**
- * 路径型目标的门控查询（guard-unify 腿 B 切表：spawn-target / bash-text 两行共用）。
+ * Gate query for path targets (guard-unify leg B table switch: the
+ * spawn-target row; after guard leg C the file-write gate shares this
+ * helper - the bash-text row is deleted).
  * relation() (declarative single rule) -> the matching allow row in
  * domain/gates.ts. This answers "does the relation pass" only; consumers no
  * longer narrow the domain - the single rule itself makes undeclared pass.
  *
- * isSteward:false —— M2/file-write 消费点屏蔽 steward 支：steward 豁免已于 2026-11-20
- * 收窄为**仅 read 配额**（handlers → steward-read-quota.ts），write/edit 与
- * spawn 对 steward 与普通会话同拦（设计正本 §7：不得借收一之机扩 steward 权）。
+ * isSteward:false —— the M2/file-write consumers mask the steward branch (kept
+ * from the 2026-11-20 baseline: steward exemption narrowed to read-quota only;
+ * write/edit and spawn judge steward like any other session - design §7: no
+ * privilege creep via the table switch).
  */
 function pathTargetDenied(
 	callerProject: string,
@@ -215,7 +218,8 @@ export function boundaryGuide(target: string): string {
 /* M1 角色文件边界护栏（教学性）                                         */
 /* ------------------------------------------------------------------ */
 
-/** M1 拦截面：文件路径工具（write/edit 走 file-write 门；read 走 guard-warn，均不拦 bash）。 */
+/** M1 interception surface: file-path tools (write/edit walk the file-write
+ *  gate; read goes through the guard-warn face; bash is never intercepted). */
 const M1_FILE_TOOLS = new Set(["read", "write", "edit"]);
 const M1_WRITE_TOOLS = new Set(["write", "edit"]);
 
@@ -227,13 +231,15 @@ function filePathOf(input: unknown): string {
 }
 
 /**
- * M1 工具调用判定（纯函数，可单测；guard leg C 2026-12-07：拦截面收为结构化
- * 写操作——bash-text 门整个删除（不留 warn，三例实证文本推断不可靠），
- * bash/powershell 命令不再经本函数判定）：
- * - write/edit: file-write 门（relation FOREIGN 拦 + route 引导；undeclared 放）；
- * - read: 永不拦（read warn 由 handlers 落 guard-warn 事件，本函数不触碰）；
- * - 其余工具（bash 等）：不拦（纪律兜底）。
- * 返回 undefined = 放行。
+ * Tool-call judgment (pure, unit-testable; guard leg C 2026-12-07: the
+ * interception surface is structured writes only - the bash-text gate is
+ * deleted whole (no warn kept; three incidents proved text inference
+ * unreliable) and bash/powershell commands no longer reach this function):
+ * - write/edit: file-write gate (relation FOREIGN blocks + route guidance;
+ *   undeclared passes);
+ * - read: never blocks here (handlers emit the guard-warn event);
+ * - other tools (bash etc.): ungated (discipline covers command text).
+ * Returns undefined = pass.
  */
 export function convocationToolError(
 	tabs: TabRecord[],

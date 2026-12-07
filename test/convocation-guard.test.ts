@@ -25,7 +25,7 @@ const rec = (over: Partial<TabRecord>): TabRecord => ({
 const D = makeHubFixture("manifest-m1-d-");
 const tabs = [rec({ project: B.root }), rec({ project: C.root }), rec({ project: D.root })];
 
-test("M1 · 管家 read 他项目不拦（guard leg C：read 永不拦，warn 由 handlers 落事件）；write 拦+引导", () => {
+test("M1 · steward/PM read of another project passes (guard leg C: read never blocks, warn event is handler-side); write blocks + guides", () => {
 	assert.equal(
 		convocationToolError(tabs, {
 			toolName: "read",
@@ -33,9 +33,9 @@ test("M1 · 管家 read 他项目不拦（guard leg C：read 永不拦，warn �
 			roleProject: B.root,
 		}),
 		undefined,
-		"read 永不拦（guard leg C）",
+		"read never blocks (guard leg C)",
 	);
-	// write 面拦截（file-write 门）+ 引导文案（目标须存在：projectOf fail-closed）
+	// write-side block (file-write gate) + guidance copy (target must exist: projectOf fail-closed)
 	const err = convocationToolError(tabs, {
 		toolName: "write",
 		input: { file_path: C.root + "/code" },
@@ -59,13 +59,13 @@ test("M1 · write/edit 同口径拦", () => {
 	}
 });
 
-test("M1 · bash 命令文本不再拦（guard leg C：bash-text 门删除，纪律兜底）", () => {
-	// 命令文本含他项目路径一律放行（三例病灶回归锁在 guard-unify-characterization）
+test("M1 · bash command text no longer blocks (guard leg C: bash-text gate deleted, discipline covers)", () => {
+	// command text containing foreign project paths always passes (three-incident locks live in guard-unify-characterization)
 	assert.equal(
 		convocationToolError(tabs, { toolName: "bash", input: { command: `cat ${C.root}/code/package.json` }, roleProject: B.root }),
 		undefined,
 	);
-	// 无路径子串的命令放行（不变）
+	// path-free command passes (unchanged)
 	assert.equal(
 		convocationToolError(tabs, { toolName: "bash", input: { command: "ls -la" }, roleProject: B.root }),
 		undefined,
@@ -170,7 +170,7 @@ test("收窄 · $HOME 与 cd $HOME 放行", () => {
 	);
 });
 
-test("收窄 · 他声明枢纽写仍拦（file-write 门，guard leg C 改判）", () => {
+test("narrow · foreign declared hub write still blocks (file-write gate, guard leg C re-judgment)", () => {
 	const err = convocationToolError(projTabs, {
 		toolName: "write",
 		input: { file_path: D.root + "/AGENTS.md" },
@@ -179,7 +179,7 @@ test("收窄 · 他声明枢纽写仍拦（file-write 门，guard leg C 改判�
 	assert.ok(err);
 	assert.match(err!, /目标属其他声明项目/);
 	assert.match(err!, /目标无声明不拦/);
-	// read 直接路径不拦（guard leg C：read 永不拦）
+	// direct-path read passes (guard leg C: read never blocks)
 	assert.equal(
 		convocationToolError(projTabs, { toolName: "read", input: { file_path: D.root }, roleProject: targetProj }),
 		undefined,
@@ -200,11 +200,11 @@ test("收窄 · 本会话项目自身路径（含子目录）放行", () => {
 	);
 });
 
-test("收窄 · 无目标路径可提取（纯管道）不再拦（bash-text 门删除）", () => {
+test("narrow · no extractable path (pure pipe) no longer blocks (bash-text gate deleted)", () => {
 	assert.equal(
 		convocationToolError(projTabs, { toolName: "bash", input: { command: `cat x | grep ${D.root}` }, roleProject: targetProj }),
 		undefined,
-		"含他项目路径子串的命令不拦（guard leg C）",
+		"command with foreign project path substring passes (guard leg C)",
 	);
 });
 
