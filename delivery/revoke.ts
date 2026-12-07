@@ -48,6 +48,12 @@ export interface RevokeDecision {
 	downlinkId?: string;
 	/** true = 该 id 已有 revoke 事件，本次为幂等 no-op。 */
 	idempotent?: boolean;
+	/**
+	 * true = 该 id 已有 downlink 事件（曾被注入过；unconsumed 决策附带）。
+	 * revoke 第四态修复单：已注入未 landed 的副本仍可能在撤回后落地（pi 无
+	 * 选择性清队列的 API），此时即使会话标记已落也不得声称完全撤回/零感知。
+	 */
+	injected?: boolean;
 }
 
 /**
@@ -72,7 +78,8 @@ export function planRevoke(i: RevokeDecisionInput): RevokeDecision {
 		if (revokedIds.has(id)) {
 			return { ok: true, outcome: "notified", downlinkId: id, idempotent: true };
 		}
-		if (i.pending.some((d) => d.id === id)) return { ok: true, outcome: "unconsumed", downlinkId: id };
+		if (i.pending.some((d) => d.id === id))
+			return { ok: true, outcome: "unconsumed", downlinkId: id, injected: emittedDownlinkIds.has(id) };
 		if (emittedDownlinkIds.has(id)) return { ok: true, outcome: "notified", downlinkId: id };
 		return {
 			ok: false,
@@ -98,7 +105,7 @@ export function planRevoke(i: RevokeDecisionInput): RevokeDecision {
 	}
 	const latest = i.pending[i.pending.length - 1]!;
 	if (revokedIds.has(latest.id)) return { ok: true, outcome: "unconsumed", downlinkId: latest.id, idempotent: true };
-	return { ok: true, outcome: "unconsumed", downlinkId: latest.id };
+	return { ok: true, outcome: "unconsumed", downlinkId: latest.id, injected: emittedDownlinkIds.has(latest.id) };
 }
 
 export interface RevokeExecutionInput {
@@ -129,7 +136,7 @@ export interface RevokeExecution {
 	/** notified 路径入队的通知信封（unconsumed 无）。 */
 	notice?: DownlinkEnvelope;
 	/** Fourth-state close outcome (unconsumed path; absent = not attempted, reported honestly as unreachable). */
-	sessionCopy?: "cleared" | "unreachable" | "unknown";
+	sessionCopy?: "cleared" | "unreachable" | "unknown" | "injected-not-landed";
 }
 
 /**
@@ -155,10 +162,18 @@ export function executeRevoke(i: RevokeExecutionInput): RevokeExecution {
 		// 未消费 = 无条件完全撤回：物理移除队列条目（append-only 约束不适用于
 		// 从未投递的排队条目）。discardDownlink 幂等（文件已消失也无害）。
 		discardDownlink(i.dir, decision.downlinkId);
+		// Injected-but-not-landed (fourth state): pi has no API to selectively
+		// drop one queued message, so even with the session marker cleared the
+		// copy may still land after the revoke. Zero perception can only be
+		// claimed when the downlink was never injected (no downlink event).
+		const sessionCopy =
+			decision.injected === true
+				? ("injected-not-landed" as const)
+				: i.sessionCopy;
 		return {
 			outcome: "unconsumed",
 			downlinkId: decision.downlinkId,
-			...(i.sessionCopy ? { sessionCopy: i.sessionCopy } : {}),
+			...(sessionCopy ? { sessionCopy } : {}),
 		};
 	}
 	const notice = writeDownlink(i.dir, {
@@ -187,16 +202,19 @@ export function revokeResultText(r: RevokeExecution, opts: { label: string; reas
 	if (r.outcome === "unconsumed") {
 		const queuePart =
 			`${prefix}Revoked ${r.downlinkId} from ${opts.label}: the unconsumed downlink was removed from the queue physically. `;
-		// Fourth-state close: cleared = the session-side dl-revoke marker is
-		// confirmed, the pending trace is closed, no reinjection/redelivery
-		// (fully retracted); anything else = the session-side trace is not
-		// closed (partially retracted) - report honestly, never fake zero perception.
+		// Fourth-state close: cleared + never-injected = the only fully-retracted
+		// case (queue gone, session marker closed, zero perception). A copy that
+		// was already injected but not landed may still land after the revoke (pi
+		// cannot selectively drop one queued message) - reported honestly as
+		// partially retracted, never fake zero perception.
 		const sessionPart =
 			r.sessionCopy === "cleared"
-				? "fully-retracted: the session-side dl-revoke marker is confirmed (injection state closed; the tab will never see or re-inject it — zero perception). "
-				: r.sessionCopy === "unknown"
-					? "partially-retracted: the session-side marker could not be confirmed (unknown ctl outcome). If the message was already injected but not yet landed, a live copy may persist until it lands; a subsequent poll tick will close it via the revoked marker only after the tab is reachable. "
-					: "partially-retracted: the tab's control plane was unreachable, so the session-side injection marker could not be closed. If the message was already injected but not yet landed, a live copy may persist (the UI may still show it and it may land once the tab reaches the mailbox boundary); zero perception is NOT guaranteed. You may re-dispatch a replacement via tab_message. ";
+				? "fully-retracted: the session-side dl-revoke marker is confirmed (injection state closed; the tab will never see or re-inject it - zero perception). "
+				: r.sessionCopy === "injected-not-landed"
+					? "partially-retracted: the message was already injected (it may sit in the tab's follow-up queue and will still land; the tab-side agent will see it). The queue entry is gone and the session-side injection marker is closed, so it will not be re-injected or re-delivered afterwards - treat it as delivered-and-voided, not zero perception. "
+					: r.sessionCopy === "unknown"
+						? "partially-retracted: the session-side marker could not be confirmed (unknown ctl outcome). If the message was already injected but not yet landed, a live copy may persist until it lands; a subsequent poll tick will close it via the revoked marker only after the tab is reachable. "
+						: "partially-retracted: the tab's control plane was unreachable, so the session-side injection marker could not be closed. If the message was already injected but not yet landed, a live copy may persist (the UI may still show it and it may land once the tab reaches the mailbox boundary); zero perception is NOT guaranteed. You may re-dispatch a replacement via tab_message. ";
 		return queuePart + sessionPart +
 			"You may send a revised message via tab_message or nothing at all." +
 			(opts.reason ? ` Reason: ${opts.reason}` : "");
