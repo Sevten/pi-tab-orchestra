@@ -1312,9 +1312,20 @@ class BoardState {
 					]
 				: mergedScoped;
 		// ③ model（I2 判变与渲染同源）：行集/三区/头部计数/判变段一次算齐。
+		// P0 self-wake guard: own rows are visible but never a "world change". Legacy
+		// snapshot rows may lack sessionId, so collect own labels from the projection too.
+		const selfLabels = new Set<string>();
+		if (caller.selfExclude?.size) {
+			for (const t of collected.projection?.tabs.values() ?? []) {
+				if (t.sessionId && caller.selfExclude.has(t.sessionId)) selfLabels.add(t.tab);
+			}
+			for (const r of mergedFinal) if (r.sessionId && caller.selfExclude.has(r.sessionId)) selfLabels.add(r.label);
+		}
 		const modelInput: BoardModelInput = {
 			records: mergedFinal,
 			...bundle.inputs,
+			...(caller.selfExclude?.size ? { excludeChangeSessionIds: caller.selfExclude } : {}),
+			...(selfLabels.size ? { excludeChangeLabels: selfLabels } : {}),
 		};
 		const model = buildBoardModel(modelInput);
 		const boardTick: BoardTick = {
