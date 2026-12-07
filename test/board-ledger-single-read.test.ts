@@ -40,12 +40,20 @@ test("A① collectRecords 只经 readBoardLedgerSnapshot 取账面（不再独�
 	assert.ok(!collectBody.includes("loadMergedDeliveryLedgerStrict("), "collectRecords 不再独立读台账");
 });
 
-test("A② anchorWakeBaseline 只经 readBoardLedgerSnapshot 取账面（degraded 不再冻结基线）", () => {
+test("A② anchorWakeBaseline takes zero independent reads: consume request deferred to the next pushBoard frame (single State.tick read point)", () => {
+	// inject-judge leg 2: consume points (tab_board / self-op exits) no longer build a
+	// frame themselves - ownership/liveness may be unsettled right after the action, and
+	// their own reads would bypass the single read point. The consume request sets a flag;
+	// the next pushBoard frame (same model as the verdict) lays the baseline; that frame's
+	// single read point remains collectRecords.
 	const src = readFileSync(join(REPO_ROOT, "board", "board.ts"), "utf8");
-	const anchorBody = src.slice(src.indexOf("export function anchorWakeBaseline"), src.indexOf("export function anchorWakeBaseline") + 2200);
-	assert.ok(anchorBody.includes("readBoardLedgerSnapshot("), "anchor 消费唯一读点");
-	assert.ok(!anchorBody.includes("readProjection("), "anchor 不再独立 readProjection");
-	assert.ok(!anchorBody.includes("if (p.degraded) return"), "anchor 降级不再冻结基线（tab_ack 后锚定冻旧指纹的实证根因）");
+	const anchorBody = src.slice(src.indexOf("export function anchorWakeBaseline"), src.indexOf("export function anchorWakeBaseline") + 1200);
+	assert.ok(anchorBody.includes("consumePending = true"), "anchor only records the consume request (zero reads)");
+	assert.ok(!anchorBody.includes("readBoardLedgerSnapshot("), "anchor does not read the ledger independently");
+	assert.ok(!anchorBody.includes("readProjection("), "anchor does not call readProjection itself");
+	assert.ok(!anchorBody.includes("projectionDegraded"), "anchor has no degraded branch (never freezes the baseline)");
+	const pushBody = src.slice(src.indexOf("const pushBoard = async"));
+	assert.ok(pushBody.includes("if (consumePending)"), "pushBoard consumes the pending request");
 });
 
 test("A③ tab_ledger 账面（deliveryRecords）同参同源", () => {

@@ -57,7 +57,6 @@ import {
 	countsKey,
 	countsOf,
 	boardZones,
-	wakeDeliveryForm,
 	isLiveOrDebtRow,
 	splitLocatablePending,
 	countPendingDeliveries,
@@ -1312,9 +1311,20 @@ class BoardState {
 					]
 				: mergedScoped;
 		// ③ model（I2 判变与渲染同源）：行集/三区/头部计数/判变段一次算齐。
+		// P0 self-wake guard: own rows are visible but never a "world change". Legacy
+		// snapshot rows may lack sessionId, so collect own labels from the projection too.
+		const selfLabels = new Set<string>();
+		if (caller.selfExclude?.size) {
+			for (const t of collected.projection?.tabs.values() ?? []) {
+				if (t.sessionId && caller.selfExclude.has(t.sessionId)) selfLabels.add(t.tab);
+			}
+			for (const r of mergedFinal) if (r.sessionId && caller.selfExclude.has(r.sessionId)) selfLabels.add(r.label);
+		}
 		const modelInput: BoardModelInput = {
 			records: mergedFinal,
 			...bundle.inputs,
+			...(caller.selfExclude?.size ? { excludeChangeSessionIds: caller.selfExclude } : {}),
+			...(selfLabels.size ? { excludeChangeLabels: selfLabels } : {}),
 		};
 		const model = buildBoardModel(modelInput);
 		const boardTick: BoardTick = {
@@ -1334,23 +1344,6 @@ class BoardState {
 		this.lastTick = boardTick;
 		this.lastKey = memoKey;
 		return boardTick;
-	}
-
-	/**
-	 * 锚定（T169 实例④根治形态）：基线推进消费**刚呈现的 model**——与呈现同帧，
-	 * 禁止「锚定另取一份账面」。pushBoard/tab_board 渲染成功即调本方法。
-	 * degraded 不锚定语义保留：countingUnavailable（台账不可读）时基线不动。
-	 */
-	anchorBaseline(model: BoardModel, text: string, opts?: { fingerprint?: string }): void {
-		if (model.input.countingUnavailable) return; // degraded: no anchor (fail-open only affects the fingerprint layer; ledger terminal-state authority is covered by overlay)
-		// Unique baseline advance point: the caller passes the exact text it just rendered/delivered.
-		lastBoardBaseline = {
-			text,
-			changeKey: changeKeyHash(model.changeSegs),
-			segs: model.changeSegs,
-			at: new Date().toISOString(),
-		};
-		if (opts?.fingerprint !== undefined) lastWakeFp = opts.fingerprint;
 	}
 
 	/** 测试/进程内复位（同 tickMs memo 清空）。 */
@@ -1469,12 +1462,12 @@ let lastSessionId: string | undefined;
 /** 最近一次推送时的 label→五态映射（门铃行带名：变化单名取差集，P3b）。 */
 let lastStates: Map<string, TabCounts> | undefined;
 /**
- * The single presentation baseline (inject-judge leg 1, BoardBaseline per design
- * §3.2). Replaces the former lastPushedBoardText/lastPushedChangeKey/lastPushedSegs
- * triple. Advanced at the unique point: after a successful send. Invalidated
- * (undefined) at session_start / tree-switch / reanchor; session_compact keeps
- * the baseline but sets the postCompact flag. S2 (idle) still reads this object
- * until leg 2 rewires it.
+ * The single presentation baseline (inject-judge, BoardBaseline per design §3.2).
+ * It is the only "what was delivered last" state for BOTH trigger lines. Advanced at
+ * the unique point: after a successful send; consumed without a send at the consume
+ * points (tab_board render success, steward's own spawn/close/ack/steer exits, idle
+ * anchoring tick). Invalidated (undefined) at session_start / tree-switch / reanchor;
+ * session_compact keeps the baseline but sets the postCompact flag.
  */
 let lastBoardBaseline: BoardBaseline | undefined;
 /** First user message after compaction: previous card no longer in context. */
@@ -1638,29 +1631,8 @@ export function currentViolationState(): ViolationState {
 	}
 }
 
-/**
- * 锚点②③支撑（2026-11-26 唤醒触发面收紧单）：boardExtension 内部指纹器与作用域
- * 解析器的模块级引用——tab_board 工具 / 自操作工具（tools/，不同模块）经此取
- * 当前指纹。注入未装载（纯函数层测试/旧宿主）时为 undefined，锚定静默跳过。
- */
-let wakeFingerprintOfRef:
-	| ((
-			p: Extract<ProjectionResult, { degraded: false }>,
-			labels: Set<string>,
-			scope?: BoardScope,
-	  ) => string)
-	| undefined;
-let currentWakeScopeRef: (() => BoardScope | undefined) | undefined;
+/** Active anomaly set scanner bridge (consume points ②③); set after the scanner is declared. */
 let activeAnomalyFingerprintsRef: (() => Set<string>) | undefined;
-
-/** 当前作用域（唤醒域口径，与 pushBoard 同源 resolveBoardScope；解析失败 undefined = 走全量指纹）。 */
-function currentWakeScope(): BoardScope | undefined {
-	try {
-		return currentWakeScopeRef?.();
-	} catch {
-		return undefined;
-	}
-}
 
 /** 测试面：复位锚点③引用（与 resetWakeGate 同族，防测试间泄漏）。 */
 /* ---- B 单 §2.3：队列 drain 生产接线（tools/spawn 注入 dispatch 适配器） ---- */
@@ -1675,51 +1647,22 @@ async function runQueuedDrain(): Promise<{ dequeued: number; marked: number }> {
 	return drainQueues(queueDispatchAdapter);
 }
 
-export function resetWakeAnchorsForTest(): void {
-	wakeFingerprintOfRef = undefined;
-	currentWakeScopeRef = undefined;
-}
-
-/**
- * 唤醒指纹基线（单 10 P0 判变单源化）：上次推送时的事件投影指纹。
- * undefined = 尚未锚定（首个合格 tick 锚定，不回溯轰炸）。
- */
-let lastWakeFp: string | undefined;
-
-/** 入向事件到达（旧双轨判变遗留 API）：单源化后不再参与唤醒判定。 */
+/** Legacy inbound-event counter (old dual-track wake gate, retired 2026-11-12): kept for API
+ *  compatibility only; it takes no part in injection judgment. */
 export function noteInboundEvent(): void {
 	inboundRevision++;
 }
 
 /**
- * 锚点③（2026-11-26 唤醒触发面收紧单）：管家自操作后取当前指纹推进基线——
- * spawn/close/ack/steer 各动作的机械层出口调用。作者免报：管家自己的动作引起的
- * 看板变化不算变化，自操作即销掉该次唤醒义务。动作出口处投影/异常集现势可能
- * 略滞后于事件写盘（emitEvent 同步 append，读侧 readProjection 每次现读，故
- * 出口取指纹已含本动作；异常集扫描窗口性滞后可接受——保守方向是「基线偏旧」，
- * 只会多锚定一次，不会漏唤醒）。
+ * Consume request (inject-judge design §3.2, "self-caused change is consumed at the
+ * source"): tab_board tool render success and the steward's own spawn/close/ack/steer
+ * exits. The frame is NOT computed here — ownership/liveness may still settle right
+ * after the action — instead the next pushBoard frame (the authoritative one, same
+ * snapshot as the judgment) becomes the baseline without any send.
  */
+let consumePending = false;
 export function anchorWakeBaseline(): void {
-	try {
-		const own = cachedOwnershipContext();
-		const labels = activeAnomalyFingerprintsRef?.() ?? new Set<string>();
-		// board-ledger-single-read 单（2026-11-30）：锚定读同一账面快照（与头部/行级/判变
-		// 键同一读点同参）——旧实现独立 readProjection 且 degraded return 基线不动，
-		// 事件写盘→投影可读的窗口期内锚定冻进旧指纹（tab_ack 后同回合+下一 tick 仍判
-		// 变化的实证根因）。账面读点降级不阻断：投影缺位时台账口径指纹照算（fail-open
-		// 只影响指纹的 unacked 层，台账终态权威序由 overlay 兜底）。
-		const snap = readBoardLedgerSnapshot(ownSessionId ?? lastSessionId ?? "unknown", {
-			...(ownSessionId ? { selfOrigin: ownSessionId } : {}),
-			selfProject: process.cwd(),
-		});
-		const p = snap.projection ?? { tabs: new Map<string, never>(), debts: [], degraded: false } as never;
-		const scope = currentWakeScope();
-		// 自伤豁免同源（假唤醒修复单 C）：自操作出口锚定用的投影与 idle tick 同款
-		// 豁免口径——否则出口锚定会把本动作的贡献冻结进基线，之后 tick 反而判变化。
-		lastWakeFp = wakeFingerprintOfRef?.(p as never, labels, scope);
-	} catch {
-		/* 锚定失败静默：下一 tick 照常判变 */
-	}
+	consumePending = true;
 }
 
 /** 本进程会话 id（index.ts receiveDelivery 自投递防线用）。 */
@@ -1815,38 +1758,12 @@ const GATE_TRACE_SUPPRESS_MS = 10 * 60_000;
 const gateSuppressLast = new Map<string, number>();
 const gateSuppressCount = new Map<string, number>();
 
-/**
- * 指纹快查（wake-gate-log-fix 单②，2026-11-29 用户拍板）：拦截侧落痕的前置判定——
- * 现算唤醒指纹（与 anchorWakeBaseline 同款口径：readProjection + 自伤豁免 + scope）
- * 与基线比对。false = 无实质翻转（后台 tick 噪声源头，零日志）；true = 真有变化
- * 被拦（值得落拦截记录）。投影降级/锚定前保守 false（首个合格 tick 自会锚定）。
- */
-function wakeChangePending(): boolean {
-	try {
-		if (lastWakeFp === undefined) return false;
-		const own = cachedOwnershipContext();
-		const labels = activeAnomalyFingerprintsRef?.() ?? new Set<string>();
-		// board-ledger-single-read 单（2026-11-30）：快查也走唯一读点（同参同源，
-		// 指纹与基线同一账面口径）。
-		const snap = readBoardLedgerSnapshot(ownSessionId ?? lastSessionId ?? "unknown", {
-			...(ownSessionId ? { selfOrigin: ownSessionId } : {}),
-			selfProject: process.cwd(),
-		});
-		if (!snap.projection) return false;
-		return wakeFingerprintOfRef?.(snap.projection, labels, currentWakeScope()) !== lastWakeFp;
-	} catch {
-		return false;
-	}
-}
-
 /** 测试复位：进程级判变状态（与 resetWakeBudget 同族）。 */
 export function resetWakeGate(): void {
 	inboundRevision = 0;
-	needsReanchor = false; // 重锚标记随测试复位（测试间互不泄漏）
 	lastStructureKey = "";
 	lastStates = undefined;
-	lastWakeFp = undefined;
-	resetWakeAnchorsForTest(); // 锚点②③桥接引用一并复位：测试间互不泄漏
+	consumePending = false;
 	lastUserInputAt = undefined; // 测试间互不污染（角色修复单②）
 	lastBoardBaseline = undefined; // presentation baseline (inject-judge leg 1)
 	postCompactPending = false; // compaction flag resets with the baseline
@@ -1863,13 +1780,6 @@ let sessionRef: {
 	getEntries(): unknown[];
 } | null = null;
 let ticker: ReturnType<typeof setInterval> | undefined;
-/**
- * 基线重锚标记（假唤醒修复单 A，2026-11-28）：呈现面基线重置点（tree-switch /
- * session_start / reanchor）同时需要重锚唤醒指纹——事件回调里拿不到现成指纹
- * （投影/行键提取器在下个 tick 才现算），用标记延迟到下个 tick：锚定不投（与
- * idle 线「首个 tick 只锚定基线」同 anchored 语义）。
- */
-let needsReanchor = false;
 
 export default function boardExtension(pi: ExtensionAPI) {
 	activePi = pi;
@@ -1890,7 +1800,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 	/* 压缩后冻结快照注入 + 贴尾门铃计数行 + boardSignatureOf「有没有变」门铃比对
 	 * 机制已整体退役（2026-11-26 看板取数面归一单①）：压缩后看板基线恢复交还
 	 * input 搭便车/idle 唤醒两条活取数线（assembleBoardWithTmux 现刷），「有没有变」
-	 * 由 wake 指纹 wakeFingerprintOf 独立承担。MSG_BOARD 渲染器保留（旧会话回放）。 */
+	 * change judgment is owned solely by the inject judge (judgeBoardInject). The
+	 * MSG_BOARD renderer stays (legacy session replay). */
 
 	/**
 	 * 唤醒指纹（单 10 P0 判变单源化，2026-11-12）：**事件投影单一来源**——
@@ -1902,125 +1813,29 @@ export default function boardExtension(pi: ExtensionAPI) {
 	 * 不经手也能看见；异常信号由 ctl/mailbox 现扫。快照来源行（无生命周期事件）
 	 * 的相位漂移不进指纹——它们的退场必有事件，否则是快照残留（S2 口径不认）。
 	 */
-	const wakeFingerprintOf = (
-		pr: Extract<ProjectionResult, { degraded: false }>,
-		anomalyLabels: Set<string>,
-		scope?: BoardScope,
-	): string => {
-		// 唤醒主体作用域（2026-11-23 三修⑤，「可见 ≠ 可打扰」）：行集过滤判定收敛在
-		// domain/filterWakeRowsByScope 纯函数（与 filterBoardRowsByScope 同尺），此处
-		// 只注入 registry label→project 反查。PM 默认域 = 本会话血缘；他项目工人/管家行
-		// 不进指纹（看板可见但不唤醒）。steward/none/global 维持全量指纹不变。
-		let projectByLabel: Map<string, string> | undefined;
-		let roleByLabelRef: Map<string, "pm" | "worker"> | undefined;
-		try {
-			projectByLabel = new Map(openRegistry(registryPath()).load().map((r) => [r.label, r.project]));
-			roleByLabelRef = new Map(
-				openRegistry(registryPath())
-					.load()
-					.filter((r) => r.role)
-					.map((r) => [r.label, r.role as "pm" | "worker"]),
-			);
-		} catch {
-			projectByLabel = undefined; // registry 不可读：行 project 缺失 = 不判血缘（保守不唤醒）
-			roleByLabelRef = undefined;
-		}
-		// origin-retire 单（2026-12-02）：事件面 project 反查兜底——registry 无行的
-		// 投影 tab（已退/他进程写的行）按 spawn/deliver 事件携带的 project 归属判定
-		//（事件流是审计真源；出身支退役后这是归属信息的第二来源）。
-		const eventProjectByLabel = new Map<string, string>();
-		for (const t of pr.tabs.values()) {
-			const evProject = (t as { project?: string }).project;
-			if (typeof evProject === "string" && evProject) eventProjectByLabel.set(t.tab, evProject);
-		}
-		const mergedProjectByLabel = projectByLabel
-			? new Map([...projectByLabel, ...[...eventProjectByLabel].filter(([k]) => !projectByLabel!.has(k))])
-			: eventProjectByLabel;
-		const rows = filterWakeRowsByScope([...pr.tabs.values()], {
-			scope,
-			ownSessionId,
-			...(mergedProjectByLabel.size ? { projectByLabel: mergedProjectByLabel } : {}),
-			// slug 撞名回归修复单：行身份回填——行归属由 registry 真路径决定，
-			// basename slug 撞调用者仓目录名不再把他项目工人误锚进本域指纹。
-			...(registryPath() ? { registryPath: registryPath() } : {}),
-		})
-			.map((t) => {
-				// ⑤ 他项目管家行血缘判据（2026-11-26 收紧单）：行 project/role 来自投影行
-				// 与 registry 反查，home/caller 来自当前作用域——与渲染面同源。
-				return wakeRowKey(
-					{
-						...t,
-						project: (t as { tab: string }).tab && mergedProjectByLabel.get((t as { tab: string }).tab),
-						role: roleByLabelRef?.get((t as { tab: string }).tab),
-					},
-					scope,
-					{
-						...(scope?.kind === "pm" ? { homeProject: scope.project } : {}),
-						...(ownSessionId ? { callerSessionId: ownSessionId } : {}),
-					},
-				);
-			})
-			.filter((k) => k !== "")
-			.sort();
-		// board-scope（单见 docs/DESIGN-final）→ 2026-11-23 三修⑤修订：水位行**不入指纹**。收窄域内
-		// 他项目行变化只在水位行计数体现，而水位行入指纹会把「可见不可打扰」又变成
-		// 「被唤醒」——语义冲突。水位行已整体退役（2026-11-24），该冲突随之消解（lastPushedBoardText
-		// 已含），指纹只认域内血缘行。
-		// 拍板重申（2026-11-23 唤醒域严格化 a）：异常信号集按域过滤——他项目来源的
-		// 异常信号不得进 PM 域指纹（否则他项目 err-burst 也翻转本会话指纹触发注入）。
-		// 判据同 filterWakeRowsByScope：信号 tab 项目 ∈ 本域，或 origin = 本会话。
-		const inScopeAnomalies = scope?.kind === "pm"
-			? filterAnomalyLabelsByScope(anomalyLabels, scope, mergedProjectByLabel)
-			: anomalyLabels;
-		return [...rows.sort(), `anom:${[...inScopeAnomalies].sort().join(",")}`].join("\n");
-	};
-
 	// 锚点②③（2026-11-26 唤醒触发面收紧单）：指纹器与作用域解析器向模块层桥接，
 	// 供 tab_board 工具（锚点②）与自操作工具出口（锚点③）同源取指纹。
-	wakeFingerprintOfRef = wakeFingerprintOf;
-	currentWakeScopeRef = (): BoardScope | undefined => {
-		try {
-			return resolveBoardScope({
-				tabMarkerPresent: dispatchedForm(selfTabRecordBySession(lastSessionId)),
-				stewardRef: resolveStewardRef((sessionRef?.getEntries?.() ?? []) as never),
-				registryRows: (() => {
-					try {
-						return openRegistry(registryPath()).load() as never;
-					} catch {
-						return [];
-					}
-				})(),
-				...(lastSessionId ? { callerSessionId: lastSessionId } : {}),
-			});
-		} catch {
-			return undefined;
-		}
-	};
 
 	/** 当前成立的异常信号指纹集（E2）：薄委托模块级 computeAnomalyLabels 唯一出口。 */
 	const activeAnomalyFingerprints = computeAnomalyLabels;
 
-	// 锚点②③桥接：异常集扫描器在声明之后回填（函数引用使用时才解引用，无 TDZ 问题）
-	activeAnomalyFingerprintsRef = activeAnomalyFingerprints;
+	// Consume points (anchorWakeBaseline) read the anomaly set through this bridge.
 
 	/**
-	 * 看板推送（v2，双触发点共用）：
-	 * - source="input"（S1 搭便车）：看板相对呈现面基线（lastPushedBoardText，与 idle 线共用）
-	 *   有变化才注入（2026-11-22 拍板呈现面去重；首见必投）；作为回复尾巴进上下文
-	 *   （triggerTurn:false）。无变化零注入。
-	 * - source="idle"（S2 空闲唤醒）：用户沉默 ≥ PI_PPS_IDLE_PUSH_MIN（tick 侧判定）
-	 *   **且**看板相对上次推送有变化 → 注入看板并起回合；无变化零动作（不烧 token）。
-	 *   唤醒预算（allowWakeTurn，S8）超限 → 不唤醒、不注入，基线不动，等下一次
-	 *   搭便车把变化带出（变化不丢）。
-	 *   基线（lastWakeFp）推进点全集 = 四锚点（2026-11-26 唤醒触发面收紧单）：
-	 *   ① pushBoard 注入成功（本函数尾部，两线共用）；② tab_board 工具渲染成功
-	 *   （tools/board.ts 经 anchorWakeBaseline）；③ 管家自操作 spawn/close/ack/steer
-	 *   出口（tools/* 经 anchorWakeBaseline——作者免报）；④ 空闲首 tick 锚定（下方）。
-	 *   注："有变化"由**两道**门禁合并判定——投影指纹（上面，事件面）+ 看板行
-	 *   相对上次投递（补录五十一，呈现面，见下方 wakeDeliveryForm）。后者修的是
-	 *   「收官静默期空唤醒」：回执/销读这类过程事件会把指纹翻转但看板行没变，
-	 *   此时起回合换来的只是一句「无变化」；且搭便车尾巴已把同一行带进过上下文。
-	 * 内容物只有看板：正文永不进入本函数（正文由 origin 按需 tab_history 拉取）。
+	 * Board push (two trigger lines, one judge — inject-judge design §3.3):
+	 * - source="input" (S1 hitchhike): judged by judgeBoardInject; injected as a
+	 *   non-turn tail (triggerTurn:false) when the verdict says inject.
+	 * - source="idle" (S2 idle wake): silence >= PI_PPS_IDLE_PUSH_MIN (tick side) plus
+	 *   the WHEN-gates below (anchoring tick, unattended, wake budget, violation tail);
+	 *   judgeBoardInject decides WHETHER to inject, as a turn. No change = no turn and
+	 *   no token burn. Budget exhaustion keeps the baseline untouched so the change is
+	 *   carried by the next eligible tick.
+	 * - The baseline (lastBoardBaseline) has one advance point: after a successful send
+	 *   (both lines). Consume points that advance without sending (lazy, at the next
+	 *   pushBoard frame): tab_board render
+	 *   success and the steward's own spawn/close/ack/steer exits (anchorWakeBaseline),
+	 *   plus the idle anchoring tick below.
+	 * Content is the board only: report bodies never enter this function.
 	 */
 	const pushBoard = async (ctx: { getSessionId(): string; getEntries(): unknown[] }, source: "input" | "idle", evidence?: string[]): Promise<void> => {
 		// 放行侧落痕基线采样（wake-gate-log-fix 单①）：进入即拍 prevSegs 快照——
@@ -2054,52 +1869,6 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// board-ledger-unify 单②：复用 collectRecords 下发的投影（唯一调用点），不再另读。
 		let proj: Extract<ProjectionResult, { degraded: false }> | undefined = collectedProj;
 		let projErr: string | undefined = collectedDegraded;
-		const fp = proj ? wakeFingerprintOf(proj, anomalyLabels, boardScope) : undefined;
-		// 唤醒门禁（单 10 P0 判变单源化）：idle 只认投影指纹——「有事发生了」才算变化。
-		// 旧双轨（entries 派生 sig 翻转 + 修订号升，须同时成立）拆除：跨进程 deliver
-		// 不经本进程会话即可见，任一轨失明不再可能静默吞掉唤醒。
-		if (process.env.PI_PPS_DEBUG === "1") console.error("[PF]", source, "fp=", (fp??"").slice(0,120), "last=", (lastWakeFp??"").slice(0,120));
-		if (source === "idle" && !evidence?.length) {
-			if (!proj) {
-				logWakeGate(`gate-error:${projErr ?? "unknown"}`);
-				return; // 变化不丢：基线不动，投影恢复后同一变化照常带出
-			}
-			// 基线重锚（假唤醒修复单 A）：呈现面基线被重置（tree-switch/session_start/
-			// reanchor）后的第一个 idle tick 只锚定基线不投——否则「从未推送过」首见
-			// 必投会把陈旧变化当新变化（19:00 假唤醒根因②）。锚定语义与首个 tick 相同。
-			if (needsReanchor) {
-				needsReanchor = false;
-				lastWakeFp = fp!;
-				lastStates = countsStateOf(records, { ownership });
-				logWakeGate("anchored:reanchor", fp!);
-				return;
-			}
-			// 首个 tick 只锚定基线（不拿「从未推送过」当变化——否则会话一空闲就假唤醒）
-			if (lastWakeFp === undefined) {
-				lastWakeFp = fp!;
-				lastStates = countsStateOf(records, { ownership });
-				logWakeGate("anchored", fp!);
-				return;
-			}
-			if (fp === lastWakeFp) {
-				// 无实质变化：不唤醒不烧 token（基线即现势，无需推进）
-				logWakeGate("no-change", fp);
-				return;
-			}
-			// 无人值守门禁（C 单，2026-11-30 用户拍板，替代前台门禁）：显式声明——off
-			// 永不注入（不管焦点、不管沉默多久）；on 且沉默 ≥ 阈且有变化 → 注入。
-			// 判在锚定之后：off 期间锚点④照常锚定基线（只挡注入，不挡锚定），
-			// 「变化不丢」语义即切 on 后第一个合格 tick 仍能带出积压变化。
-			if (!isUnattended()) {
-				await logGateBlocked("unattended-gate:off", "idle", ctx);
-				return;
-			}
-			// 有变化 → 走下方推送（预算限流在发送前判定）
-		}
-		// 呈现面判变（补录五十一，**渲染后**才判）：idle 线走到这里 = 指纹已翻转（或 evidence
-		// 直推），但看板**行本身**可能没变（回执/销读这类过程事件）——那种情况下不再起回合，
-		// 最多当一次免检尾巴；本回合已投过则彻底静默。见 wakeDeliveryForm 三选一注释。
-		let form: "turn" | "tail" | "silent" = "turn";
 		// 注入线零拼参数（board-inject-parity 单结构归一）：与装配体同源消费同一
 		// renderInputs 完整参数集（assembleRenderInputs 唯一出口）——本会话三件套/
 		// 异常集/序号列/归属模型与装配线逐字节同参，漏传病灶物理消灭。
@@ -2115,23 +1884,37 @@ export default function boardExtension(pi: ExtensionAPI) {
 		const now = new Date().toISOString();
 		const changeSegs = t.model.changeSegs;
 		const changeKey = changeKeyHash(changeSegs);
-		if (source === "idle" && !evidence?.length) {
-			// blank = 看板无活窗无欠账（用户自己已销账）：永不起回合——无信息可读，起回合就是噪音。
-			// 行集合与 renderBoard 同源（boardZones 两区），故「行非空」⇔ 看板不是空白行。
-			// blank 判定与渲染同源（I2）：model.zones 本帧产物（旧 boardZones 独立现算退役）。
-			const blank = t.model.zones.live.length + t.model.zones.debt.length === 0;
-			form = wakeDeliveryForm({ boardText: blank ? "" : line, lastPushed: lastBoardBaseline?.text, tailSentThisTurn, changeKey, lastPushedChangeKey: lastBoardBaseline?.changeKey });
-			if (form !== "turn") {
-				// 指纹变了但呈现面没变：免检尾巴 / 彻底静默，两条都留痕（可归因，带段级 diff）
-				logWakeGate(form === "tail" ? "no-change:tail" : "no-change:pushed", fp, "idle", { prev: lastBoardBaseline?.segs ?? changeSegs, next: changeSegs });
-			}
-		}
-		if (form === "silent") {
-			// 收官静默期正确形态：用户没说话、世界没变化 → 不注入、不唤醒、不烧 token。
-			// 指纹基线照旧推进（本 tick 的变化已无从可带；下次真变化另有一次指纹翻转）。
-			if (fp !== undefined) lastWakeFp = fp;
+		// inject-judge leg 2 (design §3.3): the projection fingerprint no longer gates
+		// delivery; the idle line asks the same judgeBoardInject as S1. Only WHEN-gates
+		// remain here; the frame is rendered first so the anchoring tick can consume it.
+		// Pending consume request: this frame becomes the baseline and nothing is sent.
+		if (consumePending) {
+			consumePending = false;
+			lastBoardBaseline = { text: "", changeKey, segs: changeSegs, at: new Date().toISOString() };
 			lastStates = countsStateOf(records, { ownership });
-			return;
+			logWakeGate("anchored", undefined, "tool", { prev: changeSegs, next: changeSegs });
+			if (source === "idle") return;
+		}
+		if (source === "idle" && !evidence?.length) {
+			if (!proj) {
+				logWakeGate(`gate-error:${projErr ?? "unknown"}`);
+				return; // change is not lost: baseline untouched, re-judged once the projection recovers
+			}
+			// Anchoring tick (a WHEN-gate, not a change judgment): the first idle tick
+			// after session_start / tree-switch / reanchor consumes the current frame as
+			// baseline and delivers nothing, so stale state is never reported as new.
+			if (lastBoardBaseline === undefined) {
+				lastBoardBaseline = { text: line, changeKey, segs: changeSegs, at: new Date().toISOString() };
+				lastStates = countsStateOf(records, { ownership });
+				logWakeGate("anchored", undefined, "idle", { prev: changeSegs, next: changeSegs });
+				return;
+			}
+			// Unattended gate (C unit, 2026-11-30): off never injects; anchored baseline
+			// stays current so the backlog is carried out once switched back on.
+			if (!isUnattended()) {
+				await logGateBlocked("unattended-gate:off", "idle", ctx);
+				return;
+			}
 		}
 		// 唤醒尾巴（补录五十二）：违规降级门落时不给「继续硬扛」的许可，改写限派单/只读。
 		// 门只作用于 idle 线（用户真实输入起的回合永不拦）；门落留痕 wake-gate `violation-gate:N`。
@@ -2142,79 +1925,65 @@ export default function boardExtension(pi: ExtensionAPI) {
 			const vg = violationGateOutcome();
 			if (vg) {
 				violationTail = vg.hint;
-				logWakeGate(vg.reason, fp, "idle");
+				logWakeGate(vg.reason, undefined, "idle");
 			}
 		}
 		try {
-			// 挂尾拼装：纪律回顾尾巴已退役；idle turn 形态带 violationTail，其余形态不加尾。
-			const tailText = source === "idle" ? violationTail : undefined;
+			// Single judge for both trigger lines (inject-judge leg 2, design §3.1/§3.3):
+			// identical input shape for S1 and S2; the caller never overrides the verdict.
+			// The idle line starts a turn, so an S1 tail sent earlier in this turn does not
+			// count as "already injected" for it (the wake message opens a new turn).
+			const verdict = judgeBoardInject({
+				rendered: line,
+				changeKey,
+				last: lastBoardBaseline,
+				flags: {
+					sameTurnPushed: source === "input" && tailSentThisTurn,
+					postCompact: postCompactPending,
+					evidence: Boolean(evidence?.length),
+				},
+			});
+			// Trace: verdict:<reason> + segment diff on changed. Diff comes from the
+			// SAME segment set the judgment used (changeSegs = model.changeSegs, I2).
+			if (!verdict.inject) {
+				// The idle line keeps its historical "no-change" reason (grep surface).
+				logWakeGate(source === "idle" && verdict.reason === "no-change" ? "no-change" : `verdict:${verdict.reason}`, undefined, source, { prev: lastBoardBaseline?.segs ?? changeSegs, next: changeSegs });
+				lastStates = countsStateOf(records, { ownership });
+				return;
+			}
 			if (source === "idle") {
-				if (form === "tail") {
-					// 免检尾巴：定制卡 + triggerTurn:false（不新开回合、不消耗唤醒预算）
-					const tailContent = line;
-					(activePi ?? pi).sendMessage(
-						{ customType: MSG_COUNTS, content: tailContent, display: true, details: { at: now, source, tail: true } },
-						{ triggerTurn: false },
+				// Wake turn (the only budget-consuming channel): budget is a WHEN-gate,
+				// judged before the send; baseline untouched when suppressed.
+				if (!allowWakeTurn()) {
+					emitEvent(
+						{
+							type: "wake-suppressed",
+							reason: "budget",
+							source,
+							signature: changeKey.slice(0, 200),
+							by: "board",
+						},
+						{ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT },
 					);
-					tailSentThisTurn = true;
-					lastBoardBaseline = { text: line, changeKey, segs: changeSegs, at: now }; // baseline advances at the unique send-success point (leg 1)
-				} else {
-					if (!allowWakeTurn()) {
-						// 单 1 必修 6：唤醒被预算抑制也要留痕（到了、有变化、但没醒——可归因）
-						emitEvent(
-							{
-								type: "wake-suppressed",
-								reason: "budget",
-								source,
-								signature: (fp ?? "").slice(0, 200),
-								by: "board",
-							},
-							{ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT },
-						);
-						return; // S8 超限：不唤醒不注入，基线不动（下次搭便车带出）
-					}
-					(activePi as unknown as { sendUserMessage?: (c: string, o?: unknown) => void })?.sendUserMessage?.(
-						`${line}\n${tailText}`,
-						{ deliverAs: "followUp" },
-					);
-					lastBoardBaseline = { text: line, changeKey, segs: changeSegs, at: now }; // baseline advances at the unique send-success point (leg 1)
-				}
-			} else {
-				// S1 hitchhike line (inject-judge leg 1, design §3.3): the input branch
-				// calls judgeBoardInject — the 72eab76 "re-push every real message"
-				// block is physically deleted. Delivery form stays a non-turn tail
-				// (triggerTurn:false); the baseline advances only after a successful
-				// send, at the unique advance point below.
-				const verdict = judgeBoardInject({
-					rendered: line,
-					changeKey,
-					last: lastBoardBaseline,
-					flags: {
-						sameTurnPushed: tailSentThisTurn,
-						postCompact: postCompactPending,
-						evidence: Boolean(evidence?.length),
-					},
-				});
-				// Trace: verdict:<reason> + segment diff on changed (merged into the
-				// existing logWakeGate channel; no new log route). Diff comes from the
-				// SAME segment set the judgment used (changeSegs = model.changeSegs, I2).
-				if (!verdict.inject) {
-					logWakeGate(`verdict:${verdict.reason}`, fp, "input", { prev: lastBoardBaseline?.segs ?? changeSegs, next: changeSegs });
-					lastStates = countsStateOf(records, { ownership });
 					return;
 				}
+				(activePi as unknown as { sendUserMessage?: (c: string, o?: unknown) => void })?.sendUserMessage?.(
+					`${line}\n${violationTail}`,
+					{ deliverAs: "followUp" },
+				);
+			} else {
+				// S1 hitchhike line: non-turn tail (triggerTurn:false).
 				const content = evidence?.length ? `${line}\n${evidence.join("\n")}` : line;
 				(activePi ?? pi).sendMessage(
 					{ customType: MSG_COUNTS, content, display: true, details: { at: now, source } },
 					{ triggerTurn: false },
 				);
-				// Baseline advance is the unique point, AFTER a successful send; the
-				// post-compact flag is consumed by this injection.
-				lastBoardBaseline = { text: line, changeKey, segs: changeSegs, at: now };
-				postCompactPending = false;
 				tailSentThisTurn = true;
-				logWakeGate(`verdict:${verdict.reason}:pushed`, fp, "input", { prev: lastBoardBaseline.segs, next: changeSegs });
 			}
+			// Baseline advance is the unique point, AFTER a successful send (both lines);
+			// the post-compact flag is consumed by this injection.
+			lastBoardBaseline = { text: line, changeKey, segs: changeSegs, at: now };
+			postCompactPending = false;
 		} catch (e) {
 			/* stale：放弃（下个 tick/消息重判），留痕可归因；基线不动（变化不丢） */
 			const msg = e instanceof Error ? e.message : String(e);
@@ -2240,7 +2009,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			const anchorCase = prevSegsAtEntry === undefined;
 			logWakeGate(
 				anchorCase ? "pushed:anchor" : "pushed",
-				fp,
+				undefined,
 				source,
 				{ prev: prevSegs ?? changeSegs, next: changeSegs },
 				anchorCase
@@ -2252,8 +2021,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 							: diffSegs.join(" · ").slice(0, 180),
 				);
 		}
-		// 注入成功即推进基线（含唤醒指纹）；异常呈现登记催办时钟（首报时刻，不随重复推送重置）
-		if (fp !== undefined) lastWakeFp = fp;
+		// Injection succeeded: refresh the per-row counts snapshot (anomaly clock below).
 		lastStates = countsStateOf(records, { ownership });
 		try {
 			const liveRoot = process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT;
@@ -2276,17 +2044,29 @@ export default function boardExtension(pi: ExtensionAPI) {
 	};
 
 	/**
-	 * 拦截侧降噪落痕（wake-gate-log-fix 单②，2026-11-29 用户拍板）：拦截分支不再
-	 * 每 tick 盲记——先指纹快查（wakeChangePending），无实质翻转零日志（后台窗
-	 * 每 90s 一条门禁噪声的根因）；真翻转才落拦截记录并附段级 diff
-	 * （段集与判定同源：lastPushedSegs 基线 vs 现算，同 pushBoard 判定口径取数），
-	 * 同 reason 连续拦截按 10 分钟节流（每条带 suppressed=N）。
+	 * Blocked-side noise reduction (wake-gate-log-fix unit ②): a blocked branch does not
+	 * log on every tick — the current frame is compared with the baseline first and an
+	 * unchanged board leaves zero log; a real change is logged with the segment diff
+	 * (same frame as the judgment: model.changeSegs), throttled per reason.
 	 */
 	const logGateBlocked = async (reason: string, source: "idle" | "input", ctx?: { getSessionId(): string; getEntries(): unknown[] }): Promise<void> => {
 		try {
 			const key = reason.split(":")[0] ?? reason;
-			if (!wakeChangePending()) {
-				gateSuppressCount.delete(key); // 无翻转：噪声清零（不累计 suppress）
+			// diff segment set: same source as the judgment (baseline segs vs the current frame).
+			// No baseline yet (before the anchoring tick) or frame failure: no segments, reason only.
+			let segs: { prev: BoardChangeSegments; next: BoardChangeSegments } | undefined;
+			if (ctx && lastBoardBaseline) {
+				try {
+					const caller = resolveCallerIdentity(ctx.getSessionId(), ...(lastSessionId ? [{ lastSessionId }] : []));
+					const frame = await boardState.tick(ctx.getEntries(), caller.sid, {
+						...(caller.selfExclude?.size ? { excludeDeliverSessionIds: caller.selfExclude } : {}),
+						...(caller.selfOrigin ? { selfOrigin: caller.selfOrigin } : {}),
+					});
+					segs = { prev: lastBoardBaseline.segs, next: frame.model.changeSegs };
+				} catch { /* frame failure: no diff to attach */ }
+			}
+			if (!segs || changeKeyHash(segs.next) === lastBoardBaseline!.changeKey) {
+				gateSuppressCount.delete(key); // no change: noise reset (no suppress accumulation)
 				return;
 			}
 			const now = Date.now();
@@ -2297,21 +2077,6 @@ export default function boardExtension(pi: ExtensionAPI) {
 			}
 			gateSuppressLast.set(key, now);
 			gateSuppressCount.set(key, 0);
-			// diff 段集：与判定同源（lastPushedSegs 基线 vs 现算，取数同 pushBoard）。
-			// 基线缺失（锚定前）或现算失败：无段集，仅落 reason+suppressed。
-			let segs: { prev: BoardChangeSegments; next: BoardChangeSegments } | undefined;
-			if (ctx && lastBoardBaseline) {
-				try {
-					// S2 c8：拦截侧 diff 段集也走 State.tick 同帧 model.changeSegs（I2——
-					// 旧独立 boardChangeSegments(records) 现算退役）。
-					const caller = resolveCallerIdentity(ctx.getSessionId(), ...(lastSessionId ? [{ lastSessionId }] : []));
-					const frame = await boardState.tick(ctx.getEntries(), caller.sid, {
-						...(caller.selfExclude?.size ? { excludeDeliverSessionIds: caller.selfExclude } : {}),
-						...(caller.selfOrigin ? { selfOrigin: caller.selfOrigin } : {}),
-					});
-					segs = { prev: lastBoardBaseline.segs, next: frame.model.changeSegs };
-				} catch { /* 现算失败：无 diff 可附 */ }
-			}
 			logWakeGate(reason, undefined, source, segs, suppressed > 0 ? `suppressed=${suppressed}` : undefined);
 		} catch { /* 拦截留痕失败静默：不打断主流程 */ }
 	};
@@ -2336,9 +2101,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 拒触原因由 handlers 侧留痕。
 		if (reanchorRetry && ownSessionId && ownSessionId !== (ownWindowId ? reanchorRowSid() : undefined)) {
 			if (reanchorRetry()) {
-				lastBoardBaseline = undefined; // row set changed: presentation baseline re-anchored, stale fingerprint must not misjudge
+				lastBoardBaseline = undefined; // row set changed: the next idle tick re-anchors on the fresh frame
 				postCompactPending = false;
-				needsReanchor = true; // 指纹基线同步重锚（假唤醒修复单 A）
 			}
 		}
 		const ctx = sessionRef;
@@ -2399,8 +2163,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 		unified.resetFlag();
 		lastStates = undefined;
 		lastStructureKey = "";
-		lastWakeFp = undefined; // 新会话基线：既有入向事件不回溯唤醒（首个合格 tick 锚定）
 		lastBoardBaseline = undefined; // new session baseline: do not inherit the previous session's rows
+		consumePending = false;
 		postCompactPending = false;
 		tailSentThisTurn = false;
 		// 本窗 windowId（2026-11-23 三修②安全网）：ticker 重锚补试定位本窗行用；
@@ -2483,7 +2247,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 	 // + renderInitialMessages），但滚动区历史渲染输出残留——旧看板卡越积越多（2026-11-28
 	 // 用户拍板「污染当前窗口要修」）。扩展侧可感知：内核 navigateTree 成功后 emit
 	 // session_tree {newLeafId, oldLeafId}（core/extensions/types.d.ts:651/:1175）。
-	 // 处置：重置呈现面基线（lastPushedBoardText=undefined）——切回后首条真人消息
+	 // Disposition: reset the presentation baseline (lastBoardBaseline=undefined) so the
 	 // 搭便车必重投一次现势看板（变化不丢，去重不会静默吞掉切树后的现势态）；
 	 // newLeafId===oldLeafId（同节点，内核已有短路但防御式判等）不动作。
 	pi.on("session_tree", (event) => {
@@ -2491,12 +2255,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 		lastBoardBaseline = undefined; // tree switch: baseline reset — first message after switching re-injects
 		postCompactPending = false;
 		tailSentThisTurn = false;
-		// A（假唤醒修复单，2026-11-28）：切树后同步重锚唤醒指纹基线——原样只清呈现面
-		// 基线，若后续 tick 全走 no-change 早退，基线停在 undefined，下一次指纹翻转
-		// 被 wakeDeliveryForm「lastPushed===undefined → 首见必投」判成 turn（19:00 假
-		// 唤醒根因②）。等价实现：标记 needsReanchor，下个 tick 锚定不投（与 idle 线
-		// 「首个 tick 只锚定基线」同 anchored 语义——变化不丢，只丢「陈旧变化当新变化」）。
-		needsReanchor = true;
+		// The next idle tick finds no baseline and anchors on the fresh frame (delivers
+		// nothing), so a stale change is never reported as a new one.
 		logWakeGate("tree-switch:baseline-reset", undefined, "session_tree");
 	});
 

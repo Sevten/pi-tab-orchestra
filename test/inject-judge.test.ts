@@ -72,7 +72,7 @@ test("no-change: changeKey identical → no inject even though rendered text dif
 	assert.deepEqual(v, { inject: false, reason: "no-change" });
 });
 
-test("gate 2 support: caller inject decision must equal judgeBoardInject().inject (S1 line covered; S2 side left as todo for leg 2)", () => {
+test("gate 2 support: caller inject decision must equal judgeBoardInject().inject (both lines; behavioral parity lock lives in inject-judge-2.test.ts)", () => {
 	// Leg 1 scope: S1 (input) line routes through this function exclusively.
 	// Leg 2 todo: same identity check for the S2 (idle) line.
 	for (const sameTurn of bools)
@@ -84,6 +84,6 @@ test("gate 2 support: caller inject decision must equal judgeBoardInject().injec
 						// Reference (identity): the inject decision IS the judge output.
 						assert.equal(expected.inject, judgeBoardInject({ rendered: "frame", changeKey, last, flags: { sameTurnPushed: sameTurn, postCompact, evidence } }).inject);
 					}
-	// S2 side: leg 2 wires the idle line through the same judge.
-	test.todo("S2 (idle) caller inject ≡ judgeBoardInject().inject — leg 2");
+	// S2 side: wired through the same single call site (inject-judge leg 2);
+	// see inject-judge-2.test.ts for the behavioral and structural parity lock.
 });

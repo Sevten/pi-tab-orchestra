@@ -91,6 +91,12 @@ export interface BoardModelInput {
 	countingUnavailable?: string;
 	identityOf?: (label: string) => IdentityTag;
 	unattended?: boolean;
+	/** Sessions whose deliveries are self-produced: their rows stay rendered but do
+	 *  not contribute to the change key (P0 self-wake guard, inject-judge leg 2). */
+	excludeChangeSessionIds?: ReadonlySet<string>;
+	/** Labels of the caller's own rows (session-id backfill may be missing on legacy
+	 *  snapshot rows): excluded from the change key, still rendered. */
+	excludeChangeLabels?: ReadonlySet<string>;
 	/** 护栏临时放开标记（/guard-off 单）：窗未过期时置位，呈现层头部显「护栏放开」。 */
 	guardOff?: boolean;
 	anomalyLabels?: Set<string>;
@@ -133,7 +139,16 @@ export function buildBoardModel(input: BoardModelInput): BoardModel {
 		// 引用形态判据与 board-render.ts renderBoard 内 slimBySession 逐字同源
 		isForeignPmRoleRowByLabels(r, input.foreignPmSessionMap, input.homeProject);
 	const headerFace = view.filter((r) => !isForeign(r));
-	const changeSegs = boardChangeSegments(input.records, input.ownership, {
+	// P0 self-wake guard: self-produced deliveries never count as world changes.
+	// Rows stay rendered (zones above); only the change key ignores them.
+	const selfSids = input.excludeChangeSessionIds;
+	const selfLabels = input.excludeChangeLabels;
+	const isSelfRow = (r: TabRecord): boolean =>
+		Boolean((r.sessionId && selfSids?.has(r.sessionId)) || (r.label && selfLabels?.has(r.label)));
+	const keyRecords = (selfSids && selfSids.size > 0) || (selfLabels && selfLabels.size > 0)
+		? input.records.filter((r) => !isSelfRow(r))
+		: input.records;
+	const changeSegs = boardChangeSegments(keyRecords, input.ownership, {
 		...(input.homeProject !== undefined ? { homeProject: input.homeProject } : {}),
 		...(input.foreignPmRegistryPath ? { registryPath: input.foreignPmRegistryPath } : {}),
 		...(input.countingUnavailable ? { countingUnavailable: input.countingUnavailable } : {}),
