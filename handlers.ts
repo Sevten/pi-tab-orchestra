@@ -122,7 +122,7 @@ import {
 } from "./domain/violation-state.ts";
 import { deliverOnSettle, findOriginSessionFile, selfDeliverSuppressed } from "./delivery/delivery.ts";
 import { homedir } from "node:os";
-import { processDownlinkTx, writePendingMarker, writeConfirmMarker, reconcilePendingMarkers, downlinkAlreadyInjected } from "./delivery/downlink-transaction.ts";
+import { processDownlinkTx, writePendingMarker, writeConfirmMarker, writeRevokeMarker, reconcilePendingMarkers, downlinkAlreadyInjected } from "./delivery/downlink-transaction.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
 import { releaseSessionLock } from "./domain/liveness.ts";
 import {
@@ -1131,6 +1131,17 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 							finish(() => reject(err instanceof Error ? err : new Error(String(err))));
 						}
 					});
+				},
+				// revoke 第四态修复单（2026-12-07）：origin 撤回未消费下行时经 ctl 通知本
+				// tab 落 dl-revoke 会话标记（append-only，持久在会话 jsonl）。零 LLM 零状态：
+				// 注入痕迹判定（downlinkInjectionState）据 revoked 收口 pending——不重注入、
+				// 不再 claim 重投。撤回通道（CHARTER-PM §四）改写已发任务书前的收口一步。
+				revokePending: (downlinkId) => {
+					writeRevokeMarker(pi, downlinkId);
+					emitEvent(
+						{ type: "revoke", subtype: "session-marker", sessionId: s.mySessionId, downlinkId, by: "tab" },
+						{ stateRoot: resolveStateRoot() },
+					);
 				},
 			});
 			s.ctlServer.start();

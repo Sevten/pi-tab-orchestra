@@ -27,6 +27,14 @@ import { emitEvent } from "../core/events.ts";
 export const DL_PENDING_ENTRY = "dl-pending";
 /** 注入核销自定义条目类型（turn_start 确认消息已进入会话历史后落）。 */
 export const DL_CONFIRM_ENTRY = "dl-confirm";
+/**
+ * 撤销自定义条目类型（revoke 第四态修复单 2026-12-07）：unconsumed 撤回时在
+ * 会话 entries 侧追加（append-only），指向被撤回的 pending 标记。消息若还在
+ * followUp 队列里（已注入未落地），落地判定（messageTextInEntries）永远为假、
+ * confirm 永远不会核销；本标记让注入痕迹判定把该 pending 视为「已处理」，
+ * 防 tick 重注入 / claim 重投破坏零感知。
+ */
+export const DL_REVOKE_ENTRY = "dl-revoke";
 
 /** 会话条目最小形状（本模块只关心 type/customType/data/message）。 */
 export interface EntryLike {
@@ -45,11 +53,29 @@ export interface DlMarkerData {
 	text?: string;
 }
 
+/** revoke 条目的 data 形状（指向被撤回的 pending 标记；downlinkId 即被撤回的下行 id）。 */
+export interface DlRevokeMarkerData {
+	downlinkId: string;
+	at: string;
+}
+
 export function collectConfirmedIds(entries: readonly EntryLike[]): Set<string> {
 	const out = new Set<string>();
 	for (const e of entries) {
 		if (e?.type === "custom" && e.customType === DL_CONFIRM_ENTRY) {
 			const d = e.data as DlMarkerData | undefined;
+			if (d && typeof d.downlinkId === "string") out.add(d.downlinkId);
+		}
+	}
+	return out;
+}
+
+/** 会话 entries 里已撤销（dl-revoke 标记）的 downlinkId 集合（纯函数）。 */
+export function collectRevokedIds(entries: readonly EntryLike[]): Set<string> {
+	const out = new Set<string>();
+	for (const e of entries) {
+		if (e?.type === "custom" && e.customType === DL_REVOKE_ENTRY) {
+			const d = e.data as DlRevokeMarkerData | undefined;
 			if (d && typeof d.downlinkId === "string") out.add(d.downlinkId);
 		}
 	}
@@ -96,6 +122,8 @@ export interface DownlinkInjectionState {
 	landed: boolean;
 	/** 已有 pending 注入标记（上一 tick/上一实例已尝试注入、待核销）。 */
 	pending: boolean;
+	/** 已撤销（dl-revoke 标记在场）：注入被派方作废，任何路径不得再投（revoke 第四态修复单）。 */
+	revoked: boolean;
 }
 
 /** 按会话 entries 判定某 downlink 的注入痕迹状态（claim/poll 两条路径共用）。 */
@@ -104,13 +132,14 @@ export function downlinkInjectionState(entries: readonly EntryLike[], downlinkId
 		confirmed: collectConfirmedIds(entries).has(downlinkId),
 		landed: messageTextInEntries(entries, text),
 		pending: lastPending(entries, downlinkId) !== null,
+		revoked: collectRevokedIds(entries).has(downlinkId),
 	};
 }
 
 /** 是否已有同 downlinkId 的注入痕迹（pending/confirm/正文任一在即视为已注入，防双投）。 */
 export function downlinkAlreadyInjected(entries: readonly EntryLike[], downlinkId: string, text: string): boolean {
 	const st = downlinkInjectionState(entries, downlinkId, text);
-	return st.confirmed || st.landed || st.pending;
+	return st.confirmed || st.landed || st.pending || st.revoked;
 }
 
 /** 注入执行器（生产 = pi.sendUserMessage(followUp)）。抛错/拒绝即注入失败。 */
@@ -165,6 +194,21 @@ export function processDownlinkTx(
 	if (inj.confirmed) {
 		if (opts.pending(dl.id)) opts.discard(dl.id);
 		return { downlinkId: dl.id, state: "consumed", reason: "already-confirmed" };
+	}
+	// 已撤销（revoke 第四态）：派方已作废该下行——tick 直接丢弃队列文件（如有），
+	// 不注入不重注入（零感知）；残留 pending 标记由 dl-revoke 条目收口。
+	if (inj.revoked) {
+		if (opts.pending(dl.id)) opts.discard(dl.id);
+		opts.emit({
+			type: "downlink",
+			subtype: "skip",
+			sessionId: dl.targetSessionId,
+			tab: dl.sender.label,
+			downlinkId: dl.id,
+			by: "origin-poll",
+			note: "revoked-skip",
+		});
+		return { downlinkId: dl.id, state: "consumed", reason: "revoked" };
 	}
 	if (inj.landed) {
 		// 消息已落地但核销标记缺失（注入后进程在 turn 核销前重启）：
@@ -247,9 +291,21 @@ export function writeConfirmMarker(pi: AppendEntryLike, downlinkId: string, now 
 }
 
 /**
+ * revoke 落盘（revoke 第四态修复单 2026-12-07）：unconsumed 撤回路径在会话
+ * entries 侧追加 dl-revoke 条目，让注入痕迹判定把该 pending 视为已处理——
+ * 消息若还挂在 followUp 队列（已注入未 landed），confirm 不会核销，没有本
+ * 标记 tick 会重注入（零感知破功）。幂等：重复 append 只是无害的重复证据。
+ */
+export function writeRevokeMarker(pi: AppendEntryLike, downlinkId: string, now = new Date()): void {
+	pi.appendEntry(DL_REVOKE_ENTRY, { downlinkId, at: now.toISOString() } satisfies DlRevokeMarkerData);
+}
+
+/**
  * agent_start / turn_start 机械核销：仅当会话 entries 里真出现该 pending
  * 标记存证的注入正文（用户消息）才补写 confirm（幂等）。零 LLM。误吞的
  * 消息不会被核销——留在 pending，交由 tick 的 mayReinject 门重注入。
+ * 已撤销（dl-revoke 在场）的 pending 跳过：撤回后正文永不落地是预期形态，
+ * 不核销也不重注入。
  */
 export function reconcilePendingMarkers(
 	pi: AppendEntryLike,
@@ -262,6 +318,8 @@ export function reconcilePendingMarkers(
 		if (e?.type !== "custom" || e.customType !== DL_PENDING_ENTRY) continue;
 		const d = e.data as DlMarkerData | undefined;
 		if (!d || typeof d.downlinkId !== "string" || confirmed.has(d.downlinkId)) continue;
+		// 已撤销的 pending：不核销（正文不该落地），reconcile 视为已收口。
+		if (collectRevokedIds(entries).has(d.downlinkId)) continue;
 		// 落地判据：会话里有含存证正文的用户消息。无 text 存证的旧标记
 		// （理论不存在，保守跳过）不核销，交给 tick 主路径收口。
 		if (d.text && messageTextInEntries(entries, d.text)) {
