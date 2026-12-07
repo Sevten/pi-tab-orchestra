@@ -441,7 +441,7 @@ export function filterWakeRowsByScope<
 			project: scope.project,
 			role: "pm",
 		},
-		productionFacts(), // OWN_WORKER：registry 行 originSessionId 主源 + 投递台账次级源
+		productionFacts(), // OWN_WORKER: registry row originSessionId primary + delivery ledger secondary
 		opts.registryPath,
 	);
 	return base.filter((t) => {
@@ -493,7 +493,7 @@ export function filterBoardRowsByScope<
 			project: home,
 			role: "pm",
 		},
-		productionFacts(), // OWN_WORKER：registry 行 originSessionId 主源 + 投递台账次级源
+		productionFacts(), // OWN_WORKER: registry row originSessionId primary + delivery ledger secondary
 		opts.registryPath,
 	);
 	const filtered = rows.filter((r) => {

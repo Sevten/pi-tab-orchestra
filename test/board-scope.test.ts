@@ -106,12 +106,13 @@ test("作用域分档：派遣标记 + 不可靠角色记录 → 仍 worker（�
 	assert.deepEqual(scope, { kind: "worker", project: DEMO });
 });
 
-test("取数域过滤：PM 默认域 = 本项目行 ∨ 本会话派出行（registry-project-truth 单：血缘主源回归）", () => {
+test("board filter: PM scope = own-project rows OR rows dispatched by this session (registry-project-truth single: row lineage primary)", () => {
 	const rows = [
 		{ project: DEMO, originSessionId: "P" },
-		// 他项目行但出身 = 本会话：dispatch 血缘（OWN_WORKER）→ 可见（2026-12-08 改判；
-		// 旧「出身支退役」表述随 registry-project-truth 单失效——拉模式后台账缺席时
-		// 行血缘是唯一可见判据）。
+		// Foreign-project row but dispatched by this session: dispatch lineage
+		// (OWN_WORKER) => visible (2026-12-08 ruling; the old "origin branch
+		// retired" wording is superseded by the registry-project-truth single -
+		// row lineage is the only visibility key when no ledger exists).
 		{ project: "/opt/workspace/projects/other/", originSessionId: "P" },
 		{ project: "/opt/workspace/projects/other", originSessionId: "Q" }, // 纯他项目行 → 过滤
 	];
@@ -176,7 +177,7 @@ test("@103 回归①（manifest 腿 2 改判）：行 project=basename 无声明
 	assert.deepEqual(res.rows.map((r) => r.label), [], "无声明 basename 行 fail-closed 滤除（不猜）");
 });
 
-test("@103 回归②（registry-project-truth 改判）：行血缘 originSessionId === 调用者 → 本会话派出行可见；他人派出行仍滤除", () => {
+test("@103 regression 2 (registry-project-truth ruling): row lineage originSessionId === caller => own dispatched row visible; others still filtered", () => {
 	const rows = [
 		{ label: "mine-dispatched", project: "other-project", status: "running", originSessionId: "ORIGIN-SID" },
 		{ label: "not-mine", project: "foreign-project", status: "running", originSessionId: "SOMEONE-ELSE" },
@@ -185,8 +186,9 @@ test("@103 回归②（registry-project-truth 改判）：行血缘 originSessio
 		scope: { kind: "pm", project: "/opt/workspace/projects/pi-tab-orchestra" },
 		callerSessionId: "ORIGIN-SID",
 	});
-	// registry-project-truth 单：registry 行血缘（originSessionId === caller）是
-	// OWN_WORKER 主源——本会话派出行可见（台账缺席也可见）；他人派出他项目行仍滤除。
+	// registry-project-truth single: registry row lineage (originSessionId ===
+	// caller) is the OWN_WORKER primary source - own dispatched rows visible
+	// (even without a ledger); other-origin foreign rows still filtered.
 	assert.deepEqual(res.rows.map((r) => r.label), ["mine-dispatched"]);
 });
 

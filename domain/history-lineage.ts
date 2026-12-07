@@ -51,7 +51,7 @@ export interface LineageRegistryRow {
 	/** registry 单字段角色现势（宽类型：消费点按 === "pm" 判）。 */
 	role?: string;
 	originSessionId?: string;
-	/** tabId 从属属性（寻址不参与判定；rowTarget 携带面）。 */
+	/** tabId subordinate attribute (addressing only; never in judgment; carried via rowTarget). */
 	tabId?: string;
 }
 
@@ -183,11 +183,13 @@ export function checkHistoryLineage(
 	const row = findRow(opts.registryRows, target);
 	const display = target.label ?? row?.label ?? target.sessionId ?? "target";
 
-	// registry 行判定（关系 ∈ allow：SELF / OWN_PROJECT / STEWARD_SCOPE / OWN_WORKER
-	// ——registry-project-truth 单：行 originSessionId 随行走 relation()，本会话派出
-	// 的行在台账无记录时也放行）。行 project 相对字面量（假身份残留，如 "code"）
-	// 不拒：归一为 UNDECLARED 放行（rowProjectToPath），绝对路径原样、声明 slug 经
-	// projectOf 解析。
+	// Row judgment (relation ∈ allow: SELF / OWN_PROJECT / STEWARD_SCOPE /
+	// OWN_WORKER — registry-project-truth single: row originSessionId rides
+	// into relation(), so a freshly dispatched row passes with no ledger
+	// record). A relative-literal row project (fabricated-identity residue,
+	// e.g. "code") must not deny: normalized to UNDECLARED pass
+	// (rowProjectToPath); absolute paths pass through; declared slugs resolve
+	// via projectOf.
 	if (row) {
 		const relProject = row.project ? rowProjectToPath(row.project) : undefined;
 		const target = rowTarget({

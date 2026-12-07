@@ -229,8 +229,8 @@ function loadFrom(path: string): TabRecord[] {
 		if (needsMigration || repaired.length > 0) {
 			try {
 				saveTo(path, migrated, new Date().toISOString());
-				// Repair留痕：每行一条 system 事件（幂等修复不重记——修过的行 project
-				// 已是绝对路径，下次 load 不再命中）。
+				// Repair audit trail: one system event per repaired row (idempotent -
+				// a repaired row has an absolute project and never matches again).
 				if (repaired.length > 0) repairEventSink?.(repaired);
 			} catch {
 				/* 落盘失败不阻断读：读侧兼容本就生效，下次读再试 */

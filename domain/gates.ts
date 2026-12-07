@@ -135,11 +135,13 @@ export const GATES = [
 		tools: ["tab_history", "tab_ledger"],
 		// 读域 allow 以特征化现状为准（设计正本 §7 不预设）：SELF 行 / OWN_PROJECT 行 /
 		// STEWARD_SCOPE（steward PM 行）放行；已退行走事件血缘——事件 project（slug）
-		// 归一为行 project 后同一关系判定；他项目行、无主快照拒。OWN_WORKER 不在
-		// allow（跨项目派遣的工人历史读仍拒——现状如此，读域窄于动手面）。
-		// 台账级（tab_ledger/tab_board/list_sessions）不经本门，保持放行。
+		// 归一为行 project 后同一关系判定；他项目行、无主快照拒。台账级
+		// （tab_ledger/tab_board/list_sessions）不经本门，保持放行。
+		// registry-project-truth 单（2026-12-08）：OWN_WORKER 加进读域——registry 行
+		// 血缘（originSessionId === caller）的本会话派出行，台账无记录也放行深度读取
+		//（血缘主源随行；读域不再窄于血缘面）。
 		target: "row",
-		allow: ["SELF", "OWN_PROJECT", "STEWARD_SCOPE"],
+		allow: ["SELF", "OWN_WORKER", "OWN_PROJECT", "STEWARD_SCOPE"],
 		deny: "LINEAGE_GUIDE（tab_history 血缘引导）",
 	},
 ] as const satisfies readonly Gate[];
