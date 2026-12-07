@@ -48,25 +48,26 @@ test("convocation · 缺陷①：root 会话 spawn/读写 code 子目录放行�
 	assert.equal(isForeignProject(tabs, codeRole, B.root), false);
 	assert.equal(isForeignProject(tabs, codeRole, C.root), true, "真他项目仍拦");
 	assert.equal(isForeignProject(tabs, { kind: "steward", project: B.root }, B.root + "/code"), false, "steward 自家子目录放行（腿 B：steward 与 pm/worker 同走门表）");
-	// M1 文件/命令子串：同家子目录放行、真外国拦
+	// M1 文件面（guard leg C：read 永不拦；write 走 file-write 门）：同家子目录写放行、真外国写拦
 	const tabs2 = [rec({ project: B.root + "/code" }), rec({ project: C.root })];
 	assert.equal(
 		convocationToolError(tabs2, { toolName: "read", input: { path: B.root + "/x.ts" }, roleProject: B.root + "/code" }),
 		undefined,
-		"M1 read 同家父项目放行",
+		"M1 read 永不拦（guard leg C）",
 	);
 	assert.ok(
-		convocationToolError(tabs2, { toolName: "read", input: { path: C.root + "/code" }, roleProject: B.root + "/code" }),
-		"M1 read 真外国拦",
+		convocationToolError(tabs2, { toolName: "write", input: { path: C.root + "/code" }, roleProject: B.root + "/code" }),
+		"真外国 write 拦（file-write 门）",
 	);
 	assert.equal(
 		convocationToolError(tabs2, { toolName: "bash", input: { command: `ls ${B.root}` }, roleProject: B.root + "/code" }),
 		undefined,
-		"M1 bash 子串同家放行",
+		"bash 命令文本不拦（bash-text 门删除）",
 	);
-	assert.ok(
+	assert.equal(
 		convocationToolError(tabs2, { toolName: "bash", input: { command: `ls ${C.root}` }, roleProject: B.root + "/code" }),
-		"M1 bash 子串真外国拦",
+		undefined,
+		"bash 命令文本含他项目路径也不拦",
 	);
 });
 

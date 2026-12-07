@@ -8,7 +8,7 @@
  * 字段：
  *   name        门名（消费点/测试/文档统一引用）。
  *   tools       门拦截面上的工具/入口名。
- *   target      目标形态：row = registry 行；path = 路径；text = bash 文本；any。
+ *   target      目标形态：row = registry 行；path = 路径；any。
  *   allow       放行的关系列表（表闭合测试遍历 Relation × GATES 断言）。
  *   plusRowRule 行属性规则显式挂载点（与调用者无关的行资格）——禁止揉进
  *               关系判定的 ||（RC2 拉锯的结构性终结）。
@@ -44,20 +44,22 @@ export interface Gate {
 export type PlusRowRuleKey = typeof IS_PM_ROW_KEY;
 
 /**
- * 七道门声明——**七门全部查本表**（guard-unify 腿 A：board-visible / wake-worthy /
- * hands-on；腿 B：spawn-target / bash-text / spawn-role / history-read）。
+ * 六道门声明——**六门全部查本表**（guard-unify 腿 A：board-visible / wake-worthy /
+ * hands-on；腿 B：spawn-target / spawn-role / history-read；guard leg C：bash-text 删、
+ * file-write 新增）。
  * 各门消费点（头注引用行名，不复述逻辑）：
  *   board-visible / wake-worthy  domain/scope.ts（filterBoardRowsByScope / filterWakeRowsByScope）
  *   spawn-target                 domain/convocation.ts isForeignProject / convocationToolError
- *                                （M1 文件面 read/write/edit + M2 tab_spawn/route/go；tools/spawn.ts
+ *                                （M2 tab_spawn/route/go；tools/spawn.ts
  *                                convocationSpawnError）、tools/route.ts
- *   bash-text                    domain/convocation.ts commandTargetBlocked
+ *                                (guard leg C: read is no longer gated here -
+ *                                read warns instead; edit/write moved to file-write)
  *   hands-on                     domain/convocation-action.ts checkHandsOnTarget
  *   spawn-role                   domain/role.ts callerIsProjectPm
  *   history-read                 domain/history-lineage.ts checkHistoryLineage
  *
  * 消费点的两条声明式约定（差异写在表里/表注，不写进谓词）：
- *   ① M1/M2（spawn-target / bash-text）与 spawn-role 以 isSteward:false 查询关系——
+ *   ① M2（spawn-target）与 spawn-role 以 isSteward:false 查询关系——
  *      STEWARD_SCOPE 对这三门不生效：steward 豁免 11-20 已收窄为仅 read 配额
  *      （steward-read-quota.ts，不经本表）、steward 无 spawn/派遣豁免（现状特征化；
  *      设计正本 §7 不扩 steward 权）。allow 列 STEWARD_SCOPE 仅为表的完备表态。
@@ -84,23 +86,30 @@ export const GATES = [
 	},
 	{
 		name: "spawn-target",
-		// M1 文件面（read/write/edit）与 M2（tab_spawn/route/go）同为路径型目标，共用本行。
-		// declarative-guard leg A (§2.2): workers are never gated by this door -
-		// the worker boundary is dir-lock + cwd (task book), not the guard.
-		tools: ["tab_spawn", "route", "go", "read", "write", "edit"],
+		// M2 path targets (tab_spawn/route/go) share this row. guard leg C
+		// (2026-12-07): the bash-text gate is deleted whole (no warn kept) -
+		// text inference is unreliable (three incidents: probe args, backtick
+		// doc examples, bare relative tokens); cross-project bash writes are
+		// covered by discipline. edit/write moved to the file-write row;
+		// read is ungated (guard-warn event instead).
+		tools: ["tab_spawn", "route", "go"],
 		target: "path",
 		allow: ["OWN_PROJECT", "UNDECLARED", "STEWARD_SCOPE"],
 		when: (c: Caller) => c.role !== "worker",
-		deny: "convocationToolError / boundaryGuide（M1/M2 三段引导）",
+		deny: "convocationToolError / boundaryGuide（M2 三段引导）",
 	},
 	{
-		name: "bash-text",
-		// declarative-guard leg A (§2.2): worker command text is never gated.
-		tools: ["bash"],
-		target: "text",
+		name: "file-write",
+		// guard leg C (2026-12-07): structured write gate - the interception
+		// surface moves from bash text to the structured edit/write target
+		// path. Blocked iff the target resolves inside another DECLARED hub
+		// (relation FOREIGN); undeclared targets are not blocked. Workers are
+		// never gated (worker boundary stays dir-lock + cwd, leg A §2.2).
+		tools: ["edit", "write"],
+		target: "path",
 		allow: ["OWN_PROJECT", "UNDECLARED", "STEWARD_SCOPE"],
 		when: (c: Caller) => c.role !== "worker",
-		deny: "commandTargetBlocked / boundaryGuide（M1 bash 三段引导）",
+		deny: "convocationToolError / boundaryGuide（file-write 三段引导）",
 	},
 	{
 		name: "hands-on",

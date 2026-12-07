@@ -165,14 +165,24 @@ test("B① steward read 他项目文件放行（M1）", () => {
 	assert.equal(err, undefined);
 });
 
-test("B①b steward bash 含他项目路径：M1 收窄后照拦（2026-11-20 拍板：仅 read 配额豁免）", () => {
+test("B①b steward bash 含他项目路径：不拦（guard leg C 2026-12-07：bash-text 门删除）", () => {
 	const err = convocationToolError(otherRows as never, {
 		toolName: "bash",
 		input: { command: `tail -20 ${OTHER}/code/a.ts` },
 		roleProject: STEWARD,
 		env: { PI_PPS_STEWARD_HOME: STEWARD },
 	});
-	assert.ok(err, "steward 跨项目 bash 应恢复拦截");
+	assert.equal(err, undefined, "steward bash 命令文本不拦（纪律兜底）");
+	// write 面仍拦（file-write 门不豁免 steward）
+	assert.ok(
+		convocationToolError(otherRows as never, {
+			toolName: "write",
+			input: { path: join(OTHER, "code", "a.ts") },
+			roleProject: STEWARD,
+			env: { PI_PPS_STEWARD_HOME: STEWARD },
+		}),
+		"steward write 照拦",
+	);
 });
 
 test("B② steward tab_history 他项目行放行（history-lineage）", () => {
@@ -197,12 +207,12 @@ test("B③ steward tab_close 他项目窗放行（M5）", () => {
 	);
 });
 
-test("B④ 普通 PM同样操作仍拒（豁免不泛滥）", () => {
+test("B④ 普通 PM同样操作仍拒（豁免不泛滥；guard leg C：read 面改 write 面验证）", () => {
 	const pmProject = makeHubFixture("manifest-rae-pm-").root;
-	// M1 仍拒
+	// M1 file-write 门仍拒（read 不拦）
 	assert.ok(
 		convocationToolError(otherRows as never, {
-			toolName: "read",
+			toolName: "write",
 			input: { path: join(OTHER, "code", "a.ts") },
 			roleProject: pmProject,
 			env: {},

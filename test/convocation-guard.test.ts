@@ -5,7 +5,6 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { convocationToolError, isForeignProject, selfProject } from "../domain/convocation.ts";
@@ -26,9 +25,19 @@ const rec = (over: Partial<TabRecord>): TabRecord => ({
 const D = makeHubFixture("manifest-m1-d-");
 const tabs = [rec({ project: B.root }), rec({ project: C.root }), rec({ project: D.root })];
 
-test("M1 · 管家 read 其他项目文件被拒+引导", () => {
+test("M1 · 管家 read 他项目不拦（guard leg C：read 永不拦，warn 由 handlers 落事件）；write 拦+引导", () => {
+	assert.equal(
+		convocationToolError(tabs, {
+			toolName: "read",
+			input: { file_path: C.root + "/code" },
+			roleProject: B.root,
+		}),
+		undefined,
+		"read 永不拦（guard leg C）",
+	);
+	// write 面拦截（file-write 门）+ 引导文案（目标须存在：projectOf fail-closed）
 	const err = convocationToolError(tabs, {
-		toolName: "read",
+		toolName: "write",
 		input: { file_path: C.root + "/code" },
 		roleProject: B.root,
 	});
@@ -36,7 +45,7 @@ test("M1 · 管家 read 其他项目文件被拒+引导", () => {
 	assert.match(err!, /route 召集该项目管家/);
 	// 本项目内放行
 	assert.equal(
-		convocationToolError(tabs, { toolName: "read", input: { file_path: B.root + "/code" }, roleProject: B.root }),
+		convocationToolError(tabs, { toolName: "write", input: { file_path: B.root + "/code" }, roleProject: B.root }),
 		undefined,
 	);
 });
@@ -50,14 +59,13 @@ test("M1 · write/edit 同口径拦", () => {
 	}
 });
 
-test("M1 · bash 命令含其他项目路径子串被拒（常见形态）", () => {
-	// writeFileSync first: projectOf needs an existing target path (missing
-	// file -> undefined -> outside the judgment domain, fail-closed).
-	writeFileSync(join(C.root, "code", "package.json"), "{}");
-	assert.ok(
+test("M1 · bash 命令文本不再拦（guard leg C：bash-text 门删除，纪律兜底）", () => {
+	// 命令文本含他项目路径一律放行（三例病灶回归锁在 guard-unify-characterization）
+	assert.equal(
 		convocationToolError(tabs, { toolName: "bash", input: { command: `cat ${C.root}/code/package.json` }, roleProject: B.root }),
+		undefined,
 	);
-	// 无路径子串的命令放行（不追求全封）
+	// 无路径子串的命令放行（不变）
 	assert.equal(
 		convocationToolError(tabs, { toolName: "bash", input: { command: "ls -la" }, roleProject: B.root }),
 		undefined,
@@ -162,18 +170,19 @@ test("收窄 · $HOME 与 cd $HOME 放行", () => {
 	);
 });
 
-test("收窄 · 他声明枢纽仍拦（原防线不弱化；declarative-guard 腿 A 改判）", () => {
+test("收窄 · 他声明枢纽写仍拦（file-write 门，guard leg C 改判）", () => {
 	const err = convocationToolError(projTabs, {
-		toolName: "bash",
-		input: { command: `cat ${D.root}/AGENTS.md` },
+		toolName: "write",
+		input: { file_path: D.root + "/AGENTS.md" },
 		roleProject: targetProj,
 	});
 	assert.ok(err);
 	assert.match(err!, /目标属其他声明项目/);
 	assert.match(err!, /目标无声明不拦/);
-	// read 直接路径同样仍拦
-	assert.ok(
+	// read 直接路径不拦（guard leg C：read 永不拦）
+	assert.equal(
 		convocationToolError(projTabs, { toolName: "read", input: { file_path: D.root }, roleProject: targetProj }),
+		undefined,
 	);
 });
 
@@ -191,10 +200,11 @@ test("收窄 · 本会话项目自身路径（含子目录）放行", () => {
 	);
 });
 
-test("收窄 · 无目标路径可提取（纯管道）维持保守子串拦", () => {
-	assert.ok(
+test("收窄 · 无目标路径可提取（纯管道）不再拦（bash-text 门删除）", () => {
+	assert.equal(
 		convocationToolError(projTabs, { toolName: "bash", input: { command: `cat x | grep ${D.root}` }, roleProject: targetProj }),
-		"含他项目路径子串的无目标命令仍保守拦",
+		undefined,
+		"含他项目路径子串的命令不拦（guard leg C）",
 	);
 });
 
