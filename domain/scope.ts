@@ -25,7 +25,6 @@ import { projectKey } from "./project-key.ts";
 import { isTestEnv } from "../core/test-guard.ts";
 import { statSync } from "node:fs";
 import { relation, type Caller, type Relation, type RelationFacts, type RowTarget } from "./relation.ts";
-import { projectOf } from "./project-manifest.ts";
 import { productionFacts } from "./relation-facts.ts";
 import { sameRepo } from "./repo-identity.ts";
 import { gate } from "./gates.ts";
@@ -83,17 +82,13 @@ export function rowRelation(w: RelationWiring, target0: RowTarget, env: Record<s
 	const caller: Caller = w.caller.isSteward === undefined && w.caller.role === "pm" && w.caller.project
 		? { ...w.caller, isSteward: callerIsSteward(w, env) }
 		: w.caller;
-	// 行 project 归一（接线层）：① registry 会话回填（sessionId 主键 → 行真路径，
-	// slug 撞名回归修复单：归属由 registry 真路径决定，不由 basename slug 推断）；
-	// ② 无回填时 slug 归一（@103 口径的接替形态：basename 是显示 slug，归一发生
-	// 在接线层，判定层只见绝对路径——projectKey 不再参与判定）。
-		// emitEvent 层 projectSlug 归一（basename 末段）——code/ 子目录 spawn 事件 slug 是
-		// "code" instead of the project slug; wiring normalization is declaration
-		// parsing via projectOf (repo-segment collision inference removed: a
-		// foreign code/ worker slug colliding with an own dir was mis-anchored).
+	// 行 project 归一（接线层，guard leg C §2.4）：registry 行 `project` 字段逐字
+	// 采信（sessionId 回填优先——回填也是行真路径；行无回填时用行自带 project）。
+	// 不再做 projectOf 二次解析：声明是锁不是身份证，无声明枢纽行按其记录路径
+	// 判定/可见，不再被标注面归成 FOREIGN。
 		const backfill = target0.sessionId ? w.registryProjectBySession?.(target0.sessionId) : undefined;
 		const resolved = typeof backfill === "string" && backfill ? backfill : undefined;
-		const identity = resolved ?? (target0.project ? rowIdentity(target0.project) : undefined);
+		const identity = resolved ?? rowIdentity(target0.project);
 		const target: RowTarget = {
 			kind: "row",
 			...(target0.sessionId ? { sessionId: target0.sessionId } : {}),
@@ -102,14 +97,17 @@ export function rowRelation(w: RelationWiring, target0: RowTarget, env: Record<s
 	return relation(caller, target, w.facts, env);
 }
 
-/** Row identity resolution (wiring layer, not identity comparison): resolve
- *  the row project via projectOf declaration parsing to the hub root.
- *  Undeclared / unresolvable -> undefined (judgment layer fail-closed, no
- *  guessing). Old rows in slug/basename form that resolve nowhere are FOREIGN
- *  (no backfill, no basename anchoring - the slug-collision lesion stays dead).
+/**
+ * Row identity resolution — guard leg C (2026-12-07, DESIGN §2.4 annotation
+ * face): the row project is taken verbatim from the registry row `project`
+ * field (written at dispatch by the steward; auto-adopt writes projectOf(cwd)
+ * ?? basename at row creation). No projectOf re-parsing on the annotation
+ * face: a declaration is a lock, not an ID card, and undeclared-hub rows
+ * must stay visible/judgeable by their recorded path, not vanish to FOREIGN.
+ * Judgment face (relation.ts) keeps projectOf for the guard only.
  */
-function rowIdentity(p: string): string | undefined {
-	return projectOf(p);
+function rowIdentity(p: string | undefined): string | undefined {
+	return typeof p === "string" && p.trim() !== "" ? p.replace(/[\\/]+$/, "") || p : undefined;
 }
 
 /** steward judgment (PM row + steward home project membership; row-bound,
