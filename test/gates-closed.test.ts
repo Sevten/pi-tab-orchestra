@@ -38,8 +38,8 @@ function targetFor(rel: Relation): RowTarget {
 }
 
 describe("gates-closed：表闭合（GATES × Relation 全格断言）", () => {
-	test("表形态完整：七道门、字段闭集、无重复门名", () => {
-		assert.deepEqual(GATE_NAMES, ["board-visible", "wake-worthy", "spawn-target", "bash-text", "hands-on", "spawn-role", "history-read"]);
+	test("表形态完整：七行门、字段闭集、无重复门名（guard leg C：bash-text 删、file-write 增）", () => {
+		assert.deepEqual(GATE_NAMES, ["board-visible", "wake-worthy", "spawn-target", "file-write", "hands-on", "spawn-role", "history-read"]);
 		for (const g of GATES) {
 			assert.ok(g.tools.length > 0, `${g.name}: tools 非空`);
 			assert.ok(["row", "path", "text", "any"].includes(g.target), `${g.name}: target 形态合法`);

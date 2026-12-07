@@ -97,7 +97,7 @@ import {
 
 import { POLICY_ENV_VAR, type EntryLike } from "./dispatch/dispatch.ts";
 import { loadMergedDeliveryLedger } from "./domain/dispositions.ts";
-import { MegaphoneCounter, callerRole, convocationToolError, guardEnabled, megaphoneHint, selfProject } from "./domain/convocation.ts";
+import { MegaphoneCounter, callerRole, convocationToolError, guardEnabled, megaphoneHint, readWarnForeign, selfProject } from "./domain/convocation.ts";
 import { isStewardHomeProject } from "./domain/relation.ts";
 import {
 	SnapshotState,
@@ -1401,6 +1401,11 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				// 豁免拦截，改走跨项目配额（前 N 次放行，STATE_ROOT/steward-read-quota.json
 				// 按 sessionId 持久化；本会话项目/清单外不计数；PI_PPS_STEWARD_READ_QUOTA=0
 				// = 不限制）。达限首拍信息层提示一次（notifyQuiet，非告警），后续拒+引导。
+				// guard leg C (2026-12-07): read is never blocked by the guard - the
+				// steward quota is the only remaining read friction (steward home only).
+				// A read whose target resolves inside another DECLARED hub emits a
+				// guard-warn event (teaching signal, auditability only; never
+				// blocks/alerts) - see the warn face further below.
 				if (role.kind === "steward" && event.toolName === "read") {
 					const target = filePathOfStewardRead((event as { input?: unknown }).input);
 					if (target) {
@@ -1429,7 +1434,29 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						return undefined;
 					}
 				}
+				// guard leg C: read warn face — a read whose target
+				// resolves inside another DECLARED hub emits a guard-warn event
+				// (teaching signal, auditability only; never blocks/alerts).
+				if (event.toolName === "read") {
+					const warnTarget = filePathOfStewardRead((event as { input?: unknown }).input);
+					if (warnTarget && roleProject && readWarnForeign(roleProject, warnTarget, process.env, role.kind === "worker" ? "worker" : "pm")) {
+						emitEvent(
+							{
+								type: "system",
+								subtype: "guard-warn",
+								tool: "read",
+								target: warnTarget,
+								by: "guard",
+								...(role.project ? { project: role.project } : {}),
+								note: "cross-hub read (teaching signal, not a gate)",
+							},
+							{ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT },
+						);
+					}
+				}
 				// 只读在册记录（不 reconcile([])：空活窗集曾是整份清账事故源，2026-11-20 排查单）
+				// guard leg C: write/edit walk the file-write gate; read never blocks;
+				// bash/powershell are not gated (discipline covers command text).
 				const err = convocationToolError(s.registry.load(), {
 					toolName: event.toolName,
 					input: (event as { input?: unknown }).input,
@@ -1437,7 +1464,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					// 自身目录与状态目录除外——状态目录不在 registry 清单，天然不拦）。
 					roleProject,
 					// declarative-guard leg A §2.2: role feeds the gate-table when
-					// (a worker is never gated by bash-text / spawn-target).
+					// (a worker is never gated by file-write / spawn-target).
 					role: role.kind === "worker" ? "worker" : "pm",
 				});
 				if (err) return { block: true, reason: err };

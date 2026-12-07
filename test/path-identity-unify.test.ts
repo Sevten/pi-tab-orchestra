@@ -21,7 +21,7 @@ import {
 	repoSignature,
 } from "../domain/repo-identity.ts";
 import { workerSpawnBlockers, callerIsProjectPm } from "../domain/role.ts";
-import { commandTargetBlocked, convocationToolError, isForeignProject } from "../domain/convocation.ts";
+import { convocationToolError, isForeignProject } from "../domain/convocation.ts";
 import { resolveLockKey } from "../domain/dir-lock.ts";
 import { findSameKeyHolder } from "../domain/dir-queue-wiring.ts";
 import type { TabRecord } from "../domain/registry.ts";
@@ -146,16 +146,18 @@ test("回归锁② · 工人持 code/、bash 目标为枢纽根下 worktree → 
 		`git -C ${JSON.stringify(hub)} worktree add -q -b wt-guard ${JSON.stringify(wt)} 2>/dev/null || true`,
 	);
 	const tabs = [rec({ project: code })]; // 工人登记 project = code/
-	const cmd = `cat ${wt}/README.md`;
-	assert.equal(commandTargetBlocked(tabs, code, cmd), undefined, "本仓 worktree 放行");
+	// guard leg C: bash-text gate deleted - command text never blocks. The
+	// same-repo worktree paths now assert via the file-write gate (structured
+	// edit/write) instead: own-hub worktree write passes, foreign hub blocks.
+	assert.equal(convocationToolError(tabs, { toolName: "write", input: { file_path: join(wt, "README.md") }, roleProject: code, role: "pm" }), undefined, "本仓 worktree 写放行");
 	// isForeignProject（M2 spawn 面）：工人持 code/ spawn 到 worktree 放行
 	assert.equal(isForeignProject(tabs, { kind: "pm", project: code }, wt), false);
-	// 反向：工人持 worktree 行、bash 目标枢纽根/code 放行
-	assert.equal(commandTargetBlocked([rec({ project: wt })], wt, `ls ${code}`), undefined);
-	// 真他项目仍拦（M1 文件面不经 projects 域门，直接命中判据）
+	// 反向：工人持 worktree 行、写枢纽根/code 放行
+	assert.equal(convocationToolError([rec({ project: wt })], { toolName: "write", input: { file_path: join(code, "x.ts") }, roleProject: wt, role: "pm" }), undefined);
+	// 真他项目仍拦（file-write 门，guard leg C：write 面直接命中判据；目标须存在）
 	const other = initRepo();
 	assert.ok(
-		convocationToolError([rec({ project: other })], { toolName: "read", input: { file_path: other }, roleProject: code }),
+		convocationToolError([rec({ project: other })], { toolName: "write", input: { file_path: join(other, "AGENTS.md") }, roleProject: code }),
 		"他仓文件拦",
 	);
 	rmSync(hub, { recursive: true, force: true });

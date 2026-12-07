@@ -34,6 +34,7 @@ import {
 	defaultWorktreeBase,
 } from "../domain/dir-queue-wiring.ts";
 import { runQueueDrain, type QueueDrainDeps } from "../domain/dir-queue-runner.ts";
+import { readEvents } from "../core/events.ts";
 import type { GitRunner } from "../domain/evidence.ts";
 
 let tmp: string;
@@ -308,6 +309,44 @@ test("B 覆盖·drain：orphan 判定——派单方会话文件死 → 标 orph
 	assert.equal(r.marked.length, 1);
 	const e = readQueue().entries[0];
 	assert.equal(e.state, "orphan");
+});
+
+test("guard leg C stale-queue cleanup: message entry with a closed target tab is dropped next tick (event logged; spawn unaffected; no injection = no drop)", async () => {
+	writeQueue({
+		next: 4,
+		entries: [
+			{ id: "P1", lockKey: "/repo", kind: "message", payload: { kind: "message", tabRef: "T9", text: "a" }, dispatcherSessionId: "o1", enqueuedAt: new Date().toISOString(), state: "waiting" },
+			{ id: "P2", lockKey: "/repo2", kind: "steer", payload: { kind: "steer", tabRef: "T10", text: "b" }, dispatcherSessionId: "o1", enqueuedAt: new Date().toISOString(), state: "waiting" },
+			{ id: "P3", lockKey: "/repo3", kind: "spawn", payload: { kind: "spawn", plan: {}, origin: { cwd: "/o", sessionId: "o1" } }, dispatcherSessionId: "o1", enqueuedAt: new Date().toISOString(), state: "waiting" },
+		],
+	});
+	// T9 dead, T10 alive; injection present -> the dead-target entry is
+	// dequeued/dropped. Holder busy (blocked) keeps P2/P3 in the queue so
+	// only the drop face is exercised.
+	const deps: QueueDrainDeps = {
+		holderOf: async () => ({ sessionId: "s1", tmuxWindowId: "@1", label: "main", project: "/repo", cwd: "/repo" }),
+		isIdle: () => false,
+		dispatch: async () => ({ ok: true, message: "" }),
+		sendMessage: async () => ({ ok: true, message: "" }),
+		steer: async () => ({ ok: true, message: "" }),
+		targetAlive: (ref) => ref === "T10",
+		git: async () => ({ code: 0, stdout: "" }),
+	};
+	const r = await runQueueDrain(deps);
+	assert.deepEqual(r.dropped.map((e) => e.id), ["P1"], "dead-target message entry dropped");
+	const left = readQueue().entries.map((e) => e.id);
+	assert.deepEqual(left, ["P2", "P3"], "live-target and spawn entries kept");
+	// event log auditable (emitEvent writes events/<slug>/events.jsonl, slug = env project)
+	const evs = readEvents(join(tmp, "events", "b-queue-test"));
+	const drop = evs.find((e) => e.type === "system" && (e as { subtype?: string }).subtype === "dir-queue" && (e as { action?: string }).action === "dropped-stale");
+	assert.ok(drop, "dropped-stale event logged");
+	assert.equal((drop as { queueId?: string }).queueId, "P1");
+
+	// injection absent (unwired prod / old process) -> no drop (safe default unchanged)
+	writeQueue({ next: 4, entries: [{ id: "P4", lockKey: "/repo", kind: "message", payload: { kind: "message", tabRef: "T9", text: "c" }, enqueuedAt: new Date().toISOString(), state: "waiting" }] });
+	const r2 = await runQueueDrain({ holderOf: async () => ({ sessionId: "s1", tmuxWindowId: "@1", label: "main", project: "/repo", cwd: "/repo" }), isIdle: () => false, dispatch: async () => ({ ok: true, message: "" }), sendMessage: async () => ({ ok: true, message: "" }), steer: async () => ({ ok: true, message: "" }), git: async () => ({ code: 0, stdout: "" }) });
+	assert.equal(r2.dropped.length, 0);
+	assert.equal(readQueue().entries.length, 1, "no injection face = no drop");
 });
 
 test("B 覆盖·久等标记：>30m → waitingSince 留痕（看板行消费）", async () => {

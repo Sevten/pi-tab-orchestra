@@ -79,17 +79,16 @@ test("② env 覆盖：=2 提前达限；=0 不限制（不计数）；非法回
 	assert.equal(stewardReadQuota({ PI_PPS_STEWARD_READ_QUOTA: "5" }), 5);
 });
 
-test("③ steward write/edit/bash/powershell 他项目照拦（M1 收窄回归）", () => {
-	for (const [tool, input] of [
-		["write", { file_path: CQ.root + "/code" }],
-		["edit", { file_path: CQ.root + "/code" }],
-		["bash", { command: `cat ${CQ.root}/AGENTS.md` }],
-		["powershell", { command: `Get-Content ${CQ.root}/AGENTS.md` }],
+test("③ steward write/edit of another project still blocks; bash/read pass (guard leg C: bash-text deleted, read warns)", () => {
+	for (const [tool, input, blocked] of [
+		["write", { file_path: CQ.root + "/code" }, true],
+		["edit", { file_path: CQ.root + "/code" }, true],
+		["bash", { command: `cat ${CQ.root}/AGENTS.md` }, false],
+		["powershell", { command: `Get-Content ${CQ.root}/AGENTS.md` }, false],
 	] as const) {
-		assert.ok(
-			convocationToolError(tabs, { toolName: tool, input, roleProject: STEWARD }),
-			`${tool} 对 steward 应恢复拦截`,
-		);
+		const err = convocationToolError(tabs, { toolName: tool, input, roleProject: STEWARD });
+		if (blocked) assert.ok(err, `${tool} still blocks for steward`);
+		else assert.equal(err, undefined, `${tool} passes (guard leg C)`);
 	}
 });
 
@@ -142,10 +141,15 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 	assert.notDeepEqual(denied, { ok: true });
 });
 
-test("⑥ 普通 PM read 他项目不受配额影响、照旧拦", () => {
-	assert.ok(
+test("⑥ plain PM read of another project passes (guard leg C: read never blocks); write still blocks", () => {
+	assert.equal(
 		convocationToolError(tabs, { toolName: "read", input: { file_path: CQ.root + "/code" }, roleProject: BQ.root }),
-		"PM跨项目 read 照拦",
+		undefined,
+		"PM cross-project read passes (guard leg C)",
+	);
+	assert.ok(
+		convocationToolError(tabs, { toolName: "write", input: { file_path: CQ.root + "/code" }, roleProject: BQ.root }),
+		"PM cross-project write still blocks (file-write gate)",
 	);
 });
 

@@ -158,19 +158,22 @@ export function callerRole(
 }
 
 /**
- * 路径型目标的门控查询（guard-unify 腿 B 切表：spawn-target / bash-text 两行共用）。
+ * Gate query for path targets (guard-unify leg B table switch: the
+ * spawn-target row; after guard leg C the file-write gate shares this
+ * helper - the bash-text row is deleted).
  * relation() (declarative single rule) -> the matching allow row in
  * domain/gates.ts. This answers "does the relation pass" only; consumers no
  * longer narrow the domain - the single rule itself makes undeclared pass.
  *
- * isSteward:false —— M1/M2 消费点屏蔽 steward 支：steward 豁免已于 2026-11-20
- * 收窄为**仅 read 配额**（handlers → steward-read-quota.ts），write/edit/bash 与
- * spawn 对 steward 与普通会话同拦（设计正本 §7：不得借收一之机扩 steward 权）。
+ * isSteward:false —— the M2/file-write consumers mask the steward branch (kept
+ * from the 2026-11-20 baseline: steward exemption narrowed to read-quota only;
+ * write/edit and spawn judge steward like any other session - design §7: no
+ * privilege creep via the table switch).
  */
 function pathTargetDenied(
 	callerProject: string,
 	targetPath: string,
-	gateName: "spawn-target" | "bash-text",
+	gateName: "spawn-target" | "file-write",
 	env: Record<string, string | undefined>,
 	/** Caller role (declarative-guard leg A §2.2: worker bypasses these doors). */
 	callerRole?: "pm" | "worker",
@@ -200,73 +203,6 @@ export function isForeignProject(
 	return pathTargetDenied(role.project, strip(targetPath), "spawn-target", env, role.kind === "worker" ? "worker" : "pm");
 }
 
-/**
- * 从命令中提取实际目标路径（不必穷尽，覆盖实测误拦形态）：
- * ① GIT_DIR=X / GIT_WORK_TREE=X 环境赋值前缀；② git -C X；③ cd X；
- * ④ 其余绝对路径/~/$HOME 开头的 token（cat /x、ls /x 等直接路径参数）。
- * 返回去重后的候选路径（~/$HOME 展开为 HOME；无法展开保持原样）。
- */
-export function extractTargetPaths(cmd: string): string[] {
-	const out: string[] = [];
-	const home = process.env.HOME ?? "";
-	const push = (raw: string) => {
-		const v = raw.replace(/^["']+|["']+$/g, "").replace(/^\\ /g, " ");
-		if (!v) return;
-		const expanded = home && v.startsWith("~/") ? home + v.slice(1) : v;
-		out.push(expanded);
-	};
-	for (const m of cmd.matchAll(/(?:GIT_DIR|GIT_WORK_TREE)=(?:"([^"]+)"|'([^']+)'|(\S+))/g))
-		push(m[1] ?? m[2] ?? m[3]);
-	for (const m of cmd.matchAll(/\bcd\s+(?:"([^"]+)"|'([^']+)'|(\S+))/g))
-		push(m[1] ?? m[2] ?? m[3]);
-	for (const m of cmd.matchAll(/\bgit\s+(?:[^\s;|&]+\s+)*-C\s+(?:"([^"]+)"|'([^']+)'|(\S+))/g))
-		push(m[1] ?? m[2] ?? m[3]);
-	// 直接路径参数：绝对路径 / ~ / $HOME 开头的裸 token（引号内也命中）
-	for (const m of cmd.matchAll(/(?:^|[\s=;|&(:<"'])((?:~|\$HOME|\/)(?:[^\s"'`;|&<>]|\\ )+)/g))
-		push(m[1].replace(/^\$HOME/, home || "$HOME"));
-	return [...new Set(out)];
-}
-
-/**
- * bash 命令目标归属判定（guard-unify 腿 B 切表 = 门表 bash-text 行；文本型目标
- * text targets projected onto path targets; declarative single rule):
- * extract target paths -> own declared hub (code/, worktree/ members) passes;
- * undeclared paths pass; a different declared hub blocks.
- * No extractable path (pure pipes/stdin) -> conservative substring sweep.
- */
-export function commandTargetBlocked(
-	tabs: TabRecord[],
-	roleProject: string,
-	cmd: string,
-	env: Record<string, string | undefined> = process.env,
-	/** Caller role (declarative-guard leg A §2.2: worker command text is never gated). */
-	callerRole?: "pm" | "worker",
-): string | undefined {
-	const targets = extractTargetPaths(cmd);
-	if (targets.length === 0) {
-		// No extractable path: conservative substring sweep, but only against
-		// DECLARED foreign hubs (declarative-guard single rule - an undeclared
-		// path is UNDECLARED = pass, never blocked).
-		const hit = tabs
-			.map((t) => strip(t.project))
-			.find((k) => {
-				if (!cmd.includes(k) || k === strip(roleProject)) return false;
-				const kh = projectOf(k);
-				const ch = projectOf(roleProject);
-				return kh !== undefined && ch !== undefined && kh !== ch;
-			});
-		if (callerRole === "worker") return undefined; // §2.2: worker command text never gated
-		return hit ? `Error: ${boundaryGuide(cmd)}（命令含项目路径子串）` : undefined;
-	}
-	for (const t of targets) {
-		// Declarative single rule: relation() answers UNDECLARED (pass) for any
-		// undeclared target (/tmp, $HOME, undeclared hubs) - no domain gate.
-		if (!pathTargetDenied(roleProject, t, "bash-text", env, callerRole)) continue; // own declared domain / undeclared passes / worker bypass
-		return `Error: ${boundaryGuide(t)}`;
-	}
-	return undefined;
-}
-
 /** M1/M2 统一引导文案（拍板原文 + 教学性定位）。 */
 export function boundaryGuide(target: string): string {
 	return (
@@ -282,9 +218,10 @@ export function boundaryGuide(target: string): string {
 /* M1 角色文件边界护栏（教学性）                                         */
 /* ------------------------------------------------------------------ */
 
-/** M1 拦截面：文件路径工具 + 命令工具（bash 子串形态）。 */
+/** M1 interception surface: file-path tools (write/edit walk the file-write
+ *  gate; read goes through the guard-warn face; bash is never intercepted). */
 const M1_FILE_TOOLS = new Set(["read", "write", "edit"]);
-const M1_COMMAND_TOOLS = new Set(["bash", "powershell"]);
+const M1_WRITE_TOOLS = new Set(["write", "edit"]);
 
 /** 从工具入参提取文件路径（read/write/edit 的 file_path/path 字段）。 */
 function filePathOf(input: unknown): string {
@@ -293,21 +230,16 @@ function filePathOf(input: unknown): string {
 	return typeof i.file_path === "string" ? i.file_path : typeof i.path === "string" ? i.path : "";
 }
 
-/** 从工具入参提取命令串（bash/powershell 的 command 字段）。 */
-function commandOfInput(input: unknown): string {
-	if (typeof input !== "object" || input === null) return "";
-	const c = (input as { command?: unknown }).command;
-	return typeof c === "string" ? c : "";
-}
-
 /**
- * M1 工具调用判定（纯函数，可单测；guard-unify 腿 B 切表 = 门表 spawn-target /
- * bash-text rows, path targets uniformly via relation() allow; declarative
- * single rule: either side undeclared = UNDECLARED pass):
- * - read/write/edit: relation outside the spawn-target allow list
- *   -> reject + guide (route the owning PM);
- * - bash/powershell：commandTargetBlocked（bash-text 行）。
- * 返回 undefined = 放行。
+ * Tool-call judgment (pure, unit-testable; guard leg C 2026-12-07: the
+ * interception surface is structured writes only - the bash-text gate is
+ * deleted whole (no warn kept; three incidents proved text inference
+ * unreliable) and bash/powershell commands no longer reach this function):
+ * - write/edit: file-write gate (relation FOREIGN blocks + route guidance;
+ *   undeclared passes);
+ * - read: never blocks here (handlers emit the guard-warn event);
+ * - other tools (bash etc.): ungated (discipline covers command text).
+ * Returns undefined = pass.
  */
 export function convocationToolError(
 	tabs: TabRecord[],
@@ -316,7 +248,7 @@ export function convocationToolError(
 		input: unknown;
 		/** 本会话归属项目（归一化）；无角色 → 不拦。steward传本进程 cwd。 */
 		roleProject?: string;
-		/** Caller role (declarative-guard leg A §2.2: worker bypasses bash-text). */
+		/** Caller role (declarative-guard leg A §2.2: worker is never gated). */
 		role?: "pm" | "worker";
 		env?: Record<string, string | undefined>;
 	},
@@ -325,26 +257,29 @@ export function convocationToolError(
 	if (!opts.roleProject) return undefined; // 无角色（被派遣 tab 等）→ 不拦
 	const env = opts.env ?? process.env;
 	const targetP = strip(opts.roleProject);
-	// steward read 收窄豁免（2026-11-20 用户拍板；设计正本 §7：STEWARD_SCOPE 落表
-	// 不得扩 steward 权）：本会话归属项目 = steward 家 → 只对 **read** 豁免本纯函数
-	// 拦截（read 改走 domain/steward-read-quota.ts 的跨项目配额放行，由 handlers
-	// 接线，本函数不计数）；write/edit/bash 恢复与其他会话一致拦截。steward 家
-	// 判定唯一出处 = relation.isStewardHomeProject（路径常量当身份的比较收口）。
-	if (opts.toolName === "read" && isStewardHomeProject(targetP, env)) return undefined;
-	if (M1_FILE_TOOLS.has(opts.toolName)) {
-		const p = filePathOf(opts.input);
-		if (!p) return undefined;
-		// Declarative single rule: undeclared target (incl. /tmp temp hubs) is
-		// UNDECLARED = pass; declared other-hub target blocks. §2.2: role from
-		// the gate table (worker bypass via when).
-		return pathTargetDenied(targetP, p, "spawn-target", env, opts.role) ? `Error: ${boundaryGuide(p)}` : undefined;
-	}
-	if (M1_COMMAND_TOOLS.has(opts.toolName)) {
-		const cmd = commandOfInput(opts.input);
-		if (!cmd) return undefined;
-		return commandTargetBlocked(tabs, targetP, cmd, env, opts.role);
-	}
-	return undefined;
+	if (!M1_WRITE_TOOLS.has(opts.toolName)) return undefined;
+	const p = filePathOf(opts.input);
+	if (!p) return undefined;
+	// Declarative single rule: undeclared target (incl. /tmp temp hubs) is
+	// UNDECLARED = pass; declared other-hub target blocks (file-write row).
+	// §2.2: role from the gate table (worker bypass via when).
+	return pathTargetDenied(targetP, p, "file-write", env, opts.role) ? `Error: ${boundaryGuide(p)}` : undefined;
+}
+
+/**
+ * guard leg C (2026-12-07): read warn — pure predicate answering whether a
+ * read target resolves inside another DECLARED hub (relation FOREIGN).
+ * Never blocks: the caller (handlers) emits a guard-warn event when true.
+ * Workers do not warn (worker boundary stays dir-lock + cwd, leg A §2.2).
+ */
+export function readWarnForeign(
+	roleProject: string,
+	targetPath: string,
+	env: Record<string, string | undefined> = process.env,
+	callerRole?: "pm" | "worker",
+): boolean {
+	if (callerRole === "worker") return false;
+	return pathTargetDenied(roleProject, strip(targetPath), "file-write", env, callerRole);
 }
 
 /* ------------------------------------------------------------------ */
