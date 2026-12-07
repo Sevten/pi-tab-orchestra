@@ -395,6 +395,10 @@ test("工具接线：tab_revoke query:true → 三态清单回执，且零副作
 /* ---------- revoke 第四态修复单（2026-12-07）：回执诚实口径反向锁 ---------- */
 
 test("第四态回执：cleared → fully-retracted（零感知措辞）；unreachable/unknown → partially-retracted，绝不说零感知", () => {
+	// 自带状态根：上游「工具接线」用例的 finally 会删 PI_TAB_ORCHESTRA_STATE_ROOT，
+	// 本用例不能依赖模块级 TEST_STATE_ROOT（dl() 落事件须有隔离根）。
+	const stateRoot = mkdtempSync(join(tmpdir(), "pps-revoke-4s-state-"));
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = stateRoot;
 	const dir = tempDir();
 	try {
 		const d = dl(dir, "tab-4s");
@@ -419,5 +423,6 @@ test("第四态回执：cleared → fully-retracted（零感知措辞）；unrea
 		assert.ok(revokeResultText(none, { label: "t" }).includes("partially-retracted"));
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
+		rmSync(stateRoot, { recursive: true, force: true });
 	}
 });

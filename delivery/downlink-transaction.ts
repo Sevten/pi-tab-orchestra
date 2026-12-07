@@ -28,11 +28,13 @@ export const DL_PENDING_ENTRY = "dl-pending";
 /** 注入核销自定义条目类型（turn_start 确认消息已进入会话历史后落）。 */
 export const DL_CONFIRM_ENTRY = "dl-confirm";
 /**
- * 撤销自定义条目类型（revoke 第四态修复单 2026-12-07）：unconsumed 撤回时在
- * 会话 entries 侧追加（append-only），指向被撤回的 pending 标记。消息若还在
- * followUp 队列里（已注入未落地），落地判定（messageTextInEntries）永远为假、
- * confirm 永远不会核销；本标记让注入痕迹判定把该 pending 视为「已处理」，
- * 防 tick 重注入 / claim 重投破坏零感知。
+ * Revoke custom entry type (revoke fourth-state fix, 2026-12-07): appended
+ * (append-only) to the session entries when an unconsumed downlink is revoked,
+ * pointing at the retracted pending marker. When the injected message still
+ * sits in the followUp queue (injected but not landed), the landed-text check
+ * (messageTextInEntries) never matches and confirm never fires; this marker
+ * makes the injection-state check treat that pending as settled, blocking
+ * tick reinjection / claim redelivery from breaking zero perception.
  */
 export const DL_REVOKE_ENTRY = "dl-revoke";
 
@@ -53,7 +55,7 @@ export interface DlMarkerData {
 	text?: string;
 }
 
-/** revoke 条目的 data 形状（指向被撤回的 pending 标记；downlinkId 即被撤回的下行 id）。 */
+/** Revoke marker data shape (points at the retracted pending marker; downlinkId = the revoked downlink id). */
 export interface DlRevokeMarkerData {
 	downlinkId: string;
 	at: string;
@@ -70,7 +72,7 @@ export function collectConfirmedIds(entries: readonly EntryLike[]): Set<string> 
 	return out;
 }
 
-/** 会话 entries 里已撤销（dl-revoke 标记）的 downlinkId 集合（纯函数）。 */
+/** Set of downlinkIds revoked in session entries (dl-revoke markers); pure function. */
 export function collectRevokedIds(entries: readonly EntryLike[]): Set<string> {
 	const out = new Set<string>();
 	for (const e of entries) {
@@ -122,7 +124,7 @@ export interface DownlinkInjectionState {
 	landed: boolean;
 	/** 已有 pending 注入标记（上一 tick/上一实例已尝试注入、待核销）。 */
 	pending: boolean;
-	/** 已撤销（dl-revoke 标记在场）：注入被派方作废，任何路径不得再投（revoke 第四态修复单）。 */
+	/** Revoked (dl-revoke marker present): the dispatch side voided this injection; no path may deliver it again (revoke fourth-state fix). */
 	revoked: boolean;
 }
 
@@ -195,8 +197,9 @@ export function processDownlinkTx(
 		if (opts.pending(dl.id)) opts.discard(dl.id);
 		return { downlinkId: dl.id, state: "consumed", reason: "already-confirmed" };
 	}
-	// 已撤销（revoke 第四态）：派方已作废该下行——tick 直接丢弃队列文件（如有），
-	// 不注入不重注入（零感知）；残留 pending 标记由 dl-revoke 条目收口。
+	// Revoked (fourth state): the dispatch side voided this downlink - the tick
+	// discards the queue file (if still present), never injects or reinjects
+	// (zero perception); the leftover pending marker is closed by the dl-revoke entry.
 	if (inj.revoked) {
 		if (opts.pending(dl.id)) opts.discard(dl.id);
 		opts.emit({
@@ -291,21 +294,24 @@ export function writeConfirmMarker(pi: AppendEntryLike, downlinkId: string, now 
 }
 
 /**
- * revoke 落盘（revoke 第四态修复单 2026-12-07）：unconsumed 撤回路径在会话
- * entries 侧追加 dl-revoke 条目，让注入痕迹判定把该 pending 视为已处理——
- * 消息若还挂在 followUp 队列（已注入未 landed），confirm 不会核销，没有本
- * 标记 tick 会重注入（零感知破功）。幂等：重复 append 只是无害的重复证据。
+ * Persist a revoke (revoke fourth-state fix, 2026-12-07): the unconsumed
+ * revoke path appends a dl-revoke entry to the session entries so the
+ * injection-state check treats that pending as settled - if the message still
+ * sits in the followUp queue (injected but not landed), confirm never fires
+ * and without this marker the tick would reinject (zero perception broken).
+ * Idempotent: duplicate appends are just harmless duplicate evidence.
  */
 export function writeRevokeMarker(pi: AppendEntryLike, downlinkId: string, now = new Date()): void {
 	pi.appendEntry(DL_REVOKE_ENTRY, { downlinkId, at: now.toISOString() } satisfies DlRevokeMarkerData);
 }
 
 /**
- * agent_start / turn_start 机械核销：仅当会话 entries 里真出现该 pending
- * 标记存证的注入正文（用户消息）才补写 confirm（幂等）。零 LLM。误吞的
- * 消息不会被核销——留在 pending，交由 tick 的 mayReinject 门重注入。
- * 已撤销（dl-revoke 在场）的 pending 跳过：撤回后正文永不落地是预期形态，
- * 不核销也不重注入。
+ * agent_start / turn_start mechanical reconcile: only when the pending
+ * marker's recorded text actually appears as a user message in the session
+ * entries is confirm written (idempotent). Zero LLM. Swallowed messages are
+ * NOT confirmed - they stay pending for the tick's mayReinject gate.
+ * Revoked pendings (dl-revoke present) are skipped: never landing after a
+ * revoke is the expected shape - no confirm, no reinjection.
  */
 export function reconcilePendingMarkers(
 	pi: AppendEntryLike,
@@ -318,7 +324,7 @@ export function reconcilePendingMarkers(
 		if (e?.type !== "custom" || e.customType !== DL_PENDING_ENTRY) continue;
 		const d = e.data as DlMarkerData | undefined;
 		if (!d || typeof d.downlinkId !== "string" || confirmed.has(d.downlinkId)) continue;
-		// 已撤销的 pending：不核销（正文不该落地），reconcile 视为已收口。
+		// Revoked pending: never confirmed (the text must not land); reconcile treats it as closed.
 		if (collectRevokedIds(entries).has(d.downlinkId)) continue;
 		// 落地判据：会话里有含存证正文的用户消息。无 text 存证的旧标记
 		// （理论不存在，保守跳过）不核销，交给 tick 主路径收口。

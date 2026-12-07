@@ -112,9 +112,11 @@ export interface RevokeExecutionInput {
 	/** 可选作废原因（注入通知正文）。 */
 	reason?: string;
 	/**
-	 * 第四态收口结果（revoke 第四态修复单 2026-12-07，仅 unconsumed 路径）。
-	 * cleared = dl-revoke 会话标记已落（tab 侧 ctl 确认）；unreachable = tab 控制面
-	 * 不可达（旧版扩展/进程已退），会话侧 pending 痕迹无法收口；unknown = 未知。
+	 * Fourth-state close outcome (revoke fourth-state fix, 2026-12-07;
+	 * unconsumed path only). cleared = the dl-revoke session marker is
+	 * confirmed (tab-side ctl ack); unreachable = the tab's control plane is
+	 * unreachable (older extension build / process exited) so the session-side
+	 * pending trace cannot be closed; unknown = unknown outcome.
 	 */
 	sessionCopy?: "cleared" | "unreachable" | "unknown";
 	now?: () => Date;
@@ -126,7 +128,7 @@ export interface RevokeExecution {
 	downlinkId: string;
 	/** notified 路径入队的通知信封（unconsumed 无）。 */
 	notice?: DownlinkEnvelope;
-	/** 第四态收口结果（unconsumed 路径；缺省 = 未尝试，按 unreachable 口径如实报）。 */
+	/** Fourth-state close outcome (unconsumed path; absent = not attempted, reported honestly as unreachable). */
 	sessionCopy?: "cleared" | "unreachable" | "unknown";
 }
 
@@ -135,10 +137,11 @@ export interface RevokeExecution {
  * worker 零感知）；notified → 追加一条 [revoke] 前缀 downlink（原消息不动，
  * 机械层只保证标记可达）。幂等决策（idempotent）不产生任何副作用。
  *
- * 第四态收口（revoke 第四态修复单 2026-12-07）：unconsumed 路径额外接受
- * sessionMarker 结果（origin 侧经 ctl 让 tab 落 dl-revoke 会话标记的结局），
- * 回执据此区分 fully/partially-retracted——诚实口径，活副本在场时绝不说
- * 「已完全撤回/零感知」。
+ * Fourth-state close (revoke fourth-state fix, 2026-12-07): the unconsumed
+ * path additionally accepts the sessionMarker outcome (whether the tab wrote
+ * the dl-revoke session marker via ctl), and the receipt distinguishes
+ * fully/partially-retracted accordingly - honest wording; never claim
+ * "fully retracted / zero perception" while a live copy may persist.
  */
 export function executeRevoke(i: RevokeExecutionInput): RevokeExecution {
 	const { decision } = i;
@@ -176,16 +179,18 @@ export function formatRevokeNotice(downlinkId: string, reason?: string): string 
 	return `${head}${tail}${guide}`;
 }
 
-/** 回执文案（工具返回）：unconsumed 路径按第四态收口结局区分 fully / partially
- * retracted——活副本（已注入未 landed 的会话侧痕迹）在场时绝不说零感知。 */
+/** Receipt text (tool return): the unconsumed path distinguishes fully /
+ * partially-retracted by the fourth-state close outcome - never claims zero
+ * perception while a live session-side trace (injected but not landed) may exist. */
 export function revokeResultText(r: RevokeExecution, opts: { label: string; reason?: string; idempotent?: boolean }): string {
 	const prefix = opts.idempotent ? "(no-op; already revoked) " : "";
 	if (r.outcome === "unconsumed") {
 		const queuePart =
 			`${prefix}Revoked ${r.downlinkId} from ${opts.label}: the unconsumed downlink was removed from the queue physically. `;
-		// 第四态收口（revoke 第四态修复单）：cleared = 会话侧 dl-revoke 标记已落，
-		// pending 痕迹已收口、不会重注入/重投（fully retracted）；其余 = 会话侧痕迹
-		// 未收口（partially retracted），如实说，绝不谎称零感知。
+		// Fourth-state close: cleared = the session-side dl-revoke marker is
+		// confirmed, the pending trace is closed, no reinjection/redelivery
+		// (fully retracted); anything else = the session-side trace is not
+		// closed (partially retracted) - report honestly, never fake zero perception.
 		const sessionPart =
 			r.sessionCopy === "cleared"
 				? "fully-retracted: the session-side dl-revoke marker is confirmed (injection state closed; the tab will never see or re-inject it — zero perception). "

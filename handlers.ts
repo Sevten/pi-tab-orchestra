@@ -1132,10 +1132,12 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						}
 					});
 				},
-				// revoke 第四态修复单（2026-12-07）：origin 撤回未消费下行时经 ctl 通知本
-				// tab 落 dl-revoke 会话标记（append-only，持久在会话 jsonl）。零 LLM 零状态：
-				// 注入痕迹判定（downlinkInjectionState）据 revoked 收口 pending——不重注入、
-				// 不再 claim 重投。撤回通道（CHARTER-PM §四）改写已发任务书前的收口一步。
+				// Revoke fourth-state fix (2026-12-07): when the origin revokes an
+				// unconsumed downlink it tells this tab via ctl to append the dl-revoke
+				// session marker (append-only, persisted in the session jsonl). Zero LLM,
+				// zero state: the injection-state check (downlinkInjectionState) closes
+				// the pending via revoked - no reinjection, no claim redelivery. This is
+				// the closing step of the revoke channel before rewriting a sent task book.
 				revokePending: (downlinkId) => {
 					writeRevokeMarker(pi, downlinkId);
 					emitEvent(

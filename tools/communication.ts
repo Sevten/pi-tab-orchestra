@@ -502,15 +502,18 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 					},
 					...(params.reason ? { reason: params.reason } : {}),
 				});
-				// 第四态收口（revoke 第四态修复单，2026-12-07）：unconsumed 撤回后经 ctl 通知
-				// tab 落 dl-revoke 会话标记，收口「已注入未 landed」的 pending 痕迹（拦重注入/
-				// 重投）。尽力而为：ctl 打不通（旧版扩展/进程已退）就如实按 partially-retracted
-				// 报，绝不硬清也不谎称零感知。
+				// Fourth-state close (revoke fourth-state fix, 2026-12-07): after an
+				// unconsumed revoke, tell the tab via ctl to append the dl-revoke session
+				// marker, closing the injected-but-not-landed pending trace (blocks
+				// reinjection/redelivery). Best effort: if ctl is unreachable (older
+				// build / process exited) report honestly as partially-retracted - never
+				// force-clear and never claim zero perception.
 				if (!decision.idempotent && exec.outcome === "unconsumed") {
 					try {
 						const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "revoke-pending", downlinkId: exec.downlinkId });
-						// callCtl 连通即 resolve：协议层拒绝（旧版扩展 E_UNKNOWN_COMMAND 等）同样
-						// 算会话侧未收口，按 unreachable 口径如实报。
+						// callCtl resolves on connect: a protocol-level refusal (older build's
+						// E_UNKNOWN_COMMAND etc.) also counts as session-side not closed,
+						// reported honestly as unreachable.
 						exec.sessionCopy = resp.success ? "cleared" : "unreachable";
 					} catch {
 						exec.sessionCopy = "unreachable";
