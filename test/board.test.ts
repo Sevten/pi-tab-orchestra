@@ -60,7 +60,7 @@ async function waitUntil(cond: () => boolean, timeoutMs = 5000, step = 50): Prom
 }
 
 /** 轮询等待 pushBoard 首个合格 tick 已带基线判定（anchored 或 no-change 留痕任一——
- *  进程级 lastWakeFp 跨用例续存时首 tick 走 no-change 分支，基线同样已现势）。 */
+ *  the first qualifying idle tick anchors the baseline and delivers nothing). */
 async function waitAnchored(h: { dir: string }, timeoutMs = 8000): Promise<void> {
 	const { readdirSync, readFileSync } = await import("node:fs");
 	const root = join(h.dir, "events");
@@ -766,7 +766,7 @@ test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板
 		// 「还在干活」不算变化：轮次/龄/ctx 漂移不唤醒
 		writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
 			v: 1, updatedAt: new Date().toISOString(),
-			tabs: { "run-1": { label: "run-1", project: "a", status: "running", lastAt: new Date().toISOString(), live: { turns: 99, startedAt: new Date(Date.now() - 3600_000).toISOString(), ctxPercent: 0.55 } }, "web-2": { label: "web-2", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
+			tabs: { "run-1": { label: "run-1", project: process.cwd(), status: "running", lastAt: new Date().toISOString(), live: { turns: 99, startedAt: new Date(Date.now() - 3600_000).toISOString(), ctxPercent: 0.55 } }, "web-2": { label: "web-2", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}));
 		await sleepMs(300);
 		assert.equal(h.sent.length, 1, "轮次/运行龄/ctx 变化不算实质变化（不唤醒）");

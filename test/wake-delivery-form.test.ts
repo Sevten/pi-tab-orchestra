@@ -1,80 +1,29 @@
 /**
- * 补录五十一（2026-11-18）：收官静默期空唤醒 —— 投递形态门禁。
+ * Idle wake no longer starts empty turns (2026-11-18 source-session form, locked as wiring).
  *
- * 实证（源会话 `01a1e560…` 2026-11-17T19:42:36Z / 20:05:36Z / 20:16:36Z / 20:27:06Z，
- * 四笔同形态）：
- *
- *   条目 N     custom_message  customType=tab-counts  details.source="input"
- *              content="[tab 计数] 活窗 0 · 无欠账（明细 tab_board / tab_ledger）"
- *   条目 N+1   message user     content="[tab 计数] 活窗 0 · 无欠账…\n（看板唤醒：用户已沉默 ≥10 分钟且有看板变化，请处置或继续）"
- *
- * 即：**空唤醒 = 一次 ticker 起的 LLM 回合**，而注入走的是本扩展的 input 搭便车线
- * （而非常被怀疑的「pi 内核对 custom_message 的回合策略」）。
- *
- * 根因（内核原文可核）：`ExtensionAPI.sendUserMessage` → `AgentSession.prompt()`
- * —— `dist/core/agent-session.js` 的文档注释原文是 "Send a user message to the agent.
- * **Always triggers a turn.**"，`deliverAs` 只在流式中决定排队方式（steer/followUp），
- * 空闲时它就是一个普通用户消息。于是：
- *   ① 唤醒落盘形态是 `message:user`（不是 `custom_message`），起 LLM 回合；
- *   ② 这条 user 消息本身触发 `input` 事件 → 本扩展给它配一张 `tab-counts source=input` 卡；
- *   ③ 本次唤醒用掉唤醒预算，且回合结束后基线已推进；用户「回复」这次唤醒时是纯人话、
- *      零变化 → 新回合无变化可带，下次 tick 也判 no-change → 下一次空唤醒再起一轮。
- * 判变门禁（指纹）**没有坏**：它只判「投影指纹变了」（回执/销读这类过程事件也会翻转），
- * 没判「看板行本身变了」——这是语义补全，不是失效。
- *
- * 修复：`wakeDeliveryForm` 三选一（纯函数），idle 线发送前按「看板行是否真的变了」定形态：
- *   turn（起回合）/ tail（免检尾巴 sendMessage{triggerTurn:false}）/ silent（什么都不发）。
+ * Root cause: sendUserMessage always starts a turn, and that user message itself
+ * triggers the input event (a hitchhike card). The change gate therefore must decide
+ * on the board ROW, not only on the event projection. Since inject-judge leg 2 the
+ * decision comes from the single judgeBoardInject (changeKey = stable segment-set
+ * hash); the former pure three-form function is deleted and its cases are covered by
+ * inject-judge.test.ts. This file keeps the live wiring locks.
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
-import { wakeDeliveryForm } from "../domain/board/board-render.ts";
 import { makeLiveHarness, liveCtx, sleepMs, cleanupLive, waitUntil, waitAnchored, readWakeGateReasons, withTmuxUnavailable } from "./helpers/live-harness.ts";
+
+
 
 // 前台门禁（2026-11-19）：本文件用例依赖 ticker idle 注入现实行为，测试进程非前台
 // C 单（2026-11-30）：前台门禁退役；tick 注入准入改无人值守标志。
 process.env.PI_PPS_UNATTENDED = "1";
 
 
-describe("wakeDeliveryForm（纯函数三选一）", () => {
-	const BLANK = "[tab 计数] 活窗 0 · 无欠账（明细 tab_board / tab_ledger）";
-	const ROW = "[tab 看板] 活窗 1 · 挂账 0 · 待处置 1 · 未读 0\nweb-1 (a) · 空闲 · 3 · 2m · 40% · 待处置";
+/* ---- Wiring: the idle tick delivers by the single judge (inject-judge leg 2) ---- */
 
-	test("① 行有变化 → 起回合（唯一「有事发生」通道）", () => {
-		assert.equal(wakeDeliveryForm({ boardText: ROW, lastPushed: undefined, tailSentThisTurn: false }), "turn");
-		assert.equal(wakeDeliveryForm({ boardText: ROW, lastPushed: "OLD ROW", tailSentThisTurn: false }), "turn");
-		// 本回合已投过尾巴也不影响：真有变化就起回合
-		assert.equal(wakeDeliveryForm({ boardText: ROW, lastPushed: "OLD ROW", tailSentThisTurn: true }), "turn");
-	});
-
-	test("② 行没变 → 呈现面去重 silent（2026-11-22 拍板：两条投递线共用呈现面基线，同文本不重投）", () => {
-		assert.equal(wakeDeliveryForm({ boardText: ROW, lastPushed: ROW, tailSentThisTurn: false }), "silent");
-	});
-
-	test("②′ 行没变且本回合已投过 → 彻底静默（收官静默期正确形态）", () => {
-		assert.equal(wakeDeliveryForm({ boardText: ROW, lastPushed: ROW, tailSentThisTurn: true }), "silent");
-	});
-
-	test("②″ 首见必投：lastPushed undefined 非空行恒 turn（起回合），不落 tail 分支", () => {
-		assert.equal(wakeDeliveryForm({ boardText: ROW, lastPushed: undefined, tailSentThisTurn: true }), "turn");
-	});
-
-	test("④ 空白看板（用户已销账）永不起回合——最多一次尾巴，之后静默", () => {
-		assert.equal(wakeDeliveryForm({ boardText: "", lastPushed: BLANK, tailSentThisTurn: false }), "tail");
-		assert.equal(wakeDeliveryForm({ boardText: "   ", lastPushed: ROW, tailSentThisTurn: false }), "tail", "缩进/空白行同样按「无信息」处理");
-		assert.equal(wakeDeliveryForm({ boardText: "", lastPushed: undefined, tailSentThisTurn: false }), "tail", "首次也按「无信息」处理，不起回合");
-		// 接线层传的是 boardZones 判空后的 ""（不是计数行原文）——契约只认空白文本，别传计数行
-		void BLANK;
-		assert.equal(wakeDeliveryForm({ boardText: "", lastPushed: undefined, tailSentThisTurn: true }), "silent");
-		assert.equal(wakeDeliveryForm({ boardText: "", lastPushed: BLANK, tailSentThisTurn: true }), "silent");
-	});
-});
-
-/* ---- 接线层：idle tick 真的按三形态投递（活看板 harness） ---- */
-
-describe("idle 线接线：空唤醒不再起回合（源会话实证形态回归）", () => {
+describe("idle wiring: empty wake never starts a turn (inject-judge leg 2: judge verdict)", () => {
 	test("同一看板行反复出现：至多一次尾巴（tab-counts 卡），绝不再起 user-message 回合", async () => {
 		const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 		const { resetWakeGate } = await import("../board/board.ts");

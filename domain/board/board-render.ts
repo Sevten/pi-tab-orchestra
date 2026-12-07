@@ -1601,7 +1601,7 @@ export function renderBoard(records: TabRecord[], opts?: BoardRenderOpts): strin
  * **瘦身列集（pm-row-minimal 单）**：他会话管家行（isForeignPmRoleRow）的工作列
  * 已不渲染，行键同步只留标签|状态——瘦身行只剩状态列，状态不变则指纹不变
  * （任务/待处置/最后回复对他会话管家行不再是变化源，不引入新的漂移面）。
- * 呈现面判变（wakeDeliveryForm changeKey）据此比对，投递内容仍用全文。
+ * Change judgment: the inject judge (judgeBoardInject changeKey input) compares here; delivery content stays full-text.
  * **段集形态（wake-gate-source-unify 单②，2026-11-29 用户拍板「不要只记 hash」）：**
  * `boardChangeSegments` 返回稳定段集（rows/live/debt/hist/debtN/liveN…），
  * `boardChangeKey` = 同一次计算的 hash——判定用 hash、留痕用 `diffChangeSegments`
@@ -2398,79 +2398,6 @@ export function violationGate(i: ViolationGateInput): { allow: boolean; reason: 
 	if (t <= 0) return { allow: true, reason: "no-threshold" };
 	if (t + 2 > n) return { allow: true, reason: "below-escalation" };
 	return { allow: false, reason: "violation-escalation" };
-}
-
-/* ------------------------------------------------------------------ */
-/* 看板唤醒投递形态门禁（补录五十一，2026-11-18）                        */
-/* ------------------------------------------------------------------ */
-
-/**
- * 唤醒投递形态（纯函数；pushBoard 发送前的最后一次机械判定）。
- *
- * 背景（2026-11-18 实证「收官静默期空唤醒」，补录五十一）：idle 唤醒原以
- * `sendUserMessage(正文, {deliverAs:"followUp"})` 发送。pi 内核
- * （`agent-session.js#sendUserMessage` → `prompt()`）对 sendUserMessage 只有一种
- * 语义——**总是起回合**（注释原文 "Always triggers a turn"）；`deliverAs` 仅在
- * 流式中决定排队方式，空闲时它就是一个普通用户消息。于是空闲唤醒落盘形态为
- * `message:user`（不是 `custom_message`），且这条 user 消息本身会触发 `input`
- * 事件 → 本扩展的搭便车线给它配一张 `tab-counts source=input` 卡。
- * 副作用链：①这条 user 消息进上下文即用掉唤醒预算 ②LLM 回合结束后基线已推进，
- * 用户「回复」这次唤醒时是**纯人话、零变化** —— 新回合无变化可带、下次 tick 也
- * 判 no-change，于是「问了没人回」的空唤醒每小时一次空转（且真实变化被埋进对话
- * 噪音）。
- *
- * 形态三选一：
- *  ① `"turn"`（起回合）：看板行**相对上次静默投递有变化**——只有「有事发生」才
- *     配得上一次 LLM 回合（判变门禁的语义补全：此前 idle 线只判「投影指纹变了」，
- *     没判「看板行本身是否变了」，两者在 user 回复/销读等过程事件上会分叉）；
- *  ② `"tail"`（搭便车尾巴，`sendMessage{triggerTurn:false}`）：无变化且本回合尚未
- *     免检投递过——把看板挂进当前回合的回复尾部（零新回合、零唤醒预算）；
- *     同一回合只投一次（`tailSentThisTurn`），否则每 tick 都往上下文塞一份。
- *     呈现面去重（2026-11-22 拍板）：**两条投递线共用呈现面基线 `lastPushed`**——
- *     看板行相对上次投递没变 → 后来者 silent（呈现冗余不重投，ctx 慢性膨胀收敛）；
- *     变了 → 照发（变化不丢）。首见（lastPushed undefined）必投。
- *  ③ `"silent"`：无变化且本回合已投过——**什么都不发**（收官静默期的正确形态：
- *     用户没说话、世界没变化，就没有任何该注入的理由）。
- * 空白看板（用户自己已销账）在 idle 线永不起回合：无信息可读，起了也是噪音。
- */
-export interface WakeDeliveryDecisionInput {
-	/** 当前看板行（renderBoard 实测产出，已去空白）。 */
-	boardText: string;
-	/** 本进程上次静默投递的看板行（undefined = 本会话尚未投递过）。 */
-	lastPushed?: string;
-	/** 本回合内是否已投过免检尾巴。 */
-	tailSentThisTurn: boolean;
-	/** 行键序列（wakeRowKey join，与指纹同源；假唤醒修复单 B）：判变唯一依据——
-	 *  渲染全文嵌 wallclock/轮数/ctx 易变列，全文比对在这些漂移上恒判「变」（2026-11-28
-	 *  17:44 形态）。有 changeKey 时行键序列取代全文比对（投递内容仍用全文）；缺省
-	 *  （旧调用方/旧测试）退回全文比对（口径不收紧，兼容不炸）。 */
-	changeKey?: string;
-	/** 上次静默投递时的行键序列（与 changeKey 同源配对；undefined 按首见处理）。 */
-	lastPushedChangeKey?: string;
-}
-
-export function wakeDeliveryForm(i: WakeDeliveryDecisionInput): "turn" | "tail" | "silent" {
-	const blank = i.boardText.trim().length === 0;
-	// 判变（假唤醒修复单 B，2026-11-28）：双源——changeKey 在身用行键序列比对
-	//（与 wake 指纹同源，wallclock 漂移天然两套判定都不翻转）；否则退回全文比对
-	//（首见 = undefined 恒变，既有口径不动）。
-	const changed =
-		i.changeKey !== undefined || i.lastPushedChangeKey !== undefined
-			? i.changeKey !== i.lastPushedChangeKey
-			: i.lastPushed === undefined || i.boardText !== i.lastPushed;
-	if (!blank && changed) return "turn";
-	if (i.tailSentThisTurn) return "silent";
-	// 呈现面去重（2026-11-22 拍板）：看板行相对上次投递没变 → 后来者 silent。
-	// lastPushedBoardText 由 input 搭便车线与 idle 线共用（board.ts），任一线发出
-	// 后基线即推进，另一线再遇同文本不再重投。changeKey 在身时比对同走行键
-	//（wallclock 漂移不重投）；否则按同文本。
-	if (i.lastPushed !== undefined) {
-		const same = i.changeKey !== undefined || i.lastPushedChangeKey !== undefined
-			? i.changeKey === i.lastPushedChangeKey
-			: i.boardText === i.lastPushed;
-		if (same) return "silent";
-	}
-	return "tail";
 }
 
 /* ------------------------------------------------------------------ */

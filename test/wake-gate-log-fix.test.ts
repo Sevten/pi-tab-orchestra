@@ -1,7 +1,7 @@
 /**
  * wake-gate-log-fix 单断言（2026-11-29 用户拍板「派」）：
  * ① 放行侧落痕：真变化 push 落一条带段级 diff 的 wake-gate（reason=pushed，note 含 +seg 原文）；
- *   基线缺失/首投记 pushed:anchor 并注明；
+ *   anchoring tick consumes the baseline (no delivery); the first real change logs pushed with a diff;
  * ② 拦截侧降噪：同刻连续 N 次渲染（无变化）后台拦截零 wake-gate 事件；
  * ③ off 时真有变化留拦截记录且带 diff（unattended-gate:off）；
  * ④ diff 段与判定段同源（diffChangeSegments 对判定用同一份段集）。
@@ -124,18 +124,23 @@ describe("wake-gate-log-fix：放行侧落痕 + 拦截侧降噪", () => {
 		}
 	});
 
-	test("①b 首投（基线缺失）记 pushed:anchor 并注明", async () => {
+	test("①b first real change after anchoring logs pushed with diff (inject-judge leg 2: anchoring tick consumes the baseline, baseline always present at push)", async () => {
 		const b = await boot(true);
 		try {
-			// spawn 基线含 web-1（running）→ 不追加 deliver，直接把行相位推进（status 变化不经事件，跳过）
-			// 改为直接等锚定后追加 deliver，锚定基线 d0 → push 时 lastPushedSegs 缺失（首个合格 tick 锚定不投）
+			// inject-judge leg 2 (design §3.2/§3.3): the only baseline advance point is
+			// send-success; the anchoring tick also consumes the baseline (a WHEN gate, no
+			// delivery) - so the "baseline missing at send" shape structurally cannot occur
+			// on the idle line, and the pushed:anchor diagnostic label has no remaining use.
+			// The first real change logs pushed with the segment-level diff.
 			await waitAnchored(b.h);
+			assert.equal(b.h.sent.length, 0, "anchoring tick only lays the baseline, no delivery");
 			await sleepMs(200);
 			appendDeliver(b.h, "d0");
 			await waitUntil(() => b.h.sent.length >= 1);
-			const anchors = readWakeGateEvents(b.h.dir).filter((e) => e.reason === "pushed:anchor");
-			assert.ok(anchors.length >= 1, "首投 pushed:anchor 留痕存在");
-			assert.match(anchors[0]!.note!, /anchor/, "note 注明基线缺失/首投");
+			const pushed = readWakeGateEvents(b.h.dir).filter((e) => e.reason === "pushed");
+			assert.ok(pushed.length >= 1, "first real change logs a pushed trace");
+			assert.match(pushed[0]!.note!, /\+row:|\+pending:|\+live:/, "note is the verbatim segment diff");
+			assert.equal(readWakeGateEvents(b.h.dir).filter((e) => e.reason === "pushed:anchor").length, 0, "no pushed:anchor after the anchoring tick");
 		} finally {
 			teardown(b);
 		}
@@ -162,7 +167,7 @@ describe("wake-gate-log-fix：放行侧落痕 + 拦截侧降噪", () => {
 		try {
 			await waitAnchored(b.h);
 			await sleepMs(300);
-			// 前台先投一次（建立段集基线 lastPushedSegs——拦截侧 diff 与判定同源取这份基线）
+			// Foreground delivers once first (establishes the segment baseline - the gate-side diff takes the same baseline as the verdict)
 			appendDeliver(b.h, "d1");
 			await waitUntil(() => b.h.sent.length >= 1);
 			// 切后台，再落基线外真变化

@@ -5,14 +5,15 @@
  * ① 判变双口径分叉：指纹=行键 vs 呈现面=渲染全文（嵌 wallclock/轮数/ctx 易变列）
  *    → 17:44 形态：轮数/最后回复列漂移被全文比对误判「变」（搭便车照发）；
  * ② 基线 undefined「首见必投」：tree-switch/session_start 重置呈现面基线后，
- *    no-change 早退不重锚，首个指纹翻转被 wakeDeliveryForm 判成 turn（19:00 形态）；
+ *    no-change early-returns without re-anchoring; the first fingerprint flip was judged a turn (19:00 shape);
  * ③ 自伤翻转不豁免：PM 自己 ack 清账（d1→d0）翻转指纹，经前台门禁延迟以 idle
  *    形态送达——「变化是本会话自己的处置，不是世界的新事态」。
  *
  * 修复三件：
- * A（基线重锚）：呈现面基线重置点同步标记 needsReanchor，下个 idle tick 锚定不投；
- * B（行键判变）：wakeDeliveryForm 判变改用 boardChangeKey 稳定列键（与渲染面同源、
- *   剥离 wallclock 派生列），lastPushedBoardText 只保留投递内容/搭便车去重职责；
+ * A (baseline re-anchor): after the presentation baseline reset point, the next idle tick anchors without delivering;
+ * B (row-key change judgment): the judge uses the boardChangeKey stable column keys
+ *   (same source as the render face, wallclock-derived columns stripped); delivery
+ *   content / hitchhike dedup duties rest on BoardBaseline.text;
  * C（自伤豁免）：fold 层剔除本会话 ack/void 的观察面贡献（unacked/lastDisposition/
  *   voidedIds 前态保持）——deliverCount/ackCount 照记（账面可追溯），指纹不翻转。
  *
@@ -29,7 +30,8 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TAB_ENV_VAR } from "../core/tab-env.ts";
-import { wakeDeliveryForm, type TabRecord } from "../domain/board/board-render.ts";
+import type { TabRecord } from "../domain/board/board-render.ts";
+import { judgeBoardInject, type BoardBaseline } from "../domain/board/inject-judge.ts";
 import { buildBoardModel, modelChangeKey } from "../domain/board/model.ts";
 import { foldProjection } from "../domain/projection.ts";
 
@@ -164,29 +166,18 @@ describe("B：boardChangeKey 稳定列键——wallclock/轮数漂移不判变",
 		assert.notEqual(modelChangeKeyOfRecords([exited]), before, "退场变化照常翻转");
 	});
 
-	test("wakeDeliveryForm：changeKey 路径取代全文比对；无 changeKey 退回全文（兼容）", () => {
-		const ROW = "[tab 看板] 活窗 1";
-		// 行键同而全文漂移 → silent（B 主口径）
-		assert.equal(
-			wakeDeliveryForm({ boardText: "漂移后的全文", lastPushed: "漂移前的全文", tailSentThisTurn: false, changeKey: "K1", lastPushedChangeKey: "K1" }),
-			"silent",
-			"changeKey 同 → wallclock 漂移不重投",
-		);
-		// 行键异 → turn（真变化）
-		assert.equal(
-			wakeDeliveryForm({ boardText: ROW, lastPushed: ROW, tailSentThisTurn: false, changeKey: "K2", lastPushedChangeKey: "K1" }),
-			"turn",
-			"changeKey 翻转 → 照常起回合",
-		);
-		// 首见（lastPushedChangeKey undefined）→ turn（首见必投语义不破）
-		assert.equal(
-			wakeDeliveryForm({ boardText: ROW, lastPushed: undefined, tailSentThisTurn: false, changeKey: "K1" }),
-			"turn",
-			"首见恒 turn",
-		);
-		// 旧调用方（不带 changeKey）退回全文比对
-		assert.equal(wakeDeliveryForm({ boardText: ROW, lastPushed: ROW, tailSentThisTurn: false }), "silent");
-		assert.equal(wakeDeliveryForm({ boardText: "B", lastPushed: "A", tailSentThisTurn: false }), "turn");
+	test("judge verdict: changeKey comparison replaces full-text comparison (inject-judge leg 2)", () => {
+		// Verdicts are inject booleans; the delivery form follows the source line.
+		const last = (changeKey: string): BoardBaseline => ({ text: "last rendered frame", changeKey, segs: { rows: [], counters: [] }, at: new Date().toISOString() });
+		const flags = { sameTurnPushed: false, postCompact: false, evidence: false };
+		// Same changeKey, drifted rendered text -> no inject (wallclock drift must not re-push)
+		assert.deepEqual(judgeBoardInject({ rendered: "drifted full text", changeKey: "K1", last: last("K1"), flags }), { inject: false, reason: "no-change" });
+		// Different changeKey -> inject (real change)
+		assert.deepEqual(judgeBoardInject({ rendered: "[tab board] live 1", changeKey: "K2", last: last("K1"), flags }), { inject: true, reason: "changed" });
+		// No baseline -> first sight injects
+		assert.deepEqual(judgeBoardInject({ rendered: "[tab board] live 1", changeKey: "K1", last: undefined, flags }), { inject: true, reason: "first-sight" });
+		// Blank frame never injects (no information)
+		assert.deepEqual(judgeBoardInject({ rendered: "  ", changeKey: "K1", last: last("K1"), flags }), { inject: false, reason: "blank" });
 	});
 });
 
@@ -249,6 +240,14 @@ describe("A + ③ 端到端：基线重锚与自 ack 不唤醒（19:00 形态回
 			(mod as { resetWakeGate(): void }).resetWakeGate();
 			(mod as { default: (pi: unknown) => void }).default(h.fakePi);
 			const ctx = ctxOf(h);
+			// inject-judge leg 2: change judgment reads only the board frame - worker rows
+			// must actually enter the assembly (legacy snapshot row source), otherwise the
+			// "real change" exists only in the event fingerprint (that fingerprint gate is
+			// retired; the old first-sight fallback no longer covers it).
+			writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
+				v: 1, updatedAt: new Date().toISOString(),
+				tabs: { "wk-a": { label: "wk-a", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
+			}));
 			await h.handlers.get("session_start")!({}, ctx);
 			const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 			resetWakeBudget();
@@ -258,7 +257,7 @@ describe("A + ③ 端到端：基线重锚与自 ack 不唤醒（19:00 形态回
 			appendFileSync(join(h.dir, "events", "abc-a", "events.jsonl"), evLine("abc-a", { id: "e2", type: "deliver", tab: "wk-a", sessionId: "s-a", deliveryId: "d1", kind: "结论", summary: "活干完了" }));
 			await waitAnchored(h);
 			await sleepMs(300);
-			// tree-switch：呈现面基线重置 + needsReanchor 标记
+			// tree-switch: presentation baseline reset; the next idle tick re-anchors
 			await h.handlers.get("session_tree")!({ newLeafId: "b", oldLeafId: "a" }, ctx);
 			await sleepMs(600); // 让重锚 tick 走完
 			// 重锚留痕带独立 reason（anchored:reanchor），但与 anchored 共用 60s 节流键
@@ -288,6 +287,13 @@ describe("A + ③ 端到端：基线重锚与自 ack 不唤醒（19:00 形态回
 			(mod as { resetWakeGate(): void }).resetWakeGate();
 			(mod as { default: (pi: unknown) => void }).default(h.fakePi);
 			const ctx = ctxOf(h);
+			writeFileSync(join(h.dir, "sess-live-1.json"), JSON.stringify({
+				v: 1, updatedAt: new Date().toISOString(),
+				tabs: {
+					"wk-e": { label: "wk-e", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() },
+					"s-e": { label: "s-e", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() },
+				},
+			}));
 			await h.handlers.get("session_start")!({}, ctx);
 			const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 			resetWakeBudget();
@@ -309,7 +315,7 @@ describe("A + ③ 端到端：基线重锚与自 ack 不唤醒（19:00 形态回
 			// 他会话交付照常唤醒（既有语义保住）
 			appendFileSync(join(h.dir, "events", "abc-e2e", "events.jsonl"), evLine("abc-e2e", { id: "e4", type: "deliver", tab: "wk-e", sessionId: "s-e", deliveryId: "d2", kind: "结论", summary: "新事态发生" }));
 			await waitUntil(() => h.sent.length > sentAfterAnchor, 6000);
-			assert.ok(h.sent.length > sentAfterAnchor, "他会话交付照常唤醒（真变化不吞）");
+			assert.ok(h.sent.length > sentAfterAnchor, "foreign-session real change still wakes (real changes are not swallowed)");
 		} finally {
 			delete process.env.PI_PPS_IDLE_PUSH_MIN;
 			delete process.env.PI_TAB_ORCHESTRA_REGISTRY;
