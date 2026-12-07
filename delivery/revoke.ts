@@ -111,6 +111,12 @@ export interface RevokeExecutionInput {
 	sender: DownlinkEnvelope["sender"];
 	/** 可选作废原因（注入通知正文）。 */
 	reason?: string;
+	/**
+	 * 第四态收口结果（revoke 第四态修复单 2026-12-07，仅 unconsumed 路径）。
+	 * cleared = dl-revoke 会话标记已落（tab 侧 ctl 确认）；unreachable = tab 控制面
+	 * 不可达（旧版扩展/进程已退），会话侧 pending 痕迹无法收口；unknown = 未知。
+	 */
+	sessionCopy?: "cleared" | "unreachable" | "unknown";
 	now?: () => Date;
 }
 
@@ -120,12 +126,19 @@ export interface RevokeExecution {
 	downlinkId: string;
 	/** notified 路径入队的通知信封（unconsumed 无）。 */
 	notice?: DownlinkEnvelope;
+	/** 第四态收口结果（unconsumed 路径；缺省 = 未尝试，按 unreachable 口径如实报）。 */
+	sessionCopy?: "cleared" | "unreachable" | "unknown";
 }
 
 /**
  * 执行作废（IO 层）：unconsumed → 队列文件 unlink（未消费条目允许物理移除，
  * worker 零感知）；notified → 追加一条 [revoke] 前缀 downlink（原消息不动，
  * 机械层只保证标记可达）。幂等决策（idempotent）不产生任何副作用。
+ *
+ * 第四态收口（revoke 第四态修复单 2026-12-07）：unconsumed 路径额外接受
+ * sessionMarker 结果（origin 侧经 ctl 让 tab 落 dl-revoke 会话标记的结局），
+ * 回执据此区分 fully/partially-retracted——诚实口径，活副本在场时绝不说
+ * 「已完全撤回/零感知」。
  */
 export function executeRevoke(i: RevokeExecutionInput): RevokeExecution {
 	const { decision } = i;
@@ -139,7 +152,11 @@ export function executeRevoke(i: RevokeExecutionInput): RevokeExecution {
 		// 未消费 = 无条件完全撤回：物理移除队列条目（append-only 约束不适用于
 		// 从未投递的排队条目）。discardDownlink 幂等（文件已消失也无害）。
 		discardDownlink(i.dir, decision.downlinkId);
-		return { outcome: "unconsumed", downlinkId: decision.downlinkId };
+		return {
+			outcome: "unconsumed",
+			downlinkId: decision.downlinkId,
+			...(i.sessionCopy ? { sessionCopy: i.sessionCopy } : {}),
+		};
 	}
 	const notice = writeDownlink(i.dir, {
 		targetSessionId: i.sessionId,
@@ -159,15 +176,25 @@ export function formatRevokeNotice(downlinkId: string, reason?: string): string 
 	return `${head}${tail}${guide}`;
 }
 
-/** 回执文案（工具返回；三态口径：已撤回 / 已通知 / 已无法作废仅通知）。 */
+/** 回执文案（工具返回）：unconsumed 路径按第四态收口结局区分 fully / partially
+ * retracted——活副本（已注入未 landed 的会话侧痕迹）在场时绝不说零感知。 */
 export function revokeResultText(r: RevokeExecution, opts: { label: string; reason?: string; idempotent?: boolean }): string {
 	const prefix = opts.idempotent ? "(no-op; already revoked) " : "";
 	if (r.outcome === "unconsumed") {
-		return (
-			`${prefix}Revoked ${r.downlinkId} from ${opts.label}: the unconsumed downlink was removed from the queue ` +
-			"physically — the tab will never see it (zero perception). You may send a revised message via tab_message or nothing at all." +
-			(opts.reason ? ` Reason: ${opts.reason}` : "")
-		);
+		const queuePart =
+			`${prefix}Revoked ${r.downlinkId} from ${opts.label}: the unconsumed downlink was removed from the queue physically. `;
+		// 第四态收口（revoke 第四态修复单）：cleared = 会话侧 dl-revoke 标记已落，
+		// pending 痕迹已收口、不会重注入/重投（fully retracted）；其余 = 会话侧痕迹
+		// 未收口（partially retracted），如实说，绝不谎称零感知。
+		const sessionPart =
+			r.sessionCopy === "cleared"
+				? "fully-retracted: the session-side dl-revoke marker is confirmed (injection state closed; the tab will never see or re-inject it — zero perception). "
+				: r.sessionCopy === "unknown"
+					? "partially-retracted: the session-side marker could not be confirmed (unknown ctl outcome). If the message was already injected but not yet landed, a live copy may persist until it lands; a subsequent poll tick will close it via the revoked marker only after the tab is reachable. "
+					: "partially-retracted: the tab's control plane was unreachable, so the session-side injection marker could not be closed. If the message was already injected but not yet landed, a live copy may persist (the UI may still show it and it may land once the tab reaches the mailbox boundary); zero perception is NOT guaranteed. You may re-dispatch a replacement via tab_message. ";
+		return queuePart + sessionPart +
+			"You may send a revised message via tab_message or nothing at all." +
+			(opts.reason ? ` Reason: ${opts.reason}` : "");
 	}
 	return (
 		`${prefix}已消费，无法物理撤回。[revoke] 通知已入队（仅供参考，工人自行解读，不构成停止指令）。下一步按意图选择：①停止工人 → tab_steer「停止当前工作」或 tab_abort；②改指令 → tab_message 派替换任务书（不要指望 revoke）；③仅撤销未消费消息 → 已不可能，无需动作。` +

@@ -131,3 +131,16 @@ test("expected-silence：白名单内，minutes 必须为正数；转发 deps.de
 	const bad2 = JSON.parse(await handleCtlRequest(JSON.stringify({ type: "expected-silence" }), d.deps));
 	assert.equal(bad2.success, false);
 });
+
+test("revoke-pending：合法 downlinkId 落 dep；空/缺参 E_BAD_REQUEST", async () => {
+	const d = fakeDeps();
+	const ok = JSON.parse(await handleCtlRequest(JSON.stringify({ id: "r4", type: "revoke-pending", downlinkId: "dl-abc" }), d.deps));
+	assert.equal(ok.success, true);
+	assert.deepEqual(ok.data, { downlinkId: "dl-abc" });
+	assert.ok(d.calls.includes("revoke-pending:dl-abc"));
+	const empty = JSON.parse(await handleCtlRequest(JSON.stringify({ type: "revoke-pending", downlinkId: "  " }), d.deps));
+	assert.equal(empty.success, false);
+	assert.equal(empty.error?.code, "E_BAD_REQUEST");
+	const missing = JSON.parse(await handleCtlRequest(JSON.stringify({ type: "revoke-pending" }), d.deps));
+	assert.equal(missing.success, false);
+});

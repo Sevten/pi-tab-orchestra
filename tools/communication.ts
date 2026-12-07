@@ -502,6 +502,20 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 					},
 					...(params.reason ? { reason: params.reason } : {}),
 				});
+				// 第四态收口（revoke 第四态修复单，2026-12-07）：unconsumed 撤回后经 ctl 通知
+				// tab 落 dl-revoke 会话标记，收口「已注入未 landed」的 pending 痕迹（拦重注入/
+				// 重投）。尽力而为：ctl 打不通（旧版扩展/进程已退）就如实按 partially-retracted
+				// 报，绝不硬清也不谎称零感知。
+				if (!decision.idempotent && exec.outcome === "unconsumed") {
+					try {
+						const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "revoke-pending", downlinkId: exec.downlinkId });
+						// callCtl 连通即 resolve：协议层拒绝（旧版扩展 E_UNKNOWN_COMMAND 等）同样
+						// 算会话侧未收口，按 unreachable 口径如实报。
+						exec.sessionCopy = resp.success ? "cleared" : "unreachable";
+					} catch {
+						exec.sessionCopy = "unreachable";
+					}
+				}
 				// 事件留痕（BOARD-EVENTS-UNIFY P1）：revoke 事件供投影出 N 配对销账与幂等判定。
 				if (!decision.idempotent) {
 					emitEvent(

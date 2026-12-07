@@ -391,3 +391,33 @@ test("工具接线：tab_revoke query:true → 三态清单回执，且零副作
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+/* ---------- revoke 第四态修复单（2026-12-07）：回执诚实口径反向锁 ---------- */
+
+test("第四态回执：cleared → fully-retracted（零感知措辞）；unreachable/unknown → partially-retracted，绝不说零感知", () => {
+	const dir = tempDir();
+	try {
+		const d = dl(dir, "tab-4s");
+		const decision = planRevoke({ pending: listDownlinksFor(dir, "tab-4s"), events: [] });
+		assert.ok(decision.ok && decision.outcome === "unconsumed");
+		// cleared：会话侧 dl-revoke 标记确认 → 才允许说 fully-retracted + 零感知
+		const full = executeRevoke({ dir, sessionId: "tab-4s", decision, sender: SENDER, sessionCopy: "cleared" });
+		const fullText = revokeResultText(full, { label: "t" });
+		assert.ok(fullText.includes("fully-retracted"), "cleared → fully-retracted");
+		assert.ok(fullText.includes("zero perception"), "cleared 才允许零感知措辞");
+		// unreachable：tab 控制面打不通 → partially-retracted，活副本警示在场
+		const partial = executeRevoke({ dir, sessionId: "tab-4s", decision, sender: SENDER, sessionCopy: "unreachable" });
+		const partialText = revokeResultText(partial, { label: "t" });
+		assert.ok(partialText.includes("partially-retracted"), "unreachable → partially-retracted");
+		assert.ok(partialText.includes("NOT guaranteed"), "明说零感知不保证");
+		assert.ok(!partialText.includes("fully-retracted"), "绝不谎称 fully");
+		// unknown：未知结局同样 partially
+		const unk = executeRevoke({ dir, sessionId: "tab-4s", decision, sender: SENDER, sessionCopy: "unknown" });
+		assert.ok(revokeResultText(unk, { label: "t" }).includes("partially-retracted"));
+		// 未尝试收口（sessionCopy 缺省）按 unknown 口径如实报
+		const none = executeRevoke({ dir, sessionId: "tab-4s", decision, sender: SENDER });
+		assert.ok(revokeResultText(none, { label: "t" }).includes("partially-retracted"));
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
