@@ -22,7 +22,7 @@ import { callCtl } from "../infra/ctl-socket.ts";
 import { ctlSocketPath } from "../domain/snapshot.ts";
 import { MAILBOX_DIR } from "../delivery/mailbox.ts";
 
-type RegRow = LockableTab & { sessionId?: string; sessionFile?: string; tabId?: string };
+type RegRow = LockableTab & { sessionId?: string; sessionFile?: string; tabId?: string; releasedAt?: string; terminated?: boolean };
 
 function registryRows(): RegRow[] {
 	try {
@@ -89,15 +89,22 @@ export function makeQueueDrainDeps(dispatch: QueueDrainDeps["dispatch"]): QueueD
 		},
 		sessionFileOf: (sid) => registryRows().find((r) => r.sessionId === sid)?.sessionFile,
 		fileExists: existsSync,
+		// guard leg C: stale queue-entry cleanup - a message/steer target that
+		// no longer resolves to a live registry row (window closed / session
+		// retired) drops the entry at drain time instead of waiting forever.
+		targetAlive: (ref) => {
+			const row = rowByRef(ref);
+			return Boolean(row && !row.releasedAt && row.terminated !== true && row.sessionId);
+		},
 	};
 }
 
-/** 生产 drain 单拍（异常吞掉——tick 面不抛）。 */
-export async function drainQueues(dispatch: QueueDrainDeps["dispatch"]): Promise<{ dequeued: number; marked: number }> {
+/** drain 汇总（生产面只报计数）。 */
+export async function drainQueues(dispatch: QueueDrainDeps["dispatch"]): Promise<{ dequeued: number; marked: number; dropped: number }> {
 	try {
 		const res = await runQueueDrain(makeQueueDrainDeps(dispatch));
-		return { dequeued: res.dequeued.length, marked: res.marked.length };
+		return { dequeued: res.dequeued.length, marked: res.marked.length, dropped: res.dropped.length };
 	} catch {
-		return { dequeued: 0, marked: 0 };
+		return { dequeued: 0, marked: 0, dropped: 0 };
 	}
 }

@@ -46,6 +46,10 @@ export interface QueueDrainDeps {
 	/** 会话文件存在性（orphan 判定）：注入 sessionId → 会话文件路径与存在探测；缺省不判 orphan。 */
 	sessionFileOf?: (sessionId: string) => string | undefined;
 	fileExists?: (p: string) => boolean;
+	/** guard leg C: target-tab liveness for message/steer entries (ref =
+	 *  tabRef as enqueued). False = entry dropped at drain with an event line;
+	 *  absent = no drop (safe default). */
+	targetAlive?: (tabRef: string) => boolean;
 	now?: () => number;
 }
 
@@ -71,12 +75,13 @@ export async function probeHolderIdle(sessionId: string): Promise<boolean | null
 }
 
 /** 队列 drain 单拍（fire-and-forget 由 tick 调用；异常静默不打断 tick）。 */
-export async function runQueueDrain(deps: QueueDrainDeps): Promise<{ dequeued: QueueEntry[]; marked: QueueEntry[] }> {
+export async function runQueueDrain(deps: QueueDrainDeps): Promise<{ dequeued: QueueEntry[]; marked: QueueEntry[]; dropped: QueueEntry[] }> {
 	const now = deps.now ?? Date.now;
 	const q = readQueue();
-	if (q.entries.length === 0) return { dequeued: [], marked: [] };
+	if (q.entries.length === 0) return { dequeued: [], marked: [], dropped: [] };
 	const dequeued: QueueEntry[] = [];
 	const markedOrphan: QueueEntry[] = [];
+	const droppedStale: QueueEntry[] = [];
 	// orphan 标记（§2.3：派单方会话已死 → 标 orphan 保留不丢；注入面缺省不判）。
 	if (deps.sessionFileOf) {
 		const fileExists = deps.fileExists ?? existsSync;
@@ -88,6 +93,37 @@ export async function runQueueDrain(deps: QueueDrainDeps): Promise<{ dequeued: Q
 				e.blockReason = "dispatcher session gone";
 				e.waitingSince = e.waitingSince ?? e.enqueuedAt;
 				markedOrphan.push(e);
+			}
+		}
+	}
+	// guard leg C (2026-12-07): stale queue-entry cleanup — message/steer
+	// entries whose TARGET tab no longer exists (window closed / session
+	// retired: registry row unresolvable) are dropped at drain time with an
+	// event log line, instead of waiting on the lock forever. The target
+	// resolver is injected (production = rowByRef); injection absent = no
+	// drop (safe default). Spawn entries have no target tab - not affected.
+	if (deps.targetAlive) {
+		for (const e of [...q.entries]) {
+			if (e.kind === "spawn") continue;
+			const ref = (e.payload as { tabRef?: string }).tabRef ?? "";
+			if (!ref) continue;
+			if (!deps.targetAlive(ref)) {
+				const removed = dequeue(q, e.id);
+				if (removed) droppedStale.push(removed);
+				emitEvent(
+					{
+						type: "system",
+						subtype: "dir-queue",
+						action: "dropped-stale",
+						tab: ref,
+						queueId: e.id,
+						queueKind: e.kind,
+						...(e.dispatcherSessionId ? { sessionId: e.dispatcherSessionId } : {}),
+						note: "target tab no longer exists (closed/retired) - entry dropped at drain",
+						by: "agent:dir-queue",
+					},
+					{},
+				);
 			}
 		}
 	}
@@ -149,5 +185,5 @@ export async function runQueueDrain(deps: QueueDrainDeps): Promise<{ dequeued: Q
 		}
 	}
 	writeQueue(q);
-	return { dequeued, marked: markedOrphan };
+	return { dequeued, marked: markedOrphan, dropped: droppedStale };
 }
