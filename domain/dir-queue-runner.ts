@@ -2,7 +2,9 @@
  * dir-queue-runner — B 单 §2.3：队列出队的机械执行面。
  *
  * runQueueDrain：由看板 tick 每拍调用（fire-and-forget）——对每个 lockKey 找队首，
- * 满足放行条件（持有者空闲 ∧ 干净，或 dirtyOk）→ 真正执行：
+ * 按类型分支判定放行：message/steer（协调对话）→ 持有者空闲即投（不查树）；
+ * task book（payload.task === true 的 message）与 spawn（开工指令）→ 空闲 ∧ 树干净
+ * （或 dirtyOk）。协调通道不继承开工门禁（P9/P10 活锁修复，2026-12-07）。
  * - spawn → runDispatch（复用既有派遣管线，含护栏/登记/事件全链）；
  * - message → writeDownlink（同 tab_message 投递面）；
  * - steer → callCtl steer（注入到空闲回合）。
@@ -11,6 +13,8 @@
  * dirtyOk 放行 / orphan 标记 / 久等标记 → 事件留痕（type:"system", subtype:"dir-queue"）。
  *
  * 纪律：零 LLM、零推送（呈现全走看板队列行）；B4——队列行不参与判变键。
+ * 放行判据（leg D 活锁修复）：message/steer = 协调对话，空闲即投不查树；
+ * task book（message 且 payload.task）/ spawn = 开工指令，空闲 + 干净树（防混 commit）。
  */
 import { existsSync } from "node:fs";
 import { callCtl } from "../infra/ctl-socket.ts";
@@ -144,9 +148,20 @@ export async function runQueueDrain(deps: QueueDrainDeps): Promise<{ dequeued: Q
 			decision = { ok: true }; // 前序已退场：立即放行
 		} else {
 			const idle = await deps.isIdle(holder);
-			const clean = await isWorktreeClean(deps.git ?? execGit, holder.cwd).catch(() => null);
-			const d = releaseDecision({ idle, clean: clean === null ? null : clean }, head.dirtyOk);
-			decision = d.ok ? { ok: true } : { ok: false, reason: d.reason };
+			// Per-type delivery gate (leg D livelock fix): message/steer without
+			// task:true are coordination messages (questions, verdicts, reviews)
+			// that routinely happen on a dirty tree - deliver on idle only, tree
+			// state NOT checked. Task books (payload.task === true) and spawn
+			// entries are start-of-work instructions - keep idle + clean tree
+			// (or dirtyOk) to avoid mixing commits.
+			const coordination = head.kind === "steer" || (head.kind === "message" && (head.payload as { task?: boolean }).task !== true);
+			if (coordination && idle === true) {
+				decision = { ok: true };
+			} else {
+				const clean = await isWorktreeClean(deps.git ?? execGit, holder.cwd).catch(() => null);
+				const d = releaseDecision({ idle, clean: clean === null ? null : clean }, head.dirtyOk);
+				decision = d.ok ? { ok: true } : { ok: false, reason: d.reason };
+			}
 		}
 		if (!decision.ok) {
 			head.state = "blocked";

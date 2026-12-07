@@ -196,6 +196,46 @@ test("B 覆盖·wiring：worktree builder（真实 git 仓）", async () => {
 
 /* B 覆盖：drain 执行面 ---------------------------------------------- */
 
+test("legD·队列活锁：脏树+空闲 → message/steer 即投，task book/spawn 仍排队", async () => {
+	let cleanNow = false;
+	const sent: string[] = [];
+	const steerSent: string[] = [];
+	const dispatched: string[] = [];
+	const deps: QueueDrainDeps = {
+		holderOf: async () => ({ sessionId: "s1", tmuxWindowId: "@1", label: "main", project: "/repo", cwd: "/repo" }),
+		isIdle: () => true,
+		dispatch: async (e) => { dispatched.push(e.id); return { ok: true, message: "ok" }; },
+		sendMessage: async (e) => { sent.push(e.id); return { ok: true, message: "" }; },
+		steer: async (e) => { steerSent.push(e.id); return { ok: true, message: "" }; },
+		git: async (args) => (args[0] === "status" ? { code: 0, stdout: cleanNow ? "" : "?? f\n" } : { code: 0, stdout: "" }),
+		sessionFileOf: () => join(tmp, "alive.jsonl"),
+		fileExists: () => true,
+	};
+	// 脏树 + 空闲：普通 message 即投（不查树）
+	writeQueue({ next: 2, entries: [{ id: "P1", lockKey: "/repo", kind: "message", payload: { kind: "message", tabRef: "T9", text: "拍板：按 A 方案" }, enqueuedAt: new Date().toISOString(), state: "waiting" }] });
+	const r1 = await runQueueDrain(deps);
+	assert.deepEqual(sent, ["P1"]);
+	assert.deepEqual(readQueue().entries, []);
+	// 脏树 + 空闲：task book（task:true）仍排队
+	writeQueue({ next: 3, entries: [{ id: "P2", lockKey: "/repo", kind: "message", payload: { kind: "message", tabRef: "T9", text: "开工", task: true }, enqueuedAt: new Date().toISOString(), state: "waiting" }] });
+	const r2 = await runQueueDrain(deps);
+	assert.equal(r2.dequeued.length, 0);
+	assert.equal(readQueue().entries[0].state, "blocked");
+	assert.match(readQueue().entries[0].blockReason ?? "", /脏/);
+	// 脏树 + 空闲：steer 即投（不同 lockKey，不受队首 P2 阻塞）
+	const q3 = readQueue();
+	q3.next = 4;
+	q3.entries.push({ id: "P3", lockKey: "/repo2", kind: "steer", payload: { kind: "steer", tabRef: "T9", text: "纠偏" }, enqueuedAt: new Date().toISOString(), state: "waiting" });
+	writeQueue(q3);
+	const r3 = await runQueueDrain(deps);
+	assert.deepEqual(steerSent, ["P3"]);
+	// 树转干净后：task book 放行
+	cleanNow = true;
+	const r4 = await runQueueDrain(deps);
+	assert.equal(r4.dequeued.length, 1);
+	assert.deepEqual(dispatched, []);
+});
+
 test("B1/B2·drain：前序空闲且干净 → 出队执行 spawn；脏 → 保持 blocked", async () => {
 	const q: QueueFile = { next: 2, entries: [{ id: "P1", lockKey: "/repo", kind: "spawn", payload: { kind: "spawn", plan: {}, origin: { cwd: "/o", sessionId: "o1" } }, dispatcherSessionId: "o1", enqueuedAt: new Date().toISOString(), state: "waiting" }] };
 	writeQueue(q);
