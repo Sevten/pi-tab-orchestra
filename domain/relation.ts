@@ -11,9 +11,12 @@
  *                     （同一会话的行不是「别人」，PROJECT 等判定都不适用）；
  *   2. STEWARD_SCOPE— 调用者是 steward PM 行：监督面覆盖一切目标（先于
  *                     OWN_*，steward 对任何项目行都有监督关系）；
- *   3. OWN_WORKER   — 投递台账里有「调用者 → 目标行」的派遣记录：本会话派出的
- *                     工人（先于 OWN_PROJECT：跨项目派遣时项目等值不成立，
- *                     台账血缘是唯一判据）；
+ *   3. OWN_WORKER — registry row lineage first (row originSessionId === caller
+ *                     sessionId; written at dispatch upsert — judgeable before
+ *                     any delivery), then the delivery ledger as SECONDARY
+ *                     source (kept for consumers, retired as sole authority);
+ *                     本会话派出的工人（先于 OWN_PROJECT：跨项目派遣时项目等值
+ *                     不成立，血缘是唯一判据）；
  *   4. OWN_PROJECT  — projectOf declared identity equality (both sides
  *                     resolve to the same hub declaration domain);
  *   5. UNDECLARED   — either side undeclared (projectOf undefined): a
@@ -56,6 +59,8 @@ export interface RowTarget {
 	sessionId?: string;
 	/** 行归属项目。 */
 	project?: string;
+	/** 行派遣出身会话 id（registry-project-truth 单：OWN_WORKER 主源判据）。 */
+	originSessionId?: string;
 }
 
 export type Target = PathTarget | RowTarget;
@@ -122,9 +127,16 @@ export function relation(caller: Caller, target: Target, facts: RelationFacts = 
 	// ② STEWARD_SCOPE：steward PM 行锚——监督面覆盖一切目标，先于 OWN_*。
 	const steward = caller.isSteward ?? isStewardCaller(caller, env);
 	if (steward) return "STEWARD_SCOPE";
-	// ③ OWN_WORKER：投递台账派遣记录——跨项目派遣时项目等值不成立，
-	//    台账血缘是唯一判据；无记录 fail-closed 回落后续判定。
-	if (target.kind === "row" && caller.sessionId && facts.dispatchedBy?.(caller.sessionId, target)) {
+	// ③ OWN_WORKER：派遣血缘——registry 行 originSessionId === 调用者会话 id 为
+	//    主源（dispatch upsert 即落行，投递未发生即可判，拉模式后台账不再是
+	//    派遣血缘的权威源）；台账 dispatchedBy 为次级源（保留，其他消费面仍在）。
+	//    无血缘 fail-closed 回落后续判定。
+	if (
+		target.kind === "row" &&
+		caller.sessionId &&
+		((target as { originSessionId?: string }).originSessionId?.trim() === caller.sessionId.trim() ||
+			facts.dispatchedBy?.(caller.sessionId, target) === true)
+	) {
 		return "OWN_WORKER";
 	}
 	// ④⑤⑥ declarative single rule (leg A, §2.1): both sides resolve to the same

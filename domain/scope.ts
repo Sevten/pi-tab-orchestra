@@ -93,6 +93,11 @@ export function rowRelation(w: RelationWiring, target0: RowTarget, env: Record<s
 			kind: "row",
 			...(target0.sessionId ? { sessionId: target0.sessionId } : {}),
 			...(identity !== undefined ? { project: identity } : {}),
+			// registry-project-truth single (2026-12-08): row lineage rides with
+			// the target — OWN_WORKER primary source (relation.ts step ③).
+			...((target0 as { originSessionId?: string }).originSessionId
+				? { originSessionId: (target0 as { originSessionId?: string }).originSessionId }
+				: {}),
 		};
 	return relation(caller, target, w.facts, env);
 }
@@ -436,13 +441,13 @@ export function filterWakeRowsByScope<
 			project: scope.project,
 			role: "pm",
 		},
-		productionFacts(), // OWN_WORKER 以投递台账为源（fail-closed 缺省）
+		productionFacts(), // OWN_WORKER：registry 行 originSessionId 主源 + 投递台账次级源
 		opts.registryPath,
 	);
 	return base.filter((t) => {
 		// 行 project 反查链（registry 反查缺行时投影行自带 project 兑底，board.ts 同款）。
 		const p = opts.projectByLabel?.get(t.tab) ?? t.project;
-		const rel = rowRelation(wiring, { kind: "row", ...(t.sessionId ? { sessionId: t.sessionId } : {}), ...(p ? { project: p } : {}) });
+		const rel = rowRelation(wiring, { kind: "row", ...(t.sessionId ? { sessionId: t.sessionId } : {}), ...(p ? { project: p } : {}), ...((t as { originSessionId?: string }).originSessionId ? { originSessionId: (t as { originSessionId?: string }).originSessionId } : {}) });
 		return g.allow.includes(rel);
 	});
 }
@@ -488,12 +493,12 @@ export function filterBoardRowsByScope<
 			project: home,
 			role: "pm",
 		},
-		productionFacts(), // OWN_WORKER 以投递台账为源（fail-closed 缺省）
+		productionFacts(), // OWN_WORKER：registry 行 originSessionId 主源 + 投递台账次级源
 		opts.registryPath,
 	);
 	const filtered = rows.filter((r) => {
-		const rowAs = r as { sessionId?: string; project?: string; role?: string; sessionId0?: string };
-		const rel = rowRelation(wiring, { kind: "row", ...(rowAs.sessionId ? { sessionId: rowAs.sessionId } : {}), ...(rowAs.project ? { project: rowAs.project } : {}) });
+		const rowAs = r as { sessionId?: string; project?: string; role?: string; originSessionId?: string };
+		const rel = rowRelation(wiring, { kind: "row", ...(rowAs.sessionId ? { sessionId: rowAs.sessionId } : {}), ...(rowAs.project ? { project: rowAs.project } : {}), ...(rowAs.originSessionId ? { originSessionId: rowAs.originSessionId } : {}) });
 		if (g.allow.includes(rel)) return true;
 		// 行属性规则：管家人人可见（行型属性，非调用者关系）——isPmRoleRow sessionId 主键。
 		// 无 sessionId 行不得判 PM（identity-key-unify / 本单步骤③：isPmRoleRow 的 label

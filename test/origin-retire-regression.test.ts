@@ -5,8 +5,9 @@
  *      PM，旧 origin 零入账（收件人 = 归属判据，非血统指针）；
  *   ② 无 PM 在位项目 → dead-letter（不入账不投递）+ no-active-pm 事件留痕，
  *      fail-closed（「无活派遣关系不入账」缝隙的本体修复）；
- *   ③ 现任管家 tab_history 读本项目行 → 放行（门禁唯一判据 = 项目归属，
- *      出身支 row.originSessionId === caller 已退役）。
+ *   ③ 现任管家 tab_history 读本项目行 → 放行（registry-project-truth 单
+ *      2026-12-08 改判：出身支复活为 OWN_WORKER 主源，判据 = 项目归属 ∨ registry
+ *      行血缘；③ 的正向面——归属匹配放行——不变）。
  * 外加：全仓 grep 白名单核查（tab 活记录路径无 originSessionId 消费）。
  */
 import { test, describe } from "node:test";
@@ -114,7 +115,9 @@ describe("§五.2 grep 白名单：tab 活记录路径无 originSessionId 消费
 		const { readFileSync, readdirSync } = await import("node:fs");
 		const root = new URL("..", import.meta.url).pathname;
 		const forbidden = [
-			"domain/registry.ts", // registry 行
+			// registry-project-truth single (2026-12-08): registry row originSessionId
+			// is back as the PRIMARY OWN_WORKER source (relation.ts judgment layer);
+			// domain/registry.ts only stores the field, never judges on it.
 			"core/self-tab.ts", // 身份投影
 			"infra/manage-scope.ts", // 管理面
 			"tools/board.ts", // reportContract
@@ -130,11 +133,11 @@ describe("§五.2 grep 白名单：tab 活记录路径无 originSessionId 消费
 		}
 		assert.deepEqual(violations, [], `白名单外不得消费 originSessionId：${violations.join(", ")}`);
 	});
-	test("dispatch upsert 不落出身字段（写侧退役）", async () => {
+	test("dispatch upsert 落行带 originSessionId（registry-project-truth 单 2026-12-08 改判：血缘主源落行）", async () => {
 		const text = readFileSync(join(root2(), "dispatch/dispatch.ts"), "utf8");
 		const upsertBlock = text.slice(text.indexOf("deps.registry.upsert"), text.indexOf("createdAt: new Date().toISOString()"))
 			.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-		assert.ok(!/originSessionId/.test(upsertBlock), "registry upsert 无 originSessionId");
+		assert.ok(/originSessionId: deps.origin.sessionId/.test(upsertBlock), "dispatch upsert 写行即记 origin（派遣血缘主源）");
 		assert.ok(/dispatched: true/.test(text), "派遣形态哨兵在写侧");
 	});
 	function root2(): string {

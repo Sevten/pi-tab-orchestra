@@ -106,10 +106,13 @@ test("作用域分档：派遣标记 + 不可靠角色记录 → 仍 worker（�
 	assert.deepEqual(scope, { kind: "worker", project: DEMO });
 });
 
-test("取数域过滤：PM 默认域 = 本项目行（origin-retire 单：归属唯一判据，出身支退役）", () => {
+test("取数域过滤：PM 默认域 = 本项目行 ∨ 本会话派出行（registry-project-truth 单：血缘主源回归）", () => {
 	const rows = [
 		{ project: DEMO, originSessionId: "P" },
-		{ project: "/opt/workspace/projects/other/", originSessionId: "P" }, // 他项目行 → 过滤（出身不再是判据）
+		// 他项目行但出身 = 本会话：dispatch 血缘（OWN_WORKER）→ 可见（2026-12-08 改判；
+		// 旧「出身支退役」表述随 registry-project-truth 单失效——拉模式后台账缺席时
+		// 行血缘是唯一可见判据）。
+		{ project: "/opt/workspace/projects/other/", originSessionId: "P" },
 		{ project: "/opt/workspace/projects/other", originSessionId: "Q" }, // 纯他项目行 → 过滤
 	];
 	const res = filterBoardRowsByScope(rows, {
@@ -117,7 +120,7 @@ test("取数域过滤：PM 默认域 = 本项目行（origin-retire 单：归属
 		callerSessionId: "P",
 	});
 	assert.equal(res.narrowed, true);
-	assert.deepEqual(res.rows, rows.slice(0, 1));
+	assert.deepEqual(res.rows, rows.slice(0, 2));
 });
 
 test("取数域过滤：显式 global（参数/env）看全量；steward/tab 原样返回", () => {
@@ -173,7 +176,7 @@ test("@103 回归①（manifest 腿 2 改判）：行 project=basename 无声明
 	assert.deepEqual(res.rows.map((r) => r.label), [], "无声明 basename 行 fail-closed 滤除（不猜）");
 });
 
-test("@103 回归②（origin-retire 改判）：他项目行不再凭出身血缘命中——归属唯一判据", () => {
+test("@103 回归②（registry-project-truth 改判）：行血缘 originSessionId === 调用者 → 本会话派出行可见；他人派出行仍滤除", () => {
 	const rows = [
 		{ label: "mine-dispatched", project: "other-project", status: "running", originSessionId: "ORIGIN-SID" },
 		{ label: "not-mine", project: "foreign-project", status: "running", originSessionId: "SOMEONE-ELSE" },
@@ -182,8 +185,9 @@ test("@103 回归②（origin-retire 改判）：他项目行不再凭出身血�
 		scope: { kind: "pm", project: "/opt/workspace/projects/pi-tab-orchestra" },
 		callerSessionId: "ORIGIN-SID",
 	});
-	// origin-retire 单：他项目派出行改由归属项目过滤（跨项目可见性走 role=pm 行），血缘保留退役
-	assert.deepEqual(res.rows.map((r) => r.label), []);
+	// registry-project-truth 单：registry 行血缘（originSessionId === caller）是
+	// OWN_WORKER 主源——本会话派出行可见（台账缺席也可见）；他人派出他项目行仍滤除。
+	assert.deepEqual(res.rows.map((r) => r.label), ["mine-dispatched"]);
 });
 
 /* ==================================================================== */

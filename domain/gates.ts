@@ -166,7 +166,7 @@ export function pathTarget(project: string): Target & { kind: "path" } {
 	return { kind: "path", project };
 }
 
-export function rowTarget(row: { tabId?: string; sessionId?: string; project?: string }): RowTarget {
-	return { kind: "row", ...(row.tabId ? { tabId: row.tabId } : {}), ...(row.sessionId ? { sessionId: row.sessionId } : {}), ...(row.project ? { project: row.project } : {}) };
+export function rowTarget(row: { tabId?: string; sessionId?: string; project?: string; originSessionId?: string }): RowTarget {
+	return { kind: "row", ...(row.tabId ? { tabId: row.tabId } : {}), ...(row.sessionId ? { sessionId: row.sessionId } : {}), ...(row.project ? { project: row.project } : {}), ...(row.originSessionId ? { originSessionId: row.originSessionId } : {}) };
 }
 

@@ -26,6 +26,20 @@ import { relation, type Caller } from "./relation.ts";
 import { projectOf } from "./project-manifest.ts";
 import type { RegistryRowPhysicalKey } from "./registry.ts";
 
+/**
+ * Relative-literal row project hygiene (registry-project-truth single,
+ * 2026-12-08): a row project that is a relative literal (no leading slash,
+ * e.g. the fabricated "code" rows from the retired dispatch basename
+ * fallback) must NOT produce a deny. It is treated as undeclared
+ * (UNDECLARED = pass): a fabricated slug is not a project identity, and a
+ * declaration is a lock, not an ID card. Absolute path-shaped values pass
+ * through unchanged; declared slug names resolve via projectOf.
+ */
+function rowProjectToPath(project: string): string | undefined {
+	if (project.startsWith("/") || project.startsWith("\\")) return project;
+	return projectOf(project);
+}
+
 /** registry 行的只读投影（TabRecord 子集，测试可注入）。 */
 export interface LineageRegistryRow {
 	/** Physical key re-exported from the Layer-1 door (gate 2 scan 2). */
@@ -37,6 +51,8 @@ export interface LineageRegistryRow {
 	/** registry 单字段角色现势（宽类型：消费点按 === "pm" 判）。 */
 	role?: string;
 	originSessionId?: string;
+	/** tabId 从属属性（寻址不参与判定；rowTarget 携带面）。 */
+	tabId?: string;
 }
 
 /** 事件日志条目的只读投影（TabEvent 子集）。 */
@@ -167,9 +183,20 @@ export function checkHistoryLineage(
 	const row = findRow(opts.registryRows, target);
 	const display = target.label ?? row?.label ?? target.sessionId ?? "target";
 
-	// registry 行判定（关系 ∈ allow：SELF / OWN_PROJECT / STEWARD_SCOPE）
+	// registry 行判定（关系 ∈ allow：SELF / OWN_PROJECT / STEWARD_SCOPE / OWN_WORKER
+	// ——registry-project-truth 单：行 originSessionId 随行走 relation()，本会话派出
+	// 的行在台账无记录时也放行）。行 project 相对字面量（假身份残留，如 "code"）
+	// 不拒：归一为 UNDECLARED 放行（rowProjectToPath），绝对路径原样、声明 slug 经
+	// projectOf 解析。
 	if (row) {
-		if (caller && allows(g, relation(caller, rowTarget(row), {}, env))) return { ok: true };
+		const relProject = row.project ? rowProjectToPath(row.project) : undefined;
+		const target = rowTarget({
+			...(row.tabId ? { tabId: row.tabId } : {}),
+			...(row.sessionId ? { sessionId: row.sessionId } : {}),
+			...(relProject !== undefined ? { project: relProject } : {}),
+			...(row.originSessionId ? { originSessionId: row.originSessionId } : {}),
+		});
+		if (caller && allows(g, relation(caller, target, {}, env))) return { ok: true };
 		return {
 			ok: false,
 			reason:

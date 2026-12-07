@@ -26,9 +26,29 @@ import { registerCommands } from "./commands.ts";
 import { registerConvocationCommands } from "./commands-convocation.ts";
 import { runDispatch } from "./tools/spawn.ts";
 import { setQueueDispatchAdapter } from "./board/board.ts";
+import { setRegistryRepairSink } from "./domain/registry.ts";
+import { emitEvent } from "./core/events.ts";
+import { physicalKeyOf } from "./domain/registry.ts";
 
 export default function (pi: ExtensionAPI) {
 	const s = createState(pi);
+
+	// registry-project-truth single (2026-12-08): relative-literal project row
+	// repairs (one-time mechanical backfill on registry load) leave one
+	// system(repair) event per repaired row - never silently rewritten.
+	setRegistryRepairSink((repaired) => {
+		for (const row of repaired) {
+			emitEvent({
+				type: "system",
+				subtype: "registry-project-repair",
+				tab: row.label,
+				project: row.project,
+				...(row.sessionId ? { sessionId: row.sessionId } : {}),
+				windowId: physicalKeyOf(row),
+				by: "registry-load",
+			});
+		}
+	});
 
 	// B 单 §2.3：队列出队的 spawn 适配器（看板 tick 每 void 调用 runQueuedDrain）。
 	setQueueDispatchAdapter((entry) => {
