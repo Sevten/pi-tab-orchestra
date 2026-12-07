@@ -505,12 +505,10 @@ export async function dispatchToTab(
 			? {
 					...dispatchIdentity,
 					// tab 身份单账本：mailbox 落行（tab 侧 self-tab resolver 读）。
-					// registry-project-truth single (2026-12-08): originSessionId is
-					// written on the row again - registry lineage is the PRIMARY
-					// source of OWN_WORKER (delivery ledger demoted to secondary;
-					// dispatch upsert records origin so lineage is judgeable before
-					// any delivery exists).
-					originSessionId: deps.origin.sessionId,
+					// origin-retire 单：originCwd/originFile/originSessionId 不再落行。
+					// registry-project-truth steering (2026-12-08): the field stays
+					// retired — dispatch lineage lives on the spawn EVENT (see
+					// relation-facts.ts), not on the registry row.
 					mailbox: mailboxDir,
 				}
 			: {}),

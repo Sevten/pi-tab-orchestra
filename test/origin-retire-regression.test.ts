@@ -135,11 +135,11 @@ describe("§五.2 grep 白名单：tab 活记录路径无 originSessionId 消费
 		}
 		assert.deepEqual(violations, [], `白名单外不得消费 originSessionId：${violations.join(", ")}`);
 	});
-	test("dispatch upsert writes originSessionId (registry-project-truth single 2026-12-08 ruling: lineage primary source lands on the row)", async () => {
+	test("dispatch upsert keeps originSessionId retired (steering 2026-12-08: lineage lives on the spawn EVENT, not the row)", async () => {
 		const text = readFileSync(join(root2(), "dispatch/dispatch.ts"), "utf8");
 		const upsertBlock = text.slice(text.indexOf("deps.registry.upsert"), text.indexOf("createdAt: new Date().toISOString()"))
 			.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-		assert.ok(/originSessionId: deps.origin.sessionId/.test(upsertBlock), "dispatch upsert records origin on the row (dispatch lineage primary source)");
+		assert.ok(!/originSessionId/.test(upsertBlock), "registry upsert has no originSessionId (origin-retire unchanged)");
 		assert.ok(/dispatched: true/.test(text), "派遣形态哨兵在写侧");
 	});
 	function root2(): string {

@@ -15,6 +15,9 @@ import {
 import { countsKey, dispWidth, padCol } from "../domain/board/board-render.ts";
 import { prepareBoard } from "../domain/scope.ts";
 import { makeHubFixture } from "./helpers/manifest-hub.ts";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // Declared hub fixture (manifest leg 2): judgment layer resolves identity by
 // declaration; undeclared paths are FOREIGN by design, so fixtures must declare.
@@ -106,22 +109,37 @@ test("作用域分档：派遣标记 + 不可靠角色记录 → 仍 worker（�
 	assert.deepEqual(scope, { kind: "worker", project: DEMO });
 });
 
-test("board filter: PM scope = own-project rows OR rows dispatched by this session (registry-project-truth single: row lineage primary)", () => {
-	const rows = [
-		{ project: DEMO, originSessionId: "P" },
-		// Foreign-project row but dispatched by this session: dispatch lineage
-		// (OWN_WORKER) => visible (2026-12-08 ruling; the old "origin branch
-		// retired" wording is superseded by the registry-project-truth single -
-		// row lineage is the only visibility key when no ledger exists).
-		{ project: "/opt/workspace/projects/other/", originSessionId: "P" },
-		{ project: "/opt/workspace/projects/other", originSessionId: "Q" }, // 纯他项目行 → 过滤
-	];
-	const res = filterBoardRowsByScope(rows, {
-		scope: { kind: "pm", project: DEMO },
-		callerSessionId: "P",
-	});
-	assert.equal(res.narrowed, true);
-	assert.deepEqual(res.rows, rows.slice(0, 2));
+test("board filter: PM scope = own-project rows OR rows dispatched by this session (registry-project-truth steering: spawn-event lineage primary)", () => {
+	// Foreign-project row dispatched by this session: dispatch lineage comes
+	// from the spawn EVENT (originSessionId === caller; written at dispatch
+	// before any delivery). The registry row carries no origin field
+	// (origin-retire unchanged); productionFacts resolves the state root from
+	// process.env - the fixture is a temp dir so the override is safe.
+	const eventsRoot = mkdtempSync(join(tmpdir(), "pps-scope-events-"));
+	mkdirSync(join(eventsRoot, "events", "proj"), { recursive: true });
+	writeFileSync(
+		join(eventsRoot, "events", "proj", "events.jsonl"),
+		JSON.stringify({ v: 1, id: "e1", at: "2026-12-08T00:00:00Z", type: "spawn", tab: "w", sessionId: "W-foreign", project: "/opt/workspace/projects/other/", originSessionId: "P" }) + "\n",
+	);
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = eventsRoot;
+	try {
+		const rows = [
+			{ project: DEMO, sessionId: "W-own" },
+			// Foreign-project row but dispatched by this session: spawn-event
+			// lineage (OWN_WORKER) => visible before any delivery exists.
+			{ project: "/opt/workspace/projects/other/", sessionId: "W-foreign" },
+			{ project: "/opt/workspace/projects/other", sessionId: "W-q" }, // 纯他项目行 → 过滤
+		];
+		const res = filterBoardRowsByScope(rows, {
+			scope: { kind: "pm", project: DEMO },
+			callerSessionId: "P",
+		});
+		assert.equal(res.narrowed, true);
+		assert.deepEqual(res.rows, rows.slice(0, 2));
+	} finally {
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		rmSync(eventsRoot, { recursive: true, force: true });
+	}
 });
 
 test("取数域过滤：显式 global（参数/env）看全量；steward/tab 原样返回", () => {
@@ -177,19 +195,33 @@ test("@103 回归①（manifest 腿 2 改判）：行 project=basename 无声明
 	assert.deepEqual(res.rows.map((r) => r.label), [], "无声明 basename 行 fail-closed 滤除（不猜）");
 });
 
-test("@103 regression 2 (registry-project-truth ruling): row lineage originSessionId === caller => own dispatched row visible; others still filtered", () => {
-	const rows = [
-		{ label: "mine-dispatched", project: "other-project", status: "running", originSessionId: "ORIGIN-SID" },
-		{ label: "not-mine", project: "foreign-project", status: "running", originSessionId: "SOMEONE-ELSE" },
-	];
-	const res = filterBoardRowsByScope(rows, {
-		scope: { kind: "pm", project: "/opt/workspace/projects/pi-tab-orchestra" },
-		callerSessionId: "ORIGIN-SID",
-	});
-	// registry-project-truth single: registry row lineage (originSessionId ===
-	// caller) is the OWN_WORKER primary source - own dispatched rows visible
-	// (even without a ledger); other-origin foreign rows still filtered.
-	assert.deepEqual(res.rows.map((r) => r.label), ["mine-dispatched"]);
+test("@103 regression 2 (registry-project-truth steering): spawn-event lineage originSessionId === caller => own dispatched row visible; others still filtered", () => {
+	// Lineage source = the spawn EVENT (registry rows carry no origin field,
+	// origin-retire unchanged). Events root injected via process.env (temp
+	// dir fixture; productionFacts resolves the state root from env).
+	const eventsRoot = mkdtempSync(join(tmpdir(), "pps-scope-ev103-"));
+	mkdirSync(join(eventsRoot, "events", "proj"), { recursive: true });
+	writeFileSync(
+		join(eventsRoot, "events", "proj", "events.jsonl"),
+		JSON.stringify({ v: 1, id: "e1", at: "2026-12-08T00:00:00Z", type: "spawn", tab: "mine-dispatched", sessionId: "W-MINE", project: "other-project", originSessionId: "ORIGIN-SID" }) + "\n",
+	);
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = eventsRoot;
+	try {
+		const rows = [
+			{ label: "mine-dispatched", project: "other-project", status: "running", sessionId: "W-MINE" },
+			{ label: "not-mine", project: "foreign-project", status: "running", sessionId: "W-OTHER" },
+		];
+		const res = filterBoardRowsByScope(rows, {
+			scope: { kind: "pm", project: "/opt/workspace/projects/pi-tab-orchestra" },
+			callerSessionId: "ORIGIN-SID",
+		});
+		// Own dispatched rows visible via event lineage (no ledger needed);
+		// other-origin foreign rows still filtered.
+		assert.deepEqual(res.rows.map((r) => r.label), ["mine-dispatched"]);
+	} finally {
+		delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		rmSync(eventsRoot, { recursive: true, force: true });
+	}
 });
 
 /* ==================================================================== */

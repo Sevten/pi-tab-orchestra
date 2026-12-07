@@ -23,6 +23,7 @@
 import { guardEnabled } from "./convocation.ts";
 import { allows, gate, rowTarget } from "./gates.ts";
 import { relation, type Caller } from "./relation.ts";
+import { dispatchedBySpawnEvent } from "./relation-facts.ts";
 import { projectOf } from "./project-manifest.ts";
 import type { RegistryRowPhysicalKey } from "./registry.ts";
 
@@ -71,6 +72,14 @@ export interface LineageTarget {
 }
 
 export type LineageResult = { ok: true } | { ok: false; reason: string };
+
+/**
+ * State root for the spawn-event lineage edge: env override first (tests
+ * inject PI_TAB_ORCHESTRA_STATE_ROOT), then the production default.
+ */
+function lineageStateRoot(env: Record<string, string | undefined>): string | undefined {
+	return env["PI_TAB_ORCHESTRA_STATE_ROOT"]?.trim() || undefined;
+}
 
 /** 引导文案（拍板口径原文）。 */
 export const LINEAGE_GUIDE =
@@ -183,22 +192,35 @@ export function checkHistoryLineage(
 	const row = findRow(opts.registryRows, target);
 	const display = target.label ?? row?.label ?? target.sessionId ?? "target";
 
-	// Row judgment (relation ∈ allow: SELF / OWN_PROJECT / STEWARD_SCOPE /
-	// OWN_WORKER — registry-project-truth single: row originSessionId rides
-	// into relation(), so a freshly dispatched row passes with no ledger
-	// record). A relative-literal row project (fabricated-identity residue,
-	// e.g. "code") must not deny: normalized to UNDECLARED pass
+	// Row judgment (relation ∈ allow: SELF / OWN_WORKER / OWN_PROJECT /
+	// STEWARD_SCOPE). A relative-literal row project (fabricated-identity
+	// residue, e.g. "code") must not deny: normalized to UNDECLARED pass
 	// (rowProjectToPath); absolute paths pass through; declared slugs resolve
 	// via projectOf.
 	if (row) {
 		const relProject = row.project ? rowProjectToPath(row.project) : undefined;
-		const target = rowTarget({
+		const rowTargetShape = rowTarget({
 			...(row.tabId ? { tabId: row.tabId } : {}),
 			...(row.sessionId ? { sessionId: row.sessionId } : {}),
 			...(relProject !== undefined ? { project: relProject } : {}),
-			...(row.originSessionId ? { originSessionId: row.originSessionId } : {}),
 		});
-		if (caller && allows(g, relation(caller, target, {}, env))) return { ok: true };
+		if (caller && allows(g, relation(caller, rowTargetShape, {}, env))) return { ok: true };
+		// Spawn-event lineage edge (registry-project-truth steering,
+		// 2026-12-08): a spawn event with originSessionId === caller pointing
+		// at this row's sessionId => the dispatcher reads its own worker.
+		// Registry rows carry no origin field (origin-retire 2026-12-02), so
+		// the spawn event is the live dispatch lineage truth.
+		if (
+			caller?.sessionId &&
+			row.sessionId &&
+			dispatchedBySpawnEvent(
+				caller.sessionId,
+				{ kind: "row", sessionId: row.sessionId },
+				lineageStateRoot(env),
+			)
+		) {
+			return { ok: true };
+		}
 		return {
 			ok: false,
 			reason:

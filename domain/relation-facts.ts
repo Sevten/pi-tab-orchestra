@@ -15,8 +15,9 @@
  *
  * 红线：纯读、零写路径、零 LLM；registry 格式零变更。
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { readEvents } from "../core/events.ts";
 import { resolveStateRoot, type DeliveryLedger } from "./dispositions.ts";
 import type { RelationFacts, RowTarget } from "./relation.ts";
 
@@ -59,6 +60,41 @@ export function dispatchedByLedger(callerSessionId: string, target: RowTarget, s
 export function productionFacts(stateRoot?: string): RelationFacts {
 	return {
 		dispatchedBy: (callerSessionId, target) => dispatchedByLedger(callerSessionId, target, stateRoot),
+		// Event-source dispatch lineage (registry-project-truth steering,
+		// 2026-12-08): a spawn event with originSessionId === caller whose
+		// sessionId === the target row's sessionId. PRIMARY OWN_WORKER source -
+		// spawn events are written at dispatch time (tools/spawn.ts), so
+		// lineage is judgeable before any delivery; the ledger stays secondary.
+		dispatchedByEvent: (callerSessionId, target) => dispatchedBySpawnEvent(callerSessionId, target, stateRoot),
 	};
+}
+
+/**
+ * Spawn-event lineage (PRIMARY OWN_WORKER source): scan all project event
+ * logs under the state root for a spawn event with originSessionId ===
+ * callerSessionId and sessionId === the target row's sessionId. Pure read;
+ * unreadable directories = false (fail-closed, ledger/fallbacks unaffected).
+ */
+export function dispatchedBySpawnEvent(callerSessionId: string, target: RowTarget, stateRoot?: string): boolean {
+	if (!callerSessionId || target.kind !== "row" || !target.sessionId) return false;
+	const tsid = target.sessionId.trim();
+	if (!tsid) return false;
+	const root = stateRoot ?? resolveStateRoot();
+	const eventsDir = join(root, "events");
+	let slugs: string[];
+	try {
+		slugs = readdirSync(eventsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+	} catch {
+		return false; // events dir unreadable: fail-closed (no event lineage)
+	}
+	for (const slug of slugs) {
+		for (const e of readEvents(join(eventsDir, slug))) {
+			if (e.type !== "spawn") continue;
+			if (typeof e.sessionId !== "string" || e.sessionId.trim() !== tsid) continue;
+			const origin = (e as { originSessionId?: unknown }).originSessionId;
+			if (typeof origin === "string" && origin.trim() === callerSessionId.trim()) return true;
+		}
+	}
+	return false;
 }
 

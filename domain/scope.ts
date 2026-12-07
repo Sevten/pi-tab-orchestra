@@ -441,13 +441,13 @@ export function filterWakeRowsByScope<
 			project: scope.project,
 			role: "pm",
 		},
-		productionFacts(), // OWN_WORKER: registry row originSessionId primary + delivery ledger secondary
+		productionFacts(), // OWN_WORKER: spawn-event lineage primary + delivery ledger secondary
 		opts.registryPath,
 	);
 	return base.filter((t) => {
 		// 行 project 反查链（registry 反查缺行时投影行自带 project 兑底，board.ts 同款）。
 		const p = opts.projectByLabel?.get(t.tab) ?? t.project;
-		const rel = rowRelation(wiring, { kind: "row", ...(t.sessionId ? { sessionId: t.sessionId } : {}), ...(p ? { project: p } : {}), ...((t as { originSessionId?: string }).originSessionId ? { originSessionId: (t as { originSessionId?: string }).originSessionId } : {}) });
+		const rel = rowRelation(wiring, { kind: "row", ...(t.sessionId ? { sessionId: t.sessionId } : {}), ...(p ? { project: p } : {}) });
 		return g.allow.includes(rel);
 	});
 }
@@ -493,12 +493,12 @@ export function filterBoardRowsByScope<
 			project: home,
 			role: "pm",
 		},
-		productionFacts(), // OWN_WORKER: registry row originSessionId primary + delivery ledger secondary
+		productionFacts(), // OWN_WORKER: spawn-event lineage primary + delivery ledger secondary
 		opts.registryPath,
 	);
 	const filtered = rows.filter((r) => {
-		const rowAs = r as { sessionId?: string; project?: string; role?: string; originSessionId?: string };
-		const rel = rowRelation(wiring, { kind: "row", ...(rowAs.sessionId ? { sessionId: rowAs.sessionId } : {}), ...(rowAs.project ? { project: rowAs.project } : {}), ...(rowAs.originSessionId ? { originSessionId: rowAs.originSessionId } : {}) });
+		const rowAs = r as { sessionId?: string; project?: string; role?: string };
+		const rel = rowRelation(wiring, { kind: "row", ...(rowAs.sessionId ? { sessionId: rowAs.sessionId } : {}), ...(rowAs.project ? { project: rowAs.project } : {}) });
 		if (g.allow.includes(rel)) return true;
 		// 行属性规则：管家人人可见（行型属性，非调用者关系）——isPmRoleRow sessionId 主键。
 		// 无 sessionId 行不得判 PM（identity-key-unify / 本单步骤③：isPmRoleRow 的 label
