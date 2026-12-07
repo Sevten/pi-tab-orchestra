@@ -16,24 +16,13 @@ import { physicalKeyOf, rowByPhysicalKey } from "../domain/registry.ts";
 import { windowIndexOf, windowKeyOf } from "../core/tab-env.ts";
 import { ctlSocketPath, sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import type { SignalKind } from "../domain/watchdog-core.ts";
-import {
-	DISPOSITIONS,
-	loadMergedDeliveryLedger,
-	applyEventOverlay,
-	ackDelivery,
-	resolveStateRoot,
-	type Disposition,
-} from "../domain/dispositions.ts";
-import { readProjection } from "../domain/projection.ts";
+import { DISPOSITIONS } from "../domain/dispositions.ts";
 import { anchorWakeBaseline } from "../board/board.ts";
 import { emitEvent, projectForTab } from "../core/events.ts";
-import {
-	mergeAckCandidates,
-	resolveAckTarget,
-	gatherAllCandidates,
-	resolveAckBatchFrom,
-	type AckCandidate,
-} from "../domain/ack-target.ts";
+import { resolveHistoryTarget } from "../domain/history-resolve.ts";
+import { readSessionReading } from "../domain/session-reader.ts";
+import { lastReplyOf, oneLineSummary } from "../domain/pending.ts";
+import { parseKindMarker } from "../delivery/delivery.ts";
 import {
 	annotateByIdsOnDisk,
 	annotateEventOnDisk,
@@ -70,70 +59,46 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 	};
 	/** tab_ack 参数形状（execute 改 rest 传参后手写镜像；与上方 Type.Object 对齐）。 */
 	interface TabAckParams {
-		deliveryId?: string;
 		tab?: string;
 		label?: string;
 		sessionId?: string;
-		deliveryIds?: string[];
-		outcomes?: string[];
-		from?: string;
+		turnId?: string;
 		outcome: string;
 		note?: string;
+		/** Retired addressing keys (kept for the one-release error hint). */
+		deliveryId?: string;
+		deliveryIds?: string[];
+		from?: string;
+		outcomes?: string[];
 		notes?: string[];
 	}
 	pi.registerTool({
 		name: "tab_ack",
-		label: "Acknowledge a tab delivery in the §6 disposition ledger",
+		label: "Acknowledge a tab turn (pull-mode)",
 		description:
-			"Mark the disposition of tab delivery(ies) in the §6 ledger: only writes disposition records — zero LLM, " +
-			"no judgment, nothing is sent back to the tab. Works offline too. THREE forms:\n" +
-			"1) Single (legacy): identify ONE delivery with deliveryId (preferred) / tab (live) / label / sessionId.\n" +
-			"2) Batch by ids: deliveryIds[] + outcomes[] (same length, per-item) — or omit outcomes to apply the single " +
-			"outcome to all ids. An invalid id fails alone and does NOT block the rest; the result lists successes and " +
-			"failures separately.\n" +
-			"3) Batch by label: from=<label> applies ONE outcome to ALL pending deliveries under that label (settled " +
-			"and dead-letter excluded), returning the per-item list.\n" +
-			"note applies to all items in batch form (or notes[] aligned with deliveryIds). Dispositions: 待处置 " +
-			"(default) / 已交付 / 有欠账 (auto-creates an open item whose description is the note verbatim; cleared by " +
-			"re-acking to 已交付/已放弃) / 需追问 / 已放弃. Idempotent (same outcome + same note = no-op); every real " +
-			"change is kept in the record's history. The note is stored verbatim — missing notes get a programmatic " +
-			"fallback, never generated content.",
+			"Ack a worker turn so it leaves the board pending column. Addressing is sessionId + turnId " +
+			"(omit turnId = the last turn). tab/label are only ways to find the sessionId. " +
+			"Writes an ack event bound to that turn id — zero LLM, no judgment, nothing is sent back to the tab. " +
+			"deliveryId addressing and the batch forms are retired: pass sessionId + turnId instead. " +
+			"Dispositions: 待处置 / 已交付 / 有欠账 (creates an open item whose description is the note verbatim) / " +
+			"需追问 / 已放弃. The note is stored verbatim; missing notes get a programmatic fallback.",
 		parameters: Type.Object({
 			tab: Type.Optional(
-				Type.String({ description: "Tab id (T-number), label, or project path of a LIVE tab (from tab_board). Acts on that tab's newest pending delivery. Single form only." }),
+				Type.String({ description: "Tab id (T-number), label, or project path — only used to resolve the sessionId." }),
 			),
-			deliveryId: Type.Optional(
-				Type.String({ description: "Delivery id (from tab_board --detail / tab_ledger). Preferred identifier for the SINGLE form; works for closed/exited tabs." }),
-			),
-			label: Type.Optional(
-				Type.String({ description: "Tab label (works offline). Single form: errors out if several pending deliveries match — pass deliveryId or deliveryIds instead." }),
-			),
-			sessionId: Type.Optional(
-				Type.String({ description: "Tab session id (works offline). Errors out if several pending deliveries match." }),
-			),
-			deliveryIds: Type.Optional(
-				Type.Array(Type.String(), {
-					description: "Batch by ids: list of delivery ids (from tab_board --detail / tab_ledger). Pair with outcomes[] (same length) or omit outcomes for same-outcome-for-all. Single invalid id fails alone, does not block the rest.",
-				}),
-			),
-			outcomes: Type.Optional(
-				Type.Array(Type.String({ enum: [...DISPOSITIONS] }), {
-					description: "Per-item outcomes aligned with deliveryIds (same length). Omit to apply the single outcome to all ids.",
-				}),
-			),
-			from: Type.Optional(
-				Type.String({ description: "Batch by label: apply the single outcome to ALL pending deliveries under this tab label at once; returns the per-item list. Mutually exclusive with deliveryId/deliveryIds/tab." }),
-			),
+			label: Type.Optional(Type.String({ description: "Tab label — only used to resolve the sessionId (works offline)." })),
+			sessionId: Type.Optional(Type.String({ description: "Target tab session id (preferred addressing key)." })),
+			turnId: Type.Optional(Type.String({ description: "Turn id (the assistant reply entry id). Omit = the last turn." })),
 			outcome: Type.String({
 				description: "Disposition: 待处置 | 已交付 | 有欠账 | 需追问 | 已放弃",
 				enum: [...DISPOSITIONS],
 			}),
-			note: Type.Optional(Type.String({ description: "Origin's own note, stored verbatim. Missing → programmatic fallback. In batch form applies to all items." })),
-			notes: Type.Optional(
-				Type.Array(Type.String(), {
-					description: "Per-item notes aligned with deliveryIds (same length). Omit to use the shared note for all.",
-				}),
-			),
+			note: Type.Optional(Type.String({ description: "Origin's own note, stored verbatim. Missing → programmatic fallback." })),
+			deliveryId: Type.Optional(Type.String({ description: "Retired — deliveryId addressing no longer exists." })),
+			deliveryIds: Type.Optional(Type.Array(Type.String(), { description: "Retired — batch forms no longer exist." })),
+			outcomes: Type.Optional(Type.Array(Type.String(), { description: "Retired — batch forms no longer exist." })),
+			from: Type.Optional(Type.String({ description: "Retired — batch forms no longer exist." })),
+			notes: Type.Optional(Type.Array(Type.String(), { description: "Retired — batch forms no longer exist." })),
 		}),
 		async execute(...execArgs: unknown[]) {
 			const [_id, params] = execArgs as [string, TabAckParams];
@@ -145,242 +110,81 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			if (rawOutcome !== undefined && !DISPOSITIONS.includes(rawOutcome)) {
 				return textResult(`Error: outcome must be one of ${DISPOSITIONS.join(" / ")}.`);
 			}
-			const ids = params.deliveryIds;
-			const outcomes = params.outcomes as (typeof DISPOSITIONS)[number][] | undefined;
-			const batchFrom = params.from;
-			const isBatchIds = Array.isArray(ids) && ids.length > 0;
-			// 形态互斥校验：from / deliveryIds / 单笔标识不混用
-			if (batchFrom && (isBatchIds || params.deliveryId || params.tab || params.label || params.sessionId)) {
-				return textResult("Error: from=<label> is a standalone batch form; do not combine it with deliveryId/deliveryIds/tab/label/sessionId.");
+			if (params.deliveryId || (Array.isArray(params.deliveryIds) && params.deliveryIds.length > 0) || params.from) {
+				return textResult(
+					"Error: deliveryId addressing is retired. Pending is now derived from the session file; " +
+						"pass sessionId + turnId (or omit turnId to ack the last turn).",
+				);
 			}
-			if (isBatchIds && (params.deliveryId || params.tab || params.label || params.sessionId)) {
-				return textResult("Error: deliveryIds is the batch form; do not combine it with deliveryId/tab/label/sessionId.");
+			if (params.outcomes || params.notes) {
+				return textResult("Error: batch forms are retired. Ack one turn at a time with sessionId + turnId.");
 			}
-			if (outcomes && !isBatchIds) {
-				return textResult("Error: outcomes[] only applies to the deliveryIds batch form.");
-			}
-			if (isBatchIds && outcomes && outcomes.length !== ids!.length) {
-				return textResult(`Error: outcomes (${outcomes.length}) must match deliveryIds length (${ids!.length}), or omit outcomes to apply one outcome to all ids.`);
-			}
-			if (outcomes?.some((o) => !DISPOSITIONS.includes(o))) {
-				return textResult(`Error: outcomes must each be one of ${DISPOSITIONS.join(" / ")}.`);
-			}
-			if (!isBatchIds && !batchFrom && !rawOutcome) {
-				return textResult(`Error: outcome is required (or use deliveryIds+outcomes / from=<label> batch forms).`);
-			}
-			if (params.notes && !isBatchIds) {
-				return textResult("Error: notes[] only applies to the deliveryIds batch form.");
-			}
-			if (params.notes && (!Array.isArray(params.notes) || params.notes.length !== ids!.length)) {
-				return textResult(`Error: notes (${params.notes.length}) must match deliveryIds length (${ids!.length}), or use one shared note.`);
-			}
-			if (!s.mySessionId) return textResult("Error: no session id; the disposition ledger is per-origin-session.");
-			// 单 2（方案 D）：身份解析与活性解耦——不再一上来就要求 insideTmux + 活窗。
-			// 活窗路径（tab）保持旧行为与旧文案；离线路径按 deliveryId/label/sessionId 解析；
-			// 批量形态（deliveryIds / from=<label>，补录二十九）纯离线，不与活窗路径混用。
-			let liveLabel: string | undefined;
-			let liveProject: string | undefined;
-			let liveSessionId: string | undefined;
+			if (!rawOutcome) return textResult("Error: outcome is required.");
+			// Resolve the target session id: explicit sessionId first, then tab/label.
+			let sessionId = params.sessionId?.trim() || undefined;
+			let label = params.label?.trim() || undefined;
 			if (params.tab) {
-				// 窗 id 退役单（2026-12-01）：统一寻址层（T 号/label/项目路径；窗 id fail-closed 拒绝）。
 				const addr = resolveTabAddress(params.tab, openRegistry().load() as AddressableRow[]);
 				if (!addr.ok) return textResult(addr.error);
-				if (!insideTmux()) return textResult(`Error: ${tmuxUnavailableMessage()}`);
-				const tabs = s.registry.reconcile(await s.tmux.listWindows());
-				// Row lookup by the resolved row's physical key via the Layer-1
-				// controlled join exit (gate 2 scan 3).
-				const tab = rowByPhysicalKey(tabs, physicalKeyOf(addr.row));
-				if (!tab) return textResult(`Error: tab ${addr.display} is not a managed tab (unknown or gone).`);
-				liveLabel = tab.label;
-				liveProject = tab.project;
-				liveSessionId = tab.sessionFile ? sessionIdFromSessionFile(tab.sessionFile) : undefined;
+				sessionId = sessionId ?? addr.row.sessionId;
+				label = label ?? addr.row.label;
 			}
-			const ledger = loadMergedDeliveryLedger(s.mySessionId);
-			// P3a：事件投影叠加（ack 目标解析与幂等判断以事件 fold 权威态为准）。
-			// 叠加也会把「仅事件存在」的投递合成台账记录（离线路径必需）。
-			let proj: ReturnType<typeof readProjection> | undefined;
+			const resolved = resolveHistoryTarget(
+				{ ...(label ? { label } : {}), ...(sessionId ? { sessionId } : {}) },
+				{ registryTabs: openRegistry().load() },
+			);
+			if ("error" in resolved) return textResult(`Error: ${resolved.error}`);
+			const targetSessionId = resolved.sessionId;
+			if (!targetSessionId) return textResult("Error: could not resolve a sessionId for the target tab.");
+			const targetLabel = resolved.label ?? label ?? targetSessionId;
+			// Pull-mode leg B: ack is bound to a turn id (the assistant reply entry id).
+			let turnId = params.turnId?.trim() || undefined;
+			let summary: string | undefined;
+			let kind: string | undefined;
 			try {
-				proj = readProjection();
-				if (!proj.degraded) applyEventOverlay(ledger, proj);
-			} catch {
-				/* 投影不可用：按旧账本回放口径 ack（保守不丢目标） */
-			}
-
-			// 逐笔写路径（批量与单笔共用同一套；补录二十九只加批量入口，不动写语义）：
-			// ackDelivery（幂等 + open item 联动）→ ack 事件双写 → kind:提问 撤卡。返回逐笔文本行。
-			const ackOne = (target: AckCandidate, outc: Disposition, note: string | undefined, live: { project?: string; sessionId?: string } | undefined): string => {
-				const res = ackDelivery(ledger, {
-					deliveryId: target.id,
-					tab: target.tab,
-					outcome: outc,
-					...(note ? { note } : {}),
-					by: `${projectName(process.cwd())} origin${viaScript ? " (via codemode script)" : ""}`,
-					now: new Date().toISOString(),
-				});
-				if (!res.ok) return `✗ ${target.id}: ${res.error}`;
-				// P3a：不再写旧格式账本文件——ack 事件即处置账目（单一事实来源）
-				// 事件日志：ack 蕴含 consume（处置即已读，§3.3 拍板）
-				const projectOfTarget = live?.project ?? projectForTab(target.tab);
-				emitEvent({
-					type: "ack",
-					tab: target.tab,
-					...(projectOfTarget ? { project: projectOfTarget } : {}),
-					...((target.sessionId ?? live?.sessionId) ? { sessionId: target.sessionId ?? live?.sessionId } : {}),
-					// 自伤豁免血缘标记（假唤醒修复单 C，2026-11-28）：ack 事件的 originSessionId
-					// = 本会话会话 id——fold 层据此判「本会话对自己派遣血缘的处置」，指纹层豁免
-					// 该贡献（PM 自 ack 清账不翻转指纹）；他会话/用户 ack 不带本会话 id，照常翻转。
-					...(s.mySessionId ? { originSessionId: s.mySessionId } : {}),
-					deliveryId: res.record.id,
-					disposition: res.record.disposition,
-					note: res.record.note,
-					by: `${projectName(process.cwd())} origin${viaScript ? " (via codemode script)" : ""}`,
-					// 离线处置留痕：无活窗（或投递来自已退 tab）时标 offline，审计可辨
-					offline: !liveLabel,
-					...(target.summary ? { summary: target.summary } : {}),
-				});
-				// ack 蕴含 consume（BOARD-EVENTS-UNIFY §3.3）：kind:提问 处置即已读，
-				// 待答路由同步撤卡（不需再 @编号 回答）。
-				if (res.record.kind === "提问") {
-					for (const q of s.board.list()) {
-						if (q.mailId === res.record.id) s.board.remove(q.n);
-					}
-					refreshQuestionStatus(s);
+				const reading = readSessionReading(resolved.sessionFile);
+				const last = lastReplyOf(reading);
+				if (!turnId) turnId = last?.turnId;
+				if (last && last.turnId === turnId) {
+					kind = parseKindMarker(last.text).kind;
+					summary = oneLineSummary(last.text);
 				}
-				const r = res.record;
-				return (res.changed ? "" : "(no-op; idempotent) ") +
-					`${r.id} (tab ${r.tab}, kind:${r.kind}) → ${r.disposition}` +
-					(r.openItem ? `; open item created: ${r.openItem}` : r.disposition === "已交付" || r.disposition === "已放弃" ? "; any open item cleared" : "") +
-					`. Note: ${r.note}`;
-			};
-
-			/* ---------- 批量形态 from=<label>：一键同判 ---------- */
-			if (batchFrom) {
-				const labelCandidates: AckCandidate[] = proj && !proj.degraded
-					? mergeAckCandidates(batchFrom, undefined, Object.values(ledger.deliveries).filter((d) => d.tab === batchFrom), [...(proj.tabs.get(batchFrom)?.unacked.values() ?? [])])
-					: Object.values(ledger.deliveries).filter((d) => d.tab === batchFrom).map((d) => ({
-							id: d.id,
-							tab: d.tab,
-							...(d.sessionId ? { sessionId: d.sessionId } : {}),
-							...(d.kind ? { kind: d.kind } : {}),
-							...(d.settledAt ? { settledAt: d.settledAt } : {}),
-							...(d.disposition ? { disposition: d.disposition } : {}),
-							...(d.voided ? { voided: true } : {}),
-							source: "ledger" as const,
-						}));
-				const batch = resolveAckBatchFrom(batchFrom, labelCandidates);
-				if (!batch.ok) return textResult(`Error: ${batch.error}`);
-				const lines = batch.targets.map((t) => {
-					const body = ackOne(t, rawOutcome!, params.note, undefined);
-					return body.startsWith("✗") ? body : `✓ ${body}`;
-				});
-				const ok = lines.filter((l) => l.startsWith("✓")).length;
-				return textResult(`Batch (from=${batchFrom}, outcome=${rawOutcome}): ${ok}/${lines.length} processed.\n` + lines.join("\n"));
+			} catch {
+				/* unreadable session file: keep explicit turnId, ack still records */
 			}
-
-			/* ---------- 批量形态 deliveryIds（逐笔 id 映射 / 同判简写） ---------- */
-			if (isBatchIds) {
-				const all = gatherAllCandidates(Object.values(ledger.deliveries), proj && !proj.degraded ? [...proj.tabs.values()] : []);
-				const notes = params.notes as string[] | undefined;
-				const lines = ids!.map((id, i) => {
-					const outc = (outcomes ? outcomes[i] : rawOutcome)! as Disposition;
-					const hit = all.find((c) => c.id === id);
-					if (!hit) return `✗ ${id}: no delivery with id ${id}`;
-					if (hit.voided) return `✗ ${id}: delivery ${id} is voided (dead-letter); ack would mix void and disposition`;
-					const body = ackOne(hit, outc, notes ? notes[i] : params.note, undefined);
-					return body.startsWith("✗") ? body : `✓ ${body}`;
-				});
-				const ok = lines.filter((l) => l.startsWith("✓")).length;
-				return textResult(`Batch: ${ok}/${lines.length} processed.\n` + lines.join("\n"));
-			}
-
-			/* ---------- 单笔形态（老路径，零改动语义） ---------- */
-			const outcome = rawOutcome!;
-			// 候选并集（台账 ∪ 事件投影；同 id 合并）。label/sessionId 缺省时只按 deliveryId 找。
-			const labelScope = liveLabel ?? params.label;
-			const wideLedgerRecords = Object.values(ledger.deliveries).filter((d) =>
-				params.deliveryId
-					? d.id === params.deliveryId
-					: labelScope
-						? d.tab === labelScope
-						: params.sessionId
-							? d.sessionId === params.sessionId
-							: false,
-			);
-			const ledgerRecords = wideLedgerRecords;
-			const eventRecords = labelScope && proj && !proj.degraded
-				? [...(proj.tabs.get(labelScope)?.unacked.values() ?? [])]
-				: [];
-			const candidates: AckCandidate[] = labelScope
-				? mergeAckCandidates(labelScope, liveSessionId ?? params.sessionId, wideLedgerRecords, eventRecords)
-				: wideLedgerRecords.map((d) => ({
-						id: d.id,
-						tab: d.tab,
-						...(d.sessionId ? { sessionId: d.sessionId } : {}),
-						...(d.kind ? { kind: d.kind } : {}),
-						...(d.settledAt ? { settledAt: d.settledAt } : {}),
-						...(d.disposition ? { disposition: d.disposition } : {}),
-						...(d.voided ? { voided: true } : {}),
-						source: "ledger" as const,
-					}));
-			const resolved = resolveAckTarget(
-				{
-					...(params.deliveryId ? { deliveryId: params.deliveryId } : {}),
-					...(params.label ? { label: params.label } : {}),
-					...(params.sessionId ? { sessionId: params.sessionId } : {}),
-					...(liveLabel ? { liveLabel } : {}),
-				},
-				candidates,
-			);
-			if (!resolved.ok) return textResult(`Error: ${resolved.error}`);
-			const target = resolved.target;
-			const res = ackDelivery(ledger, {
-				deliveryId: target.id,
-				tab: target.tab,
-				outcome,
-				...(params.note ? { note: params.note } : {}),
-				by: `${projectName(process.cwd())} origin${viaScript ? " (via codemode script)" : ""}`,
-				now: new Date().toISOString(),
-			});
-			if (!res.ok) return textResult(`Error: ${res.error}`);
-			// P3a：不再写旧格式账本文件——ack 事件即处置账目（单一事实来源）
-			// 事件日志：ack 蕴含 consume（处置即已读，§3.3 拍板）
-			const projectOfTarget = liveProject ?? projectForTab(target.tab);
+			if (!turnId) return textResult(`Error: no assistant turn found for session ${targetSessionId}; pass turnId explicitly.`);
+			const by = `${projectName(process.cwd())} origin${viaScript ? " (via codemode script)" : ""}`;
+			const note = params.note?.trim() || DISPOSITION_FALLBACK_NOTE;
+			// The ack event is the mark: board pending derivation folds turnId marks.
+			const projectOfTarget = resolved.label ? projectForTab(resolved.label) : undefined;
 			emitEvent({
 				type: "ack",
-				tab: target.tab,
+				tab: targetLabel,
 				...(projectOfTarget ? { project: projectOfTarget } : {}),
-				...((target.sessionId ?? liveSessionId) ? { sessionId: target.sessionId ?? liveSessionId } : {}),
-				// 自伤豁免血缘标记（假唤醒修复单 C，同上）：本会话会话 id 随 ack 事件落盘。
-				...(s.mySessionId ? { originSessionId: s.mySessionId } : {}),
-				deliveryId: res.record.id,
-				disposition: res.record.disposition,
-				note: res.record.note,
-				by: `${projectName(process.cwd())} origin${viaScript ? " (via codemode script)" : ""}`,
-				// 离线处置留痕：无活窗（或投递来自已退 tab）时标 offline，审计可辨
-				offline: !liveLabel,
-				...(target.summary ? { summary: target.summary } : {}),
+				sessionId: targetSessionId,
+				turnId,
+				disposition: rawOutcome,
+				note,
+				by,
+				offline: true,
+				...(summary ? { summary } : {}),
 			});
-			// ack 蕴含 consume（BOARD-EVENTS-UNIFY §3.3）：kind:提问 处置即已读，
-			// 待答路由同步撤卡（不需再 @编号 回答）。
-			if (res.record.kind === "提问") {
+			// A question-kind turn is settled here: withdraw its card.
+			if (kind === "提问") {
 				for (const q of s.board.list()) {
-					if (q.mailId === res.record.id) s.board.remove(q.n);
+					if (q.tabSessionId === targetSessionId) s.board.remove(q.n);
 				}
 				refreshQuestionStatus(s);
 			}
-			const r = res.record;
-			// 锚点③（2026-11-26 唤醒触发面收紧单）：处置 = 管家自操作——未处置计数变化
-			// 即刻入基线（作者免报：「唤醒只响应有事发生，不响应我处理过」同源）。仅真变更
-			// 锚定（幂等 no-op 无看板变化可销）。
-			if (res.changed) anchorWakeBaseline();
+			anchorWakeBaseline();
 			return textResult(
-				(res.changed ? `Recorded: ` : `No-op (idempotent): `) +
-					`delivery ${r.id} (tab ${r.tab}, kind:${r.kind}) → ${r.disposition}` +
-					(r.openItem ? `; open item created: ${r.openItem}` : r.disposition === "已交付" || r.disposition === "已放弃" ? "; any open item cleared" : "") +
-					`. Note: ${r.note}`,
+				`Recorded: turn ${turnId} of ${targetLabel} (session ${targetSessionId}) → ${rawOutcome}` +
+					(kind ? ` [kind:${kind}]` : "") +
+					`. Note: ${note}`,
 			);
 		},
 	});
+	const DISPOSITION_FALLBACK_NOTE = "（origin 未附说明）";
 
 	pi.registerTool({
 		name: "watchdog_events",

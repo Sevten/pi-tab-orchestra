@@ -15,7 +15,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readdirSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { resolveDeliveryTarget } from "../delivery/delivery.ts";
+import { pmSessionIdForProject } from "../domain/report-target.ts";
 import { makeHubFixture } from "./helpers/manifest-hub.ts";
 
 // Declared hub fixture (manifest leg 2)
@@ -33,7 +33,7 @@ describe("事故①回归锁（T8010）：归属判据随 reload-adopt 更新", 
 			],
 		};
 		// 旧 origin 会话（01a2063b 形态）即使还活着也拿不到投递——收件人按归属现查
-		assert.equal(resolveDeliveryTarget({ project: "/proj/a" }, registryA), "pm-a");
+		assert.equal(pmSessionIdForProject(registryA.tabs, "/proj/a"), "pm-a");
 		// reload-adopt 改派：tab 行 project → /proj/b（归属更新），旧 origin 会话不在链上
 		const registryB = {
 			tabs: [
@@ -41,19 +41,19 @@ describe("事故①回归锁（T8010）：归属判据随 reload-adopt 更新", 
 				{ project: "/proj/b", sessionId: "tab-1" },
 			],
 		};
-		assert.equal(resolveDeliveryTarget({ project: "/proj/b" }, registryB), "pm-b");
-		assert.notEqual(resolveDeliveryTarget({ project: "/proj/b" }, registryB), "pm-a", "旧 origin 零命中");
+		assert.equal(pmSessionIdForProject(registryB.tabs, "/proj/b"), "pm-b");
+		assert.notEqual(pmSessionIdForProject(registryB.tabs, "/proj/b"), "pm-a", "旧 origin 零命中");
 	});
 });
 
 /* ---------------- ② 无 PM 在位 → dead-letter + no-active-pm ---------------- */
 
 describe("事故②回归锁：无 PM 在位 fail-closed", () => {
-	test("归属项目无 PM 行 → resolveDeliveryTarget 返回 null（调用方 dead-letter + no-active-pm 事件）", () => {
+	test("归属项目无 PM 行 → report target 返回 null（调用方 dead-letter + no-active-pm 事件）", () => {
 		const registry = { tabs: [{ project: "/proj/lonely", sessionId: "tab-x" }] };
-		assert.equal(resolveDeliveryTarget({ project: "/proj/lonely" }, registry), null);
-		assert.equal(resolveDeliveryTarget({ project: "/proj/none" }, { tabs: [] }), null);
-		assert.equal(resolveDeliveryTarget({ project: "/proj/x" }, null), null, "registry 失明 → null");
+		assert.equal(pmSessionIdForProject(registry.tabs, "/proj/lonely"), null);
+		assert.equal(pmSessionIdForProject([], "/proj/none"), null);
+		assert.equal(pmSessionIdForProject([], "/proj/x"), null, "registry 失明 → null");
 	});
 	test("no-active-pm 是合法事件类型（事件留痕可归因）", async () => {
 		const { EVENT_TYPES } = await import("../core/events.ts");

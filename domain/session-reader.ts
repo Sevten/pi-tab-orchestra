@@ -414,6 +414,7 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 					role: "assistant",
 					text,
 					step: stepCounter,
+					...(entryId ? { entryId } : {}),
 					...(errorMessage ? { errorMessage, at: ts } : {}),
 					...(stopReason === "error" && !errorMessage ? { errorMessage: "(provider error, no message)", at: "" } : {}),
 					...(ts ? { at: ts } : {}),

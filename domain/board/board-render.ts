@@ -125,6 +125,8 @@ export interface TabRecord {
 	label: string;
 	/** 归属 sessionId（2026-11-16 标签碰撞修复）：快照行携带；看板叠加按 sessionId 精确取投影行。 */
 	sessionId?: string;
+	/** T-number recovered from tab-id assign events (exited rows keep it). */
+	tabId?: string;
 	/** 派遣血缘（回归修复单，2026-11-22；见 docs/DESIGN-final 对应拍板）：投影 spawn 事件 originSessionId 回填，
 	 *  board-scope 血缘判据（行 originSessionId === 本会话会话 id）的取数面。 */
 	originSessionId?: string;
@@ -701,11 +703,9 @@ export function detailPendingDeliveries(
 export function countsCol(r: TabRecord, opts?: { full?: boolean }): string {
 	const c = countsOf(r);
 	const parts: string[] = [];
-	// ⚑=kind 提问（摘要槽一行，不携全文——方案 A）；待处置=契约在身的交回；
-	// 未读降级为待处置行修饰（待处置 N（未读 M））；无待处置时未读单列。
+	// Pending markers: ⚑ = question kind; pending = a returned delivery (no full text).
 	if (c.inQuestions > 0) parts.push(`⚑ ${c.inQuestions}`);
-	if (c.inCount > 0) parts.push(`待处置 ${c.inCount}${c.unread > 0 ? `（未读 ${c.unread}）` : ""}`);
-	else if (c.unread > 0) parts.push(`未读 ${c.unread}`);
+	if (c.inCount > 0) parts.push(`待处置 ${c.inCount}`);
 	if (opts?.full && c.outCount > 0) parts.push(`出 ${c.outCount}`);
 	return parts.length ? parts.join(" · ") : "—";
 }
@@ -723,7 +723,7 @@ export function pendingCol(r: TabRecord): string {
 
 /** 表头图例（~40 tokens，零 LLM）：让记号自解释，不必回查文档。 */
 export const BOARD_LEGEND =
-	"图例：待处置=契约在身的交回（未读=其中我未查看） · ⚑=等我回答 · 异常=需查证 · 挂账=已退/无窗行，义务未清 · 正文 tab_history 按需拉取";
+	"图例：待处置=契约在身的交回 · ⚑=等我回答 · 异常=需查证 · 挂账=已退/无窗行，义务未清 · 正文 tab_history 按需拉取";
 
 /**
  * 三区呈现（补录二十八，2026-11-17 拍板）：明细从「一张混合表」改三区——
@@ -791,10 +791,10 @@ export function errStreakHighWaterMark(r: TabRecord, windowCtx?: AnomalyWindowCo
 	return ownershipVerdict(r.label, windowCtx.windowIdByLabel, windowCtx.aliveWindowIds, windowCtx.legacy) !== "none";
 }
 
-/** 挂账区义务判据：待处置/未读/⚑提问 或处置欠账。 */
+/** Debt-zone obligation: pending work, a pending question, or a disposition debt. */
 function hasRowObligation(r: TabRecord): boolean {
 	const c = countsOf(r);
-	return c.inCount > 0 || c.unread > 0 || (r.pendingQuestions ?? 0) > 0 || hasDispositionDebt(r);
+	return c.inCount > 0 || (r.pendingQuestions ?? 0) > 0 || hasDispositionDebt(r);
 }
 
 /** 三区划分（纯函数，默认视图 = 活窗区 ∪ 挂账区；历史只进计数行/--full）。 */
@@ -843,7 +843,7 @@ export function isLiveOrDebtRow(r: TabRecord): boolean {
 	if (r.status === "running") return true;
 	if (r.status === "dead-inferred") return false;
 	const c = countsOf(r);
-	if (c.inCount > 0 || c.unread > 0) return true;
+	if (c.inCount > 0) return true;
 	return hasDispositionDebt(r);
 }
 
@@ -1377,7 +1377,6 @@ function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 	const t = totalsCounts(headerFace);
 	const anomalous = headerFace.filter((r) => isAnomalousRow(r, opts)).length;
 	void view;
-	const unread = t.unread > 0 ? `（未读 ${t.unread}）` : "";
 	const header =
 		// 头部格式终稿（2026-11-24 拍板）：活窗/待处置/待我回答/异常四段，无时间戳戳记、
 		// 无挂账段（看板恒为实时装配；挂账区义务仍折历史行可见，只是不进头部计数）；
@@ -1424,10 +1423,10 @@ function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 	const showIndex =
 		tabIdByLabel !== undefined ||
 		(opts?.ownershipModel?.available === true && opts.ownershipModel.windowIdByLabel.size > 0);
-const indexCol = (label: string): string => {
+const indexCol = (label: string, row?: TabRecord): string => {
 		if (!showIndex) return "";
 		// T 号键 = registry 原名（翻译后 label 不在映射键集——T1561 修复口径保留）。
-		return tabIdByLabel?.get(label) ?? "—";
+		return tabIdByLabel?.get(label) ?? row?.tabId ?? "—";
 	};
 	// 标签列瘦身（2026-12-01 用户拍板）：只显任务 slug——寻址段前缀（T 号）退役
 	//（序号列已承担寻址，「所见即所寻址」由序号列独任）；②proj·role 段退役（身份列已
@@ -1480,7 +1479,7 @@ const indexCol = (label: string): string => {
 			(isAnomalousRow(r, opts) ? " · ⚠异常" : "");
 		rows.push({
 			// T1561 修复：序号列取数键 = registry 原名（翻译后 label 不在 tabIdByLabel 键集）。
-			index: indexCol((r as { registryLabel?: string }).registryLabel ?? r.label),
+			index: indexCol((r as { registryLabel?: string }).registryLabel ?? r.label, r),
 			// 身份列去方括号（2026-12-01 用户拍板）：tag 值域本身已含方括号语义的历史
 			// 惯例（测试文案 [工人] 等）——纯显示，无解析依赖；直接用 tag 原值。
 			identity: tag || "—",

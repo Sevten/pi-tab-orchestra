@@ -30,6 +30,7 @@ function filePathOfStewardRead(input: unknown): string {
 	return typeof i.file_path === "string" ? i.file_path : typeof i.path === "string" ? i.path : "";
 }
 import { openRegistry, physicalKeyOf } from "./domain/registry.ts";
+import { reportTargetOf } from "./domain/report-target.ts";
 import { windowKeyOf, windowNameOf } from "./core/tab-env.ts";
 import { selfTabRecordBySession, selfTabRecord, dispatchedForm, roleOf, markerFromIdentity, type SelfTabIdentity } from "./core/self-tab.ts";
 import { autoAdoptEnabled } from "./infra/adopt-auto.ts";
@@ -119,7 +120,7 @@ import {
 	readViolationState,
 	writeViolationState,
 } from "./domain/violation-state.ts";
-import { deliverOnSettle, findOriginSessionFile, recordDeadLetterToLedger, resolveDeliveryTarget, selfDeliverSuppressed } from "./delivery/delivery.ts";
+import { deliverOnSettle, findOriginSessionFile, selfDeliverSuppressed } from "./delivery/delivery.ts";
 import { homedir } from "node:os";
 import { processDownlinkTx, writePendingMarker, writeConfirmMarker, reconcilePendingMarkers, downlinkAlreadyInjected } from "./delivery/downlink-transaction.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
@@ -349,7 +350,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// → settleDelivery → ReferenceError/stale-ctx uncaught → exit 129）。这里改为：
 		// 读取失败时降级用 registry 身份行（origin 身份）与启动时缓存的会话坐标，投递照常。
 		// origin-retire 单（2026-12-02）：收件人不再由血统面包屑解析——归属判据：
-		// 本 tab 归属项目 → registry 现行 PM 会话（resolveDeliveryTarget）。无 PM
+		// Report target: the row reportTarget, else the project PM. No target
 		// 在位 → dead-letter（不入账不投递）+ no-active-pm 事件留痕，fail-closed。
 		let sessionFile = "";
 		try {
@@ -360,36 +361,17 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			// null = 无血统指针，交 chokepoint 保守拦零。
 			sessionFile = s.mySessionFile;
 		}
-		const selfProject = self?.project ?? projectName(process.cwd());
-		const originSessionId = resolveDeliveryTarget({ project: selfProject }, { tabs: openRegistry().load() });
+		// Pull-mode leg B: workers have no sending permission. The report lives in
+		// the session file; the manager pulls it. Rejection is mechanical here.
+		if (roleOf(self) === "worker") {
+			debugLog("[pi-tab-orchestra delivery]", "worker send rejected: workers have no sending permission; report lives in the session file");
+			return;
+		}
+		const rows = openRegistry().load();
+		const originSessionId = self ? reportTargetOf(self.record, rows) : null;
 		if (!originSessionId) {
-			// 无 PM 在位：dead-letter —— ② 入账留痕（delivery-routing-fix 单②：台账
-			// 落 unknown 桶一条记录，tab_ledger/tab_board 可见可处置，不再双盲）
-			// + ③ 看板 ⚠ 事件（no-active-pm，看板信息层/台账层，不进 watchdog 五信号）
-			// + debugLog。fail-closed：不投递、不猜。
-			const at = new Date().toISOString();
-			try {
-				recordDeadLetterToLedger({
-					id: `dl-${shortBusId()}`,
-					tab: self?.label ?? "tab",
-					sessionId: s.mySessionId,
-					kind: "结论",
-					summary: "dead-letter: no active PM for owning project",
-					note: "dead-letter：归属项目无现行 PM 在位，投递未投出（delivery-routing-fix 单② 入账留痕）",
-					at,
-				});
-			} catch (err) {
-				debugLog("[pi-tab-orchestra delivery]", `dead-letter ledger sync failed (fail-open): ${err instanceof Error ? err.message : String(err)}`);
-			}
-			emitEvent({
-				type: "no-active-pm",
-				tab: self?.label ?? "",
-				sessionId: s.mySessionId,
-				project: selfProject,
-				by: "tab",
-				summary: "settle delivery dead-lettered: no active PM for owning project",
-			});
-			debugLog("[pi-tab-orchestra delivery]", "settle delivery dead-lettered: no active PM for owning project");
+			// No report target recorded and no PM row: nothing to deliver to.
+			debugLog("[pi-tab-orchestra delivery]", "settle delivery skipped: no report target and no active PM");
 			return;
 		}
 		// 发射层根治（2026-11-22 自产回执零 deliver 事件单）：投递目标会话 == 发起
@@ -404,6 +386,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		}
 		const outcome = await deliverOnSettle({
 			originSessionId,
+			role: roleOf(self),
 			tabSessionId: s.mySessionId,
 			tabCwd: process.cwd(),
 			...(self?.label ? { label: self.label } : {}),
@@ -1359,13 +1342,10 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		s.errorWatcher = null;
 		if (marker) {
 			// origin-retire 单（2026-12-02）：错误邮件地址 = 归属判据——本 tab 归属
-			// 项目 → registry 现行 PM 会话（resolveDeliveryTarget）。无 PM 在位不装
+			// Report target: row reportTarget, else project PM. No target: not installed
 			//（错误邮件无从投，fail-closed）。
-			const originSessionId = resolveDeliveryTarget(
-				{ project: self?.project ?? projectName(process.cwd()) },
-				{ tabs: openRegistry().load() },
-			);
-			if (!originSessionId) return; // 无 PM 在位：不装（错误邮件无从投）
+			const originSessionId = self ? reportTargetOf(self.record, openRegistry().load()) : null;
+			if (!originSessionId) return; // no report target: nothing to mail
 			s.errorWatcher = new ErrorWatcher({
 				originSessionId,
 				...(marker.mailbox ? { mailboxDir: marker.mailbox } : {}),

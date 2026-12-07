@@ -413,7 +413,11 @@ export async function dispatchToTab(
 	// 面包屑机制保留：spawn 前写会话文件的 origin 指针，独立于 env。
 	// origin-retire 单（2026-12-02）：registry 行不再写 originSessionId（出身退役，
 	// 审计追溯降级到事件流）。派遣身份标记保留为非空哨兵（manual 窗不进派遣形态）。
-	const dispatchIdentity = !deps.manual && deps.origin.sessionId ? { dispatched: true } : undefined;
+	// Pull-mode leg B: the report target is the dispatcher session id, recorded
+	// at dispatch time and inherited through the dispatch chain.
+	const dispatchIdentity = !deps.manual && deps.origin.sessionId
+		? { dispatched: true, reportTarget: deps.origin.sessionId }
+		: undefined;
 
 	// B1 unified path: the task book is a downlink message, not a paste — spawn
 	// returns in milliseconds and the origin's turn is never blocked on readiness.

@@ -7,7 +7,7 @@
  *     (display uses are whitelisted explicitly below).
  *   - delivery.ts / watchdog.ts: `sameRepo(` allowed ONLY as the sanctioned
  *     undeclared-hub fallback (taskbook item 5) — one occurrence each, in
- *     resolveDeliveryTarget / currentPmSessionId, both tagged with the
+ *     report-target / currentPmSessionId, both tagged with the
  *     gate-1-whitelist comment.
  *
  * declarative-guard leg A (2026-12-07): the commandTargetBlocked conservative
@@ -33,8 +33,7 @@ const ZERO_INFERENCE_FILES = [
 
 /** Files with the sanctioned sameRepo fallback (gate-1 whitelist). */
 const FALLBACK_FILES: Record<string, number> = {
-	"delivery/delivery.ts": 1,
-	"watchdog/watchdog.ts": 1,
+	"domain/report-target.ts": 1,
 };
 
 /** Same-repo call forms (sameRepoSafe is the declared-identity successor, not this). */
@@ -67,7 +66,7 @@ test("gate 1: relation/scope/events attribution has zero sameRepo( and basename(
 	assert.deepEqual(violations, [], `attribution files must be inference-free:\n${violations.join("\n")}`);
 });
 
-test("gate 1: delivery/watchdog sameRepo fallback occurs exactly once per file (whitelist)", () => {
+test("gate 1: report-target sameRepo fallback occurs exactly once per file (whitelist)", () => {
 	for (const [rel, allowed] of Object.entries(FALLBACK_FILES)) {
 		const src = readFileSync(join(ROOT, rel), "utf8");
 		const n = countMatches(src, SAME_REPO_CALL);
@@ -91,13 +90,12 @@ const SAME_REPO_CLOSED_SET: Record<string, number> = {
 	// against the spawn path; sameRepoAsync is the async dir-lock form (one
 	// internal call each — the actual live counts are asserted below).
 	"domain/repo-identity.ts": 2,
-	// Undeclared-hub fallbacks (each tagged with the gate-1 whitelist comment):
-	"delivery/delivery.ts": 1,
-	"watchdog/watchdog.ts": 1,
+	// Undeclared-hub fallback (tagged with the gate-1 whitelist comment):
+	"domain/report-target.ts": 1,
 	"domain/role.ts": 1, // workerSpawnBlockers: undeclared rows (guard-20 coexistence)
 };
 
-test("gate 1: whole-repo sameRepo( call sites = closed set (dir-lock + two whitelisted fallbacks)", () => {
+test("gate 1: whole-repo sameRepo( call sites = closed set (dir-lock + one whitelisted fallback)", () => {
 	const violations: string[] = [];
 	const files = readdirSync(ROOT, { withFileTypes: true, recursive: true })
 		.filter((e) => e.isFile() && e.name.endsWith(".ts") && e.parentPath.includes("test/") === false)
