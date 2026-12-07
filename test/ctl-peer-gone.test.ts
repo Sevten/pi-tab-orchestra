@@ -36,6 +36,7 @@ function slowDeps(release: () => void) {
 				return { model: `zai/${m}` };
 			},
 			declareSilence: (_m: number) => {},
+		revokePending: (_id: string) => {},
 			compact: async () => ({ tokensBefore: null, estimatedTokensAfter: null, summaryLen: null, unified: false }),
 		},
 		release: () => {

@@ -30,7 +30,13 @@ export type CtlRequest =
 	/** 遥控压缩（2026-11-22 拍板单）：遥控目标会话执行 /unified（置 unified 拦截标志 +
 	 *  ctx.compact，走 unified 骨架卡管线）。isIdle 门禁：忙碌回 E_BUSY 不排队——
 	 *  铁律：手动压缩会 abort 在跑回合且不续跑，绝不腰斉工人。isCompacting 判重入。 */
-	| { id?: string; type: "compact" };
+	| { id?: string; type: "compact" }
+	/** Revoke fourth-state fix (2026-12-07): when the origin revokes an
+	 *  unconsumed downlink it tells the tab to append the dl-revoke session
+	 *  marker (append-only), closing the injected-but-not-landed pending trace
+	 *  and blocking reinjection/redelivery. Zero LLM, zero in-process state:
+	 *  the entry persists in the session jsonl. */
+	| { id?: string; type: "revoke-pending"; downlinkId: string };
 
 /** remodel 成功回执：实际生效的 provider/id（+ 可选 thinking 档位） */
 export interface RemodelResult {
@@ -85,6 +91,10 @@ export interface CtlDeps {
 	/** 遥控压缩（2026-11-22 拍板单）：置 unified 标志 + ctx.compact；忙碌/重入 reject，
 	 *  压缩完成（或失败）才 resolve/reject——消息如实上报 origin。 */
 	compact(): Promise<CompactResult>;
+	/** Revoke fourth-state fix (2026-12-07): write the dl-revoke session marker
+	 *  (writeRevokeMarker), closing the injected-but-not-landed pending trace and
+	 *  blocking reinjection/redelivery. Zero LLM, zero in-process state. */
+	revokePending(downlinkId: string): void;
 }
 
 /**
@@ -183,13 +193,27 @@ export function handleCtlRequest(line: string, deps: CtlDeps): string | Promise<
 					},
 				);
 			}
+			case "revoke-pending": {
+				// Revoke fourth-state fix (2026-12-07): write the dl-revoke session marker.
+				// Synchronous, zero LLM; downlinkId validation mirrors expected-silence
+				// (non-empty string).
+				if (typeof req.downlinkId !== "string" || !req.downlinkId.trim()) {
+					return echo({
+						command: "revoke-pending",
+						success: false,
+						error: { code: "E_BAD_REQUEST", message: "revoke-pending requires a non-empty `downlinkId`" },
+					});
+				}
+				deps.revokePending(req.downlinkId);
+				return echo({ command: "revoke-pending", success: true, data: { downlinkId: req.downlinkId } });
+			}
 			default:
 				return echo({
 					command: String((req as { type: unknown }).type),
 					success: false,
 					error: {
 						code: "E_UNKNOWN_COMMAND",
-						message: `command "${String((req as { type: unknown }).type)}" not in whitelist (getState/steer/abort/remodel/expected-silence/compact)`,
+						message: `command "${String((req as { type: unknown }).type)}" not in whitelist (getState/steer/abort/remodel/expected-silence/compact/revoke-pending)`,
 					},
 				});
 		}

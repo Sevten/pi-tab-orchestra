@@ -502,6 +502,23 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 					},
 					...(params.reason ? { reason: params.reason } : {}),
 				});
+				// Fourth-state close (revoke fourth-state fix, 2026-12-07): after an
+				// unconsumed revoke, tell the tab via ctl to append the dl-revoke session
+				// marker, closing the injected-but-not-landed pending trace (blocks
+				// reinjection/redelivery). Best effort: if ctl is unreachable (older
+				// build / process exited) report honestly as partially-retracted - never
+				// force-clear and never claim zero perception.
+				if (!decision.idempotent && exec.outcome === "unconsumed") {
+					try {
+						const resp = await callCtl(ctlSocketPath(resolved.sessionId), { type: "revoke-pending", downlinkId: exec.downlinkId });
+						// callCtl resolves on connect: a protocol-level refusal (older build's
+						// E_UNKNOWN_COMMAND etc.) also counts as session-side not closed,
+						// reported honestly as unreachable.
+						exec.sessionCopy = resp.success ? "cleared" : "unreachable";
+					} catch {
+						exec.sessionCopy = "unreachable";
+					}
+				}
 				// 事件留痕（BOARD-EVENTS-UNIFY P1）：revoke 事件供投影出 N 配对销账与幂等判定。
 				if (!decision.idempotent) {
 					emitEvent(

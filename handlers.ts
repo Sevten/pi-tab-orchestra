@@ -122,7 +122,7 @@ import {
 } from "./domain/violation-state.ts";
 import { deliverOnSettle, findOriginSessionFile, selfDeliverSuppressed } from "./delivery/delivery.ts";
 import { homedir } from "node:os";
-import { processDownlinkTx, writePendingMarker, writeConfirmMarker, reconcilePendingMarkers, downlinkAlreadyInjected } from "./delivery/downlink-transaction.ts";
+import { processDownlinkTx, writePendingMarker, writeConfirmMarker, writeRevokeMarker, reconcilePendingMarkers, downlinkAlreadyInjected } from "./delivery/downlink-transaction.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
 import { releaseSessionLock } from "./domain/liveness.ts";
 import {
@@ -1131,6 +1131,19 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 							finish(() => reject(err instanceof Error ? err : new Error(String(err))));
 						}
 					});
+				},
+				// Revoke fourth-state fix (2026-12-07): when the origin revokes an
+				// unconsumed downlink it tells this tab via ctl to append the dl-revoke
+				// session marker (append-only, persisted in the session jsonl). Zero LLM,
+				// zero state: the injection-state check (downlinkInjectionState) closes
+				// the pending via revoked - no reinjection, no claim redelivery. This is
+				// the closing step of the revoke channel before rewriting a sent task book.
+				revokePending: (downlinkId) => {
+					writeRevokeMarker(pi, downlinkId);
+					emitEvent(
+						{ type: "revoke", subtype: "session-marker", sessionId: s.mySessionId, downlinkId, by: "tab" },
+						{ stateRoot: resolveStateRoot() },
+					);
 				},
 			});
 			s.ctlServer.start();

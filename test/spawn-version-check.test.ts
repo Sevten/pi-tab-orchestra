@@ -70,6 +70,7 @@ test("⑤ getState 响应始终带 version 字段（= 本进程加载版）", as
 		abort: () => {},
 		remodel: async () => ({ model: "x/y" }),
 		declareSilence: () => {},
+		revokePending: () => {},
 		compact: async () => ({ tokensBefore: null, estimatedTokensAfter: null, summaryLen: null, unified: false }),
 	};
 	const resp = JSON.parse(await handleCtlRequest(JSON.stringify({ type: "getState" }), deps));
@@ -94,6 +95,7 @@ test("⑤ 真实 socket 端到端：callCtl 取回 version", async () => {
 		compact: async () => ({ tokensBefore: null, estimatedTokensAfter: null, summaryLen: null, unified: false }),
 		remodel: async () => ({ model: "x/y" }),
 		declareSilence: () => {},
+		revokePending: () => {},
 	});
 	try {
 		server.start();

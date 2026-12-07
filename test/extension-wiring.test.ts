@@ -135,6 +135,7 @@ async function withSteward(
 		abort: () => {},
 		remodel: async () => ({ model: "stub/model" }),
 		declareSilence: () => {},
+		revokePending: () => {},
 		compact: async () => ({ tokensBefore: null, estimatedTokensAfter: null, summaryLen: null, unified: false }),
 	});
 	tabCtl.start();
@@ -147,6 +148,7 @@ async function withSteward(
 		abort: () => {},
 		remodel: async () => ({ model: "stub/model" }),
 		declareSilence: () => {},
+		revokePending: () => {},
 		compact: async () => ({ tokensBefore: null, estimatedTokensAfter: null, summaryLen: null, unified: false }),
 	});
 	tabCtl2.start();

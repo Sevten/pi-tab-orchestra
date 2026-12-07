@@ -391,3 +391,56 @@ test("工具接线：tab_revoke query:true → 三态清单回执，且零副作
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+/* ---------- revoke 第四态修复单（2026-12-07）：回执诚实口径反向锁 ---------- */
+
+test("第四态回执：cleared+未注入 → fully-retracted（零感知措辞）；已注入未 landed / unreachable / unknown → partially-retracted，绝不说零感知", () => {
+	// 自带状态根：上游「工具接线」用例的 finally 会删 PI_TAB_ORCHESTRA_STATE_ROOT，
+	// 本用例不能依赖模块级 TEST_STATE_ROOT（dl() 落事件须有隔离根）。
+	const stateRoot = mkdtempSync(join(tmpdir(), "pps-revoke-4s-state-"));
+	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = stateRoot;
+	const dir = tempDir();
+	try {
+		const d = dl(dir, "tab-4s");
+		const decision = planRevoke({ pending: listDownlinksFor(dir, "tab-4s"), events: [] });
+		assert.ok(decision.ok && decision.outcome === "unconsumed");
+		// cleared：会话侧 dl-revoke 标记确认 → 才允许说 fully-retracted + 零感知
+		const full = executeRevoke({ dir, sessionId: "tab-4s", decision, sender: SENDER, sessionCopy: "cleared" });
+		const fullText = revokeResultText(full, { label: "t" });
+		assert.ok(fullText.includes("fully-retracted"), "cleared → fully-retracted");
+		assert.ok(fullText.includes("zero perception"), "cleared 才允许零感知措辞");
+		// unreachable：tab 控制面打不通 → partially-retracted，活副本警示在场
+		const partial = executeRevoke({ dir, sessionId: "tab-4s", decision, sender: SENDER, sessionCopy: "unreachable" });
+		const partialText = revokeResultText(partial, { label: "t" });
+		assert.ok(partialText.includes("partially-retracted"), "unreachable → partially-retracted");
+		assert.ok(partialText.includes("NOT guaranteed"), "明说零感知不保证");
+		assert.ok(!partialText.includes("fully-retracted"), "绝不谎称 fully");
+		// unknown：未知结局同样 partially
+		const unk = executeRevoke({ dir, sessionId: "tab-4s", decision, sender: SENDER, sessionCopy: "unknown" });
+		assert.ok(revokeResultText(unk, { label: "t" }).includes("partially-retracted"));
+		// 未尝试收口（sessionCopy 缺省）按 unknown 口径如实报
+		const none = executeRevoke({ dir, sessionId: "tab-4s", decision, sender: SENDER });
+		assert.ok(revokeResultText(none, { label: "t" }).includes("partially-retracted"));
+		// 病灶核心锁（revoke 第四态修复单）：已注入未 landed——即使会话标记 cleared
+		// 也只能说 partially-retracted（pi 无选择性清队列的 API，副本可能仍落地）。
+		// 新下行（d.id 在本用例前半段已撤回，幂等短路）：
+		const dlInj = dl(dir, "tab-4s");
+		const dlNever = dl(dir, "tab-4s");
+		const injDecision = planRevoke({
+			pending: listDownlinksFor(dir, "tab-4s"),
+			events: [ev({ type: "downlink", sessionId: "tab-4s", downlinkId: dlInj.id })],
+			deliveryId: dlInj.id,
+		});
+		assert.ok(injDecision.ok && injDecision.outcome === "unconsumed" && injDecision.injected === true, "downlink 事件在 → injected=true");
+		const injDecision2 = planRevoke({ pending: listDownlinksFor(dir, "tab-4s"), events: [], deliveryId: dlNever.id });
+		assert.ok(injDecision2.ok && injDecision2.injected === false, "无 downlink 事件 → injected=false");
+		const inj = executeRevoke({ dir, sessionId: "tab-4s", decision: injDecision, sender: SENDER, sessionCopy: "cleared" });
+		const injText = revokeResultText(inj, { label: "t" });
+		assert.ok(injText.includes("partially-retracted"), "已注入未 landed → partially-retracted（即使标记 cleared）");
+		assert.ok(!injText.includes("fully-retracted"), "绝不谎称 fully");
+		assert.ok(injText.includes("delivered-and-voided"), "明说副本将落地：按 delivered-and-voided 处置");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(stateRoot, { recursive: true, force: true });
+	}
+});

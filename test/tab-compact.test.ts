@@ -28,6 +28,7 @@ function fakeDeps(overrides: Partial<CtlDeps> = {}): CtlDeps {
 		abort: () => {},
 		remodel: async () => ({ model: "zai/x" }),
 		declareSilence: () => {},
+		revokePending: () => {},
 		compact: async () => ({ tokensBefore: 100000, estimatedTokensAfter: 20000, summaryLen: 3500, unified: true }),
 		...overrides,
 	};

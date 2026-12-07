@@ -24,6 +24,8 @@ import {
 	collectConfirmedIds,
 	DL_PENDING_ENTRY,
 	DL_CONFIRM_ENTRY,
+	DL_REVOKE_ENTRY,
+	downlinkInjectionState,
 	makeTestMarkerSink,
 	type EntryLike,
 } from "../delivery/downlink-transaction.ts";
@@ -311,4 +313,46 @@ test("tx-claim-race ③先后模拟：claim 注入（无标记）→ poll 事务
 	assert.equal(downlinkAlreadyInjected(entries, "dl-race3", TEXT), true);
 	// 干净会话：claim 正常放行
 	assert.equal(downlinkAlreadyInjected([], "dl-race3", TEXT), false);
+});
+
+/* ---------- revoke 第四态修复单（2026-12-07）：consume-but-not-landed 病灶反向锁 ---------- */
+
+test("revoke-fourth-state ①consume-but-not-landed：dl-revoke 标记收口 pending，poll 丢弃队列文件零注入", () => {
+	// 病灶形态：pending 标记在（已注入），正文未落地（消息挂在 followUp 队列被撤回）。
+	const env1 = makeEnv([]);
+	processDownlinkTx({ ...DL, id: "dl-4s1", text: "撤回的任务书" }, env1.opts);
+	// 此时 entries 里应有 pending 标记（注入痕迹在、正文未落地）
+	const entries = env1.entries;
+	assert.equal(downlinkAlreadyInjected(entries, "dl-4s1", "撤回的任务书"), true);
+	// 派方撤回：tab 侧落 dl-revoke 会话标记（handlers ctl revokePending 同款）
+	env1.sink.pi.appendEntry(DL_REVOKE_ENTRY, { downlinkId: "dl-4s1", at: new Date().toISOString() });
+	// 注入痕迹判定收口：revoked 在场 → 不再视为待注入
+	const st = downlinkInjectionState(entries, "dl-4s1", "撤回的任务书");
+	assert.equal(st.revoked, true);
+	assert.equal(st.pending, true);
+	// 下一 tick：poll 直接丢弃队列文件（consumed/revoked），零注入零重投
+	const env2 = makeEnv(entries);
+	const r = processDownlinkTx({ ...DL, id: "dl-4s1", text: "撤回的任务书" }, env2.opts);
+	assert.equal(r.state, "consumed");
+	assert.equal(r.reason, "revoked");
+	assert.equal(env2.injectCount(), 0, "已撤销的下行绝不重注入（零感知）");
+	assert.ok(env2.events.some((e) => e["type"] === "downlink" && e["subtype"] === "skip" && e["note"] === "revoked-skip"), "skip 事件留痕");
+	// fresh spawn claim 同款跳过
+	assert.equal(downlinkAlreadyInjected(entries, "dl-4s1", "撤回的任务书"), true);
+});
+
+test("revoke-fourth-state ②reconcile 跳过已撤销的 pending（撤回后正文永不落地是预期形态）", () => {
+	const sink = makeTestMarkerSink();
+	const entries: EntryLike[] = sink.entries;
+	sink.pi.appendEntry(DL_PENDING_ENTRY, { downlinkId: "dl-4s2", at: "t", text: "已撤回任务书" });
+	sink.pi.appendEntry(DL_REVOKE_ENTRY, { downlinkId: "dl-4s2", at: "t" });
+	assert.equal(reconcilePendingMarkers(sink.pi, () => entries), 0, "已撤销：不核销不补写 confirm");
+	assert.equal(collectConfirmedIds(entries).has("dl-4s2"), false);
+});
+
+test("revoke-fourth-state ③已撤销的下行 claim 路径零感知（痕迹判定含 revoked）", () => {
+	const entries: EntryLike[] = [
+		{ type: "custom", customType: DL_REVOKE_ENTRY, data: { downlinkId: "dl-4s3", at: "t" } },
+	];
+	assert.equal(downlinkAlreadyInjected(entries, "dl-4s3", "正文X"), true, "revoke 标记在场：claim 必须跳过");
 });
