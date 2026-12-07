@@ -13,11 +13,11 @@ import type { BoardChangeSegments } from "./board-render.ts";
  * evidence → same-turn → blank → first-sight → post-compact → changed/no-change.
  */
 export type InjectReason =
-	| "changed" // board text differs from the last delivered baseline (with segment diff)
+	| "changed" // stable segment-set hash differs from the last delivered baseline (with segment diff)
 	| "first-sight" // baseline undefined (session first sight / after restart)
 	| "post-compact" // context was compacted: the previously delivered card is gone from context
 	| "evidence" // watchdog direct-push, exempt from all gates
-	| "no-change" // board text byte-identical to baseline → do not inject
+	| "no-change" // changeKey identical to baseline → do not inject
 	| "same-turn" // already injected this turn (avoid stacking duplicate cards)
 	| "blank"; // no live windows and no debts → nothing to say
 
@@ -48,6 +48,8 @@ export interface BoardBaseline {
 export interface JudgeBoardInjectInput {
 	/** This frame's rendered board text (same source as the assembly line). */
 	rendered: string;
+	/** This frame's stable segment-set hash (caller computes changeKeyHash(boardChangeSegments(same frame)) — I2 same-source with the render). */
+	changeKey: string;
 	/** The unique baseline object; undefined = never delivered in this session. */
 	last: BoardBaseline | undefined;
 	/** Caller state flags. */
@@ -77,9 +79,10 @@ export function judgeBoardInject(input: JudgeBoardInjectInput): InjectVerdict {
 	// 5. after compaction the previous card is no longer in context → re-inject
 	//    even though the baseline matches (the real exception 72eab76 tried to keep).
 	if (input.flags.postCompact) return { inject: true, reason: "post-compact" };
-	// 6. semantic change gate: text differs from baseline → inject with diff;
-	//    byte-identical → no injection.
-	if (input.rendered !== input.last.text) {
+	// 6. semantic change gate: changeKey (stable segment-set hash) differs from the
+	//    baseline → inject; identical → no injection. Wallclock drift (steps /
+	//    runtime / context %) never enters the key, so it cannot re-push the board.
+	if (input.changeKey !== input.last.changeKey) {
 		// diff itself is computed by the caller (which holds the current segment set).
 		return { inject: true, reason: "changed" };
 	}

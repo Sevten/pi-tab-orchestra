@@ -2187,6 +2187,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 				// send, at the unique advance point below.
 				const verdict = judgeBoardInject({
 					rendered: line,
+					changeKey,
 					last: lastBoardBaseline,
 					flags: {
 						sameTurnPushed: tailSentThisTurn,
@@ -2195,7 +2196,8 @@ export default function boardExtension(pi: ExtensionAPI) {
 					},
 				});
 				// Trace: verdict:<reason> + segment diff on changed (merged into the
-				// existing logWakeGate channel; no new log route).
+				// existing logWakeGate channel; no new log route). Diff comes from the
+				// SAME segment set the judgment used (changeSegs = model.changeSegs, I2).
 				if (!verdict.inject) {
 					logWakeGate(`verdict:${verdict.reason}`, fp, "input", { prev: lastBoardBaseline?.segs ?? changeSegs, next: changeSegs });
 					lastStates = countsStateOf(records, { ownership });
