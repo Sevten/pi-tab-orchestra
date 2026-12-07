@@ -43,14 +43,40 @@ export function oneLineSummary(text: string, max = 80): string {
 }
 
 /**
+ * Turn-in-progress guard (registry-project-truth steering item 5,
+ * 2026-12-08): a session file whose LAST message is a mid-turn shape
+ * (toolResult, or an assistant message carrying tool calls) means the agent
+ * loop is still running this turn - no reply has landed yet. Such a turn must
+ * not produce pending: the PM sees a fake "pending 1" for a worker that is
+ * simply mid-turn (real-machine hit: the regproj row showed "待处置 1" while
+ * the worker was still working).
+ */
+function turnInProgress(reading: SessionReading): boolean {
+	const last = reading.turns[reading.turns.length - 1];
+	if (!last) return false;
+	for (let i = last.messages.length - 1; i >= 0; i--) {
+		const m = last.messages[i];
+		if (m.role === "compaction") continue;
+		// Last meaningful message is a tool result or a tool-calling assistant
+		// message => the turn has not been closed by an assistant text reply.
+		if (m.role === "toolResult") return true;
+		if (m.role === "assistant" && (m.toolCalls?.length ?? 0) > 0) return true;
+		return false;
+	}
+	return false;
+}
+
+/**
  * Derive pending for one session. Returns null when the last turn is narration,
- * has no kind marker target, or has already been acked.
+ * has no kind marker target, is still in progress (mid-turn guard above), or
+ * has already been acked.
  */
 export function derivePendingFromReading(
 	sessionId: string,
 	reading: SessionReading,
 	ackedTurnIds: ReadonlySet<string> | undefined,
 ): PendingTurn | null {
+	if (turnInProgress(reading)) return null;
 	const reply = lastReplyOf(reading);
 	if (!reply || !reply.turnId) return null;
 	if (ackedTurnIds?.has(reply.turnId)) return null;

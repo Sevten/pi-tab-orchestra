@@ -5,8 +5,11 @@
  *      PM，旧 origin 零入账（收件人 = 归属判据，非血统指针）；
  *   ② 无 PM 在位项目 → dead-letter（不入账不投递）+ no-active-pm 事件留痕，
  *      fail-closed（「无活派遣关系不入账」缝隙的本体修复）；
- *   ③ 现任管家 tab_history 读本项目行 → 放行（门禁唯一判据 = 项目归属，
- *      出身支 row.originSessionId === caller 已退役）。
+ *   ③ incumbent PM tab_history reads own-project rows => allowed
+ *      (registry-project-truth single 2026-12-08 ruling: the origin branch is
+ *      back as the OWN_WORKER primary source; judgment = project membership OR
+ *      registry row lineage; the positive face of 3 - membership match allows -
+ *      is unchanged).
  * 外加：全仓 grep 白名单核查（tab 活记录路径无 originSessionId 消费）。
  */
 import { test, describe } from "node:test";
@@ -114,7 +117,9 @@ describe("§五.2 grep 白名单：tab 活记录路径无 originSessionId 消费
 		const { readFileSync, readdirSync } = await import("node:fs");
 		const root = new URL("..", import.meta.url).pathname;
 		const forbidden = [
-			"domain/registry.ts", // registry 行
+			// registry-project-truth single (2026-12-08): registry row originSessionId
+			// is back as the PRIMARY OWN_WORKER source (relation.ts judgment layer);
+			// domain/registry.ts only stores the field, never judges on it.
 			"core/self-tab.ts", // 身份投影
 			"infra/manage-scope.ts", // 管理面
 			"tools/board.ts", // reportContract
@@ -130,11 +135,11 @@ describe("§五.2 grep 白名单：tab 活记录路径无 originSessionId 消费
 		}
 		assert.deepEqual(violations, [], `白名单外不得消费 originSessionId：${violations.join(", ")}`);
 	});
-	test("dispatch upsert 不落出身字段（写侧退役）", async () => {
+	test("dispatch upsert keeps originSessionId retired (steering 2026-12-08: lineage lives on the spawn EVENT, not the row)", async () => {
 		const text = readFileSync(join(root2(), "dispatch/dispatch.ts"), "utf8");
 		const upsertBlock = text.slice(text.indexOf("deps.registry.upsert"), text.indexOf("createdAt: new Date().toISOString()"))
 			.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-		assert.ok(!/originSessionId/.test(upsertBlock), "registry upsert 无 originSessionId");
+		assert.ok(!/originSessionId/.test(upsertBlock), "registry upsert has no originSessionId (origin-retire unchanged)");
 		assert.ok(/dispatched: true/.test(text), "派遣形态哨兵在写侧");
 	});
 	function root2(): string {

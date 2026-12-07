@@ -93,6 +93,11 @@ export function rowRelation(w: RelationWiring, target0: RowTarget, env: Record<s
 			kind: "row",
 			...(target0.sessionId ? { sessionId: target0.sessionId } : {}),
 			...(identity !== undefined ? { project: identity } : {}),
+			// registry-project-truth single (2026-12-08): row lineage rides with
+			// the target — OWN_WORKER primary source (relation.ts step ③).
+			...((target0 as { originSessionId?: string }).originSessionId
+				? { originSessionId: (target0 as { originSessionId?: string }).originSessionId }
+				: {}),
 		};
 	return relation(caller, target, w.facts, env);
 }
@@ -436,7 +441,7 @@ export function filterWakeRowsByScope<
 			project: scope.project,
 			role: "pm",
 		},
-		productionFacts(), // OWN_WORKER 以投递台账为源（fail-closed 缺省）
+		productionFacts(), // OWN_WORKER: spawn-event lineage primary + delivery ledger secondary
 		opts.registryPath,
 	);
 	return base.filter((t) => {
@@ -488,11 +493,11 @@ export function filterBoardRowsByScope<
 			project: home,
 			role: "pm",
 		},
-		productionFacts(), // OWN_WORKER 以投递台账为源（fail-closed 缺省）
+		productionFacts(), // OWN_WORKER: spawn-event lineage primary + delivery ledger secondary
 		opts.registryPath,
 	);
 	const filtered = rows.filter((r) => {
-		const rowAs = r as { sessionId?: string; project?: string; role?: string; sessionId0?: string };
+		const rowAs = r as { sessionId?: string; project?: string; role?: string };
 		const rel = rowRelation(wiring, { kind: "row", ...(rowAs.sessionId ? { sessionId: rowAs.sessionId } : {}), ...(rowAs.project ? { project: rowAs.project } : {}) });
 		if (g.allow.includes(rel)) return true;
 		// 行属性规则：管家人人可见（行型属性，非调用者关系）——isPmRoleRow sessionId 主键。

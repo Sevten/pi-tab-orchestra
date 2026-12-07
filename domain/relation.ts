@@ -11,9 +11,15 @@
  *                     （同一会话的行不是「别人」，PROJECT 等判定都不适用）；
  *   2. STEWARD_SCOPE— 调用者是 steward PM 行：监督面覆盖一切目标（先于
  *                     OWN_*，steward 对任何项目行都有监督关系）；
- *   3. OWN_WORKER   — 投递台账里有「调用者 → 目标行」的派遣记录：本会话派出的
- *                     工人（先于 OWN_PROJECT：跨项目派遣时项目等值不成立，
- *                     台账血缘是唯一判据）；
+ *   3. OWN_WORKER — dispatch lineage, event source first: a spawn EVENT with
+ *                     originSessionId === caller sessionId pointing at the
+ *                     row's sessionId (spawn events are the live dispatch
+ *                     lineage truth, written at dispatch before any delivery);
+ *                     then the delivery ledger as SECONDARY source (kept for
+ *                     consumers). registry rows carry NO origin field
+ *                     (origin-retire single 2026-12-02 unchanged - the field
+ *                     stays retired). No lineage -> fail-closed falls through
+ *                     (OWN_PROJECT/FOREIGN);
  *   4. OWN_PROJECT  — projectOf declared identity equality (both sides
  *                     resolve to the same hub declaration domain);
  *   5. UNDECLARED   — either side undeclared (projectOf undefined): a
@@ -86,6 +92,14 @@ export const RELATIONS: readonly Relation[] = [
 export interface RelationFacts {
 	/** 投递台账里是否存在「callerSessionId → 目标行」的派遣记录。 */
 	dispatchedBy?(callerSessionId: string, target: RowTarget): boolean;
+	/**
+	 * Event-source dispatch lineage (registry-project-truth steering,
+	 * 2026-12-08): a spawn event with originSessionId === callerSessionId
+	 * whose sessionId === the row's sessionId. PRIMARY source — spawn events
+	 * are written at dispatch time, so lineage is judgeable before any
+	 * delivery exists. registry rows carry no origin field (origin-retire).
+	 */
+	dispatchedByEvent?(callerSessionId: string, target: RowTarget): boolean;
 }
 
 /**
@@ -122,9 +136,18 @@ export function relation(caller: Caller, target: Target, facts: RelationFacts = 
 	// ② STEWARD_SCOPE：steward PM 行锚——监督面覆盖一切目标，先于 OWN_*。
 	const steward = caller.isSteward ?? isStewardCaller(caller, env);
 	if (steward) return "STEWARD_SCOPE";
-	// ③ OWN_WORKER：投递台账派遣记录——跨项目派遣时项目等值不成立，
-	//    台账血缘是唯一判据；无记录 fail-closed 回落后续判定。
-	if (target.kind === "row" && caller.sessionId && facts.dispatchedBy?.(caller.sessionId, target)) {
+	// ③ OWN_WORKER: dispatch lineage — spawn EVENT originSessionId === caller
+	//    sessionId pointing at the row is the PRIMARY source (spawn events are
+	//    written at dispatch, judgeable before any delivery); the ledger
+	//    dispatchedBy stays as a SECONDARY source (kept for other consumers).
+	//    Registry rows carry no origin field (origin-retire 2026-12-02). No
+	//    lineage -> fail-closed fall-through.
+	if (
+		target.kind === "row" &&
+		caller.sessionId &&
+		(facts.dispatchedByEvent?.(caller.sessionId, target) === true ||
+			facts.dispatchedBy?.(caller.sessionId, target) === true)
+	) {
 		return "OWN_WORKER";
 	}
 	// ④⑤⑥ declarative single rule (leg A, §2.1): both sides resolve to the same

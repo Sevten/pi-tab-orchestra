@@ -10,9 +10,47 @@
 
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync as readFd, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { WindowInfo } from "../core/tab-env.ts";
 import { ensureRowTabIdLocked } from "./tab-id.ts";
+
+/**
+ * Relative-literal row project repair (registry-project-truth single,
+ * 2026-12-08): one-time mechanical backfill on registry load. Rows whose
+ * project is a relative literal (no leading slash, e.g. the fabricated
+ * "code" from the retired dispatch basename fallback) AND that carry a cwd
+ * get project = hub root of cwd (nearest AGENTS.md ancestor by plain path
+ * walk; none -> cwd itself). Idempotent: absolute projects never touched;
+ * relative projects without cwd are left in place (UNDECLARED on the
+ * judgment face). Returns repaired rows plus the repair count so callers
+ * can log the event.
+ */
+function repairRelativeLiteralProjects(rows: TabRecord[]): { rows: TabRecord[]; repaired: TabRecord[] } {
+	const repaired: TabRecord[] = [];
+	const out = rows.map((row) => {
+		if (typeof row.project !== "string" || row.project.startsWith("/") || row.project.startsWith("\\")) return row;
+		if (typeof row.cwd !== "string" || row.cwd.trim() === "") return row;
+		// Walk ancestors for the nearest AGENTS.md (plain path resolution;
+		// no declaration parsing, no basename). The cwd itself counts when it
+		// holds an AGENTS.md.
+		let p = row.cwd.replace(/[\\/]+$/, "");
+		let root: string | undefined;
+		for (;;) {
+			if (p !== "" && existsSync(join(p, "AGENTS.md"))) {
+				root = p;
+				break;
+			}
+			const parent = dirname(p);
+			if (parent === p) break;
+			p = parent;
+		}
+		const project = root ?? row.cwd.replace(/[\\/]+$/, "");
+		if (!project || project === row.project) return row;
+		repaired.push({ ...row, project });
+		return repaired[repaired.length - 1]!;
+	});
+	return { rows: out, repaired };
+}
 
 export interface TabRecord {
 	/** @internal — physical tmux key; ONLY infra/tmux-adapter.ts may join on
@@ -146,6 +184,19 @@ export function registryPath(): string {
 	return override ? override : REGISTRY_PATH;
 }
 
+/**
+ * Repair event sink (registry-project-truth single): the Layer-1 load path
+ * is event-free by design; the production wiring (setRegistryRepairSink)
+ * injects an emitter so each repaired row leaves a system(repair) event.
+ * Injectable for tests; undefined = repairs happen silently on disk.
+ */
+type RegistryRepairSink = (repaired: TabRecord[]) => void;
+let repairEventSink: RegistryRepairSink | undefined;
+
+export function setRegistryRepairSink(sink: RegistryRepairSink | undefined): void {
+	repairEventSink = sink;
+}
+
 /* ------------------------------------------------------------------ */
 /* Load / save (atomic)                                                */
 /* ------------------------------------------------------------------ */
@@ -159,19 +210,28 @@ function loadFrom(path: string): TabRecord[] {
 		};
 		if (!Array.isArray(parsed.tabs)) return [];
 		const rows = parsed.tabs.filter((t) => t && typeof t.windowId === "string");
+		// registry-project-truth single (2026-12-08): one-time mechanical repair
+		// of relative-literal project rows (fabricated basename identity). Runs
+		// before the seat migration so both fixes land in one rewrite; repairs
+		// are computed per load and only written when something changed (read
+		// side must stay side-effect-free on clean files).
+		const { rows: repairedRows, repaired } = repairRelativeLiteralProjects(rows);
 		// role-rename 单（2026-12-02）：seat→role 一次性迁移。读侧兼容旧字段：
 		// role ?? seat（显式优先），搬完写 rolesMigratedAt 标记落盘（幂等——
 		// 标记在即不再迁移，之后本迁移块可整体删除）。
 		const needsMigration = !parsed.rolesMigratedAt && rows.some((t) => "seat" in t);
 		const migrated = needsMigration
-			? rows.map((t) => {
+			? repairedRows.map((t) => {
 					const { seat, ...rest } = t as TabRecord & { seat?: "pm" | "worker" };
 					return rest.role === undefined && (seat === "pm" || seat === "worker") ? { ...rest, role: seat } : rest;
 				})
-			: rows;
-		if (needsMigration) {
+			: repairedRows;
+		if (needsMigration || repaired.length > 0) {
 			try {
 				saveTo(path, migrated, new Date().toISOString());
+				// Repair audit trail: one system event per repaired row (idempotent -
+				// a repaired row has an absolute project and never matches again).
+				if (repaired.length > 0) repairEventSink?.(repaired);
 			} catch {
 				/* 落盘失败不阻断读：读侧兼容本就生效，下次读再试 */
 			}

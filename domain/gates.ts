@@ -133,13 +133,20 @@ export const GATES = [
 	{
 		name: "history-read",
 		tools: ["tab_history", "tab_ledger"],
-		// 读域 allow 以特征化现状为准（设计正本 §7 不预设）：SELF 行 / OWN_PROJECT 行 /
-		// STEWARD_SCOPE（steward PM 行）放行；已退行走事件血缘——事件 project（slug）
-		// 归一为行 project 后同一关系判定；他项目行、无主快照拒。OWN_WORKER 不在
-		// allow（跨项目派遣的工人历史读仍拒——现状如此，读域窄于动手面）。
-		// 台账级（tab_ledger/tab_board/list_sessions）不经本门，保持放行。
+		// Read-domain allow follows the characterized status quo (design doc §7,
+		// no presets): SELF rows / OWN_PROJECT rows / STEWARD_SCOPE (steward PM
+		// row) allowed; released rows fall to event lineage - the event project
+		// (slug) normalizes to the row project and runs the same relation
+		// judgment; foreign rows and ownerless snapshots are denied.
+		// Ledger-level reads (tab_ledger/tab_board/list_sessions) never pass
+		// through this gate and stay allowed.
+		// registry-project-truth single (2026-12-08): OWN_WORKER joins the read
+		// domain - rows dispatched by this session (registry lineage,
+		// originSessionId === caller) pass deep reads with no ledger record
+		// (lineage rides the row; the read domain is no longer narrower than
+		// the lineage face).
 		target: "row",
-		allow: ["SELF", "OWN_PROJECT", "STEWARD_SCOPE"],
+		allow: ["SELF", "OWN_WORKER", "OWN_PROJECT", "STEWARD_SCOPE"],
 		deny: "LINEAGE_GUIDE（tab_history 血缘引导）",
 	},
 ] as const satisfies readonly Gate[];
@@ -166,7 +173,7 @@ export function pathTarget(project: string): Target & { kind: "path" } {
 	return { kind: "path", project };
 }
 
-export function rowTarget(row: { tabId?: string; sessionId?: string; project?: string }): RowTarget {
-	return { kind: "row", ...(row.tabId ? { tabId: row.tabId } : {}), ...(row.sessionId ? { sessionId: row.sessionId } : {}), ...(row.project ? { project: row.project } : {}) };
+export function rowTarget(row: { tabId?: string; sessionId?: string; project?: string; originSessionId?: string }): RowTarget {
+	return { kind: "row", ...(row.tabId ? { tabId: row.tabId } : {}), ...(row.sessionId ? { sessionId: row.sessionId } : {}), ...(row.project ? { project: row.project } : {}), ...(row.originSessionId ? { originSessionId: row.originSessionId } : {}) };
 }
 

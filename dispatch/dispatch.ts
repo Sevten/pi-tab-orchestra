@@ -9,6 +9,7 @@
 
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync, utimesSync } from "node:fs";
+import { dirname, join } from "node:path";
 import {
 	buildKickoff,
 	contractReturn,
@@ -131,6 +132,23 @@ export function buildDispatchMessage(
 export function projectName(cwd: string): string {
 	const norm = cwd.replace(/\/+$/, "");
 	return (norm.split("/").pop() || norm) || "/";
+}
+
+/**
+ * Walk ancestors of `path` for the nearest directory containing AGENTS.md
+ * (hub-root resolution by plain path walk, no declaration parsing). The
+ * path itself counts as a hub root when it holds an AGENTS.md. Nothing
+ * found -> the path itself. Never returns a basename/slug.
+ */
+export function hubRootOf(path: string): string {
+	let p = path.replace(/[\\/]+$/, "");
+	if (p === "") return path;
+	for (;;) {
+		if (existsSync(join(p, "AGENTS.md"))) return p;
+		const parent = dirname(p);
+		if (parent === p) return path;
+		p = parent;
+	}
 }
 
 /**
@@ -473,11 +491,13 @@ export async function dispatchToTab(
 	deps.registry.upsert({
 		windowId: spawn.windowId,
 		label: prepared.label,
-		// manifest leg 2 (§4.3): project = DECLARED identity (hub root via
-		// projectOf), cwd = the process's actual directory (display only, never
-		// used in attribution). Undeclared hubs fall back to basename(projectName)
-		// - old hubs are NOT migrated, behavior equals today.
-		project: projectOf(plan.targetCwd) ?? projectName(plan.targetCwd),
+		// registry-project-truth single (2026-12-08): project = the hub-root
+		// path. Declared hubs resolve via projectOf; undeclared hubs resolve to
+		// the nearest AGENTS.md ancestor of the target cwd (hubRootOf) - NEVER
+		// a fabricated basename identity. The fake "code" fallback poisoned
+		// relation / board-visible / PM-view projection (three symptoms, one
+		// root). projectName stays for display labels only.
+		project: projectOf(plan.targetCwd) ?? hubRootOf(plan.targetCwd),
 		cwd: plan.targetCwd,
 		sessionFile: prepared.file,
 		...(deps.manual ? { manual: true } : {}),
@@ -486,6 +506,9 @@ export async function dispatchToTab(
 					...dispatchIdentity,
 					// tab 身份单账本：mailbox 落行（tab 侧 self-tab resolver 读）。
 					// origin-retire 单：originCwd/originFile/originSessionId 不再落行。
+					// registry-project-truth steering (2026-12-08): the field stays
+					// retired — dispatch lineage lives on the spawn EVENT (see
+					// relation-facts.ts), not on the registry row.
 					mailbox: mailboxDir,
 				}
 			: {}),
