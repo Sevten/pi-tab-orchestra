@@ -246,6 +246,12 @@ function mergeTabRow(
 	legacy: ProjectionTab,
 	tabs: Map<string, ProjectionTab>,
 	dropKey: string | undefined,
+	/** Caller-provided fresh-name anchor (merge-key stamp): the event's tab
+	 *  name, so legacy rows merged under a newer identity adopt the current
+	 *  label (PM-view duplicate/stale row single, 2026-12-08: same identity
+	 *  across a rotated label renders once under the CURRENT name, not the
+	 *  days-old stale one). Undefined = keep t's existing name. */
+	freshTab?: string,
 ): void {
 	for (const [id, u] of legacy.unacked) if (!t.unacked.has(id)) t.unacked.set(id, u);
 	for (const id of legacy.ackedTurns) t.ackedTurns.add(id);
@@ -263,6 +269,12 @@ function mergeTabRow(
 	}
 	if (legacy.lastReadAt && (!t.lastReadAt || legacy.lastReadAt > t.lastReadAt)) t.lastReadAt = legacy.lastReadAt;
 	if (legacy.startedAt && (!t.startedAt || legacy.startedAt < t.startedAt)) t.startedAt = legacy.startedAt;
+	// Display label refresh (duplicate/stale single, 2026-12-08): the fold's
+	// first-created key carries the OLDEST label of the identity; each merge
+	// stamps the incoming event's name so the row renders under the current
+	// (latest) label — the label is a subordinate display attribute, never an
+	// identity key (identity-key-unify principle unchanged).
+	if (freshTab && freshTab !== t.tab) t.tab = freshTab;
 	if (legacy.goal && !t.goal) t.goal = legacy.goal;
 	if (legacy.tabId && !t.tabId) t.tabId = legacy.tabId;
 	if (legacy.lastInterventionAt && (!t.lastInterventionAt || legacy.lastInterventionAt > t.lastInterventionAt)) t.lastInterventionAt = legacy.lastInterventionAt;
@@ -302,6 +314,11 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 		}
 		let t = tabs.get(k);
 		if (!t) t = createTabRow(tabs, k, e);
+		// Display label refresh (duplicate/stale single, 2026-12-08): a later
+		// event of the SAME identity carrying a NEW tab name stamps the row's
+		// display name (label is a subordinate attribute, never an identity
+		// key) — the row renders under the current label, not the stale one.
+		if (e.tab && e.tab !== t.tab && (e.sessionId ? e.sessionId === t.sessionId : false)) t.tab = e.tab;
 		if (e.sessionId) {
 			t.sessionId = e.sessionId;
 			// identity-key-unify 单：同身份双名归并（重放确定性：序无关）——本行 sessionId
@@ -320,7 +337,7 @@ export function foldProjection(events: TabEvent[], opts: FoldOptions = {}): Proj
 					dropKeys.push(key);
 				}
 			}
-			merges.forEach((legacy, i) => mergeTabRow(t, legacy, tabs, dropKeys[i]));
+			merges.forEach((legacy, i) => mergeTabRow(t, legacy, tabs, dropKeys[i], e.tab));
 		}
 		// identity-key-unify 单：本事件 tab 名记入其身份名集——有 sid 直记；无 sid
 		// 事件先记到 tab 键下（sessionRow 确立后由 sid 事件的归并段收敛）。
