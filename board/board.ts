@@ -77,6 +77,7 @@ import { fmtDuration } from "../core/ui-util.ts";
 import { MAILBOX_DIR } from "../delivery/mailbox.ts";
 import { scanAnomalySignals } from "../watchdog/watchdog.ts";
 import { readEvents, emitEvent, projectForTab, projectSlug } from "../core/events.ts";
+import { eventFaceSelfProbe } from "../core/event-probe.ts";
 import { resolveThresholds } from "../domain/watchdog-core.ts";
 import { parseListWindows, LIST_FORMAT, insideTmux } from "../infra/tabs.ts";
 import { adapter, adapterInjected, listWindowsViaAdapter } from "../infra/tmux-adapter.ts";
@@ -346,6 +347,23 @@ export function ownershipSelfWindowIndex(): number | undefined {
 export function maybeRefreshOwnership(maxAgeMs: number = OWNERSHIP_TTL_DEFAULT_MS): void {
 	if (Date.now() - ownershipCtxFetchedAt < maxAgeMs) return;
 	void refreshOwnershipContext();
+}
+
+/** Event-face self-probe interval (evfix unit 2026-12-08): default 60m; 0 = off. */
+const EVENT_PROBE_INTERVAL_DEFAULT_MS = 60 * 60_000;
+let lastEventProbeAt = 0;
+
+/** Low-frequency tick call: write->readback self-proof (one write + one read; persists only on degradation). */
+export function maybeRunEventProbe(now = Date.now()): void {
+	const raw = Number(process.env["PI_PPS_EVENT_PROBE_MS"] ?? EVENT_PROBE_INTERVAL_DEFAULT_MS);
+	if (!Number.isFinite(raw) || raw <= 0) return; // 0 = off
+	if (now - lastEventProbeAt < raw) return;
+	lastEventProbeAt = now;
+	try {
+		eventFaceSelfProbe({});
+	} catch {
+		/* probe never breaks the tick; failure already persisted by the probe itself */
+	}
 }
 
 function ttlMs(): number {
@@ -2123,6 +2141,10 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 无人值守持久化单（2026-12-03）：tick 低频重读落盘标志（mtime 变才重载内存
 		// 缓存，成本一次 stat）——其他进程 /unattended 写盘后本进程 ≤1 tick 可见。
 		refreshUnattendedFromDisk();
+		// evfix unit (2026-12-08): event-face self-probe, low frequency (default
+		// 60m, PI_PPS_EVENT_PROBE_MS to override; 0 = off). A failed write->readback
+		// surfaces as a degraded note on the board header (no new watchdog signal).
+		maybeRunEventProbe();
 		// budget 持久化单（2026-12-08）：同款 mtime 低频重读——其他进程 /budget 写盘
 		//（budget.json）后本进程 ≤1 tick 可见。
 		refreshBudgetOverrideFromDisk();

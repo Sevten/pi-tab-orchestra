@@ -1315,6 +1315,7 @@ export type BoardRenderOpts = {
  *  新 model 层 renderBoardText 委托同一核心，逐字符等价由结构保证（fuzz 套件锁死）。
  */
 import { readQueue, formatQueueEntry, type QueueEntry } from "../dir-queue.ts";
+import { probeDegradedNote as eventFaceProbeNote } from "../../core/event-probe.ts";
 import type { RegistryRowPhysicalKey } from "../registry.ts";
 
 /**
@@ -1385,7 +1386,11 @@ function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 		(opts?.unattended ? " · 无人值守" : "") +
 		(opts?.guardOff ? " · 护栏放开" : "") +
 		(opts?.budgetAdjusted ? " · 预算调整" : "") +
-		(opts?.stewardView ? ` · 项目 ${new Set(view.map((r) => r.project || "?")).size}` : "");
+		(opts?.stewardView ? ` · 项目 ${new Set(view.map((r) => r.project || "?")).size}` : "") +
+		// evfix unit (2026-12-08): event-face self-probe degraded note on the board
+		// header (no new watchdog signal - red line). The render layer never runs
+		// the probe (zero side effects), it only reads the degraded state.
+		(eventFaceProbeNote() ?? "");
 	if (prefiltered.length === 0) {
 		// 格式终稿残留清理①（2026-11-24）：头部行全链路唯一——空表也只头部一行，
 		// 不再追加 countsLine 同文重复；存活核对只在失平/tmux 不可用时输出（全平静默）。
