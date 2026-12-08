@@ -1919,6 +1919,16 @@ test("input 注入线：窗口关闭后缓存陈旧 → 下一次注入不再把
 		// 窗口关闭（tmux 列表移除 @9）；归属上下文缓存仍是旧的（陈旧场景）
 		writeFileSync(listFile, "");
 		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
+		{ // Debug dump: wake-gate events of this run (verdict face)
+			const evDir = join(h.dir, "events", "wglf", "events.jsonl");
+			try {
+				const lines = readFileSync(evDir, "utf8").trim().split("\n");
+				const recent = lines.slice(-12).map((l) => { const e = JSON.parse(l); return `${e.type}/${e.subtype ?? ""}/${e.reason ?? ""}/${(e.details ?? {}).reason ?? ""}/${(e.details ?? {}).note ?? ""}`; });
+				// also dump the second input frame's changeSegs via a direct tick
+				{ const mod = await import("../board/board.ts"); const am = (mod as unknown as { assembleRenderInputs: unknown }); void am; }
+				process.stderr.write("DBG-WG " + recent.join(" | ") + "\n");
+			} catch (err) { process.stderr.write("DBG-WG-ERR " + String(err) + "\n"); }
+		}
 		const second = (h.sent[1] as unknown as { content: string }).content;
 		assert.doesNotMatch(second, /ghost-1/, "下一次注入不得再把已关 tab 渲染为活窗行（渲染前现势化）");
 	} finally {

@@ -591,7 +591,39 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	// 归属判定（补录十九）：快照行只有有活着的持有者（tmux 窗口/会话近期活动）
 	// 才算在跑；无主 → 快照(无主)（不计在跑，不删文件）；tmux 不可用 → 保守跳过。
 	// 已回执/已自退/已关闭行一律不动。
-	const annotated = annotateSnapshotRunning(merged, snapshotOriginLabels, ownership);
+	// Identity facts before judgment (identity-key-closure closure): the registry
+	// sessionId must be ON the row before ownershipVerdict runs — rows without a
+	// sessionId are fail-closed "unknown" by design, so a ledger row whose
+	// registry record carries the session id would otherwise never be judged
+	// dead when its window closes (regression: the ghost-row flip test). The
+	// source annotations below are re-applied at the assembly face (idempotent).
+	// Identity facts before judgment (identity-key-closure closure): the registry
+	// sessionId must be ON the row before ownershipVerdict runs — rows without a
+	// sessionId are fail-closed "unknown" by design, so a ledger row whose
+	// registry record carries the session id would otherwise never be judged
+	// dead when its window closes (regression: the ghost-row flip test).
+	// IN-PLACE backfill (no row copies): the count-mount loop below mutates the
+	// same objects; a copying join would silently drop the counts it mounts.
+	try {
+		const reg = openRegistry(registryPath()).load();
+		const byLabel = new Map(reg.map((t) => [t.label, t]));
+		for (const r of merged) {
+			if (typeof r.sessionId === "string" && r.sessionId.trim()) continue;
+			const hit = byLabel.get(r.label);
+			const rsid = typeof hit?.sessionId === "string" ? hit.sessionId.trim() : "";
+			if (rsid) r.sessionId = rsid;
+		}
+	} catch { /* registry blind: rows keep their own identity */ }
+	const annotated = annotateSnapshotRunning(
+		merged as TabRecord[],
+		snapshotOriginLabels,
+		ownership,
+	);
+	if (process.env.PI_PPS_BOARD_DBG === "1") {
+		try {
+			console.error("[BDG3]", JSON.stringify(annotated.records.map((r) => ({ label: r.label, status: r.status, sid: (r as { sessionId?: string }).sessionId, dispatched: r.dispatched, counts: r.counts }))));
+		} catch { /* debug only */ }
+	}
 	// 存活反投影（ownership-facts-reprojection 单①，2026-11-29 用户拍板）：“登记项与
 	// 进程事实对账，进程不存在即行无效”。数据层实现（非渲染过滤）：liveness 视图在
 	// 手（opts 供给 ∨ 同拍缓存）时——
@@ -921,10 +953,11 @@ export function annotateRegistrySource<R extends { label: string; windowId?: Reg
 		const extra: Record<string, unknown> = {};
 		if (hit.type === "auto-adopted" || hit.type === "attached") extra.registryType = hit.type;
 		if (hit.manual) extra.registryManual = true;
-		// guard-unify 腿 A 步骤③：行 sessionId 回填（活窗行身份对齐）——本会话行经
-		// rowRelation 判关系需行携带 sessionId；无 sid 行不得判 PM（isPmRoleRow label
-		// 回落支随此回填对活窗行不可达）。
-		if (sid && !((r as { sessionId?: string | null }).sessionId)) extra.sessionId = sid;
+		// guard-unify 腿 A 步骤③沿革（identity-key-closure 单）：行 sessionId 回填
+		// （身份事实先于判定）——台账/快照行缺 sid 时以 registry 命中行的 sessionId
+		// 补齐（hit.sessionId 是身份真值）；本会话行经 rowRelation 判关系需行携带
+		// sessionId；无 sid 行不得判 PM（isPmRoleRow label 回落支随此回填对活窗行不可达）。
+		if (!sid && typeof hit.sessionId === "string" && hit.sessionId.trim()) extra.sessionId = hit.sessionId.trim();
 		// identity-key-unify 单（甲方案·不猜）：role 字段缺失的 registry 记录
 		// （auto-adopted 裸行）不进 registryRole——身份列显「—」，不缺省猜「工人」
 		//（resolveRole 缺省 worker 是命令面口径，看板显示面不同默认）。
