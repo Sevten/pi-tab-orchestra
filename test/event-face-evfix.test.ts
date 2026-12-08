@@ -181,3 +181,49 @@ test("evfix·self-probe: broken writer detected -> degraded note appears", () =>
 	assert.ok(note, "degraded note present");
 	assert.ok(note!.includes("event-probe"), "note names the probe");
 });
+
+/* 4. P22 shape end-to-end: queued steer -> idle holder -> next drain tick delivers */
+
+test("evfix·P22-shape: queued steer + idle holder -> real drainQueues delivers and dequeued event lands", async () => {
+	// Full production deps face (same harness as the dqfix wiring lock): live
+	// registry row + live ctl socket answering getState(isIdle=true) + isolated
+	// mailbox; real emitEvent, real runQueueDrain, real writeQueue.
+	const { drainQueues } = await import("../delivery/dir-queue-drain.ts");
+	const reg = join(tmp, "tabs.json");
+	writeFileSync(reg, JSON.stringify({ tabs: [{ windowId: "@1", label: "w1", project: "/repo", cwd: "/repo", sessionId: "s1", createdAt: "t" }] }));
+	process.env["PI_TAB_ORCHESTRA_REGISTRY"] = reg;
+	const mailbox = join(tmp, "mailbox");
+	mkdirSync(mailbox, { recursive: true });
+	process.env["PI_TAB_ORCHESTRA_MAILBOX"] = mailbox;
+	const { ctlSocketPath } = await import("../domain/snapshot.ts");
+	const net = await import("node:net");
+	const sockPath = ctlSocketPath("s1");
+	mkdirSync(dirname(sockPath), { recursive: true });
+	try { rmSync(sockPath, { force: true }); } catch { /* not present */ }
+	const steered: string[] = [];
+	const srv = net.createServer((sock) => {
+		sock.on("data", (chunk) => {
+			const line = String(chunk).trim();
+			if (line.includes("getState")) {
+				sock.write(JSON.stringify({ type: "response", command: "getState", success: true, data: { isIdle: true } }) + "\n");
+			} else if (line.includes("steer")) {
+				steered.push(line);
+				sock.write(JSON.stringify({ type: "response", command: "steer", success: true, data: {} }) + "\n");
+			}
+		});
+	});
+	await new Promise<void>((r) => srv.listen(sockPath, () => r()));
+	try {
+		// P22 shape: steer entry waiting on a lock held by an idle worktree worker.
+		const q = emptyQueue();
+		enqueue(q, { lockKey: "/repo", kind: "steer", payload: { kind: "steer", tabRef: "w1", text: "[drain e2e probe]" }, dispatcherSessionId: "disp-e2e" }, new Date().toISOString());
+		writeQueue(q);
+		const res = await drainQueues(async () => { throw new Error("dispatch must not fire for steer"); });
+		assert.equal(res.dequeued, 1, "steer dequeued on this tick");
+		assert.equal(readQueue().entries.length, 0, "queue emptied");
+		assert.equal(steered.length, 1, "steer delivered over ctl");
+		assert.ok(dirQueueEvents().some((e) => e.action === "dequeued" && e.queueKind === "steer" && e.queueId === "P1"), "dequeued event present (P22 shape locked)");
+	} finally {
+		srv.close();
+	}
+});
