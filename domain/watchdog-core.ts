@@ -12,6 +12,9 @@
  *  ② turn-hung        非空闲相位整体无事件超阈（回合结算缺失；本信号沿用历史名 turn，turn=pi turn_start=一次模型请求+工具执行=agent loop 步——与 tab_history 的 step 坐标同源，见 history-step 单 2026-12-03）
  *  ⑫ tool-loop        同回合内归一化命令重复 ≥ N ∧ 输出相同 ∧ 零状态变化（A6）
  *  ⑬ output-repetition 输出长度 >200 ∧ 后缀 50-gram 重复 ≥ N（A7，可 tab_remodel）
+ *  ⑭ abn-turn-end    末个完成回合以截断类 stopReason 收尾后落入 idle（turn-hung 李生：
+ *                    「结束了但结束得不正常」；去重绑定回合，永不为有 open 契约的业务
+ *                    状态出信号——判定面零业务输入）
  *
  * **已退役、不得复活**（状态提醒类一律移入看板信息层，永不告警）：
  *  - ① 挂起未答提问超时、③ 单命令超长、④ overdue 未回执、
@@ -25,6 +28,7 @@
  */
 
 import { detectToolLoop, detectOutputRepetition } from "./tool-loop-core.ts";
+import { ABN_TURN_CRITERIA, type AbnTurnHit, type LastAssistantFrame } from "./abn-turn-end.ts";
 
 /* ------------------------------------------------------------------ */
 /* 阈值（env 可配，分钟）                                              */
@@ -119,6 +123,8 @@ export interface SnapshotView {
 	loopRing?: { tool: string; normalized: string; outputHash: string; stateSig?: string }[];
 	/** A7 采集：最近一条 assistant 输出尾部。 */
 	outputTail?: string;
+	/** abn-turn-end 判据源：末条 assistant 的 provider stopReason（旧快照缺失 = 无数据，信号跳过）。 */
+	lastStopReason?: string;
 	/** 预期沉默期预报（第 3 单）：tab 自报「接下来 N 分钟预计无事件」。origin 派遣声明经 env 在 session_start 写入，tab 中途自报经 ctl expected-silence 命令写入——两路同归快照。 */
 	expectedSilence?: { minutes: number; declaredAt: string };
 }
@@ -139,6 +145,11 @@ export type SignalKind =
 	// ——两者均为提示性告警（L2），**不自动中断**（L4 禁用，中断权留给 PM）。
 	| "tool-loop"
 	| "output-repetition"
+	// watchdog-abn-turn-end 单（2026-12-08 拍板）：第七信号——turn-hung 的李生信号，
+	// 「结束了但结束得不正常」（截断类 stopReason 收尾后落入 idle；turn-hung 的
+	// phase!=="idle" 门在 idle 永不命中，silent-idle 已退役，两者夹出 T8010 实证的
+	// 4.5h 盲窗）。进 E2 异常面与看板呈现。
+	| "abn-turn-end"
 	| "watchdog-urge"
 	// spawn-vanished-signal 单（2026-11-28 拍板）：第六信号/附加信号——呈现面是
 	// watchdog 邮件直达 PM，不进看板异常面（E2_KINDS 不收录、evaluateSignals
@@ -172,6 +183,8 @@ export interface WatchSignal {
 	 *  设为可选：五信号构造面（evaluateSignals 等）不因新增字段而全面返工，
 	 *  需要该字段的消费点一律按 `s.sender ?? ""` 或判定侧兜底读取。 */
 	sender?: string;
+	/** abn-turn-end 专属：异常回合的锚 entry id（去重键 = tabSessionId + 该 id）。 */
+	abnTurnId?: string;
 	/** 告警收件人（收件人解析结果，补录四十）：originSessionId = 该 tab 的 PM
 	 *  （派遣方/owning origin），缺省即现行为；mailbox = 该会话的 mailbox 地址
 	 *  （= mailbox 目录名，与 originSessionId 分属两套寻址，混用会投给不存在的会话）。
@@ -287,6 +300,32 @@ export function resolveTurnHungThreshold(
 }
 
 /**
+ * abn-turn-end 快照侧判定（纯函数，watchdog-abn-turn-end 单）：将快照的末条
+ * assistant stopReason 装入 LastAssistantFrame 交给检测器。文本/toolCall 画像
+ * 快照不携带（tail 与 ring 是别的信号的采集面），判据闭集现无以画像为输入的条目；
+ * 未来若新增，须扩快照采集面后再接入。turnId：快照无 entry id，去重键退
+ * `stopReason@lastEntryAt`（同一异常回合的快照冻结值不变 → 幂等；新回合写入新值）。
+ */
+export function detectAbnormalTurnEndFromSnapshot(
+	snap: SnapshotView,
+	now: number,
+): AbnTurnHit & { turnId: string } | null {
+	if (typeof snap.lastStopReason !== "string" || !snap.lastStopReason) return null;
+	const frame: LastAssistantFrame = { stopReason: snap.lastStopReason, hasText: true, hasToolCall: false };
+	for (const c of ABN_TURN_CRITERIA) {
+		if (!c.test(frame)) continue;
+		const turnId = `stopReason:${snap.lastStopReason}@${snap.lastEventAt ?? ""}`;
+		return {
+			abnormal: true,
+			reason: c.name,
+			evidence: `${c.evidence}; last assistant stopReason=${snap.lastStopReason}`,
+			turnId,
+		};
+	}
+	return null;
+}
+
+/**
  * 扫描一份台账（origin 视角）+ 本机全部快照，产出当前应告警的信号（未做
  * 冷却过滤——那是有状态的，见 pruneAndFilter）。
  */
@@ -295,6 +334,10 @@ export function evaluateSignals(
 	snapshots: SnapshotView[],
 	th: WatchdogThresholds,
 	now: number,
+	opts?: {
+		/** abn-turn-end 已告回合（键 = `${tabSessionId}:${turnId}`）：在场且命中 → 不再报。 */
+		abnTurnAlerted?: ReadonlySet<string>;
+	},
 ): WatchSignal[] {
 	const out: WatchSignal[] = [];
 
@@ -418,6 +461,26 @@ export function evaluateSignals(
 				tabProject: snap.project,
 				detail: `${snap.label} (${snap.project}) 输出重复退化疑示：末段 50-gram 重复 ${rep.repeatCount} 次（阈 ${th.outputRepetitionMin}，输出长度 ${rep.length}）；典型供应商/token 级退化，建议 tab_remodel 换模型${coord}`,
 				at: snap.lastEventAt ?? "",
+			});
+		}
+		// ⑭ abn-turn-end（watchdog-abn-turn-end 单 2026-12-08）：turn-hung 的李生信号——
+		// 「结束了，但结束得不正常」：末个完成回合以截断类 stopReason 收尾后落入 idle
+		//（turn-hung 判据 phase!=="idle" 在此永不命中；silent-idle 已退役；idle 自退 24h
+		// —— T8010 实证：三者的夹出 4.5h 零告警盲窗）。去重绑定回合（entryId）；
+		// 判定面零业务输入（不碰契约/pending/投递——watchdog 只管 agent 健康度）。
+		const abn = detectAbnormalTurnEndFromSnapshot(snap, now);
+		if (abn) {
+			const dedupeKey = `abn:${snap.sessionId}:${abn.turnId}`;
+			const already = opts?.abnTurnAlerted?.has(dedupeKey) ?? false;
+			if (!already) out.push({
+				kind: "abn-turn-end",
+				originSessionId: "",
+				tabSessionId: snap.sessionId,
+				tabLabel: snap.label,
+				tabProject: snap.project,
+				detail: `${snap.label} (${snap.project}) 回合异常终止：${abn.evidence}——回合已结束落入 idle，turn-hung 不适用（idle 相位免检）；建议人工查看 tab_history 末回合后处置（tab_abort / tab_spawn 重派）${coord}`,
+				at: snap.lastEventAt ?? "",
+				...(abn.turnId ? { abnTurnId: abn.turnId } : {}),
 			});
 		}
 	}
@@ -599,6 +662,9 @@ export interface WatchdogState {
 	 *  本身（类型+tab+证据+发现时间），同一指纹只报一次；与催办（urgedOnce）
 	 *  独立——首报→催办是同一事件的两个阶段。 */
 	reported?: Record<string, string>;
+	/** abn-turn-end 去重（绑定 turnId/entryId）：同一异常回合终身只报一次，
+	 *  后续 tick 重评不再发（状态由调用方持久化，本模块纯更新）。 */
+	abnTurnAlerted?: Record<string, string>;
 }
 
 export function emptyWatchdogState(): WatchdogState {

@@ -94,6 +94,9 @@ export interface StatusSnapshot {
 	lastError?: { message: string; at: string };
 	/** 补录四③：本 episode 已向 origin 投过错误邮件（watchdog 后备信号据此跳过）。 */
 	errorMailedAt?: string;
+	/** watchdog-abn-turn-end 单：末条 assistant 的 provider stopReason（正常 "stop" 不写；
+	 *  每次模型结果覆盖写——回合进行中新值即现势，判据只看末条）。 */
+	lastStopReason?: string;
 	/** 第 3 单：预期沉默期预报（origin 派遣声明 env / tab 中途 ctl 自报，两路同归此处）。 */
 	expectedSilence?: { minutes: number; declaredAt: string };
 	/** bash 预算闸门本回合状态（2026-11-22 拍板④：看板「豁免 N / 拒 N」标记数据源）。 */
@@ -193,6 +196,8 @@ export class SnapshotState {
 	private doneClaimed = false;
 	private executedTools = new Set<string>();
 	private lastError: { message: string; at: string } | null = null;
+	/** watchdog-abn-turn-end 单：末条 assistant stopReason（非正常 stop 才记录；覆盖写）。 */
+	private lastStopReason: string | undefined = undefined;
 	private errorMailedAt: string | null = null;
 	/** 第 3 单：预期沉默期预报（origin env 声明 / ctl 自报续报）。 */
 	private bashBudget: { allowed: number; exempt: number; rejects: number } | null = null;
@@ -421,6 +426,13 @@ export class SnapshotState {
 	/**
 	 */
 	onModelResult(stopReason: string | undefined, errorMessage: string | undefined, now: string): boolean {
+		// watchdog-abn-turn-end 单：末条 stopReason 机械落账（覆盖写；正常 "stop" 清空——
+		// 旧值不得跨回合残留，否则正常回合会被上一回合的截断误标）。
+		const recorded = stopReason && stopReason !== "stop" ? stopReason : undefined;
+		if ((this.lastStopReason ?? undefined) !== recorded) {
+			this.lastStopReason = recorded;
+			this.dirty = true;
+		}
 		if (stopReason === "error") {
 			this.apiFailStreak += 1;
 			const msg = (errorMessage ?? "").trim() || "(provider error, no message)";
@@ -502,6 +514,7 @@ export class SnapshotState {
 			apiFailStreak: this.apiFailStreak,
 			...(this.lastError ? { lastError: { ...this.lastError } } : {}),
 			...(this.errorMailedAt ? { errorMailedAt: this.errorMailedAt } : {}),
+			...(this.lastStopReason ? { lastStopReason: this.lastStopReason } : {}),
 			...(this.expectedSilence ? { expectedSilence: { ...this.expectedSilence } } : {}),
 			...(this.bashBudget ? { bashBudget: { ...this.bashBudget } } : {}),
 			...(this.loopRing.length ? { loopRing: [...this.loopRing] } : {}),
