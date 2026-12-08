@@ -242,9 +242,10 @@ export interface TmuxAdapter {
 	/** Identity keys (tabId) of the fact-alive windows (replaces
 	 *  aliveWindowIds.has(r.windowId) joins). */
 	aliveTabIds(): Set<string>;
-	/** label → alive verdict via the ownership model (alive = tmux window for
-	 *  that label is present and not dead). */
-	aliveByLabel(label: string): boolean;
+	/** sessionId → alive verdict via the ownership model (alive = tmux window
+	 *  for that session is present and not dead). Identity-key-closure unit:
+	 *  judgment key = sessionId; label is display-only. */
+	aliveBySessionId(sessionId: string): boolean;
 	/** tmux window index for a handle (windowDisplayForm / reopen receipts). */
 	indexOf(h: Handle): number | undefined;
 	/** tmux window index by window name (translateWindowIdsInMessage). */
@@ -481,10 +482,10 @@ class RealTmuxAdapter implements TmuxAdapter {
 		return out;
 	}
 
-	aliveByLabel(label: string): boolean {
+	aliveBySessionId(sessionId: string): boolean {
 		const view = this.alive();
 		if (!view?.available) return false;
-		const key = registryRowsRaw().find((t) => t.label === label)?.windowId;
+		const key = registryRowsRaw().find((t) => t.sessionId === sessionId)?.windowId;
 		return key !== undefined && view.liveFacts.some((f) => f.windowId === key);
 	}
 
@@ -574,6 +575,8 @@ export interface FakeWindow {
 	/** Internal identity the fake resolves by (T-style; no raw window ids). */
 	tabId: string;
 	name: string;
+	/** Session identity (identity-key-closure unit): aliveBySessionId key. */
+	sessionId?: string;
 	/** tmux window index (indexOf / indexByName exits); fake default 0. */
 	index?: number;
 	alive?: boolean;
@@ -702,8 +705,8 @@ export class FakeAdapter implements TmuxAdapter {
 		return out;
 	}
 
-	aliveByLabel(label: string): boolean {
-		return [...this.windows.values()].some((w) => w.alive !== false && w.name === label);
+	aliveBySessionId(sessionId: string): boolean {
+		return [...this.windows.values()].some((w) => w.alive !== false && w.sessionId === sessionId);
 	}
 
 	indexOf(h: Handle): number | undefined {
@@ -802,7 +805,7 @@ class SealedAdapter implements TmuxAdapter {
 		return new Set();
 	}
 
-	aliveByLabel(): boolean {
+	aliveBySessionId(): boolean {
 		return false;
 	}
 
