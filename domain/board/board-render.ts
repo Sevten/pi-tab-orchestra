@@ -191,9 +191,8 @@ export interface TabRecord {
 	goal?: string;
 	/** P3b 承诺清单：首个生命周期事件时间（spawn/adopt/reopen at）。 */
 	startedAt?: string;
-	/** P3b 承诺清单等待方（已退役，历史记录兼容读取；渲染不再消费）。 */
+	/** P3b 承诺清单等待方（retired with the old queue system; rendering no longer consumes). */
 	waitingParty?: WaitingParty;
-	waitingSince?: string;
 	/** §15 定稿：进 N（未处置投递，含 ⚑ 提问子计数）/ 出 N（未消费下行）。 */
 	counts?: TabCounts;
 	/** 来源判定（补录十一）：派遣（有任务欠回执，可催可纠）vs 自有（用户手开/
