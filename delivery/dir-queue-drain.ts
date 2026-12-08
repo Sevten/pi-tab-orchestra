@@ -49,7 +49,7 @@ export function makeQueueDrainDeps(dispatch: QueueDrainDeps["dispatch"]): QueueD
 				tmuxWindowId: holder.windowId,
 				label: holder.label,
 				project: holder.project,
-				cwd: holder.project ?? "",
+				cwd: holder.cwd ?? holder.project ?? "",
 			};
 		},
 		isIdle: (holder) => probeHolderIdle(holder.sessionId),

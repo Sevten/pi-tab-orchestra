@@ -31,7 +31,7 @@ import {
 } from "./dir-queue.ts";
 import type { GitRunner } from "./evidence.ts";
 import { execGit } from "./evidence.ts";
-import { isWorktreeClean, resolveLockKey } from "./dir-lock.ts";
+import { isWorktreeClean, parseCleanStatus, resolveLockKey } from "./dir-lock.ts";
 
 /** 出队执行依赖（测试注入面）。 */
 export interface QueueDrainDeps {
@@ -139,6 +139,7 @@ export async function runQueueDrain(deps: QueueDrainDeps): Promise<{ dequeued: Q
 	}
 	// 每个 lockKey 只看队首
 	const lockKeys = [...new Set(q.entries.map((e) => e.lockKey))];
+	let holderDirtyCount: number | undefined;
 	for (const lockKey of lockKeys) {
 		const head = q.entries.find((e) => e.lockKey === lockKey);
 		if (!head || head.state === "orphan") continue;
@@ -159,13 +160,28 @@ export async function runQueueDrain(deps: QueueDrainDeps): Promise<{ dequeued: Q
 				decision = { ok: true };
 			} else {
 				const clean = await isWorktreeClean(deps.git ?? execGit, holder.cwd).catch(() => null);
+				const cleanLines = clean === false
+					? parseCleanStatus((await (deps.git ?? execGit)(["status", "--porcelain"], holder.cwd).catch(() => null))?.stdout)
+					: null;
+				holderDirtyCount = cleanLines?.length;
 				const d = releaseDecision({ idle, clean: clean === null ? null : clean }, head.dirtyOk);
 				decision = d.ok ? { ok: true } : { ok: false, reason: d.reason };
 			}
 		}
 		if (!decision.ok) {
 			head.state = "blocked";
-			head.blockReason = decision.reason;
+			// blockReason reflects the REAL blocking cause each tick (not a
+			// placeholder): holder label + in-turn / dirty N files / undecidable.
+			if (holder) {
+				const why = decision.reason ?? "";
+				head.blockReason = why.includes("脏")
+					? `holder ${holder.label ?? holder.sessionId} dirty ${holderDirtyCount ?? "?"} file(s)`
+					: why.includes("回合内")
+						? `holder ${holder.label ?? holder.sessionId} in-turn`
+						: `holder ${holder.label ?? holder.sessionId} state undecidable`;
+			} else {
+				head.blockReason = decision.reason;
+			}
 			continue;
 		}
 		// 放行：执行
