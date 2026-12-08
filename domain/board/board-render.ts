@@ -191,7 +191,7 @@ export interface TabRecord {
 	goal?: string;
 	/** P3b 承诺清单：首个生命周期事件时间（spawn/adopt/reopen at）。 */
 	startedAt?: string;
-	/** P3b 承诺清单等待方（retired with the old queue system; rendering no longer consumes). */
+	/** P3b waiting party (retired with the old queue system; rendering no longer consumes). */
 	waitingParty?: WaitingParty;
 	/** §15 定稿：进 N（未处置投递，含 ⚑ 提问子计数）/ 出 N（未消费下行）。 */
 	counts?: TabCounts;
@@ -1595,12 +1595,13 @@ const indexCol = (label: string, row?: TabRecord): string => {
 	if (opts?.countingUnavailable) lines.push(`⚠ 计数不可用（台账不可读：${opts.countingUnavailable}）——待处置/待我回答计数不可信，不据此唤醒`);
 	// B 单 §2.4 队列行（B4：不进判变键，可显示不唤醒）：空队列零输出。
 	lines.push(...renderQueueLines(nowMs, opts?.tabIdByLabel instanceof Map ? opts.tabIdByLabel : undefined));
-	// DSM 悬置查询行（design §2.2，reconcile 吸收体）：同 id 停在同状态超 SLA
-	// → 看板行亮灯带状态名。信息层呈现（不新增 watchdog 信号——红线）。
+	// DSM stall-query lines (design section 2.2, reconcile absorbed): the same id
+	// stuck in the same state past its SLA lights a board row with the state name.
+	// Presentation layer only (no new watchdog signals - red line).
 	try {
 		lines.push(...formatStallLines(stalledDeliveries([...deriveDeliverySnapshot().values()], nowMs)));
 	} catch {
-		/* 事件面不可用：悬置行静默（快照缓存/事件读失败不阻断看板） */
+		/* event face unavailable: stall lines stay silent (read failure never breaks the board) */
 	}
 	return lines.join("\n");
 }

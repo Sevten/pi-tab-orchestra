@@ -239,24 +239,24 @@ test("tx-exactly-once-landed b: file gone after consume, no re-injection", async
 
 test("tx-helpers: messageTextInEntries covers string and content-array shapes", () => {
 	const entries: EntryLike[] = [
-		{ type: "message", message: { role: "user", content: [{ type: "text", text: "前缀：目标正文片段" }] } },
+		{ type: "message", message: { role: "user", content: [{ type: "text", text: "前缀：the-target-text" }] } },
 	];
-	assert.equal(messageTextInEntries(entries, "目标正文片段"), true);
+	assert.equal(messageTextInEntries(entries, "the-target-text"), true);
 	assert.equal(messageTextInEntries(entries, "不存在的正文"), false);
 });
 
 test("tx-fromIndex: landed scan slices from the accept-time index (append-only invariant)", () => {
 	const entries: EntryLike[] = [
-		{ type: "message", message: { role: "user", content: "compaction summary mentions 目标正文片段 falsely" } }, // pre-accept noise
+		{ type: "message", message: { role: "user", content: "compaction summary mentions the-target-text falsely" } }, // pre-accept noise
 		{ type: "custom", customType: DL_CONFIRM_ENTRY, data: { downlinkId: "other", at: "t" } },
-		{ type: "message", message: { role: "user", content: "[downlink from dispatcher /p] 目标正文片段" } },
+		{ type: "message", message: { role: "user", content: "[downlink from dispatcher /p] the-target-text" } },
 	];
 	// whole-scan would hit the compaction summary; fromIndex=2 misses it
-	assert.equal(messageTextInEntries(entries, "目标正文片段", 0), true);
-	assert.equal(messageTextInEntries(entries, "目标正文片段", 2), true);
-	assert.equal(messageTextInEntries(entries, "目标正文片段", 3), false, "beyond the landed entry: miss");
-	assert.equal(landedIndex(entries, "目标正文片段", 1), 2);
-	assert.equal(landedIndex(entries, "目标正文片段", 3), -1);
+	assert.equal(messageTextInEntries(entries, "the-target-text", 0), true);
+	assert.equal(messageTextInEntries(entries, "the-target-text", 2), true);
+	assert.equal(messageTextInEntries(entries, "the-target-text", 3), false, "beyond the landed entry: miss");
+	assert.equal(landedIndex(entries, "the-target-text", 1), 2);
+	assert.equal(landedIndex(entries, "the-target-text", 3), -1);
 });
 
 test("tx-dl-pending-retired: no pending marker type exists and no write path writes it", async () => {

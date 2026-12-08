@@ -2117,8 +2117,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		onDownlink(dl) {
 			// 派遣上下文回带单②（2026-11-25）：轮询路径认领即登记，settle 回执盖 inReplyTo。
 			s.lastClaimedDownlinkId = dl.id;
-			// **注入优先**（补录四十五硬纪律，顺序锁不变）+ 注入事务化（2026-11-20 事故单）：
-			// 返回 "consumed" 才删队列文件（mailbox tick）；"retry" = 文件保留
+			// Injection FIRST (hard discipline, order lock unchanged) + transactional
+			// injection (2026-11-20 incident): "consumed" deletes the queue file (mailbox
+			// tick); "retry" = file kept
 			// 下一 tick 幂等重注入（downlinkId 去重防双投，mayReinject 门防
 			// 队列重复灌副本）。注入失败/被 compaction 吞不再永久丢失。
 			// 注入仍是本回调第一件事：任何前置工作抛错或阻塞 = 注入被拖住，
