@@ -27,7 +27,7 @@ import { debugLog, debugLogger } from "../core/debug.ts";
 import { notifyQuiet, textResult } from "../core/ui-util.ts";
 import { RoleGateVisibilityCounter, resolveRoleGateVisibilityN, ROLE_GATE_VISIBILITY_HINT as ROLE_GATE_HINT } from "../domain/role-gate-visibility.ts";
 import { createUnifiedCompaction } from "../domain/unified-compaction.ts";
-import { buildOwnershipModel, type WindowOwnershipModel } from "../domain/window-ownership.ts";
+import { buildOwnershipModel, rowSessionIdOf, type WindowOwnershipModel } from "../domain/window-ownership.ts";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -142,7 +142,7 @@ function byTabFallback(
 /** 尾斜杠归一（board-scope projectKey 同款前段；指纹反查用最小实现）。 */
 const stripTail = (p: string): string => p.replace(/[\\/]+$/, "");
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
-import { snapshotFreshLabels } from "./reconcile.ts";
+import { snapshotFreshSessions } from "./reconcile.ts";
 import {
 	readBoardLedgerSnapshot,
 	tabDispositions,
@@ -217,7 +217,7 @@ const DEFAULT_TTL_MS = 14 * 24 * 3600 * 1000;
  * （ticker 门铃计数、压缩前快照）是同步路径——取最近一次刷新的现势缓存。
  * 初始/不可用时 available=false（保守：不做归属判定，页脚标注核对不可用）。
  */
-let ownershipCtxCache: OwnershipContext = { windowIdByLabel: new Map(), tabIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
+let ownershipCtxCache: OwnershipContext = { windowIdBySessionId: new Map(), tabIdBySessionId: new Map(), aliveWindowIds: new Set(), available: false };
 /** 本会话窗（TMUX_PANE）的 tmux 序号（拍板②：新建窗口即有行有 id；undefined = 非 tmux/未刷新）。 */
 let selfWindowIndex: number | undefined;
 /** 归属上下文最近一次刷新时刻（单 13 TTL 刷新用；0 = 从未刷新）。 */
@@ -238,9 +238,9 @@ function cachedOwnershipContext(): OwnershipContext | undefined {
 function anomalyWindowContext(): AnomalyWindowContext | undefined {
 	if (!ownershipCtxCache.available) return undefined;
 	return {
-		windowIdByLabel: ownershipCtxCache.windowIdByLabel,
+		windowIdBySessionId: ownershipCtxCache.windowIdBySessionId,
 		aliveWindowIds: ownershipCtxCache.aliveWindowIds,
-		...(ownershipCtxCache.legacy ? { legacy: ownershipCtxCache.legacy } : {}),
+		...(ownershipCtxCache.fresh ? { fresh: ownershipCtxCache.fresh } : {}),
 	};
 }
 
@@ -255,7 +255,7 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 		const r = await listWindowsViaAdapter();
 		if (r.code !== 0) {
 			logGateDebug(`ownership refresh failed: tmux exit ${r.code}`);
-			ownershipCtxCache = { windowIdByLabel: new Map(), tabIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
+			ownershipCtxCache = { windowIdBySessionId: new Map(), tabIdBySessionId: new Map(), aliveWindowIds: new Set(), available: false };
 			ownershipCtxFetchedAt = Date.now();
 			return ownershipCtxCache;
 		}
@@ -263,16 +263,16 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 		const reg = openRegistry(registryPath()).load();
 		// 归属模型单一装配器（2026-11-24 归属判定重构单）：存活三件套 + 序号映射
 		// + 本会话窗（TMUX_PANE 自证）一次装配，不再手拼（序号列键=label，反查补丁退役）。
-		const m = buildOwnershipModel({ windows: wins, registryRows: reg, selfPane: process.env.TMUX_PANE, freshLabels: snapshotFreshLabels() });
+		const m = buildOwnershipModel({ windows: wins, registryRows: reg, selfPane: process.env.TMUX_PANE, freshSessions: snapshotFreshSessions() });
 		selfWindowIndex = m.selfWindow?.index;
 		lastOwnershipModel = m;
 		ownershipCtxCache = {
-			windowIdByLabel: m.windowIdByLabel,
-			tabIdByLabel: m.tabIdByLabel,
+			windowIdBySessionId: m.windowIdBySessionId,
+			tabIdBySessionId: m.tabIdBySessionId,
 			aliveWindowIds: m.aliveWindowIds,
-			legacy: m.legacy,
+			fresh: m.fresh,
 			available: true,
-			// tab-id 单（2026-11-30）：序号列取数源 = tabIdByLabel（T 号口径）。
+			// tab-id 单（2026-11-30）：序号列取数源 = tabIdBySessionId（T 号口径，键 = sessionId）。
 		};
 		ownershipCtxFetchedAt = Date.now();
 		// 存活反投影同步装配（ownership-facts-reprojection 单①）：同一份 tmux 清单
@@ -286,7 +286,7 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 		logGateDebug(`ownership refresh failed: ${e instanceof Error ? e.message : String(e)}`);
 		selfWindowIndex = undefined;
 		lastOwnershipModel = undefined;
-		ownershipCtxCache = { windowIdByLabel: new Map(), tabIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
+		ownershipCtxCache = { windowIdBySessionId: new Map(), tabIdBySessionId: new Map(), aliveWindowIds: new Set(), available: false };
 		ownershipCtxFetchedAt = Date.now();
 	}
 	return ownershipCtxCache;
@@ -572,8 +572,9 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 				if (t.releasedAt) continue;
 				// Physical key reads go through the Layer-1 controlled exit (gate 2 scan 3).
 				const key = physicalKeyOf(t);
-				if (!ownership.windowIdByLabel.has(t.label) && key) {
-					ownership.windowIdByLabel.set(t.label, key);
+				const sid = rowSessionIdOf(t);
+				if (sid && !ownership.windowIdBySessionId.has(sid) && key) {
+					ownership.windowIdBySessionId.set(sid, key);
 					// 存活补判：registry 行的窗口 ∈ tmux 事实存活集（liveness 在手 =
 					// 本拍 tmux 清单；spawn 竞态窗口内新行刚落 tmux，窗必在清单——
 					// 不在 = 窗已消亡，交给 liveness 反投影清账，不虚判存活）。
@@ -662,7 +663,7 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			{
 				stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT,
 				mailboxDir: MAILBOX_DIR,
-				...(own ? { windowIdByLabel: own.windowIdByLabel, aliveWindowIds: own.aliveWindowIds } : {}),
+				...(own ? { windowIdBySessionId: own.windowIdBySessionId, aliveWindowIds: own.aliveWindowIds } : {}),
 			},
 			resolveThresholds(process.env),
 			Date.now(),
@@ -993,7 +994,7 @@ const computeAnomalyLabels = (): Set<string> => {
 			{
 				stateRoot: liveRoot,
 				mailboxDir: MAILBOX_DIR,
-				...(own ? { windowIdByLabel: own.windowIdByLabel, aliveWindowIds: own.aliveWindowIds } : {}),
+				...(own ? { windowIdBySessionId: own.windowIdBySessionId, aliveWindowIds: own.aliveWindowIds } : {}),
 			},
 			resolveThresholds(process.env),
 			Date.now(),
@@ -1100,7 +1101,7 @@ export function assembleRenderInputs(
 		recentWindowMs: resolveRecentWindowMs(process.env),
 		...(ownership ? { ownership } : {}),
 		// tab-id 单（2026-11-30；窗 id 退役单归一）：T 号取数源随归属模型下发（行无号如实缺）。
-		...(lastOwnershipModel?.available ? { tabIdByLabel: lastOwnershipModel.tabIdByLabel } : {}),
+		...(lastOwnershipModel?.available ? { tabIdBySessionId: lastOwnershipModel.tabIdBySessionId } : {}),
 		...(lastOwnershipModel?.available ? { ownershipModel: lastOwnershipModel } : {}),
 		...(opts?.projectionDegraded ? { projectionDegraded: opts.projectionDegraded } : {}),
 		// 计数不可用（ledger-single-source-counting 单·件五）：fail-closed 告警行随参数集下发。
@@ -2081,7 +2082,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 				{
 					stateRoot: liveRoot,
 					mailboxDir: MAILBOX_DIR,
-					...(own ? { windowIdByLabel: own.windowIdByLabel, aliveWindowIds: own.aliveWindowIds } : {}),
+					...(own ? { windowIdBySessionId: own.windowIdBySessionId, aliveWindowIds: own.aliveWindowIds } : {}),
 				},
 				resolveThresholds(process.env),
 				Date.parse(now),

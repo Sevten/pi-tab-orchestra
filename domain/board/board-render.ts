@@ -35,7 +35,7 @@ import { fmtDuration } from "../../core/ui-util.ts";
 import { createHash } from "node:crypto";
 import { debugLog } from "../../core/debug.ts";
 import type { OwnershipSummary } from "../reconcile-core.ts";
-import { ownershipVerdict, type LegacyAliveContext, type WindowIdByLabel } from "../reconcile-core.ts";
+import { ownershipVerdict, type FreshContext, type WindowIdBySessionId } from "../reconcile-core.ts";
 import { selfOwnedWindowCount, type WindowOwnershipModel } from "../window-ownership.ts";
 import { isForeignPmRoleRow, isForeignPmRoleRowByLabels } from "../scope.ts";
 /** 本会话行型（沿革：SelfBudgetTag 曾含 bashBudgetTag 预算标记，随 budget-tag-retire 单 2026-11-27 退役——快照记账字段保留，退役的只是呈现面）。 */
@@ -756,12 +756,12 @@ export function isWindowZoneRow(r: TabRecord, windowLabels?: Set<string>): boole
  * 必须同步保守（保持旧行为），否则 tmux 一挂整块 ⚠ 也会消失。两套口径同源。
  */
 export interface AnomalyWindowContext {
-	/** label → windowId（registry）。 */
-	windowIdByLabel: WindowIdByLabel;
+	/** sessionId → windowId（registry）。判定键 = sessionId；label 不进判定。 */
+	windowIdBySessionId: WindowIdBySessionId;
 	/** tmux 存活 windowId 集合。 */
 	aliveWindowIds: Set<string>;
-	/** 无 windowId 历史行的第二判定路径（窗口名 + 会话新鲜）。 */
-	legacy?: LegacyAliveContext;
+	/** 无映射行的第二判定路径（快照新鲜 sessionId 集）。 */
+	fresh?: FreshContext;
 }
 
 /**
@@ -786,8 +786,8 @@ export function errStreakHighWaterMark(r: TabRecord, windowCtx?: AnomalyWindowCo
 	if (!windowCtx) return true; // 无归属信息/tmux 不可用：保守（行为同旧版）
 	if (mechPhaseOf(r) === "已退") return false; // 已退（含历史残留 orphan 行）：进程已不在，errStreak 是残留
 	if (mechPhaseOf(r) === "已退") return false; // 已退/已关闭/已消亡：不对外告警
-	// 窗口持有前提（unknown = 无从判定 → 保守认，与行区口径一致）
-	return ownershipVerdict(r.label, windowCtx.windowIdByLabel, windowCtx.aliveWindowIds, windowCtx.legacy) !== "none";
+	// 窗口持有前提（unknown = 无从判定 → 保守认，与行区口径一致）；判定键 = 行 sessionId。
+	return ownershipVerdict(r.sessionId, windowCtx.windowIdBySessionId, windowCtx.aliveWindowIds, windowCtx.fresh) !== "none";
 }
 
 /** Debt-zone obligation: pending work, a pending question, or a disposition debt. */
@@ -1285,9 +1285,9 @@ export type BoardRenderOpts = {
 	selfIdentityTag?: IdentityTag;
 	selfBudget?: SelfBudgetTag;
 	/** 拍板单③：序号列数据（tab_board 全量视图）；缺省 = 不显示序号列。 */
-		/** tab-id 单（2026-11-30；窗 id 退役单 2026-12-01 归一）：序号列唯一取数源
-		 *  label → T 号；行无号（惰性待发）如实缺——渲染显「—」，不猜号。 */
-		tabIdByLabel?: Map<string, string>;
+		/** tab-id 单（2026-11-30；identity-key-closure 单键化）：序号列唯一取数源
+		 *  sessionId → T 号；行无号（惰性待发）如实缺——渲染显「—」，不猜号。 */
+		tabIdBySessionId?: Map<string, string>;
 		/** 归属模型（2026-11-24 重构单）：本会话归属窗核对（存活核对三态）取数；缺省 = 不判失平。 */
 		ownershipModel?: WindowOwnershipModel;
 		/** 历史折叠行数（2026-11-25 双视角归一单）：tab_board full 限量经数据参数传入；
@@ -1324,13 +1324,13 @@ import type { RegistryRowPhysicalKey } from "../registry.ts";
  * event ledger - never authoritative, never a judgment input). Empty
  * snapshot -> zero output.
  */
-export function renderQueueLines(nowMs: number, tabIdByLabel?: Map<string, string>): string[] {
+export function renderQueueLines(nowMs: number, tabIdBySessionId?: Map<string, string>): string[] {
 	try {
 		const snap = readDeliverySnapshot();
 		const lines: string[] = [];
 		for (const e of snap.entries) {
 			if (e.state === "SETTLED") continue; // settled: not queue-visible
-			lines.push(queueLineOf(e, nowMs, tabIdByLabel));
+			lines.push(queueLineOf(e, nowMs, tabIdBySessionId));
 		}
 		return lines;
 	} catch {
@@ -1342,7 +1342,7 @@ function waitedMinFmt(m: number): string {
 	return m >= 60 ? `waited ${Math.floor(m / 60)}h${m % 60}m` : `waited ${m}m`;
 }
 
-function queueLineOf(e: DeliverySnapshotRow, nowMs: number, _tabIdByLabel?: Map<string, string>): string {
+function queueLineOf(e: DeliverySnapshotRow, nowMs: number, _tabIdBySessionId?: Map<string, string>): string {
 	const waitedMin = Math.max(0, Math.round((nowMs - Date.parse(e.enqueuedAt)) / 60_000));
 	const dirtyMark = e.dirtyOk ? " · dirty-ok" : "";
 	return `⏳ ${e.id} (${e.kind}) · state ${e.state} · enqueued ${waitedMinFmt(waitedMin)}${dirtyMark}`;
@@ -1350,7 +1350,7 @@ function queueLineOf(e: DeliverySnapshotRow, nowMs: number, _tabIdByLabel?: Map<
 
 /** 队列行尾巴（主路径与空表路径共用；空队列零输出）。 */
 function renderQueueSuffix(nowMs: number, opts?: BoardRenderOpts): string {
-	const lines = renderQueueLines(nowMs, opts?.tabIdByLabel instanceof Map ? opts.tabIdByLabel : undefined);
+	const lines = renderQueueLines(nowMs, opts?.tabIdBySessionId instanceof Map ? opts.tabIdBySessionId : undefined);
 	return lines.length ? "\n" + lines.join("\n") : "";
 }
 
@@ -1429,16 +1429,17 @@ function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 	// collapse=false（--full/--detail）：全史展开（历史行仍可查，行为不变）；默认 = 活窗+挂账区。
 	const listRows = opts?.collapse === false ? prefiltered : view;
 	// 序号列（tab-id 口径，TAB-IDENTITY 规则 7；窗 id 退役单 2026-12-01 归一）：
-	// 列值 = T 号（tabIdByLabel 取数）；行尚无 T 号（惰性待发）→ 如实显「—」（不猜号）。
-	// 序号列在场 = tabIdByLabel 或归属模型在场（tab_board 全量视图）。
-	const tabIdByLabel = opts?.tabIdByLabel instanceof Map ? opts.tabIdByLabel : undefined;
+	// 列值 = T 号（tabIdBySessionId 取数；判定键 = sessionId）；行尚无 T 号（惰性待发）
+	// → 如实显「—」（不猜号）。序号列在场 = tabIdBySessionId 或归属模型在场（tab_board 全量视图）。
+	const tabIdBySessionId = opts?.tabIdBySessionId instanceof Map ? opts.tabIdBySessionId : undefined;
 	const showIndex =
-		tabIdByLabel !== undefined ||
-		(opts?.ownershipModel?.available === true && opts.ownershipModel.windowIdByLabel.size > 0);
+		tabIdBySessionId !== undefined ||
+		(opts?.ownershipModel?.available === true && opts.ownershipModel.windowIdBySessionId.size > 0);
 const indexCol = (label: string, row?: TabRecord): string => {
 		if (!showIndex) return "";
-		// T 号键 = registry 原名（翻译后 label 不在映射键集——T1561 修复口径保留）。
-		return tabIdByLabel?.get(label) ?? row?.tabId ?? "—";
+		// T 号取数键 = 行 sessionId（主键）；无 sid 行回落行自带 tabId（考古呈现），不猜。
+		const sid = (row as { sessionId?: string } | undefined)?.sessionId;
+		return (sid ? tabIdBySessionId?.get(sid) : undefined) ?? row?.tabId ?? "—";
 	};
 	// 标签列瘦身（2026-12-01 用户拍板）：只显任务 slug——寻址段前缀（T 号）退役
 	//（序号列已承担寻址，「所见即所寻址」由序号列独任）；②proj·role 段退役（身份列已
@@ -1490,7 +1491,7 @@ const indexCol = (label: string, row?: TabRecord): string => {
 			bMarkerTags(r.live, nowMs) +
 			(isAnomalousRow(r, opts) ? " · ⚠异常" : "");
 		rows.push({
-			// T1561 修复：序号列取数键 = registry 原名（翻译后 label 不在 tabIdByLabel 键集）。
+			// T1561 修复沿革：取数键已键化为行 sessionId（label 不在键集）。
 			index: indexCol((r as { registryLabel?: string }).registryLabel ?? r.label, r),
 			// 身份列去方括号（2026-12-01 用户拍板）：tag 值域本身已含方括号语义的历史
 			// 惯例（测试文案 [工人] 等）——纯显示，无解析依赖；直接用 tag 原值。
@@ -1594,7 +1595,7 @@ const indexCol = (label: string, row?: TabRecord): string => {
 	// 计数后，台账不可读 = fail-closed（计数清零静默即吞账）——渲染层如实告警，不猜。
 	if (opts?.countingUnavailable) lines.push(`⚠ 计数不可用（台账不可读：${opts.countingUnavailable}）——待处置/待我回答计数不可信，不据此唤醒`);
 	// B 单 §2.4 队列行（B4：不进判变键，可显示不唤醒）：空队列零输出。
-	lines.push(...renderQueueLines(nowMs, opts?.tabIdByLabel instanceof Map ? opts.tabIdByLabel : undefined));
+	lines.push(...renderQueueLines(nowMs, opts?.tabIdBySessionId instanceof Map ? opts.tabIdBySessionId : undefined));
 	// DSM stall-query lines (design section 2.2, reconcile absorbed): the same id
 	// stuck in the same state past its SLA lights a board row with the state name.
 	// Presentation layer only (no new watchdog signals - red line).

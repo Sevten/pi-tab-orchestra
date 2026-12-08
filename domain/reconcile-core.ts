@@ -7,8 +7,10 @@
  * 只是不再计入「在跑」。对账不得改写已回执/已自退/已关闭相位；不做硬删除
  * （删除记录等实践观察后再议）。
  *
- * 存活判定单一来源：isTabAliveByLabel 同时供本模块（B 标记消亡）与
+ * 存活判定单一来源：isSessionAlive 同时供本模块（B 标记消亡）与
  * watchdog（C 告警前核对）使用——两个消费方共享同一函数，口径不漂移。
+ * identity-key-closure 单（2026-12-08 拍板贯彻）：判定键 = sessionId 唯一；
+ * label/tab 字符串全部从属显示属性，不进任何判定面。
  */
 
 import { type TabRecord, type TabStatus } from "./board/board-render.ts";
@@ -64,76 +66,78 @@ export function resolveLiveTargetFromSystem(
 export const DEAD_REASON_DEFAULT =
 	"窗口不在 tmux list-windows 且无存活进程（GC 对账推断）";
 
-/** 无 windowId 历史行的消亡依据（补录十八第二条存活判定路径）。 */
+/**
+ * 无窗历史行的消亡依据（补录十八沿革；identity-key-closure 单改口径）：
+ * 会话无窗口映射且快照无近期活动（no-window-no-match；窗名匹配证据已删）。
+ */
 export const LEGACY_DEAD_REASON =
-	"无 windowId：label 不在 tmux 窗口名且会话近期无活动（no-window-no-match）";
+	"无窗口映射且会话近期无活动（no-window-no-match）";
 
-/** label → windowId（registry/tabs.json 供；台账行本身不持 windowId）。 */
-export type WindowIdByLabel = Map<string, string>;
+/** sessionId → tmux windowId（registry 行 ⨝ ctl 自报事实装配；判定键 = sessionId）。 */
+export type WindowIdBySessionId = Map<string, string>;
 
 /**
- * 历史行第二条存活判定路径的上下文（补录十八）：仅对无 windowId 的行生效。
- * windowNames = tmux list-windows 全部 window_name（label 即窗口名）；
- * freshLabels = 会话近期有活动的 label（快照 mtime/lastEventAt 在阈值内，
- * 等价「进程存在」的机械代理——活跃 tab 每个事件都会刷新快照）。
+ * 会话近期活动上下文（identity-key-closure 单）：freshSessions = 快照 mtime/
+ * lastEventAt 在阈值内的 sessionId 集（快照自带 sessionId，机械事实）。原
+ * 「label 匹配 tmux 窗口名」半边已随本单删除——窗名不作身份证据（零兼容）。
  */
-export interface LegacyAliveContext {
-	windowNames: Set<string>;
-	freshLabels: Set<string>;
+export interface FreshContext {
+	freshSessions: Set<string>;
 }
 
 /**
- * 存活判定（B/C 共享）：
- * ① 已知 label→windowId 映射且 windowId 在 tmux 存活集合内 → 存活；
- * ② 映射缺失时走 legacy 上下文：label 匹配到窗口名 → 存活；会话近期有
- *    活动 → 存活；两者皆不满足 → 消亡（no-window-no-match）；
- * ③ 映射缺失且无 legacy 上下文（tmux 不可用/调用方未供）→ 保守存活
- *    （宁可漏杀不误杀，整轮跳过语义由接线层保证）。
+ * 存活判定（B/C 共享，identity-key-closure 单：sessionId 唯一判定键）：
+ * ① sessionId 在窗口映射且 windowId 在 tmux 存活集合内 → 存活（window）；
+ *    映射在而窗口消亡 → 消亡（none）；
+ * ② 映射缺失时会话近期有活动（快照新鲜）→ 存活（fresh）；
+ * ③ 映射缺失且无新鲜证据 → 消亡（none；机械判据无窗即死——窗名不作身份
+ *    证据，tmux 不可用时接线层整轮跳过）；
+ * ④ sessionId 缺失（考古行）→ unknown（保守存活，绝不回落 label）。
  */
 export type OwnershipVerdict = "window" | "fresh" | "none" | "unknown";
 
 /**
  * 归属判定（细粒度，存活判定单一来源的实现本体）：
- * - "window"：windowId 在 tmux 存活集合，或 label 匹配 tmux 窗口名 → 有窗口持有；
+ * - "window"：sessionId 的 windowId 在 tmux 存活集合 → 有窗口持有；
  * - "fresh"：无窗口映射但会话近期有活动（快照 mtime/lastEventAt 在阈值内）；
- * - "none"：映射在但窗口消亡，或无窗口且无近期活动 → 无主；
- * - "unknown"：无从判定（tmux 不可用/调用方未供 legacy）→ 保守存活。
- * isTabAliveByLabel = verdict !== "none"。
+ * - "none"：窗口映射在但窗口消亡，或无映射且无近期活动 → 无主；
+ * - "unknown"：sessionId 缺失或上下文未供 → 保守存活（不回落 label）。
+ * isSessionAlive = verdict !== "none"。
  */
 export function ownershipVerdict(
-	label: string,
-	windowIdByLabel: WindowIdByLabel,
+	sessionId: string | undefined,
+	windowIdBySessionId: WindowIdBySessionId,
 	aliveWindowIds: Set<string>,
-	legacy?: LegacyAliveContext,
+	fresh?: FreshContext,
 ): OwnershipVerdict {
-	const wid = windowIdByLabel.get(label);
+	const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+	if (!sid) return "unknown"; // 无身份（考古行）：保守存活，不回落 label
+	const wid = windowIdBySessionId.get(sid);
 	if (wid) return aliveWindowIds.has(wid) ? "window" : "none";
-	if (!legacy) return "unknown"; // 无从判定：保守存活
-	if (legacy.windowNames.has(label)) return "window";
-	if (legacy.freshLabels.has(label)) return "fresh";
+	if (fresh?.freshSessions.has(sid)) return "fresh";
 	return "none";
 }
 
-export function isTabAliveByLabel(
-	label: string,
-	windowIdByLabel: WindowIdByLabel,
+export function isSessionAlive(
+	sessionId: string | undefined,
+	windowIdBySessionId: WindowIdBySessionId,
 	aliveWindowIds: Set<string>,
-	legacy?: LegacyAliveContext,
+	fresh?: FreshContext,
 ): boolean {
-	return ownershipVerdict(label, windowIdByLabel, aliveWindowIds, legacy) !== "none";
+	return ownershipVerdict(sessionId, windowIdBySessionId, aliveWindowIds, fresh) !== "none";
 }
 
 /* ------------------------------------------------------------------ */
 /* 快照行归属标注（补录十九）：渲染时判定持有者                          */
 /* ------------------------------------------------------------------ */
 
-/** 归属判定上下文：tmux 存活集合 + registry 映射 + legacy 新鲜度。 */
+/** 归属判定上下文：tmux 存活集合 + registry sessionId 映射 + 快照新鲜度。 */
 export interface OwnershipContext {
-	windowIdByLabel: WindowIdByLabel;
-	/** label → T 序号（tab-id 单 2026-11-30）：序号列/标签列新取数源；行无号如实缺。 */
-	tabIdByLabel?: Map<string, string>;
+	windowIdBySessionId: WindowIdBySessionId;
+	/** sessionId → T 序号（tab-id 单 2026-11-30）：序号列/标签列取数源；行无号如实缺。 */
+	tabIdBySessionId?: Map<string, string>;
 	aliveWindowIds: Set<string>;
-	legacy?: LegacyAliveContext;
+	fresh?: FreshContext;
 	/** tmux 是否可用；false → 保守跳过整个判定（不产生无主行）。 */
 	available: boolean;
 }
@@ -186,7 +190,7 @@ export function annotateSnapshotRunning(
 	const out = records.map((r) => {
 		if (r.status !== "running") return r;
 		const snapshotOrigin = snapshotOriginLabels.has(r.label);
-		const v = ownershipVerdict(r.label, ctx.windowIdByLabel, ctx.aliveWindowIds, ctx.legacy);
+		const v = ownershipVerdict(r.sessionId, ctx.windowIdBySessionId, ctx.aliveWindowIds, ctx.fresh);
 		if (v === "window") {
 			summary.window++;
 			summary.windowLabels.push(r.label);
@@ -214,7 +218,7 @@ export function annotateSnapshotRunning(
 	// 历史残留 orphan-snapshot 行（状态已退役）：有窗自愈回 running；无窗转 dead-inferred
 	const healed = out.map((r) => {
 		if (r.status !== "orphan-snapshot" || !ctx.available) return r;
-		const v = ownershipVerdict(r.label, ctx.windowIdByLabel, ctx.aliveWindowIds, ctx.legacy);
+		const v = ownershipVerdict(r.sessionId, ctx.windowIdBySessionId, ctx.aliveWindowIds, ctx.fresh);
 		if (v !== "none") {
 			const { orphanAt: _o, orphanReason: _r, ...rest } = r;
 			return { ...rest, status: "running" as TabStatus };
@@ -233,15 +237,15 @@ export interface DeadRow {
 /** 可被 GC 标记消亡的台账行：相位=running 且两条存活路径均不满足。 */
 export function deadRowsInLedger(
 	tabs: Record<string, TabRecord>,
-	windowIdByLabel: WindowIdByLabel,
+	windowIdBySessionId: WindowIdBySessionId,
 	aliveWindowIds: Set<string>,
-	legacy?: LegacyAliveContext,
+	fresh?: FreshContext,
 ): DeadRow[] {
 	const out: DeadRow[] = [];
 	for (const [label, rec] of Object.entries(tabs)) {
 		if (rec.status !== "running") continue; // 已回执/已自退/已关闭/已消亡：一律不动
-		if (!isTabAliveByLabel(label, windowIdByLabel, aliveWindowIds, legacy)) {
-			out.push({ label, reason: windowIdByLabel.has(label) ? DEAD_REASON_DEFAULT : LEGACY_DEAD_REASON });
+		if (!isSessionAlive(rec.sessionId, windowIdBySessionId, aliveWindowIds, fresh)) {
+			out.push({ label, reason: rec.sessionId && windowIdBySessionId.has(rec.sessionId.trim()) ? DEAD_REASON_DEFAULT : LEGACY_DEAD_REASON });
 		}
 	}
 	return out;
@@ -254,6 +258,9 @@ export function deadRowsInLedger(
 /** 一条 ctl 快照文件的扫描形状（接线层供，纯函数不碰盘）。 */
 export interface SnapshotGcFile {
 	name: string;
+	/** 会话 id（身份判定键）；快照缺 sessionId（考古残留）→ 判定面按无主处理。 */
+	sessionId?: string;
+	/** 展示别名（跳过理由/manifest 留痕用；不作判定键）。 */
 	label?: string;
 	mtimeMs?: number;
 	lastEventAt?: string;
@@ -294,7 +301,7 @@ export const SNAPSHOT_GC_REASON_UNKNOWN = "无从判定（tmux 不可用/上下�
  */
 export function planSnapshotGc(
 	files: SnapshotGcFile[],
-	ledgerLabels: Set<string>,
+	ledgerSessions: Set<string>,
 	ctx: OwnershipContext,
 	opts?: { maxAgeMs?: number; nowMs?: number },
 ): SnapshotGcPlan {
@@ -302,54 +309,65 @@ export function planSnapshotGc(
 	const plan: SnapshotGcPlan = { candidates: [], skipped: [] };
 	if (!ctx?.available) return plan; // 保守：无从判定不清理任何文件
 	for (const f of files) {
-		if (!f.label) {
-			plan.skipped.push({ file: f.name, label: "?", reason: "快照缺 label 字段，跳过" });
+		// 展示别名 = sessionId 的可读别名；两者任一在场即可呈现。
+		const display = f.label ?? f.sessionId ?? "?";
+		if (!f.sessionId) {
+			plan.skipped.push({ file: f.name, label: display, reason: "快照缺 sessionId 字段，跳过" });
 			continue;
 		}
-		if (ledgerLabels.has(f.label)) {
-			plan.skipped.push({ file: f.name, label: f.label, reason: SNAPSHOT_GC_REASON_LEDGER });
+		if (ledgerSessions.has(f.sessionId)) {
+			plan.skipped.push({ file: f.name, label: display, reason: SNAPSHOT_GC_REASON_LEDGER });
 			continue;
 		}
-		const v = ownershipVerdict(f.label, ctx.windowIdByLabel, ctx.aliveWindowIds, ctx.legacy);
+		const v = ownershipVerdict(f.sessionId, ctx.windowIdBySessionId, ctx.aliveWindowIds, ctx.fresh);
 		if (v === "window") {
-			plan.skipped.push({ file: f.name, label: f.label, reason: SNAPSHOT_GC_REASON_WINDOW });
+			plan.skipped.push({ file: f.name, label: display, reason: SNAPSHOT_GC_REASON_WINDOW });
 			continue;
 		}
 		if (v === "fresh") {
-			plan.skipped.push({ file: f.name, label: f.label, reason: SNAPSHOT_GC_REASON_FRESH });
+			plan.skipped.push({ file: f.name, label: display, reason: SNAPSHOT_GC_REASON_FRESH });
 			continue;
 		}
 		if (v === "unknown") {
-			plan.skipped.push({ file: f.name, label: f.label, reason: SNAPSHOT_GC_REASON_UNKNOWN });
+			plan.skipped.push({ file: f.name, label: display, reason: SNAPSHOT_GC_REASON_UNKNOWN });
 			continue;
 		}
 		// verdict=none：无主 → 候选（机械判据：无窗即候选，不再看超龄）
-		plan.candidates.push({ file: f.name, label: f.label, reason: ORPHAN_REASON_DEFAULT });
+		plan.candidates.push({ file: f.name, label: display, reason: ORPHAN_REASON_DEFAULT });
 	}
 	return plan;
 }
 
 /**
- * 历史行会话新鲜度（纯判定）：快照条目（label + mtime + lastEventAt）中
- * 任一时间在 freshMs 阈值内 → 该 label 视为「会话近期有活动」。
+ * 会话新鲜度（纯判定）：快照条目（sessionId + mtime + lastEventAt）中
+ * 任一时间在 freshMs 阈值内 → 该 sessionId 视为「会话近期有活动」。
  */
-export function freshLabelsFromSnapshots(
-	entries: { label?: string; mtimeMs?: number; lastEventAt?: string }[],
+export function freshSessionsFromSnapshots(
+	entries: { sessionId?: string; mtimeMs?: number; lastEventAt?: string }[],
 	freshMs: number,
 	nowMs: number,
 ): Set<string> {
 	const out = new Set<string>();
 	for (const e of entries) {
-		if (!e.label) continue;
+		if (!e.sessionId) continue;
 		const mtime = Number(e.mtimeMs);
 		if (Number.isFinite(mtime) && nowMs - mtime <= freshMs) {
-			out.add(e.label);
+			out.add(e.sessionId);
 			continue;
 		}
 		const at = Date.parse(e.lastEventAt ?? "");
-		if (Number.isFinite(at) && nowMs - at <= freshMs) out.add(e.label);
+		if (Number.isFinite(at) && nowMs - at <= freshMs) out.add(e.sessionId);
 	}
 	return out;
+}
+
+/** 兼容别名退役中：旧名保留一版（同义转发），下一切片随消费方一并删除。 */
+export function freshLabelsFromSnapshots(
+	entries: { sessionId?: string; label?: string; mtimeMs?: number; lastEventAt?: string }[],
+	freshMs: number,
+	nowMs: number,
+): Set<string> {
+	return freshSessionsFromSnapshots(entries, freshMs, nowMs);
 }
 
 /** legacy 新鲜度阈值 env（分钟）。 */

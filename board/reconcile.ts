@@ -18,21 +18,21 @@ import { parseListWindows, LIST_FORMAT } from "../infra/tabs.ts";
 import { listWindowsViaAdapter, renameViaAdapter } from "../infra/tmux-adapter.ts";
 import { physicalKeyOf, rowByPhysicalKey, type RegistryRowPhysicalKey } from "../domain/registry.ts";
 import { windowKeyOf } from "../core/tab-env.ts";
-import { buildOwnershipModel } from "../domain/window-ownership.ts";
+import { buildOwnershipModel, rowSessionIdOf } from "../domain/window-ownership.ts";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "../domain/snapshot.ts";
 import { emitEvent } from "../core/events.ts"; // BOARD-EVENTS-UNIFY P1：事件日志双写
 import {
 	applyDeadRows,
 	deadRowsInLedger,
-	freshLabelsFromSnapshots,
+	freshSessionsFromSnapshots,
 	resolveLegacyFreshMs,
 	staleSnapshotFiles,
-	isTabAliveByLabel,
+	isSessionAlive,
 	DEAD_REASON_DEFAULT,
 	LEGACY_DEAD_REASON,
 	type DeadRow,
-	type LegacyAliveContext,
-	type WindowIdByLabel,
+	type FreshContext,
+	type WindowIdBySessionId,
 } from "../domain/reconcile-core.ts";
 import {
 	applyWindowNameRefresh,
@@ -76,8 +76,8 @@ export async function reconcileLedgers(opts?: {
 	registryFile?: string;
 	/** 测试注入：跳过 tmux，直接给定存活 windowId 集合。 */
 	aliveWindowIds?: Set<string>;
-	/** 测试注入：无 windowId 行第二判定路径上下文（补录十八）。 */
-	legacy?: LegacyAliveContext;
+	/** 测试注入：无映射行第二判定路径上下文（快照新鲜 sessionId 集）。 */
+	fresh?: FreshContext;
 	/** 测试注入：tmux 全窗清单（裸窗名补刷用；含 name/index）。缺省 = tmux 现扫。 */
 	windows?: import("../core/tab-env.ts").WindowInfo[];
 	/** Test-injected rename executor (bare-name refresh). expected = the
@@ -91,7 +91,7 @@ export async function reconcileLedgers(opts?: {
 	// 同一次输出顺带取窗口名集合（补录十八：无 windowId 历史行第二判定路径），
 	// 会话新鲜度来自 ctl 快照扫描；测试注入 aliveWindowIds 时 legacy 由测试自供。
 	let aliveWindowIds = opts?.aliveWindowIds;
-	let legacy: LegacyAliveContext | undefined = opts?.legacy;
+	let fresh: FreshContext | undefined = opts?.fresh;
 	// 裸窗名补刷取材：正常路径复用本轮 list-windows 输出（同一次调用）；测试注入
 	// aliveWindowIds 时仅当 opts.windows 显式注入才补刷（避免测试碰真实 tmux）。
 	let winsForRefresh: import("../core/tab-env.ts").WindowInfo[] | undefined = opts?.windows;
@@ -102,9 +102,9 @@ export async function reconcileLedgers(opts?: {
 		}
 		winsForRefresh = parseListWindows(r.stdout);
 		// 归属模型单一装配器（2026-11-24 重构单）：存活三件套一次装配，不再手拼。
-		const m = buildOwnershipModel({ windows: winsForRefresh, registryRows: [], freshLabels: snapshotFreshLabels() });
+		const m = buildOwnershipModel({ windows: winsForRefresh, registryRows: [], freshSessions: snapshotFreshSessions() });
 		aliveWindowIds = m.aliveWindowIds;
-		if (!legacy) legacy = m.legacy;
+		if (!fresh) fresh = m.fresh;
 	}
 	// ② label→windowId 映射：registry（含已消亡行——映射以 windowId 为准）
 	const reg = openRegistry(opts?.registryFile ?? registryPath()).load();
@@ -130,8 +130,14 @@ export async function reconcileLedgers(opts?: {
 	} catch (err) {
 		log(`reconcile: tabId lazy issuance failed (显示层不阻断): ${err instanceof Error ? err.message : String(err)}`);
 	}
-	// label → physical key via the Layer-1 controlled exit (gate 2 scan 3).
-	const windowIdByLabel: WindowIdByLabel = new Map(reg.map((t) => [t.label, physicalKeyOf(t) ?? ""]));
+	// sessionId → physical key（判定键 = sessionId；identity-key-closure 单）。
+	const windowIdBySessionId: WindowIdBySessionId = new Map(
+		reg.flatMap((t): [string, string][] => {
+			const sid = rowSessionIdOf(t);
+			const key = physicalKeyOf(t) ?? "";
+			return sid && key ? [[sid, key]] : [];
+		}),
+	);
 
 	const marked: string[] = [];
 	// 裸窗名补刷（2026-11-24 序号化三件套①）：registry 有行窗的窗名缺 `N·` 序号
@@ -172,7 +178,7 @@ export async function reconcileLedgers(opts?: {
 				const parsed = JSON.parse(readFileSync(path, "utf8")) as { v?: number; updatedAt?: string; tabs?: Record<string, never> };
 				const tabs = parsed?.tabs && typeof parsed.tabs === "object" ? parsed.tabs : null;
 				if (!tabs) continue;
-				const dead = deadRowsInLedger(tabs as never, windowIdByLabel, aliveWindowIds, legacy);
+				const dead = deadRowsInLedger(tabs as never, windowIdBySessionId, aliveWindowIds, fresh);
 				if (dead.length === 0) continue;
 				const next = applyDeadRows(tabs as never, dead, now);
 				writeFileSync(path, JSON.stringify({ ...parsed, tabs: next }, null, "\t"));
@@ -226,36 +232,37 @@ export async function reconcileLedgers(opts?: {
 }
 
 /**
- * 会话新鲜度扫描（补录十八）：扫 ctl 快照文件（缓存非记录），mtime 或
- * lastEventAt 在阈值内 → label 视为「会话近期有活动」。tmux/文件异常返回空集
- * （判定保守存活，不误杀）。
+ * 会话新鲜度扫描（补录十八沿革；identity-key-closure 单键化）：扫 ctl 快照文件
+ * （缓存非记录），mtime 或 lastEventAt 在阈值内 → sessionId 视为「会话近期有
+ * 活动」（快照文件名即 sessionId，机械事实）。tmux/文件异常返回空集（判定保守
+ * 存活，不误杀）。
  */
-export function snapshotFreshLabels(): Set<string> {
+export function snapshotFreshSessions(): Set<string> {
 	const ctl = ctlDir(process.env[STATE_ROOT_ENV_VAR]?.trim() || STATE_ROOT);
 	try {
 		if (!existsSync(ctl)) return new Set();
 		const freshMs = resolveLegacyFreshMs();
 		const nowMs = Date.now();
-		const entries: { label?: string; mtimeMs?: number; lastEventAt?: string }[] = [];
+		const entries: { sessionId?: string; mtimeMs?: number; lastEventAt?: string }[] = [];
 		for (const name of readdirSync(ctl)) {
 			if (!name.endsWith(".status.json")) continue;
 			try {
 				const st = statSync(join(ctl, name));
-				let label: string | undefined;
+				// 快照文件名 = <sessionId>.status.json（identity-key-closure 单：机械事实）
+				const sid = name.slice(0, -".status.json".length);
 				let lastEventAt: string | undefined;
 				try {
-					const parsed = JSON.parse(readFileSync(join(ctl, name), "utf8")) as { label?: unknown; lastEventAt?: unknown };
-					if (typeof parsed?.label === "string") label = parsed.label;
+					const parsed = JSON.parse(readFileSync(join(ctl, name), "utf8")) as { lastEventAt?: unknown };
 					if (typeof parsed?.lastEventAt === "string") lastEventAt = parsed.lastEventAt;
 				} catch {
 					/* 坏快照：只用 mtime */
 				}
-				entries.push({ label, mtimeMs: st.mtimeMs, lastEventAt });
+				entries.push({ sessionId: sid, mtimeMs: st.mtimeMs, lastEventAt });
 			} catch {
 				/* 竞态删除：跳过 */
 			}
 		}
-		return freshLabelsFromSnapshots(entries, freshMs, nowMs);
+		return freshSessionsFromSnapshots(entries, freshMs, nowMs);
 	} catch {
 		return new Set();
 	}
@@ -293,30 +300,35 @@ export async function pruneLegacyLedgers(opts?: {
 	boardDir?: string;
 	registryFile?: string;
 	confirm?: boolean;
-	/** 测试注入：跳过 tmux，直接给定存活 windowId 集合与窗口名/新鲜集。 */
+	/** 测试注入：跳过 tmux，直接给定存活 windowId 集合与新鲜 sessionId 集。 */
 	aliveWindowIds?: Set<string>;
-	legacy?: LegacyAliveContext;
+	fresh?: FreshContext;
 	log?: (msg: string) => void;
 }): Promise<PruneLegacyResult> {
 	const log = opts?.log ?? (() => {});
 	// ① 存活集合：tmux 失败 → 整轮跳过，绝不批量误杀（与周期 GC 同口径）；
 	// 同一次输出顺带取窗口名集合（补录十八第二判定路径）。
 	let aliveWindowIds = opts?.aliveWindowIds;
-	let legacy: LegacyAliveContext | undefined = opts?.legacy;
+	let fresh: FreshContext | undefined = opts?.fresh;
 	if (!aliveWindowIds) {
 		const r = await listWindowsViaAdapter();
 		if (r.code !== 0) {
 			return { planned: [], skipped: [], written: false, skippedRound: "tmux list-windows failed" };
 		}
 		// 归属模型单一装配器（2026-11-24 重构单）：存活三件套一次装配，不再手拼。
-		const m = buildOwnershipModel({ windows: parseListWindows(r.stdout), registryRows: [], freshLabels: snapshotFreshLabels() });
+		const m = buildOwnershipModel({ windows: parseListWindows(r.stdout), registryRows: [], freshSessions: snapshotFreshSessions() });
 		aliveWindowIds = m.aliveWindowIds;
-		if (!legacy) legacy = m.legacy;
+		if (!fresh) fresh = m.fresh;
 	}
-	// ② label→windowId 映射：registry
+	// ② sessionId→windowId 映射：registry（判定键 = sessionId；identity-key-closure 单）
 	const reg = openRegistry(opts?.registryFile ?? registryPath()).load();
-	// label → physical key via the Layer-1 controlled exit (gate 2 scan 3).
-	const windowIdByLabel: WindowIdByLabel = new Map(reg.map((t) => [t.label, physicalKeyOf(t) ?? ""]));
+	const windowIdBySessionId: WindowIdBySessionId = new Map(
+		reg.flatMap((t): [string, string][] => {
+			const sid = rowSessionIdOf(t);
+			const key = physicalKeyOf(t) ?? "";
+			return sid && key ? [[sid, key]] : [];
+		}),
+	);
 
 	const result: PruneLegacyResult = { planned: [], skipped: [], written: false };
 	const dir = opts?.boardDir ?? boardDir();
@@ -333,10 +345,11 @@ export async function pruneLegacyLedgers(opts?: {
 			for (const [label, rec] of Object.entries(tabs as never)) {
 				const r = rec as { status?: string };
 				if (r.status !== "running") continue; // 非在跑：不在收敛范围（不改写已回执/已自退/已关闭）
-				if (isTabAliveByLabel(label, windowIdByLabel, aliveWindowIds, legacy)) {
-					result.skipped.push({ label, file: name, reason: "判定存活（窗口名匹配或会话近期有活动）" });
+				const sid = rowSessionIdOf(rec as { sessionId?: string; sessionFile?: string });
+				if (isSessionAlive(sid, windowIdBySessionId, aliveWindowIds, fresh)) {
+					result.skipped.push({ label, file: name, reason: "判定存活（窗口持有或会话近期有活动）" });
 				} else {
-					dead.push({ label, reason: windowIdByLabel.has(label) ? DEAD_REASON_DEFAULT : LEGACY_DEAD_REASON });
+					dead.push({ label, reason: sid && windowIdBySessionId.has(sid) ? DEAD_REASON_DEFAULT : LEGACY_DEAD_REASON });
 				}
 			}
 			if (dead.length === 0) continue;
