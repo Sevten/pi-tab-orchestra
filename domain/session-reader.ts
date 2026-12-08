@@ -33,6 +33,8 @@ export interface TurnMessage {
 	at?: string;
 	/** 来源 entry id（toolResult：完整内容 entryId 直达拉取，单 B #8） */
 	entryId?: string;
+	/** provider stopReason（abn-turn-end 判据源；正常 "stop" 不写，省体积） */
+	stopReason?: string;
 	/** assistant 的工具调用（full 视图展开） */
 	toolCalls?: Array<{ name: string; args: string }>;
 	toolName?: string;
@@ -90,6 +92,8 @@ export interface SessionReading {
 	parseSkipped: number;
 	/** 活动路径末条 entry 时间（ISO）；空文件 undefined。判活元信号（单 B #12）。 */
 	lastEntryAt?: string;
+	/** 活动路径末条 assistant 消息的 stopReason（无 assistant 消息或正常 "stop" = undefined；abn-turn-end 判据源）。 */
+	lastStopReason?: string;
 }
 
 export interface HistoryOptions {
@@ -417,6 +421,7 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 					...(entryId ? { entryId } : {}),
 					...(errorMessage ? { errorMessage, at: ts } : {}),
 					...(stopReason === "error" && !errorMessage ? { errorMessage: "(provider error, no message)", at: "" } : {}),
+					...(stopReason && stopReason !== "stop" ? { stopReason } : {}),
 					...(ts ? { at: ts } : {}),
 					...(calls ? { toolCalls: calls } : {}),
 				});
@@ -438,6 +443,15 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 	}
 
 	const offPathEntries = entries.filter((e) => !readingPathIds.has(e.id)).length;
+	// abn-turn-end 判据源：活动路径末条 assistant 的 stopReason（倒扫 raw；仅非正常 stop 携带）
+	let lastStopReason: string | undefined;
+	for (let i = ctxEntries.length - 1; i >= 0; i--) {
+		const msg = (ctxEntries[i] as { message?: { role?: string; stopReason?: string } }).message;
+		if (msg?.role === "assistant") {
+			lastStopReason = msg.stopReason && msg.stopReason !== "stop" ? msg.stopReason : undefined;
+			break;
+		}
+	}
 	// raw 视图取数（补录二十九）：活动路径逐条 entry（上下文重建顺序），轮次归属 =
 	// 此前出现的 user 消息数（首个 user 前为 0）。compaction/custom 等在此显影。
 	const rawEntries: RawEntryRecord[] = [];
@@ -471,6 +485,8 @@ export function loadReading(content: string, branchLeaf?: string): SessionReadin
 			const last = ctxEntries[ctxEntries.length - 1] as { timestamp?: unknown } | undefined;
 			return typeof last?.timestamp === "string" ? last.timestamp : undefined;
 		})(),
+		/** abn-turn-end 判据源：活动路径末条 assistant 的 stopReason（倒扫，遇 assistant 即定；非正常 stop 才携带）。 */
+		...(lastStopReason ? { lastStopReason } : {}),
 		compaction: (() => {
 			// 活动路径上最后一次压缩（与 buildContextEntries 的取口径一致）
 			const onPath = pathToRoot(entries, leafId);
