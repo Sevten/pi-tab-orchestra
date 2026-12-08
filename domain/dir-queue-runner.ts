@@ -98,6 +98,24 @@ export async function runQueueDrain(deps: QueueDrainDeps): Promise<{ dequeued: Q
 				e.blockReason = "dispatcher session gone";
 				e.waitingSince = e.waitingSince ?? e.enqueuedAt;
 				markedOrphan.push(e);
+				// evfix unit (2026-12-08 F6): the runner header promises "orphan mark ->
+				// event" but the code never emitted - every physical queue mutation is
+				// now observable (idempotent: only fires on the marking tick).
+				emitEvent(
+					{
+						type: "system",
+						subtype: "dir-queue",
+						action: "orphan-marked",
+						tab: e.kind === "spawn" ? String((e.payload as { plan?: { name?: string } }).plan?.name ?? e.id) : (e.payload as { tabRef?: string }).tabRef ?? e.id,
+						...(e.dispatcherSessionId ? { sessionId: e.dispatcherSessionId } : {}),
+						queueId: e.id,
+						queueKind: e.kind,
+						lockKey: e.lockKey,
+						note: "dispatcher session file gone - entry kept, manual disposition required",
+						by: "agent:dir-queue",
+					},
+					{},
+				);
 			}
 		}
 	}
@@ -136,6 +154,24 @@ export async function runQueueDrain(deps: QueueDrainDeps): Promise<{ dequeued: Q
 	for (const e of q.entries) {
 		if (!e.waitingSince && Date.parse(e.enqueuedAt) + QUEUE_LONG_WAIT_MS <= now()) {
 			e.waitingSince = new Date().toISOString();
+			// evfix unit (2026-12-08 F6): the long-wait stamp was only applied in
+			// memory with no event and no persistence until writeQueue - emit once
+			// per entry (guard = waitingSince already set).
+			emitEvent(
+				{
+					type: "system",
+					subtype: "dir-queue",
+					action: "long-wait",
+					tab: e.kind === "spawn" ? String((e.payload as { plan?: { name?: string } }).plan?.name ?? e.id) : (e.payload as { tabRef?: string }).tabRef ?? e.id,
+					...(e.dispatcherSessionId ? { sessionId: e.dispatcherSessionId } : {}),
+					queueId: e.id,
+					queueKind: e.kind,
+					lockKey: e.lockKey,
+					note: `queued >${Math.round(QUEUE_LONG_WAIT_MS / 60_000)}m without dispatch`,
+					by: "agent:dir-queue",
+				},
+				{},
+			);
 		}
 	}
 	// 每个 lockKey 只看队首
@@ -196,6 +232,8 @@ export async function runQueueDrain(deps: QueueDrainDeps): Promise<{ dequeued: Q
 		if (outcome.ok) {
 			const removed = dequeue(q, head.id);
 			if (removed) dequeued.push(removed);
+			// evfix unit (2026-12-08 F6): dirtyOk releases bypass the clean-tree gate
+			// silently - the dequeued event now carries the flag.
 			emitEvent(
 				{
 					type: "system",
@@ -206,6 +244,7 @@ export async function runQueueDrain(deps: QueueDrainDeps): Promise<{ dequeued: Q
 					queueId: head.id,
 					queueKind: head.kind,
 					lockKey,
+					...(head.dirtyOk ? { dirtyOk: true } : {}),
 					by: "agent:dir-queue",
 				},
 				{},

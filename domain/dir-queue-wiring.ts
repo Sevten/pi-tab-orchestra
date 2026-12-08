@@ -165,11 +165,30 @@ export function queueReceiptText(r: { entry: QueueEntry; position: number; ahead
 /* 出队 / 取消（worktree 双路径 + cancel 用）                           */
 /* ------------------------------------------------------------------ */
 
-/** 出队取回条目（不改其他条目）；找不到 → undefined。 */
+/** Take an entry out of the queue (other entries untouched); not found -> undefined.
+ *  Event face: every physical dequeue leaves a dir-queue event (evfix unit
+ *  2026-12-08 F5: this was the only eventless physical dequeue path - P22 once
+ *  vanished through it silently; cancel and worktree-escape are now attributable). */
 export function takeQueued(queueId: string, stateRoot?: string): { queue: QueueFile; entry?: QueueEntry } {
 	const q = readQueue(stateRoot);
 	const entry = dequeue(q, queueId);
-	if (entry) writeQueue(q, stateRoot);
+	if (entry) {
+		writeQueue(q, stateRoot);
+		emitEvent(
+			{
+				type: "system",
+				subtype: "dir-queue",
+				action: "taken",
+				tab: entry.kind === "spawn" ? String((entry.payload as { plan?: { name?: string } }).plan?.name ?? entry.id) : (entry.payload as { tabRef?: string }).tabRef ?? entry.id,
+				...(entry.dispatcherSessionId ? { sessionId: entry.dispatcherSessionId } : {}),
+				queueId: entry.id,
+				queueKind: entry.kind,
+				lockKey: entry.lockKey,
+				by: "agent:dir-queue",
+			},
+			{ ...(stateRoot ? { stateRoot } : {}) },
+		);
+	}
 	return { queue: q, entry };
 }
 
