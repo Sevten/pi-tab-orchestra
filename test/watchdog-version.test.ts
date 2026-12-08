@@ -57,10 +57,11 @@ function seedRegistry(root: string, tabs: unknown[]): void {
 	writeFileSync(join(root, "tabs.json"), JSON.stringify({ tabs }));
 }
 
-test("信号面快照：七个异常 kind（五信号 + 矩阵 A6/A7；已退役信号不得复活）", () => {
+test("信号面快照：八个异常 kind（五信号 + 矩阵 A6/A7 + abn-turn-end；已退役信号不得复活）", () => {
 	const kinds = new Set<string>(WATCHDOG_SIGNAL_KINDS);
 	// 退化模式矩阵单（2026-12-02）：tool-loop / output-repetition 为矩阵批准的新 A 类信号
-	assert.deepEqual([...kinds].sort(), ["err-burst", "out-stuck", "output-repetition", "provider-error", "tool-loop", "tool-void-burst", "turn-hung"]);
+	// watchdog-abn-turn-end 单（2026-12-08）：abn-turn-end 为 turn-hung 孪生（截断类收尾→idle 盲窗）
+	assert.deepEqual([...kinds].sort(), ["abn-turn-end", "err-burst", "out-stuck", "output-repetition", "provider-error", "tool-loop", "tool-void-burst", "turn-hung"]);
 	for (const retired of ["silent-idle", "age-overlong", "turns-overmany", "ctx-near-compact", "long-command", "overdue"]) {
 		assert.ok(!kinds.has(retired), `退役信号不得出现在信号面：${retired}`);
 	}
@@ -188,7 +189,7 @@ test("版本一致 → 照常告警；信封带版本、tick 行带版本戳与�
 		const tickLog = logs.find((l) => l.includes("tick @"));
 		assert.ok(tickLog, logs.join("|"));
 		assert.match(tickLog!, /version=v-test-1/);
-		assert.match(tickLog!, /signals=\[err-burst,provider-error,tool-void-burst,out-stuck,turn-hung,tool-loop,output-repetition\]/);
+		assert.match(tickLog!, /signals=\[err-burst,provider-error,tool-void-burst,out-stuck,turn-hung,tool-loop,output-repetition,abn-turn-end\]/);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 		rmSync(mailbox, { recursive: true, force: true });

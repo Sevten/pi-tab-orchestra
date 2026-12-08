@@ -232,6 +232,7 @@ export function scanSnapshots(root: string): SnapshotView[] {
 				...(isExpectedSilence(s.expectedSilence) ? { expectedSilence: s.expectedSilence } : {}),
 			...(Array.isArray(s.loopRing) && s.loopRing.length ? { loopRing: s.loopRing } : {}),
 			...(typeof s.outputTail === "string" && s.outputTail ? { outputTail: s.outputTail } : {}),
+			...(typeof s.lastStopReason === "string" && s.lastStopReason ? { lastStopReason: s.lastStopReason } : {}),
 			});
 		} catch {
 			/* 坏快照跳过 */
@@ -864,6 +865,8 @@ export function filterDeadSignals(
 export const E2_KINDS: ReadonlySet<string> = new Set([
 	"provider-error", "err-burst", "tool-void-burst", "out-stuck", "turn-hung",
 	"tool-loop", "output-repetition",
+	// watchdog-abn-turn-end 单（2026-12-08）：进异常面（看板标异常 + 首报 + 催办）
+	"abn-turn-end",
 ]);
 
 /**
@@ -874,6 +877,7 @@ export function scanAnomalySignals(
 	deps: Pick<WatchdogTickDeps, "stateRoot" | "mailboxDir" | "windowIdByLabel" | "aliveWindowIds" | "legacy">,
 	th: WatchdogThresholds,
 	now: number,
+	opts?: { abnTurnAlerted?: ReadonlySet<string> },
 ): WatchSignal[] {
 		// 身份/相位过滤（目标态）：无派遣身份的会话根本不进扫描集。
 		const { ledgers, snapshots, origins } = filterToDispatched(
@@ -891,7 +895,7 @@ export function scanAnomalySignals(
 			...(sh.lastEventAt ? { lastEventAt: sh.lastEventAt } : {}),
 		}));
 		const out = filterDeadSignals(
-			evaluateSignals(ledgers, snapshots, th, now),
+			evaluateSignals(ledgers, snapshots, th, now, { abnTurnAlerted: opts?.abnTurnAlerted }),
 			deps.windowIdByLabel,
 			deps.aliveWindowIds,
 			deps.legacy,
@@ -938,7 +942,10 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 	const config = deps.config ?? resolveWatchdogConfig(process.env, fileRaw);
 	if (!config.enabled) return; // 一键关：零打扰
 	const state = loadState(deps.stateRoot);
-	const signals = scanAnomalySignals(deps, config.thresholds, now);
+	// abn-turn-end 去重集（watchdog-abn-turn-end 单）：从状态重建，本次新告的回合写回。
+	const abnTurnAlerted = new Set(Object.keys(state.abnTurnAlerted ?? {}));
+	const abnTurnAlertedNext: Record<string, string> = { ...(state.abnTurnAlerted ?? {}) };
+	const signals = scanAnomalySignals(deps, config.thresholds, now, { abnTurnAlerted });
 	// 可观测（单 4 必修 3）：每轮 tick 输出版本戳 + 信号面清单（debug 开关下）。
 	log(
 		`tick @ ${new Date(now).toISOString()} version=${loadedVersion} signals=[${WATCHDOG_SIGNAL_KINDS.join(",")}] hits=${signals.length}`,
@@ -968,6 +975,10 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 			const fp = `anom:${s.kind}:${s.tabLabel}`;
 			if (state.reported?.[fp]) continue;
 			reportedNext[fp] = stampOf;
+			// abn-turn-end 去重落账（watchdog-abn-turn-end 单）：同一异常回合终身只报一次
+			if (s.kind === "abn-turn-end" && s.abnTurnId) {
+				abnTurnAlertedNext[`abn:${s.tabSessionId}:${s.abnTurnId}`] = stampOf;
+			}
 			const rcpt = recipientFor(s);
 			anomalies.push({
 				originSessionId: s.originSessionId,
@@ -1163,6 +1174,7 @@ export function runWatchdogTick(deps: WatchdogTickDeps): void {
 		...state,
 		urgedOnce: { ...(state.urgedOnce ?? {}), ...onceNext },
 		reported: { ...(state.reported ?? {}), ...reportedNext },
+		abnTurnAlerted: abnTurnAlertedNext,
 	}, null, "\t"));
 	saveEvents(deps.stateRoot, events);
 }

@@ -73,6 +73,8 @@ export const WATCHDOG_SIGNAL_KINDS = [
 	"turn-hung",
 	"tool-loop",
 	"output-repetition",
+	// watchdog-abn-turn-end 单（2026-12-08）：turn-hung 的李生信号（截断类收尾→idle 盲窗）
+	"abn-turn-end",
 ] as const;
 
 /** 剥掉 `+dirty` 后缀只留提交 SHA（非 SHA 形态的版本戳原样返回）。 */
