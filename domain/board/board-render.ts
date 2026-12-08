@@ -1314,33 +1314,39 @@ export type BoardRenderOpts = {
 /** 渲染核心（S1 结构重构单）：renderBoard 函数体原样搬移——旧签名 renderBoard 与
  *  新 model 层 renderBoardText 委托同一核心，逐字符等价由结构保证（fuzz 套件锁死）。
  */
-import { readQueue, formatQueueEntry, type QueueEntry } from "../dir-queue.ts";
+import { readDeliverySnapshot, type DeliverySnapshotRow } from "../delivery/delivery-pipeline.ts";
 import { deriveDeliverySnapshot } from "../delivery/ledger.ts";
 import { stalledDeliveries, formatStallLines } from "../delivery/stall-query.ts";
 import { probeDegradedNote as eventFaceProbeNote } from "../../core/event-probe.ts";
 import type { RegistryRowPhysicalKey } from "../registry.ts";
 
 /**
- * 队列行（B 单 §2.4）：读盘（queue.json）纯呈现——不进 records、不进 countsKey、
- * 不进 wakeFingerprint（B4：可显示不唤醒）。空队列零输出。
+ * Queue lines (DSM: derived delivery snapshot, read-only projection of the
+ * event ledger - never authoritative, never a judgment input). Empty
+ * snapshot -> zero output.
  */
 export function renderQueueLines(nowMs: number, tabIdByLabel?: Map<string, string>): string[] {
 	try {
-		const q = readQueue();
-		if (q.entries.length === 0) return [];
-		return q.entries.map((e) => queueLineOf(e, nowMs, tabIdByLabel));
+		const snap = readDeliverySnapshot();
+		const lines: string[] = [];
+		for (const e of snap.entries) {
+			if (e.state === "SETTLED") continue; // settled: not queue-visible
+			lines.push(queueLineOf(e, nowMs, tabIdByLabel));
+		}
+		return lines;
 	} catch {
 		return [];
 	}
 }
 
-function queueLineOf(e: QueueEntry, nowMs: number, tabIdByLabel?: Map<string, string>): string {
-	// 持有者标签不可得（队列行只知锁键）：显示锁键尾段。
-	const holder = (e.lockKey.split("/").filter(Boolean).pop() ?? e.lockKey);
-	const line = formatQueueEntry(e, holder, nowMs);
-	const orphanMark = e.state === "orphan" ? " · ⚠orphan（派单方已死，保留待人工处置）" : "";
-	const dirtyMark = e.dirtyOk ? " · dirty-ok（显式放行脏树）" : "";
-	return line + orphanMark + dirtyMark;
+function waitedMinFmt(m: number): string {
+	return m >= 60 ? `waited ${Math.floor(m / 60)}h${m % 60}m` : `waited ${m}m`;
+}
+
+function queueLineOf(e: DeliverySnapshotRow, nowMs: number, _tabIdByLabel?: Map<string, string>): string {
+	const waitedMin = Math.max(0, Math.round((nowMs - Date.parse(e.enqueuedAt)) / 60_000));
+	const dirtyMark = e.dirtyOk ? " · dirty-ok" : "";
+	return `⏳ ${e.id} (${e.kind}) · state ${e.state} · enqueued ${waitedMinFmt(waitedMin)}${dirtyMark}`;
 }
 
 /** 队列行尾巴（主路径与空表路径共用；空队列零输出）。 */

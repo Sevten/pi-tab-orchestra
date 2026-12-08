@@ -46,10 +46,10 @@ import { watchKickoff } from "../dispatch/kickoff.ts";
 import { piSend, requireDirInfo, tmuxUnavailableMessage, type ExtensionState, type RegistryApi, type TmuxApi } from "../context.ts";
 import { makeSpawnVersionDeps, startSpawnVersionCheck } from "../core/spawn-version-check.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
-import { resolveLockKey, isWorktreeClean } from "../domain/dir-lock.ts";
 import { execGit } from "../domain/evidence.ts";
-import { findSameKeyHolder, enqueueFor, queueReceiptText, takeQueued, hasQueued, buildWorktree, mergeWorktreeBranch, type LockableTab } from "../domain/dir-queue-wiring.ts";
-import { probeHolderIdle } from "../domain/dir-queue-runner.ts";
+import { enqueueDelivery, drainDeliveries, deliveryState, advanceDelivery, type QueuedDelivery } from "../domain/delivery/delivery-pipeline.ts";
+import { evaluateDispatchGates, gateBlockedReceipt, gateRealpath } from "../domain/delivery/dispatch-gate.ts";
+import { buildWorktree, mergeWorktreeBranch } from "../domain/worktree-build.ts";
 import { watchSpawn, type SpawnObservation } from "../watchdog/spawn-vanished.ts";
 import { resolveRecipientOnDisk } from "../watchdog/watchdog.ts";
 import { writeWatchdogMail } from "../delivery/mailbox.ts";
@@ -606,17 +606,18 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 				demoted = r.demoted;
 			}
 
-			// ---- B 单 §2.6：队列操作路径（cancel / 改主意 worktree）先于一切派遣逻辑。 ----
+			// ---- DSM §2.6: queue operations (cancel / worktree escape) before any dispatch logic. ----
 			if (params.queueId) {
 				const qid = params.queueId.trim();
-				if (!hasQueued(qid, resolveStateRoot())) {
+				const st = deliveryState(qid, resolveStateRoot());
+				if (!st.row || st.state !== "QUEUED") {
 					return textResult(`Error: queue entry ${qid} not found (already dispatched or cancelled; check tab_board).`);
 				}
 				if (params.cancel === true) {
-					const { entry } = takeQueued(qid, resolveStateRoot());
-					return textResult(`Cancelled queue entry ${entry?.id ?? qid} (${entry?.kind ?? "?"}); later entries move up.`);
+					advanceDelivery(qid, "QUEUED", "REVOKED", "agent:tab_spawn", { stateRoot: resolveStateRoot(), reason: "cancelled-by-dispatcher" });
+					return textResult(`Cancelled queue entry ${qid} (${st.row.kind}); later entries move up.`);
 				}
-				// 路径二：排队后改主意 → 出队 + 建 worktree + 立即 spawn。
+				// Escape path: revoke the queued delivery + build worktree + spawn immediately.
 				const wtBranch = mergeWorktreeBranch(params.worktree, params.branch);
 				if (!wtBranch) {
 					return textResult(`Error: ${qid} is queued — pass worktree (or branch) to leave the queue via a worktree, or cancel:true to drop it.`);
@@ -626,7 +627,7 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 				if (!repo) return textResult(`Error: cannot resolve repo root for worktree creation (${params.path}).`);
 				const wt = await buildWorktree({ branch: wtBranch, repo });
 				if (!wt.ok) return textResult(`Error: ${wt.message}`);
-				takeQueued(qid, resolveStateRoot()); // 放行即出队（后续条目位置前移）
+				advanceDelivery(qid, "QUEUED", "REVOKED", "agent:tab_spawn", { stateRoot: resolveStateRoot(), reason: "left-queue-via-worktree" });
 				plan.targetCwd = wt.path!;
 				plan.branch = wtBranch;
 			}
@@ -643,34 +644,36 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 				plan.branch = wtBranch;
 			}
 
-			// ---- B 单 §2.1/§2.3：同键排队判定（显式 worktree / 队列操作已改写 targetCwd 后，
-			// 键已不同 → 不排队；pm 建管家、manual 派遣不入队）。 ----
+			// ---- DSM §3.1: dispatch gates G1/G2/G3 (repo facts only, judged at
+			// dispatch time). Pass -> spawn immediately (delivery lands WRITTEN);
+			// fail -> the delivery stays QUEUED (nothing created, gate reason on
+			// the event chain; the board tick re-evaluates repo facts). Worktree
+			// paths already rewrote targetCwd; pm creation and manual dispatch do
+			// not queue - they evaluate gates but spawn-direct on G1 isolation
+			// declaration only (role pm = its own project, manual = user-driven).
 			if (!params.queueId && !params.worktree && roleParam !== "pm") {
-				// spawn.ts:649 (dqfix note): this resolveLockKey call is the TARGET-CWD
-				// computation (plan.targetCwd = the dir the new process will run in), not a
-				// registry-row key - for dispatched rows lockKeyOfRow(row) resolves the same
-				// dir (row.cwd = plan.targetCwd at registration), so both faces agree.
-				const lockKey = await resolveLockKey(execGit, plan.targetCwd);
-				const aliveTabs: LockableTab[] = s.registry.reconcile(await s.tmux.listWindows());
-				const holder = await findSameKeyHolder(lockKey, aliveTabs);
-				if (holder?.sessionId) {
-					// 放行判定（§2.2 丙）：持有者空闲 ∧ 干净 → 直接派遣（同拍竞态由单写者
-					// 规则与护栏 20 兕底）；否则入队。
-					const idle = await probeHolderIdle(holder.sessionId);
-					const clean = idle === true ? await isWorktreeClean(execGit, holder.cwd ?? holder.project ?? plan.targetCwd) : null;
-					const releasable = idle === true && clean === true;
-					if (!releasable) {
-						const reason = idle === false ? "前序回合内" : clean === false ? "前序空闲但脏" : "前序状态未知";
-						const r = enqueueFor({
-							lockKey,
-							kind: "spawn" as const,
-							payload: { kind: "spawn" as const, plan: plan as unknown as Record<string, unknown>, origin: { cwd: ctx.cwd, sessionId: ctx.sessionManager.getSessionId(), ...(ctx.sessionManager.getSessionFile() ? { file: ctx.sessionManager.getSessionFile()! } : {}) } },
-							dispatcherSessionId: ctx.sessionManager.getSessionId(),
+				const aliveTabs = s.registry.reconcile(await s.tmux.listWindows());
+				const gates = await evaluateDispatchGates(
+					{
+						targetCwd: plan.targetCwd,
+						rows: aliveTabs,
+						git: execGit,
+						realpath: gateRealpath,
+						...(params.briefing ? { briefing: params.briefing } : {}),
+					},
+					{ dirtyOk: params.dirtyOk === true },
+				);
+				if (!gates.ok && gates.failed) {
+					const queued = enqueueDelivery(
+						"spawn",
+						{
+							plan: plan as unknown as DispatchPlan,
+							origin: { cwd: ctx.cwd, sessionId: ctx.sessionManager.getSessionId(), ...(ctx.sessionManager.getSessionFile() ? { file: ctx.sessionManager.getSessionFile()! } : {}) },
 							...(params.dirtyOk === true ? { dirtyOk: true } : {}),
-							blockReason: reason,
-						});
-						return textResult(queueReceiptText(r, lockKey));
-					}
+						},
+						{ dispatcherSessionId: ctx.sessionManager.getSessionId() },
+					);
+					return textResult(gateBlockedReceipt(queued.id, gates.failed, plan.targetCwd));
 				}
 			}
 

@@ -1675,16 +1675,27 @@ export function currentViolationState(): ViolationState {
 let activeAnomalyFingerprintsRef: (() => Set<string>) | undefined;
 
 /** 测试面：复位锚点③引用（与 resetWakeGate 同族，防测试间泄漏）。 */
-/* ---- B 单 §2.3：队列 drain 生产接线（tools/spawn 注入 dispatch 适配器） ---- */
-import { drainQueues } from "../delivery/dir-queue-drain.ts";
-/** runDispatch 适配器（由 index.ts 装配时注入，避免 board→tools 循环依赖）；未注入 = 队列只标不执行。 */
-let queueDispatchAdapter: ((entry: import("../domain/dir-queue.ts").QueueEntry) => Promise<{ ok: boolean; message: string }>) | null = null;
-export function setQueueDispatchAdapter(fn: ((entry: import("../domain/dir-queue.ts").QueueEntry) => Promise<{ ok: boolean; message: string }>) | null): void {
-	queueDispatchAdapter = fn;
+/* ---- DSM: delivery drain production wiring (index injects the dispatch adapter) ---- */
+import { drainDeliveries, type QueuedDelivery } from "../domain/delivery/delivery-pipeline.ts";
+import type { DrainDeps } from "../domain/delivery/delivery-pipeline.ts";
+/** runDispatch + sendMessage + steer adapters (index injects; avoids board→tools cycles). */
+let deliveryDrainDeps: (Pick<DrainDeps, "dispatch" | "sendMessage" | "steer"> & { rows?: DrainDeps["rows"] }) | null = null;
+/** Live-row source for G1 (evaluated fresh at each drain tick). */
+let deliveryRowSource: (() => DrainDeps["rows"]) | null = null;
+export function setDeliveryRowSource(fn: (() => DrainDeps["rows"]) | null): void {
+	deliveryRowSource = fn;
 }
-async function runQueuedDrain(): Promise<{ dequeued: number; marked: number }> {
-	if (!queueDispatchAdapter) return { dequeued: 0, marked: 0 };
-	return drainQueues(queueDispatchAdapter);
+export function setDeliveryDrainDeps(
+	fn: (Pick<DrainDeps, "dispatch" | "sendMessage" | "steer"> & { rows?: DrainDeps["rows"] }) | null,
+): void {
+	deliveryDrainDeps = fn;
+}
+async function runQueuedDrain(): Promise<{ dispatched: number; blocked: number; dropped: number }> {
+	if (!deliveryDrainDeps) return { dispatched: 0, blocked: 0, dropped: 0 };
+	return drainDeliveries({
+		...deliveryDrainDeps,
+		...(deliveryRowSource ? { rows: deliveryRowSource() } : { rows: [] }),
+	}).then((r) => ({ dispatched: r.dispatched.length, blocked: r.blocked.length, dropped: r.dropped.length }));
 }
 
 /** Legacy inbound-event counter (old dual-track wake gate, retired 2026-11-12): kept for API
@@ -2125,16 +2136,14 @@ export default function boardExtension(pi: ExtensionAPI) {
 	const tick = async (): Promise<void> => {
 		// 自动档无主快照 GC（补录二十）：默认关（env 未设零开销）；1h 节流
 		maybeAutoGcSnapshots(debugLogger("[pi-tab-orchestra snapshot-gc]"));
-		// B unit 2.3: queue drain, mechanical, fire-and-forget, never breaks the tick.
-		// dqfix unit (2026-12-08): errors no longer land only in PI_PPS_DEBUG logs -
-		// a dir-queue drain-error event is emitted (visible by default), so
-		// "drain never ran" and "drain ran but broke" are distinguishable (a 25-min
-		// freeze was previously only diagnosable via mtime archaeology).
+		// DSM: delivery drain (repo-fact gates re-evaluated each tick), fire-and-
+		// forget, never breaks the tick; failures emit a drain-error event (the
+		// dqfix lesson: never silent).
 		void runQueuedDrain().catch((e) => {
 			try {
-				emitEvent({ type: "system", subtype: "dir-queue", action: "drain-error", note: e instanceof Error ? e.message : String(e), by: "agent:dir-queue" }, {});
+				emitEvent({ type: "system", subtype: "dsm", action: "drain-error", note: e instanceof Error ? e.message : String(e), by: "agent:delivery-drain" }, {});
 			} catch { /* event face unavailable: fall back to debug log */ }
-			logGateDebug(`dir-queue drain failed: ${e instanceof Error ? e.message : String(e)}`);
+			logGateDebug(`delivery drain failed: ${e instanceof Error ? e.message : String(e)}`);
 		});
 		// 归属上下文 TTL 刷新（单 13）：到期才真刷新，成本一次时间比较
 		maybeRefreshOwnership();

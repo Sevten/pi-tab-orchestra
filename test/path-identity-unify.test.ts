@@ -22,8 +22,7 @@ import {
 } from "../domain/repo-identity.ts";
 import { workerSpawnBlockers, callerIsProjectPm } from "../domain/role.ts";
 import { convocationToolError, isForeignProject } from "../domain/convocation.ts";
-import { resolveLockKey } from "../domain/dir-lock.ts";
-import { findSameKeyHolder } from "../domain/dir-queue-wiring.ts";
+import { resolveLockKey } from "../domain/delivery/dispatch-gate.ts";
 import type { TabRecord } from "../domain/registry.ts";
 import type { GitRunner } from "../domain/evidence.ts";
 
@@ -194,7 +193,7 @@ test("甲方案 · extractDeclaredRepos：中英冒号/等号/引号/去重", ()
 
 /* ---- 甲方案②③：dir-lock 同仓路径变体不再绕锁（git 签名归一） -------- */
 
-test("甲方案 · dir-lock 同仓枢纽根与 code/ 解析同一锁键（git 签名支路）", async () => {
+test("甲方案 · 同仓路径变体解析同一锁键（git toplevel 支路，G1 事实源）", async () => {
 	const repo = initRepo();
 	const code = join(repo, "code");
 	mkdirSync(code, { recursive: true });
@@ -202,11 +201,6 @@ test("甲方案 · dir-lock 同仓枢纽根与 code/ 解析同一锁键（git �
 	const kHub = await resolveLockKey(execGitReal, repo);
 	const kCode = await resolveLockKey(execGitReal, code);
 	assert.equal(kHub, kCode, "枢纽根与 code/ 锁键同一（同仓不绕锁）");
-	// findSameKeyHolder：code/ 持有者可被 repo 根目标命中（同仓排队判定不绕）
-	const holder = await findSameKeyHolder(kHub, [{ windowId: "@1", label: "w", project: code, sessionId: "s" }] as never, {
-		git: execGitReal,
-	});
-	assert.ok(holder, "同仓持有者命中");
 	rmSync(repo, { recursive: true, force: true });
 });
 

@@ -184,7 +184,7 @@ export function sameRepo(a: string, b: string, deps?: SameRepoDeps): boolean {
 	return dirsA.some((x) => dirsB.some((y) => nestedPrefix(x, y)));
 }
 
-/** 异步版 sameRepo（dir-lock 排队面用；注入 GitRunner；repo identity only, not project ownership）。 */
+
 export async function sameRepoAsync(a: string, b: string, deps: SameRepoAsyncDeps): Promise<boolean> {
 	const [sa, sb] = await Promise.all([repoSignatureAsync(a, deps), repoSignatureAsync(b, deps)]);
 	if (sa.some((x) => sb.includes(x))) return true;

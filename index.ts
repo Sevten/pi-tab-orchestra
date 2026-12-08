@@ -25,7 +25,13 @@ import { registerProjectTools } from "./tools/project.ts";
 import { registerCommands } from "./commands.ts";
 import { registerConvocationCommands } from "./commands-convocation.ts";
 import { runDispatch } from "./tools/spawn.ts";
-import { setQueueDispatchAdapter } from "./board/board.ts";
+import { setDeliveryDrainDeps, setDeliveryRowSource } from "./board/board.ts";
+import type { DrainDeps as DrainDepsType } from "./domain/delivery/delivery-pipeline.ts";
+import { openRegistry } from "./domain/registry.ts";
+import { writeDownlink } from "./delivery/downlink.ts";
+import { callCtl } from "./infra/ctl-socket.ts";
+import { ctlSocketPath } from "./domain/snapshot.ts";
+import { basename } from "node:path";
 import { setRegistryRepairSink } from "./domain/registry.ts";
 import { emitEvent } from "./core/events.ts";
 import { physicalKeyOf } from "./domain/registry.ts";
@@ -50,11 +56,46 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
-	// B 单 §2.3：队列出队的 spawn 适配器（看板 tick 每 void 调用 runQueuedDrain）。
-	setQueueDispatchAdapter((entry) => {
-		const p = entry.payload as { kind: "spawn"; plan: never; origin: { cwd: string; sessionId: string; file?: string } };
-		return runDispatch(s, p.plan, { cwd: p.origin.cwd, sessionId: p.origin.sessionId, ...(p.origin.file ? { file: p.origin.file } : {}) });
+	// DSM: delivery drain production adapters (board tick runs drainDeliveries).
+	setDeliveryDrainDeps({
+		dispatch: (payload) => {
+			const plan = payload.plan!;
+			const origin = payload.origin!;
+			return runDispatch(s, plan, { cwd: origin.cwd, sessionId: origin.sessionId, ...(origin.file ? { file: origin.file } : {}) });
+		},
+		sendMessage: async (payload, id) => {
+			try {
+				const row = openRegistry().load().find((r) => r.label === payload.targetRef || r.tabId === payload.targetRef || r.sessionId === payload.targetSessionId);
+				if (!row?.sessionId) return { ok: false, message: `queued message target ${payload.targetRef} no longer resolvable` };
+				writeDownlink(
+					s.mailboxDir,
+					{
+						targetSessionId: row.sessionId,
+						sender: { label: basename(process.cwd()), project: process.cwd() },
+						text: payload.text ?? "",
+						...(payload.task ? { task: true } : {}),
+						at: new Date().toISOString(),
+					},
+				);
+				return { ok: true, message: `delivered queued ${id}` };
+			} catch (err) {
+				return { ok: false, message: err instanceof Error ? err.message : String(err) };
+			}
+		},
+		steer: async (payload, id) => {
+			try {
+				const row = openRegistry().load().find((r) => r.label === payload.targetRef || r.tabId === payload.targetRef || r.sessionId === payload.targetSessionId);
+				if (!row?.sessionId) return { ok: false, message: `queued steer target ${payload.targetRef} no longer resolvable` };
+				const resp = await callCtl(ctlSocketPath(row.sessionId), { type: "steer", message: payload.text ?? "" });
+				return resp.success ? { ok: true, message: `steered ${row.label ?? payload.targetRef}` } : { ok: false, message: resp.error?.message ?? "steer rejected" };
+			} catch (err) {
+				return { ok: false, message: err instanceof Error ? err.message : String(err) };
+			}
+		},
+		rows: [],
 	});
+	// G1's live-row face: read fresh from the registry at each drain tick.
+	setDeliveryRowSource(() => openRegistry().load() as unknown as DrainDepsType["rows"]);
 
 	// 自定义消息卡片（提问/投递/下行/回执/墓碑）——呈现层，零机械效果。
 	registerRenderers(pi, s);
