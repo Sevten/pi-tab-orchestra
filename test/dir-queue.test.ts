@@ -150,6 +150,23 @@ test("B 覆盖·wiring：同键持有者判定与 worktree 互不命中", async 
 	assert.equal(await findSameKeyHolder("/repo-wt", [rows[0]], { git }), undefined);
 });
 
+test("lock key from cwd, not attribution (P12 collision closed): PM main checkout + worker worktree -> different keys; two worktrees -> different keys; no-cwd row falls back to project", async () => {
+	// Both rows attributed to the same hub root /repo; cwd differs.
+	const git = dirGit({ "/main": { toplevel: "/main" }, "/wt-a": { toplevel: "/wt-a" }, "/wt-b": { toplevel: "/wt-b" }, "/hub": { toplevel: "/hub" } });
+	const pm = { windowId: "@1", label: "pm", project: "/hub", cwd: "/main", sessionId: "s1" };
+	const wa = { windowId: "@2", label: "wta", project: "/hub", cwd: "/wt-a", sessionId: "s2" };
+	const wb = { windowId: "@3", label: "wtb", project: "/hub", cwd: "/wt-b", sessionId: "s3" };
+	const nocwd = { windowId: "@4", label: "adhoc", project: "/hub", sessionId: "s4" };
+	const kPm = await tabLockKey(pm, { git });
+	assert.equal(kPm, "/main");
+	assert.notEqual(kPm, await tabLockKey(wa, { git })); // (a) PM + worker: different keys
+	assert.notEqual(await tabLockKey(wa, { git }), await tabLockKey(wb, { git })); // (b) two worktrees parallel (B3)
+	assert.equal(await tabLockKey(nocwd, { git }), "/hub"); // (c) no cwd -> project (unchanged)
+	const rows = [pm, wa, wb, nocwd];
+	assert.equal((await findSameKeyHolder("/wt-a", rows, { git }))?.label, "wta");
+	assert.equal(await findSameKeyHolder("/wt-b", [pm, wa, nocwd], { git }), undefined); // no holder on wt-b key
+});
+
 test("B 覆盖·wiring：入队回执数据 + 立即返回文案", async () => {
 	const r = enqueueFor({ lockKey: "/repo", kind: "spawn", payload: { kind: "spawn", plan: {}, origin: { cwd: "/", sessionId: "o" } }, dispatcherSessionId: "o1", blockReason: "前序回合内" });
 	assert.equal(r.entry.id, "P1");
@@ -221,7 +238,7 @@ test("legD·队列活锁：脏树+空闲 → message/steer 即投，task book/sp
 	const r2 = await runQueueDrain(deps);
 	assert.equal(r2.dequeued.length, 0);
 	assert.equal(readQueue().entries[0].state, "blocked");
-	assert.match(readQueue().entries[0].blockReason ?? "", /脏/);
+	assert.match(readQueue().entries[0].blockReason ?? "", /dirty/);
 	// 脏树 + 空闲：steer 即投（不同 lockKey，不受队首 P2 阻塞）
 	const q3 = readQueue();
 	q3.next = 4;
@@ -262,13 +279,41 @@ test("B1/B2·drain：前序空闲且干净 → 出队执行 spawn；脏 → 保�
 	assert.equal(r2.dequeued.length, 0);
 	const kept = readQueue().entries[0];
 	assert.equal(kept.state, "blocked");
-	assert.match(kept.blockReason ?? "", /脏/);
+	assert.match(kept.blockReason ?? "", /dirty/);
 	// dirtyOk 逃生口 → 放行
 	const qAfter = readQueue();
 	qAfter.entries[0].dirtyOk = true;
 	writeQueue(qAfter);
 	const r3 = await runQueueDrain(deps);
 	assert.equal(r3.dequeued.length, 1);
+});
+
+test("drain blockReason reflects the real cause (holder label + in-turn / dirty N files) after one tick", async () => {
+	writeQueue({ next: 3, entries: [
+		{ id: "P1", lockKey: "/repo", kind: "spawn", payload: { kind: "spawn", plan: {}, origin: { cwd: "/o", sessionId: "o1" } }, enqueuedAt: new Date().toISOString(), state: "waiting", blockReason: "target idle (queued dispatch)" },
+		{ id: "P2", lockKey: "/repo2", kind: "spawn", payload: { kind: "spawn", plan: {}, origin: { cwd: "/o", sessionId: "o1" } }, enqueuedAt: new Date().toISOString(), state: "waiting", blockReason: "target idle (queued dispatch)" },
+	] });
+	let idle: boolean | null = false;
+	let dirtyNow = false;
+	const deps: QueueDrainDeps = {
+		holderOf: async (k) => ({ sessionId: "s1", tmuxWindowId: "@1", label: k === "/repo" ? "main" : "wt", project: "/hub", cwd: k }),
+		isIdle: () => idle,
+		dispatch: async () => ({ ok: true, message: "" }),
+		sendMessage: async () => ({ ok: true, message: "" }),
+		steer: async () => ({ ok: true, message: "" }),
+		git: async (args) => (args[0] === "status" ? { code: 0, stdout: dirtyNow ? "?? a\n?? b\n" : "" } : { code: 0, stdout: "" }),
+	};
+	const r = await runQueueDrain(deps);
+	assert.equal(r.dequeued.length, 0);
+	const e1 = readQueue().entries.find((e) => e.id === "P1")!;
+	const e2 = readQueue().entries.find((e) => e.id === "P2")!;
+	// in-turn holder
+	assert.equal(e1.blockReason, "holder main in-turn");
+	// idle holder on dirty tree (spawn gate): dirty N files
+	idle = true;
+	dirtyNow = true;
+	await runQueueDrain(deps);
+	assert.equal(readQueue().entries.find((e) => e.id === "P2")!.blockReason, "holder wt dirty 2 file(s)");
 });
 
 test("B2/B5·drain：持有者回合内 → blocked；无持有者（已退场）→ 立即放行", async () => {
@@ -285,7 +330,7 @@ test("B2/B5·drain：持有者回合内 → blocked；无持有者（已退场�
 	};
 	const r1 = await runQueueDrain(deps);
 	assert.equal(r1.dequeued.length, 0);
-	assert.match(readQueue().entries[0].blockReason ?? "", /回合内/);
+	assert.equal(readQueue().entries[0].blockReason, "holder main in-turn");
 	idle = true;
 	const r2 = await runQueueDrain(deps);
 	assert.equal(r2.dequeued.length, 1);

@@ -653,7 +653,7 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 					// 放行判定（§2.2 丙）：持有者空闲 ∧ 干净 → 直接派遣（同拍竞态由单写者
 					// 规则与护栏 20 兕底）；否则入队。
 					const idle = await probeHolderIdle(holder.sessionId);
-					const clean = idle === true ? await isWorktreeClean(execGit, holder.project ?? plan.targetCwd) : null;
+					const clean = idle === true ? await isWorktreeClean(execGit, holder.cwd ?? holder.project ?? plan.targetCwd) : null;
 					const releasable = idle === true && clean === true;
 					if (!releasable) {
 						const reason = idle === false ? "前序回合内" : clean === false ? "前序空闲但脏" : "前序状态未知";

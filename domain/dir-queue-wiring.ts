@@ -38,6 +38,10 @@ export interface LockableTab {
 	label?: string;
 	sessionId?: string;
 	project?: string;
+	/** Actual process working directory (manifest leg 2): the lock key source
+	 *  when present; attribution (project) is never a lock key (2.1).
+	 *  PM/adhoc rows may carry no cwd - fall back to project. */
+	cwd?: string;
 }
 
 /** 同键持有者判定输入。 */
@@ -49,12 +53,19 @@ export interface LockScanDeps {
 }
 
 /**
- * 解析 tab 行的锁键（project 即其工作目录）。解析失败（git 不可用等）→ 该行不参与
- * 同键判定（fail-open：护栏主判据是 spawn 的显式同键判定，本函数只用于找持有者）。
+ * Resolve a tab row's lock key from its WORKING DIRECTORY (design 2.1):
+ * cwd when present, else fall back to project (PM/adhoc rows carry no cwd;
+ * the attribution field is never a lock key by itself - only as the cwd
+ * stand-in for rows that have none). Collision case closed 2026-12-08: the
+ * old implementation keyed off project, so a worker in a worktree and the
+ * PM in the main checkout (both attributed to the hub root) collided on one
+ * key and livelocked (P12). Resolution failure (git unavailable etc.) ->
+ * the row does not participate in same-key detection (fail-open: the
+ * primary guard is the explicit same-key check at spawn).
  */
 export async function tabLockKey(tab: LockableTab, deps?: LockScanDeps): Promise<string | undefined> {
-	if (!tab.project) return undefined;
-	const dir = tab.project.replace(/[\\/]+$/, "");
+	const dir = (tab.cwd ?? tab.project ?? "").replace(/[\\/]+$/, "");
+	if (!dir) return undefined;
 	if (deps?.cache?.has(dir)) return deps.cache.get(dir);
 	const key = await resolveLockKey(deps?.git ?? execGit, dir, deps?.realpath);
 	deps?.cache?.set(dir, key);
