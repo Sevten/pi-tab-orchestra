@@ -310,7 +310,7 @@ describe("guard leg C · bash-text deleted (three-incident lesion locks)", () =>
 		assert.match(err!, /route 召集该项目管家/);
 		assert.equal(convocationToolError(tabs, { toolName: "write", input: { file_path: "/tmp/notes.md" }, roleProject: CODE }), undefined, "undeclared passes");
 		assert.equal(convocationToolError(tabs, { toolName: "write", input: { file_path: CODE + "/x.ts" }, roleProject: CODE }), undefined, "own hub passes");
-		assert.equal(convocationToolError(tabs, { toolName: "edit", input: { file_path: OTHER + "/code/x" }, roleProject: CODE, role: "worker" }), undefined, "worker passes");
+		assert.ok(convocationToolError(tabs, { toolName: "edit", input: { file_path: OTHER + "/code/x" }, roleProject: CODE, role: "worker" }), "DSM: worker blocked on foreign declared hub (declaration is a lock, not an identity card)");
 	});
 
 	test("read never blocks but warns (readWarnForeign predicate; worker does not warn)", () => {

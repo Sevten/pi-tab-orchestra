@@ -53,8 +53,7 @@ describe("guard leg C · structural locks", () => {
 		const g = gate("file-write");
 		assert.ok(g, "file-write gate reachable");
 		assert.deepEqual([...(g!.tools as readonly string[])].sort(), ["edit", "write"], "file-write intercepts edit/write only");
-		assert.ok(g!.when?.({ role: "pm" } as never), "file-write when: pm gated");
-		assert.equal(g!.when?.({ role: "worker" } as never), false, "file-write when: worker ungated");
+		assert.equal(g!.when, undefined, "DSM: file-write when clause deleted - the guard applies to workers too");
 		const src = readFileSync(new URL("../domain/convocation.ts", import.meta.url), "utf8");
 		assert.equal((src.match(/commandTargetBlocked/g) ?? []).length, 0, "commandTargetBlocked physically deleted");
 		const gatesSrc = readFileSync(new URL("../domain/gates.ts", import.meta.url), "utf8");
@@ -118,14 +117,23 @@ describe("guard leg C · file-write gate (4 locks)", () => {
 		);
 	});
 
-	test("worker write anywhere passes", () => {
-		assert.equal(
+	test("DSM: declared-hub guard applies to workers - foreign hub blocked, own hub + undeclared pass", () => {
+		// foreign declared hub (design section 6 table: FOREIGN -> intercept)
+		assert.ok(
 			convocationToolError(tabs, { toolName: "write", input: { file_path: C_CODE_FILE }, roleProject: CODE, role: "worker" }),
-			undefined,
+			"worker writing another declared hub's members is blocked",
 		);
+		// own hub members (OWN_PROJECT -> pass; workers have no guardrail on their own hub)
 		assert.equal(
-			convocationToolError(tabs, { toolName: "edit", input: { file_path: C_CODE_FILE }, roleProject: CODE, role: "worker" }),
+			convocationToolError(tabs, { toolName: "write", input: { file_path: CODE + "/x.ts" }, roleProject: CODE, role: "worker" }),
 			undefined,
+			"worker writing own hub members passes",
+		);
+		// undeclared target (UNDECLARED -> pass)
+		assert.equal(
+			convocationToolError(tabs, { toolName: "write", input: { file_path: "/tmp/legc-worker-undeclared.md" }, roleProject: CODE, role: "worker" }),
+			undefined,
+			"worker writing an undeclared target passes",
 		);
 	});
 });

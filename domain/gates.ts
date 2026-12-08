@@ -100,14 +100,16 @@ export const GATES = [
 	{
 		name: "file-write",
 		// guard leg C (2026-12-07): structured write gate - the interception
-		// surface moves from bash text to the structured edit/write target
-		// path. Blocked iff the target resolves inside another DECLARED hub
-		// (relation FOREIGN); undeclared targets are not blocked. Workers are
-		// never gated (worker boundary stays dir-lock + cwd, leg A §2.2).
+		// surface moved from bash text to the structured edit/write target
+		// path. DSM (design section 6, 2026-12-08): the `when: role !==
+		// "worker"` clause is DELETED - the declared-hub guard now applies
+		// to WORKERS too (declaration is a lock, not an identity card):
+		// blocked iff the target resolves inside another DECLARED hub
+		// (relation FOREIGN); own hub / undeclared targets pass. Judgment
+		// logic unchanged (design section 6 table).
 		tools: ["edit", "write"],
 		target: "path",
 		allow: ["OWN_PROJECT", "UNDECLARED", "STEWARD_SCOPE"],
-		when: (c: Caller) => c.role !== "worker",
 		deny: "convocationToolError / boundaryGuide (file-write three-part guidance)",
 	},
 	{
