@@ -25,6 +25,10 @@
  * 注：bash 本来就在 origin-budget 豁免制计数集内（不计软提醒），本闸门
  * 独立计数，不与 OriginBudget 交互（软提醒对 origin已随本单退役）。
  */
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { resolveStateRoot } from "./dispositions.ts";
+import { emitEvent } from "../core/events.ts";
 
 /** 本回合预算状态（进程内；回合边界由调用方经 reset() 驱动）。 */
 export interface BashBudgetState extends CardGateState {
@@ -49,9 +53,7 @@ export const DEFAULT_BASH_BUDGET: BashBudgetConfig = { budget: 3, exemptGrant: 2
 
 /* ---- 运行时覆盖层（/budget 命令，2026-12-01 拍板：闸门降级为可选项）---- */
 
-/**
- * bash 预算闸运行时覆盖（/budget 命令写入；进程内，**不落盘**——重启回默认，
- * 与 /unattended 同款知情默认）。双维独立：count = 次数维，timeMs = 时间维；
+/** bash 预算闸运行时覆盖（/budget 命令写入；持久化单 2026-12-08：落盘 `<state-root>/budget.json`，甲方案仿 unattended——重启/切窗以盘为真值）。双维独立：count = 次数维，timeMs = 时间维；
  * 维值 "off" = 该维关闭（无闸）；数值 = 改额。override 为 null 或对应维
  * undefined 时走原链（DEFAULT/env 配置）。语义纪律：reset() 不清 override
  *（开关跨回合持续，reset 只重置计数）；off 维度上 bash_budget_exempt 直接
@@ -65,23 +67,201 @@ export interface BashBudgetOverride {
 	timeMs?: number | "off";
 }
 
-/* ---- 进程内覆盖层单例（/budget 命令写入；看板头部标记同源取数；不落盘）---- */
+/* ---- 覆盖层单例（/budget 命令写入；看板头部标记同源取数；落盘见下节）---- */
+
+/** 状态文件名（state root 下）。 */
+export const BUDGET_OVERRIDE_FILE_NAME = "budget.json";
+
+/** 默认署名（/budget 命令写入）。 */
+const BY_USER = "user:/budget";
+
+/** 落盘状态形状（持久化单 2026-12-08，仿 unattended.json）。 */
+export interface BudgetOverrideState {
+	/** 覆盖层；null = 无覆盖（默认闸）/budget on。空对象 {} 语义与 null 等价，存储统一归一为 null。 */
+	override: BashBudgetOverride | null;
+	/** 最后一次写盘时刻（ISO）。 */
+	updatedAt: string;
+	/** 来源署名：user:/budget | default | disk-reload。 */
+	by: string;
+}
 
 let budgetOverride: BashBudgetOverride | null = null;
+/** Change-detection stamp: {mtimeMs, size}. mtimeMs alone cannot distinguish two writes within the same millisecond (fast-machine cross-process write between init and refresh) - size breaks the tie at zero cost (same stat call). */
+interface FileStamp { mtimeMs: number; size: number; }
+let lastStamp: FileStamp | undefined;
+/** 内存缓存对应的落盘署名。 */
+let lastBy = "default";
 
-/** 当前覆盖层（拦截面/命令/看板取数单一口）。 */
+/** 状态文件绝对路径（root 缺省 resolveStateRoot，测试可注入）。 */
+export function budgetOverrideFilePath(root = resolveStateRoot()): string {
+	return join(root, BUDGET_OVERRIDE_FILE_NAME);
+}
+
+/** override 形状校验（读盘用）：每维必须是 "off" / 正有限数 / undefined，非法即整体无效。 */
+function isValidOverride(o: unknown): o is BashBudgetOverride | null {
+	if (o === null) return true; // stored default(null) is a valid truth value
+	if (typeof o !== "object" || Array.isArray(o)) return false;
+	const dim = (v: unknown): boolean => v === "off" || (typeof v === "number" && Number.isFinite(v) && v > 0) || v === undefined;
+	const r = o as Record<string, unknown>;
+	return dim(r["count"]) && dim(r["timeMs"]);
+}
+
+/**
+ * 读状态文件。缺失返回 undefined；损坏 JSON / 字段非法 → fail-safe undefined
+ *（消费方按无覆盖处理）并留痕。
+ */
+export function readBudgetOverrideState(root = resolveStateRoot()): BudgetOverrideState | undefined {
+	try {
+		const p = budgetOverrideFilePath(root);
+		if (!existsSync(p)) return undefined;
+		const raw = JSON.parse(readFileSync(p, "utf8")) as { override?: unknown; updatedAt?: unknown; by?: unknown };
+		// 存储归一：空对象 {} 与 null 语义等价（/budget on），统一按 null 读回
+		const rawOverride = raw.override !== null && typeof raw.override === "object" && !Array.isArray(raw.override) && Object.keys(raw.override as object).length === 0 ? null : raw.override;
+		if (!isValidOverride(rawOverride)) return undefined;
+		return {
+			override: rawOverride === null ? null : (rawOverride as BashBudgetOverride),
+			updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : "",
+			by: typeof raw.by === "string" ? raw.by : "unknown",
+		};
+	} catch (e) {
+		try {
+			emitEvent({ type: "system", subtype: "budget-set", by: "read-error", note: `fail-safe null: ${e instanceof Error ? e.message : String(e)}` }, { stateRoot: root });
+		} catch { /* trace failure does not affect judgment */ }
+		return undefined;
+	}
+}
+
+/** 写状态文件（原子：tmp+rename；root 目录不存在则建）。写失败抛出由调用方定夺。 */
+export function writeBudgetOverrideState(state: BudgetOverrideState, root = resolveStateRoot()): void {
+	mkdirSync(root, { recursive: true });
+	const p = budgetOverrideFilePath(root);
+	const tmp = `${p}.tmp.${process.pid}`;
+	writeFileSync(tmp, JSON.stringify(state) + "\n");
+	renameSync(tmp, p);
+}
+
+/** 留痕（留痕失败不影响状态切换）。 */
+function trace(by: string, note: string, root: string): void {
+	try {
+		emitEvent({ type: "system", subtype: "budget-set", by, note }, { stateRoot: root });
+	} catch { /* trace failure does not affect switching */ }
+}
+
+/** File change-detection stamp (missing/unreadable file returns undefined). */
+function statStamp(p: string): FileStamp | undefined {
+	try {
+		const st = statSync(p);
+		return { mtimeMs: st.mtimeMs, size: st.size };
+	} catch {
+		return undefined;
+	}
+}
+
+/** 读盘结果入缓存（跨进程可见的核心：mtime+size 复合戳记账 + 值变化留痕）。 */
+function applyLoaded(st: BudgetOverrideState, stamp: FileStamp | undefined, root: string): void {
+	const prev = budgetOverride;
+	budgetOverride = st.override;
+	lastBy = st.by;
+	lastStamp = stamp;
+	if ((prev === null) !== (st.override === null) || JSON.stringify(prev ?? {}) !== JSON.stringify(st.override ?? {})) {
+		trace("disk-reload", `cross-process: ${st.override === null ? "default(null)" : JSON.stringify(st.override)} (by ${st.by})`, root);
+	}
+}
+
+/**
+ * 启动初始化（模块装载与 session_start 各调一次）：盘为真值源——
+ * ① 文件存在且合法 → 读盘入缓存（重启/版本漂移不再静默回默认）；② 无文件或
+ * 损坏 → 落盘缺省无覆盖（by:"default"，文件永久在场，null 也是真值）；
+ * 读盘失败 fail-safe null 留痕。每次落定都 emitEvent 留痕。
+ */
+export function initBudgetOverrideFromDisk(root = resolveStateRoot()): void {
+	const st = readBudgetOverrideState(root);
+	if (st) {
+		applyLoaded(st, statStamp(budgetOverrideFilePath(root)), root);
+		trace(st.by, `init-from-file: ${st.override === null ? "default(null)" : JSON.stringify(st.override)}`, root);
+		return;
+	}
+	budgetOverride = null;
+	lastBy = "default";
+	try {
+		writeBudgetOverrideState({ override: null, updatedAt: new Date().toISOString(), by: "default" }, root);
+		lastStamp = statStamp(budgetOverrideFilePath(root));
+	} catch (e) {
+		lastStamp = undefined;
+		trace("write-error", `default persist failed: ${e instanceof Error ? e.message : String(e)}`, root);
+	}
+	trace("default", "init-missing-file: default(null)", root);
+}
+
+/**
+ * tick 低频重读（每 tick 调用，成本一次 stat）：文件 mtime+size 复合戳相对上次加载有变
+ *（或文件消失）才重载内存缓存——同毫秒双写靠 size 区分（快机竞态加固）——其他进程 /budget 写盘后本进程 ≤1 tick 可见。
+ * 拦截判定路径（effectiveCountBudget 等）零新增 IO。文件消失按无覆盖
+ * fail-closed 留痕。
+ */
+export function refreshBudgetOverrideFromDisk(root = resolveStateRoot()): void {
+	const p = budgetOverrideFilePath(root);
+	const m = statStamp(p);
+	if (m !== undefined && lastStamp !== undefined && m.mtimeMs === lastStamp.mtimeMs && m.size === lastStamp.size) return; // unchanged: zero cost
+	const st = readBudgetOverrideState(root);
+	if (st) {
+		applyLoaded(st, m, root);
+		return;
+	}
+	// file disappeared (manual delete / write window): fail-closed to no-override, trace once when value changed
+	if (budgetOverride !== null) {
+		budgetOverride = null;
+		lastBy = "missing-file";
+		lastStamp = undefined;
+		trace("missing-file", "file disappeared; fail-closed to default(null)", root);
+	} else {
+		lastStamp = undefined;
+	}
+}
+
+/**
+ * 运行时写入（/budget 命令入口；测试面共用）：内存缓存与落盘同步更新。
+ * 落盘失败时内存仍按请求值生效（本进程判定不回摆），但留痕 write-error 便于事后归因。
+ * 存储归一：空对象 {} 与 null 语义等价，落盘统一存 null（锁：读侧同口径归一）。
+ */
+export function setBudgetOverride(v: BashBudgetOverride | null, by = BY_USER, root = resolveStateRoot()): void {
+	budgetOverride = v === null || Object.keys(v).length === 0 ? null : v;
+	lastBy = by;
+	const state: BudgetOverrideState = { override: budgetOverride, updatedAt: new Date().toISOString(), by };
+	try {
+		writeBudgetOverrideState(state, root);
+		lastStamp = statStamp(budgetOverrideFilePath(root));
+	} catch (e) {
+		lastStamp = undefined; // next tick reloads/retries
+		trace("write-error", `persist failed (${e instanceof Error ? e.message : String(e)}); in-memory ${budgetOverride === null ? "default(null)" : JSON.stringify(budgetOverride)}`, root);
+	}
+	trace(by, budgetOverride === null ? "default(null)" : JSON.stringify(budgetOverride), root);
+}
+
+/** 当前落盘来源署名（无参查询显示用）。 */
+export function budgetOverrideSource(): string {
+	return lastBy;
+}
+
+/** 测试复位：内存回 null + 删状态文件（root 由调用方注入隔离）。 */
+export function resetBudgetOverrideForTest(root = resolveStateRoot()): void {
+	budgetOverride = null;
+	lastBy = "default";
+	lastStamp = undefined;
+	try {
+		unlinkSync(budgetOverrideFilePath(root));
+	} catch { /* absent is the goal state */ }
+}
+
+/** 测试复位·仅内存（模拟新进程拿同一份盘）：内存回 null，文件保留。 */
+export function resetBudgetOverrideMemoryForTest(): void {
+	budgetOverride = null;
+	lastBy = "default";
+	lastStamp = undefined;
+}
+
 export function getBudgetOverride(): BashBudgetOverride | null {
 	return budgetOverride;
-}
-
-/** 运行时写入（/budget 命令与测试面共用）。 */
-export function setBudgetOverride(v: BashBudgetOverride | null): void {
-	budgetOverride = v;
-}
-
-/** 测试复位：回 null（测试间互不泄漏）。 */
-export function resetBudgetOverrideForTest(): void {
-	budgetOverride = null;
 }
 
 /** 次数维有效上限（读取层）：override off → 无闸（"off"）；数值 → 该值；否则 cfg.budget。 */
@@ -451,13 +631,13 @@ export function budgetStatusText(params: {
 	return `bash 预算闸：${countPart} · ${timePart}`;
 }
 
-/** /budget 改额回执一行（改了什么/生效范围/恢复方式）。 */
+/** /budget 改额回执一行（改了什么/生效范围/恢复方式；持久化单 2026-12-08：落盘表述替换「不落盘」）。 */
 export function budgetSetText(override: BashBudgetOverride | null): string {
-	if (override === null) return "bash 预算闸已恢复默认（次数 3/回合 · 时间 60s/警戒 30s）——本回合立即生效；不落盘，重启亦回默认";
+	if (override === null) return "bash 预算闸已恢复默认（次数 3/回合 · 时间 60s/警戒 30s）——本回合立即生效；已落盘，重启/切窗仍生效";
 	const parts: string[] = [];
 	if (override.count === "off") parts.push("次数维关闭");
 	else if (typeof override.count === "number") parts.push(`次数改为 ${override.count}/回合`);
 	if (override.timeMs === "off") parts.push("时间维关闭");
 	else if (typeof override.timeMs === "number") parts.push(`时间改为 ${Math.round(override.timeMs / 1000)}s`);
-	return `bash 预算闸已调整：${parts.join("、")}——本回合立即生效，跨回合持续；/budget on 恢复默认（不落盘，重启亦回默认）`;
+	return `bash 预算闸已调整：${parts.join("、")}——本回合立即生效，跨回合持续；/budget on 恢复默认（已落盘，重启/切窗仍生效）`;
 }

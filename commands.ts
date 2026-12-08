@@ -45,6 +45,8 @@ import {
 	getBudgetOverride,
 	parseBudgetArgs,
 	setBudgetOverride,
+	initBudgetOverrideFromDisk,
+	refreshBudgetOverrideFromDisk,
 	type BashBudgetOverride,
 } from "./domain/bash-budget.ts";
 import {
@@ -771,13 +773,14 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 	});
 
 	// bash 预算闸运行时开关（2026-12-01 拍板：闸门降级为可选项）：/budget 查询/
-	// off/on/改额。状态存进程内单例（domain/bash-budget.ts getBudgetOverride，
-	// 不落盘，重启回默认，与 /unattended 同款知情默认）；override 是读取层分支，
+	// off/on/改额。状态存单例（domain/bash-budget.ts getBudgetOverride）；持久化单
+	// 2026-12-08：落盘 `<state-root>/budget.json`（甲方案仿 unattended）——set 写盘、
+	// init 读盘为真值、tick mtime 低频重读跨进程可见；override 是读取层分支，
 	// 拦截面状态机主体不动（红线）。本回合立即生效；跨回合持续（reset 只重置计数，
 	// 不清 override）。
 	pi.registerCommand("budget", {
 		description:
-			"Bash budget gate runtime control: /budget shows state; off = both dims off; on = defaults (3/turn, 60s, warn 30s); N = count/turn; N Ms = count + time; count|time off|on|N. Not persisted — resets on restart",
+			"Bash budget gate runtime control: /budget shows state; off = both dims off; on = defaults (3/turn, 60s, warn 30s); N = count/turn; N Ms = count + time; count|time off|on|N. Persisted to budget.json — survives restart and window switch",
 		handler: async (args, ctx) => {
 			const raw = args ?? "";
 			const plan = parseBudgetArgs(raw);
@@ -795,8 +798,8 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 				}), "info");
 				return;
 			}
-			// set 形态：空 override = on（恢复默认 → null）；否则合并进现有 override
-			//（单维 on = 清该维，其余维不动）。
+				// set 形态：空 override = on（恢复默认 → null，存储归一为 null）；否则合并进现有 override
+			//（单维 on = 清该维，其余维不动）。setBudgetOverride 同步落盘（甲方案）。
 			if (Object.keys(plan.override).length === 0) {
 				setBudgetOverride(null);
 			} else {
