@@ -792,9 +792,10 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			const sessionFile = sessionFileForRow(r);
 			const contractOpen = Boolean(r.dispatched);
 			const outCount = pt ? pt.outstandingDownlink : 0;
-			// dqfix 单（2026-12-08）：已退/已关行不再计 pending（p1-reconcile-scope 残影——
-			// 关闭 tab 的 unacked 投影刻意保留（projection.ts close 注释），但计数/渲染面
-			// 必须归零：义务未清走挂账区，不在待处置列复活。
+			// dqfix unit (2026-12-08): exited/closed rows no longer count as pending
+			// (p1-reconcile-scope ghost - the projection deliberately keeps unacked on
+			// close, but the count/render face must zero them: a dead tab's obligations
+			// surface via the debt zone, not the pending column).
 			const terminalRow = TERMINAL_TAB_STATUS.has(r.status);
 			let inCount = contractOpen && pending?.kind === "结论" ? 1 : 0;
 			let inQuestions = pending?.kind === "提问" ? 1 : 0;
@@ -2105,14 +2106,15 @@ export default function boardExtension(pi: ExtensionAPI) {
 	const tick = async (): Promise<void> => {
 		// 自动档无主快照 GC（补录二十）：默认关（env 未设零开销）；1h 节流
 		maybeAutoGcSnapshots(debugLogger("[pi-tab-orchestra snapshot-gc]"));
-		// B 单 §2.3：队列出队机械执行（fire-and-forget，不打断 tick）。
-		// 2026-12-08 dqfix 单：错误不再只进 PI_PPS_DEBUG 日志——落 dir-queue
-		// drain-error 事件（事件面默认可见），「drain 没跑」与「drain 跑了但坏」
-		// 从此可区分（曾因三层静默吞错，25 分钟冻结只能靠 mtime 考古）。
+		// B unit 2.3: queue drain, mechanical, fire-and-forget, never breaks the tick.
+		// dqfix unit (2026-12-08): errors no longer land only in PI_PPS_DEBUG logs -
+		// a dir-queue drain-error event is emitted (visible by default), so
+		// "drain never ran" and "drain ran but broke" are distinguishable (a 25-min
+		// freeze was previously only diagnosable via mtime archaeology).
 		void runQueuedDrain().catch((e) => {
 			try {
 				emitEvent({ type: "system", subtype: "dir-queue", action: "drain-error", note: e instanceof Error ? e.message : String(e), by: "agent:dir-queue" }, {});
-			} catch { /* 事件面不可用：降级 debug */ }
+			} catch { /* event face unavailable: fall back to debug log */ }
 			logGateDebug(`dir-queue drain failed: ${e instanceof Error ? e.message : String(e)}`);
 		});
 		// 归属上下文 TTL 刷新（单 13）：到期才真刷新，成本一次时间比较

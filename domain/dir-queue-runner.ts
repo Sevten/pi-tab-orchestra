@@ -78,7 +78,8 @@ export async function probeHolderIdle(sessionId: string): Promise<boolean | null
 	return null;
 }
 
-/** 队列 drain 单拍（fire-and-forget 由 tick 调用；异常静默不打断 tick）。 */
+/** Queue drain tick (fire-and-forget from the board tick; errors surface via
+ *  the dir-queue drain-error event face, the tick itself is never interrupted). */
 export async function runQueueDrain(deps: QueueDrainDeps): Promise<{ dequeued: QueueEntry[]; marked: QueueEntry[]; dropped: QueueEntry[] }> {
 	const now = deps.now ?? Date.now;
 	const q = readQueue();

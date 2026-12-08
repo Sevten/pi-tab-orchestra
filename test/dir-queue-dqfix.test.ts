@@ -12,6 +12,7 @@
 import assert from "node:assert/strict";
 import { test, beforeEach, afterEach } from "node:test";
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync, readdirSync, existsSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readQueue, writeQueue } from "../domain/dir-queue.ts";
@@ -69,7 +70,9 @@ test("dqfix·wiring: enqueue -> one production drainQueues tick dequeues + dir-q
 	const { ctlSocketPath } = await import("../domain/snapshot.ts");
 	const net = await import("node:net");
 	const sockPath = ctlSocketPath("s1");
-	mkdirSync(join(tmp, "ctl"), { recursive: true });
+	// create the CTL dir (STATE_ROOT-captured at import time, may differ from tmp
+	// under the suite runner) - listen on a missing dir fails hard.
+	mkdirSync(dirname(sockPath), { recursive: true });
 	try { rmSync(sockPath, { force: true }); } catch { /* not present */ }
 	const srv = net.createServer((sock) => {
 		sock.on("data", () => {
