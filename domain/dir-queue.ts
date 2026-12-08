@@ -77,16 +77,15 @@ export function readQueue(root = resolveStateRoot()): QueueFile {
 	}
 }
 
-/** 原子写（tmp + rename）：中途崩溃不留半文件。 */
+/** 原子写（tmp + rename）：中途崩溃不留半文件。写失败不再静默——抛给调用方
+ *  （2026-12-08 dqfix 单：曾因静默吞掉 rename 失败，drain 跑了但 mtime 冻结，
+ *  「没跑」与「跑了写不进」不可区分；drain 侧 catch 已落 drain-error 事件，
+ *  tick 不会被打断）。 */
 export function writeQueue(q: QueueFile, root = resolveStateRoot()): void {
-	try {
-		mkdirSync(root, { recursive: true });
-		const tmp = `${queuePath(root)}.tmp`;
-		writeFileSync(tmp, JSON.stringify(q, null, 1) + "\n");
-		renameSync(tmp, queuePath(root));
-	} catch {
-		/* 写失败静默：队列是加速面不是账本真源（出队可重派，丢单可见于工具回执缺失） */
-	}
+	mkdirSync(root, { recursive: true });
+	const tmp = `${queuePath(root)}.tmp`;
+	writeFileSync(tmp, JSON.stringify(q, null, 1) + "\n");
+	renameSync(tmp, queuePath(root));
 }
 
 /* ------------------------------------------------------------------ */
