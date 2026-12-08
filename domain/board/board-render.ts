@@ -1657,13 +1657,38 @@ const CHANGE_SEG_MAX = 80;
 export function boardChangeSegments(
 	records: TabRecord[],
 	ownership?: OwnershipSummary,
-	opts?: { homeProject?: string; registryPath?: string; countingUnavailable?: string },
+	opts?: {
+		homeProject?: string;
+		registryPath?: string;
+		countingUnavailable?: string;
+		/** Anomaly face context: the ⚠ phase suffix in the row segment must be
+		 *  computed with the same inputs as the rendered phase (I2: judgment and
+		 *  render same-source) — anomaly labels keep moving the key even for
+		 *  seat-excluded rows (self-caused exclusion unit, negative lock). */
+		anomalyLabels?: Set<string>;
+		anomalyWindows?: AnomalyWindowContext;
+		/** Self-caused exclusion (unit 2026-12-09): rows dispatched by the caller's
+		 *  own seat do not contribute to the change key — neither the row segments
+		 *  NOR the counter segments (a worker row appearing must not flip live:N).
+		 *  Rows stay rendered; only the change key ignores them. */
+		excludeSessionIds?: ReadonlySet<string>;
+	},
 ): BoardChangeSegments {
+	// Self-caused exclusion: seat-dispatched rows leave the change key, EXCEPT
+	// rows carrying a real change the PM must see — anomaly face (⚠) or an
+	// obligation (pending delivery / ⚑ question / disposition debt). Those are
+	// not "the dispatch's own consequence" and keep waking (supplementary
+	// taskbook ② negative lock).
+	const excluded = (r: TabRecord): boolean =>
+		Boolean(r.sessionId && opts?.excludeSessionIds?.has(r.sessionId) &&
+			!isAnomalousRow(r, { ...(opts?.anomalyLabels ? { anomalyLabels: opts.anomalyLabels } : {}), ...(opts?.anomalyWindows ? { anomalyWindows: opts.anomalyWindows } : {}) }) &&
+			!hasRowObligation(r));
+	const keyRecords = opts?.excludeSessionIds?.size ? records.filter((r) => !excluded(r)) : records;
 	const wl = windowHeldLabels(ownership);
 	const live: TabRecord[] = [];
 	const debt: TabRecord[] = [];
 	const history: TabRecord[] = [];
-	for (const r of records) {
+	for (const r of keyRecords) {
 		if (!isLiveOrDebtRow(r)) history.push(r);
 		else if (isWindowZoneRow(r, wl)) live.push(r);
 		else if (r.status === "running" && wl && !hasRowObligation(r)) history.push(r);
@@ -1672,7 +1697,7 @@ export function boardChangeSegments(
 	const stable = (list: TabRecord[]): string[] =>
 		list
 			.map((r) => {
-				const phase = `${mechPhaseOf(r)}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}${isAnomalousRow(r) ? " · ⚠异常" : ""}`;
+				const phase = `${mechPhaseOf(r)}${(r as { registryMissing?: boolean }).registryMissing ? "（投影缺失）" : ""}${isAnomalousRow(r, { ...(opts?.anomalyLabels ? { anomalyLabels: opts.anomalyLabels } : {}), ...(opts?.anomalyWindows ? { anomalyWindows: opts.anomalyWindows } : {}) }) ? " · ⚠异常" : ""}`;
 				// 瘦身列集（pm-row-minimal 单）：他会话管家行只留标签|状态（工作列已不渲染，
 				// 同步不进键——状态不变则指纹不变）。
 				let cols: string;

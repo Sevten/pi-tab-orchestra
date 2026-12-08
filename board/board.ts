@@ -1353,19 +1353,26 @@ class BoardState {
 					]
 				: mergedScoped;
 		// ③ model（I2 判变与渲染同源）：行集/三区/头部计数/判变段一次算齐。
-		// P0 self-wake guard: own rows are visible but never a "world change". Legacy
-		// snapshot rows may lack sessionId, so collect own labels from the projection too.
+		// P0 self-wake guard + seat exclusion (self-caused change exclusion unit,
+		// 2026-12-08): the change key ignores the caller's own rows AND every row
+		// dispatched by the caller's PM SEAT (seat lineage, not one sessionId) —
+		// a worker row appearing/flipping is the dispatch's own consequence, zero
+		// news for the PM. Anomaly/obligation rows are NOT excluded: they are real
+		// changes and keep waking the PM (they re-enter the key via their own
+		// anomaly/debt segments below — see test/seat-exclusion.test.ts).
+		// Rows stay rendered; only the change key ignores them.
+		const seatExclude = caller.seatExclude ?? caller.selfExclude;
 		const selfLabels = new Set<string>();
-		if (caller.selfExclude?.size) {
+		if (seatExclude?.size) {
 			for (const t of collected.projection?.tabs.values() ?? []) {
-				if (t.sessionId && caller.selfExclude.has(t.sessionId)) selfLabels.add(t.tab);
+				if (t.sessionId && seatExclude.has(t.sessionId)) selfLabels.add(t.tab);
 			}
-			for (const r of mergedFinal) if (r.sessionId && caller.selfExclude.has(r.sessionId)) selfLabels.add(r.label);
+			for (const r of mergedFinal) if (r.sessionId && seatExclude.has(r.sessionId)) selfLabels.add(r.label);
 		}
 		const modelInput: BoardModelInput = {
 			records: mergedFinal,
 			...bundle.inputs,
-			...(caller.selfExclude?.size ? { excludeChangeSessionIds: caller.selfExclude } : {}),
+			...(seatExclude?.size ? { excludeChangeSessionIds: seatExclude } : {}),
 			...(selfLabels.size ? { excludeChangeLabels: selfLabels } : {}),
 		};
 		const model = buildBoardModel(modelInput);
