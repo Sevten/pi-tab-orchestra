@@ -89,7 +89,7 @@ test("detector: normal completion returns null (stop reason absent)", () => {
 	const r = reading(
 		sessionBody([
 			{ id: "u1", p: null, role: "user", text: "task" },
-			{ id: "a1", p: "u1", role: "assistant", text: "done\nkind: 结论" },
+			{ id: "a1", p: "u1", role: "assistant", text: "plain final reply" },
 		]),
 	);
 	assert.equal(detectAbnormalTurnEnd(r), null);

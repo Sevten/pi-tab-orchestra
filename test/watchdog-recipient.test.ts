@@ -204,10 +204,10 @@ test("PM 收件人解析未命中：registry 有 origin 但邮箱地址表里没
 /* ④ 既有五信号语义不破                                                */
 /* ------------------------------------------------------------------ */
 
-test("信号面清单：五信号 + 矩阵 A6/A7（状态提醒类不得复活）", () => {
+test("信号面清单：五信号 + 矩阵 A6/A7 + abn-turn-end（状态提醒类不得复活）", () => {
 	assert.deepEqual(
 		[...WATCHDOG_SIGNAL_KINDS].sort(),
-		["err-burst", "out-stuck", "output-repetition", "provider-error", "tool-loop", "tool-void-burst", "turn-hung"].sort(),
+		["abn-turn-end", "err-burst", "out-stuck", "output-repetition", "provider-error", "tool-loop", "tool-void-burst", "turn-hung"].sort(),
 	);
 });
 
