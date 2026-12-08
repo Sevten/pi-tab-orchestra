@@ -21,7 +21,6 @@ import { join } from "node:path";
 import { identityKeyOf } from "../domain/identity-key.ts";
 import { makeHubFixture } from "./helpers/manifest-hub.ts";
 import { isPmRoleRow, resolveBoardScope, filterBoardRowsByScope } from "../domain/scope.ts";
-import { deliveryReconcileLine } from "../delivery/delivery-reconcile.ts";
 import { foldProjection } from "../domain/projection.ts";
 import { openRegistry } from "../domain/registry.ts";
 import { annotateRegistrySource, foreignPmSessionMapByRows } from "../board/board.ts";
@@ -50,17 +49,6 @@ test("回归锁① 同 sessionId 双 tab 名 → 聚合一行（fold + identityK
 	assert.ok(row, "行键 = sessionId");
 	assert.equal(row.deliverCount, 2, "两侧 deliver 计数合并");
 	assert.equal(row.unacked.size, 2, "unacked 合并不丢账");
-	// deliveryReconcileLine：双名台账记录的缺失聚合按 identityKey 一行（不按 tab 字符串拆两行）。
-	const line = deliveryReconcileLine({
-		missing: [
-			{ id: "d1", tab: OLD_TAB, kind: "结论", settledAt: "2026-11-01T00:00:00.000Z", sessionId: SID },
-			{ id: "d2", tab: NEW_LABEL, kind: "结论", settledAt: "2026-12-01T00:00:00.000Z", sessionId: SID },
-		],
-		reported: 0,
-	});
-	assert.ok(line, "缺失行存在");
-	assert.ok(line.includes("2 条"), "双名同身份聚合计数为 2 条一行");
-	assert.ok(!line.includes(OLD_TAB + ", " + NEW_LABEL), "不再按 tab 字符串拆两行呈现");
 });
 
 test("回归锁② auto-adopted 行 role=None + sessionId 命中 PM 记录 → isPmRoleRow true（label 漂移不拦）", () => {

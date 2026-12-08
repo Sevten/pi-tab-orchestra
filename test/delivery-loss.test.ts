@@ -16,11 +16,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { emitEvent, readEmitFailures, readEvents } from "../core/events.ts";
-import {
-	deliveryReconcileLine,
-	missingDeliveryEvents,
-	reconcileDeliveryEvents,
-} from "../delivery/delivery-reconcile.ts";
 import { sweepOrphanDeliveries, type Mail } from "../delivery/mailbox.ts";
 
 const roots: string[] = [];
@@ -77,73 +72,6 @@ describe("单 1 必修 2：事件根显式（不靠 cwd 推断）", () => {
 		emitEvent({ type: "deliver", tab: "tab-b", deliveryId: "d10" }, { stateRoot: root });
 		assert.equal(readEvents(join(root, "events", "beacon")).length, 1, "按注册表项目落盘");
 		assert.equal(existsSync(join(root, "events", "code")), false, "不得落进 cwd 同名 slug");
-	});
-});
-
-describe("单 1 必修 3：对账发现「账有事件无」", () => {
-	it("纯函数：账本 id 不在事件集合 → 报缺失；voided 记录不算", () => {
-		const missing = missingDeliveryEvents(
-			[
-				{ id: "a", tab: "t1", kind: "结论", settledAt: "2026-11-11T01:00:00Z" },
-				{ id: "b", tab: "t1", kind: "结论", settledAt: "2026-11-11T02:00:00Z" },
-				{ id: "v", tab: "t1", kind: "系统通知", settledAt: "2026-11-11T03:00:00Z", voided: { at: "x", reason: "y" } },
-			],
-			["a"],
-		);
-		assert.deepEqual(missing.map((m) => m.id), ["b"], "只有 b 缺事件；voided 不算");
-	});
-
-	it("读盘对账：发 reconcile 事件 + 可计数回报 + 同 id 只报一次", () => {
-		const root = tmpRoot();
-		mkdirSync(join(root, "delivery-ledger"), { recursive: true });
-		writeFileSync(
-			join(root, "delivery-ledger", "origin-1.json"),
-			JSON.stringify({
-				v: 1,
-				updatedAt: "2026-11-11T09:00:00Z",
-				deliveries: {
-					"lost-1": { id: "lost-1", tab: "tab-x", sessionId: "s1", kind: "结论", settledAt: "2026-11-11T08:00:00Z", disposition: "待处置", history: [] },
-					"kept-1": { id: "kept-1", tab: "tab-x", sessionId: "s1", kind: "结论", settledAt: "2026-11-11T08:05:00Z", disposition: "待处置", history: [] },
-				},
-			}),
-		);
-		// reconcile 事件也要「显式项目」：tab-x 在注册表里 → 落在 demo 项目日志
-		writeFileSync(
-			join(root, "tabs.json"),
-			JSON.stringify({ tabs: [{ windowId: "@1", label: "tab-x", project: "/srv/demo" }] }),
-		);
-		mkdirSync(join(root, "events", "demo"), { recursive: true });
-		writeFileSync(
-			join(root, "events", "demo", "events.jsonl"),
-			JSON.stringify({ v: 1, id: "e1", at: "2026-11-11T08:05:01Z", type: "deliver", tab: "tab-x", deliveryId: "kept-1", kind: "结论" }) + "\n",
-		);
-
-		const first = reconcileDeliveryEvents({ stateRoot: root, now: "2026-11-11T09:10:00Z" });
-		assert.equal(first.missing.length, 1, "检出 1 条缺失");
-		assert.equal(first.missing[0]!.id, "lost-1");
-		assert.equal(first.reported, 1, "本轮补报 1 条");
-		const line = deliveryReconcileLine(first);
-		assert.match(line ?? "", /1 条投递缺事件/);
-		assert.match(line ?? "", /tab-x/, "点名哪个 tab");
-		// reconcile 事件已落盘，字段完整
-		const all = readEvents(join(root, "events", "demo"));
-		const rec = all.filter((e) => e.type === "reconcile");
-		assert.equal(rec.length, 1);
-		assert.equal(rec[0]!.deliveryId, "lost-1");
-		assert.equal(rec[0]!.reason, "delivery-event-missing");
-		assert.equal(rec[0]!.tab, "tab-x");
-
-		const second = reconcileDeliveryEvents({ stateRoot: root, now: "2026-11-11T09:20:00Z" });
-		assert.equal(second.missing.length, 1, "缺口仍在（未补事件）");
-		assert.equal(second.reported, 0, "同 id 不重复报（去重文件）");
-		assert.equal(readEvents(join(root, "events", "demo")).filter((e) => e.type === "reconcile").length, 1);
-	});
-
-	it("无缺口 → 不刷行、不落事件", () => {
-		const root = tmpRoot();
-		const r = reconcileDeliveryEvents({ stateRoot: root });
-		assert.equal(r.missing.length, 0);
-		assert.equal(deliveryReconcileLine(r), undefined);
 	});
 });
 

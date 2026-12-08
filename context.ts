@@ -90,6 +90,10 @@ export interface ExtensionState {
 	lastDeliveredText?: string;
 	/** 派遣上下文回带单②（2026-11-25）：本 tab 最后认领的 downlink id（in-reply-to 取数）。 */
 	lastClaimedDownlinkId?: string;
+	/** DSM M3: accept-time entries index per downlink id (ACCEPTED face). */
+	downlinkAcceptIndex?: Record<string, number>;
+	/** DSM M3: accepted text per downlink id (LANDED scan source). */
+	downlinkAcceptText?: Record<string, string>;
 	/** 直接对话过的 tab：懒注入已退役，标记保留为空（P3 删除）。 */
 	directTalkTabs: Set<string>;
 	/** 无提问路由时的投递呈现序号（与 @n 路由编号分开计数）。 */
