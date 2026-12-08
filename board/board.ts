@@ -553,13 +553,13 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		now: now.getTime(),
 		freshCutoffMs: resolveRecentWindowMs(process.env),
 	});
-	// 本会话行窗 id 回填（board-assembly-regression 单②）：spawn 前本会话行可能在
-	// ownership 刷新之前渲染（refreshOwnershipContext fire-and-forget 未落地），
-	// windowIdByLabel 无本行 → 归属判定 verdict=fresh，行进历史区而非活窗区——
-	// spawn 后首拍看板新工人行缺失（实证，见 docs/DESIGN-final 对应拍板）。本会话窗 id 由 TMUX_PANE 自证：
-	// 取数层回填行 windowId + ownership.windowIdByLabel 补本行映射，归属判定
-	// verdict 即 window（活窗区），与 registry 现势对齐（不猜不硬编：TMUX_PANE
-	// 缺失/registry 无本窗行/快照集合无此行 = 不动）。
+	// 本会话行窗 id 回填（board-assembly-regression 单②沿革；identity-key-closure
+	// 单键化）：spawn 前本会话行可能在 ownership 刷新之前渲染（refreshOwnershipContext
+	// fire-and-forget 未落地），windowIdBySessionId 无本行 → 归属判定 verdict=fresh，
+	// 行进历史区而非活窗区——spawn 后首拍看板新工人行缺失（实证）。本会话窗 id 由
+	// TMUX_PANE 自证：取数层回填行 windowId + ownership.windowIdBySessionId 补本行
+	// 映射（键 = sessionId），归属判定 verdict 即 window（活窗区），与 registry 现势
+	// 对齐（不猜不硬编：TMUX_PANE 缺失/registry 无本窗行/快照集合无此行 = 不动）。
 	const pane = process.env.TMUX_PANE;
 	if (pane?.startsWith("%") && ownership?.available) {
 		// registry 现势 label→windowId 补全（board-assembly-regression 单②终稿）：
@@ -600,7 +600,8 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	//    呈现，看板标签与 tmux 窗名逐字符一致；registry label 失真时仍显示窗名真值）。
 	// tmux 不可用 / 视图未供 → 保守跳过（行为同旧版，不据空事实清账）。
 	const liveness = cachedLivenessView();
-	let windowNameByLabel = new Map<string, string>();
+	// Display-only alias map (windowId -> live window name); not a judgment face.
+	const windowNameByLabel = new Map<string, string>();
 	if (liveness?.available) {
 		const invalidated = new Set(liveness.invalidatedLabels);
 		for (const r of annotated.records) {

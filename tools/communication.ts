@@ -52,7 +52,7 @@ import {
 } from "../questions/questions.ts";
 import { findDeadTabIdentity, readAllTabEvents, formatDeadTabMessage, DEAD_TAB_ADVICE } from "../domain/dead-tab-lookup.ts";
 import { resolveTabAddress, type AddressableRow } from "../domain/tab-address.ts";
-import { resolveLiveTargetFromSystem, livenessViewFromSystem } from "../domain/reconcile-core.ts";
+import { livenessViewFromSystem } from "../domain/reconcile-core.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 
 import { resolveStateRoot } from "../domain/dispositions.ts";

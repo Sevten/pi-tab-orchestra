@@ -16,7 +16,7 @@
 import { type TabRecord, type TabStatus } from "./board/board-render.ts";
 import { parseListWindows } from "../infra/tabs.ts";
 import { livenessViewFromListWindowsOutput as adapterViewFromOutput, livenessViewFromSystem as adapterViewFromSystem } from "../infra/tmux-adapter.ts";
-import { buildLivenessView, resolveLiveTargetByLabel, type LivenessView, type LiveTargetResolution } from "./liveness.ts";
+import { buildLivenessView, type LivenessView } from "./liveness.ts";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR } from "./snapshot.ts";
 import { resolveStateRoot } from "./dispositions.ts";
 import { openRegistry, registryPath, type RegistryRowPhysicalKey, type TabRecord as RegRecord } from "./registry.ts";
@@ -47,20 +47,6 @@ function readRegistryRowsForLiveness(): Array<{ /** Layer-1 door type (gate 2 sc
 	} catch {
 		return [];
 	}
-}
-
-/**
- * ③ downlink 寻的事实化接线（寻的核在 liveness.resolveLiveTargetByLabel，
- * 纯函数）：读系统事实 → 按解析存活目标。tmux 不可用 → undefined（调用方
- * 回退既有路径，保守不据空事实拒绝）。
- */
-export function resolveLiveTargetFromSystem(
-	label: string,
-	root = resolveStateRoot(),
-): LiveTargetResolution | undefined {
-	const view = livenessViewFromSystem(root);
-	if (!view) return undefined;
-	return resolveLiveTargetByLabel(label, readRegistryRowsForLiveness(), view);
 }
 
 export const DEAD_REASON_DEFAULT =
