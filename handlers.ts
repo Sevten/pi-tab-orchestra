@@ -122,7 +122,8 @@ import {
 } from "./domain/violation-state.ts";
 import { deliverOnSettle, findOriginSessionFile, selfDeliverSuppressed } from "./delivery/delivery.ts";
 import { homedir } from "node:os";
-import { processDownlinkTx, writePendingMarker, writeConfirmMarker, writeRevokeMarker, reconcilePendingMarkers, downlinkAlreadyInjected } from "./delivery/downlink-transaction.ts";
+import { processDownlinkTx, writeConfirmMarker, writeRevokeMarker, downlinkAlreadyInjected, messageTextInEntries } from "./delivery/downlink-transaction.ts";
+import { recordDeliveryTransition } from "./domain/delivery/ledger.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
 import { releaseSessionLock } from "./domain/liveness.ts";
 import {
@@ -1325,7 +1326,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				}
 				const taken = takeDownlink(s.mailboxDir, dl.id);
 				if (taken) {
-					piSend(() => pi.sendUserMessage(formatDownlinkMessage(taken), { deliverAs: "followUp" }));
+					piSend(() => pi.sendUserMessage(`${formatDownlinkMessage(taken)}\n\n[delivery accept:${taken.id}]`, { deliverAs: "followUp" }));
 				}
 			}
 		}
@@ -1385,6 +1386,32 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			const routed = await routeInteractiveInput(event.text, ctx);
 			if (routed) return routed;
 		}
+	// DSM M3 ACCEPTED face (pure observer merged into THIS handler: pi input
+	// handlers registered later override earlier returns - a second handler
+	// returning undefined would erase a handled verdict). dl-pending is
+	// retired: ACCEPTED is an event-ledger fact via the `input` event
+	// (source === "extension"; evidence: docs/archive/dsm-input-event-timing.md).
+	if (event.source === "extension") {
+		const acceptMatch = /\[delivery accept:([A-Za-z0-9._-]+)\]/.exec(event.text);
+		if (acceptMatch) {
+			const acceptId = acceptMatch[1] as string;
+			try {
+				const entries = ctx.sessionManager.getEntries() as EntryLike[];
+				s.downlinkAcceptIndex = s.downlinkAcceptIndex ?? {};
+				s.downlinkAcceptText = s.downlinkAcceptText ?? {};
+				if (s.downlinkAcceptIndex[acceptId] === undefined) {
+					s.downlinkAcceptIndex[acceptId] = entries.length;
+					s.downlinkAcceptText[acceptId] = event.text;
+				}
+				recordDeliveryTransition(
+					{ deliveryId: acceptId, from: "CLAIMED", to: "ACCEPTED", by: "worker:input-hook", direction: "down", kind: "downlink" },
+					{ stateRoot: resolveStateRoot() },
+				);
+			} catch (err) {
+				debugLog("[pi-tab-orchestra]", `downlink accept transition failed: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		}
+	}
 		// 任何来路的消息（人打/注入）都算活动：自退计时重置
 		s.idleWatchdog?.touch();
 		refreshIdleStatus();
@@ -1643,14 +1670,32 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	pi.on("agent_start", () => snap()?.onAgentStart());
 	// 纪律回顾全量退役（2026-11-23 拍板）：旧「回合开头回顾」独立起卡与后续挂尾形态均已
 	// 退役——bash 硬闸拒绝 + bash_budget_exempt 豁免已是强制反思点，事后软提醒噪声 > 信号。
-	// 注入事务化（2026-11-20 事故单）②：注入后机械核销——消息落地进入本回合
-	// 时，把 pending 标记升级为 confirm（幂等：已 confirm 跳过）。零 LLM，
-	// 下轮 tick 的 mayReinject 门/重注入判定据此不再误判为未注入。
+	// DSM M3: ACCEPTED face — the `input` event with source === "extension"
+	// IS pi's acceptance of a downlink into its followUp queue (evidence:
+	// docs/archive/dsm-input-event-timing.md). We track the accept-time
+	// DSM M3: LANDED face — at agent_start, scan the session entries from the
+	// accept-time index for the accepted text; landed -> LANDED transition.
+	// The settle (dl-confirm + file delete) stays with the poll tick (fact ->
+	// ledger, never ahead).
 	pi.on("agent_start", (_event, ctx) => {
 		try {
-			reconcilePendingMarkers(pi, () => ctx.sessionManager.getEntries() as EntryLike[]);
+			const entries = ctx.sessionManager.getEntries() as EntryLike[];
+			const accept = s.downlinkAcceptIndex ?? {};
+			const texts = s.downlinkAcceptText ?? {};
+			for (const [id, fromIdx] of Object.entries(accept)) {
+				if (fromIdx < 0) continue;
+				const rec: string | undefined = texts[id];
+				if (!rec) continue;
+				if (messageTextInEntries(entries, rec, fromIdx)) {
+					recordDeliveryTransition(
+						{ deliveryId: id, from: "ACCEPTED", to: "LANDED", by: "worker:landed-scan", direction: "down", kind: "downlink" },
+						{ stateRoot: resolveStateRoot() },
+					);
+					delete accept[id];
+				}
+			}
 		} catch (err) {
-			debugLog("[pi-tab-orchestra]", `downlink confirm reconcile failed: ${err instanceof Error ? err.message : String(err)}`);
+			debugLog("[pi-tab-orchestra]", `downlink landed scan failed: ${err instanceof Error ? err.message : String(err)}`);
 		}
 	});
 	// M3 传声筒计数（补录六十二拍板，信息层——红线：永不进 watchdog 告警五信号）：
@@ -2072,7 +2117,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		onDownlink(dl) {
 			// 派遣上下文回带单②（2026-11-25）：轮询路径认领即登记，settle 回执盖 inReplyTo。
 			s.lastClaimedDownlinkId = dl.id;
-			// **注入优先**（补录四十五硬纪律）+ 注入事务化（2026-11-20 事故单）：
+			// **注入优先**（补录四十五硬纪律，顺序锁不变）+ 注入事务化（2026-11-20 事故单）：
 			// 返回 "consumed" 才删队列文件（mailbox tick）；"retry" = 文件保留
 			// 下一 tick 幂等重注入（downlinkId 去重防双投，mayReinject 门防
 			// 队列重复灌副本）。注入失败/被 compaction 吞不再永久丢失。
@@ -2084,8 +2129,11 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					processDownlinkTx(dl, {
 						getEntries: () => (s.lastCtx?.sessionManager.getEntries() as EntryLike[] | undefined) ?? [],
 						inject: (envelope) =>
-							piSendStale(() => pi.sendUserMessage(formatDownlinkMessage(envelope), { deliverAs: "followUp" })),
-						appendPending: (id, text) => piSendStale(() => writePendingMarker(pi, id, text)),
+							// DSM M3: append the accept marker so the `input` observer can
+							// pin this delivery id's ACCEPTED transition (and the accept-time
+							// entries index for the LANDED scan). The marker is machine noise
+							// to the LLM (single bracketed line, below the payload).
+							piSendStale(() => pi.sendUserMessage(`${formatDownlinkMessage(envelope)}\n\n[delivery accept:${envelope.id}]`, { deliverAs: "followUp" })),
 						appendConfirm: (id) => piSendStale(() => writeConfirmMarker(pi, id)),
 						discard: () => {}, // 删除由 mailbox tick 在 consumed 后执行
 						pending: () => true, // 文件仍在（tick 正在处理它）；重注入去重靠 pending 标记 + mayReinject 门
@@ -2102,6 +2150,17 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					}).state === "consumed"
 						? "consumed"
 						: "retry";
+
+			// DSM M3 CLAIMED face (AFTER the injection - order lock): the worker
+			// extension took this delivery off the mailbox. WRITTEN -> CLAIMED.
+			// Re-claims of a reinjected copy are rejected by the transition table
+			// (illegal transition, state stays CLAIMED) - first claim advances.
+			try {
+				recordDeliveryTransition(
+					{ deliveryId: dl.id, from: "WRITTEN", to: "CLAIMED", by: "worker:poll-claim", direction: "down", kind: "downlink" },
+					{ stateRoot: resolveStateRoot() },
+				);
+			} catch { /* ledger unavailable: the ACCEPTED/LANDED faces below still work */ }
 			} catch (err) {
 				// 僵尸自毙（2026-11-21 修复单）：processDownlinkTx 的 getEntries 等
 				// 访问旧 ctx 抛 stale 特征错 = 本实例的运行时已被替换，继续 tick

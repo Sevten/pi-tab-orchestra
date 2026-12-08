@@ -29,6 +29,8 @@ import { setDeliveryDrainDeps, setDeliveryRowSource } from "./board/board.ts";
 import type { DrainDeps as DrainDepsType } from "./domain/delivery/delivery-pipeline.ts";
 import { openRegistry } from "./domain/registry.ts";
 import { writeDownlink } from "./delivery/downlink.ts";
+import { recordDeliveryTransition } from "./domain/delivery/ledger.ts";
+import { resolveStateRoot } from "./domain/dispositions.ts";
 import { callCtl } from "./infra/ctl-socket.ts";
 import { ctlSocketPath } from "./domain/snapshot.ts";
 import { basename } from "node:path";
@@ -67,7 +69,7 @@ export default function (pi: ExtensionAPI) {
 			try {
 				const row = openRegistry().load().find((r) => r.label === payload.targetRef || r.tabId === payload.targetRef || r.sessionId === payload.targetSessionId);
 				if (!row?.sessionId) return { ok: false, message: `queued message target ${payload.targetRef} no longer resolvable` };
-				writeDownlink(
+				const dl = writeDownlink(
 					s.mailboxDir,
 					{
 						targetSessionId: row.sessionId,
@@ -76,6 +78,13 @@ export default function (pi: ExtensionAPI) {
 						...(payload.task ? { task: true } : {}),
 						at: new Date().toISOString(),
 					},
+				);
+				// Link the delivery id (P-number) to the downlink envelope id (bus id):
+				// the worker-side CLAIMED/ACCEPTED/LANDED faces run on the bus id, and
+				// this alias event makes the two id spaces one chain on the ledger.
+				recordDeliveryTransition(
+					{ deliveryId: dl.id, from: "QUEUED", to: "QUEUED", by: "agent:dispatch", direction: "down", kind: "downlink", aliasOf: id },
+					{ stateRoot: resolveStateRoot() },
 				);
 				return { ok: true, message: `delivered queued ${id}` };
 			} catch (err) {
