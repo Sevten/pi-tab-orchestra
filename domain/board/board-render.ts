@@ -1315,6 +1315,8 @@ export type BoardRenderOpts = {
  *  新 model 层 renderBoardText 委托同一核心，逐字符等价由结构保证（fuzz 套件锁死）。
  */
 import { readQueue, formatQueueEntry, type QueueEntry } from "../dir-queue.ts";
+import { deriveDeliverySnapshot } from "../delivery/ledger.ts";
+import { stalledDeliveries, formatStallLines } from "../delivery/stall-query.ts";
 import { probeDegradedNote as eventFaceProbeNote } from "../../core/event-probe.ts";
 import type { RegistryRowPhysicalKey } from "../registry.ts";
 
@@ -1588,6 +1590,13 @@ const indexCol = (label: string, row?: TabRecord): string => {
 	if (opts?.countingUnavailable) lines.push(`⚠ 计数不可用（台账不可读：${opts.countingUnavailable}）——待处置/待我回答计数不可信，不据此唤醒`);
 	// B 单 §2.4 队列行（B4：不进判变键，可显示不唤醒）：空队列零输出。
 	lines.push(...renderQueueLines(nowMs, opts?.tabIdByLabel instanceof Map ? opts.tabIdByLabel : undefined));
+	// DSM 悬置查询行（design §2.2，reconcile 吸收体）：同 id 停在同状态超 SLA
+	// → 看板行亮灯带状态名。信息层呈现（不新增 watchdog 信号——红线）。
+	try {
+		lines.push(...formatStallLines(stalledDeliveries([...deriveDeliverySnapshot().values()], nowMs)));
+	} catch {
+		/* 事件面不可用：悬置行静默（快照缓存/事件读失败不阻断看板） */
+	}
 	return lines.join("\n");
 }
 

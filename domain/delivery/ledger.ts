@@ -1,0 +1,98 @@
+/**
+ * ledger — delivery event ledger (DSM design 2026-12-08, section 2.1).
+ *
+ * The event stream is the single source of truth for delivery state; the
+ * ledger module is the production IO face:
+ *   - recordTransition: append one `delivery` transition line via the
+ *     production emitEvent path (per-project events root, additive).
+ *   - readDeliveryEvents: collect all `delivery` events for one id (all
+ *     slugs merged; delivery ids are globally unique across slugs).
+ *   - deriveDeliverySnapshot: replay all delivery events -> per-id records
+ *     (the queue snapshot cache is DERIVED from this, delete-and-rebuild).
+ *
+ * Purity boundary: everything here is either pure (helpers) or thin IO with
+ * injected clock/state-root; the event face itself stays the same
+ * events.jsonl family (line format additive).
+ */
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { emitEvent, fixedStateRoot, readEvents, resolveEventsRoot, DEGRADED_DIR_NAME, UNKNOWN_PROJECT_SLUG } from "../../core/events.ts";
+import {
+	replayDeliveries,
+	type DeliveryEvent,
+	type DeliveryEventEntry,
+	type DeliveryRecord,
+	type DeliveryState,
+} from "./state-machine.ts";
+
+export type { DeliveryEvent, DeliveryRecord, DeliveryState } from "./state-machine.ts";
+
+/** Append one delivery transition event through the production event face. */
+export function recordDeliveryTransition(
+	ev: Omit<DeliveryEvent, "at"> & { at?: string },
+	opts: { stateRoot?: string; project?: string; now?: () => string } = {},
+): void {
+	emitEvent(
+		{
+			type: "delivery",
+			...ev,
+			at: ev.at ?? (opts.now ? opts.now() : new Date().toISOString()),
+		} as never,
+		{ ...(opts.stateRoot ? { stateRoot: opts.stateRoot } : {}), ...(opts.project ? { project: opts.project } : {}) },
+	);
+}
+
+/** All slugs under the events root (skips degraded / unknown dirs). */
+function eventSlugs(stateRoot: string): string[] {
+	const eventsDir = join(resolveEventsRoot(undefined, stateRoot), "..");
+	try {
+		return readdirSync(eventsDir, { withFileTypes: true })
+			.filter((d) => d.isDirectory() && d.name !== DEGRADED_DIR_NAME && d.name !== UNKNOWN_PROJECT_SLUG)
+			.map((d) => d.name);
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * Read every `delivery` event across all project slugs (stream order per
+ * slug; slugs sorted for determinism). Delivery ids are globally unique, so
+ * a cross-slug merge is safe; ordering across slugs only matters within one
+ * id, and one id's events are all written by one dispatcher chain.
+ */
+export function readAllDeliveryEvents(opts: { stateRoot?: string } = {}): DeliveryEventEntry[] {
+	const stateRoot = opts.stateRoot ?? fixedStateRoot();
+	const out: DeliveryEventEntry[] = [];
+	for (const slug of eventSlugs(stateRoot)) {
+		try {
+			for (const e of readEvents(join(stateRoot, "events", slug))) {
+				if ((e as DeliveryEventEntry).type === "delivery") out.push(e as DeliveryEventEntry);
+			}
+		} catch {
+			/* single slug unreadable: skip (better fewer than fake) */
+		}
+	}
+	return out;
+}
+
+/** Read all delivery events for one id. */
+export function readDeliveryEvents(id: string, opts: { stateRoot?: string } = {}): DeliveryEventEntry[] {
+	return readAllDeliveryEvents(opts).filter((e) => e.deliveryId === id);
+}
+
+/** Snapshot record extended with the raw transition count face (derived only). */
+export type DeliverySnapshot = DeliveryRecord;
+
+/**
+ * Derive the full snapshot from the event stream (pure projection of
+ * readAllDeliveryEvents). This is the delete-and-rebuild source for the
+ * queue cache: queue.json is a derived snapshot, never authoritative.
+ */
+export function deriveDeliverySnapshot(opts: { stateRoot?: string } = {}): Map<string, DeliverySnapshot> {
+	return replayDeliveries(readAllDeliveryEvents(opts)).records;
+}
+
+/** Convenience: state of one id from the derived snapshot (undefined = unknown id). */
+export function deliveryStateOf(id: string, opts: { stateRoot?: string } = {}): DeliverySnapshot | undefined {
+	return deriveDeliverySnapshot(opts).get(id);
+}
