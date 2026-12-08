@@ -77,16 +77,17 @@ export function readQueue(root = resolveStateRoot()): QueueFile {
 	}
 }
 
-/** 原子写（tmp + rename）：中途崩溃不留半文件。 */
+/** Atomic write (tmp + rename): a crash mid-write leaves no half file. Write
+ *  failures are no longer silent - they propagate to the caller (dqfix unit
+ *  2026-12-08: a silently swallowed rename failure meant the drain ran but the
+ *  mtime froze, making "never ran" and "ran but could not write"
+ *  indistinguishable; the drain-side catch now emits a drain-error event, the
+ *  tick is never interrupted). */
 export function writeQueue(q: QueueFile, root = resolveStateRoot()): void {
-	try {
-		mkdirSync(root, { recursive: true });
-		const tmp = `${queuePath(root)}.tmp`;
-		writeFileSync(tmp, JSON.stringify(q, null, 1) + "\n");
-		renameSync(tmp, queuePath(root));
-	} catch {
-		/* 写失败静默：队列是加速面不是账本真源（出队可重派，丢单可见于工具回执缺失） */
-	}
+	mkdirSync(root, { recursive: true });
+	const tmp = `${queuePath(root)}.tmp`;
+	writeFileSync(tmp, JSON.stringify(q, null, 1) + "\n");
+	renameSync(tmp, queuePath(root));
 }
 
 /* ------------------------------------------------------------------ */

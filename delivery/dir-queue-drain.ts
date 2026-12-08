@@ -21,6 +21,8 @@ import { writeDownlink } from "../delivery/downlink.ts";
 import { callCtl } from "../infra/ctl-socket.ts";
 import { ctlSocketPath } from "../domain/snapshot.ts";
 import { MAILBOX_DIR } from "../delivery/mailbox.ts";
+import { emitEvent } from "../core/events.ts";
+import { debugLog } from "../core/debug.ts";
 
 type RegRow = LockableTab & { sessionId?: string; sessionFile?: string; tabId?: string; releasedAt?: string; terminated?: boolean };
 
@@ -99,12 +101,31 @@ export function makeQueueDrainDeps(dispatch: QueueDrainDeps["dispatch"]): QueueD
 	};
 }
 
-/** Production drain tick (errors swallowed - tick face never throws). */
+/** Production drain tick: fire-and-forget but NEVER silent - any failure
+ *  emits a dir-queue `drain-error` event (the 2026-12-08 incident: a
+ *  persistently failing drain was indistinguishable from a never-running one
+ *  because all error faces were swallowed; see docs/archive/
+ *  dqfix-drain-trigger-chain-evidence.md). */
 export async function drainQueues(dispatch: QueueDrainDeps["dispatch"]): Promise<{ dequeued: number; marked: number; dropped: number }> {
 	try {
 		const res = await runQueueDrain(makeQueueDrainDeps(dispatch));
 		return { dequeued: res.dequeued.length, marked: res.marked.length, dropped: res.dropped.length };
-	} catch {
+	} catch (err) {
+		try {
+			emitEvent(
+				{
+					type: "system",
+					subtype: "dir-queue",
+					action: "drain-error",
+					note: err instanceof Error ? err.message : String(err),
+					by: "agent:dir-queue",
+				},
+				{},
+			);
+		} catch {
+			/* event face itself unavailable: fall through to debug log */
+		}
+		debugLog("[pi-tab-orchestra dir-queue]", `drain failed: ${err instanceof Error ? err.message : String(err)}`);
 		return { dequeued: 0, marked: 0, dropped: 0 };
 	}
 }

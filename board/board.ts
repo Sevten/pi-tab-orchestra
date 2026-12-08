@@ -162,6 +162,20 @@ import { findOriginSessionFile } from "../delivery/delivery.ts";
 
 /** 终态台账相位集（事件叠加可覆盖的目标；orphan-snapshot 是渲染层视图不劫）。 */
 const TERMINAL_TAB_STATUS: ReadonlySet<string> = new Set(["exited", "closed", "dead-inferred"]);
+
+/**
+ * dqfix unit (2026-12-08): pending-ghost suppression for terminal rows.
+ * A closed/exited row must not render pending counts: the projection keeps
+ * unacked entries on close deliberately (audit face), but the count/render
+ * face zeroes them - obligations of a dead tab surface via the debt zone,
+ * not the pending column. Pure face so the board-model test can lock it.
+ */
+export function pendingCountsForTerminalRow(
+	status: string | undefined,
+	pending: { inCount: number; inQuestions: number },
+): { inCount: number; inQuestions: number } {
+	return TERMINAL_TAB_STATUS.has(status ?? "") ? { inCount: 0, inQuestions: 0 } : pending;
+}
 import { annotateSnapshotRunning, livenessViewFromListWindowsOutput, type OwnershipContext, type OwnershipSummary } from "../domain/reconcile-core.ts";
 import type { LivenessView } from "../domain/liveness.ts";
 import { isTestEnv } from "../core/test-guard.ts";
@@ -778,8 +792,14 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			const sessionFile = sessionFileForRow(r);
 			const contractOpen = Boolean(r.dispatched);
 			const outCount = pt ? pt.outstandingDownlink : 0;
+			// dqfix unit (2026-12-08): exited/closed rows no longer count as pending
+			// (p1-reconcile-scope ghost - the projection deliberately keeps unacked on
+			// close, but the count/render face must zero them: a dead tab's obligations
+			// surface via the debt zone, not the pending column).
+			const terminalRow = TERMINAL_TAB_STATUS.has(r.status);
 			let inCount = contractOpen && pending?.kind === "结论" ? 1 : 0;
 			let inQuestions = pending?.kind === "提问" ? 1 : 0;
+			({ inCount, inQuestions } = pendingCountsForTerminalRow(r.status, { inCount, inQuestions }));
 			let unread = 0;
 			let legacyRows: { id: string; kind: string; settledAt?: string; summary?: string }[] | undefined;
 			if (!sessionFile) {
@@ -790,8 +810,9 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 				);
 				for (const d of unlocatable) unlocatableDeliveries.push({ id: d.id, tab: r.label, kind: d.kind });
 				const counted = countPendingDeliveries(locatable);
-				inCount = contractOpen ? counted.inCount : 0;
-				inQuestions = Math.max(pt ? unansweredQuestions(pt) : 0, counted.inQuestions);
+				const cnt = pendingCountsForTerminalRow(r.status, { inCount: contractOpen ? counted.inCount : 0, inQuestions: Math.max(pt ? unansweredQuestions(pt) : 0, counted.inQuestions) });
+				inCount = cnt.inCount;
+				inQuestions = cnt.inQuestions;
 				unread = 0; // unread concept removed (pull-mode leg B)
 				legacyRows = [...locatable]
 					.sort((a, b) => ((a.settledAt ?? "") < (b.settledAt ?? "") ? -1 : 1))
@@ -805,10 +826,10 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			}
 			r.counts = { inCount, inQuestions, outCount, unread };
 			delete r.pendingDeliveries;
-			if (pending) {
+			if (pending && !terminalRow) {
 				r.pendingDeliveries = [{ id: pending.turnId, kind: pending.kind, summary: pending.summary }];
 				r.summary = pending.summary;
-			} else if (legacyRows && legacyRows.length > 0) {
+			} else if (!terminalRow && legacyRows && legacyRows.length > 0) {
 				r.pendingDeliveries = legacyRows;
 			}
 		}
@@ -2085,10 +2106,17 @@ export default function boardExtension(pi: ExtensionAPI) {
 	const tick = async (): Promise<void> => {
 		// 自动档无主快照 GC（补录二十）：默认关（env 未设零开销）；1h 节流
 		maybeAutoGcSnapshots(debugLogger("[pi-tab-orchestra snapshot-gc]"));
-		// B 单 §2.3：队列出队机械执行（fire-and-forget，异常静默不打断 tick）。
-		// B4 保障：本调用只写 queue.json / spawn / 注入，不改看板判变键——队列行由
-		// renderBoardText 读盘呈现，不进 records/countsKey/wakeFingerprint。
-		void runQueuedDrain().catch((e) => logGateDebug(`dir-queue drain failed: ${e instanceof Error ? e.message : String(e)}`));
+		// B unit 2.3: queue drain, mechanical, fire-and-forget, never breaks the tick.
+		// dqfix unit (2026-12-08): errors no longer land only in PI_PPS_DEBUG logs -
+		// a dir-queue drain-error event is emitted (visible by default), so
+		// "drain never ran" and "drain ran but broke" are distinguishable (a 25-min
+		// freeze was previously only diagnosable via mtime archaeology).
+		void runQueuedDrain().catch((e) => {
+			try {
+				emitEvent({ type: "system", subtype: "dir-queue", action: "drain-error", note: e instanceof Error ? e.message : String(e), by: "agent:dir-queue" }, {});
+			} catch { /* event face unavailable: fall back to debug log */ }
+			logGateDebug(`dir-queue drain failed: ${e instanceof Error ? e.message : String(e)}`);
+		});
 		// 归属上下文 TTL 刷新（单 13）：到期才真刷新，成本一次时间比较
 		maybeRefreshOwnership();
 		// 无人值守持久化单（2026-12-03）：tick 低频重读落盘标志（mtime 变才重载内存

@@ -646,6 +646,10 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 			// ---- B 单 §2.1/§2.3：同键排队判定（显式 worktree / 队列操作已改写 targetCwd 后，
 			// 键已不同 → 不排队；pm 建管家、manual 派遣不入队）。 ----
 			if (!params.queueId && !params.worktree && roleParam !== "pm") {
+				// spawn.ts:649 (dqfix note): this resolveLockKey call is the TARGET-CWD
+				// computation (plan.targetCwd = the dir the new process will run in), not a
+				// registry-row key - for dispatched rows lockKeyOfRow(row) resolves the same
+				// dir (row.cwd = plan.targetCwd at registration), so both faces agree.
 				const lockKey = await resolveLockKey(execGit, plan.targetCwd);
 				const aliveTabs: LockableTab[] = s.registry.reconcile(await s.tmux.listWindows());
 				const holder = await findSameKeyHolder(lockKey, aliveTabs);

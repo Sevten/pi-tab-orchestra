@@ -58,9 +58,10 @@ import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
 import { readSnapshotFile } from "../domain/snapshot.ts";
 import { resolveLockKey } from "../domain/dir-lock.ts";
-import { findSameKeyHolder, enqueueFor, queueReceiptText } from "../domain/dir-queue-wiring.ts";
+
+import { findSameKeyHolder, enqueueFor, queueReceiptText, lockKeyOfRow } from "../domain/dir-queue-wiring.ts";
 import { probeHolderIdle } from "../domain/dir-queue-runner.ts";
-import { execGit, parseStatus } from "../domain/evidence.ts";
+import { parseStatus } from "../domain/evidence.ts";
 
 /** 本模块内缓存存活反投影（一次执行一读；读失败 = undefined 保守）。 */
 function livenessAvailableView() {
@@ -187,7 +188,12 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			})();
 			const sameKeyBusy = await (async () => {
 				try {
-					const lk = await resolveLockKey(execGit, (rowByPhysicalKey(tabs, tabWindowId) as typeof tabs[number] | undefined)?.project ?? process.cwd());
+					// single key definition (dqfix unit): key from the TARGET ROW (cwd ?? project),
+					// not the attribution field - previously this keyed off row.project, so the
+					// no-cwd PM row always matched and the worker never participated.
+					const targetRow = rowByPhysicalKey(tabs, tabWindowId) as typeof tabs[number] | undefined;
+					const lk = targetRow ? await lockKeyOfRow(targetRow as never) : undefined;
+					if (!lk) return null;
 					const others = tabs.filter((t) => (physicalKeyOf(t) ?? "") !== tabWindowId);
 					const holder = await findSameKeyHolder(lk, others);
 					if (!holder?.sessionId) return null;
@@ -197,10 +203,11 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			})();
 			const mustQueueSteer = steerVerdict.state !== "queued" || sameKeyBusy !== null;
 			if (mustQueueSteer) {
-				const targetProject = (rowByPhysicalKey(tabs, tabWindowId) as typeof tabs[number] | undefined)?.project;
-				if (targetProject) {
+				const targetRow = rowByPhysicalKey(tabs, tabWindowId) as typeof tabs[number] | undefined;
+				if (targetRow) {
 					try {
-						const lk = await resolveLockKey(execGit, targetProject);
+						const lk = await lockKeyOfRow(targetRow as never);
+						if (!lk) throw new Error("target row has no lock key (no cwd/project)");
 						const r = enqueueFor({
 							lockKey: lk,
 							kind: "steer" as const,
@@ -340,9 +347,11 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			{
 				let queuedText: string | null = null;
 				try {
-					const targetProject = (rowByPhysicalKey(tabs, tabWindowId) as typeof tabs[number] | undefined)?.project;
-					if (targetProject) {
-						const lk = await resolveLockKey(execGit, targetProject);
+					// single key definition (dqfix unit): key from the TARGET ROW (cwd ?? project).
+					const targetRow = rowByPhysicalKey(tabs, tabWindowId) as typeof tabs[number] | undefined;
+					if (targetRow) {
+						const lk = await lockKeyOfRow(targetRow as never);
+						if (!lk) throw new Error("target row has no lock key (no cwd/project)");
 						const others = tabs.filter((t) => (physicalKeyOf(t) ?? "") !== tabWindowId);
 						const holder = await findSameKeyHolder(lk, others);
 						if (holder?.sessionId) {

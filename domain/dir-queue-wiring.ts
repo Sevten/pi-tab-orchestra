@@ -53,6 +53,19 @@ export interface LockScanDeps {
 }
 
 /**
+ * THE single lock-key definition for a registry row (2026-12-08 dqfix unit):
+ * resolve from the row's working directory (cwd ?? project) via resolveLockKey.
+ * tabLockKey delegates here; the enqueue side (communication.ts) uses this too
+ * - one system, one key (previously the enqueue side keyed off the attribution
+ *   field, so the no-cwd PM row always matched and the worker never did).
+ */
+export async function lockKeyOfRow(row: LockableTab, deps?: LockScanDeps): Promise<string | undefined> {
+	const dir = (row.cwd ?? row.project ?? "").replace(/[\\/]+$/, "");
+	if (!dir) return undefined;
+	return resolveLockKey(deps?.git ?? execGit, dir, deps?.realpath);
+}
+
+/**
  * Resolve a tab row's lock key from its WORKING DIRECTORY (design 2.1):
  * cwd when present, else fall back to project (PM/adhoc rows carry no cwd;
  * the attribution field is never a lock key by itself - only as the cwd
@@ -64,12 +77,7 @@ export interface LockScanDeps {
  * primary guard is the explicit same-key check at spawn).
  */
 export async function tabLockKey(tab: LockableTab, deps?: LockScanDeps): Promise<string | undefined> {
-	const dir = (tab.cwd ?? tab.project ?? "").replace(/[\\/]+$/, "");
-	if (!dir) return undefined;
-	if (deps?.cache?.has(dir)) return deps.cache.get(dir);
-	const key = await resolveLockKey(deps?.git ?? execGit, dir, deps?.realpath);
-	deps?.cache?.set(dir, key);
-	return key;
+	return lockKeyOfRow(tab, deps);
 }
 
 /**
