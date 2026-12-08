@@ -10,8 +10,8 @@ import { join } from "node:path";
 import {
 	applyDeadRows,
 	deadRowsInLedger,
-	freshLabelsFromSnapshots,
-	isTabAliveByLabel,
+	freshSessionsFromSnapshots,
+	isSessionAlive,
 	resolveLegacyFreshMs,
 	staleSnapshotFiles,
 	DEAD_REASON_DEFAULT,
@@ -32,31 +32,33 @@ function rec(partial: Partial<TabRecord> & { label: string }): TabRecord {
 /* B 纯逻辑：消亡判定与标记                                              */
 /* ------------------------------------------------------------------ */
 
-test("isTabAliveByLabel：映射缺失保守存活；windowId 不在存活集=消亡", () => {
-	const byLabel = new Map([["a", "@1"], ["b", "@2"]]);
+test("isSessionAlive：映射缺失 + 无新鲜证据 = 消亡；windowId 不在存活集=消亡；无 sessionId=unknown 保守", () => {
+	const bySid = new Map([["sid-a", "@1"], ["sid-b", "@2"]]);
 	const alive = new Set(["@1"]);
-	assert.equal(isTabAliveByLabel("a", byLabel, alive), true);
-	assert.equal(isTabAliveByLabel("b", byLabel, alive), false);
-	// 未知 label（无映射）：保守存活，宁可漏杀不误杀
-	assert.equal(isTabAliveByLabel("zzz", byLabel, alive), true);
+	assert.equal(isSessionAlive("sid-a", bySid, alive), true);
+	assert.equal(isSessionAlive("sid-b", bySid, alive), false);
+	// 无映射且无 fresh 上下文：机械判据无窗即死（接线层 tmux 不可用时整轮跳过）
+	assert.equal(isSessionAlive("sid-zzz", bySid, alive), false);
+	// 无 sessionId（考古行）：保守 unknown
+	assert.equal(isSessionAlive(undefined, bySid, alive), true);
 });
 
 test("deadRowsInLedger：只扫 running；已回执/已自退/已关闭/已消亡不动；理由随路径", () => {
 	const tabs = {
-		run: rec({ label: "run" }),
-		rep: rec({ label: "rep", status: "reported" }),
-		ext: rec({ label: "ext", status: "exited" }),
-		cls: rec({ label: "cls", status: "closed" }),
-		dead: rec({ label: "dead", status: "dead-inferred" }),
+		run: rec({ label: "run", sessionId: "sid-run" }),
+		rep: rec({ label: "rep", status: "reported", sessionId: "sid-rep" }),
+		ext: rec({ label: "ext", status: "exited", sessionId: "sid-ext" }),
+		cls: rec({ label: "cls", status: "closed", sessionId: "sid-cls" }),
+		dead: rec({ label: "dead", status: "dead-inferred", sessionId: "sid-dead" }),
 	};
-	const byLabel = new Map([
-		["run", "@9"],
-		["rep", "@9"],
-		["ext", "@9"],
-		["cls", "@9"],
-		["dead", "@9"],
+	const bySid = new Map([
+		["sid-run", "@9"],
+		["sid-rep", "@9"],
+		["sid-ext", "@9"],
+		["sid-cls", "@9"],
+		["sid-dead", "@9"],
 	]);
-	const dead = deadRowsInLedger(tabs, byLabel, new Set()); // 存活集合空
+	const dead = deadRowsInLedger(tabs, bySid, new Set()); // 存活集合空
 	assert.deepEqual(dead, [{ label: "run", reason: DEAD_REASON_DEFAULT }]);
 });
 
@@ -103,15 +105,15 @@ test("reconcileLedgers：registry 有行但 tmux 无窗 → 台账 running 行�
 			v: 1,
 			updatedAt: NOW,
 			tabs: {
-				gone: rec({ label: "gone" }),
-				done: rec({ label: "done", status: "reported", outcome: "ok" }),
+				gone: rec({ label: "gone", sessionId: "sid-gone" }),
+				done: rec({ label: "done", status: "reported", outcome: "ok", sessionId: "sid-done" }),
 			},
 		}, null, "\t"));
 		// registry：label→windowId 映射（@9 不在存活集合）
 		const registryFile = join(root, "tabs.json");
 		writeFileSync(registryFile, JSON.stringify({ tabs: [
-			{ windowId: "@9", label: "gone", project: "p" },
-			{ windowId: "@8", label: "done", project: "p" },
+			{ windowId: "@9", label: "gone", sessionId: "sid-gone", project: "p" },
+			{ windowId: "@8", label: "done", sessionId: "sid-done", project: "p" },
 		] }, null, "\t"));
 		// 快照缓存：一过期一新鲜
 		const oldSnap = join(ctl, "old.status.json");
@@ -166,28 +168,28 @@ test("watchdog 存活核对：窗口已关的 tab 不再 turn-hung 告警；未�
 		},
 	}];
 	assert.deepEqual(evaluateSignals(ledgers, [], th, now), [], "状态类不再告警（移入看板信息层）");
-	// turn-hung（快照信号）：窗口不在存活集合 → 过滤（filterDeadSignals，与 GC 共享 isTabAliveByLabel）
+	// turn-hung（快照信号）：窗口不在存活集合 → 过滤（filterDeadSignals，与 GC 共享 isSessionAlive，键 = sessionId）
 	const snapView = {
 		sessionId: "s1", label: "gone", project: "p", dispatched: true, phase: "streaming",
 		lastEventAt: new Date(now - 45 * 60000).toISOString(),
 	} as never;
 	const hung = evaluateSignals([], [snapView], th, now).filter((x) => x.kind === "turn-hung");
 	assert.equal(hung.length, 1);
-	const byLabel = new Map([["gone", "@9"]]);
-	assert.deepEqual(filterDeadSignals(hung, byLabel, new Set(["@8"])), []);
-	assert.equal(filterDeadSignals(hung, byLabel, new Set(["@9"])).length, 1);
-	assert.equal(filterDeadSignals(hung, undefined, undefined).length, 1, "deps 缺省退回旧行为");
+	const bySid = new Map([["s1", "@9"]]);
+	assert.deepEqual(filterDeadSignals(hung, bySid, new Set(["@8"])), []);
+	assert.equal(filterDeadSignals(hung, bySid, new Set(["@9"])).length, 1);
+	assert.equal(filterDeadSignals(hung, undefined, undefined).length, 1, "deps 缺省退回保守");
 });
 
 /* ------------------------------------------------------------------ */
 /* D 补录十八：无 windowId 历史行第二条存活判定路径                       */
 /* ------------------------------------------------------------------ */
 
-test("legacy 存活路径①：无 windowId、label 匹配不到、会话不活 → 消亡，理由 no-window-no-match", () => {
-	const legacy = { windowNames: new Set(["other"]), freshLabels: new Set<string>() };
-	assert.equal(isTabAliveByLabel("ghost", new Map(), new Set(), legacy), false);
-	const tabs = { ghost: rec({ label: "ghost" }) };
-	const dead = deadRowsInLedger(tabs, new Map(), new Set(), legacy);
+test("无映射行存活路径①：无映射、会话不活 → 消亡，理由 no-window-no-match", () => {
+	const fresh = { freshSessions: new Set<string>() };
+	assert.equal(isSessionAlive("sid-ghost", new Map(), new Set(), fresh), false);
+	const tabs = { ghost: rec({ label: "ghost", sessionId: "sid-ghost" }) };
+	const dead = deadRowsInLedger(tabs, new Map(), new Set(), fresh);
 	assert.deepEqual(dead, [{ label: "ghost", reason: LEGACY_DEAD_REASON }]);
 	const next = applyDeadRows(tabs, dead, NOW);
 	assert.equal(next.ghost.status, "dead-inferred");
@@ -195,26 +197,25 @@ test("legacy 存活路径①：无 windowId、label 匹配不到、会话不活 
 	assert.ok("ghost" in next, "行保留");
 });
 
-test("legacy 存活路径②：label 匹配到 tmux 窗口名 / 会话近期有活动 → 存活", () => {
-	const legacy = { windowNames: new Set(["live1"]), freshLabels: new Set(["live2"]) };
-	assert.equal(isTabAliveByLabel("live1", new Map(), new Set(), legacy), true);
-	assert.equal(isTabAliveByLabel("live2", new Map(), new Set(), legacy), true);
-	const tabs = { live1: rec({ label: "live1" }), live2: rec({ label: "live2" }) };
-	assert.deepEqual(deadRowsInLedger(tabs, new Map(), new Set(), legacy), []);
+test("无映射行存活路径②：会话近期有活动（fresh）→ 存活；无 sessionId 考古行 → unknown 保守", () => {
+	const fresh = { freshSessions: new Set(["sid-live2"]) };
+	assert.equal(isSessionAlive("sid-live2", new Map(), new Set(), fresh), true);
+	const tabs = { live2: rec({ label: "live2", sessionId: "sid-live2" }) };
+	assert.deepEqual(deadRowsInLedger(tabs, new Map(), new Set(), fresh), []);
 });
 
-test("freshLabelsFromSnapshots：mtime 或 lastEventAt 在阈值内即新鲜；无 label 跳过", () => {
+test("freshSessionsFromSnapshots：mtime 或 lastEventAt 在阈值内即新鲜；无 sessionId 跳过", () => {
 	const now = NOW_MS;
 	const freshMs = resolveLegacyFreshMs({ [LEGACY_FRESH_MIN_ENV_VAR]: "60" });
 	assert.equal(freshMs, 60 * 60000);
 	assert.equal(resolveLegacyFreshMs({}), DEFAULT_LEGACY_FRESH_MIN * 60000);
 	const entries = [
-		{ label: "a", mtimeMs: now - 30 * 60000 },
-		{ label: "b", lastEventAt: new Date(now - 10 * 60000).toISOString() },
-		{ label: "c", mtimeMs: now - 3 * 3600 * 1000, lastEventAt: new Date(now - 2 * 3600 * 1000).toISOString() },
-		{ mtimeMs: now - 1000 }, // 无 label：跳过
+		{ sessionId: "sid-a", mtimeMs: now - 30 * 60000 },
+		{ sessionId: "sid-b", lastEventAt: new Date(now - 10 * 60000).toISOString() },
+		{ sessionId: "sid-c", mtimeMs: now - 3 * 3600 * 1000, lastEventAt: new Date(now - 2 * 3600 * 1000).toISOString() },
+		{ mtimeMs: now - 1000 }, // 无 sessionId：跳过
 	];
-	assert.deepEqual([...freshLabelsFromSnapshots(entries, 60 * 60000, now)].sort(), ["a", "b"]);
+	assert.deepEqual([...freshSessionsFromSnapshots(entries, 60 * 60000, now)].sort(), ["sid-a", "sid-b"]);
 });
 
 test("watchdog 同源判定：已关闭/无 windowId 的消亡行 turn-hung 零告警（五信号面）", async () => {
@@ -228,15 +229,15 @@ test("watchdog 同源判定：已关闭/无 windowId 的消亡行 turn-hung 零�
 		detail: "x",
 		at: NOW,
 	}];
-	// 无 windowId 映射 + label 不在窗口名 + 会话不活 → 过滤（补录十八前映射缺失=保守存活，正是反复告警根因）
-	const legacy = { windowNames: new Set(["other"]), freshLabels: new Set<string>() };
-	assert.deepEqual(filterDeadSignals(mk("turn-hung"), new Map(), new Set(), legacy), []);
-	assert.deepEqual(filterDeadSignals(mk("turn-hung"), new Map(), new Set(), legacy), []);
-	// label 匹配到窗口名 → 保留
-	assert.equal(filterDeadSignals(mk("turn-hung"), new Map(), new Set(["ghost", "other"])).length, 1);
-	// 非 turn-hung 信号不受 legacy 判定影响
-	const other = [{ ...mk("turn-hung")[0], kind: "err-burst" as const }];
-	assert.equal(filterDeadSignals(other, new Map(), new Set(), legacy).length, 1);
+	// 信号行身份（tabSessionId）：mk() 置空 → unknown 保守保留；带 sid 无窗无活动 → 过滤
+	const withSid = [{ ...mk("turn-hung")[0], tabSessionId: "sid-gone" }];
+	const fresh = { freshSessions: new Set<string>() };
+	assert.deepEqual(filterDeadSignals(withSid, new Map(), new Set(), fresh), []);
+	// 无 sessionId 行（考古）：unknown 保守保留
+	assert.equal(filterDeadSignals(mk("turn-hung"), new Map(), new Set(), fresh).length, 1);
+	// 非 turn-hung 信号不受判定影响
+	const other = [{ ...mk("turn-hung")[0], kind: "err-burst" as const, tabSessionId: "sid-gone" }];
+	assert.equal(filterDeadSignals(other, new Map(), new Set(), fresh).length, 1);
 });
 
 test("prune-legacy ⑤：dry-run 不写盘只报数；confirm 才写盘；⑥ 幂等二次跑零变化", async () => {
@@ -251,8 +252,8 @@ test("prune-legacy ⑤：dry-run 不写盘只报数；confirm 才写盘；⑥ �
 			v: 1,
 			updatedAt: NOW,
 			tabs: {
-				ghost: rec({ label: "ghost" }), // 无映射、无窗口、不活 → 将标记
-				live: rec({ label: "live" }), // 窗口名匹配 → 跳过
+				ghost: rec({ label: "ghost", sessionId: "sid-ghost" }), // 无映射、无活动 → 将标记
+				live: rec({ label: "live", sessionId: "sid-live" }), // 会话近期有活动 → 跳过
 				done: rec({ label: "done", status: "reported", outcome: "ok" }), // 非 running：不动
 			},
 		};
@@ -261,7 +262,7 @@ test("prune-legacy ⑤：dry-run 不写盘只报数；confirm 才写盘；⑥ �
 			boardDir,
 			registryFile: join(root, "tabs.json"),
 			aliveWindowIds: new Set<string>(),
-			legacy: { windowNames: new Set(["live"]), freshLabels: new Set<string>() },
+			fresh: { freshSessions: new Set(["sid-live"]) },
 		};
 		const { pruneLegacyLedgers } = await import("../board/reconcile.ts");
 		// dry-run（默认）：只算不写

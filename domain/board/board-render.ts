@@ -742,10 +742,10 @@ export function isWindowZoneRow(r: TabRecord, windowLabels?: Set<string>): boole
 	if (mechPhaseOf(r) === "已退") return false;
 	if (!windowLabels) return true; // 无归属信息/tmux 不可用：保守（行为同旧版）
 	// running 行必须窗口持有才进活窗区；reported 等非终态行仍持窗（消亡者已被标 dead-inferred）
-	// T1561 修复（2026-11-30，方案 A）：查表键 = registryLabel ?? label——标签同源化
+	// identity-key-closure 单：查表键 = 行 sessionId（判定键）；无 sid 考古行回落 label。
 	//（aa10a44）后活窗行 label = tmux 窗名真值，翻译后名不在 windowIdByLabel 键集（归属判定，非呈现）
 	//（registry 简式 label）→ 恒 miss → 全部 running 行掉历史区（活窗 0，命令线实证）。
-	if (r.status === "running") return windowLabels.has((r as { registryLabel?: string }).registryLabel ?? r.label);
+	if (r.status === "running") return windowLabels.has((r as { sessionId?: string }).sessionId ?? r.label);
 	return true;
 }
 
@@ -1434,7 +1434,7 @@ function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 	const tabIdBySessionId = opts?.tabIdBySessionId instanceof Map ? opts.tabIdBySessionId : undefined;
 	const showIndex =
 		tabIdBySessionId !== undefined ||
-		(opts?.ownershipModel?.available === true && opts.ownershipModel.windowIdBySessionId.size > 0);
+		(opts?.ownershipModel?.available === true && opts.ownershipModel.windowIdBySessionId !== undefined && opts.ownershipModel.windowIdBySessionId.size > 0);
 const indexCol = (label: string, row?: TabRecord): string => {
 		if (!showIndex) return "";
 		// T 号取数键 = 行 sessionId（主键）；无 sid 行回落行自带 tabId（考古呈现），不猜。
@@ -1726,17 +1726,17 @@ function ownershipMismatch(
 	zones: { live: TabRecord[] },
 ): boolean {
 	if (!m?.available) return false;
-	// 查表键 = registryLabel ?? label（board-same-view 单③，2026-12-01）：活窗区行
+	// 查表键 = 行 sessionId（identity-key-closure 单；board-same-view 单③口径沿革）：活窗区行
 	// label 是窗名真值（T 形态，displayLabelFix 改写），registry 键是原 label——
 	// 按 label 裸查表会 miss，把行窗不认作归属窗 → 本会话环境恒失平常驻噪音
 	//（用户实证第 4 问）。与 T1561/identityOf 同款键族，标签同源化归一。
 	return zones.live.length !==
-		selfOwnedWindowCount(m, zones.live.map((r) => r.registryLabel ?? r.label));
+		selfOwnedWindowCount(m, zones.live.map((r) => r.sessionId));
 }
 
 /** 失平核对行（本会话归属域口径）：活窗区 vs 本会话归属窗，失平才输出。 */
 function selfOwnedMismatchLine(m: WindowOwnershipModel, zones: { live: TabRecord[] }): string {
-	const owned = selfOwnedWindowCount(m, zones.live.map((r) => r.registryLabel ?? r.label));
+	const owned = selfOwnedWindowCount(m, zones.live.map((r) => r.sessionId));
 	const live = zones.live.length;
 	return (
 		`存活核对：活窗区 ${live} ${live === owned ? "=" : "≠"} 本会话归属窗 ${owned}` +

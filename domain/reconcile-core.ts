@@ -193,7 +193,7 @@ export function annotateSnapshotRunning(
 		const v = ownershipVerdict(r.sessionId, ctx.windowIdBySessionId, ctx.aliveWindowIds, ctx.fresh);
 		if (v === "window") {
 			summary.window++;
-			summary.windowLabels.push(r.label);
+			summary.windowLabels.push(r.sessionId ?? r.label);
 			return r;
 		}
 		if (v === "fresh") {

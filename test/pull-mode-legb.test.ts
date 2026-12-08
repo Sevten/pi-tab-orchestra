@@ -124,11 +124,11 @@ test("lock 4: exited worker unacked conclusion => board pending with the event-r
 		const file = writeSession(root, ["finished\nkind: 结论"]);
 		seedWorker(root, { label: "wk-exited", sessionId: "s-wk", sessionFile: file, phase: "exited" });
 		emitEvent({ type: "tab-id", tab: "wk-exited", sessionId: "s-wk", tabId: "T42", action: "assign", project: "/tmp/proj" }, { stateRoot: root });
-		const rec = collectRecords([], "manager-1", { available: false, windowIdByLabel: new Map(), aliveWindowIds: new Set() });
+		const rec = collectRecords([], "manager-1", { available: false, windowIdBySessionId: new Map(), aliveWindowIds: new Set() });
 		const row = rec.records.find((r) => r.label === "wk-exited");
 		assert.ok(row, "exited worker row present");
 		assert.equal(row!.counts?.inCount, 1, "pending shown for the exited worker");
-		const out = renderBoard(rec.records, { now: new Date().toISOString(), nowMs: Date.now(), tabIdByLabel: new Map() });
+		const out = renderBoard(rec.records, { now: new Date().toISOString(), nowMs: Date.now(), tabIdBySessionId: new Map() });
 		assert.match(out, /T42/, "T-number recovered from the tab-id assign event");
 	});
 });

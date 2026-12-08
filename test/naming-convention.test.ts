@@ -105,7 +105,7 @@ test("spawn piArgs 带 --name（会话语义名与窗口 label 同源）", async
 /* ③ 看板序号列 ----------------------------------------------------------- */
 
 const baseRow = (label: string, project: string): BoardTabRecord =>
-	({ label, project, status: "running", lastAt: "2026-11-21T00:00:00Z", createdAt: "2026-11-21T00:00:00Z", windowId: label }) as unknown as BoardTabRecord;
+	({ label, sessionId: label, project, status: "running", lastAt: "2026-11-21T00:00:00Z", createdAt: "2026-11-21T00:00:00Z", windowId: label }) as unknown as BoardTabRecord;
 
 function dispLen(s: string): number {
 	let w = 0;
@@ -113,10 +113,10 @@ function dispLen(s: string): number {
 	return w;
 }
 
-test("renderBoard 序号列（T 号口径）：tabIdByLabel 提供时行首出现 T 号；缺号如实显 —（窗 id 退役单 2026-12-01）", () => {
+test("renderBoard 序号列（T 号口径，键 = sessionId）：tabIdBySessionId 提供时行首出现 T 号；缺号如实显 —（窗 id 退役单 2026-12-01）", () => {
 	const ids = new Map([["w1", "T3"]]);
 	const text = renderBoard([baseRow("w1", "/p"), baseRow("w2", "/p")], {
-		tabIdByLabel: ids,
+		tabIdBySessionId: ids,
 	} as unknown as Parameters<typeof renderBoard>[1]);
 	assert.ok(text.includes("序号 | 身份"), `表头含序号列：${text.split("\n")[2]}`);
 	const rowLine = text.split("\n").find((l) => l.includes("w1"));
@@ -125,7 +125,7 @@ test("renderBoard 序号列（T 号口径）：tabIdByLabel 提供时行首出�
 	assert.ok(w2Line?.trimStart().startsWith("—"), `缺号如实显 —：${w2Line}`);
 });
 
-test("renderBoard 序号列：未提供 tabIdByLabel（注入卡路径）→ 无序号列", () => {
+test("renderBoard 序号列：未提供 tabIdBySessionId（注入卡路径）→ 无序号列", () => {
 	const text = renderBoard([baseRow("w1", "/p")], {} as unknown as Parameters<typeof renderBoard>[1]);
 	assert.doesNotMatch(text, /序号 \| 身份/, "卡路径不拉 tmux 的纪律不变");
 });

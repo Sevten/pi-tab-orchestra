@@ -47,7 +47,7 @@ test("④ renderBoard 标签列：只显任务 slug（标签列瘦身单 2026-12
 	const text = renderBoard(rows as never, {
 		selfIds: new Set(["s-pm"]),
 		selfIdentityTag: "管家（本会话）",
-		tabIdByLabel: new Map([["pm-row", "T0"]]),
+		tabIdBySessionId: new Map([["s-pm", "T0"]]),
 	});
 	assert.match(text, /T0 +\|/, "序号列 = T 号（寻址面唯一取数）");
 	assert.match(text, /\| pm-row +\|/, "标签列 = 任务 slug（无寻址段前缀）");

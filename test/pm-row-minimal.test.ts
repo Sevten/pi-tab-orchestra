@@ -156,7 +156,7 @@ test("他会话管家行瘦身渲染：身份/标签/角色标/状态在场，�
 			],
 			{
 				nowMs: Date.parse("2026-11-29T10:01:00.000Z"),
-				tabIdByLabel: new Map([["a-pm", "T9"]]),
+				tabIdBySessionId: new Map([["far-sid", "T9"]]),
 				identityOf: identityTagResolver(),
 				homeProject: HOME,
 				foreignPmRegistryPath: reg,
@@ -203,7 +203,7 @@ test("本域管家行（自会话）不受影响：全列照旧", () => {
 				selfIds: new Set(["SELF", "self-pm"]),
 				selfIdentityTag: "管家（本会话）" as never,
 				selfBudget: { turns: 7, age: "3h", ctx: "50%" },
-				tabIdByLabel: new Map([["self-pm", "T0"]]),
+				tabIdBySessionId: new Map([["SELF", "T0"]]),
 			},
 		);
 		const line = text.split("\n").find((l) => l.includes("self-pm")) ?? "";
