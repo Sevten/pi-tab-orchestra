@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync, unlinkSync, rmSync, type Dirent } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync, unlinkSync, rmSync, utimesSync, type Dirent } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -122,22 +122,32 @@ describe("budget-override-persist 回归锁", () => {
 		}
 	});
 
-	test("R5: 跨进程可见——mtime 变才重载（mtime 未变零重读；变更后 ≤1 refresh 生效）", () => {
+	test("R5: 跨进程可见——mtime+size 复合戳，同毫秒双写也可区分（快机加固锁）", () => {
 		const root = freshRoot();
 		try {
 			resetBudgetOverrideMemoryForTest();
 			initBudgetOverrideFromDisk(root);
 			assert.equal(getBudgetOverride(), null);
-			// no change: refresh is a no-op (file mtime unchanged)
+			// no change: refresh is a no-op (stamp unchanged)
 			refreshBudgetOverrideFromDisk(root);
 			assert.equal(getBudgetOverride(), null);
-			// another process writes the disk
-			writeBudgetOverrideState({ override: { count: 10 }, updatedAt: new Date().toISOString(), by: "user:/budget" }, root);
+			// another process writes the disk; force same-millisecond as the init write
+			// (fast-machine race: mtimeMs alone cannot distinguish, size must break the tie)
+			const p = budgetOverrideFilePath(root);
+			// pin both file versions to the same mtime to simulate same-ms double write;
+			// second same-pinned write cycle establishes lastStamp on the pinned mtime
+			writeBudgetOverrideState({ override: null, updatedAt: new Date().toISOString(), by: "default" }, root);
+			utimesSync(p, 1700000000000 / 1000, 1700000000000 / 1000);
 			refreshBudgetOverrideFromDisk(root);
-			assert.deepEqual(getBudgetOverride(), { count: 10 }, "cross-process write visible after one refresh");
-			assert.equal(budgetOverrideSource(), "user:/budget");
+			assert.equal(getBudgetOverride(), null, "default(null) loaded, stamp = pinned mtime");
+			// cross-process write with same pinned mtime but different size (longer by/bodies)
+			writeBudgetOverrideState({ override: { count: 10 }, updatedAt: new Date().toISOString(), by: "user:/budget-other-process" }, root);
+			utimesSync(p, 1700000000000 / 1000, 1700000000000 / 1000);
+			refreshBudgetOverrideFromDisk(root);
+			assert.deepEqual(getBudgetOverride(), { count: 10 }, "same-ms write with different size is visible (size breaks mtime tie)");
+			assert.equal(budgetOverrideSource(), "user:/budget-other-process");
 			// file disappears: fail-closed to null, traced
-			unlinkSync(budgetOverrideFilePath(root));
+			unlinkSync(p);
 			refreshBudgetOverrideFromDisk(root);
 			assert.equal(getBudgetOverride(), null, "missing file fails closed to null");
 			assert.ok(traces(root).some((l) => l.includes("missing-file")), "missing-file traced");

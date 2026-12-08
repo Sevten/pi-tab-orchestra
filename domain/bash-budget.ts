@@ -86,8 +86,9 @@ export interface BudgetOverrideState {
 }
 
 let budgetOverride: BashBudgetOverride | null = null;
-/** 上次加载时的文件 mtime（ms）；undefined = 上次加载时无文件/未加载。 */
-let lastMtime: number | undefined;
+/** Change-detection stamp: {mtimeMs, size}. mtimeMs alone cannot distinguish two writes within the same millisecond (fast-machine cross-process write between init and refresh) - size breaks the tie at zero cost (same stat call). */
+interface FileStamp { mtimeMs: number; size: number; }
+let lastStamp: FileStamp | undefined;
 /** 内存缓存对应的落盘署名。 */
 let lastBy = "default";
 
@@ -146,21 +147,22 @@ function trace(by: string, note: string, root: string): void {
 	} catch { /* trace failure does not affect switching */ }
 }
 
-/** 文件 mtime（缺文件/不可读返回 undefined）。 */
-function statMtime(p: string): number | undefined {
+/** File change-detection stamp (missing/unreadable file returns undefined). */
+function statStamp(p: string): FileStamp | undefined {
 	try {
-		return statSync(p).mtimeMs;
+		const st = statSync(p);
+		return { mtimeMs: st.mtimeMs, size: st.size };
 	} catch {
 		return undefined;
 	}
 }
 
-/** 读盘结果入缓存（跨进程可见的核心：mtime 记账 + 值变化留痕）。 */
-function applyLoaded(st: BudgetOverrideState, mtime: number | undefined, root: string): void {
+/** 读盘结果入缓存（跨进程可见的核心：mtime+size 复合戳记账 + 值变化留痕）。 */
+function applyLoaded(st: BudgetOverrideState, stamp: FileStamp | undefined, root: string): void {
 	const prev = budgetOverride;
 	budgetOverride = st.override;
 	lastBy = st.by;
-	lastMtime = mtime;
+	lastStamp = stamp;
 	if ((prev === null) !== (st.override === null) || JSON.stringify(prev ?? {}) !== JSON.stringify(st.override ?? {})) {
 		trace("disk-reload", `cross-process: ${st.override === null ? "default(null)" : JSON.stringify(st.override)} (by ${st.by})`, root);
 	}
@@ -175,7 +177,7 @@ function applyLoaded(st: BudgetOverrideState, mtime: number | undefined, root: s
 export function initBudgetOverrideFromDisk(root = resolveStateRoot()): void {
 	const st = readBudgetOverrideState(root);
 	if (st) {
-		applyLoaded(st, statMtime(budgetOverrideFilePath(root)), root);
+		applyLoaded(st, statStamp(budgetOverrideFilePath(root)), root);
 		trace(st.by, `init-from-file: ${st.override === null ? "default(null)" : JSON.stringify(st.override)}`, root);
 		return;
 	}
@@ -183,24 +185,24 @@ export function initBudgetOverrideFromDisk(root = resolveStateRoot()): void {
 	lastBy = "default";
 	try {
 		writeBudgetOverrideState({ override: null, updatedAt: new Date().toISOString(), by: "default" }, root);
-		lastMtime = statMtime(budgetOverrideFilePath(root));
+		lastStamp = statStamp(budgetOverrideFilePath(root));
 	} catch (e) {
-		lastMtime = undefined;
+		lastStamp = undefined;
 		trace("write-error", `default persist failed: ${e instanceof Error ? e.message : String(e)}`, root);
 	}
 	trace("default", "init-missing-file: default(null)", root);
 }
 
 /**
- * tick 低频重读（每 tick 调用，成本一次 stat）：文件 mtime 相对上次加载有变
- *（或文件消失）才重载内存缓存——其他进程 /budget 写盘后本进程 ≤1 tick 可见。
+ * tick 低频重读（每 tick 调用，成本一次 stat）：文件 mtime+size 复合戳相对上次加载有变
+ *（或文件消失）才重载内存缓存——同毫秒双写靠 size 区分（快机竞态加固）——其他进程 /budget 写盘后本进程 ≤1 tick 可见。
  * 拦截判定路径（effectiveCountBudget 等）零新增 IO。文件消失按无覆盖
  * fail-closed 留痕。
  */
 export function refreshBudgetOverrideFromDisk(root = resolveStateRoot()): void {
 	const p = budgetOverrideFilePath(root);
-	const m = statMtime(p);
-	if (m !== undefined && lastMtime !== undefined && m === lastMtime) return; // unchanged: zero cost
+	const m = statStamp(p);
+	if (m !== undefined && lastStamp !== undefined && m.mtimeMs === lastStamp.mtimeMs && m.size === lastStamp.size) return; // unchanged: zero cost
 	const st = readBudgetOverrideState(root);
 	if (st) {
 		applyLoaded(st, m, root);
@@ -210,10 +212,10 @@ export function refreshBudgetOverrideFromDisk(root = resolveStateRoot()): void {
 	if (budgetOverride !== null) {
 		budgetOverride = null;
 		lastBy = "missing-file";
-		lastMtime = undefined;
+		lastStamp = undefined;
 		trace("missing-file", "file disappeared; fail-closed to default(null)", root);
 	} else {
-		lastMtime = undefined;
+		lastStamp = undefined;
 	}
 }
 
@@ -228,9 +230,9 @@ export function setBudgetOverride(v: BashBudgetOverride | null, by = BY_USER, ro
 	const state: BudgetOverrideState = { override: budgetOverride, updatedAt: new Date().toISOString(), by };
 	try {
 		writeBudgetOverrideState(state, root);
-		lastMtime = statMtime(budgetOverrideFilePath(root));
+		lastStamp = statStamp(budgetOverrideFilePath(root));
 	} catch (e) {
-		lastMtime = undefined; // next tick reloads/retries
+		lastStamp = undefined; // next tick reloads/retries
 		trace("write-error", `persist failed (${e instanceof Error ? e.message : String(e)}); in-memory ${budgetOverride === null ? "default(null)" : JSON.stringify(budgetOverride)}`, root);
 	}
 	trace(by, budgetOverride === null ? "default(null)" : JSON.stringify(budgetOverride), root);
@@ -245,7 +247,7 @@ export function budgetOverrideSource(): string {
 export function resetBudgetOverrideForTest(root = resolveStateRoot()): void {
 	budgetOverride = null;
 	lastBy = "default";
-	lastMtime = undefined;
+	lastStamp = undefined;
 	try {
 		unlinkSync(budgetOverrideFilePath(root));
 	} catch { /* absent is the goal state */ }
@@ -255,7 +257,7 @@ export function resetBudgetOverrideForTest(root = resolveStateRoot()): void {
 export function resetBudgetOverrideMemoryForTest(): void {
 	budgetOverride = null;
 	lastBy = "default";
-	lastMtime = undefined;
+	lastStamp = undefined;
 }
 
 export function getBudgetOverride(): BashBudgetOverride | null {
