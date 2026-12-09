@@ -50,6 +50,7 @@ import {
 import { renderBoard } from "../domain/board/board-render.ts";
 import { buildStewardLensText } from "../board/steward-card.ts";
 import {  sessionIdFromSessionFile  } from "../domain/snapshot.ts";
+import { assertProductionRegistryUnchanged, productionRegistryRowCount } from "./e2e-isolation.ts";
 
 /** 隔离 socket 的 tmux runner：所有调用显式 -S，永不触碰用户默认 server。 */
 const isolatedRunner: TmuxRunner = (args) =>
@@ -83,6 +84,8 @@ const ok = (cond: unknown, msg: string): void => {
 };
 
 async function main() {
+	// Forensics F3 teardown guard baseline (read-only production peek).
+	const prodRowsBefore = productionRegistryRowCount();
 	// 0. 隔离 tmux server 起一个 detached session（后续 new-window 全落这里）
 	shSync(["new-session", "-d", "-s", "e2e-route", "-x", "200", "-y", "50"]);
 	const sessions = shSync(["list-sessions"]);
@@ -230,6 +233,8 @@ async function main() {
 	} catch {
 		/* server already dead */
 	}
+	// Forensics F3 teardown guard: production registry unchanged across the run.
+	assertProductionRegistryUnchanged(prodRowsBefore);
 	console.log("E2E-OK");
 }
 

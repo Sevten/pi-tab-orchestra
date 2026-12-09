@@ -43,18 +43,19 @@ test("buildDispatchMessage: clean uses briefing, contract appended", () => {
 	const msg = buildDispatchMessage(plan(), "origin");
 	assert.match(msg, /^fix the bug/);
 	assert.match(msg, /Dispatch contract/);
-	assert.match(msg, /return_project and ask_user are retired/);
-	assert.match(msg, /kind: 结论\|提问\|中间叙述/);
-	assert.doesNotMatch(msg, /stay in this session/i);
+	// U1 (R1 copy rewrite): the contract states the pull-mode delivery truth.
+	assert.match(msg, /Workers have no sending permission/);
+	assert.match(msg, /branch commit \+ push/);
+	assert.doesNotMatch(msg, /mails your final reply|delivery is mechanical/i);
 });
 
 test("buildDispatchMessage: empty body → no message (manual)", () => {
 	assert.equal(buildDispatchMessage(plan({ briefing: undefined }), "o"), "");
 });
 
-test("buildContract always returns the return contract (B3 统一)", () => {
-	assert.match(buildContract(plan(), "o"), /delivery is mechanical/);
-	assert.match(buildContract(plan({ mode: "adopt", briefing: undefined, kickoff: "go" }), "o"), /delivery is mechanical/);
+test("buildContract always returns the pull-mode delivery contract (B3 统一, U1 copy)", () => {
+	assert.match(buildContract(plan(), "o"), /Workers have no sending permission/);
+	assert.match(buildContract(plan({ mode: "adopt", briefing: undefined, kickoff: "go" }), "o"), /tab_history\(label\)/);
 });
 
 test("resolveMode: auto resolves by sessionId presence", () => {

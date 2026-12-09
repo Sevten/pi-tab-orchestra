@@ -14,6 +14,7 @@
  */
 
 import "./setup-guard.ts";
+import { fakeProcRoot } from "./u1-fixture.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -773,10 +774,14 @@ test("接线：tab_steer/tab_abort 真实工具路径落 intervene → 催办解
 			// 快照面：turn-hung 信号成立（streaming + 45 分钟无事件）
 			const ctl = join(stateRoot, "ctl");
 			mkdirSync(ctl, { recursive: true });
+			// U1: liveness = pid check; the tab is declared on THIS process's pid.
+			const { selfStartTicks, writeProcDeclare } = await import("../domain/proc-liveness.ts");
 			writeFileSync(join(ctl, `${s.tabId}.status.json`), JSON.stringify({
 				v: 3, sessionId: s.tabId, label: "tab-wire", project: "/tmp/p", dispatched: true,
+				pid: process.pid, startedTicks: selfStartTicks(),
 				phase: "streaming", failStreak: 0, lastEventAt: min(45), turnCount: 9,
 			}));
+			writeProcDeclare({ pid: process.pid, startedAt: "t0", startedTicks: selfStartTicks() ?? "", currentSession: s.tabId }, stateRoot);
 			// origin 空闲（watchdog 只在 origin 空闲时推送）+ 已呈现异常（催办时钟）
 			const sessDir = join(stateRoot, "s", "2026-11-01");
 			mkdirSync(sessDir, { recursive: true });

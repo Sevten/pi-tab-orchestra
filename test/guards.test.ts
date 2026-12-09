@@ -77,11 +77,13 @@ test("projectHolder: released tabs no longer hold the repo (护栏 20 相位修�
 	assert.equal(projectHolder([released], "/proj/api/"), undefined);
 });
 
-test("contractReturn is the only dispatch contract (B3 收编: stay 已删除)", () => {
+test("contractReturn is the only dispatch contract (B3 收编: stay 已删除; U1 pull-mode copy)", () => {
 	const ret = contractReturn("origin-proj");
 	assert.match(ret, /origin-proj/);
-	assert.match(ret, /return_project/);
-	assert.doesNotMatch(ret, /stay in this session/i);
+	assert.match(ret, /Workers have no sending permission/);
+	assert.match(ret, /branch commit \+ push/);
+	assert.match(ret, /tab_history\(label\)/);
+	assert.doesNotMatch(ret, /mails your final reply|delivery is mechanical/i);
 });
 
 test("buildKickoff concatenates body and contract", () => {

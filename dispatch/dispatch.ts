@@ -36,14 +36,15 @@ import {pinRole, tabRef} from "../domain/role.ts";
 import { recalcWindowName } from "../domain/role-identity-backfill.ts";
 import { MAILBOX_DIR } from "../core/tab-env.ts";
 import { buildDownlinkEnv, DOWNLINK_ENV_VAR, writeDownlink } from "../core/tab-env.ts";
-import { EXPECTED_SILENCE_ENV_VAR, sessionIdFromSessionFile } from "../domain/snapshot.ts";
+import { EXPECTED_SILENCE_ENV_VAR, STATE_ROOT_ENV_VAR, sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import {
 	captureRepoState,
 	execGit,
 	type GitRunner,
 } from "../domain/evidence.ts";
 import { countActiveTurnsFile } from "../domain/session-reader.ts";
-import { claimSessionLock, sessionConflictMessage, type SessionLockDeps } from "../domain/liveness.ts";
+import { sessionConflictMessage } from "../domain/liveness.ts";
+import { claimSessionLock, selfStartTicks, sessionHeldByLiveProcess, type SessionLockIo } from "../domain/proc-liveness.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
 import { recordBirth } from "../domain/delivery/ledger.ts";
 
@@ -336,8 +337,11 @@ export async function dispatchToTab(
 	const prepared = prepareSession(plan, deps.origin.cwd, deps.origin.file);
 
 	// Single-writer rule: a session file may be held by one live tab only.
+	// U1: the held check is now the pid primitive - a registry row whose session
+	// lock holder is dead does not block (takeover is claim logic, not GC).
+	const heldSessionId = prepared.sessionId ?? sessionIdFromSessionFile(prepared.file);
 	const holder = deps.tabs.find((t) => t.sessionFile === prepared.file);
-	if (holder) {
+	if (holder && sessionHeldByLiveProcess(heldSessionId, resolveStateRoot())) {
 		// winid-residue 单：回执身份段 = T 号（无号回退 label），窗 id 不示人。
 		const holderRef = tabRef(holder as { label?: string; tabId?: string });
 		return {
@@ -346,20 +350,24 @@ export async function dispatchToTab(
 		};
 	}
 
-	// session 互斥锁（ownership-facts-reprojection 单②，2026-11-29 拍板）：文件锁
-	// fail-closed——第二个进程 claim 同一 session → 明确报错拒绝，不静默并行。
-	// 合法接管路径内建：旧锁持有进程已死（pid 探针）或锁超空闲阈 → 原子接管。
-	// 锁写失败不阻断派遣（锁是加固面，单写者判定主判据仍是 registry holder 检查
-	// + tab 侧 session_start 认领），但拒绝时明确报错（绝不静默并行）。
+	// Session mutex (U1 rewrite: lock stealability belongs to the pid primitive): the file lock is
+	// fail-closed - a second process claiming the same session gets an explicit refusal, never a
+	// silent parallel run. Legal takeover is built in: a dead lock holder (same pid judgment as the
+	// four-step check) is taken over atomically. Lock write failures do not block dispatch (the lock
+	// is a hardening face; the primary checks are the registry holder check and the tab-side
+	// lock-before-declare), but refusals are explicit (never silent parallel). Lock content carries
+	// startedTicks so a reused pid is not misjudged as a takeover.
 	try {
-		const lockIo: SessionLockDeps = {
+		const lockIo: SessionLockIo = {
 			mkdirRecursive: (dir) => mkdirSync(dir, { recursive: true }),
 			readFile: (p) => (existsSync(p) ? readFileSync(p, "utf8") : undefined),
 			statMtimeMs: (p) => { try { return statSync(p).mtimeMs; } catch { return undefined; } },
 			writeExclusive: (p, content) => { try { writeFileSync(p, content, { flag: "wx" }); return true; } catch { return false; } },
 			unlink: (p) => { try { unlinkSync(p); } catch { /* already gone */ } },
 		};
-		const lock = claimSessionLock(prepared.sessionId ?? sessionIdFromSessionFile(prepared.file), resolveStateRoot(), lockIo);
+		const lock = claimSessionLock(prepared.sessionId ?? sessionIdFromSessionFile(prepared.file), resolveStateRoot(), lockIo, {
+			...(selfStartTicks() ? { holderTicks: selfStartTicks() } : {}),
+		});
 		if (!lock.ok) {
 			return { ok: false, message: sessionConflictMessage(prepared.sessionId ?? sessionIdFromSessionFile(prepared.file), lock.holder) };
 		}
@@ -459,6 +467,11 @@ export async function dispatchToTab(
 	const downlinkEnv = message ? buildDownlinkEnv(mailboxDir) : null;
 
 	const silenceEnv = plan.expectedSilenceMin && plan.expectedSilenceMin > 0 ? String(Math.round(plan.expectedSilenceMin)) : undefined;
+	// Forensics F3 (U1): every spawned tab carries the dispatcher's isolated state
+	// root - an e2e window without it extends the production registry (T8459/T8460
+	// were exactly that leak). Production processes inherit their own root; e2e
+	// scripts override PI_TAB_ORCHESTRA_STATE_ROOT and the child follows.
+	const stateRootEnv = process.env[STATE_ROOT_ENV_VAR]?.trim();
 	const spawn = await deps.tmux.spawnTab({
 		cwd: plan.targetCwd,
 		label: prepared.label,
@@ -469,9 +482,10 @@ export async function dispatchToTab(
 			...(prepared.label ? ["--name", prepared.label] : []),
 			...(plan.model ? ["--model", plan.model] : []),
 		],
-		...(dispatchIdentity || downlinkEnv || silenceEnv
+		...(dispatchIdentity || downlinkEnv || silenceEnv || stateRootEnv
 			? {
 					envJson: {
+						...(stateRootEnv ? { [STATE_ROOT_ENV_VAR]: stateRootEnv } : {}),
 						...(downlinkEnv ? { [DOWNLINK_ENV_VAR]: JSON.stringify(downlinkEnv.env) } : {}),
 						...(silenceEnv ? { [EXPECTED_SILENCE_ENV_VAR]: silenceEnv } : {}),
 					},

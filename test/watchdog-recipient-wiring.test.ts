@@ -10,6 +10,7 @@
  */
 
 import "./setup-guard.ts";
+import { fakeProcRoot } from "./u1-fixture.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -23,7 +24,7 @@ const NOW = Date.parse("2026-11-18T04:00:00Z");
 const min = (n: number) => new Date(NOW - n * 60000).toISOString();
 const tempDir = () => mkdtempSync(join(tmpdir(), "pps-recip-int-"));
 
-function seedAll(
+async function seedAll(
 	root: string,
 	opts: {
 		tabSessionId: string;
@@ -36,10 +37,12 @@ function seedAll(
 		/** 归属项目现任 PM 行（origin-retire 单：收件人=归属项目现任 PM）。 */
 		pmSessionId?: string;
 	},
-): void {
+): Promise<void> {
 	const { tabSessionId, tabLabel, origin, registryOrigin, pmSessionId } = opts;
 	// 快照：turn-hung 信号（phase 非 idle + 45min 无事件）
 	mkdirSync(join(root, "ctl"), { recursive: true });
+	// U1: liveness = pid check; the seeded tab runs on THIS process's pid.
+	const { selfStartTicks, writeProcDeclare } = await import("../domain/proc-liveness.ts");
 	writeFileSync(
 		join(root, "ctl", `${tabSessionId}.status.json`),
 		JSON.stringify({
@@ -48,10 +51,13 @@ function seedAll(
 			project: "demo",
 			dispatched: true,
 			phase: "streaming",
+			pid: process.pid,
+			startedTicks: selfStartTicks(),
 			lastEventAt: min(45),
 			failStreak: 0,
 		}),
 	);
+	writeProcDeclare({ pid: process.pid, startedAt: "t0", startedTicks: selfStartTicks() ?? "", currentSession: tabSessionId }, root);
 	// registry：活派遣 tab
 	writeFileSync(
 		join(root, "tabs.json"),
@@ -114,7 +120,7 @@ test("① 解析命中 → 异常首报投递到 PM邮箱（不是 tab 的 origi
 	const mailbox = tempDir();
 	try {
 		// origin-retire 单：收件人 = 归属项目现任 PM（pm-1 行）；信号侧 origin-1 仅作兜底
-		seedAll(root, { tabSessionId: "t-1", tabLabel: "tab-t-1", origin: "origin-1", pmSessionId: "pm-1" });
+		await seedAll(root, { tabSessionId: "t-1", tabLabel: "tab-t-1", origin: "origin-1", pmSessionId: "pm-1" });
 		// 两个地址都在活 origin 集合里？liveOrigins 只看 registry 的 originSessionId → 只有 pm-1。
 		// 故信号侧 origin-1 实际拿不到投递；这正是归心的效果。
 		seedMailboxAddress(mailbox, "pm-1");
@@ -134,7 +140,7 @@ test("② 催办与首报同一收件人（同一异常不拆到两个角色）"
 	const root = tempDir();
 	const mailbox = tempDir();
 	try {
-		seedAll(root, { tabSessionId: "t-2", tabLabel: "tab-t-2", origin: "pm-2", pmSessionId: "pm-2" });
+		await seedAll(root, { tabSessionId: "t-2", tabLabel: "tab-t-2", origin: "pm-2", pmSessionId: "pm-2" });
 		seedMailboxAddress(mailbox, "pm-2");
 		tickAt(root, mailbox); // 首报
 		presentedAnomaly.set("anom:turn-hung:tab-t-2", min(40)); // 看板已注入 40 分钟前
@@ -175,7 +181,7 @@ test("③ 解析不到（无归属 PM、无邮箱地址表）→ 不投递（fai
 	const mailbox = tempDir();
 	try {
 		// 无 PM 行（无归属管家）+ 信号侧 origin-3 兜底；无邮箱地址表 → 未解析
-		seedAll(root, { tabSessionId: "t-3", tabLabel: "tab-t-3", origin: "origin-3" });
+		await seedAll(root, { tabSessionId: "t-3", tabLabel: "tab-t-3", origin: "origin-3" });
 		tickAt(root, mailbox);
 		// origin-retire 单：未解析且 origin 不在活归属集（活 tab/现行 PM）→ 不投递
 		//（绝不投给已死会话；`收件人未解析` 占位语义由单测与文案面锁定）
@@ -191,7 +197,7 @@ test("④ PM已退出（不在活 origin 集合）→ 不投递（不越过「�
 	const mailbox = tempDir();
 	try {
 		// 无 PM 行；信号侧 origin 指向 dead-origin（不在 liveOrigins）→ 兜底候选解析失败
-		seedAll(root, { tabSessionId: "t-4", tabLabel: "tab-t-4", origin: "dead-origin" });
+		await seedAll(root, { tabSessionId: "t-4", tabLabel: "tab-t-4", origin: "dead-origin" });
 		seedMailboxAddress(mailbox, "origin-4");
 		seedMailboxAddress(mailbox, "dead-origin");
 		tickAt(root, mailbox);

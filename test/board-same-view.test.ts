@@ -79,12 +79,18 @@ test("board-same-view ②：进程级事件链 input→turn_end→idle tick 注�
 	// 快照形状 = writeSnapshotFile（tab 侧 SnapshotState.render）真实形态：
 	// dispatched 哨兵自报（origin-retire 单：契约在身唯一判据）；usage.contextLevel
 	// 是 0-1 比率（currentSnapshots ctxPercent 取数）。
-	writeFileSync(join(h.dir, "ctl", "s-web2.status.json"), JSON.stringify({
-		v: 1, sessionId: "s-web2", label: "web-2", project: process.cwd(), dispatched: true, phase: "idle",
-		failStreak: 0, lastEventAt: new Date().toISOString(),
-		usage: { contextLevel: 0.1 },
-		lastTools: [],
-	}));
+	{
+		const { selfStartTicks, writeProcDeclare } = await import("../domain/proc-liveness.ts");
+		// U1: the snapshot must carry a verifiable pid declaration (this process).
+		writeFileSync(join(h.dir, "ctl", "s-web2.status.json"), JSON.stringify({
+			v: 1, sessionId: "s-web2", label: "web-2", project: process.cwd(), dispatched: true, phase: "idle",
+			pid: process.pid, startedTicks: selfStartTicks(),
+			failStreak: 0, lastEventAt: new Date().toISOString(),
+			usage: { contextLevel: 0.1 },
+			lastTools: [],
+		}));
+		writeProcDeclare({ pid: process.pid, startedAt: "t0", startedTicks: selfStartTicks()!, currentSession: "s-web2" }, h.dir);
+	}
 	try {
 		const mod = await import("../board/board.ts");
 		(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);

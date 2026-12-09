@@ -24,10 +24,6 @@ import { statSync, writeFileSync as writeFileFlag } from "node:fs";
 import {
 	buildLivenessView,
 	windowProcessAlive,
-	claimSessionLock,
-	sessionLockStealable,
-	releaseSessionLock,
-	sessionLockHolderPid,
 	sessionConflictMessage,
 	resolveLiveTargetByLabel,
 	rolePmIdempotentCheck,
@@ -37,6 +33,7 @@ import {
 	type LivenessRegistryRow,
 } from "../domain/liveness.ts";
 import type { WindowInfo } from "../core/tab-env.ts";
+import { claimSessionLock, releaseSessionLock, sessionLockStealable, sessionLockHolderPid } from "../domain/proc-liveness.ts";
 
 /** 真实 tmux 形状构造器（全字段）。 */
 function win(overrides: Partial<WindowInfo> & { windowId: string; name: string }): WindowInfo {
@@ -114,7 +111,7 @@ describe("① 存活反投影（buildLivenessView）", () => {
 	});
 });
 
-describe("② session 互斥（claimSessionLock）", () => {
+describe("② session 互斥（claimSessionLock，U1 pid 原语版）", () => {
 	function io(root: string) {
 		return {
 			mkdirRecursive: (dir: string) => mkdirSync(dir, { recursive: true }),
@@ -138,7 +135,7 @@ describe("② session 互斥（claimSessionLock）", () => {
 		newRoot();
 		const first = claimSessionLock("sess-A", root, io(root));
 		assert.equal(first.ok, true);
-		const second = claimSessionLock("sess-A", root, io(root), { nowMs: Date.now(), idleMs: 15 * 60 * 1000 });
+		const second = claimSessionLock("sess-A", root, io(root), { nowMs: Date.now() });
 		assert.equal(second.ok, false, "第二个进程被拒");
 		assert.ok(second.holder?.pid, "拒绝回执带持有者 pid（明确报错非静默并行）");
 		assert.match(sessionConflictMessage("sess-A", second.holder), /already held by another live pi process/);
@@ -153,11 +150,14 @@ describe("② session 互斥（claimSessionLock）", () => {
 		assert.equal(takeover.ok, true, "旧锁持有进程已死 → 合法接管成功");
 	});
 
-	it("C' 陈旧锁（超空闲阈）→ 可偷；释放后重 claim 成功", () => {
+	it("C' 存活持有者锁不可偷（mtime 陈旧性退役，U1：pid 说话）；死持有者可偷", () => {
 		newRoot();
 		assert.equal(claimSessionLock("sess-C2", root, io(root)).ok, true);
-		const stale = sessionLockStealable("1 2026-01-01", Date.now() - 20 * 60 * 1000, Date.now(), 15 * 60 * 1000);
-		assert.equal(stale, true, "mtime 超阈 → stealable");
+		// This process recorded its own pid in the lock: alive -> not stealable.
+		const stale = sessionLockStealable(`${process.pid}`, Date.now() - 20 * 60 * 1000, Date.now(), 15 * 60 * 1000);
+		assert.equal(stale, false, "mtime staleness is retired: a live holder keeps its lock (U1)");
+		const dead = sessionLockStealable("999999999", Date.now(), Date.now(), 15 * 60 * 1000);
+		assert.equal(dead, true, "a dead holder is immediately stealable");
 		releaseSessionLock("sess-C2", root, io(root));
 		assert.equal(claimSessionLock("sess-C2", root, io(root)).ok, true, "释放后重 claim 成功");
 		assert.equal(sessionLockHolderPid("sess-C2", root), process.pid, "锁内 pid 段可读（读侧对账用）");

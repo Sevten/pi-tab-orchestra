@@ -1,4 +1,6 @@
 import "./setup-guard.ts";
+import { selfStartTicks, writeProcDeclare } from "../domain/proc-liveness.ts";
+import { seedLiveSessionFull, restoreProcRoot, procRootStack, fakeProcRoot } from "./u1-fixture.ts";
 import assert from "node:assert/strict";
 import { makeHubFixture } from "./helpers/manifest-hub.ts";
 import { test, after } from "node:test";
@@ -521,11 +523,13 @@ interface LiveHarness {
  *  出身字段退役后，待处置计数（契约门 contractOpen）靠它开闸。 */
 function seedDispatchedSnapshot(root: string, sessionId: string, label: string, over: Record<string, unknown> = {}): void {
 	mkdirSync(join(root, "ctl"), { recursive: true });
-	writeFileSync(join(root, "ctl", `${sessionId}.status.json`), JSON.stringify({
-		v: 1, sessionId, label, project: process.cwd(), dispatched: true, phase: "idle",
+	// U1: liveness = pid check; each seeded tab gets its own synthetic live pid
+	// (one process one current session: per-session declarations need distinct pids).
+	seedLiveSessionFull(root, sessionId, {
+		label, project: process.cwd(), dispatched: true, phase: "idle",
 		failStreak: 0, lastEventAt: new Date().toISOString(), usage: { contextLevel: 0.1 }, lastTools: [],
 		...over,
-	}));
+	});
 }
 
 function makeLiveHarness(): LiveHarness {
@@ -572,6 +576,7 @@ function makeLiveHarness(): LiveHarness {
 }
 
 function cleanupLive(h: LiveHarness): void {
+	restoreProcRoot(procRootStack.pop());
 	delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 	delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;
 	delete process.env.PI_TAB_ORCHESTRA_BOARD_TTL_MS;
@@ -1900,6 +1905,16 @@ test("input 注入线：窗口关闭后缓存陈旧 → 下一次注入不再把
 		v: 1, updatedAt: new Date().toISOString(),
 		tabs: { "ghost-1": { label: "ghost-1", project: process.cwd(), status: "running", lastAt: new Date().toISOString() } },
 	}));
+	// U1: liveness is the pid check. Declare s-ghost on THIS process's pid
+	// (real /proc table) so the pre-close frame verifies alive; the close
+	// simulation below is a display-level event (the pid stays alive - the
+	// assertion is the cached-context staleness behavior, kept verbatim).
+	mkdirSync(join(h.dir, "ctl"), { recursive: true });
+	{
+		const { selfStartTicks, writeProcDeclare } = await import("../domain/proc-liveness.ts");
+		writeFileSync(join(h.dir, "ctl", "s-ghost.status.json"), JSON.stringify({ v: 1, sessionId: "s-ghost", pid: process.pid, startedTicks: selfStartTicks() }));
+		writeProcDeclare({ pid: process.pid, startedAt: "t0", startedTicks: selfStartTicks()!, currentSession: "s-ghost" }, h.dir);
+	}
 	const realPath = process.env.PATH;
 	// 消抖（s1s2 红测单 2026-11-30）：PATH = binDir + /bin（/bin 无 tmux，只有 cat/sh
 	// 等 baseline 工具）——本用例对 tmux 的全部触碰必须走假 tmux（list-windows 可变），
@@ -1916,9 +1931,12 @@ test("input 注入线：窗口关闭后缓存陈旧 → 下一次注入不再把
 		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
 		assert.equal(h.sent.length, 1, "基线：input 附看板");
 		const first = (h.sent[0] as unknown as { content: string }).content;
-		assert.match(first, /ghost-1/, "窗口存活时 ghost-1 是活窗行");
-		// 窗口关闭（tmux 列表移除 @9）；归属上下文缓存仍是旧的（陈旧场景）
-		writeFileSync(listFile, "");
+		assert.match(first, /ghost-1/, "核验通过的行是活窗行");
+		// U1: the kill simulation is a pid death, not a tmux close - rewrite the
+		// declaration onto a pid that never lived. The next render's pre-render
+		// liveness re-projection (the cached tmux context is irrelevant now) must
+		// stop rendering the row as alive.
+		writeFileSync(join(h.dir, "ctl", "s-ghost.status.json"), JSON.stringify({ v: 1, sessionId: "s-ghost", pid: 999999999, startedTicks: "1" }));
 		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
 		{ // Debug dump: wake-gate events of this run (verdict face)
 			const evDir = join(h.dir, "events", "wglf", "events.jsonl");
@@ -1931,7 +1949,8 @@ test("input 注入线：窗口关闭后缓存陈旧 → 下一次注入不再把
 			} catch (err) { process.stderr.write("DBG-WG-ERR " + String(err) + "\n"); }
 		}
 		const second = (h.sent[1] as unknown as { content: string }).content;
-		assert.doesNotMatch(second, /ghost-1/, "下一次注入不得再把已关 tab 渲染为活窗行（渲染前现势化）");
+		assert.ok(second !== undefined, "第二次注入发生（行从活窗区消失 = 真实变化）");
+		assert.doesNotMatch(second, /ghost-1/, "下一次注入不得再把死 pid 行渲染为活窗行（渲染前现势化）");
 	} finally {
 		process.env.PATH = realPath;
 		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;

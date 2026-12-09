@@ -10,7 +10,7 @@
  */
 
 import type { ExtensionAPI, ExtensionContext, InputEventResult } from "@earendil-works/pi-coding-agent";
-import { readFileSync, existsSync, unlinkSync } from "node:fs";
+import { readFileSync, existsSync, unlinkSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { oldSessionTerminated } from "./domain/reanchor-probe.ts";
 import { basename, join } from "node:path";
 import { debugLog, debugLogger } from "./core/debug.ts";
@@ -106,6 +106,7 @@ import {
 	summarizeToolArgs,
 	writeSnapshotFile,
 	readSnapshotFile,
+	removeSnapshotFile,
 	STATE_ROOT,
 	STATE_ROOT_ENV_VAR,
 	EXPECTED_SILENCE_ENV_VAR,
@@ -125,7 +126,15 @@ import { processDownlinkTx, writeConfirmMarker, writeRevokeMarker, downlinkAlrea
 import { recordDeliveryTransition } from "./domain/delivery/ledger.ts";
 import { deliveryState } from "./domain/delivery/delivery-pipeline.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
-import { releaseSessionLock } from "./domain/liveness.ts";
+import {
+	claimSessionLock as claimSessionLockP1,
+	releaseSessionLock as releaseSessionLockP1,
+	removeProcDeclare,
+	selfStartTicks,
+	bystanderWarning,
+	type SessionLockIo,
+} from "./domain/proc-liveness.ts";
+import { lazyProcLiveness } from "./domain/snapshot.ts";
 import {
 	IDLE_CONFIG_FILE,
 	IDLE_ENV_VAR,
@@ -305,6 +314,16 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	 */
 	const selfExitTab = (ctx: ExtensionContext, idleMinutes: number) => {
 		const label = selfTabRecordBySession(s.mySessionId)?.label ?? basename(process.cwd());
+		// U1 owner cleanup (whose files who cleans): idle-exit removes the owner's own snapshot/lock/proc declaration.
+		try {
+			if (s.mySessionId && s.declared !== false) {
+				const root = resolveStateRoot();
+				releaseSessionLockP1(s.mySessionId, root, { unlink: (p) => { try { unlinkSync(p); } catch { /* gone */ } } });
+				removeSnapshotFile(root, s.mySessionId);
+				const pid = s.snapState?.render().pid;
+				if (pid) removeProcDeclare(pid, root);
+			}
+		} catch { /* 清理失败不阻断自退（残骸归清扫者） */ }
 		const tombText = tombstoneEventText({ tabLabel: label, idleMinutes });
 		// 事件日志双写（P1）：exit 留痕 + system(subtype=tombstone) 看板事件
 		emitEvent({
@@ -640,11 +659,25 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	/* Status snapshot: every session self-publishes (P2)               */
 	/* -------------------------------------------------------------- */
 
+	/** U1 lock-before-declare: the session lock is claimed BEFORE any file is
+	 *  written (no snapshot, no proc declaration, no registry change on refusal).
+	 *  s.declared=false means this process is a bystander (another live process
+	 *  holds the session): zero file writes anywhere (flushSnapshot guards it). */
+	const lockIo: SessionLockIo = {
+		mkdirRecursive: (dir) => mkdirSync(dir, { recursive: true }),
+		readFile: (p) => (existsSync(p) ? readFileSync(p, "utf8") : undefined),
+		statMtimeMs: (p) => { try { return statSync(p).mtimeMs; } catch { return undefined; } },
+		writeExclusive: (p, content) => { try { writeFileSync(p, content, { flag: "wx" }); return true; } catch { return false; } },
+		unlink: (p) => { try { unlinkSync(p); } catch { /* already gone */ } },
+	};
+
 	const flushSnapshot = () => {
 		if (s.snapTimer) {
 			clearTimeout(s.snapTimer);
 			s.snapTimer = undefined;
 		}
+		// U1 lock-before-declare: a bystander writes nothing (zero files, ever).
+		if (s.declared === false) return;
 		if (s.snapState?.isDirty() && s.mySessionId) {
 			writeSnapshotFile(resolveStateRoot(), s.snapState.render());
 		}
@@ -667,6 +700,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			});
 			// P3（▲已决④）：turnCount = 文件历史基座 + 本进程增量 = 全会话累计轮次
 			if (s.mySessionFile) s.snapState.setBaseTurns(countActiveTurnsFile(s.mySessionFile));
+		// U1: self-report the owning window id (display fact; liveness stays pid-based).
+		if (s.myTmuxWindowId) s.snapState.publishWindowId(s.myTmuxWindowId);
 			// 第 3 单：origin 派遣时的预期沉默期声明（env PI_PPS_EXPECTED_SILENCE_MIN）
 			const silenceMin = Number(process.env[EXPECTED_SILENCE_ENV_VAR]);
 			if (Number.isFinite(silenceMin) && silenceMin > 0) {
@@ -789,6 +824,40 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// 发射层 chokepoint（2026-11-22 漏网审计单）：host 注入本进程会话 id——
 		// mailbox 写点的自产豁免判定据此识别同会话回环投递并拦零。
 		configureMailWrite({ selfSessionId: s.mySessionId });
+		// U1 lock-before-declare (DESIGN-DELIVERY-LOOP section 4.2/4.6): the lock precedes any declaration.
+		// Refusal with a live holder -> bystander mode: zero writes (no snapshot/declaration/row/downlink
+		// consumption), one visible in-window warning; a dead holder -> atomic takeover (claim logic, not GC).
+		try {
+			const root = resolveStateRoot();
+			const lock = claimSessionLockP1(s.mySessionId, root, lockIo, {
+				...(selfStartTicks() ? { holderTicks: selfStartTicks() } : {}),
+			});
+			s.declared = lock.ok;
+			if (!lock.ok) {
+				try {
+					notifyQuiet(ctx, `[pi-tab-orchestra] ${bystanderWarning(s.mySessionId, lock.holder ?? {})}`, "warning");
+				} catch { /* 无 UI：警告不可达，旁观仍然零写入 */ }
+				debugLog("[pi-tab-orchestra]", `lock-before-declare refused (bystander): holder=${JSON.stringify(lock.holder ?? {})}`);
+				return; // zero side effects: no mailbox bind, no ctl server, no snapshot
+			}
+			// We hold the lock: write the proc declaration (one process one current session; /new overwrites it).
+			try {
+				const ticks = selfStartTicks();
+				if (ticks) {
+					lazyProcLiveness().writeProcDeclare(
+						{ pid: process.pid, startedAt: new Date().toISOString(), startedTicks: ticks, currentSession: s.mySessionId },
+						root,
+					);
+				}
+			} catch (err) {
+				debugLog("[pi-tab-orchestra]", `proc declare write failed: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		} catch (err) {
+			// Lock face unavailable: declare nothing (fail-closed - a failed declaration beats a fake alive).
+			s.declared = false;
+			debugLog("[pi-tab-orchestra]", `lock-before-declare failed: ${err instanceof Error ? err.message : String(err)}`);
+			return;
+		}
 		// 僵尸轮询器修复单（2026-11-21 03:25Z）：轮询器闭包捕获注册时的 pi/ctx，
 		// 实例被复用（ESM 缓存下的 reload）时闭包永远 stale。session_start 一律
 		// 重绑：停旧轮询器（若有）→ 回调读 s 状态，重绑无副作用；下一行 §2.1 自取
@@ -861,6 +930,8 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				// 认领失败显式化（identity-backfill ④）：非 tmux 环境跑 pi，无窗可认领
 				debugLog("[pi-tab-orchestra]", "role-identity-backfill: skipped (no-window-id; not inside tmux)");
 			}
+			// U1: refresh the self-reported window id on the snapshot (display fact only).
+			s.snapState?.publishWindowId(s.myTmuxWindowId);
 			// ① 残留裸行收编（2026-11-20 拍板）：本窗 registry 行存在但缺 sessionId 时，
 			// 用自身会话事实（会话 id、sessionFile 路径）回写。判据纯机械自证
 			// （目标窗 == 本进程 pane；缺身份才动）；已有 sessionId 的行绝不触碰
@@ -1872,14 +1943,17 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			s.idleTimer = undefined;
 		}
 		s.idleWatchdog?.stop();
-		// session 锁释放（ownership-facts-reprojection 单②）：本进程退出即释放持有的
-		// session 文件锁——reload 场景新进程立即接管（锁 dead-pid 探针可偷，释放是加速面
-		// 非正确性依赖）。释放失败不阻断（陈旧锁仍可被 idle 阈/pid 死探针接管）。
+		// U1 owner cleanup (DESIGN section 4.7, whose files who cleans): on exit this process releases its
+		// session lock + removes its own snapshot + proc declaration (crash residue goes to the sweeper).
 		try {
-			if (s.mySessionId) {
-				releaseSessionLock(s.mySessionId, resolveStateRoot(), { unlink: (p) => { try { unlinkSync(p); } catch { /* already gone */ } } });
+			if (s.mySessionId && s.declared !== false) {
+				const root = resolveStateRoot();
+				releaseSessionLockP1(s.mySessionId, root, { unlink: (p) => { try { unlinkSync(p); } catch { /* already gone */ } } });
+				removeSnapshotFile(root, s.mySessionId);
+				const selfPid = s.snapState?.render().pid;
+				if (typeof selfPid === "number") removeProcDeclare(selfPid, root);
 			}
-		} catch { /* 释放失败不阻断 shutdown */ }
+		} catch { /* 清理失败不阻断 shutdown（残骸由清扫者收） */ }
 		if (s.snapState) {
 			s.snapState.onSettled();
 			flushSnapshot();

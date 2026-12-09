@@ -256,6 +256,16 @@ test("§11-7 对账：台账 running + tmux 无窗 → 标 dead-inferred；不�
 		{ label: "alive", sessionId: "sid-alive", windowId: "@1" },
 	]}));
 	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = root;
+	// U1: aliveness is the pid check - declare sid-gone on a dead pid and
+	// sid-alive on THIS process's pid (the wiring reads the real /proc table).
+	mkdirSync(join(root, "ctl"), { recursive: true });
+	const { selfStartTicks, writeProcDeclare } = await import("../domain/proc-liveness.ts");
+	const declare = (sid: string, pid: number) => {
+		writeFileSync(join(root, "ctl", `${sid}.status.json`), JSON.stringify({ v: 1, sessionId: sid, pid, startedTicks: selfStartTicks() }));
+		writeProcDeclare({ pid, startedAt: "t0", startedTicks: selfStartTicks()!, currentSession: sid }, root);
+	};
+	declare("sid-gone", 999999999);
+	declare("sid-alive", process.pid);
 	const r = await reconcileLedgers({ boardDir, registryFile, aliveWindowIds: new Set(["@1"]) });
 	delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 	assert.deepEqual(r.marked, ["gone"], "无窗 running 行标记消亡，存活行不动");
@@ -269,14 +279,13 @@ test("§11-7 对账：台账 running + tmux 无窗 → 标 dead-inferred；不�
 	assert.notEqual(stateOf(goneTab), "在跑");
 	// 事件面：reconcile 事件已落事件日志（哪个 slug 由 emitEvent 决定，此处只验台账+内存口径）
 	// 不出告警：turn-hung 信号被 filterDeadSignals 过滤（isSessionAlive=none，键 = sessionId）
-	const winBySid = new Map<string, string>([["x", "@9"], ["y", "@1"]]);
-	assert.equal(isSessionAlive("x", winBySid, new Set(["@1"])), false, "gone 判消亡");
-	assert.equal(isSessionAlive("y", winBySid, new Set(["@1"])), true);
+	// U1: the alert-side liveness check is the pid primitive; judge over the
+	// same fixture state root via the wiring's liveness opts.
 	const signals: WatchSignal[] = [
-		{ kind: "turn-hung", tabLabel: "gone", tabSessionId: "x", severity: "warn", message: "", at: "" },
-		{ kind: "turn-hung", tabLabel: "alive", tabSessionId: "y", severity: "warn", message: "", at: "" },
+		{ kind: "turn-hung", tabLabel: "gone", tabSessionId: "sid-gone", severity: "warn", message: "", at: "" },
+		{ kind: "turn-hung", tabLabel: "alive", tabSessionId: "sid-alive", severity: "warn", message: "", at: "" },
 	] as never;
-	const filtered = filterDeadSignals(signals, winBySid, new Set(["@1"]));
+	const filtered = filterDeadSignals(signals, new Map(), new Set(), undefined, { stateRoot: root });
 	assert.deepEqual(filtered.map((s) => s.tabLabel), ["alive"], "消亡 tab 不出告警");
 	assert.equal(applyDeadRows({ a: rec({ label: "a" }) }, ["a"], AT).a.status, "dead-inferred", "行保留只改相位");
 });

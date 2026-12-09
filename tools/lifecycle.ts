@@ -34,6 +34,7 @@ import {
 	sessionIdFromSessionFile,
 } from "../domain/snapshot.ts";
 import { backfillSessionNameLines, buildReopenPiArgs, decideReopen, reopenLabel } from "../domain/reopen-core.ts";
+import { sessionHeldByLiveProcess } from "../domain/proc-liveness.ts";
 import { decideClose, quitTabMechanically, cleanupAfterClose, type CloseDecisionInput } from "../infra/close.ts";
 import {
 	readHandoff,
@@ -500,8 +501,13 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 			const tabs = registry.reconcile(await tmux.listWindows());
 			const holder = tabs.find((t) => t.sessionFile === resolved.file);
 			const label = reopenLabel(sessionName, basename(resolved.file, ".jsonl"));
+			// U1: the held check is the pid primitive - a dead lock holder does not
+			// block the reopen (takeover is claim logic); a live holder refuses.
+			const heldByLive = holder
+				? sessionHeldByLiveProcess(sessionIdFromSessionFile(resolved.file), resolveStateRoot())
+				: false;
 			const decision = decideReopen({
-				holderLabel: holder?.label,
+				...(heldByLive && holder ? { holderLabel: holder.label } : {}),
 				labelClash: tabs.some((t) => t.label === label),
 			});
 			if (!decision.ok) return textResult(`Error: ${decision.error}`);

@@ -100,6 +100,10 @@ export interface ExtensionState {
 	envelopeSeq: number;
 	/** 总线统一单：deliver 事件消费水位（最后投影过的事件 at；游标，只看增量）。 */
 	lastDeliverEventAt?: string;
+	/** U1 lock-before-declare: undefined = not yet judged; false = bystander
+	 *  (session held by another live process) - zero file writes anywhere;
+	 *  true = this process holds the lock and owns the declarations. */
+	declared?: boolean;
 }
 
 /**

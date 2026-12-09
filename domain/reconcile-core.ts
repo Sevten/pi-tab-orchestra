@@ -7,28 +7,28 @@
  * 只是不再计入「在跑」。对账不得改写已回执/已自退/已关闭相位；不做硬删除
  * （删除记录等实践观察后再议）。
  *
- * 存活判定单一来源：isSessionAlive 同时供本模块（B 标记消亡）与
+ * Liveness single source: isSessionAlive serves this module (B marks rows dead) and
  * watchdog（C 告警前核对）使用——两个消费方共享同一函数，口径不漂移。
- * identity-key-closure 单（2026-12-08 拍板贯彻）：判定键 = sessionId 唯一；
- * label/tab 字符串全部从属显示属性，不进任何判定面。
+ * identity-key-closure (ruled 2026-12-08): the judgment key is the unique sessionId;
+ * label/tab strings are display attributes only and never enter a judgment face.
  */
 
 import { type TabRecord, type TabStatus } from "./board/board-render.ts";
-import { parseListWindows } from "../infra/tabs.ts";
 import { livenessViewFromListWindowsOutput as adapterViewFromOutput, livenessViewFromSystem as adapterViewFromSystem } from "../infra/tmux-adapter.ts";
 import { buildLivenessView, type LivenessView } from "./liveness.ts";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR } from "./snapshot.ts";
 import { resolveStateRoot } from "./dispositions.ts";
 import { openRegistry, registryPath, type RegistryRowPhysicalKey, type TabRecord as RegRecord } from "./registry.ts";
+import { isSessionAlive as pidIsSessionAlive, procRootOf } from "./proc-liveness.ts";
 
 /* ---------------------------------------------------------------- */
 /* 存活反投影（ownership-facts-reprojection 单，2026-11-29 拍板①）     */
 /* ---------------------------------------------------------------- */
 
 /**
- * 存活反投影装配点（IO 集中在此；判定核在 liveness.ts 纯函数）：tmux
- * list-windows 枚举 + pane_pid 存活探针 + ctl socket 在册扫描。tmux 不可用
- * （list-windows 失败/非 tmux 环境）→ 返回 undefined（消费方保守跳过判定，
+ * Liveness re-projection assembly point (IO lives here; the judgment core is the pure function in liveness.ts):
+ * tmux list-windows enumeration + pane_pid probe + ctl socket scan. tmux unavailable
+ * (list-windows failure / non-tmux env) -> undefined (consumers skip judgment conservatively,
  * 不据空清单反投影清账）。
  */
 export function livenessViewFromSystem(root = resolveStateRoot()): LivenessView | undefined {
@@ -50,82 +50,71 @@ function readRegistryRowsForLiveness(): Array<{ /** Layer-1 door type (gate 2 sc
 }
 
 export const DEAD_REASON_DEFAULT =
-	"窗口不在 tmux list-windows 且无存活进程（GC 对账推断）";
+	"存活核验不通过（四步核验：pid 不在进程表 / 申报缺失 / 身份轮换）";
 
-/**
- * 无窗历史行的消亡依据（补录十八沿革；identity-key-closure 单改口径）：
- * 会话无窗口映射且快照无近期活动（no-window-no-match；窗名匹配证据已删）。
- */
-export const LEGACY_DEAD_REASON =
-	"无窗口映射且会话近期无活动（no-window-no-match）";
-
-/** sessionId → tmux windowId（registry 行 ⨝ ctl 自报事实装配；判定键 = sessionId）。 */
+/** sessionId -> tmux windowId (registry row x ctl self-report; display reconciliation only, never a liveness criterion). */
 export type WindowIdBySessionId = Map<string, string>;
 
 /**
- * 会话近期活动上下文（identity-key-closure 单）：freshSessions = 快照 mtime/
- * lastEventAt 在阈值内的 sessionId 集（快照自带 sessionId，机械事实）。原
- * 「label 匹配 tmux 窗口名」半边已随本单删除——窗名不作身份证据（零兼容）。
+ * Retired (U1, DESIGN-DELIVERY-LOOP section 4): snapshot freshness is no longer a liveness criterion.
+ * The FreshContext shape stays only to converge the import graph; zero judgment-face consumption.
  */
 export interface FreshContext {
 	freshSessions: Set<string>;
 }
 
 /**
- * 存活判定（B/C 共享，identity-key-closure 单：sessionId 唯一判定键）：
- * ① sessionId 在窗口映射且 windowId 在 tmux 存活集合内 → 存活（window）；
- *    映射在而窗口消亡 → 消亡（none）；
- * ② 映射缺失时会话近期有活动（快照新鲜）→ 存活（fresh）；
- * ③ 映射缺失且无新鲜证据 → 消亡（none；机械判据无窗即死——窗名不作身份
- *    证据，tmux 不可用时接线层整轮跳过）；
- * ④ sessionId 缺失（考古行）→ unknown（保守存活，绝不回落 label）。
+ * Liveness (U1 rewrite: liveness belongs to pid; tmux leaves judgment): the four-step check (proc-liveness.ts).
+ * The old triple (window maps / alive window set / freshness) is retired - the arguments are ignored;
+ * the verdict reads only the pid declaration + the kernel process table + the proc declaration.
+ * stateRoot comes from opts (default: the current state root).
+ * Unverifiable (no snapshot / no declaration / no process entry) = not alive, fail-closed as fact.
  */
-export type OwnershipVerdict = "window" | "fresh" | "none" | "unknown";
+export type OwnershipVerdict = "alive" | "dead" | "unknown";
 
-/**
- * 归属判定（细粒度，存活判定单一来源的实现本体）：
- * - "window"：sessionId 的 windowId 在 tmux 存活集合 → 有窗口持有；
- * - "fresh"：无窗口映射但会话近期有活动（快照 mtime/lastEventAt 在阈值内）；
- * - "none"：窗口映射在但窗口消亡，或无映射且无近期活动 → 无主；
- * - "unknown"：sessionId 缺失或上下文未供 → 保守存活（不回落 label）。
- * isSessionAlive = verdict !== "none"。
- */
 export function ownershipVerdict(
 	sessionId: string | undefined,
-	windowIdBySessionId: WindowIdBySessionId,
-	aliveWindowIds: Set<string>,
-	fresh?: FreshContext,
+	_windowIdBySessionId?: WindowIdBySessionId,
+	_aliveWindowIds?: Set<string>,
+	_fresh?: FreshContext,
+	opts?: { stateRoot?: string; procRoot?: string },
 ): OwnershipVerdict {
-	const sid = typeof sessionId === "string" ? sessionId.trim() : "";
-	if (!sid) return "unknown"; // 无身份（考古行）：保守存活，不回落 label
-	const wid = windowIdBySessionId.get(sid);
-	if (wid) return aliveWindowIds.has(wid) ? "window" : "none";
-	if (fresh?.freshSessions.has(sid)) return "fresh";
-	return "none";
+	const r = pidIsSessionAlive(sessionId, opts?.stateRoot ?? resolveStateRoot(), { procRoot: opts?.procRoot ?? procRootOf() });
+	if (r.alive) return "alive";
+	if (!r.reason.startsWith("no session id")) return "dead";
+	return "unknown";
 }
 
+/** Alive = all four steps true. unknown (archaeological rows without sessionId) stays conservative.
+ *  isSessionAlive = verdict !== "dead". */
 export function isSessionAlive(
 	sessionId: string | undefined,
-	windowIdBySessionId: WindowIdBySessionId,
-	aliveWindowIds: Set<string>,
-	fresh?: FreshContext,
+	_windowIdBySessionId?: WindowIdBySessionId,
+	_aliveWindowIds?: Set<string>,
+	_fresh?: FreshContext,
+	opts?: { stateRoot?: string; procRoot?: string },
 ): boolean {
-	return ownershipVerdict(sessionId, windowIdBySessionId, aliveWindowIds, fresh) !== "none";
+	return ownershipVerdict(sessionId, _windowIdBySessionId, _aliveWindowIds, _fresh, opts) !== "dead";
 }
 
 /* ------------------------------------------------------------------ */
-/* 快照行归属标注（补录十九）：渲染时判定持有者                          */
+/* Snapshot-row ownership annotation (bu-lu 19): the holder is judged at render time   */
 /* ------------------------------------------------------------------ */
 
-/** 归属判定上下文：tmux 存活集合 + registry sessionId 映射 + 快照新鲜度。 */
+/** Ownership judgment context: tmux alive set + registry sessionId map + snapshot freshness (all retired as judgment input). */
 export interface OwnershipContext {
-	windowIdBySessionId: WindowIdBySessionId;
+	/** Retired payload (U1: judgment belongs to the pid primitive; shape kept to converge the import graph). */
+	windowIdBySessionId?: WindowIdBySessionId;
 	/** sessionId → T 序号（tab-id 单 2026-11-30）：序号列/标签列取数源；行无号如实缺。 */
 	tabIdBySessionId?: Map<string, string>;
-	aliveWindowIds: Set<string>;
+	aliveWindowIds?: Set<string>;
 	fresh?: FreshContext;
-	/** tmux 是否可用；false → 保守跳过整个判定（不产生无主行）。 */
+	/** Context availability; false -> skip the whole judgment conservatively (no ownerless rows). */
 	available: boolean;
+	/** Judgment root (where snapshots and proc declarations live); default = current root. */
+	stateRoot?: string;
+	/** /proc root (tests inject a synthetic table; default = the real kernel table). */
+	procRoot?: string;
 }
 
 /** 归属标注结果：构成计数（页脚自证用）+ 被标无主的 label。 */
@@ -140,7 +129,7 @@ export interface OwnershipSummary {
 	orphanLabels: string[];
 	/** 窗口持有的 running 行 label（补录二十八三区呈现：活窗区成员；逐行分区取数）。 */
 	windowLabels: string[];
-	/** verdict=unknown（无从判定）的 running 行 label：渲染层保守计活窗区。 */
+	/** Labels of running rows with verdict=unknown (unjudgeable): the renderer counts them conservatively in the live zone. */
 	unknownLabels: string[];
 	/** 台账/投影来源 running 行被判无主（内存视图标 dead-inferred，不写盘）——
 	 *  2026-11-11 拍板：e2e 造数/僵尸行不得计入活窗与页脚计数。 */
@@ -148,23 +137,19 @@ export interface OwnershipSummary {
 }
 
 export const ORPHAN_REASON_DEFAULT =
-	"无 tmux 窗口持有且会话近期无活动（快照残留，进程已消亡）";
+	"存活核验不通过（四步核验：pid 不在进程表 / 申报缺失 / 身份轮换）";
 
 export function emptyOwnershipSummary(available: boolean): OwnershipSummary {
 	return { available, window: 0, fresh: 0, unknown: 0, orphaned: 0, deadInferred: 0, orphanLabels: [], windowLabels: [], unknownLabels: [] };
 }
 
 /**
- * 归属标注（纯函数，补录十九；2026-11-11 拍板扩域）：对所有 running 行逐行判定
- * 持有者——活窗计「活窗」的前提是窗口持有或快照活跃（2026-11-11 拍板：无主
- * 快照/僵尸/造数行不得计入活窗与页脚计数）。
- * - 快照来源行（snapshotOrigin 集合内）：verdict=none → 视为死亡（标 dead-inferred；
- *   快照文件本身由 GC 移 trash）——orphan-snapshot 留板状态已退役（机械对账拍板 C）；
- * - 台账/投影来源 running 行：verdict=none → 内存视图标 dead-inferred（不写盘，
- *   事件写侧零改动；持久消亡判定仍归 reconcile GC）——e2e 造数残留在此折出
- *   活窗计数（13d228a 时期实测页脚 活窗 213 病灶）；
- * - tmux 不可用/verdict=unknown → 保守维持 running；幂等：非 running 行不动，
- *   orphan 行窗口回来了恢复 running。
+ * Ownership annotation (pure, U1 rewrite): run the four-step check per running row.
+ * - verdict=alive -> live zone (pid in the process table, declarations match). tmux windows and
+ *   snapshot freshness never enter the judgment - a live pid with a stale snapshot = alive, stale;
+ *   a dead pid's snapshot is dead no matter how fresh.
+ * - verdict=unknown (archaeological rows without sessionId) -> conservative live-zone count.
+ * - verdict=dead -> mark dead-inferred (in-memory view, never written to disk).
  */
 export function annotateSnapshotRunning(
 	records: TabRecord[],
@@ -172,18 +157,16 @@ export function annotateSnapshotRunning(
 	ctx: OwnershipContext | undefined,
 ): { records: TabRecord[]; summary: OwnershipSummary } {
 	const summary = emptyOwnershipSummary(ctx?.available ?? false);
-	if (!ctx?.available) return { records, summary }; // 保守：无从判定不动任何行
+	if (!ctx?.available) return { records, summary }; // conservative: no context, touch no rows
+	const judge = (sid: string | undefined): OwnershipVerdict =>
+		ownershipVerdict(sid, ctx.windowIdBySessionId, ctx.aliveWindowIds, ctx.fresh, { stateRoot: ctx.stateRoot, procRoot: ctx.procRoot });
 	const out = records.map((r) => {
 		if (r.status !== "running") return r;
 		const snapshotOrigin = snapshotOriginLabels.has(r.label);
-		const v = ownershipVerdict(r.sessionId, ctx.windowIdBySessionId, ctx.aliveWindowIds, ctx.fresh);
-		if (v === "window") {
+		const v = judge(r.sessionId);
+		if (v === "alive") {
 			summary.window++;
 			summary.windowLabels.push(r.sessionId ?? r.label);
-			return r;
-		}
-		if (v === "fresh") {
-			summary.fresh++;
 			return r;
 		}
 		if (v === "unknown") {
@@ -191,21 +174,18 @@ export function annotateSnapshotRunning(
 			summary.unknownLabels.push(r.label);
 			return r;
 		}
-		// verdict = none：无主 → 死亡（机械对账拍板 C：快照来源行与台账/投影行同归
-		// dead-inferred——快照无窗即死，orphan-snapshot 留板状态退役；快照文件本身
-		// 由 GC 移 trash。台账/投影行仍是内存视图口径，不写盘）。
+		// verdict = dead: the four-step check failed -> dead (mark dead-inferred, in-memory only).
 		summary.deadInferred++;
 		if (snapshotOrigin) {
 			summary.orphaned++;
 			summary.orphanLabels.push(r.label);
 		}
-		return { ...r, status: "dead-inferred" as TabStatus, orphanAt: new Date().toISOString(), orphanReason: snapshotOrigin ? ORPHAN_REASON_DEFAULT : "无窗口持有且快照无近期活动（渲染时归属判定，内存视图）" };
+		return { ...r, status: "dead-inferred" as TabStatus, orphanAt: new Date().toISOString(), orphanReason: ORPHAN_REASON_DEFAULT };
 	});
-	// 历史残留 orphan-snapshot 行（状态已退役）：有窗自愈回 running；无窗转 dead-inferred
+	// Legacy orphan-snapshot residue (state retired): verified rows heal back to running; failures go dead-inferred
 	const healed = out.map((r) => {
 		if (r.status !== "orphan-snapshot" || !ctx.available) return r;
-		const v = ownershipVerdict(r.sessionId, ctx.windowIdBySessionId, ctx.aliveWindowIds, ctx.fresh);
-		if (v !== "none") {
+		if (judge(r.sessionId) !== "dead") {
 			const { orphanAt: _o, orphanReason: _r, ...rest } = r;
 			return { ...rest, status: "running" as TabStatus };
 		}
@@ -214,24 +194,25 @@ export function annotateSnapshotRunning(
 	return { records: healed, summary };
 }
 
-/** 一条待标记消亡的台账行：label + 该行的判定依据（进 deadReason）。 */
+/** A ledger row pending the dead mark: label + the judgment basis (goes into deadReason). */
 export interface DeadRow {
 	label: string;
 	reason: string;
 }
 
-/** 可被 GC 标记消亡的台账行：相位=running 且两条存活路径均不满足。 */
+/** Ledger rows the GC may mark dead: phase=running and the four-step check failed (U1: pid decides). */
 export function deadRowsInLedger(
 	tabs: Record<string, TabRecord>,
-	windowIdBySessionId: WindowIdBySessionId,
-	aliveWindowIds: Set<string>,
-	fresh?: FreshContext,
+	_windowIdBySessionId?: WindowIdBySessionId,
+	_aliveWindowIds?: Set<string>,
+	_fresh?: FreshContext,
+	opts?: { stateRoot?: string; procRoot?: string },
 ): DeadRow[] {
 	const out: DeadRow[] = [];
 	for (const [label, rec] of Object.entries(tabs)) {
 		if (rec.status !== "running") continue; // 已回执/已自退/已关闭/已消亡：一律不动
-		if (!isSessionAlive(rec.sessionId, windowIdBySessionId, aliveWindowIds, fresh)) {
-			out.push({ label, reason: rec.sessionId && windowIdBySessionId.has(rec.sessionId.trim()) ? DEAD_REASON_DEFAULT : LEGACY_DEAD_REASON });
+		if (!isSessionAlive(rec.sessionId, _windowIdBySessionId, _aliveWindowIds, _fresh, opts)) {
+			out.push({ label, reason: DEAD_REASON_DEFAULT });
 		}
 	}
 	return out;
@@ -244,9 +225,9 @@ export function deadRowsInLedger(
 /** 一条 ctl 快照文件的扫描形状（接线层供，纯函数不碰盘）。 */
 export interface SnapshotGcFile {
 	name: string;
-	/** 会话 id（身份判定键）；快照缺 sessionId（考古残留）→ 判定面按无主处理。 */
+	/** Session id (the identity key); snapshots without sessionId (archaeological residue) are judged ownerless. */
 	sessionId?: string;
-	/** 展示别名（跳过理由/manifest 留痕用；不作判定键）。 */
+	/** Display alias (for skip reasons / manifest records; never a judgment key). */
 	label?: string;
 	mtimeMs?: number;
 	lastEventAt?: string;
@@ -271,19 +252,15 @@ export interface SnapshotGcPlan {
 
 export const SNAPSHOT_GC_REASON_LEDGER =
 	"台账有同名行（归补录十六/十八台账 GC 管，不越界）";
-export const SNAPSHOT_GC_REASON_WINDOW = "有主（tmux 窗口持有）";
-export const SNAPSHOT_GC_REASON_FRESH = "有主（会话近期有活动）";
-export const SNAPSHOT_GC_REASON_UNKNOWN = "无从判定（tmux 不可用/上下文缺失，保守不清理）";
+export const SNAPSHOT_GC_REASON_WINDOW = "有主（四步核验通过：pid 活且申报相符）";
+export const SNAPSHOT_GC_REASON_UNKNOWN = "无从判定（上下文缺失，保守不清理）";
 
 /**
- * 无主快照 GC 规划（纯函数，补录二十）：对 ctl 快照文件逐个判定——
- * 与渲染时归属判定（annotateSnapshotRunning）同一 ownershipVerdict 口径：
- * - 台账有同名行 → 跳过（台账行归补录十六/十八 GC 管，两不越界；已回执/
- *   已自退/已关闭行天然不碰——本函数从不写台账文件）；
- * - verdict=window/fresh → 跳过（有主）；unknown → 跳过（保守）；
- * - verdict=none → 候选（可入 trash）。
- * 机械对账拍板 D（2026-11-24）：判据纯机械——无窗即候选；maxAgeMs 超龄
- * 判据退役（opts 形参兼容保留，不再消费）。ctx.available=false → 空规划。
+ * Snapshot GC planning (U1 rewrite, DESIGN section 4.7 one rule): four-step check per ctl snapshot -
+ * dead (pid, startedTicks) -> candidate (the only rule; mis-killing is impossible by construction:
+ * a live process's snapshot always verifies). Snapshots without a pid/startedTicks declaration
+ * (pre-U1 archaeological residue) -> candidates (no declaration = aliveness unprovable, fail-closed).
+ * Ledger members are skipped (the ledger GC owns them; no boundary crossing).
  */
 export function planSnapshotGc(
 	files: SnapshotGcFile[],
@@ -305,28 +282,20 @@ export function planSnapshotGc(
 			plan.skipped.push({ file: f.name, label: display, reason: SNAPSHOT_GC_REASON_LEDGER });
 			continue;
 		}
-		const v = ownershipVerdict(f.sessionId, ctx.windowIdBySessionId, ctx.aliveWindowIds, ctx.fresh);
-		if (v === "window") {
+		const r = pidIsSessionAlive(f.sessionId, ctx.stateRoot ?? resolveStateRoot(), { procRoot: ctx.procRoot ?? procRootOf() });
+		if (r.alive) {
 			plan.skipped.push({ file: f.name, label: display, reason: SNAPSHOT_GC_REASON_WINDOW });
 			continue;
 		}
-		if (v === "fresh") {
-			plan.skipped.push({ file: f.name, label: display, reason: SNAPSHOT_GC_REASON_FRESH });
-			continue;
-		}
-		if (v === "unknown") {
-			plan.skipped.push({ file: f.name, label: display, reason: SNAPSHOT_GC_REASON_UNKNOWN });
-			continue;
-		}
-		// verdict=none：无主 → 候选（机械判据：无窗即候选，不再看超龄）
+		// Dead (including pre-U1 residue without declarations): the one-rule candidate.
 		plan.candidates.push({ file: f.name, label: display, reason: ORPHAN_REASON_DEFAULT });
 	}
 	return plan;
 }
 
 /**
- * 会话新鲜度（纯判定）：快照条目（sessionId + mtime + lastEventAt）中
- * 任一时间在 freshMs 阈值内 → 该 sessionId 视为「会话近期有活动」。
+ * Session freshness (pure): any of a snapshot entry's times within freshMs -> the sessionId counts
+ * as "recently active". (U1: no longer a liveness criterion; kept for the import graph.)
  */
 export function freshSessionsFromSnapshots(
 	entries: { sessionId?: string; mtimeMs?: number; lastEventAt?: string }[],
@@ -347,7 +316,7 @@ export function freshSessionsFromSnapshots(
 	return out;
 }
 
-/** 兼容别名退役中：旧名保留一版（同义转发），下一切片随消费方一并删除。 */
+/** Retired alias: kept one release as a synonym forwarder; removed with its consumers next slice. */
 export function freshLabelsFromSnapshots(
 	entries: { sessionId?: string; label?: string; mtimeMs?: number; lastEventAt?: string }[],
 	freshMs: number,
@@ -399,7 +368,7 @@ export function applyDeadRows(
 	return next;
 }
 
-/** 过期快照条目（缓存，不是记录）：mtime 早于 cutoff 的可删。纯判定。 */
+/** Expired snapshot entries (cache, not records): mtime older than cutoff is removable. Pure. */
 export function staleSnapshotFiles(
 	entries: { name: string; mtimeMs: number }[],
 	cutoffMs: number,

@@ -602,13 +602,11 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			report: Type.String({ description: "Report following the [RETURN REPORT | ...] skeleton." }),
 		}),
 		async execute() {
-			// 补录十三④：return_project 退役（schema 兼容期保留）。投递是扩展的
-			// 机械职责：回合结束（agent_settled）自动打包最后一条正文投邮箱。
+			// return_project retired (schema-compat shim). U1 copy: pull-mode truth.
 			return textResult(
-				"return_project is retired (补录十三 通信架构 v2). Delivery is mechanical now: " +
-					"ending your turn IS the delivery — the extension automatically mails your final reply to the " +
-					'dispatching session. Optionally mark the kind with a final line "kind: 结论|提问|中间叙述" ' +
-					"(unmarked = 结论). Nothing was mailed by this call.",
+				"return_project is retired. Workers have no sending permission: the deliverable is " +
+					"the branch commit + push (the manager pulls it via tab_history(label) / reads the branch). " +
+					"End the turn normally after pushing - that IS the delivery. Nothing was mailed by this call.",
 			);
 		},
 	});

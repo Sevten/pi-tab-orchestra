@@ -159,127 +159,15 @@ export function buildLivenessView(deps: LivenessDeps): LivenessView {
 	return { available, liveFacts, windowNameByWindowId, factByWindowId, rows, invalidatedLabels };
 }
 
-/* ------------------------------------------------------------------ */
-/* ② session 互斥（文件锁，fail-closed）                               */
-/* ------------------------------------------------------------------ */
-
-/** 锁目录（状态根下 session-locks/；调用方注入根）。 */
-export function sessionLockPath(sessionId: string, root: string): string {
-	return join(root, "session-locks", `${sessionId.replace(/[^A-Za-z0-9._-]+/g, "_")}.lock`);
-}
-
-/** 合法接管判据：锁持有进程已死（pid kill(0) 失败）或锁 mtime 超空闲阈。 */
-export const SESSION_LOCK_IDLE_MS_DEFAULT = 15 * 60 * 1000;
-
-export function sessionLockStealable(
-	content: string | undefined,
-	mtimeMs: number | undefined,
-	nowMs: number,
-	idleMs = SESSION_LOCK_IDLE_MS_DEFAULT,
-): boolean {
-	if (!mtimeMs) return true; // 无锁文件 = 可锁
-	if (nowMs - mtimeMs > idleMs) return true; // 陈旧锁：持有者大概率已死
-	const pid = parseInt(content?.split(" ")[0] ?? "", 10);
-	if (!Number.isFinite(pid)) return true; // 无 pid 段（老格式/损坏）：按陈旧处理
-	try {
-		process.kill(pid, 0);
-		return false; // 持有进程活着：拒绝
-	} catch {
-		return true; // 持有进程已死：合法接管
-	}
-}
-
-export interface SessionLockResult {
-	ok: boolean;
-	/** 拒绝时给出当前持有者信息（明确报错，非静默并行）。 */
-	holder?: { pid?: number; mtimeMs?: number };
-}
-
-/**
- * claim 会话锁（写侧，fs 注入可测）：EEXIST 且锁不可偷 → 明确拒绝（fail-closed）。
- * 与 core/events.ts 同一套 O_EXCL 语义，不发明新锁原语。
- */
-export function claimSessionLock(
-	sessionId: string,
-	root: string,
-	io: {
-		mkdirRecursive(dir: string): void;
-		readFile(path: string): string | undefined;
-		statMtimeMs(path: string): number | undefined;
-		writeExclusive(path: string, content: string): boolean;
-	},
-	opts?: { nowMs?: number; idleMs?: number; holderPid?: number },
-): SessionLockResult {
-	const path = sessionLockPath(sessionId, root);
-	io.mkdirRecursive(join(root, "session-locks"));
-	const nowMs = opts?.nowMs ?? Date.now();
-	let content: string | undefined;
-	let mtimeMs: number | undefined;
-	try {
-		content = io.readFile(path);
-		mtimeMs = io.statMtimeMs(path);
-	} catch {
-		content = undefined;
-		mtimeMs = undefined;
-	}
-	if (mtimeMs !== undefined && !sessionLockStealable(content, mtimeMs, nowMs, opts?.idleMs)) {
-		const pid = parseInt(content?.split(" ")[0] ?? "", 10);
-		return { ok: false, holder: { ...(Number.isFinite(pid) ? { pid } : {}), ...(mtimeMs !== undefined ? { mtimeMs } : {}) } };
-	}
-	const written = io.writeExclusive(path, `${opts?.holderPid ?? process.pid} ${new Date(nowMs).toISOString()}\n`);
-	if (!written) {
-		// 竞态：别人抢先写。读其 pid 判持有者是否活——活则拒绝（明确报错）。
-		try {
-			const c = io.readFile(path);
-			const m = io.statMtimeMs(path);
-			if (!sessionLockStealable(c, m, nowMs, opts?.idleMs)) {
-				const pid = parseInt(c?.split(" ")[0] ?? "", 10);
-				return { ok: false, holder: { ...(Number.isFinite(pid) ? { pid } : {}), ...(m !== undefined ? { mtimeMs: m } : {}) } };
-			}
-		} catch {
-			/* 读失败：按不可偷保守拒绝？不——无证据不猜，报告拒绝但不给 holder */
-			return { ok: false };
-		}
-	}
-	return { ok: true };
-}
-
-export interface SessionLockDeps {
-	mkdirRecursive(dir: string): void;
-	readFile(path: string): string | undefined;
-	statMtimeMs(path: string): number | undefined;
-	writeExclusive(path: string, content: string): boolean;
-	unlink(path: string): void;
-}
-
-/** 释放会话锁（写侧，本进程持有时）。 */
-export function releaseSessionLock(sessionId: string, root: string, io: Pick<SessionLockDeps, "unlink">): void {
-	io.unlink(sessionLockPath(sessionId, root));
-}
-
-/**
- * 读锁持有者 pid（读侧对账用：registry 行的 sessionId 锁还在且持有者活着 =
- * 另有进程在写该 session → 行有效但会话身份存疑）。
- */
-export function sessionLockHolderPid(sessionId: string, root: string): number | undefined {
-	const path = sessionLockPath(sessionId, root);
-	if (!existsSync(path)) return undefined;
-	try {
-		const content = readFileSync(path, "utf8");
-		const pid = parseInt(content.split(" ")[0] ?? "", 10);
-		return Number.isFinite(pid) ? pid : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-/** 双进程冲突的统一报错文案（③ downlink 寻的拒绝与 ② claim 拒绝共用）。 */
+/** Double-claim refusal copy: the refusal identity is the holder pid; the
+ *  window stays display-only on the board (P3). Takeover is claim logic: the
+ *  lock is stealable as soon as the holder's pid is dead (start-ticks-verified). */
 export function sessionConflictMessage(sessionId: string, holder?: { pid?: number }): string {
 	return (
 		`Error: session ${sessionId} is already held by another live pi process` +
 		(holder?.pid ? ` (pid ${holder.pid})` : "") +
 		`. Single-writer rule: refusing to double-claim a session file (two writers on one append-only jsonl corrupts the tree). ` +
-		`If the old process is dead, its lock is stealable after the idle window (default 15 min) or immediately via pid-death probe.`
+		`Takeover is claim logic: the lock is stealable as soon as the holder's pid is dead (start-ticks-verified).`
 	);
 }
 
@@ -483,13 +371,4 @@ export function assertLiveZoneConsistency(
 		if (!rowWindows.has(f.windowId)) missingWindows.push(f.windowId);
 	}
 	return { mismatch: extraRows.length > 0 || missingWindows.length > 0, extraRows, missingWindows };
-}
-
-/** 陈旧锁 unlink 兜底（写侧接管路径用；不在 claimSessionLock 内做——IO 职责单一）。 */
-export function unlinkStaleSessionLock(sessionId: string, root: string, io: Pick<SessionLockDeps, "unlink">): void {
-	try {
-		io.unlink(sessionLockPath(sessionId, root));
-	} catch {
-		/* 已被接管者删除 */
-	}
 }

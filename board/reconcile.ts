@@ -29,7 +29,6 @@ import {
 	staleSnapshotFiles,
 	isSessionAlive,
 	DEAD_REASON_DEFAULT,
-	LEGACY_DEAD_REASON,
 	type DeadRow,
 	type FreshContext,
 	type WindowIdBySessionId,
@@ -347,9 +346,9 @@ export async function pruneLegacyLedgers(opts?: {
 				if (r.status !== "running") continue; // 非在跑：不在收敛范围（不改写已回执/已自退/已关闭）
 				const sid = rowSessionIdOf(rec as { sessionId?: string; sessionFile?: string });
 				if (isSessionAlive(sid, windowIdBySessionId, aliveWindowIds, fresh)) {
-					result.skipped.push({ label, file: name, reason: "判定存活（窗口持有或会话近期有活动）" });
+					result.skipped.push({ label, file: name, reason: "判定存活（四步核验通过）" });
 				} else {
-					dead.push({ label, reason: sid && windowIdBySessionId.has(sid) ? DEAD_REASON_DEFAULT : LEGACY_DEAD_REASON });
+					dead.push({ label, reason: DEAD_REASON_DEFAULT });
 				}
 			}
 			if (dead.length === 0) continue;

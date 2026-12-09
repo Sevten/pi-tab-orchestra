@@ -87,7 +87,7 @@ import { selfDeliverSessionIds } from "../domain/projection.ts";
 import { readPinnedRole } from "./pm-charter.ts";
 import { readViolationState, violationWakeHint, type ViolationState } from "../domain/violation-state.ts";
 import {registryPath, openRegistry} from "../domain/registry.ts";
-import { resolveRole } from "../domain/role.ts";
+import { resolveRole, pinnedRoleOf } from "../domain/role.ts";
 import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepareBoard, filterWakeRowsByScope, filterAnomalyLabelsByScope, wakeRowKey, type BoardScope } from "../domain/scope.ts";
 // 看板结构重构单（board-restructure S2，2026-11-30）：三消费线收敛 State.tick——
 // 一次 snapshot + buildBoardModel + 同 tickMs memo（I1 同 tick 同快照机械保证）。
@@ -181,7 +181,7 @@ import { annotateSnapshotRunning, livenessViewFromListWindowsOutput, type Owners
 import type { LivenessView } from "../domain/liveness.ts";
 import { isTestEnv } from "../core/test-guard.ts";
 import { reconcileLedgersFireAndForget, pruneLegacyLedgers, type PruneLegacyResult } from "./reconcile.ts";
-import { gcOrphanSnapshots, maybeAutoGcSnapshots, type GcSnapshotsResult } from "../infra/gc-snapshots.ts";
+import { gcOrphanSnapshots, maybeAutoGcSnapshots, setSnapshotGcRoleGate, type GcSnapshotsResult } from "../infra/gc-snapshots.ts";
 import { gcBlobs, type BlobGcResult } from "../infra/gc-blobs.ts";
 import { voidStaleDeliveries, type VoidStaleResult } from "../infra/void-stale.ts";
 // 无人值守（C 单，2026-11-30 拍板，规格 §五）：idle 注入准入判据取数口。
@@ -237,10 +237,12 @@ function cachedOwnershipContext(): OwnershipContext | undefined {
  */
 function anomalyWindowContext(): AnomalyWindowContext | undefined {
 	if (!ownershipCtxCache.available) return undefined;
+	// U1: the judgment face only knows the pid primitive; the ctx triple is retired payload (shape compat).
 	return {
-		windowIdBySessionId: ownershipCtxCache.windowIdBySessionId,
-		aliveWindowIds: ownershipCtxCache.aliveWindowIds,
+		windowIdBySessionId: ownershipCtxCache.windowIdBySessionId ?? new Map(),
+		aliveWindowIds: ownershipCtxCache.aliveWindowIds ?? new Set(),
 		...(ownershipCtxCache.fresh ? { fresh: ownershipCtxCache.fresh } : {}),
+		stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT,
 	};
 }
 
@@ -283,6 +285,12 @@ export async function refreshOwnershipContext(): Promise<OwnershipContext> {
 			livenessCtxCache = undefined;
 		}
 	} catch (e) {
+		try {
+			emitEvent(
+				{ type: "wake-gate", reason: "ownership-refresh-failed", source: "idle", note: (e instanceof Error ? e.message : String(e)).slice(0, 200), by: "board" },
+				{ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT },
+			);
+		} catch { /* trace face unavailable */ }
 		logGateDebug(`ownership refresh failed: ${e instanceof Error ? e.message : String(e)}`);
 		selfWindowIndex = undefined;
 		lastOwnershipModel = undefined;
@@ -573,14 +581,14 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 				// Physical key reads go through the Layer-1 controlled exit (gate 2 scan 3).
 				const key = physicalKeyOf(t);
 				const sid = rowSessionIdOf(t);
-				if (sid && !ownership.windowIdBySessionId.has(sid) && key) {
-					ownership.windowIdBySessionId.set(sid, key);
+				if (sid && !ownership.windowIdBySessionId?.has(sid) && key) {
+					ownership.windowIdBySessionId?.set(sid, key);
 					// 存活补判：registry 行的窗口 ∈ tmux 事实存活集（liveness 在手 =
 					// 本拍 tmux 清单；spawn 竞态窗口内新行刚落 tmux，窗必在清单——
 					// 不在 = 窗已消亡，交给 liveness 反投影清账，不虚判存活）。
 					const liv = cachedLivenessView();
 					if (liv?.windowNameByWindowId?.has(key)) {
-						ownership.aliveWindowIds.add(key);
+						ownership.aliveWindowIds?.add(key);
 					}
 				}
 			}
@@ -1036,7 +1044,13 @@ const computeAnomalyLabels = (): Set<string> => {
 			out.add(s.tabLabel);
 		}
 	} catch (e) {
-		/* 扫描失败：不标异常（保守不虚报）；不再全哑（单 12）——这是异常指纹失明点 */
+		/* Scan failure: no anomaly mark (conservative, no false claims); F5 trace: visible, never console-only */
+		try {
+			emitEvent(
+				{ type: "wake-gate", reason: "anomaly-scan-failed", source: "idle", note: (e instanceof Error ? e.message : String(e)).slice(0, 200), by: "board" },
+				{ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT },
+			);
+		} catch { /* trace face unavailable */ }
 		logGateDebug(`anomaly fingerprint scan failed: ${e instanceof Error ? e.message : String(e)}`);
 	}
 	return out;
@@ -1890,6 +1904,16 @@ export default function boardExtension(pi: ExtensionAPI) {
 	// 的 ctl deps（同进程单例态，模块级导出 takeCompactRequest/isCompactingNow）。
 	bindCompactRequest(unified.requestUnified);
 
+	// U1 single-runner GC gate (DESIGN §4.7): the sweep runs only in the PM-role
+	// process; every other tab's ticker call is a zero-cost no-op.
+	setSnapshotGcRoleGate(() => {
+		try {
+			return pinnedRoleOf(openRegistry().load(), lastSessionId);
+		} catch {
+			return undefined;
+		}
+	});
+
 	/* 压缩后冻结快照注入 + 贴尾门铃计数行 + boardSignatureOf「有没有变」门铃比对
 	 * 机制已整体退役（2026-11-26 看板取数面归一单①）：压缩后看板基线恢复交还
 	 * input 搭便车/idle 唤醒两条活取数线（assembleBoardWithTmux 现刷），「有没有变」
@@ -1942,7 +1966,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 			...(caller.selfExclude?.size ? { excludeDeliverSessionIds: caller.selfExclude } : {}),
 			...(caller.selfOrigin ? { selfOrigin: caller.selfOrigin } : {}),
 		});
-		if (process.env.PI_PPS_DEBUG === "1") { const oc = cachedOwnershipContext(); console.error("[OWNDBG]", oc ? "alive=" + [...oc.aliveWindowIds].join(",") : "absent"); }
+		if (process.env.PI_PPS_DEBUG === "1") { const oc = cachedOwnershipContext(); console.error("[OWNDBG]", oc ? "alive=" + [...(oc.aliveWindowIds ?? new Set())].join(",") : "absent"); }
 		const { prepared, ownership, projection: collectedProj, projectionDegraded: collectedDegraded, countingUnavailable: collectedCountingUnavailable, model } = t;
 		const boardScope = prepared.scope;
 		const records = t.records;
@@ -2182,9 +2206,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// forget, never breaks the tick; failures emit a drain-error event (the
 		// dqfix lesson: never silent).
 		void runQueuedDrain().catch((e) => {
-			try {
-				emitEvent({ type: "system", subtype: "dsm", action: "drain-error", note: e instanceof Error ? e.message : String(e), by: "agent:delivery-drain" }, {});
-			} catch { /* event face unavailable: fall back to debug log */ }
+			// F5: emitEvent's internal failure path records the failure itself
+			// (degraded/emit-failures.jsonl); the debug line is the second face.
+			emitEvent({ type: "system", subtype: "dsm", action: "drain-error", note: e instanceof Error ? e.message : String(e), by: "agent:delivery-drain" }, {});
 			logGateDebug(`delivery drain failed: ${e instanceof Error ? e.message : String(e)}`);
 		});
 		// 归属上下文 TTL 刷新（单 13）：到期才真刷新，成本一次时间比较
@@ -2252,8 +2276,17 @@ export default function boardExtension(pi: ExtensionAPI) {
 				}
 			}
 		} catch (e) {
-			/* 投影不可用：下个 tick 重判；不再全哑（单 12：同分钟节流诊断） */
-			logGateDebug(`tick idle-push failed: ${e instanceof Error ? e.message : String(e)}`);
+			// F5 (forensics): idle-push failures leave a wake-gate trace, never
+			// console-only - a silently dead push line is exactly how the worker
+			// report-loss went unnoticed for hours.
+			const detail = e instanceof Error ? e.message : String(e);
+			try {
+				emitEvent(
+					{ type: "wake-gate", reason: "idle-push-failed", source: "idle", note: detail.slice(0, 200), by: "board" },
+					{ stateRoot: process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT },
+				);
+			} catch { /* trace face unavailable: fall through to debug */ }
+			logGateDebug(`tick idle-push failed: ${detail}`);
 		}
 	};
 

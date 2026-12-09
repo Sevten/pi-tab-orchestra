@@ -16,7 +16,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ownershipVerdict, type OwnershipContext } from "../domain/reconcile-core.ts";
+import { ownershipVerdict } from "../domain/reconcile-core.ts";
+import { livenessFixture, type LivenessFixture } from "./u1-fixture.ts";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 
@@ -45,28 +46,25 @@ describe("identity-key-closure structural lock", () => {
 
 	it("② T8445 lock: label mismatch never kills a sessionId-keyed live row", () => {
 		// T8445 shape: registry row label "x-adhoc", tmux window named "T…·pm·x",
-		// snapshot carries the sessionId. Judgment uses ONLY the sessionId.
+		// snapshot carries the sessionId. Judgment uses ONLY the sessionId
+		// (U1: the pid check reads declarations keyed by sessionId).
+		const fx = livenessFixture();
+		fx.alive("sid-8445");
 		const row = { label: "x-adhoc", sessionId: "sid-8445", project: "p", status: "running" as const, lastAt: "" };
-		const ctx: OwnershipContext = {
-			windowIdBySessionId: new Map([["sid-8445", "@10"]]),
-			aliveWindowIds: new Set(["@10"]),
-			fresh: { freshSessions: new Set() },
-			available: true,
-		};
-		const v = ownershipVerdict(row.sessionId, ctx.windowIdBySessionId, ctx.aliveWindowIds, ctx.fresh);
-		assert.equal(v, "window", "known sessionId with live window -> window verdict (no label involved)");
+		const v = ownershipVerdict(row.sessionId, new Map(), new Set(), undefined, { stateRoot: fx.stateRoot, procRoot: fx.procRoot });
+		assert.equal(v, "alive", "known sessionId with verified pid -> alive verdict (no label involved)");
 		// Inverse: a row with an UNKNOWN sessionId is not kept alive by any label.
 		const unknown = { ...row, sessionId: undefined };
 		assert.equal(
-			ownershipVerdict(unknown.sessionId, ctx.windowIdBySessionId, ctx.aliveWindowIds, ctx.fresh),
+			ownershipVerdict(unknown.sessionId, new Map(), new Set(), undefined, { stateRoot: fx.stateRoot, procRoot: fx.procRoot }),
 			"unknown",
 			"identity-less row: fail-closed unknown, never label fallback",
 		);
 		// A sessionId that is not the row's is not rescued by label match either.
 		assert.equal(
-			ownershipVerdict("sid-other", ctx.windowIdBySessionId, ctx.aliveWindowIds, ctx.fresh),
-			"none",
-			"wrong sessionId -> none (dead), label mismatch irrelevant",
+			ownershipVerdict("sid-other", new Map(), new Set(), undefined, { stateRoot: fx.stateRoot, procRoot: fx.procRoot }),
+			"dead",
+			"wrong sessionId -> dead, label mismatch irrelevant",
 		);
 	});
 });

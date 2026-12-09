@@ -108,14 +108,14 @@ export function emptyOwnershipModel(): WindowOwnershipModel {
 	return { available: false, windowIdBySessionId: new Map(), tabIdBySessionId: new Map(), aliveWindowIds: new Set() };
 }
 
-/** 存活判定（模型出口）：委托 ownershipVerdict，全城同函数。 */
+/** Liveness (model exit): delegates to ownershipVerdict (U1: the pid primitive); one function everywhere. */
 export function verdictOf(m: WindowOwnershipModel, sessionId: string | undefined): OwnershipVerdict {
 	return ownershipVerdict(sessionId, m.windowIdBySessionId, m.aliveWindowIds, m.fresh);
 }
 
-/** 行存活（模型出口）：verdict !== "none"。 */
+/** Row alive (model exit): the four-step check passed. */
 export function isSessionAliveIn(m: WindowOwnershipModel, sessionId: string | undefined): boolean {
-	return verdictOf(m, sessionId) !== "none";
+	return verdictOf(m, sessionId) === "alive";
 }
 
 /**

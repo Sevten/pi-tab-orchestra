@@ -5,6 +5,8 @@
  */
 
 import "./setup-guard.ts";
+import { selfStartTicks, writeProcDeclare } from "../domain/proc-liveness.ts";
+import { seedLiveSessionFull, fakeProcRoot } from "./u1-fixture.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -63,10 +65,10 @@ function seedLedger(root: string, origin: string, tabs: unknown): void {
 function seedSnapshot(root: string, sessionId: string, over: Record<string, unknown>): void {
 	const dir = join(root, "ctl");
 	mkdirSync(dir, { recursive: true });
-	writeFileSync(
-		join(dir, `${sessionId}.status.json`),
-		JSON.stringify({
-			sessionId,
+	// U1: liveness = pid check; each seeded tab gets its own synthetic live pid
+	// (one process holds one current session - per-session declarations need
+	// distinct pids, even inside one test fixture).
+	seedLiveSessionFull(root, sessionId, {
 			label: `tab-${sessionId}`,
 			project: "demo",
 			dispatched: true,
@@ -74,8 +76,7 @@ function seedSnapshot(root: string, sessionId: string, over: Record<string, unkn
 			lastEventAt: min(60),
 			failStreak: 0,
 			...over,
-		}),
-	);
+	});
 }
 
 /** registry 种子：身份过滤后只有「registry 内派遣中」tab 进扫描集。 */
@@ -112,6 +113,7 @@ test("催办兜底：异常已注入但超阈无处置 → 催办信封（带数
 			seedOriginIdle(join(root, "sessions"), "origin-1");
 			return runWatchdogTick({
 				stateRoot: root,
+				procRoot: fakeProcRoot(root),
 				mailboxDir: mailbox,
 				sessionsRoot: join(root, "sessions"),
 				now: () => NOW,
@@ -179,7 +181,7 @@ test("催办解除（审计必修 4）：两笔欠账 + 异常注入 40min，ack
 		].join(""));
 		const tick = () => {
 			seedOriginIdle(join(root, "s"), "origin-1");
-			runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "s"), now: () => NOW });
+			runWatchdogTick({ stateRoot: root, procRoot: fakeProcRoot(root), mailboxDir: mailbox, sessionsRoot: join(root, "s"), now: () => NOW });
 		};
 		seedPresented("anom:turn-hung:tab-slow-1", NOW - 40 * 60000);
 		// 不解除：两笔欠账、无处置 → 催办
@@ -228,7 +230,7 @@ test("runWatchdogTick：快照信号 origin 由 registry 供；不在 registry�
 		// 2026-11-11 拍板：watchdog 不再首报异常——扫描面直测（首报=看板注入）
 		const { scanAnomalySignals } = await import("../watchdog/watchdog.ts");
 		const sigs = scanAnomalySignals(
-			{ stateRoot: root, mailboxDir: mailbox },
+			{ stateRoot: root, mailboxDir: mailbox, procRoot: fakeProcRoot(root) },
 			(await import("../domain/watchdog-core.ts")).resolveThresholds({}),
 			NOW,
 		);
@@ -236,7 +238,7 @@ test("runWatchdogTick：快照信号 origin 由 registry 供；不在 registry�
 		assert.equal(hung.length, 1);
 		assert.equal(hung[0].originSessionId, "origin-9", "origin 地址 = 归属项目现行 PM（registry 现查）");
 		assert.equal(sigs.filter((x) => x.tabLabel === "tab-tab-2").length, 0, "不在 registry 根本不进扫描集");
-		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "sessions"), now: () => NOW });
+		runWatchdogTick({ stateRoot: root, procRoot: fakeProcRoot(root), mailboxDir: mailbox, sessionsRoot: join(root, "sessions"), now: () => NOW });
 		const mail = listMailFor(mailbox, "origin-9");
 		assert.equal(mail.length, 1, "S6：首报异常邮件（只发给 registry 内派遣会话）");
 		assert.match(mail[0].delivery?.text ?? "", /\[watchdog·异常\] tab-tab-1/);
@@ -255,7 +257,7 @@ test("runWatchdogTick：config.enabled=false 零打扰；watchdog.json 即时生
 		});
 		writeFileSync(join(root, "watchdog.json"), JSON.stringify({ enabled: false }));
 		seedOriginIdle(join(root, "s"), "origin-1");
-		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "s"), now: () => NOW });
+		runWatchdogTick({ stateRoot: root, procRoot: fakeProcRoot(root), mailboxDir: mailbox, sessionsRoot: join(root, "s"), now: () => NOW });
 		assert.equal(readdirSync(mailbox).length, 0);
 		assert.equal(loadEvents(root).length, 0);
 	} finally {
@@ -275,7 +277,7 @@ test("runWatchdogTick：err-burst 阈值可由 watchdog.json 调高而压制", (
 		seedSnapshot(root, "tab-1", { failStreak: 3, lastEventAt: min(1) });
 		writeFileSync(join(root, "watchdog.json"), JSON.stringify({ errBurst: 5 }));
 		seedOriginIdle(join(root, "s"), "origin-1");
-		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "s"), now: () => NOW });
+		runWatchdogTick({ stateRoot: root, procRoot: fakeProcRoot(root), mailboxDir: mailbox, sessionsRoot: join(root, "s"), now: () => NOW });
 		assert.equal(readdirSync(mailbox).length, 0); // 3 < 5：压制
 	} finally {
 		rmSync(root, { recursive: true, force: true });
@@ -319,7 +321,7 @@ test("runWatchdogTick：标注回路——annotateEventOnDisk 写回 events 文�
 		}) + "\n");
 		seedOriginIdle(join(root, "s"), "origin-1");
 		seedPresented("anom:turn-hung:tab-slow-1", NOW - 40 * 60000);
-		runWatchdogTick({ stateRoot: root, mailboxDir: mailbox, sessionsRoot: join(root, "s"), now: () => NOW });
+		runWatchdogTick({ stateRoot: root, procRoot: fakeProcRoot(root), mailboxDir: mailbox, sessionsRoot: join(root, "s"), now: () => NOW });
 		const [ev] = loadEvents(root);
 		assert.ok(ev);
 		assert.ok(annotateEventOnDisk(root, ev.id, "false-alarm"));
@@ -355,6 +357,7 @@ test("收件人白名单：派遣 tab 已释放(非活) → 即使有异常也�
 		seedOriginIdle(join(root, "sessions"), "origin-2");
 		await runWatchdogTick({
 			stateRoot: root,
+			procRoot: fakeProcRoot(root),
 			mailboxDir: mailbox,
 			sessionsRoot: join(root, "sessions"),
 			now: () => NOW,

@@ -12,17 +12,17 @@ export { BREADCRUMB_ENTER, BREADCRUMB_LEAVE } from "../core/breadcrumbs.ts";
 export const DEFAULT_COMPLETION_CRITERIA =
 	"task goal achieved and results committed or verified";
 
-/** Dispatch contracts (补录十三 通信架构 v2): delivery is mechanical — the
- * extension mails the tab's final reply at every turn end (settle 自动投递)。
- * return_project / ask_user / harvest 全部退役：回合结束即投递，提问就是
- * 以 kind: 提问 标记收尾的回合。 */
+/** Dispatch contracts (U1 rewrite of the R1 delivery copy: workers have
+ * no sending permission since pull-mode leg B 3f9abb2 - the report lives in
+ * the session file; the deliverable is the branch commit + push, and the PM
+ * pulls via tab_history(label) / reads the branch. End the turn normally.) */
 export function contractReturn(
 	originProject: string,
 	criteria?: string,
 ): string {
 	return `---- Dispatch contract: dispatched from project "${originProject}" (completion criteria: ${
 		criteria ?? DEFAULT_COMPLETION_CRITERIA
-	}). Just work the task — delivery is mechanical: at every turn end the extension mails your final reply to the dispatching session (rendered directly to the user there; replies come back as [steer from dispatcher] messages). Optionally mark the kind with a final line "kind: 结论|提问|中间叙述" (unmarked = 结论). return_project and ask_user are retired — end your turn instead: that IS the delivery, and a question is a turn whose final line is "kind: 提问". If you used tab_urgent (紧急唤醒) during this task, your final report MUST post-mortem each wake: state the reason code and the fact (乱报留痕可见).`;
+	}). Deliverable = your branch commit + push (the manager pulls it). Workers have no sending permission: your final reply stays in this session file and is NOT delivered anywhere - the manager reads it via tab_history(label) or the branch diff. End your turn normally after pushing: that IS the delivery, and a question is a turn whose final line is "kind: 提问" (the manager sees it when pulling). If you used tab_urgent (紧急唤醒) during this task, your final report MUST post-mortem each wake: state the reason code and the fact (乱报留痕可见).`;
 }
 
 /** 紧急唤醒通道②（2026-11-12）：不可逆操作红线清单段（派遣方状态声明，随任务书
@@ -194,4 +194,4 @@ export const TAB_CLOSE_DESCRIPTION = `Close a managed background tab's tmux wind
 
 export const ASK_USER_DESCRIPTION = `Retired (补录十三 通信架构 v2): questions and conclusions share the same delivery pipeline. To ask the user, end your turn with the question as your final message, marked with a final line "kind: 提问" — it is delivered directly to the user as a card, and their answer comes back as a [steer from dispatcher] message. This tool remains only for schema compatibility during the transition and does nothing.`;
 
-export const RETURN_PROJECT_DESCRIPTION = `Retired (补录十三 通信架构 v2): delivery is mechanical — at every turn end the extension automatically mails your final reply to the dispatching session. Optionally mark the kind with a final line "kind: 结论|提问|中间叙述" (unmarked = 结论). This tool remains only for schema compatibility during the transition and does nothing.`;
+export const RETURN_PROJECT_DESCRIPTION = `Retired (U1 pull-mode copy): workers have no sending permission - the deliverable is the branch commit + push, and the manager pulls via tab_history(label) / reads the branch. End the turn normally after pushing; that IS the delivery. This tool remains only for schema compatibility and does nothing.`;

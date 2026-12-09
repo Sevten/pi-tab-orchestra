@@ -32,6 +32,7 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { makeTmux } from "../infra/tabs.ts";
 import { openRegistry, type TabRecord } from "../domain/registry.ts";
+import { assertProductionRegistryUnchanged, productionRegistryRowCount } from "./e2e-isolation.ts";
 import { adoptAuto, loadUnmanagedConfig } from "../infra/adopt-auto.ts";
 import { attachDecision, detachPlan, mergeUnmanagedFile, resolveManageScope, sourceLabel } from "../infra/manage-scope.ts";
 import { annotateRegistrySource } from "../board/board.ts";
@@ -195,6 +196,8 @@ function readEvents(): string {
 }
 
 async function main() {
+	// Forensics F3 teardown guard baseline (read-only production peek).
+	const prodRowsBefore = productionRegistryRowCount();
 	// 0. 隔离场地：agent 目录 + 扩展软链 + 凭据（只读拷贝）+ 第二个项目目录
 	mkdirSync(join(AGENT_DIR, "extensions"), { recursive: true });
 	symlinkSync(REPO, join(AGENT_DIR, "extensions", "pi-tab-orchestra"));
@@ -402,6 +405,8 @@ async function main() {
 			JSON.stringify(mergeUnmanagedFile({ v: 1, windows: [b.windowId] }, b.windowId)) === JSON.stringify({ v: 1, windows: [b.windowId] }),
 		);
 
+		// Forensics F3 teardown guard: production registry unchanged across the run.
+		assertProductionRegistryUnchanged(prodRowsBefore);
 		console.log(`E2E-ADOPT-OK (${pass} 项断言)`);
 	} finally {
 		for (const w of spawned) {

@@ -756,12 +756,15 @@ export function isWindowZoneRow(r: TabRecord, windowLabels?: Set<string>): boole
  * 必须同步保守（保持旧行为），否则 tmux 一挂整块 ⚠ 也会消失。两套口径同源。
  */
 export interface AnomalyWindowContext {
-	/** sessionId → windowId（registry）。判定键 = sessionId；label 不进判定。 */
+	/** Retired payload (U1: judgment belongs to the pid primitive; shape kept to converge the import graph). */
 	windowIdBySessionId: WindowIdBySessionId;
-	/** tmux 存活 windowId 集合。 */
 	aliveWindowIds: Set<string>;
-	/** 无映射行的第二判定路径（快照新鲜 sessionId 集）。 */
+	/** Retired payload. */
 	fresh?: FreshContext;
+	/** Judgment root (where snapshots and proc declarations live); the four-step check reads here. */
+	stateRoot?: string;
+	/** /proc root (tests inject a synthetic table; default = the real kernel table). */
+	procRoot?: string;
 }
 
 /**
@@ -787,7 +790,7 @@ export function errStreakHighWaterMark(r: TabRecord, windowCtx?: AnomalyWindowCo
 	if (mechPhaseOf(r) === "已退") return false; // 已退（含历史残留 orphan 行）：进程已不在，errStreak 是残留
 	if (mechPhaseOf(r) === "已退") return false; // 已退/已关闭/已消亡：不对外告警
 	// 窗口持有前提（unknown = 无从判定 → 保守认，与行区口径一致）；判定键 = 行 sessionId。
-	return ownershipVerdict(r.sessionId, windowCtx.windowIdBySessionId, windowCtx.aliveWindowIds, windowCtx.fresh) !== "none";
+	return ownershipVerdict(r.sessionId, windowCtx.windowIdBySessionId, windowCtx.aliveWindowIds, windowCtx.fresh, { stateRoot: windowCtx.stateRoot, procRoot: windowCtx.procRoot }) === "alive";
 }
 
 /** Debt-zone obligation: pending work, a pending question, or a disposition debt. */

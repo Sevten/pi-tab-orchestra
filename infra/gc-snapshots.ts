@@ -1,43 +1,30 @@
 /**
- * gc-snapshots — 无主快照 GC 的磁盘与 tmux 接线（补录二十）。
+ * gc-snapshots — snapshot GC wiring (U1 rewrite, DESIGN-DELIVERY-LOOP §4.7).
  *
- * 目标：被归属判定判为 none（无窗口持有且快照不新鲜）的 ctl 快照文件
- * （<sessionId>.status.json，缓存非记录）做清理。安全边界：
- * - 只动当前判定为 none 的快照；有主（窗口在/快照活跃）、无从判定
- *   （tmux 不可用 → 整轮跳过）与台账有同名行的 label 一律不碰（台账行归
- *   补录十六/十八 GC 管，两不越界；本模块从不写台账文件）；
- * - 删除前移入 trash（board/.trash/<时间戳>/ 保留原文件 + manifest.jsonl
- *   记录去向与时间），不直接 unlink——误删可恢复；
- * - 默认 dry-run 只规划不写盘；confirm=true 才搬文件。幂等：搬走的文件
- *   二次扫描不在，二次跑零变化。
- *
- * 入口：/tab-board --gc-snapshots [--confirm]（与 --prune-legacy 同风格）；
- * 自动档（默认开，PI_PPS_SNAPSHOT_GC_AUTO=0 关）：board ticker 每拍跑即对账
- * （1h 节流）。机械对账拍板 D（2026-11-24）：判据纯机械——无窗即候选，
- * maxAgeMs 超龄判据退役（PI_PPS_SNAPSHOT_GC_MAX_AGE_MIN 不再读取）。
+ * One rule: a ctl snapshot moves to trash iff its (pid, startedTicks) is dead
+ * per the four-step check (planSnapshotGc). Nothing else. Living owners are
+ * untouchable by construction (a live process's snapshot always verifies);
+ * no tmux call, no freshness judgment anywhere in this module.
+ * - move-to-trash (board/.trash/<stamp>/ + manifest.jsonl), never unlink -
+ *   reversible, harmless;
+ * - every GC action appends one snapshot-gc event (cheap audit);
+ * - default dry-run; confirm=true moves files. Idempotent.
+ * - One runner: the PM-role ticker (maybeAutoGcSnapshots gates on the PM
+ *   pinned role); the per-tab automatic GC is retired. Manual entry:
+ *   /tab-board --gc-snapshots [--confirm].
  */
-
 import { existsSync, mkdirSync, appendFileSync, readFileSync, readdirSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR, ctlDir } from "../domain/snapshot.ts";
-import { registryPath, openRegistry } from "../domain/registry.ts";
-import { parseListWindows, LIST_FORMAT } from "./tabs.ts";
-import { adapter } from "./tmux-adapter.ts";
-import { buildOwnershipModel } from "../domain/window-ownership.ts";
+import { emitEvent } from "../core/events.ts";
 import {
-	freshSessionsFromSnapshots,
 	planSnapshotGc,
-	resolveLegacyFreshMs,
 	type FreshContext,
-	type OwnershipContext,
 	type SnapshotGcCandidate,
 	type SnapshotGcFile,
 	type SnapshotGcSkip,
 } from "../domain/reconcile-core.ts";
 import { rowSessionIdOf } from "../domain/window-ownership.ts";
-
-/** 自动档开关 env：设 0/false 才关闭（机械对账拍板 D：默认开，ticker 每拍跑即对账）。 */
-export const SNAPSHOT_GC_AUTO_ENV_VAR = "PI_PPS_SNAPSHOT_GC_AUTO";
 
 /** 台账目录覆盖（与 board.ts BOARD_DIR_ENV_VAR 同值；避免环 import 在此复述）。 */
 const BOARD_DIR_OVERRIDE = "PI_TAB_ORCHESTRA_BOARD_DIR";
@@ -59,13 +46,13 @@ export interface GcSnapshotsResult {
 	written: boolean;
 	/** trash 落位目录（confirm 且有候选时才有）。 */
 	trashDir?: string;
-	/** tmux 不可用等原因整轮跳过（未做任何读写）。 */
+	/** The whole round was skipped (context unavailable etc.); nothing was read or written. */
 	skippedRound?: string;
 }
 
 /**
- * 扫台账目录全部 <sessionId>.json，收集出现过的 label 集合（任何相位）。
- * 出现在任何台账的 label 一律不进 GC 候选——台账行归补录十六/十八管。
+ * Scan all ledger <sessionId>.json files and collect every sessionId seen (any phase).
+ * Sessions present in any ledger never enter the GC candidates - ledger rows belong to the ledger GC; no boundary crossing.
  */
 function ledgerSessionsIn(dir: string): Set<string> {
 	const out = new Set<string>();
@@ -88,7 +75,7 @@ function ledgerSessionsIn(dir: string): Set<string> {
 	return out;
 }
 
-/** 扫 ctl 目录快照文件（label + mtime + lastEventAt），坏文件/竞态跳过。 */
+/** Scan ctl snapshot files (label only; freshness is not a GC criterion). */
 function scanSnapshotFiles(): SnapshotGcFile[] {
 	const ctl = ctlDirNow();
 	const out: SnapshotGcFile[] = [];
@@ -98,18 +85,16 @@ function scanSnapshotFiles(): SnapshotGcFile[] {
 		try {
 			const path = join(ctl, name);
 			const st = statSync(path);
-			// Judgment key = sessionId (file name IS the sessionId); label is display-only.
+			// Snapshot file name = <sessionId>.status.json (mechanical fact)
 			const sessionId = name.slice(0, -".status.json".length);
 			let label: string | undefined;
-			let lastEventAt: string | undefined;
 			try {
-				const parsed = JSON.parse(readFileSync(path, "utf8")) as { label?: unknown; lastEventAt?: unknown };
+				const parsed = JSON.parse(readFileSync(path, "utf8")) as { label?: unknown };
 				if (typeof parsed?.label === "string") label = parsed.label;
-				if (typeof parsed?.lastEventAt === "string") lastEventAt = parsed.lastEventAt;
 			} catch {
-				/* corrupt snapshot: mtime only */
+				/* corrupt snapshot: name only */
 			}
-			out.push({ name, sessionId, label, lastEventAt, mtimeMs: st.mtimeMs });
+			out.push({ name, sessionId, ...(label ? { label } : {}), mtimeMs: st.mtimeMs });
 		} catch {
 			/* race delete: skip */
 		}
@@ -117,66 +102,59 @@ function scanSnapshotFiles(): SnapshotGcFile[] {
 	return out;
 }
 
-/** trash 目录名：时间戳（目录即时间记录），如 2026-11-09T02-00-00-000Z。 */
+/** Trash dir name: a timestamp (the directory IS the time record), e.g. 2026-11-09T02-00-00-000Z. */
 function trashStamp(now = new Date()): string {
 	return now.toISOString().replace(/:/g, "-");
 }
 
+/** Audit trail: one event per GC action (cheap, same discipline as every other action). */
+function emitGcEvent(sessionId: string, pid: number | undefined, reason: string): void {
+	try {
+		emitEvent(
+			{ type: "system", subtype: "snapshot-gc", sessionId, ...(typeof pid === "number" ? { pid } : {}), reason, by: "snapshot-gc" },
+			{},
+		);
+	} catch {
+		/* event face unavailable: the move itself is already logged */
+	}
+}
+
 /**
- * 一轮无主快照 GC。任何一步失败都不抛（GC 是辅助面，失败不影响看板）。
- * 机械对账拍板 D：判据纯机械（无窗即候选）；maxAgeMs 形参退役（兼容保留，忽略）。
+ * One snapshot GC round (U1 rewrite, DESIGN section 4.7 one rule): a snapshot whose (pid, startedTicks)
+ * is dead (four-step check) moves to trash; live ones are untouched. No tmux call, no freshness
+ * judgment - mis-killing is impossible by construction (a live process's snapshot always verifies).
+ * No step ever throws.
  */
 export async function gcOrphanSnapshots(opts?: {
 	confirm?: boolean;
 	boardDir?: string;
 	registryFile?: string;
-	/** 测试注入：跳过 tmux，直接给定存活 windowId 集合。 */
+	/** Test injection: override the judgment root (where snapshots and proc declarations live). */
+	stateRoot?: string;
+	/** Test injection: override the /proc root (a synthetic process table). */
+	procRoot?: string;
+	/** Retired parameter (pre-U1 signature compat; no longer consumed). */
 	aliveWindowIds?: Set<string>;
-	/** 测试注入：第二判定路径上下文（快照新鲜 sessionId 集）。 */
+	/** Retired parameter (pre-U1 signature compat; no longer consumed). */
 	fresh?: FreshContext;
-	/** 退役形参（兼容保留；不再消费——超龄判据已随机械对账拍板 D 退役）。 */
+	/** Retired parameter (pre-U1 signature compat; no longer consumed). */
 	maxAgeMs?: number;
 	/** 测试注入：覆盖 now（trash 时间戳）。 */
 	now?: Date;
 	log?: (msg: string) => void;
 }): Promise<GcSnapshotsResult> {
 	const log = opts?.log ?? (() => {});
+	void opts?.aliveWindowIds;
+	void opts?.fresh;
+	void opts?.maxAgeMs;
 	const files = scanSnapshotFiles();
-	const freshMs = resolveLegacyFreshMs();
-	const nowMs = opts?.now?.getTime() ?? Date.now();
-	// ① 存活集合：tmux 失败 → 整轮跳过（与台账 GC 同口径，绝不误杀）。
-	// 归属模型单一装配器（2026-11-24 重构单）：存活三件套一次装配，不再手拼。
-	let aliveWindowIds = opts?.aliveWindowIds;
-	let fresh = opts?.fresh;
-	if (!aliveWindowIds) {
-		const r = await adapter().listWindowsRaw();
-		if (r.code !== 0) {
-			return { candidates: [], skipped: [], written: false, skippedRound: "tmux list-windows failed" };
-		}
-		const m = buildOwnershipModel({ windows: parseListWindows(r.stdout), registryRows: [], freshSessions: freshSessionsFromSnapshots(files, freshMs, nowMs) });
-		aliveWindowIds = m.aliveWindowIds;
-		if (!fresh) fresh = m.fresh;
-	}
-	if (!fresh) {
-		fresh = { freshSessions: freshSessionsFromSnapshots(files, freshMs, nowMs) };
-	}
-	// ③ sessionId→windowId 映射：registry（判定键 = sessionId）
-	const reg = openRegistry(opts?.registryFile ?? registryPath()).load();
-	const windowIdBySessionId = new Map(
-		reg.flatMap((t): [string, string][] => {
-			const sid = rowSessionIdOf(t);
-			return sid && t.windowId ? [[sid, t.windowId]] : [];
-		}),
-	);
-	// ④ 归属判定上下文 + 台账 sessionId 集 + 纯规划
-	const ctx: OwnershipContext = { windowIdBySessionId, aliveWindowIds, fresh, available: true };
-	const bdir = opts?.boardDir ?? boardDir();
-	const plan = planSnapshotGc(files, ledgerSessionsIn(bdir), ctx);
+	const stateRoot = opts?.stateRoot ?? (process.env[STATE_ROOT_ENV_VAR]?.trim() || STATE_ROOT);
+	const plan = planSnapshotGc(files, ledgerSessionsIn(opts?.boardDir ?? boardDir()), { available: true, stateRoot, ...(opts?.procRoot ? { procRoot: opts.procRoot } : {}) });
 	const result: GcSnapshotsResult = { candidates: plan.candidates, skipped: plan.skipped, written: false };
 	if (!opts?.confirm || plan.candidates.length === 0) return result;
-	// ⑤ confirm：搬入 trash（board/.trash/<时间戳>/），manifest 记录去向
+	// confirm: move into trash (board/.trash/<stamp>/); the manifest records destinations + one event per action
 	const stamp = trashStamp(opts?.now);
-	const trashDir = join(bdir, ".trash", stamp);
+	const trashDir = join(opts?.boardDir ?? boardDir(), ".trash", stamp);
 	mkdirSync(trashDir, { recursive: true });
 	const ctl = ctlDirNow();
 	const at = (opts?.now ?? new Date()).toISOString();
@@ -186,10 +164,16 @@ export async function gcOrphanSnapshots(opts?: {
 			const to = join(trashDir, c.file);
 			renameSync(from, to);
 			appendFileSync(join(trashDir, "manifest.jsonl"), `${JSON.stringify({ file: c.file, label: c.label, from, to, reason: c.reason, at })}\n`);
+			let pid: number | undefined;
+			try {
+				const d = JSON.parse(readFileSync(to, "utf8")) as { pid?: unknown };
+				if (typeof d?.pid === "number") pid = d.pid;
+			} catch { /* no pid recorded */ }
+			emitGcEvent(c.file.replace(/\.status\.json$/, ""), pid, c.reason);
 			result.written = true;
-			log(`gc-snapshots: moved orphan snapshot ${c.file} (label=${c.label}) -> ${to}`);
+			log(`snapshot-gc: moved dead snapshot ${c.file} (label=${c.label}) -> ${to}`);
 		} catch (err) {
-			log(`gc-snapshots: move failed ${c.file}: ${err instanceof Error ? err.message : String(err)}`);
+			log(`snapshot-gc: move failed ${c.file}: ${err instanceof Error ? err.message : String(err)}`);
 		}
 	}
 	if (result.written) result.trashDir = trashDir;
@@ -197,34 +181,46 @@ export async function gcOrphanSnapshots(opts?: {
 }
 
 /* ------------------------------------------------------------------ */
-/* 自动档（默认关）：ticker 周期触发，模块级 1h 节流                      */
+/* One runner (DESIGN §4.7): PM-role ticker only; per-tab auto GC retired */
 /* ------------------------------------------------------------------ */
+
+/** Auto sweep switch env: set 0/false to disable. */
+export const SNAPSHOT_GC_AUTO_ENV_VAR = "PI_PPS_SNAPSHOT_GC_AUTO";
 
 let lastAutoGcAt = 0;
 const AUTO_GC_THROTTLE_MS = 60 * 60 * 1000;
 
-/**
- * 自动档开关（机械对账拍板 D：默认开；env 设 0/false 才关）。ticker 每拍跑即对账，
- * 判据纯机械（无窗即候选）——时间维度全面退役。
- */
+/** Auto sweep switch (default on; env 0/false disables). */
 export function snapshotGcAutoEnabled(env: Record<string, string | undefined> = process.env): boolean {
 	const flag = env[SNAPSHOT_GC_AUTO_ENV_VAR];
 	return !(flag === "0" || flag === "false");
 }
 
+/** Whether this process may run the sweep (single-runner gate: PM role only). */
+export function mayRunSnapshotGc(env: Record<string, string | undefined> = process.env): boolean {
+	if (!snapshotGcAutoEnabled(env)) return false;
+	return readPinnedRoleGc(env) === "pm";
+}
+
+/** GC runner gate read point (injected; default = registry pinned role by session id). */
+let readPinnedRoleGc: (env: Record<string, string | undefined>) => "pm" | "worker" | undefined = () => undefined;
+
+/** Wire the single-runner gate (board.ts passes its readPinnedRole view). */
+export function setSnapshotGcRoleGate(fn: (env: Record<string, string | undefined>) => "pm" | "worker" | undefined): void {
+	readPinnedRoleGc = fn;
+}
+
 /**
- * 自动档入口：board ticker 每 tick 调用；env 关闭 → 零开销直接返回；
- * 开启时模块级 1h 节流，confirm fire-and-forget（机械对账拍板 D：默认开，
- * ticker 每拍跑即对账；判据纯机械无窗即候选）。
+ * The single sweeper entry: called by the PM-role ticker each tick; non-PM/unwired = a zero-cost
+ * return; when on, a module-level 1h throttle applies and confirm runs fire-and-forget.
  */
 export function maybeAutoGcSnapshots(log?: (msg: string) => void): void {
-	if (!snapshotGcAutoEnabled()) return;
+	if (!mayRunSnapshotGc()) return;
 	if (Date.now() - lastAutoGcAt < AUTO_GC_THROTTLE_MS) return;
 	lastAutoGcAt = Date.now();
 	gcOrphanSnapshots({ confirm: true, log })
 		.then((res) => {
-			if (res.skippedRound) log?.(`snapshot-gc auto skipped: ${res.skippedRound}`);
-			else if (res.candidates.length > 0) log?.(`snapshot-gc auto: moved ${res.candidates.length} orphan snapshot file(s) to ${res.trashDir}`);
+			if (res.candidates.length > 0) log?.(`snapshot-gc: moved ${res.candidates.length} dead snapshot file(s) to ${res.trashDir}`);
 		})
-		.catch((err) => log?.(`snapshot-gc auto failed: ${err instanceof Error ? err.message : String(err)}`));
+		.catch((err) => log?.(`snapshot-gc failed: ${err instanceof Error ? err.message : String(err)}`));
 }

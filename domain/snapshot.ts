@@ -70,6 +70,12 @@ export interface StatusSnapshot {
 	label: string;
 	project: string;
 	dispatched: boolean;
+	/** U1 liveness declaration: the writing process's pid (four-step check step 1). */
+	pid?: number;
+	/** Raw /proc stat field-22 start ticks of that pid (pid-reuse-proof). */
+	startedTicks?: string;
+	/** Self-reported tmux window id (display fact only; never a liveness criterion). */
+	tmuxWindowId?: string;
 	phase: Phase;
 	turnCount: number;
 	startedAt: string;
@@ -214,13 +220,36 @@ export class SnapshotState {
 	private segmentActive = false;
 
 	readonly opts: SnapshotOpts;
+	/** Process declaration (U1): set once at construction from /proc. */
+	private readonly procPid?: number;
+	private readonly procTicks?: string;
+	/** Self-reported window id (display; refreshed by publishWindowId). */
+	private windowIdField?: string;
 
 	constructor(opts: SnapshotOpts) {
 		this.opts = opts;
 		this.startedAt = opts.now();
+		// U1: capture the process declaration at construction (step 1 data).
+		try {
+			const { selfStartTicks } = lazyProcLiveness();
+			const ticks = selfStartTicks();
+			if (ticks) {
+				this.procPid = process.pid;
+				this.procTicks = ticks;
+			}
+		} catch {
+			/* no /proc (non-linux): liveness declaration absent - consumers refuse (fail-closed) */
+		}
 		// 首段起点 = 进程启动（首次 idle→running 跃迁前的临时段）；
 		// segmentTurnBase 在 setBaseTurns（resume 基座）与每次跃迁时刷新。
 		this.segmentStartAt = this.startedAt;
+	}
+
+	/** Self-report the owning tmux window id (display only). */
+	publishWindowId(tmuxWindowId: string | undefined): void {
+		if (this.windowIdField === tmuxWindowId) return;
+		this.windowIdField = tmuxWindowId;
+		this.dirty = true;
 	}
 
 	setBaseTurns(n: number): void {
@@ -492,6 +521,9 @@ export class SnapshotState {
 			label: this.opts.label,
 			project: this.opts.project,
 			dispatched: this.opts.dispatched,
+			...(this.procPid ? { pid: this.procPid } : {}),
+			...(this.procTicks ? { startedTicks: this.procTicks } : {}),
+			...(this.windowIdField ? { tmuxWindowId: this.windowIdField } : {}),
 			...(this.model ? { model: this.model } : {}),
 			phase: this.phase,
 			turnCount: this.baseTurns + this.turnCount,
@@ -600,4 +632,26 @@ export function removeSnapshotFile(root: string, sessionId: string): void {
 	} catch {
 		// absent — idempotent
 	}
+}
+
+/* ------------------------------------------------------------------ */
+/* U1 lazy proc-liveness seam (avoids an import cycle)                 */
+/* ------------------------------------------------------------------ */
+
+let procLivenessModule: typeof import("./proc-liveness.ts") | undefined;
+let procLivenessLoading = false;
+
+/** Lazy accessor: proc-liveness imports nothing from this module, so this is
+ *  a one-way leaf load; on first call it triggers the dynamic import and
+ *  returns the (then-cached) module on subsequent synchronous calls. */
+export function lazyProcLiveness(): typeof import("./proc-liveness.ts") {
+	if (!procLivenessModule && !procLivenessLoading) {
+		procLivenessLoading = true;
+		void import("./proc-liveness.ts").then((m) => {
+			procLivenessModule = m;
+			procLivenessLoading = false;
+		});
+	}
+	if (!procLivenessModule) throw new Error("proc-liveness module not yet loaded (call again after module init)");
+	return procLivenessModule;
 }

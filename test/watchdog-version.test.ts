@@ -11,6 +11,8 @@
  */
 
 import "./setup-guard.ts";
+import { fakeProcRoot } from "./u1-fixture.ts";
+import { selfStartTicks, writeProcDeclare } from "../domain/proc-liveness.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -39,6 +41,9 @@ function seedOriginIdle(sessionsRoot: string, originSessionId: string): void {
 function seedSnapshot(root: string, sessionId: string, over: Record<string, unknown>): void {
 	const dir = join(root, "ctl");
 	mkdirSync(dir, { recursive: true });
+	// U1: liveness = pid check. The seeded tab runs on THIS process's pid
+	// (real /proc table) so its signals pass the four-step verification.
+
 	writeFileSync(
 		join(dir, `${sessionId}.status.json`),
 		JSON.stringify({
@@ -47,11 +52,14 @@ function seedSnapshot(root: string, sessionId: string, over: Record<string, unkn
 			project: "demo",
 			dispatched: true,
 			phase: "idle",
+			pid: process.pid,
+			startedTicks: selfStartTicks(),
 			lastEventAt: min(60),
 			failStreak: 0,
 			...over,
 		}),
 	);
+	writeProcDeclare({ pid: process.pid, startedAt: "t0", startedTicks: selfStartTicks()!, currentSession: sessionId }, root);
 }
 
 function seedRegistry(root: string, tabs: unknown[]): void {

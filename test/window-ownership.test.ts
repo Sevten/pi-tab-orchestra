@@ -13,6 +13,9 @@ import { describe, it } from "node:test";
 import { buildOwnershipModel, emptyOwnershipModel, isSessionAliveIn, selfOwnedWindowCount, verdictOf } from "../domain/window-ownership.ts";
 import { renderBoard } from "../domain/board/board-render.ts";
 import type { WindowInfo } from "../core/tab-env.ts";
+import { mkdtempSync } from "node:fs";
+import { tmpdir, homedir } from "node:os";
+import { join } from "node:path";
 
 const win = (windowId: string, index: number, opts?: Partial<WindowInfo>): WindowInfo => ({
 	windowId,
@@ -84,15 +87,32 @@ describe("归属模型：装配（唯一装配器）", () => {
 });
 
 describe("归属模型：判定出口", () => {
-	it("verdictOf/isSessionAliveIn 与 ownershipVerdict 同口径（存活/消亡/fresh/无身份）", () => {
-		const m = model({ windows: [win("@1", 1)], registryRows: [{ label: "alive", sessionId: "sid-alive", windowId: "@1" }, { label: "dead", sessionId: "sid-dead", windowId: "@9" }], freshSessions: new Set(["sid-freshy"]) });
-		assert.equal(verdictOf(m, "sid-alive"), "window");
-		assert.equal(verdictOf(m, "sid-dead"), "none");
-		assert.equal(verdictOf(m, "sid-freshy"), "fresh");
-		assert.equal(verdictOf(m, "sid-mystery"), "none"); // 有上下文：映射与新鲜集均不命中 → none
+	it("verdictOf/isSessionAliveIn 与 ownershipVerdict 同口径（U1：存活归 pid 四步核验；无身份保守）", async () => {
+		// The model export resolves the state root from env and reads the REAL
+		// /proc table - so sid-alive is declared on this process's own pid
+		// (verifiably alive), sid-dead on a pid that never lived.
+		const { selfStartTicks, writeProcDeclare } = await import("../domain/proc-liveness.ts");
+		const savedRoot = process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		process.env.PI_TAB_ORCHESTRA_STATE_ROOT = mkdtempSync(join(tmpdir(), "pps-wo-"));
+		const root = process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
+		const { mkdirSync, writeFileSync } = await import("node:fs");
+		mkdirSync(join(root, "ctl"), { recursive: true });
+		const declare = (sid: string, pid: number) => {
+			writeFileSync(join(root, "ctl", `${sid}.status.json`), JSON.stringify({ v: 1, sessionId: sid, pid, startedTicks: selfStartTicks() }));
+			writeProcDeclare({ pid, startedAt: "t0", startedTicks: selfStartTicks()!, currentSession: sid }, root);
+		};
+		declare("sid-alive", process.pid);
+		declare("sid-dead", 999999999);
+		const m = model({ windows: [win("@1", 1)], registryRows: [{ label: "alive", sessionId: "sid-alive", windowId: "@1" }, { label: "dead", sessionId: "sid-dead", windowId: "@9" }] });
+		// tmux 映射不进判定（U1）：verdict 由 pid 四步核验产出。
+		assert.equal(verdictOf(m, "sid-alive"), "alive");
+		assert.equal(verdictOf(m, "sid-dead"), "dead");
+		assert.equal(verdictOf(m, "sid-mystery"), "dead"); // 无申报不可核验 = 死（fail-closed）
 		assert.equal(verdictOf(m, undefined), "unknown"); // 无身份（考古行）：保守不回落
 		assert.equal(isSessionAliveIn(m, "sid-alive"), true);
 		assert.equal(isSessionAliveIn(m, "sid-dead"), false);
+		// cleanup
+		if (savedRoot === undefined) delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT; else process.env.PI_TAB_ORCHESTRA_STATE_ROOT = savedRoot;
 	});
 
 	it("rowSessionIdOf：sessionId 显式优先，sessionFile 派生兜底", async () => {

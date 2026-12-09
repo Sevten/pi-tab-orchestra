@@ -194,12 +194,17 @@ test("F① spawn 后首拍（ownership 未刷新）本会话行 windowId 回填 
 		openRegistry(reg).upsert({ windowId: "@0", label: "pto-pm", project: "/tmp/fake-home", createdAt: "t", sessionId: "sess-home", role: "pm" } as never);
 		openRegistry(reg).upsert({ windowId: "@106", label: "T121", project: "/tmp/fake-home", createdAt: "t", sessionId: "01a22873-1c2c-75d6-a87d-6d431b8e9621", originSessionId: "sess-home", role: "worker" } as never);
 		const { writeSnapshotFile } = await import("../domain/snapshot.ts");
+		const { selfStartTicks, writeProcDeclare } = await import("../domain/proc-liveness.ts");
+		// U1: liveness = pid check. The spawned worker is declared on THIS
+		// process's pid (verifiably alive) before the first tick.
 		writeSnapshotFile(dir, {
 			v: 1, sessionId: "01a22873-1c2c-75d6-a87d-6d431b8e9621", label: "T121", project: "/tmp/fake-home", dispatched: true, phase: "idle",
+			pid: process.pid, startedTicks: selfStartTicks(),
 			turnCount: 1, startedAt: new Date().toISOString(), lastEventAt: new Date().toISOString(),
 			lastAgentEndAt: null, lastTools: [], failStreak: 0, voidStreak: 0, apiFailStreak: 0,
 			usage: { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, contextLevel: 0.1 },
 		} as never);
+		writeProcDeclare({ pid: process.pid, startedAt: "t0", startedTicks: selfStartTicks()!, currentSession: "01a22873-1c2c-75d6-a87d-6d431b8e9621" }, dir);
 		// 模拟竞态：ownership available 但 windowIdBySessionId 未含新行（刷新尚未落地）；
 		// liveness 在手（新窗已落 tmux 清单——真机 spawn 后首拍事实）。
 		const own = { windowIdBySessionId: new Map([["01a22873-1c2c-75d6-a87d-6d431b8e9621", "@0"]]), tabIdBySessionId: new Map(), aliveWindowIds: new Set(["@0"]), available: true };

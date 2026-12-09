@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeTmux } from "../infra/tmux-adapter.ts";
 import { execFileSync } from "node:child_process";
+import { assertProductionRegistryUnchanged, productionRegistryRowCount } from "./e2e-isolation.ts";
 
 // Event + state isolation (2026-12-09): e2e fabrications must never reach the
 // production state root (the dl-birth-unit leak taught this the hard way).
@@ -26,6 +27,9 @@ function sh(cmd: string) {
 }
 
 async function main() {
+	// Forensics F3 teardown guard: the production registry row count must be
+	// unchanged across this run (spawned windows carry the isolated state root).
+	const prodRowsBefore = productionRegistryRowCount();
 	// 1. Fresh session file via the same path dispatch.ts uses (clean mode).
 	const sm = SessionManager.create(REPO);
 	sm.appendSessionInfo("e2e tab smoke");
@@ -35,9 +39,16 @@ async function main() {
 	writeFileSync(file, lines.join("\n") + "\n", { flag: "wx" });
 	console.log("session file:", file);
 
-	// 2. Detached tmux server + window.
+	// 2. Detached tmux server + window. The spawned pi carries the isolated
+	// state root in its environment (forensics F3: an e2e window without it
+	// extends the production registry - rows T8459/T8460 were exactly that leak).
 	const tmux = makeTmux();
-	const spawn = await tmux.spawnTab({ cwd: REPO, label: "e2e smoke", piArgs: ["--session", file] });
+	const spawn = await tmux.spawnTab({
+		cwd: REPO,
+		label: "e2e smoke",
+		piArgs: ["--session", file],
+		envJson: { PI_TAB_ORCHESTRA_STATE_ROOT: TMP },
+	});
 	console.log("spawn:", spawn);
 	if (!spawn.ok || !spawn.windowId) throw new Error("spawn failed");
 
@@ -55,7 +66,10 @@ async function main() {
 	const hit = pane.includes("HELLO-FROM-E2E");
 	console.log("composer contains pasted text:", hit);
 
-	// 5. Cleanup.
+	// 6. Production-registry leak guard (must hold after every assertion).
+	assertProductionRegistryUnchanged(prodRowsBefore);
+
+	// 7. Cleanup.
 	await tmux.killTab(spawn.windowId);
 	const alive = await tmux.listWindows();
 	console.log("windows after kill:", alive.length);

@@ -822,6 +822,8 @@ export function annotatePendingByKindOnDisk(
 
 export interface WatchdogTickDeps {
 	stateRoot: string;
+	/** Synthetic /proc root (tests only; undefined = the real kernel table). */
+	procRoot?: string;
 	mailboxDir: string;
 	sessionsRoot?: string;
 	config?: WatchdogRunConfig;
@@ -852,12 +854,12 @@ export function filterDeadSignals(
 	windowIdBySessionId: WindowIdBySessionId | undefined,
 	aliveWindowIds: Set<string> | undefined,
 	fresh?: FreshContext,
+	liveness?: { stateRoot?: string; procRoot?: string },
 ): WatchSignal[] {
-	if (!windowIdBySessionId || !aliveWindowIds) return signals;
 	return signals.filter(
 		(s) =>
 			s.kind !== "turn-hung" ||
-			isSessionAlive(s.tabSessionId, windowIdBySessionId, aliveWindowIds, fresh),
+			isSessionAlive(s.tabSessionId, windowIdBySessionId, aliveWindowIds, fresh, liveness),
 	);
 }
 
@@ -875,7 +877,7 @@ export const E2_KINDS: ReadonlySet<string> = new Set([
  * E2 事件收录与催办共用；watchdog 不再首报异常——首报 = 看板注入）。
  */
 export function scanAnomalySignals(
-	deps: Pick<WatchdogTickDeps, "stateRoot" | "mailboxDir" | "windowIdBySessionId" | "aliveWindowIds" | "fresh">,
+	deps: Pick<WatchdogTickDeps, "stateRoot" | "mailboxDir" | "windowIdBySessionId" | "aliveWindowIds" | "fresh" | "procRoot">,
 	th: WatchdogThresholds,
 	now: number,
 	opts?: { abnTurnAlerted?: ReadonlySet<string> },
@@ -900,6 +902,9 @@ export function scanAnomalySignals(
 			deps.windowIdBySessionId,
 			deps.aliveWindowIds,
 			deps.fresh,
+			// U1: the liveness judgment reads declarations from the tick's state root
+			// (and the synthetic proc table when the caller supplies one).
+			{ stateRoot: deps.stateRoot, ...(deps.procRoot ? { procRoot: deps.procRoot } : {}) },
 		)
 		.concat(evaluateOutStuckSignals(scanStuckDownlinks(deps.mailboxDir, deps.stateRoot), th, now, receiverPhases));
 		// origin 地址由 registry 直接供（不再逐会话解析面包屑）
