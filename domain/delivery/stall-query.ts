@@ -79,6 +79,9 @@ export function stalledDeliveries(
 ): StalledDelivery[] {
 	const out: StalledDelivery[] = [];
 	for (const r of rows) {
+		// Lock: a terminal row (including a sealed corrupt chain) is never
+		// reported — the SLA table below would already skip it, this is the belt.
+		if (r.state === "REVOKED" || r.state === "EXPIRED" || r.state === "FAILED") continue;
 		const sla =
 			r.state === "QUEUED" ? slas.queuedMs :
 			r.state === "WRITTEN" ? slas.writtenMs :
