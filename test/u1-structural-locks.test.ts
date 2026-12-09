@@ -144,3 +144,28 @@ test("GC single rule: gc-snapshots module makes no tmux call and no freshness ju
 	assert.doesNotMatch(src, /adapter\(\)|listWindows|parseListWindows|tmux-adapter/, "GC judging is pid-only");
 	assert.doesNotMatch(src, /freshSessions|lastEventAt\s*[,)]|resolveLegacyFreshMs/, "freshness is not a GC criterion (U1)");
 });
+
+/* ------------------------------------------------------------------ */
+/* D. proc-liveness is statically imported (hotfix 2026-12-10)         */
+/* ------------------------------------------------------------------ */
+
+function productionSources(dir: string, out: string[] = []): string[] {
+	for (const name of readdirSync(join(ROOT, dir))) {
+		if (name === "node_modules" || name === "test" || name === "docs" || name === ".git") continue;
+		const rel = `${dir}/${name}`;
+		if (statSync(join(ROOT, rel)).isDirectory()) productionSources(rel, out);
+		else if (rel.endsWith(".ts")) out.push(rel);
+	}
+	return out;
+}
+
+test("static-import lock: no production source loads proc-liveness lazily or dynamically", () => {
+	// A lazy sync-over-async accessor threw on the first call (session_start), so no process
+	// ever wrote its own declaration; tests masked it because they import the module statically.
+	const offenders: string[] = [];
+	for (const rel of productionSources(".")) {
+		const src = stripComments(readFileSync(join(ROOT, rel), "utf8"));
+		if (/import\(\s*["'][^"']*proc-liveness\.ts["']\s*\)/.test(src) || /lazyProcLiveness/.test(src)) offenders.push(rel);
+	}
+	assert.deepEqual(offenders, [], "proc-liveness must be a static import (leaf module, no cycle)");
+});

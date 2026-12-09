@@ -130,11 +130,11 @@ import {
 	claimSessionLock as claimSessionLockP1,
 	releaseSessionLock as releaseSessionLockP1,
 	removeProcDeclare,
+	writeProcDeclare,
 	selfStartTicks,
 	bystanderWarning,
 	type SessionLockIo,
 } from "./domain/proc-liveness.ts";
-import { lazyProcLiveness } from "./domain/snapshot.ts";
 import {
 	IDLE_CONFIG_FILE,
 	IDLE_ENV_VAR,
@@ -841,17 +841,25 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				return; // zero side effects: no mailbox bind, no ctl server, no snapshot
 			}
 			// We hold the lock: write the proc declaration (one process one current session; /new overwrites it).
-			try {
-				const ticks = selfStartTicks();
-				if (ticks) {
-					lazyProcLiveness().writeProcDeclare(
-						{ pid: process.pid, startedAt: new Date().toISOString(), startedTicks: ticks, currentSession: s.mySessionId },
-						root,
-					);
+			// Static import - the module is a pure leaf (node:fs/node:path only); a lazy dynamic import
+			// threw on the first synchronous call at session_start, so no process ever declared itself
+			// alive (live reload 2026-12-10: every row judged dead, sweep trashed live snapshots).
+			// A failed declaration must be visible: without it this process is dead by definition.
+			const ticks = selfStartTicks();
+			let declared = false;
+			if (ticks) {
+				try {
+					writeProcDeclare({ pid: process.pid, startedAt: new Date().toISOString(), startedTicks: ticks, currentSession: s.mySessionId }, root);
+					declared = true;
+				} catch (err) {
+					const problem = `proc declare write failed: ${err instanceof Error ? err.message : String(err)}`;
+					emitEvent({ type: "system", subtype: "self-check", tab: "self", ...(s.mySessionId ? { sessionId: s.mySessionId } : {}), by: "session_start", reason: problem });
+					try {
+						notifyQuiet(ctx, `[pi-tab-orchestra] 自检异常：${problem}（本进程未申报存活，按死进程处理）`, "warning");
+					} catch { /* no UI: the self-check event above is the trace */ }
 				}
-			} catch (err) {
-				debugLog("[pi-tab-orchestra]", `proc declare write failed: ${err instanceof Error ? err.message : String(err)}`);
 			}
+			if (!declared) return; // zero side effects: no mailbox bind, no ctl server, no snapshot
 		} catch (err) {
 			// Lock face unavailable: declare nothing (fail-closed - a failed declaration beats a fake alive).
 			s.declared = false;

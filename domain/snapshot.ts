@@ -15,6 +15,7 @@ import { outputFingerprint, normalizeCommand, type ToolCallObservation } from ".
 import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { selfStartTicks } from "./proc-liveness.ts";
 
 export const SNAPSHOT_VERSION = 1;
 
@@ -231,7 +232,6 @@ export class SnapshotState {
 		this.startedAt = opts.now();
 		// U1: capture the process declaration at construction (step 1 data).
 		try {
-			const { selfStartTicks } = lazyProcLiveness();
 			const ticks = selfStartTicks();
 			if (ticks) {
 				this.procPid = process.pid;
@@ -634,24 +634,3 @@ export function removeSnapshotFile(root: string, sessionId: string): void {
 	}
 }
 
-/* ------------------------------------------------------------------ */
-/* U1 lazy proc-liveness seam (avoids an import cycle)                 */
-/* ------------------------------------------------------------------ */
-
-let procLivenessModule: typeof import("./proc-liveness.ts") | undefined;
-let procLivenessLoading = false;
-
-/** Lazy accessor: proc-liveness imports nothing from this module, so this is
- *  a one-way leaf load; on first call it triggers the dynamic import and
- *  returns the (then-cached) module on subsequent synchronous calls. */
-export function lazyProcLiveness(): typeof import("./proc-liveness.ts") {
-	if (!procLivenessModule && !procLivenessLoading) {
-		procLivenessLoading = true;
-		void import("./proc-liveness.ts").then((m) => {
-			procLivenessModule = m;
-			procLivenessLoading = false;
-		});
-	}
-	if (!procLivenessModule) throw new Error("proc-liveness module not yet loaded (call again after module init)");
-	return procLivenessModule;
-}
