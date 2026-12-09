@@ -58,11 +58,11 @@ import type { SameRepoDeps } from "../domain/repo-identity.ts";
 import { pmSessionIdForProject, reportTargetOf } from "../domain/report-target.ts";
 import { DELIVERY_LEDGER_VERSION, type DeliveryLedger } from "../domain/dispositions.ts";
 import {
-	isTabAliveByLabel,
-	freshLabelsFromSnapshots,
+	isSessionAlive,
+	freshSessionsFromSnapshots,
 	resolveLegacyFreshMs,
-	type LegacyAliveContext,
-	type WindowIdByLabel,
+	type FreshContext,
+	type WindowIdBySessionId,
 } from "../domain/reconcile-core.ts";
 import { ctlDir } from "../domain/snapshot.ts";
 import { buildOwnershipModel } from "../domain/window-ownership.ts";
@@ -246,36 +246,37 @@ export function scanSnapshots(root: string): SnapshotView[] {
 /* ------------------------------------------------------------------ */
 
 /**
- * 会话新鲜 label 集（补录十八）：扫 ctl 快照文件（缓存非记录），mtime 或
- * lastEventAt 在 legacy 新鲜阈值内 → 该 label 视为「会话近期有活动」。
+ * 会话新鲜 sessionId 集（补录十八沿革；identity-key-closure 单键化）：扫 ctl
+ * 快照文件（缓存非记录），mtime 或 lastEventAt 在新鲜阈值内 → 该 sessionId
+ * 视为「会话近期有活动」（快照文件名即 sessionId，机械事实）。
  * 异常返回空集（判定退化为保守存活，不误报）。
  */
-export function snapshotFreshLabels(stateRoot: string): Set<string> {
+export function snapshotFreshSessions(stateRoot: string): Set<string> {
 	try {
 		const ctl = ctlDir(stateRoot);
 		if (!existsSync(ctl)) return new Set();
 		const freshMs = resolveLegacyFreshMs();
 		const nowMs = Date.now();
-		const entries: { label?: string; mtimeMs?: number; lastEventAt?: string }[] = [];
+		const entries: { sessionId?: string; mtimeMs?: number; lastEventAt?: string }[] = [];
 		for (const name of readdirSync(ctl)) {
 			if (!name.endsWith(".status.json")) continue;
 			try {
 				const st = statSync(join(ctl, name));
-				let label: string | undefined;
+				// Snapshot file name = <sessionId>.status.json (mechanical fact)
+				const sessionId = name.slice(0, -".status.json".length);
 				let lastEventAt: string | undefined;
 				try {
-					const parsed = JSON.parse(readFileSync(join(ctl, name), "utf8")) as { label?: unknown; lastEventAt?: unknown };
-					if (typeof parsed?.label === "string") label = parsed.label;
+					const parsed = JSON.parse(readFileSync(join(ctl, name), "utf8")) as { lastEventAt?: unknown };
 					if (typeof parsed?.lastEventAt === "string") lastEventAt = parsed.lastEventAt;
 				} catch {
-					/* 坏快照：只用 mtime */
+					/* corrupt snapshot: mtime only */
 				}
-				entries.push({ label, mtimeMs: st.mtimeMs, lastEventAt });
+				entries.push({ sessionId, mtimeMs: st.mtimeMs, lastEventAt });
 			} catch {
-				/* 竞态删除：跳过 */
+				/* race delete: skip */
 			}
 		}
-		return freshLabelsFromSnapshots(entries, freshMs, nowMs);
+		return freshSessionsFromSnapshots(entries, freshMs, nowMs);
 	} catch {
 		return new Set();
 	}
@@ -826,12 +827,12 @@ export interface WatchdogTickDeps {
 	config?: WatchdogRunConfig;
 	now?: () => number;
 	log?: (msg: string) => void;
-	/** 存活核对（补录十七，与 GC 共享判定）：label→windowId 映射。缺省 = 不做窗口核对。 */
-	windowIdByLabel?: WindowIdByLabel;
+	/** 存活核对（补录十七沿革，与 GC 共享判定）：sessionId→windowId 映射（判定键 = sessionId）。缺省 = 不做窗口核对。 */
+	windowIdBySessionId?: WindowIdBySessionId;
 	/** tmux 存活 windowId 集合。与上者同时给出才启用 turn-hung 告警前存活核对。 */
 	aliveWindowIds?: Set<string>;
-	/** 补录十八：tmux 窗口名集合 + 会话新鲜 label 集（无 windowId 行的第二判定路径）。 */
-	legacy?: LegacyAliveContext;
+	/** 补录十八沿革：会话新鲜 sessionId 集（无映射行的第二判定路径）。 */
+	fresh?: FreshContext;
 	/** 进程实际加载的代码版本（默认 = 模块首载冻结的 LOADED_CODE_VERSION；测试可注入）。 */
 	version?: string;
 	/** 现算磁盘版本（默认 computeCodeVersion；测试可注入模拟升级）。 */
@@ -842,21 +843,21 @@ export interface WatchdogTickDeps {
 
 /**
  * 存活核对（补录十七，修「tab 已关闭仍反复告警」）：turn-hung 在 emit 前先
- * 核对窗口与进程是否存活（与台账 GC 共享 isTabAliveByLabel 单一判定）；
+ * 核对窗口与进程是否存活（与台账 GC 共享 isSessionAlive 单一判定，键 = sessionId）；
  * 已消亡相位行在 evaluateSignals 入口即被过滤。旧 overdue/silent-idle 信号已
  * 退役（见 watchdog-core 头部信号面）。
  */
 export function filterDeadSignals(
 	signals: WatchSignal[],
-	windowIdByLabel: WindowIdByLabel | undefined,
+	windowIdBySessionId: WindowIdBySessionId | undefined,
 	aliveWindowIds: Set<string> | undefined,
-	legacy?: LegacyAliveContext,
+	fresh?: FreshContext,
 ): WatchSignal[] {
-	if (!windowIdByLabel || !aliveWindowIds) return signals;
+	if (!windowIdBySessionId || !aliveWindowIds) return signals;
 	return signals.filter(
 		(s) =>
 			s.kind !== "turn-hung" ||
-			isTabAliveByLabel(s.tabLabel, windowIdByLabel, aliveWindowIds, legacy),
+			isSessionAlive(s.tabSessionId, windowIdBySessionId, aliveWindowIds, fresh),
 	);
 }
 
@@ -874,7 +875,7 @@ export const E2_KINDS: ReadonlySet<string> = new Set([
  * E2 事件收录与催办共用；watchdog 不再首报异常——首报 = 看板注入）。
  */
 export function scanAnomalySignals(
-	deps: Pick<WatchdogTickDeps, "stateRoot" | "mailboxDir" | "windowIdByLabel" | "aliveWindowIds" | "legacy">,
+	deps: Pick<WatchdogTickDeps, "stateRoot" | "mailboxDir" | "windowIdBySessionId" | "aliveWindowIds" | "fresh">,
 	th: WatchdogThresholds,
 	now: number,
 	opts?: { abnTurnAlerted?: ReadonlySet<string> },
@@ -896,9 +897,9 @@ export function scanAnomalySignals(
 		}));
 		const out = filterDeadSignals(
 			evaluateSignals(ledgers, snapshots, th, now, { abnTurnAlerted: opts?.abnTurnAlerted }),
-			deps.windowIdByLabel,
+			deps.windowIdBySessionId,
 			deps.aliveWindowIds,
-			deps.legacy,
+			deps.fresh,
 		)
 		.concat(evaluateOutStuckSignals(scanStuckDownlinks(deps.mailboxDir, deps.stateRoot), th, now, receiverPhases));
 		// origin 地址由 registry 直接供（不再逐会话解析面包屑）
@@ -1207,16 +1208,16 @@ export function startWatchdog(opts: {
 	// 存活核对（补录十七）：每个 tick 先取 tmux 存活窗口集合（失败则本轮
 	// 不做窗口核对，退回旧行为），再跑同步扫描。
 	const fetchAlive = async (): Promise<{
-		windowIdByLabel?: WindowIdByLabel;
+		windowIdBySessionId?: WindowIdBySessionId;
 		aliveWindowIds?: Set<string>;
-		legacy?: LegacyAliveContext;
+		fresh?: FreshContext;
 	}> => {
 		try {
 			const r = await adapter().listWindowsRaw();
 			if (r.code !== 0) return {};
-			// 归属模型单一装配器（2026-11-24 重构单）：存活三件套一次装配，不再手拼。
-			const m = buildOwnershipModel({ windows: parseListWindows(r.stdout), registryRows: scanRegistryTabs(stateRoot), freshLabels: snapshotFreshLabels(stateRoot) });
-			return { windowIdByLabel: m.windowIdByLabel, aliveWindowIds: m.aliveWindowIds, legacy: m.legacy };
+			// 归属模型单一装配器（2026-11-24 重构单沿革）：存活三件套一次装配，不再手拼。
+			const m = buildOwnershipModel({ windows: parseListWindows(r.stdout), registryRows: scanRegistryTabs(stateRoot), freshSessions: snapshotFreshSessions(stateRoot) });
+			return { windowIdBySessionId: m.windowIdBySessionId, aliveWindowIds: m.aliveWindowIds, fresh: m.fresh };
 		} catch {
 			return {};
 		}

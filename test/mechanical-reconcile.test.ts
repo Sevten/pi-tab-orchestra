@@ -17,9 +17,9 @@ const { annotateSnapshotRunning, planSnapshotGc } = reconcile;
 type OwnershipContext = import("../domain/reconcile-core.ts").OwnershipContext;
 
 const ctx = (partial: Partial<OwnershipContext> = {}): OwnershipContext => ({
-	windowIdByLabel: partial.windowIdByLabel ?? new Map(),
+	windowIdBySessionId: partial.windowIdBySessionId ?? new Map(),
 	aliveWindowIds: partial.aliveWindowIds ?? new Set(),
-	legacy: partial.legacy ?? { windowNames: new Set(), freshLabels: new Set() },
+	fresh: partial.fresh ?? { freshSessions: new Set() },
 	available: partial.available ?? true,
 });
 
@@ -37,7 +37,7 @@ describe("机械对账 B：快照新鲜度退役", () => {
 describe("机械对账 C：无窗快照不成行（快照来源行也判死）", () => {
 	test("快照来源行无窗 → dead-inferred（不再标 orphan-snapshot 留板）", () => {
 		const { records, summary } = annotateSnapshotRunning(
-			[{ label: "ghost", project: "p", status: "running", lastAt: "" }],
+			[{ label: "ghost", sessionId: "sid-ghost", project: "p", status: "running", lastAt: "" }],
 			new Set(["ghost"]), // 快照来源
 			ctx(),
 		);
@@ -53,7 +53,7 @@ describe("机械对账 C：无窗快照不成行（快照来源行也判死）",
 		assert.equal(isAnomalousRow({ label: "g", project: "p", status: "orphan-snapshot", lastAt: "" } as never), false);
 	});
 	test("GC 判据纯机械：无窗即候选（新快照也候选；超龄阈值退役）", () => {
-		const files = [{ name: "a.status.json", label: "ghost", mtimeMs: Date.now(), lastEventAt: new Date().toISOString() }];
+		const files = [{ name: "sid-ghost.status.json", sessionId: "sid-ghost", label: "ghost", mtimeMs: Date.now(), lastEventAt: new Date().toISOString() }];
 		const plan = planSnapshotGc(files, new Set(), ctx(), { maxAgeMs: 7 * 24 * 3600 * 1000, nowMs: Date.now() });
 		assert.equal(plan.candidates.length, 1, "maxAgeMs 传入也不消费——无窗即候选");
 	});

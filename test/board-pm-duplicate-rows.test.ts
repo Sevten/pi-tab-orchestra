@@ -89,15 +89,15 @@ describe("PM view duplicate/stale rows (characterize-first)", () => {
 		process.env.PI_TAB_ORCHESTRA_REGISTRY = withRegistry([]).reg;
 		try {
 			const { annotateSnapshotRunning } = await import("../domain/reconcile-core.ts");
-			const stale: TabRecord = { label: "gone-row", project: "/proj", status: "running", lastAt: "2026-12-01T00:00:00Z" };
+			const stale: TabRecord = { label: "gone-row", sessionId: "sid-gone-row", project: "/proj", status: "running", lastAt: "2026-12-01T00:00:00Z" };
 			// No ownership context available => conservative no-op is the contract;
 			// WITH an available context and an empty window map the row is judged dead.
 			const ctx = {
-				// Registry says the label maps to a window; tmux says that window is
+				// Registry says the session maps to a window; tmux says that window is
 				// not alive => verdict none (the no-live-window shape).
-				windowIdByLabel: new Map([["gone-row", "@gone"]] as [string, string][]),
+				windowIdBySessionId: new Map([["sid-gone-row", "@gone"]] as [string, string][]),
 				aliveWindowIds: new Set(),
-				tabIdByLabel: new Map(),
+				tabIdBySessionId: new Map(),
 				available: true,
 			};
 			const { records } = annotateSnapshotRunning([stale], new Set(["gone-row"]), ctx as never);

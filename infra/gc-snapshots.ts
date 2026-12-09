@@ -25,16 +25,16 @@ import { parseListWindows, LIST_FORMAT } from "./tabs.ts";
 import { adapter } from "./tmux-adapter.ts";
 import { buildOwnershipModel } from "../domain/window-ownership.ts";
 import {
-	freshLabelsFromSnapshots,
+	freshSessionsFromSnapshots,
 	planSnapshotGc,
 	resolveLegacyFreshMs,
-	type LegacyAliveContext,
+	type FreshContext,
 	type OwnershipContext,
 	type SnapshotGcCandidate,
 	type SnapshotGcFile,
 	type SnapshotGcSkip,
-	type WindowIdByLabel,
 } from "../domain/reconcile-core.ts";
+import { rowSessionIdOf } from "../domain/window-ownership.ts";
 
 /** 自动档开关 env：设 0/false 才关闭（机械对账拍板 D：默认开，ticker 每拍跑即对账）。 */
 export const SNAPSHOT_GC_AUTO_ENV_VAR = "PI_PPS_SNAPSHOT_GC_AUTO";
@@ -67,7 +67,7 @@ export interface GcSnapshotsResult {
  * 扫台账目录全部 <sessionId>.json，收集出现过的 label 集合（任何相位）。
  * 出现在任何台账的 label 一律不进 GC 候选——台账行归补录十六/十八管。
  */
-function ledgerLabelsIn(dir: string): Set<string> {
+function ledgerSessionsIn(dir: string): Set<string> {
 	const out = new Set<string>();
 	if (!existsSync(dir)) return out;
 	for (const name of readdirSync(dir)) {
@@ -75,9 +75,14 @@ function ledgerLabelsIn(dir: string): Set<string> {
 		try {
 			const parsed = JSON.parse(readFileSync(join(dir, name), "utf8")) as { tabs?: Record<string, unknown> };
 			const tabs = parsed?.tabs && typeof parsed.tabs === "object" ? parsed.tabs : null;
-			if (tabs) for (const label of Object.keys(tabs)) out.add(label);
+			if (tabs)
+				for (const rec of Object.values(tabs))
+					if (rec && typeof rec === "object") {
+						const sid = rowSessionIdOf(rec as { sessionId?: string; sessionFile?: string });
+						if (sid) out.add(sid);
+					}
 		} catch {
-			/* 坏台账文件：跳过 */
+			/* bad ledger file: skip */
 		}
 	}
 	return out;
@@ -93,6 +98,8 @@ function scanSnapshotFiles(): SnapshotGcFile[] {
 		try {
 			const path = join(ctl, name);
 			const st = statSync(path);
+			// Judgment key = sessionId (file name IS the sessionId); label is display-only.
+			const sessionId = name.slice(0, -".status.json".length);
 			let label: string | undefined;
 			let lastEventAt: string | undefined;
 			try {
@@ -100,11 +107,11 @@ function scanSnapshotFiles(): SnapshotGcFile[] {
 				if (typeof parsed?.label === "string") label = parsed.label;
 				if (typeof parsed?.lastEventAt === "string") lastEventAt = parsed.lastEventAt;
 			} catch {
-				/* 坏快照：只用 mtime */
+				/* corrupt snapshot: mtime only */
 			}
-			out.push({ name, label, lastEventAt, mtimeMs: st.mtimeMs });
+			out.push({ name, sessionId, label, lastEventAt, mtimeMs: st.mtimeMs });
 		} catch {
-			/* 竞态删除：跳过 */
+			/* race delete: skip */
 		}
 	}
 	return out;
@@ -125,8 +132,8 @@ export async function gcOrphanSnapshots(opts?: {
 	registryFile?: string;
 	/** 测试注入：跳过 tmux，直接给定存活 windowId 集合。 */
 	aliveWindowIds?: Set<string>;
-	/** 测试注入：归属判定 legacy 上下文。 */
-	legacy?: LegacyAliveContext;
+	/** 测试注入：第二判定路径上下文（快照新鲜 sessionId 集）。 */
+	fresh?: FreshContext;
 	/** 退役形参（兼容保留；不再消费——超龄判据已随机械对账拍板 D 退役）。 */
 	maxAgeMs?: number;
 	/** 测试注入：覆盖 now（trash 时间戳）。 */
@@ -140,26 +147,31 @@ export async function gcOrphanSnapshots(opts?: {
 	// ① 存活集合：tmux 失败 → 整轮跳过（与台账 GC 同口径，绝不误杀）。
 	// 归属模型单一装配器（2026-11-24 重构单）：存活三件套一次装配，不再手拼。
 	let aliveWindowIds = opts?.aliveWindowIds;
-	let legacy = opts?.legacy;
+	let fresh = opts?.fresh;
 	if (!aliveWindowIds) {
 		const r = await adapter().listWindowsRaw();
 		if (r.code !== 0) {
 			return { candidates: [], skipped: [], written: false, skippedRound: "tmux list-windows failed" };
 		}
-		const m = buildOwnershipModel({ windows: parseListWindows(r.stdout), registryRows: [], freshLabels: freshLabelsFromSnapshots(files, freshMs, nowMs) });
+		const m = buildOwnershipModel({ windows: parseListWindows(r.stdout), registryRows: [], freshSessions: freshSessionsFromSnapshots(files, freshMs, nowMs) });
 		aliveWindowIds = m.aliveWindowIds;
-		if (!legacy) legacy = m.legacy;
+		if (!fresh) fresh = m.fresh;
 	}
-	if (!legacy) {
-		legacy = { windowNames: new Set<string>(), freshLabels: freshLabelsFromSnapshots(files, freshMs, nowMs) };
+	if (!fresh) {
+		fresh = { freshSessions: freshSessionsFromSnapshots(files, freshMs, nowMs) };
 	}
-	// ③ label→windowId 映射：registry
+	// ③ sessionId→windowId 映射：registry（判定键 = sessionId）
 	const reg = openRegistry(opts?.registryFile ?? registryPath()).load();
-	const windowIdByLabel: WindowIdByLabel = new Map(reg.map((t) => [t.label, t.windowId]));
-	// ④ 归属判定上下文 + 台账 label 集 + 纯规划
-	const ctx: OwnershipContext = { windowIdByLabel, aliveWindowIds, legacy, available: true };
+	const windowIdBySessionId = new Map(
+		reg.flatMap((t): [string, string][] => {
+			const sid = rowSessionIdOf(t);
+			return sid && t.windowId ? [[sid, t.windowId]] : [];
+		}),
+	);
+	// ④ 归属判定上下文 + 台账 sessionId 集 + 纯规划
+	const ctx: OwnershipContext = { windowIdBySessionId, aliveWindowIds, fresh, available: true };
 	const bdir = opts?.boardDir ?? boardDir();
-	const plan = planSnapshotGc(files, ledgerLabelsIn(bdir), ctx);
+	const plan = planSnapshotGc(files, ledgerSessionsIn(bdir), ctx);
 	const result: GcSnapshotsResult = { candidates: plan.candidates, skipped: plan.skipped, written: false };
 	if (!opts?.confirm || plan.candidates.length === 0) return result;
 	// ⑤ confirm：搬入 trash（board/.trash/<时间戳>/），manifest 记录去向

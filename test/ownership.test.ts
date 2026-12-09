@@ -8,22 +8,24 @@ import { annotateSnapshotRunning, emptyOwnershipSummary, ORPHAN_REASON_DEFAULT, 
 import { countsKey, countsLine, renderBoard } from "../domain/board/board-render.ts";
 import type { TabRecord } from "../domain/board/board-render.ts";
 
+// identity-key-closure 单（2026-12-08）：判定键 = sessionId；测试行以 label 同值充当
+// sessionId（快照行机械事实：sessionId 在场即判定），label 仍为展示别名。
 function ctx(overrides: Partial<OwnershipContext> = {}): OwnershipContext {
 	return {
-		windowIdByLabel: new Map<string, string>(overrides.windowIdByLabel ?? []),
+		windowIdBySessionId: new Map<string, string>(overrides.windowIdBySessionId ?? []),
 		aliveWindowIds: overrides.aliveWindowIds ?? new Set<string>(),
-		...(overrides.legacy ? { legacy: overrides.legacy } : {}),
+		...(overrides.fresh ? { fresh: overrides.fresh } : {}),
 		available: overrides.available ?? true,
 	};
 }
 
 function snapRow(label: string, project = "p"): TabRecord {
-	return { label, project, status: "running", lastAt: "" };
+	return { label, sessionId: label, project, status: "running", lastAt: "" };
 }
 
-/** 归属模型构造（2026-11-24 重构单单测用；windowIndexByLabel 缺省空）。 */
+/** 归属模型构造（2026-11-24 重构单单测沿革；identity-key-closure 后键 = sessionId）。 */
 function model(overrides: Partial<import("../domain/window-ownership.ts").WindowOwnershipModel> = {}): import("../domain/window-ownership.ts").WindowOwnershipModel {
-	return { available: true, windowIdByLabel: new Map(), tabIdByLabel: new Map(), aliveWindowIds: new Set(), ...overrides };
+	return { available: true, windowIdBySessionId: new Map(), tabIdBySessionId: new Map(), aliveWindowIds: new Set(), ...overrides };
 }
 
 describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () => {
@@ -31,7 +33,7 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		const { records, summary } = annotateSnapshotRunning(
 			[snapRow("stale-1")],
 			new Set(["stale-1"]),
-			ctx({ legacy: { windowNames: new Set(), freshLabels: new Set() } }),
+			ctx({ fresh: { freshSessions: new Set() } }),
 		);
 		assert.equal(records[0].status, "dead-inferred");
 		assert.equal(records[0].orphanReason, ORPHAN_REASON_DEFAULT);
@@ -49,7 +51,7 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		const { records, summary } = annotateSnapshotRunning(
 			[fake, snapRow("real", "p")],
 			new Set(["real"]), // e2e-fake 是台账来源行（不在快照来源集）
-			ctx({ legacy: { windowNames: new Set(["real"]), freshLabels: new Set(["real"]) } }),
+			ctx({ fresh: { freshSessions: new Set(["real"]) } }),
 		);
 		const byLabel = new Map(records.map((r) => [r.label, r]));
 		assert.equal(byLabel.get("e2e-fake")!.status, "dead-inferred");
@@ -63,7 +65,7 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		const { records } = annotateSnapshotRunning(
 			[snapRow("held")],
 			new Set([]),
-			ctx({ windowIdByLabel: new Map([["held", "@7"]]), aliveWindowIds: new Set(["@7"]) }),
+			ctx({ windowIdBySessionId: new Map([["held", "@7"]]), aliveWindowIds: new Set(["@7"]) }),
 		);
 		assert.equal(records[0].status, "running");
 		assert.match(countsLine(records), /活窗 1/);
@@ -73,25 +75,17 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		const byWindowId = annotateSnapshotRunning(
 			[snapRow("a")],
 			new Set(["a"]),
-			ctx({ windowIdByLabel: new Map([["a", "@1"]]), aliveWindowIds: new Set(["@1"]) }),
+			ctx({ windowIdBySessionId: new Map([["a", "@1"]]), aliveWindowIds: new Set(["@1"]) }),
 		);
 		assert.equal(byWindowId.records[0].status, "running");
 		assert.equal(byWindowId.summary.window, 1);
-
-		const byName = annotateSnapshotRunning(
-			[snapRow("b")],
-			new Set(["b"]),
-			ctx({ legacy: { windowNames: new Set(["b"]), freshLabels: new Set() } }),
-		);
-		assert.equal(byName.records[0].status, "running");
-		assert.equal(byName.summary.window, 1);
 	});
 
 	it("②b 无窗口但会话近期有活动（fresh）：保守 running，不计入窗口持有", () => {
 		const { records, summary } = annotateSnapshotRunning(
 			[snapRow("busy")],
 			new Set(["busy"]),
-			ctx({ legacy: { windowNames: new Set(), freshLabels: new Set(["busy"]) } }),
+			ctx({ fresh: { freshSessions: new Set(["busy"]) } }),
 		);
 		assert.equal(records[0].status, "running");
 		assert.equal(summary.fresh, 1);
@@ -112,9 +106,9 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 			[snapRow("live-1"), snapRow("stale-1"), snapRow("stale-2")],
 			new Set(["live-1", "stale-1", "stale-2"]),
 			ctx({
-				windowIdByLabel: new Map([["live-1", "@7"]]),
+				windowIdBySessionId: new Map([["live-1", "@7"]]),
 				aliveWindowIds: new Set(["@7"]),
-				legacy: { windowNames: new Set(), freshLabels: new Set() },
+				fresh: { freshSessions: new Set() },
 			}),
 		);
 		const text = renderBoard(records, { now: "2026-11-09T00:00:00Z", nowMs: Date.parse("2026-11-09T00:00:00Z"), ownership: summary });
@@ -126,7 +120,7 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		assert.match(full, /\| stale-1 +\| 已退 +\|/, "--all 全史可查；死亡行相位=已退（orphan（快照）标注退役）");
 		assert.ok(!full.includes("（快照）"), "（快照）相位列标注随 orphan-snapshot 状态退役");
 		assert.ok(!text.includes("存活核对"), "无模型上下文 → 核对静默");
-		const withModel = renderBoard(records, { nowMs: Date.parse("2026-11-09T00:00:00Z"), ownership: summary, ownershipModel: model({ windowIdByLabel: new Map([["live-1", "@7"]]), aliveWindowIds: new Set(["@7", "@9"]), selfWindow: { windowId: "@9", index: 2 } }) });
+		const withModel = renderBoard(records, { nowMs: Date.parse("2026-11-09T00:00:00Z"), ownership: summary, ownershipModel: model({ windowIdBySessionId: new Map([["live-1", "@7"]]), aliveWindowIds: new Set(["@7", "@9"]), selfWindow: { windowId: "@9", index: 2 } }) });
 		assert.match(withModel, /存活核对：活窗区 1 ≠ 本会话归属窗 2.*少 1 行（窗在而看板无行）/, "本会话窗自证入集合：1 行 + 本会话窗 = 2");
 	});
 
@@ -139,16 +133,16 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		// 2026-11-24 归属判定重构单：核对口径改本会话归属域，模型缺省 → 静默不判。
 		assert.ok(!empty.includes("存活核对"), "无模型上下文 → 核对静默（保守不误报失平）");
 		// 供模型后：活窗区 0 ≠ 本会话归属窗 1 → 失平行照出（三态：失平一行）。
-		const emptyWithModel = renderBoard([], { nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: available, ownershipModel: model({ windowIdByLabel: new Map(), aliveWindowIds: new Set(["@9"]), selfWindow: { windowId: "@9", index: 2 } }) });
+		const emptyWithModel = renderBoard([], { nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: available, ownershipModel: model({ windowIdBySessionId: new Map(), aliveWindowIds: new Set(["@9"]), selfWindow: { windowId: "@9", index: 2 } }) });
 		assert.match(emptyWithModel, /存活核对：活窗区 0 ≠ 本会话归属窗 1.*少 1 行（窗在而看板无行）/);
 		// 常规多模式：默认 / 折叠关闭(--all) / detail / debtOnly
 		const { records, summary } = annotateSnapshotRunning(
 			[snapRow("live-1"), snapRow("stale-1")],
 			new Set(["live-1", "stale-1"]),
 			ctx({
-				windowIdByLabel: new Map([["live-1", "@7"]]),
+				windowIdBySessionId: new Map([["live-1", "@7"]]),
 				aliveWindowIds: new Set(["@7"]),
-				legacy: { windowNames: new Set(), freshLabels: new Set() },
+				fresh: { freshSessions: new Set() },
 			}),
 		);
 		const base: { now: string; nowMs: number; ownership: typeof summary; collapse?: boolean; detail?: boolean; debtOnly?: boolean } = {
@@ -163,7 +157,7 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 			{ ...base, debtOnly: true },
 			{ ...base, collapse: false, detail: true, debtOnly: true },
 		]) {
-			const text = renderBoard(records, { ...opts, ownershipModel: model({ windowIdByLabel: new Map([["live-1", "@7"]]), aliveWindowIds: new Set([]) }) } as never);
+			const text = renderBoard(records, { ...opts, ownershipModel: model({ windowIdBySessionId: new Map([["live-1", "@7"]]), aliveWindowIds: new Set([]) }) } as never);
 			// 失平场景（行在而窗不在册）：核对行在各渲染模式都出现；debtOnly 空表走
 			// 早退路径（同样带核对行——活窗区 0 ≠ 本会话归属窗 0？否：无行无窗即全平，静默）。
 			if (opts.debtOnly) continue;
@@ -182,7 +176,7 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 	});
 
 	it("⑤幂等：死亡行复判不变；历史残留 orphan 行窗口回归自动恢复 running（自愈保留）", () => {
-		const c = ctx({ legacy: { windowNames: new Set(), freshLabels: new Set() } });
+		const c = ctx({ fresh: { freshSessions: new Set() } });
 		const first = annotateSnapshotRunning([snapRow("s")], new Set(["s"]), c);
 		const again = annotateSnapshotRunning(first.records, new Set(["s"]), c);
 		assert.equal(again.records[0].status, "dead-inferred");
@@ -193,7 +187,7 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		const back = annotateSnapshotRunning(
 			legacyOrphan,
 			new Set(["s2"]),
-			ctx({ windowIdByLabel: new Map([["s2", "@9"]]), aliveWindowIds: new Set(["@9"]) }),
+			ctx({ windowIdBySessionId: new Map([["s2", "@9"]]), aliveWindowIds: new Set(["@9"]) }),
 		);
 		assert.equal(back.records[0].status, "running");
 		assert.equal(back.records[0].orphanAt, undefined);
@@ -209,7 +203,7 @@ describe("补录十九 快照行归属判定（annotateSnapshotRunning）", () =
 		const { records, summary } = annotateSnapshotRunning(
 			rows,
 			new Set(["done", "bye", "closed"]),
-			ctx({ legacy: { windowNames: new Set(), freshLabels: new Set() } }),
+			ctx({ fresh: { freshSessions: new Set() } }),
 		);
 		assert.deepEqual(records.map((r) => r.status), ["reported", "exited", "closed"]);
 		assert.deepEqual(summary.orphanLabels, []);
@@ -227,9 +221,9 @@ describe("补录二十八 三区呈现", () => {
 			[held, ...orphans],
 			new Set(["real-1", "ghost-1", "ghost-debt", "ghost-2"]),
 			ctx({
-				windowIdByLabel: new Map([["real-1", "@7"]]),
+				windowIdBySessionId: new Map([["real-1", "@7"]]),
 				aliveWindowIds: new Set(["@7"]),
-				legacy: { windowNames: new Set(), freshLabels: new Set() },
+				fresh: { freshSessions: new Set() },
 			}),
 		);
 		// ghost-debt 带待处置投递；debt-exited 已退有义务
@@ -268,9 +262,9 @@ describe("补录二十八 三区呈现", () => {
 
 	it("③存活核对行三区计数对齐（本会话归属域口径）", () => {
 		const { records, summary } = zoneScene();
-		const text = renderBoard(records, { nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: summary, ownershipModel: model({ windowIdByLabel: new Map([["real-1", "@7"]]), aliveWindowIds: new Set(["@7"]) }) });
+		const text = renderBoard(records, { nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: summary, ownershipModel: model({ windowIdBySessionId: new Map([["real-1", "@7"]]), aliveWindowIds: new Set(["@7"]) }) });
 		assert.ok(!text.includes("存活核对"), "全平（活窗区 1 = 本会话归属窗 1）→ 静默（三态之一）");
-		const mismatched = renderBoard(records, { nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: summary, ownershipModel: model({ windowIdByLabel: new Map([["real-1", "@gone"]]), aliveWindowIds: new Set([]) }) });
+		const mismatched = renderBoard(records, { nowMs: Date.parse("2026-11-17T00:00:00Z"), ownership: summary, ownershipModel: model({ windowIdBySessionId: new Map([["real-1", "@gone"]]), aliveWindowIds: new Set([]) }) });
 		assert.match(mismatched, /存活核对：活窗区 1 ≠ 本会话归属窗 0.*多 1 行（窗已关或无归属）/, "失平（窗已关）→ 一行如实呈现（三态之二）");
 		// 不再有「活窗合计 5 但 tmux 只有 1 窗」的矛盾表述
 		assert.ok(!text.includes("活窗合计"), "旧「活窗合计」表述退役");
@@ -306,7 +300,7 @@ describe("看板呈现修复单 A：renderBoard 页脚计数带 ownership（0 vs
 		const { records, summary } = annotateSnapshotRunning(
 			held,
 			new Set(["win-1", "win-2", "win-3"]),
-			ctx({ windowIdByLabel: new Map([["win-1", "@1"], ["win-2", "@2"], ["win-3", "@3"]]), aliveWindowIds: new Set(["@1", "@2", "@3"]) }),
+			ctx({ windowIdBySessionId: new Map([["win-1", "@1"], ["win-2", "@2"], ["win-3", "@3"]]), aliveWindowIds: new Set(["@1", "@2", "@3"]) }),
 		);
 		const text = renderBoard(records, { nowMs: Date.parse("2026-11-18T02:00:00Z"), ownership: summary });
 		assert.match(text, /\[tab 看板\] 活窗 3 /, "头部活窗 3（含 auto-adopted）");

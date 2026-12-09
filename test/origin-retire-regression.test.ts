@@ -120,7 +120,9 @@ describe("§五.2 grep 白名单：tab 活记录路径无 originSessionId 消费
 			// registry-project-truth single (2026-12-08): registry row originSessionId
 			// is back as the PRIMARY OWN_WORKER source (relation.ts judgment layer);
 			// domain/registry.ts only stores the field, never judges on it.
-			"core/self-tab.ts", // 身份投影
+			// self-caused change exclusion unit (2026-12-09): core/self-tab.ts removed
+			// from the list — it reads the spawn-EVENT originSessionId (event-sourced
+			// seat lineage anchors), never a registry row value.
 			"infra/manage-scope.ts", // 管理面
 			"tools/board.ts", // reportContract
 		];

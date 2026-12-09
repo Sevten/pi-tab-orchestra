@@ -15,7 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { foldProjection, readProjection, stateOf, stateCounts } from "../domain/projection.ts";
 import { readEvents, appendEvent } from "../core/events.ts";
-import { deadRowsInLedger, applyDeadRows, isTabAliveByLabel } from "../domain/reconcile-core.ts";
+import { deadRowsInLedger, applyDeadRows, isSessionAlive } from "../domain/reconcile-core.ts";
 import { reconcileLedgers } from "../board/reconcile.ts";
 import { filterDeadSignals } from "../watchdog/watchdog.ts";
 import type { WatchSignal } from "../domain/watchdog-core.ts";
@@ -246,13 +246,13 @@ test("§11-7 对账：台账 running + tmux 无窗 → 标 dead-inferred；不�
 	const ledgerPath = join(boardDir, "sess-gone.json");
 	writeFileSync(ledgerPath, JSON.stringify({
 		v: 1, updatedAt: AT,
-		tabs: { gone: rec({ label: "gone" }), alive: rec({ label: "alive" }) },
+		tabs: { gone: rec({ label: "gone", sessionId: "sid-gone" }), alive: rec({ label: "alive", sessionId: "sid-alive" }) },
 	}, null, "\t"));
 	// registry：gone 的窗口 @9 已消亡；alive 的 @1 仍在
 	const registryFile = join(root, "registry.json");
 	writeFileSync(registryFile, JSON.stringify({ v: 1, tabs: [
-		{ label: "gone", windowId: "@9" },
-		{ label: "alive", windowId: "@1" },
+		{ label: "gone", sessionId: "sid-gone", windowId: "@9" },
+		{ label: "alive", sessionId: "sid-alive", windowId: "@1" },
 	]}));
 	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = root;
 	const r = await reconcileLedgers({ boardDir, registryFile, aliveWindowIds: new Set(["@1"]) });
@@ -267,15 +267,15 @@ test("§11-7 对账：台账 running + tmux 无窗 → 标 dead-inferred；不�
 	assert.equal(goneTab.phase, "dead-inferred");
 	assert.notEqual(stateOf(goneTab), "在跑");
 	// 事件面：reconcile 事件已落事件日志（哪个 slug 由 emitEvent 决定，此处只验台账+内存口径）
-	// 不出告警：turn-hung 信号被 filterDeadSignals 过滤（isTabAliveByLabel=none）
-	const winByLabel = new Map<string, string>([["gone", "@9"], ["alive", "@1"]]);
-	assert.equal(isTabAliveByLabel("gone", winByLabel, new Set(["@1"])), false, "gone 判消亡");
-	assert.equal(isTabAliveByLabel("alive", winByLabel, new Set(["@1"])), true);
+	// 不出告警：turn-hung 信号被 filterDeadSignals 过滤（isSessionAlive=none，键 = sessionId）
+	const winBySid = new Map<string, string>([["x", "@9"], ["y", "@1"]]);
+	assert.equal(isSessionAlive("x", winBySid, new Set(["@1"])), false, "gone 判消亡");
+	assert.equal(isSessionAlive("y", winBySid, new Set(["@1"])), true);
 	const signals: WatchSignal[] = [
 		{ kind: "turn-hung", tabLabel: "gone", tabSessionId: "x", severity: "warn", message: "", at: "" },
 		{ kind: "turn-hung", tabLabel: "alive", tabSessionId: "y", severity: "warn", message: "", at: "" },
 	] as never;
-	const filtered = filterDeadSignals(signals, winByLabel, new Set(["@1"]));
+	const filtered = filterDeadSignals(signals, winBySid, new Set(["@1"]));
 	assert.deepEqual(filtered.map((s) => s.tabLabel), ["alive"], "消亡 tab 不出告警");
 	assert.equal(applyDeadRows({ a: rec({ label: "a" }) }, ["a"], AT).a.status, "dead-inferred", "行保留只改相位");
 });

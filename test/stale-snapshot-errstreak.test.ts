@@ -16,8 +16,10 @@ const { renderBoard, errStreakHighWaterMark, mergeSnapshots } = await import(
 import type { AnomalyWindowContext } from "../domain/board/board-render.ts";
 
 const NOW = Date.parse("2026-11-18T01:00:00Z");
+// identity-key-closure 单：判定键 = sessionId；测试行以 label 同值充当 sessionId。
 const row = (over: Record<string, unknown> = {}) => ({
 	label: "steward",
+	sessionId: "steward",
 	project: "p",
 	status: "running" as const,
 	lastAt: "t",
@@ -26,7 +28,7 @@ const row = (over: Record<string, unknown> = {}) => ({
 
 /** 一个活窗口的判定上下文：@9 存活，label→windowId 映射由用例自定。 */
 const winCtx = (mapping: Record<string, string>, alive = ["@9"]): AnomalyWindowContext => ({
-	windowIdByLabel: new Map(Object.entries(mapping)),
+	windowIdBySessionId: new Map(Object.entries(mapping)),
 	aliveWindowIds: new Set(alive),
 });
 
@@ -57,7 +59,7 @@ test("① 无主快照行（orphan-snapshot）errStreak>0 不标 ⚠（进程已
 
 test("① 已退/已关闭行 errStreak>0 不标 ⚠", () => {
 	for (const status of ["exited", "closed", "dead-inferred"] as const) {
-		const records = [{ label: "gone", project: "p", status, lastAt: "t", live: { errStreak: 4 } }];
+		const records = [{ label: "gone", sessionId: "gone", project: "p", status, lastAt: "t", live: { errStreak: 4 } }];
 		const line = renderBoard(records, { nowMs: NOW, anomalyWindows: winCtx({ gone: "@9" }) });
 		assert.ok(!line.includes("⚠异常"), `${status} 行不得标 ⚠：${line}`);
 	}
@@ -80,14 +82,14 @@ test("② 无从判定（registry 无该 label，但有 legacy 且未命中）�
 		errStreakHighWaterMark(row({ live: { errStreak: 2 } }), winCtx({ steward: "@1" }, ["@9"])),
 		false,
 	);
-	// 无映射且无 legacy → unknown（无从判定）→ 保守照标
-	assert.equal(errStreakHighWaterMark(row({ live: { errStreak: 2 } }), winCtx({})), true);
+	// 无 sessionId 行（考古）→ unknown（无从判定）→ 保守照标
+	assert.equal(errStreakHighWaterMark({ label: "x", project: "p", status: "running" as const, lastAt: "t", live: { errStreak: 2 } }, winCtx({})), true);
 	// legacy 第二判定路径命中（窗口名 / 会话新鲜）→ 视为持有 → 照标
 	assert.equal(
 		errStreakHighWaterMark(row({ live: { errStreak: 2 } }), {
-			windowIdByLabel: new Map(),
+			windowIdBySessionId: new Map(),
 			aliveWindowIds: new Set(),
-			legacy: { windowNames: new Set(["steward"]), freshLabels: new Set() },
+			fresh: { freshSessions: new Set(["steward"]) }, // 键 = sessionId
 		}),
 		true,
 	);
@@ -127,12 +129,13 @@ test("③ errStreak=0 的行永不标 ⚠（无异常）", () => {
 
 test("① 端到端：陈旧快照经 mergeSnapshots 合入活窗行后，标记由窗口持有决定", () => {
 	// 台账里有活行（reported = 窗口仍持），陈旧快照带 errStreak 但窗口已不在
-	const records = [{ label: "steward", project: "p", status: "reported" as const, lastAt: "t" }];
+	const records = [{ label: "steward", sessionId: "steward", project: "p", status: "reported" as const, lastAt: "t" }];
 	const merged = mergeSnapshots(
 		records as never,
 		[
 			{
 				label: "steward",
+				sessionId: "steward",
 				project: "p",
 				phase: "idle",
 				lastEventAt: new Date(NOW - 60_000).toISOString(),
@@ -160,13 +163,13 @@ const { applyBoardFilter } = await import("../domain/board-filter.ts");
 
 test("A① fiveStateOf：陈旧快照 errStreak 外溢的行不再判「异常」（窗口前提生效）", () => {
 	// reported 行（有主，非 running）＋陈旧快照 errStreak，窗口已不在
-	const r = { label: "steward", project: "p", status: "reported" as const, lastAt: "t", live: { errStreak: 3 } };
+	const r = { label: "steward", sessionId: "steward", project: "p", status: "reported" as const, lastAt: "t", live: { errStreak: 3 } };
 	assert.equal(fiveStateOf(r, winCtx({ steward: "@1" }, ["@9"])), "已结束", "无窗 → 不判异常");
 	assert.equal(fiveStateOf(r, winCtx({ steward: "@9" })), "异常", "真持有窗口 → 照判异常");
 });
 
 test("A① fiveStateOf：缺省第二参保持旧行为（旧调用点零回归）", () => {
-	const r = { label: "steward", project: "p", status: "reported" as const, lastAt: "t", live: { errStreak: 3 } };
+	const r = { label: "steward", sessionId: "steward", project: "p", status: "reported" as const, lastAt: "t", live: { errStreak: 3 } };
 	assert.equal(fiveStateOf(r), "异常");
 });
 
@@ -179,7 +182,7 @@ test("A② orphan-snapshot 特判退役（机械对账拍板 C，2026-11-24）�
 });
 
 test("A③ tmux 不可用（无上下文）→ status=异常 保守照筛，不因修复而整块静默", () => {
-	const rows = [{ label: "steward", project: "p", status: "reported" as const, lastAt: "t", live: { errStreak: 3 } }];
+	const rows = [{ label: "steward", sessionId: "steward", project: "p", status: "reported" as const, lastAt: "t", live: { errStreak: 3 } }];
 	assert.equal(applyBoardFilter(rows, { status: "异常" }).rows.length, 1, "缺省 = 全认（旧行为）");
 	assert.equal(
 		applyBoardFilter(rows, { status: "异常" }, { anomalyWindows: undefined }).rows.length,
@@ -189,8 +192,8 @@ test("A③ tmux 不可用（无上下文）→ status=异常 保守照筛，不�
 });
 
 test("A④ applyBoardFilter：陈旧外溢行不出现在 status=异常，真持有行仍出", () => {
-	const stale = { label: "steward", project: "p", status: "reported" as const, lastAt: "t", live: { errStreak: 3 } };
-	const live = { label: "api-1", project: "p", status: "reported" as const, lastAt: "t", live: { errStreak: 2 } };
+	const stale = { label: "steward", sessionId: "steward", project: "p", status: "reported" as const, lastAt: "t", live: { errStreak: 3 } };
+	const live = { label: "api-1", sessionId: "api-1", project: "p", status: "reported" as const, lastAt: "t", live: { errStreak: 2 } };
 	const ctx = winCtx({ steward: "@1", "api-1": "@9" }, ["@9"]); // steward 窗口已死，api-1 活
 	const hit = applyBoardFilter([stale, live], { status: "异常" }, { anomalyWindows: ctx });
 	assert.deepEqual(hit.rows.map((r) => r.label), ["api-1"], "只筛出真持有窗口的异常行");

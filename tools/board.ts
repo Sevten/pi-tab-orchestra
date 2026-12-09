@@ -402,9 +402,9 @@ export function registerBoardTools(pi: ExtensionAPI, s: ExtensionState): void {
 				// 保守全认（行为同旧版）。
 				const anomalyWindows: AnomalyWindowContext | undefined = ownership.available
 					? {
-							windowIdByLabel: ownership.windowIdByLabel,
+							windowIdBySessionId: ownership.windowIdBySessionId,
 							aliveWindowIds: ownership.aliveWindowIds,
-							...(ownership.legacy ? { legacy: ownership.legacy } : {}),
+							...(ownership.fresh ? { fresh: ownership.fresh } : {}),
 						}
 					: undefined;
 				const filtered = applyBoardFilter(annotated.records, f, { anomalyWindows });

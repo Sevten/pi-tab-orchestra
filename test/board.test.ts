@@ -1919,6 +1919,16 @@ test("input 注入线：窗口关闭后缓存陈旧 → 下一次注入不再把
 		// 窗口关闭（tmux 列表移除 @9）；归属上下文缓存仍是旧的（陈旧场景）
 		writeFileSync(listFile, "");
 		await h.handlers.get("input")!({ type: "input", text: "hi2", source: "interactive" }, ctx);
+		{ // Debug dump: wake-gate events of this run (verdict face)
+			const evDir = join(h.dir, "events", "wglf", "events.jsonl");
+			try {
+				const lines = readFileSync(evDir, "utf8").trim().split("\n");
+				const recent = lines.slice(-12).map((l) => { const e = JSON.parse(l); return `${e.type}/${e.subtype ?? ""}/${e.reason ?? ""}/${(e.details ?? {}).reason ?? ""}/${(e.details ?? {}).note ?? ""}`; });
+				// also dump the second input frame's changeSegs via a direct tick
+				{ const mod = await import("../board/board.ts"); const am = (mod as unknown as { assembleRenderInputs: unknown }); void am; }
+				process.stderr.write("DBG-WG " + recent.join(" | ") + "\n");
+			} catch (err) { process.stderr.write("DBG-WG-ERR " + String(err) + "\n"); }
+		}
 		const second = (h.sent[1] as unknown as { content: string }).content;
 		assert.doesNotMatch(second, /ghost-1/, "下一次注入不得再把已关 tab 渲染为活窗行（渲染前现势化）");
 	} finally {
@@ -2099,7 +2109,7 @@ test("身份列断言（本会话单行化）：本会话 registry 行走 identi
 				usage: { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, contextLevel: null },
 			} as never);
 			await handlers.get("session_start")!({}, { sessionManager: { getSessionId: () => "sess-self-x", getEntries: () => [] } });
-			const text = (await mod.assembleBoardWithTmux([], "sess-self-x", { ownershipOverride: { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false } })).text;
+			const text = (await mod.assembleBoardWithTmux([], "sess-self-x", { ownershipOverride: { windowIdBySessionId: new Map(), aliveWindowIds: new Set(), available: false } })).text;
 			const lines = text.split("\n").filter((l: string) => l.includes(label));
 			assert.equal(lines.length, 1, `${label} 本会话窗单行（selfRow 自监控行已退役）`);
 			return { text, line: lines[0] };
@@ -2140,7 +2150,7 @@ test("预算标记退役（budget-tag-retire 2026-11-27）：本会话快照 bas
 			usage: { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, contextLevel: 0.42 },
 		} as never);
 		await handlers.get("session_start")!({}, { sessionManager: { getSessionId: () => "sess-budget", getEntries: () => [] } });
-		const text = (await mod.assembleBoardWithTmux([], "sess-budget", { ownershipOverride: { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false } })).text;
+		const text = (await mod.assembleBoardWithTmux([], "sess-budget", { ownershipOverride: { windowIdBySessionId: new Map(), aliveWindowIds: new Set(), available: false } })).text;
 		const line = text.split("\n").find((l: string) => l.includes("budget-pm"));
 		assert.ok(line, "本会话行在场");
 		assert.ok(!(line ?? "").includes("豁免 1") && !(line ?? "").includes("拒 2"), "预算标记不再呈现（已退役；快照记账字段保留）");
@@ -2180,7 +2190,7 @@ test("改名即时反映：registry 行 label 变更 → 本会话行显示面�
 			usage: { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, contextLevel: null },
 		});
 		const { assembleBoardWithTmux } = await import("../board/board.ts");
-		const text = (await assembleBoardWithTmux([], "sess-r", { ownershipOverride: { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false } })).text;
+		const text = (await assembleBoardWithTmux([], "sess-r", { ownershipOverride: { windowIdBySessionId: new Map(), aliveWindowIds: new Set(), available: false } })).text;
 		assert.match(text, /pi-tab-orchestra[^-]|pi-tab-orchestra$/, "registry 现势 label 进显示面");
 		assert.doesNotMatch(text, /pi-tab-orchestra-adhoc/, "快照旧名不滞留（fallback 不覆盖 registry 现势）");
 	} finally {
@@ -2284,7 +2294,7 @@ test("渲染参数集出口：assembleRenderInputs 导出且返回 inputs/selfId
 		});
 		// lastSessionId 登记（assembleRenderInputs 按现役会话 id 读本会话快照）
 		await handlers2.get("session_start")!({}, { sessionManager: { getSessionId: () => "sess-ri", getEntries: () => [] } });
-		const b = mod.assembleRenderInputs("sess-ri", { available: false, windowIdByLabel: new Map(), aliveWindowIds: new Set() }, Date.now(), {});
+		const b = mod.assembleRenderInputs("sess-ri", { available: false, windowIdBySessionId: new Map(), aliveWindowIds: new Set() }, Date.now(), {});
 		assert.ok(b.inputs.selfIds instanceof Set, "inputs.selfIds 判定集在场");
 		assert.ok(b.inputs.selfBudget && typeof (b.inputs.selfBudget as { turns?: number }).turns === "number", "轮数仍进参数集；预算标记已退役（budget-tag-retire）");
 		assert.ok(!(b.inputs.selfBudget as { bashBudgetTag?: string }).bashBudgetTag, "参数集无预算标记（budget-tag-retire 退役）");
@@ -2325,7 +2335,7 @@ test("注入线 ≡ 装配线（board-inject-parity 核心断言）：同刻同�
 		} as never);
 		await (h.handlers.get("session_start"))!({}, { sessionManager: { getSessionId: () => "sess-parity", getEntries: () => h.entries } });
 		// 装配线（/tab-board / tab_board 同一出口）
-		const assembly = (await mod.assembleBoardWithTmux(h.entries, "sess-parity", { ownershipOverride: { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false } })).text;
+		const assembly = (await mod.assembleBoardWithTmux(h.entries, "sess-parity", { ownershipOverride: { windowIdBySessionId: new Map(), aliveWindowIds: new Set(), available: false } })).text;
 		const selfLine = assembly.split("\n").find((l: string) => l.includes("parity-pm")) ?? "";
 		assert.match(selfLine, /管家（本会话）/, "装配线：本会话身份在场");
 		assert.ok(!selfLine.includes("豁免") && !selfLine.includes("拒 1"), "装配线：预算标记不再呈现（budget-tag-retire）");
@@ -2369,12 +2379,12 @@ test("测试隔离（guard-unify-A·件一）：测试环境 + 假 tmux 计数�
 			assembleRenderInputs: (s: string, o: unknown, n: number, x?: Record<string, unknown>) => { inputs: Record<string, unknown> };
 		};
 		// 装配（无注入，ownership 显式不可用）：不抛 + 渲染不含真机窗名哨兵。
-		const { text } = await mod.assembleBoardWithTmux([], "sess-iso", { ownershipOverride: { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false } });
+		const { text } = await mod.assembleBoardWithTmux([], "sess-iso", { ownershipOverride: { windowIdBySessionId: new Map(), aliveWindowIds: new Set(), available: false } });
 		assert.match(text, /isolation-pm/, "本会话行正常渲染（装配不抛）");
 		if (sentinel) {
 			assert.ok(!text.includes(sentinel), `真机窗名「${sentinel}」灌进测试渲染（liveness 密封失效）`);
 		}
-		const b = mod.assembleRenderInputs("sess-iso", { available: false, windowIdByLabel: new Map(), aliveWindowIds: new Set() }, Date.now(), {});
+		const b = mod.assembleRenderInputs("sess-iso", { available: false, windowIdBySessionId: new Map(), aliveWindowIds: new Set() }, Date.now(), {});
 		assert.ok(b.inputs, "assembleRenderInputs 不抛");
 		assert.ok(!existsSync(callLog), `装配零 tmux 调用（实际调用：${existsSync(callLog) ? readFileSync(callLog, "utf8") : "无"}）`);
 	} finally {
@@ -2424,7 +2434,7 @@ test("注入线 ≡ 装配线逐字节（parity 核心）：同刻同参渲染�
 		} as never);
 		await handlers3.get("session_start")!({}, { sessionManager: { getSessionId: () => "sess-parity", getEntries: () => h.entries } });
 		const nowMs = Date.now();
-		const own = { windowIdByLabel: new Map(), aliveWindowIds: new Set(), available: false };
+		const own = { windowIdBySessionId: new Map(), aliveWindowIds: new Set(), available: false };
 		// 装配线：整管线（作用域/行源合并 + renderInputs）
 		const assembly = (await mod.assembleBoardWithTmux(h.entries, "sess-parity", { ownershipOverride: own })).text;
 		// 注入线同参复现：collectRecords + 同一 assembleRenderInputs + renderBoard

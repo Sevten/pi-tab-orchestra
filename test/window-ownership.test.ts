@@ -9,7 +9,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { buildOwnershipModel, emptyOwnershipModel, isLabelAlive, selfOwnedWindowCount, verdictOf } from "../domain/window-ownership.ts";
+import { buildOwnershipModel, emptyOwnershipModel, isSessionAliveIn, selfOwnedWindowCount, verdictOf } from "../domain/window-ownership.ts";
 import { renderBoard } from "../domain/board/board-render.ts";
 import type { WindowInfo } from "../core/tab-env.ts";
 
@@ -32,20 +32,20 @@ describe("归属模型：装配（唯一装配器）", () => {
 		const m = model({
 			windows: [win("@1", 1), win("@2", 2)],
 			registryRows: [
-				{ label: "worker-a", windowId: "@1" },
-				{ label: "pm-b", windowId: "@2" },
+				{ label: "worker-a", sessionId: "sid-a", windowId: "@1" },
+				{ label: "pm-b", sessionId: "sid-b", windowId: "@2" },
 			],
 			selfPane: "%2",
 		});
 		assert.equal(m.available, true);
-		assert.equal(m.windowIdByLabel.get("worker-a"), "@1");
-		assert.equal(m.windowIdByLabel.get("pm-b"), "@2");
+		assert.equal(m.windowIdBySessionId.get("sid-a"), "@1");
+		assert.equal(m.windowIdBySessionId.get("sid-b"), "@2");
 		assert.deepEqual([...m.aliveWindowIds].sort(), ["@1", "@2"]);
 		assert.deepEqual(m.selfWindow, { windowId: "@2", index: 2 });
 	});
 
 	it("①b dead 窗不入模型；无 selfPane 不设本会话窗", () => {
-		const m = model({ windows: [win("@1", 1, { dead: true }), win("@2", 2)], registryRows: [{ label: "a", windowId: "@2" }] });
+		const m = model({ windows: [win("@1", 1, { dead: true }), win("@2", 2)], registryRows: [{ label: "a", sessionId: "sid-a", windowId: "@2" }] });
 		assert.deepEqual([...m.aliveWindowIds], ["@2"]);
 		assert.equal(m.selfWindow, undefined);
 	});
@@ -53,10 +53,10 @@ describe("归属模型：装配（唯一装配器）", () => {
 	it("②他项目窗（不在 registry、非本会话）不入映射：selfOwnedWindowCount 不计", () => {
 		const m = model({
 			windows: [win("@1", 1), win("@2", 2), win("@3", 3)],
-			registryRows: [{ label: "mine", windowId: "@1" }],
+			registryRows: [{ label: "mine", sessionId: "sid-mine", windowId: "@1" }],
 			selfPane: "%3", // 本会话窗 = @3
 		});
-		assert.equal(selfOwnedWindowCount(m, ["mine"]), 2, "本会话归属 = 行窗 @1 + 本会话窗 @3；@2 不计");
+		assert.equal(selfOwnedWindowCount(m, ["sid-mine"]), 2, "本会话归属 = 行窗 @1 + 本会话窗 @3；@2 不计");
 	});
 
 	it("②b 本会话窗有 registry 行时归属窗数不双计（2026-11-26 取数面归一单④）", () => {
@@ -64,33 +64,41 @@ describe("归属模型：装配（唯一装配器）", () => {
 		const m = model({
 			windows: [win("@1", 1), win("@2", 2)],
 			registryRows: [
-				{ label: "worker-a", windowId: "@1" },
-				{ label: "pm-b", windowId: "@2" },
+				{ label: "worker-a", sessionId: "sid-a", windowId: "@1" },
+				{ label: "pm-b", sessionId: "sid-b", windowId: "@2" },
 			],
 			selfPane: "%2",
 		});
-		assert.equal(selfOwnedWindowCount(m, ["worker-a", "pm-b"]), 2, "行窗 @1 + 本会话窗 @2（pm-b 行与自证同窗只计一次）");
+		assert.equal(selfOwnedWindowCount(m, ["sid-a", "sid-b"]), 2, "行窗 @1 + 本会话窗 @2（pm-b 行与自证同窗只计一次）");
 	});
 
 	it("③同源快照：一次 list-windows 装配出生存集+序号+本会话窗（同帧性单测锚）", () => {
 		// 同一 windows 数组喂装配器——三个出口（alive/index/self）必然同帧，不存在
 		// 「序号取第二次 tmux 调用」式漂移（旧 refreshOwnershipContext 手拼已收编）。
 		const windows = [win("@7", 7)];
-		const m = model({ windows, registryRows: [{ label: "x", windowId: "@7" }], selfPane: "%7" });
+		const m = model({ windows, registryRows: [{ label: "x", sessionId: "sid-x", windowId: "@7" }], selfPane: "%7" });
 		assert.equal(m.aliveWindowIds.has("@7"), true);
 		assert.equal(m.selfWindow?.windowId, "@7");
 	});
 });
 
 describe("归属模型：判定出口", () => {
-	it("verdictOf/isLabelAlive 与 ownershipVerdict 同口径（存活/消亡/unknown）", () => {
-		const m = model({ windows: [win("@1", 1)], registryRows: [{ label: "alive", windowId: "@1" }, { label: "dead", windowId: "@9" }], freshLabels: new Set(["freshy"]) });
-		assert.equal(verdictOf(m, "alive"), "window");
-		assert.equal(verdictOf(m, "dead"), "none");
-		assert.equal(verdictOf(m, "freshy"), "fresh");
-		assert.equal(verdictOf(m, "mystery"), "none"); // legacy 有上下文：窗口名 win-1 与新鲜集均不命中 → none
-		assert.equal(isLabelAlive(m, "alive"), true);
-		assert.equal(isLabelAlive(m, "dead"), false);
+	it("verdictOf/isSessionAliveIn 与 ownershipVerdict 同口径（存活/消亡/fresh/无身份）", () => {
+		const m = model({ windows: [win("@1", 1)], registryRows: [{ label: "alive", sessionId: "sid-alive", windowId: "@1" }, { label: "dead", sessionId: "sid-dead", windowId: "@9" }], freshSessions: new Set(["sid-freshy"]) });
+		assert.equal(verdictOf(m, "sid-alive"), "window");
+		assert.equal(verdictOf(m, "sid-dead"), "none");
+		assert.equal(verdictOf(m, "sid-freshy"), "fresh");
+		assert.equal(verdictOf(m, "sid-mystery"), "none"); // 有上下文：映射与新鲜集均不命中 → none
+		assert.equal(verdictOf(m, undefined), "unknown"); // 无身份（考古行）：保守不回落
+		assert.equal(isSessionAliveIn(m, "sid-alive"), true);
+		assert.equal(isSessionAliveIn(m, "sid-dead"), false);
+	});
+
+	it("rowSessionIdOf：sessionId 显式优先，sessionFile 派生兜底", async () => {
+		const { rowSessionIdOf } = await import("../domain/window-ownership.ts");
+		assert.equal(rowSessionIdOf({ sessionId: " explicit " }), "explicit");
+		assert.equal(rowSessionIdOf({ sessionFile: "/x/abc123_def.jsonl" }), "abc123_def");
+		assert.equal(rowSessionIdOf({}), undefined);
 	});
 
 	it("emptyOwnershipModel：available=false，映射空（消费方保守跳过）", () => {
@@ -104,7 +112,7 @@ describe("归属模型：核对三态（renderBoard 集成）", () => {
 	const snapRow = (label: string): import("../domain/board/board-render.ts").TabRecord => ({ label, project: "p", status: "running", lastAt: "" });
 
 	it("④a 全平（活窗区行数 = 本会话归属窗数）→ 静默", () => {
-		const m = model({ windows: [win("@1", 1)], registryRows: [{ label: "a", windowId: "@1" }] });
+		const m = model({ windows: [win("@1", 1)], registryRows: [{ label: "a", sessionId: "sid-a", windowId: "@1" }] });
 		const text = renderBoard([snapRow("a")], { nowMs: 0, ownershipModel: m });
 		assert.ok(!text.includes("存活核对"), `全平静默，实际：${text}`);
 	});
@@ -133,19 +141,19 @@ describe("归属模型：核对三态（renderBoard 集成）", () => {
 		// 本会话 1 窗 + 他项目 5 窗：旧口径数全服务器窗（0≠6 假失平），新口径只在归属域判。
 		const m = model({
 			windows: [win("@1", 1), win("@2", 2), win("@3", 3), win("@4", 4), win("@5", 5), win("@6", 6)],
-			registryRows: [{ label: "mine", windowId: "@1" }],
+			registryRows: [{ label: "mine", sessionId: "sid-mine", windowId: "@1" }],
 		});
-		const text = renderBoard([snapRow("mine")], { nowMs: 0, ownershipModel: m });
+		const text = renderBoard([{ ...snapRow("mine"), sessionId: "sid-mine" } as never], { nowMs: 0, ownershipModel: m });
 		assert.ok(!text.includes("存活核对"), `他项目 5 窗不得触发本会话失平，实际：${text}`);
 	});
 });
 
 describe("归属模型：序号列（renderBoard indexCol 走模型出口）", () => {
-	it("⑤ tabIdByLabel 供序号（T 号口径）：行首序号 = T 号；无号行如实显 —", () => {
-		const m = model({ windows: [win("@1", 3), win("@2", 4)], registryRows: [{ label: "w1", windowId: "@1" }], selfPane: "%2" });
+	it("⑤ tabIdBySessionId 供序号（T 号口径，键 = sessionId）：行首序号 = T 号；无号行如实显 —", () => {
+		const m = model({ windows: [win("@1", 3), win("@2", 4)], registryRows: [{ label: "w1", sessionId: "sid-w1", windowId: "@1" }], selfPane: "%2" });
 		const text = renderBoard(
-			[{ label: "w1", project: "p", status: "running", lastAt: "" } as never],
-			{ nowMs: 0, tabIdByLabel: new Map([["w1", "T5"]]) },
+			[{ label: "w1", sessionId: "sid-w1", project: "p", status: "running", lastAt: "" } as never],
+			{ nowMs: 0, tabIdBySessionId: new Map([["sid-w1", "T5"]]) },
 		);
 		const row = text.split("\n").find((l) => l.includes("w1"));
 		// T 号口径（窗 id 退役单 2026-12-01：所见即所寻址；窗 id 不再呈现）

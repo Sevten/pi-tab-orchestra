@@ -199,9 +199,9 @@ test("F① spawn 后首拍（ownership 未刷新）本会话行 windowId 回填 
 			lastAgentEndAt: null, lastTools: [], failStreak: 0, voidStreak: 0, apiFailStreak: 0,
 			usage: { turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, contextLevel: 0.1 },
 		} as never);
-		// 模拟竞态：ownership available 但 windowIdByLabel 未含新行（刷新尚未落地）；
+		// 模拟竞态：ownership available 但 windowIdBySessionId 未含新行（刷新尚未落地）；
 		// liveness 在手（新窗已落 tmux 清单——真机 spawn 后首拍事实）。
-		const own = { windowIdByLabel: new Map([["pto-pm", "@0"]]), tabIdByLabel: new Map(), aliveWindowIds: new Set(["@0"]), available: true };
+		const own = { windowIdBySessionId: new Map([["01a22873-1c2c-75d6-a87d-6d431b8e9621", "@0"]]), tabIdBySessionId: new Map(), aliveWindowIds: new Set(["@0"]), available: true };
 		const { FakeAdapter, withAdapterAsync } = await import("../infra/tmux-adapter.ts");
 		const fake = new FakeAdapter([{ tabId: "@106", name: "T121", alive: true }]);
 		const { records, ownership: summary } = await withAdapterAsync(fake, async () =>
@@ -209,7 +209,7 @@ test("F① spawn 后首拍（ownership 未刷新）本会话行 windowId 回填 
 		);
 		const row = records.find((r) => r.label === "T121");
 		assert.ok(row, "新工人行在场");
-		assert.ok(summary?.windowLabels?.includes("T121"), "新工人行进活窗区（首 tick 必现）");
+		assert.ok(summary?.windowLabels?.includes("01a22873-1c2c-75d6-a87d-6d431b8e9621"), "新工人行进活窗区（首 tick 必现；活窗区成员集键 = sessionId）");
 	} finally {
 		if (oldPane === undefined) delete process.env.TMUX_PANE; else process.env.TMUX_PANE = oldPane;
 		delete process.env.PI_TAB_ORCHESTRA_REGISTRY;

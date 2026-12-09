@@ -23,7 +23,7 @@
 import { guardEnabled } from "./convocation.ts";
 import { allows, gate, rowTarget } from "./gates.ts";
 import { relation, type Caller } from "./relation.ts";
-import { dispatchedBySpawnEvent } from "./relation-facts.ts";
+import { dispatchedBySpawnEventWithSeatLineage } from "./relation-facts.ts";
 import { projectOf } from "./project-manifest.ts";
 import type { RegistryRowPhysicalKey } from "./registry.ts";
 
@@ -213,7 +213,7 @@ export function checkHistoryLineage(
 		if (
 			caller?.sessionId &&
 			row.sessionId &&
-			dispatchedBySpawnEvent(
+			dispatchedBySpawnEventWithSeatLineage(
 				caller.sessionId,
 				{ kind: "row", sessionId: row.sessionId },
 				lineageStateRoot(env),

@@ -18,7 +18,7 @@ import { join } from "node:path";
 
 import { hubRootOf, projectName } from "../dispatch/dispatch.ts";
 import { relation } from "../domain/relation.ts";
-import { dispatchedBySpawnEvent } from "../domain/relation-facts.ts";
+import { dispatchedBySpawnEvent, dispatchedBySpawnEventWithSeatLineage } from "../domain/relation-facts.ts";
 import { checkHistoryLineage } from "../domain/history-lineage.ts";
 import { openRegistry, setRegistryRepairSink } from "../domain/registry.ts";
 
@@ -267,6 +267,78 @@ describe("deliverable 5 (steering): pending in-turn guard - no conclusion turn m
 		try {
 			const p = derivePendingFromReading("w", readSessionReading(f.file), undefined);
 			assert.equal(p?.kind, "结论", "closed turn enters pending as before");
+		} finally {
+			f.cleanup();
+		}
+	});
+});
+
+/* ------------------------------------------------------------------ */
+/* identity-key-closure deliverable 3: PM-reload seat lineage lock      */
+/* ------------------------------------------------------------------ */
+
+describe("identity-key-closure deliverable 3: lineage follows the PM seat, not the sessionId", () => {
+	const evRow = (over: Record<string, unknown> = {}) => ({
+		v: 1, id: "e1", at: "2026-12-08T00:00:00Z", type: "spawn", tab: "w", sessionId: WORKER_SID, project: "/proj/worker", originSessionId: PM_SID, ...over,
+	});
+	function withEventsAndRegistry(events: unknown[], registryRows: unknown[]): { root: string; cleanup: () => void } {
+		const root = mkdtempSync(join(tmpdir(), "pps-seatlineage-"));
+		mkdirSync(join(root, "events", "proj"), { recursive: true });
+		writeFileSync(join(root, "events", "proj", "events.jsonl"), events.map((e) => JSON.stringify(e)).join("\n") + "\n");
+		writeFileSync(join(root, "tabs.json"), JSON.stringify({ tabs: registryRows }, null, "\t"));
+		return { root, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+	}
+
+	test("PM reload (seat now session B, spawn events carry old origin A) -> OWN_WORKER allowed", () => {
+		const NEW_PM_SID = "44444444-4444-4444-8444-444444444444";
+		const f = withEventsAndRegistry([evRow({ originSessionId: PM_SID })], [
+			// The origin row (PM seat, session A at dispatch time) — project anchor.
+			{ windowId: "@1", label: "pm", project: "/proj/pm", sessionId: PM_SID, role: "pm", releasedAt: "2026-12-08T01:00:00Z" },
+			// The CURRENT PM seat row: same project, role=pm, new session B.
+			{ windowId: "@1", label: "pm", project: "/proj/pm", sessionId: NEW_PM_SID, role: "pm" },
+		]);
+		try {
+			const caller = { sessionId: NEW_PM_SID, project: "/proj/pm", role: "pm" as const };
+			const rel = relation(
+				caller,
+				{ kind: "row", sessionId: WORKER_SID, project: "/proj/worker" },
+				{ dispatchedByEvent: (sid, t) => dispatchedBySpawnEventWithSeatLineage(sid, t, f.root) },
+			);
+			assert.equal(rel, "OWN_WORKER", "seat lineage: current PM of the origin's project inherits the spawn lineage");
+		} finally {
+			f.cleanup();
+		}
+	});
+
+	test("unrelated PM C of a different project -> refused (no seat overlap)", () => {
+		const C_SID = "55555555-5555-5555-8555-555555555555";
+		const f = withEventsAndRegistry([evRow({ originSessionId: PM_SID })], [
+			{ windowId: "@1", label: "pm", project: "/proj/pm", sessionId: PM_SID, role: "pm" },
+			{ windowId: "@2", label: "pm-c", project: "/other/proj", sessionId: C_SID, role: "pm" },
+		]);
+		try {
+			const caller = { sessionId: C_SID, project: "/other/proj", role: "pm" as const };
+			const rel = relation(
+				caller,
+				{ kind: "row", sessionId: WORKER_SID, project: "/proj/worker" },
+				{ dispatchedByEvent: (sid, t) => dispatchedBySpawnEventWithSeatLineage(sid, t, f.root) },
+			);
+			assert.notEqual(rel, "OWN_WORKER", "unrelated PM seat does not inherit the lineage");
+		} finally {
+			f.cleanup();
+		}
+	});
+
+	test("direct match (no reload) still works through the seat-lineage path", () => {
+		const f = withEventsAndRegistry([evRow({ originSessionId: PM_SID })], []);
+		try {
+			const caller = { sessionId: PM_SID, project: "/proj/pm", role: "pm" as const };
+			const rel = relation(
+				caller,
+				{ kind: "row", sessionId: WORKER_SID, project: "/proj/worker" },
+				{ dispatchedByEvent: (sid, t) => dispatchedBySpawnEventWithSeatLineage(sid, t, f.root) },
+			);
+			assert.equal(rel, "OWN_WORKER");
 		} finally {
 			f.cleanup();
 		}

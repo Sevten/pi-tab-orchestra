@@ -104,7 +104,7 @@ export interface BoardModelInput {
 	selfIds?: ReadonlySet<string>;
 	selfIdentityTag?: IdentityTag;
 	selfBudget?: SelfBudgetTag;
-	tabIdByLabel?: Map<string, string>;
+	tabIdBySessionId?: Map<string, string>;
 	ownershipModel?: WindowOwnershipModel;
 	taskbookLookup?: (id: string) => { id: string; at?: string; summary: string } | undefined;
 	homeProject?: string;
@@ -141,17 +141,25 @@ export function buildBoardModel(input: BoardModelInput): BoardModel {
 	const headerFace = view.filter((r) => !isForeign(r));
 	// P0 self-wake guard: self-produced deliveries never count as world changes.
 	// Rows stay rendered (zones above); only the change key ignores them.
+	// Session-based exclusion lives INSIDE boardChangeSegments (counters respect
+	// it too); label-based exclusion (legacy snapshot rows without sessionId)
+	// still filters here.
 	const selfSids = input.excludeChangeSessionIds;
 	const selfLabels = input.excludeChangeLabels;
-	const isSelfRow = (r: TabRecord): boolean =>
-		Boolean((r.sessionId && selfSids?.has(r.sessionId)) || (r.label && selfLabels?.has(r.label)));
-	const keyRecords = (selfSids && selfSids.size > 0) || (selfLabels && selfLabels.size > 0)
-		? input.records.filter((r) => !isSelfRow(r))
+	const keyRecords = selfLabels && selfLabels.size > 0
+		? input.records.filter((r) => !(r.label && selfLabels.has(r.label)))
 		: input.records;
 	const changeSegs = boardChangeSegments(keyRecords, input.ownership, {
 		...(input.homeProject !== undefined ? { homeProject: input.homeProject } : {}),
 		...(input.foreignPmRegistryPath ? { registryPath: input.foreignPmRegistryPath } : {}),
 		...(input.countingUnavailable ? { countingUnavailable: input.countingUnavailable } : {}),
+		// Anomaly face same-source: anomaly rows keep moving the change key even
+		// when the row itself is seat-excluded (self-caused exclusion unit).
+		...(input.anomalyLabels ? { anomalyLabels: input.anomalyLabels } : {}),
+		...(input.anomalyWindows ? { anomalyWindows: input.anomalyWindows } : {}),
+		// Seat exclusion applied INSIDE the segment builder so counter segments
+		// (live:N / pending:N) respect it too — exclusion is change-key-wide.
+		...(selfSids && selfSids.size ? { excludeSessionIds: selfSids } : {}),
 	});
 	return {
 		rows: input.records,
@@ -197,7 +205,7 @@ export function renderBoardText(model: BoardModel, view: BoardView = {}): string
 		...(i.selfIds ? { selfIds: i.selfIds } : {}),
 		...(i.selfIdentityTag ? { selfIdentityTag: i.selfIdentityTag } : {}),
 		...(i.selfBudget ? { selfBudget: i.selfBudget } : {}),
-		...(i.tabIdByLabel ? { tabIdByLabel: i.tabIdByLabel } : {}),
+		...(i.tabIdBySessionId ? { tabIdBySessionId: i.tabIdBySessionId } : {}),
 		...(i.ownershipModel ? { ownershipModel: i.ownershipModel } : {}),
 		...(i.taskbookLookup ? { taskbookLookup: i.taskbookLookup } : {}),
 		...(i.homeProject !== undefined ? { homeProject: i.homeProject } : {}),

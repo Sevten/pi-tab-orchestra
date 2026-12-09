@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { planSnapshotGc, ORPHAN_REASON_DEFAULT, type SnapshotGcFile, type OwnershipContext, type LegacyAliveContext } from "../domain/reconcile-core.ts";
+import { planSnapshotGc, ORPHAN_REASON_DEFAULT, type SnapshotGcFile, type OwnershipContext, type FreshContext } from "../domain/reconcile-core.ts";
 import {
 	gcOrphanSnapshots,
 	maybeAutoGcSnapshots,
@@ -21,15 +21,16 @@ const NOW_MS = Date.parse(NOW);
 
 function ctx(partial?: Partial<OwnershipContext>): OwnershipContext {
 	return {
-		windowIdByLabel: partial?.windowIdByLabel ?? new Map(),
+		windowIdBySessionId: partial?.windowIdBySessionId ?? new Map(),
 		aliveWindowIds: partial?.aliveWindowIds ?? new Set<string>(),
-		legacy: "legacy" in (partial ?? {}) ? (partial as { legacy?: LegacyAliveContext }).legacy : { windowNames: new Set<string>(), freshLabels: new Set<string>() },
+		fresh: "fresh" in (partial ?? {}) ? (partial as { fresh?: FreshContext }).fresh : { freshSessions: new Set<string>() },
 		available: partial?.available ?? true,
 	};
 }
 
 function snap(name: string, label: string, opts?: { lastEventAt?: string }): SnapshotGcFile {
-	return { name, label, lastEventAt: opts?.lastEventAt ?? "2026-11-08T10:00:00.000Z", mtimeMs: NOW_MS - 10 * 3600 * 1000 };
+	// identity-key-closure 单：快照文件名 = sessionId；测试以 label 同值充当
+	return { name, sessionId: name.replace(".status.json", ""), label, lastEventAt: opts?.lastEventAt ?? "2026-11-08T10:00:00.000Z", mtimeMs: NOW_MS - 10 * 3600 * 1000 };
 }
 
 /* ------------------------------ 纯规划 ------------------------------ */
@@ -50,31 +51,31 @@ test("planSnapshotGc ②：有主快照（窗口持有/近期活动）与 unknow
 		snap("f.status.json", "held-fresh"),
 	];
 	const c = ctx({
-		windowIdByLabel: new Map([["held-window", "@1"]]),
+		windowIdBySessionId: new Map([["w", "@1"]]),
 		aliveWindowIds: new Set(["@1"]),
-		legacy: { windowNames: new Set(), freshLabels: new Set(["held-fresh"]) },
+		fresh: { freshSessions: new Set(["f"]) },
 	});
 	const p = planSnapshotGc(files, new Set(), c);
 	assert.deepEqual(p.candidates, []);
 	assert.equal(p.skipped.find((s) => s.label === "held-window")?.reason, "有主（tmux 窗口持有）");
 	assert.equal(p.skipped.find((s) => s.label === "held-fresh")?.reason, "有主（会话近期有活动）");
-	// verdict=none（有 legacy 上下文且无主）→ 候选；unknown 仅在缺 legacy 时
-	const pU = planSnapshotGc([snap("m.status.json", "zzz")], new Set(), ctx({ legacy: undefined }));
+	// identity-key-closure 单：缺 sessionId 的考古快照保守跳过（原「缺 label 跳过」键化）
+	const pU = planSnapshotGc([{ name: "arch.status.json", label: "zzz", lastEventAt: "2026-11-08T10:00:00.000Z", mtimeMs: NOW_MS - 10 * 3600 * 1000 }], new Set(), ctx());
 	assert.deepEqual(pU.candidates, []);
-	assert.equal(pU.skipped[0].reason, "无从判定（tmux 不可用/上下文缺失，保守不清理）");
+	assert.equal(pU.skipped[0].reason, "快照缺 sessionId 字段，跳过");
 });
 
-test("planSnapshotGc ⑥：台账有同名行的 label 不进候选（已回执等台账行不碰）", () => {
-	const p = planSnapshotGc([snap("r.status.json", "done-tab")], new Set(["done-tab"]), ctx());
+test("planSnapshotGc ⑥：台账有同 sessionId 行的快照不进候选（已回执等台账行不碰）", () => {
+	const p = planSnapshotGc([snap("r.status.json", "done-tab")], new Set(["r"]), ctx());
 	assert.deepEqual(p.candidates, []);
 	assert.equal(p.skipped[0].reason, "台账有同名行（归补录十六/十八台账 GC 管，不越界）");
 });
 
-test("planSnapshotGc：tmux 不可用 → 空规划；缺 label 跳过；超龄阈值退役（机械对账拍板 D：无窗即候选）", () => {
+test("planSnapshotGc：tmux 不可用 → 空规划；缺 sessionId 跳过；超龄阈值退役（机械对账拍板 D：无窗即候选）", () => {
 	assert.deepEqual(planSnapshotGc([snap("a.status.json", "x")], new Set(), ctx({ available: false })), { candidates: [], skipped: [] });
 	const p = planSnapshotGc([{ name: "bad.status.json" }], new Set(), ctx());
 	assert.deepEqual(p.candidates, []);
-	assert.equal(p.skipped[0].reason, "快照缺 label 字段，跳过");
+	assert.equal(p.skipped[0].reason, "快照缺 sessionId 字段，跳过");
 	// maxAgeMs 形参退役：传入也不消费——新快照（10h 前）也进候选
 	const young = planSnapshotGc([snap("y.status.json", "recent-orphan")], new Set(), ctx(), { maxAgeMs: 7 * 24 * 3600 * 1000, nowMs: NOW_MS });
 	assert.equal(young.candidates.length, 1, "无窗即候选，不再看超龄");
@@ -104,7 +105,7 @@ function mkGcFixture(): GcFixture {
 	// 台账：done-tab 已回执行（历史总账，不得碰）；orphan-1 无台账行
 	writeFileSync(join(boardDir, "origin.json"), JSON.stringify({
 		v: 1, updatedAt: NOW,
-		tabs: { "done-tab": { project: "p", status: "reported", outcome: "ok", lastAt: NOW } },
+		tabs: { "done-tab": { project: "p", status: "reported", outcome: "ok", lastAt: NOW, sessionId: "sess-done" } },
 	}, null, "\t"));
 	const mkSnap = (name: string, label: string) => {
 		const p = join(ctl, name);
@@ -117,7 +118,7 @@ function mkGcFixture(): GcFixture {
 	const opts = {
 		registryFile: join(root, "tabs.json"),
 		aliveWindowIds: new Set<string>(),
-		legacy: { windowNames: new Set(), freshLabels: new Set(["live-tab"]) },
+		fresh: { freshSessions: new Set(["sess-live"]) },
 		now: new Date(NOW),
 	};
 	return { root, boardDir, ctlDir: ctl, opts };
@@ -192,9 +193,9 @@ test("gc-snapshots：legacy 未注入时新鲜度取自快照扫描；台账/有
 	const fx = mkGcFixture();
 	try {
 		const { gcOrphanSnapshots } = await import("../infra/gc-snapshots.ts");
-		// 注入 aliveWindowIds 为空、legacy 缺省：接线层新鲜度取自快照扫描——
+		// 注入 aliveWindowIds 为空、fresh 缺省：接线层新鲜度取自快照扫描——
 		// 快照 lastEventAt 均在 now 前 16h（不新鲜）→ live-tab 也判 none
-		const res = await gcOrphanSnapshots({ ...fx.opts, legacy: undefined, aliveWindowIds: new Set<string>() });
+		const res = await gcOrphanSnapshots({ ...fx.opts, fresh: undefined, aliveWindowIds: new Set<string>() });
 		assert.equal(res.skippedRound, undefined);
 		assert.deepEqual(res.candidates.map((c) => c.label).sort(), ["live-tab", "orphan-1"], "无台账行且不新鲜者均候选；done-tab 受台账保护跳过");
 		assert.equal(res.skipped.find((s) => s.label === "done-tab")?.reason.includes("台账"), true);

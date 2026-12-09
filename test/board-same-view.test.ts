@@ -122,10 +122,9 @@ test("board-same-view ③：本会话常态场景存活核对全平静默（regi
 	const mod = await import("../domain/board/board-render.ts");
 	const ownership = {
 		available: true,
-		windowIdByLabel: new Map([["pm-orig", "@1"], ["worker-orig", "@2"]]),
-		tabIdByLabel: new Map(),
+		windowIdBySessionId: new Map([["pm-orig", "@1"], ["worker-orig", "@2"]]),
+		tabIdBySessionId: new Map(),
 		aliveWindowIds: new Set(["@1", "@2"]),
-		windowIndexByLabel: new Map([["pm-orig", 1], ["worker-orig", 2]]),
 		selfWindow: { windowId: "@1", index: 1 },
 	};
 	const m = buildOwnershipModel({
@@ -134,19 +133,19 @@ test("board-same-view ③：本会话常态场景存活核对全平静默（regi
 			{ windowId: "@2", paneId: "%2", name: "T2·wg·w·proj", index: 2, dead: false, currentCommand: "pi", active: true, currentPath: "/p" },
 		],
 		registryRows: [
-			{ windowId: "@1", label: "pm-orig", tabId: "T18" },
-			{ windowId: "@2", label: "worker-orig", tabId: "T2" },
+			{ windowId: "@1", label: "pm-orig", sessionId: "sid-pm", tabId: "T18" },
+			{ windowId: "@2", label: "worker-orig", sessionId: "sid-worker", tabId: "T2" },
 		],
 		selfPane: "%1",
-		freshLabels: new Set<string>(),
+		freshSessions: new Set<string>(),
 	} as never);
 	const now = Date.now();
-	const mkRow = (label: string, regLabel: string): TabRecord => ({
-		label, registryLabel: regLabel, project: "p", status: "running", lastAt: new Date(now).toISOString(), dispatched: false,
+	const mkRow = (label: string, sid: string): TabRecord => ({
+		label, sessionId: sid, project: "p", status: "running", lastAt: new Date(now).toISOString(), dispatched: false,
 	}) as unknown as TabRecord;
-	const text = mod.renderBoard([mkRow("T18·pto·pm·pi-tab-orchestra", "pm-orig"), mkRow("T2·wg·w·proj", "worker-orig")], {
+	const text = mod.renderBoard([mkRow("T18·pto·pm·pi-tab-orchestra", "sid-pm"), mkRow("T2·wg·w·proj", "sid-worker")], {
 		nowMs: now,
-		ownership: { available: true, window: 2, fresh: 2, unknown: 0, orphaned: 0, orphanLabels: [], windowLabels: ["pm-orig", "worker-orig"], unknownLabels: [], deadInferred: 0 },
+		ownership: { available: true, window: 2, fresh: 0, unknown: 0, orphaned: 0, orphanLabels: [], windowLabels: ["sid-pm", "sid-worker"], unknownLabels: [], deadInferred: 0 },
 		ownershipModel: m as never,
 	});
 	assert.ok(!text.includes("存活核对"), `本会话常态（活窗区 ${2} = 归属窗 ${2}）必须全平静默；实际输出：\n${text}`);

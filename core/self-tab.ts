@@ -22,6 +22,10 @@ import {openRegistry, registryPath, type TabRecord} from "../domain/registry.ts"
 import {resolveRole} from "../domain/role.ts";
 import {selfDeliverSessionIds} from "../domain/projection.ts";
 import { debugLog } from "./debug.ts";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { readEvents } from "../core/events.ts";
+import { resolveStateRoot } from "../domain/dispositions.ts";
 
 export interface SelfTabIdentity {
 	/** registry 行（唯一身份对象）。 */
@@ -146,6 +150,56 @@ export interface TabMarkerLike {
 /* ------------------------------------------------------------------ */
 
 /**
+ * Seat exclusion set (self-caused change exclusion unit, 2026-12-08): the
+ * change-key exclusion set for a PM seat = the caller's own session id PLUS
+ * every worker session dispatched by this SEAT (lineage to the role seat, not
+ * one sessionId — identity-key-closure deliverable 3). Sourcing: registry rows
+ * whose dispatch-time reportTarget === a session id that ever held this seat
+ * (the caller's own sid, or the same project's current PM row session). Rows
+ * without a session id contribute nothing (nothing to exclude). Pure read;
+ * unreadable registry = caller-only set (fail-closed to the 11-22 behavior).
+ */
+export function seatExcludeSessionIds(sid: string, rows?: readonly TabRecord[]): ReadonlySet<string> {
+	const out = new Set<string>(sid ? [sid] : []);
+	try {
+		const reg = rows ?? openRegistry(registryPath()).load();
+		// Seat anchor sessions: the caller itself plus every session that ever
+		// dispatched INTO the caller's project — i.e. the originSessionIds of
+		// spawn events whose target row belongs to the caller's project. This is
+		// the event-sourced seat lineage (identity-key-closure deliverable 3):
+		// the registry no longer carries past PM session ids after a reload, but
+		// spawn events do. Covers the PM-reload case: old workers' reportTarget
+		// points at the previous PM session id of the same seat.
+		const callerRow = reg.find((t) => (t.sessionId ?? "").trim() === sid);
+		const callerProject = callerRow?.project ?? undefined;
+		const anchors = new Set<string>(sid ? [sid] : []);
+		if (callerProject) {
+			const eventsDir = join(resolveStateRoot(), "events");
+			try {
+				for (const slug of readdirSync(eventsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)) {
+					for (const e of readEvents(join(eventsDir, slug))) {
+						if (e.type !== "spawn") continue;
+						if (typeof e.project !== "string" || e.project !== callerProject) continue;
+						const origin = (e as { originSessionId?: unknown }).originSessionId;
+						if (typeof origin === "string" && origin.trim()) anchors.add(origin.trim());
+					}
+				}
+			} catch {
+				/* events blind: registry-only anchors (reportTarget rows still matched) */
+			}
+		}
+		for (const t of reg) {
+			const target = (t.reportTarget ?? "").trim();
+			const tsid = (t.sessionId ?? "").trim();
+			if (target && tsid && anchors.has(target)) out.add(tsid);
+		}
+	} catch {
+		/* registry blind: caller-only set (fail-closed to pre-unit behavior) */
+	}
+	return out;
+}
+
+/**
  * caller 身份单一 resolver（board-ledger-unify 单①）：注入链（pushBoard）与
  * 工具链（tab_board）此前各自拼 sid/self/selfExclude——两链取数前置参数集
  * 曾分叉（根因见 docs/DESIGN-final 对应拍板），归一边界含「取数前置参数」。本函数是两链共用的唯一
@@ -166,6 +220,10 @@ export interface CallerIdentity {
 	self: SelfTabIdentity | null;
 	/** 自产回执排除集（self 在场 = 判定 sid 集；不在场 = 空集）。 */
 	selfExclude: ReadonlySet<string>;
+	/** 席位排除集（self-caused change exclusion 单，2026-12-08）：判变键排除集 =
+	 *  本 sessionId ∪ 本席位名下全部工人 sessionId（血缘随席位）。selfExclude 的
+	 *  超集——deliver 免记继续消费 selfExclude（11-22 单口径），判变键消费本集。 */
+	seatExclude: ReadonlySet<string>;
 	/** 本会话自身会话 id（指纹层豁免/呈现面用；= sid 本身，取别名以明语义）。 */
 	selfOrigin?: string;
 }
@@ -180,6 +238,9 @@ export function resolveCallerIdentity(
 		sid,
 		self,
 		selfExclude: self ? selfDeliverSessionIds(sid) : new Set<string>(),
+		// Seat set: computed for any identified caller (PM seats get their workers;
+		// worker/unknown callers get a caller-only set — same as selfExclude).
+		seatExclude: seatExcludeSessionIds(sid),
 		...(self ? { selfOrigin: sid } : {}),
 	};
 }

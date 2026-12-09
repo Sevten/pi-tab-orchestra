@@ -28,6 +28,7 @@ import { callCtl } from "../infra/ctl-socket.ts";
 import { anchorWakeBaseline } from "../board/board.ts";
 import { ctlSocketPath } from "../domain/snapshot.ts";
 import { writeDownlink } from "../delivery/downlink.ts";
+import { recordDeliveryTransition } from "../domain/delivery/ledger.ts";
 import { listDownlinksFor } from "../delivery/downlink.ts";
 import {
 	planRevoke,
@@ -52,7 +53,7 @@ import {
 } from "../questions/questions.ts";
 import { findDeadTabIdentity, readAllTabEvents, formatDeadTabMessage, DEAD_TAB_ADVICE } from "../domain/dead-tab-lookup.ts";
 import { resolveTabAddress, type AddressableRow } from "../domain/tab-address.ts";
-import { resolveLiveTargetFromSystem, livenessViewFromSystem } from "../domain/reconcile-core.ts";
+import { livenessViewFromSystem } from "../domain/reconcile-core.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 
 import { resolveStateRoot } from "../domain/dispositions.ts";
@@ -320,6 +321,17 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 					...(params.task ? { task: true } : {}),
 					at: new Date().toISOString(),
 				});
+				// Bug A (DSM addendum, 2026-12-09): the writeDownlink direct path must
+				// write the QUEUED birth event like every other enqueue face — the
+				// replay rule anchors a chain at the first event targeting QUEUED;
+				// without it the worker's WRITTEN->CLAIMED becomes the first event and
+				// the whole chain replays corrupt (production: dl-mxert7uh-002ad0).
+				try {
+					recordDeliveryTransition(
+						{ deliveryId: dl.id, from: "QUEUED", to: "QUEUED", by: s.mySessionId ? `agent:dispatch(${s.mySessionId})` : "agent:dispatch", direction: "down", kind: params.task ? "task" : "message" },
+						{ stateRoot: resolveStateRoot() },
+					);
+				} catch { /* event face unavailable: the mailbox file still delivers */ }
 				// ⚑盲区单：下行即接管——该 tab 的挂起提问随下行清除（状态行走 refreshQuestionStatus）。
 				// 理由见 §P17：管家下行是「问题有人管了」的最强机械信号；过时 ⚑ 招揽重复答案的代价
 				// 大于罕见误清（误清后用户答案落到管家，再转达即可）。

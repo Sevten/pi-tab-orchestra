@@ -124,6 +124,7 @@ import { deliverOnSettle, findOriginSessionFile, selfDeliverSuppressed } from ".
 import { homedir } from "node:os";
 import { processDownlinkTx, writeConfirmMarker, writeRevokeMarker, downlinkAlreadyInjected, messageTextInEntries } from "./delivery/downlink-transaction.ts";
 import { recordDeliveryTransition } from "./domain/delivery/ledger.ts";
+import { deliveryState } from "./domain/delivery/delivery-pipeline.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
 import { releaseSessionLock } from "./domain/liveness.ts";
 import {
@@ -1682,6 +1683,31 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			const entries = ctx.sessionManager.getEntries() as EntryLike[];
 			const accept = s.downlinkAcceptIndex ?? {};
 			const texts = s.downlinkAcceptText ?? {};
+			// Bug C recovery face (2026-12-09): pre-fix deliveries stuck in
+			// ACCEPTED/LANDED with the text already in entries settle here too —
+			// the replay state (not the in-memory index) decides.
+			for (const [id] of Object.entries(accept)) {
+				try {
+					const { state } = deliveryState(id, resolveStateRoot());
+					if (state !== "LANDED" && state !== "ACCEPTED") continue;
+					const rec: string | undefined = texts[id];
+					if (!rec) continue;
+					if (!messageTextInEntries(entries, rec, 0)) continue;
+					if (state === "ACCEPTED") {
+						recordDeliveryTransition(
+							{ deliveryId: id, from: "ACCEPTED", to: "LANDED", by: "worker:landed-scan", direction: "down", kind: "downlink" },
+							{ stateRoot: resolveStateRoot() },
+						);
+					}
+					recordDeliveryTransition(
+						{ deliveryId: id, from: "LANDED", to: "SETTLED", by: "worker:settle-scan", direction: "down", kind: "downlink" },
+						{ stateRoot: resolveStateRoot() },
+					);
+					delete accept[id];
+				} catch (recErr) {
+					debugLog("[pi-tab-orchestra]", `downlink settle recovery failed: ${recErr instanceof Error ? recErr.message : String(recErr)}`);
+				}
+			}
 			for (const [id, fromIdx] of Object.entries(accept)) {
 				if (fromIdx < 0) continue;
 				const rec: string | undefined = texts[id];
@@ -1692,6 +1718,20 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						{ stateRoot: resolveStateRoot() },
 					);
 					delete accept[id];
+					// Bug C (DSM addendum, 2026-12-09): LANDED → SETTLED is the only
+					// normal terminal path and had NO production writer — every
+					// normally-completed delivery lingered in ACCEPTED past the SLA
+					// and turned the stall query into permanent noise. The fact
+					// (landed text in entries) is already in hand here; the ledger
+					// settle follows it in the same scan (never ahead).
+					try {
+						recordDeliveryTransition(
+							{ deliveryId: id, from: "LANDED", to: "SETTLED", by: "worker:settle-scan", direction: "down", kind: "downlink" },
+							{ stateRoot: resolveStateRoot() },
+						);
+					} catch (settleErr) {
+						debugLog("[pi-tab-orchestra]", `downlink settle transition failed: ${settleErr instanceof Error ? settleErr.message : String(settleErr)}`);
+					}
 				}
 			}
 		} catch (err) {
@@ -2147,6 +2187,14 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 								return false; // ctx 异常：宁可不重注入（文件还在，不丢）
 							}
 						},
+						// Bug B (2026-12-09): the ledger is the truth of "already taken".
+						ledgerState: () => {
+							try {
+								return deliveryState(dl.id, resolveStateRoot()).state;
+							} catch {
+								return "QUEUED"; // ledger blind: entries-based behavior
+							}
+						},
 						emit: (ev) => emitEvent(ev as never, { stateRoot: resolveStateRoot() }),
 					}).state === "consumed"
 						? "consumed"
@@ -2154,13 +2202,18 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 
 			// DSM M3 CLAIMED face (AFTER the injection - order lock): the worker
 			// extension took this delivery off the mailbox. WRITTEN -> CLAIMED.
-			// Re-claims of a reinjected copy are rejected by the transition table
-			// (illegal transition, state stays CLAIMED) - first claim advances.
+			// Bug B (DSM addendum, 2026-12-09): the event ledger is a LEDGER, not a
+			// log — the same transition is written once. The injection wait period
+			// (turn in progress) re-enters this tick every poll (3s): only write the
+			// claim when the replay state is still pre-CLAIMED.
 			try {
-				recordDeliveryTransition(
-					{ deliveryId: dl.id, from: "WRITTEN", to: "CLAIMED", by: "worker:poll-claim", direction: "down", kind: "downlink" },
-					{ stateRoot: resolveStateRoot() },
-				);
+				const { state } = deliveryState(dl.id, resolveStateRoot());
+				if (state === "QUEUED" || state === "ADMITTED" || state === "WRITTEN") {
+					recordDeliveryTransition(
+						{ deliveryId: dl.id, from: "WRITTEN", to: "CLAIMED", by: "worker:poll-claim", direction: "down", kind: "downlink" },
+						{ stateRoot: resolveStateRoot() },
+					);
+				}
 			} catch { /* ledger unavailable: the ACCEPTED/LANDED faces below still work */ }
 			} catch (err) {
 				// 僵尸自毙（2026-11-21 修复单）：processDownlinkTx 的 getEntries 等
