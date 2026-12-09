@@ -7,7 +7,7 @@
  */
 
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeTmux } from "../infra/tmux-adapter.ts";
@@ -47,7 +47,7 @@ async function main() {
 		cwd: REPO,
 		label: "e2e smoke",
 		piArgs: ["--session", file],
-		envJson: { PI_TAB_ORCHESTRA_STATE_ROOT: TMP },
+		envJson: { PI_TAB_ORCHESTRA_STATE_ROOT: TMP, PI_TAB_ORCHESTRA_REGISTRY: join(TMP, "tabs.json") },
 	});
 	console.log("spawn:", spawn);
 	if (!spawn.ok || !spawn.windowId) throw new Error("spawn failed");
@@ -65,6 +65,30 @@ async function main() {
 	const pane = await tmux.readPane(spawn.windowId);
 	const hit = pane.includes("HELLO-FROM-E2E");
 	console.log("composer contains pasted text:", hit);
+
+	// 5. U1 follow-up smoke (2026-12-10): the spawned tab's extension must have
+	// gone through its real session_start - a snapshot exists (declared, alive
+	// per the four-step primitive) and its proc declaration points at this
+	// session. The dispatcher pre-claim bug made every dispatched tab a
+	// bystander at birth: no snapshot, no declaration, no mailbox consumption.
+	const ctlDir = join(TMP, "ctl");
+	// Poll for the snapshot: the spawned tab's session_start writes it within a
+	// second of readiness; a fixed sleep raced the flush on the first run.
+	const deadline = Date.now() + 10_000;
+	let snaps: string[] = [];
+	while (Date.now() < deadline) {
+		snaps = existsSync(ctlDir) ? readdirSync(ctlDir).filter((n) => n.endsWith(".status.json")) : [];
+		if (snaps.length > 0) break;
+		await new Promise((r) => setTimeout(r, 250));
+	}
+	if (snaps.length === 0) throw new Error("U1 smoke: spawned tab wrote no ctl snapshot (bystander at birth?)");
+	const snap = JSON.parse(readFileSync(join(ctlDir, snaps[0]), "utf8")) as { sessionId?: string; pid?: number; startedTicks?: string };
+	if (!snap.sessionId || !snap.pid || !snap.startedTicks) throw new Error("U1 smoke: snapshot lacks the pid declaration");
+	const procDecl = join(TMP, "proc", `${snap.pid}.json`);
+	if (!existsSync(procDecl)) throw new Error("U1 smoke: no proc declaration for the spawned tab's pid");
+	const decl = JSON.parse(readFileSync(procDecl, "utf8")) as { currentSession?: string };
+	if (decl.currentSession !== snap.sessionId) throw new Error("U1 smoke: proc declaration does not point at the spawned session");
+	console.log("U1 smoke: spawned tab declared + alive (session", snap.sessionId.slice(0, 8), "pid", snap.pid, ")");
 
 	// 6. Production-registry leak guard (must hold after every assertion).
 	assertProductionRegistryUnchanged(prodRowsBefore);

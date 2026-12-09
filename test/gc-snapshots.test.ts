@@ -10,7 +10,7 @@ import { mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { planSnapshotGc, ORPHAN_REASON_DEFAULT, type SnapshotGcFile, type OwnershipContext } from "../domain/reconcile-core.ts";
+import { planSnapshotGc, type SnapshotGcFile, type OwnershipContext } from "../domain/reconcile-core.ts";
 import { livenessFixture, type LivenessFixture } from "./u1-fixture.ts";
 import {
 	gcOrphanSnapshots,
@@ -29,6 +29,79 @@ function snap(name: string, label: string): SnapshotGcFile {
 
 const ctxOf = (fx: LivenessFixture): OwnershipContext => ({ available: true, stateRoot: fx.stateRoot, procRoot: fx.procRoot });
 
+/* --------------------------- sweep reasons (per step) --------------------------- */
+
+// U1 follow-up (2026-12-10): each snapshot-gc event names the EXACT failing step
+// and fact - the blanket reason could not tell which step killed live old-code
+// windows during the first reload sweep. One test per step locks the wording.
+import { deadReasonOf } from "../domain/reconcile-core.ts";
+test("sweep reason step=1: snapshot without a pid declaration", () => {
+	const fx = livenessFixture();
+	writeFileSync(join(fx.stateRoot, "ctl", "s1.status.json"), JSON.stringify({ v: 1, sessionId: "s1", label: "pre-u1" }));
+	const p = planSnapshotGc([snap("s1.status.json", "pre-u1")], new Set(), ctxOf(fx));
+	assert.equal(p.candidates.length, 1);
+	assert.match(p.candidates[0].reason, /step=1 no-pid-declared/);
+});
+
+test("sweep reason step=2: pid gone from the process table", () => {
+	const fx = livenessFixture();
+	fx.dead("s2");
+	const p = planSnapshotGc([snap("s2.status.json", "gone")], new Set(), ctxOf(fx));
+	assert.equal(p.candidates.length, 1);
+	assert.match(p.candidates[0].reason, /step=2 pid-not-in-table/);
+});
+
+test("sweep reason step=2 zombie: pid exists but is a zombie", () => {
+	const fx = livenessFixture();
+	// declare a pid then turn its proc entry into a zombie
+	const declare = (sessionId: string, pid: number) => {
+		writeFileSync(join(fx.stateRoot, "ctl", `${sessionId}.status.json`), JSON.stringify({ v: 1, sessionId, pid, startedTicks: fx.ticks }));
+		writeFileSync(join(fx.procRoot, `${pid}.json`), JSON.stringify({ pid, startedAt: "t0", startedTicks: fx.ticks, currentSession: sessionId }));
+	};
+	declare("s2z", 77001);
+	fx.zombie(77001);
+	const p = planSnapshotGc([snap("s2z.status.json", "zomb")], new Set(), ctxOf(fx));
+	assert.equal(p.candidates.length, 1);
+	assert.match(p.candidates[0].reason, /step=2 zombie/);
+});
+
+test("sweep reason step=3: start ticks mismatch names have/want", () => {
+	const fx = livenessFixture();
+	fx.reused("s3", 77002);
+	const p = planSnapshotGc([snap("s3.status.json", "reused")], new Set(), ctxOf(fx));
+	assert.equal(p.candidates.length, 1);
+	assert.match(p.candidates[0].reason, /step=3 start-ticks-mismatch have=99999999 want=54321/);
+});
+
+test("sweep reason step=4: currentSession mismatch names the holding session", () => {
+	const fx = livenessFixture();
+	// pid alive with ticks matching; the declaration points at another session
+	const pid = 77003;
+	const dir = join(fx.procRoot, String(pid));
+	mkdirSync(dir, { recursive: true });
+	const dummies = Array.from({ length: 18 }, (_, i) => String(100 + i));
+	writeFileSync(join(dir, "stat"), `${pid} (pi test) S ${dummies.join(" ")} ${fx.ticks}\n`);
+	writeFileSync(join(fx.stateRoot, "ctl", "s4.status.json"), JSON.stringify({ v: 1, sessionId: "s4", pid, startedTicks: fx.ticks }));
+	writeFileSync(join(fx.procRoot, `${pid}.json`), JSON.stringify({ pid, startedAt: "t0", startedTicks: fx.ticks, currentSession: "other-session" }));
+	const p = planSnapshotGc([snap("s4.status.json", "rotated")], new Set(), ctxOf(fx));
+	assert.equal(p.candidates.length, 1);
+	assert.match(p.candidates[0].reason, /step=4 currentSession-mismatch have=other-se/);
+});
+
+test("deadReasonOf: no proc declaration (declaration file missing) is step=1", () => {
+	const fx = livenessFixture();
+	// snapshot declares a live pid with matching ticks, but proc/<pid>.json is absent
+	const pid = 77004;
+	const dir = join(fx.procRoot, String(pid));
+	mkdirSync(dir, { recursive: true });
+	const dummies = Array.from({ length: 18 }, (_, i) => String(100 + i));
+	writeFileSync(join(dir, "stat"), `${pid} (pi test) S ${dummies.join(" ")} ${fx.ticks}\n`);
+	writeFileSync(join(fx.stateRoot, "ctl", "s5.status.json"), JSON.stringify({ v: 1, sessionId: "s5", pid, startedTicks: fx.ticks }));
+	const p = planSnapshotGc([snap("s5.status.json", "undeclared")], new Set(), ctxOf(fx));
+	assert.equal(p.candidates.length, 1);
+	assert.match(p.candidates[0].reason, /step=1 no-pid-declared/);
+});
+
 /* ------------------------------ pure planning ------------------------------ */
 
 test("planSnapshotGc 1: dead-owner snapshots -> candidates; planning is pure (repeatable)", () => {
@@ -38,7 +111,7 @@ test("planSnapshotGc 1: dead-owner snapshots -> candidates; planning is pure (re
 	const files = [snap("a.status.json", "orphan-1"), snap("b.status.json", "orphan-2")];
 	const p1 = planSnapshotGc(files, new Set(), ctxOf(fx));
 	assert.deepEqual(p1.candidates.map((c) => c.file), ["a.status.json", "b.status.json"]);
-	assert.equal(p1.candidates[0].reason, ORPHAN_REASON_DEFAULT);
+	assert.match(p1.candidates[0].reason, /step=2 pid-not-in-table/, "dead reason names the failing step (U1 follow-up)");
 	assert.equal(p1.skipped.length, 0);
 	const p2 = planSnapshotGc(files, new Set(), ctxOf(fx));
 	assert.deepEqual(p2.candidates.map((c) => c.file), ["a.status.json", "b.status.json"], "pure function: same result on repeat");

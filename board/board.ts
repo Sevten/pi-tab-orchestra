@@ -2322,6 +2322,20 @@ export default function boardExtension(pi: ExtensionAPI) {
 		ticker.unref?.();
 	});
 
+	// Shutdown symmetry (U1 follow-up flake root cause, 2026-12-10): the ticker
+	// outlived the session and every test that assembled board.ts kept a live
+	// interval firing after env teardown - the event-face probe then resolved the
+	// FIXED state root (production) and wrote degraded/event-probe.json there
+	// (test-setup-guard LEAK, exit 3; the same face once swept production
+	// snapshots). session_shutdown stops the interval - production reload and
+	// test teardown both go through this event.
+	pi.on("session_shutdown", () => {
+		if (ticker) {
+			clearInterval(ticker);
+			ticker = undefined;
+		}
+	});
+
 	// 活动信号：输入/回合结束即刷新活动时刻（idle 判变注入的空闲窗起点）
 	const markActivity = (): void => {
 		lastActivityMs = Date.now();

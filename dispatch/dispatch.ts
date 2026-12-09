@@ -8,7 +8,7 @@
  */
 
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync, utimesSync } from "node:fs";
+import { existsSync, writeFileSync, utimesSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
 	buildKickoff,
@@ -44,7 +44,7 @@ import {
 } from "../domain/evidence.ts";
 import { countActiveTurnsFile } from "../domain/session-reader.ts";
 import { sessionConflictMessage } from "../domain/liveness.ts";
-import { claimSessionLock, selfStartTicks, sessionHeldByLiveProcess, type SessionLockIo } from "../domain/proc-liveness.ts";
+import { sessionHeldByLiveProcess, sessionLockHolderPid, procAlive } from "../domain/proc-liveness.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
 import { recordBirth } from "../domain/delivery/ledger.ts";
 
@@ -350,26 +350,20 @@ export async function dispatchToTab(
 		};
 	}
 
-	// Session mutex (U1 rewrite: lock stealability belongs to the pid primitive): the file lock is
-	// fail-closed - a second process claiming the same session gets an explicit refusal, never a
-	// silent parallel run. Legal takeover is built in: a dead lock holder (same pid judgment as the
-	// four-step check) is taken over atomically. Lock write failures do not block dispatch (the lock
-	// is a hardening face; the primary checks are the registry holder check and the tab-side
-	// lock-before-declare), but refusals are explicit (never silent parallel). Lock content carries
-	// startedTicks so a reused pid is not misjudged as a takeover.
+	// Session mutex (U1 follow-up, 2026-12-10): the dispatcher does NOT pre-claim the
+	// target session's lock. A pre-claim written with the dispatcher's own (pid, ticks)
+	// made every dispatched tab a bystander at birth: lock-before-declare in session_start
+	// saw a LIVE holder (the spawner) and went zero-write - no snapshot, no declaration,
+	// no kickoff consumption. Ownership shape (a) of DESIGN-SESSION-IDENTITY rule 2: the
+	// spawned process is the ONLY claimant (its own session_start claims the lock and
+	// declares); the dispatcher's refusal surface is the registry holder check above plus
+	// an existing foreign live holder (same primitive, judged without writing). Dispatch
+	// still refuses an existing lock whose holder is live (never silent parallel); a dead
+	// holder is left in place - the spawned process's claim takes it over atomically.
 	try {
-		const lockIo: SessionLockIo = {
-			mkdirRecursive: (dir) => mkdirSync(dir, { recursive: true }),
-			readFile: (p) => (existsSync(p) ? readFileSync(p, "utf8") : undefined),
-			statMtimeMs: (p) => { try { return statSync(p).mtimeMs; } catch { return undefined; } },
-			writeExclusive: (p, content) => { try { writeFileSync(p, content, { flag: "wx" }); return true; } catch { return false; } },
-			unlink: (p) => { try { unlinkSync(p); } catch { /* already gone */ } },
-		};
-		const lock = claimSessionLock(prepared.sessionId ?? sessionIdFromSessionFile(prepared.file), resolveStateRoot(), lockIo, {
-			...(selfStartTicks() ? { holderTicks: selfStartTicks() } : {}),
-		});
-		if (!lock.ok) {
-			return { ok: false, message: sessionConflictMessage(prepared.sessionId ?? sessionIdFromSessionFile(prepared.file), lock.holder) };
+		const holderPid = sessionLockHolderPid(heldSessionId, resolveStateRoot());
+		if (holderPid !== undefined && procAlive(holderPid)) {
+			return { ok: false, message: sessionConflictMessage(heldSessionId, { pid: holderPid }) };
 		}
 	} catch { /* 锁面不可用：不阻断（加固面降级，主判据不变） */ }
 
@@ -472,6 +466,11 @@ export async function dispatchToTab(
 	// were exactly that leak). Production processes inherit their own root; e2e
 	// scripts override PI_TAB_ORCHESTRA_STATE_ROOT and the child follows.
 	const stateRootEnv = process.env[STATE_ROOT_ENV_VAR]?.trim();
+	// F3 completeness (U1 follow-up, 2026-12-10): the registry override travels
+	// with the state root. Without it the spawned extension upserts its row into
+	// the PRODUCTION tabs.json even though its snapshots/events land in the
+	// isolated root (e2e registry leak, observed live: every run added a row).
+	const registryEnv = process.env["PI_TAB_ORCHESTRA_REGISTRY"]?.trim();
 	const spawn = await deps.tmux.spawnTab({
 		cwd: plan.targetCwd,
 		label: prepared.label,
@@ -482,10 +481,11 @@ export async function dispatchToTab(
 			...(prepared.label ? ["--name", prepared.label] : []),
 			...(plan.model ? ["--model", plan.model] : []),
 		],
-		...(dispatchIdentity || downlinkEnv || silenceEnv || stateRootEnv
+		...(dispatchIdentity || downlinkEnv || silenceEnv || stateRootEnv || registryEnv
 			? {
 					envJson: {
 						...(stateRootEnv ? { [STATE_ROOT_ENV_VAR]: stateRootEnv } : {}),
+						...(registryEnv ? { "PI_TAB_ORCHESTRA_REGISTRY": registryEnv } : {}),
 						...(downlinkEnv ? { [DOWNLINK_ENV_VAR]: JSON.stringify(downlinkEnv.env) } : {}),
 						...(silenceEnv ? { [EXPECTED_SILENCE_ENV_VAR]: silenceEnv } : {}),
 					},

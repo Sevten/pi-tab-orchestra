@@ -1347,8 +1347,13 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			selfTabRecordBySession(s.mySessionId)?.mailbox ??
 			process.env[MAILBOX_DIR_ENV_VAR] ??
 			MAILBOX_DIR;
+		// U1 follow-up (2026-12-10): claim from dlDir (env/identity-row resolved), not
+		// s.mailboxDir — for a dispatched tab they can differ when the downlink env
+		// names the per-dispatch mailbox; claiming the wrong dir left the task book
+		// unconsumed (u1fix birth vanishing). Single claim surface, both sources agree
+		// in production but the env-resolved dir is the dispatch truth.
 		if (s.mySessionId) {
-			for (const dl of listDownlinksFor(s.mailboxDir, s.mySessionId)) {
+			for (const dl of listDownlinksFor(dlDir, s.mySessionId)) {
 				// 注入痕迹去重（2026-11-21 双投修复单）：fresh spawn 的 session_start
 				// claim 可能与上一个实例的 origin-poll 注入竞态——poll 注入成功但
 				// 未核销时队列文件故意保留（injected-await-confirm），claim 若不查
@@ -1363,7 +1368,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					);
 					continue;
 				}
-				const taken = takeDownlink(s.mailboxDir, dl.id);
+				const taken = takeDownlink(dlDir, dl.id);
 				if (taken) {
 					piSend(() => pi.sendUserMessage(`${formatDownlinkMessage(taken)}\n\n[delivery accept:${taken.id}]`, { deliverAs: "followUp" }));
 				}

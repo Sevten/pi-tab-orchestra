@@ -20,6 +20,7 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { emitEvent, fixedStateRoot, readEvents, resolveEventsRoot } from "./events.ts";
+import { assertNotProductionStateRoot } from "./test-guard.ts";
 import { debugLog } from "./debug.ts";
 
 /** Probe event subtype (additive to events.jsonl: new subtype, no format change). */
@@ -53,6 +54,17 @@ export function lastEventProbe(): ProbeResult | undefined {
  */
 export function eventFaceSelfProbe(opts: { stateRoot?: string } = {}): ProbeResult {
 	const stateRoot = opts.stateRoot ?? fixedStateRoot();
+	// Test isolation (U1 follow-up flake root cause, 2026-12-10): a board ticker
+	// that outlived its session resolved the FIXED root after env teardown and
+	// wrote degraded/event-probe.json into the production state root (test-setup
+	// guard LEAK exit 3). A probe that cannot write safely is skipped, not
+	// degraded - the probe face itself is the thing being checked.
+	try {
+		assertNotProductionStateRoot(stateRoot);
+	} catch {
+		lastResult = { ok: true, detail: "", at: "skipped (test guard: production state root)" };
+		return lastResult;
+	}
 	const at = new Date().toISOString();
 	try {
 		// Write: production emitEvent path (real writer, nothing injected).

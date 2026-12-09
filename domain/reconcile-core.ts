@@ -19,7 +19,9 @@ import { buildLivenessView, type LivenessView } from "./liveness.ts";
 import { STATE_ROOT, STATE_ROOT_ENV_VAR } from "./snapshot.ts";
 import { resolveStateRoot } from "./dispositions.ts";
 import { openRegistry, registryPath, type RegistryRowPhysicalKey, type TabRecord as RegRecord } from "./registry.ts";
-import { isSessionAlive as pidIsSessionAlive, procRootOf } from "./proc-liveness.ts";
+import { isSessionAlive as pidIsSessionAlive, procRootOf, readProcStat } from "./proc-liveness.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 /* ---------------------------------------------------------------- */
 /* 存活反投影（ownership-facts-reprojection 单，2026-11-29 拍板①）     */
@@ -138,6 +140,49 @@ export interface OwnershipSummary {
 
 export const ORPHAN_REASON_DEFAULT =
 	"存活核验不通过（四步核验：pid 不在进程表 / 申报缺失 / 身份轮换）";
+
+/**
+ * Sweep reason with the EXACT failing step and fact (U1 follow-up, 2026-12-10):
+ * the blanket reason could not tell which step killed a snapshot - the first
+ * live reload swept three live old-code windows with no per-step record.
+ * step=1 no-pid-declared, step=2 pid-not-in-table / zombie, step=3
+ * start-ticks-mismatch have=A want=B, step=4 currentSession-mismatch have=X.
+ * No behavior change: the same verdict produces the same candidates.
+ */
+export function deadReasonOf(
+	sessionId: string,
+	stateRoot: string,
+	procRoot?: string,
+): string {
+	const r = pidIsSessionAlive(sessionId, stateRoot, { procRoot: procRoot ?? procRootOf() });
+	if (r.alive) return SNAPSHOT_GC_REASON_WINDOW;
+	const reason = r.reason;
+	if (reason === "no status snapshot (no declaration)" || reason === "status snapshot unreadable" || reason === "snapshot lacks pid/startedTicks declaration") {
+		return `step=1 no-pid-declared (${reason})`;
+	}
+	if (reason.includes("gone from the process table")) return `step=2 pid-not-in-table (${reason})`;
+	if (reason.includes("is a zombie")) return `step=2 zombie (${reason})`;
+	if (reason.includes("start ticks mismatch")) {
+		// Extract have/want: "pid P start ticks mismatch (pid reused)" - read the
+		// snapshot's declared ticks and the live stat ticks for the fact line.
+		let have = "?";
+		let want = "?";
+		try {
+			const snap = JSON.parse(readFileSync(join(stateRoot, "ctl", `${sessionId}.status.json`), "utf8")) as { pid?: number; startedTicks?: string };
+			const pid = typeof snap.pid === "number" ? snap.pid : undefined;
+			want = typeof snap.startedTicks === "string" ? snap.startedTicks : "?";
+			const st = pid !== undefined ? readProcStat(pid, procRoot ?? procRootOf()) : undefined;
+			have = st?.startTicks ?? "gone";
+		} catch { /* fact extraction is best effort */ }
+		return `step=3 start-ticks-mismatch have=${have} want=${want}`;
+	}
+	if (reason.includes("now runs session")) {
+		const m = reason.match(/now runs session (\S+)/);
+		return `step=4 currentSession-mismatch have=${m?.[1] ?? "?"}`;
+	}
+	if (reason.includes("no proc declaration")) return `step=1 no-pid-declared (${reason})`;
+	return reason; // unrecognized shape: pass the primitive's own reason through
+}
 
 export function emptyOwnershipSummary(available: boolean): OwnershipSummary {
 	return { available, window: 0, fresh: 0, unknown: 0, orphaned: 0, deadInferred: 0, orphanLabels: [], windowLabels: [], unknownLabels: [] };
@@ -287,8 +332,10 @@ export function planSnapshotGc(
 			plan.skipped.push({ file: f.name, label: display, reason: SNAPSHOT_GC_REASON_WINDOW });
 			continue;
 		}
-		// Dead (including pre-U1 residue without declarations): the one-rule candidate.
-		plan.candidates.push({ file: f.name, label: display, reason: ORPHAN_REASON_DEFAULT });
+		// Dead: the reason names the EXACT failing step and fact (not a blanket
+		// "four-step check failed" - the 2026-12-10 sweep could not tell which step
+		// killed live old-code windows). One test per step locks the wording.
+		plan.candidates.push({ file: f.name, label: display, reason: deadReasonOf(f.sessionId, ctx.stateRoot ?? resolveStateRoot(), ctx.procRoot ?? procRootOf()) });
 	}
 	return plan;
 }
