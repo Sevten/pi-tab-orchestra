@@ -8,6 +8,7 @@
  * ⑥ 回执文案与查询文案；
  * ⑦ 看板头部标记「· 预算调整」出现/消失。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, describe, beforeEach } from "node:test";
 

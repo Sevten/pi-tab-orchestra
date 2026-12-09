@@ -4,6 +4,7 @@
  * restart/window-switch keeps the override, init writes a default-null file when missing,
  * corrupt JSON fails safe to null with an event trace. Regression locks R1–R6.
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync, unlinkSync, rmSync, utimesSync, type Dirent } from "node:fs";

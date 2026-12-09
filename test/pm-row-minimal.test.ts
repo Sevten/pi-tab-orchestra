@@ -6,6 +6,7 @@
  * 唤醒指纹联动：boardChangeKey 瘦身列集——他会话管家行只留 标签|状态，工作列变化
  * 不再翻转呈现面判变键（瘦身不引入新的指纹漂移源）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";

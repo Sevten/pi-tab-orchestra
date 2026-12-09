@@ -9,6 +9,7 @@
  *  6. 唤醒判据**结构化**（wake=true / system.subtype=urge），不依赖正文子串。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

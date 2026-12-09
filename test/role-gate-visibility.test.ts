@@ -3,6 +3,7 @@
  * 阈值解析（env 可配/非法回退/0 关闭）、达阈提示一次、同段不重复、放行复位。
  * 信息层红线：纯计数器不写任何 wd/告警事件（结构上无 emit 依赖即保证）。
  */
+import "./setup-guard.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";

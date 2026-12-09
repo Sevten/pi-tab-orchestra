@@ -8,6 +8,7 @@
  * holds only the truncation-family stop reason; (a) ctx threshold and (b)
  * empty finish were dropped for lack of incident evidence.
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";

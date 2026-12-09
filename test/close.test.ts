@@ -3,6 +3,7 @@
  * tmux 执行与台账写入是 index.ts 接线（薄胶水），此处只测决策。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { decideClose, quitTabMechanically, cleanupAfterClose, type CloseDecisionInput, type QuitTmux } from "../infra/close.ts";

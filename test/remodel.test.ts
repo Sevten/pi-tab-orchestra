@@ -1,3 +1,4 @@
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { resolveRegistryModel } from "../domain/remodel-core.ts";

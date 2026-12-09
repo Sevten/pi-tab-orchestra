@@ -8,6 +8,7 @@
  *  ④ 既有五信号语义不破（信号面清单、既有判据阈值不变）。
  */
 
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";

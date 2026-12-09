@@ -1,3 +1,4 @@
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { classifyInjection, steerReceiptText, SNAPSHOT_FRESH_MS } from "../domain/steer-visibility.ts";

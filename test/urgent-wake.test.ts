@@ -6,6 +6,7 @@
  *  4. 自由布尔 `wake` 已删——Mail 不再有 wake 字段，wantsWake 只剩 urge 分支。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";

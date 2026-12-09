@@ -17,6 +17,7 @@
  * Red lines asserted structurally: gate table has no bash-text row;
  * commandTargetBlocked symbol count = 0; inject-judge/dir-lock untouched.
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 import { readFileSync, writeFileSync } from "node:fs";

@@ -11,6 +11,7 @@
  *     (registry label "x-adhoc", window name "T…·pm·x") with a known sessionId
  *     is judged window-alive regardless of any label mismatch.
  */
+import "./setup-guard.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

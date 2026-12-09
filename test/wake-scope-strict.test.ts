@@ -4,6 +4,7 @@
  * 他项目任何变化（含 ⚑ 1↔2 摆动、管家行变化、异常信号）不得翻转唤醒指纹。
  * steward/none/global 维持全量指纹不变。
  */
+import "./setup-guard.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 

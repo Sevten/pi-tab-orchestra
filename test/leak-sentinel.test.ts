@@ -8,6 +8,7 @@
  *    生产状态根做全量文件清单 diff——零新增零改动；
  * 3) 反向证明护栏活着：NODE_ENV=test 下显式写生产根必须抛。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, statSync, rmSync } from "node:fs";

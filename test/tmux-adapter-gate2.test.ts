@@ -14,6 +14,7 @@
  *
  * Negative self-checks: each shape's detector must go red on a sample.
  */
+import "./setup-guard.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";

@@ -7,17 +7,19 @@
  */
 
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { makeTmux } from "../infra/tabs.ts";
+import { makeTmux } from "../infra/tmux-adapter.ts";
 import { execFileSync } from "node:child_process";
 
-const REPO = process.cwd();
-// 事件写入隔离（2026-11-11）：e2e 造数不得落生产事件日志（曾以 sender label "steward"
-// 折入 origin 行，虚增出 N 至 414）。
-process.env["PI_PPS_EVENTS_PROJECT"] ??= "e2e-junk";
+// Event + state isolation (2026-12-09): e2e fabrications must never reach the
+// production state root (the dl-birth-unit leak taught this the hard way).
 const TMP = mkdtempSync(join(tmpdir(), "pps-e2e-"));
+process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] = TMP;
+process.env["PI_PPS_EVENTS_PROJECT"] ??= "e2e-junk";
+
+const REPO = process.cwd();
 
 function sh(cmd: string) {
 	execFileSync("tmux", cmd.split(" "), { stdio: ["ignore", "pipe", "ignore"], env: process.env });
@@ -30,7 +32,6 @@ async function main() {
 	const header = sm.getHeader();
 	const lines = [JSON.stringify(header), ...sm.getEntries().map((e) => JSON.stringify(e))];
 	const file = sm.getSessionFile() as string;
-	const { writeFileSync } = await import("node:fs");
 	writeFileSync(file, lines.join("\n") + "\n", { flag: "wx" });
 	console.log("session file:", file);
 

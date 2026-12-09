@@ -9,6 +9,7 @@
  * ④ 回执头提醒行形态（全形态/降级「未关联」）
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, after as afterAll } from "node:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readdirSync, existsSync, appendFileSync, readFileSync } from "node:fs";

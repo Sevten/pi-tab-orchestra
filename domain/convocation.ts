@@ -131,7 +131,7 @@ export interface CallerRole {
  * ② 无行记录 + 无 enter 面包屑 + 无派遣标记 → 大管家（steward，
  *    isStewardLens 同款口径）；
  * ③ 其余（enter 回溯有指针 = 被派遣 tab 自身）→ none（不参与 M1/M2 判定，
- *    worker 护栏由 toolPolicy 管）。
+ *    worker 护栏由任务书纪律与交付验证管）。
  */
 export function callerRole(
 	tabs: TabRecord[],

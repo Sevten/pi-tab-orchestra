@@ -12,6 +12,7 @@
  *  ③ 注入 stale 错误 → retry 事件 + 自毙（后续 tick 不再发生，文件保留）；
  *  ④ 正常路径回归：首启后恰好一个轮询器在跑。
  */
+import "./setup-guard.ts";
 import { test, describe, after as afterAll } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, existsSync, readdirSync, readFileSync } from "node:fs";

@@ -7,6 +7,7 @@
  * N 归零、行退出默认视图，且投递不被物理删除。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";

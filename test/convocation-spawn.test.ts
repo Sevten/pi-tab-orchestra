@@ -3,6 +3,7 @@
  * 管家/大管家向非自身项目目录 spawn 被拒+引导；route 供给通路与非角色
  * 会话不受影响；逃生口 PI_PPS_CONVOCTION_GUARD=off。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, after } from "node:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";

@@ -5,6 +5,7 @@
  * and a `rename-race` event is emitted (from/expected/targetName). Matching
  * expectation writes normally.
  */
+import "./setup-guard.ts";
 import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, existsSync, readdirSync } from "node:fs";

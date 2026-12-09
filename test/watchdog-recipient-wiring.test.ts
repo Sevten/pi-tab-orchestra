@@ -9,6 +9,7 @@
  *  ④ PM已退出（不在活 origin 集合）→ 不投（不越过「绝不投给已死会话」）。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";

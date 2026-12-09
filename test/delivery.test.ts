@@ -2,6 +2,7 @@
  * delivery tests — 补录十三①：tab 侧 settle 自动投递 + kind 标记/忘标兜底。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, utimesSync } from "node:fs";

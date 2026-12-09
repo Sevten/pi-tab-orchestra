@@ -2,6 +2,7 @@
  * history-resolve 单测（补录二十二①③）：tmux 无关的会话文件定位。
  * 全部走临时目录，纯只读语义验证。
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";

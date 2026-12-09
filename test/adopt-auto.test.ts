@@ -8,6 +8,7 @@
  * 排除清单（env ∪ 文件）/ 非 pi 窗不纳管 / 单拍上限与推迟 / 幂等 / 事件落盘。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";

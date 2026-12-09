@@ -8,6 +8,7 @@
  * 2026-11-26 看板取数面归一单③：selfRow 自监控行退役——本会话窗即 registry 行，
  * 渲染断言改走 selfIds/selfIdentityTag 合并集形态。
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { identityTagOf, renderBoard } from "../domain/board/board-render.ts";

@@ -6,6 +6,7 @@
  * 队列隔离（按会话实例）与 §8-4 系统通知信封（watchdog）保持原路径。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync, statSync as statSyncDirect } from "node:fs";
 import * as nodeFs from "node:fs";

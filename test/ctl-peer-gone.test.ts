@@ -8,6 +8,7 @@
  *
  * 修复语义：对端消失 = 控制面尽力而为，静默清场；server 存活、后续连接照常应答。
  */
+import "./setup-guard.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";

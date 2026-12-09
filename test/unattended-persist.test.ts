@@ -4,6 +4,7 @@
  * 重启/版本漂移不静默重置、env 降级为首次缺省、读盘失败 fail-safe off 留痕。
  * 5 项回归锁（R1–R5）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync, unlinkSync, type Dirent } from "node:fs";

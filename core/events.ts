@@ -16,7 +16,7 @@ import {
 	writeSync, appendFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { assertNotProductionStateRoot, isTestEnv } from "./test-guard.ts";
+import { assertNotProductionStateRoot, isTestEnv, assertDegradedNotProductionRoot } from "./test-guard.ts";
 import { sanitizeLabel } from "./ui-util.ts";
 import { projectOf } from "../domain/project-manifest.ts";
 import { debugLog } from "./debug.ts";
@@ -578,7 +578,7 @@ export function recordEmitFailure(rec: EmitFailureRecord, stateRoot = fixedState
 		`emitEvent failed: type=${rec.eventType} tab=${rec.tab ?? "-"} slug=${rec.targetSlug} reason=${rec.reason}`,
 	);
 	const dir = join(stateRoot, DEGRADED_DIR_NAME);
-	assertNotProductionStateRoot(dir); // 测试期写生产根 → fail-fast（护栏在写路径上）
+	assertDegradedNotProductionRoot(dir); // test guard armed + production root -> throw (no silent degraded write into production)
 	try {
 		mkdirSync(dir, { recursive: true });
 		// 记录本身就是一条 system/degraded 事件（固定根，不进事件投影）

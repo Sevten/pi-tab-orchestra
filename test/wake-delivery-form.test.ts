@@ -8,6 +8,7 @@
  * hash); the former pure three-form function is deleted and its cases are covered by
  * inject-judge.test.ts. This file keeps the live wiring locks.
  */
+import "./setup-guard.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";

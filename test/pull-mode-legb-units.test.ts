@@ -3,6 +3,7 @@
  * pull-mode-legb.test.ts): report-target resolution, pending derivation,
  * ack/tab-id folding, and the removed unread concept.
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";

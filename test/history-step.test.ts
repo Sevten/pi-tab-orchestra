@@ -3,6 +3,7 @@
  * 五项断言：①raw 默认不含 custom；②step 号连续且与 assistant 消息数一致；
  * ③上限触发时截断标注 + 分页游标正确；④q 命中只回条目；⑤fromTurn 参数已不存在（schema 拒绝）。
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

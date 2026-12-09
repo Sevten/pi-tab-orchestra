@@ -13,6 +13,7 @@
  *
  * 红线：纯函数、零 IO；指令文本本身可单测（档位/留存清单 verbatim 承诺在文案内）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";

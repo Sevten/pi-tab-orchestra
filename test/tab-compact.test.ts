@@ -12,6 +12,7 @@
  *   ⑦ origin 工具 tab_compact 接线：E_BUSY/E_COMPACTING 文案、成功回执渲染。
  */
 
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handleCtlRequest, type CtlDeps } from "../infra/ctl-socket.ts";

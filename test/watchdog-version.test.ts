@@ -10,6 +10,7 @@
  *  3. 告警信封带产生它的版本；debug tick 行带版本戳与信号面清单。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";

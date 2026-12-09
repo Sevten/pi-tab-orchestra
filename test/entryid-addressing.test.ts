@@ -3,6 +3,7 @@
  * 手动 /compact 后轮次自压缩点重排，调用方持旧 fromStep 得到误导性空区间。
  * entryId 全局唯一、免疫压缩重排——提升为查询入参 + fromStep 空区间的压缩感知报错。
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadReading, renderHistory } from "../domain/session-reader.ts";

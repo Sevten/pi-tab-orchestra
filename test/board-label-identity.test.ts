@@ -10,6 +10,7 @@
  * ④ 最新输出三层降数 + 明细瘦身三规：a) 双前缀去重；b) 内部 id 过滤；
  *    c) 明细 >20 字符截断为「工具名…, 时长」形态。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";

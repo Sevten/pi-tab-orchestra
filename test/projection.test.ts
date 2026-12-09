@@ -3,6 +3,7 @@
  * 覆盖：五态 fold（含互斥优先级）、ack 蕴含 consume、直通关闭（拉模式判定）、
  * 降级路径（事件日志不可用保守回退，不虚计）、五态页脚口径。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";

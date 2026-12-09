@@ -9,6 +9,7 @@
  * Complements (does not duplicate) test/wake-delivery-form.test.ts, which locks
  * the same wiring plus the pure-function tail cases.
  */
+import "./setup-guard.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, appendFileSync } from "node:fs";

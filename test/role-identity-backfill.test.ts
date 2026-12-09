@@ -6,6 +6,7 @@
  * ③ 本会话自认领解禁：升格放行、降格/clear 拒绝（在 role-tool.test.ts 亦覆盖，
  *    这里补回填×升格组合与事件留痕）。
  */
+import "./setup-guard.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, existsSync, readFileSync, readdirSync } from "node:fs";

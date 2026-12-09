@@ -20,7 +20,7 @@
  *   回合**收尾**的最终计数落盘跨回合存活（补录五十二：见 file 尾 endTurn 与
  *   domain/violation-state.ts——一个回合内清不掉的历史，下一个回合开工要看得见）；
  * - 启用与否按**角色**判（supervisionRoleGate，2026-11-17 家族收口单）：origin与
- *   PM启用，纯工人不启用（工人受 toolPolicy 约束，预算管的是指挥角色）。
+ *   PM启用，纯工人不启用（预算管的是指挥角色）。
  *
  * 配置（env 优先；无任何配置时按内置默认启用软提醒）：
  * - 项目级 `.pi/origin-budget.json`（场地显式配置，随项目走）；

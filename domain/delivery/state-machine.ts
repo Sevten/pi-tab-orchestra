@@ -43,6 +43,12 @@ export function isTerminalDeliveryState(s: DeliveryState): boolean {
  * The legal transition table (design 2.1). Key = from-state, values = legal
  * to-states. Anything not in this table is illegal and MUST be rejected by
  * the reducer (a ledger that accepted illegal transitions would be corrupt).
+ *
+ * Self-transitions (to === from) are always legal: the birth event is written
+ * as QUEUED -> QUEUED (recordBirth registers the entity without advancing it)
+ * and the replay accepts a same-state re-assertion as a no-op advance of the
+ * since-anchor. This is the birth contract lock (2026-12-09): every
+ * recordBirth-shaped event replays non-corrupt.
  */
 export const DELIVERY_TRANSITIONS: Readonly<Record<DeliveryState, readonly DeliveryState[]>> = {
 	QUEUED: ["ADMITTED", "REVOKED", "EXPIRED"],
@@ -165,10 +171,10 @@ export function replayDeliveries(events: readonly DeliveryEventEntry[]): ReplayO
 			};
 			records.set(id, rec);
 		}
-		// First event must be the birth transition into QUEUED (from === to === QUEUED
-		// is written by the enqueue face as {from:"QUEUED", to:"QUEUED"}? No: the birth
-		// event is written as from:"SETTLED"-like impossible pair... we instead accept
-		// the first event as the QUEUED birth when it targets QUEUED, whatever the from.
+		// First event must be the birth transition into QUEUED. The birth event is
+		// written by recordBirth as QUEUED -> QUEUED (re-entry into the initial
+		// state: the birth registers the entity without advancing it). Accept the
+		// first event as the birth when it targets QUEUED, whatever the from.
 		if (rec.transitions === 0) {
 			if (to !== "QUEUED") {
 				// Chain does not start at the birth: flag corrupt but still anchor the record.
@@ -197,7 +203,7 @@ export function replayDeliveries(events: readonly DeliveryEventEntry[]): ReplayO
 			if (typeof e.note === "string") rec.note = e.note;
 			continue;
 		}
-		if (!isLegalTransition(rec.state, to)) {
+		if (!isLegalTransition(rec.state, to) && to !== rec.state) {
 			rec.corrupt = true;
 			corruptIds.add(id);
 			continue;

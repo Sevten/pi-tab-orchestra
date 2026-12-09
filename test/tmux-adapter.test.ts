@@ -10,6 +10,7 @@
  *   进程调用（stub exec 证明，guard-unify-A 负向自检同款）；
  * ④ Handle 不透明：无 @N 字符串可读出口（转字符串 = [object Object] 形态）。
  */
+import "./setup-guard.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, chmodSync, existsSync, readFileSync } from "node:fs";

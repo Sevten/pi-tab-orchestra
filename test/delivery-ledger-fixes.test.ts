@@ -4,6 +4,7 @@
  * ② origin 无活窗不收账：originSessionFileExists=false → 投递丢弃（不留死账）；
  * ③ 机械重投影去重：同 tab 同 summary 短时间重复投递不重复入账。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, writeFileSync, existsSync, readdirSync } from "node:fs";

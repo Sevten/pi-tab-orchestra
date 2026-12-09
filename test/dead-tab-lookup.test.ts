@@ -5,6 +5,7 @@
  * （registry 与事件日志皆无身份）保持裸报错不虚构。不自动复活、不寄存。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";

@@ -12,6 +12,7 @@
  * 全程 mkdtemp 隔离场地 + PI_TAB_ORCHESTRA_STATE_ROOT / PI_PPS_TEST=1（test-guard 纪律）。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";

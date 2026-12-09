@@ -9,6 +9,7 @@
  * 状态根隔离（同 board.test.ts 纪律）：必须在 import board.ts 前设好。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";

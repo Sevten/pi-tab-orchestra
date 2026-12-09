@@ -1,3 +1,4 @@
+import "./setup-guard.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, utimesSync, writeFileSync, statSync } from "node:fs";

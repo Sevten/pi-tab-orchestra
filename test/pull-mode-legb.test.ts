@@ -7,6 +7,7 @@
  *   4. exited worker last-turn conclusion unacked: board shows pending with the
  *      T-number recovered from tab-id assign events
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

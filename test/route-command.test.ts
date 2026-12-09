@@ -6,6 +6,7 @@
  * 3. 信封缺省显式报错指路 go（与 route 工具同口径）；
  * 4. 无参 = 教学输出（列候选 + 用法），不猜不路由。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";

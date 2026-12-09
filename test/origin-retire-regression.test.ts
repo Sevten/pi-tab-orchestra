@@ -12,6 +12,7 @@
  *      is unchanged).
  * 外加：全仓 grep 白名单核查（tab 活记录路径无 originSessionId 消费）。
  */
+import "./setup-guard.ts";
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readdirSync, readFileSync } from "node:fs";

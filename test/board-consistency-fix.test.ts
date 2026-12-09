@@ -3,6 +3,7 @@
  * 同步更新断言；本文件补 #2（re-anchor 进程内自证 + 安全网 + callerIsProjectPm）、
  * #4（同名新旧行让位）、#5（唤醒指纹作用域）。
  */
+import "./setup-guard.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";

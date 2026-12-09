@@ -4,6 +4,7 @@
  * - M1/M2 越界判定（registry 项目清单拦截面；ops/services/research 天然不拦）
  * - M3 传声筒计数（信息层；机械动作不计、穿插结算、一次性提示）
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 

@@ -10,6 +10,7 @@
  * 验收用例：①失败回合后 tick 不注入（paused）②用户输入后恢复注入 ③无错误
  * 放行 ④watchdog 线同判 ⑤否决留痕。
  */
+import "./setup-guard.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";

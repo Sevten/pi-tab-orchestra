@@ -5,6 +5,7 @@
  *
  * 脚本本身是 manual e2e（需 tmux），不在此实跑；这里验证其守卫逻辑等价式。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";

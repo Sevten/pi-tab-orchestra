@@ -1,3 +1,4 @@
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, existsSync, realpathSync, readFileSync } from "node:fs";
 import { join } from "node:path";

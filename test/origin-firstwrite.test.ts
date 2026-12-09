@@ -5,6 +5,7 @@
  * 时刻的首录仍持久可查——registry 有此单、tab 会话文件有 enter 面包屑、事件日志
  * fold 出的投影（台账）能查到该单；tab 侧后续写入降级为去重更新。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, after } from "node:test";
 import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";

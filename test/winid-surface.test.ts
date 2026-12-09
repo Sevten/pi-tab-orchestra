@@ -21,10 +21,12 @@
  * - renderers.ts:54 / questions/questions.ts:122 的 `@${d.n}`：提问卡序号（@1/@2），
  *   与窗 id 无关——误报勿改（任务书明示）。
  */
+import "./setup-guard.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 
@@ -127,6 +129,10 @@ describe("行为锁（回归锁 §5）：关键输出面不含 @N 窗 id 形态"
 	it("dispatch 成功回执不含 @<digits> 窗 id", async () => {
 		const { dispatchToTab } = await import("../dispatch/dispatch.ts");
 		const seen: { message?: string }[] = [];
+		// Test isolation (2026-12-09): the dispatch face writes a birth event and
+		// a mailbox file - both must land in the tmp state root, never production.
+		process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] = mkdtempSync(join(tmpdir(), "pps-winid-"));
+		process.env["PI_TAB_ORCHESTRA_MAILBOX"] = join(process.env["PI_TAB_ORCHESTRA_STATE_ROOT"], "mailbox");
 		const rec = {
 			windowId: "@9", label: "proj-fix", project: "/proj/fix", createdAt: "t",
 			sessionFile: "/tmp/s-1.jsonl", tabId: "T7",

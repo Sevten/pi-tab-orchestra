@@ -7,6 +7,7 @@
  * 否则拒发报错、邮箱零落盘。不做 TTL/死信/心跳。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assertDownlinkTargetAnchored } from "../context.ts";

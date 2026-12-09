@@ -5,6 +5,7 @@
  * ③ role:"pm" 建管家豁免；带任务书但无活窗放行。
  * 判据复用 domain/registry.ts 优先级链口径（不造第二把尺）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 

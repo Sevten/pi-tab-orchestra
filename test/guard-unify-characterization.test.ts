@@ -15,6 +15,7 @@
  *
  * 红线：纯注入、零 registry/env 依赖（除显式 env 缝）、不触生产状态。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";

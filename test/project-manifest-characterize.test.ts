@@ -9,6 +9,7 @@
  * projectOf here is exercised against a synthetic hub tree in a temp dir with
  * an AGENTS.md pi-project front-matter declaration.
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";

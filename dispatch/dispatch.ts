@@ -27,12 +27,10 @@ export type { EntryLike };
 import { type Tmux } from "../infra/tabs.ts";
 import { projectOf } from "../domain/project-manifest.ts";
 import { irreversibleSection } from "./templates.ts";
-import { policyClause, type ToolPolicy } from "../core/policy.ts";
 import { sanitizeLabel } from "../core/ui-util.ts";
 import { projectHolder, pmRoleHolder, pmWorkerCoexistAllowed } from "../core/guards.ts";
 
 /** P6: policy 走独立 env（所有派遣都受限，契约已统一为 return） */
-export const POLICY_ENV_VAR = "PI_TAB_ORCHESTRA_POLICY";
 import type { TabRegistry, TabRecord } from "../domain/registry.ts";
 import {pinRole, tabRef} from "../domain/role.ts";
 import { recalcWindowName } from "../domain/role-identity-backfill.ts";
@@ -59,7 +57,6 @@ export interface DispatchPlan {
 	briefing?: string;
 	name?: string;
 	reason?: string;
-	toolPolicy?: ToolPolicy;
 	/** 护栏 20：同仓并发时的显式 branch/worktree 隔离声明（记录入 registry）。 */
 	branch?: string;
 	/** Tab 模型选择：透传为 `pi --model <spec>`（model.ts 机制说明）。 */
@@ -125,7 +122,7 @@ export function buildDispatchMessage(
 	if (!body.trim()) return "";
 	return buildKickoff(
 		body + irreversibleSection(plan.irreversibleOperations),
-		buildContract(plan, originProject) + policyClause(plan.toolPolicy),
+		buildContract(plan, originProject),
 		repoStateLine(repoState),
 	);
 }
@@ -461,7 +458,6 @@ export async function dispatchToTab(
 		MAILBOX_DIR;
 	const downlinkEnv = message ? buildDownlinkEnv(mailboxDir) : null;
 
-	const policyEnv = plan.toolPolicy ? JSON.stringify(plan.toolPolicy) : undefined;
 	const silenceEnv = plan.expectedSilenceMin && plan.expectedSilenceMin > 0 ? String(Math.round(plan.expectedSilenceMin)) : undefined;
 	const spawn = await deps.tmux.spawnTab({
 		cwd: plan.targetCwd,
@@ -473,11 +469,10 @@ export async function dispatchToTab(
 			...(prepared.label ? ["--name", prepared.label] : []),
 			...(plan.model ? ["--model", plan.model] : []),
 		],
-		...(dispatchIdentity || downlinkEnv || policyEnv || silenceEnv
+		...(dispatchIdentity || downlinkEnv || silenceEnv
 			? {
 					envJson: {
 						...(downlinkEnv ? { [DOWNLINK_ENV_VAR]: JSON.stringify(downlinkEnv.env) } : {}),
-						...(policyEnv ? { [POLICY_ENV_VAR]: policyEnv } : {}),
 						...(silenceEnv ? { [EXPECTED_SILENCE_ENV_VAR]: silenceEnv } : {}),
 					},
 				}

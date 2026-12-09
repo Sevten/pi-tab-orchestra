@@ -2,6 +2,7 @@
  * envelope — 补录十七：投递信封结构化单元测试。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { formatEnvelopeHeader, truncationMarker, envelopeAge } from "../core/envelope.ts";

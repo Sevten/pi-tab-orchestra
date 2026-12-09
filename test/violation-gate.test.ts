@@ -11,6 +11,7 @@
  *   「限派单/只读」并留痕 `violation-gate:N`；用户真实输入起回合永不拦；用户输入 + 零违规
  *   → 计数清零、门自动抬起。
  */
+import "./setup-guard.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";

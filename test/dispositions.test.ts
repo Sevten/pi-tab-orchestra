@@ -2,6 +2,7 @@
  * dispositions — §6 处置台账单元测试（补录十七）。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

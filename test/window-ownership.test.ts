@@ -7,6 +7,7 @@
  * ④ 核对三态（全平静默 / 失平一行 / tmux 不可用一行）；
  * ⑤ 序号列映射正确（含本会话行）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { buildOwnershipModel, emptyOwnershipModel, isSessionAliveIn, selfOwnedWindowCount, verdictOf } from "../domain/window-ownership.ts";

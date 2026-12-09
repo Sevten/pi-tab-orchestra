@@ -8,6 +8,7 @@
  * 3. T 号/label 直寻逃生门：放行 + 回执附「⚠ 非管家直投」标注 + 事件留痕；窗 id 形态 fail-closed 拒绝；
  * 4. go 同口径（纯切换也过 role 判定）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, after } from "node:test";
 import { mkdtempSync, rmSync, readdirSync, readFileSync } from "node:fs";

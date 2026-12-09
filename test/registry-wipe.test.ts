@@ -17,6 +17,7 @@
  * ① reconcile 空活窗集只读不写（不可信清账依据）；
  * ② roleIdentity 类只读读点改用 registry.load()。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, readFileSync, existsSync } from "node:fs";

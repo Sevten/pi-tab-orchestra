@@ -3,6 +3,7 @@
  * 「判变定时注入」取代——新回执落账必然 countsKey 判变，通道 1 全覆盖）：
  * 判新函数/候选扫描/便条文案全部退场，watchdog tick 不再产出 delivery-wake 信号。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 

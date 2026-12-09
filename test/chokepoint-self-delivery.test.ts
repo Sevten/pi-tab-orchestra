@@ -14,6 +14,7 @@
  *
  * 防回归核心：任何路径的自产投递都零邮件（零 deliver 事件/台账随邮件归零）。
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, mkdtempSync, existsSync } from "node:fs";

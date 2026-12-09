@@ -14,6 +14,7 @@
  * 真实 tmux/进程形状：WindowInfo 全字段（windowId/paneId/index/name/dead/
  * active/currentCommand/currentPath），不造 mock 假形状。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { describe, it, test } from "node:test";
 import { join } from "node:path";
