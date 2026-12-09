@@ -1316,7 +1316,8 @@ export type BoardRenderOpts = {
 /** 渲染核心（S1 结构重构单）：renderBoard 函数体原样搬移——旧签名 renderBoard 与
  *  新 model 层 renderBoardText 委托同一核心，逐字符等价由结构保证（fuzz 套件锁死）。
  */
-import { deriveDeliverySnapshot } from "../delivery/ledger.ts";
+import { deriveDeliverySnapshot, readAllDeliveryEvents } from "../delivery/ledger.ts";
+import { renderQueueLines } from "./queue-line.ts";
 import { stalledDeliveries, formatStallLines } from "../delivery/stall-query.ts";
 import { probeDegradedNote as eventFaceProbeNote } from "../../core/event-probe.ts";
 import type { RegistryRowPhysicalKey } from "../registry.ts";
@@ -1569,6 +1570,18 @@ const indexCol = (label: string, row?: TabRecord): string => {
 	} catch {
 		/* event face unavailable: stall lines stay silent (read failure never breaks the board) */
 	}
+	// DSM queue lines (design 6.3, U2): QUEUED deliveries render from the ledger
+	// (wait time / position / behind-reason from the birth event — zero probing).
+	// Presentation layer only; the change-key face excludes durations (P8).
+	// DSM queue lines (design 6.3, U2): QUEUED deliveries render from the ledger
+	// (wait time / position / behind-reason from the birth event — zero probing).
+	// Presentation layer only; the change-key face excludes durations (P8).
+	try {
+		const recs = deriveDeliverySnapshot();
+		lines.push(...renderQueueLines(recs.values(), readAllDeliveryEvents(), nowMs).map((r) => r.line));
+	} catch {
+		/* event face unavailable: queue lines stay silent */
+	}
 	return lines.join("\n");
 }
 
@@ -1694,7 +1707,18 @@ export function boardChangeSegments(
 	// （fail-closed 态翻转必须被呈现面看见；countingUnavailable 文案含 reason，
 	// reason 变化亦翻转，不静默）。
 	const countingSeg = opts?.countingUnavailable ? `counting:unavailable` : `counting:ok`;
-	return { rows: [...stable(live), ...stable(debt), ...stable(history)], counters: [...counters, countingSeg] };
+	// Queue change segments (design 6.5, U2): the change key excludes durations —
+	// only (id, state, position, behind). The PM is woken only on: enqueued /
+	// position changed / blocker changed / dequeued-or-expired (an empty queue
+	// contributes no segment; the segment disappearing IS the flip).
+	let queueSegs: string[] = [];
+	try {
+		const recs = deriveDeliverySnapshot();
+		queueSegs = renderQueueLines(recs.values(), readAllDeliveryEvents(), Date.now()).map((r) => r.changeKey);
+	} catch {
+		/* event face unavailable: no queue segments (never breaks the change key) */
+	}
+	return { rows: [...stable(live), ...stable(debt), ...stable(history)], counters: [...counters, countingSeg, ...queueSegs] };
 }
 
 /* boardChangeKey/boardChangeKeyCompat 独立出口已退役（board-restructure S2 c8，

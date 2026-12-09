@@ -1,14 +1,22 @@
 /**
- * state-machine — delivery state machine (DSM design 2026-12-08, section 2).
+ * state-machine — delivery state machine (DSM delivery-loop design 2026-12-09,
+ * section 5; U2 closeout).
  *
  * One delivery (task book / message / steer / spawn, either direction) is an
- * entity with a globally unique id (the P-number: a DELIVERY id now, not a
- * queue-entry number). Seven live states + three terminal states:
+ * entity with a globally unique id (the P-number, or the bus id for direct
+ * downlink births). Final set: 4 live states + 1 clean terminal + 3 dirty
+ * terminals:
  *
- *   QUEUED → ADMITTED → WRITTEN → CLAIMED → ACCEPTED → LANDED → SETTLED
- *      │          │           │          │           │
- *      └──────────┴─── revoke from any pre-landed state ─────┘
- *      └─ orphan (dispatcher gone)          terminal: REVOKED / EXPIRED / FAILED
+ *   QUEUED → WRITTEN → ACCEPTED → LANDED → SETTLED   (clean terminal:
+ *      │          │           │          │          consumption confirmed + carrier removed)
+ *      │          │           │          └─ REVOKED (revoked before consumption)
+ *      │          └─ FAILED (write failure)
+ *      └─ EXPIRED (queue timeout)
+ *
+ * ADMITTED and CLAIMED are RETIRED (2026-12-09): the gate pass and the file
+ * write are one act, and the claim and the injection are one act - neither
+ * has an observable stay (design P4). Historical events carrying them are
+ * classified corrupt by the replayer (tolerance below), never crash it.
  *
  * Every transition is one line in the event stream (`delivery` family):
  * { type:"delivery", deliveryId, from, to, at, by, reason? }.
@@ -17,12 +25,10 @@
  * transition table, and the reducer. Zero IO.
  */
 
-/** Live states (7) + terminal states (3). */
+/** Live states (4) + clean terminal (1) + dirty terminals (3). */
 export const DELIVERY_STATES = [
 	"QUEUED",
-	"ADMITTED",
 	"WRITTEN",
-	"CLAIMED",
 	"ACCEPTED",
 	"LANDED",
 	"SETTLED",
@@ -33,28 +39,26 @@ export const DELIVERY_STATES = [
 
 export type DeliveryState = (typeof DELIVERY_STATES)[number];
 
-export const TERMINAL_DELIVERY_STATES: readonly DeliveryState[] = ["REVOKED", "EXPIRED", "FAILED"];
+export const TERMINAL_DELIVERY_STATES: readonly DeliveryState[] = ["SETTLED", "REVOKED", "EXPIRED", "FAILED"];
 
 export function isTerminalDeliveryState(s: DeliveryState): boolean {
 	return TERMINAL_DELIVERY_STATES.includes(s);
 }
 
 /**
- * The legal transition table (design 2.1). Key = from-state, values = legal
+ * The legal transition table (design 5.2). Key = from-state, values = legal
  * to-states. Anything not in this table is illegal and MUST be rejected by
  * the reducer (a ledger that accepted illegal transitions would be corrupt).
+ * Retired state names (historical events) are absent from the table: the
+ * reducer classifies such chains corrupt (see replayDeliveries).
  *
- * Self-transitions (to === from) are always legal: the birth event is written
- * as QUEUED -> QUEUED (recordBirth registers the entity without advancing it)
- * and the replay accepts a same-state re-assertion as a no-op advance of the
- * since-anchor. This is the birth contract lock (2026-12-09): every
- * recordBirth-shaped event replays non-corrupt.
+ * Self-transitions (to === from) are always legal: same-state re-entry. The
+ * generalized birth rule (design 5.3) subsumes the honest-fix case: a birth
+ * that reached QUEUED is exactly the historical QUEUED -> QUEUED event.
  */
 export const DELIVERY_TRANSITIONS: Readonly<Record<DeliveryState, readonly DeliveryState[]>> = {
-	QUEUED: ["ADMITTED", "REVOKED", "EXPIRED"],
-	ADMITTED: ["WRITTEN", "REVOKED"],
-	WRITTEN: ["CLAIMED", "REVOKED"],
-	CLAIMED: ["ACCEPTED", "REVOKED"],
+	QUEUED: ["WRITTEN", "REVOKED", "EXPIRED"],
+	WRITTEN: ["ACCEPTED", "REVOKED"],
 	ACCEPTED: ["LANDED", "REVOKED"],
 	LANDED: ["SETTLED"],
 	SETTLED: [],
@@ -64,7 +68,8 @@ export const DELIVERY_TRANSITIONS: Readonly<Record<DeliveryState, readonly Deliv
 };
 
 export function isLegalTransition(from: DeliveryState, to: DeliveryState): boolean {
-	return DELIVERY_TRANSITIONS[from].includes(to);
+	// Unknown from-state (retired name replayed from history) = illegal, not a crash.
+	return DELIVERY_TRANSITIONS[from]?.includes(to) ?? false;
 }
 
 /**
@@ -171,12 +176,17 @@ export function replayDeliveries(events: readonly DeliveryEventEntry[]): ReplayO
 			};
 			records.set(id, rec);
 		}
-		// First event must be the birth transition into QUEUED. The birth event is
-		// written by recordBirth as QUEUED -> QUEUED (re-entry into the initial
-		// state: the birth registers the entity without advancing it). Accept the
-		// first event as the birth when it targets QUEUED, whatever the from.
+		// Generalized birth rule (design 5.3): the first event of a chain must
+		// depart QUEUED; its `to` is the state the synchronous enqueue action
+		// actually reached (queued path -> QUEUED, direct path -> WRITTEN).
+		// Subsequent events chain from that state. Same-state re-entry stays
+		// legal (a birth that reached QUEUED is the historical QUEUED->QUEUED).
 		if (rec.transitions === 0) {
-			if (to !== "QUEUED") {
+			// A birth departs QUEUED and arrives at the state the enqueue action
+			// actually reached: QUEUED (queued path) or WRITTEN (direct path).
+			// Anything else (retired names, terminal states) is not a birth — the
+			// terminal-seal exit below is the only formal face for such chains.
+			if (from !== "QUEUED" || (to !== "QUEUED" && to !== "WRITTEN")) {
 				// Chain does not start at the birth: flag corrupt but still anchor the record.
 				rec.corrupt = true;
 				corruptIds.add(id);
@@ -195,6 +205,7 @@ export function replayDeliveries(events: readonly DeliveryEventEntry[]): ReplayO
 				continue;
 			}
 			rec.transitions = 1;
+			rec.state = to;
 			rec.since = at;
 			rec.enqueuedAt = at;
 			rec.direction = e.direction === "up" ? "up" : "down";

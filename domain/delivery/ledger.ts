@@ -44,24 +44,30 @@ export function recordDeliveryTransition(
 }
 
 /**
- * Birth writer: the single home of the QUEUED birth event. Every production
+ * Birth writer: the single home of the birth event. Every production
  * `writeDownlink(` call site must be followed by exactly one recordBirth call
  * (structural lock) — "two delivery paths, two event disciplines" cannot
- * recur. Swallows event-face failures on purpose: the mailbox file is the
- * delivery; a lost birth line degrades the ledger, never the message.
+ * recur. Generalized birth rule (design 5.3, U2): the first event of a chain
+ * departs QUEUED and arrives at the state the synchronous enqueue action
+ * actually reached — direct paths pass `reached: "WRITTEN"` (the file was
+ * written in the same act), the queued path passes `reached: "QUEUED"` (the
+ * delivery genuinely waits for the drain). Swallows event-face failures on
+ * purpose: the mailbox file is the delivery; a lost birth line degrades the
+ * ledger, never the message.
  */
 export function recordBirth(
 	deliveryId: string,
 	kind: string,
 	by: string,
-	opts: { stateRoot?: string; project?: string; aliasOf?: string } = {},
+	opts: { stateRoot?: string; project?: string; aliasOf?: string; reached?: "QUEUED" | "WRITTEN" } = {},
 ): void {
 	try {
+		const to = opts.reached ?? "WRITTEN";
 		recordDeliveryTransition(
 			{
 				deliveryId,
 				from: "QUEUED",
-				to: "QUEUED",
+				to,
 				by,
 				direction: "down",
 				kind,

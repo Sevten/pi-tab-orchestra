@@ -1,17 +1,19 @@
 /**
- * delivery-pipeline — the ONE delivery pipeline (DSM design 2026-12-08,
- * sections 2-3). Every dispatch (spawn task book / message / steer) becomes
- * a delivery entity in the event ledger; the P-number is the delivery id.
+ * delivery-pipeline — the ONE delivery pipeline (DSM delivery-loop design
+ * 2026-12-09, sections 5-6; U2 closeout). Every dispatch (spawn task book /
+ * message / steer) becomes a delivery entity in the event ledger; the
+ * P-number is the delivery id.
  *
- *   enqueue: birth event (QUEUED) with the full payload.
- *   admit:   spawn deliveries re-evaluate G1/G2/G3 from repo facts each
- *            tick; pass -> ADMITTED (+ caller executes the dispatch);
- *            fail -> stays QUEUED with the gate reason.
+ *   enqueue: ONE admission branch (design 5.3/6.1). Admitted now -> the caller
+ *            writes the file in the same act and the birth event reaches
+ *            WRITTEN. Not admitted -> birth reaches QUEUED (behind/reason on
+ *            the event); each drain tick re-evaluates G1/G2/G3 from repo
+ *            facts; pass -> QUEUED -> WRITTEN (gate and write are one act,
+ *            no ADMITTED stay); write failure -> QUEUED -> FAILED.
  *            message/steer deliveries have NO dispatch gate (design 3.2:
- *            appended messages land directly) - QUEUED -> ADMITTED ->
- *            WRITTEN in one tick.
- *   written: downlink file in the mailbox / spawn executed.
- *   revoke:  transition per design 2.3 (see revoke mapping below).
+ *            appended messages land directly) - QUEUED -> WRITTEN in one act.
+ *   expired: a QUEUED delivery older than the queue timeout (default 4h,
+ *            env PI_PPS_DSM_QUEUE_EXPIRE_MS) -> EXPIRED (reason queue-timeout).
  *
  * queue.json is GONE: the derived snapshot (delivery-snapshot.ts) is the
  * only cache; the event stream is the only truth. No holder concept, no
@@ -28,6 +30,16 @@ import { gateRealpath } from "./dispatch-gate.ts";
 import { execGit } from "../evidence.ts";
 import { join } from "node:path";
 import type { DispatchPlan } from "../../dispatch/dispatch.ts";
+import { resolveStallSlas } from "./stall-query.ts";
+
+/** Queue timeout (design 6.2): a QUEUED delivery older than this expires
+ *  (QUEUED -> EXPIRED, reason "queue-timeout"). Env-tunable. */
+const MIN = 60_000;
+const DEFAULT_QUEUE_EXPIRE_MS = 4 * 60 * MIN;
+export function resolveQueueExpireMs(env: Record<string, string | undefined> = process.env): number {
+	const n = Number(env["PI_PPS_DSM_QUEUE_EXPIRE_MS"]);
+	return Number.isFinite(n) && n > 0 ? n : DEFAULT_QUEUE_EXPIRE_MS;
+}
 
 /** The payload face of a queued delivery (what the drain executes on admit). */
 export interface QueuedDelivery {
@@ -74,27 +86,29 @@ export function snapshotPath(root = resolveStateRoot()): string {
 }
 
 /**
- * Pure derivation: delivery events -> snapshot rows. Birth = first event
- * targeting QUEUED (carries kind/payload); every later event advances the
- * state (illegal chains are the reducer's corruption face, not ours here -
- * the derivation replays with the state machine's table).
+ * Pure derivation: delivery events -> snapshot rows. Birth = first event of
+ * the chain departing QUEUED (generalized birth rule, design 5.3 — the `to`
+ * face may be QUEUED or WRITTEN); every later event advances the state
+ * (illegal chains are the reducer's corruption face, not ours here - the
+ * derivation replays with the state machine's table).
  */
 export function deriveSnapshotRows(events: readonly DeliveryEventEntry[], rebuiltAt: string): DeliverySnapshotFile {
 	const rows = new Map<string, DeliverySnapshotRow>();
 	for (const e of events) {
 		const id = typeof e.deliveryId === "string" ? e.deliveryId : undefined;
 		if (!id) continue;
+		const from = e.from as DeliveryState | undefined;
 		const to = e.to as DeliveryState | undefined;
 		const at = typeof e.at === "string" ? e.at : "";
 		let row = rows.get(id);
 		if (!row) {
-			if (to !== "QUEUED") continue; // chain must start at the birth event
+			if (from !== "QUEUED") continue; // chain must start at the birth event
 			row = {
 				id,
 				kind: (e.kind as QueuedDelivery["kind"]) ?? "message",
 				payload: (e.payload as DeliverySnapshotRow["payload"]) ?? {},
 				enqueuedAt: at,
-				state: "QUEUED",
+				state: to ?? "QUEUED",
 				...((e as { dirtyOk?: boolean }).dirtyOk ? { dirtyOk: true } : {}),
 			};
 			rows.set(id, row);
@@ -167,26 +181,64 @@ export function nextDeliveryId(root = resolveStateRoot()): string {
 	return `P${max + 1}`;
 }
 
-/** Enqueue: birth event (QUEUED) + id allocation. Returns the full entity. */
+/**
+ * Enqueue admission verdict (design 6.1): the queue rule is "the target
+ * directory key is contended", NOT "no worktree used". Contended = another
+ * live tab holds the same lock key and is busy, or the tree is dirty. A
+ * worktree target never queues (its own key). Fully decided by repo facts
+ * the caller already has from the gate evaluation — zero extra probing.
+ */
+export interface EnqueueAdmission {
+	/** Admitted now = write the file in the same act (birth reached WRITTEN). */
+	admitted: boolean;
+	/** When not admitted: who blocks (tab id + label; the dispatcher itself when
+	 *  the PM's own tree is dirty) and why ("dirty/N files" | "busy"). */
+	behind?: string;
+	reason?: string;
+}
+
+/**
+ * ONE enqueue for direct and queued dispatch (design 5.3/6.1, U2 structural
+ * closeout): evaluate the admission branch once —
+ *   admitted now -> write the file in the same act + birth reached WRITTEN;
+ *   not admitted -> birth reached QUEUED; the drain later writes QUEUED->WRITTEN.
+ * No second birth discipline anywhere; tab_message/alias paths take the same
+ * function. Returns the id and, for the admitted path, the written envelope.
+ */
 export function enqueueDelivery(
 	kind: QueuedDelivery["kind"],
 	payload: Omit<QueuedDelivery, "id" | "kind">,
-	opts: { stateRoot?: string; project?: string; now?: () => string; dispatcherSessionId?: string } = {},
+	opts: {
+		stateRoot?: string;
+		project?: string;
+		now?: () => string;
+		dispatcherSessionId?: string;
+		/** Admission verdict (design 6.1). Default: admitted (direct path).
+		 *  The caller passes the gate-derived verdict — no re-probing here. */
+		admission?: EnqueueAdmission;
+	} = {},
 ): QueuedDelivery {
 	const stateRoot = opts.stateRoot ?? resolveStateRoot();
 	const id = nextDeliveryId(stateRoot);
 	const at = opts.now ? opts.now() : new Date().toISOString();
+	const admitted = opts.admission?.admitted ?? true;
+	const by = opts.dispatcherSessionId ? `agent:dispatch(${opts.dispatcherSessionId})` : "agent:dispatch";
 	recordDeliveryTransition(
 		{
 			deliveryId: id,
 			from: "QUEUED",
-			to: "QUEUED",
+			// Generalized birth rule: `to` = the state the synchronous action actually
+			// reached. Admitted = file written in this act; else genuinely queued.
+			to: admitted ? "WRITTEN" : "QUEUED",
 			at,
-			by: opts.dispatcherSessionId ? `agent:dispatch(${opts.dispatcherSessionId})` : "agent:dispatch",
+			by,
 			kind,
 			payload: payload as unknown as Record<string, unknown>,
 			...(payload.dirtyOk ? { dirtyOk: true } : {}),
 			...(payload.lockKey ? { lockKey: payload.lockKey } : {}),
+			// Queue facts (design 6.2): who blocks and why, as EVENT facts — the
+			// board renders them, never re-probes.
+			...(admitted ? {} : { behind: opts.admission?.behind ?? "unknown", reason: opts.admission?.reason ?? "contended" }),
 		},
 		{ stateRoot, ...(opts.project ? { project: opts.project } : {}) },
 	);
@@ -273,9 +325,24 @@ export async function drainDeliveries(deps: DrainDeps): Promise<DrainOutcome> {
 	const snap = rebuildDeliverySnapshot({ stateRoot });
 	const now = deps.now ?? Date.now;
 	const out: DrainOutcome = { dispatched: [], blocked: [], dropped: [] };
+	const expireMs = resolveQueueExpireMs();
 	for (const row of snap.entries) {
 		if (row.state !== "QUEUED") continue;
 		if (row.kind === undefined) continue;
+		// Queue timeout (design 6.2, U2 deliverable 5): a QUEUED delivery older
+		// than the expire window transitions QUEUED -> EXPIRED with reason
+		// "queue-timeout"; the entry leaves the queue (snapshot state moves) and
+		// the board change key flips (the line disappears, PM is woken).
+		const bornMs = Date.parse(row.enqueuedAt);
+		if (Number.isFinite(bornMs) && now() - bornMs > expireMs) {
+			advanceDelivery(row.id, "QUEUED", "EXPIRED", "agent:drain", {
+				stateRoot,
+				reason: "queue-timeout",
+				note: "queued delivery exceeded the queue timeout; entry removed",
+			});
+			out.dropped.push(row.id);
+			continue;
+		}
 		// stale-target drop (message/steer whose tab is gone): FAILED, never stuck
 		if (row.kind !== "spawn" && deps.targetAlive) {
 			const ref = row.payload.targetRef ?? "";
@@ -309,11 +376,9 @@ export async function drainDeliveries(deps: DrainDeps): Promise<DrainOutcome> {
 				out.blocked.push({ id: row.id, reason: `${gates.failed.gate}: ${gates.failed.reason ?? "gate failed"}` });
 				continue; // stays QUEUED; the gate reason is re-derived each tick (no mutable field)
 			}
-			advanceDelivery(row.id, "QUEUED", "ADMITTED", "agent:dispatch-gate", {
-				stateRoot,
-				reason: "gates-pass",
-				...(row.payload.dirtyOk ? { dirtyOk: true } : {}),
-			});
+			// Gate pass and file write are ONE act (design 5.1): no ADMITTED stay.
+			// The caller's dispatch adapter writes the downlink file; the QUEUED->WRITTEN
+			// transition here is the drain's ledger face (a write failure -> QUEUED->FAILED).
 			let outcome: { ok: boolean; message: string };
 			try {
 				outcome = await deps.dispatch({ id: row.id, kind: row.kind, ...row.payload }, row.id);
@@ -321,19 +386,18 @@ export async function drainDeliveries(deps: DrainDeps): Promise<DrainOutcome> {
 				outcome = { ok: false, message: err instanceof Error ? err.message : String(err) };
 			}
 			if (outcome.ok) {
-				advanceDelivery(row.id, "ADMITTED", "WRITTEN", "agent:dispatch", { stateRoot, note: outcome.message.slice(0, 120) });
+				advanceDelivery(row.id, "QUEUED", "WRITTEN", "agent:dispatch", { stateRoot, note: outcome.message.slice(0, 120) });
 				out.dispatched.push(row.id);
 			} else {
 				// executor failed: honest FAILED (retrying a spawn whose repo facts
 				// passed would re-run the gates; a failed spawn execution is a hard
 				// outcome the PM sees on the board, not a silent stuck entry)
-				advanceDelivery(row.id, "ADMITTED", "FAILED", "agent:dispatch", { stateRoot, reason: "dispatch-failed", note: outcome.message.slice(0, 120) });
+				advanceDelivery(row.id, "QUEUED", "FAILED", "agent:dispatch", { stateRoot, reason: "dispatch-failed", note: outcome.message.slice(0, 120) });
 				out.dropped.push(row.id);
 			}
 			continue;
 		}
-		// message / steer: no dispatch gate (design 3.2) - QUEUED -> ADMITTED -> WRITTEN
-		advanceDelivery(row.id, "QUEUED", "ADMITTED", "agent:drain", { stateRoot, reason: "no-gate-appended-message" });
+		// message / steer: no dispatch gate (design 3.2) - QUEUED -> WRITTEN in one act
 		const executor = row.kind === "message" ? deps.sendMessage : deps.steer;
 		let outcome: { ok: boolean; message: string };
 		try {
@@ -342,10 +406,10 @@ export async function drainDeliveries(deps: DrainDeps): Promise<DrainOutcome> {
 			outcome = { ok: false, message: err instanceof Error ? err.message : String(err) };
 		}
 		if (outcome.ok) {
-			advanceDelivery(row.id, "ADMITTED", "WRITTEN", "agent:drain", { stateRoot, note: outcome.message.slice(0, 120) });
+			advanceDelivery(row.id, "QUEUED", "WRITTEN", "agent:drain", { stateRoot, note: outcome.message.slice(0, 120) });
 			out.dispatched.push(row.id);
 		} else {
-			advanceDelivery(row.id, "ADMITTED", "FAILED", "agent:drain", { stateRoot, reason: "delivery-failed", note: outcome.message.slice(0, 120) });
+			advanceDelivery(row.id, "QUEUED", "FAILED", "agent:drain", { stateRoot, reason: "delivery-failed", note: outcome.message.slice(0, 120) });
 			out.dropped.push(row.id);
 		}
 	}

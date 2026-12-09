@@ -322,12 +322,12 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 					at: new Date().toISOString(),
 				});
 				// Bug A (DSM addendum, 2026-12-09): the writeDownlink direct path must
-				// write the QUEUED birth event like every other enqueue face — the
-				// replay rule anchors a chain at the first event targeting QUEUED;
-				// without it the worker's WRITTEN->CLAIMED becomes the first event and
-				// the whole chain replays corrupt (production: dl-mxert7uh-002ad0).
-				// Single birth writer (DSM closeout): recordBirth is the only home.
-				recordBirth(dl.id, params.task ? "task" : "message", s.mySessionId ? `agent:dispatch(${s.mySessionId})` : "agent:dispatch", { stateRoot: resolveStateRoot() });
+				// write a birth event like every other enqueue face. Generalized birth
+				// rule (U2, design 5.3): the direct path writes the file in the same
+				// act, so the birth reaches WRITTEN and the worker's WRITTEN->ACCEPTED
+				// chains naturally. Single birth writer (DSM closeout): recordBirth is
+				// the only home.
+				recordBirth(dl.id, params.task ? "task" : "message", s.mySessionId ? `agent:dispatch(${s.mySessionId})` : "agent:dispatch", { stateRoot: resolveStateRoot(), reached: "WRITTEN" });
 				// ⚑盲区单：下行即接管——该 tab 的挂起提问随下行清除（状态行走 refreshQuestionStatus）。
 				// 理由见 §P17：管家下行是「问题有人管了」的最强机械信号；过时 ⚑ 招揽重复答案的代价
 				// 大于罕见误清（误清后用户答案落到管家，再转达即可）。

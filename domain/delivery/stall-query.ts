@@ -68,8 +68,7 @@ export interface StallQueryRow {
 
 /**
  * Pure stall query: rows stuck in QUEUED / WRITTEN / ACCEPTED beyond their
- * SLA (only states with a meaningful "stuck" semantics are queried - the
- * transient states ADMITTED/CLAIMED are 1s by design and never stall-flagged;
+ * SLA (only states with a meaningful "stuck" semantics are queried -
  * LANDED > stale is a settle-debt handled by the settle face, not a stall).
  */
 export function stalledDeliveries(

@@ -184,9 +184,9 @@ export function executeRevoke(i: RevokeExecutionInput): RevokeExecution {
 		text: formatRevokeNotice(decision.downlinkId, i.reason),
 		at: (i.now ?? (() => new Date()))().toISOString(),
 	});
-	// Birth discipline (single writer, DSM closeout): revoke notices are
-	// downlinks too - they claim the same birth event.
-	recordBirth(notice.id, "message", i.sender.sessionId ? `agent:dispatch(${i.sender.sessionId})` : "agent:dispatch", { stateRoot: resolveStateRoot() });
+	// Birth discipline (single writer, generalized birth rule U2): revoke notices are
+	// downlinks too - they claim the same birth event (direct path reaches WRITTEN).
+	recordBirth(notice.id, "message", i.sender.sessionId ? `agent:dispatch(${i.sender.sessionId})` : "agent:dispatch", { stateRoot: resolveStateRoot(), reached: "WRITTEN" });
 	return { outcome: "notified", downlinkId: decision.downlinkId, notice };
 }
 

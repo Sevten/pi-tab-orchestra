@@ -640,6 +640,26 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 					{ dirtyOk: params.dirtyOk === true },
 				);
 				if (!gates.ok && gates.failed) {
+					// Queue facts (design 6.2): the admission verdict is derived from the
+					// gate facts the caller ALREADY evaluated (no re-probe). `behind` names
+					// the blocker tab; a self-blocked dispatch (the PM's own tree is dirty
+					// and the target is the PM's own directory key) names the caller itself.
+					const failed = gates.failed;
+					const sameKeyRows = aliveTabs.filter((r) => (r.cwd ?? r.project ?? "").replace(/[\\/]+$/, "") === plan.targetCwd.replace(/[\\/]+$/, ""));
+					const mySid = ctx.sessionManager.getSessionId();
+					const selfBlock =
+						// GateRow has no sessionId field; a row whose cwd IS the caller's cwd
+						// is the caller's own row (the dispatcher holds its own directory).
+						(sameKeyRows.some((r) => (r.cwd ?? "").replace(/[\\/]+$/, "") === ctx.cwd.replace(/[\\/]+$/, "")) ||
+							ctx.cwd.replace(/[\\/]+$/, "") === plan.targetCwd.replace(/[\\/]+$/, ""))
+						? true
+						: false;
+					const blocker = selfBlock
+						? "you (the dispatcher's own tree)"
+						: (sameKeyRows[0]?.label ?? failed.reason ?? "contended directory");
+					const reason = failed.gate === "G3" && failed.dirtyFiles?.length
+						? `dirty/${failed.dirtyFiles.length} files`
+						: failed.gate === "G1" ? "busy" : (failed.reason ?? "contended");
 					const queued = enqueueDelivery(
 						"spawn",
 						{
@@ -647,9 +667,15 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 							origin: { cwd: ctx.cwd, sessionId: ctx.sessionManager.getSessionId(), ...(ctx.sessionManager.getSessionFile() ? { file: ctx.sessionManager.getSessionFile()! } : {}) },
 							...(params.dirtyOk === true ? { dirtyOk: true } : {}),
 						},
-						{ dispatcherSessionId: ctx.sessionManager.getSessionId() },
+						{
+							dispatcherSessionId: mySid,
+							admission: { admitted: false, behind: blocker, reason },
+						},
 					);
-					return textResult(gateBlockedReceipt(queued.id, gates.failed, plan.targetCwd));
+					return textResult(
+						gateBlockedReceipt(queued.id, failed, plan.targetCwd) +
+						`\n已排队 ${queued.id} · 等待 ${blocker}（${reason}）· 不想等：用 worktree 参数重派可立即执行；或 queueId+worktree 出队改主意`,
+					);
 				}
 			}
 

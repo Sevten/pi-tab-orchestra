@@ -212,17 +212,26 @@ test("dsm pipeline: enqueue allocates P-ids monotonically and the birth event ca
 	assert.equal(nextDeliveryId(tmp), "P3");
 	const evs = readDeliveryEvents("P1", { stateRoot: tmp });
 	assert.equal(evs.length, 1);
-	assert.equal(evs[0]!.to, "QUEUED");
+	// One enqueue, admission-time branch (U2 design 5.3/6.1): default admission =
+	// direct path -> the birth reaches WRITTEN; queued path -> reached QUEUED with
+	// behind/reason on the event.
+	assert.equal(evs[0]!.to, "WRITTEN");
 	assert.equal(evs[0]!.kind, "spawn");
 	const rec = replayDelivery("P1", evs)!;
-	assert.equal(rec.state, "QUEUED");
+	assert.equal(rec.state, "WRITTEN");
 	assert.equal(rec.kind, "spawn");
+	// Queued admission: birth reaches QUEUED + behind/reason facts on the event.
+	const q = enqueueDelivery("spawn", { plan: { mode: "clean", targetCwd: "/tmp/y" } as never }, { stateRoot: tmp, admission: { admitted: false, behind: "T18·pi-tab-orchestra（你）", reason: "dirty/3 files" } });
+	const qevs = readDeliveryEvents(q.id, { stateRoot: tmp });
+	assert.equal(qevs[0]!.to, "QUEUED");
+	assert.equal((qevs[0] as Record<string, unknown>)["behind"], "T18·pi-tab-orchestra（你）");
+	assert.equal((qevs[0] as Record<string, unknown>)["reason"], "dirty/3 files");
 });
 
 test("dsm pipeline: production drain chain - gated spawn blocked stays QUEUED, ungated message flows WRITTEN", async () => {
 	const repo = initRepo();
 	writeFileSync(join(repo, "dirt.txt"), "x\n"); // untracked -> G3 blocks (no path set)
-	const d = enqueueDelivery("spawn", { plan: { mode: "clean", targetCwd: repo, briefing: "task" } as never }, { stateRoot: tmp });
+	const d = enqueueDelivery("spawn", { plan: { mode: "clean", targetCwd: repo, briefing: "task" } as never }, { stateRoot: tmp, admission: { admitted: false, behind: "T1", reason: "busy" } });
 	const dispatched: string[] = [];
 	const out = await drainDeliveries({
 		dispatch: async (p: QueuedDelivery, id) => {
@@ -252,9 +261,9 @@ test("dsm pipeline: production drain chain - gated spawn blocked stays QUEUED, u
 	});
 	assert.deepEqual(out2.dispatched, [d.id]);
 	const chain = readDeliveryEvents(d.id, { stateRoot: tmp }).map((e) => e.to);
-	assert.deepEqual(chain, ["QUEUED", "ADMITTED", "WRITTEN"]);
+	assert.deepEqual(chain, ["QUEUED", "WRITTEN"]);
 	// message delivery: no gate, flows through in one tick
-	const m = enqueueDelivery("message", { targetRef: "T9", text: "hello" }, { stateRoot: tmp });
+	const m = enqueueDelivery("message", { targetRef: "T9", text: "hello" }, { stateRoot: tmp, admission: { admitted: false, behind: "T1", reason: "busy" } });
 	const out3 = await drainDeliveries({
 		dispatch: async () => ({ ok: true, message: "" }),
 		sendMessage: async () => ({ ok: true, message: "sent" }),
@@ -264,11 +273,11 @@ test("dsm pipeline: production drain chain - gated spawn blocked stays QUEUED, u
 		stateRoot: tmp,
 	});
 	assert.deepEqual(out3.dispatched, [m.id]);
-	assert.deepEqual(readDeliveryEvents(m.id, { stateRoot: tmp }).map((e) => e.to), ["QUEUED", "ADMITTED", "WRITTEN"]);
+	assert.deepEqual(readDeliveryEvents(m.id, { stateRoot: tmp }).map((e) => e.to), ["QUEUED", "WRITTEN"]);
 });
 
 test("dsm pipeline: stale message target drops as FAILED (never stuck)", async () => {
-	const d = enqueueDelivery("message", { targetRef: "T-dead", text: "x" }, { stateRoot: tmp });
+	const d = enqueueDelivery("message", { targetRef: "T-dead", text: "x" }, { stateRoot: tmp, admission: { admitted: false, behind: "T1", reason: "busy" } });
 	const out = await drainDeliveries({
 		dispatch: async () => ({ ok: true, message: "" }),
 		sendMessage: async () => ({ ok: true, message: "" }),
@@ -287,16 +296,16 @@ test("dsm pipeline: stale message target drops as FAILED (never stuck)", async (
 test("dsm pipeline: snapshot delete-and-rebuild equals replay; cache absence never blocks judgment", async () => {
 	enqueueDelivery("spawn", { plan: { mode: "clean", targetCwd: "/x" } as never }, { stateRoot: tmp });
 	enqueueDelivery("message", { targetRef: "T1", text: "t" }, { stateRoot: tmp });
-	advanceDelivery("P2", "QUEUED", "ADMITTED", "agent:drain", { stateRoot: tmp, reason: "no-gate" });
+	advanceDelivery("P2", "QUEUED", "WRITTEN", "agent:drain", { stateRoot: tmp, reason: "no-gate" });
 	const snap1 = rebuildDeliverySnapshot({ stateRoot: tmp });
 	assert.equal(snap1.entries.length, 2);
-	assert.equal(snap1.entries.find((e) => e.id === "P2")!.state, "ADMITTED");
+	assert.equal(snap1.entries.find((e) => e.id === "P2")!.state, "WRITTEN");
 	removeDeliverySnapshot(tmp);
 	assert.equal(existsSync(join(tmp, "delivery-snapshot.json")), false);
 	// judgment reads the event replay when the cache is gone
 	const snap2 = rebuildDeliverySnapshot({ stateRoot: tmp });
 	assert.ok(snapshotEqual(snap1, snap2), "rebuild == original derivation");
-	assert.equal(deliveryState("P2", tmp).state, "ADMITTED");
+	assert.equal(deliveryState("P2", tmp).state, "WRITTEN");
 	const fromDisk = readDeliverySnapshot(tmp);
 	assert.equal(fromDisk.v, 2);
 });

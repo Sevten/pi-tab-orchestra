@@ -79,10 +79,11 @@ export default function (pi: ExtensionAPI) {
 						at: new Date().toISOString(),
 					},
 				);
-				// Birth discipline (single writer, DSM closeout 2026-12-09): the alias
+				// Birth discipline (single writer, generalized birth rule U2): the alias
 				// event IS the birth - it carries aliasOf linking the P-number to the
-				// bus id (worker-side CLAIMED/ACCEPTED/LANDED faces run on the bus id).
-				recordBirth(dl.id, "downlink", "agent:dispatch", { stateRoot: resolveStateRoot(), aliasOf: id });
+				// bus id (worker-side ACCEPTED/LANDED faces run on the bus id; the
+				// direct path reaches WRITTEN).
+				recordBirth(dl.id, "downlink", "agent:dispatch", { stateRoot: resolveStateRoot(), aliasOf: id, reached: "WRITTEN" });
 				return { ok: true, message: `delivered queued ${id}` };
 			} catch (err) {
 				return { ok: false, message: err instanceof Error ? err.message : String(err) };

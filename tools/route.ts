@@ -654,10 +654,11 @@ export async function runRoute(
 				text: `${inMarker}\n${plan.message}`,
 		  })
 		: undefined;
-	// Birth discipline (single writer, DSM closeout 2026-12-09): every
-	// writeDownlink call site writes exactly one QUEUED birth event.
+	// Birth discipline (single writer, generalized birth rule U2 2026-12-09): every
+	// writeDownlink call site writes exactly one birth event (direct path reaches
+	// WRITTEN — the file is written in the same act).
 	if (mail)
-		recordBirth(mail.id, "message", deps.self.sessionId ? `agent:dispatch(${deps.self.sessionId})` : "agent:dispatch", { stateRoot: resolveStateRoot() });
+		recordBirth(mail.id, "message", deps.self.sessionId ? `agent:dispatch(${deps.self.sessionId})` : "agent:dispatch", { stateRoot: resolveStateRoot(), reached: "WRITTEN" });
 
 	// 写后落盘确认（2026-11-20 夜真机实证：tab_message 同源假成功，route 落信
 	// 口径对齐）：信文件必须真实存在于 deps.mailboxDir，否则如实报错——不记

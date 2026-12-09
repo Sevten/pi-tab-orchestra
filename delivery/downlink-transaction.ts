@@ -160,7 +160,7 @@ export interface DownlinkTxOptions {
 	 * Ledger state face (Bug B fix, 2026-12-09): the replay state of this
 	 * delivery id ("QUEUED" when unknown/unavailable). File existence is NOT
 	 * the truth of "not yet injected" — the ledger is. Once the ledger has
-	 * WRITTEN or beyond, this worker's claim face owns the injection: further
+	 * ACCEPTED or beyond, this worker's claim face owns the injection: further
 	 * ticks MUST back off silently (no re-inject, no retry noise) and wait for
 	 * the turn boundary / landing scan to settle. Optional; absent = pure
 	 * entries-based behavior (tests).
@@ -223,15 +223,14 @@ export function processDownlinkTx(
 		return { downlinkId: dl.id, state: "consumed", reason: "landed" };
 	}
 	// Bug B (2026-12-09): file existence is not the truth of "not injected" —
-	// the ledger is. Once the ledger shows WRITTEN/CLAIMED or beyond, this
-	// worker already owns the delivery (a copy is in the followUp queue or
-	// landed): every further poll tick backs off SILENTLY (no re-inject, no
+	// the ledger is. Once the ledger shows ACCEPTED or beyond, this worker
+	// already owns the delivery (a copy is in the followUp queue or landed): every further poll tick backs off SILENTLY (no re-inject, no
 	// retry event, no "already processing" screen noise — production recorded
 	// 27 such lines). Waiting for the turn boundary is the correct behavior:
 	// the landed-scan/confirm face settles the delivery.
 	const ls = opts.ledgerState?.() ?? "";
-	if (ls && ls !== "QUEUED" && ls !== "ADMITTED") {
-		return { downlinkId: dl.id, state: "retry", reason: "ledger-claimed-backoff" };
+	if (ls && ls !== "QUEUED") {
+		return { downlinkId: dl.id, state: "retry", reason: "ledger-accepted-backoff" };
 	}
 	// Neither confirmed nor landed: inject. The reinject gate (mayReinject)
 	// applies to repeats of THIS tick face: on first sight we always inject.

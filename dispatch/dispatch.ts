@@ -568,11 +568,12 @@ export async function dispatchToTab(
 			task: true,
 			at: new Date().toISOString(),
 		});
-		// Birth event (DSM closeout, 2026-12-09): the direct spawn path previously
-		// skipped the QUEUED birth event, so the worker's WRITTEN->CLAIMED became
-		// the first event and the whole chain replayed corrupt (production:
-		// dl-mxfjz5if-00de40). Single birth writer, same discipline as every path.
-		recordBirth(dl.id, "spawn", deps.origin.sessionId ? `agent:dispatch(${deps.origin.sessionId})` : "agent:dispatch", { stateRoot: resolveStateRoot() });
+		// Birth (generalized rule, U2 2026-12-09): the direct spawn path writes the
+		// file in the same act, so the birth event reaches WRITTEN (previously the
+		// direct path skipped the birth event entirely and the worker's claim became
+		// the first event, corrupting the whole chain - production dl-mxfjz5if-00de40).
+		// Single birth writer, same discipline as every path.
+		recordBirth(dl.id, "spawn", deps.origin.sessionId ? `agent:dispatch(${deps.origin.sessionId})` : "agent:dispatch", { stateRoot: resolveStateRoot(), reached: "WRITTEN" });
 		deps.onKickoff?.({
 			nonce: dl.id,
 			message: messageWithCoords,

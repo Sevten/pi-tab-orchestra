@@ -46,8 +46,11 @@ function walkTs(dir: string): string[] {
 	return out;
 }
 
-test("dsm closeout: legacy queue row renderer deleted (grep = 0)", () => {
-	const retiredSymbols = ["renderQueueLines", "queueLineOf", "renderQueueSuffix", "waitedMinFmt"];
+test("dsm closeout: legacy B-unit queue renderer symbols deleted (grep = 0)", () => {
+	// The retired B-unit renderer names stay deleted; the NEW U2 queue-line
+	// module (design 6.3) is a different renderer keyed on its own symbol
+	// (domain/board/queue-line.ts) and is explicitly allowed.
+	const retiredSymbols = ["queueLineOf", "renderQueueSuffix", "waitedMinFmt"];
 	const hits: string[] = [];
 	for (const f of walkTs(ROOT)) {
 		const src = readFileSync(f, "utf8");
@@ -94,28 +97,31 @@ test("dsm closeout: every production writeDownlink call site has exactly one bir
 	assert.deepEqual(failures, [], failures.join("; "));
 });
 
-test("dsm closeout: recordBirth writes the QUEUED birth event (unit)", () => {
+test("dsm closeout: recordBirth writes the birth event (unit; generalized reached face)", () => {
+	// Direct path (default): the file was written in the same act -> reaches WRITTEN.
 	recordBirth("dl-birth-unit-1", "spawn", "agent:dispatch(sid-x)");
 	const evs = readDeliveryEvents("dl-birth-unit-1");
 	assert.equal(evs.length, 1);
 	const ev = evs[0] as Record<string, unknown>;
 	assert.equal(ev["from"], "QUEUED");
-	assert.equal(ev["to"], "QUEUED");
+	assert.equal(ev["to"], "WRITTEN");
 	assert.equal(ev["by"], "agent:dispatch(sid-x)");
 	assert.equal(ev["kind"], "spawn");
 	assert.equal(ev["direction"], "down");
+	// Queued path: the delivery genuinely waits -> reaches QUEUED.
+	recordBirth("dl-birth-unit-1q", "spawn", "agent:dispatch(sid-x)", { reached: "QUEUED" });
+	const evq = readDeliveryEvents("dl-birth-unit-1q")[0] as Record<string, unknown>;
+	assert.equal(evq["to"], "QUEUED");
 });
 
 test("dsm closeout: birth-first chain replays non-corrupt (runDispatch face)", async () => {
 	// The production bug (dl-mxfjz5if-00de40): a spawn downlink without a birth
 	// event made WRITTEN the first event -> corrupt replay. With recordBirth
 	// first, the same chain replays clean.
+	// Direct path: birth reaches WRITTEN, then the worker's claim chains naturally.
 	recordBirth("dl-birth-unit-2", "spawn", "agent:dispatch(sid-y)");
 	const { recordDeliveryTransition } = await import("../domain/delivery/ledger.ts");
-	// worker-side consumption faces on the bus id (legal chain from QUEUED)
-	recordDeliveryTransition({ deliveryId: "dl-birth-unit-2", from: "QUEUED", to: "ADMITTED", by: "agent:gate" });
-	recordDeliveryTransition({ deliveryId: "dl-birth-unit-2", from: "ADMITTED", to: "WRITTEN", by: "agent:tab" });
-	recordDeliveryTransition({ deliveryId: "dl-birth-unit-2", from: "WRITTEN", to: "CLAIMED", by: "agent:tab" });
+	recordDeliveryTransition({ deliveryId: "dl-birth-unit-2", from: "WRITTEN", to: "ACCEPTED", by: "worker:input-hook" });
 	const evs = readDeliveryEvents("dl-birth-unit-2");
 	const rec = replayDelivery(
 		"dl-birth-unit-2",
@@ -123,7 +129,7 @@ test("dsm closeout: birth-first chain replays non-corrupt (runDispatch face)", a
 	);
 	assert.ok(rec, "replay must produce a record");
 	assert.equal(rec!.corrupt, false, `chain must not be corrupt (state ${rec!.state})`);
-	assert.equal(rec!.state, "CLAIMED");
+	assert.equal(rec!.state, "ACCEPTED");
 });
 
 test("dsm: birth contract lock - every recordBirth-shaped event replays non-corrupt", () => {
@@ -144,19 +150,18 @@ test("dsm: birth contract lock - every recordBirth-shaped event replays non-corr
 		const rec = replayDelivery(id, evs as Parameters<typeof replayDelivery>[1]);
 		assert.ok(rec, `${id}: replay must produce a record`);
 		assert.equal(rec!.corrupt, false, `${id}: birth event must not flag corrupt`);
-		assert.equal(rec!.state, "QUEUED");
+		assert.equal(rec!.state, "WRITTEN");
 		assert.equal(rec!.kind, s.kind);
 	}
 	// A birth followed by legal transitions stays non-corrupt.
 	recordBirth("dl-birth-shape-chain", "spawn", "agent:dispatch(sid-z)");
-	recordDeliveryTransition({ deliveryId: "dl-birth-shape-chain", from: "QUEUED", to: "ADMITTED", by: "agent:gate" });
-	recordDeliveryTransition({ deliveryId: "dl-birth-shape-chain", from: "ADMITTED", to: "WRITTEN", by: "agent:tab" });
+	recordDeliveryTransition({ deliveryId: "dl-birth-shape-chain", from: "WRITTEN", to: "ACCEPTED", by: "worker:input-hook" });
 	const rec = replayDelivery(
 		"dl-birth-shape-chain",
 		readDeliveryEvents("dl-birth-shape-chain") as Parameters<typeof replayDelivery>[1],
 	);
 	assert.equal(rec!.corrupt, false);
-	assert.equal(rec!.state, "WRITTEN");
+	assert.equal(rec!.state, "ACCEPTED");
 });
 
 test("dsm: birth contract lock - production dl-birth-unit-1 chain replays non-corrupt (fixture copy)", () => {

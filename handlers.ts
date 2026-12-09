@@ -1434,8 +1434,12 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 					s.downlinkAcceptIndex[acceptId] = entries.length;
 					s.downlinkAcceptText[acceptId] = event.text;
 				}
+				// Claim = injection is one act (design 5.1): WRITTEN -> ACCEPTED in one
+				// event, by the claim path (`by` records which face accepted it). The
+				// accept marker only fires once per id (downlinkAcceptIndex dedupe),
+				// so no extra backoff is needed here.
 				recordDeliveryTransition(
-					{ deliveryId: acceptId, from: "CLAIMED", to: "ACCEPTED", by: "worker:input-hook", direction: "down", kind: "downlink" },
+					{ deliveryId: acceptId, from: "WRITTEN", to: "ACCEPTED", by: "worker:input-hook", direction: "down", kind: "downlink" },
 					{ stateRoot: resolveStateRoot() },
 				);
 			} catch (err) {
@@ -2220,21 +2224,23 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 						? "consumed"
 						: "retry";
 
-			// DSM M3 CLAIMED face (AFTER the injection - order lock): the worker
-			// extension took this delivery off the mailbox. WRITTEN -> CLAIMED.
+			// DSM M3 ACCEPTED face (AFTER the injection - order lock): the worker
+			// extension took this delivery off the mailbox and injected it. The claim
+			// and the injection are one act (design 5.1): WRITTEN -> ACCEPTED in one
+			// event (retired CLAIMED stay; `by` names the claim path).
 			// Bug B (DSM addendum, 2026-12-09): the event ledger is a LEDGER, not a
 			// log — the same transition is written once. The injection wait period
 			// (turn in progress) re-enters this tick every poll (3s): only write the
-			// claim when the replay state is still pre-CLAIMED.
+			// accept when the replay state is still pre-ACCEPTED.
 			try {
 				const { state } = deliveryState(dl.id, resolveStateRoot());
-				if (state === "QUEUED" || state === "ADMITTED" || state === "WRITTEN") {
+				if (state === "QUEUED" || state === "WRITTEN") {
 					recordDeliveryTransition(
-						{ deliveryId: dl.id, from: "WRITTEN", to: "CLAIMED", by: "worker:poll-claim", direction: "down", kind: "downlink" },
+						{ deliveryId: dl.id, from: "WRITTEN", to: "ACCEPTED", by: "worker:poll-claim", direction: "down", kind: "downlink" },
 						{ stateRoot: resolveStateRoot() },
 					);
 				}
-			} catch { /* ledger unavailable: the ACCEPTED/LANDED faces below still work */ }
+			} catch { /* ledger unavailable: the LANDED faces below still work */ }
 			} catch (err) {
 				// 僵尸自毙（2026-11-21 修复单）：processDownlinkTx 的 getEntries 等
 				// 访问旧 ctx 抛 stale 特征错 = 本实例的运行时已被替换，继续 tick

@@ -64,25 +64,25 @@ afterEach(() => {
 
 /* ---------------- state machine ---------------- */
 
-test("dsm: state set is 7 live + 3 terminal", () => {
-	assert.equal(DELIVERY_STATES.length, 10);
+test("dsm: state set is 4 live + 1 clean terminal + 3 dirty terminals (U2 4+1+3)", () => {
+	assert.equal(DELIVERY_STATES.length, 8);
 	assert.deepEqual(
 		DELIVERY_STATES.filter((s) => !isTerminalDeliveryState(s)),
-		["QUEUED", "ADMITTED", "WRITTEN", "CLAIMED", "ACCEPTED", "LANDED", "SETTLED"],
+		["QUEUED", "WRITTEN", "ACCEPTED", "LANDED"],
 	);
-	assert.deepEqual(isTerminalDeliveryState("SETTLED"), false);
+	assert.deepEqual(isTerminalDeliveryState("SETTLED"), true);
 	assert.deepEqual(isTerminalDeliveryState("REVOKED"), true);
 	assert.deepEqual(isTerminalDeliveryState("EXPIRED"), true);
 	assert.deepEqual(isTerminalDeliveryState("FAILED"), true);
 });
 
 test("dsm: happy path chain is legal, every state has its revoke/expire exits", () => {
-	const happy = ["QUEUED", "ADMITTED", "WRITTEN", "CLAIMED", "ACCEPTED", "LANDED", "SETTLED"] as const;
+	const happy = ["QUEUED", "WRITTEN", "ACCEPTED", "LANDED", "SETTLED"] as const;
 	for (let i = 0; i < happy.length - 1; i++) {
 		assert.ok(isLegalTransition(happy[i], happy[i + 1]), `${happy[i]} -> ${happy[i + 1]} legal`);
 	}
 	// revoke from every pre-landed state
-	for (const s of ["QUEUED", "ADMITTED", "WRITTEN", "CLAIMED", "ACCEPTED"] as const) {
+	for (const s of ["QUEUED", "WRITTEN", "ACCEPTED"] as const) {
 		assert.ok(isLegalTransition(s, "REVOKED"), `${s} -> REVOKED legal`);
 		assert.ok(!isLegalTransition(s, "SETTLED"), `${s} -> SETTLED illegal`);
 	}
@@ -100,21 +100,19 @@ test("dsm: reducer replays the full chain and rejects illegal transitions", () =
 	const ev = (deliveryId: string, from: string, to: string, n: number, extra: Record<string, unknown> = {}): DeliveryEventEntry =>
 		({ type: "delivery", deliveryId, from, to, at: at(n), by: "test", ...extra });
 	const events = [
+		// queued path: birth reaches QUEUED (genuinely waiting), then drain, claim, land
 		ev("P1", "QUEUED", "QUEUED", 0, { kind: "spawn", direction: "down" }),
-		ev("P1", "QUEUED", "ADMITTED", 1, { by: "agent:dispatch-gate", reason: "gates-pass" }),
-		ev("P1", "ADMITTED", "WRITTEN", 2),
-		ev("P1", "WRITTEN", "CLAIMED", 3),
-		ev("P1", "CLAIMED", "ACCEPTED", 4, { by: "worker:input-hook" }),
-		ev("P1", "ACCEPTED", "LANDED", 5),
-		ev("P1", "LANDED", "SETTLED", 6),
+		ev("P1", "QUEUED", "WRITTEN", 1, { by: "agent:drain" }),
+		ev("P1", "WRITTEN", "ACCEPTED", 2, { by: "worker:input-hook" }),
+		ev("P1", "ACCEPTED", "LANDED", 3),
+		ev("P1", "LANDED", "SETTLED", 4),
 	];
 	const rec = replayDelivery("P1", events)!;
 	assert.equal(rec.state, "SETTLED");
-	assert.equal(rec.transitions, 7);
+	assert.equal(rec.transitions, 5);
 	assert.equal(rec.enqueuedAt, at(0));
-	assert.equal(rec.since, at(6));
+	assert.equal(rec.since, at(4));
 	assert.equal(rec.kind, "spawn");
-	assert.equal(rec.reason, "gates-pass");
 	assert.equal(rec.corrupt, false);
 
 	// illegal transition does not advance and flags corruption
@@ -138,8 +136,26 @@ test("dsm: reducer replays the full chain and rejects illegal transitions", () =
 
 test("dsm: applyTransition pure step accepts legal and rejects illegal", () => {
 	const rec = replayDelivery("P9", [{ type: "delivery", deliveryId: "P9", from: "QUEUED", to: "QUEUED", at: "2026-12-08T10:00:00Z", by: "t" }])!;
-	assert.deepEqual(applyTransition(rec, "ADMITTED", "2026-12-08T10:01:00Z", "gate"), { ok: true, state: "ADMITTED" });
+	assert.deepEqual(applyTransition(rec, "WRITTEN", "2026-12-08T10:01:00Z", "drain"), { ok: true, state: "WRITTEN" });
 	assert.deepEqual(applyTransition(rec, "LANDED", "2026-12-08T10:01:00Z", "gate").ok, false);
+});
+
+test("dsm birth: generalized birth rule (U2, design 5.3)", () => {
+	const at = (n: number) => new Date(Date.UTC(2026, 11, 8, 10, n)).toISOString();
+	const ev = (deliveryId: string, from: string, to: string, n: number, extra: Record<string, unknown> = {}): DeliveryEventEntry =>
+		({ type: "delivery", deliveryId, from, to, at: at(n), by: "test", ...extra });
+	// direct path: birth QUEUED->WRITTEN, then the worker's claim chains naturally
+	const direct = replayDelivery("P5", [
+		ev("P5", "QUEUED", "WRITTEN", 0, { kind: "spawn" }),
+		ev("P5", "WRITTEN", "ACCEPTED", 1, { by: "worker:input-hook" }),
+	])!;
+	assert.equal(direct.corrupt, false);
+	assert.equal(direct.state, "ACCEPTED");
+	assert.equal(direct.enqueuedAt, at(0));
+	// same-state re-entry (QUEUED->QUEUED birth) stays legal
+	const queued = replayDelivery("P6", [ev("P6", "QUEUED", "QUEUED", 0)])!;
+	assert.equal(queued.corrupt, false);
+	assert.equal(queued.state, "QUEUED");
 });
 
 test("dsm: unknown id and non-delivery entries are skipped, chain not starting at QUEUED flags corrupt", () => {
@@ -152,29 +168,41 @@ test("dsm: unknown id and non-delivery entries are skipped, chain not starting a
 	assert.equal(r.records.get("P4")!.transitions, 0);
 });
 
+test("dsm birth: retired ADMITTED/CLAIMED transitions classify corrupt, never crash (U2 deliverable 7)", () => {
+	const out = replayDeliveries([
+		{ type: "delivery", deliveryId: "dl-ret", from: "QUEUED", to: "WRITTEN", at: "2026-12-08T10:00:00Z", by: "dispatch" } as DeliveryEventEntry,
+		// second event is a retired transition (WRITTEN->CLAIMED): corrupt, not a throw
+		{ type: "delivery", deliveryId: "dl-ret", from: "WRITTEN", to: "CLAIMED", at: "2026-12-08T10:01:00Z", by: "worker" } as DeliveryEventEntry,
+	]);
+	const rec = out.records.get("dl-ret")!;
+	assert.ok(rec.corrupt);
+	assert.ok(out.corruptIds.has("dl-ret"));
+	assert.equal(rec.state, "WRITTEN"); // illegal event does not advance
+});
+
 /* ---------------- ledger (production event face) ---------------- */
 
 test("dsm ledger: recordDeliveryTransition writes through the production event face and reads back", () => {
 	recordDeliveryTransition({ deliveryId: "P1", from: "QUEUED", to: "QUEUED", by: "test", kind: "spawn", direction: "down" });
-	recordDeliveryTransition({ deliveryId: "P1", from: "QUEUED", to: "ADMITTED", by: "gate", reason: "gates-pass" });
+	recordDeliveryTransition({ deliveryId: "P1", from: "QUEUED", to: "WRITTEN", by: "drain", reason: "gates-pass" });
 	// production read path (same file the real process writes)
 	const evs = readDeliveryEvents("P1");
 	assert.equal(evs.length, 2);
 	assert.equal((evs[1] as { reason?: string }).reason, "gates-pass");
 	const rec = replayDelivery("P1", evs)!;
-	assert.equal(rec.state, "ADMITTED");
+	assert.equal(rec.state, "WRITTEN");
 });
 
 test("dsm ledger: snapshot derivation from the event stream (delete-and-rebuild equality)", () => {
 	recordDeliveryTransition({ deliveryId: "P1", from: "QUEUED", to: "QUEUED", by: "t", kind: "spawn" });
-	recordDeliveryTransition({ deliveryId: "P1", from: "QUEUED", to: "ADMITTED", by: "gate" });
+	recordDeliveryTransition({ deliveryId: "P1", from: "QUEUED", to: "WRITTEN", by: "drain" });
 	recordDeliveryTransition({ deliveryId: "P2", from: "QUEUED", to: "QUEUED", by: "t", kind: "message" });
 	recordDeliveryTransition({ deliveryId: "P2", from: "QUEUED", to: "REVOKED", by: "t", reason: "retract" });
 
 	const snap1 = rebuildDeliverySnapshot();
 	assert.equal(snap1.entries.length, 2);
 	const p1 = snap1.entries.find((e) => e.id === "P1")!;
-	assert.equal(p1.state, "ADMITTED");
+	assert.equal(p1.state, "WRITTEN");
 	const p2 = snap1.entries.find((e) => e.id === "P2")!;
 	assert.equal(p2.state, "REVOKED");
 
@@ -188,10 +216,10 @@ test("dsm ledger: snapshot derivation from the event stream (delete-and-rebuild 
 	// the persisted file round-trips through the reader
 	const fromDisk = readDeliverySnapshot(tmp)!;
 	assert.equal(fromDisk.entries.length, 2);
-	assert.equal(fromDisk.entries.find((e) => e.id === "P1")!.state, "ADMITTED");
+	assert.equal(fromDisk.entries.find((e) => e.id === "P1")!.state, "WRITTEN");
 
 	// derived snapshot convenience face agrees
-	assert.equal(deliveryStateOf("P1")!.state, "ADMITTED");
+	assert.equal(deliveryStateOf("P1")!.state, "WRITTEN");
 	assert.equal(deliveryStateOf("P2")!.state, "REVOKED");
 	assert.equal(deliveryStateOf("P999"), undefined);
 });
@@ -237,8 +265,7 @@ test("dsm stall: one lock per state - QUEUED/WRITTEN/ACCEPTED over SLA, transien
 		{ id: "B", state: "QUEUED", since: "2026-12-08T11:50:00Z" }, // 10m, fine
 		{ id: "C", state: "WRITTEN", since: "2026-12-08T11:40:00Z" }, // 20m > 10m
 		{ id: "D", state: "ACCEPTED", since: "2026-12-08T11:50:00Z" }, // 10m > 5m
-		{ id: "E", state: "ADMITTED", since: "2026-12-08T10:00:00Z" }, // transient, never flagged
-		{ id: "F", state: "CLAIMED", since: "2026-12-08T10:00:00Z" }, // transient
+		{ id: "E", state: "LANDED", since: "2026-12-08T10:00:00Z" }, // active work, not a stall
 		{ id: "G", state: "SETTLED", since: "2026-12-08T10:00:00Z" }, // terminal
 		{ id: "H", state: "QUEUED", since: "not-a-date" }, // unparseable: skip, no fake
 	];
@@ -313,7 +340,7 @@ test("dsm seal: corrupt chain without reason is still swallowed", () => {
 test("dsm seal: corrupt chain + FAILED with reason applies; non-terminal to still swallowed", () => {
 	const out = replayDeliveries([
 		{ type: "delivery", deliveryId: "dl-f", from: "WRITTEN", to: "FAILED", at: "2026-12-09T00:01:00Z", by: "op", reason: "bad" } as DeliveryEventEntry,
-		{ type: "delivery", deliveryId: "dl-f", from: "QUEUED", to: "ADMITTED", at: "2026-12-09T00:02:00Z", by: "gate", reason: "retry" } as DeliveryEventEntry,
+		{ type: "delivery", deliveryId: "dl-f", from: "QUEUED", to: "WRITTEN", at: "2026-12-09T00:02:00Z", by: "gate", reason: "retry" } as DeliveryEventEntry,
 	]);
 	const rec = out.records.get("dl-f")!;
 	assert.equal(rec.state, "FAILED");
@@ -321,19 +348,19 @@ test("dsm seal: corrupt chain + FAILED with reason applies; non-terminal to stil
 
 test("dsm seal: healthy chain birth rule untouched", () => {
 	const out = replayDeliveries([
-		{ type: "delivery", deliveryId: "dl-h", from: "SETTLED", to: "QUEUED", at: "2026-12-09T00:01:00Z", by: "dispatch" } as DeliveryEventEntry,
-		{ type: "delivery", deliveryId: "dl-h", from: "QUEUED", to: "ADMITTED", at: "2026-12-09T00:02:00Z", by: "gate" } as DeliveryEventEntry,
+		{ type: "delivery", deliveryId: "dl-h", from: "QUEUED", to: "QUEUED", at: "2026-12-09T00:01:00Z", by: "dispatch" } as DeliveryEventEntry,
+		{ type: "delivery", deliveryId: "dl-h", from: "QUEUED", to: "WRITTEN", at: "2026-12-09T00:02:00Z", by: "drain" } as DeliveryEventEntry,
 	]);
 	const rec = out.records.get("dl-h")!;
 	assert.equal(rec.corrupt, false);
-	assert.equal(rec.state, "ADMITTED");
+	assert.equal(rec.state, "WRITTEN");
 });
 
 test("dsm seal: sealCorruptDelivery refuses unknown / healthy / terminal, writes on corrupt", () => {
 	const now = () => "2026-12-09T01:00:00Z";
 	assert.ok(!sealCorruptDelivery("dl-none", "r", undefined, { stateRoot: tmp }).ok);
 
-	recordDeliveryTransition({ deliveryId: "dl-healthy", from: "SETTLED", to: "QUEUED", by: "dispatch" }, { stateRoot: tmp, now });
+	recordDeliveryTransition({ deliveryId: "dl-healthy", from: "QUEUED", to: "WRITTEN", by: "drain" }, { stateRoot: tmp, now });
 	const healthy = sealCorruptDelivery("dl-healthy", "r", undefined, { stateRoot: tmp });
 	assert.ok(!healthy.ok, "refuses healthy chain");
 	assert.match((healthy as { error: string }).error, /not corrupt/);
