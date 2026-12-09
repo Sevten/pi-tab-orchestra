@@ -61,6 +61,16 @@ export function isLegalTransition(from: DeliveryState, to: DeliveryState): boole
 	return DELIVERY_TRANSITIONS[from].includes(to);
 }
 
+/**
+ * A terminal seal on a corrupt chain: `to` in {REVOKED, FAILED} AND a
+ * non-empty reason (the seal must state why). Accepted from any `by` —
+ * the shape is the contract, not the actor.
+ */
+export function isTerminalSeal(to: DeliveryState, reason: unknown): boolean {
+	if (to !== "REVOKED" && to !== "FAILED") return false;
+	return typeof reason === "string" && reason.trim().length > 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* Event shape                                                         */
 /* ------------------------------------------------------------------ */
@@ -164,6 +174,18 @@ export function replayDeliveries(events: readonly DeliveryEventEntry[]): ReplayO
 				// Chain does not start at the birth: flag corrupt but still anchor the record.
 				rec.corrupt = true;
 				corruptIds.add(id);
+				// Formal exit for corrupt chains: a terminal seal (REVOKED/FAILED with a
+				// reason) is applied instead of swallowed, so an already-consumed chain
+				// can be closed and stops lighting the stall alarm. corrupt stays true —
+				// sealing does not launder the missing birth. Any other non-birth event
+				// is still swallowed (behavior unchanged).
+				if (isTerminalSeal(to, e.reason)) {
+					rec.state = to;
+					rec.since = at;
+					rec.transitions = 1;
+					if (typeof e.reason === "string") rec.reason = e.reason;
+					if (typeof e.note === "string") rec.note = e.note;
+				}
 				continue;
 			}
 			rec.transitions = 1;

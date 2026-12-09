@@ -13,6 +13,7 @@ import {
 	DELIVERY_TRANSITIONS,
 	isLegalTransition,
 	isTerminalDeliveryState,
+	isTerminalSeal,
 	replayDeliveries,
 	replayDelivery,
 	applyTransition,
@@ -24,6 +25,7 @@ import {
 	readDeliveryEvents,
 	deriveDeliverySnapshot,
 	deliveryStateOf,
+	sealCorruptDelivery,
 } from "../domain/delivery/ledger.ts";
 import {
 	deriveSnapshotRows,
@@ -279,4 +281,97 @@ test("dsm snapshot: corrupt/missing file reads as null (cache, never authoritati
 	writeDeliverySnapshotFile(deriveSnapshotRows([], "2026-12-08T00:00:00Z"), tmp);
 	const good = readDeliverySnapshot(tmp);
 	assert.ok(good);
+});
+
+/* ---------------- corrupt chain seal (ruling 2026-12-09) ---------------- */
+
+test("dsm seal: corrupt chain accepts terminal seal, stays corrupt, advances transitions", () => {
+	const out = replayDeliveries([
+		{ type: "delivery", deliveryId: "dl-x", from: "WRITTEN", to: "CLAIMED", at: "2026-12-09T00:01:00Z", by: "worker" } as DeliveryEventEntry,
+		{ type: "delivery", deliveryId: "dl-x", from: "QUEUED", to: "REVOKED", at: "2026-12-09T00:02:00Z", by: "agent:seal", reason: "missing birth, consumed" } as DeliveryEventEntry,
+	]);
+	const rec = out.records.get("dl-x")!;
+	assert.equal(rec.corrupt, true);
+	assert.equal(rec.state, "REVOKED");
+	assert.equal(rec.transitions, 1);
+	assert.equal(rec.since, "2026-12-09T00:02:00Z");
+	assert.equal(rec.reason, "missing birth, consumed");
+	assert.ok(out.corruptIds.has("dl-x"));
+});
+
+test("dsm seal: corrupt chain without reason is still swallowed", () => {
+	const out = replayDeliveries([
+		{ type: "delivery", deliveryId: "dl-y", from: "WRITTEN", to: "REVOKED", at: "2026-12-09T00:01:00Z", by: "agent:seal" } as DeliveryEventEntry,
+	]);
+	const rec = out.records.get("dl-y")!;
+	assert.equal(rec.corrupt, true);
+	assert.equal(rec.state, "QUEUED");
+	assert.equal(rec.transitions, 0);
+});
+
+test("dsm seal: corrupt chain + FAILED with reason applies; non-terminal to still swallowed", () => {
+	const out = replayDeliveries([
+		{ type: "delivery", deliveryId: "dl-f", from: "WRITTEN", to: "FAILED", at: "2026-12-09T00:01:00Z", by: "op", reason: "bad" } as DeliveryEventEntry,
+		{ type: "delivery", deliveryId: "dl-f", from: "QUEUED", to: "ADMITTED", at: "2026-12-09T00:02:00Z", by: "gate", reason: "retry" } as DeliveryEventEntry,
+	]);
+	const rec = out.records.get("dl-f")!;
+	assert.equal(rec.state, "FAILED");
+});
+
+test("dsm seal: healthy chain birth rule untouched", () => {
+	const out = replayDeliveries([
+		{ type: "delivery", deliveryId: "dl-h", from: "SETTLED", to: "QUEUED", at: "2026-12-09T00:01:00Z", by: "dispatch" } as DeliveryEventEntry,
+		{ type: "delivery", deliveryId: "dl-h", from: "QUEUED", to: "ADMITTED", at: "2026-12-09T00:02:00Z", by: "gate" } as DeliveryEventEntry,
+	]);
+	const rec = out.records.get("dl-h")!;
+	assert.equal(rec.corrupt, false);
+	assert.equal(rec.state, "ADMITTED");
+});
+
+test("dsm seal: sealCorruptDelivery refuses unknown / healthy / terminal, writes on corrupt", () => {
+	const now = () => "2026-12-09T01:00:00Z";
+	assert.ok(!sealCorruptDelivery("dl-none", "r", undefined, { stateRoot: tmp }).ok);
+
+	recordDeliveryTransition({ deliveryId: "dl-healthy", from: "SETTLED", to: "QUEUED", by: "dispatch" }, { stateRoot: tmp, now });
+	const healthy = sealCorruptDelivery("dl-healthy", "r", undefined, { stateRoot: tmp });
+	assert.ok(!healthy.ok, "refuses healthy chain");
+	assert.match((healthy as { error: string }).error, /not corrupt/);
+
+	// corrupt chain: a non-birth event then a seal
+	recordDeliveryTransition({ deliveryId: "dl-c", from: "WRITTEN", to: "CLAIMED", by: "worker" }, { stateRoot: tmp, now });
+	const rec = deliveryStateOf("dl-c", { stateRoot: tmp })!;
+	assert.equal(rec.corrupt, true);
+	assert.equal(rec.state, "QUEUED");
+
+	const sealed = sealCorruptDelivery("dl-c", "missing birth", "ops", { stateRoot: tmp });
+	assert.ok(sealed.ok);
+	const after = deliveryStateOf("dl-c", { stateRoot: tmp })!;
+	assert.equal(after.state, "REVOKED");
+	assert.equal(after.corrupt, true);
+
+	const again = sealCorruptDelivery("dl-c", "again", undefined, { stateRoot: tmp });
+	assert.ok(!again.ok, "refuses already-terminal");
+	assert.match((again as { error: string }).error, /already terminal/);
+});
+
+test("dsm seal: sealed corrupt row is silent in stall query", () => {
+	const out = replayDeliveries([
+		{ type: "delivery", deliveryId: "dl-s", from: "WRITTEN", to: "CLAIMED", at: "2026-12-09T00:01:00Z", by: "worker" } as DeliveryEventEntry,
+		{ type: "delivery", deliveryId: "dl-s", from: "QUEUED", to: "REVOKED", at: "2026-12-09T00:02:00Z", by: "agent:pm-seal", reason: "seal" } as DeliveryEventEntry,
+	]);
+	const rec = out.records.get("dl-s")!;
+	assert.equal(rec.state, "REVOKED");
+	const stalled = stalledDeliveries([{ id: rec.id, state: rec.state, since: rec.since }], Date.now());
+	assert.equal(stalled.length, 0, "terminal state never stalls");
+	// belt: even a stale-since terminal row is skipped
+	assert.equal(stalledDeliveries([{ id: "z", state: "REVOKED", since: "2020-01-01T00:00:00Z" }], Date.now()).length, 0);
+});
+
+test("dsm seal: isTerminalSeal shape contract", () => {
+	assert.equal(isTerminalSeal("REVOKED", "why"), true);
+	assert.equal(isTerminalSeal("FAILED", "why"), true);
+	assert.equal(isTerminalSeal("SETTLED", "why"), false);
+	assert.equal(isTerminalSeal("REVOKED", ""), false);
+	assert.equal(isTerminalSeal("REVOKED", "  "), false);
+	assert.equal(isTerminalSeal("REVOKED", undefined), false);
 });

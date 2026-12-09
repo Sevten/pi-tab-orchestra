@@ -18,6 +18,7 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { emitEvent, fixedStateRoot, readEvents, resolveEventsRoot, DEGRADED_DIR_NAME, UNKNOWN_PROJECT_SLUG } from "../../core/events.ts";
 import {
+	isTerminalDeliveryState,
 	replayDeliveries,
 	type DeliveryEvent,
 	type DeliveryEventEntry,
@@ -95,4 +96,29 @@ export function deriveDeliverySnapshot(opts: { stateRoot?: string } = {}): Map<s
 /** Convenience: state of one id from the derived snapshot (undefined = unknown id). */
 export function deliveryStateOf(id: string, opts: { stateRoot?: string } = {}): DeliverySnapshot | undefined {
 	return deriveDeliverySnapshot(opts).get(id);
+}
+
+/**
+ * Seal a corrupt delivery chain with a terminal state (formal exit, ruling
+ * 2026-12-09). Writes one {from: QUEUED, to: REVOKED, by: "agent:seal"} line
+ * via recordDeliveryTransition. REFUSES (writes nothing) when the chain is
+ * not corrupt-and-open: a healthy chain is revoke's job, a corrupt chain
+ * already terminal needs no second seal. Returns the record or an error.
+ */
+export function sealCorruptDelivery(
+	id: string,
+	reason: string,
+	note?: string,
+	opts: { stateRoot?: string } = {},
+): { ok: true; record: DeliveryRecord } | { ok: false; error: string } {
+	if (!reason || reason.trim().length === 0) return { ok: false, error: `seal of ${id} refused: reason is required` };
+	const rec = deliveryStateOf(id, opts);
+	if (!rec) return { ok: false, error: `seal of ${id} refused: unknown delivery id` };
+	if (!rec.corrupt) return { ok: false, error: `seal of ${id} refused: chain is not corrupt (use revoke for healthy chains)` };
+	if (isTerminalDeliveryState(rec.state)) return { ok: false, error: `seal of ${id} refused: chain already terminal (${rec.state})` };
+	recordDeliveryTransition(
+		{ deliveryId: id, from: rec.state, to: "REVOKED", by: "agent:seal", reason, ...(note ? { note } : {}) },
+		opts,
+	);
+	return { ok: true, record: { ...rec, state: "REVOKED", reason } };
 }
