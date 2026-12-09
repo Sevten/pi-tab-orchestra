@@ -24,6 +24,8 @@ import { assertDownlinkTargetAnchored } from "../context.ts";
 import { listSessions } from "../infra/discovery.ts";
 import { runDispatch } from "./spawn.ts";
 import { writeDownlink } from "../delivery/downlink.ts";
+import { recordBirth } from "../domain/delivery/ledger.ts";
+import { resolveStateRoot } from "../domain/dispositions.ts";
 import { emitEvent } from "../core/events.ts";
 import { projectName } from "../dispatch/dispatch.ts";
 import { textResult } from "../core/ui-util.ts";
@@ -652,6 +654,10 @@ export async function runRoute(
 				text: `${inMarker}\n${plan.message}`,
 		  })
 		: undefined;
+	// Birth discipline (single writer, DSM closeout 2026-12-09): every
+	// writeDownlink call site writes exactly one QUEUED birth event.
+	if (mail)
+		recordBirth(mail.id, "message", deps.self.sessionId ? `agent:dispatch(${deps.self.sessionId})` : "agent:dispatch", { stateRoot: resolveStateRoot() });
 
 	// 写后落盘确认（2026-11-20 夜真机实证：tab_message 同源假成功，route 落信
 	// 口径对齐）：信文件必须真实存在于 deps.mailboxDir，否则如实报错——不记

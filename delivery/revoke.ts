@@ -22,6 +22,8 @@
  */
 
 import { discardDownlink, writeDownlink, listDownlinksFor, type DownlinkEnvelope } from "./downlink.ts";
+import { recordBirth } from "../domain/delivery/ledger.ts";
+import { resolveStateRoot } from "../domain/dispositions.ts";
 import { getBlob } from "../core/events.ts";
 import type { TabEvent } from "../core/events.ts";
 
@@ -182,6 +184,9 @@ export function executeRevoke(i: RevokeExecutionInput): RevokeExecution {
 		text: formatRevokeNotice(decision.downlinkId, i.reason),
 		at: (i.now ?? (() => new Date()))().toISOString(),
 	});
+	// Birth discipline (single writer, DSM closeout): revoke notices are
+	// downlinks too - they claim the same birth event.
+	recordBirth(notice.id, "message", i.sender.sessionId ? `agent:dispatch(${i.sender.sessionId})` : "agent:dispatch", { stateRoot: resolveStateRoot() });
 	return { outcome: "notified", downlinkId: decision.downlinkId, notice };
 }
 
