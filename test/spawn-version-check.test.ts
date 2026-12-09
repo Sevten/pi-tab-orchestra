@@ -6,6 +6,7 @@
  *  ④ 每窗只报一次；⑤ getState 响应含 version 字段；⑥ 主路径不被阻塞（抛错也不影响返回）。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

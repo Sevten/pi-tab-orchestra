@@ -1,3 +1,4 @@
+import "./setup-guard.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildAttachedRecord, matchWindowProbe, resolveAttachTarget } from "../infra/attach.ts";

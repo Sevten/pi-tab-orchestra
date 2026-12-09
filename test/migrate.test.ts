@@ -2,6 +2,7 @@
  * Tests for batch session migration (pure fs logic on temp dirs).
  */
 
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";

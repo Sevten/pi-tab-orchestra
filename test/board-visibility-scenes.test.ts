@@ -15,6 +15,7 @@
  *
  * 纯函数注入，零进程副作用。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";

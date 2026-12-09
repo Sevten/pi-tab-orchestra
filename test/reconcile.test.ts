@@ -1,6 +1,7 @@
 /**
  * 台账对账 GC 单测：reconcile-core 纯逻辑、reconcile 磁盘接线（注入存活集合）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, mkdirSync, existsSync, readFileSync, rmSync, writeFileSync, utimesSync } from "node:fs";

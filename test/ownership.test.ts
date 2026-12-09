@@ -2,6 +2,7 @@
  * 补录十九：快照计数真实性（渲染时归属判定）。
  * 覆盖验收用例：①无主快照行 ②有主快照行 ③tmux 不可用保守 ④计数口径自证 ⑤幂等。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { annotateSnapshotRunning, emptyOwnershipSummary, ORPHAN_REASON_DEFAULT, type OwnershipContext } from "../domain/reconcile-core.ts";

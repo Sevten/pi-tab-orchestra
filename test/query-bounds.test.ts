@@ -4,6 +4,7 @@
  * 覆盖：tab_ledger 默认工作集 + 历史计数行；full+limit 截取/封顶报错；since 过滤；
  * 字段截断；tab_board full 限量（boundHistoryRows）；既有用法兼容（opts 缺省 = 旧行为）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 

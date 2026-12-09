@@ -7,6 +7,7 @@
  * 3. 管家间路由不产生经过第三方的焦点切换（单次 select-window 直达目标）
  * 另锁机械错误路径（无活会话/歧义/死窗/空话）与边落账（route 事件 + downlink）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, after } from "node:test";
 import { mkdtempSync, rmSync, readFileSync, readdirSync } from "node:fs";

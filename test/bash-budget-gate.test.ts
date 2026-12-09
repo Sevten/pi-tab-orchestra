@@ -14,6 +14,7 @@
  * 域逻辑 domain/bash-budget.ts（纯状态机）+ handlers 接线形态分测；
  * 端到端（真实 pi 进程 bash 调用）靠实机验证。
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

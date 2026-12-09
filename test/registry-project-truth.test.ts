@@ -10,6 +10,7 @@
  * 3. relative-literal row project ("code") never denies - UNDECLARED; dirty
  *    row backfilled at registry load with an event.
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";

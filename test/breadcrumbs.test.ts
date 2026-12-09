@@ -1,3 +1,4 @@
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { findLastEnter, findLastLeave, writeEnter, writeLeave, type EntryLike } from "../core/breadcrumbs.ts";

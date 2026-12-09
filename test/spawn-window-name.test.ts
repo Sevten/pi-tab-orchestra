@@ -1,4 +1,5 @@
 // 新增验收断言：dispatch 初始名与 recalcWindowName 同源 —— 独立单测
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";

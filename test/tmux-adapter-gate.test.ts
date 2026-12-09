@@ -10,6 +10,7 @@
  *
  * Negative self-checks: the gate must actually go red (one sample per shape).
  */
+import "./setup-guard.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";

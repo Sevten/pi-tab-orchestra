@@ -10,6 +10,7 @@
  *    degraded note on the board header (no new watchdog signal).
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, beforeEach, afterEach } from "node:test";
 import { spawn } from "node:child_process";

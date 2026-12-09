@@ -7,6 +7,7 @@
  * 3. 回执消化/机械台账动作（tab_ack）不计入；
  * 4. 提示是信息层（sendUserMessage 文案含「非告警」），不触碰 watchdog 五信号。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";

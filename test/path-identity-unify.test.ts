@@ -6,6 +6,7 @@
  * 非真 git 目录退化为目录级嵌套前缀——测试 fixture 用 /tmp 真仓（本仓自身 +
  * git init 临时仓）覆盖 git 签名支路；前缀支路用假路径（无 .git → fallback）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, beforeEach, afterEach } from "node:test";
 import { execSync } from "node:child_process";

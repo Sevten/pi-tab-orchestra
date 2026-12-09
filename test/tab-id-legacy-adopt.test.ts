@@ -11,6 +11,7 @@
  * 锁：①reconcile 后老行获得 T 号且补刷目标名 = T 形态；②次轮幂等（counter 不再推进）；
  * ③counter 惰性起步 = 现有最大号 +1（单调无重置）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, rmSync, existsSync } from "node:fs";

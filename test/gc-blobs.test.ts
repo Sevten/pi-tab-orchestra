@@ -4,6 +4,7 @@
  * 覆盖：引用计数扫描（含坏行）、候选判定（引用>0 跳过/未超保留期跳过/命中）、
  * dry-run 默认零删除、--confirm 只删零引用 blob（事件日志与台账不碰）、幂等。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdirSync, mkdtempSync, readdirSync, existsSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";

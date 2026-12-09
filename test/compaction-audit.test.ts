@@ -4,6 +4,7 @@
  * ②宽容匹配命中不误报；③首轮丢失仅日志、连续两轮才进 <lost-items>；
  * ④任何输入下审计不修改不阻断摘要主体；⑤与 convergence 水位三档叠加正常。
  */
+import "./setup-guard.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {

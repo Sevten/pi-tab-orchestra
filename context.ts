@@ -19,7 +19,6 @@ import { DOWNLINK_ENV_VAR, parseDownlinkEnv } from "./delivery/downlink.ts";
 import { QuestionBoard, STATUS_KEY } from "./questions/questions.ts";
 import type { SnapshotState } from "./domain/snapshot.ts";
 import type { ErrorWatcher } from "./watchdog/error-watcher.ts";
-import type { PolicyEnforcer } from "./core/policy.ts";
 import type { OriginBudget } from "./domain/origin-budget.ts";
 import { DEFAULT_BASH_BUDGET, DEFAULT_TIME_BUDGET, type BashBudgetState, type BashBudgetConfig, type TimeBudgetState, type TimeBudgetConfig } from "./domain/bash-budget.ts";
 import type { WatchdogHandle } from "./watchdog/watchdog.ts";
@@ -64,7 +63,6 @@ export interface ExtensionState {
 	/** 补录四②：tab 侧错误风暴监视器（session_start 装配）。 */
 	errorWatcher: ErrorWatcher | null;
 	ctlServer: { start(): void; stop(): void } | null;
-	policyEnforcer: PolicyEnforcer | null;
 	/** origin 回合预算（§7 Backlog）：反向约束 origin 自身的长动作回合。 */
 	originBudget: OriginBudget | null;
 	/** bash 预算闸门（2026-11-22 拍板，方案 A）：本回合状态（origin/PM才持有）；null = worker 不受限。 */
@@ -128,7 +126,6 @@ export function createState(pi: ExtensionAPI): ExtensionState {
 		snapTimer: undefined,
 		errorWatcher: null,
 		ctlServer: null,
-		policyEnforcer: null,
 		originBudget: null,
 		bashBudget: null,
 		bashBudgetConfig: DEFAULT_BASH_BUDGET,

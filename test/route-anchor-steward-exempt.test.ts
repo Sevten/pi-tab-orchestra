@@ -10,6 +10,7 @@
  *   ③ steward tab_close 他项目窗放行（M5）；
  *   ④ 普通 PM同样操作仍拒（豁免不泛滥）。
  */
+import "./setup-guard.ts";
 import { makeHubFixture } from "./helpers/manifest-hub.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";

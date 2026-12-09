@@ -5,6 +5,7 @@
  * holder concept / type split / mutable queue state.
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, beforeEach, afterEach } from "node:test";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync } from "node:fs";

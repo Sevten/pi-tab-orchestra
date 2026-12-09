@@ -24,7 +24,6 @@ import { insideTmux } from "../infra/tabs.ts";
 import { physicalKeyOf, rowByPhysicalKey, type RegistryRowPhysicalKey } from "../domain/registry.ts";
 import { windowIsDead, windowKeyOf } from "../core/tab-env.ts";
 import { effectiveModel, execListModel, MODEL_ENV_VAR, validateModelSpec } from "../core/model.ts";
-import { validatePolicy, type ToolPolicy } from "../core/policy.ts";
 import {
 	dispatchToTab,
 	extractGoal,
@@ -429,22 +428,7 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 					description:
 					'Model for the tab process, passed as `pi --model <spec>` (id, "provider/id", glob, optional ":thinking"). Overrides PI_TAB_ORCHESTRA_MODEL; invalid names reject the dispatch.',
 				}),
-			),
-			toolPolicy: Type.Optional(
-				Type.Object({
-					readonly: Type.Optional(Type.Boolean({ description: "Read-only dispatch: only read/grep/find/ls plus reporting tools; no bash." })),
-					allow: Type.Optional(Type.Array(Type.String(), { description: "Explicit tool whitelist." })),
-					denyRules: Type.Optional(
-						Type.Array(
-							Type.Object({
-								tool: Type.String({ description: '"bash" or "powershell"' }),
-								pattern: Type.String({ description: "Substring that blocks the command (case-sensitive)." }),
-							}),
-						),
-					),
-				}, { description: "Machine-enforced task boundary for the tab. Combination: denyRules veto unconditionally; if allow is present only whitelisted tools run; else readonly applies." }),
-			),
-			expectedSilenceMin: Type.Optional(
+			),			expectedSilenceMin: Type.Optional(
 				Type.Number({
 					description:
 						"Expected quiet period in minutes for this task (e.g. long unattended observation): raises the watchdog turn-hung threshold for this tab (capped). Renew mid-run via the tab's ctl expected-silence command.",
@@ -570,13 +554,6 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 				if (!v.ok) return textResult(`Error: ${v.error}`);
 			}
 
-			let toolPolicy: ToolPolicy | undefined;
-			if (params.toolPolicy) {
-				const invalid = validatePolicy(params.toolPolicy as ToolPolicy);
-				if (invalid) return textResult(`Error: invalid toolPolicy — ${invalid}`);
-				toolPolicy = params.toolPolicy as ToolPolicy;
-			}
-
 			const plan: DispatchPlan = {
 				mode: concreteMode,
 				targetCwd: params.path,
@@ -593,7 +570,6 @@ export function registerSpawnTools(pi: ExtensionAPI, s: ExtensionState): void {
 					? { irreversibleOperations: params.irreversibleOperations }
 					: {}),
 				...(model ? { model } : {}),
-				...(toolPolicy ? { toolPolicy } : {}),
 			};
 
 			// 显式建管家降为工人（同一动作内）：同项目已有活管家（role=pm）→

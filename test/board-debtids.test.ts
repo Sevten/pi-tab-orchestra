@@ -8,6 +8,7 @@
  * ③ detail 降级为纯考古视图：无逐条待处置明细，有计数行与 debtIds 提示。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 

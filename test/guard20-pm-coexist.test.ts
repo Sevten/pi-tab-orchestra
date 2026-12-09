@@ -5,6 +5,7 @@
  * ③ 两个工人同仓 → 维持护栏 20 现行为（无 branch 照拒；带 branch 声明路径不变）。
  * 附：pmWorkerCoexistAllowed 纯函数向后兼容口径（无 role = 普通窗，拒）+ 章程软层条款。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, after } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";

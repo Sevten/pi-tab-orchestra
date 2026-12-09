@@ -6,6 +6,7 @@
  * C：无窗快照不成行（快照来源行也判死，orphan-snapshot 状态退役）。
  * E：presentedAnomaly 机械重建（信号 × 投影 lastReadAt）。
  */
+import "./setup-guard.ts";
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 

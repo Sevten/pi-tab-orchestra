@@ -21,6 +21,7 @@
  * asserted at the fold boundary (identityKeyOf), the single attribution
  * point both lines share.
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";

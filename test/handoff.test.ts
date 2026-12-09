@@ -3,6 +3,7 @@
  * （注入/swap 接线靠手动 e2e；此处只测可纯测的部分。）
  */
 
+import "./setup-guard.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";

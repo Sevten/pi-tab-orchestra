@@ -3,6 +3,7 @@
  * read/write/edit 机械拒绝+引导；bash 路径子串挡常见形态；ops/services/research
  * 不拦；大管家零接触；逃生口 PI_PPS_CONVOCTION_GUARD=off。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
@@ -106,7 +107,7 @@ test("M1 · 大管家：声明枢纽目录零接触（自身目录除外；decla
 	}
 });
 
-test("M1 · 无角色（被派遣 tab）不拦——护栏由任务书 toolPolicy 管", () => {
+test("M1 · 无角色（被派遣 tab）不拦——护栏由任务书纪律管", () => {
 	assert.equal(
 		convocationToolError(tabs, { toolName: "read", input: { file_path: C.root + "/x" } }),
 		undefined,

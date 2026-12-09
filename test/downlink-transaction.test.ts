@@ -13,6 +13,7 @@
  *   ⑦ revoke fourth state: dl-revoke closes injected-but-not-landed
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir, tmpdir as stateTmpdir } from "node:os";

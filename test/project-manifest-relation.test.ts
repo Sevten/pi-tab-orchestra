@@ -13,6 +13,7 @@
  * Zero-change proof for today's seven gates = existing guard-unify /
  * board-visibility / wake / role / history tests remain green unchanged.
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";

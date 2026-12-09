@@ -7,12 +7,13 @@
  *      paths with two event disciplines" cannot recur.
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, beforeEach, afterEach } from "node:test";
 import { readFileSync, readdirSync, statSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { recordBirth, readDeliveryEvents } from "../domain/delivery/ledger.ts";
+import { recordBirth, readDeliveryEvents, recordDeliveryTransition } from "../domain/delivery/ledger.ts";
 import { replayDelivery } from "../domain/delivery/state-machine.ts";
 
 let tmp: string;
@@ -123,4 +124,75 @@ test("dsm closeout: birth-first chain replays non-corrupt (runDispatch face)", a
 	assert.ok(rec, "replay must produce a record");
 	assert.equal(rec!.corrupt, false, `chain must not be corrupt (state ${rec!.state})`);
 	assert.equal(rec!.state, "CLAIMED");
+});
+
+test("dsm: birth contract lock - every recordBirth-shaped event replays non-corrupt", () => {
+	// The birth event is written as QUEUED -> QUEUED (recordBirth). The replay
+	// must accept exactly that shape: same-state re-entry is the birth, never
+	// corruption. Cross-product of kinds/by/aliasOf, single and chained.
+	const shapes: Array<{ kind: string; by: string; aliasOf?: string }> = [
+		{ kind: "spawn", by: "agent:dispatch(sid-x)" },
+		{ kind: "spawn", by: "agent:dispatch" },
+		{ kind: "message", by: "agent:tab_message" },
+		{ kind: "message", by: "agent:sendMessage", aliasOf: "dl-alias-1" },
+	];
+	for (const [i, s] of shapes.entries()) {
+		const id = `dl-birth-shape-${i}`;
+		recordBirth(id, s.kind, s.by, s.aliasOf ? { aliasOf: s.aliasOf } : {});
+		const evs = readDeliveryEvents(id);
+		assert.equal(evs.length, 1);
+		const rec = replayDelivery(id, evs as Parameters<typeof replayDelivery>[1]);
+		assert.ok(rec, `${id}: replay must produce a record`);
+		assert.equal(rec!.corrupt, false, `${id}: birth event must not flag corrupt`);
+		assert.equal(rec!.state, "QUEUED");
+		assert.equal(rec!.kind, s.kind);
+	}
+	// A birth followed by legal transitions stays non-corrupt.
+	recordBirth("dl-birth-shape-chain", "spawn", "agent:dispatch(sid-z)");
+	recordDeliveryTransition({ deliveryId: "dl-birth-shape-chain", from: "QUEUED", to: "ADMITTED", by: "agent:gate" });
+	recordDeliveryTransition({ deliveryId: "dl-birth-shape-chain", from: "ADMITTED", to: "WRITTEN", by: "agent:tab" });
+	const rec = replayDelivery(
+		"dl-birth-shape-chain",
+		readDeliveryEvents("dl-birth-shape-chain") as Parameters<typeof replayDelivery>[1],
+	);
+	assert.equal(rec!.corrupt, false);
+	assert.equal(rec!.state, "WRITTEN");
+});
+
+test("dsm: birth contract lock - production dl-birth-unit-1 chain replays non-corrupt (fixture copy)", () => {
+	// The leaked production rows (append-only, left in place) carry exactly the
+	// recordBirth shape yet replayed corrupt before the fix. Fixture-copy them
+	// here (production files untouched) as the regression lock.
+	const fixture = [
+		{
+			v: 1,
+			id: "mxfo6gdi-1-eec6dc",
+			at: "2026-12-09T05:10:31.781Z",
+			type: "delivery",
+			deliveryId: "dl-birth-unit-1",
+			from: "QUEUED",
+			to: "QUEUED",
+			by: "agent:dispatch(sid-x)",
+			direction: "down",
+			kind: "spawn",
+		},
+		{
+			v: 1,
+			id: "mxfo6ud9-1-e0ff7d",
+			at: "2026-12-09T05:10:49.916Z",
+			type: "delivery",
+			deliveryId: "dl-birth-unit-1",
+			from: "QUEUED",
+			to: "QUEUED",
+			by: "agent:dispatch(sid-x)",
+			direction: "down",
+			kind: "spawn",
+		},
+	] as unknown as Parameters<typeof replayDelivery>[1];
+	const rec = replayDelivery("dl-birth-unit-1", fixture);
+	assert.ok(rec);
+	assert.equal(rec!.corrupt, false, "shape-legal birth events must not replay corrupt");
+	assert.equal(rec!.state, "QUEUED");
+	assert.equal(rec!.kind, "spawn");
+	assert.equal(rec!.direction, "down");
 });

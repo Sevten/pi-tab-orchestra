@@ -315,7 +315,7 @@ function mtimeOf(file: string): number {
  * 候选会话能否接管管家（ROLE-SINGLE-PM 拍板③，纯函数）：
  * - registry 有 role 标记：pm → 合格；worker → 永不合格；
  * - 无标记（老记录/手工会话）→ 启发式扫描文件：有任务书（Dispatch contract /
- *   downlink 任务信封）或派遣记录（enter 面包屑）或 toolPolicy 声明的 → 视为
+ *   downlink 任务信封）或派遣记录（enter 面包屑）→ 视为
  *   工人会话，永不作为管家复活；干净的普通会话 → 合格。
  */
 export function qualifiesForPmRole(

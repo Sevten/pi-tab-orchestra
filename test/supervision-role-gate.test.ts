@@ -9,6 +9,7 @@
  *   ① PM 钉定角色 → 启用；② 纯 worker → 不启用；③ 无钉定角色老记录 → 保守回退不启用。
  * 另加接线端到端：真实 session_start 后 origin s.originBudget 非空、worker为空。
  */
+import "./setup-guard.ts";
 import { describe, test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync, existsSync } from "node:fs";
@@ -31,7 +32,7 @@ describe("supervisionRoleGate（预算 + watchdog 同判据）", () => {
 	test("① PM 钉定角色会话（派遣来源）→ 启用（预算提醒不再对 PM消失）", () => {
 		assert.deepEqual(supervisionRoleGate({ ...base, pinned: "pm" }), { enabled: true, reason: "pinned-pm" });
 	});
-	test("② 纯 worker → 不启用（受 toolPolicy 约束，tab 侧异常走 errorWatcher）", () => {
+	test("② 纯 worker → 不启用（不是指挥角色，tab 侧异常走 errorWatcher）", () => {
 		assert.deepEqual(supervisionRoleGate({ ...base, pinned: "worker" }), { enabled: false, reason: "worker-pinned" });
 	});
 	test("③ 无钉定角色老记录（读不到/无 role 字段）→ 保守回退现行为：不启用", () => {

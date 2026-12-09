@@ -6,6 +6,7 @@
  * (step 6) compares changeKey (stable segment-set hash), never rendered text:
  * wallclock drift must not flip the gate.
  */
+import "./setup-guard.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { judgeBoardInject, type BoardBaseline } from "../domain/board/inject-judge.ts";

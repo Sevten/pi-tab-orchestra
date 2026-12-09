@@ -10,6 +10,7 @@
  * （实测）。本单收严：四态 = 手动窗 deny / PM allow / worker deny / legacy deny。
  * 否决必须留痕（wake-gate 事件，调用方职责）。
  */
+import "./setup-guard.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";

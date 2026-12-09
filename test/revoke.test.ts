@@ -10,6 +10,7 @@
  * - 决策纯函数三时态（unknown-id / 缺省最新 / 队列空报错）。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";

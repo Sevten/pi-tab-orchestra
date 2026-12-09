@@ -7,6 +7,7 @@
  * 自然全空。修法：装配抽纯函数，按收方 sessionId 精确配对。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";

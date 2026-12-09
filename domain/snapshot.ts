@@ -70,8 +70,6 @@ export interface StatusSnapshot {
 	label: string;
 	project: string;
 	dispatched: boolean;
-	/** P6: 策略自然语言摘要（active）或缺省——状态板可见 */
-	policy?: string;
 	phase: Phase;
 	turnCount: number;
 	startedAt: string;
@@ -167,8 +165,6 @@ export interface SnapshotOpts {
 	label: string;
 	project: string;
 	dispatched: boolean;
-	/** P6: policy 摘要（来自 PolicyEnforcer.summary） */
-	policy?: string;
 	now: () => string;
 }
 
@@ -496,7 +492,6 @@ export class SnapshotState {
 			label: this.opts.label,
 			project: this.opts.project,
 			dispatched: this.opts.dispatched,
-			...(this.opts.policy ? { policy: this.opts.policy } : {}),
 			...(this.model ? { model: this.model } : {}),
 			phase: this.phase,
 			turnCount: this.baseTurns + this.turnCount,

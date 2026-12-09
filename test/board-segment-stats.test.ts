@@ -15,6 +15,7 @@
  * ⑧本会话行同语义 + 追加②四层降级 / 追加③括号时间形态。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

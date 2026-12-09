@@ -10,6 +10,7 @@
  * workers' changes we cannot see do not count; small changes (step count /
  * runtime / context %) do not count.
  */
+import "./setup-guard.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { TabRecord } from "../domain/board/board-render.ts";

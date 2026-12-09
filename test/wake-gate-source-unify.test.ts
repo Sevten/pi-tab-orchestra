@@ -21,6 +21,7 @@ process.env.PI_TAB_ORCHESTRA_STATE_ROOT = process.env.PI_TAB_ORCHESTRA_STATE_ROO
 // C 单：前台门禁退役（原前台门禁逃生口环境变量一并退役，不再识别）
 process.env.PI_PPS_UNATTENDED = "1"; // C 单：tick 注入准入改无人值守标志（本文件依赖 tick 注入现实行为）
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { makeHubFixture } from "./helpers/manifest-hub.ts";
 import { test, describe } from "node:test";

@@ -2422,7 +2422,7 @@ export function violationGate(i: ViolationGateInput): { allow: boolean; reason: 
  * （watchdog 缺位）。拍板口径 = 按**角色**判，与 idleRoleGate 同一套钉定角色语义：
  *   ① 无派遣标记 → origin：启用；
  *   ② 钉定角色 role=pm → 启用（PM 收任务书仍是 pm，钉定角色恒定性见 roleOf）；
- *   ③ 钉定角色 role=worker → 不启用（工人受 toolPolicy 约束，预算管的是指挥角色；
+ *   ③ 钉定角色 role=worker → 不启用（工人不是指挥角色，预算管的是指挥角色；
  *      tab 侧自身异常走 errorWatcher 原路）；
  *   ④ 无 role 字段老记录/读不到 → 保守回退现行为（不启用），下次被供给写钉定角色
  *      后自然获得新语义（写点只 set-if-absent，不改历史）。

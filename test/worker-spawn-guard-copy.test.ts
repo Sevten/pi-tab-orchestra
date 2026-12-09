@@ -3,6 +3,7 @@
  * 验收判据（任务书 §六）：自己给自己豁免、调用者是管家放行、调用者被排除出
  * blocker、未登记分态文案、无管家有工人分态文案、指代 T 号 + label。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 

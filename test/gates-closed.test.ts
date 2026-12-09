@@ -4,6 +4,7 @@
  * 遍历 GATES × Relation：每格构造最小 fixture 断言放行/拒绝与 allow 一致。
  * 加一道门自动要求穷举五种关系；加一种关系自动要求每道门表态。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 

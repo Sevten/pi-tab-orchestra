@@ -2,6 +2,7 @@
  * 无主快照 GC（补录二十）单测：planSnapshotGc 纯规划 + gcOrphanSnapshots
  * 磁盘接线（注入存活集合）+ 自动档开关/节流/超龄阈值。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync, utimesSync } from "node:fs";

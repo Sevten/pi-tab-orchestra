@@ -5,6 +5,7 @@
  * 块 ≤120 行（防膨胀）、全文注入形态（2026-11-22 拍板：运行时读正本全文注入，
  * 含关键节标题；读不到正本时退化为内置指针块）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, unlinkSync, copyFileSync, existsSync as _exists } from "node:fs";
 import { tmpdir } from "node:os";

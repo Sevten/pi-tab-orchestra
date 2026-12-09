@@ -4,6 +4,7 @@
  * ①血缘窗放行 ②他项目行拒+引导文案（close/role/message 各至少一例）
  * ③无主行不拦 ④逃生口关闭全放行。
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {

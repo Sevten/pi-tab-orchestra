@@ -8,6 +8,7 @@
  * 4. 跨 slug route 事件聚合
  * 5. 镜头 ≤20 行封顶；PM 镜头 project 过滤（renderBoard 复用）
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, after } from "node:test";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";

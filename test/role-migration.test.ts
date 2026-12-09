@@ -5,6 +5,7 @@
  * ② 老 system(seat-set) 事件历史可读：append-only 硬约束——事件流不改写，读侧
  *   投影/过滤对 subtype==="seat-set" 的老事件不炸、不误伤（历史留真）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";

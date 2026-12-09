@@ -13,6 +13,7 @@
  * (PI_TAB_ORCHESTRA_MAILBOX) so the test never touches the user's mailbox.
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";

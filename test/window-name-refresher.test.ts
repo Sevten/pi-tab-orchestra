@@ -6,6 +6,7 @@
  * ② 回执/看板呈现层翻译：窗标识 → 「T号·窗名」人机形态（窗 id 不示人）。
  * ③（零代码项，AGENTS.md 纪律条）无单测。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, after } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";

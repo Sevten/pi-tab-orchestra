@@ -9,6 +9,7 @@
  * source must contain zero inference forms (no execFile/git, no basename,
  * no startsWith prefix ownership comparison, no cwd reads).
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, utimesSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, existsSync } from "node:fs";

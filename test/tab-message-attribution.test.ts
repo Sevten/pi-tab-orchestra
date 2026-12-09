@@ -4,6 +4,7 @@
  * ③ 真未知/已死 → 现有文案（死 tab 结构化兜查 / no managed tab matches），
  * 且不再建议 Run list_tabs（它不列未纳管窗）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 

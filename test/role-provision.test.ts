@@ -6,6 +6,7 @@
  * ④ 同动作降为工人 demoteExistingPmRoles（registry patch + 事件留痕 + 消失报错）；
  * ⑤ 降为工人后 ROLE-SINGLE-PM 守门放行新 PM 供给（管家唯一不破）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, after } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";

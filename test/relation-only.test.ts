@@ -12,6 +12,7 @@
  *
  * 白名单（basename 作显示/路由 slug，非相等判定）：见设计正本 §3.4。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdirSync, readFileSync } from "node:fs";

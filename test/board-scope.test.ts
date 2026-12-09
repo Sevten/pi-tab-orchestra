@@ -3,6 +3,7 @@
  * 分档判定（PM 默认域 / 显式 global / steward 全局 / tab 不变）、取数域过滤、
  * 全局水位行与 countsKey 分域。纯函数注入，零进程副作用（不触 registry/tmux）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {

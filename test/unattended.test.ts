@@ -5,6 +5,7 @@
  * C3 切 on 基线锚定带出积压；C4 看板头部 on 显 off 不显；C5 重启回 off；
  * C6 foreground 零残留由 grep 证据另证。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync } from "node:fs";

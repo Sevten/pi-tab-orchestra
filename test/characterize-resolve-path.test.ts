@@ -9,6 +9,7 @@
  *  - handle-flow: once resolved, mutations (rename/sendText) carry the
  *    identity end-to-end and are observable on the FakeAdapter call log.
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { resolveTabAddress, type AddressableRow } from "../domain/tab-address.ts";

@@ -3,6 +3,7 @@
  * 域逻辑 domain/session-reader.ts / domain/board/board-render.ts / domain/watchdog-core.ts；
  * 工具面 tools/board.ts（q 视图白名单扩展）随本文件域断言覆盖。
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

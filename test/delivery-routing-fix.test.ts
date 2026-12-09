@@ -10,6 +10,7 @@
  *   锁 3（dead-letter 入账）：dead-letter 发生 → 台账有记录（unknown 桶）+
  *        事件流有 no-active-pm ⚠ 事件在场。
  */
+import "./setup-guard.ts";
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readdirSync } from "node:fs";

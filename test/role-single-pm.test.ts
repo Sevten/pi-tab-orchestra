@@ -6,6 +6,7 @@
  *    复活为管家，次优=次新合格者）；老记录无 role 字段向后兼容。
  * 附：副角色标注（渲染层）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, after } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";

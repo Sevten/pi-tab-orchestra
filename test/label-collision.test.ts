@@ -8,6 +8,7 @@
  *    新格式回执头带 sid（parseReportMessage 精确归属），本时点判据仅对老格式
  *    （无 sid，label 匹配）生效——保留作为降级路径的行为锁。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { after as afterAll } from "node:test";

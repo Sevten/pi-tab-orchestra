@@ -4,6 +4,7 @@
  * 无字段（缺省 worker）时回退邮箱来件机械判据（既有口径保留）；
  * origin（无派遣身份 null 行）恒 origin。
  */
+import "./setup-guard.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";

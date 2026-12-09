@@ -8,6 +8,7 @@
  *   ④ void 记录仍在可查（记录本体 + voided 标记 + void 事件）。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";

@@ -14,6 +14,7 @@
 process.env.PI_TAB_ORCHESTRA_STATE_ROOT = process.env.PI_TAB_ORCHESTRA_STATE_ROOT ?? "/tmp/pps-fuzz-placeholder";
 process.env.PI_TAB_ORCHESTRA_REGISTRY = process.env.PI_TAB_ORCHESTRA_REGISTRY ?? "/tmp/pps-fuzz-registry.json";
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 import { renderBoard, type TabRecord, type BoardRenderOpts } from "../domain/board/board-render.ts";

@@ -5,6 +5,7 @@
  * ⑤ M5/history steward 豁免回归不变；⑥ 普通 PM不受配额影响照旧拦；
  * ⑦ quotaDecision / 持久化状态读写与坏文件兜底。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";

@@ -41,7 +41,7 @@ You (origin session)                     Background tab (independent pi process)
 
 ## Features
 
-**Dispatch & automatic report-back** — `tab_spawn` supports three modes: clean (new task) / adopt (resume an old session) / carry (a fork carrying full context). Delivery is zero-LLM, passes the tab's reply through verbatim, and lazily injects it into the origin's context. Task books can pin a `model` and a `toolPolicy` (readonly / allowlist / denyRules — a machine-enforced task boundary).
+**Dispatch & automatic report-back** — `tab_spawn` supports three modes: clean (new task) / adopt (resume an old session) / carry (a fork carrying full context). Delivery is zero-LLM, passes the tab's reply through verbatim, and lazily injects it into the origin's context. Task books can pin a `model`. There is deliberately NO in-worker sandbox: the real boundary for dispatched work is the G3 dispatch gate + delivery verification (commit diff) + task-book discipline (ruling 2026-12-09: a declared-but-unenforced policy is worse than none).
 
 **Deterministic board** — `tab_board` / `/tab-board`: one line per tab (phase, steps, run age, context watermark) plus a counter line (`pending N / unread M / ⚑ / anomalies`) at a glance. `--full` unfolds history; `label/status/q/debt` combine as filters; `debtIds=true` prints a pure acceptance checklist (`deliveryId | kind | subject`, feedable straight into `tab_ack`); `detail=true` is a pure archaeology view. Zero LLM. When filtering by label, the board's own seat line is omitted.
 
@@ -119,7 +119,7 @@ Naming note: `tab_spawn` is the canonical name for dispatching — after the v2 
 The commanding seat (origin / PM seat) counts **non-read-only tool calls** per turn; from the 3rd call onward a reminder line is appended to that tool's result (suggesting `tab_spawn`) — **reminder only, never a hard block** (hard blocking is retired). The user sees it too: a persistent status-line counter `budget N/3` (with `⚠` at threshold), plus a one-shot notice on the crossing turn.
 
 - **Counting = exemption list**: `read/grep/find/ls` and the extension's own tools (`tab_*`/`tab_ledger`/`list_*`/`route`/`go` etc.) are exempt; **anything not listed counts** (bash/edit/write and any third-party extension tools such as web_search/MCP).
-- **Activation = seat**: origin seats and registry-pinned `seat=pm` seats enable it; pure worker seats don't (they're governed by toolPolicy); legacy unpinned records conservatively don't enable it.
+- **Activation = seat**: origin seats and registry-pinned `seat=pm` seats enable it; pure worker seats don't (they aren't the commanding role); legacy unpinned records conservatively don't enable it.
 - Config precedence: env `PI_TAB_ORCHESTRA_ORIGIN_BUDGET` (JSON, full override) > project-level `.pi/origin-budget.json` > built-in defaults; fields: `enabled` / `softThreshold` / `exemptTools`. **Explicit off**: `{"enabled": false}` (file or env).
 - Legacy config compatibility: `longTools` (blacklist semantics) merges into `exemptTools` as a union — no crash, never becomes "all exempt"; `hardThreshold` / `maxConsecutiveBlocks` are retired and silently ignored.
 - The watchdog's activation follows the same seat criterion (PM seats also run a watchdog; pure worker seats don't — tab-side anomalies go through the errorWatcher path instead).
@@ -128,7 +128,7 @@ The commanding seat (origin / PM seat) counts **non-read-only tool calls** per t
   `list_*`/`route`/`go` 等），**未列出的工具一律计数**（含 bash/edit/write 与任何第三方
   扩展工具如 web_search/MCP）。
 - **启用口径 = 角色**：origin 与 registry 角色 `role=pm` 启用；纯 worker 不启用
-  （受 toolPolicy 约束）；无钉座老记录保守回退不启用。
+  （不是指挥角色）；无钉座老记录保守回退不启用。
 - 配置优先级：env `PI_TAB_ORCHESTRA_ORIGIN_BUDGET`（JSON 整体覆盖）>
   项目级 `.pi/origin-budget.json` > 内置默认；字段：`enabled` / `softThreshold` /
   `exemptTools`。**显式关闭**：`{"enabled": false}`（文件或 env）。

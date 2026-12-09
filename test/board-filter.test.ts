@@ -1,6 +1,7 @@
 /**
  * board-filter 单测（补录二十二②）：tab_board 行级筛选纯函数。
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {

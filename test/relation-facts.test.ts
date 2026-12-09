@@ -7,6 +7,7 @@
  * 验收（taskbook 步骤⑤）：对账缺口不新增——哨兵 147 笔老缺口不修，本单要求
  * PM 自家派遣的台账记录完整（tab_ledger 对账面呈现，此处锁「有记录才给」单侧）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, describe, beforeEach, afterEach } from "node:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";

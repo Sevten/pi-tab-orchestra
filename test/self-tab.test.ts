@@ -7,6 +7,7 @@
  * ③ handlers session_start：PM 供给行不装 idle 自杀表（行为变化，显式测试锁住）；
  *    工人照装；origin不装。
  */
+import "./setup-guard.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";

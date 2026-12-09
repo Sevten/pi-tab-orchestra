@@ -9,6 +9,7 @@
  * 测试隔离纪律（C 单改写，前台门禁已退役）：事件流先落盘再 session_start（锚定基线
  * 含既存行）；idle 准入经 setUnattended 切换（on=放行，off=拦截）；每用例自建临时状态根 + harness。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 import { mkdirSync, readFileSync, readdirSync, appendFileSync, writeFileSync } from "node:fs";

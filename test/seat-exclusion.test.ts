@@ -15,6 +15,7 @@
  *     reportTarget points at any session of the same PM seat (covers reload);
  *     registry blind -> caller-only set (fail-closed).
  */
+import "./setup-guard.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";

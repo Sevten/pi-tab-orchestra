@@ -6,6 +6,7 @@
  * ④ env off 与临时窗叠加语义（env 永久关优先级最高）；
  * ⑤ 看板标记出现/消失（头部「护栏放开」）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 import { mkdtempSync, mkdirSync, existsSync, writeFileSync, readFileSync } from "node:fs";

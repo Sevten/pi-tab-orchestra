@@ -5,6 +5,7 @@
  * ②呈现挂尾已退役（2026-11-23「纪律回顾卡退役」拍板）——回顾文案与挂尾形态用例一并退役；
  *   分档计数与落盘用例保留（零成本基线，将来可复活）。
  */
+import "./setup-guard.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 

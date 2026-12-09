@@ -8,6 +8,7 @@
  * 3. 降为工人失败 → 如实报错中止，不供给（不留两会话）；
  * 4. 不传 role → 现行为完全不变（活窗直达；自动供给仍 adopt）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, after } from "node:test";
 import { mkdtempSync, rmSync, readFileSync, readdirSync } from "node:fs";

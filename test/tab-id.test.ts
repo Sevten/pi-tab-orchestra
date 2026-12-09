@@ -10,6 +10,7 @@
  * 窗名/呈现层 T 形态。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, describe } from "node:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";

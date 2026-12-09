@@ -6,6 +6,7 @@
  * ③ 看板序号列（renderBoard + windowIndexByLabel：tab_board 全量视图出现，注入卡不出现）；
  * ④ 存量收编（renameOwnWindowToLabel：只改本窗、幂等、不碰他窗）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { layeredLabel, roleOfPlan, type DispatchPlan } from "../dispatch/dispatch.ts";

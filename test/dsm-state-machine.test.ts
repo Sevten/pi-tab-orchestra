@@ -3,6 +3,7 @@
  * stall query (docs/DESIGN-DELIVERY-STATE-MACHINE.md sections 2, 9).
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test, beforeEach, afterEach } from "node:test";
 import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";

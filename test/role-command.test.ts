@@ -9,6 +9,7 @@
  *  - clear 别名行为与 worker 一致；
  *  - 看板身份/过滤域与 registry 行现势一致（isPmRoleRow 按 windowId 查现势）。
  */
+import "./setup-guard.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readdirSync, readFileSync } from "node:fs";

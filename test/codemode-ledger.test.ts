@@ -10,6 +10,7 @@
  *   模板 B 双保险（verdict 解析 + 提问禁已交付断言）。
  * - tab_close 脚本确认门（decideClose viaScript / confirmClosingViaScript）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 

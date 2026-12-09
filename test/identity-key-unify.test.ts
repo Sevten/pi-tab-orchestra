@@ -12,6 +12,7 @@
  *
  * 全部纯注入（临时目录 / env 覆盖），不触生产状态。
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";

@@ -1,3 +1,4 @@
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { makeHubFixture } from "./helpers/manifest-hub.ts";
 import { test, after } from "node:test";

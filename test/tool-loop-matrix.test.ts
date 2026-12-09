@@ -11,6 +11,7 @@
  * 批量验证（同命令但输出不同/有 commit）、重复次数不足、空输出——全部不得误报。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {

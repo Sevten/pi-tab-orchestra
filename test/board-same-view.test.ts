@@ -12,6 +12,7 @@
  *   原 label 键族）不得输出「存活核对」行——恒失平常驻噪音 bug（查表键 miss，
  *   registryLabel ?? label 同源化修复）的回归锁。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";

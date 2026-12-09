@@ -7,6 +7,7 @@
  *  ③ 既有异常标记语义不破（信号面命中仍标；真持有窗口的 errStreak 仍标）。
  */
 
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 

@@ -5,6 +5,7 @@
  * @13·av-loader-real / @77·design-doc-revision-2 泄漏上看板——本套断言用
  * 真实行源形状（project+label，无 windowId，无注入形状）锁死修复。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";

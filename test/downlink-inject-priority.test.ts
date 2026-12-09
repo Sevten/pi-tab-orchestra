@@ -9,6 +9,7 @@
  *  ② 行为层：版本检测抛错/阻塞时，注入照常发生。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";

@@ -3,6 +3,7 @@
  * 相位、默认视图（活窗+欠账）、门铃行带名；goal/startedAt 持久化保留
  * （承诺清单退役为过滤条件后，goal 仍是事件层投影字段）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";

@@ -10,6 +10,7 @@
  *    occurrences in the source tree (symbol names assembled at runtime so this file
  *    does not itself contain them).
  */
+import "./setup-guard.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";

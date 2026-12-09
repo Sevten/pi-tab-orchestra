@@ -30,3 +30,42 @@ export function assertNotProductionStateRoot(root: string, env: NodeJS.ProcessEn
 		);
 	}
 }
+
+/* ------------------------------------------------------------------ */
+/* Production state-root write lock (2026-12-09): re-entrancy + pins   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Re-entrancy flag: set while a test-process write face is resolving the
+ * state root via the test-guard failure path. If a write to the production
+ * root is attempted while this flag is armed, the failure is escalated
+ * (thrown) instead of only recorded - the escape hatch "the guard itself
+ * failed and degraded into production" is closed.
+ */
+let guardActive = false;
+
+/**
+ * Arm the guard for the current test process: production-root writes from
+ * now on throw through the normal assertNotProductionStateRoot path AND the
+ * degraded-write path refuses the production root too. Idempotent.
+ * Call this once from the shared test-setup import (see test/setup-guard.ts).
+ */
+export function armProductionRootGuard(): void {
+	guardActive = true;
+}
+
+export function productionRootGuardArmed(): boolean {
+	return guardActive;
+}
+
+/**
+ * Escalation hook used by events.ts recordEmitFailure: when the test guard is
+ * armed and the degraded write would land in (or under) the production root,
+ * throw instead of the silent degraded write. This is the structural fix for
+ * the dl-birth-unit leak: emitEvent -> appendEvent threw (guard) ->
+ * recordEmitFailure previously wrote to the production root anyway.
+ */
+export function assertDegradedNotProductionRoot(root: string, env: NodeJS.ProcessEnv = process.env): void {
+	if (!guardActive || !isTestEnv(env)) return;
+	assertNotProductionStateRoot(root, env);
+}

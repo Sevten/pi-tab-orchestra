@@ -3,6 +3,7 @@
  * 纯函数验证：①血缘行放行；②他项目行拒+引导；③无主快照拒；④逃生口全放行；
  * ⑤已退行事件血缘放行。
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkHistoryLineage, LINEAGE_GUIDE } from "../domain/history-lineage.ts";

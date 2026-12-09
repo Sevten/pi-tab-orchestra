@@ -17,6 +17,7 @@
  * Negative self-check: injecting a violation into the scanned set must turn
  * the scan red (asserted directly against the scan function, no disk writes).
  */
+import "./setup-guard.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";

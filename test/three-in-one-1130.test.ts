@@ -7,6 +7,7 @@
  * ③ 跨项目管家行可见：filterBoardRowsByScope 对他项目管家行放行单行、工人行
  *    仍滤除（看见≠介入，零污染边界）。
  */
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, rmSync, readdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";

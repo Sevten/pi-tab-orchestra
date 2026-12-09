@@ -10,6 +10,7 @@
  * 隔离纪律：mkdtemp + env 覆写，禁写生产状态目录（test-guard 护栏兜底）。
  */
 
+import "./setup-guard.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

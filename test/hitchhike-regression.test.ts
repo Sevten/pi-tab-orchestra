@@ -14,6 +14,7 @@
  * ⑤ same-turn (already injected this turn) → no injection;
  * ⑥ evidence direct-push → inject even without change.
  */
+import "./setup-guard.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, appendFileSync, readdirSync, readFileSync, existsSync } from "node:fs";

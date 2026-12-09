@@ -57,7 +57,6 @@ import { renderHistory, readSessionReading, countActiveTurnsFile } from "./domai
 import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "./infra/ctl-socket.ts";
 import { gitStateSignature } from "./infra/git-state.ts";
 import { resolveRegistryModel } from "./domain/remodel-core.ts";
-import { PolicyEnforcer, validatePolicy, type ToolPolicy } from "./core/policy.ts";
 import {
 	OriginBudget,
 	DEFAULT_ORIGIN_BUDGET,
@@ -95,7 +94,7 @@ import {
 	type BashBudgetOverride,
 } from "./domain/bash-budget.ts";
 
-import { POLICY_ENV_VAR, type EntryLike } from "./dispatch/dispatch.ts";
+import { type EntryLike } from "./dispatch/dispatch.ts";
 import { loadMergedDeliveryLedger } from "./domain/dispositions.ts";
 import { MegaphoneCounter, callerRole, convocationToolError, guardEnabled, megaphoneHint, readWarnForeign, selfProject } from "./domain/convocation.ts";
 import { isStewardHomeProject } from "./domain/relation.ts";
@@ -664,7 +663,6 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				label: self?.label ?? basename(process.cwd()),
 				project: process.cwd(),
 				dispatched: dispatchedForm(self),
-				...(s.policyEnforcer ? { policy: s.policyEnforcer.summary } : {}),
 				now: () => new Date().toISOString(),
 			});
 			// P3（▲已决④）：turnCount = 文件历史基座 + 本进程增量 = 全会话累计轮次
@@ -683,28 +681,6 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		const m = ctx.model;
 		const id = typeof m === "string" ? m : m && typeof m.id === "string" ? m.id : undefined;
 		if (id) s.snapState?.setModel(id);
-	};
-
-	/* -------------------------------------------------------------- */
-	/* Tab-side startup: policy 装配                                    */
-	/* -------------------------------------------------------------- */
-
-	/** P6: policy 与面包屑同存 session（custom entry），/resume 后仍生效 */
-	const POLICY_ENTRY = "PI_TAB_POLICY";
-	const findPolicyIn = (entries: EntryLike[]): ToolPolicy | null => {
-		for (let i = entries.length - 1; i >= 0; i--) {
-			const e = entries[i];
-			if (e.type === "custom" && e.customType === POLICY_ENTRY) return (e.data as ToolPolicy) ?? null;
-		}
-		return null;
-	};
-	const installPolicy = (policy: ToolPolicy, ctx2: { appendEntry(t: string, d?: unknown): void; sessionManager: { getEntries(): unknown[] } }) => {
-		if (validatePolicy(policy)) return; // 非法策略如实弃用（派遣侧已验，双保险）
-		const existing = findPolicyIn(ctx2.sessionManager.getEntries() as EntryLike[]);
-		if (JSON.stringify(existing) !== JSON.stringify(policy)) {
-			ctx2.appendEntry(POLICY_ENTRY, policy);
-		}
-		s.policyEnforcer = new PolicyEnforcer(policy);
 	};
 
 	/**
@@ -1155,8 +1131,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// 默认（softThreshold=3）启用；显式 {"enabled": false}（文件或 env）可关闭。
 		// 场地属性不绑会话：startup/resume/switch 都重读（/resume 后仍生效）。
 		// 启用口径按**角色**（2026-11-17 家族收口单，supervisionRoleGate）：origin与
-		// 钉定角色 pm 角色启用（PM也要被提醒派遣；实证 PM原零提醒）；纯工人不启用
-		// （受 P6 toolPolicy 约束）；无钉定角色老记录保守回退不启用。
+		// 钉定角色 pm 角色启用（PM也要被提醒派遣；实证 PM原零提醒）；纯工人不启用（不是指挥角色）；无钉定角色老记录保守回退不启用。
 		// 被派遣 tab 是否 dispatched、watchdog 的 dispatched 维度与本门禁互不影响。
 		if (supervisionGate().enabled && selfTabRecordBySession(s.mySessionId)) {
 			let fileRaw: string | undefined;
@@ -1176,7 +1151,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			s.originBudget = null;
 		}
 		// bash 预算闸门（2026-11-22 拍板，方案 A）：roleOf 角色面判定——origin/PM
-		// 才持有状态（worker tab 不受限，受 toolPolicy 约束面）。软提醒对 origin
+		// 才持有状态（worker tab 不受 origin 预算约束——预算管的是指挥角色）。软提醒对 origin
 		// 随本单退役（闸门拒绝文案承载全部教育），worker 侧 originBudget 软提醒不动。
 		// worker originBudget 保持装配（纪律面照旧），bashBudget 恒 null。
 		s.bashBudget = roleOf(selfTabRecordBySession(s.mySessionId)) === "worker" ? null : bashBudgetReset();
@@ -1280,22 +1255,6 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			}
 		}
 		if (event.reason !== "startup") return;
-
-		// P6: toolPolicy——env 优先（新派遣），无 env 则从 session 恢复（/resume）
-		const policyRaw = process.env[POLICY_ENV_VAR];
-		if (policyRaw) {
-			try {
-				const parsed = JSON.parse(policyRaw) as ToolPolicy;
-				if (!validatePolicy(parsed))
-					installPolicy(parsed, ctx as unknown as Parameters<typeof installPolicy>[1]);
-				else debugLog("[pi-tab-orchestra]", "invalid toolPolicy in env, ignored");
-			} catch {
-				debugLog("[pi-tab-orchestra]", "unparseable toolPolicy in env, ignored");
-			}
-		} else {
-			const fromSession = findPolicyIn(ctx.sessionManager.getEntries() as EntryLike[]);
-			if (fromSession && !validatePolicy(fromSession)) s.policyEnforcer = new PolicyEnforcer(fromSession);
-		}
 
 		// §2.1 downlink claim: messages addressed to THIS session as a tab
 		// (task book from tab_spawn, appended tasks from tab_message). Claimed
@@ -1416,9 +1375,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// 任何来路的消息（人打/注入）都算活动：自退计时重置
 		s.idleWatchdog?.touch();
 		refreshIdleStatus();
-		// P6 回合归属制：interactive=人开车（不受限），extension/rpc=派遣指令（受限）
-		s.policyEnforcer?.onTurnSource(event.source);
-		// origin 回合预算：回合边界同 P6（input = 新回合起点），计数清零；同时记下
+		// P6 回合归属制与 origin 预算：回合边界（input = 新回合起点）。
 		// 本回合是否**用户真实输入**发起（补录五十二层 B 回春判据：用户输入起回合永不拦）。
 		s.originBudget?.onInput(event.source);
 		s.bashBudget = s.bashBudget ? bashBudgetReset() : null; // 新回合：闸门计数+豁免重置（拍板⑥）
@@ -1623,17 +1580,6 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// block、不再重复授予（含短拒回执），直接放行给工具本体。
 		if (s.bashBudget && event.toolName === BASH_BUDGET_EXEMPT_TOOL) {
 			return;
-		}
-		if (s.policyEnforcer) {
-			const d = s.policyEnforcer.onToolCall(event.toolName, (event as { input?: unknown }).input);
-			if (d?.block) {
-				// terminate-followup-fix（2026-11-28 PM 裁定）：拦截面统一「终止不静默」
-				//——origin 指令回合拦截面 terminate（同回合 block ≥3）同样注入收尾
-				// 指令，kind 用 origin-terminate 区分。不注入的 terminate 返回是下一个
-				// 实测踩坑点。
-				if (bashTerminateFollowupPlan(d).inject) followUp("origin-terminate");
-				return { block: true, reason: `${d.reason} [origin instruction turn]`, ...(d.terminate ? { terminate: true } : {}) };
-			}
 		}
 		// bash 预算闸门（2026-11-22 拍板⑤）：软提醒（discipline-notice 事前卡 +
 		// 升级警告）对 origin/PM退役——闸门拒绝文案承载全部教育；worker tab
