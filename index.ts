@@ -29,7 +29,7 @@ import { setDeliveryDrainDeps, setDeliveryRowSource } from "./board/board.ts";
 import type { DrainDeps as DrainDepsType } from "./domain/delivery/delivery-pipeline.ts";
 import { openRegistry } from "./domain/registry.ts";
 import { writeDownlink } from "./delivery/downlink.ts";
-import { recordDeliveryTransition } from "./domain/delivery/ledger.ts";
+import { recordBirth } from "./domain/delivery/ledger.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
 import { callCtl } from "./infra/ctl-socket.ts";
 import { ctlSocketPath } from "./domain/snapshot.ts";
@@ -79,13 +79,10 @@ export default function (pi: ExtensionAPI) {
 						at: new Date().toISOString(),
 					},
 				);
-				// Link the delivery id (P-number) to the downlink envelope id (bus id):
-				// the worker-side CLAIMED/ACCEPTED/LANDED faces run on the bus id, and
-				// this alias event makes the two id spaces one chain on the ledger.
-				recordDeliveryTransition(
-					{ deliveryId: dl.id, from: "QUEUED", to: "QUEUED", by: "agent:dispatch", direction: "down", kind: "downlink", aliasOf: id },
-					{ stateRoot: resolveStateRoot() },
-				);
+				// Birth discipline (single writer, DSM closeout 2026-12-09): the alias
+				// event IS the birth - it carries aliasOf linking the P-number to the
+				// bus id (worker-side CLAIMED/ACCEPTED/LANDED faces run on the bus id).
+				recordBirth(dl.id, "downlink", "agent:dispatch", { stateRoot: resolveStateRoot(), aliasOf: id });
 				return { ok: true, message: `delivered queued ${id}` };
 			} catch (err) {
 				return { ok: false, message: err instanceof Error ? err.message : String(err) };

@@ -43,6 +43,37 @@ export function recordDeliveryTransition(
 	);
 }
 
+/**
+ * Birth writer: the single home of the QUEUED birth event. Every production
+ * `writeDownlink(` call site must be followed by exactly one recordBirth call
+ * (structural lock) — "two delivery paths, two event disciplines" cannot
+ * recur. Swallows event-face failures on purpose: the mailbox file is the
+ * delivery; a lost birth line degrades the ledger, never the message.
+ */
+export function recordBirth(
+	deliveryId: string,
+	kind: string,
+	by: string,
+	opts: { stateRoot?: string; project?: string; aliasOf?: string } = {},
+): void {
+	try {
+		recordDeliveryTransition(
+			{
+				deliveryId,
+				from: "QUEUED",
+				to: "QUEUED",
+				by,
+				direction: "down",
+				kind,
+				...(opts.aliasOf ? { aliasOf: opts.aliasOf } : {}),
+			},
+			opts,
+		);
+	} catch {
+		/* event face unavailable: the mailbox file still delivers */
+	}
+}
+
 /** All slugs under the events root (skips degraded / unknown dirs). */
 function eventSlugs(stateRoot: string): string[] {
 	const eventsDir = join(resolveEventsRoot(undefined, stateRoot), "..");

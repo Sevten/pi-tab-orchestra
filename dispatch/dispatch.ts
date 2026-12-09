@@ -47,6 +47,7 @@ import {
 import { countActiveTurnsFile } from "../domain/session-reader.ts";
 import { claimSessionLock, sessionConflictMessage, type SessionLockDeps } from "../domain/liveness.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
+import { recordBirth } from "../domain/delivery/ledger.ts";
 
 import type { SpawnObservation } from "../watchdog/spawn-vanished.ts";
 
@@ -558,6 +559,11 @@ export async function dispatchToTab(
 			task: true,
 			at: new Date().toISOString(),
 		});
+		// Birth event (DSM closeout, 2026-12-09): the direct spawn path previously
+		// skipped the QUEUED birth event, so the worker's WRITTEN->CLAIMED became
+		// the first event and the whole chain replayed corrupt (production:
+		// dl-mxfjz5if-00de40). Single birth writer, same discipline as every path.
+		recordBirth(dl.id, "spawn", deps.origin.sessionId ? `agent:dispatch(${deps.origin.sessionId})` : "agent:dispatch", { stateRoot: resolveStateRoot() });
 		deps.onKickoff?.({
 			nonce: dl.id,
 			message: messageWithCoords,

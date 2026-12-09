@@ -1313,46 +1313,10 @@ export type BoardRenderOpts = {
 /** 渲染核心（S1 结构重构单）：renderBoard 函数体原样搬移——旧签名 renderBoard 与
  *  新 model 层 renderBoardText 委托同一核心，逐字符等价由结构保证（fuzz 套件锁死）。
  */
-import { readDeliverySnapshot, type DeliverySnapshotRow } from "../delivery/delivery-pipeline.ts";
 import { deriveDeliverySnapshot } from "../delivery/ledger.ts";
 import { stalledDeliveries, formatStallLines } from "../delivery/stall-query.ts";
 import { probeDegradedNote as eventFaceProbeNote } from "../../core/event-probe.ts";
 import type { RegistryRowPhysicalKey } from "../registry.ts";
-
-/**
- * Queue lines (DSM: derived delivery snapshot, read-only projection of the
- * event ledger - never authoritative, never a judgment input). Empty
- * snapshot -> zero output.
- */
-export function renderQueueLines(nowMs: number, tabIdBySessionId?: Map<string, string>): string[] {
-	try {
-		const snap = readDeliverySnapshot();
-		const lines: string[] = [];
-		for (const e of snap.entries) {
-			if (e.state === "SETTLED") continue; // settled: not queue-visible
-			lines.push(queueLineOf(e, nowMs, tabIdBySessionId));
-		}
-		return lines;
-	} catch {
-		return [];
-	}
-}
-
-function waitedMinFmt(m: number): string {
-	return m >= 60 ? `waited ${Math.floor(m / 60)}h${m % 60}m` : `waited ${m}m`;
-}
-
-function queueLineOf(e: DeliverySnapshotRow, nowMs: number, _tabIdBySessionId?: Map<string, string>): string {
-	const waitedMin = Math.max(0, Math.round((nowMs - Date.parse(e.enqueuedAt)) / 60_000));
-	const dirtyMark = e.dirtyOk ? " · dirty-ok" : "";
-	return `⏳ ${e.id} (${e.kind}) · state ${e.state} · enqueued ${waitedMinFmt(waitedMin)}${dirtyMark}`;
-}
-
-/** 队列行尾巴（主路径与空表路径共用；空队列零输出）。 */
-function renderQueueSuffix(nowMs: number, opts?: BoardRenderOpts): string {
-	const lines = renderQueueLines(nowMs, opts?.tabIdBySessionId instanceof Map ? opts.tabIdBySessionId : undefined);
-	return lines.length ? "\n" + lines.join("\n") : "";
-}
 
 function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 	const nowMs = opts?.nowMs ?? Date.now();
@@ -1414,7 +1378,7 @@ function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 		return (
 			`${header}\n（本会话没有 tab 记录${opts?.project ? `（project 过滤：${opts.project}）` : ""}）` +
 			(ownershipLine ? `\n${ownershipLine}` : "")
-		) + renderQueueSuffix(nowMs, opts);
+		);
 	}
 	// 定宽对齐列（④）：先拼原始列，再按各列最大显示宽度补空格（汉字宽 2）。
 	const identityOf = opts?.identityOf ?? (() => "" as IdentityTag);
@@ -1594,8 +1558,6 @@ const indexCol = (label: string, row?: TabRecord): string => {
 	// 计数不可用告警行（ledger-single-source-counting 单·件五，2026-11-29）：台账单源
 	// 计数后，台账不可读 = fail-closed（计数清零静默即吞账）——渲染层如实告警，不猜。
 	if (opts?.countingUnavailable) lines.push(`⚠ 计数不可用（台账不可读：${opts.countingUnavailable}）——待处置/待我回答计数不可信，不据此唤醒`);
-	// B 单 §2.4 队列行（B4：不进判变键，可显示不唤醒）：空队列零输出。
-	lines.push(...renderQueueLines(nowMs, opts?.tabIdBySessionId instanceof Map ? opts.tabIdBySessionId : undefined));
 	// DSM stall-query lines (design section 2.2, reconcile absorbed): the same id
 	// stuck in the same state past its SLA lights a board row with the state name.
 	// Presentation layer only (no new watchdog signals - red line).

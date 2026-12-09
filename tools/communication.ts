@@ -28,7 +28,7 @@ import { callCtl } from "../infra/ctl-socket.ts";
 import { anchorWakeBaseline } from "../board/board.ts";
 import { ctlSocketPath } from "../domain/snapshot.ts";
 import { writeDownlink } from "../delivery/downlink.ts";
-import { recordDeliveryTransition } from "../domain/delivery/ledger.ts";
+import { recordBirth } from "../domain/delivery/ledger.ts";
 import { listDownlinksFor } from "../delivery/downlink.ts";
 import {
 	planRevoke,
@@ -326,12 +326,8 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				// replay rule anchors a chain at the first event targeting QUEUED;
 				// without it the worker's WRITTEN->CLAIMED becomes the first event and
 				// the whole chain replays corrupt (production: dl-mxert7uh-002ad0).
-				try {
-					recordDeliveryTransition(
-						{ deliveryId: dl.id, from: "QUEUED", to: "QUEUED", by: s.mySessionId ? `agent:dispatch(${s.mySessionId})` : "agent:dispatch", direction: "down", kind: params.task ? "task" : "message" },
-						{ stateRoot: resolveStateRoot() },
-					);
-				} catch { /* event face unavailable: the mailbox file still delivers */ }
+				// Single birth writer (DSM closeout): recordBirth is the only home.
+				recordBirth(dl.id, params.task ? "task" : "message", s.mySessionId ? `agent:dispatch(${s.mySessionId})` : "agent:dispatch", { stateRoot: resolveStateRoot() });
 				// ⚑盲区单：下行即接管——该 tab 的挂起提问随下行清除（状态行走 refreshQuestionStatus）。
 				// 理由见 §P17：管家下行是「问题有人管了」的最强机械信号；过时 ⚑ 招揽重复答案的代价
 				// 大于罕见误清（误清后用户答案落到管家，再转达即可）。
