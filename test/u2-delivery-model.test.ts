@@ -173,3 +173,21 @@ test("u2 receipt: self-blocked queue names the caller; escape clause present", a
 	assert.ok(src.includes("admission: { admitted: false, behind: blocker, reason }"), "queued path goes through the one enqueue with the verdict");
 	assert.ok(src.includes('"you (the dispatcher\'s own tree)"'), "self-blocked queue names the caller");
 });
+
+/* ---------------- queue-line field hygiene (E-fix, U2 follow-up) ---------------- */
+
+test("u2 queue line: blocker and reason never render as duplicated text", () => {
+	const born = "2026-12-09T08:00:00Z";
+	const records = [recOf("P1", "QUEUED", born)];
+	// (a) healthy facts: blocker ref + machine reason -> both shown, distinct
+	const events = [
+		{ type: "delivery", deliveryId: "P1", from: "QUEUED", to: "QUEUED", at: born, by: "a", kind: "spawn", behind: "T18·pm", reason: "dirty/3 files", payload: { plan: { targetCwd: "/r" } } },
+	];
+	const lines = renderQueueLines(records, events, Date.parse(born) + 120_000).map((r) => r.line);
+	assert.match(lines[0], /等 T18·pm（树脏：3 files）/, "blocker tab ref + machine reason");
+	assert.ok(!lines[0].includes("目录被占"), "no duplicated fallback copy");
+	// (b) missing facts: explicit unknown markers, never a duplicated copy
+	const events2 = [{ type: "delivery", deliveryId: "P1", from: "QUEUED", to: "QUEUED", at: born, by: "a", kind: "spawn" }];
+	const lines2 = renderQueueLines(records, events2, Date.parse(born) + 60_000).map((r) => r.line);
+	assert.match(lines2[0], /等 未知阻挡者（原因未知）/, "lost facts render as unknown, not duplicated 目录被占");
+});

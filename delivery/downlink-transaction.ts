@@ -229,7 +229,17 @@ export function processDownlinkTx(
 	// 27 such lines). Waiting for the turn boundary is the correct behavior:
 	// the landed-scan/confirm face settles the delivery.
 	const ls = opts.ledgerState?.() ?? "";
-	if (ls && ls !== "QUEUED") {
+	// A-fix refinement (U2 follow-up 2026-12-10): WRITTEN means "file written,
+	// nobody has claimed it yet" - a claim face MUST claim it. Only an
+	// ACCEPTED-or-beyond ledger state proves this worker already owns the
+	// delivery (a copy is in the followUp queue or landed): back off silently.
+	// The old `ls !== "QUEUED"` also backed off on WRITTEN, which - combined
+	// with a direct-path birth (QUEUED->WRITTEN written in the same act) -
+	// made the FIRST claim tick back off forever: the ledger said WRITTEN (a
+	// fact about the file), the tx read it as "someone took it" and never
+	// injected. Production evidence: the first-night task books claimed
+	// (ACCEPTED written by the enqueue-time observer) but never injected.
+	if (ls && ls !== "QUEUED" && ls !== "WRITTEN") {
 		return { downlinkId: dl.id, state: "retry", reason: "ledger-accepted-backoff" };
 	}
 	// Neither confirmed nor landed: inject. The reinject gate (mayReinject)

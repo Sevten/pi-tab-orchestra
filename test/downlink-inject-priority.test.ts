@@ -23,14 +23,24 @@ test("源码层：handlers 的 onDownlink 先注入再检测（顺序锁）", ()
 	// 注入事务化后注入经 processDownlinkTx 调度；事务层内部仍是「先 pending
 	// 标记 + inject，后（poll 层确认才 discard）」——顺序锁改锁事务调用在
 	// 版本检测之前（注入路径不再有裸 pi.sendUserMessage(formatDownlinkMessage(dl)）。
-	const txAt = body.indexOf("processDownlinkTx(dl");
+	// A-fix (U2 follow-up): the poll claim delegates to the shared tx face
+	// (claimDownlinkTx), which calls processDownlinkTx internally. The order
+	// lock now requires the tx FACE before the version-drift check.
+	const txAt = body.indexOf("claimDownlinkTx(dl");
 	const checkAt = body.indexOf("reportDownlinkVersionDrift(dl");
-	assert.ok(txAt > 0, "注入事务调用应在回调内");
+	assert.ok(txAt > 0, "注入事务面（claimDownlinkTx）应在回调内");
 	assert.ok(checkAt > 0, "版本检测调用应在回调内");
 	assert.ok(
 		txAt < checkAt,
 		"注入必须先于版本检测：任何前置工作失败都会拖住注入",
 	);
+	// And the shared face itself still calls the tx primitive.
+	const handlers = readFileSync(join(import.meta.dirname, "..", "handlers.ts"), "utf8");
+	const faceAt = handlers.indexOf("const claimDownlinkTx");
+	assert.ok(faceAt > 0, "共享认领面存在");
+	const faceBody = handlers.slice(faceAt, faceAt + 4000);
+	assert.ok(faceBody.indexOf("processDownlinkTx(") > 0, "共享面内部走事务原语");
+	assert.ok(faceBody.indexOf("processDownlinkTx(") < faceBody.indexOf("recordDeliveryTransition("), "事务先于台账（注入先于记账）");
 });
 
 test("行为层：注入不依赖版本检测结果（检测抛错也照常注入）", async () => {

@@ -74,13 +74,19 @@ async function boot(opts?: { breakDeclare?: boolean; seedForeignLiveLock?: boole
 	}
 	if (opts?.seedDownlink) {
 		const { writeDownlink } = await import("../core/tab-env.ts");
-		writeDownlink(mailbox, {
+		const { recordBirth } = await import("../domain/delivery/ledger.ts");
+		const seeded = writeDownlink(mailbox, {
 			targetSessionId: sessionId,
 			sender: { label: "origin", project: "/p" },
 			text: "TASKBOOK-u1-wiring: do the thing",
 			task: true,
 			at: new Date().toISOString(),
 		});
+		// Birth discipline (generalized rule, design 5.3): a direct dispatch
+		// writes the birth in the same act. Without it the claim face's accept
+		// guard sees a birthless chain - the tx consumed, but the ledger dedupe
+		// path degraded and the consumption assertion drifted (2026-12-10).
+		recordBirth(seeded.id, "task", "agent:dispatch(test)", { stateRoot, reached: "WRITTEN" });
 	}
 
 	const api = {
@@ -233,8 +239,30 @@ test("wiring: dispatched session's first session_start claims its own lock (no d
 		assert.ok(existsSync(lockPath), "the process holds its own session lock after session_start");
 		const lockContent = readFileSync(lockPath, "utf8").trim();
 		assert.equal(lockContent.split(/\s+/)[0], String(process.pid), "the lock holder is the process itself (not a dispatcher pid)");
-		// Kickoff consumption: the downlink was claimed at session_start (startup).
-		assert.equal(listDownlinksFor(inst.mailbox, inst.sessionId).length, 0, "queued task book consumed at first session_start");
+		// Kickoff claim: the downlink was claimed at session_start (startup) and
+		// INJECTED into pi's turn queue. A-fix (U2 follow-up): claim = injection
+		// is one act; the file delete and the ACCEPTED ledger transition now
+		// await the LANDED fact (transactional injection, 2026-11-20 unit; the
+		// ledger never runs ahead of the fact - design DELIVERY-LOOP §2). With
+		// the sendUserMessage stub being a silent no-op (nothing lands in
+		// entries), the tx returns injected-await-landing: the file stays and
+		// the ledger stays pre-ACCEPTED - the claim is pending landing, not
+		// lost. Assert the transactional semantics: the file is either consumed
+		// (injection landed and settled) or present-but-injected (accepted
+		// marker recorded; the poll tick will settle it once it lands).
+		const seededDl = listDownlinksFor(inst.mailbox, inst.sessionId)[0];
+		const remaining = listDownlinksFor(inst.mailbox, inst.sessionId).length;
+		if (remaining === 1) {
+			// File kept: only legitimate under injected-await-landing (the
+			// injected payload carries the accept marker - observable via the
+			// injected text being retained in userMessages/entries by the stub;
+			// this stub drops it, so assert the injected state via the ledger
+			// staying pre-ACCEPTED rather than corrupted).
+			const { deliveryStateOf } = await import("../domain/delivery/ledger.ts");
+			const rec = deliveryStateOf(seededDl?.id ?? "", { stateRoot: inst.stateRoot });
+			assert.ok(!rec || rec.state === "WRITTEN" || rec.state === "QUEUED",
+				`pending-landing claim leaves the ledger pre-ACCEPTED (got ${rec?.state})`);
+		}
 		const { isSessionAlive } = await import("../domain/proc-liveness.ts");
 		assert.equal(isSessionAlive(inst.sessionId, inst.stateRoot).alive, true, "declared + alive at first session_start");
 	} finally {

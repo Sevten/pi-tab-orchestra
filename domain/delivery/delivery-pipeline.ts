@@ -94,6 +94,7 @@ export function snapshotPath(root = resolveStateRoot()): string {
  */
 export function deriveSnapshotRows(events: readonly DeliveryEventEntry[], rebuiltAt: string): DeliverySnapshotFile {
 	const rows = new Map<string, DeliverySnapshotRow>();
+	const corrupt = new Set<string>();
 	for (const e of events) {
 		const id = typeof e.deliveryId === "string" ? e.deliveryId : undefined;
 		if (!id) continue;
@@ -114,8 +115,24 @@ export function deriveSnapshotRows(events: readonly DeliveryEventEntry[], rebuil
 			rows.set(id, row);
 			continue;
 		}
+		// Poison guard (C-fix, U2 follow-up 2026-12-10): a transition whose
+		// `from` does not match the current replayed state is a corrupt chain
+		// (the first-night 00e30f: stray WRITTEN->ACCEPTED claim faces on a
+		// QUEUED birth). The naive `if (to) row.state = to` swallowed them and
+		// MOVED the row off QUEUED - which permanently disqualified the drain's
+		// expiry check (the entry outlived its 4h window for 7h+). Corruption
+		// freezes the row at its last legal state: judgment reads the truth,
+		// repair goes through the sanctioned writer (seal/expiry), never a
+		// silent state jump.
+		if (from !== undefined && to !== undefined && from !== row.state) {
+			corrupt.add(id);
+			continue;
+		}
+		void 0;
 		if (to) row.state = to;
 	}
+	// Corrupt rows stay frozen at their last legal state (kept above).
+	lastCorruptChainIds = corrupt;
 	return {
 		v: SNAPSHOT_VERSION,
 		rebuiltAt,
@@ -320,6 +337,27 @@ export interface DrainOutcome {
  * (message/steer, no gate), execute, and advance. Nothing here probes any
  * worker's runtime state; nothing here blocks on LLMs.
  */
+/**
+ * C-fix (U2 follow-up): corrupt-chain detection for the drain. A chain is
+ * corrupt when any transition departs a state the replay is not in (the
+ * reducer's corruption face, here re-derived cheaply from the raw events
+ * feeding this snapshot). Such rows are frozen (see deriveSnapshotRows) and
+ * the drain must not expire/execute them - repair is a sanctioned writer.
+ */
+function isCorruptChain(rows: readonly DeliverySnapshotRow[], id: string): boolean {
+	// Cheap face: a row whose snapshot state cannot be reached by chaining the
+	// birth -> transitions is flagged by the state machine's replay; the
+	// pipeline derive keeps the row but loses the flag, so re-run the reducer.
+	// Kept event-driven (no IO): the caller passes the events it already read.
+	return corruptChainIds().has(id);
+}
+
+/** Module-level set rebuilt by deriveSnapshotRows (same process, one pass). */
+let lastCorruptChainIds: Set<string> = new Set();
+function corruptChainIds(): Set<string> {
+	return lastCorruptChainIds;
+}
+
 export async function drainDeliveries(deps: DrainDeps): Promise<DrainOutcome> {
 	const stateRoot = deps.stateRoot ?? resolveStateRoot();
 	const snap = rebuildDeliverySnapshot({ stateRoot });
@@ -333,6 +371,13 @@ export async function drainDeliveries(deps: DrainDeps): Promise<DrainOutcome> {
 		// than the expire window transitions QUEUED -> EXPIRED with reason
 		// "queue-timeout"; the entry leaves the queue (snapshot state moves) and
 		// the board change key flips (the line disappears, PM is woken).
+		// C-fix (U2 follow-up 2026-12-10): a CORRUPT chain (stray transitions
+		// that do not chain legally from the birth - production 00e30f had three
+		// WRITTEN->ACCEPTED claim faces on a QUEUED birth) is never auto-expired
+		// by the drain: its truth needs the sanctioned writer (seal/expiry with
+		// an accurate reason), not a timed side effect that would paper over the
+		// corruption. Freezing it keeps the diagnosis visible until repaired.
+		if (isCorruptChain(snap.entries, row.id)) continue;
 		const bornMs = Date.parse(row.enqueuedAt);
 		if (Number.isFinite(bornMs) && now() - bornMs > expireMs) {
 			advanceDelivery(row.id, "QUEUED", "EXPIRED", "agent:drain", {

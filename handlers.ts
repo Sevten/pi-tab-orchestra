@@ -122,7 +122,7 @@ import {
 } from "./domain/violation-state.ts";
 import { deliverOnSettle, findOriginSessionFile, selfDeliverSuppressed } from "./delivery/delivery.ts";
 import { homedir } from "node:os";
-import { processDownlinkTx, writeConfirmMarker, writeRevokeMarker, downlinkAlreadyInjected, messageTextInEntries } from "./delivery/downlink-transaction.ts";
+import { processDownlinkTx, writeConfirmMarker, writeRevokeMarker, messageTextInEntries } from "./delivery/downlink-transaction.ts";
 import { recordDeliveryTransition } from "./domain/delivery/ledger.ts";
 import { deliveryState } from "./domain/delivery/delivery-pipeline.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
@@ -159,8 +159,9 @@ import {
 	formatDownlinkMessage,
 	listDownlinksFor,
 	parseDownlinkEnv,
-	takeDownlink,
 } from "./delivery/downlink.ts";
+import { filePath as downlinkFilePath, type DownlinkEnvelope } from "./core/tab-env.ts";
+import { discardDownlink } from "./delivery/downlink.ts";
 import { startWatchdog, type WatchdogHandle } from "./watchdog/watchdog.ts";
 import { backfillOwnIdentity, emitBackfillEvent, renameOwnWindowToLabel, selfClaimRow } from "./domain/role-identity-backfill.ts";
 import { RoleGateVisibilityCounter, resolveRoleGateVisibilityN, ROLE_GATE_VISIBILITY_HINT } from "./domain/role-gate-visibility.ts";
@@ -812,6 +813,115 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		} as never);
 	};
 
+	/**
+	 * claimDownlinkTx - the ONE downlink claim/injection face (A-fix, U2
+	 * follow-up 2026-12-10). Startup claim (session_start) and poll tick
+	 * (onDownlink) both run through processDownlinkTx; the WRITTEN->ACCEPTED
+	 * transition is written ONLY after the transaction consumed the delivery
+	 * (injection confirmed, file removed, or the landed/confirmed branch
+	 * proved the fact). The ledger never runs ahead of the fact (design
+	 * DELIVERY-LOOP §2): the old input-observer face wrote ACCEPTED at pi's
+	 * enqueue moment while the injection could still silently fail, leaving
+	 * phantom ACCEPTED chains stuck past every SLA (first-night evidence:
+	 * 001f56 / 00a1e7 / 00c8ff). `by` records which claim face ran.
+	 */
+	const claimDownlinkTx = (
+		dl: DownlinkEnvelope,
+		dir: string,
+		opts: { by: "session_start-claim" | "worker:poll-claim" },
+	): "consumed" | "retry" => {
+		let txState: "consumed" | "retry";
+		try {
+			txState =
+				processDownlinkTx(dl, {
+					getEntries: () => (s.lastCtx?.sessionManager.getEntries() as EntryLike[] | undefined) ?? [],
+					inject: (envelope) =>
+						// The accept marker line stays in the payload for the landed-scan
+						// provenance (the ledger transition itself is written by THIS face,
+						// after consumption - not by an input observer).
+						piSendStale(() => pi.sendUserMessage(`${formatDownlinkMessage(envelope)}\n\n[delivery accept:${envelope.id}]`, { deliverAs: "followUp" })),
+					appendConfirm: (id) => piSendStale(() => writeConfirmMarker(pi, id)),
+					discard: () => discardDownlink(dir, dl.id), // confirmed consume deletes the queue file
+					pending: () => existsSync(downlinkFilePath(dir, dl.id)),
+					mayReinject: () => {
+						const c = s.lastCtx;
+						if (!c) return false;
+						try {
+							return Boolean(c.isIdle() && !(c.hasPendingMessages?.() ?? false));
+						} catch {
+							return false; // ctx issue: never reinject (file kept, no loss)
+						}
+					},
+					// Bug B (2026-12-09): the ledger is the truth of "already taken".
+					ledgerState: () => {
+						try {
+							return deliveryState(dl.id, resolveStateRoot()).state;
+						} catch {
+							return "QUEUED"; // ledger blind: entries-based behavior
+						}
+					},
+					emit: (ev) => emitEvent(ev as never, { stateRoot: resolveStateRoot() }),
+				}).state === "consumed"
+					? "consumed"
+					: "retry";
+		} catch (err) {
+			// Stale-ctx self-retire (zombie poller unit): rethrow so the poll face
+			// can retire; the startup claim surface has no poller to retire.
+			const msg = err instanceof Error ? err.message : String(err);
+			if (msg.includes(STALE_CTX_MARK)) throw err;
+			debugLog("[pi-tab-orchestra mailbox]", `downlink tx failed (${dl.id}): ${msg}`);
+			return "retry";
+		}
+		// Claim = injection is one act (design 5.1): the ACCEPTED transition only
+		// when the tx CONSUMED the delivery (injection confirmed / landed-
+		// proven). A retry (injection refused, turn in progress, awaiting
+		// landing) leaves the ledger pre-ACCEPTED: the ledger never runs ahead
+		// of the fact (design DELIVERY-LOOP §2). Idempotent: pre-ACCEPTED only.
+		if (txState === "consumed") {
+			try {
+				const { state } = deliveryState(dl.id, resolveStateRoot());
+				if (state === "QUEUED" || state === "WRITTEN") {
+					recordDeliveryTransition(
+						{ deliveryId: dl.id, from: "WRITTEN", to: "ACCEPTED", by: opts.by, direction: "down", kind: "downlink" },
+						{ stateRoot: resolveStateRoot() },
+					);
+				}
+			} catch { /* ledger unavailable: the landed faces below still work */ }
+		}
+		return txState;
+	};
+
+	/**
+	 * settleLandedInTick - the LANDED->SETTLED face, driven by the poll tick
+	 * (B-fix, U2 follow-up 2026-12-10). The old agent_start scan keyed off the
+	 * in-memory downlinkAcceptIndex, which is lost on every reload; production
+	 * chains then stalled in ACCEPTED for hours (first-night evidence). Here
+	 * the facts are re-derived every tick: ledger replay state + session
+	 * entries. The ledger transition follows the fact (text in entries),
+	 * never ahead of it (design DELIVERY-LOOP §2).
+	 */
+	const settleLandedInTick = (dl: DownlinkEnvelope): void => {
+		try {
+			const { state } = deliveryState(dl.id, resolveStateRoot());
+			if (state !== "ACCEPTED" && state !== "LANDED") return;
+			const entries = (s.lastCtx?.sessionManager.getEntries() as EntryLike[] | undefined) ?? [];
+			const rec = dl.text && dl.text.trim() ? `${dl.text}\n\n[delivery accept:${dl.id}]` : undefined;
+			if (!rec || !messageTextInEntries(entries, rec, 0)) return;
+			if (state === "ACCEPTED") {
+				recordDeliveryTransition(
+					{ deliveryId: dl.id, from: "ACCEPTED", to: "LANDED", by: "worker:landed-scan", direction: "down", kind: "downlink" },
+					{ stateRoot: resolveStateRoot() },
+				);
+			}
+			recordDeliveryTransition(
+				{ deliveryId: dl.id, from: "LANDED", to: "SETTLED", by: "worker:settle-scan", direction: "down", kind: "downlink" },
+				{ stateRoot: resolveStateRoot() },
+			);
+		} catch (err) {
+			debugLog("[pi-tab-orchestra mailbox]", `landed settle scan failed (${dl.id}): ${err instanceof Error ? err.message : String(err)}`);
+		}
+	};
+
 	pi.on("session_start", async (event, ctx) => {
 		const newSid = ctx.sessionManager.getSessionId();
 		// 进程内同窗轮换铁证（2026-11-23 三修②）：覆写前暂存旧会话 id——backfill
@@ -1354,24 +1464,12 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// in production but the env-resolved dir is the dispatch truth.
 		if (s.mySessionId) {
 			for (const dl of listDownlinksFor(dlDir, s.mySessionId)) {
-				// 注入痕迹去重（2026-11-21 双投修复单）：fresh spawn 的 session_start
-				// claim 可能与上一个实例的 origin-poll 注入竞态——poll 注入成功但
-				// 未核销时队列文件故意保留（injected-await-confirm），claim 若不查
-				// 痕迹就会把同封 downlink 再注一次（真机实证：条目 7d6205e0/588606e7）。
-				// pending/confirm/正文落地任一在即跳过（skip-claimed-injected），
-				// 由 poll 层事务收口；仅当痕迹全无时才 claim 注入。
-				const entries = ctx.sessionManager.getEntries() as EntryLike[];
-				if (downlinkAlreadyInjected(entries, dl.id, dl.text)) {
-					emitEvent(
-						{ type: "downlink", subtype: "skip", sessionId: dl.targetSessionId, tab: dl.sender.label, downlinkId: dl.id, by: "session_start-claim", note: "already-injected-skip" },
-						{ stateRoot: resolveStateRoot() },
-					);
-					continue;
-				}
-				const taken = takeDownlink(dlDir, dl.id);
-				if (taken) {
-					piSend(() => pi.sendUserMessage(`${formatDownlinkMessage(taken)}\n\n[delivery accept:${taken.id}]`, { deliverAs: "followUp" }));
-				}
+				// A-fix (U2 follow-up, 2026-12-10): the startup claim runs through the
+				// SAME transactional face as the poll tick (claimDownlinkTx below).
+				// The old inline path let the pi `input` observer write ACCEPTED at
+				// enqueue time while the injection call itself could silently fail -
+				// the ledger ran ahead of the fact. One injection path for both faces.
+				claimDownlinkTx(dl, dlDir, { by: "session_start-claim" });
 			}
 		}
 
@@ -1430,35 +1528,16 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			const routed = await routeInteractiveInput(event.text, ctx);
 			if (routed) return routed;
 		}
-	// DSM M3 ACCEPTED face (pure observer merged into THIS handler: pi input
-	// handlers registered later override earlier returns - a second handler
-	// returning undefined would erase a handled verdict). dl-pending is
-	// retired: ACCEPTED is an event-ledger fact via the `input` event
-	// (source === "extension"; evidence: docs/archive/dsm-input-event-timing.md).
-	if (event.source === "extension") {
-		const acceptMatch = /\[delivery accept:([A-Za-z0-9._-]+)\]/.exec(event.text);
-		if (acceptMatch) {
-			const acceptId = acceptMatch[1] as string;
-			try {
-				const entries = ctx.sessionManager.getEntries() as EntryLike[];
-				s.downlinkAcceptIndex = s.downlinkAcceptIndex ?? {};
-				s.downlinkAcceptText = s.downlinkAcceptText ?? {};
-				if (s.downlinkAcceptIndex[acceptId] === undefined) {
-					s.downlinkAcceptIndex[acceptId] = entries.length;
-					s.downlinkAcceptText[acceptId] = event.text;
-				}
-				// Claim = injection is one act (design 5.1): WRITTEN -> ACCEPTED in one
-				// event, by the claim path (`by` records which face accepted it). The
-				// accept marker only fires once per id (downlinkAcceptIndex dedupe),
-				// so no extra backoff is needed here.
-				recordDeliveryTransition(
-					{ deliveryId: acceptId, from: "WRITTEN", to: "ACCEPTED", by: "worker:input-hook", direction: "down", kind: "downlink" },
-					{ stateRoot: resolveStateRoot() },
-				);
-			} catch (err) {
-				debugLog("[pi-tab-orchestra]", `downlink accept transition failed: ${err instanceof Error ? err.message : String(err)}`);
-			}
-		}
+	// A-fix (U2 follow-up, 2026-12-10): the input observer no longer writes the
+	// ACCEPTED transition. The pi `input` event fires at ENQUEUE time (evidence:
+	// docs/archive/dsm-input-event-timing.md) - writing ACCEPTED there recorded
+	// the claim before the injection was confirmed, and a silent injection
+	// failure left phantom ACCEPTED chains the landed scan could never settle
+	// (first-night evidence: dl-001f56 / 00a1e7 / 00c8ff). ACCEPTED is now
+	// written ONLY by claimDownlinkTx after the transaction consumed the
+	// delivery; this observer stays purely observational (provenance log).
+	if (event.source === "extension" && /\[delivery accept:([A-Za-z0-9._-]+)\]/.test(event.text)) {
+		debugLog("[pi-tab-orchestra]", `extension input with accept marker observed (enqueue-time; ledger is claimDownlinkTx's job): ${event.text.slice(-60)}`);
 	}
 		// 任何来路的消息（人打/注入）都算活动：自退计时重置
 		s.idleWatchdog?.touch();
@@ -1712,66 +1791,12 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	// accept-time index for the accepted text; landed -> LANDED transition.
 	// The settle (dl-confirm + file delete) stays with the poll tick (fact ->
 	// ledger, never ahead).
-	pi.on("agent_start", (_event, ctx) => {
-		try {
-			const entries = ctx.sessionManager.getEntries() as EntryLike[];
-			const accept = s.downlinkAcceptIndex ?? {};
-			const texts = s.downlinkAcceptText ?? {};
-			// Bug C recovery face (2026-12-09): pre-fix deliveries stuck in
-			// ACCEPTED/LANDED with the text already in entries settle here too —
-			// the replay state (not the in-memory index) decides.
-			for (const [id] of Object.entries(accept)) {
-				try {
-					const { state } = deliveryState(id, resolveStateRoot());
-					if (state !== "LANDED" && state !== "ACCEPTED") continue;
-					const rec: string | undefined = texts[id];
-					if (!rec) continue;
-					if (!messageTextInEntries(entries, rec, 0)) continue;
-					if (state === "ACCEPTED") {
-						recordDeliveryTransition(
-							{ deliveryId: id, from: "ACCEPTED", to: "LANDED", by: "worker:landed-scan", direction: "down", kind: "downlink" },
-							{ stateRoot: resolveStateRoot() },
-						);
-					}
-					recordDeliveryTransition(
-						{ deliveryId: id, from: "LANDED", to: "SETTLED", by: "worker:settle-scan", direction: "down", kind: "downlink" },
-						{ stateRoot: resolveStateRoot() },
-					);
-					delete accept[id];
-				} catch (recErr) {
-					debugLog("[pi-tab-orchestra]", `downlink settle recovery failed: ${recErr instanceof Error ? recErr.message : String(recErr)}`);
-				}
-			}
-			for (const [id, fromIdx] of Object.entries(accept)) {
-				if (fromIdx < 0) continue;
-				const rec: string | undefined = texts[id];
-				if (!rec) continue;
-				if (messageTextInEntries(entries, rec, fromIdx)) {
-					recordDeliveryTransition(
-						{ deliveryId: id, from: "ACCEPTED", to: "LANDED", by: "worker:landed-scan", direction: "down", kind: "downlink" },
-						{ stateRoot: resolveStateRoot() },
-					);
-					delete accept[id];
-					// Bug C (DSM addendum, 2026-12-09): LANDED → SETTLED is the only
-					// normal terminal path and had NO production writer — every
-					// normally-completed delivery lingered in ACCEPTED past the SLA
-					// and turned the stall query into permanent noise. The fact
-					// (landed text in entries) is already in hand here; the ledger
-					// settle follows it in the same scan (never ahead).
-					try {
-						recordDeliveryTransition(
-							{ deliveryId: id, from: "LANDED", to: "SETTLED", by: "worker:settle-scan", direction: "down", kind: "downlink" },
-							{ stateRoot: resolveStateRoot() },
-						);
-					} catch (settleErr) {
-						debugLog("[pi-tab-orchestra]", `downlink settle transition failed: ${settleErr instanceof Error ? settleErr.message : String(settleErr)}`);
-					}
-				}
-			}
-		} catch (err) {
-			debugLog("[pi-tab-orchestra]", `downlink landed scan failed: ${err instanceof Error ? err.message : String(err)}`);
-		}
-	});
+	// B-fix (U2 follow-up, 2026-12-10): the agent_start LANDED/SETTLED scan is
+	// RETIRED. It keyed off the in-memory downlinkAcceptIndex - lost on reload -
+	// so chains stalled in ACCEPTED past the SLA (first-night evidence). The
+	// settle face now runs in the poll tick (settleLandedInTick): durable facts
+	// only (ledger replay + session entries), one code path, reload-safe.
+
 	// M3 传声筒计数（补录六十二拍板，信息层——红线：永不进 watchdog 告警五信号）：
 	// 回旦结束时结算：本回旦内无用户消息 → 计一回合；有用户消息穿插 → 窗口重开
 	// （rounds 归零、标记在场）。达阈值（同项目往返 ≥3 且穿插在场）注入一次性
@@ -2192,77 +2217,20 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// §2.1/§8-9：本会话作为 tab 收到的下行消息（任务书/追加任务）
 		// 立即注入为用户回合；上行投递仍在 onMail。
 		onDownlink(dl) {
-			// 派遣上下文回带单②（2026-11-25）：轮询路径认领即登记，settle 回执盖 inReplyTo。
+			// Dispatch-context echo unit: record the claimed downlink id (settle
+			// receipts stamp inReplyTo).
 			s.lastClaimedDownlinkId = dl.id;
-			// Injection FIRST (hard discipline, order lock unchanged) + transactional
-			// injection (2026-11-20 incident): "consumed" deletes the queue file (mailbox
-			// tick); "retry" = file kept
-			// 下一 tick 幂等重注入（downlinkId 去重防双投，mayReinject 门防
-			// 队列重复灌副本）。注入失败/被 compaction 吞不再永久丢失。
-			// 注入仍是本回调第一件事：任何前置工作抛错或阻塞 = 注入被拖住，
-			// 早期版本把版本检测插在这里（同步 fork git）曾造成该故障。
+			// A-fix (U2 follow-up): the poll claim runs through the SAME tx face as
+			// the startup claim (claimDownlinkTx). Stale-ctx self-retire preserved:
+			// a stale runtime must stop ticking instead of looping retries.
 			let txState: "consumed" | "retry";
 			try {
-				txState =
-					processDownlinkTx(dl, {
-						getEntries: () => (s.lastCtx?.sessionManager.getEntries() as EntryLike[] | undefined) ?? [],
-						inject: (envelope) =>
-							// DSM M3: append the accept marker so the `input` observer can
-							// pin this delivery id's ACCEPTED transition (and the accept-time
-							// entries index for the LANDED scan). The marker is machine noise
-							// to the LLM (single bracketed line, below the payload).
-							piSendStale(() => pi.sendUserMessage(`${formatDownlinkMessage(envelope)}\n\n[delivery accept:${envelope.id}]`, { deliverAs: "followUp" })),
-						appendConfirm: (id) => piSendStale(() => writeConfirmMarker(pi, id)),
-						discard: () => {}, // 删除由 mailbox tick 在 consumed 后执行
-						pending: () => true, // 文件仍在（tick 正在处理它）；重注入去重靠 pending 标记 + mayReinject 门
-						mayReinject: () => {
-							const c = s.lastCtx;
-							if (!c) return false;
-							try {
-								return Boolean(c.isIdle() && !(c.hasPendingMessages?.() ?? false));
-							} catch {
-								return false; // ctx 异常：宁可不重注入（文件还在，不丢）
-							}
-						},
-						// Bug B (2026-12-09): the ledger is the truth of "already taken".
-						ledgerState: () => {
-							try {
-								return deliveryState(dl.id, resolveStateRoot()).state;
-							} catch {
-								return "QUEUED"; // ledger blind: entries-based behavior
-							}
-						},
-						emit: (ev) => emitEvent(ev as never, { stateRoot: resolveStateRoot() }),
-					}).state === "consumed"
-						? "consumed"
-						: "retry";
-
-			// DSM M3 ACCEPTED face (AFTER the injection - order lock): the worker
-			// extension took this delivery off the mailbox and injected it. The claim
-			// and the injection are one act (design 5.1): WRITTEN -> ACCEPTED in one
-			// event (retired CLAIMED stay; `by` names the claim path).
-			// Bug B (DSM addendum, 2026-12-09): the event ledger is a LEDGER, not a
-			// log — the same transition is written once. The injection wait period
-			// (turn in progress) re-enters this tick every poll (3s): only write the
-			// accept when the replay state is still pre-ACCEPTED.
-			try {
-				const { state } = deliveryState(dl.id, resolveStateRoot());
-				if (state === "QUEUED" || state === "WRITTEN") {
-					recordDeliveryTransition(
-						{ deliveryId: dl.id, from: "WRITTEN", to: "ACCEPTED", by: "worker:poll-claim", direction: "down", kind: "downlink" },
-						{ stateRoot: resolveStateRoot() },
-					);
-				}
-			} catch { /* ledger unavailable: the LANDED faces below still work */ }
+				txState = claimDownlinkTx(dl, s.mailboxDir, { by: "worker:poll-claim" });
 			} catch (err) {
-				// 僵尸自毙（2026-11-21 修复单）：processDownlinkTx 的 getEntries 等
-				// 访问旧 ctx 抛 stale 特征错 = 本实例的运行时已被替换，继续 tick
-				// 只会反复 retry 并终态吞文件。自 retire（停轮询器），留 debugLog；
-				// 文件保留，由复活后的新实例（session_start 重绑）接管注入。
 				const msg = err instanceof Error ? err.message : String(err);
 				if (msg.includes(STALE_CTX_MARK)) {
-					// 自毙优先于事件落盘（2026-11-21 修复单实测修正）：emit 若抛错
-					// 不能阻止 retire——否则僵尸只留日志不停 tick。先停再说，事件尽力而为。
+					// Self-retire beats event writes (unit ruling): stop first, then
+					// emit best-effort. The file stays for the revived new instance.
 					debugLog(
 						"[pi-tab-orchestra mailbox]",
 						`stale-ctx injected failure — retiring zombie poller (downlink ${dl.id} left for next runtime)`,
@@ -2281,11 +2249,17 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				}
 				throw err;
 			}
-			// 陈旧进程可检测（补录四十，进程内、无外部探针）：注入之后再比版本指纹。
-			// 该调用内部 setImmediate + 全 try/catch，绝不阻塞/抛出投递路径。
+			// Stale-process detectability (unit 40, in-process, no external probes):
+			// compare the version fingerprint after the injection. Fire-and-forget.
 			reportDownlinkVersionDrift(dl, {
 				notify: (msg) => notifyQuiet(s.lastCtx, msg, "warning"),
 			});
+			// B-fix (U2 follow-up): the settle face runs IN THE SAME TICK. The old
+			// agent_start scan keyed off an in-memory accept index - lost on reload,
+			// so LANDED/SETTLED stopped advancing and chains stalled in ACCEPTED for
+			// hours (first-night evidence). The ledger + session entries are both
+			// durable facts here; never ahead of them (design DELIVERY-LOOP §2).
+			settleLandedInTick(dl);
 			return txState;
 		},
 		onTxEvent(ev) {

@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeTmux } from "../infra/tmux-adapter.ts";
 import { execFileSync } from "node:child_process";
-import { assertProductionRegistryUnchanged, productionRegistryRowCount } from "./e2e-isolation.ts";
+import { assertProductionRegistryUnchanged, productionRegistryRowCount, assertProductionLedgerUnchanged, productionDeliveryIds } from "./e2e-isolation.ts";
 
 // Event + state isolation (2026-12-09): e2e fabrications must never reach the
 // production state root (the dl-birth-unit leak taught this the hard way).
@@ -30,6 +30,11 @@ async function main() {
 	// Forensics F3 teardown guard: the production registry row count must be
 	// unchanged across this run (spawned windows carry the isolated state root).
 	const prodRowsBefore = productionRegistryRowCount();
+	// D-fix (U2 follow-up): the caller-side dispatch face (enqueue/ledger/queue
+	// of THIS process) is isolated by the state-root override at the top; the
+	// teardown assertion proves it - the production delivery ledger gains no
+	// new ids even when the harness drives a real dispatch.
+	const prodDeliveryIdsBefore = productionDeliveryIds();
 	// 1. Fresh session file via the same path dispatch.ts uses (clean mode).
 	const sm = SessionManager.create(REPO);
 	sm.appendSessionInfo("e2e tab smoke");
@@ -90,8 +95,9 @@ async function main() {
 	if (decl.currentSession !== snap.sessionId) throw new Error("U1 smoke: proc declaration does not point at the spawned session");
 	console.log("U1 smoke: spawned tab declared + alive (session", snap.sessionId.slice(0, 8), "pid", snap.pid, ")");
 
-	// 6. Production-registry leak guard (must hold after every assertion).
+	// 6. Production leak guards (must hold after every assertion).
 	assertProductionRegistryUnchanged(prodRowsBefore);
+	assertProductionLedgerUnchanged(prodDeliveryIdsBefore);
 
 	// 7. Cleanup.
 	await tmux.killTab(spawn.windowId);
