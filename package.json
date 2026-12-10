@@ -12,8 +12,7 @@
 	"main": "index.ts",
 	"scripts": {
 		"test": "NODE_ENV=test PI_PPS_EVENTS_PROJECT=test-junk PI_PPS_EVENTS_FSYNC_MS=0 PI_TAB_ORCHESTRA_STATE_ROOT=\"$(mktemp -d)\" node --test --test-timeout=120000 test/*.test.ts",
-		"smoke": "npx tsx scripts/run-smoke.ts",
-		"publish:github": "node --experimental-strip-types scripts/publish-github.ts"
+		"smoke": "npx tsx scripts/run-smoke.ts"
 	},
 	"pi": {
 		"extensions": [
