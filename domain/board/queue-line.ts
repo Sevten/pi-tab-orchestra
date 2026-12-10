@@ -31,8 +31,8 @@ export function queueWaitLabel(ms: number): string {
  * 2026-12-10): the fallback is the machine fact, not a copy of the blocker
  * text - the production birth event always carries a reason, so an undefined
  * one means the fact was lost upstream; showing "reason unknown" keeps the
- * two fields distinct (the old "目录被占" fallback duplicated the blocker
- * label and produced "等 目录被占（目录被占）").
+ * two fields distinct (the old fallback duplicated the blocker label's
+ * text, so a lost reason rendered the blocker copy twice on one line).
  */
 function reasonLabel(reason: string | undefined): string {
 	if (reason === "busy") return "忙";
@@ -78,8 +78,8 @@ const out: QueueRowRender[] = [];
 		const fact = facts.get(r.id);
 		// E-fix (U2 follow-up): `behind` is the blocker's tab reference from the
 		// birth event; when the fact is missing the fallback must not duplicate
-		// the reason text (production line: "等 目录被占（目录被占）"). A lost
-		// blocker fact renders as the explicit unknown marker.
+		// the reason text (production used to render the blocker copy twice on
+		// one line). A lost blocker fact renders as the explicit unknown marker.
 		const behind = typeof fact?.behind === "string" ? fact.behind : "未知阻挡者";
 		const reason = typeof fact?.reason === "string" ? fact.reason : undefined;
 		const bornMs = Date.parse(r.enqueuedAt);
