@@ -51,7 +51,10 @@ const PRIVATE_PATHS = [
 ];
 
 function git(dir: string, args: string[], env?: Record<string, string>): string {
-	return execFileSync("git", args, { cwd: dir, encoding: "utf8", env: env ? { ...process.env, ...env } : process.env });
+	// PATH must include ~/.local/bin: git-filter-repo is a pip --user install,
+	// not on every process's default PATH.
+	const path = `${process.env["HOME"]}/.local/bin:${process.env["PATH"] ?? ""}`;
+	return execFileSync("git", args, { cwd: dir, encoding: "utf8", env: { ...process.env, PATH: path, ...(env ?? {}) } });
 }
 
 function main(): void {
