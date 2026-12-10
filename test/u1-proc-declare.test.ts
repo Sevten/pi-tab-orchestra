@@ -49,6 +49,12 @@ async function boot(opts?: { breakDeclare?: boolean; seedForeignLiveLock?: boole
 	const prevMail = process.env[MAILBOX_DIR_ENV_VAR];
 	const prevInterval = process.env[MAILBOX_INTERVAL_ENV_VAR];
 	const prevRegistry = process.env.PI_TAB_ORCHESTRA_REGISTRY;
+	// A live PI_TAB_ORCHESTRA_DOWNLINK env (this process may itself be a dispatched
+	// tab) would win the dlDir resolution at session_start and send the claim to a
+	// different mailbox - the seeded task book would never be consumed. Clear it
+	// for the boot, restore it at teardown.
+	const prevDownlink = process.env["PI_TAB_ORCHESTRA_DOWNLINK"];
+	delete process.env["PI_TAB_ORCHESTRA_DOWNLINK"];
 	process.env.PI_TAB_ORCHESTRA_STATE_ROOT = stateRoot;
 	process.env[MAILBOX_DIR_ENV_VAR] = mailbox;
 	process.env[MAILBOX_INTERVAL_ENV_VAR] = "1000";
@@ -144,6 +150,7 @@ async function boot(opts?: { breakDeclare?: boolean; seedForeignLiveLock?: boole
 			if (prevMail === undefined) delete process.env[MAILBOX_DIR_ENV_VAR]; else process.env[MAILBOX_DIR_ENV_VAR] = prevMail;
 			if (prevInterval === undefined) delete process.env[MAILBOX_INTERVAL_ENV_VAR]; else process.env[MAILBOX_INTERVAL_ENV_VAR] = prevInterval;
 			if (prevRegistry === undefined) delete process.env.PI_TAB_ORCHESTRA_REGISTRY; else process.env.PI_TAB_ORCHESTRA_REGISTRY = prevRegistry;
+			if (prevDownlink === undefined) delete process.env["PI_TAB_ORCHESTRA_DOWNLINK"]; else process.env["PI_TAB_ORCHESTRA_DOWNLINK"] = prevDownlink;
 			rmSync(stateRoot, { recursive: true, force: true });
 			rmSync(mailbox, { recursive: true, force: true });
 		},
