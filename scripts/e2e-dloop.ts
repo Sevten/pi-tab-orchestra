@@ -30,6 +30,7 @@ import { filePath as downlinkPath } from "../core/tab-env.ts";
 // state root. The spawned tab inherits this env (see envJson below).
 const TMP = mkdtempSync(join(tmpdir(), "pps-e2e-"));
 process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] = TMP;
+process.env["PI_TAB_ORCHESTRA_REGISTRY"] = join(TMP, "tabs.json");
 process.env["PI_PPS_EVENTS_PROJECT"] = "e2e-dloop-junk";
 
 const REPO = process.cwd();

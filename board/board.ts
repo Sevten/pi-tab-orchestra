@@ -27,6 +27,7 @@ import { debugLog, debugLogger } from "../core/debug.ts";
 import { notifyQuiet, textResult } from "../core/ui-util.ts";
 import { RoleGateVisibilityCounter, resolveRoleGateVisibilityN, ROLE_GATE_VISIBILITY_HINT as ROLE_GATE_HINT } from "../domain/role-gate-visibility.ts";
 import { createUnifiedCompaction } from "../domain/unified-compaction.ts";
+import { settleStaleAccepted } from "../domain/stale-settle.ts";
 import { buildOwnershipModel, rowSessionIdOf, type WindowOwnershipModel } from "../domain/window-ownership.ts";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -2220,6 +2221,13 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 60m, PI_PPS_EVENT_PROBE_MS to override; 0 = off). A failed write->readback
 		// surfaces as a degraded note on the board header (no new watchdog signal).
 		maybeRunEventProbe();
+		// Closeout 0d (2026-12-10): stale-ACCEPTED sweep — re-derive LANDED/SETTLED
+		// from durable facts (event blob + target session file) for chains whose
+		// carrier file is already gone (the poll-keyed settle face can never see
+		// them again). Durable-facts-only derivation, never ahead of the fact.
+		try {
+			settleStaleAccepted({});
+		} catch { /* sweep never breaks the tick; failures recorded by the module */ }
 		// budget 持久化单（2026-12-08）：同款 mtime 低频重读——其他进程 /budget 写盘
 		//（budget.json）后本进程 ≤1 tick 可见。
 		refreshBudgetOverrideFromDisk();
