@@ -298,6 +298,10 @@ export function buildSelfClaimRow(facts: {
 		project: facts.cwd,
 		sessionId: facts.sessionId,
 		...(facts.sessionFile ? { sessionFile: facts.sessionFile } : {}),
+		// self-claim: the window's own pi process is the creator, but that is
+		// self-reported (not first-hand from a creation path) — the creator
+		// fact stays honest: unknown (protected from origin-side close).
+		createdBy: { kind: "unknown" as const, sessionId: facts.sessionId },
 		manual: true,
 		type: "auto-adopted",
 		role: "worker" as const,

@@ -510,7 +510,9 @@ export async function dispatchToTab(
 		project: projectOf(plan.targetCwd) ?? hubRootOf(plan.targetCwd),
 		cwd: plan.targetCwd,
 		sessionFile: prepared.file,
-		...(deps.manual ? { manual: true } : {}),
+		...(deps.manual
+			? { manual: true, createdBy: { kind: "user" as const, ...(deps.origin.sessionId ? { sessionId: deps.origin.sessionId } : {}) } }
+			: { createdBy: { kind: "origin" as const, ...(deps.origin.sessionId ? { sessionId: deps.origin.sessionId } : {}) } }),
 		...(!deps.manual && dispatchIdentity
 			? {
 					...dispatchIdentity,

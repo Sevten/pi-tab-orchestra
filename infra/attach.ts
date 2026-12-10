@@ -81,6 +81,9 @@ export function buildAttachedRecord(
 		sessionId,
 		...(sessionFile ? { sessionFile } : {}),
 		type: "attached",
+		// /attach is a user-initiated re-adoption of a window the user opened
+		// themselves — first-hand user evidence for the creator fact.
+		createdBy: { kind: "user" as const, sessionId },
 		createdAt: now,
 	};
 }

@@ -530,20 +530,20 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 				piArgs: buildReopenPiArgs(resolved.file),
 			});
 			if (!spawn.ok || !physicalKeyOf(spawn)) return textResult(`Error: ${spawn.message}`);
-			// 默认纳管（manual 语义：可见可监督，无 origin/回执契约）；env 可关。
-			const managed = process.env.PI_PPS_REOPEN_MANAGED !== "0";
-			if (managed) {
-				registry.upsert({
-					// row construction carries the physical key via the Layer-1
-					// controlled exit (gate 2 scan 3)
-					windowId: physicalKeyOf(spawn) ?? "",
-					label,
-					project: params.path,
-					sessionFile: resolved.file,
-					manual: true,
-					createdAt: new Date().toISOString(),
-				});
-			}
+			// Reopen is an origin-created tab (reopen-creator-rights, 2026-12-10):
+			// always registered (visible / supervisable), creator fact written on
+			// the row, but NO report contract (dispatched/reportTarget stay unset).
+			registry.upsert({
+				// row construction carries the physical key via the Layer-1
+				// controlled exit (gate 2 scan 3)
+				windowId: physicalKeyOf(spawn) ?? "",
+				label,
+				project: params.path,
+				sessionFile: resolved.file,
+				manual: true,
+				createdBy: { kind: "origin", sessionId: s.mySessionId },
+				createdAt: new Date().toISOString(),
+			});
 			// 补录五十：版本校验同样覆盖「重开既有会话」——重开的窗最容易按旧 ESM 缓存跑。
 			// 纯读、异步、不抛、每窗只报一次；不参与摆窗成败。
 			startSpawnVersionCheck(
@@ -562,7 +562,8 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 				tab: label,
 				sessionId: sessionIdFromSessionFile(resolved.file),
 				sourceSession: resolved.file,
-				managed,
+				...(s.mySessionId ? { sessionId: s.mySessionId } : {}),
+				managed: true,
 				...(reopenGoal ? { goal: reopenGoal } : {}),
 				by: "origin",
 			});
@@ -576,7 +577,7 @@ ${list}${undisposed.length > 5 ? `\n  …共 ${undisposed.length} 条（完整�
 			return textResult(
 				`Reopened ${reopenRow ? tabRef(reopenRow) : label} in window ${windowDisplayForm(spawnWid, aliveNow, idxByWid)} (${params.path}) with zero messages — ` +
 					`the agent waits at the initial prompt for the user. ` +
-					(managed ? "Registered as manual-managed (visible in /tabs, no report contract)." : "Not registered (PI_PPS_REOPEN_MANAGED=0).") +
+					"Registered (visible in /tabs), creator = this origin (closable by it); no report contract." +
 					(nameBackfilled ? " Session name backfilled to the tab label." : ""),
 				);
 		},

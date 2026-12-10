@@ -154,6 +154,9 @@ export function buildAutoAdoptRecord(window: WindowInfo, now: string): TabRecord
 		project: projectOf(cwd) ?? (cwd.replace(/\/+$/, "").split("/").filter(Boolean).pop() || cwd),
 		...(cwd ? { cwd } : {}),
 		type: "auto-adopted",
+		// ticker adoption has no first-hand evidence of who created the window
+		// (it may be a user-opened pi) — creator fact stays unknown (protected).
+		createdBy: { kind: "unknown" as const },
 		createdAt: now,
 	};
 }

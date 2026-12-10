@@ -455,25 +455,33 @@ test("attachDecision: 非 pi / 本会话 / 死窗 / 不存在 → 显式错误",
 /* ⑧ close 权限翻转 + 理由必填                                          */
 /* ------------------------------------------------------------------ */
 
-test("decideClose: 自动认领行可被关闭（这正是「默认可管理」），但 reason 仍必填", () => {
+test("decideClose: auto-adopted row creator unknown -> protected (default-managed is not closable); reason still required", () => {
+	// buildAutoAdoptRecord has no first-hand creator evidence → kind unknown →
+	// origin-side close is refused (reopen-creator-rights flip, 2026-12-10).
 	const auto = buildAutoAdoptRecord(win({ windowId: "@5", name: "auto" }), "now");
+	assert.equal(auto.createdBy?.kind, "unknown");
 	const noReason = decideClose({ tab: auto, foregroundWindowId: "@1", ownWindowId: "@1", isIdle: true, ledgerStatus: undefined, force: false, reason: "  " });
 	assert.ok(!noReason.ok);
 	assert.match(!noReason.ok && noReason.error, /reason is required/);
 
-	const okIdle = decideClose({ tab: auto, foregroundWindowId: "@1", ownWindowId: "@1", isIdle: true, ledgerStatus: undefined, force: false, reason: "done" });
-	assert.ok(okIdle.ok && okIdle.mode === "graceful" && okIdle.unfinished === false);
-
-	const force = decideClose({ tab: auto, foregroundWindowId: "@1", ownWindowId: "@1", isIdle: false, ledgerStatus: "running", force: true, reason: "stuck" });
-	assert.ok(force.ok && force.mode === "kill" && force.unfinished === true);
+	const denied = decideClose({ tab: auto, foregroundWindowId: "@1", ownWindowId: "@1", isIdle: true, ledgerStatus: undefined, force: false, reason: "done" });
+	assert.ok(!denied.ok);
+	assert.match(!denied.ok && denied.error, /no creator evidence/);
 });
 
-test("decideClose: 老 attached / 手动 / 前台窗 / 本会话 仍拒绝（既有语义不变）", () => {
+test("decideClose: creator-origin rows closable (incl. manual/reopen shape); user/unknown refused", () => {
+	const base = { foregroundWindowId: "@1", ownWindowId: "@1", isIdle: true, ledgerStatus: undefined as undefined, force: false, reason: "x" };
+	const originManual: TabRecord = { windowId: "@5", label: "reopen-row", project: "/p", manual: true, createdBy: { kind: "origin", sessionId: "me" }, createdAt: "now" };
+	const ok = decideClose({ ...base, tab: originManual });
+	assert.ok(ok.ok && ok.mode === "graceful");
+	const userRow: TabRecord = { windowId: "@6", label: "man", project: "/p", manual: true, createdBy: { kind: "user", sessionId: "me" }, createdAt: "now" };
+	assert.match((decideClose({ ...base, tab: userRow }) as { error: string }).error, /created by the user/);
+});
+
+test("decideClose: legacy attached / foreground / own window still refused (semantics unchanged)", () => {
 	const base = { foregroundWindowId: "@1", ownWindowId: "@1", isIdle: true, ledgerStatus: undefined as undefined, force: false, reason: "x" };
 	const attached: TabRecord = { windowId: "@5", label: "att", project: "/p", type: "attached", createdAt: "now" };
 	assert.match((decideClose({ ...base, tab: attached }) as { error: string }).error, /attach authorizes steer\/abort only/);
-	const manual: TabRecord = { windowId: "@6", label: "man", project: "/p", manual: true, createdAt: "now" };
-	assert.match((decideClose({ ...base, tab: manual }) as { error: string }).error, /opened manually/);
 	const auto = buildAutoAdoptRecord(win({ windowId: "@5" }), "now");
 	assert.match((decideClose({ ...base, tab: auto, foregroundWindowId: "@5" }) as { error: string }).error, /foreground window/);
 	assert.match((decideClose({ ...base, tab: auto, foregroundWindowId: "@9", ownWindowId: "@5" }) as { error: string }).error, /own window|foreground/);

@@ -64,6 +64,17 @@ export interface TabRecord {
 	sessionFile?: string;
 	/** True when the tab was opened by the user (manual), not dispatched. */
 	manual?: boolean;
+	/** Creator fact (reopen-creator-rights, 2026-12-10): WHO created this
+	 *  tab — written once at creation by every entry path. kind "origin" =
+	 *  created from a pi session (tab_spawn, tab_reopen, auto-adopt never
+	 *  fabricates it: a window adopted by the ticker without first-hand
+	 *  evidence stays kind "unknown"); "user" = created directly by the
+	 *  user (manual command); "unknown" = no first-hand evidence. This is a
+	 *  FACT, distinct from the report contract (dispatched/reportTarget —
+	 *  a role): close rights follow createdBy, not the contract. Old rows
+	 *  without the field are treated as unknown (fail-closed, stay
+	 *  protected). */
+	createdBy?: { kind: "origin" | "user" | "unknown"; sessionId?: string };
 	/** 派遣形态哨兵（origin-retire 单 2026-12-02）：spawn 派遣路径落 true；取代
 	 *  退役的 originSessionId 作「出生/纪律面」判据（dispatchedForm）。 */
 	dispatched?: boolean;

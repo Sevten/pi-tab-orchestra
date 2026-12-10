@@ -356,3 +356,66 @@ test("dispatchToTab: expectedSilenceMin → tab 进程 env PI_PPS_EXPECTED_SILEN
 		await fs.rm(dir, { recursive: true, force: true });
 	}
 });
+
+/* ------------------------------------------------------------------ */
+/* creator fact on the registry row (reopen-creator-rights 2026-12-10) */
+/* ------------------------------------------------------------------ */
+
+test("dispatchToTab: spawn row carries createdBy origin with the dispatching session id", async () => {
+	const fs = await import("node:fs/promises");
+	const dir = await fs.mkdtemp("/tmp/pps-creator-a-");
+	try {
+		const { dispatchToTab } = await import("../dispatch/dispatch.ts");
+		const registry = openRegistry(`${dir}/tabs.json`);
+		const outcome = await dispatchToTab(
+			{
+				tmux: { spawnTab: async () => ({ ok: true, windowId: "@9", paneId: "%9", message: "" }), sendText: async () => true } as never,
+				registry,
+				tabs: [] as never,
+				origin: { cwd: "/a", sessionId: "origin-s1" },
+				maxTabs: 5,
+				git: noGit,
+				mailboxDir: dir,
+			} as never,
+			plan({ targetCwd: "/proj/creator" }),
+		);
+		assert.equal(outcome.ok, true);
+		const rec = registry.load().find((t) => t.windowId === "@9");
+		assert.deepEqual(rec?.createdBy, { kind: "origin", sessionId: "origin-s1" });
+		// report contract unchanged: dispatched + reportTarget, not createdBy
+		assert.equal(rec?.dispatched, true);
+		assert.equal(rec?.reportTarget, "origin-s1");
+	} finally {
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("dispatchToTab: manual command row carries createdBy user", async () => {
+	const fs = await import("node:fs/promises");
+	const dir = await fs.mkdtemp("/tmp/pps-creator-b-");
+	try {
+		const { dispatchToTab } = await import("../dispatch/dispatch.ts");
+		const registry = openRegistry(`${dir}/tabs.json`);
+		const outcome = await dispatchToTab(
+			{
+				tmux: { spawnTab: async () => ({ ok: true, windowId: "@9", paneId: "%9", message: "" }), sendText: async () => true } as never,
+				registry,
+				tabs: [] as never,
+				origin: { cwd: "/a", sessionId: "user-s1" },
+				maxTabs: 5,
+				git: noGit,
+				mailboxDir: dir,
+				manual: true,
+			} as never,
+			plan({ targetCwd: "/proj/creator2" }),
+		);
+		assert.equal(outcome.ok, true);
+		const rec = registry.load().find((t) => t.windowId === "@9");
+		assert.deepEqual(rec?.createdBy, { kind: "user", sessionId: "user-s1" });
+		assert.equal(rec?.manual, true);
+		assert.equal(rec?.dispatched, undefined);
+		assert.equal(rec?.reportTarget, undefined);
+	} finally {
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});

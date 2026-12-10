@@ -8,7 +8,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { decideClose, quitTabMechanically, cleanupAfterClose, type CloseDecisionInput, type QuitTmux } from "../infra/close.ts";
 
-const tab = { windowId: "@5", label: "api-1", project: "/proj/api", sessionFile: "/x/a.jsonl" };
+// origin-created fixture (close rights follow the creator,
+// reopen-creator-rights): the happy-path close cases all use this.
+const tab = { windowId: "@5", label: "api-1", project: "/proj/api", sessionFile: "/x/a.jsonl", createdBy: { kind: "origin" as const, sessionId: "me" } };
 const base: Omit<CloseDecisionInput, "tab" | "force" | "reason"> = {
 	foregroundWindowId: "@1",
 	ownWindowId: "@2",
@@ -28,16 +30,31 @@ test("tab_close: 非受管窗口拒绝", () => {
 	if (!d.ok) assert.match(d.error, /not a managed tab/);
 });
 
-test("tab_close: 前台/本会话窗口与手动 tab 拒绝", () => {
+test("tab_close: foreground / own-window refused", () => {
 	const fg = decideClose({ ...base, tab: { ...tab, windowId: "@1" }, force: false, reason: "x" });
 	assert.equal(fg.ok, false);
 	if (!fg.ok) assert.match(fg.error, /foreground window/);
 	const own = decideClose({ ...base, tab: { ...tab, windowId: "@2" }, force: true, reason: "x" });
 	assert.equal(own.ok, false);
 	if (!own.ok) assert.match(own.error, /foreground window/);
-	const manual = decideClose({ ...base, tab: { ...tab, manual: true }, force: true, reason: "x" });
+	// user-created tab: protected regardless of the manual flag.
+	const manual = decideClose({ ...base, tab: { ...tab, manual: true, createdBy: { kind: "user", sessionId: "me" } }, force: true, reason: "x" });
 	assert.equal(manual.ok, false);
-	if (!manual.ok) assert.match(manual.error, /manually/);
+	if (!manual.ok) assert.match(manual.error, /created by the user/);
+	// unknown creator (no first-hand evidence, incl. legacy rows without the field): protected.
+	const unknown = decideClose({ ...base, tab: { ...tab, createdBy: { kind: "unknown" } }, force: true, reason: "x" });
+	assert.equal(unknown.ok, false);
+	if (!unknown.ok) assert.match(unknown.error, /no creator evidence/);
+	const legacy = decideClose({ ...base, tab: { windowId: "@6", label: "old" }, force: true, reason: "x" });
+	assert.equal(legacy.ok, false);
+	if (!legacy.ok) assert.match(legacy.error, /no creator evidence/);
+});
+
+test("tab_close: reopen-origin row closable by its origin (creator fact, not the manual flag)", () => {
+	// reopen rows carry manual: true but createdBy origin — closable.
+	const reopen = decideClose({ ...base, tab: { ...tab, manual: true, createdBy: { kind: "origin", sessionId: "me" } }, isIdle: true, ledgerStatus: "running", force: false, reason: "x" });
+	assert.equal(reopen.ok, true);
+	if (reopen.ok) assert.equal(reopen.mode, "graceful");
 });
 
 test("tab_close: attached（/attach 纳管）窗口拒绝——attach 只授权干预不授权处置", () => {

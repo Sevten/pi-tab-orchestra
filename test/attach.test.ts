@@ -83,6 +83,7 @@ test("buildAttachedRecord: type=attached, no dispatched marker (control only, no
 		sessionId: "sess-uuid",
 		sessionFile: "/home/x/.pi/agent/sessions/--d--/t_sess-uuid.jsonl",
 		type: "attached",
+		createdBy: { kind: "user", sessionId: "sess-uuid" },
 		createdAt: now,
 	});
 	assert.equal(r.dispatched, undefined);

@@ -8,8 +8,9 @@
  * - 强制关闭（force）：含运行中会话直接 kill-window——会话 append-only
  *   落盘、关闭可回看，现场不丢（用户已授权 origin 自行判断风险）。
  *
- * 硬红线：用户当前交互的前台窗口、本进程所在窗口、手动开窗（用户自己的
- * 领地，走 /tabs）。审计：reason 必填，close 事件（谁/为何/何时）写台账。
+ * Hard red lines: the user's current foreground window, this process's own
+ * window, and windows not created by an origin session (user/unknown
+ * creator — close rights follow the creator, reopen-creator-rights).
  */
 
 import { tabRef } from "../domain/role.ts";
@@ -20,6 +21,13 @@ export interface CloseTabLike {
 	/** T 号（winid-residue 单：报错文案身份段；缺号只写 label）。 */
 	tabId?: string;
 	sessionFile?: string;
+	/** Creator fact (reopen-creator-rights): who created this tab. See
+	 *  TabRecord.createdBy. Close rights follow it: kind "origin" = created
+	 *  from a pi session (spawn or reopen alike) → closable by that origin;
+	 *  "user" = the user's own window → protected; "unknown" = no
+	 *  first-hand evidence → protected (fail-closed). Old rows without the
+	 *  field stay protected. */
+	createdBy?: { kind: "origin" | "user" | "unknown"; sessionId?: string };
 	manual?: boolean;
 	/** P10 /attach 纳管记录：只授权 steer/abort，不授权处置。
 	 *  补录四十七：auto-adopted（默认全纳管的自动认领行）**授权处置**——这正是
@@ -93,10 +101,22 @@ export function decideClose(input: CloseDecisionInput): CloseDecision {
 			error: `${tab.label} is a user-opened window attached via /attach — attach authorizes steer/abort only, not closing. The user closes it via /tabs.`,
 		};
 	}
-	if (tab.manual) {
+	// Close rights follow the creator (reopen-creator-rights, 2026-12-10):
+	// the manual flag is about the report contract / display source, close
+	// protection is decided from the creator fact. user-created and
+	// unknown-created (including legacy rows without the field) stay
+	// protected; origin-created tabs — spawn OR reopen — are closable by
+	// that origin.
+	const creatorKind = tab.createdBy?.kind ?? "unknown";
+	if (creatorKind !== "origin") {
 		return {
 			ok: false,
-			error: `${tab.label} was opened manually by the user; origin does not close the user's own windows — use /tabs close instead.`,
+			// Unknown rows have no first-hand evidence of who created them; the
+			// message names the manual case (the common protected case) and
+			// defers unknowns to /tabs as well.
+			error: creatorKind === "user"
+				? `${tab.label} was created by the user; origin does not close the user's own windows — use /tabs close instead.`
+				: `${tab.label} has no creator evidence (unknown origin) — origin does not close windows it cannot attribute; use /tabs close instead.`,
 		};
 	}
 

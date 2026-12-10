@@ -165,7 +165,7 @@ test("模板 B 双保险：提问→已交付 拒绝；合法映射通过", asyn
 
 test("tab_close 脚本确认门：viaScript 无确认拒；direct 不经门；确认后放行", async () => {
 	const { decideClose } = await import("../infra/close.ts");
-	const tab = { windowId: "@5", label: "tab-x", sessionFile: undefined };
+	const tab = { windowId: "@5", label: "tab-x", sessionFile: undefined, createdBy: { kind: "origin" as const, sessionId: "me" } };
 	const base = { tab, isIdle: true as const, ledgerStatus: "exited" as const, reason: "done" };
 	// 脚本发起、无显式确认 → 拒
 	const r1 = decideClose({ ...base, force: false, viaScript: true });
@@ -177,7 +177,10 @@ test("tab_close 脚本确认门：viaScript 无确认拒；direct 不经门；�
 	// 直接调用（模型）→ 不经门
 	const r3 = decideClose({ ...base, force: false });
 	assert.equal(r3.ok, true);
-	// 手开 tab：脚本+确认也照样被 manual 红线拦（保护区不因确认门放行）
-	const r4 = decideClose({ ...base, tab: { ...tab, manual: true }, force: false, viaScript: true, confirmClosingViaScript: true });
+	// user-created tab: script+confirm still refused (protected zone is not
+	// opened by the confirmation gate); unknown creator likewise.
+	const r4 = decideClose({ ...base, tab: { ...tab, manual: true, createdBy: { kind: "user", sessionId: "me" } }, force: false, viaScript: true, confirmClosingViaScript: true });
 	assert.equal(r4.ok, false);
+	const r5 = decideClose({ ...base, tab: { ...tab, createdBy: { kind: "unknown" } }, force: false, viaScript: true, confirmClosingViaScript: true });
+	assert.equal(r5.ok, false);
 });
