@@ -19,6 +19,12 @@ import { selfStartTicks } from "./proc-liveness.ts";
 
 export const SNAPSHOT_VERSION = 1;
 
+/** U3 §3.4 provider: unwritten obligation events held in memory (set by handlers). */
+let pendingEventWritesProvider: () => number = () => 0;
+export function setPendingEventWritesProvider(fn: () => number): void {
+	pendingEventWritesProvider = fn;
+}
+
 /** State root: same dir family as the registry and the mailbox. */
 /** 状态根 env 覆盖（测试隔离用）：避免测试把快照/ctl 残留写进真实 STATE_ROOT。 */
 export const STATE_ROOT_ENV_VAR = "PI_TAB_ORCHESTRA_STATE_ROOT";
@@ -118,6 +124,8 @@ export interface StatusSnapshot {
 	segmentStartAt?: string;
 	/** 段末冻结点：onSettled 时写；idle/reported 冻结显示取（segmentEndAt - segmentStartAt）。 */
 	segmentEndAt?: string;
+	/** U3 §3.4: unwritten obligation events held in memory (rendered as a counter N). */
+	pendingEventWrites?: number;
 	/** 段内轮数 = 会话总轮数 - segmentTurnBase（跃迁前一刻的会话总轮数）。 */
 	segmentTurns?: number;
 	usage: {
@@ -530,6 +538,7 @@ export class SnapshotState {
 			startedAt: this.startedAt,
 			segmentStartAt: this.segmentStartAt,
 			...(this.segmentEndAt ? { segmentEndAt: this.segmentEndAt } : {}),
+			pendingEventWrites: pendingEventWritesProvider(),
 			segmentTurns: Math.max(0, this.baseTurns + this.turnCount - this.segmentTurnBase),
 			lastEventAt: this.opts.now(),
 			lastAgentEndAt: this.lastAgentEndAt,

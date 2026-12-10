@@ -125,6 +125,9 @@ test("lock 4: exited worker unacked conclusion => board pending with the event-r
 		const file = writeSession(root, ["finished\nkind: 结论"]);
 		seedWorker(root, { label: "wk-exited", sessionId: "s-wk", sessionFile: file, phase: "exited" });
 		emitEvent({ type: "tab-id", tab: "wk-exited", sessionId: "s-wk", tabId: "T42", action: "assign", project: "/tmp/proj" }, { stateRoot: root });
+		// U3: pending is the obligation event, not a session-file derivation — the
+		// exited worker's report-ready (written unconditionally at turn end) is the fact.
+		emitEvent({ type: "report-ready", tab: "wk-exited", sessionId: "s-wk", turnId: "turn-wk-1", origin: "injected", kind: "结论", project: "/tmp/proj" } as never, { stateRoot: root });
 		const rec = collectRecords([], "manager-1", { available: false, windowIdBySessionId: new Map(), aliveWindowIds: new Set() });
 		const row = rec.records.find((r) => r.label === "wk-exited");
 		assert.ok(row, "exited worker row present");

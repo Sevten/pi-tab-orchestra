@@ -26,6 +26,8 @@ import { readAllDownlinkEvents, textOf } from "./taskbook.ts";
 import { readDeliveryEvents, deriveDeliverySnapshot, recordDeliveryTransition } from "./delivery/ledger.ts";
 import { messageTextInEntries, type EntryLike } from "../delivery/downlink-transaction.ts";
 import { debugLog } from "../core/debug.ts";
+import { sessionIdFromSessionFile } from "./snapshot.ts";
+import { openRegistry } from "./registry.ts";
 
 /** One chain the sweep advanced (report face). */
 export interface StaleSettleOutcome {
@@ -63,6 +65,17 @@ function parseSessionEntries(file: string): EntryLike[] {
  * that session carries the session file. Both are on-disk artifacts.
  */
 function targetSessionFile(id: string, stateRoot: string, sessionsRoot: string): string | undefined {
+	// 0. The registry row's sessionFile (the authoritative on-disk artifact —
+	// the tab itself declared it at session_start). Production stale chains
+	// (dl-mxgxe10v etc.) live in project-encoded session dirs that the bare
+	// sessions-root scan misses; the row carries the exact file.
+	try {
+		for (const row of openRegistry().load()) {
+			const rowSid = row.sessionId ?? (row.sessionFile ? sessionIdFromSessionFile(row.sessionFile) : undefined);
+			if (!rowSid || !row.sessionFile) continue;
+			if (eventSessionIds(id, stateRoot).has(rowSid)) return row.sessionFile;
+		}
+	} catch { /* registry unavailable: fall through to the sessions-root scan */ }
 	// 1. The consume event's sessionId (written by the tab-side claim face).
 	for (const e of readDeliveryEvents(id, { stateRoot })) {
 		if (typeof e.sessionId === "string" && e.sessionId) {
@@ -80,6 +93,19 @@ function targetSessionFile(id: string, stateRoot: string, sessionsRoot: string):
 		}
 	}
 	return undefined;
+}
+
+/** Session ids recorded on the chain's events (consume + downlink faces). */
+function eventSessionIds(id: string, stateRoot: string): Set<string> {
+	const out = new Set<string>();
+	for (const e of readDeliveryEvents(id, { stateRoot })) {
+		if (typeof e.sessionId === "string" && e.sessionId) out.add(e.sessionId);
+	}
+	for (const e of readAllDownlinkEvents(stateRoot)) {
+		if (e.downlinkId !== id) continue;
+		if (typeof e.sessionId === "string" && e.sessionId) out.add(e.sessionId);
+	}
+	return out;
 }
 
 function findSessionFile(sessionsRoot: string, sessionId: string): string | undefined {

@@ -27,7 +27,7 @@
  * 持久化、本模块纯更新）。
  */
 
-import { detectToolLoop, detectOutputRepetition } from "./tool-loop-core.ts";
+import { detectToolLoop, detectToolLoopExact, detectOutputRepetition } from "./tool-loop-core.ts";
 import { ABN_TURN_CRITERIA, type AbnTurnHit, type LastAssistantFrame } from "./abn-turn-end.ts";
 
 /* ------------------------------------------------------------------ */
@@ -55,6 +55,8 @@ export interface WatchdogThresholds {
 	silenceMaxMin: number;
 	/** A6 tool-loop：同回合内归一化命令重复阈值（env PI_PPS_WD_TOOL_LOOP_MIN，默认 5；退化模式矩阵单）。 */
 	toolLoopRepeatMin: number;
+	/** U3 E3: exact-call loop threshold (consecutive identical name+args). Default 8. */
+	toolLoopExactMin: number;
 	/** A7 output-repetition：后缀 n-gram 重复次数阈（env PI_PPS_WD_OUTPUT_REP_MIN，默认 10）。 */
 	outputRepetitionMin: number;
 }
@@ -74,6 +76,7 @@ export function resolveThresholds(env: Record<string, string | undefined> = proc
 		silenceGraceMin: num("PI_PPS_WD_SILENCE_GRACE_MIN", 10),
 		silenceMaxMin: num("PI_PPS_WD_SILENCE_MAX_MIN", 120),
 		toolLoopRepeatMin: num("PI_PPS_WD_TOOL_LOOP_MIN", 5),
+		toolLoopExactMin: num("PI_PPS_WD_TOOL_LOOP_EXACT_MIN", 8),
 		outputRepetitionMin: num("PI_PPS_WD_OUTPUT_REP_MIN", 10),
 	};
 }
@@ -121,6 +124,8 @@ export interface SnapshotView {
 	errorMailedAt?: string;
 	/** tool-loop 采集环（A6 信号源；旧快照缺失 = 无数据，信号跳过）。 */
 	loopRing?: { tool: string; normalized: string; outputHash: string; stateSig?: string }[];
+	/** U3 E3: file-touch counts in the turn window (B1 markers; a write breaks the exact loop). */
+	bMarkers?: { fileTouchCounts: Record<string, number>; sawVerification: boolean; doneClaimed: boolean };
 	/** A7 采集：最近一条 assistant 输出尾部。 */
 	outputTail?: string;
 	/** abn-turn-end 判据源：末条 assistant 的 provider stopReason（旧快照缺失 = 无数据，信号跳过）。 */
@@ -446,6 +451,26 @@ export function evaluateSignals(
 				tabLabel: snap.label,
 				tabProject: snap.project,
 				detail: `${snap.label} (${snap.project}) 命令重复死循环疑示：${loop.command} 同回合重复 ${loop.repeatCount} 次、输出不变、期间零状态变化（阈值 ${th.toolLoopRepeatMin}；可能是合法轮询/批量验证，请人工判断；处置建议 tab_steer / tab_abort，本信号不自动中断）${coord}`,
+				at: snap.lastEventAt ?? "",
+		});
+		}
+		// U3 E3 variant: 8 consecutive identical tool calls (name + args fully
+		// identical), no file write between them — the 200-step read-only grep
+		// loop that no signal caught. Same kind (anomaly family), deduped by the
+		// loop fingerprint below; wakes only for dispatched workers via the
+		// existing E2 anomaly face.
+		const loopExact = detectToolLoopExact(
+			loopRing.map((o) => ({ tool: o.tool, normalized: o.normalized })),
+			{ repeatMin: th.toolLoopExactMin, fileTouchCount: Object.values(snap.bMarkers?.fileTouchCounts ?? {}).reduce((a, b) => a + b, 0) },
+		);
+		if (loopExact.loop) {
+			out.push({
+				kind: "tool-loop",
+				originSessionId: "",
+				tabSessionId: snap.sessionId,
+				tabLabel: snap.label,
+				tabProject: snap.project,
+				detail: `${snap.label} (${snap.project}) 连续同调用疑示：${loopExact.command} 连续 ${loopExact.repeatCount} 次（名+参数全同，期间零文件写入，阈 ${th.toolLoopExactMin}；处置建议 tab_steer / tab_abort，本信号不自动中断）${coord}`,
 				at: snap.lastEventAt ?? "",
 			});
 		}

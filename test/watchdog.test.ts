@@ -31,7 +31,7 @@ const TH = {
 	toolVoidBurstMax: 3,
 	silenceGraceMin: 10,
 	silenceMaxMin: 120,
-	toolLoopRepeatMin: 5,
+	toolLoopExactMin: 8, toolLoopRepeatMin: 5,
 	outputRepetitionMin: 10,
 };
 

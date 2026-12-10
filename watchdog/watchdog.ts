@@ -98,6 +98,7 @@ export interface WatchdogFileConfig {
 	toolVoidBurstMax?: number;
 	silenceGraceMin?: number;
 	silenceMaxMin?: number;
+	toolLoopExactMin?: number;
 	toolLoopRepeatMin?: number;
 	outputRepetitionMin?: number;
 }
@@ -147,6 +148,7 @@ export function resolveWatchdogConfig(
 			silenceGraceMin: pick(envNum(env.PI_PPS_WD_SILENCE_GRACE_MIN), fileNum(file.silenceGraceMin), 10),
 			silenceMaxMin: pick(envNum(env.PI_PPS_WD_SILENCE_MAX_MIN), fileNum(file.silenceMaxMin), 120),
 			toolLoopRepeatMin: pick(envNum(env.PI_PPS_WD_TOOL_LOOP_MIN), fileNum(file.toolLoopRepeatMin), 5),
+			toolLoopExactMin: pick(envNum(env.PI_PPS_WD_TOOL_LOOP_EXACT_MIN), fileNum(file.toolLoopExactMin), 8),
 			outputRepetitionMin: pick(envNum(env.PI_PPS_WD_OUTPUT_REP_MIN), fileNum(file.outputRepetitionMin), 10),
 		},
 	};

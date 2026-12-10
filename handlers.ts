@@ -54,6 +54,9 @@ import {
 	type TombstoneDetails,
 } from "./questions/questions.ts";
 import { renderHistory, readSessionReading, countActiveTurnsFile } from "./domain/session-reader.ts";
+import { lastReplyOf } from "./domain/pending.ts";
+import { lastFormalReply, parseKindMarker } from "./delivery/delivery.ts";
+import { appendEvent, projectSlug } from "./core/events.ts";
 import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "./infra/ctl-socket.ts";
 import { gitStateSignature } from "./infra/git-state.ts";
 import { resolveRegistryModel } from "./domain/remodel-core.ts";
@@ -110,9 +113,10 @@ import {
 	STATE_ROOT,
 	STATE_ROOT_ENV_VAR,
 	EXPECTED_SILENCE_ENV_VAR,
+	setPendingEventWritesProvider,
 } from "./domain/snapshot.ts";
 import { Type } from "typebox";
-import { currentSnapshots, noteInboundEvent, ownSessionIdForGate, errorPauseRejectReason, takeCompactRequest, isCompactingNow, setCompacting, setReanchorRetry, MSG_VIOLATION_RECALL as MSG_VIOLATION_RECALL_TYPE, MSG_DISCIPLINE_NOTICE as MSG_DISCIPLINE_NOTICE_TYPE } from "./board/board.ts";
+import { currentSnapshots, noteInboundEvent, ownSessionIdForGate, errorPauseRejectReason, takeCompactRequest, isCompactingNow, setCompacting, setReanchorRetry, setPendingEventWriteFace, MSG_VIOLATION_RECALL as MSG_VIOLATION_RECALL_TYPE, MSG_DISCIPLINE_NOTICE as MSG_DISCIPLINE_NOTICE_TYPE } from "./board/board.ts";
 import { assembleEnvelopeFacts, collectExitedSessionIds } from "./domain/delivery-details.ts";
 import type { CompactResult } from "./infra/ctl-socket.ts";
 import {
@@ -358,6 +362,85 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	};
 
 	/**
+	 * U3 write-failure retry (§3.4): report-ready/report-acked writes that failed
+	 * stay in s.pendingEventWrites and are retried every tick (appendEvent direct,
+	 * same slug face). Success removes the entry; the count surfaces as
+	 * the unwritten-event counter N. No degraded directory (P5): same disk, same failure modes.
+	 */
+	const retryPendingEventWrites = (): void => {
+		if (s.pendingEventWrites.length === 0) return;
+		const still: typeof s.pendingEventWrites = [];
+		for (const p of s.pendingEventWrites) {
+			try {
+				appendEvent(join(resolveStateRoot(), "events", projectSlug(process.cwd())), p.ev as never, {});
+			} catch {
+				still.push(p);
+			}
+		}
+		s.pendingEventWrites = still;
+	};
+
+	/**
+	 * U3 obligation write (DESIGN-DELIVERY-LOOP §3.1/§3.2): one `report-ready`
+	 * event per settled turn, written unconditionally (every tab, every role,
+	 * origin=user too). Fields: sessionId, turnId (assistant reply entry id =
+	 * the tab_ack dedup key), dlId (the delivery that started the turn, from the
+	 * last claimed downlink), origin (user vs injected), kind (reply tail
+	 * marker; no reply = the no-reply kind), entryId, at. Write failure -> s.pendingEventWrites
+	 * (in-memory retry each tick; visible as the unwritten-event counter N).
+	 */
+	const writeReportReady = (): void => {
+		const ctx = s.lastCtx;
+		if (!ctx || !s.mySessionId) return;
+		let sessionFile = "";
+		try {
+			sessionFile = ctx.sessionManager.getSessionFile() ?? s.mySessionFile;
+		} catch {
+			sessionFile = s.mySessionFile;
+		}
+		let turnId: string | undefined;
+		let entryId: string | undefined;
+		let kind: "结论" | "提问" | "中间叙述" | "无回复" = "无回复";
+		try {
+			const reply = sessionFile ? lastFormalReply(sessionFile) : null;
+			if (reply?.text.trim()) {
+				const parsed = parseKindMarker(reply.text);
+				if (parsed.kind === "结论" || parsed.kind === "提问" || parsed.kind === "中间叙述") kind = parsed.kind;
+			}
+		} catch {
+			/* unreadable session file: honest no-reply kind, never guess */
+		}
+		// turnId / entryId: the last assistant reply's entry id (same anchor tab_ack binds).
+		try {
+			if (sessionFile) {
+				const reading = readSessionReading(sessionFile);
+				const last = lastReplyOf(reading);
+				turnId = last?.turnId;
+				entryId = last?.turnId;
+			}
+		} catch {
+			/* no anchor: the row still carries sessionId+at */
+		}
+		const origin: "user" | "injected" = lastTurnWasManual ? "user" : "injected";
+		const ev = {
+			type: "report-ready" as const,
+			sessionId: s.mySessionId,
+			...(turnId ? { turnId } : {}),
+			...(s.lastClaimedDownlinkId ? { dlId: s.lastClaimedDownlinkId } : {}),
+			origin,
+			kind,
+			...(entryId ? { entryId } : {}),
+			...(selfTabRecordBySession(s.mySessionId)?.label ? { tab: selfTabRecordBySession(s.mySessionId)!.label } : {}),
+			by: "tab",
+		};
+		try {
+			emitEvent(ev, { stateRoot: resolveStateRoot() });
+		} catch (err) {
+			s.pendingEventWrites.push({ ev, failedAt: new Date().toISOString(), reason: err instanceof Error ? err.message : String(err) });
+		}
+	};
+
+	/**
 	 * 补录十三①：settle 自动投递（被派遣 tab；零 LLM）。抓最后一条正式回复
 	 * → 解析 kind 标记（忘标兜底结论+未分类）→ 投邮箱。lastDeliveredText 防
 	 * 连续 settle 重复投同一段话（进程内状态，重启即清零重投一次，无损）。
@@ -382,10 +465,15 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			// null = 无血统指针，交 chokepoint 保守拦零。
 			sessionFile = s.mySessionFile;
 		}
-		// Pull-mode leg B: workers have no sending permission. The report lives in
-		// the session file; the manager pulls it. Rejection is mechanical here.
+		// U3 (DESIGN-DELIVERY-LOOP §3.2): every settle, every role, writes the
+		// obligation fact first — one `report-ready` event, unconditionally, into the
+		// tab's own event slug. Classification (is it an obligation?) happens at query
+		// time in domain/obligations.ts, never here. The pull-mode worker branch below
+		// no longer rejects into silence; the write IS the report path.
+		void writeReportReady();
+		// Pull-mode leg B: workers have no sending permission.
 		if (roleOf(self) === "worker") {
-			debugLog("[pi-tab-orchestra delivery]", "worker send rejected: workers have no sending permission; report lives in the session file");
+			debugLog("[pi-tab-orchestra delivery]", "worker send rejected: workers have no sending permission; report lives in the session file (report-ready written)");
 			return;
 		}
 		const rows = openRegistry().load();
@@ -934,6 +1022,10 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 		// 发射层 chokepoint（2026-11-22 漏网审计单）：host 注入本进程会话 id——
 		// mailbox 写点的自产豁免判定据此识别同会话回环投递并拦零。
 		configureMailWrite({ selfSessionId: s.mySessionId });
+		// U3 §3.4: the in-memory retry buffer feeds the snapshot counter (未落盘事件 N)
+		// and the board tick retry face.
+		setPendingEventWritesProvider(() => s.pendingEventWrites.length);
+		setPendingEventWriteFace(retryPendingEventWrites, () => s.pendingEventWrites.length);
 		// U1 lock-before-declare (DESIGN-DELIVERY-LOOP section 4.2/4.6): the lock precedes any declaration.
 		// Refusal with a live holder -> bystander mode: zero writes (no snapshot/declaration/row/downlink
 		// consumption), one visible in-window warning; a dead holder -> atomic takeover (claim logic, not GC).

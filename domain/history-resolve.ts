@@ -15,6 +15,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { RegistryRowPhysicalKey } from "./registry.ts";
+import { resolveShortSessionId } from "./short-id.ts";
 
 export interface HistoryTarget {
 	label?: string;
@@ -130,17 +131,43 @@ export type ResolveResult = ResolvedTarget | { error: string };
 
 function fileForSessionId(sessionId: string, sessionsRoot: string): ResolveResult {
 	const cands = sessionFileCandidates(sessionsRoot, sessionId);
-	if (cands.length === 0)
+	if (cands.length === 0) {
+		// F1: the passed value may be a unique prefix (≥8 chars) of a full id —
+		// collect full ids from the sessions root and resolve against them.
+		const pool = allSessionIds(sessionsRoot);
+		const resolved = resolveShortSessionId(sessionId, pool);
+		if (resolved.ok) {
+			const expanded = sessionFileCandidates(sessionsRoot, resolved.fullId);
+			if (expanded.length === 1) return { sessionFile: expanded[0]!, sessionId: resolved.fullId, via: "session-id" };
+		}
 		return {
 			error:
 				`no session file for sessionId ${sessionId} under ${sessionsRoot}. ` +
 				"Get the id from list_sessions (target project) or tab_history label resolution.",
-		};
+			};
+	}
 	if (cands.length > 1)
 		return {
 			error: `sessionId ${sessionId} is ambiguous: ${cands.length} candidate files (${cands.join(", ")}).`,
 		};
 	return { sessionFile: cands[0], sessionId, via: "session-id" };
+}
+
+/** Every session id present in the sessions root (full ids, from file names). */
+function allSessionIds(sessionsRoot: string): string[] {
+	const out: string[] = [];
+	try {
+		for (const d of readdirSync(sessionsRoot, { withFileTypes: true })) {
+			if (!d.isDirectory()) continue;
+			for (const f of readdirSync(join(sessionsRoot, d.name), { withFileTypes: true })) {
+				const m = /_([0-9a-f-]{36})\.jsonl$/.exec(f.name);
+				if (m) out.push(m[1]!);
+			}
+		}
+	} catch {
+		/* sessions root unreadable */
+	}
+	return out;
 }
 
 /**

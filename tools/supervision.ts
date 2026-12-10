@@ -169,6 +169,19 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				offline: true,
 				...(summary ? { summary } : {}),
 			});
+			// U3 obligation closure (DESIGN-DELIVERY-LOOP §3.1): the ack IS the
+			// disposition fact — one `report-acked` event bound to the same turnId
+			// so pendingObligations() retires the row. Same write face as above.
+			emitEvent({
+				type: "report-acked",
+				tab: targetLabel,
+				...(projectOfTarget ? { project: projectOfTarget } : {}),
+				sessionId: targetSessionId,
+				turnId,
+				disposition: rawOutcome,
+				note,
+				by,
+			});
 			// A question-kind turn is settled here: withdraw its card.
 			if (kind === "提问") {
 				for (const q of s.board.list()) {

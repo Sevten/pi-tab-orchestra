@@ -165,6 +165,29 @@ async function main() {
 		const expired = [...deliveryEvents(kickoff.id), ...deliveryEvents(second.id)].filter((e) => e.to === "EXPIRED");
 		if (expired.length > 0) throw new Error("drain wrote EXPIRED during the smoke (should not happen)");
 		console.log("step 9 OK: no spurious EXPIRED from the drain");
+
+		// 8. U3 obligation loop (H1, taskbook u3-obligation-events): the spawned
+		//    tab's turn end wrote report-ready (unconditionally, worker included);
+		//    the pending query = 1; report-acked closes it.
+		const { pendingObligations, collectReportEvents } = await import("../domain/obligations.ts");
+		await waitUntil(() => collectReportEvents(TMP).some((e) => e.type === "report-ready" && e.sessionId === tabSessionId), 120_000, "report-ready written at the tab's turn end");
+		const ready = collectReportEvents(TMP).filter((e) => e.type === "report-ready" && e.sessionId === tabSessionId);
+		const kickoffReady = ready.find((e) => e.dlId === kickoff.id);
+		if (!kickoffReady) throw new Error("report-ready lacks the starting dlId (input chain not linked)");
+		console.log("step 10 OK: report-ready written with dlId", kickoffReady.dlId, "kind", kickoffReady.kind);
+		let pending = pendingObligations(TMP).filter((o) => o.sessionId === tabSessionId);
+		if (pending.length !== 1) throw new Error(`pending obligations = ${pending.length}, expected 1`);
+		console.log("step 11 OK: pending query = 1 (turnId", pending[0]!.turnId + ")");
+		// Ack through the same face the PM uses: emit the report-acked event bound
+		// to the same turnId (tab_ack's write face).
+		const { emitEvent } = await import("../core/events.ts");
+		emitEvent({
+			type: "report-acked", tab: "e2e dloop", sessionId: tabSessionId, turnId: pending[0]!.turnId,
+			disposition: "已交付", note: "e2e dloop ack", by: "e2e-dispatcher origin",
+		}, { stateRoot: TMP });
+		pending = pendingObligations(TMP).filter((o) => o.sessionId === tabSessionId);
+		if (pending.length !== 0) throw new Error(`pending obligations after ack = ${pending.length}, expected 0`);
+		console.log("step 12 OK: report-acked written; pending = 0");
 		console.log("E2E-DLOOP-OK");
 	} finally {
 		try { await tmux.killTab(spawn.windowId!); } catch { /* best effort */ }

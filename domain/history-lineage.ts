@@ -21,6 +21,7 @@
  */
 
 import { guardEnabled } from "./convocation.ts";
+import { resolveShortSessionId } from "./short-id.ts";
 import { allows, gate, rowTarget } from "./gates.ts";
 import { relation, type Caller } from "./relation.ts";
 import { dispatchedBySpawnEventWithSeatLineage } from "./relation-facts.ts";
@@ -96,11 +97,16 @@ export function deriveCaller(
 	callerSessionId: string | undefined,
 ): Caller | undefined {
 	if (!callerSessionId) return undefined;
+	// F1: the caller may pass a unique prefix (≥8 chars); resolve against the
+	// registry row ids before the row lookup.
+	const rowsWithIds = rows.map((r) => r.sessionId).filter((s): s is string => Boolean(s));
+	const resolved = resolveShortSessionId(callerSessionId, rowsWithIds);
+	const callerId = resolved.ok ? resolved.fullId : callerSessionId;
 	const hit = rows.find(
-		(r) => r.sessionId === callerSessionId || (r.sessionFile?.includes(callerSessionId) ?? false),
+		(r) => r.sessionId === callerId || (r.sessionFile?.includes(callerSessionId) ?? false),
 	);
 	if (!hit?.project) return undefined;
-	const caller: Caller = { sessionId: callerSessionId, project: hit.project };
+	const caller: Caller = { sessionId: callerId, project: hit.project };
 	caller.role = hit.role === "pm" ? "pm" : "worker"; // registry 单字段现势（缺省 worker）
 	return caller;
 }
@@ -113,7 +119,9 @@ export function deriveCallerProject(
 	return deriveCaller(rows, callerSessionId)?.project;
 }
 
-/** registry 行命中（windowId / sessionId / sessionFile / label 精确）。 */
+/** registry row hit (windowId / sessionId / sessionFile / label exact; sessionId
+ *  supports the F1 unique prefix: exact first, then a >=8-char unique prefix;
+ *  ambiguous = no hit, never a guess). */
 function findRow(
 	rows: LineageRegistryRow[],
 	target: LineageTarget,
@@ -123,6 +131,13 @@ function findRow(
 			(r) => r.sessionId === target.sessionId || r.sessionFile?.endsWith(`_${target.sessionId}.jsonl`),
 		);
 		if (hit) return hit;
+		// F1: unique-prefix fallback against registry row ids (≥8 chars, exactly one hit).
+		const pool = rows.map((r) => r.sessionId).filter((s): s is string => Boolean(s));
+		const resolved = resolveShortSessionId(target.sessionId, pool);
+		if (resolved.ok) {
+			const pHit = rows.find((r) => r.sessionId === resolved.fullId);
+			if (pHit) return pHit;
+		}
 	}
 	if (target.label) {
 		const hit = rows.find((r) => r.label === target.label);

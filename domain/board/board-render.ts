@@ -185,6 +185,8 @@ export interface TabRecord {
 	/** 未处置投递（单 2 可发现性）：逐条带 id + 机械摘要，供 --detail 与
 	 *  tab_close 提醒直接给出可执行的 tab_ack 清单（零 LLM）。 */
 	pendingDeliveries?: { id: string; kind: string; settledAt?: string; summary?: string }[];
+	/** U3 §3.6: obligation age overdue (2h stale threshold) — renders the ⏰ marker. */
+	obligationOverdue?: boolean;
 	/** 孤儿投递行（单 2）：board 无此 label 记录、仅由投递/事件投影合成。 */
 	orphanDeliveryRow?: boolean;
 	/** P3b 承诺清单：任务一句话（事件层 goal 投影；提取失败留空，展示回退 tab 名）。 */
@@ -715,7 +717,7 @@ export function countsCol(r: TabRecord, opts?: { full?: boolean }): string {
 export function pendingCol(r: TabRecord): string {
 	const c = countsOf(r);
 	const parts: string[] = [];
-	if (c.inCount > 0) parts.push(`待处置 ${c.inCount}`);
+	if (c.inCount > 0) parts.push(`${r.obligationOverdue ? "⏰" : ""}待处置 ${c.inCount}`);
 	if (c.inQuestions > 0) parts.push(`⚑ ${c.inQuestions}`);
 	return parts.length ? parts.join(" · ") : "0";
 }
@@ -1276,6 +1278,10 @@ export type BoardRenderOpts = {
 		/** 异常信号集（watchdog 五信号现扫）；errStreak 窗口前提上下文。 */
 		anomalyLabels?: Set<string>;
 		anomalyWindows?: AnomalyWindowContext;
+		/** U3 §3.4: unwritten obligation events held in memory (rendered as a counter N). */
+		pendingEventWrites?: number;
+		/** U3 §3.6: pending obligations for the obligation face (one line each). */
+		obligations?: import("../obligations.ts").Obligation[];
 		/** 自监控首行数据（本会话快照）：undefined = 无首行。identity 由装配出口经
 		 * 本会话单行化（2026-11-26 看板取数面归一单③）：selfRow 自监控行概念整体退役——
  * 本会话窗在看板只渲染一行（即 registry 行），身份 identityTagOf 判 [本会话=管家]。
@@ -1570,6 +1576,17 @@ const indexCol = (label: string, row?: TabRecord): string => {
 	} catch {
 		/* event face unavailable: stall lines stay silent (read failure never breaks the board) */
 	}
+	// U3 §3.6: one line per pending obligation (tab, kind, age, overdue marker) —
+	// the age is informational (the change key carries only overdue flipping).
+	if (opts?.obligations?.length) {
+		for (const o of opts.obligations) {
+			const age = fmtOblAge(o.ageMs);
+			lines.push(`义务·${o.label ?? o.sessionId} · ${o.kind}${o.overdue ? " ⏰超2h" : ""} · ${age}${o.dlId ? ` · ${o.dlId}` : ""}`);
+		}
+	}
+	// U3 §3.4: unwritten obligation events — visible, never silent (in-memory
+	// retry each tick; no degraded directory per P5).
+	if (opts?.pendingEventWrites) lines.push(`⚠ 未落盘事件 ${opts.pendingEventWrites}（写入失败，内存重试中）`);
 	// DSM queue lines (design 6.3, U2): QUEUED deliveries render from the ledger
 	// (wait time / position / behind-reason from the birth event — zero probing).
 	// Presentation layer only; the change-key face excludes durations (P8).
@@ -1765,6 +1782,12 @@ function ownershipMismatchLine(liveCount: number, debtCount: number, o: Ownershi
 		` · 挂账行 ${debtCount}` +
 		` · 快照活跃 ${o.fresh}（无窗，不计活窗区）${o.orphaned > 0 ? ` · 无主快照 ${o.orphaned}${o.deadInferred > 0 ? ` + 台账死账 ${o.deadInferred}` : ""}（不计活窗区）` : ""}`
 	);
+}
+
+/** U3 obligation age (informational; minutes under 1h, hours above). */
+function fmtOblAge(ms: number): string {
+	const m = Math.max(0, Math.round(ms / 60000));
+	return m >= 60 ? `${Math.floor(m / 60)}h${m % 60}m` : `${m}m`;
 }
 
 /** N 字单行截断。 */

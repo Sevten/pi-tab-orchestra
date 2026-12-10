@@ -129,6 +129,40 @@ export interface ToolLoopResult {
 	fingerprint: string;
 }
 
+/**
+ * E3 variant (unit U3): N = 8 consecutive tool calls with the EXACT same tool
+ * name and normalized arguments, no file write between them. Stricter than
+ * the A6 composite: no output-hash/state-sig requirements (the read-only
+ * grep loop had a constant output too, but requiring hashes made legit
+ * polling-triggered detections miss). Consecutive run = contiguous ring tail.
+ */
+export interface ToolLoopExactOptions {
+	/** Consecutive identical-call threshold. Default 8 (taskbook E3). */
+	repeatMin?: number;
+	/** File writes observed during the ring window (B1 marker). Any write breaks the loop. */
+	fileTouchCount?: number;
+}
+
+export function detectToolLoopExact(
+	recentCalls: readonly { tool: string; normalized: string }[],
+	options: ToolLoopExactOptions = {},
+): ToolLoopResult {
+	const empty: ToolLoopResult = { loop: false, command: "", repeatCount: 0, fingerprint: "" };
+	if (!recentCalls?.length) return empty;
+	const repeatMin = options.repeatMin ?? 8;
+	if ((options.fileTouchCount ?? 0) > 0) return empty; // a file write between calls: not a no-progress loop
+	// Longest contiguous tail run of identical (tool, normalized).
+	const last = recentCalls[recentCalls.length - 1]!;
+	let count = 1;
+	for (let i = recentCalls.length - 2; i >= 0; i--) {
+		const c = recentCalls[i]!;
+		if (c.tool === last.tool && c.normalized === last.normalized) count++;
+		else break;
+	}
+	if (count < repeatMin) return empty;
+	return { loop: true, command: `${last.tool}: ${last.normalized}`, repeatCount: count, fingerprint: `exact:${last.tool}|${last.normalized}` };
+}
+
 /** 输出指纹：已有哈希直用；否则 FNV-1a 32bit（纯函数，无 node 依赖）。 */
 export function outputFingerprint(o: ToolCallObservation): string {
 	if (o.outputHash) return o.outputHash;

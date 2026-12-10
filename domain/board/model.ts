@@ -112,6 +112,13 @@ export interface BoardModelInput {
 	/** 他会话管家瘦身映射 sessionId→project（唯一形态；在场 = 启用瘦身判据）。
 	 *  guard-unify 腿 B：label→project 映射删除（label 不是身份）。 */
 	foreignPmSessionMap?: Map<string, string>;
+	/** U3 §3.6: obligation change segments (from the one read point) appended to
+	 *  the change key; time (age) never enters, only new/removed/overdue flips. */
+	obligationSegs?: string[];
+	/** U3 §3.6: pending obligations rendered one line each (same query as the segs). */
+	obligations?: import("../obligations.ts").Obligation[];
+	/** U3 §3.4: unwritten obligation events held in memory (rendered as a counter N). */
+	pendingEventWrites?: number;
 }
 
 export interface BoardModel {
@@ -161,6 +168,9 @@ export function buildBoardModel(input: BoardModelInput): BoardModel {
 		// (live:N / pending:N) respect it too — exclusion is change-key-wide.
 		...(selfSids && selfSids.size ? { excludeSessionIds: selfSids } : {}),
 	});
+	// U3 §3.6: the obligation face rides the same change key — appended segments
+	// computed from the one read point upstream; age/duration never included.
+	if (input.obligationSegs?.length) changeSegs.counters.push(...input.obligationSegs);
 	return {
 		rows: input.records,
 		zones,
@@ -202,6 +212,8 @@ export function renderBoardText(model: BoardModel, view: BoardView = {}): string
 		...(view.labelFiltered ? { labelFiltered: true } : {}),
 		...(i.anomalyLabels ? { anomalyLabels: i.anomalyLabels } : {}),
 		...(i.anomalyWindows ? { anomalyWindows: i.anomalyWindows } : {}),
+		...(i.obligations?.length ? { obligations: i.obligations } : {}),
+		...(i.pendingEventWrites ? { pendingEventWrites: i.pendingEventWrites } : {}),
 		...(i.selfIds ? { selfIds: i.selfIds } : {}),
 		...(i.selfIdentityTag ? { selfIdentityTag: i.selfIdentityTag } : {}),
 		...(i.selfBudget ? { selfBudget: i.selfBudget } : {}),

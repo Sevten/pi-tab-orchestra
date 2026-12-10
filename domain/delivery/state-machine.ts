@@ -215,6 +215,14 @@ export function replayDeliveries(events: readonly DeliveryEventEntry[]): ReplayO
 			continue;
 		}
 		if (!isLegalTransition(rec.state, to) && to !== rec.state) {
+			// U3 (D10/E2 root cause, production 2026-12-10): duplicate claim faces
+			// (worker:poll-claim + worker:input-hook both writing WRITTEN->ACCEPTED
+			// in the same second) are IDEMPOTENT duplicates when `to === rec.state`
+			// and the event departs the state this `to` legally departs — not a
+			// stray jump. Freezing them (the old shape) stalled six production
+			// chains in ACCEPTED/WRITTEN past every SLA. Skip the duplicate, keep
+			// the chain live; only a genuinely different departure stays corrupt.
+			if (to === rec.state && isLegalTransition(from, to)) continue;
 			rec.corrupt = true;
 			corruptIds.add(id);
 			continue;

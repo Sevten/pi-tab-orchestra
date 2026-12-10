@@ -25,6 +25,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { resolveStateRoot } from "../dispositions.ts";
 import { recordDeliveryTransition, readAllDeliveryEvents } from "./ledger.ts";
 import type { DeliveryEventEntry, DeliveryState } from "./state-machine.ts";
+import { DELIVERY_TRANSITIONS } from "./state-machine.ts";
 import { evaluateDispatchGates, gateBlockedReceipt, type DispatchGateFacts } from "./dispatch-gate.ts";
 import { gateRealpath } from "./dispatch-gate.ts";
 import { execGit } from "../evidence.ts";
@@ -125,6 +126,12 @@ export function deriveSnapshotRows(events: readonly DeliveryEventEntry[], rebuil
 		// repair goes through the sanctioned writer (seal/expiry), never a
 		// silent state jump.
 		if (from !== undefined && to !== undefined && from !== row.state) {
+			// U3 (D10/E2 root cause): a duplicate claim face (`to` equal to the
+			// replayed state, legally departing that state) is an idempotent
+			// duplicate, not corruption — production had poll-claim + input-hook
+			// both writing WRITTEN->ACCEPTED, freezing the chains past every SLA.
+			// Skip the duplicate, keep the chain live for settle/expiry.
+			if (to === row.state && DELIVERY_TRANSITIONS[from]?.includes(to)) continue;
 			corrupt.add(id);
 			continue;
 		}

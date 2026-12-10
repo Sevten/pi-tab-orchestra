@@ -159,7 +159,7 @@ import type { TabCounts, IdentityTag } from "../domain/board/board-render.ts"; /
 import { identityTagResolver, identityTagOf, type SelfBudgetTag } from "../domain/board/board-render.ts";
 import { applyEventOverlay } from "../domain/dispositions.ts";
 import { identityKeyOf } from "../domain/identity-key.ts"; // identity-key-unify 单：身份归一键唯一出处
-import { derivePending, type PendingTurn } from "../domain/pending.ts";
+import { pendingObligations, obligationChangeSegments, type Obligation } from "../domain/obligations.ts";
 import { findOriginSessionFile } from "../delivery/delivery.ts";
 
 /** 终态台账相位集（事件叠加可覆盖的目标；orphan-snapshot 是渲染层视图不劫）。 */
@@ -533,6 +533,8 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	records: TabRecord[];
 	ownership?: OwnershipSummary;
 	projectionDegraded?: string;
+	/** U3 one read point: pending obligations (ready - acked) + their change segments. */
+	obligations?: Obligation[];
 	/** 计数不可用（ledger-single-source-counting 单·件四，2026-11-29）：台账严格读
 	 *  失败的 fail-closed reason；undefined = 计数正常。渲染层出「⚠ 计数不可用」行，
 	 *  判变键 pending 段同源翻转（countingUnavailable 变化即键变化）。 */
@@ -726,6 +728,10 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 	} catch {
 		/* 异常未读不可得：不计（保守不虚报） */
 	}
+	// U3 one read point: declared outside the ledger try so the query result is
+	// returned even when the delivery ledger is unreadable (obligations come from
+	// their own event file, not the delivery ledger).
+	let obligations: Obligation[] = [];
 	try {
 		if (!dl) throw new Error(projectionDegraded ?? "delivery ledger unreadable");
 		// identity-key-unify 单（2026-12-05）：台账记录聚合键从 tab 字符串改为 identityKey
@@ -783,15 +789,21 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			fileCache.set(sid, out);
 			return out;
 		};
-		const pendingCache = new Map<string, PendingTurn | null>();
-		const pendingForRow = (r: { sessionId?: string }): PendingTurn | null => {
+		// U3 one read point (DESIGN-DELIVERY-LOOP §3.3/§3.6): pending is the ledger
+		// query — report-ready minus report-acked by turnId — never a per-row session
+		// file derivation or a ctl-snapshot computation. One query feeds the row
+		// pending column, header totals, change key and wake baseline.
+		obligations = pendingObligations(process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT, { now: now.getTime() });
+		const obligationBySid = new Map<string, Obligation[]>();
+		for (const o of obligations) {
+			const list = obligationBySid.get(o.sessionId) ?? [];
+			list.push(o);
+			obligationBySid.set(o.sessionId, list);
+		}
+		const pendingForRow = (r: { sessionId?: string }): Obligation | null => {
 			const sid = r.sessionId;
 			if (!sid) return null;
-			if (pendingCache.has(sid)) return pendingCache.get(sid) ?? null;
-			const file = sessionFileForRow(r);
-			const p = file ? derivePending({ sessionId: sid, sessionFile: file }, ackedBySid.get(sid)) : null;
-			pendingCache.set(sid, p);
-			return p;
+			return obligationBySid.get(sid)?.[0] ?? null;
 		};
 		for (const r of merged) {
 			if (!r.dispatched && r.sessionId && dispatchedSids.has(r.sessionId)) r.dispatched = true;
@@ -889,8 +901,8 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			r.counts = { inCount, inQuestions, outCount, unread };
 			delete r.pendingDeliveries;
 			if (pending && !terminalRow) {
-				r.pendingDeliveries = [{ id: pending.turnId, kind: pending.kind, summary: pending.summary }];
-				r.summary = pending.summary;
+				r.pendingDeliveries = [{ id: pending.turnId, kind: pending.kind, ...(pending.overdue ? { overdue: true } : {}) }];
+				r.obligationOverdue = pending.overdue;
 			} else if (!terminalRow && legacyRows && legacyRows.length > 0) {
 				r.pendingDeliveries = legacyRows;
 			}
@@ -916,6 +928,9 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		countingUnavailable,
 		...(proj ? { projection: proj } : {}),
 		unlocatableDeliveries,
+		// U3 one read point: obligation change segments + the header total — the
+		// same query the row pending column consumed above.
+		obligations,
 	};
 }
 
@@ -1181,6 +1196,9 @@ export function assembleRenderInputs(
 		// identity-key-unify 单：瘦身主键映射（sessionId→project）同源派生。
 		...(opts?.homeProject !== undefined ? { foreignPmSessionMap: foreignPmSessionMapByRows(regRowLive, opts.homeProject) } : {}),
 		...(opts?.foreignPmRegistryPath ? { foreignPmRegistryPath: opts.foreignPmRegistryPath } : {}),
+		// U3 §3.4/§3.6: unwritten-event counter + obligation face ride the same
+		// render inputs (all read faces consume one assembly).
+		...(pendingEventWriteCount() > 0 ? { pendingEventWrites: pendingEventWriteCount() } : {}),
 	};
 	return { inputs, selfIds, selfRegRow, snap };
 }
@@ -1422,6 +1440,8 @@ class BoardState {
 			...bundle.inputs,
 			...(seatExclude?.size ? { excludeChangeSessionIds: seatExclude } : {}),
 			...(selfLabels.size ? { excludeChangeLabels: selfLabels } : {}),
+			...(collected.obligations?.length ? { obligationSegs: obligationChangeSegments(collected.obligations) } : {}),
+			...(collected.obligations?.length ? { obligations: collected.obligations } : {}),
 		};
 		const model = buildBoardModel(modelInput);
 		const boardTick: BoardTick = {
@@ -1747,6 +1767,13 @@ export function setDeliveryDrainDeps(
 ): void {
 	deliveryDrainDeps = fn;
 }
+/** U3 (§3.4): retry face for unwritten obligation events; handlers/index injects. */
+let pendingEventWriteRetry: (() => void) | null = null;
+let pendingEventWriteCount: () => number = () => 0;
+export function setPendingEventWriteFace(retry: (() => void) | null, count: () => number): void {
+	pendingEventWriteRetry = retry;
+	pendingEventWriteCount = count;
+}
 async function runQueuedDrain(): Promise<{ dispatched: number; blocked: number; dropped: number }> {
 	if (!deliveryDrainDeps) return { dispatched: 0, blocked: 0, dropped: 0 };
 	return drainDeliveries({
@@ -2042,8 +2069,17 @@ export default function boardExtension(pi: ExtensionAPI) {
 		if (source === "idle") {
 			const vg = violationGateOutcome();
 			if (vg) {
-				violationTail = vg.hint;
-				logWakeGate(vg.reason, undefined, "idle");
+				// U3 (C8, DESIGN-DELIVERY-LOOP §3.6): an obligation-driven wake is a real
+				// report arriving — never a "violation". The gate only swaps the tail text
+				// when the change contains NO obligation segment; a new/changed obligation
+				// keeps the standard tail (the change is worth acting on, not a breach).
+				const obligationDriven = changeSegs.counters.some((c) => c.startsWith("obl:"));
+				if (obligationDriven) {
+					logWakeGate(`violation-gate-bypassed:obligation`, undefined, "idle");
+				} else {
+					violationTail = vg.hint;
+					logWakeGate(vg.reason, undefined, "idle");
+				}
 			}
 		}
 		try {
@@ -2203,6 +2239,11 @@ export default function boardExtension(pi: ExtensionAPI) {
 	const tick = async (): Promise<void> => {
 		// 自动档无主快照 GC（补录二十）：默认关（env 未设零开销）；1h 节流
 		maybeAutoGcSnapshots(debugLogger("[pi-tab-orchestra snapshot-gc]"));
+		// U3 §3.4: retry unwritten obligation events every tick, before anything else
+		// reads the ledger (a recovered write must land before the next query).
+		try {
+			pendingEventWriteRetry?.();
+		} catch { /* retry never breaks the tick */ }
 		// DSM: delivery drain (repo-fact gates re-evaluated each tick), fire-and-
 		// forget, never breaks the tick; failures emit a drain-error event (the
 		// dqfix lesson: never silent).

@@ -43,6 +43,11 @@ export const EVENT_TYPES = [
 	// origin-retire 单（2026-12-02）：无 PM 在位项目的投递 dead-letter 留痕
 	//（fail-closed 诚实降级可归因——「为什么不投」逐笔可查）。
 	"no-active-pm",
+	// U3 obligation events (DESIGN-DELIVERY-LOOP §3): ready is written
+	// unconditionally at every turn end, acked by tab_ack; pending = ready -
+	// acked by turnId, queried through domain/obligations.ts (one read point).
+	"report-ready",
+	"report-acked",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 

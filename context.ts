@@ -88,6 +88,10 @@ export interface ExtensionState {
 	lastDeliveredText?: string;
 	/** 派遣上下文回带单②（2026-11-25）：本 tab 最后认领的 downlink id（in-reply-to 取数）。 */
 	lastClaimedDownlinkId?: string;
+	/** U3 obligation writes (DESIGN-DELIVERY-LOOP §3.4): report-ready/report-acked
+	 *  events whose file write failed stay here in memory and are retried every
+	 *  tick; the count surfaces as the unwritten-event counter N on the ctl snapshot and board row. */
+	pendingEventWrites: { ev: Record<string, unknown>; text?: string; failedAt: string; reason: string }[];
 	/** 直接对话过的 tab：懒注入已退役，标记保留为空（P3 删除）。 */
 	directTalkTabs: Set<string>;
 	/** 无提问路由时的投递呈现序号（与 @n 路由编号分开计数）。 */
@@ -141,6 +145,7 @@ export function createState(pi: ExtensionAPI): ExtensionState {
 		deliverySeq: 0,
 		envelopeSeq: 0,
 	lastDeliverEventAt: undefined,
+		pendingEventWrites: [],
 	};
 }
 

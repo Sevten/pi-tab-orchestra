@@ -160,7 +160,7 @@ test("reconcileLedgers：registry 有行但 tmux 无窗 → 台账 running 行�
 test("watchdog 存活核对：窗口已关的 tab 不再 turn-hung 告警；未派遣行不进扫描（信号面=纯异常五信号）", async () => {
 	const { evaluateSignals } = await import("../domain/watchdog-core.ts");
 	const { filterDeadSignals } = await import("../watchdog/watchdog.ts");
-	const th = { turnHungMin: 20, errBurst: 3, cooldownMin: 60, globalCooldownMin: 0, outStuckMin: 30, toolVoidBurstMax: 3, silenceGraceMin: 10, silenceMaxMin: 120, toolLoopRepeatMin: 5, outputRepetitionMin: 10 };
+	const th = { turnHungMin: 20, errBurst: 3, cooldownMin: 60, globalCooldownMin: 0, outStuckMin: 30, toolVoidBurstMax: 3, silenceGraceMin: 10, silenceMaxMin: 120, toolLoopExactMin: 8, toolLoopRepeatMin: 5, outputRepetitionMin: 10 };
 	const now = NOW_MS;
 	// 状态提醒类（overdue/轮次/运行龄/ctx/未答）已移入看板信息层：台账信号不再产生
 	const ledgers = [{
