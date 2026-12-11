@@ -59,7 +59,7 @@ import {
 } from "./domain/guard-off.ts";
 import { type TabRecord } from "./domain/registry.ts";
 import { setTabRole, translateWindowIdsInMessage, isRoleAction, tabRef } from "./domain/role.ts";
-import { type OwnIdentityFacts } from "./domain/role-identity-backfill.ts";
+import { resolveTabAddress, type AddressableRow } from "./domain/tab-address.ts";
 import { buildHandoffBrief } from "./dispatch/templates.ts";
 import { makeHandoffHelpers } from "./tools/lifecycle.ts";
 import { runDispatch } from "./tools/spawn.ts";
@@ -72,22 +72,6 @@ type CommandCtx = Parameters<
 
 export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 	const { tmux, registry } = s;
-	/** ② 钉定角色写点身份回填（2026-11-20 拍板）：本进程会话事实（/role 与 tab_role
-	 *  共用；tmux 不可用/窗 id 取不到时 undefined，行为同旧版）。 */
-	const ownIdentity = async (): Promise<OwnIdentityFacts | undefined> => {
-		try {
-			const windowId = await tmux.currentWindowId();
-			return windowId
-				? {
-						tmuxWindowId: windowId,
-						sessionId: s.mySessionId || undefined,
-						sessionFile: s.mySessionFile || undefined,
-					}
-				: undefined;
-		} catch {
-			return undefined;
-		}
-	};
 	const { handoffFactsFor, performHandoff, handoffReceipt } = makeHandoffHelpers(s);
 
 	/**
@@ -259,44 +243,39 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 			// /role 隐式本窗（identity-backfill ④，2026-11-24）：动作词后缺目标 →
 			// 默认目标=本窗（TMUX_PANE 自证）；显式目标形态不变。此前 "pm" 被当
 			// 窗口寻址参数（报 "window @pm is not a managed tab"）。
+			// U4 (DESIGN-SESSION-IDENTITY rule 4): /role resolves the row by THIS
+			// session's sessionId only. Implicit self (action word only) = target
+			// "self"; explicit targets go through the unified addressing layer
+			// (T-number / label / project path). The window key never resolves a
+			// role write, so "already PM" can no longer lie (T8436 case).
 			const implicitSelf = isRoleAction(parts[0] ?? "") && parts.length === 1;
-			const targetRaw = implicitSelf
-				? await tmux.currentWindowId()
-				: parts[0]!;
-			if (!targetRaw) {
-				notifyQuiet(ctx, "Error: no target window and not inside tmux (cannot resolve this window).", "error");
-				return;
-			}
-			const windowId = (targetRaw.startsWith("@") ? targetRaw : `@${targetRaw}`) as string;
+			const targetRef = implicitSelf ? "self" : parts[0]!;
 			const action = (implicitSelf ? parts[0]! : (parts[1] ?? "")).toLowerCase();
-			const record = tabs.find((t) => t.windowId === windowId);
-			if (!record) {
-				notifyQuiet(ctx, `Error: window ${windowId} is not a managed tab — see /role (no argument) for the list.`, "error");
-				return;
+			if (!implicitSelf) {
+				const addr = resolveTabAddress(targetRef, tabs as AddressableRow[]);
+				if (!addr.ok) {
+					notifyQuiet(ctx, addr.error, "error");
+					return;
+				}
+				if (!action) {
+					notifyQuiet(ctx, roleLine(addr.row as TabRecord), "info");
+					return;
+				}
 			}
-			// /detach 排除窗不可用（不在纳管面 = 无角色可改）
-			const cfg = loadUnmanagedConfig();
-			if (cfg.excluded.has(windowId)) {
-				notifyQuiet(ctx, `Error: window ${windowId} is excluded from management (/detach) — re-adopt with /attach ${windowId} before setting its role (input side accepts the window id).`, "error");
-				return;
-			}
-			if (!action) {
-				notifyQuiet(ctx, roleLine(record), "info");
-				return;
-			}
-			// 变更段 = 共享核心 role-op（tab_role 工具同款，2026-11-19 抽取；护栏与事件留痕都在 role-op 里）。
+			// 变更段 = 共享核心 role-op（tab_role 工具同款；护栏与事件留痕都在 role-op 里）。
 			const outcome = await setTabRole(
 				{
 					listTabs: () => registry.reconcile(alive),
 					patch: (id, patch) => registry.patch(id, patch),
+					mutateByTabId: (tabId, fields) => registry.mutateByTabId(tabId, fields),
 					currentWindowId: () => tmux.currentWindowId(),
 					excluded: (id) => loadUnmanagedConfig().excluded.has(id),
-					...(await (async () => { const oi = await ownIdentity(); return oi ? { ownIdentity: oi } : {}; })()),
+					...(s.mySessionId ? { ownSessionId: s.mySessionId } : {}),
 				},
-				targetRaw,
+				targetRef,
 				action as "pm" | "worker" | "clear",
 				"user:/role",
-				{ force: /\s--force|^--force/.test(raw) || false },
+				{ force: /\s--force|^--force/.test(raw) || false },
 			);
 			// 呈现层翻译（三件套②；窗 id 退役单收敛）：回执里的裸窗 id → 「T号·窗名」人机形态
 			// （内部寻址 id 不变，事件层保留原始形态）。

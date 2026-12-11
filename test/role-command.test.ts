@@ -56,6 +56,7 @@ describe("阶段一②：一项目一管家（setTabRole 硬拒 + --force 接管
 		selfId?: string;
 		excluded?: string[];
 		patchFail?: boolean;
+		ownSessionId?: string;
 	} = {}): RoleOpDeps & { patched: Partial<TabRecord>[] } {
 		const tabs = (opts.tabs ?? [rec()]).map((t) => ({ ...t }));
 		const patched: Partial<TabRecord>[] = [];
@@ -70,7 +71,14 @@ describe("阶段一②：一项目一管家（setTabRole 硬拒 + --force 接管
 				tabs[i] = { ...tabs[i]!, ...patch } as TabRecord;
 				return tabs[i];
 			},
+			mutateByTabId: (tabId, patch) => {
+				const i = tabs.findIndex((t) => t.tabId === tabId);
+				if (i < 0) return undefined;
+				tabs[i] = { ...tabs[i]!, ...patch } as TabRecord;
+				return tabs[i];
+			},
 			currentWindowId: async () => opts.selfId,
+			ownSessionId: opts.ownSessionId,
 			excluded: (id) => (opts.excluded ?? []).includes(id),
 		};
 	}
@@ -78,7 +86,7 @@ describe("阶段一②：一项目一管家（setTabRole 硬拒 + --force 接管
 		const deps = makeDeps({
 			tabs: [rec({ windowId: "@1", label: "a", project: "/p" }), rec({ windowId: "@2", label: "b", project: "/p/", role: "pm" })],
 		});
-		const out = await setTabRole(deps, "@1", "pm", "agent:tab_role");
+		const out = await setTabRole(deps, "T1", "pm", "agent:tab_role");
 		assert.equal(out.ok, false, "硬拒绝（不再 last-write-wins 提示放行）");
 		assert.equal(out.level, "error");
 		assert.match(out.message, /--force/);
@@ -88,7 +96,7 @@ describe("阶段一②：一项目一管家（setTabRole 硬拒 + --force 接管
 		const deps = makeDeps({
 			tabs: [rec({ windowId: "@1", label: "a", project: "/p" }), rec({ windowId: "@2", label: "b", project: "/p/", role: "pm" })],
 		});
-		const out = await setTabRole(deps, "@1", "pm", "agent:tab_role", { force: true });
+		const out = await setTabRole(deps, "T1", "pm", "agent:tab_role", { force: true });
 		assert.ok(out.ok);
 		assert.equal(out.level, "warning");
 		assert.match(out.message, /force takeover: old PM role b \(T2\) demoted to worker/);
@@ -102,7 +110,7 @@ describe("阶段一②：一项目一管家（setTabRole 硬拒 + --force 接管
 			const deps = makeDeps({
 				tabs: [rec({ windowId: "@1", label: "a", project: "/p" }), rec({ windowId: "@2", label: "b", project: "/p/", role: "pm" })],
 			});
-			const out = await setTabRole(deps, "@1", "pm", "user:/role", { force: true });
+			const out = await setTabRole(deps, "T1", "pm", "user:/role", { force: true });
 			assert.ok(out.ok);
 			let forceEvt = false;
 			for (const d of readdirSync(join(dir, "events"))) {
@@ -121,18 +129,18 @@ describe("阶段一②：一项目一管家（setTabRole 硬拒 + --force 接管
 		const deps = makeDeps({
 			tabs: [rec({ windowId: "@1", label: "a", project: "/p" }), rec({ windowId: "@2", label: "b", project: "/q", role: "pm" }), rec({ windowId: "@3", label: "c", project: "/p", role: "pm", releasedAt: "t" })],
 		});
-		const out = await setTabRole(deps, "@1", "pm", "agent:tab_role");
+		const out = await setTabRole(deps, "T1", "pm", "agent:tab_role");
 		assert.ok(out.ok);
 		assert.equal(out.level, "info");
 	});
 	test("护栏：非纳管窗 / 排除窗 / 本会话自降 / patch 失败照旧", async () => {
 		assert.equal((await setTabRole(makeDeps({ tabs: [] }), "@9", "pm", "x")).ok, false);
-		assert.match((await setTabRole(makeDeps({ excluded: ["@1"] }), "@1", "pm", "x")).message, /excluded from management/);
-		assert.match((await setTabRole(makeDeps({ selfId: "@1", tabs: [rec({ role: "pm" })] }), "1", "worker", "x")).message, /own role/);
-		assert.match((await setTabRole(makeDeps({ patchFail: true }), "@1", "worker", "x")).message, /vanished between listing and patching/);
+		assert.match((await setTabRole(makeDeps({ excluded: ["@1"] }), "T1", "pm", "x")).message, /excluded from management/);
+		assert.match((await setTabRole({ ...makeDeps({ tabs: [rec({ role: "pm", sessionId: "sess-self" })] }), ownSessionId: "sess-self" } as never, "self", "worker", "x")).message, /own role/);
+		assert.match((await setTabRole({ ...makeDeps({ patchFail: true }), mutateByTabId: () => undefined } as never, "T1", "worker", "x")).message, /vanished between listing and patching/);
 	});
 	test("本会话升格放行：worker→pm（2026-11-20 拍板解禁升格方向）", async () => {
-		const out = await setTabRole(makeDeps({ selfId: "@1", tabs: [rec({ role: "worker" })] }), "1", "pm", "agent:tab_role");
+		const out = await setTabRole({ ...makeDeps({ tabs: [rec({ role: "worker", sessionId: "sess-self" })] }), ownSessionId: "sess-self" }, "self", "pm", "agent:tab_role");
 		assert.equal(out.ok, true);
 	});
 });
@@ -152,10 +160,11 @@ describe("阶段一③：clear 退役为 worker 别名", () => {
 			const deps: RoleOpDeps = {
 				listTabs: () => reg.load().filter((t) => t.windowId === "@7"),
 				patch: (id, patch) => reg.patch(id, patch),
+				mutateByTabId: (tabId, fields) => reg.mutateByTabId(tabId, fields),
 				currentWindowId: async () => undefined,
 				excluded: () => false,
 			};
-			const out = await setTabRole(deps, "@7", "clear", "user:/role");
+			const out = await setTabRole(deps, "T7", "clear", "user:/role");
 			assert.ok(out.ok);
 			const after = reg.load().find((t) => t.windowId === "@7") as TabRecord;
 			assert.equal(after.role, "worker", "clear 别名 = worker（单字段覆盖写）");
@@ -250,7 +259,7 @@ describe("/role 命令周边（口径更新）", () => {
 
 describe("④ /role pm 幂等（ownership-facts-reprojection 单，2026-11-29 拍板）", () => {
 	/** 内存版 deps（同上方 makeDeps 形状，独立副本避免跨 describe 引用）。 */
-	function makeDeps2(opts: { tabs?: TabRecord[]; selfId?: string } = {}): RoleOpDeps & { patched: Partial<TabRecord>[] } {
+	function makeDeps2(opts: { tabs?: TabRecord[]; selfId?: string; ownSessionId?: string } = {}): RoleOpDeps & { patched: Partial<TabRecord>[] } {
 		const tabs = (opts.tabs ?? [rec()]).map((t) => ({ ...t }));
 		const patched: Partial<TabRecord>[] = [];
 		return {
@@ -263,21 +272,29 @@ describe("④ /role pm 幂等（ownership-facts-reprojection 单，2026-11-29 �
 				tabs[i] = { ...tabs[i]!, ...patch } as TabRecord;
 				return tabs[i];
 			},
+			mutateByTabId: (tabId, patch) => {
+				patched.push(patch);
+				const i = tabs.findIndex((t) => t.tabId === tabId);
+				if (i < 0) return undefined;
+				tabs[i] = { ...tabs[i]!, ...patch } as TabRecord;
+				return tabs[i];
+			},
 			currentWindowId: async () => opts.selfId,
+			ownSessionId: opts.ownSessionId,
 			excluded: () => false,
 		};
 	}
 	test("④E 已是 PM执行 /role pm → 幂等成功（不落 demote/自改禁令报错）", async () => {
-		const deps = makeDeps2({ tabs: [rec({ windowId: "@1", label: "self", project: "/p", role: "pm" })], selfId: "@1" });
-		const out = await setTabRole(deps, "@1", "pm", "agent:tab_role");
+		const deps = makeDeps2({ tabs: [rec({ windowId: "@1", label: "self", project: "/p", role: "pm", sessionId: "sess-pm-idem" })], selfId: "@1", ownSessionId: "sess-pm-idem" });
+		const out = await setTabRole(deps, "T1", "pm", "agent:tab_role");
 		assert.equal(out.ok, true, "幂等成功（修复前：takeover→demote 自己命中禁令报错）");
 		assert.equal(out.level, "info");
 		assert.match(out.message, /已是 PM/);
 		assert.equal(deps.patched.length, 0, "零写入（幂等 no-op）");
 	});
 	test("④E' worker 升 pm（本会话）仍走正常写点（升格方向不受幂等影响）", async () => {
-		const deps = makeDeps2({ tabs: [rec({ windowId: "@1", label: "self", project: "/p", role: "worker" })], selfId: "@1" });
-		const out = await setTabRole(deps, "@1", "pm", "agent:tab_role");
+		const deps = makeDeps2({ tabs: [rec({ windowId: "@1", label: "self", project: "/p", role: "worker", sessionId: "sess-pm-up" })], selfId: "@1", ownSessionId: "sess-pm-up" });
+		const out = await setTabRole(deps, "T1", "pm", "agent:tab_role");
 		assert.equal(out.ok, true, "升格放行");
 		assert.doesNotMatch(out.message, /已是 PM/);
 		assert.equal(deps.patched.length, 1, "实际写入发生");

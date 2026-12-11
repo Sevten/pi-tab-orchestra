@@ -25,7 +25,7 @@ import {
 } from "../dispatch/templates.ts";
 import { listSessions, resolveAdoptTarget } from "../infra/discovery.ts";
 import { insideTmux } from "../infra/tabs.ts";
-import { physicalKeyOf, rowByPhysicalKey } from "../domain/registry.ts";
+import { physicalKeyOf, rowByPhysicalKey, rowBySessionId } from "../domain/registry.ts";
 import { windowIndexOf, windowKeyOf } from "../core/tab-env.ts";
 import { callCtl } from "../infra/ctl-socket.ts";
 import {
@@ -168,6 +168,8 @@ export function makeHandoffHelpers(s: ExtensionState) {
 		// controlled join exit (gate 2 scan 3).
 		// Receipt row lookup by the recorded physical key via the Layer-1
 		// controlled join exit (gate 2 scan 3).
+		// Identity is sessionId (U4): the handoff record only carries the window
+		// key, so the row lookup stays on the action surface (whitelisted).
 		const tab = rowByPhysicalKey(tabs, physicalKeyOf(record)) as ManagedTab | undefined;
 		if (!tab?.sessionFile)
 			return {
@@ -295,7 +297,8 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 			// 窗 id 退役单（2026-12-01）：统一寻址层。
 			const addr = resolveTabAddress(params.tab, tabs as AddressableRow[]);
 			if (!addr.ok) return textResult(addr.error);
-			const tab = rowByPhysicalKey(tabs, physicalKeyOf(addr.row)) as ManagedTab | undefined;
+			const tab = rowBySessionId(tabs, (addr.row as { sessionId?: string }).sessionId) as ManagedTab | undefined
+				?? rowByPhysicalKey(tabs, physicalKeyOf(addr.row)) as ManagedTab | undefined;
 			if (!tab) return textResult(`Error: tab ${addr.display} is not a managed tab (unknown or gone).`);
 			const outcome = await performHandoff(tab, params.userNotes);
 			return outcome.ok ? textResult(outcome.message) : textResult(`Error: ${outcome.error}`);
@@ -337,7 +340,8 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 				registryRows: tabs,
 			});
 			if (closeDeny) return textResult(closeDeny);
-			const tab = rowByPhysicalKey(tabs, closeWindowId) as ManagedTab | undefined;
+			const tab = rowBySessionId(tabs, (closeAddr.row as { sessionId?: string }).sessionId) as ManagedTab | undefined
+				?? rowByPhysicalKey(tabs, closeWindowId) as ManagedTab | undefined;
 			// 台账相位（reported/exited/closed = 已交付）
 			const ledger = s.mySessionId ? readMergedLedger(s.mySessionId) : null;
 			const ledgerStatusRaw = ledger?.tabs[tab?.label ?? ""]?.status;

@@ -12,7 +12,10 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync as r
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { WindowInfo } from "../core/tab-env.ts";
+import { emitEvent } from "../core/events.ts";
+import { resolveStateRoot } from "./dispositions.ts";
 import { ensureRowTabIdLocked } from "./tab-id.ts";
+import { procAlive, readProcDeclare } from "./proc-liveness.ts";
 
 /**
  * Relative-literal row project repair (registry-project-truth single,
@@ -119,6 +122,11 @@ export interface TabRecord {
 	 *  sessionId（绑定对象不是窗口）——换窗保号，会话替换行换新号（旧号从行上
 	 *  消失即作废，寻的报「已终止」）。老行无字段 = 惰性待发（首次触碰时分配）。 */
 	tabId?: string;
+	/** U4 (DESIGN-SESSION-IDENTITY §8-1): the pid this seat's process declared
+	 *  (written once by the claiming path from the process's own pid, never
+	 *  guessed). Empty-seat recycling reads it: declared pid alive -> never
+	 *  recycled by age; dead -> released. Absent -> the 30m age rule applies. */
+	pid?: number;
 	/** 进程实际工作目录（manifest 腿 2 §4.3）：身份与 cwd 分离——project 是声明
 	 *  解析出的归属项目（枢纽根），cwd 只作显示与 bash 默认目录，不参与任何归属
 	 *  判定。老行无字段：显示层回落 project；判定层只读 project。 */
@@ -140,9 +148,121 @@ export function physicalKeyOf(row: { windowId?: string }): string | undefined {
  * the ONLY sanctioned way for consumption code to resolve a physical key to a
  * row (the key itself was resolved by tab-address/adapter upstream); the raw
  * `.windowId` property access stays inside this Layer-1 file.
+ *
+ * U4 (DESIGN-SESSION-IDENTITY I3): the key is an ACTION/display face only.
+ * Identity paths (session_start, /role) never call this - they resolve rows
+ * by sessionId. The whitelist of callers lives in the structural grep lock
+ * (test/u4-identity.test.ts): select-window, sendKeys, window-name refresh,
+ * dead-tab display.
  */
 export function rowByPhysicalKey<R extends { windowId?: string }>(rows: readonly R[], key: string | undefined): R | undefined {
 	return key === undefined ? undefined : rows.find((r) => r.windowId === key);
+}
+
+/* ------------------------------------------------------------------ */
+/* Identity face (U4, DESIGN-SESSION-IDENTITY): sessionId is the key    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Registry row resolution by SESSION identity (U4 rule 1): the window key
+ * never appears here. This is the single read point for "my row" on the
+ * session_start and /role identity paths.
+ */
+export function rowBySessionId<R extends { sessionId?: string; sessionFile?: string }>(
+	rows: readonly R[],
+	sessionId: string | undefined,
+): R | undefined {
+	const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+	if (!sid) return undefined;
+	return rows.find((r) => r.sessionId === sid || (r.sessionFile?.includes(sid) ?? false));
+}
+
+/** Where a sessionId appears on more than one row (I1 reconcile anomaly). */
+export function duplicateSessionIds(rows: readonly TabRecord[]): Map<string, TabRecord[]> {
+	const bySid = new Map<string, TabRecord[]>();
+	for (const r of rows) {
+		const sid = typeof r.sessionId === "string" ? r.sessionId.trim() : "";
+		if (!sid) continue;
+		bySid.set(sid, [...(bySid.get(sid) ?? []), r]);
+	}
+	return new Map([...bySid].filter(([, v]) => v.length > 1));
+}
+
+/** One identity event (append-only events.jsonl; I6: no event, no identification). */
+export type IdentityEventShape =
+	| { subtype: "seat-filled"; by: "token" | "self-claim"; sessionId: string }
+	| { subtype: "inherited"; fromSessionId: string; toSessionId: string; role: "pm"; readdressed: number }
+	| { subtype: "tab-offline"; sessionId: string; reason: "user-new"; newSessionId?: string };
+
+export function emitIdentityEvent(tabId: string | undefined, ev: IdentityEventShape, stateRoot?: string): void {
+	try {
+		emitEvent({
+			type: "system",
+			...ev,
+			tabId,
+		} as never, { ...(stateRoot ? { stateRoot } : {}) });
+	} catch {
+		/* event face unavailable: the registry write itself already happened */
+	}
+}
+
+/**
+ * Claim a session identity onto an EMPTY row (U4 rule 2, seat token). Fails
+ * when the row is missing, already identified (the token is spent), or the
+ * sessionId is already claimed elsewhere (I1). One seat-filled event per
+ * successful claim (I6).
+ */
+export function claimSeat(
+	reg: TabRegistry,
+	tabId: string,
+	sessionId: string,
+	sessionFile: string | undefined,
+	stateRoot?: string,
+): { ok: boolean; reason: "no-row" | "occupied" | "duplicate-session" | "claimed" } {
+	const rows = reg.load();
+	const row = rows.find((r) => r.tabId === tabId);
+	if (!row) return { ok: false, reason: "no-row" };
+	if (typeof row.sessionId === "string" && row.sessionId.trim() !== "") return { ok: false, reason: "occupied" };
+	if (rowBySessionId(rows, sessionId)) return { ok: false, reason: "duplicate-session" };
+	const patched = reg.mutateByTabId(tabId, { sessionId, ...(sessionFile ? { sessionFile } : {}) });
+	if (!patched) return { ok: false, reason: "no-row" };
+	emitIdentityEvent(tabId, { subtype: "seat-filled", by: "token", sessionId }, stateRoot);
+	return { ok: true, reason: "claimed" };
+}
+
+/** Default empty-seat age (30m; only for rows that never declared a pid). */
+export const DEFAULT_EMPTY_SEAT_AGE_MS = 30 * 60 * 1000;
+
+/** One empty-seat release plan row (sweep output). */
+export interface EmptySeatRelease {
+	tabId: string;
+	reason: string;
+}
+
+/**
+ * Empty seat recycling (decision 2026-12-11): a row with NO sessionId is
+ * released when its pid is dead; only a row that never declared a pid falls
+ * to the age rule (30m). Window existence is NOT an input. Pure planner;
+ * execute with reg.removeByTabIds.
+ */
+export function planEmptySeatSweep(
+	rows: readonly TabRecord[],
+	opts?: { nowMs?: number; maxAgeMs?: number },
+): EmptySeatRelease[] {
+	const nowMs = opts?.nowMs ?? Date.now();
+	const maxAgeMs = opts?.maxAgeMs ?? DEFAULT_EMPTY_SEAT_AGE_MS;
+	const out: EmptySeatRelease[] = [];
+	for (const row of rows) {
+		if (typeof row.sessionId === "string" && row.sessionId.trim() !== "") continue; // identified: not empty
+		if (row.releasedAt) continue; // already released
+		if (row.pid !== undefined) {
+			if (!procAlive(row.pid)) out.push({ tabId: row.tabId ?? "", reason: `declared pid ${row.pid} is dead` });
+			continue; // pid declared (alive): never released by age
+		}
+		const age = nowMs - Date.parse(row.createdAt);
+		if (Number.isFinite(age) && age > maxAgeMs) out.push({ tabId: row.tabId ?? "", reason: "never declared a pid and over the empty-seat age (30m)" });
+	}
+	return out;
 }
 
 /* ------------------------------------------------------------------ */
@@ -370,7 +490,21 @@ export function openRegistry(path = registryPath()) {
 		},
 		upsert(record: TabRecord): TabRecord[] {
 			const tabs = loadFrom(path);
-			const others = tabs.filter((t) => t.windowId !== record.windowId);
+			// I1 (U4): the session identity is the key - a second row claiming the
+			// same sessionId is refused (write-face guard; reconcile reports any
+			// duplicate that predates this guard as an anomaly).
+			const incomingSid = typeof record.sessionId === "string" ? record.sessionId.trim() : "";
+			if (incomingSid && tabs.some((t) => (t.sessionId === incomingSid || t.sessionFile?.includes(incomingSid)))) {
+				throw new Error(`registry I1 refusal: session ${incomingSid.slice(0, 8)} is already bound to another row`);
+			}
+			// U4 (S7): upsert replaces the row at the same WINDOW only when that row
+			// is empty (no sessionId) - a row carrying a live session identity is
+			// never evicted by a window coincidence (the T8436 identity-theft case);
+			// it dies with its session via the empty-seat sweep instead.
+			const others = tabs.filter(
+				(t) => t.windowId !== record.windowId ||
+					(typeof t.sessionId === "string" && t.sessionId.trim() !== "" && t.tabId !== record.tabId),
+			);
 			// T 号（tab-id 单）：spawn/attach/认领建行/自证回填建行首次落行即发号
 			//（锁内同临界区；行已带号（再锚定覆写路径）则保持原号不重发）。
 			const withId =
@@ -411,7 +545,9 @@ export function openRegistry(path = registryPath()) {
 				if (idx < 0) return undefined;
 				const cur = tabs[idx];
 				if (!cur) return undefined;
-				const next = { ...cur, ...fields, windowId };
+				// U4: an explicit fields.windowId updates the row's window cache (rule 1
+				// refresh); otherwise the patch keeps the key the row was found by.
+				const next = { ...cur, ...fields, windowId: fields.windowId ?? windowId };
 				// T 号惰性发号（tab-id 单）：行无号 → 锁内分配；调用方显式传 tabId:
 				// undefined（换会话作废旧号，in 判定区分「未传」与「显式清位」）时不清
 				// 补号，由会话身份回填拍再发新号。
@@ -419,9 +555,55 @@ export function openRegistry(path = registryPath()) {
 					next.tabId = ensureRowTabIdLocked(cur, tabs, () => {});
 				}
 				if (typeof next.tabId !== "string" || !/^T\d+$/.test(next.tabId)) delete next.tabId;
+				// I1 (U4): a patch may not anchor a second row to an already-claimed sessionId.
+				const nextSid = typeof next.sessionId === "string" ? next.sessionId.trim() : "";
+				if (nextSid && tabs.some((t) => t !== cur && (t.sessionId === nextSid || t.sessionFile?.includes(nextSid)))) {
+					throw new Error(`registry I1 refusal: session ${nextSid.slice(0, 8)} is already bound to another row`);
+				}
 				tabs[idx] = next;
 				saveTo(path, tabs);
 				return next;
+			});
+		},
+		/**
+		 * U4 rule 3/4 write face: mutate one row by TAB ID inside the registry lock
+		 * (re-anchor a PM row to the new session, etc). Not-found -> undefined.
+		 */
+		mutateByTabId(tabId: string, fields: Partial<TabRecord>): TabRecord | undefined {
+			return withRegistryLock(path, () => {
+				const row = loadFrom(path).find((r) => r.tabId === tabId);
+				return row ? this.patch(row.windowId, fields) : undefined;
+			});
+		},
+		/**
+		 * U4: patch every row matching a predicate inside the lock (single
+		 * read-modify-write; replaces N sequential keyed patches).
+		 */
+		patchWhere(match: (row: TabRecord) => boolean, fields: Partial<TabRecord>): TabRecord[] {
+			return withRegistryLock(path, () => {
+				const tabs = loadFrom(path);
+				const out: TabRecord[] = [];
+				for (const t of tabs) {
+					if (!match(t)) continue;
+					const patched = this.patch(t.windowId, fields);
+					if (patched) out.push(patched);
+				}
+				return out;
+			});
+		},
+		/**
+		 * U4 empty-seat release executor: remove rows by tabId inside one lock
+		 * pass (the sweep planner is pure; only this face writes).
+		 */
+		removeByTabIds(tabIds: readonly string[]): number {
+			if (tabIds.length === 0) return 0;
+			return withRegistryLock(path, () => {
+				const drop = new Set(tabIds);
+				const tabs = loadFrom(path);
+				const next = tabs.filter((t) => !drop.has(t.tabId ?? ""));
+				if (next.length === tabs.length) return 0;
+				saveTo(path, next);
+				return tabs.length - next.length;
 			});
 		},
 	};

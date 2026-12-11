@@ -21,13 +21,13 @@
  *     （人侧 "user:/role"，agent 侧 "agent:tab_role"）。
  */
 import { emitEvent } from "../core/events.ts";
-import { physicalKeyOf, rowByPhysicalKey, type RegistryRowPhysicalKey, type TabRecord, openRegistry } from "./registry.ts";
+import { physicalKeyOf, rowByPhysicalKey, rowBySessionId, type RegistryRowPhysicalKey, type TabRecord, openRegistry } from "./registry.ts";
 import { sameRepo } from "./repo-identity.ts";
 import { projectOf } from "./project-manifest.ts";
 import { sessionHomeRow } from "./convocation.ts";
 import { allows, gate, pathTarget } from "./gates.ts";
 import { relation, type Caller } from "./relation.ts";
-import { backfillForRoleWrite, emitBackfillEvent, type OwnIdentityFacts } from "./role-identity-backfill.ts";
+import { resolveTabAddress, type AddressableRow } from "./tab-address.ts";
 import { rolePmIdempotentCheck } from "./liveness.ts";
 
 
@@ -183,13 +183,19 @@ export interface RoleOpDeps {
 	/** registry.patch（写角色单字段）。 */
 	/** registry.patch (physical key; internal seam) */
 	patch(tmuxWindowId: string, patch: Partial<TabRecord>): TabRecord | undefined;
+	/** U4: mutate one row by tabId (identity-addressed role writes). */
+	mutateByTabId(tabId: string, fields: Partial<TabRecord>): TabRecord | undefined;
 	/** 本进程所在 tmux 窗口 id（自改护栏比对用）。 */
 	currentWindowId(): Promise<string | undefined>;
 	/** 该窗是否在 /detach 排除清单内。 */
 	excluded(tmuxWindowId: string): boolean;
-	/** ② 钉定角色写点身份回填（2026-11-20 拍板）：本进程会话事实（可选——注入方
-	 *  无自证能力时省略，行为同旧版）。 */
-	ownIdentity?: OwnIdentityFacts;
+	/**
+	 * U4: this process's own session id - the /role identity path resolves
+	 * rows by THIS session's sessionId only (rule "my row" = first-hand
+	 * fact). undefined = the caller cannot self-identify (implicit-self
+	 * addressing then fails honestly instead of guessing).
+	 */
+	ownSessionId?: string;
 }
 
 /**
@@ -239,38 +245,55 @@ export function translateWindowIdsInMessage(
  * 变更一个 tab 的显式角色。windowId 已由调用方（或本函数内部 normalize）规整；
  * by 是留痕署名。返回统一形状的处置结果，UI 层按 level 呈现。
  */
+/**
+ * 变更一个 tab 的显式角色（U4: identity resolution is sessionId-only）。
+ * 寻址形态：
+ *   - "self"（/role 隐式本窗 / tab_role 本会话）→ 按 deps.ownSessionId 取行；
+ *     取不到 = 如实报错（本会话无行），绝不按窗猜。
+ *   - 其他 ref → 统一寻址层 resolveTabAddress（T 号 / label / 项目路径）。
+ * by 是留痕署名。返回统一形状的处置结果，UI 层按 level 呈现。
+ */
 export async function setTabRole(
 	deps: RoleOpDeps,
-	windowIdRaw: string,
+	targetRef: string,
 	actionRaw: RoleAction | "clear",
 	by: string,
 	opts?: { force?: boolean },
 ): Promise<RoleChangeOutcome> {
-	// 阶段一③：clear 退役为 worker 别名（对外文案按 worker 呈现）。
 	const action = normalizeRoleAction(actionRaw as string);
-	const windowId = normalizeWindowRef(windowIdRaw);
 	let tabs = deps.listTabs();
-	// Physical key resolved by the caller upstream; row lookup via the Layer-1
-	// controlled join exit (gate 2 scan 3).
-	let record = rowByPhysicalKey(tabs, windowId) as TabRecord | undefined;
-	if (!record) {
-		// A 类回显（winid-residue 单）：用户传了窗 id → 原样回显保留诊断价值，
-		// 追加该窗现身份（tab id/label）助其转向 tab id/label 寻址。
-		const row = rowByPhysicalKey(tabs, windowId) as TabRecord | undefined;
+	let record: TabRecord | undefined;
+	let rowIdentity: string;
+	if (targetRef === "self") {
+		const row = rowBySessionId(tabs, deps.ownSessionId) as TabRecord | undefined;
+		if (!row) {
+			return {
+				ok: false,
+				level: "error",
+				message:
+					"Error: this session has no registry row (no identity was ever recorded for this sessionId) - " +
+					"run session_start identity or open a managed tab first; the role was NOT changed.",
+			};
+		}
+		record = row;
+		rowIdentity = row.tabId ?? row.label ?? "?";
+	} else {
+		const addr = resolveTabAddress(targetRef, tabs as AddressableRow[]);
+		if (!addr.ok) return { ok: false, level: "error", message: addr.error };
+		record = addr.row as TabRecord;
+		rowIdentity = addr.display;
+	}
+	// /detach 排除窗不可用（不在纳管面 = 无角色可改）。U4: exclusion is judged
+	// on the resolved row's identity, not on a window string.
+	if (deps.excluded(record.windowId)) {
 		return {
 			ok: false,
 			level: "error",
-			message: `Error: window ${windowId} is not a managed tab — see /role (no argument) or tab_board for the list.` +
-				(row ? ` The tab currently there: ${tabRef(row)}; address by tab id or label.` : ""),
+			message: `Error: ${rowIdentity} is excluded from management (/detach) — re-adopt it first (see /tabs for the current identity), then set its role.`,
 		};
 	}
-	if (deps.excluded(windowId)) {
-		return {
-			ok: false,
-			level: "error",
-			message: `Error: window ${windowId} is excluded from management (/detach) — re-adopt it first (see /tabs for the current identity), then set its role.`,
-		};
-	}
+	// 阶段一③：clear 退役为 worker 别名（对外文案按 worker 呈现，调用方归一后
+	// 传入）；非 pm | worker 的原始词在此如实拒绝。
 	if (!isRoleAction(actionRaw as string)) {
 		return {
 			ok: false,
@@ -278,47 +301,19 @@ export async function setTabRole(
 			message: `Error: role action takes pm | worker (got "${actionRaw}").`,
 		};
 	}
-	// ② 钉定角色写点身份回填（2026-11-20 拍板）：目标行缺 sessionId 且目标窗 ==
-	// 本进程 pane → 按同①自证口径回填；他窗缺身份 → 如实报「无法锚定」不猜；
-	// 已有 sessionId → 无动作放行。回填后再走正常护栏（本会话判比也才有依据）。
-	let selfBackfillNote = "";
-	if (deps.ownIdentity) {
-		const bf = backfillForRoleWrite(
-			{
-				registryLoad: () => deps.listTabs(),
-				patch: (id, fields) => deps.patch(id, fields),
-				emit: (record2, sessionId) => emitBackfillEvent(record2, sessionId, by),
-			},
-			deps.ownIdentity,
-			windowId,
-			by,
-		);
-		// 回填被拒（他窗缺身份）= 无法锚定，如实报错不猜；回填成功则记一句说明
-		// 附在最终 message 里（不是错误）。
-		if (!bf.backfilled && bf.message) {
-			return { ok: false, level: "error", message: `Error: ${bf.message}` };
-		}
-		if (bf.backfilled) selfBackfillNote = bf.message;
-		// 回填成功后重读目标行：后续 role-set 事件的 sessionId 留痕与“同项目 pm
-		// 共存”判定都以补齐身份后的记录为准。
-		const refreshed = rowByPhysicalKey(deps.listTabs(), windowId) as TabRecord | undefined;
-		if (refreshed) {
-			record = refreshed;
-			tabs = deps.listTabs();
-		}
-	}
-	// ④ 幂等前置（ownership-facts-reprojection 单，2026-11-29 拍板）：本会话已是 PM
-	// 且目标就是 pm → 幂等成功，不落 demote 分支（takeover→demote 旧 PM=自己 命中
-	// 自改禁令的报错形态已消灭）。放在身份回填之后：回填才拿得到本会话现势 role。
+	// ④ 幂等前置：本会话已是 PM 且目标就是 pm → 幂等成功，不落 demote 分支。
+	// U4: "already PM" is TRUE only when the row IS this session's (sessionId
+	// resolved above) - the receipt can no longer lie (T8436 case).
 	const idem = rolePmIdempotentCheck(action, resolveRole(record));
 	if (idem) {
-		return { ok: true, level: "info", message: `${idem}${selfBackfillNote ? `\n${selfBackfillNote}` : ""}` };
+		return { ok: true, level: "info", message: idem };
 	}
 	// 本会话自改护栏（③，2026-11-20 用户拍板解禁升格方向）：改自家角色原是自我拔插
 	// 全禁；现允许升格方向（worker→pm），降格（pm→worker）仍禁止自改（防自废
-	// 监督）。动作照常落 role-set 事件。
-	const selfId = await deps.currentWindowId();
-	if (selfId && selfId === windowId) {
+	// 监督）。U4: self = the row resolved by THIS session's sessionId.
+	const selfRow = rowBySessionId(tabs, deps.ownSessionId) as TabRecord | undefined;
+	const isSelf = selfRow !== undefined && selfRow.tabId !== undefined && selfRow.tabId === (record.tabId ?? "");
+	if (isSelf) {
 		const beforeRole = resolveRole(record);
 		const upgrade = action === "pm" && beforeRole === "worker";
 		if (!upgrade) {
@@ -334,7 +329,7 @@ export async function setTabRole(
 	// --force 接管 = 旧 PM同动作降 worker（事件留痕，回执点名）。
 	const demotedNotes: string[] = [];
 	if (action === "pm") {
-		const others = pmRolesToDemote(tabs, record.project, windowId);
+		const others = pmRolesToDemote(tabs, record.project, record.tabId);
 		if (others.length > 0) {
 			if (!opts?.force) {
 				return {
@@ -373,12 +368,14 @@ export async function setTabRole(
 	}
 	const notes: string[] = demotedNotes;
 	const patch = roleSetPatch(action);
-	const next = deps.patch(windowId, patch);
+	// Write by the row's own tabId (U4: identity writes are sessionId/tabId
+	// addressed; the physical key never routes a role write).
+	const next = record.tabId ? deps.mutateByTabId(record.tabId, patch) : undefined;
 	if (!next) {
 		return {
 			ok: false,
 			level: "error",
-			message: `Error: window ${windowId} vanished between listing and patching — try again.`,
+			message: `Error: ${rowIdentity} vanished between listing and patching — try again.`,
 		};
 	}
 	const before = resolveRole(record);
@@ -389,7 +386,7 @@ export async function setTabRole(
 		tab: record.label,
 		...(record.project ? { project: record.project } : {}),
 		...(record.sessionId ? { sessionId: record.sessionId } : {}),
-		windowId,
+		...(record.tabId ? { tabId: record.tabId } : {}),
 		action,
 		from: { role: before },
 		to: { role: after },
@@ -400,8 +397,7 @@ export async function setTabRole(
 		level: notes.length > 0 ? "warning" : "info",
 		message:
 			`role set to ${action} for ${tabRef(record)}: ${before} → ${after}. History: system(role-set) events, last-write-wins.` +
-			(notes.length > 0 ? `\n${notes.join("\n")}` : "") +
-			(selfBackfillNote ? `\n${selfBackfillNote}` : ""),
+			(notes.length > 0 ? `\n${notes.join("\n")}` : ""),
 	};
 }
 /**

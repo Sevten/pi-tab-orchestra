@@ -40,7 +40,7 @@ import {
 import { resolveStewardRef } from "../core/breadcrumbs.ts";
 export { resolveStewardRef };
 import type { ExtensionState, RegistryApi, TmuxApi } from "../context.ts";
-import { physicalKeyOf, rowByPhysicalKey, type RegistryRowPhysicalKey, type TabRecord } from "../domain/registry.ts";
+import { physicalKeyOf, rowByPhysicalKey, rowBySessionId, type RegistryRowPhysicalKey, type TabRecord } from "../domain/registry.ts";
 import { windowIsDead, windowKeyOf } from "../core/tab-env.ts";
 import {resolveRole, roleSetPatch, tabRef} from "../domain/role.ts";
 import { pmRoleHolder } from "../core/guards.ts";
@@ -816,8 +816,11 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 		appendRouteEntry: (type, data) => pi.appendEntry(type, data),
 		// A 项（2026-11-20）：发件真身校验的 registry 行读点（单行即时读，非
 		// 派遣时的 records 快照——建管家路径供给后的行必须现读）。
+		// U4: the sender-identity row read is sessionId-addressed (this session's
+		// own row), not a window-key lookup.
 		registryRowOf: (tmuxWindowId: string) =>
-			rowByPhysicalKey(s.registry.load(), tmuxWindowId),
+			rowBySessionId(s.registry.load(), depsCtx.sessionManager.getSessionId()) ??
+			(tmuxWindowId ? rowByPhysicalKey(s.registry.load(), tmuxWindowId) : undefined),
 		// 回发弹确认读点（2026-11-22 d953bcc 条目②）：本会话条目 → resolveRouteBack。
 		routeBackEntries: () => depsCtx.sessionManager.getEntries(),
 		// P1 1.3 默认供给：复用 runDispatch（tab_spawn 机制，不改语义）。
@@ -838,7 +841,8 @@ export function registerRouteTools(pi: ExtensionAPI, s: ExtensionState): { depsF
 				},
 			);
 			if (!res.ok || !physicalKeyOf(res)) return { ok: false, message: res.message };
-			const rec = rowByPhysicalKey(s.registry.load(), physicalKeyOf(res));
+			const rec = rowBySessionId(s.registry.load(), res.sessionId) ??
+				rowByPhysicalKey(s.registry.load(), physicalKeyOf(res));
 			const ident = rec?.sessionId
 				? { sessionId: rec.sessionId }
 				: rec?.sessionFile

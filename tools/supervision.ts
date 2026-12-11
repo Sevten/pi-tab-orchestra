@@ -38,25 +38,9 @@ import { readFileSync } from "node:fs";
 import { setTabRole, translateWindowIdsInMessage, isRoleAction, ROLE_ACTIONS, type RoleAction } from "../domain/role.ts";
 import { checkHandsOnTarget, deriveActionCaller } from "../domain/convocation-action.ts";
 import { resolveTabAddress, type AddressableRow } from "../domain/tab-address.ts";
-import { type OwnIdentityFacts } from "../domain/role-identity-backfill.ts";
+import { rowBySessionId } from "../domain/registry.ts";
 
 export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): void {
-	/** ② 钉定角色写点身份回填（2026-11-20 拍板）：本进程会话事实（tab_role 工具侧；
-	 *  与 /role 命令侧同口径）。tmux 不可用/窗 id 取不到时 undefined，行为同旧版。 */
-	const ownIdentity = async (): Promise<OwnIdentityFacts | undefined> => {
-		try {
-			const windowId = await s.tmux.currentWindowId();
-			return windowId
-				? {
-						tmuxWindowId: windowId,
-						sessionId: s.mySessionId || undefined,
-						sessionFile: s.mySessionFile || undefined,
-					}
-				: undefined;
-		} catch {
-			return undefined;
-		}
-	};
 	/** tab_ack 参数形状（execute 改 rest 传参后手写镜像；与上方 Type.Object 对齐）。 */
 	interface TabAckParams {
 		tab?: string;
@@ -299,41 +283,40 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			}
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行改角色 = 角色治理越权，机械拒+召集引导。
 			const roleTabs = s.registry.reconcile(await s.tmux.listWindows());
-			// 窗 id 退役单（2026-12-01）：统一寻址层；隐式本窗（identity-backfill ④）：tab 缺省 → 本窗自证。
-			let targetWindowId: string;
+			// U4 (DESIGN-SESSION-IDENTITY rule 4): implicit self = target "self"
+			// resolved by THIS session's sessionId; explicit targets go through the
+			// unified addressing layer. The window key never resolves a role write.
+			let targetRef: string;
 			if (params.tab) {
 				const addr = resolveTabAddress(params.tab, roleTabs as AddressableRow[]);
 				if (!addr.ok) return textResult(addr.error);
-				targetWindowId = physicalKeyOf(addr.row) ?? "";
+				targetRef = params.tab;
 			} else {
-				const selfId = await s.tmux.currentWindowId();
-				if (!selfId) {
-					return textResult("Error: no target given and this process is not inside tmux (cannot self-resolve). Provide the tab parameter.");
+				if (!s.mySessionId) {
+					return textResult("Error: no target given and this session has no sessionId (cannot self-resolve). Provide the tab parameter.");
 				}
-				targetWindowId = selfId;
+				targetRef = "self";
 			}
-			const m5Deny = checkHandsOnTarget("tab_role", targetWindowId, {
-				caller: deriveActionCaller(roleTabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
-				registryRows: roleTabs,
-			});
+			const m5Deny = checkHandsOnTarget(
+				"tab_role",
+				targetRef === "self" ? (rowBySessionId(roleTabs, s.mySessionId)?.windowId ?? "") : (physicalKeyOf((resolveTabAddress(targetRef, roleTabs as AddressableRow[]) as { ok: true; row: { windowId: string } }).row) ?? ""),
+				{
+					caller: deriveActionCaller(roleTabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
+					registryRows: roleTabs,
+				},
+			);
 			if (m5Deny) return textResult(m5Deny);
 			const alive = await s.tmux.listWindows();
-			const readText = (f: string) => {
-				try {
-					return readFileSync(f, "utf8");
-				} catch {
-					return "";
-				}
-			};
 			const outcome = await setTabRole(
 				{
 					listTabs: () => s.registry.reconcile(alive),
 					patch: (id, patch) => s.registry.patch(id, patch),
+					mutateByTabId: (tabId, fields) => s.registry.mutateByTabId(tabId, fields),
 					currentWindowId: () => s.tmux.currentWindowId(),
 					excluded: (id) => loadUnmanagedConfig().excluded.has(id),
-					...(await (async () => { const oi = await ownIdentity(); return oi ? { ownIdentity: oi } : {}; })()),
+					...(s.mySessionId ? { ownSessionId: s.mySessionId } : {}),
 				},
-				targetWindowId,
+				targetRef,
 				action as RoleAction,
 				"agent:tab_role",
 			);

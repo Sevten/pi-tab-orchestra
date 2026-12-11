@@ -73,7 +73,7 @@ import {
 	type TabRecord,
 	type TabStatus,
 } from "../domain/board/board-render.ts";
-import { STATE_ROOT, STATE_ROOT_ENV_VAR, listSnapshotSessionIds, readSnapshotFile, sessionIdFromSessionFile } from "../domain/snapshot.ts";
+import { STATE_ROOT, STATE_ROOT_ENV_VAR, readSnapshotFile, sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import { fmtDuration } from "../core/ui-util.ts";
 import { MAILBOX_DIR } from "../delivery/mailbox.ts";
 import { scanAnomalySignals } from "../watchdog/watchdog.ts";
@@ -82,12 +82,12 @@ import { eventFaceSelfProbe } from "../core/event-probe.ts";
 import { resolveThresholds } from "../domain/watchdog-core.ts";
 import { parseListWindows, LIST_FORMAT, insideTmux } from "../infra/tabs.ts";
 import { adapter, adapterInjected, listWindowsViaAdapter } from "../infra/tmux-adapter.ts";
-import { physicalKeyOf, rowByPhysicalKey, type RegistryRowPhysicalKey } from "../domain/registry.ts";
+import { physicalKeyOf, type RegistryRowPhysicalKey } from "../domain/registry.ts";
 import { dispatchedForm, resolveCallerIdentity, selfTabRecordBySession } from "../core/self-tab.ts";
 import { selfDeliverSessionIds } from "../domain/projection.ts";
 import { readPinnedRole } from "./pm-charter.ts";
 import { readViolationState, violationWakeHint, type ViolationState } from "../domain/violation-state.ts";
-import {registryPath, openRegistry} from "../domain/registry.ts";
+import {registryPath, openRegistry, planEmptySeatSweep, duplicateSessionIds} from "../domain/registry.ts";
 import { resolveRole, pinnedRoleOf } from "../domain/role.ts";
 import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepareBoard, filterWakeRowsByScope, filterAnomalyLabelsByScope, wakeRowKey, type BoardScope } from "../domain/scope.ts";
 // 看板结构重构单（board-restructure S2，2026-11-30）：三消费线收敛 State.tick——
@@ -469,8 +469,16 @@ export function currentSnapshots(): {
 	}[] = [];
 	// 现取 env（STATE_ROOT 常量模块首载冻结：测试/换根场地会读到错误目录）
 	const root = process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT;
+	// U4 (DELIVERY-LOOP section 4.7): the board reads snapshots PER REGISTRY ROW
+	// (ctl/<S> per row), not by readdir of the whole ctl directory (250+ stale
+	// residue files). Snapshots of sessions without a row are invisible here -
+	// under U4 every live process has a row (session_start rules 1-5), so a
+	// rowless snapshot is residue by construction; the GC sweeper owns it.
 	try {
-		for (const id of listSnapshotSessionIds(root)) {
+		const rowSids = openRegistry(registryPath()).load()
+			.map((t) => rowSessionIdOf(t))
+			.filter((sid): sid is string => Boolean(sid));
+		for (const id of [...new Set(rowSids)]) {
 			const s = readSnapshotFile(root, id);
 			if (!s) continue;
 			const last = s.lastTools[s.lastTools.length - 1];
@@ -967,11 +975,10 @@ export function annotateRegistrySource<R extends { label: string; windowId?: Reg
 	const byLabel = new Map(reg.map((t) => [t.label, t]));
 	return records.map((r) => {
 		const sid = typeof (r as { sessionId?: string | null }).sessionId === "string" ? ((r as { sessionId?: string | null }).sessionId as string).trim() : "";
-		// Primary = sessionId (identity key); fallback = physical key via the
-		// Layer-1 controlled join exit (gate 2 scan 3), then label (legacy).
+		// Primary = sessionId (identity key); fallback = label (display alias,
+		// never a judgment key - U4 removed the physical-key join on this face).
 		const hit =
 			(sid ? bySession.get(sid) : undefined) ??
-			rowByPhysicalKey(reg, physicalKeyOf(r)) ??
 			byLabel.get(r.label);
 		if (!hit) return r;
 		const extra: Record<string, unknown> = {};
@@ -1320,6 +1327,13 @@ class BoardState {
 		try {
 			const regRows = openRegistry(registryPath()).load() as never[];
 			registryFp = `${regRows.length}:${regRows.map((r) => (r as { label: string }).label).sort().join(",")}`;
+			// I1 read-side reconcile (U4): a duplicate sessionId (a row shape that
+			// predates the write-face guard) is a visible board anomaly, never silent.
+			const dupes = duplicateSessionIds(regRows as never);
+			if (dupes.size > 0) {
+				registryFp += `|dups:${[...dupes.keys()].sort().join(",")}`;
+				debugLog("[pi-tab-orchestra board]", `registry I1 anomaly: duplicate sessionIds ${[...dupes.keys()].join(", ")}`);
+			}
 		} catch {
 			registryFp = "unreadable";
 		}
@@ -1377,9 +1391,9 @@ class BoardState {
 		const livenessNow = cachedLivenessView();
 		const displayLabelFix = (r: { label: string; sessionId?: string; windowId?: RegistryRowPhysicalKey }): string => {
 			const live = regRowsNow.filter((t) => !t.releasedAt);
+			// Identity = sessionId (U4); label fallback is display-only.
 			const hit =
 				(r.sessionId ? live.find((t) => t.sessionId === r.sessionId) : undefined) ??
-				rowByPhysicalKey(live, physicalKeyOf(r)) ??
 				live.find((t) => t.label === r.label);
 			if (hit && livenessNow?.available) {
 				const name = livenessNow.windowNameByWindowId.get(physicalKeyOf(hit) ?? "");
@@ -1609,35 +1623,6 @@ let lastStructureKey = "";
 let dispatchedTab = false; // 仅统计/兼容保留：唤醒权已改按角色判定（idleRoleGate）
 /** 本进程自己的会话 id：通用防线用——本会话自己产生的 deliver 不算「有事发生」。 */
 let ownSessionId: string | undefined;
-/** 本进程上一会话 id（/new 同进程轮换，2026-11-23 三修②安全网）：session_start
- *  覆写前暂存；同轮换铁证在 handlers 侧主修，此处只作 ticker 补试的旧值线索。 */
-let prevOwnSessionId: string | undefined;
-/** 本进程所在 tmux 窗口 id（ticker 重锚安全网定位本窗行用；session_start 捕获）。 */
-let ownWindowId: string | undefined;
-/**
- * ticker 重锚补试桩（2026-11-23 三修②安全网）：handlers 侧注入真实补试闭包
- * （backfillOwnIdentity + reanchor-probe），board 层只负责拍频调用。未注入 =
- * 无安全网（如实静默，不猜）。返回是否已重锚（供基线推进判定）。
- */
-let reanchorRetry: (() => boolean) | undefined;
-/** 测试/装配面：注入 ticker 重锚补试闭包；undefined 恢复无安全网。 */
-export function setReanchorRetry(fn: (() => boolean) | undefined): void {
-	reanchorRetry = fn;
-}
-
-/**
- * 本窗 registry 行的当前 sessionId（重锚安全网判据用；读不到/无窗 = undefined，
- * 与 ownSessionId 相等性判定退化为 false 不触发补试——保守不多试）。
- */
-function reanchorRowSid(): string | undefined {
-	if (!ownWindowId) return undefined;
-	try {
-		return rowByPhysicalKey(openRegistry(registryPath()).load(), ownWindowId)?.sessionId;
-	} catch {
-		return undefined;
-	}
-}
-
 /** 本会话最近一次真人输入时点（角色修复单②：异常态暂停的恢复判据）。 */
 let lastUserInputAt: string | undefined;
 
@@ -2272,17 +2257,21 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// budget 持久化单（2026-12-08）：同款 mtime 低频重读——其他进程 /budget 写盘
 		//（budget.json）后本进程 ≤1 tick 可见。
 		refreshBudgetOverrideFromDisk();
-		// 重锚安全网（2026-11-23 三修②）：本窗行 sessionId 与当前会话 id 不一致
-		// 时补试一次 backfillOwnIdentity——覆盖进程重启场景（旧会话已终结：
-		// 不存在/mtime<birthtime/静默>15min 任一，经 reanchor-probe 机械判定）。
-		// 注入闭包未在身（老测试桩）或已重锚成功则零开销；每次拍最多试一次，
-		// 拒触原因由 handlers 侧留痕。
-		if (reanchorRetry && ownSessionId && ownSessionId !== (ownWindowId ? reanchorRowSid() : undefined)) {
-			if (reanchorRetry()) {
-				lastBoardBaseline = undefined; // row set changed: the next idle tick re-anchors on the fresh frame
-				postCompactPending = false;
+		// U4 empty-seat recycling (decision 2026-12-11): rows with no sessionId are
+		// released when their declared pid is dead; never-declared rows fall to the
+		// 30m age rule. Window existence is NOT an input. Pure planner + one locked
+		// registry write pass; one system(seat-filled audit) note via the identity
+		// event face when rows actually leave.
+		try {
+			const regRowsSweep = openRegistry(registryPath()).load();
+			const plan = planEmptySeatSweep(regRowsSweep);
+			if (plan.length > 0) {
+				openRegistry(registryPath()).removeByTabIds(plan.map((r) => r.tabId));
+				for (const r of plan) {
+					emitEvent({ type: "system", subtype: "seat-swept", tabId: r.tabId, reason: r.reason, by: "empty-seat-sweep" } as never, {});
+				}
 			}
-		}
+		} catch { /* sweep is hygiene: never fatal */ }
 		const ctx = sessionRef;
 		if (!ctx) return;
 		// 判变定时注入（2026-11-11 拍板：敲门退役改判变定时注入）：origin 空闲满
@@ -2341,7 +2330,6 @@ export default function boardExtension(pi: ExtensionAPI) {
 
 	pi.on("session_start", (_event, ctx) => {
 		// 覆写前暂存旧会话 id（2026-11-23 三修②安全网）：同进程会话轮换的旧值线索。
-		prevOwnSessionId = lastSessionId && lastSessionId !== ctx.sessionManager.getSessionId() ? lastSessionId : undefined;
 		lastSessionId = ctx.sessionManager.getSessionId();
 		ownSessionId = lastSessionId;
 		initUnattendedFromEnv(); // 无人值守持久化单（2026-12-03）：盘为真值源——文件存在读盘（重启/版本漂移不再静默回 off），无文件 env=1 落盘缺省 on
@@ -2358,7 +2346,6 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 本窗 windowId（2026-11-23 三修②安全网）：ticker 重锚补试定位本窗行用；
 		// TMUX_PANE 直接可解（currentWindowId 同款判定），取不到 = 非 tmux = 无安全网。
 		const pane = process.env.TMUX_PANE;
-		ownWindowId = pane && pane.startsWith("%") ? pane : undefined;
 		void refreshOwnershipContext();
 		sessionRef = {
 			getSessionId: () => ctx.sessionManager.getSessionId(),

@@ -9,7 +9,8 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
+import { existsSync, readdirSync } from "node:fs";
 import { Type } from "typebox";
 import { textResult } from "../core/ui-util.ts";
 import {
@@ -42,7 +43,7 @@ import { selfTabRecordBySession, markerFromIdentity } from "../core/self-tab.ts"
 import { reportTargetOf } from "../domain/report-target.ts";
 import { sourceCoordsLine } from "../dispatch/templates.ts";
 import { countActiveTurnsFile } from "../domain/session-reader.ts";
-import { emitEvent, projectForTab } from "../core/events.ts";
+import { emitEvent, projectForTab, readEvents, resolveEventsRoot, DEGRADED_DIR_NAME, UNKNOWN_PROJECT_SLUG, type TabEvent } from "../core/events.ts";
 import { classifyInjection, steerReceiptText } from "../domain/steer-visibility.ts";
 import { translateWindowIdsInMessage, windowDisplayForm } from "../domain/role.ts";
 import {
@@ -51,13 +52,37 @@ import {
 	downlinkCardText,
 	type DownlinkDetails,
 } from "../questions/questions.ts";
-import { findDeadTabIdentity, readAllTabEvents, formatDeadTabMessage, DEAD_TAB_ADVICE } from "../domain/dead-tab-lookup.ts";
 import { resolveTabAddress, type AddressableRow } from "../domain/tab-address.ts";
 import { livenessViewFromSystem } from "../domain/reconcile-core.ts";
 import { sessionIdFromSessionFile } from "../domain/snapshot.ts";
 
 import { resolveStateRoot } from "../domain/dispositions.ts";
 import { readSnapshotFile } from "../domain/snapshot.ts";
+
+/** Dead-tab advice (kept with the structured error after dead-tab-lookup retired). */
+const DEAD_TAB_ADVICE =
+	"Decision frame: same task continuing and the old context is an asset -> reuse the old session; " +
+	"task book is self-contained or the old context is toxic (dead end / rejected approaches / heavy compaction) -> open a new window. " +
+	"Iron rule: check the old session tail before reusing - half-open work (uncommitted, half-written) must be accepted/cleaned first. " +
+	"Options: (a) tab_reopen sessionId=<id> path=<project> - stage the old session idle, no message injected (browse/defer); " +
+	"(b) tab_spawn mode=adopt sessionId=<id> path=<project> kickoff=<...> - resume the old session with a task book; " +
+	"(c) tab_spawn mode=clean path=<project> briefing=<self-contained brief> - fresh window, fresh session.";
+
+/** All-slug merged tab events (same shape as the retired dead-tab-lookup read point). */
+function readAllTabEvents(stateRoot: string): TabEvent[] {
+	const out: TabEvent[] = [];
+	const eventsDir = join(resolveEventsRoot(undefined, stateRoot), "..");
+	if (!existsSync(eventsDir)) return out;
+	for (const d of readdirSync(eventsDir, { withFileTypes: true })) {
+		if (!d.isDirectory() || d.name === DEGRADED_DIR_NAME || d.name === UNKNOWN_PROJECT_SLUG) continue;
+		try {
+			out.push(...readEvents(join(eventsDir, d.name)));
+		} catch {
+			/* single slug unreadable: skip (better short than fake) */
+		}
+	}
+	return out;
+}
 
 /** 本模块内缓存存活反投影（一次执行一读；读失败 = undefined 保守）。 */
 function livenessAvailableView() {
@@ -93,51 +118,36 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 		);
 	};
 	/**
-	 * 死 tab 结构化报错（2026-11-22 拍板单）：寻址失败时查 registry 全量行 + 事件
-	 * 日志 close/exit，能定位目标会话身份则返回结构化建议（三选一）替代裸报错；
-	 * 定位不到（真未知窗口）返回 null，调用方沿用原报错。只读，不复活不寄存。
+	 * Dead tab structured error (2026-11-22 decision; U4 rewrite): look up the
+	 * target identity from terminal events (close/exit) by tabId / label.
+	 * Identity never gets lost under U4 (rows are sessionId-keyed), so the old
+	 * "recover identity from mailbox leftovers by window" fallback is retired.
 	 */
-	const deadTabError = (
-		tmuxWindowId: string,
-		tabs: { windowId: RegistryRowPhysicalKey; label?: string; sessionFile?: string; sessionId?: string }[],
-	): string | null => {
-		// 先看 reconcile 后的活行集——行在但无 socket 身份是另一条报错路径，不混入。
-		// Row presence via the Layer-1 controlled join exit (gate 2 scan 3).
-		if (rowByPhysicalKey(tabs, tmuxWindowId)) return null;
+	const deadTabError = (ref: string): string | null => {
 		try {
-			const all = openRegistry().load();
-			const hit = findDeadTabIdentity(tmuxWindowId, all, readAllTabEvents(resolveStateRoot()));
-			return hit ? formatDeadTabMessage(hit) : null;
+			const events = readAllTabEvents(resolveStateRoot());
+			const hit = events
+				.filter((e) => (e.type === "close" || e.type === "exit") && (e.tab === ref || (e as { tabId?: string }).tabId === ref))
+				.sort((a, b) => ((a.at ?? "") < (b.at ?? "") ? 1 : -1))[0];
+			if (!hit) return null;
+			const identity: { label?: string; sessionId?: string; tabId?: string } = {
+				...(hit.tab ? { label: hit.tab } : {}),
+				...(typeof hit.sessionId === "string" ? { sessionId: hit.sessionId } : {}),
+				...(/^(T\d+)$/.test(ref) ? { tabId: ref } : {}),
+			};
+			if (!identity.label && !identity.sessionId) return null;
+			const who = identity.tabId ? `${identity.label ?? "?"} (${identity.tabId})` : identity.label ?? identity.sessionId ?? "unknown tab";
+			const lines = [
+				`Error: tab "${who}" is CLOSED (not running). Structured lookup follows; nothing was delivered.`,
+				`- target session: label=${identity.label ?? "(unknown)"} sessionId=${identity.sessionId ?? "(unknown)"}`,
+				identity.sessionId ? `- history: tab_history sessionId=${identity.sessionId} (read-only, works for closed tabs)` : null,
+				`- advice: ${DEAD_TAB_ADVICE}`,
+			];
+			return lines.filter((l) => l !== null).join("\n");
 		} catch {
-			return null; // 身份查证失败：裸报错兜底，不虚构
+			return null;
 		}
 	};
-		// 窗 id 退役单：统一寻址失败（no-match）时的死 tab 兜查——reconcile 每次调用
-		// 都会把死行清账，后续调用的 registry.load() 已无该行；按 ref（T号/label）在
-		// 事件流 close/exit 里兜身份，命中则返回结构化建议（本测 ⑦ 场景）。
-		const deadTabErrorByRef = (ref: string): string | null => {
-			try {
-				const events = readAllTabEvents(resolveStateRoot());
-				const hit = events
-					.filter((e) => (e.type === "close" || e.type === "exit") && (e.tab === ref || (e as { tabId?: string }).tabId === ref))
-					.sort((a, b) => (a.at ?? "") < (b.at ?? "") ? 1 : -1)[0];
-				if (!hit) return null;
-				const identity: { label?: string; sessionId?: string } = {
-					...(hit.tab ? { label: hit.tab } : {}),
-					...(typeof hit.sessionId === "string" ? { sessionId: hit.sessionId } : {}),
-				};
-				if (!identity.label && !identity.sessionId) return null;
-				const lines = [
-					`Error: tab "${ref}" is CLOSED (not running). Structured lookup follows; nothing was delivered.`,
-					`- target session: label=${identity.label ?? "(unknown)"} sessionId=${identity.sessionId ?? "(unknown)"}`,
-					identity.sessionId ? `- history: tab_history sessionId=${identity.sessionId} (read-only, works for closed tabs)` : null,
-					`- advice: ${DEAD_TAB_ADVICE}`,
-				];
-				return lines.filter((l) => l !== null).join("\n");
-			} catch {
-				return null;
-			}
-		};
 	pi.registerTool({
 		name: "tab_steer",
 		label: "Steer tab mid-run",
@@ -156,7 +166,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			const fullRows = registry.load() as AddressableRow[];
 			const addr = resolveTabAddress(params.tab, fullRows);
 			if (!addr.ok) {
-				const dead = deadTabErrorByRef(params.tab);
+				const dead = deadTabError(params.tab);
 				if (dead) return textResult(dead);
 				return textResult(addr.error);
 			}
@@ -170,7 +180,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			if (m5Deny) return textResult(m5Deny);
 			const resolved = resolveManagedSocket(tabs, tabWindowId);
 			if ("error" in resolved) {
-				const dead = deadTabError(tabWindowId, tabs);
+				const dead = deadTabError(resolved?.label ?? params.tab);
 				if (dead) return textResult(dead);
 				return textResult(String(resolved.error));
 			}
@@ -201,8 +211,8 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			// §8-9：origin→tab 消息也渲染给用户（原文只进 details，上下文留信封头）。
 			const echo: DownlinkDetails = {
 				tabLabel: resolved.label,
-				...((rowByPhysicalKey(tabs, tabWindowId) as typeof tabs[number] | undefined)?.project
-					? { tabProject: (rowByPhysicalKey(tabs, tabWindowId) as typeof tabs[number] | undefined)!.project }
+				...((addr.row as { project?: string } | undefined)?.project
+					? { tabProject: (addr.row as { project?: string }).project }
 					: {}),
 				tmuxWindowId: tabWindowId,
 				text: params.message,
@@ -270,7 +280,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			const fullRows = registry.load() as AddressableRow[];
 			const addr = resolveTabAddress(params.tab, fullRows);
 			if (!addr.ok) {
-				const dead = deadTabErrorByRef(params.tab);
+				const dead = deadTabError(params.tab);
 				if (dead) return textResult(dead);
 				// role-rename 单三件套②：活窗未登记归因——tmux 有活窗 + pi 进程在跑，但
 				// registry 无行（未派遣、未 /attach）→ 给 /attach 指引，不与真未知混淆。
@@ -288,7 +298,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			if (m5Deny) return textResult(m5Deny);
 			const resolved = resolveManagedSocket(tabs, tabWindowId);
 			if ("error" in resolved) {
-				const dead = deadTabError(tabWindowId, tabs);
+				const dead = deadTabError(resolved?.label ?? params.tab);
 				if (dead) return textResult(dead);
 				return textResult(String(resolved.error));
 			}
@@ -337,8 +347,8 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 				// §8-9：同一条消息也回显给用户。
 				const echo: DownlinkDetails = {
 					tabLabel: resolved.label,
-					...((rowByPhysicalKey(tabs, tabWindowId) as typeof tabs[number] | undefined)?.project
-						? { tabProject: (rowByPhysicalKey(tabs, tabWindowId) as typeof tabs[number] | undefined)!.project }
+					...((addr.row as { project?: string } | undefined)?.project
+						? { tabProject: (addr.row as { project?: string }).project }
 						: {}),
 					tmuxWindowId: tabWindowId,
 					text: params.message,
@@ -419,7 +429,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			if (m5Deny) return textResult(m5Deny);
 			const resolved = resolveManagedSocket(tabs, tabWindowId);
 			if ("error" in resolved) {
-				const dead = deadTabError(tabWindowId, tabs);
+				const dead = deadTabError(resolved?.label ?? params.tab);
 				if (dead) return textResult(dead);
 				return textResult(String(resolved.error));
 			}
@@ -526,7 +536,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			if (m5Deny) return textResult(m5Deny);
 			const resolved = resolveManagedSocket(tabs, tabWindowId);
 			if ("error" in resolved) {
-				const dead = deadTabError(tabWindowId, tabs);
+				const dead = deadTabError(resolved?.label ?? params.tab);
 				if (dead) return textResult(dead);
 				return textResult(String(resolved.error));
 			}

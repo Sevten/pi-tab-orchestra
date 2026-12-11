@@ -30,6 +30,11 @@ export interface WindowInfo {
 /** per-dispatch 邮箱位置（env 标记；与 kick 同一通道位置）。 */
 export const DOWNLINK_ENV_VAR = "PI_TAB_ORCHESTRA_DOWNLINK";
 
+/** U4 seat token (DESIGN-SESSION-IDENTITY §5): the dispatcher hands the spawned
+ *  tab its T-number through the same channel as the downlink env; the child's
+ *  session_start rule 2 fills the (already-created, empty) row once. */
+export const SEAT_ENV_VAR = "PI_TAB_ORCHESTRA_SEAT";
+
 /** Information tmux can tell us about a window.（原 infra/tabs.ts，依赖图审计上收） */
 export interface WindowInfo {
 	windowId: string;

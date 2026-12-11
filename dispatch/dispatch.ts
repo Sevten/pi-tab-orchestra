@@ -35,7 +35,7 @@ import type { TabRegistry, TabRecord } from "../domain/registry.ts";
 import {pinRole, tabRef} from "../domain/role.ts";
 import { recalcWindowName } from "../domain/role-identity-backfill.ts";
 import { MAILBOX_DIR } from "../core/tab-env.ts";
-import { buildDownlinkEnv, DOWNLINK_ENV_VAR, writeDownlink } from "../core/tab-env.ts";
+import { buildDownlinkEnv, DOWNLINK_ENV_VAR, SEAT_ENV_VAR, writeDownlink } from "../core/tab-env.ts";
 import { EXPECTED_SILENCE_ENV_VAR, STATE_ROOT_ENV_VAR, sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import {
 	captureRepoState,
@@ -46,6 +46,7 @@ import { countActiveTurnsFile } from "../domain/session-reader.ts";
 import { sessionConflictMessage } from "../domain/liveness.ts";
 import { sessionHeldByLiveProcess, sessionLockHolderPid, procAlive } from "../domain/proc-liveness.ts";
 import { resolveStateRoot } from "../domain/dispositions.ts";
+import { allocateTabIdLocked } from "../domain/tab-id.ts";
 import { recordBirth } from "../domain/delivery/ledger.ts";
 
 import type { SpawnObservation } from "../watchdog/spawn-vanished.ts";
@@ -471,6 +472,9 @@ export async function dispatchToTab(
 	// the PRODUCTION tabs.json even though its snapshots/events land in the
 	// isolated root (e2e registry leak, observed live: every run added a row).
 	const registryEnv = process.env["PI_TAB_ORCHESTRA_REGISTRY"]?.trim();
+	// U4 (DESIGN-SESSION-IDENTITY rule 2): allocate the row's tabId BEFORE the
+	// spawn so the seat token can travel in the child's env.
+	const { tabId: seatTabId } = allocateTabIdLocked(deps.registry.load(), resolveStateRoot());
 	const spawn = await deps.tmux.spawnTab({
 		cwd: plan.targetCwd,
 		label: prepared.label,
@@ -487,6 +491,7 @@ export async function dispatchToTab(
 						...(stateRootEnv ? { [STATE_ROOT_ENV_VAR]: stateRootEnv } : {}),
 						...(registryEnv ? { "PI_TAB_ORCHESTRA_REGISTRY": registryEnv } : {}),
 						...(downlinkEnv ? { [DOWNLINK_ENV_VAR]: JSON.stringify(downlinkEnv.env) } : {}),
+						...(deps.manual ? {} : { [SEAT_ENV_VAR]: seatTabId }),
 						...(silenceEnv ? { [EXPECTED_SILENCE_ENV_VAR]: silenceEnv } : {}),
 					},
 				}
@@ -498,9 +503,14 @@ export async function dispatchToTab(
 
 	// Registration happens immediately: even if the rest fails, the window
 	// exists and must not leak outside the registry.
+	// U4 (DESIGN-SESSION-IDENTITY rule 2): the row is registered with a tabId
+	// and NO sessionId - an empty seat the spawned process's PI_TAB_ORCHESTRA_SEAT
+	// token fills once at its session_start. Adopt/carry rows carry a sessionId
+	// and take rule 1 directly.
 	deps.registry.upsert({
 		windowId: spawn.windowId,
 		label: prepared.label,
+		tabId: seatTabId,
 		// registry-project-truth single (2026-12-08): project = the hub-root
 		// path. Declared hubs resolve via projectOf; undeclared hubs resolve to
 		// the nearest AGENTS.md ancestor of the target cwd (hubRootOf) - NEVER

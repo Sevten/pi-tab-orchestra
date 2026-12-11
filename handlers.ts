@@ -11,7 +11,6 @@
 
 import type { ExtensionAPI, ExtensionContext, InputEventResult } from "@earendil-works/pi-coding-agent";
 import { readFileSync, existsSync, unlinkSync, mkdirSync, statSync, writeFileSync } from "node:fs";
-import { oldSessionTerminated } from "./domain/reanchor-probe.ts";
 import { basename, join } from "node:path";
 import { debugLog, debugLogger } from "./core/debug.ts";
 import { notifyQuiet } from "./core/ui-util.ts";
@@ -31,7 +30,6 @@ function filePathOfStewardRead(input: unknown): string {
 }
 import { openRegistry, physicalKeyOf } from "./domain/registry.ts";
 import { reportTargetOf } from "./domain/report-target.ts";
-import { windowKeyOf, windowNameOf } from "./core/tab-env.ts";
 import { selfTabRecordBySession, selfTabRecord, dispatchedForm, roleOf, markerFromIdentity, type SelfTabIdentity } from "./core/self-tab.ts";
 import { autoAdoptEnabled } from "./infra/adopt-auto.ts";
 import { startAutoAdopt } from "./infra/adopt-ticker.ts";
@@ -116,7 +114,7 @@ import {
 	setPendingEventWritesProvider,
 } from "./domain/snapshot.ts";
 import { Type } from "typebox";
-import { currentSnapshots, noteInboundEvent, ownSessionIdForGate, errorPauseRejectReason, takeCompactRequest, isCompactingNow, setCompacting, setReanchorRetry, setPendingEventWriteFace, MSG_VIOLATION_RECALL as MSG_VIOLATION_RECALL_TYPE, MSG_DISCIPLINE_NOTICE as MSG_DISCIPLINE_NOTICE_TYPE } from "./board/board.ts";
+import { currentSnapshots, noteInboundEvent, ownSessionIdForGate, errorPauseRejectReason, takeCompactRequest, isCompactingNow, setCompacting, setPendingEventWriteFace, MSG_VIOLATION_RECALL as MSG_VIOLATION_RECALL_TYPE, MSG_DISCIPLINE_NOTICE as MSG_DISCIPLINE_NOTICE_TYPE } from "./board/board.ts";
 import { assembleEnvelopeFacts, collectExitedSessionIds } from "./domain/delivery-details.ts";
 import type { CompactResult } from "./infra/ctl-socket.ts";
 import {
@@ -167,7 +165,8 @@ import {
 import { filePath as downlinkFilePath, type DownlinkEnvelope } from "./core/tab-env.ts";
 import { discardDownlink } from "./delivery/downlink.ts";
 import { startWatchdog, type WatchdogHandle } from "./watchdog/watchdog.ts";
-import { backfillOwnIdentity, emitBackfillEvent, renameOwnWindowToLabel, selfClaimRow } from "./domain/role-identity-backfill.ts";
+import { renameOwnWindowToLabel } from "./domain/role-identity-backfill.ts";
+import { identifySession } from "./domain/session-identity.ts";
 import { RoleGateVisibilityCounter, resolveRoleGateVisibilityN, ROLE_GATE_VISIBILITY_HINT } from "./domain/role-gate-visibility.ts";
 import { reportDownlinkVersionDrift } from "./core/version-alert.ts";
 import { reconcileLedgersFireAndForget } from "./board/reconcile.ts";
@@ -1142,163 +1141,69 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			}
 			// U1: refresh the self-reported window id on the snapshot (display fact only).
 			s.snapState?.publishWindowId(s.myTmuxWindowId);
-			// ① 残留裸行收编（2026-11-20 拍板）：本窗 registry 行存在但缺 sessionId 时，
-			// 用自身会话事实（会话 id、sessionFile 路径）回写。判据纯机械自证
-			// （目标窗 == 本进程 pane；缺身份才动）；已有 sessionId 的行绝不触碰
-			// （ownership 不变量）；实际回写落 system(role-identity-backfill) 事件留痕、
-			// 幂等。回填后 role 门禁（readPinnedRole 按 sessionId 匹配）立即可解析——
-			// 本进程 session_start 早于任何门禁装配，监督面当场恢复。
-			let backfillReason: string | undefined;
+			// U4 (DESIGN-SESSION-IDENTITY section 3): identity IS the session.
+			// Five rules in fixed order; the window key never selects a row. Every
+			// identification writes an event (seat-filled / inherited / tab-offline).
 			try {
-				const reg = openRegistry();
-				const res = backfillOwnIdentity(
-					{
-						registryLoad: () => reg.load(),
-						patch: (id, fields) => reg.patch(id, fields),
-						emit: (record, sessionId) => emitBackfillEvent(record, sessionId, "session_start"),
-						// 再锚定判据③（缺陷②）：真实探针在 domain/reanchor-probe.ts（三条件
-						// 任一即终结：不存在 / mtime<birthtime / mtime 距今>15min 可调；
-						// 可单测）。fs 异常如实拒触，机械证据不足不猜。
-						oldSessionTerminated: (oldSessionFile, ownSessionFile) =>
-							oldSessionTerminated(oldSessionFile, ownSessionFile),
-					},
+				let windowName: string | undefined;
+				if (s.myTmuxWindowId) {
+					windowName = await tmux.listWindows()
+						.then((wins) => wins.find((w) => w.windowId === s.myTmuxWindowId)?.name)
+						.catch(() => undefined);
+				}
+				const res = identifySession(
+					{ registry: openRegistry() },
 					{
 						sessionId: s.mySessionId || undefined,
 						sessionFile: s.mySessionFile || undefined,
-						// 进程内同窗轮换铁证（2026-11-23 三修②）：旧 id 在身且命中行旧值即
-						// 直接重锚，不经 fs 探针（/new 后老文件 mtime 几秒前，判据③结构性不满足）。
 						...(s.prevSessionId ? { prevSessionId: s.prevSessionId } : {}),
-						tmuxWindowId: s.myTmuxWindowId,
+						pid: process.pid,
+						cwd: process.cwd(),
+						...(windowName ? { windowName } : {}),
+						...(s.myTmuxWindowId ? { tmuxWindowId: s.myTmuxWindowId } : {}),
 					},
 				);
-				backfillReason = res.reason;
-				if (res.backfilled) {
-					const note = res.reason === "reanchored"
-						? `session re-anchored (was: stale sessionId, same window + terminated old session verified)`
-						: `bare row ${s.myTmuxWindowId} adopted with own session identity`;
-					debugLog("[pi-tab-orchestra]", `role-identity-backfill: ${note}`);
-				} else if (res.reason.startsWith("reanchor-")) {
-					debugLog("[pi-tab-orchestra]", `role-identity-backfill: re-anchor refused (${res.reason}) for row ${s.myTmuxWindowId}`);
-				} else if (res.reason === "no-row") {
-					// 认领建行（identity-backfill ①，2026-11-24）：本窗 registry 零落行
-					// （用户手动开的 pi 从来没有建行入口）→ 用自身第一手事实建行
-					//（manual 形态也落 worker；system(self-claim) 事件留痕）。幂等：
-					// 行已存在（竞态）不覆盖。
-					try {
-						const regC = openRegistry();
-						// Own-window lookup by the probed self key via the controlled
-						// exit (gate 2 scan 3).
-						const myWin = await tmux.listWindows().then((wins) => wins.find((w) => windowKeyOf(w) === s.myTmuxWindowId)).catch(() => undefined);
-						const claim = selfClaimRow(regC, {
-							tmuxWindowId: s.myTmuxWindowId!,
-							...(myWin?.name ? { windowName: myWin.name } : {}),
-							sessionId: s.mySessionId!,
-							...(s.mySessionFile ? { sessionFile: s.mySessionFile } : {}),
-							cwd: process.cwd(),
-						});
-						debugLog("[pi-tab-orchestra]", `self-claim: ${claim.reason} row ${s.myTmuxWindowId} (label=${claim.record.label}, role=${claim.record.role})`);
-					} catch (err2) {
-						debugLog("[pi-tab-orchestra]", `self-claim failed for ${s.myTmuxWindowId}: ${err2 instanceof Error ? err2.message : String(err2)}`);
-					}
+				// The prevSessionId clue is consumed once the identity face has judged
+				// (rules 3/4/5 all consume it; rule 4 deliberately leaves the row alone).
+				if (res.rule !== "refused") s.prevSessionId = undefined;
+				if (res.rule === "refused") {
+					debugLog("[pi-tab-orchestra]", `session-identity: refused (${res.reason})`);
 				} else {
-					// 认领失败显式化（identity-backfill ④）：所有静默放弃点留 debugLog
-					debugLog("[pi-tab-orchestra]", `role-identity-backfill: skipped (${res.reason}) for row ${s.myTmuxWindowId}`);
+					const rid = "row" in res ? res.row.tabId : res.offlineTabId;
+					debugLog("[pi-tab-orchestra]", `session-identity: rule ${res.rule} (tabId=${rid ?? "?"})`);
 				}
 			} catch (err) {
-				debugLog("[pi-tab-orchestra]", `role-identity-backfill failed: ${err instanceof Error ? err.message : String(err)}`);
+				debugLog("[pi-tab-orchestra]", `session-identity failed: ${err instanceof Error ? err.message : String(err)}`);
 			}
-			// 重锚安全网（2026-11-23 三修②）：ticker 拍频补试闭包——覆盖「session_start
-			// 时旧会话尚未终结（拒触）而稍后终结」的进程重启场景。闭包内每次重跑
-			// backfillOwnIdentity（同窗事实 + reanchor-probe 机械判定），成功即 true。
-			try {
-				setReanchorRetry(() => {
-					try {
-						const regR = openRegistry();
-						const r2 = backfillOwnIdentity(
-							{
-								registryLoad: () => regR.load(),
-								patch: (id, fields) => regR.patch(id, fields),
-								emit: (record, sid2) => emitBackfillEvent(record, sid2, "ticker-retry"),
-								oldSessionTerminated: (oldSessionFile, ownSessionFile) =>
-									oldSessionTerminated(oldSessionFile, ownSessionFile),
-							},
-							{
-								sessionId: s.mySessionId || undefined,
-								sessionFile: s.mySessionFile || undefined,
-								tmuxWindowId: s.myTmuxWindowId,
-							},
-						);
-						if (r2.backfilled) {
-							debugLog("[pi-tab-orchestra]", `role-identity-backfill: ticker retry re-anchored row ${s.myTmuxWindowId}`);
-							s.prevSessionId = undefined; // 已重锚：旧值线索消费掉
-							return true;
-						}
-						return false;
-					} catch {
-						return false; // registry/fs 异常：下拍再试
-					}
-				});
-			} catch {
-				/* 注入失败：安全网缺失（主修 session_start 路径仍在） */
-			}
-			// 存量窗口名收编（拍板单④，2026-11-21）：按 registry 身份机械 rename-window
-			// 到分层规范名（只改本窗、幂等、不碰他窗；失败不抛，显示层不阻断监督）。
+			// Window-name adoption (display layer only; the row is already found by
+			// sessionId - this only renames THIS window to the canonical four-part
+			// name, idempotent, never touches other windows, failures never throw).
 			try {
 				const reg2 = openRegistry();
-				// 窗名寻址段前缀（2026-11-24 拍板；tab-id 单起 T 号）：目标名形态
-				// `T37·规范名`，tmux 窗 id 只在 tmux 协议层，不猜不硬编。
 				const rn = await renameOwnWindowToLabel(
 					{
 						currentName: async () => {
 							const wins = await tmux.listWindows();
-							// Own-window name by self key via the controlled exit (gate 2 scan 3).
-							return wins.map((w) => (windowKeyOf(w) === s.myTmuxWindowId ? windowNameOf(w) : undefined)).find((n) => n !== undefined);
+							return wins.find((w) => w.windowId === s.myTmuxWindowId)?.name;
 						},
 						rename: async (name, expected) => {
 							const r = await tmux.renameWindow(s.myTmuxWindowId!, name, expected);
 							if (r.ok) {
-								// automatic-rename 关闭（2026-11-24 拍板 7 窗名彻底修）：tmux 全局
-								// automatic-rename on 默认会在 pane 命令变化时用 current_command
-								// 覆盖窗名——历次「rename 后窗名又变回 1/2/3」的真根因（窗名被
-								// tmux 自动重命名，非扩展没写）。rename 成功即钉死本窗自动改名；
-								// 失败不抛（显示层，idempotent 下拍收编重试）。
+								// automatic-rename off (2026-11-24 decision): tmux would otherwise
+								// overwrite the window name on command change.
 								try {
 									await tmux.setWindowOption(s.myTmuxWindowId!, "automatic-rename", "off");
 								} catch {
-									/* set-option 失败不阻断收编 */
+									/* set-option failure does not block adoption */
 								}
 							}
 							return r.ok;
 						},
-						},
+					},
 					() => reg2.load(),
 					{ tmuxWindowId: s.myTmuxWindowId },
 				);
 				if (rn.reason === "renamed") debugLog("[pi-tab-orchestra]", `rename-window: ${s.myTmuxWindowId} -> ${rn.name}`);
-				// 追加②(c)（2026-11-29 20:45 拍板）会话切换自检降级：本窗在 registry 有行但
-				// 行 sessionId ≠ 本进程会话（且再锚定判据拒绝——旧会话未终结即行身份不属于
-				// 本进程）→ 本进程不是该行登记的会话，把窗名降级为 `<窗id>·未纳管·<短id>`
-				//（剥掉角色标，旧窗 id 记忆失效字面可见）。只有显式 spawn/adopt//role pm
-				//（即身份回填/认领成功）才重写身份名——上面 rn 通道已覆盖成功面。
-				if (backfillReason?.startsWith("reanchor-") && backfillReason !== "reanchored" && backfillReason !== "reanchor-same-id") {
-					try {
-						const demoted = `${s.myTmuxWindowId}·未纳管·${(s.mySessionId ?? "").slice(0, 8)}`;
-						const cur = await tmux
-							.listWindows()
-							.then((ws) => ws.map((w) => (windowKeyOf(w) === s.myTmuxWindowId ? windowNameOf(w) : undefined)).find((n) => n !== undefined))
-							.catch(() => undefined);
-						if (cur !== demoted) {
-							const r2 = await tmux.renameWindow(s.myTmuxWindowId!, demoted, cur);
-							if (r2.ok) {
-								try { await tmux.setWindowOption(s.myTmuxWindowId!, "automatic-rename", "off"); } catch { /* 不阻断 */ }
-								emitEvent({ type: "system", subtype: "role-identity-backfill", action: "window-demoted", tab: demoted, tmuxWindowId: s.myTmuxWindowId!, sessionId: s.mySessionId!, reason: backfillReason, by: "session_start" });
-								debugLog("[pi-tab-orchestra]", `window demoted: ${s.myTmuxWindowId} -> ${demoted} (identity drift, reason=${backfillReason})`);
-							}
-						}
-					} catch (err3) {
-						debugLog("[pi-tab-orchestra]", `window demote failed: ${err3 instanceof Error ? err3.message : String(err3)}`);
-					}
-				}
 			} catch (err) {
 				debugLog("[pi-tab-orchestra]", `rename-window failed: ${err instanceof Error ? err.message : String(err)}`);
 			}

@@ -1,26 +1,25 @@
 /**
- * role-identity-backfill — 裸行身份回填（2026-11-20 拍板四项之一）。
+ * role-identity-backfill — legacy identity surfaces (U4 residual).
  *
- * 背景：2026-11-20 registry 清账事故（reconcile([]) 误清，40f7891 已修）留下批
- * 裸行：`type: "auto-adopted"` 无 sessionId 无 role（含 PM——route 供给建管家
- * 但身份被抹）。后果：role 门禁按 sessionId 匹配失败 → 看板定时注入 + input
- * 搭便车 + origin 预算提醒三张监督面同失（role-gate:legacy-no-role）。
+ * History: this module once did bare-row adoption and window-key re-anchoring.
+ * U4 (DESIGN-SESSION-IDENTITY) moved session identification entirely to
+ * domain/session-identity.ts (five rules, sessionId-keyed). What remains here:
+ *   - the events emitter for legacy role-identity-backfill audit records;
+ *   - stripWindowNamePrefixes / window-name helpers (display layer);
+ *   - selfClaimRow / buildSelfClaimRow (used by adopt paths outside the
+ *     session_start identity face);
+ *   - recalcWindowName / renameOwnWindowToLabel (display adoption).
  *
- * 回填口径（纯机械自证，非猜测）：
- *   - 仅限「目标窗 == 本进程所在窗（$TMUX_PANE 解析）」的场景——本进程对自身
- *     env/会话事实（PI 会话 id + sessionFile 路径）有第一手知识；
- *   - 缺 sessionId 的行：直接回填；已有 sessionId 但 ≠ 本进程的行：走再锚定
- *     判据（见下方 re-anchor 注释块），机械自证同一窗才更新；
- *   - sessionFile 也不回写已有值（同不变量）；sessionId 与 sessionFile 一并补齐；
- *   - 幂等：行已带身份 = 无动作；行不存在 = 无动作（如实报告）；
- *   - 每次实际回写落 system(subtype=role-identity-backfill) 事件留痕。
- *
- * 纯函数 + 一个写入口（backfillOwnIdentity），registry/事件由调用方注入，可单测。
+ * The different-sessionId re-anchor branch, sessionDirSegment's use on the
+ * identity path, the fs probe (reanchor-probe.ts) and backfillForRoleWrite's
+ * window-key backfill are RETIRED (deleted by name, zero compat): identity is
+ * a first-hand fact (sessionId / prevSessionId / seat token), never guessed
+ * from windows or directories.
  */
 
 import { emitEvent } from "../core/events.ts";
 import { sanitizeLabel } from "../core/ui-util.ts";
-import { physicalKeyOf, rowByPhysicalKey, type TabRecord } from "./registry.ts";
+import { physicalKeyOf, rowByPhysicalKey, rowBySessionId, type TabRecord } from "./registry.ts";
 import {resolveRole} from "./role.ts";
 
 /**
@@ -37,127 +36,6 @@ import {resolveRole} from "./role.ts";
  * deriveCallerProject 落空、route/history 校验拒）。ownership 不变量
  * 「一个会话文件同时只能被一个 pi 进程打开」不受影响——旧会话已终结才写。
  */
-
-export interface OwnIdentityFacts {
-	/** 本进程 PI 会话 id（ctx.sessionManager.getSessionId() / PI_SESSION_ID 口径）。 */
-	sessionId: string | undefined;
-	/** 本进程会话文件绝对路径（ctx.sessionManager.getSessionFile()）。 */
-	sessionFile: string | undefined;
-	/** This process's own tmux window ($TMUX_PANE resolved); physical key. */
-	tmuxWindowId: string | undefined;
-	/**
-	 * 本进程上一会话 id（/new 同进程轮换，2026-11-23 三修②）：s.mySessionId
-	 * 旧值在身 ∧ 行 sessionId === 旧值 → 同窗同进程轮换铁证，直接重锚（不经
-	 * fs 探针——/new 后老文件 mtime 是几秒前，15min 静默判据结构性不满足；
-	 * mtime<birthtime 又被 /new 后写动作打穿）。只在【进程内】可信：旧 id 是
-	 * 本进程自己记住的，不是猜的。
-	 */
-	prevSessionId?: string;
-}
-
-export interface BackfillDeps {
-	registryLoad(): TabRecord[];
-	/** registry.patch (locked targeted patch); identity backfill writes go here. */
-	patch(tmuxWindowId: string, fields: Partial<TabRecord>): TabRecord | undefined;
-	emit(record: TabRecord, sessionId: string): void;
-	/**
-	 * 再锚定判据③：旧 sessionFile 是否已终结（不存在于磁盘；或 mtime 早于
-	 * 本进程 sessionFile 创建时间；或 mtime 距今超过空闲阈值——默认 15 分钟，
-	 * env PI_PPS_REANCHOR_IDLE_MIN 可调。mtime 会被交付/读端 touch，不证明
-	 * 活跃，「长时间不再增长」才是可机械判定的终结信号）。由调用方注入 fs
-	 * 实现，纯函数可单测；未提供 = 无机械证据 → 拒触。
-	 */
-	oldSessionTerminated?(oldSessionFile: string, ownSessionFile: string): boolean;
-}
-
-export interface BackfillOutcome {
-	/** 是否发生了实际回写。 */
-	backfilled: boolean;
-	/** 机械判据明细（诊断/单测断言用）。 */
-	reason:
-		| "no-window-id"
-		| "no-session-id"
-		| "no-row"
-		| "already-identified"
-		| "row-vanished"
-		| "backfilled"
-		// 再锚定专属（缺陷②）：
-		| "reanchored"
-		| "reanchor-same-id"
-		| "reanchor-no-sessionfile"
-		| "reanchor-dir-segment-mismatch"
-		| "reanchor-dir-segment-unavailable"
-		| "reanchor-old-still-active"
-		| "reanchor-no-probe";
-}
-
-/**
- * 提取 pi 会话文件的编码项目目录段：sessionFile 形如
- * `<state>/sessions/--<encoded-cwd>--/<ts>_<uuid>.jsonl`，取父目录名去掉首尾
- * `--` 即编码段。任一侧取不到 → undefined（不可比对，不猜）。
- */
-export function sessionDirSegment(sessionFile: string | undefined): string | undefined {
-	if (!sessionFile) return undefined;
-	const dir = sessionFile.replace(/[\\/]+$/, "").split(/[\\/]/).slice(0, -1).pop();
-	if (!dir || !dir.startsWith("--") || !dir.endsWith("--")) return undefined;
-	return dir.slice(2, -2);
-}
-
-/**
- * 本会话自证回填：本窗行存在且缺 sessionId 时，用自身会话事实回写
- * sessionId/sessionFile；行 sessionId 与本进程不同（同窗会话轮换）且三重机械
- * 自证齐备时，合法再锚定（更新 sessionId/sessionFile，事件留痕 action=re-anchor）。
- */
-export function backfillOwnIdentity(deps: BackfillDeps, facts: OwnIdentityFacts): BackfillOutcome {
-	if (!facts.tmuxWindowId) return { backfilled: false, reason: "no-window-id" };
-	if (!facts.sessionId) return { backfilled: false, reason: "no-session-id" };
-	const rows = deps.registryLoad();
-	// Row lookup by this process's physical window key via the Layer-1
-	// controlled join exit (gate 2 scan 3).
-	const record = rowByPhysicalKey(rows, facts.tmuxWindowId) as TabRecord | undefined;
-	if (!record) return { backfilled: false, reason: "no-row" };
-	const rowSid = typeof record.sessionId === "string" ? record.sessionId.trim() : "";
-	if (rowSid && rowSid !== facts.sessionId) {
-		// 已有 sessionId 但与本进程不同 → 再锚定判据（缺陷②）。同 id 幂等。
-		// 2026-11-23 三修②：进程内同窗轮换（prevSessionId 在身且命中行旧值）
-		// 直通——fs 探针三条件在 /new 场景结构性不可达（旧 mtime 几秒前既晚于
-		// 新文件 birthtime、又远小于 15min 静默），铁证 = 旧 id 是本进程自己记住的。
-		const sameRotation = Boolean(facts.prevSessionId && rowSid === facts.prevSessionId);
-		if (!facts.sessionFile) return { backfilled: false, reason: "reanchor-no-sessionfile" };
-		if (!sameRotation) {
-			const ownSeg = sessionDirSegment(facts.sessionFile);
-			const rowSeg = sessionDirSegment(record.sessionFile);
-			if (!ownSeg || !rowSeg) return { backfilled: false, reason: "reanchor-dir-segment-unavailable" };
-			if (ownSeg !== rowSeg) return { backfilled: false, reason: "reanchor-dir-segment-mismatch" };
-			if (!deps.oldSessionTerminated) return { backfilled: false, reason: "reanchor-no-probe" };
-			if (!record.sessionFile || !deps.oldSessionTerminated(record.sessionFile, facts.sessionFile)) {
-				return { backfilled: false, reason: "reanchor-old-still-active" };
-			}
-		}
-		// tab-id 单（规格规则 4）：换会话 → 旧 T 号作废（旧号从 registry 行上消失，
-		// 寻的自然报「已终止」，绝不回退同号窗口）；新会话登记时发新号（patch 写
-		// 路径带锁，无号行惰性补发）。tabId 显式清位 → patch 惰性发号给新号。
-		const next = deps.patch(facts.tmuxWindowId, {
-			sessionId: facts.sessionId,
-			sessionFile: facts.sessionFile,
-			...(record.tabId ? { tabId: undefined } : {}),
-		});
-		if (!next) return { backfilled: false, reason: "row-vanished" };
-		emitReanchorEvent(next, facts.sessionId);
-		return { backfilled: true, reason: "reanchored" };
-	}
-	if (rowSid) {
-		// 同 id：幂等无动作。
-		return { backfilled: false, reason: "already-identified" };
-	}
-	const next = deps.patch(facts.tmuxWindowId, {
-		sessionId: facts.sessionId,
-		...(facts.sessionFile ? { sessionFile: facts.sessionFile } : {}),
-	});
-	if (!next) return { backfilled: false, reason: "row-vanished" };
-	deps.emit(next, facts.sessionId);
-	return { backfilled: true, reason: "backfilled" };
-}
 
 /** 事件留痕（system/subtype=role-identity-backfill）。emit 失败由调用方兜底不阻断。 */
 export function emitBackfillEvent(
@@ -179,74 +57,6 @@ export function emitBackfillEvent(
 		},
 		...(stateRoot ? [{ stateRoot }] : []),
 	);
-}
-
-/**
- * 再锚定事件留痕：system(subtype=role-identity-backfill, action=re-anchor)。
- * 记录旧 sessionId → 新 sessionId 换防轨迹，供回溯审计（缺陷②拍板：留痕必达）。
- */
-export function emitReanchorEvent(
-	record: TabRecord,
-	sessionId: string,
-	stateRoot?: string,
-): void {
-	emitEvent(
-		{
-		type: "system",
-		subtype: "role-identity-backfill",
-		action: "re-anchor",
-		tab: record.label,
-		...(record.project ? { project: record.project } : {}),
-		...(record.sessionId ? { oldSessionId: record.sessionId } : {}),
-		sessionId,
-		// event-record physical key via the Layer-1 controlled exit (gate 2 scan 3)
-		windowId: physicalKeyOf(record),
-		by: "re-anchor",
-		},
-		...(stateRoot ? [{ stateRoot }] : []),
-	);
-}
-
-/* ------------------------------------------------------------------ */
-/* ② 钉定角色写点身份回填（同口径，目标窗 == 本进程 pane 场景）              */
-/* ------------------------------------------------------------------ */
-
-export interface RoleWriteBackfillOutcome {
-	/** 是否已回填（回填成功后调用方可继续原 role 写点）。 */
-	backfilled: boolean;
-	/** 用户可读说明（未回填时给出如实原因）。 */
-	message: string;
-}
-
-/**
- * 钉定角色写点（roleSetPatch 调用方）前置回填：目标行缺 sessionId 且目标窗 ==
- * 本进程 pane → 按同①的自证口径回填；他窗缺身份 → 如实报「行缺身份，无法
- * 锚定」不猜；已有 sessionId → 无动作放行。
- */
-export function backfillForRoleWrite(
-	deps: BackfillDeps,
-	facts: OwnIdentityFacts,
-	targetWindowId: string,
-	by: string,
-): RoleWriteBackfillOutcome {
-	if (!facts.tmuxWindowId || facts.tmuxWindowId !== targetWindowId) {
-		// 他窗：本进程对目标窗的会话事实无第一手知识，不猜。
-		const rows = deps.registryLoad();
-		const rec = rowByPhysicalKey(rows, targetWindowId) as TabRecord | undefined;
-		const bare = rec && !(typeof rec.sessionId === "string" && rec.sessionId.trim() !== "");
-		if (bare) {
-			return {
-				backfilled: false,
-				message: `行 ${targetWindowId} 缺会话身份（裸行），且非本进程所在窗——无法锚定，不猜测。可切到该窗后在窗内执行 /role，或等其 session_start 自证回填。`,
-			};
-		}
-		return { backfilled: false, message: "" };
-	}
-	const res = backfillOwnIdentity(deps, facts);
-	if (res.reason === "backfilled") {
-		return { backfilled: true, message: `已按本进程会话事实回填 ${targetWindowId} 的 sessionId/sessionFile（role-identity-backfill 留痕）。` };
-	}
-	return { backfilled: false, message: "" };
 }
 
 /* ------------------------------------------------------------------ */
@@ -319,7 +129,9 @@ export function selfClaimRow(
 	facts: Parameters<typeof buildSelfClaimRow>[0],
 	opts?: { stateRoot?: string },
 ): { claimed: boolean; record: TabRecord; reason: "claimed" | "already-present" } {
-	const existing = rowByPhysicalKey(registry.load(), facts.tmuxWindowId) as TabRecord | undefined;
+	// Identity face is sessionId-keyed (U4): already-present = this SESSION
+	// already has a row; window-key presence never blocks or selects here.
+	const existing = rowBySessionId(registry.load(), facts.sessionId);
 	if (existing) return { claimed: false, record: existing, reason: "already-present" };
 	const record = buildSelfClaimRow(facts);
 	registry.upsert(record);
