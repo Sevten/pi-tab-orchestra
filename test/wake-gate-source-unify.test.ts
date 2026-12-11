@@ -83,20 +83,20 @@ describe("① 他会话管家行 inCount 不进头部 totals、不触发唤醒",
 		assert.notEqual(segsLow.counters.join("|"), segsHigh.counters.join("|"), "registryPath 缺省（无瘦身判据）时他会话行进 pending 段——需瘦身判据排除，下组断言覆盖");
 	});
 
-	test("renderBoard 头部 totals：他会话管家行待处置变化不改变头部「待处置 N」", () => {
+	test("renderBoard 头部 totals：他会话管家行待处置变化不改变头部（2026-12-11 头部瘦身：合计段已删）", () => {
 		const low = foreignPmRow({ counts: { inCount: 0, inQuestions: 0, outCount: 0, unread: 0 }, live: { phase: "idle" } });
 		const high = foreignPmRow({ counts: { inCount: 5, inQuestions: 2, outCount: 0, unread: 3 }, live: { phase: "idle" } });
 		const hLow = renderBoard([low], renderOpts(0)).split("\n")[0];
 		const hHigh = renderBoard([high], renderOpts(5)).split("\n")[0];
-		assert.match(hLow, /待处置 0/);
-		assert.match(hHigh, /待处置 0/, "他会话行 inCount=5 不进头部 totals（不跟踪他项目）");
+		assert.match(hLow, /活窗 1 · 异常 0/);
+		assert.match(hHigh, /活窗 1 · 异常 0/, "他会话行计数不进头部（头部已无合计段）");
 		assert.equal(hLow, hHigh, "头部逐字节同——看着没变化就不该有头部变化");
 	});
 
 	test("countsLine 同口径：他会话行计数不进头部", () => {
 		const high = foreignPmRow({ counts: { inCount: 5, inQuestions: 2, outCount: 0, unread: 3 }, live: { phase: "idle" } });
 		const line = countsLine([high], { homeProject: HOME, foreignPmSessionMap: new Map([["far-sid", "adaptixc2"]]) });
-		assert.match(line, /待处置 0/);
+		assert.match(line, /活窗 1 · 异常 0/, "他会话行计数不进头部（头部已无合计段）");
 	});
 });
 
@@ -113,7 +113,7 @@ describe("② 本域行真实待处置变化仍触发判变", () => {
 	test("renderBoard 头部：本域行真实变化照常反映", () => {
 		const after = homeWorkerRow({ counts: { inCount: 2, inQuestions: 0, outCount: 0, unread: 0 }, live: { phase: "idle" } });
 		const h = renderBoard([after], renderOpts(2)).split("\n")[0];
-		assert.match(h, /待处置 2/);
+		assert.match(h, /活窗 1 · 异常 0/, "头部两段终稿（活窗/异常）；待处置总量在账本查询面");
 	});
 });
 

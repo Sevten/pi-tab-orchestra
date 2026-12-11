@@ -57,7 +57,7 @@ const THEME_STUB = { bg: (_k: string, t: string) => t, fg: (_k: string, t: strin
 
 test("board-same-view ①：MSG_BOARD/MSG_COUNTS 渲染输出逐字节含完整 content（首行截断已废）", async () => {
 	const renderers = await loadWithRenderers();
-	const content = "[tab 看板] 活窗 2 · 待处置 1 · 待我回答 0 · 异常 0\n| T18 | 空闲 | 0 |\n| T2 | 回合内 | 1 |\n存活核对：…（仅失平时示例）";
+	const content = "[tab 看板] 活窗 2 · 异常 0\n| T18 | 空闲 | 0 |\n| T2 | 回合内 | 1 |\n存活核对：…（仅失平时示例）";
 	for (const type of ["tab-board", "tab-counts"]) {
 		const r = renderers.get(type);
 		assert.ok(r, `renderer 已注册：${type}`);

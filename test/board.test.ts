@@ -221,8 +221,8 @@ test("renderBoard（§15 机械形态）：表头列序 + 机械三元组相位 
 		{ label: "api-1", project: "api", status: "running", lastAt: "", counts: { inCount: 1, inQuestions: 1, outCount: 0, unread: 0 } },
 	]);
 	const lines = text.split("\n");
-	// 2026-11-24 格式终稿：头部四段（活窗/待处置/待我回答/异常），无图例、无时间戳、无挂账段。
-	assert.match(lines[0], /^\[tab 看板\] 活窗 2 · 待处置 3 · 待我回答 1 · 异常 0$/);
+	// 2026-12-11 header trim: 活窗/异常 两段（合计是副产品，义务行是判断依据）。
+	assert.match(lines[0], /^\[tab 看板\] 活窗 2 · 异常 0$/);
 	// 九列终稿（2026-12-01 追加③修订拍板）：任务列退役、最后回复改名最新输出。
 	assert.match(lines[1], /^身份 \| 标签 .*待处置 .*最新输出$/);
 	// 紧急度排序：⚑提问 > 活窗 > 欠账；相位 = 机械三元组；本行状态 = ⚑/待处置行（摘要槽）
@@ -253,7 +253,7 @@ test("renderBoard --all：头部与页脚计数同域（默认视图），已退
 	// 「头部与页脚同域」由同一 counts 语义真源保证（头部即唯一计数行）。
 	assert.equal(lines.filter((l) => l.includes("[tab 看板]")).length, 1, "头部行全输出恰一次（双标题退役）");
 	const core = lines[0].replace(/^\[tab 看板\] /, "").replace(/ · @ \S+Z$/, "");
-	assert.match(core, /^活窗 2 · 待处置 3 · 待我回答 0 · 异常 0$/, `header=${lines[0]}`);
+	assert.match(core, /^活窗 2 · 异常 0$/, `header=${lines[0]}`);
 	assert.ok(!core.includes("出 9"), "已退行出 9 不进合计");
 	assert.ok(text.includes("old-exited "), "--all 照显历史行但不计数");
 	// --all 是唯一展开出 N 的视图（明细列带 出 9）
@@ -282,7 +282,7 @@ test("renderBoard: 缺值填 —；已结束行照排轮次/龄/ctx%（补录十
 
 test("renderBoard: 空看板", () => {
 	const text = renderBoard([]);
-	assert.equal(text.split("\n")[0], "[tab 看板] 活窗 0 · 待处置 0 · 待我回答 0 · 异常 0");
+	assert.equal(text.split("\n")[0], "[tab 看板] 活窗 0 · 异常 0");
 	assert.match(text, /没有 tab 记录/);
 });
 
@@ -397,7 +397,7 @@ test("unified 卡拼接：原生七段摘要 + 活看板卡（/unified 独有增
 		undefined, undefined, undefined, undefined, undefined, streamFn as never,
 	);
 	// /unified 卡拼装口径（unified-compaction session_before_compact 同款）：summary + 活看板卡
-	const card = [result.summary, "[tab 看板] 活窗 2 · 待处置 1"].filter((s) => s.trim()).join("\n");
+	const card = [result.summary, "[tab 看板] 活窗 2"].filter((s) => s.trim()).join("\n");
 	assert.match(card, /## Goal/, "原生七段摘要在卡头");
 	assert.match(card, /\*\*Turn Context \(split turn\):\*\*/, "split-turn Turn Context 段保留（对齐④）");
 	assert.match(card, /<read-files>/, "文件清单机械附录（零 LLM，永不丢）");
@@ -736,7 +736,7 @@ test("S3：中间叙述/系统通知不注入正文、不起唤醒；只体现�
 		const content = (h.sent[1] as unknown as { content: string }).content;
 		// CI 密封：活窗计数随在渲染行集漂移（并发互写），计数面语义不变：中间叙述/
 		// 系统通知不入待处置。
-		assert.match(content, /待处置 0/, "中间叙述/系统通知不进待处置列计数（对话型零入账；旧「未读」修饰随摘要槽退役，unread 语义由投影保留）");
+		assert.match(content, /活窗 \d+ · 异常 \d+/, "中间叙述/系统通知不注入正文（2026-12-11 头部瘦身：计数面活窗/异常两段；对话型零入账语义由投影保留）");
 		assert.ok(!content.includes("进度叙述"), "S3：中间叙述正文不注入 origin 对话");
 	} finally {
 		cleanupLive(h);
@@ -922,10 +922,10 @@ test("页脚计数（§15 定稿）：活窗+进/出三元组驱动键变化；�
 	assert.notEqual(k1, k2);
 	// openItems 不驱动键（2026-11-11 行集收敛：欠账判据=进N>0或处置欠账，openItems/提问不单独成行）
 	assert.equal(countsKey([{ label: "a", project: "p", status: "reported", openItems: "无。备注：已全部处置" } as never]), countsKey([{ label: "a", project: "p", status: "reported", openItems: "3 条建议" } as never]), "openItems 不进默认视图域，键不变");
-	// 2026-11-24 格式终稿：头部四段（活窗/待处置/待我回答/异常）；未读降级为待处置行修饰，不进计数行
-	assert.match(countsLine([mk("a", "running", { inCount: 2, inQuestions: 1 })]), /活窗 1 · 待处置 2 · 待我回答 1 · 异常 0/);
-	assert.match(countsLine([mk("a", "running", { outCount: 3 })]), /活窗 1 · 待处置 0 · 待我回答 0 · 异常 0/);
-	assert.match(countsLine([mk("a", "running")]), /活窗 1 · 待处置 0 · 待我回答 0 · 异常 0/);
+	// 2026-12-11 header trim：计数行只报 活窗/异常；义务计数留在账本查询面
+	assert.match(countsLine([mk("a", "running", { inCount: 2, inQuestions: 1 })]), /活窗 1 · 异常 0/);
+	assert.match(countsLine([mk("a", "running", { outCount: 3 })]), /活窗 1 · 异常 0/);
+	assert.match(countsLine([mk("a", "running")]), /活窗 1 · 异常 0/);
 	// 判变键口径：跨项目五项汇总键（活窗/⚑/待处置/异常/挂账），未读不驱动唤醒
 	assert.notEqual(countsKey([mk("a", "running", { inQuestions: 1 })]), k0, "⚑ 变化驱动键");
 	assert.equal(countsKey([mk("a", "running", { unread: 1 })]), k0, "未读不驱动键");

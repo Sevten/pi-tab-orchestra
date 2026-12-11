@@ -64,7 +64,7 @@ test("countsCol / countsKey / countsLine：待处置 N（⚑提问）呈现，�
 	assert.equal(countsCol(rec({ label: "a" })), "—");
 	// 键仍由 活窗/⚑/待处置/异常/挂账 驱动（判变判据不动）
 	assert.notEqual(countsKey([rec({ label: "a" })]), countsKey([rec({ label: "a", counts: { inCount: 1, inQuestions: 0, outCount: 0, unread: 0 } })]));
-	assert.match(countsLine([rec({ label: "a", counts: { inCount: 2, inQuestions: 1, outCount: 0, unread: 0 } })]), /活窗 1 · 待处置 2 · 待我回答 1 · 异常 0/);
+	assert.match(countsLine([rec({ label: "a", counts: { inCount: 2, inQuestions: 1, outCount: 0, unread: 0 } })]), /活窗 1 · 异常 0/);
 });
 
 test("isLiveOrDebtRow：活窗与欠账行进默认视图；出 N 不单独成行（2026-11-11 口径修正）；已退无欠账折叠", () => {
@@ -88,7 +88,7 @@ test("renderBoard：搭便车行级浓缩——默认视图全量行（无折叠
 	];
 	const line = renderBoard(now, { nowMs: Date.parse(T0) });
 	const rows = line.split("\n");
-	assert.equal(rows[0], "[tab 看板] 活窗 3 · 待处置 4 · 待我回答 1 · 异常 0", "头部 = 计数行四段终稿（活窗/待处置/待我回答/异常）");
+	assert.equal(rows[0], "[tab 看板] 活窗 3 · 异常 0", "头部 = 计数行两段（活窗/异常；合计是副产品）");
 	assert.match(rows[1], /^身份 \| 标签/, "表格形态（2026-11-24 三视图归一：紧凑行式退役）");
 	// 格式终稿残留清理②（2026-11-24）：头部行全链路唯一——页脚 countsLine 同文重复已退役
 	assert.equal(rows.filter((l) => l.includes("[tab 看板]")).length, 1, "头部行全输出恰一次（双标题退役）");
@@ -105,7 +105,7 @@ test("renderBoard：搭便车行级浓缩——默认视图全量行（无折叠
 	assert.deepEqual(first.split("\n"), rows, "首推与判变推送呈现一致（无归因记号）");
 	// 空视图：头部+历史计数（表格形态：无活窗无欠账时仍诚实呈现「没有 tab 记录」形态）
 	const empty = renderBoard([rec({ label: "x", status: "exited" })]);
-	assert.match(empty, /^\[tab 看板\] 活窗 0 · 待处置 0 · 待我回答 0 · 异常 0\n/, "空视图头部四段终稿");
+	assert.match(empty, /^\[tab 看板\] 活窗 0 · 异常 0\n/, "空视图头部两段（活窗/异常）");
 	// 判变状态域 = 默认视图（isLiveOrDebtRow），域外行不进状态
 	const st = countsStateOf(now);
 	assert.equal(st.size, 3);

@@ -869,10 +869,13 @@ export function countsLine(records: TabRecord[], opts?: { ownership?: OwnershipS
 	);
 	const live = zones.live.length;
 	const t = totalsCounts(view);
+	void t;
 	const anom = view.filter((r) => isAnomalousRow(r, opts)).length;
-	// 2026-11-24 格式终稿：头部四段（活窗/待处置/待我回答/异常），无挂账段无时间戳。
+	// 2026-12-11 user decision (post-u4 header trim): the totals are a by-product,
+	// not the judgement basis (DELIVERY-LOOP §3.6) — the per-obligation lines below
+	// are the judgement basis. Header reports live/anomaly counts only.
 	// C 单（2026-11-30）：on 时追加「无人值守」标记；off 不显（省字符）。
-	return `[tab 看板] 活窗 ${live} · 待处置 ${t.inCount} · 待我回答 ${t.inQuestions} · 异常 ${anom}` + (opts?.unattended ? " · 无人值守" : "");
+	return `[tab 看板] 活窗 ${live} · 异常 ${anom}` + (opts?.unattended ? " · 无人值守" : "");
 }
 
 /** 计数判变键（§15 定稿）：默认视图域的 活窗+进/出 三元组，计数没变 = 零注入。 */
@@ -1235,7 +1238,7 @@ export function identityTagResolver(selfSessionIds?: ReadonlySet<string>): (labe
 
 /**
  * 渲染看板（③④⑤ 2026-11-21 看板合一拍板）：统一 [tab 看板]——计数行并集
- * `活窗 N · ⚑ N · 待处置 N · 异常 N · 挂账 N`（steward 视角加 `项目 N`）；
+ * `活窗 N · 异常 N`（2026-12-11 用户拍板头部瘦身：合计段删除；steward 视角加 `项目 N`）；
  * 明细 = 定宽对齐列表（身份/标签/项目/相位/轮数/龄/ctx/本行状态），
  * [本会话] 固定首行（本行状态恒空）；仅 ⚑/异常/欠账非零项目展开 rollup 行（steward）。
  * 旧 ●/■ fold 判定与「管家看板」常态注入退役（撤入按需 /steward-board）。
@@ -1356,14 +1359,14 @@ function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 	const view = [...zones.live, ...zones.debt];
 	const headerFace = view.filter((r) => !slimBySession(r));
 	const live = zones.live.length;
-	const t = totalsCounts(headerFace);
 	const anomalous = headerFace.filter((r) => isAnomalousRow(r, opts)).length;
 	void view;
 	const header =
-		// 头部格式终稿（2026-11-24 拍板）：活窗/待处置/待我回答/异常四段，无时间戳戳记、
-		// 无挂账段（看板恒为实时装配；挂账区义务仍折历史行可见，只是不进头部计数）；
-		// ⚑ 呈现名「待我回答」（本域 ⚑ 计数合法）。
-		`[tab 看板] 活窗 ${live} · 待处置 ${t.inCount} · 待我回答 ${t.inQuestions} · 异常 ${anomalous}` +
+		// 2026-12-11 user decision (post-u4 header trim): the totals are a by-product,
+		// not the judgement basis (DELIVERY-LOOP §3.6) — the per-obligation lines
+		// (义务·tab · kind · 龄 · ⏰ · ⚑) below are the judgement basis. Header reports
+		// live/anomaly counts only; obligation totals stay in the ledger query face.
+		`[tab 看板] 活窗 ${live} · 异常 ${anomalous}` +
 		(opts?.unattended ? " · 无人值守" : "") +
 		(opts?.guardOff ? " · 护栏放开" : "") +
 		(opts?.budgetAdjusted ? " · 预算调整" : "") +
@@ -1567,7 +1570,7 @@ const indexCol = (label: string, row?: TabRecord): string => {
 	if (opts?.projectionDegraded) lines.push(`事件投影不可用（${opts.projectionDegraded}）：读数回退旧台账口径，未虚计`);
 	// 计数不可用告警行（ledger-single-source-counting 单·件五，2026-11-29）：台账单源
 	// 计数后，台账不可读 = fail-closed（计数清零静默即吞账）——渲染层如实告警，不猜。
-	if (opts?.countingUnavailable) lines.push(`⚠ 计数不可用（台账不可读：${opts.countingUnavailable}）——待处置/待我回答计数不可信，不据此唤醒`);
+	if (opts?.countingUnavailable) lines.push(`⚠ 计数不可用（台账不可读：${opts.countingUnavailable}）——义务计数不可信，不据此唤醒`);
 	// DSM stall-query lines (design section 2.2, reconcile absorbed): the same id
 	// stuck in the same state past its SLA lights a board row with the state name.
 	// Presentation layer only (no new watchdog signals - red line).

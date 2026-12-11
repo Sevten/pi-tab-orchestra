@@ -9,6 +9,17 @@
  * chains stall in ACCEPTED forever (production: dl-mxgxe10v-00c1c1,
  * dl-mxgxi0ck-008853; e2e: the smoke stalled in the same shape).
  *
+ * Post-u4 unit (2026-12-11): a chain that was CONSUMED (ACCEPTED from a real
+ * claim face) but whose target session is DEAD (no live pid declaration, no
+ * ctl status snapshot — the U1 liveness primitive) can never advance through
+ * the live settle faces, which all need a live target. Two dead-session
+ * branches terminate it instead, never re-queueing and never sealing:
+ *   - the landed text is IN the session file -> normal derivation (below);
+ *   - the text is NOT in the file (or the file is unreadable) and the session
+ *     is dead -> SETTLED with reason `consumed-then-ended` (the session wrote
+ *     a report-ready bound to this delivery: it ended its turn normally) or
+ *     `target-gone` (consumed into a session that vanished without landing).
+ *
  * This module closes that gap at the source: it re-derives the LANDED fact
  * from two durable artifacts that survive every process death:
  *   1. the `downlink` event's blob (the exact injected payload + the
@@ -28,12 +39,16 @@ import { messageTextInEntries, type EntryLike } from "../delivery/downlink-trans
 import { debugLog } from "../core/debug.ts";
 import { sessionIdFromSessionFile } from "./snapshot.ts";
 import { openRegistry } from "./registry.ts";
+import { isSessionAlive } from "./proc-liveness.ts";
+import { collectReportEvents } from "./obligations.ts";
 
 /** One chain the sweep advanced (report face). */
 export interface StaleSettleOutcome {
 	id: string;
 	from: string;
 	to: "LANDED" | "SETTLED";
+	/** Machine-readable reason stamped on the transition (post-u4 unit). */
+	reason?: string;
 }
 
 /**
@@ -108,6 +123,31 @@ function eventSessionIds(id: string, stateRoot: string): Set<string> {
 	return out;
 }
 
+/**
+ * Is the session behind a chain dead by the U1 liveness primitive (durable
+ * facts only: no live pid declaration, no ctl status snapshot)? This is the
+ * post-u4 settle gate: a consumed delivery whose target session is gone can
+ * never advance through the poll/settle faces (they need a live target), so
+ * the sweep derives the terminal state instead.
+ */
+function targetSessionDead(sessionId: string, stateRoot: string, procRoot?: string): boolean {
+	return isSessionAlive(sessionId, stateRoot, ...(procRoot ? [{ procRoot }] : [])).alive === false;
+}
+
+/**
+ * Did the session write a report-ready obligation bound to this delivery?
+ * (readAllReportEvents is slug-merged; a matching dlId is a durable fact.)
+ */
+function sessionReported(dlId: string, sessionId: string, stateRoot: string): boolean {
+	for (const e of collectReportEvents(stateRoot)) {
+		if (e.type !== "report-ready") continue;
+		if (typeof e.dlId === "string" && e.dlId === dlId) return true;
+		// Fall back to session matching when the ready event carries no dlId.
+		if (!e.dlId && e.sessionId === sessionId) return true;
+	}
+	return false;
+}
+
 function findSessionFile(sessionsRoot: string, sessionId: string): string | undefined {
 	try {
 		for (const dir of readdirSync(sessionsRoot)) {
@@ -136,6 +176,8 @@ export function settleStaleAccepted(opts: {
 	stateRoot?: string;
 	sessionsRoot?: string;
 	now?: () => string;
+	/** Injected /proc root (tests point this at a synthetic directory). */
+	procRoot?: string;
 }): StaleSettleOutcome[] {
 	const stateRoot = opts.stateRoot ?? process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] ?? "";
 	const sessionsRoot = opts.sessionsRoot ?? join(process.env["HOME"] ?? "", ".pi", "agent", "sessions");
@@ -151,11 +193,59 @@ export function settleStaleAccepted(opts: {
 			const text = dlEvent ? textOf(stateRoot, dlEvent) : "";
 			if (!text.trim()) continue;
 			const rec = `${text}\n\n[delivery accept:${row.id}]`;
-			// Durable fact 2: the landed text inside the target session file.
 			const file = targetSessionFile(row.id, stateRoot, sessionsRoot);
-			if (!file) continue;
+			const sid = typeof dlEvent?.sessionId === "string" ? dlEvent.sessionId : undefined;
+			if (!file) {
+				// Post-u4 branch A: the text was consumed (the consume event above is
+				// the fact) but the target session is dead and its session file is
+				// unreadable/gone. Landed cannot be re-derived from the file, but the
+				// chain must still terminate: settle with an accurate reason instead
+				// of stalling in ACCEPTED forever. No retry, no re-queue, no seal.
+				if (!sid || !targetSessionDead(sid, stateRoot, opts.procRoot)) continue;
+				const cur = deriveDeliverySnapshot({ stateRoot }).get(row.id);
+				if (!cur || (cur.state !== "ACCEPTED" && cur.state !== "LANDED")) continue;
+				if (cur.state === "ACCEPTED") {
+					recordDeliveryTransition(
+						{ deliveryId: row.id, from: "ACCEPTED", to: "LANDED", by: "agent:stale-settle", direction: "down", kind: row.kind, reason: "target-gone" },
+						{ stateRoot, ...(opts.now ? { now: opts.now } : {}) },
+					);
+					out.push({ id: row.id, from: "ACCEPTED", to: "LANDED", reason: "target-gone" });
+				}
+				recordDeliveryTransition(
+					{ deliveryId: row.id, from: "LANDED", to: "SETTLED", by: "agent:stale-settle", direction: "down", kind: row.kind, reason: "target-gone" },
+					{ stateRoot, ...(opts.now ? { now: opts.now } : {}) },
+				);
+				out.push({ id: row.id, from: "LANDED", to: "SETTLED", reason: "target-gone" });
+				continue;
+			}
 			const entries = parseSessionEntries(file);
-			if (!messageTextInEntries(entries, rec, 0)) continue;
+			if (!messageTextInEntries(entries, rec, 0)) {
+				// Post-u4 branch B: consumed (ACCEPTED from a real claim face) + the
+				// landed text is NOT in the target session file + the target session
+				// is dead. The delivery was consumed by a sanctioned writer; a dead
+				// session can never land it through the live faces, so the durable
+				// facts are the whole story: settle, never re-queue. A session that
+				// wrote a report-ready bound to this delivery settles as normally
+				// delivered (consumed-then-ended); otherwise the text was consumed
+				// into a session that ended without landing it (target-gone).
+				if (!sid || !targetSessionDead(sid, stateRoot, opts.procRoot)) continue; // live target: leave for diagnosis
+				const reason = sessionReported(row.id, sid, stateRoot) ? "consumed-then-ended" : "target-gone";
+				const cur = deriveDeliverySnapshot({ stateRoot }).get(row.id);
+				if (!cur || (cur.state !== "ACCEPTED" && cur.state !== "LANDED")) continue;
+				if (cur.state === "ACCEPTED") {
+					recordDeliveryTransition(
+						{ deliveryId: row.id, from: "ACCEPTED", to: "LANDED", by: "agent:stale-settle", direction: "down", kind: row.kind, reason },
+						{ stateRoot, ...(opts.now ? { now: opts.now } : {}) },
+					);
+					out.push({ id: row.id, from: "ACCEPTED", to: "LANDED", reason });
+				}
+				recordDeliveryTransition(
+					{ deliveryId: row.id, from: "LANDED", to: "SETTLED", by: "agent:stale-settle", direction: "down", kind: row.kind, reason },
+					{ stateRoot, ...(opts.now ? { now: opts.now } : {}) },
+				);
+				out.push({ id: row.id, from: "LANDED", to: "SETTLED", reason });
+				continue;
+			}
 			// Both facts agree: advance, never ahead. The corrupt flag is not a gate
 			// here: late-arriving idempotent-duplicate claim faces mark chains corrupt
 			// in the replayer even after a legitimate settle (production

@@ -148,7 +148,7 @@ test("board render: no unread column / no unread modifier", () => {
 test("board render: header has no unread segment", () => {
 	const rec = { label: "a", project: "p", status: "running", lastAt: "t", counts: { inCount: 1, inQuestions: 0, outCount: 0, unread: 3 } } as unknown as TabRecord;
 	const head = renderBoard([rec], { now: "t", nowMs: Date.now() }).split("\n")[0]!;
-	assert.match(head, /活窗 1 · 待处置 1 · 待我回答 0 · 异常 0/);
+	assert.match(head, /活窗 1 · 异常 0/);
 	assert.ok(!head.includes("未读"));
 });
 

@@ -38,10 +38,10 @@ console.log("---- 默认渲染 ----\n" + text + "\n----------------");
 check("默认明细只 1 行：活窗 real-1（无窗快照即死，不成行）", /\| real-1 +\|/.test(text) && !/\| ghost-1 +\|/.test(text) && !/\| ghost-debt +\|/.test(text) && !/\| ghost-2 +\|/.test(text));
 check("无「空闲（快照）」挂账行（orphan-snapshot 状态退役）", !text.includes("（快照）") && !text.includes("空闲（快照）"));
 check("历史计数含 3（死亡快照行折历史）", text.includes("…历史 3 单（--full 或 /tab_ledger 展开）"));
-check("头部四段：活窗 1 · 待处置 0 · 异常 0", text.includes("[tab 看板] 活窗 1 · 待处置 0 · 待我回答 0 · 异常 0"));
+check("头部两段：活窗 1 · 异常 0", text.includes("[tab 看板] 活窗 1 · 异常 0"));
 // 2026-11-24 归属判定重构单：核对口径改本会话归属域——smoke 未供归属模型 → 静默（三态之一）。
 check("无模型 → 核对静默（旧三区构成行随口径退役）", !text.includes("存活核对"));
-check("计数行同域", countsLine(view, { ownership: summary }) === "[tab 看板] 活窗 1 · 待处置 0 · 待我回答 0 · 异常 0");
+check("计数行同域", countsLine(view, { ownership: summary }) === "[tab 看板] 活窗 1 · 异常 0");
 
 const full = renderBoard(view, { nowMs: Date.parse("2026-11-17T00:00:00Z"), collapse: false, ownership: summary });
 check("--full 历史行仍可查（dead-inferred 全史）", /\| ghost-1 +\|/.test(full) && /\| ghost-2 +\|/.test(full) && /\| ghost-debt +\|/.test(full));
