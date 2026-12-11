@@ -22,8 +22,9 @@ import { mkdtempSync, readdirSync, rmSync, existsSync, readFileSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeTmux } from "../infra/tmux-adapter.ts";
-import { assertProductionRegistryUnchanged, productionRegistryRowCount, assertProductionLedgerUnchanged, productionDeliveryIds } from "./e2e-isolation.ts";
+import { assertProductionRegistryUnchanged, productionRegistryRowCount, assertProductionLedgerUnchanged, productionDeliveryIds, removeBareRowsForWindows } from "./e2e-isolation.ts";
 import { writeDownlink, listDownlinksFor } from "../delivery/downlink.ts";
+import { recordBirth } from "../domain/delivery/ledger.ts";
 import { filePath as downlinkPath } from "../core/tab-env.ts";
 
 // Event + state isolation: e2e fabrications must never reach the production
@@ -32,6 +33,12 @@ const TMP = mkdtempSync(join(tmpdir(), "pps-e2e-"));
 process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] = TMP;
 process.env["PI_TAB_ORCHESTRA_REGISTRY"] = join(TMP, "tabs.json");
 process.env["PI_PPS_EVENTS_PROJECT"] = "e2e-dloop-junk";
+// The spawned windows are visible to the PM process's auto-adopt ticker, which
+// runs against the PRODUCTION registry: the ticker adopted each spawned window
+// as a bare `loopfix-adhoc` row mid-run and the post-run leak guard failed
+// three times in a row (2026-12-11). The smoke manages its own windows; adopt
+// of them is noise by construction.
+process.env["PI_PPS_AUTO_ADOPT"] = "0";
 
 const REPO = process.cwd();
 // One mailbox for the whole loop: the dispatcher (this process) writes into
@@ -126,6 +133,12 @@ async function main() {
 			at: new Date().toISOString(),
 		});
 		console.log("kickoff written:", kickoff.id);
+		// Birth discipline (generalized rule, design 5.3): the dispatcher writes
+		// the file and the birth in the same act. Without it the ledger replay
+		// anchors the chain at the claim face (WRITTEN->ACCEPTED), the derive
+		// reports QUEUED, and settleLandedInTick's state gate never fires - the
+		// exact 180s LANDED-timeout shape the U3 run recorded twice.
+		recordBirth(kickoff.id, "spawn", "agent:e2e-dispatcher", { stateRoot: TMP, reached: "WRITTEN" });
 		// The poll tick claims + injects while idle. Injection observable =
 		// the ledger ACCEPTED transition (only written after consumption).
 		await waitUntil(() => hasTransition(kickoff.id, "WRITTEN", "ACCEPTED"), 60_000, "kickoff claimed + injected (ACCEPTED)");
@@ -152,6 +165,7 @@ async function main() {
 			at: new Date().toISOString(),
 		});
 		console.log("second message written:", second.id);
+		recordBirth(second.id, "message", "agent:e2e-dispatcher", { stateRoot: TMP, reached: "WRITTEN" });
 		await waitUntil(() => hasTransition(second.id, "WRITTEN", "ACCEPTED"), 60_000, "second claimed + injected while idle");
 		console.log("step 6 OK: second message claimed AND injected while idle (WRITTEN->ACCEPTED)");
 		await waitUntil(() => hasTransition(second.id, "LANDED", "SETTLED"), 180_000, "second LANDED->SETTLED");
@@ -176,21 +190,34 @@ async function main() {
 		if (!kickoffReady) throw new Error("report-ready lacks the starting dlId (input chain not linked)");
 		console.log("step 10 OK: report-ready written with dlId", kickoffReady.dlId, "kind", kickoffReady.kind);
 		let pending = pendingObligations(TMP).filter((o) => o.sessionId === tabSessionId);
-		if (pending.length !== 1) throw new Error(`pending obligations = ${pending.length}, expected 1`);
-		console.log("step 11 OK: pending query = 1 (turnId", pending[0]!.turnId + ")");
+		// Each injected message's turn end writes its own report-ready — two turns
+		// in this smoke, so two pending obligations (one per dlId). The second
+		// turn may settle a beat after the first is visible: wait, don't race.
+		await waitUntil(() => pendingObligations(TMP).filter((o) => o.sessionId === tabSessionId).length === 2, 120_000, "both turns' report-ready visible");
+		pending = pendingObligations(TMP).filter((o) => o.sessionId === tabSessionId);
+		if (pending.length !== 2) throw new Error(`pending obligations = ${pending.length}, expected 2 (one per injected turn)`);
+		console.log("step 11 OK: pending query = 2 (turnIds", pending.map((o) => o.turnId).join(", ") + ")");
+		const kickoffPending = pending.find((o) => o.dlId === kickoff.id);
+		if (!kickoffPending) throw new Error("pending obligations lack the kickoff dlId (input chain not linked)");
 		// Ack through the same face the PM uses: emit the report-acked event bound
 		// to the same turnId (tab_ack's write face).
 		const { emitEvent } = await import("../core/events.ts");
-		emitEvent({
-			type: "report-acked", tab: "e2e dloop", sessionId: tabSessionId, turnId: pending[0]!.turnId,
-			disposition: "已交付", note: "e2e dloop ack", by: "e2e-dispatcher origin",
-		}, { stateRoot: TMP });
+		for (const o of pending) {
+			emitEvent({
+				type: "report-acked", tab: "e2e dloop", sessionId: tabSessionId, turnId: o.turnId,
+				disposition: "已交付", note: "e2e dloop ack", by: "e2e-dispatcher origin",
+				}, { stateRoot: TMP });
+		}
 		pending = pendingObligations(TMP).filter((o) => o.sessionId === tabSessionId);
 		if (pending.length !== 0) throw new Error(`pending obligations after ack = ${pending.length}, expected 0`);
 		console.log("step 12 OK: report-acked written; pending = 0");
 		console.log("E2E-DLOOP-OK");
 	} finally {
 		try { await tmux.killTab(spawn.windowId!); } catch { /* best effort */ }
+		// The production PM's auto-adopt ticker adopted this run's spawned window
+		// as a bare row mid-run (three consecutive failures, 2026-12-11); the
+		// smoke owns its own windows' disposition - remove exactly that row.
+		if (spawn.windowId) removeBareRowsForWindows([spawn.windowId]);
 	}
 }
 

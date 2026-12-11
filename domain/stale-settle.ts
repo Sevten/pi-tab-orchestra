@@ -145,7 +145,7 @@ export function settleStaleAccepted(opts: {
 		const snap = deriveDeliverySnapshot({ stateRoot });
 		for (const row of snap.values()) {
 			if (row.state !== "ACCEPTED" && row.state !== "LANDED") continue;
-			if (row.kind !== "spawn" && row.kind !== "downlink") continue;
+			if (row.kind !== "spawn" && row.kind !== "downlink" && row.kind !== "task" && row.kind !== "message") continue;
 			// Durable fact 1: the downlink event's blob text (exact injected payload).
 			const dlEvent = readAllDownlinkEvents(stateRoot).find((e) => e.downlinkId === row.id);
 			const text = dlEvent ? textOf(stateRoot, dlEvent) : "";
@@ -156,8 +156,21 @@ export function settleStaleAccepted(opts: {
 			if (!file) continue;
 			const entries = parseSessionEntries(file);
 			if (!messageTextInEntries(entries, rec, 0)) continue;
-			// Both facts agree: advance, never ahead.
-			if (row.state === "ACCEPTED") {
+			// Both facts agree: advance, never ahead. The corrupt flag is not a gate
+			// here: late-arriving idempotent-duplicate claim faces mark chains corrupt
+			// in the replayer even after a legitimate settle (production
+			// dl-mxgxe10v: the duplicate WRITTEN->ACCEPTED left corrupt=true forever),
+			// and a settled-fact re-derivation from durable artifacts is exactly the
+			// sanctioned-writer shape the corruption freeze wants. The state gate
+			// above (ACCEPTED/LANDED only) already keeps terminal chains out.
+			// Re-read the state at the write point (race guard): a concurrent sweep
+			// may have settled the chain between the snapshot and this write; a
+			// blind ACCEPTED->LANDED would then replay as a SETTLED->LANDED stray
+			// jump (production dl-mxgxe10v double-settle, 2026-12-11 01:43).
+			if (row.corrupt) debugLog("[pi-tab-orchestra stale-settle]", `advancing corrupt-flagged chain ${row.id} from ${row.state} (durable facts agree)`);
+			const cur = deriveDeliverySnapshot({ stateRoot }).get(row.id);
+			if (!cur || (cur.state !== "ACCEPTED" && cur.state !== "LANDED")) continue;
+			if (cur.state === "ACCEPTED") {
 				recordDeliveryTransition(
 					{ deliveryId: row.id, from: "ACCEPTED", to: "LANDED", by: "agent:stale-settle", direction: "down", kind: row.kind },
 					{ stateRoot, ...(opts.now ? { now: opts.now } : {}) },

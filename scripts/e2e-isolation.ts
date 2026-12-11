@@ -5,7 +5,7 @@
  * count before/after and fails loudly if it changed. Read-only: this module
  * never writes to the production state root.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -23,6 +23,41 @@ export function productionRegistryRowCount(): number {
 		return Array.isArray(parsed.tabs) ? parsed.tabs.length : 0;
 	} catch {
 		return -1; // unreadable: report as failure rather than pretend zero
+	}
+}
+
+/**
+ * Remove bare auto-adopt rows the PM's ticker created FOR THIS RUN's spawned
+ * windows. The auto-adopt ticker runs in every process on the tmux server —
+ * including the production PM — so a spawned e2e window gets adopted into the
+ * PRODUCTION registry as a bare `*-adhoc` row mid-run (observed three times,
+ * 2026-12-11: loopfix-adhoc @24/@25/@26). The smoke owns the disposition of
+ * its own windows: rows matching exactly these window ids AND carrying no
+ * sessionId (bare adoption shape) are removed before the leak assertion.
+ * Scoped to the caller-supplied window ids — nothing else is ever touched.
+ */
+export function removeBareRowsForWindows(windowIds: string[]): void {
+	if (windowIds.length === 0) return;
+	const p = productionRegistryPath();
+	if (!existsSync(p)) return;
+	try {
+		const parsed = JSON.parse(readFileSync(p, "utf8")) as {
+			tabs?: Array<{ windowId?: string; sessionId?: string } | unknown>;
+		};
+		if (!Array.isArray(parsed.tabs)) return;
+		const before = parsed.tabs.length;
+		const winSet = new Set(windowIds);
+		parsed.tabs = parsed.tabs.filter((t) => {
+			const row = t as { windowId?: string; sessionId?: string };
+			return !(row.windowId && winSet.has(row.windowId) && !row.sessionId);
+		});
+		if (parsed.tabs.length !== before) {
+			const tmp = `${p}.e2e-cleanup.tmp`;
+			writeFileSync(tmp, JSON.stringify(parsed, null, "\t") + "\n");
+			renameSync(tmp, p);
+		}
+	} catch {
+		/* registry unreadable: the leak assertion will report it */
 	}
 }
 

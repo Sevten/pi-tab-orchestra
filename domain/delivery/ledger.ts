@@ -93,10 +93,24 @@ function eventSlugs(stateRoot: string): string[] {
 }
 
 /**
- * Read every `delivery` event across all project slugs (stream order per
- * slug; slugs sorted for determinism). Delivery ids are globally unique, so
- * a cross-slug merge is safe; ordering across slugs only matters within one
- * id, and one id's events are all written by one dispatcher chain.
+ * Read every `delivery` event across all project slugs.
+ *
+ * Delivery ids are globally unique, but ONE id's events legitimately span
+ * multiple slugs: the dispatcher writes the birth into its own project slug
+ * while the consuming tab writes the claim/landed faces into ITS slug (the
+ * tab-side emit has no explicit project and falls back to the tab's cwd).
+ * A per-slug concatenation (slugs sorted alphabetically) therefore does NOT
+ * reproduce write order: the tab-side claim can be read before the birth
+ * (slug "closeout" < "pi-tab-orchestra"), which the birth-anchored replay
+ * rule then classifies as a birthless corrupt chain — exactly the production
+ * stall shape of dl-mxhaf44j / dl-mxhkr54z / dl-mxht8xur (2026-12-10).
+ *
+ * Fix at the source: merge cross-slug events by the event's `at` timestamp
+ * (ISO strings compare lexicographically as time), with the event id as a
+ * stable tiebreaker. Within one slug the file order is preserved for events
+ * sharing a timestamp. Same-timestamp ties across the birth/claim pair are
+ * impossible in practice (the claim requires the tab to have started, which
+ * is strictly after the dispatch write).
  */
 export function readAllDeliveryEvents(opts: { stateRoot?: string } = {}): DeliveryEventEntry[] {
 	const stateRoot = opts.stateRoot ?? fixedStateRoot();
@@ -110,7 +124,16 @@ export function readAllDeliveryEvents(opts: { stateRoot?: string } = {}): Delive
 			/* single slug unreadable: skip (better fewer than fake) */
 		}
 	}
-	return out;
+	// Cross-slug merge in true event time (see docblock above): stable sort by
+	// `at`, tie-broken by the event id (monotonic within one slug).
+	return out.sort((a, b) => {
+		const ta = typeof a.at === "string" ? a.at : "";
+		const tb = typeof b.at === "string" ? b.at : "";
+		if (ta !== tb) return ta < tb ? -1 : 1;
+		const ia = typeof a.id === "string" ? a.id : "";
+		const ib = typeof b.id === "string" ? b.id : "";
+		return ia < ib ? -1 : ia > ib ? 1 : 0;
+	});
 }
 
 /** Read all delivery events for one id. */
