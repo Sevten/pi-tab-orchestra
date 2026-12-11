@@ -139,7 +139,8 @@ test("projection fold: tab-id events recover the T-number for exited rows", () =
 
 test("board render: no unread column / no unread modifier", () => {
 	const rec = { label: "a", project: "p", status: "running", lastAt: "t", counts: { inCount: 2, inQuestions: 1, outCount: 0, unread: 5 } } as unknown as TabRecord;
-	assert.equal(countsCol(rec), "⚑ 1 · 待处置 2");
+	// Deliverable 3 (2026-12-11): no per-turn detail on this fixture -> plain form.
+	assert.equal(countsCol(rec), "待处置 2");
 	assert.equal(countsOf(rec).unread, 5, "field kept for type compatibility but never rendered");
 	const out = renderBoard([rec], { now: "t", nowMs: Date.now() });
 	assert.ok(!out.includes("未读"), "no unread column");
@@ -148,7 +149,7 @@ test("board render: no unread column / no unread modifier", () => {
 test("board render: header has no unread segment", () => {
 	const rec = { label: "a", project: "p", status: "running", lastAt: "t", counts: { inCount: 1, inQuestions: 0, outCount: 0, unread: 3 } } as unknown as TabRecord;
 	const head = renderBoard([rec], { now: "t", nowMs: Date.now() }).split("\n")[0]!;
-	assert.match(head, /活窗 1 · 异常 0/);
+	assert.match(head, /活窗 1/);
 	assert.ok(!head.includes("未读"));
 });
 

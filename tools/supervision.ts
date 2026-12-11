@@ -16,6 +16,8 @@ import { windowIndexOf, windowKeyOf } from "../core/tab-env.ts";
 import { ctlSocketPath, sessionIdFromSessionFile } from "../domain/snapshot.ts";
 import type { SignalKind } from "../domain/watchdog-core.ts";
 import { DISPOSITIONS } from "../domain/dispositions.ts";
+import { resolveStateRoot } from "../domain/dispositions.ts";
+import { pendingObligations } from "../domain/obligations.ts";
 import { anchorWakeBaseline } from "../board/board.ts";
 import { emitEvent, projectForTab } from "../core/events.ts";
 import { resolveHistoryTarget } from "../domain/history-resolve.ts";
@@ -46,6 +48,11 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 		label?: string;
 		sessionId?: string;
 		turnId?: string;
+		/** Deliverable 2 (2026-12-11 user decision): "all pending turns of this
+		 *  session" — one call, one report-acked PER TURN (never merged). The two
+		 *  forms are mutually exclusive in schema: turnId = single-turn (default
+		 *  last), all = every pending turn. Passing both is a hard error. */
+		all?: boolean;
 		outcome: string;
 		note?: string;
 		/** Retired addressing keys (kept for the one-release error hint). */
@@ -59,10 +66,12 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 		name: "tab_ack",
 		label: "Acknowledge a tab turn (pull-mode)",
 		description:
-			"Ack a worker turn so it leaves the board pending column. Addressing is sessionId + turnId " +
-			"(omit turnId = the last turn). tab/label are only ways to find the sessionId. " +
-			"Writes an ack event bound to that turn id — zero LLM, no judgment, nothing is sent back to the tab. " +
-			"deliveryId addressing and the batch forms are retired: pass sessionId + turnId instead. " +
+			"Ack a worker turn so it leaves the board pending column. TWO unambiguous forms: " +
+			"① single-turn — sessionId (+ turnId; omit turnId = the last turn); ② all-turns — all:true = every pending " +
+			"obligation of this session in one call, writing ONE report-acked PER TURN (never merged). The forms are " +
+			"mutually exclusive (turnId + all = error). tab/label are only ways to find the sessionId. " +
+			"Writes an ack event bound to each turn id — zero LLM, no judgment, nothing is sent back to the tab. " +
+			"deliveryId addressing and the batch forms are retired: pass sessionId + turnId (or all:true) instead. " +
 			"Dispositions: 待处置 / 已交付 / 有欠账 (creates an open item whose description is the note verbatim) / " +
 			"需追问 / 已放弃. The note is stored verbatim; missing notes get a programmatic fallback.",
 		parameters: Type.Object({
@@ -71,7 +80,16 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			),
 			label: Type.Optional(Type.String({ description: "Tab label — only used to resolve the sessionId (works offline)." })),
 			sessionId: Type.Optional(Type.String({ description: "Target tab session id (preferred addressing key)." })),
-			turnId: Type.Optional(Type.String({ description: "Turn id (the assistant reply entry id). Omit = the last turn." })),
+			turnId: Type.Optional(
+				Type.String({ description: "Single-turn form: turn id (assistant reply entry id; omit = last turn). Mutually exclusive with all." }),
+			),
+			all: Type.Optional(
+				Type.Boolean({
+					description:
+						"All-turns form: dispose EVERY pending obligation of this session in one call — one report-acked is written PER TURN (never merged). " +
+						"Same disposition + note for all. Mutually exclusive with turnId; outcome + tab/sessionId required.",
+				}),
+			),
 			outcome: Type.String({
 				description: "Disposition: 待处置 | 已交付 | 有欠账 | 需追问 | 已放弃",
 				enum: [...DISPOSITIONS],
@@ -100,7 +118,16 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 				);
 			}
 			if (params.outcomes || params.notes) {
-				return textResult("Error: batch forms are retired. Ack one turn at a time with sessionId + turnId.");
+				return textResult(
+					"Error: batch forms are retired. Ack one turn at a time with sessionId + turnId (or all:true for the session's whole backlog).",
+				);
+			}
+			// Deliverable 2 (2026-12-11 user decision): the two forms are mutually
+			// exclusive in schema - ambiguity here is a caller bug, fail hard.
+			if (params.all && params.turnId?.trim()) {
+				return textResult(
+					"Error: turnId and all are mutually exclusive - single-turn form: sessionId (+ turnId); all-turns form: all:true (every pending turn of the session).",
+				);
 			}
 			if (!rawOutcome) return textResult("Error: outcome is required.");
 			// Resolve the target session id: explicit sessionId first, then tab/label.
@@ -120,62 +147,109 @@ export function registerSupervisionTools(pi: ExtensionAPI, s: ExtensionState): v
 			const targetSessionId = resolved.sessionId;
 			if (!targetSessionId) return textResult("Error: could not resolve a sessionId for the target tab.");
 			const targetLabel = resolved.label ?? label ?? targetSessionId;
-			// Pull-mode leg B: ack is bound to a turn id (the assistant reply entry id).
-			let turnId = params.turnId?.trim() || undefined;
-			let summary: string | undefined;
-			let kind: string | undefined;
-			try {
-				const reading = readSessionReading(resolved.sessionFile);
-				const last = lastReplyOf(reading);
-				if (!turnId) turnId = last?.turnId;
-				if (last && last.turnId === turnId) {
-					kind = parseKindMarker(last.text).kind;
-					summary = oneLineSummary(last.text);
-				}
-			} catch {
-				/* unreadable session file: keep explicit turnId, ack still records */
-			}
-			if (!turnId) return textResult(`Error: no assistant turn found for session ${targetSessionId}; pass turnId explicitly.`);
+			// Deliverable 2 (2026-12-11 user decision): the ack target set.
+			//  - all:true  = every PENDING obligation of this session (report-ready
+			//    minus report-acked from the one read point, scoped to the target
+			//    session); one report-acked PER TURN, never merged.
+			//  - otherwise = a single turn (explicit turnId, default last reply).
 			const by = `${projectName(process.cwd())} origin${viaScript ? " (via codemode script)" : ""}`;
 			const note = params.note?.trim() || DISPOSITION_FALLBACK_NOTE;
-			// The ack event is the mark: board pending derivation folds turnId marks.
 			const projectOfTarget = resolved.label ? projectForTab(resolved.label) : undefined;
-			emitEvent({
-				type: "ack",
-				tab: targetLabel,
-				...(projectOfTarget ? { project: projectOfTarget } : {}),
-				sessionId: targetSessionId,
-				turnId,
-				disposition: rawOutcome,
-				note,
-				by,
-				offline: true,
-				...(summary ? { summary } : {}),
-			});
-			// U3 obligation closure (DESIGN-DELIVERY-LOOP §3.1): the ack IS the
-			// disposition fact — one `report-acked` event bound to the same turnId
-			// so pendingObligations() retires the row. Same write face as above.
-			emitEvent({
-				type: "report-acked",
-				tab: targetLabel,
-				...(projectOfTarget ? { project: projectOfTarget } : {}),
-				sessionId: targetSessionId,
-				turnId,
-				disposition: rawOutcome,
-				note,
-				by,
-			});
-			// A question-kind turn is settled here: withdraw its card.
-			if (kind === "提问") {
-				for (const q of s.board.list()) {
-					if (q.tabSessionId === targetSessionId) s.board.remove(q.n);
+			interface AckTurn {
+				turnId: string;
+				summary?: string;
+				kind?: string;
+			}
+			let turns: AckTurn[] = [];
+			if (params.all) {
+				// Pending set from the ledger query (source of truth), narrowed to
+				// the target session; summary/kind joined from the session file when
+				// readable (display only). No acked turn is re-acked.
+				try {
+					const reading = readSessionReading(resolved.sessionFile);
+					// One reply per turn: the final assistant reply of each turn that has one.
+					const replies = reading.turns
+						.map((t) => lastReplyOf({ ...reading, turns: [t] }))
+						.filter((r): r is NonNullable<typeof r> => r !== null);
+					const byTurn = new Map(replies.map((r) => [r.turnId ?? "", r]));
+					for (const o of pendingObligations(resolveStateRoot(), { readerSessionId: targetSessionId }).filter(
+						(o) => o.sessionId === targetSessionId,
+					)) {
+						const r = byTurn.get(o.turnId);
+						turns.push({
+							turnId: o.turnId,
+							...(r ? { kind: parseKindMarker(r.text).kind } : {}),
+							...(r ? { summary: oneLineSummary(r.text) } : {}),
+						});
+					}
+				} catch {
+					/* unreadable session file: ack from the ledger facts alone */
 				}
-				refreshQuestionStatus(s);
+				if (turns.length === 0) {
+					return textResult(`Nothing to ack: session ${targetSessionId} has no pending obligations.`);
+				}
+			} else {
+				// Pull-mode leg B: ack is bound to a turn id (the assistant reply entry id).
+				let turnId = params.turnId?.trim() || undefined;
+				let summary: string | undefined;
+				let kind: string | undefined;
+				try {
+					const reading = readSessionReading(resolved.sessionFile);
+					const last = lastReplyOf(reading);
+					if (!turnId) turnId = last?.turnId;
+					if (last && last.turnId === turnId) {
+						kind = parseKindMarker(last.text).kind;
+						summary = oneLineSummary(last.text);
+					}
+				} catch {
+					/* unreadable session file: keep explicit turnId, ack still records */
+				}
+				if (!turnId) return textResult(`Error: no assistant turn found for session ${targetSessionId}; pass turnId explicitly.`);
+				turns = [{ turnId, ...(summary ? { summary } : {}), ...(kind ? { kind } : {}) }];
+			}
+			let ackedCount = 0;
+			const ackedLines: string[] = [];
+			for (const t of turns) {
+				// The ack event is the mark: board pending derivation folds turnId marks.
+				emitEvent({
+					type: "ack",
+					tab: targetLabel,
+					...(projectOfTarget ? { project: projectOfTarget } : {}),
+					sessionId: targetSessionId,
+					turnId: t.turnId,
+					disposition: rawOutcome,
+					note,
+					by,
+					offline: true,
+					...(t.summary ? { summary: t.summary } : {}),
+				});
+				// U3 obligation closure (DESIGN-DELIVERY-LOOP §3.1): the ack IS the
+				// disposition fact — one `report-acked` event bound to the same turnId
+				// so pendingObligations() retires the row. Same write face as above.
+				emitEvent({
+					type: "report-acked",
+					tab: targetLabel,
+					...(projectOfTarget ? { project: projectOfTarget } : {}),
+					sessionId: targetSessionId,
+					turnId: t.turnId,
+					disposition: rawOutcome,
+					note,
+					by,
+				});
+				ackedCount++;
+				ackedLines.push(`turn ${t.turnId}${t.kind ? ` [kind:${t.kind}]` : ""}`);
+				// A question-kind turn is settled here: withdraw its card.
+				if (t.kind === "提问") {
+					for (const q of s.board.list()) {
+						if (q.tabSessionId === targetSessionId) s.board.remove(q.n);
+					}
+					refreshQuestionStatus(s);
+				}
 			}
 			anchorWakeBaseline();
 			return textResult(
-				`Recorded: turn ${turnId} of ${targetLabel} (session ${targetSessionId}) → ${rawOutcome}` +
-					(kind ? ` [kind:${kind}]` : "") +
+				`Recorded ${ackedCount} turn(s) of ${targetLabel} (session ${targetSessionId}) → ${rawOutcome}: ` +
+					ackedLines.join(", ") +
 					`. Note: ${note}`,
 			);
 		},

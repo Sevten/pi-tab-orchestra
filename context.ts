@@ -211,9 +211,12 @@ export const resolveManagedSocket = (
 			// 「regisry 有没有这一行」与「会话身份是否可寻」（ctl socket 寻址）。
 			// 寻址层已把 T 号/label 翻译成内部窗 id；窗 id不进文案（真身份回执由
 			// tab-address 层给出，这里只报「无行」事实）。
+			// Deliverable 6 (2026-12-11): a window that is alive in tmux but has no
+			// registry row is, in practice, a manual window the user never /attach'ed
+			// — say so explicitly instead of the generic "unknown, closed, or excluded".
 			error:
-				`Error: target is not a managed tab (unknown, closed, or excluded from management). ` +
-					`A newly opened pi window is auto-adopted within ~15 s; check tab_board for current identities.`,
+				`Error: target is not a managed tab — a manual window must be /attach'ed first before it is managed (手动窗需先 /attach 才受管). ` +
+					`If the window was recently opened it will be auto-adopted within ~15 s; check tab_board for current identities.`,
 		};
 const sessionId = tab.sessionFile ? sessionIdFromSessionFile(tab.sessionFile) : tab.sessionId;
 	if (!sessionId)
@@ -264,8 +267,10 @@ export const assertDownlinkTargetAnchored = (
 		return (
 			// 寻址层已把 T 号/label 翻译成内部窗 id；窗 id 不进文案（窗 id退役单 /
 			// guard-unify 腿 B 补漏：拒绝文案真身份 = T 号 + label，tab-address 层给）。
-			`Error: target is not a managed tab (unknown, closed, or excluded from management). ` +
-			`A newly opened pi window is auto-adopted within ~15 s; check tab_board for current identities.`
+			// Deliverable 6 (2026-12-11): same wording as resolveManagedSocket — a
+			// live window without a registry row is a manual window never /attach'ed.
+			`Error: target is not a managed tab — a manual window must be /attach'ed first before it is managed (手动窗需先 /attach 才受管). ` +
+			`If the window was recently opened it will be auto-adopted within ~15 s; check tab_board for current identities.`
 		);
 	const liveMatch =
 		!tab.releasedAt &&

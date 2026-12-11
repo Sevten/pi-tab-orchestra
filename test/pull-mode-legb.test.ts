@@ -128,7 +128,9 @@ test("lock 4: exited worker unacked conclusion => board pending with the event-r
 		// U3: pending is the obligation event, not a session-file derivation — the
 		// exited worker's report-ready (written unconditionally at turn end) is the fact.
 		emitEvent({ type: "report-ready", tab: "wk-exited", sessionId: "s-wk", turnId: "turn-wk-1", origin: "injected", kind: "结论", project: "/tmp/proj" } as never, { stateRoot: root });
-		const rec = collectRecords([], "manager-1", { available: false, windowIdBySessionId: new Map(), aliveWindowIds: new Set() });
+		// F2 scope (2026-12-11): the reader = the dispatcher session/its own project
+		// scope; the dlId-less obligation belongs to the session's project PM scope.
+		const rec = collectRecords([], "manager-1", { available: false, windowIdBySessionId: new Map(), aliveWindowIds: new Set() }, { selfProject: "/tmp/proj" });
 		const row = rec.records.find((r) => r.label === "wk-exited");
 		assert.ok(row, "exited worker row present");
 		assert.equal(row!.counts?.inCount, 1, "pending shown for the exited worker");

@@ -8,14 +8,14 @@
  * same file is the one hard corruption risk of multi-process tabs.
  */
 
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync as readFd, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync as readFd, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { WindowInfo } from "../core/tab-env.ts";
 import { emitEvent } from "../core/events.ts";
 import { resolveStateRoot } from "./dispositions.ts";
 import { ensureRowTabIdLocked } from "./tab-id.ts";
-import { procAlive, readProcDeclare } from "./proc-liveness.ts";
+import { isSessionAlive, procAlive } from "./proc-liveness.ts";
 import { isTestEnv, assertNotProductionStateRoot } from "../core/test-guard.ts";
 
 /**
@@ -90,6 +90,8 @@ export interface TabRecord {
 	/** 持有释放（护栏 20 相位修正 2026-11-08）：回执（return_project）或自退
 	 *  （tombstone）到达即置——存活但已交付的 tab 不再阻挡同仓新派遣。 */
 	releasedAt?: string;
+	/** F4 dead-row release (2026-12-11): why the row was released (tab-released event mirror). */
+	releasedReason?: string;
 	/** P10 /attach 纳管（2026-11-08）：用户显式授权控制的手开窗口。只建立
 	 *  控制关系（steer/abort/history），不改变 ownership 语义（无 originSessionId）。
 	 *  补录四十七（2026-11-18 默认全纳管）后：新窗由扩展自动认领（type=auto-adopted），
@@ -175,7 +177,18 @@ export function rowBySessionId<R extends { sessionId?: string; sessionFile?: str
 ): R | undefined {
 	const sid = typeof sessionId === "string" ? sessionId.trim() : "";
 	if (!sid) return undefined;
-	return rows.find((r) => r.sessionId === sid || (r.sessionFile?.includes(sid) ?? false));
+	return rows.find(
+		(r) =>
+			r.sessionId === sid ||
+			// F3 (2026-12-11): the sessionFile fallback NEVER matches a row without
+			// a sessionId. A dispatched empty seat's sessionFile already embeds the
+			// child's session id (dispatch writes the prepared file) — matching it
+			// made the EMPTY row "hit" rule 1 with its own future session and
+			// rejected the seat token as duplicate-session (production T8612/T8622:
+			// rows stayed sessionId:null while the workers ran full turns). An
+			// unbound row must be fillable by the token, not pre-matched by a path.
+			(typeof r.sessionId === "string" && r.sessionId.trim() !== "" && (r.sessionFile?.includes(sid) ?? false)),
+	);
 }
 
 /** Where a sessionId appears on more than one row (I1 reconcile anomaly). */
@@ -266,6 +279,54 @@ export function planEmptySeatSweep(
 	return out;
 }
 
+/**
+ * F4 dead-row release planner (2026-12-11 user decision + taskbook
+ * obligations-followup): the U4 empty-seat rule only covers rows WITHOUT a
+ * sessionId. A row whose session is dead must also be released by the tick
+ * (sanctioned writer; one `tab-released` event per row with a reason). The
+ * release is a REGISTRY ROW write + one event — never an action on any window:
+ * a row whose windowId points at an ALIVE window running ANOTHER session (the
+ * T8593 shape — test pollution left the PM's own window key on the row) is
+ * still released as a ROW, and that live window is never touched from here.
+ * Session-death inputs are first-hand facts only: the row's pid / the pid the
+ * session declared via writeProcDeclare is not alive, or no pid at all and no
+ * live ctl snapshot (U1 four-step death).
+ */
+export interface DeadRowRelease {
+	tabId: string;
+	reason: string;
+}
+
+export function planDeadRowSweep(
+	rows: readonly TabRecord[],
+	opts?: { nowMs?: number; procRoot?: string; liveWindowIds?: ReadonlySet<string> },
+): DeadRowRelease[] {
+	void opts?.nowMs;
+	const out: DeadRowRelease[] = [];
+	for (const row of rows) {
+		if (row.releasedAt) continue; // already released
+		const sid = typeof row.sessionId === "string" ? row.sessionId.trim() : "";
+		if (!sid) continue; // empty seats are the empty-seat sweep's domain
+		// Window fact is INFORMATIONAL only (reason text). Release = a registry row
+		// write + one event, never an action on any window: a row whose windowId
+		// points at an ALIVE window running ANOTHER session (the T8593 shape —
+		// test pollution left the PM's own window key on the row) is still released
+		// as a ROW, and that live window is never touched from here.
+		// Session death = the U1 four-step primitive (isSessionAlive): snapshot
+		// declaration + /proc + proc-declaration consistency. First-hand facts only.
+		const verdict = isSessionAlive(sid, resolveStateRoot(), { ...(opts?.procRoot ? { procRoot: opts.procRoot } : {}) });
+		if (verdict.alive) continue;
+		out.push({
+			tabId: row.tabId ?? "",
+			// The window id stays out of the copy (winid-residue: window ids never
+			// surface in reason text); the alive/gone fact is plain wording only.
+			reason:
+				`session ${sid.slice(0, 8)} is dead (${verdict.reason}); its window ` +
+				(opts?.liveWindowIds?.has(row.windowId ?? "") ? "is alive but not this row's session" : "is gone"),
+		});
+	}
+	return out;
+}
 /* ------------------------------------------------------------------ */
 /* Layer-1 physical-key exits (gate 2 scan ③ controlled doors)          */
 /* ------------------------------------------------------------------ */

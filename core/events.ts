@@ -48,6 +48,10 @@ export const EVENT_TYPES = [
 	// acked by turnId, queried through domain/obligations.ts (one read point).
 	"report-ready",
 	"report-acked",
+	// F4 dead-row release (2026-12-11 user decision): the tick releases a row whose
+	// session is dead and whose window is gone; one event per released row with a
+	// reason. The row's windowId is never used to act on any window.
+	"tab-released",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 

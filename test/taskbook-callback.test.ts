@@ -153,7 +153,7 @@ test("⑤ 九列渲染（2026-12-01 追加③修订：任务列退役、最后�
 	const filled = renderBoard([
 		rec("busy-1", { activeTaskSummary: "【任务书回带单】", pendingDeliveries: [{ id: "d1", kind: "结论" }], lastDeliverSummary: "修好了 gate", counts: { inCount: 3, inQuestions: 0, outCount: 0, unread: 0 } }),
 	], { nowMs: 0 });
-	assert.match(filled, /\| 待处置 3\s+\| 修好了 gate/, "待处置/最新输出列如实投影（任务列退役；lastDeliverSummary 兜底层仍生效）");
+	assert.match(filled, /\| 待处置 3（结论）\s+\| 修好了 gate/, "待处置/最新输出列如实投影（任务列退役；lastDeliverSummary 兜底层仍生效；2026-12-11 义务收尾单：列带种类）");
 });
 
 test("④ 回执头提醒行：全形态（含 id/时间/摘要/取全文指引）与降级「未关联」形态", async () => {

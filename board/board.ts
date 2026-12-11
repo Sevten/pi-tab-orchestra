@@ -77,17 +77,17 @@ import { STATE_ROOT, STATE_ROOT_ENV_VAR, readSnapshotFile, sessionIdFromSessionF
 import { fmtDuration } from "../core/ui-util.ts";
 import { MAILBOX_DIR } from "../delivery/mailbox.ts";
 import { scanAnomalySignals } from "../watchdog/watchdog.ts";
-import { readEvents, emitEvent, projectForTab, projectSlug } from "../core/events.ts";
+import { readEvents, emitEvent, projectForTab, projectSlug, DEGRADED_DIR_NAME, UNKNOWN_PROJECT_SLUG } from "../core/events.ts";
 import { eventFaceSelfProbe } from "../core/event-probe.ts";
 import { resolveThresholds } from "../domain/watchdog-core.ts";
 import { parseListWindows, LIST_FORMAT, insideTmux } from "../infra/tabs.ts";
-import { adapter, adapterInjected, listWindowsViaAdapter } from "../infra/tmux-adapter.ts";
+import { adapter, adapterInjected, listWindowsViaAdapter, liveWindowIdsViaAdapter } from "../infra/tmux-adapter.ts";
 import { physicalKeyOf, type RegistryRowPhysicalKey } from "../domain/registry.ts";
 import { dispatchedForm, resolveCallerIdentity, selfTabRecordBySession } from "../core/self-tab.ts";
 import { selfDeliverSessionIds } from "../domain/projection.ts";
 import { readPinnedRole } from "./pm-charter.ts";
 import { readViolationState, violationWakeHint, type ViolationState } from "../domain/violation-state.ts";
-import {registryPath, openRegistry, planEmptySeatSweep, duplicateSessionIds} from "../domain/registry.ts";
+import {registryPath, openRegistry, planEmptySeatSweep, planDeadRowSweep, duplicateSessionIds} from "../domain/registry.ts";
 import { resolveRole, pinnedRoleOf } from "../domain/role.ts";
 import { resolveBoardScope, filterBoardRowsByScope, scopeGlobalRequested, prepareBoard, filterWakeRowsByScope, filterAnomalyLabelsByScope, wakeRowKey, type BoardScope } from "../domain/scope.ts";
 // 看板结构重构单（board-restructure S2，2026-11-30）：三消费线收敛 State.tick——
@@ -159,11 +159,57 @@ import type { TabCounts, IdentityTag } from "../domain/board/board-render.ts"; /
 import { identityTagResolver, identityTagOf, type SelfBudgetTag } from "../domain/board/board-render.ts";
 import { applyEventOverlay } from "../domain/dispositions.ts";
 import { identityKeyOf } from "../domain/identity-key.ts"; // identity-key-unify 单：身份归一键唯一出处
-import { pendingObligations, obligationChangeSegments, type Obligation } from "../domain/obligations.ts";
+import { isToleratedSelfObligation, isObligationInScope, pendingObligations, obligationChangeSegments, type Obligation } from "../domain/obligations.ts";
 import { findOriginSessionFile } from "../delivery/delivery.ts";
 
 /** 终态台账相位集（事件叠加可覆盖的目标；orphan-snapshot 是渲染层视图不劫）。 */
 const TERMINAL_TAB_STATUS: ReadonlySet<string> = new Set(["exited", "closed", "dead-inferred"]);
+
+/**
+ * F2 scope input: dlId -> origin (dispatcher) session id, built from the same
+ * cross-slug event stream (downlink events carry sender.sessionId). One pass,
+ * mtime-cached per root — the obligation query itself re-reads report events
+ * every tick, so this map must stay cheap; the 5s TTL mirrors other low-freq
+ * disk re-reads (budget/unattended style). Map miss = provenance unknown.
+ */
+let downlinkOriginCache: { root: string; at: number; map: Map<string, string> } | null = null;
+const DOWNLINK_ORIGIN_TTL_MS = 5000;
+export function buildDownlinkOriginMap(stateRoot: string): Map<string, string> {
+	const now = Date.now();
+	if (downlinkOriginCache && downlinkOriginCache.root === stateRoot && now - downlinkOriginCache.at < DOWNLINK_ORIGIN_TTL_MS) {
+		return downlinkOriginCache.map;
+	}
+	const map = new Map<string, string>();
+	try {
+		const eventsDir = join(stateRoot, "events");
+		if (existsSync(eventsDir)) {
+			for (const d of readdirSync(eventsDir, { withFileTypes: true })) {
+				if (!d.isDirectory() || d.name === DEGRADED_DIR_NAME || d.name === UNKNOWN_PROJECT_SLUG) continue;
+				try {
+					for (const e of readEvents(join(eventsDir, d.name))) {
+						if (e.type !== "downlink") continue;
+						const dlId = typeof e.downlinkId === "string" ? e.downlinkId : "";
+						const sender = (e.sender ?? {}) as { sessionId?: unknown };
+						// Downlink events address the RECEIVER on sessionId; the sender
+						// (dispatching session) travels on originSessionId (dispatch
+						// context line ①) or sender.sessionId (envelope copy).
+						const origin =
+							(typeof e.originSessionId === "string" && e.originSessionId) ||
+							(typeof sender.sessionId === "string" && sender.sessionId) ||
+							"";
+						if (dlId && origin) map.set(dlId, origin);
+					}
+				} catch {
+					/* one broken slug: skip */
+				}
+			}
+		}
+	} catch {
+		/* unreadable events dir: empty map = provenance unknown (fail-closed) */
+	}
+	downlinkOriginCache = { root: stateRoot, at: now, map };
+	return map;
+}
 
 /**
  * dqfix unit (2026-12-08): pending-ghost suppression for terminal rows.
@@ -803,7 +849,34 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 		// query — report-ready minus report-acked by turnId — never a per-row session
 		// file derivation or a ctl-snapshot computation. One query feeds the row
 		// pending column, header totals, change key and wake baseline.
-		obligations = pendingObligations(process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT, { now: now.getTime() });
+		// F2 scope (2026-12-11): the reader = the calling session (its project per
+		// the registry-project-truth rule) — obligations of other dispatchers /
+		// other projects never enter this board's pending face. F1 tolerance: the
+		// caller's own dlId-less rows (already-written wrong shape) drop here.
+		const readerProject = opts?.selfProject;
+		const downlinkOriginByDlId = buildDownlinkOriginMap(process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT);
+		// dlId-less scope input: the session's project comes from its REGISTRY row
+		// (registry-project-truth) — the event's own project field is the write-side
+		// slug (basename), never a reliable path identity.
+		const sidProject = new Map<string, string>();
+		try {
+			for (const row of openRegistry(registryPath()).load()) {
+				if (row.sessionId && row.project) sidProject.set(row.sessionId, row.project);
+			}
+		} catch { /* unreadable registry: dlId-less rows fall to the self rule only */ }
+		obligations = pendingObligations(process.env[STATE_ROOT_ENV_VAR] ?? STATE_ROOT, {
+			now: now.getTime(),
+			readerSessionId: sessionId || undefined,
+		}).filter(
+			(o) =>
+				// F1: the caller's own dlId-less rows are the misclassified user-turn shape.
+				!isToleratedSelfObligation({ sessionId: o.sessionId, dlId: o.dlId, origin: o.origin }, sessionId) &&
+				isObligationInScope(
+					{ sessionId: o.sessionId, dlId: o.dlId, ...(sidProject.get(o.sessionId) ? { project: sidProject.get(o.sessionId)! } : {}) },
+					(dlId) => downlinkOriginByDlId.get(dlId),
+					{ sessionId: sessionId || undefined, ...(readerProject ? { project: readerProject } : {}) },
+				),
+		);
 		const obligationBySid = new Map<string, Obligation[]>();
 		for (const o of obligations) {
 			const list = obligationBySid.get(o.sessionId) ?? [];
@@ -881,8 +954,16 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			// close, but the count/render face must zero them: a dead tab's obligations
 			// surface via the debt zone, not the pending column).
 			const terminalRow = TERMINAL_TAB_STATUS.has(r.status);
-			let inCount = contractOpen && pending?.kind === "结论" ? 1 : 0;
-			let inQuestions = pending?.kind === "提问" ? 1 : 0;
+			// Deliverable 3 (2026-12-11): per-turn pending — the count is the number
+			// of pending obligations of this row (no "later supersedes earlier");
+			// question-kind obligations count into inQuestions (the ⚑ face).
+			const rowObls = obligationBySid.get(r.sessionId ?? "") ?? [];
+			let inCount = contractOpen ? rowObls.filter((o) => o.kind !== "提问").length : 0;
+			let inQuestions = contractOpen ? rowObls.filter((o) => o.kind === "提问").length : 0;
+			if (rowObls.length === 0 && pending) {
+				inCount = pending.kind === "结论" ? 1 : 0;
+				inQuestions = pending.kind === "提问" ? 1 : 0;
+			}
 			({ inCount, inQuestions } = pendingCountsForTerminalRow(r.status, { inCount, inQuestions }));
 			let unread = 0;
 			let legacyRows: { id: string; kind: string; settledAt?: string; summary?: string }[] | undefined;
@@ -910,9 +991,15 @@ export function collectRecords(entries: unknown[], sessionId: string, ownership?
 			}
 			r.counts = { inCount, inQuestions, outCount, unread };
 			delete r.pendingDeliveries;
-			if (pending && !terminalRow) {
-				r.pendingDeliveries = [{ id: pending.turnId, kind: pending.kind, ...(pending.overdue ? { overdue: true } : {}) }];
-				r.obligationOverdue = pending.overdue;
+			// Deliverable 3 (2026-12-11): the row carries EVERY pending turn (one
+			// entry per obligation) so the column can render kinds; the oldest
+			// obligation's age/overdue keep the marker semantics.
+			const rowObligations = !terminalRow ? (obligationBySid.get(r.sessionId ?? "") ?? []) : [];
+			if (rowObligations.length > 0) {
+				r.pendingDeliveries = rowObligations.map((o) => ({ id: o.turnId, kind: o.kind, ...(o.overdue ? { overdue: true } : {}) }));
+				const oldest = rowObligations.reduce((a, b) => (a.ageMs >= b.ageMs ? a : b));
+				r.obligationOverdue = oldest.overdue;
+				r.obligationAgeMs = oldest.ageMs;
 			} else if (!terminalRow && legacyRows && legacyRows.length > 0) {
 				r.pendingDeliveries = legacyRows;
 			}
@@ -2228,6 +2315,19 @@ export default function boardExtension(pi: ExtensionAPI) {
 	};
 
 	/** ticker：检出 tab 状态变化（仅变化才动）+ idle 判变注入。 */
+/**
+ * F4 reason-text input: the current live tmux window id set (adapter-layer
+ * fact bundle; the physical key never escapes the protocol layer — gate 2).
+ * Used ONLY for the release reason wording; never an action target.
+ */
+async function liveWindowIdSetForSweep(): Promise<Set<string>> {
+	try {
+		return await liveWindowIdsViaAdapter();
+	} catch {
+		return new Set();
+	}
+}
+
 	const tick = async (): Promise<void> => {
 		// 自动档无主快照 GC（补录二十）：默认关（env 未设零开销）；1h 节流
 		maybeAutoGcSnapshots(debugLogger("[pi-tab-orchestra snapshot-gc]"));
@@ -2277,6 +2377,30 @@ export default function boardExtension(pi: ExtensionAPI) {
 				openRegistry(registryPath()).removeByTabIds(plan.map((r) => r.tabId));
 				for (const r of plan) {
 					emitEvent({ type: "system", subtype: "seat-swept", tabId: r.tabId, reason: r.reason, by: "empty-seat-sweep" } as never, {});
+				}
+			}
+			// F4 dead-row release (2026-12-11 user decision + taskbook
+			// obligations-followup): a row whose session is dead AND whose window is
+			// gone is RELEASED by the tick (sanctioned writer). The row's windowId is
+			// never used to act on any window: the live set here is an INPUT ONLY
+			// (window-gone fact); a row whose window is alive but running another
+			// session is structurally excluded by the planner. Release = releasedAt
+			// patch + one `tab-released` event with the reason.
+			// F4: dead-row release needs no tmux fact at all (row-only write; the
+			// live window set is deliberately NOT an input — a row whose window is
+			// alive but runs another session is still released as a row, and that
+			// window is never touched from here). The READER's own row is never a
+			// sweep candidate: this process declares its liveness through its own
+			// running session, not through a ctl snapshot the sweep could miss.
+			const selfRowTabId = regRowsSweep.find((r) => r.sessionId === sessionRef?.getSessionId?.())?.tabId;
+			const deadPlan = planDeadRowSweep(
+				regRowsSweep.filter((r) => r.tabId !== selfRowTabId),
+				{ liveWindowIds: await liveWindowIdSetForSweep() },
+			);
+			if (deadPlan.length > 0) {
+				for (const r of deadPlan) {
+					openRegistry(registryPath()).mutateByTabId(r.tabId, { releasedAt: new Date().toISOString(), releasedReason: r.reason });
+					emitEvent({ type: "tab-released", tabId: r.tabId, reason: r.reason, by: "dead-row-sweep" } as never, {});
 				}
 			}
 		} catch { /* sweep is hygiene: never fatal */ }

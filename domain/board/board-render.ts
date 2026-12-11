@@ -187,6 +187,9 @@ export interface TabRecord {
 	pendingDeliveries?: { id: string; kind: string; settledAt?: string; summary?: string }[];
 	/** U3 §3.6: obligation age overdue (2h stale threshold) — renders the ⏰ marker. */
 	obligationOverdue?: boolean;
+	/** Deliverable 3 (2026-12-11): oldest pending obligation age (ms) — renders
+	 *  the `最老` marker next to the kinds column. */
+	obligationAgeMs?: number;
 	/** 孤儿投递行（单 2）：board 无此 label 记录、仅由投递/事件投影合成。 */
 	orphanDeliveryRow?: boolean;
 	/** P3b 承诺清单：任务一句话（事件层 goal 投影；提取失败留空，展示回退 tab 名）。 */
@@ -701,12 +704,36 @@ export function detailPendingDeliveries(
 	return { rows, total: all.length, questions: filtered.filter((d) => d.kind === "提问").length };
 }
 
+/**
+ * Deliverable 3 (2026-12-11 user decision): the pending column shows KINDS,
+ * not only a count — `待处置 2（⚑提问 · 结论）`. The oldest-obligation age and
+ * the overdue marker are preserved (⏰ + `最老 3h`; age flows from the
+ * obligation query via the row's obligationAgeMs/obligationOverdue).
+ * Kinds come from r.pendingDeliveries (one entry per pending turn, U3).
+ */
+export function kindsPendingCol(r: TabRecord, c: TabCounts): string {
+	const overdue = r.obligationOverdue ? "⏰" : "";
+	const oldest = r.obligationAgeMs !== undefined && r.obligationAgeMs > 0 ? ` 最老 ${fmtOblAge(r.obligationAgeMs)}` : "";
+	const base = `${overdue}待处置 ${c.inCount}${oldest}`;
+	const ds = r.pendingDeliveries ?? [];
+	if (ds.length === 0) return base;
+	const questions = ds.filter((d) => d.kind === "提问").length;
+	const kinds: string[] = [];
+	if (questions > 0) kinds.push(`⚑提问${questions > 1 ? ` x${questions}` : ""}`);
+	for (const k of ["结论", "中间叙述", "无回复"]) {
+		const n = ds.filter((d) => d.kind === k).length;
+		if (n > 0) kinds.push(k === "结论" && n > 1 ? `结论 x${n}` : k);
+	}
+	if (kinds.length === 0) return base;
+	return `${base}（${kinds.join(" · ")}）`;
+}
+
 export function countsCol(r: TabRecord, opts?: { full?: boolean }): string {
 	const c = countsOf(r);
 	const parts: string[] = [];
 	// Pending markers: ⚑ = question kind; pending = a returned delivery (no full text).
-	if (c.inQuestions > 0) parts.push(`⚑ ${c.inQuestions}`);
-	if (c.inCount > 0) parts.push(`待处置 ${c.inCount}`);
+	if (c.inCount > 0) parts.push(kindsPendingCol(r, c));
+	if (c.inQuestions > 0 && c.inCount === 0) parts.push(`⚑ ${c.inQuestions}`);
 	if (opts?.full && c.outCount > 0) parts.push(`出 ${c.outCount}`);
 	return parts.length ? parts.join(" · ") : "—";
 }
@@ -717,8 +744,8 @@ export function countsCol(r: TabRecord, opts?: { full?: boolean }): string {
 export function pendingCol(r: TabRecord): string {
 	const c = countsOf(r);
 	const parts: string[] = [];
-	if (c.inCount > 0) parts.push(`${r.obligationOverdue ? "⏰" : ""}待处置 ${c.inCount}`);
-	if (c.inQuestions > 0) parts.push(`⚑ ${c.inQuestions}`);
+	if (c.inCount > 0) parts.push(kindsPendingCol(r, c));
+	if (c.inQuestions > 0 && c.inCount === 0) parts.push(`⚑ ${c.inQuestions}`);
 	return parts.length ? parts.join(" · ") : "0";
 }
 
@@ -871,11 +898,14 @@ export function countsLine(records: TabRecord[], opts?: { ownership?: OwnershipS
 	const t = totalsCounts(view);
 	void t;
 	const anom = view.filter((r) => isAnomalousRow(r, opts)).length;
-	// 2026-12-11 user decision (post-u4 header trim): the totals are a by-product,
-	// not the judgement basis (DELIVERY-LOOP §3.6) — the per-obligation lines below
-	// are the judgement basis. Header reports live/anomaly counts only.
+	// 2026-12-11 user decisions (post-u4 header trim + obligations follow-up
+	// deliverable 4): the totals AND the anomaly segment are by-products, not the
+	// judgement basis (DELIVERY-LOOP §3.6) — the per-obligation lines below are the
+	// judgement basis; anomalies already show on the row status column (⚠异常).
+	// Header = live window count + state suffixes only.
 	// C 单（2026-11-30）：on 时追加「无人值守」标记；off 不显（省字符）。
-	return `[tab 看板] 活窗 ${live} · 异常 ${anom}` + (opts?.unattended ? " · 无人值守" : "");
+	void anom;
+	return `[tab 看板] 活窗 ${live}` + (opts?.unattended ? " · 无人值守" : "");
 }
 
 /** 计数判变键（§15 定稿）：默认视图域的 活窗+进/出 三元组，计数没变 = 零注入。 */
@@ -1362,11 +1392,12 @@ function renderBoardCore(records: TabRecord[], opts?: BoardRenderOpts): string {
 	const anomalous = headerFace.filter((r) => isAnomalousRow(r, opts)).length;
 	void view;
 	const header =
-		// 2026-12-11 user decision (post-u4 header trim): the totals are a by-product,
-		// not the judgement basis (DELIVERY-LOOP §3.6) — the per-obligation lines
-		// (义务·tab · kind · 龄 · ⏰ · ⚑) below are the judgement basis. Header reports
-		// live/anomaly counts only; obligation totals stay in the ledger query face.
-		`[tab 看板] 活窗 ${live} · 异常 ${anomalous}` +
+		// 2026-12-11 user decisions (post-u4 header trim + obligations follow-up
+		// deliverable 4): the totals AND the anomaly segment are by-products — the
+		// per-obligation lines (义务·tab · kind · 龄 · ⏰ · ⚑) below are the judgement
+		// basis; anomalies already show on the row status column (⚠异常). Header =
+		// live window count + state suffixes only.
+		`[tab 看板] 活窗 ${live}` +
 		(opts?.unattended ? " · 无人值守" : "") +
 		(opts?.guardOff ? " · 护栏放开" : "") +
 		(opts?.budgetAdjusted ? " · 预算调整" : "") +

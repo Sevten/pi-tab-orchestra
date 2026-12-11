@@ -56,7 +56,18 @@ export function resolveObligationStaleMs(env: Record<string, string | undefined>
 	return Number.isFinite(n) && n >= 0 ? n : DEFAULT_OBLIGATION_STALE_MS;
 }
 
-/** All slugs' event files, merged (same shape as collectDeliverEvents). */
+/** All slugs' event files, merged (same shape as collectDeliverEvents).
+ *  F2 scope (2026-12-11): obligations are the DISPATCHER's reading face, so the
+ *  merged read is filtered by originSessionId (the session that dispatched the
+ *  turn — the `sender.sessionId` recorded on the downlink event = the delivery's
+ *  origin session). dlId-less events belong to nobody but their own session's
+ *  project PM scope: they are accepted only when the reading session OWNS the
+ *  row (its own session id, or the event's project == the reader's own project).
+ *  Rule, stated once: an obligation is visible to
+ *   ① the origin session recorded on its dlId's downlink event (dispatch chain),
+ *   ② otherwise only the reading session that owns it by identity (self) or by
+ *     its own project's PM scope (dlId-less turns: nobody else's business).
+ */
 function readAllEventsRoots(stateRoot: string): { root: string; err: unknown }[] {
 	const dir = join(stateRoot, "events");
 	if (!existsSync(dir)) return [];
@@ -88,9 +99,58 @@ export function isObligation(origin: string, kind: string): boolean {
 	return kind === "结论" || kind === "提问" || kind === "无回复";
 }
 
+/**
+ * F1 read-side tolerance (2026-12-11): the write-side source fix (rpc input
+ * counts as user-driven, handlers.ts) cannot distinguish the ALREADY-WRITTEN
+ * wrong events in production (17 PM self-obligations classified injected that
+ * were user-typed replies). The ONLY mechanical anchor available on the read
+ * side: those events carry NO dlId (a dispatched turn carries the delivery id
+ * that started it; a user-typed turn never does) AND the session is a
+ * self-owning one — the reader's own session id (a PM's report to itself is
+ * zero-information by the self-suppression rule, delivery.ts).
+ * Scope is deliberately narrow: a worker's dlId-less injected turns (real
+ * obligations) are unaffected; only the reader session's own dlId-less rows
+ * are tolerated away. Production events are never rewritten (append-only).
+ */
+export function isToleratedSelfObligation(
+	o: { sessionId: string; dlId?: string; origin: string },
+	readerSessionId: string | undefined,
+): boolean {
+	if (!readerSessionId) return false;
+	return o.sessionId === readerSessionId && !o.dlId;
+}
+
 /** Raw report-ready/report-acked events for one slug-merged root (wiring tests). */
 export function collectReportEvents(stateRoot: string): TabEvent[] {
 	return readAllReportEvents(stateRoot);
+}
+
+/**
+ * F2 scope filter (2026-12-11 user decision + DESIGN-DELIVERY-LOOP §3): an
+ * obligation belongs to the session that dispatched the turn. One rule:
+ *
+ *   - the ready row carries a dlId -> visible ONLY to the origin session of
+ *     that delivery (the downlink event's originSessionId = sender.sessionId);
+ *   - the ready row has NO dlId -> it belongs to nobody but the session's own
+ *     project PM scope: visible to the reader when the reader IS that session
+ *     (self) or reads its own project's rows (project == readerProject).
+ *
+ * Downlink origin map is built from the same cross-slug event stream (one
+ * pass, dlId -> sender.sessionId). No map entry = undeliverable provenance =
+ * keep it only under the dlId-less rule (never shown to foreign PMs).
+ */
+export function isObligationInScope(
+	o: { sessionId: string; dlId?: string; project?: string },
+	downlinkOrigin: (dlId: string) => string | undefined,
+	reader: { sessionId?: string; project?: string },
+): boolean {
+	if (o.dlId) {
+		const origin = downlinkOrigin(o.dlId);
+		return Boolean(origin) && origin === reader.sessionId;
+	}
+	// dlId-less: nobody but the session's own project PM scope.
+	if (reader.sessionId && o.sessionId === reader.sessionId) return true;
+	return Boolean(reader.project) && Boolean(o.project) && o.project === reader.project;
 }
 
 /**
@@ -101,7 +161,7 @@ export function collectReportEvents(stateRoot: string): TabEvent[] {
  */
 export function pendingObligations(
 	stateRoot: string,
-	opts: { now?: number; staleMs?: number } = {},
+	opts: { now?: number; staleMs?: number; readerSessionId?: string } = {},
 ): Obligation[] {
 	const nowMs = opts.now ?? Date.now();
 	const staleMs = opts.staleMs ?? resolveObligationStaleMs();
@@ -122,12 +182,19 @@ export function pendingObligations(
 		const origin = e.origin === "user" ? "user" : "injected";
 		const kind = (typeof e.kind === "string" ? e.kind : "无回复") as ObligationKind;
 		if (!isObligation(origin, kind)) continue;
+		const sessionId = typeof e.sessionId === "string" ? e.sessionId : "";
+		const dlId = typeof e.dlId === "string" && e.dlId ? e.dlId : undefined;
+		// F1 read-side tolerance: the reader's own dlId-less rows are the
+		// already-written wrong shape (user turns classified injected); see
+		// isToleratedSelfObligation. Dropped at the single read point so every
+		// consumer (row column, wake key, obligation lines) stays consistent.
+		if (isToleratedSelfObligation({ sessionId, dlId, origin }, opts.readerSessionId)) continue;
 		const atMs = Date.parse(e.at);
 		const ageMs = Number.isFinite(atMs) ? Math.max(0, nowMs - atMs) : 0;
 		out.push({
-			sessionId: typeof e.sessionId === "string" ? e.sessionId : "",
+			sessionId,
 			turnId,
-			...(typeof e.dlId === "string" && e.dlId ? { dlId: e.dlId } : {}),
+			...(dlId ? { dlId } : {}),
 			origin,
 			kind,
 			...(typeof e.entryId === "string" && e.entryId ? { entryId: e.entryId } : {}),

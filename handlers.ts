@@ -1555,7 +1555,15 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	pi.on("input", async (event, ctx) => {
 		s.lastCtx = ctx;
 		// M3：本回合是否有用户消息穿插（真人输入置位；同一回旦内位，turn_end 结算）。
-		if (event.source === "interactive") userMessageInTurn = true;
+		// U3 follow-up (F1, 2026-12-11): rpc is the headless host channel (pi-web
+		// sessiond POSTs /sessions/:id/prompt; pi's prompt() defaults source to
+		// "interactive" because the RPC layer never passes one). A message arriving
+		// over that channel is still typed by the user in the web UI — it is
+		// user-driven, so it sets the same manual flag as a tty keystroke. Only
+		// "extension" (pi.sendUserMessage: task books / steer / board cards) counts
+		// as injected. Before this fix every web-typed PM reply turn was classified
+		// injected -> a self-wake obligation loop under unattended mode.
+		if (event.source === "interactive" || event.source === "rpc") userMessageInTurn = true;
 		// 问答通道：有挂起问题时，真人输入默认是“答案”而不是给管家的提示。
 		// 扩展注入的消息（source=extension）绝不拦截——那是报告/kickoff/steer 的通道。
 		if (event.source === "interactive") {

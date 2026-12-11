@@ -152,7 +152,7 @@ describe("fuzz③ 32 行样板（§七 worker 规模上限）", () => {
 		const text = renderBoard(recs, { nowMs: NOW_MS });
 		const lines = text.split("\n");
 		assert.ok(lines.length >= 32, `头部+表列+至多32行体（部分行折历史）：${lines.length}`);
-		assert.match(lines[0]!, /^\[tab 看板\] 活窗 \d+ · 异常 \d+$/);
+		assert.match(lines[0]!, /^\[tab 看板\] 活窗 \d+$/);
 	});
 	test("同刻连续 5 次渲染 model.changeSegs 恒定（判变稳定性）", () => {
 		const model = buildBoardModel({ records: recs, nowMs: NOW_MS });

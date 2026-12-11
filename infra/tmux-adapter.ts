@@ -921,6 +921,16 @@ export function listWindowsViaAdapter(): Promise<{ code: number; stdout: string;
 	return adapter().listWindowsRaw();
 }
 
+/** Live window id set via the current adapter — the ONE sanctioned window-id
+ *  read outside the adapter file itself (the physical key never escapes the
+ *  protocol layer; this returns the set as a fact bundle, not a handle). Empty
+ *  set on tmux failure (caller must treat it as "no fact beat", not "no windows"). */
+export async function liveWindowIdsViaAdapter(): Promise<Set<string>> {
+	const r = await adapter().listWindowsRaw();
+	if (r.code !== 0) return new Set();
+	return new Set(parseListWindows(r.stdout).map((w) => w.windowId));
+}
+
 /** rename-window via the current adapter (read-compare-write; callers must
  *  declare the current name they based their decision on — design §7). */
 export function renameViaAdapter(windowId: string, name: string, expectedCurrent?: string): Promise<RenameOutcome> {

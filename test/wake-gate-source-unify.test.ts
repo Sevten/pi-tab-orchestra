@@ -88,15 +88,15 @@ describe("① 他会话管家行 inCount 不进头部 totals、不触发唤醒",
 		const high = foreignPmRow({ counts: { inCount: 5, inQuestions: 2, outCount: 0, unread: 3 }, live: { phase: "idle" } });
 		const hLow = renderBoard([low], renderOpts(0)).split("\n")[0];
 		const hHigh = renderBoard([high], renderOpts(5)).split("\n")[0];
-		assert.match(hLow, /活窗 1 · 异常 0/);
-		assert.match(hHigh, /活窗 1 · 异常 0/, "他会话行计数不进头部（头部已无合计段）");
+		assert.match(hLow, /活窗 1/);
+		assert.match(hHigh, /活窗 1/, "他会话行计数不进头部（头部已无合计段）");
 		assert.equal(hLow, hHigh, "头部逐字节同——看着没变化就不该有头部变化");
 	});
 
 	test("countsLine 同口径：他会话行计数不进头部", () => {
 		const high = foreignPmRow({ counts: { inCount: 5, inQuestions: 2, outCount: 0, unread: 3 }, live: { phase: "idle" } });
 		const line = countsLine([high], { homeProject: HOME, foreignPmSessionMap: new Map([["far-sid", "adaptixc2"]]) });
-		assert.match(line, /活窗 1 · 异常 0/, "他会话行计数不进头部（头部已无合计段）");
+		assert.match(line, /活窗 1/, "他会话行计数不进头部（头部已无合计段）");
 	});
 });
 
@@ -113,7 +113,7 @@ describe("② 本域行真实待处置变化仍触发判变", () => {
 	test("renderBoard 头部：本域行真实变化照常反映", () => {
 		const after = homeWorkerRow({ counts: { inCount: 2, inQuestions: 0, outCount: 0, unread: 0 }, live: { phase: "idle" } });
 		const h = renderBoard([after], renderOpts(2)).split("\n")[0];
-		assert.match(h, /活窗 1 · 异常 0/, "头部两段终稿（活窗/异常）；待处置总量在账本查询面");
+		assert.match(h, /活窗 1/, "头部活窗段（异常段已删）；待处置总量在账本查询面");
 	});
 });
 
