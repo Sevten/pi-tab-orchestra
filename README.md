@@ -43,9 +43,9 @@ You (origin session)                     Background tab (independent pi process)
 
 **Dispatch & automatic report-back** — `tab_spawn` supports three modes: clean (new task) / adopt (resume an old session) / carry (a fork carrying full context). Delivery is zero-LLM, passes the tab's reply through verbatim, and lazily injects it into the origin's context. Task books can pin a `model`. There is deliberately NO in-worker sandbox: the real boundary for dispatched work is the G3 dispatch gate + delivery verification (commit diff) + task-book discipline (ruling 2026-12-09: a declared-but-unenforced policy is worse than none).
 
-**Obligation ledger (U3)** — every tab writes `report-ready` at every turn end (unconditionally, every role; origin=user too); `tab_ack` writes `report-acked`. Pending = ready − acked by turnId, answered by the one read point `domain/obligations.ts pendingObligations()` (classification at query time; 2h overdue marker, `PI_PPS_OBLIGATION_STALE_MS`). Write failures stay in memory and retry every tick, surfaced as an unwritten-event counter — never a degraded directory. Wake follows the board change rules; the violation classifier never gates obligation wakes.
+**Obligation ledger (U3)** — every tab writes `report-ready` at every turn end (unconditionally, every role; user-typed turns — interactive AND rpc — are `origin:user` and never obligations). Pending = ready − acked by turnId, answered by the one read point `domain/obligations.ts pendingObligations()` (classification at query time; scoped to the DISPATCHER's session: dlId rows resolve through the downlink origin, dlId-less rows stay in their own project's PM scope; 2h overdue marker, `PI_PPS_OBLIGATION_STALE_MS`). Write failures stay in memory and retry every tick, surfaced as an unwritten-event counter — never a degraded directory. Wake follows the board change rules; the violation classifier never gates obligation wakes.
 
-**Deterministic board** — `tab_board` / `/tab-board`: one line per tab (phase, steps, run age, context watermark) plus a counter line (`pending N / unread M / ⚑ / anomalies`) at a glance. `--full` unfolds history; `label/status/q/debt` combine as filters; `debtIds=true` prints a pure acceptance checklist (`deliveryId | kind | subject`, feedable straight into `tab_ack`); `detail=true` is a pure archaeology view. Zero LLM. When filtering by label, the board's own seat line is omitted.
+**Deterministic board** — `tab_board` / `/tab-board`: one line per tab (phase, steps, run age, context watermark); the pending column shows KINDS (`待处置 N（⚑提问 · 结论）`, oldest-age + ⏰ markers); the header is `[tab 看板] 活窗 N` + state suffixes (anomalies show on row status as `⚠异常`). `--full` unfolds history; `label/status/q/debt` combine as filters; `debtIds=true` prints a pure acceptance checklist (`deliveryId | kind | subject`, feedable straight into `tab_ack`); `detail=true` is a pure archaeology view. Zero LLM. When filtering by label, the board's own seat line is omitted.
 
 **Process observation** — `tab_history` reads a tab's session file directly (append-only; zero cooperation needed; never disturbs a running tab): dialogue / process / branch views, item-level `q` content search, step coordinates (`fromStep`/`toStep` — step = assistant message ordinal; turns are labels only) with incremental `fromStep` cursors and hard output caps (PI_PPS_HISTORY_MAX_BYTES/ENTRIES).
 
@@ -53,7 +53,7 @@ You (origin session)                     Background tab (independent pi process)
 
 **Urgent wake** — `tab_urgent`: when things go wrong on the tab side, it can urgently wake the dispatching session — through a closed channel of exactly four reason codes (evidence expiring / an irreversible operation left half-open / an approaching deadline / data being lost), with mechanical throttling against abuse.
 
-**Supervision & disposition** — a resident watchdog watches only the pure-anomaly signals (err-burst / provider-error / tool-void-burst / out-stuck / turn-hung / tool-loop / output-repetition / abn-turn-end); status reminders never alert, they only show up on the board. `tab_ack` is the disposition ledger for deliveries (delivered / owed / follow-up / abandoned); dead letters and GC are handled with a single `--void-stale` / `--gc-*`.
+**Supervision & disposition** — a resident watchdog watches only the pure-anomaly signals (err-burst / provider-error / tool-void-burst / out-stuck / turn-hung / tool-loop / output-repetition / abn-turn-end); status reminders never alert, they only show up on the board. `tab_ack` is the disposition ledger for deliveries (delivered / owed / follow-up / abandoned); `all:true` disposes the session's whole backlog in one call with one acked event PER TURN (never merged); dead letters and GC are handled with a single `--void-stale` / `--gc-*`.
 
 **默认全纳管** — 任何 tmux 里跑着的 pi 窗口都被自动认领进看板与工具面（来源标「自动」，约 15s 内，每拍至多 3 窗），无需 `/attach`；用户显式说「不让碰」的窗才例外：`/detach <tab>`（按 T 号或 label；临时/持久，进程不动）或 `PI_PPS_UNMANAGED_WINDOWS` env 持久排除（tmux 窗 id 形态——tmux 协议层自证）。非 pi 窗口（bash/vim 等）不在纳管范围。
 
@@ -107,7 +107,7 @@ Internal design docs (Chinese) live in the private workspace repo; this public r
 | `tab_steer` / `tab_abort` | 打断纠偏 / 中止回合（进程留窗） |
 | `tab_remodel` / `tab_urgent` | 原地换模型 / 封闭理由码紧急直唤 |
 | `tab_board` / `/tab-board` | 确定性生命周期看板（同名同源） |
-| `tab_ack` | 投递处置台账（活窗与离线皆可） |
+| `tab_ack` | 投递处置台账（单回合 / `all:true` 整会话逐回合处置） |
 | `tab_note` / `tab_reopen` | 自由笔记 / 零注入重开旧会话 |
 | `/tabs` / `/detach` / `/attach` | 手动开关切换 / 排除纳管窗（进程不动）/ 重新纳管 |
 | `/handoff` / `/handoff back` | 带简报切前台 / 回切自动出回执 |
