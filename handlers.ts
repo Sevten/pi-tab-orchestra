@@ -31,7 +31,8 @@ function filePathOfStewardRead(input: unknown): string {
 import { openRegistry, physicalKeyOf } from "./domain/registry.ts";
 import { reportTargetOf } from "./domain/report-target.ts";
 import { selfTabRecordBySession, selfTabRecord, dispatchedForm, roleOf, markerFromIdentity, type SelfTabIdentity } from "./core/self-tab.ts";
-import { autoAdoptEnabled } from "./infra/adopt-auto.ts";
+import { autoAdoptEnabled, makeSessionHintResolver } from "./infra/adopt-auto.ts";
+import { sessionFileCandidates, defaultSessionsRoot } from "./domain/history-resolve.ts";
 import { startAutoAdopt } from "./infra/adopt-ticker.ts";
 import { MAILBOX_DIR, MAILBOX_DIR_ENV_VAR, configureMailWrite, startPolling, sweepOrphanDeliveries, deleteMail, type Mail, type PollingHandle } from "./delivery/mailbox.ts";
 import { formatUrgentWakeBody } from "./delivery/urgent.ts";
@@ -56,6 +57,7 @@ import { lastReplyOf } from "./domain/pending.ts";
 import { lastFormalReply, parseKindMarker } from "./delivery/delivery.ts";
 import { appendEvent, projectSlug } from "./core/events.ts";
 import { CtlServer, callCtl, CTL_PROTOCOL_VERSION } from "./infra/ctl-socket.ts";
+import { eventPhysicalKeyOf } from "./core/tab-env.ts";
 import { gitStateSignature } from "./infra/git-state.ts";
 import { resolveRegistryModel } from "./domain/remodel-core.ts";
 import {
@@ -175,6 +177,39 @@ import { deliveryRenderMode } from "./domain/projection.ts"; // BOARD-EVENTS-UNI
 
 export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 	const { tmux, board } = s;
+
+	/**
+	 * U4 session-hint resolver for the auto-adopt loop (infra/adopt-auto.ts):
+	 * probe every ctl socket once per TTL window, match by self-reported window
+	 * id, and hand the adopted row its real sessionId. Imported lazily so the
+	 * identity face stays free of socket machinery at module load.
+	 */
+	const sessionHintResolver = makeSessionHintResolver({
+		probe: async () => {
+			const { discoverCtlSockets } = await import("./core/spawn-version-check.ts");
+			const sockets = discoverCtlSockets(resolveStateRoot());
+			const probes = await Promise.all(
+				sockets.map(async (sock) => {
+					try {
+						const resp = await callCtl(sock.socketPath, { type: "getState" }, 400);
+						if (!resp.success || !resp.data) return undefined;
+						const key = eventPhysicalKeyOf(resp.data);
+						return key ? { sessionId: sock.sessionId, live: true, windowId: key } : undefined;
+					} catch {
+						return undefined;
+					}
+				}),
+			);
+			return probes.filter((p): p is NonNullable<typeof p> => p !== undefined);
+		},
+		locate: (sessionId) => {
+			try {
+				return sessionFileCandidates(defaultSessionsRoot(), sessionId)[0];
+			} catch {
+				return undefined;
+			}
+		},
+	});
 
 	/** stale-ctx 事故特征（2026-11-21 僵尸轮询器修复单：注入则旧 pi 抛）。 */
 	const STALE_CTX_MARK = "stale after session replacement or reload";
@@ -1147,9 +1182,9 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 			try {
 				let windowName: string | undefined;
 				if (s.myTmuxWindowId) {
-					windowName = await tmux.listWindows()
-						.then((wins) => wins.find((w) => w.windowId === s.myTmuxWindowId)?.name)
-						.catch(() => undefined);
+					// U4: the display-layer window name comes from the tmux protocol
+					// layer directly (no row join by physical key).
+					windowName = await tmux.currentWindowName().catch(() => undefined);
 				}
 				const res = identifySession(
 					{ registry: openRegistry() },
@@ -1182,10 +1217,7 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				const reg2 = openRegistry();
 				const rn = await renameOwnWindowToLabel(
 					{
-						currentName: async () => {
-							const wins = await tmux.listWindows();
-							return wins.find((w) => w.windowId === s.myTmuxWindowId)?.name;
-						},
+						currentName: async () => tmux.currentWindowName(),
 						rename: async (name, expected) => {
 							const r = await tmux.renameWindow(s.myTmuxWindowId!, name, expected);
 							if (r.ok) {
@@ -1398,6 +1430,11 @@ export function registerHandlers(pi: ExtensionAPI, s: ExtensionState): void {
 				patch: (windowId, fields) => openRegistry().patch(windowId, fields),
 				// Physical-key projection via the Layer-1 controlled exit (gate 2 scan 3).
 				registryWindows: () => openRegistry().load().map((t) => physicalKeyOf(t) ?? ""),
+				// U4 (DESIGN-SESSION-IDENTITY I4-adjacent): every live process must have
+				// a row WITH a sessionId - an adopted row without one is un-addressable
+				// (no steer/history/dedup) and feeds the window-key ambiguity this unit
+				// removes. Wire the ctl probe resolver (existing = excluded sessions).
+				...(sessionHintResolver ? { sessionHint: sessionHintResolver } : {}),
 			});
 		}
 		// 空闲计时自杀（§3.3.3 ④）：只在**工人角色**的 tab 里装表（身份单账本迁移，

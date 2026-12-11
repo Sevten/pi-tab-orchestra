@@ -18,6 +18,8 @@ export interface LiveHarness {
 	sent: { customType: string; content: string; details?: unknown }[];
 	handlers: Map<string, (event: unknown, ctx: unknown) => Promise<unknown> | unknown>;
 	entries: unknown[];
+	/** U4: register a registry row for a seeded snapshot's sessionId (per-row snapshot reads). */
+	seedRowFor: (sessionId: string, label: string, over?: Record<string, unknown>) => void;
 }
 
 export const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -96,7 +98,7 @@ export function makeLiveHarness(): LiveHarness {
 	const dir = mkdtempSync(join(tmpdir(), "pps-board-live-"));
 	const sent: LiveHarness["sent"] = [];
 	const handlers: LiveHarness["handlers"] = new Map();
-	const harness: LiveHarness = { dir, sent, handlers, entries: [] };
+	const harness: LiveHarness = { dir, sent, handlers, entries: [], seedRowFor: () => {} };
 	const fakePi = {
 		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown> | unknown) => {
 			handlers.set(event, handler);
@@ -126,6 +128,16 @@ export function makeLiveHarness(): LiveHarness {
 		windowId: "@pm-harness", label: "pm-harness", project: process.cwd(), createdAt: "t",
 		sessionId: "sess-live-1", role: "pm",
 	});
+	// U4 (DELIVERY-LOOP §4.7): snapshots are read PER REGISTRY ROW. Tests that
+	// seed worker snapshots (e.g. s-web2.status.json) must register a matching
+	// row or currentSnapshots() never sees the snapshot. Call seedRowFor after
+	// writing a seeded snapshot with the SAME sessionId.
+	harness.seedRowFor = (sessionId: string, label: string, over: Record<string, unknown> = {}) => {
+		openRegistry(join(dir, "tabs.json")).upsert({
+			windowId: `@9${Math.abs([...sessionId].reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 0)) % 900}`,
+			...(over.project !== undefined ? { project: over.project } : {}), createdAt: "t", sessionId, ...over,
+		} as never);
+	};
 	return harness;
 }
 

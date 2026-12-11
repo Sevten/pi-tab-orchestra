@@ -52,6 +52,8 @@ const startSession = async (h: ReturnType<typeof makeLiveHarness>) => {
 		v: 1, sessionId: "s-web2", label: "web-2", project: process.cwd(), dispatched: true,
 		phase: "idle", failStreak: 0, lastEventAt: new Date().toISOString(), usage: { contextLevel: 0.1 }, lastTools: [],
 	}));
+	// U4: snapshots are read per registry row - the seeded snapshot needs its row.
+	h.seedRowFor("s-web2", "web-2");
 	await h.handlers.get("session_start")!({}, ctx);
 	return ctx;
 };

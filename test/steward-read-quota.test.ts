@@ -104,7 +104,7 @@ test("④ steward 本会话项目/清单外 read 不计数", () => {
 test("⑤ M5 / history steward 豁免回归不变", () => {
 	// M5 动手面：steward 对他项目行放行（豁免保留）
 	assert.equal(
-		checkHandsOnTarget("tab_close", "@1", {
+		checkHandsOnTarget("tab_close", { windowId: "@1", project: CQ.root, label: "x" }, {
 			caller: { sessionId: "s-steward", project: STEWARD, role: "pm" },
 			registryRows: [{ windowId: "@1", project: CQ.root, label: "x" }],
 			env: { PI_PPS_STEWARD_HOME: STEWARD },
@@ -113,7 +113,7 @@ test("⑤ M5 / history steward 豁免回归不变", () => {
 	);
 	// 普通 PM M5 照拦
 	assert.ok(
-		checkHandsOnTarget("tab_close", "@1", {
+		checkHandsOnTarget("tab_close", { windowId: "@1", project: CQ.root, label: "x" }, {
 			caller: { sessionId: "s-pm", project: BQ.root, role: "pm" },
 			registryRows: [{ windowId: "@1", project: CQ.root, label: "x" }],
 		}),

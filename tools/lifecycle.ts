@@ -54,13 +54,12 @@ import { openRegistry } from "../domain/registry.ts";
 import { execGit, parseStatus } from "../domain/evidence.ts";
 import { translateWindowIdsInMessage, windowDisplayForm, tabRef } from "../domain/role.ts";
 import { resolveTabAddress, type AddressableRow } from "../domain/tab-address.ts";
-import { checkHandsOnTarget, deriveActionCaller } from "../domain/convocation-action.ts";
+import { checkHandsOnTarget, deriveActionCaller, type ActionRegistryRow } from "../domain/convocation-action.ts";
 import {
 	piSend,
 	refreshQuestionStatus,
 	resolveManagedSocket,
 	factCheckTargetSession,
-	identityReceipt,
 	tmuxUnavailableMessage,
 	unreachableHint,
 	type ExtensionState,
@@ -335,13 +334,13 @@ export function registerLifecycleTools(pi: ExtensionAPI, s: ExtensionState): voi
 			const closeWindowId = physicalKeyOf(closeAddr.row) ?? "";
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导；血缘窗/
 			// 本会话项目行/无主行放行。逃生口 PI_PPS_CONVOCATION_GUARD=off。
-			const closeDeny = checkHandsOnTarget("tab_close", closeWindowId, {
+			// U4: the gate takes the identity-resolved row, not a window key.
+			const closeDeny = checkHandsOnTarget("tab_close", closeAddr.row as ActionRegistryRow | undefined, {
 				caller: deriveActionCaller(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
 				registryRows: tabs,
 			});
 			if (closeDeny) return textResult(closeDeny);
-			const tab = rowBySessionId(tabs, (closeAddr.row as { sessionId?: string }).sessionId) as ManagedTab | undefined
-				?? rowByPhysicalKey(tabs, closeWindowId) as ManagedTab | undefined;
+			const tab = closeAddr.row as ManagedTab | undefined;
 			// 台账相位（reported/exited/closed = 已交付）
 			const ledger = s.mySessionId ? readMergedLedger(s.mySessionId) : null;
 			const ledgerStatusRaw = ledger?.tabs[tab?.label ?? ""]?.status;

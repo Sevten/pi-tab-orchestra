@@ -23,6 +23,7 @@ import { mkdtempSync, mkdirSync, readdirSync, rmSync, readFileSync } from "node:
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { productionStateRoot } from "../core/test-guard.ts";
 
 const TMP = mkdtempSync(join(tmpdir(), "pps-u4-"));
 
@@ -412,13 +413,13 @@ describe("u4 rules 1/5 and case rows", () => {
 			assert.equal(res.rule, 5);
 			assert.equal(reg.load().find((r) => r.tabId === "T93")!.sessionId, undefined, "the empty seat stays empty");
 			// Sweep: the empty seat never declared a pid; past the age rule it is released.
-			const old = { ...row({ windowId: "@9", label: "stale", tabId: "T94" }), createdAt: new Date(Date.now() - 31 * 60 * 1000).toISOString() };
+			const old = { ...row({ windowId: "@9", label: "stale", tabId: "T97" }), createdAt: new Date(Date.now() - 31 * 60 * 1000).toISOString() };
 			reg.upsert(old);
 			const plan = planEmptySeatSweep(reg.load(), { nowMs: Date.now() });
-			assert.ok(plan.some((r) => r.tabId === "T94"), "never-declared + over 30m -> released");
+			assert.ok(plan.some((r) => r.tabId === "T97"), "never-declared + over 30m -> released");
 			assert.equal(reg.load().length, 3, "planning does not write");
 			openRegistry(rig.registryFile).removeByTabIds(plan.map((r) => r.tabId));
-			assert.equal(reg.load().some((r) => r.tabId === "T94"), false, "released");
+			assert.equal(reg.load().some((r) => r.tabId === "T97"), false, "released");
 		} finally {
 			rig.cleanup();
 		}
@@ -491,6 +492,7 @@ describe("u4 I3 grep lock", () => {
 			"domain/role-identity-backfill.ts", // renameOwnWindowToLabel (display adoption)
 			"board/reconcile.ts", // bare-window-name refresh (display)
 			"tools/board.ts", // unmanaged projection (display)
+			"context.ts", // tab-ref / terminated resolution (display/alias face)
 			"tools/communication.ts", // pane index maps for receipts (display)
 			"tools/lifecycle.ts", // handoff record window key (action surface)
 			"tools/route.ts", // window-key resolution for focus (action)
@@ -509,5 +511,47 @@ describe("u4 I3 grep lock", () => {
 		assert.match(commands, /targetRef = implicitSelf \? "self" : parts\[0\]!/, "/role implicit self targets by session identity");
 		const role = readFileSync(join(ROOT, "domain/role.ts"), "utf8");
 		assert.match(role, /rowBySessionId\(tabs, deps\.ownSessionId\)/, "/role identity path resolves by sessionId");
+	});
+
+	test("incident lock: registry path derives from the state root; a test-env override may never point at production", async () => {
+		const rig = freshRig("incident");
+		try {
+			const { registryPath } = await loadRegistry();
+			// No override: the path IS <stateRoot>/tabs.json (derived), so an
+			// isolated-state-root test process can never touch production tabs.json.
+			assert.equal(registryPath(), join(rig.stateRoot, "tabs.json"), "registry derives from the state root");
+			// Override pointing at the production root: refused outright.
+			const prod = productionStateRoot();
+			process.env.PI_TAB_ORCHESTRA_REGISTRY = join(prod, "tabs.json");
+			assert.throws(() => registryPath(), /test-guard|pps-test-guard/, "production-root override refused in test env");
+			// Override inside production root (subdirectory): refused too.
+			process.env.PI_TAB_ORCHESTRA_REGISTRY = join(prod, "events", "x", "tabs.json");
+			assert.throws(() => registryPath(), /pps-test-guard/, "production-subdir override refused");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	test("incident lock: the registry write face refuses the production state root in test env", async () => {
+		const rig = freshRig("incident-save");
+		try {
+			const { openRegistry } = await loadRegistry();
+			const prod = productionStateRoot();
+			const reg = openRegistry(join(prod, "tabs.json"));
+			assert.throws(
+				() => reg.upsert(row({ windowId: "@x", label: "leak" })),
+				/pps-test-guard/,
+				"saveTo refuses the production root even when the caller resolved that path",
+			);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	test("incident lock: the shared test bootstrap strips the real window identity (TMUX/TMUX_PANE/seat token)", async () => {
+		const src = readFileSync(join(ROOT, "test/setup-guard.ts"), "utf8");
+		assert.match(src, /delete process\.env\["TMUX"\]/, "TMUX stripped");
+		assert.match(src, /delete process\.env\["TMUX_PANE"\]/, "TMUX_PANE stripped");
+		assert.match(src, /delete process\.env\["PI_TAB_ORCHESTRA_SEAT"\]/, "seat token stripped");
 	});
 });

@@ -133,6 +133,22 @@ export async function currentWindowId(
 	return id.startsWith("@") ? id : undefined;
 }
 
+/** U4: the current window's NAME (display fact; same pane targeting as
+ *  currentWindowId). Returns undefined on any tmux failure - display layer. */
+export async function currentWindowNameOf(
+	run: (args: string[]) => Promise<{ ok: boolean; stdout: string; stderr: string }>,
+	env: Record<string, string | undefined> = process.env,
+): Promise<string | undefined> {
+	const pane = env.TMUX_PANE;
+	const args =
+		pane && pane.startsWith("%")
+			? ["display-message", "-p", "-t", pane, "#{window_name}"]
+			: ["display-message", "-p", "#{window_name}"];
+	const r = await run(args);
+	const name = r.ok ? r.stdout.trim() : "";
+	return name || undefined;
+}
+
 /* ------------------------------------------------------------------ */
 /* spawn                                                               */
 /* ------------------------------------------------------------------ */

@@ -16,6 +16,7 @@ import { emitEvent } from "../core/events.ts";
 import { resolveStateRoot } from "./dispositions.ts";
 import { ensureRowTabIdLocked } from "./tab-id.ts";
 import { procAlive, readProcDeclare } from "./proc-liveness.ts";
+import { isTestEnv, assertNotProductionStateRoot } from "../core/test-guard.ts";
 
 /**
  * Relative-literal row project repair (registry-project-truth single,
@@ -298,21 +299,35 @@ export function patchByIdentity(
 
 // 状态目录沿革：原用 pi-project-switcher 名，2026-11-24 停机窗口整体迁至
 // pi-tab-orchestra（A 方案无兼容层，旧名 env/路径已不识别）。
-const REGISTRY_PATH = join(
-	homedir(),
-	".pi",
-	"agent",
-	"pi-tab-orchestra",
-	"tabs.json",
-);
+// U4 incident hardening (2026-12-11 production leak): the registry lives IN
+// the state root. The path is DERIVED from the resolved state root
+// (PI_TAB_ORCHESTRA_STATE_ROOT -> <root>/tabs.json), so a test or e2e child
+// that isolates its state root can never write the production tabs.json —
+// the megaphone.test.ts leak wrote fixture rows into production exactly
+// because the old override-only path ignored the state root. An explicit
+// PI_TAB_ORCHESTRA_REGISTRY remains legal ONLY INSIDE the isolated root
+// (enforced by the test guard below).
+function defaultRegistryPath(): string {
+	return join(resolveStateRoot(), "tabs.json");
+}
 
 /**
- * 台账路径：默认生产路径；`PI_TAB_ORCHESTRA_REGISTRY` 可覆盖（测试隔离用——
- * 与 STATE_ROOT 同思路：测试绝不写真实 tabs.json）。
+ * Registry path = derived from the state root (<stateRoot>/tabs.json);
+ * `PI_TAB_ORCHESTRA_REGISTRY` is honored only when it does not point at (or
+ * under) the production state root (in test env that is a hard throw).
  */
 export function registryPath(): string {
-	const override = process.env["PI_TAB_ORCHESTRA_REGISTRY"];
-	return override ? override : REGISTRY_PATH;
+	const override = process.env["PI_TAB_ORCHESTRA_REGISTRY"]?.trim();
+	const derived = defaultRegistryPath();
+	if (!override) return derived;
+	if (isTestEnv()) {
+		// Structural lock (deliverable 11): a test process may never redirect the
+		// registry to (or under) the production state root - the megaphone leak
+		// wrote fixture rows into the production tabs.json exactly because the
+		// old override-only path ignored the state root.
+		assertNotProductionStateRoot(override);
+	}
+	return override;
 }
 
 /**
@@ -374,6 +389,10 @@ function loadFrom(path: string): TabRecord[] {
 }
 
 function saveTo(path: string, tabs: TabRecord[], rolesMigratedAt?: string): void {
+	// Defense in depth (2026-12-11 leak): the write face itself refuses the
+	// production state root in test env - a caller that resolved a production
+	// path through any route cannot land fixture rows in tabs.json.
+	assertNotProductionStateRoot(path);
 	const dir = join(path, "..");
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 	const tmp = `${path}.${process.pid}.tmp`;
@@ -497,14 +516,24 @@ export function openRegistry(path = registryPath()) {
 			if (incomingSid && tabs.some((t) => (t.sessionId === incomingSid || t.sessionFile?.includes(incomingSid)))) {
 				throw new Error(`registry I1 refusal: session ${incomingSid.slice(0, 8)} is already bound to another row`);
 			}
-			// U4 (S7): upsert replaces the row at the same WINDOW only when that row
-			// is empty (no sessionId) - a row carrying a live session identity is
-			// never evicted by a window coincidence (the T8436 identity-theft case);
-			// it dies with its session via the empty-seat sweep instead.
-			const others = tabs.filter(
-				(t) => t.windowId !== record.windowId ||
-					(typeof t.sessionId === "string" && t.sessionId.trim() !== "" && t.tabId !== record.tabId),
-			);
+			// U4 (S7 + S16): the window key NEVER evicts a row that carries a live
+			// session identity (the T8436 identity-theft case). Two rows may share a
+			// windowId (a published empty seat + the session that self-claimed in the
+			// same physical window); empty seats die via the pid/age sweep. What DOES
+			// replace a same-window row: an AUTHORITATIVE registration (dispatched /
+			// manual / session-bearing) over a bare auto-adopted row (the
+			// adopt-vs-dispatch race: registration wins, never downgrades).
+			const authoritative =
+				record.dispatched || record.manual || (typeof record.sessionId === "string" && record.sessionId.trim() !== "");
+			const others = tabs.filter((t) => {
+				if (t.tabId === record.tabId) return false;
+				if (record.sessionId && t.sessionId === record.sessionId) return false;
+				if (authoritative &&
+					t.windowId === record.windowId &&
+					!(typeof t.sessionId === "string" && t.sessionId.trim() !== "") &&
+					t.type === "auto-adopted") return false; // bare adopted row loses to registration
+				return true;
+			});
 			// T 号（tab-id 单）：spawn/attach/认领建行/自证回填建行首次落行即发号
 			//（锁内同临界区；行已带号（再锚定覆写路径）则保持原号不重发）。
 			const withId =

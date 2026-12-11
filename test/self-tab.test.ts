@@ -183,6 +183,7 @@ describe("handlers session_start：idle 自杀装表按角色面（roleOf）判�
 		(s as { tmux: unknown }).tmux = {
 			listWindows: async () => [{ windowId: "@self-claim", paneId: "%self", index: 9, name: "self-claim", dead: false, active: false, currentCommand: "pi", currentPath: process.cwd() }],
 			currentWindowId: async () => "@self-claim",
+			currentWindowName: async () => "self-claim",
 			renameWindow: async () => ({ ok: false, stderr: "sealed" }),
 			setWindowOption: async () => false,
 			sendText: async () => true,

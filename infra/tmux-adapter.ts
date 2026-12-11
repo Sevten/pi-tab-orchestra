@@ -30,6 +30,7 @@ import {
 	buildNewWindowArgs,
 	buildWindowCommand,
 	currentWindowId as currentWindowIdOf,
+	currentWindowNameOf,
 	LIST_FORMAT,
 	parseListWindows,
 	probeScreenState as probeScreenStateOf,
@@ -112,6 +113,11 @@ export function makeTmux(runner: TmuxRunner = sealedRun) {
 		},
 		currentWindowId(): Promise<string | undefined> {
 			return currentWindowIdOf(run);
+		},
+		/** U4: window-name lookup stays in the tmux protocol layer (the identity
+		 *  face asks for the NAME of its own window, never a row join). */
+		currentWindowName(): Promise<string | undefined> {
+			return currentWindowNameOf(run);
 		},
 		spawnTab(opts: SpawnOptions): Promise<SpawnResult> {
 			return spawnTabOf(run, opts);

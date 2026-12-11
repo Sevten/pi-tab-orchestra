@@ -70,7 +70,7 @@ test("dispatchToTab：clean 派遣 message 含坐标行且 turn=origin 文件实
 	const res = await dispatchToTab(
 		{
 			tmux: { spawnTab: async () => ({ ok: true, windowId: "@1" }), listWindows: async () => [], windowAlive: async () => true } as never,
-			registry: { upsert: () => {} } as never,
+			registry: { upsert: () => {}, load: () => [] } as never,
 			tabs: [],
 			origin: { cwd: dir, sessionId: "o-abc", file: originFile },
 			maxTabs: 8,

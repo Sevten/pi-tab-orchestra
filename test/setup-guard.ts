@@ -19,6 +19,15 @@ import { armProductionRootGuard, productionStateRoot } from "../core/test-guard.
 // production code resolves a write path (module-load-time, idempotent).
 process.env["NODE_ENV"] = "test";
 
+// U4 incident hardening (2026-12-11 production hijack): a test process must
+// never inherit the real window identity - the megaphone leak re-anchored the
+// runner's own registry row by TMUX_PANE. Drop the tmux facts entirely (tests
+// are windowless by construction; any window-dependent code sees "not in tmux").
+delete process.env["TMUX"];
+delete process.env["TMUX_PANE"];
+// And never consume a leaked seat token from the dispatching shell.
+delete process.env["PI_TAB_ORCHESTRA_SEAT"];
+
 armProductionRootGuard();
 
 /**

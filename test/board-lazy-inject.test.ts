@@ -48,6 +48,10 @@ test("lazy injection: unattended OFF + board change pending -> next input carrie
 		windowId: "@931", label: "lazy-pm", project: process.cwd(), createdAt: "t",
 		sessionId: "sess-lazy", role: "pm",
 	});
+	// U4: snapshots are read per registry row - the seeded worker snapshot needs its row.
+	openRegistry(join(DIR, "tabs.json")).upsert({
+		windowId: "@932", label: "lazy-wk", project: process.cwd(), createdAt: "t", sessionId: "s-lazy-wk",
+	});
 	// Board change source: one deliver event (pending work on a dispatched row).
 	const evDir = join(DIR, "events", "lazy-ev");
 	mkdirSync(evDir, { recursive: true });

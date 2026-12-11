@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeTmux } from "../infra/tmux-adapter.ts";
 import { execFileSync } from "node:child_process";
-import { assertProductionRegistryUnchanged, productionRegistryRowCount, assertProductionLedgerUnchanged, productionDeliveryIds } from "./e2e-isolation.ts";
+import { assertProductionRegistryUnchanged, productionRegistryRowCount, assertProductionLedgerUnchanged, productionDeliveryIds, removeBareRowsForWindows } from "./e2e-isolation.ts";
 
 // Event + state isolation (2026-12-09): e2e fabrications must never reach the
 // production state root (the dl-birth-unit leak taught this the hard way).
@@ -95,7 +95,11 @@ async function main() {
 	if (decl.currentSession !== snap.sessionId) throw new Error("U1 smoke: proc declaration does not point at the spawned session");
 	console.log("U1 smoke: spawned tab declared + alive (session", snap.sessionId.slice(0, 8), "pid", snap.pid, ")");
 
-	// 6. Production leak guards (must hold after every assertion).
+	// 6. Production leak guards (must hold after every assertion). The auto-adopt
+	// ticker of any production process on this tmux server adopts the spawned
+	// window into the PRODUCTION registry as a bare *-adhoc row mid-run; this
+	// smoke owns the disposition of its own window and releases that row here.
+	if (spawn.windowId) removeBareRowsForWindows([spawn.windowId]);
 	assertProductionRegistryUnchanged(prodRowsBefore);
 	assertProductionLedgerUnchanged(prodDeliveryIdsBefore);
 

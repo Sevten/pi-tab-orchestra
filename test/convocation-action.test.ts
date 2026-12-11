@@ -49,10 +49,14 @@ const rows = [
 
 const opts = { caller: { sessionId: ME, project: SELF }, registryRows: rows, env: {} };
 
+/** U4: the gate now takes the identity-resolved row; resolve fixtures by windowId. */
+const rowOf = (rows2: typeof rows, wid: string) => rows2.find((r) => r.windowId === wid);
+
+
 test("① 本域窗（归属项目匹配）五件套全放行", () => {
 	for (const tool of HANDS_ON_TOOLS) {
 		assert.equal(
-			checkHandsOnTarget(tool, "@0", opts),
+			checkHandsOnTarget(tool, rowOf(rows, "@0"), opts),
 			undefined,
 			`${tool} 对血缘窗应放行`,
 		);
@@ -60,8 +64,8 @@ test("① 本域窗（归属项目匹配）五件套全放行", () => {
 });
 
 test("①b 本会话自家项目行放行", () => {
-	assert.equal(checkHandsOnTarget("tab_close", "@2", opts), undefined);
-	assert.equal(checkHandsOnTarget("tab_message", "@2", opts), undefined);
+	assert.equal(checkHandsOnTarget("tab_close", rowOf(rows, "@2"), opts), undefined);
+	assert.equal(checkHandsOnTarget("tab_message", rowOf(rows, "@2"), opts), undefined);
 });
 
 test("①c 本会话角色行（sessionFile uuid 段匹配）放行", () => {
@@ -74,14 +78,14 @@ test("①c 本会话角色行（sessionFile uuid 段匹配）放行", () => {
 		},
 	];
 	assert.equal(
-		checkHandsOnTarget("tab_role", "@me", { ...opts, registryRows: meRows }),
+		checkHandsOnTarget("tab_role", meRows[0], { ...opts, registryRows: meRows }),
 		undefined,
 	);
 });
 
 test("② 他项目行拒 + 三段引导文案（close/role/message 各至少一例）", () => {
 	for (const tool of ["tab_close", "tab_role", "tab_message"]) {
-		const err = checkHandsOnTarget(tool, "@1", opts);
+		const err = checkHandsOnTarget(tool, rowOf(rows, "@1"), opts);
 		assert.ok(err, `${tool} 应拒`);
 		assert.match(err!, /pi-time-context-PM/); // 目标行
 		assert.match(err!, /pi-time-context/); // 所属项目
@@ -90,13 +94,13 @@ test("② 他项目行拒 + 三段引导文案（close/role/message 各至少一
 		assert.match(err!, /非安全边界/); // 教学性定位
 	}
 	// steer/abort 同口径
-	assert.ok(checkHandsOnTarget("tab_steer", "@1", opts));
-	assert.ok(checkHandsOnTarget("tab_abort", "@1", opts));
+	assert.ok(checkHandsOnTarget("tab_steer", rowOf(rows, "@1"), opts));
+	assert.ok(checkHandsOnTarget("tab_abort", rowOf(rows, "@1"), opts));
 });
 
 test("②b 调用者身份不可知（无 callerSessionId）不拦——M1 同款口径", () => {
 	assert.equal(
-		checkHandsOnTarget("tab_close", "@1", {
+		checkHandsOnTarget("tab_close", rowOf(rows, "@1"), {
 			caller: {},
 			registryRows: rows,
 			env: {},
@@ -106,20 +110,20 @@ test("②b 调用者身份不可知（无 callerSessionId）不拦——M1 同�
 });
 
 test("③ 无主行（windowId 寻址不到 registry 行）不拦", () => {
-	assert.equal(checkHandsOnTarget("tab_close", "@99", opts), undefined);
-	assert.equal(checkHandsOnTarget("tab_message", "@99", opts), undefined);
+	assert.equal(checkHandsOnTarget("tab_close", undefined, opts), undefined);
+	assert.equal(checkHandsOnTarget("tab_message", undefined, opts), undefined);
 });
 
 test("③b 非动手面工具不在门禁拦截面（read 类台账工具放行）", () => {
-	assert.equal(checkHandsOnTarget("tab_history", "@1", opts), undefined);
-	assert.equal(checkHandsOnTarget("tab_board", "@1", opts), undefined);
-	assert.equal(checkHandsOnTarget("tab_ack", "@1", opts), undefined);
+	assert.equal(checkHandsOnTarget("tab_history", rowOf(rows, "@1"), opts), undefined);
+	assert.equal(checkHandsOnTarget("tab_board", rowOf(rows, "@1"), opts), undefined);
+	assert.equal(checkHandsOnTarget("tab_ack", rowOf(rows, "@1"), opts), undefined);
 });
 
 test("④ 逃生口 PI_PPS_CONVOCATION_GUARD=off 全放行（含他项目行）", () => {
 	for (const envKey of ["PI_PPS_CONVOCATION_GUARD", "PI_PPS_CONVOCTION_GUARD"]) {
 		assert.equal(
-			checkHandsOnTarget("tab_close", "@1", {
+			checkHandsOnTarget("tab_close", rowOf(rows, "@1"), {
 				...opts,
 				env: { [envKey]: "off" },
 			}),
@@ -129,7 +133,7 @@ test("④ 逃生口 PI_PPS_CONVOCATION_GUARD=off 全放行（含他项目行）"
 	}
 	// OFF 大小写不敏感
 	assert.equal(
-		checkHandsOnTarget("tab_role", "@1", { ...opts, env: { PI_PPS_CONVOCATION_GUARD: "OFF" } }),
+		checkHandsOnTarget("tab_role", rowOf(rows, "@1"), { ...opts, env: { PI_PPS_CONVOCATION_GUARD: "OFF" } }),
 		undefined,
 	);
 });

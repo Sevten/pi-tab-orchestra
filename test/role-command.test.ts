@@ -79,7 +79,7 @@ describe("阶段一②：一项目一管家（setTabRole 硬拒 + --force 接管
 			},
 			currentWindowId: async () => opts.selfId,
 			ownSessionId: opts.ownSessionId,
-			excluded: (id) => (opts.excluded ?? []).includes(id),
+			excludedByRow: (row) => (opts.excluded ?? []).includes((row as { windowId?: string }).windowId ?? ""), // fixture-only windowId read
 		};
 	}
 	test("第二 PM 硬拒绝（无 force）：提示 --force，不改任何行", async () => {
@@ -162,7 +162,7 @@ describe("阶段一③：clear 退役为 worker 别名", () => {
 				patch: (id, patch) => reg.patch(id, patch),
 				mutateByTabId: (tabId, fields) => reg.mutateByTabId(tabId, fields),
 				currentWindowId: async () => undefined,
-				excluded: () => false,
+				excludedByRow: () => false,
 			};
 			const out = await setTabRole(deps, "T7", "clear", "user:/role");
 			assert.ok(out.ok);
@@ -281,7 +281,7 @@ describe("④ /role pm 幂等（ownership-facts-reprojection 单，2026-11-29 �
 			},
 			currentWindowId: async () => opts.selfId,
 			ownSessionId: opts.ownSessionId,
-			excluded: () => false,
+			excludedByRow: () => false,
 		};
 	}
 	test("④E 已是 PM执行 /role pm → 幂等成功（不落 demote/自改禁令报错）", async () => {

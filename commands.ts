@@ -57,7 +57,7 @@ import {
 	setGuardOffWindow,
 	cancelGuardOffWindow,
 } from "./domain/guard-off.ts";
-import { type TabRecord } from "./domain/registry.ts";
+import { type TabRecord, physicalKeyOf } from "./domain/registry.ts";
 import { setTabRole, translateWindowIdsInMessage, isRoleAction, tabRef } from "./domain/role.ts";
 import { resolveTabAddress, type AddressableRow } from "./domain/tab-address.ts";
 import { buildHandoffBrief } from "./dispatch/templates.ts";
@@ -262,14 +262,15 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 					return;
 				}
 			}
-			// 变更段 = 共享核心 role-op（tab_role 工具同款；护栏与事件留痕都在 role-op 里）。
+			// Change segment = the shared role-op core (same as the tab_role tool;
+			// guardrails and the event trail live in role-op).
 			const outcome = await setTabRole(
 				{
 					listTabs: () => registry.reconcile(alive),
 					patch: (id, patch) => registry.patch(id, patch),
 					mutateByTabId: (tabId, fields) => registry.mutateByTabId(tabId, fields),
 					currentWindowId: () => tmux.currentWindowId(),
-					excluded: (id) => loadUnmanagedConfig().excluded.has(id),
+					excludedByRow: (row) => loadUnmanagedConfig().excluded.has(physicalKeyOf(row) ?? ""),
 					...(s.mySessionId ? { ownSessionId: s.mySessionId } : {}),
 				},
 				targetRef,

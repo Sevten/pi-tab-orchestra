@@ -25,7 +25,7 @@ import type { WatchdogHandle } from "./watchdog/watchdog.ts";
 import type { IdleWatchdog } from "./infra/idle-exit.ts";
 import { sessionIdFromSessionFile } from "./domain/snapshot.ts";
 import { livenessViewFromSystem, liveSessionIdOfWindow } from "./infra/tmux-adapter.ts";
-import { checkWindowIdIdentity, identityReceiptLine } from "./domain/liveness.ts";
+import { checkWindowIdIdentity } from "./domain/liveness.ts";
 import { resolveStateRoot } from "./domain/dispositions.ts";
 import { isTabIdRef, resolveTabIdRow, tabTerminatedError } from "./domain/tab-id.ts";
 
@@ -240,13 +240,10 @@ export const resolveTargetRef = (
 	if (!isTabIdRef(r)) return { kind: "identity" };
 	const res = resolveTabIdRow(tabs as never[], r);
 	if (!res) return { kind: "terminated", error: tabTerminatedError(r) };
-	// The hit row's physical key must still be present in the tmux live-window
-	// enumeration (current-session truth; absent = stale row, report terminated,
-	// never guess). Physical key read goes through the Layer-1 controlled exit.
-	const hit = rowByPhysicalKey(tabs as never[], physicalKeyOf(res.row as never));
-	if (!hit) {
-		return { kind: "terminated", error: tabTerminatedError(r) };
-	}
+	// The hit row must still be a live registry row (not released): a released
+	// row means the tab's session is gone - report terminated, never guess.
+	// U4: no window-key join here; liveness is a row fact (releasedAt).
+	if (res.row?.releasedAt) return { kind: "terminated", error: tabTerminatedError(r) };
 	return { kind: "identity" };
 };
 
@@ -337,21 +334,6 @@ const probeDisabled = (): boolean => process.env["PI_PPS_LIVENESS_PROBE_OFF"] ==
  *  测试隔离阀（probeDisabled 显式 env，生产 fail-closed 不打折）。 */
 const liveSessionIdOfWindowSealed = (windowId: string): string | undefined =>
 	probeDisabled() ? undefined : liveSessionIdOfWindow(windowId);
-
-/**
- * 追加②(a) 回执真身份行：动作回执必须附带解析出的真身份
- * （label/项目/角色/session 短 id），让调用方每次动作都被迫核对。
- */
-export const identityReceipt = (windowId: string, sessionId: string, label: string): string => {
-	try {
-		const row = openRegistry().load().find((t) => t.windowId === windowId);
-		const liveSid = liveSessionIdOfWindowSealed(windowId) ?? sessionId;
-		return identityReceiptLine(windowId, row, liveSid);
-	} catch {
-		// winid-residue 单：fallback 身份行无 registry 行可查 → 无 T 号可取，只写 label。
-		return `身份 ${label}（${sessionId.slice(0, 8)}）`;
-	}
-};
 
 export const unreachableHint = (label: string, what: string) =>
 	`Error: ${label}'s control plane is unreachable (no ctl socket / not answering). It may be a dead process or not a pi-tab-orchestra tab. Report this honestly; ${what} requires the tab to be alive.`;

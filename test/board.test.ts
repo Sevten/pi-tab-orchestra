@@ -516,13 +516,19 @@ interface LiveHarness {
 	sent: { customType: string; content: string; details?: unknown }[];
 	handlers: Map<string, (event: unknown, ctx: unknown) => Promise<unknown> | unknown>;
 	entries: unknown[];
+	/** U4: register a registry row for a seeded snapshot's sessionId (per-row snapshot reads). */
+	seedRowFor: (sessionId: string, label: string, over?: Record<string, unknown>) => void;
 }
 
 
 /** 派遣快照种子（origin-retire 单）：契约在身唯一判据 = 快照 dispatched 自报。
  *  出身字段退役后，待处置计数（契约门 contractOpen）靠它开闸。 */
-function seedDispatchedSnapshot(root: string, sessionId: string, label: string, over: Record<string, unknown> = {}): void {
+function seedDispatchedSnapshot(h: LiveHarness, sessionId: string, label: string, over: Record<string, unknown> = {}): void {
+	const root = h.dir;
 	mkdirSync(join(root, "ctl"), { recursive: true });
+	// U4 (DELIVERY-LOOP §4.7): the board reads snapshots PER REGISTRY ROW - the
+	// seeded worker snapshot needs its own row, or currentSnapshots() never sees it.
+	h.seedRowFor(sessionId, label, over);
 	// U1: liveness = pid check; each seeded tab gets its own synthetic live pid
 	// (one process one current session: per-session declarations need distinct pids).
 	seedLiveSessionFull(root, sessionId, {
@@ -541,6 +547,7 @@ function makeLiveHarness(): LiveHarness {
 		sent,
 		handlers,
 		entries: [],
+		seedRowFor: () => {},
 	};
 	const fakePi = {
 		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown> | unknown) => {
@@ -572,6 +579,14 @@ function makeLiveHarness(): LiveHarness {
 	});
 	// fixture 窗 id 守卫（guard-unify-A 测试隔离单·件二）：harness 自身注册行撞真机窗即早警 fail。
 	assertNoFixtureWindowCollision(["@pm-harness"]);
+	// U4 (DELIVERY-LOOP §4.7): snapshots are read PER REGISTRY ROW. Same helper
+	// as test/helpers/live-harness.ts (the two factories stay literal twins).
+	harness.seedRowFor = (sessionId: string, label: string, over: Record<string, unknown> = {}) => {
+		openRegistry(join(dir, "tabs.json")).upsert({
+			windowId: `@9${Math.abs([...sessionId].reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 0)) % 900}`,
+			...(over.project !== undefined ? { project: over.project } : {}), createdAt: "t", sessionId, ...over,
+		} as never);
+	};
 	return harness;
 }
 
@@ -632,7 +647,7 @@ test("件三：人工投递（manual 标记）不计待处置——计数面排�
 			v: 1, updatedAt: new Date().toISOString(),
 			tabs: { "web-2": { label: "web-2", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}));
-		seedDispatchedSnapshot(h.dir, "s-web2", "web-2");
+		seedDispatchedSnapshot(h, "s-web2", "web-2");
 		await h.handlers.get("session_start")!({}, ctx);
 		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
 		const content = (h.sent[0] as unknown as { content: string }).content;
@@ -663,7 +678,7 @@ test("S1 搭便车：首见附看板；无变化不重投（inject-judge 新语�
 			v: 1, updatedAt: new Date().toISOString(),
 			tabs: { "run-1": { label: "run-1", project: process.cwd(), status: "running", lastAt: new Date().toISOString() }, "web-2": { label: "web-2", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}));
-		seedDispatchedSnapshot(h.dir, "s-web2", "web-2");
+		seedDispatchedSnapshot(h, "s-web2", "web-2");
 		await h.handlers.get("session_start")!({}, ctx);
 		// S1：第一次 input 附看板（首见，基线缺失 → first-sight）
 		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
@@ -708,7 +723,7 @@ test("S3：中间叙述/系统通知不注入正文、不起唤醒；只体现�
 			v: 1, updatedAt: new Date().toISOString(),
 			tabs: { "run-1": { label: "run-1", project: process.cwd(), status: "running", lastAt: new Date().toISOString() }, "web-2": { label: "web-2", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}));
-		seedDispatchedSnapshot(h.dir, "s-web2", "web-2");
+		seedDispatchedSnapshot(h, "s-web2", "web-2");
 		await h.handlers.get("session_start")!({}, ctx);
 		await h.handlers.get("input")!({ type: "input", text: "hi", source: "interactive" }, ctx);
 		assert.equal(h.sent.length, 1, "基线：input 附看板");
@@ -745,7 +760,7 @@ test("S2 空闲唤醒：沉默 ≥ 阈 且有看板实质变化 → 注入看板
 			v: 1, updatedAt: new Date().toISOString(),
 			tabs: { "run-1": { label: "run-1", project: process.cwd(), status: "running", lastAt: new Date().toISOString() }, "web-2": { label: "web-2", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}));
-		seedDispatchedSnapshot(h.dir, "s-web2", "web-2");
+		seedDispatchedSnapshot(h, "s-web2", "web-2");
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget(); // 模块级小时窗预算：测试间共享；session_start 之后再清零（残留 ticker 可能抢先消耗）
 		// 首个 tick 只锚定基线（不把「从未推送」当变化）——确定性等待锚定落痕
@@ -806,7 +821,7 @@ test("S8 预算兜底：唤醒超限 → 不唤醒不注入、基线不动；预
 			v: 1, updatedAt: new Date().toISOString(),
 			tabs: { "web-3": { label: "web-3", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}));
-		seedDispatchedSnapshot(h.dir, "s-web3", "web-3");
+		seedDispatchedSnapshot(h, "s-web3", "web-3");
 		writeFileSync(join(evDir, "events.jsonl"), evLine({ id: "e1", type: "spawn", tab: "web-3", sessionId: "s-web3", project: process.cwd() }) + "\n");
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget();
@@ -863,16 +878,16 @@ test("S6 双面可见：看板行标异常（信号/errStreak 两路）；异常
 		// board-role-visibility：本会话（sess-live-1）以手动窗形态运行（无 tmux，自认领
 		// 不可达）→ 显式补 PM 钉定角色行（与 harness 默认行等价；api-1 行 origin=本会话保
 		// PM 域血缘）。
-		openRegistry(join(h.dir, "tabs.json")).upsert({
-			windowId: "@pm-harness", label: "pm-harness", project: process.cwd(), createdAt: "t",
-			sessionId: "sess-live-1", role: "pm",
-		});
+		// U4 I1: the harness already holds the sess-live-1 PM row - DO NOT upsert it
+		// again (a second row with the same sessionId is refused by design). Just
+		// add the worker row for the per-row snapshot read, then rewrite the file
+		// wholesale (the original fixture's legacy shape).
 		writeFileSync(join(h.dir, "tabs.json"), JSON.stringify({
 			tabs: [
 				{ windowId: "@pm-harness", label: "pm-harness", project: process.cwd(), sessionId: "sess-live-1", role: "pm" },
 				// api-1 归属项目（/p）的现行 PM：origin-retire 单后收件人按归属项目现查
 				{ windowId: "@pm-p", label: "pm-p", project: "/p", sessionFile: join(h.dir, "s", "2026-01-01T00-00-00Z_pm-p.jsonl"), role: "pm" },
-				{ windowId: "@901", label: "api-1", project: "/p", dispatched: true, sessionFile: join(h.dir, "s", "2026-01-01T00-00-00Z_tab-1.jsonl") },
+				{ windowId: "@901", label: "api-1", project: "/p", dispatched: true, sessionId: "tab-1", sessionFile: join(h.dir, "s", "2026-01-01T00-00-00Z_tab-1.jsonl") },
 			],
 		}));
 		await h.handlers.get("session_start")!({}, ctx);
@@ -1519,7 +1534,7 @@ test("P2 唤醒门禁：ack/销读只推基线不唤醒；新 deliver 才唤醒�
 				tabs: { "web-p2": { label: "web-p2", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 			}),
 		);
-		seedDispatchedSnapshot(h.dir, "s-p2", "web-p2");
+		seedDispatchedSnapshot(h, "s-p2", "web-p2");
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget();
 		resetWakeGate(); // 进程级判变状态：与上一个用例隔离
@@ -1598,7 +1613,7 @@ test("wake-gate 留痕：锚定/无变化分支落结构化事件，同 reason �
 			v: 1, updatedAt: new Date().toISOString(),
 			tabs: { "web-wg": { label: "web-wg", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}));
-		seedDispatchedSnapshot(h.dir, "s-wg", "web-wg");
+		seedDispatchedSnapshot(h, "s-wg", "web-wg");
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget();
 		resetWakeGate();
@@ -1717,7 +1732,7 @@ test("P0 通用防线：本会话自己产生的 deliver 不改唤醒判定（�
 				},
 			}),
 		);
-		seedDispatchedSnapshot(h.dir, "s-other", "other-tab");
+		seedDispatchedSnapshot(h, "s-other", "other-tab");
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget();
 		resetWakeGate();
@@ -1763,7 +1778,7 @@ test("单源化：跨进程 deliver 落账（相位不变）→ 下一个合格 
 			v: 1, updatedAt: new Date().toISOString(),
 			tabs: { "run-ss": { label: "run-ss", project: process.cwd(), status: "running", lastAt: new Date().toISOString() } },
 		}));
-		seedDispatchedSnapshot(h.dir, "s-ss", "run-ss");
+		seedDispatchedSnapshot(h, "s-ss", "run-ss");
 		await h.handlers.get("session_start")!({}, ctx);
 	resetWakeBudget();
 	resetWakeGate();
@@ -1825,7 +1840,7 @@ test("send-error：唤醒发送抛错 → wake-gate 留痕、基线不动；下�
 			v: 1, updatedAt: new Date().toISOString(),
 			tabs: { "web-se": { label: "web-se", project: process.cwd(), status: "reported", lastAt: new Date().toISOString() } },
 		}));
-		seedDispatchedSnapshot(h.dir, "s-se", "web-se");
+		seedDispatchedSnapshot(h, "s-se", "web-se");
 		await h.handlers.get("session_start")!({}, ctx);
 		resetWakeBudget();
 		resetWakeGate();

@@ -126,12 +126,13 @@ export function roleOf(self: SelfTabIdentity | null): "pm" | "worker" {
  * env 标记退役后由 registry 行构造，纯适配无读取）。
  */
 export function markerFromIdentity(self: SelfTabIdentity | null): TabMarkerLike | null {
-	// origin-retire 单（2026-12-02）：出身坐标不再来自行值——origin 会话 id 缺省，
-	// marker 仅作派遣形态哨兵（enter 面包屑机制保留，坐标诚实留空）。
+	// origin-retire (2026-12-02): the origin coordinates no longer come from a
+	// row value - the origin sessionId = the report recipient (reportTarget,
+	// the attribution key); breadcrumb coordinates share the error-mail source.
 	if (!self?.record.dispatched) return null;
 	return {
 		v: 1,
-		origin: { cwd: "", sessionId: "" },
+		origin: { cwd: "", sessionId: self.record.reportTarget ?? "" },
 		label: self.label,
 		mailbox: self.mailbox ?? "",
 	};

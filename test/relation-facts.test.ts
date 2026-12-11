@@ -96,7 +96,7 @@ describe("dispatchedByLedger（台账源，fail-closed）", () => {
 		const { checkHandsOnTarget } = await import("../domain/convocation-action.ts");
 		const rows = [{ windowId: "@x", label: "cross-worker", project: "/opt/workspace/projects/ada" + "ptixc2", sessionId: workerSid }];
 		assert.equal(
-			checkHandsOnTarget("tab_close", "@x", { caller: { sessionId: callerSid, project: "/opt/workspace/projects/pi-tab-orchestra", role: "pm" }, registryRows: rows as never, env: { PI_PPS_STEWARD_HOME: "/nonexistent-steward" } }),
+			checkHandsOnTarget("tab_close", rows[0], { caller: { sessionId: callerSid, project: "/opt/workspace/projects/pi-tab-orchestra", role: "pm" }, registryRows: rows as never, env: { PI_PPS_STEWARD_HOME: "/nonexistent-steward" } }),
 			undefined,
 			"跨项目派遣工人动手面放行（OWN_WORKER）",
 		);

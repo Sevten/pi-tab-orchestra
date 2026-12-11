@@ -94,12 +94,12 @@ describe("winid-surface 结构闸门：白名单外不得把 windowId 插值进�
 		// guard-unify 腿 B 补漏（拒绝文案窗 id 残留）：history-resolve / history-lineage /
 		// dead-tab-lookup / convocation-action / liveness / context 六文件插值已清零——
 		// 拒绝文案真身份 = T 号 + label，窗 id 不进文案（枚举表变更见 audit 文档变更行）。
-		"domain/role.ts": 3,
+		"domain/role.ts": 0,
 		"context.ts": 0,
 		"domain/tab-id.ts": 1,
-		"commands.ts": 10,
-		"handlers.ts": 9,
-		"domain/role-identity-backfill.ts": 2,
+		"commands.ts": 8,
+		"handlers.ts": 1,
+		"domain/role-identity-backfill.ts": 0,
 		"tools/board.ts": 0,
 		};
 		for (const [rel, expected] of Object.entries(known)) {

@@ -199,11 +199,11 @@ test("B② steward tab_history 他项目行放行（history-lineage）", () => {
 
 test("B③ steward tab_close 他项目窗放行（M5）", () => {
 	assert.equal(
-		checkHandsOnTarget("tab_close", "@1", { caller: { sessionId: ME, project: STEWARD, role: "pm" }, registryRows: otherRows, env: { PI_PPS_STEWARD_HOME: STEWARD } }),
+		checkHandsOnTarget("tab_close", otherRows.find((r) => r.windowId === "@1"), { caller: { sessionId: ME, project: STEWARD, role: "pm" }, registryRows: otherRows, env: { PI_PPS_STEWARD_HOME: STEWARD } }),
 		undefined,
 	);
 	assert.equal(
-		checkHandsOnTarget("tab_message", "@1", { caller: { sessionId: ME, project: STEWARD, role: "pm" }, registryRows: otherRows, env: { PI_PPS_STEWARD_HOME: STEWARD } }),
+		checkHandsOnTarget("tab_message", otherRows.find((r) => r.windowId === "@1"), { caller: { sessionId: ME, project: STEWARD, role: "pm" }, registryRows: otherRows, env: { PI_PPS_STEWARD_HOME: STEWARD } }),
 		undefined,
 	);
 });
@@ -221,7 +221,7 @@ test("B④ plain PM same operations still denied (no exemption creep; guard leg 
 	);
 	// M5 仍拒
 	assert.ok(
-		checkHandsOnTarget("tab_close", "@1", { caller: { sessionId: ME, project: pmProject, role: "pm" }, registryRows: otherRows, env: {} }),
+		checkHandsOnTarget("tab_close", otherRows.find((r) => r.windowId === "@1"), { caller: { sessionId: ME, project: pmProject, role: "pm" }, registryRows: otherRows, env: {} }),
 	);
 	// history-lineage 仍拒
 	const verdict = checkHistoryLineage(

@@ -188,7 +188,10 @@ export interface RoleOpDeps {
 	/** 本进程所在 tmux 窗口 id（自改护栏比对用）。 */
 	currentWindowId(): Promise<string | undefined>;
 	/** 该窗是否在 /detach 排除清单内。 */
-	excluded(tmuxWindowId: string): boolean;
+	/** U4: the exclusion set is keyed by physical window id (the /detach list
+	 *  face); the judgment input is the resolved ROW - callers wrap it and read
+	 *  the key through the Layer-1 controlled exit. */
+	excludedByRow(row: TabRecord): boolean;
 	/**
 	 * U4: this process's own session id - the /role identity path resolves
 	 * rows by THIS session's sessionId only (rule "my row" = first-hand
@@ -246,12 +249,15 @@ export function translateWindowIdsInMessage(
  * by 是留痕署名。返回统一形状的处置结果，UI 层按 level 呈现。
  */
 /**
- * 变更一个 tab 的显式角色（U4: identity resolution is sessionId-only）。
- * 寻址形态：
- *   - "self"（/role 隐式本窗 / tab_role 本会话）→ 按 deps.ownSessionId 取行；
- *     取不到 = 如实报错（本会话无行），绝不按窗猜。
- *   - 其他 ref → 统一寻址层 resolveTabAddress（T 号 / label / 项目路径）。
- * by 是留痕署名。返回统一形状的处置结果，UI 层按 level 呈现。
+ * Change a tab's explicit role (U4: identity resolution is sessionId-only).
+ * Addressing forms:
+ *   - "self" (implicit /role in this window / tab_role this session) -> resolve
+ *     the row by deps.ownSessionId; not found = honest error (this session has
+ *     no row), never guessed from a window.
+ *   - any other ref -> the unified addressing layer resolveTabAddress
+ *     (T-number / label / project path).
+ * by is the audit signature. Returns the unified outcome shape; the UI layer
+ * renders by level.
  */
 export async function setTabRole(
 	deps: RoleOpDeps,
@@ -283,17 +289,18 @@ export async function setTabRole(
 		record = addr.row as TabRecord;
 		rowIdentity = addr.display;
 	}
-	// /detach 排除窗不可用（不在纳管面 = 无角色可改）。U4: exclusion is judged
-	// on the resolved row's identity, not on a window string.
-	if (deps.excluded(record.windowId)) {
+	// Excluded (/detach) windows are outside the management face. U4: exclusion
+	// is judged on the resolved row's identity, not on a window string.
+	if (deps.excludedByRow(record)) {
 		return {
 			ok: false,
 			level: "error",
 			message: `Error: ${rowIdentity} is excluded from management (/detach) — re-adopt it first (see /tabs for the current identity), then set its role.`,
 		};
 	}
-	// 阶段一③：clear 退役为 worker 别名（对外文案按 worker 呈现，调用方归一后
-	// 传入）；非 pm | worker 的原始词在此如实拒绝。
+	// "clear" is retired as a worker alias (the receipt shows worker; the caller
+	// passes the normalized action); raw words other than pm | worker are
+	// honestly refused here.
 	if (!isRoleAction(actionRaw as string)) {
 		return {
 			ok: false,
@@ -301,16 +308,17 @@ export async function setTabRole(
 			message: `Error: role action takes pm | worker (got "${actionRaw}").`,
 		};
 	}
-	// ④ 幂等前置：本会话已是 PM 且目标就是 pm → 幂等成功，不落 demote 分支。
-	// U4: "already PM" is TRUE only when the row IS this session's (sessionId
-	// resolved above) - the receipt can no longer lie (T8436 case).
+	// Idempotence pre-check: this session already PM and the target is pm ->
+	// succeed idempotently, no demote branch. U4: "already PM" is TRUE only
+	// when the row IS this session's (sessionId resolved above) - the receipt
+	// can no longer lie (T8436 case).
 	const idem = rolePmIdempotentCheck(action, resolveRole(record));
 	if (idem) {
 		return { ok: true, level: "info", message: idem };
 	}
-	// 本会话自改护栏（③，2026-11-20 用户拍板解禁升格方向）：改自家角色原是自我拔插
-	// 全禁；现允许升格方向（worker→pm），降格（pm→worker）仍禁止自改（防自废
-	// 监督）。U4: self = the row resolved by THIS session's sessionId.
+	// Self-role guard (2026-11-20 decision: promotion worker->pm allowed,
+	// demotion pm->worker still self-forbidden so the session cannot disable its
+	// own supervision). U4: self = the row resolved by THIS session's sessionId.
 	const selfRow = rowBySessionId(tabs, deps.ownSessionId) as TabRecord | undefined;
 	const isSelf = selfRow !== undefined && selfRow.tabId !== undefined && selfRow.tabId === (record.tabId ?? "");
 	if (isSelf) {

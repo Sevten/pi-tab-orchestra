@@ -90,6 +90,8 @@ test("board-same-view ②：进程级事件链 input→turn_end→idle tick 注�
 			lastTools: [],
 		}));
 		writeProcDeclare({ pid: process.pid, startedAt: "t0", startedTicks: selfStartTicks()!, currentSession: "s-web2" }, h.dir);
+		// U4: snapshots are read per registry row - the seeded snapshot needs its row.
+		h.seedRowFor("s-web2", "web-2");
 	}
 	try {
 		const mod = await import("../board/board.ts");
@@ -170,13 +172,14 @@ type LiveHarness = {
 	sent: { customType: string; content: string; details?: unknown }[];
 	handlers: Map<string, (event: unknown, ctx: unknown) => Promise<unknown> | unknown>;
 	entries: unknown[];
+	seedRowFor: (sessionId: string, label: string) => void;
 };
 
 function makeLiveHarness(): LiveHarness {
 	const dir = mkdtempSync(join(tmpdir(), "pps-same-view-"));
 	const sent: { customType: string; content: string; details?: unknown }[] = [];
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown> | unknown>();
-	const harness: LiveHarness = { dir, sent, handlers, entries: [] };
+	const harness: LiveHarness = { dir, sent, handlers, entries: [], seedRowFor: () => {} };
 	const fakePi = {
 		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown> | unknown) => {
 			handlers.set(event, handler);
@@ -202,6 +205,12 @@ function makeLiveHarness(): LiveHarness {
 		windowId: "@pm-harness", label: "pm-harness", project: process.cwd(), createdAt: "t",
 		sessionId: "sess-live-1", role: "pm",
 	});
+	harness.seedRowFor = (sessionId: string, label: string) => {
+		openRegistry(join(dir, "tabs.json")).upsert({
+			windowId: `@9${Math.abs([...sessionId].reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 0)) % 900}`,
+			label, project: process.cwd(), createdAt: "t", sessionId,
+		});
+	};
 	return harness;
 }
 

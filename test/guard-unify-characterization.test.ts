@@ -329,31 +329,34 @@ describe("guard leg C · bash-text deleted (three-incident lesion locks)", () =>
 
 describe("特征化 · hands-on", () => {
 	const opts = { caller: { sessionId: ME, project: HUB }, registryRows: liveRows, env: {} };
+	/** U4: the gate now takes the identity-resolved row; resolve fixtures by windowId. */
+	const rowOf = (rows2: { windowId: string }[], wid: string) => rows2.find((r) => r.windowId === wid);
+
 
 	test("五件套家族常量口径", () => {
 		assert.deepEqual([...HANDS_ON_TOOLS].sort(), ["tab_abort", "tab_close", "tab_message", "tab_role", "tab_steer"]);
 	});
 
 	test("SELF 行放行；本域血缘（sessionFile uuid 段）放行", () => {
-		assert.equal(checkHandsOnTarget("tab_close", "@0", opts), undefined, "SELF");
+		assert.equal(checkHandsOnTarget("tab_close", rowOf(liveRows, "@0"), opts), undefined, "SELF");
 		const meRows = [{ windowId: "@me", label: "me", project: OTHER, sessionFile: `/x/x_${ME}.jsonl` }];
-		assert.equal(checkHandsOnTarget("tab_message", "@me", { ...opts, registryRows: meRows as never }), undefined, "本会话角色行");
+		assert.equal(checkHandsOnTarget("tab_message", meRows[0], { ...opts, registryRows: meRows as never }), undefined, "本会话角色行");
 	});
 
 	test("OWN_PROJECT：本会话项目行放行（sameProject 全等）；**code/ 嵌套行步骤④后放行（bug 修复实证）**", () => {
 		const hubRow = [{ windowId: "@2h", label: "own-hub-w", project: HUB, sessionId: WORKER_SID }];
-		assert.equal(checkHandsOnTarget("tab_close", "@2h", { ...opts, registryRows: hubRow as never }), undefined, "枢纽根同路径行放行");
+		assert.equal(checkHandsOnTarget("tab_close", hubRow[0], { ...opts, registryRows: hubRow as never }), undefined, "枢纽根同路径行放行");
 		// code/ 子目录行：sameRepo 嵌套归一后放行（任务书验收：枢纽根 PM 对 code/ 工人
 		// tab_message / tab_steer / tab_close 通道恢复——M5 三拦自家工人病根修复）。
 		const codeRow = [{ windowId: "@2c", label: "own-code-w", project: CODE, sessionId: WORKER_SID }];
 		for (const tool of ["tab_message", "tab_steer", "tab_close"] as const) {
-			assert.equal(checkHandsOnTarget(tool, "@2c", { ...opts, registryRows: codeRow as never }), undefined, `${tool} code/ 工人放行（修复实证）`);
+			assert.equal(checkHandsOnTarget(tool, codeRow[0], { ...opts, registryRows: codeRow as never }), undefined, `${tool} code/ 工人放行（修复实证）`);
 		}
 	});
 
 	test("FOREIGN（他项目行）拒 + 三段引导文案", () => {
 		for (const tool of ["tab_close", "tab_role", "tab_message", "tab_steer", "tab_abort"]) {
-			const err = checkHandsOnTarget(tool, "@3", opts);
+			const err = checkHandsOnTarget(tool, rowOf(liveRows, "@3"), opts);
 			assert.ok(err, `${tool} 他项目行应拒`);
 			assert.match(err!, /非本会话项目、亦非本会话血缘/); // ①越权事实
 			assert.match(err!, /route 召集该项目管家，或由 steward 处置/); // ②召集引导
@@ -372,25 +375,25 @@ describe("特征化 · hands-on", () => {
 		process.env.PI_PPS_STEWARD_HOME = stewardHome;
 		const stewardEnv = { PI_PPS_STEWARD_HOME: stewardHome };
 		try {
-			assert.equal(checkHandsOnTarget("tab_close", "@3s", { caller: { sessionId: ME, project: stewardHome, role: "pm" }, registryRows: stewardRows as never, env: stewardEnv }), undefined, "steward 放行");
+			assert.equal(checkHandsOnTarget("tab_close", stewardRows[0], { caller: { sessionId: ME, project: stewardHome, role: "pm" }, registryRows: stewardRows as never, env: stewardEnv }), undefined, "steward 放行");
 			// caller on its own declared hub (HUB) - same hub as the row would be
 			// OWN_PROJECT (pass); use HUB (different declared hub from OTHER).
-			assert.ok(checkHandsOnTarget("tab_close", "@3s", { caller: { sessionId: ME, project: HUB, role: "pm" }, registryRows: stewardRows as never, env: stewardEnv }), "他声明枢纽 PM 仍拒（callerProject ≠ 行项目，非 steward）");
+			assert.ok(checkHandsOnTarget("tab_close", stewardRows[0], { caller: { sessionId: ME, project: HUB, role: "pm" }, registryRows: stewardRows as never, env: stewardEnv }), "他声明枢纽 PM 仍拒（callerProject ≠ 行项目，非 steward）");
 		} finally {
 			if (prevStewardHome === undefined) delete process.env.PI_PPS_STEWARD_HOME;
 			else process.env.PI_PPS_STEWARD_HOME = prevStewardHome;
 			rmSync(stewardHome, { recursive: true, force: true });
 		}
 		// callerProject 与行 project 同项目（basename 等值支）——现行放行支照锁
-		assert.equal(checkHandsOnTarget("tab_close", "@3s", { caller: { sessionId: ME, project: OTHER + "/" }, registryRows: stewardRows as never, env: {} }), undefined, "sameProject 全等（尾斜杠归一）放行");
+		assert.equal(checkHandsOnTarget("tab_close", stewardRows[0], { caller: { sessionId: ME, project: OTHER + "/" }, registryRows: stewardRows as never, env: {} }), undefined, "sameProject 全等（尾斜杠归一）放行");
 	});
 
 	test("无主行不拦；调用者身份不可知不拦；非家族工具不拦；逃生口 off 放行", () => {
-		assert.equal(checkHandsOnTarget("tab_close", "@99", opts), undefined);
-		assert.equal(checkHandsOnTarget("tab_close", "@3", { caller: {}, registryRows: liveRows, env: {} }), undefined);
-		assert.equal(checkHandsOnTarget("tab_history", "@3", opts), undefined, "读域不在家族");
+		assert.equal(checkHandsOnTarget("tab_close", undefined, opts), undefined);
+		assert.equal(checkHandsOnTarget("tab_close", rowOf(liveRows, "@3"), { caller: {}, registryRows: liveRows, env: {} }), undefined);
+		assert.equal(checkHandsOnTarget("tab_history", rowOf(liveRows, "@3"), opts), undefined, "读域不在家族");
 		for (const key of ["PI_PPS_CONVOCATION_GUARD", "PI_PPS_CONVOCTION_GUARD"]) {
-			assert.equal(checkHandsOnTarget("tab_close", "@3", { ...opts, env: { [key]: "off" } }), undefined, `${key}=off`);
+			assert.equal(checkHandsOnTarget("tab_close", rowOf(liveRows, "@3"), { ...opts, env: { [key]: "off" } }), undefined, `${key}=off`);
 		}
 	});
 });

@@ -23,7 +23,7 @@ import {
 import { insideTmux } from "../infra/tabs.ts";
 import { openRegistry, physicalKeyOf, rowByPhysicalKey, type RegistryRowPhysicalKey } from "../domain/registry.ts";
 import { windowIndexOf, windowKeyOf } from "../core/tab-env.ts";
-import { checkHandsOnTarget, deriveActionCaller } from "../domain/convocation-action.ts";
+import { checkHandsOnTarget, deriveActionCaller, type ActionRegistryRow } from "../domain/convocation-action.ts";
 import { URGENT_REASONS, sendUrgentWake } from "../delivery/urgent.ts";
 import { callCtl } from "../infra/ctl-socket.ts";
 import { anchorWakeBaseline } from "../board/board.ts";
@@ -95,7 +95,6 @@ import {
 	resolveManagedSocket,
 	tmuxUnavailableMessage,
 	factCheckTargetSession,
-	identityReceipt,
 	unreachableHint,
 	type ExtensionState,
 } from "../context.ts";
@@ -137,10 +136,12 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			};
 			if (!identity.label && !identity.sessionId) return null;
 			const who = identity.tabId ? `${identity.label ?? "?"} (${identity.tabId})` : identity.label ?? identity.sessionId ?? "unknown tab";
+			const closeReason = typeof (hit as { reason?: unknown }).reason === "string" ? (hit as { reason?: string }).reason : undefined;
 			const lines = [
 				`Error: tab "${who}" is CLOSED (not running). Structured lookup follows; nothing was delivered.`,
 				`- target session: label=${identity.label ?? "(unknown)"} sessionId=${identity.sessionId ?? "(unknown)"}`,
 				identity.sessionId ? `- history: tab_history sessionId=${identity.sessionId} (read-only, works for closed tabs)` : null,
+				closeReason ? `- close reason: ${closeReason}` : null,
 				`- advice: ${DEAD_TAB_ADVICE}`,
 			];
 			return lines.filter((l) => l !== null).join("\n");
@@ -173,7 +174,8 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			const tabs = registry.reconcile(await s.tmux.listWindows());
 			const tabWindowId = physicalKeyOf(addr.row) ?? "";
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
-			const m5Deny = checkHandsOnTarget("tab_steer", tabWindowId, {
+			// U4: the gate takes the identity-resolved row, not a window key.
+			const m5Deny = checkHandsOnTarget("tab_steer", addr.row as ActionRegistryRow | undefined, {
 				caller: deriveActionCaller(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
 				registryRows: tabs,
 			});
@@ -291,7 +293,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			const tabs = registry.reconcile(await s.tmux.listWindows());
 			const tabWindowId = physicalKeyOf(addr.row) ?? "";
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
-			const m5Deny = checkHandsOnTarget("tab_message", tabWindowId, {
+			const m5Deny = checkHandsOnTarget("tab_message", addr.row as ActionRegistryRow | undefined, {
 				caller: deriveActionCaller(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
 				registryRows: tabs,
 			});
@@ -422,7 +424,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			if (!addr.ok) return textResult(addr.error);
 			const tabWindowId = physicalKeyOf(addr.row) ?? "";
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
-			const m5Deny = checkHandsOnTarget("tab_revoke", tabWindowId, {
+			const m5Deny = checkHandsOnTarget("tab_revoke", addr.row as ActionRegistryRow | undefined, {
 				caller: deriveActionCaller(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
 				registryRows: tabs,
 			});
@@ -529,7 +531,7 @@ export function registerCommunicationTools(pi: ExtensionAPI, s: ExtensionState):
 			if (!addr.ok) return textResult(addr.error);
 			const tabWindowId = physicalKeyOf(addr.row) ?? "";
 			// M5 动手面跨项目拒（2026-11-20 拍板）：他项目行机械拒+召集引导。
-			const m5Deny = checkHandsOnTarget("tab_abort", tabWindowId, {
+			const m5Deny = checkHandsOnTarget("tab_abort", addr.row as ActionRegistryRow | undefined, {
 				caller: deriveActionCaller(tabs, ctx?.sessionManager?.getSessionId?.(), process.cwd()),
 				registryRows: tabs,
 			});

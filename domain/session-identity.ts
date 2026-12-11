@@ -6,7 +6,7 @@
  * identification):
  *
  *   1. rowBySessionId(sid)             -> identified (rule 1: session is identity)
- *   2. PI_TAB_ORCHESTRA_SEAT=<T号>      -> fills an EMPTY row once (seat-filled by=token)
+ *   2. PI_TAB_ORCHESTRA_SEAT=<T-number> -> fills an EMPTY row once (seat-filled by=token)
  *   3. prevSessionId hits a PM row     -> re-anchor, new T number, readdress (inherited)
  *   4. prevSessionId hits a worker row -> row untouched, tab-offline (worker /new = offline)
  *   5. otherwise                       -> self-claim a fresh worker row (seat-filled by=self-claim)
