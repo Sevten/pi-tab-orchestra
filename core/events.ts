@@ -15,7 +15,8 @@ import {
 	readSync, fstatSync, renameSync, statSync, truncateSync, unlinkSync,
 	writeSync, appendFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
+import os from "node:os";
 import { assertNotProductionStateRoot, isTestEnv, assertDegradedNotProductionRoot } from "./test-guard.ts";
 import { sanitizeLabel } from "./ui-util.ts";
 import { projectOf } from "../domain/project-manifest.ts";
@@ -98,7 +99,16 @@ export const DEGRADED_FILE_NAME = "emit-failures.jsonl";
 
 /** 固定状态根：只认显式环境变量，不靠 cwd 推断（降级记录必须落在这里）。 */
 export function fixedStateRoot(): string {
-	return process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] || join(process.env["HOME"] || "~", ".pi/agent/pi-tab-orchestra");
+	// The "~" fallback previously created a RELATIVE ~/.pi/... directory in the
+	// cwd whenever HOME was unset mid-test (fixture restore races) — the stray
+	// `~/` directory leak. A missing HOME resolves through homedir() or, when
+	// that fails too, is refused (never a relative path write).
+	if (process.env["PI_TAB_ORCHESTRA_STATE_ROOT"]) return process.env["PI_TAB_ORCHESTRA_STATE_ROOT"];
+	const home = process.env["HOME"] || os.homedir();
+	if (!home || !isAbsolute(home)) {
+		throw new Error(`[events] no absolute HOME available; refusing to resolve the state root relatively (set PI_TAB_ORCHESTRA_STATE_ROOT)`);
+	}
+	return join(home, ".pi/agent/pi-tab-orchestra");
 }
 
 /**

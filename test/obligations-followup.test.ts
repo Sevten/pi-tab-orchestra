@@ -300,7 +300,7 @@ describe("disposition deliverables (ack-all, kinds column, header trim)", () => 
 	test("D3: the pending column shows kinds, not only a count", () => {
 		const row = mkRow({ label: "a", counts: { inCount: 2, inQuestions: 1, outCount: 0, unread: 0 }, pendingDeliveries: [{ id: "t1", kind: "结论" }, { id: "t2", kind: "提问" }] });
 		assert.equal(countsCol(row), "待处置 2（⚑提问 · 结论）");
-		const aged = mkRow({ label: "a", counts: { inCount: 1, inQuestions: 0, outCount: 0, unread: 0 }, pendingDeliveries: [{ id: "t1", kind: "结论", overdue: true }], obligationOverdue: true, obligationAgeMs: 7200_000 });
+		const aged = mkRow({ label: "a", counts: { inCount: 1, inQuestions: 0, outCount: 0, unread: 0 }, pendingDeliveries: [{ id: "t1", kind: "结论" }], obligationOverdue: true, obligationAgeMs: 7200_000 });
 		assert.equal(countsCol(aged), "⏰待处置 1 最老 2h0m（结论）");
 	});
 
