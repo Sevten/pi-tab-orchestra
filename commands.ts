@@ -36,7 +36,8 @@ import {
 } from "./infra/handoff.ts";
 import { projectName, type DispatchPlan } from "./dispatch/dispatch.ts";
 import { resolveRole } from "./domain/role.ts";
-import { isUnattended, setUnattended, unattendedSource } from "./domain/unattended.ts";
+import { selfTabRecordBySession } from "./core/self-tab.ts";
+import { isUnattendedForProject, setUnattendedForProject, unattendedSourceForProject } from "./domain/unattended.ts";
 import {
 	budgetSetText,
 	budgetStatusText,
@@ -697,24 +698,30 @@ export function registerCommands(pi: ExtensionAPI, s: ExtensionState): void {
 		},
 	});
 
-	// 无人值守（C 单，2026-11-30 拍板；持久化单 2026-12-03）：运行时切换 idle 注入准入。
-	// 状态落盘 state-root/unattended.json（跨进程+重启保留）；setUnattended 落盘留痕一体。
+	// Unattended (C unit 2026-11-30; per-project 2026-12-11): runtime switch of
+	// THIS project's idle-injection admission. Key = this session's registry row
+	// project (cwd fallback when row-less); persisted in
+	// state-root/unattended-projects.json (cross-process + restart). The
+	// no-argument form names the project and the state; only explicit on|off
+	// remain (a bare toggle is removed — silent flips are how the setting got lost).
 	pi.registerCommand("unattended", {
 		description:
-			"Toggle unattended idle wake (idle board injection): /unattended on|off; no argument shows current state. Persisted across processes and restarts",
+			"Unattended idle wake (idle board injection) for the CURRENT project: /unattended on|off; no argument shows this project's current state. Persisted across processes and restarts",
 		handler: async (args, ctx) => {
 			const raw = (args ?? "").trim().toLowerCase();
+			const project = selfTabRecordBySession(ctx.sessionManager.getSessionId())?.project ?? process.cwd();
 			if (raw === "") {
-				const src = unattendedSource();
-				notifyQuiet(ctx, `unattended: ${isUnattended() ? "on" : "off"}（来源 ${src}；idle 唤醒${isUnattended() ? "开启：沉默 ≥ 阈且有变化时注入" : "关闭：永不注入"}）`, "info");
+				const src = unattendedSourceForProject(project);
+				const on = isUnattendedForProject(project);
+				notifyQuiet(ctx, `unattended [${project}]: ${on ? "on" : "off"} (source ${src || "default"}; idle wake ${on ? "on: inject when silent >= threshold and changed" : "off: never inject"})`, "info");
 				return;
 			}
 			if (raw !== "on" && raw !== "off") {
 				notifyQuiet(ctx, `usage: /unattended [on|off] — got "${raw}"`, "error");
 				return;
 			}
-			setUnattended(raw === "on"); // 落盘 + system(unattended-set) 留痕（domain 内一体）
-			notifyQuiet(ctx, `unattended: ${raw === "on" ? "on — 沉默 ≥ 阈且有变化时注入（首个合格 tick 带出积压变化；已落盘跨进程/重启保留）" : "off — 永不注入（已落盘）"}`, "info");
+			setUnattendedForProject(raw === "on", project); // persist + system(unattended-set) trace (domain-side, one call)
+			notifyQuiet(ctx, `unattended [${project}]: ${raw === "on" ? "on — inject when silent >= threshold and changed (first qualifying tick carries the backlog; persisted across processes/restarts)" : "off — never inject (persisted)"}`, "info");
 		},
 	});
 

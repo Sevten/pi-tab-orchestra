@@ -15,7 +15,7 @@ import { test, describe } from "node:test";
 import { mkdirSync, readFileSync, readdirSync, appendFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setUnattended, isUnattended } from "../domain/unattended.ts";
+import { setUnattendedForProject } from "../domain/unattended.ts";
 import { boardChangeSegments, diffChangeSegments, changeKeyHash } from "../domain/board/board-render.ts";
 import { makeLiveHarness, cleanupLive, liveCtx, sleepMs } from "./helpers/live-harness.ts";
 
@@ -83,20 +83,20 @@ async function boot(unattended: boolean): Promise<Boot> {
 	const mod = await import("../board/board.ts");
 	(mod as { resetWakeGate(): void }).resetWakeGate(); // 进程级判变基线复位：同文件用例间互不泄漏
 	if (unattended) process.env.PI_PPS_UNATTENDED = "1"; else delete process.env.PI_PPS_UNATTENDED; // session_start 会从 env 重校准
-	setUnattended(unattended);
+	setUnattendedForProject(unattended, process.cwd(), "test", h.dir);
 	(mod as { default: (pi: unknown) => void }).default((h as { fakePi?: unknown }).fakePi as never);
 	await h.handlers.get("session_start")!({}, liveCtx(h, []));
 	const { resetWakeBudget } = await import("../domain/board/board-render.ts");
 	resetWakeBudget();
 	return {
 		h,
-		setUnattended: (v: boolean) => setUnattended(v),
+		setUnattended: (v: boolean) => setUnattendedForProject(v, process.cwd(), "test", h.dir),
 	};
 }
 
 function teardown(b: Boot): void {
 	delete process.env.PI_PPS_UNATTENDED;
-	setUnattended(false);
+	setUnattendedForProject(false, process.cwd(), "test", b.h.dir);
 	delete process.env.PI_PPS_IDLE_PUSH_MIN;
 	cleanupLive(b.h);
 }

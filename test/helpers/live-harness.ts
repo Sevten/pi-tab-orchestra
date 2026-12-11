@@ -147,7 +147,13 @@ export function cleanupLive(h: LiveHarness): void {
 	// 装配类测试（board.test.ts sanity 等）经 tick/tick 级重读或 renderInputs 透传
 	// 读到「无人值守」残留，a/b 自比文本漂移（实测 flaky：1506 连跑约半数轮换失败）。
 	// import 面最小化：动态 import 拿内存复位函数（不落盘）。
-	import("../../domain/unattended.ts").then(({ resetUnattendedMemoryForTest }) => resetUnattendedMemoryForTest());
+	// flaky-seal (per-project unit 2026-12-11): memory reset AND map-cache
+	// reload (the map file lives on the harness disk and dies with rmSync —
+	// reloading keeps the module cache in sync with the next harness's disk).
+	import("../../domain/unattended.ts").then(({ resetUnattendedMemoryForTest, refreshUnattendedFromDisk }) => {
+		resetUnattendedMemoryForTest();
+		refreshUnattendedFromDisk();
+	});
 
 	delete process.env.PI_TAB_ORCHESTRA_STATE_ROOT;
 	delete process.env.PI_TAB_ORCHESTRA_BOARD_DIR;

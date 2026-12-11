@@ -186,10 +186,12 @@ import { gcOrphanSnapshots, maybeAutoGcSnapshots, setSnapshotGcRoleGate, type Gc
 import { gcBlobs, type BlobGcResult } from "../infra/gc-blobs.ts";
 import { voidStaleDeliveries, type VoidStaleResult } from "../infra/void-stale.ts";
 // 无人值守（C 单，2026-11-30 拍板，规格 §五）：idle 注入准入判据取数口。
-import { initUnattendedFromEnv, isUnattended, refreshUnattendedFromDisk, setUnattended } from "../domain/unattended.ts";
+import { initUnattendedFromEnv, isUnattendedForProject, refreshUnattendedFromDisk, setUnattendedForProject } from "../domain/unattended.ts";
 import { guardWindowActive } from "../domain/guard-off.ts";
 import { getBudgetOverride, initBudgetOverrideFromDisk, refreshBudgetOverrideFromDisk } from "../domain/bash-budget.ts";
-initUnattendedFromEnv(); // 模块装载即定初值：PI_PPS_UNATTENDED=1 → on，否则 off（session_start 会再校准）
+// module load: load the per-project map cache only (no session yet, no seeding);
+// session_start re-inits with the resolved project. Pure cache warm, no write.
+try { refreshUnattendedFromDisk(); } catch { /* fail-safe: consumers default off */ }
 initBudgetOverrideFromDisk(); // 持久化单（2026-12-08）：盘为真值源——文件存在读盘（重启/版本漂移不再静默回默认），无文件落盘缺省 null
 
 /** 自定义消息类型（registerMessageRenderer 共用）。 */
@@ -1178,9 +1180,10 @@ export function assembleRenderInputs(
 		// 计数不可用（ledger-single-source-counting 单·件五）：fail-closed 告警行随参数集下发。
 		...(opts?.countingUnavailable ? { countingUnavailable: opts.countingUnavailable } : {}),
 		identityOf,
-		// 无人值守标记（C 单，2026-11-30；持久化单 2026-12-03 改取数口）：不再在此现读
-		// isUnattended()（同帧两次调用确定性破口）；改由唯一调用方 BoardState.tick 把
-		// 盘上标志并入 opts 传入（同帧一次取数，进 memo 键）。
+		// Unattended marker (C unit 2026-11-30; per-project unit 2026-12-11 changed
+		// the read face): never read a global boolean here (two reads in one frame
+		// break determinism); the sole caller BoardState.tick passes this project's
+		// value in via opts (one read per frame, part of the memo key).
 		...(opts?.unattended ? { unattended: true } : {}),
 		// 护栏临时放开标记（/guard-off 单 2026-11-30）：放开窗未过期时头部加「护栏放开」
 		//（放开期间可见，不静默；到期自然消失）。取数 = guardWindowActive 现读现判。
@@ -1412,7 +1415,9 @@ class BoardState {
 			...(prepared.scope.kind === "pm" ? { homeProject: prepared.scope.project } : {}),
 			// 无人值守持久化单（2026-12-03）：盘上标志进入 renderInputs = memo 键的一部分——
 			// 跨进程/重启的 on↔off 变化不再被同 tickMs memo 帧吞掉（头部标记即时反映）。
-			...(isUnattended() ? { unattended: true } : {}),
+			// unattended-per-project (2026-12-11): the flag is per project — the calling
+			// session's registry row project, cwd fallback for row-less sessions.
+			...(isUnattendedForProject(selfTabRecordBySession(sessionId)?.project ?? process.cwd()) ? { unattended: true } : {}),
 		});
 		// 本会话单行化行源保证：registry 本会话行不在现行集时并入一行（归一单③）。
 		const { selfIds, selfRegRow, snap } = bundle;
@@ -2039,9 +2044,11 @@ export default function boardExtension(pi: ExtensionAPI) {
 				logWakeGate("anchored", undefined, "idle", { prev: changeSegs, next: changeSegs });
 				return;
 			}
-			// Unattended gate (C unit, 2026-11-30): off never injects; anchored baseline
-			// stays current so the backlog is carried out once switched back on.
-			if (!isUnattended()) {
+			// Unattended gate (C unit, 2026-11-30; per-project since 2026-12-11): the PM
+			// process's idle-wake gate reads its OWN project's value (registry row
+			// project, cwd fallback for row-less sessions). off never injects; anchored
+			// baseline stays current so the backlog is carried out once switched back on.
+			if (!isUnattendedForProject(selfTabRecordBySession(sid)?.project ?? process.cwd())) {
 				await logGateBlocked("unattended-gate:off", "idle", ctx);
 				return;
 			}
@@ -2240,8 +2247,9 @@ export default function boardExtension(pi: ExtensionAPI) {
 		});
 		// 归属上下文 TTL 刷新（单 13）：到期才真刷新，成本一次时间比较
 		maybeRefreshOwnership();
-		// 无人值守持久化单（2026-12-03）：tick 低频重读落盘标志（mtime 变才重载内存
-		// 缓存，成本一次 stat）——其他进程 /unattended 写盘后本进程 ≤1 tick 可见。
+		// unattended-per-project (2026-12-11): tick low-frequency reread of the
+		// per-project map (one stat; reload only on mtime change) — another process's
+		// /unattended write becomes visible within one tick.
 		refreshUnattendedFromDisk();
 		// evfix unit (2026-12-08): event-face self-probe, low frequency (default
 		// 60m, PI_PPS_EVENT_PROBE_MS to override; 0 = off). A failed write->readback
@@ -2332,7 +2340,7 @@ export default function boardExtension(pi: ExtensionAPI) {
 		// 覆写前暂存旧会话 id（2026-11-23 三修②安全网）：同进程会话轮换的旧值线索。
 		lastSessionId = ctx.sessionManager.getSessionId();
 		ownSessionId = lastSessionId;
-		initUnattendedFromEnv(); // 无人值守持久化单（2026-12-03）：盘为真值源——文件存在读盘（重启/版本漂移不再静默回 off），无文件 env=1 落盘缺省 on
+		initUnattendedFromEnv(selfTabRecordBySession(lastSessionId)?.project ?? process.cwd()); // unattended-per-project (2026-12-11): disk is the source of truth for this project; a missing map entry seeds from PI_PPS_UNATTENDED=1 (env-init) else off
 		initBudgetOverrideFromDisk(); // budget 持久化单（2026-12-08）：盘为真值源——文件存在读盘（重启/切窗不再静默回默认），无文件落盘缺省 null
 		lastActivityMs = Date.now();
 		lastUserInputAt = undefined; // 新会话基线：异常态暂停状态不跨会话携带

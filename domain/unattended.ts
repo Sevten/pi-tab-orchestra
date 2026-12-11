@@ -1,140 +1,125 @@
 /**
- * 无人值守标志（C 单，2026-11-30 用户拍板，规格 docs/TAB-IDENTITY-AND-CONCURRENCY.md §五；
- * 本单 2026-12-03 拍板「unattended 状态持久化（甲方案）」：规格 docs/TASKBOOK-unattended-persist.md）：
- * 显式声明替代前台门禁——idle 注入准入判据从「焦点在且沉默 ≥10min 且有变化」翻转为
- * 「unattended=on 且沉默 ≥10min 且有变化」；off 永不注入（不管焦点、不管沉默多久）。
+ * unattended-per-project (user decision 2026-12-11): the idle-wake switch is
+ * per project, not one boolean for the whole extension. Key = the calling
+ * session's registry row `project` (cwd fallback only for row-less sessions).
  *
- * 持久化（本单）：状态落盘 `<state-root>/unattended.json`
- * （`{"unattended": boolean, "updatedAt": ISO, "by": string}`），原子写（tmp+rename，
- * 仿 registry/guard-off）。跨进程可见：写方 setUnattended 落盘，读方 tick 低频重读
- * （mtime 变才重载内存缓存，注入判定路径零新增 IO）。env `PI_PPS_UNATTENDED=1`
- * 降级为「盘中无文件时的首次缺省值」（写盘标 by:"env-init"）；文件存在时 env 不覆盖
- * （用户显式 /unattended 优先）。版本漂移/模块重载不再把 on 静默翻回 off——
- * init 永远以盘为真值源。读盘失败 fail-safe 回 off 并留痕（宁可 off）。
+ * Storage: ONE map file `<state-root>/unattended-projects.json`
+ *   {"projects": { "<project>": {"unattended": boolean, "updatedAt": ISO, "by": string} }}
+ * Why a map file instead of one file per project: the key is an absolute
+ * project path which needs encoding for a filesystem name; a single map file
+ * keeps keys verbatim, makes atomic writes trivial (tmp+rename of one file),
+ * and keeps the cross-process mtime-reload protocol identical to the retired
+ * global file (one stat per refresh).
  *
- * 基线冻结与「变化不丢」语义由四锚点机制独立承担（本模块只管准入布尔位，不碰判变基线）：
- * off 期间锚点不触发即基线不动；切 on 后第一个合格 tick 按四锚点口径比对带出积压变化。
+ * Semantics per project (unchanged from the retired global switch):
+ * on = inject idle board pushes when silent >= threshold and changed;
+ * off = never inject. Zero compat: the old single `unattended.json` is no
+ * longer read; no migration. Default when a project has no entry:
+ * `PI_PPS_UNATTENDED=1` gives the first default (signed `env-init`), else off.
+ * Read errors fail safe to off with a trace event.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveStateRoot } from "./dispositions.ts";
 import { emitEvent } from "../core/events.ts";
 
-/** PI_PPS_UNATTENDED 环境变量名（盘中无文件时的首次缺省值来源；=1 → on）。 */
+/** Env var name: first-run default for projects without a stored entry (=1 -> on). */
 export const UNATTENDED_ENV_VAR = "PI_PPS_UNATTENDED";
 
-/** 状态文件名（state root 下）。 */
-export const UNATTENDED_FILE_NAME = "unattended.json";
+/** Map file name under the state root. */
+export const UNATTENDED_MAP_FILE_NAME = "unattended-projects.json";
 
-/** 落盘状态形状。 */
+/** Per-project stored state (same shape fields as the retired global file plus `project`). */
 export interface UnattendedState {
 	unattended: boolean;
-	/** 最后一次写盘时刻（ISO）。 */
+	/** Last write time (ISO). */
 	updatedAt: string;
-	/** 来源署名：user:/unattended | env-init | default | disk-reload。 */
+	/** Signature: user:/unattended | env-init | default | disk-reload. */
 	by: string;
+	/** Owning project (the map key, mirrored into the entry for traceability). */
+	project: string;
 }
 
-/** 默认署名（/unattended 命令切换）。 */
+/** Per-project map shape. */
+export interface UnattendedProjectMap {
+	projects: Record<string, UnattendedState>;
+}
+
+/** Signature for /unattended command writes. */
 const BY_USER = "user:/unattended";
 
-let unattended = false;
-/** 上次加载时的文件 mtime（ms）；undefined = 上次加载时无文件/未加载。 */
+/** Per-project runtime cache: mtime keyed to the map file, value = parsed map. */
+let mapCache: Record<string, UnattendedState> = {};
+/** Last load mtime (ms); undefined = no file at last load / never loaded. */
 let lastMtime: number | undefined;
-/** 内存缓存对应的落盘署名（无参查询显示来源用）。 */
-let lastBy = "default";
 
-/** 状态文件绝对路径（root 缺省 resolveStateRoot，测试可注入）。 */
-export function unattendedFilePath(root = resolveStateRoot()): string {
-	return join(root, UNATTENDED_FILE_NAME);
+/** Map file absolute path (root defaults to resolveStateRoot; tests inject). */
+export function unattendedMapFilePath(root = resolveStateRoot()): string {
+	return join(root, UNATTENDED_MAP_FILE_NAME);
 }
 
 /**
- * 读状态文件。缺失返回 undefined；损坏 JSON / 字段非法 → fail-safe undefined
- * （消费方按 off 处理，宁可 off）并留痕。
+ * Read the whole map file. Missing -> undefined; broken JSON / bad shape ->
+ * fail-safe undefined (consumers treat as off) with a trace.
  */
-export function readUnattendedState(root = resolveStateRoot()): UnattendedState | undefined {
+export function readUnattendedMap(root = resolveStateRoot()): UnattendedProjectMap | undefined {
 	try {
-		const p = unattendedFilePath(root);
+		const p = unattendedMapFilePath(root);
 		if (!existsSync(p)) return undefined;
-		const raw = JSON.parse(readFileSync(p, "utf8")) as { unattended?: unknown; updatedAt?: unknown; by?: unknown };
-		if (typeof raw.unattended !== "boolean") return undefined;
-		return {
-			unattended: raw.unattended,
-			updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : "",
-			by: typeof raw.by === "string" ? raw.by : "unknown",
-		};
+		const raw = JSON.parse(readFileSync(p, "utf8")) as { projects?: unknown };
+		if (!raw.projects || typeof raw.projects !== "object" || Array.isArray(raw.projects)) return undefined;
+		const out: Record<string, UnattendedState> = {};
+		for (const [k, v] of Object.entries(raw.projects as Record<string, unknown>)) {
+			if (!v || typeof v !== "object") continue;
+			const e = v as { unattended?: unknown; updatedAt?: unknown; by?: unknown; project?: unknown };
+			if (typeof e.unattended !== "boolean") continue;
+			out[k] = {
+				unattended: e.unattended,
+				updatedAt: typeof e.updatedAt === "string" ? e.updatedAt : "",
+				by: typeof e.by === "string" ? e.by : "unknown",
+				project: typeof e.project === "string" ? e.project : k,
+			};
+		}
+		return { projects: out };
 	} catch (e) {
-		try {
-			emitEvent({ type: "system", subtype: "unattended-set", by: "read-error", note: `fail-safe off: ${e instanceof Error ? e.message : String(e)}` }, { stateRoot: root });
-		} catch { /* 留痕失败不影响判定 */ }
+		trace("read-error", `fail-safe off: ${e instanceof Error ? e.message : String(e)}`, "", root);
 		return undefined;
 	}
 }
 
-/** 写状态文件（原子：tmp+rename；root 目录不存在则建）。写失败抛出由调用方定夺。 */
-export function writeUnattendedState(state: UnattendedState, root = resolveStateRoot()): void {
+/** Write the whole map (atomic: tmp+rename; root dir created if missing). Throws on failure. */
+export function writeUnattendedMap(map: UnattendedProjectMap, root = resolveStateRoot()): void {
 	mkdirSync(root, { recursive: true });
-	const p = unattendedFilePath(root);
+	const p = unattendedMapFilePath(root);
 	const tmp = `${p}.tmp.${process.pid}`;
-	writeFileSync(tmp, JSON.stringify(state) + "\n");
+	writeFileSync(tmp, JSON.stringify(map) + "\n");
 	renameSync(tmp, p);
 }
 
-/** 留痕（留痕失败不影响状态切换）。 */
-function trace(by: string, note: string, root: string): void {
+/** Trace (trace failure never affects the switch). */
+function trace(by: string, note: string, project: string, root: string): void {
 	try {
-		emitEvent({ type: "system", subtype: "unattended-set", by, note }, { stateRoot: root });
-	} catch { /* 留痕失败不影响切换 */ }
+		emitEvent(
+			{ type: "system", subtype: "unattended-set", by, note: project ? `[${project}] ${note}` : note },
+			{ stateRoot: root },
+		);
+	} catch { /* trace failure does not affect the switch */ }
 }
 
-/**
- * 运行时切换（/unattended 命令入口）：内存缓存与落盘同步更新 + system(unattended-set) 留痕。
- * 落盘失败时内存仍按请求值生效（本进程判定不回摆），但留痕 read-error 便于事后归因。
- */
-export function setUnattended(v: boolean, by = BY_USER, root = resolveStateRoot()): void {
-	unattended = v;
-	lastBy = by;
-	const state: UnattendedState = { unattended: v, updatedAt: new Date().toISOString(), by };
+/** Merge one project entry into the cached map and persist it. Internal single write path. */
+function putEntry(state: UnattendedState, root: string): void {
+	const map = readUnattendedMap(root) ?? { projects: {} };
+	map.projects[state.project] = state;
 	try {
-		writeUnattendedState(state, root);
-		const st = statSync(unattendedFilePath(root));
-		lastMtime = st.mtimeMs;
+		writeUnattendedMap(map, root);
+		lastMtime = statMtime(unattendedMapFilePath(root));
 	} catch (e) {
-		lastMtime = undefined; // 下个 tick 重读重试
-		trace("write-error", `persist failed (${e instanceof Error ? e.message : String(e)}); in-memory ${v ? "on" : "off"}`, root);
+		lastMtime = undefined; // next refresh retries the read
+		trace("write-error", `persist failed (${e instanceof Error ? e.message : String(e)}); in-memory ${state.unattended ? "on" : "off"}`, state.project, root);
 	}
-	trace(by, v ? "on" : "off", root);
+	mapCache = map.projects;
 }
 
-/**
- * 启动初始化（session_start 与模块装载各调一次）：盘为真值源——
- * ① 文件存在 → 读盘入缓存（版本漂移/重载不再静默回 off）；② 无文件 →
- * env=1 落盘缺省 on（by:"env-init"）否则落盘缺省 off（by:"default"）；
- * 读盘失败 fail-safe off 留痕。每次落定都 emitEvent 留痕。
- */
-export function initUnattendedFromEnv(env: Record<string, string | undefined> = process.env, root = resolveStateRoot()): void {
-	const st = readUnattendedState(root);
-	if (st) {
-		applyLoaded(st, statMtime(unattendedFilePath(root)));
-		trace(st.by, `init-from-file: ${st.unattended ? "on" : "off"}`, root);
-		return;
-	}
-	const envOn = (env[UNATTENDED_ENV_VAR] ?? "").trim() === "1";
-	const by = envOn ? "env-init" : "default";
-	unattended = envOn;
-	lastBy = by;
-	try {
-		writeUnattendedState({ unattended: envOn, updatedAt: new Date().toISOString(), by }, root);
-		lastMtime = statMtime(unattendedFilePath(root));
-	} catch (e) {
-		lastMtime = undefined;
-		trace("write-error", `env-init persist failed: ${e instanceof Error ? e.message : String(e)}`, root);
-	}
-	trace(by, `init-missing-file: ${envOn ? "on" : "off"}`, root);
-}
-
-/** 文件 mtime（缺文件/不可读返回 undefined）。 */
 function statMtime(p: string): number | undefined {
 	try {
 		return statSync(p).mtimeMs;
@@ -143,63 +128,118 @@ function statMtime(p: string): number | undefined {
 	}
 }
 
-/** 读盘结果入缓存（跨进程可见的核心：mtime 记账 + 值变化留痕）。 */
-function applyLoaded(st: UnattendedState, mtime: number | undefined): void {
-	const prev = unattended;
-	unattended = st.unattended;
-	lastBy = st.by;
-	lastMtime = mtime;
-	if (prev !== st.unattended) {
-		trace("disk-reload", `cross-process: ${st.unattended ? "on" : "off"} (by ${st.by})`, resolveStateRoot());
-	}
+/** Cached value for one project (default off). */
+function cachedState(project: string): UnattendedState | undefined {
+	return mapCache[project];
 }
 
 /**
- * tick 低频重读（每 tick 调用，成本一次 stat）：文件 mtime 相对上次加载有变
- * （或文件消失）才重载内存缓存——其他进程 /unattended 写盘后本进程 ≤1 tick 可见。
- * 注入判定路径（isUnattended）零新增 IO。文件消失按 off fail-closed 留痕。
+ * Runtime switch for the current project (/unattended entry): cache + disk
+ * updated together plus a system(unattended-set) trace. Persist failure keeps
+ * the in-memory value (no flip-back within this process) and traces write-error.
  */
-export function refreshUnattendedFromDisk(root = resolveStateRoot()): void {
-	const p = unattendedFilePath(root);
+export function setUnattendedForProject(v: boolean, project: string, by = BY_USER, root = resolveStateRoot()): void {
+	const state: UnattendedState = { unattended: v, updatedAt: new Date().toISOString(), by, project };
+	putEntry(state, root);
+	trace(by, v ? "on" : "off", project, root);
+}
+
+/**
+ * Startup init (session_start and module load): disk is the source of truth
+ * for every project present in the map. When the map file is missing entirely,
+ * the FIRST default for this process's own project comes from env
+ * (PI_PPS_UNATTENDED=1 -> on, signed env-init; otherwise off, signed default).
+ * Read failure fails safe to off with a trace.
+ */
+export function initUnattendedFromEnv(
+	project: string,
+	env: Record<string, string | undefined> = process.env,
+	root = resolveStateRoot(),
+): void {
+	const p = unattendedMapFilePath(root);
 	const m = statMtime(p);
-	if (m !== undefined && lastMtime !== undefined && m === lastMtime) return; // 未变：零开销
-	const st = readUnattendedState(root);
-	if (st) {
-		applyLoaded(st, m);
+	const map = readUnattendedMap(root);
+	if (map) {
+		mapCache = map.projects;
+		lastMtime = m;
+		const own = mapCache[project];
+		if (own) trace(own.by, `init-from-file: ${own.unattended ? "on" : "off"}`, project, root);
 		return;
 	}
-	// 文件消失（被手删/写盘窗口）：fail-closed 回 off，值不变时留痕一次
-	if (unattended) {
-		unattended = false;
-		lastBy = "missing-file";
+	// No map file at all: seed the caller's own project from env (first default).
+	const envOn = (env[UNATTENDED_ENV_VAR] ?? "").trim() === "1";
+	const by = envOn ? "env-init" : "default";
+	mapCache = {};
+	lastMtime = undefined;
+	const state: UnattendedState = { unattended: envOn, updatedAt: new Date().toISOString(), by, project };
+	putEntry(state, root);
+	trace(by, `init-missing-file: ${envOn ? "on" : "off"}`, project, root);
+}
+
+/** Load the map into cache; returns true when the file changed since last load. */
+function applyLoaded(m: number | undefined, root: string): boolean {
+	const map = readUnattendedMap(root);
+	if (!map) return false;
+	const prev = mapCache;
+	mapCache = map.projects;
+	lastMtime = m;
+	// Cross-process trace: one line per project whose value changed.
+	for (const [k, e] of Object.entries(mapCache)) {
+		const before = prev[k];
+		if (before && before.unattended !== e.unattended) {
+			trace("disk-reload", `cross-process: ${e.unattended ? "on" : "off"} (by ${e.by})`, k, root);
+		}
+	}
+	return true;
+}
+
+/**
+ * Tick low-frequency reread (one stat per tick): reload the in-memory cache
+ * only when the map file mtime changed (or the file disappeared) — another
+ * process's /unattended write becomes visible within one tick. The injection
+ * decision path (isUnattendedForProject) does zero extra IO. A disappeared
+ * file fails closed: all projects revert to off, traced once.
+ */
+export function refreshUnattendedFromDisk(root = resolveStateRoot()): void {
+	const m = statMtime(unattendedMapFilePath(root));
+	if (m !== undefined && lastMtime !== undefined && m === lastMtime) return; // unchanged: zero cost
+	if (m !== undefined) {
+		applyLoaded(m, root);
+		return;
+	}
+	// File disappeared (hand-deleted / write window): fail closed.
+	if (lastMtime !== undefined && Object.keys(mapCache).length > 0) {
+		mapCache = {};
 		lastMtime = undefined;
-		trace("missing-file", "file disappeared; fail-closed off", root);
+		trace("missing-file", "map file disappeared; fail-closed off", "", root);
 	} else {
 		lastMtime = undefined;
 	}
 }
 
-/** 当前无人值守态（idle 注入准入判据取数口；内存缓存，零 IO）。 */
-export function isUnattended(): boolean {
-	return unattended;
+/**
+ * Current unattended flag for one project (idle-wake gate reads this; cached,
+ * zero IO). Unknown project -> off.
+ */
+export function isUnattendedForProject(project: string): boolean {
+	return mapCache[project]?.unattended ?? false;
 }
 
-/** 当前落盘来源署名（无参查询显示用）。 */
-export function unattendedSource(): string {
-	return lastBy;
+/** Stored signature for one project (no-argument command display; "" = no entry). */
+export function unattendedSourceForProject(project: string): string {
+	return mapCache[project]?.by ?? "";
 }
 
-/** 测试复位：内存回默认 off + 删状态文件（root 由调用方注入隔离）。 */
+/** Test reset: memory back to default empty + delete the map file. */
 export function resetUnattendedForTest(root = resolveStateRoot()): void {
 	resetUnattendedMemoryForTest();
 	try {
-		unlinkSync(unattendedFilePath(root));
-	} catch { /* 不存在即目标态 */ }
+		unlinkSync(unattendedMapFilePath(root));
+	} catch { /* absent is the goal state */ }
 }
 
-/** 测试复位·仅内存（模拟新进程拿同一份盘）：内存回默认 off，文件保留。 */
+/** Test reset, memory only (simulates a fresh process on the same disk). */
 export function resetUnattendedMemoryForTest(): void {
-	unattended = false;
-	lastBy = "default";
+	mapCache = {};
 	lastMtime = undefined;
 }
