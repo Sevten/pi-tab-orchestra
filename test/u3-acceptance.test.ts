@@ -169,11 +169,15 @@ describe("u3 acceptance", () => {
 			} as never, {});
 			// Nobody speaks; the tick runs on its own timer. Wait for the ledger facts.
 			const { deliveryState } = await import("../domain/delivery/delivery-pipeline.ts");
+			// settle-prod unit (2026-12-11): a live target advances to LANDED
+			// only — SETTLED is the dead-target terminal (the live settle faces
+			// own the rest). The D9 intent is unchanged: the ledger advances
+			// with nobody speaking.
 			await waitUntil(() => {
 				try {
-					return deliveryState(stale.id, h.stateRoot).state === "SETTLED";
+					return deliveryState(stale.id, h.stateRoot).state === "LANDED";
 				} catch { return false; }
-			}, 8000, "stale chain settled by the tick");
+			}, 8000, "stale chain landed by the tick");
 			await waitUntil(() => {
 				try {
 					return deliveryState("dl-u3-exp-1", h.stateRoot).state === "EXPIRED";

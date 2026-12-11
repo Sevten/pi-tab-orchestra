@@ -1,0 +1,33 @@
+---- Repo state at handoff: HEAD 55524aa0e0a26883476d5dc6f752ba76c6347580, clean tree. Commit your work so changes are attributable.
+
+任务：U4 之后的收尾两件事。main = `55524aa`（U1–U4 已合并）。
+
+**先读**：项目规则 `/opt/workspace/projects/pi-tab-orchestra/AGENTS.md`；任务书（完整读）`/opt/workspace/projects/pi-tab-orchestra/docs/TASKBOOK-post-u4.md`（hub `40fbc9c`）；背景 `docs/DESIGN-DELIVERY-LOOP.md` §3、§5，`docs/BOARD-EVENTS-UNIFY.md` 头部格式节。
+
+## 1. 已消费、会话已死的链永远没有终态（规则缺口，不是清一行）
+生产事实（2026-12-11 15:15）：`dl-mxif7uzi-00e8a0` 与 `dl-mxii554w-00f9f2` 都是 WRITTEN → 已消费（`landed-text`，origin-poll）→ ACCEPTED（session_start-claim），之后挂了几个小时，看板一直报「卡在 ACCEPTED」。两个目标会话都已死：无 pid 申报、无 ctl 快照。第一个是被中断后关窗（没有回合结束）；第二个正常出了报告（report-ready 已写、已 ack）然后关窗。stale-settle 只对特定形态落 LANDED → SETTLED，「已消费 + 会话没了」不在其中。
+要做的规则（从持久事实推导，只经合法写口）：已消费且目标会话已死的投递落 SETTLED，带准确理由（`target-gone` / `consumed-then-ended`）；已消费且该会话写过 report-ready 的按正常送达结算。**不要发明「投给谁」的重试、不要重新排队、不要封成坏链。** 进 tick（不需要有人说话）也进 stale-settle。用这个确切形态（已消费 + ACCEPTED + 会话死）写测试。
+并用事实回答：`00f9f2` 的会话跑完了一整个带报告的回合，为什么 U2/U3 的「回合跑起来则 ACCEPTED → LANDED」没有触发？
+
+## 2. 看板头部瘦身（用户拍板）
+今天的头部：`[tab 看板] 活窗 N · 待处置 N · 待我回答 N · 异常 N …`。**去掉「待处置 N」和「待我回答 N」两段**——合计是副产品不是判断依据（DELIVERY-LOOP §3.6），判断依据是每条义务一行（tab、kind、龄、逾期标记、提问 ⚑），这些行不动。保留「活窗」和「异常」。改掉所有渲染或解析头部的位置（看板卡片、`/tab-board`、steward 视图、watchdog 搭便车页脚、断言头部文本的测试）和规定格式的文档；凡从头部读 `inCount` / `inQuestions` 的测试与工具改读义务行或账本查询。头部其余不变。
+
+## 文档
+枢纽仓：`ARCHITECTURE.md`（头部格式、结算规则）、`DESIGN-final.md` 补录、`BOARD-EVENTS-UNIFY.md` 头部规格、`BACKLOG.md`；code 仓：`CHANGELOG.md`，`README.md` 若展示了头部。
+
+## 纪律（今天两次事故后的硬要求）
+- 测试一律加前缀 `env -u TMUX -u TMUX_PANE`，**每条测试命令之后核对生产 `~/.pi/agent/pi-tab-orchestra/tabs.json` 的 mtime 与哈希没变**；变了立刻停手并报告
+- 生产状态根只读；worktree `/opt/workspace/projects/pi-tab-orchestra/worktrees/post-u4`（fix/post-u4 @ `55524aa`）；**绝不删除或移动你自己的工作目录或任何 `worktrees/*` 目录**
+- 零兼容；英文注释/commit（code 仓），新增注释 CJK=0；私有文档在枢纽仓改并提交，两仓之间绝不 pull/merge；tsc/test 拆开带 timeout，全量连跑两次
+- 停分支推送不合并；报告 = 分支 commit + 本回合最终回复
+
+## 验收
+- 那两条链合并后在账本里显示 SETTLED（我核对）；形态测试存在；`00f9f2` 的问题有证据地回答
+- `git grep`：渲染/解析/测试/文档里不再有「待我回答」与头部「待处置」段；义务行不变
+- tsc 0；全量两跑绿；生产 `tabs.json` 未动；分支与枢纽文档已推
+
+kind: 结论
+
+---- Dispatch contract: dispatched from project "pi-tab-orchestra" (completion criteria: task goal achieved and results committed or verified). Deliverable = your branch commit + push (the manager pulls it). Workers have no sending permission: your final reply stays in this session file and is NOT delivered anywhere - the manager reads it via tab_history(label) or the branch diff. End your turn normally after pushing: that IS the delivery, and a question is a turn whose final line is "kind: 提问" (the manager sees it when pulling). If you used tab_urgent (紧急唤醒) during this task, your final report MUST post-mortem each wake: state the reason code and the fact (乱报留痕可见).
+
+[源会话坐标·机械附] sessionId=01a2063b-8141-77fd-8020-75fdca5314f5 file=/home/agent/.pi/agent/sessions/--opt-workspace-projects-pi-tab-orchestra--/2026-11-23T02-28-12-737Z_01a2063b-8141-77fd-8020-75fdca5314f5.jsonl turn=1158 at=2026-12-11T07:16:43.989Z

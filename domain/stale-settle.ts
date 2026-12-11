@@ -20,6 +20,22 @@
  *     a report-ready bound to this delivery: it ended its turn normally) or
  *     `target-gone` (consumed into a session that vanished without landing).
  *
+ * PRODUCTION ROOT-CAUSE (2026-12-11, settle-prod unit): the tick face calls
+ * `settleStaleAccepted({})` with NO options. The old body defaulted
+ * `stateRoot` to `process.env[...] ?? ""` and returned `[]` on an empty
+ * string - and the PM process runs with that env UNSET, so the sweep was a
+ * no-op on every production tick. Every prior test passed an explicit
+ * `stateRoot`, which is why "tests green, production does not move" happened
+ * three times. The default now resolves through resolveStateRoot() (env
+ * override, then the fixed production root), so an options-less call is a
+ * REAL sweep. Fix at the source, not another rule.
+ *
+ * LANDED is derived from FIRST-HAND facts (settle-prod unit): the marker
+ * `delivery accept:<id>` inside the target session's own jsonl entries. The
+ * session file is append-only and survives every process death; unlike the
+ * carrier file it is never deleted, and unlike poll timing it exists from
+ * the moment the injection landed.
+ *
  * This module closes that gap at the source: it re-derives the LANDED fact
  * from two durable artifacts that survive every process death:
  *   1. the `downlink` event's blob (the exact injected payload + the
@@ -34,10 +50,12 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { readAllDownlinkEvents, textOf } from "./taskbook.ts";
+import { emitEvent } from "../core/events.ts";
 import { readDeliveryEvents, deriveDeliverySnapshot, recordDeliveryTransition } from "./delivery/ledger.ts";
 import { messageTextInEntries, type EntryLike } from "../delivery/downlink-transaction.ts";
 import { debugLog } from "../core/debug.ts";
 import { sessionIdFromSessionFile } from "./snapshot.ts";
+import { resolveStateRoot } from "./dispositions.ts";
 import { openRegistry } from "./registry.ts";
 import { isSessionAlive } from "./proc-liveness.ts";
 import { collectReportEvents } from "./obligations.ts";
@@ -49,6 +67,49 @@ export interface StaleSettleOutcome {
 	to: "LANDED" | "SETTLED";
 	/** Machine-readable reason stamped on the transition (post-u4 unit). */
 	reason?: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tick summary event (settle-prod unit, deliverable 5)                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The maintenance tick must leave a trace even when it settles nothing, so
+ * "tick alive but idle" is distinguishable from "tick dead". The sweep runs
+ * every tick (frequent), but the summary event is emitted once every N runs
+ * (default 120 ticks, PI_PPS_SETTLE_SUMMARY_EVERY to override; 0 = off) -
+ * never per-tick spam. Counters accumulate between emissions.
+ */
+export const SETTLE_SUMMARY_EVERY_DEFAULT = 120;
+let settleSummaryRuns = 0;
+let settleSummaryConsidered = 0;
+let settleSummarySettled = 0;
+
+/**
+ * Count one sweep run (called by the sweep itself, after every pass) and
+ * emit the low-frequency summary event when the run counter hits N. Pure
+ * counters + at most one event write; never throws.
+ */
+function maybeEmitSettleSummary(stateRoot: string, considered: number, settled: number, every: number): void {
+	settleSummaryRuns++;
+	settleSummaryConsidered += considered;
+	settleSummarySettled += settled;
+	if (every <= 0) return; // 0 = off
+	if (settleSummaryRuns < every) return;
+	const runs = settleSummaryRuns;
+	const consideredTotal = settleSummaryConsidered;
+	const settledTotal = settleSummarySettled;
+	settleSummaryRuns = 0;
+	settleSummaryConsidered = 0;
+	settleSummarySettled = 0;
+	try {
+		emitEvent(
+			{ type: "system", subtype: "settle-summary", runs, considered: consideredTotal, settled: settledTotal, by: "agent:stale-settle" } as never,
+			{ stateRoot },
+		);
+	} catch {
+		/* summary never breaks the sweep */
+	}
 }
 
 /**
@@ -179,23 +240,29 @@ export function settleStaleAccepted(opts: {
 	/** Injected /proc root (tests point this at a synthetic directory). */
 	procRoot?: string;
 }): StaleSettleOutcome[] {
-	const stateRoot = opts.stateRoot ?? process.env["PI_TAB_ORCHESTRA_STATE_ROOT"] ?? "";
+	const stateRoot = opts.stateRoot ?? resolveStateRoot();
 	const sessionsRoot = opts.sessionsRoot ?? join(process.env["HOME"] ?? "", ".pi", "agent", "sessions");
 	if (!stateRoot) return [];
 	const out: StaleSettleOutcome[] = [];
+	let considered = 0;
 	try {
 		const snap = deriveDeliverySnapshot({ stateRoot });
 		for (const row of snap.values()) {
 			if (row.state !== "ACCEPTED" && row.state !== "LANDED") continue;
 			if (row.kind !== "spawn" && row.kind !== "downlink" && row.kind !== "task" && row.kind !== "message") continue;
+			considered++;
 			// Durable fact 1: the downlink event's blob text (exact injected payload).
 			const dlEvent = readAllDownlinkEvents(stateRoot).find((e) => e.downlinkId === row.id);
 			const text = dlEvent ? textOf(stateRoot, dlEvent) : "";
-			if (!text.trim()) continue;
+			if (!text.trim()) {
+				debugLog("[pi-tab-orchestra stale-settle]", `skip ${row.id}: no blob text`);
+				continue;
+			}
 			const rec = `${text}\n\n[delivery accept:${row.id}]`;
 			const file = targetSessionFile(row.id, stateRoot, sessionsRoot);
 			const sid = typeof dlEvent?.sessionId === "string" ? dlEvent.sessionId : undefined;
 			if (!file) {
+				debugLog("[pi-tab-orchestra stale-settle]", `skip ${row.id}: no target session file (branch A)`);
 				// Post-u4 branch A: the text was consumed (the consume event above is
 				// the fact) but the target session is dead and its session file is
 				// unreadable/gone. Landed cannot be re-derived from the file, but the
@@ -220,6 +287,7 @@ export function settleStaleAccepted(opts: {
 			}
 			const entries = parseSessionEntries(file);
 			if (!messageTextInEntries(entries, rec, 0)) {
+				debugLog("[pi-tab-orchestra stale-settle]", `skip ${row.id}: landed text not in session file (branch B)`);
 				// Post-u4 branch B: consumed (ACCEPTED from a real claim face) + the
 				// landed text is NOT in the target session file + the target session
 				// is dead. The delivery was consumed by a sanctioned writer; a dead
@@ -246,7 +314,13 @@ export function settleStaleAccepted(opts: {
 				out.push({ id: row.id, from: "LANDED", to: "SETTLED", reason });
 				continue;
 			}
-			// Both facts agree: advance, never ahead. The corrupt flag is not a gate
+			// Both facts agree: advance, never ahead — but a LIVE target only
+			// advances to LANDED (the turn may still be running; the live
+			// LANDED->SETTLED face owns the rest). Only a DEAD target completes
+			// to SETTLED here: it can never reach a live settle face again.
+			// (Production live target dl-mxipscy8: mid-turn for 2+ hours, the
+			// board kept it in ACCEPTED for exactly this missing LANDED step.)
+			// The corrupt flag is not a gate
 			// here: late-arriving idempotent-duplicate claim faces mark chains corrupt
 			// in the replayer even after a legitimate settle (production
 			// dl-mxgxe10v: the duplicate WRITTEN->ACCEPTED left corrupt=true forever),
@@ -267,6 +341,7 @@ export function settleStaleAccepted(opts: {
 				);
 				out.push({ id: row.id, from: "ACCEPTED", to: "LANDED" });
 			}
+			if (sid && !targetSessionDead(sid, stateRoot, opts.procRoot)) continue; // live target: LANDED only, settle face owns the rest
 			recordDeliveryTransition(
 				{ deliveryId: row.id, from: "LANDED", to: "SETTLED", by: "agent:stale-settle", direction: "down", kind: row.kind },
 				{ stateRoot, ...(opts.now ? { now: opts.now } : {}) },
@@ -276,5 +351,11 @@ export function settleStaleAccepted(opts: {
 	} catch (err) {
 		debugLog("[pi-tab-orchestra stale-settle]", `sweep failed: ${err instanceof Error ? err.message : String(err)}`);
 	}
+	maybeEmitSettleSummary(
+		stateRoot,
+		considered,
+		out.length,
+		Number(process.env["PI_PPS_SETTLE_SUMMARY_EVERY"] ?? SETTLE_SUMMARY_EVERY_DEFAULT),
+	);
 	return out;
 }

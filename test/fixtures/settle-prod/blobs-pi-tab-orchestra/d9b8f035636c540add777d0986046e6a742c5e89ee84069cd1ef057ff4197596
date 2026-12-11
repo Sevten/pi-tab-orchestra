@@ -1,0 +1,32 @@
+---- Repo state at handoff: HEAD 55524aa0e0a26883476d5dc6f752ba76c6347580, clean tree. Commit your work so changes are attributable.
+
+任务：**无人值守开关按项目设置**（用户 2026-12-11 拍板）。现在它是全扩展一个布尔位（`<state-root>/unattended.json`，`domain/unattended.ts`），本机所有项目的管家窗共用；用户要每个项目各自决定空闲时是否唤醒自己的管家。
+
+**先读**：项目规则 `/opt/workspace/projects/pi-tab-orchestra/AGENTS.md`；任务书（完整读）`/opt/workspace/projects/pi-tab-orchestra/docs/TASKBOOK-unattended-per-project.md`（hub `ff3efe4`）；`domain/unattended.ts` 头注（现有语义：on = 沉默 ≥10 分钟且有变化则注入；off = 永不主动注入）。
+
+## 交付
+1. **状态按项目**：键 = 调用方会话所在 registry 行的 `project`（无行的会话才退到 cwd）。每项目一个文件或一个 map 文件，二选一并说明理由；原子写；字段沿用今天 + `project`
+2. **`/unattended on|off`** 作用于**当前项目**；无参形式显示当前状态**并点名项目**。保留显式 on|off；若还有裸切换，删掉（静默翻转正是用户今天丢失设置的方式）
+3. **读侧**：所有 `isUnattended()` 消费点（`board/board.ts` 4 处）都按指定会话/项目取值；管家进程的空闲唤醒门用自己的项目的值。不允许留任何无项目参数的全局读（`git grep` 为 0）
+4. **无文件时的缺省**：`PI_PPS_UNATTENDED=1` 给首次缺省（署名 `env-init`），否则 off；读错 fail-safe 回 off 并留痕
+5. **零兼容**：旧的单文件 `unattended.json` 不再读，删除其处理，不迁移
+6. **看板后缀** `· 无人值守` 显示看板所属项目的状态。**注意**：头部渲染那一行另一个工人（post-u4）正在改，你在那里的改动压到最小——只把值传进去，不动这一行的其它内容
+
+## 文档
+枢纽仓 `ARCHITECTURE.md`（无人值守节）、`DESIGN-final.md` 补录、`BACKLOG.md`；code 仓 `CHANGELOG.md` 与描述 `/unattended` 的 `README.md`。
+
+## 测试
+同一隔离根里两个项目 A 开 B 关 → A 的门放行、B 的拒绝、文件互不影响；无行会话退到 cwd；无文件 + env=1 → on；无文件无 env → off；读错 → off 且有事件；命令 on / off / 无参输出点名项目与状态。
+
+## 纪律（今天两次事故后的硬要求）
+- 测试一律 `env -u TMUX -u TMUX_PANE` 前缀，**每条测试命令之后核对生产 `~/.pi/agent/pi-tab-orchestra/tabs.json` 的 mtime 与哈希没变**，变了立刻停手报告
+- 生产状态根只读；worktree `/opt/workspace/projects/pi-tab-orchestra/worktrees/unattended-project`（feat/unattended-per-project @ `55524aa`）；**绝不删除或移动你自己的工作目录或任何 `worktrees/*` 目录**
+- 零兼容；英文注释/commit（code 仓），新增注释 CJK=0；私有文档在枢纽仓改并提交，两仓之间绝不 pull/merge；tsc/test 拆开带 timeout，全量连跑两次
+- 同仓另有一个工人在 `worktrees/post-u4`（分支 fix/post-u4）改看板头部格式——不要碰它的 worktree
+- 停分支推送不合并；报告 = 分支 commit + 本回合最终回复，并写明合并重载后管家的生产步骤（pi-tab-orchestra 的管家执行一次 `/unattended on`，由用户决定）
+
+kind: 结论
+
+---- Dispatch contract: dispatched from project "pi-tab-orchestra" (completion criteria: task goal achieved and results committed or verified). Deliverable = your branch commit + push (the manager pulls it). Workers have no sending permission: your final reply stays in this session file and is NOT delivered anywhere - the manager reads it via tab_history(label) or the branch diff. End your turn normally after pushing: that IS the delivery, and a question is a turn whose final line is "kind: 提问" (the manager sees it when pulling). If you used tab_urgent (紧急唤醒) during this task, your final report MUST post-mortem each wake: state the reason code and the fact (乱报留痕可见).
+
+[源会话坐标·机械附] sessionId=01a2063b-8141-77fd-8020-75fdca5314f5 file=/home/agent/.pi/agent/sessions/--opt-workspace-projects-pi-tab-orchestra--/2026-11-23T02-28-12-737Z_01a2063b-8141-77fd-8020-75fdca5314f5.jsonl turn=1162 at=2026-12-11T08:18:51.530Z

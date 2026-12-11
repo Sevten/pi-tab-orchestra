@@ -1,0 +1,40 @@
+---- Repo state at handoff: HEAD d802fe559c56af9678214a5b3986867d3856c5f6, clean tree. Commit your work so changes are attributable.
+
+任务：**U4 身份绑定会话**——DELIVERY-LOOP 主战役的最后一单。「我的行」只按第一手事实判定（自己的 sessionId、本进程记住的 prevSessionId、派遣方递的席位令牌），窗键退出身份判定。U1/U2/U3 已合并，main = `d802fe5`。
+
+**先读**：项目规则 `/opt/workspace/projects/pi-tab-orchestra/AGENTS.md`；任务书（完整读）`/opt/workspace/projects/pi-tab-orchestra/docs/TASKBOOK-u4-identity-session.md`（hub `7de3c42`）；设计正本 `/opt/workspace/projects/pi-tab-orchestra/docs/DESIGN-SESSION-IDENTITY.md` 全文（规则 §3、锁 §4、数据与事件 §5、情形表 §6、拍板 §9）与 `DESIGN-DELIVERY-LOOP.md` §4、§8 U4 行。
+
+## 为什么
+2026-12-09 的 T8436 窗：registry 行挂着已死的管家会话，窗里实际跑的是另一个项目的会话。看板是对的；`/role pm` **按窗键找行**，读到 role=pm，回「已是 PM，no-op」——回执说谎。「同窗换会话」的现行处理靠三组启发式猜（prevSessionId、fs 探针、目录段），这次只是碰巧被目录段拦住了一次身份窃取。**歧义是入口造成的，不是判据不够多。**
+
+## 交付
+1. registry 以 sessionId 为键：第二个同 sessionId 的行拒写，对账报重复
+2. **session_start = 五条规则固定顺序**：按 sessionId 找行 → 席位令牌 → prevSessionId 命中 PM 行则继承 → 命中工人行则下线 → 自建行。窗键在 1–5 中不出现。每次识别写事件（`seat-filled` / `inherited` / `tab-offline`），无事件不识别
+3. 席位令牌 `PI_TAB_ORCHESTRA_SEAT`：tab_spawn clean 与 `role:"pm"` 写入子进程环境，只填**空行**、填一次
+4. `/role` 只按本会话 sessionId 取行
+5. PM `/new`：同一行续任，新 sessionId、新 T 号，在途投递改址；旧 T 号寻址报已终止
+6. 工人 `/new`：行不动，`tab-offline`，看板「已结束 · 用户 /new」；新人自建新行
+7. **空席位回收（已决）**：行无 sessionId 且 **pid 已死即释放**；从未申报过 pid 的才按 30m 龄。窗是否存在不是输入
+8. 看板按 registry 行逐个读快照，不 readdir 整个目录
+9. **退役 `domain/dead-tab-lookup.ts`** 及其调用点
+10. **按名删除**：`domain/reanchor-probe.ts`、`role-identity-backfill.ts` 的异 sessionId 再锚定分支与目录段用途、`setReanchorRetry` 重试 ticker、`backfillForRoleWrite` 的窗键回填、session_start 与 `/role` 身份路径上的 `rowByPhysicalKey`/`windowKeyOf`（现存在于 12 个非测试文件，任务书里有计数）。报告里列出删了什么
+11. e2e 隔离：所有起真 pi 的脚本向子窗注入隔离 state root、收尾释放行；不得再在生产 registry 或工作目录留东西（今天又见到 `worktrees/loopfix/~`）
+12. 情形表成测试：S3/S6/S7/S13/S16/S20/S22/S23 必锁 + I1–I6 结构锁（I3 是 grep 锁：窗键调用点白名单只限动作面）
+13. 文档（枢纽仓）：ARCHITECTURE 身份节、DESIGN-final「U4 landed」、SESSION-IDENTITY 状态改 landed、DELIVERY-LOOP §8、BACKLOG
+
+**不在本单**：行上的 `createdBy`、worktree project 映射、契约账本化、多 pane 打字歧义；`tab_history` 对大会话文件报「会话尚无轮次记录」——顺手能定位就报告，不扩范围。
+
+## 硬验收（停手前全部满足）
+- **H1** I1–I6 与必锁情形全绿；`git grep` 身份路径窗键调用为 0
+- **H2** 隔离根 e2e：spawn → 令牌填行；同窗第二个无令牌 pi → 自建新行；工人换会话 → `tab-offline`、行不动；空席位 pid 死 → 释放；结束后生产 registry 与工作目录无残留
+- **H3** tsc 0；`timeout 290 npm test` 连跑两次绿；新增注释 CJK = 0
+- **H4** 合并、全窗重载后由我做生产验证；你的最终报告照常以一条未 ack 义务到达
+
+## 纪律
+worktree `/opt/workspace/projects/pi-tab-orchestra/worktrees/u4`（u4/identity-session @ `d802fe5`，node_modules 已链）。零兼容零迁移垫片；英文注释/commit（code 仓）；私有文档在枢纽仓改并提交，**两仓之间绝不 pull/merge**；**绝不删除或移动你自己的工作目录或任何 `worktrees/*` 目录**；生产状态根只读；测 `/new` 路径用隔离根和伪造，**不要 detach 或杀掉自己的窗**。tsc/test 拆开带 timeout。停分支推送不合并。报告 = 分支 commit + 本回合最终回复。
+
+kind: 结论
+
+---- Dispatch contract: dispatched from project "pi-tab-orchestra" (completion criteria: task goal achieved and results committed or verified). Deliverable = your branch commit + push (the manager pulls it). Workers have no sending permission: your final reply stays in this session file and is NOT delivered anywhere - the manager reads it via tab_history(label) or the branch diff. End your turn normally after pushing: that IS the delivery, and a question is a turn whose final line is "kind: 提问" (the manager sees it when pulling). If you used tab_urgent (紧急唤醒) during this task, your final report MUST post-mortem each wake: state the reason code and the fact (乱报留痕可见).
+
+[源会话坐标·机械附] sessionId=01a2063b-8141-77fd-8020-75fdca5314f5 file=/home/agent/.pi/agent/sessions/--opt-workspace-projects-pi-tab-orchestra--/2026-11-23T02-28-12-737Z_01a2063b-8141-77fd-8020-75fdca5314f5.jsonl turn=1155 at=2026-12-11T03:22:59.118Z

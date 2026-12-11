@@ -1,0 +1,28 @@
+---- Repo state at handoff: HEAD d802fe559c56af9678214a5b3986867d3856c5f6, 21 uncommitted files (M board/board.ts; M commands.ts; M core/tab-env.ts; M dispatch/dispatch.ts; D  domain/dead-tab-lookup.ts; D  domain/reanchor-probe.ts; M domain/registry.ts; M domain/role-identity-backfill.ts; M domain/role.ts; M handlers.ts; D test/board-consistency-fix.test.ts; D  test/dead-tab-lookup.test.ts; D  test/reanchor-probe.test.ts; M test/role-command.test.ts; D test/role-identity-backfill.test.ts; M tools/communication.ts; M tools/lifecycle.ts; M tools/route.ts; M tools/supervision.ts; ?? domain/session-identity.ts; ?? test/u4-identity.test.ts); avoid touching unrelated uncommitted work. Commit your work so changes are attributable.
+
+接手 **U4 身份绑定会话**（前一个工人 T8591 被中断，进程已关；工作全部在磁盘上，**未提交**——脏树是接手的前提）。这是一次生产事故后的接手，先读事故，再继续。
+
+**先读**：项目规则 `/opt/workspace/projects/pi-tab-orchestra/AGENTS.md`；任务书（完整读，交付 1–13、硬验收 H1–H4）`/opt/workspace/projects/pi-tab-orchestra/docs/TASKBOOK-u4-identity-session.md`（hub `7de3c42`）；设计正本 `docs/DESIGN-SESSION-IDENTITY.md` 全文。
+
+## 现场状态（磁盘，你自己核对）
+- worktree `/opt/workspace/projects/pi-tab-orchestra/worktrees/u4`，分支 `u4/identity-session` @ `d802fe5`，**main..HEAD 无提交**；工作树有约 21 个未提交改动（约 +500/−1100）：新增 `domain/session-identity.ts`、`test/u4-identity.test.ts`；已删 `domain/dead-tab-lookup.ts`、`domain/reanchor-probe.ts` 及旧测试；改了 registry / role / handlers / tools / board / core/tab-env / dispatch。先通读 `git diff` 和新文件，判断完成度。前一位工人最后在调 `test/u4-identity.test.ts` 的一个断言（upsert 计数 1 !== 2）。
+- **第一步：把现有工作原样提交成一个 WIP commit**（保住前人的成果），之后再整理成正式提交。
+
+## 事故（2026-12-11 12:40:42，必须先修，优先于一切功能）
+前一位工人在 u4 窗里跑 `timeout 300 npm test`，**生产 registry 里它自己的行（T8591）被改写**成 `sessionId=pps-m3-origin-84b0caab`、T8817、label 变成窗名。这是 `test/megaphone.test.ts` 的夹具会话号。机理：测试进程继承了该窗的 `TMUX_PANE`，某个没隔离到临时状态根的代码路径按窗键找到了行并再锚定到假会话——正是本单要消灭的那类窗键身份路径，被泄漏的测试打在生产上。后果：管家与该工人断连、看板行变裸行、管家被迫中断并关窗。**若同样的事发生在管家窗里，被劫持的就是管家行。**
+线索（假设，要你证实）：`megaphone.test.ts` 只设 `PI_TAB_ORCHESTRA_STATE_ROOT`，不设 `PI_TAB_ORCHESTRA_REGISTRY`；前一位工人的调试命令两者都设了——很可能它对 `domain/registry.ts` / `core/tab-env.ts` 的改动让 registry 路径不再从 state root 推导，于是测试写进了生产 `tabs.json`。
+要求（交付 11，提前做）：
+1. 找到确切泄漏点（哪个测试、哪条代码路径写到了生产根），报告里给证据。
+2. **结构性杜绝**：测试态（`NODE_ENV=test` / `PI_PPS_TEST`）下对生产状态根的任何写入都被 `core/test-guard.ts` 拒绝——补缺口并加锁；registry 路径只从 state root 推导（显式 `PI_TAB_ORCHESTRA_REGISTRY` 仅在隔离根内合法）。
+3. 测试进程不得继承真实窗身份：测试引导清掉 `TMUX_PANE`（或统一指向隔离值），加结构锁。
+4. 在 1–3 完成前**不要跑全量 `npm test`**；只跑单个测试文件，且用 `env -u TMUX -u TMUX_PANE NODE_ENV=test PI_PPS_TEST=1 PI_TAB_ORCHESTRA_STATE_ROOT=$(mktemp -d)` 前缀。全量只在 1–3 落地后跑，带同样前缀。**每条测试命令跑完检查生产 `~/.pi/agent/pi-tab-orchestra/tabs.json` 的 mtime 没变**，变了立刻停手并报告。
+5. 生产 registry 里的假行 T8817 已标终止；核对它会被现有清扫/对账收走，不靠手改。
+
+## 其余
+任务书交付 1–13 照做。生产状态根只读；**绝不删除或移动你自己的工作目录或任何 `worktrees/*` 目录**；测 `/new` 路径用隔离根和伪造，不动自己的窗；零兼容；英文注释/commit（code 仓），新增注释 CJK=0；私有文档在枢纽仓改并提交，两仓之间绝不 pull/merge；停分支推送不合并。报告 = 分支 commit + 本回合最终回复，单列一节写事故根因与结构性修法。
+
+kind: 结论
+
+---- Dispatch contract: dispatched from project "pi-tab-orchestra" (completion criteria: task goal achieved and results committed or verified). Deliverable = your branch commit + push (the manager pulls it). Workers have no sending permission: your final reply stays in this session file and is NOT delivered anywhere - the manager reads it via tab_history(label) or the branch diff. End your turn normally after pushing: that IS the delivery, and a question is a turn whose final line is "kind: 提问" (the manager sees it when pulling). If you used tab_urgent (紧急唤醒) during this task, your final report MUST post-mortem each wake: state the reason code and the fact (乱报留痕可见).
+
+[源会话坐标·机械附] sessionId=01a2063b-8141-77fd-8020-75fdca5314f5 file=/home/agent/.pi/agent/sessions/--opt-workspace-projects-pi-tab-orchestra--/2026-11-23T02-28-12-737Z_01a2063b-8141-77fd-8020-75fdca5314f5.jsonl turn=1156 at=2026-12-11T04:44:51.314Z

@@ -153,6 +153,27 @@ npx tsx scripts/e2e-adopt.ts      # no-model e2e: default-managed claim/detach/a
 debug: PI_PPS_DEBUG=1             # internal diagnostics to stderr (silent by default)
 ```
 
+### Real-shape regression fixtures (settle-prod)
+
+`test/settle-prod-regression.test.ts` runs the maintenance tick's settle sweep against
+fixtures captured READ-ONLY from the production state root (`~/.pi/agent/pi-tab-orchestra`),
+so a settle-rule regression that only synthetic fixtures miss gets caught. Capture procedure
+(only when refreshing the fixture; never write to the production root):
+
+1. **events**: for each `events/<slug>/events.jsonl`, keep entries whose JSON contains one of
+   the delivery ids (or a downlink/consume event for one of the target session ids); replace
+   each real session id with `sid-<delivery-id-without-dl->`. Store as `events-<slug>.jsonl`.
+2. **blobs**: copy the referenced content-addressed bodies from `events/<main-slug>/blobs/`
+   into `blobs-<main-slug>/`.
+3. **sessions**: for each target session file, keep only message entries containing
+   `delivery accept:dl-` (same id generalization). Store as `sessions/<sid>.jsonl`.
+4. **proc**: keep `proc/<pid>.json` declarations whose `currentSession` is one of the targets
+   (the live tab), `currentSession` generalized the same way. Store as `proc.json`. Capture NO
+   `ctl/` snapshots (dead targets genuinely have none; the test rebuilds the live one).
+
+The test asserts the tick face's exact production call shape (options-less `settleStaleAccepted({})`)
+— that shape is what two prior "tests green, production does not move" incidents escaped through.
+
 ### Smoke scripts (`scripts/` — re-run in the same commit when changing product behavior)
 
 Two categories: **zero-model smoke** (12 items, isolated tmp fixtures, no model calls, no tmux — `npm run smoke` runs this batch) and **real-machine e2e** (`e2e-*`, `smoke-qchannel-tui.mjs`; need tmux, some need a real model; run manually as needed). One straggler, `smoke-reopen.ts` (`node --test` form, no tmux, no model, runnable standalone; classification pending).
