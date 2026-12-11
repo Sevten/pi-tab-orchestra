@@ -345,3 +345,20 @@ describe("disposition deliverables (ack-all, kinds column, header trim)", () => 
 		}
 	});
 });
+
+/* ---------------- D2 wiring: the tab_ack tool face ---------------- */
+
+describe("tab_ack all-form wiring (tool face)", () => {
+	test("schema lock: all and turnId are distinct parameters; all described as per-turn", async () => {
+		const src = readFileSync(new URL("../tools/supervision.ts", import.meta.url), "utf8");
+		assert.match(src, /all: Type\.Optional\(/, "the all parameter exists in the schema");
+		assert.match(src, /mutually exclusive/, "the schema documents the mutual exclusion");
+		assert.match(src, /one report-acked PER TURN/, "the description states the per-turn contract");
+	});
+
+	test("all resolves through pendingObligations scoped to the target session (source lock)", async () => {
+		const src = readFileSync(new URL("../tools/supervision.ts", import.meta.url).pathname, "utf8");
+		assert.match(src, /pendingObligations\(resolveStateRoot\(\), \{ readerSessionId: targetSessionId \}\)/, "the all form reads the one obligation ledger point, scoped to the target session");
+		assert.match(src, /o\.sessionId === targetSessionId/, "the pending set is narrowed to the target session");
+	});
+});
